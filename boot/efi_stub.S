@@ -361,6 +361,8 @@ print:
     jz 6f
     lea 0x20(%rsp), %rdx
     call *0x08(%rcx)                            /* ConOut->OutputString(ConOut, text) */
+    wbinvd                                      /* once the firmware runs as the guest, its
+                                                   screen may be cached: write it back */
 6:  add $0x228, %rsp
     ret
 
