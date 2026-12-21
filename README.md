@@ -226,8 +226,12 @@ last messages, so a screen that stops after them waits for a login: press Enter.
 own messages go to the serial port (COM1), and the stub's also to the firmware's console, which
 is the screen: `ratvisor: starting the hypervisor on every processor` is the last line before it
 starts, and a refusal says why. Once it runs, the screen may no longer show what follows (see
-below). Why it stopped the machine goes only to the serial port: on a machine without one, a stop
-shows as a machine that no longer responds.
+below). Why it stopped the machine goes to the serial port, and the first processor to stop also
+paints it on the screen that the firmware set up, if it is still the one shown: a red band across
+the top, then a row of 16 squares for the stop code's low bits (bit 15 of it marks a fault in the
+host, whose vector the rest gives) and a row of 8 for the processor's APIC ID, most significant
+first, white for 1 and grey for 0. Once Linux has a screen driver of its own, that screen is no
+longer the one shown.
 
 Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
 variables, and the first three entries do what they say (the firmware-settings entry was not

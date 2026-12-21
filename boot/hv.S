@@ -463,6 +463,9 @@ stopped:
     call put_hex
     lea newline_text(%rip), %rsi
     call put_text
+    mov %r13, %rdi
+    mov %rbx, %rsi
+    call paint_stop
     jmp stop_machine
 
 /* system_segment: what the firmware's descriptor table says of the selector in eax, as the
@@ -1012,6 +1015,7 @@ host_fault:
     iretq
 1:  call stop_first
     jnz hw_stop                                 /* another processor is stopping the machine */
+    mov (%rsp), %r13                            /* the vector, for paint_stop */
     lea fault_text(%rip), %rsi
     call put_text
     mov $6, %ebx                                /* the vector, then what the processor pushed */
@@ -1021,7 +1025,121 @@ host_fault:
     jnz 2b
     lea newline_text(%rip), %rsi
     call put_text
+    mov $1, %eax
+    cpuid
+    shr $24, %ebx                               /* this processor's initial APIC ID */
+    mov %rbx, %rsi
+    mov %r13, %rdi
+    or $0x8000, %rdi                            /* a fault, not a stop code */
+    call paint_stop
     jmp stop_machine
+
+/* paint_stop(code in rdi, APIC ID in rsi): for a machine with no serial port, what stopped it, on
+ * the screen that the stub found (rv_screen), if any: a red band across the top, then the code's
+ * low 16 bits and the APIC ID's low 8 as squares, most significant first, white for 1 and grey for
+ * 0. The first processor to stop calls it, on its way to hw_stop; it changes any register. */
+paint_stop:
+    movabs $rv_screen, %r8
+    mov (%r8), %r9                              /* the frame buffer, 32 bits a pixel */
+    test %r9, %r9
+    jz 9f
+    mov 8(%r8), %r10                            /* bytes a row */
+    mov 16(%r8), %r12                           /* pixels a row */
+    mov %rdi, %r13
+    mov %rsi, %rbp
+
+    /* The host's tables map only the region and the APIC's page: map the 256 rows painted, by
+     * 2 MiB pages, uncacheable, in a gigabyte's table that is there already or else in
+     * host_pd_screen, which serves one gigabyte only. */
+    mov %r10, %rax
+    shl $8, %rax
+    lea (%r9,%rax), %r15                        /* the end of the rows painted */
+    mov %r9, %rax
+    and $~0x1fffff, %rax                        /* their first 2 MiB */
+    xor %r11d, %r11d                            /* host_pd_screen not yet given a gigabyte */
+10: mov %rax, %rcx
+    shr $30, %rcx
+    cmp $512, %rcx
+    jae 9f                                      /* past what the host's tables can map */
+    movabs $host_pdpt, %rdi
+    mov (%rdi,%rcx,8), %rdx
+    test %rdx, %rdx
+    jnz 11f
+    test %r11, %r11
+    jnz 9f                                      /* host_pd_screen serves another gigabyte */
+    movabs $(host_pd_screen + 0x03), %rdx       /* present, writable */
+    mov %rdx, (%rdi,%rcx,8)
+    mov $1, %r11d
+11: and $~0xfff, %rdx                           /* that gigabyte's table */
+    mov %rax, %rcx
+    shr $21, %rcx
+    and $511, %ecx
+    cmpq $0, (%rdx,%rcx,8)
+    jne 12f                                     /* mapped already: the region or the APIC */
+    mov %rax, %rsi
+    or $0x9b, %rsi                              /* present, writable, PWT, PCD, 2 MiB */
+    mov %rsi, (%rdx,%rcx,8)
+12: add $0x200000, %rax
+    cmp %r15, %rax
+    jb 10b
+    mov $0x00ff0000, %eax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    mov %r12d, %esi
+    mov $96, %edi
+    call fill_rect
+    mov $15, %ebx
+5:  bt %rbx, %r13
+    mov $0x00ffffff, %eax
+    jc 6f
+    mov $0x00404040, %eax
+6:  mov $15, %ecx
+    sub %ebx, %ecx
+    imul $40, %ecx
+    add $32, %ecx
+    mov $128, %edx
+    mov $32, %esi
+    mov $32, %edi
+    call fill_rect
+    dec %ebx
+    jns 5b
+    mov $7, %ebx
+7:  bt %rbx, %rbp
+    mov $0x00ffffff, %eax
+    jc 8f
+    mov $0x00404040, %eax
+8:  mov $7, %ecx
+    sub %ebx, %ecx
+    imul $40, %ecx
+    add $32, %ecx
+    mov $192, %edx
+    mov $32, %esi
+    mov $32, %edi
+    call fill_rect
+    dec %ebx
+    jns 7b
+9:  ret
+
+/* fill_rect: the colour in eax over x in ecx, y in edx, width in esi, height in edi, of the frame
+ * buffer at r9 with r10 bytes a row. Changes rdx, rdi, r11, r14. */
+fill_rect:
+1:  test %edi, %edi
+    jz 3f
+    mov %rdx, %r11
+    imul %r10, %r11
+    add %r9, %r11
+    lea (%r11,%rcx,4), %r11
+    mov %esi, %r14d
+2:  test %r14d, %r14d
+    jz 4f
+    mov %eax, (%r11)
+    add $4, %r11
+    dec %r14d
+    jmp 2b
+4:  inc %edx
+    dec %edi
+    jmp 1b
+3:  ret
 
 /* put_text(text in rsi), put_hex(value in rdi), put_char(al): to the first serial port. */
 put_text:
@@ -1117,6 +1235,8 @@ host_pd:                                        /* the region's pages: rv_prepar
     .fill 512, 8, 0
 host_pd_apic:                                   /* the APIC's page, if not in the region's GiB */
     .fill 512, 8, 0
+host_pd_screen:                                 /* the screen's rows, for paint_stop */
+    .fill 512, 8, 0
 
     .balign 16
 host_gdt:
@@ -1147,6 +1267,12 @@ serial_held:
     .long 0
 stopping:
     .long 0
+/* The screen, which the stub writes in the copy before rv_prepare: the frame buffer, its bytes a
+ * row and its pixels a row; 0 where it found no screen to paint (paint_stop). */
+    .balign 8
+    .globl rv_screen
+rv_screen:
+    .quad 0, 0, 0
 
     .bss
     .balign 4096

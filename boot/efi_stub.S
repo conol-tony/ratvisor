@@ -159,6 +159,44 @@ efi_entry:
     xor %eax, %eax
     rep stosb
 
+    /* BootServices->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, NULL, &gop): where the
+     * screen is, for the hypervisor to paint why it stopped (rv_screen, in the copy). Only a
+     * frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the host maps. */
+    mov 0x60(%rbx), %rax
+    lea gop_guid(%rip), %rcx
+    xor %edx, %edx
+    lea 0x38(%rsp), %r8
+    call *0x140(%rax)
+    test %rax, %rax
+    jnz 1f
+    mov 0x38(%rsp), %rax
+    mov 0x18(%rax), %rax                        /* gop->Mode */
+    test %rax, %rax
+    jz 1f
+    mov 0x08(%rax), %rcx                        /* Mode->Info */
+    test %rcx, %rcx
+    jz 1f
+    cmpl $1, 0x0c(%rcx)                         /* PixelFormat: RGB or BGR, 8 bits each */
+    ja 1f
+    mov 0x04(%rcx), %r8d                        /* HorizontalResolution */
+    cmp $672, %r8d
+    jb 1f
+    cmpl $224, 0x08(%rcx)                       /* VerticalResolution */
+    jb 1f
+    mov 0x20(%rcx), %r10d                       /* PixelsPerScanLine */
+    mov 0x18(%rax), %rdx                        /* FrameBufferBase */
+    mov 0x20(%rax), %r9                         /* FrameBufferSize */
+    add %rdx, %r9
+    movabs $0x8000000000, %r11
+    cmp %r11, %r9
+    ja 1f
+    movabs $IMAGE_RV_SCREEN, %r11
+    mov %rdx, (%r11)
+    shl $2, %r10
+    mov %r10, 8(%r11)
+    mov %r8, 16(%r11)
+1:
+
     /* rv_prepare(count, bsp, size), in the C convention, like rv_entry below. */
     mov %r13, %rdi
     mov %r14, %rsi
@@ -414,6 +452,10 @@ mp_services_guid:                               /* EFI_MP_SERVICES_PROTOCOL_GUID
     .long 0x3fdda605
     .word 0xa76e, 0x4f46
     .byte 0xad, 0x29, 0x12, 0xf4, 0x53, 0x1b, 0x3d, 0x08
+gop_guid:                                       /* EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID */
+    .long 0x9042a9de
+    .word 0x23dc, 0x4a38
+    .byte 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a
 text_not_started:
     .asciz "ratvisor: the hypervisor did not start, reason "
 text_without:

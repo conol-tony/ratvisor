@@ -49,7 +49,7 @@ ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -o $out/hv.image
 # Join the two, and flatten the result into the bytes that the stub copies into place.
 $rattle link --unproved --crate-name ratvisor --threads 4 --table-space 65536 \
   --output $out/hv.elf --image $out/hv.image "${objects[@]}" $library/core/core.rts
-python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare
+python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare rv_screen
 
 # Every processor's record says that its thread-local data starts at 0, and all of them share one
 # record page layout (hv.S): that holds only while the code has no thread-local data, which it
