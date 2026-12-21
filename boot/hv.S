@@ -209,7 +209,10 @@ rv_prepare:
     call *(%rbx)
     add $8, %rbx
     jmp 1b
-2:  xor %eax, %eax
+2:  push %r15                                  /* the screen, for paint_stop after an exit */
+    call map_screen
+    pop %r15
+    xor %eax, %eax
     pop %rbx
     ret
 prepare_refused:
@@ -243,6 +246,10 @@ rv_entry:
     add %rax, %r12                              /* r12: this processor's block, from here on */
     mov %rdi, D_INDEX(%r12)
     mov %rsp, D_FW_RSP(%r12)
+    mov %rdi, %rsi
+    xor %edi, %edi
+    mov $0x000000ff, %eax                       /* blue in either pixel order's low byte */
+    call mark
 
     /* The Rattle code is compiled for processors with AVX2, BMI1 and BMI2, and its runtime copies
      * memory with AVX, so the host needs them and the vector registers: refuse a processor
@@ -399,6 +406,11 @@ rv_entry:
     mov %rax, 40(%rcx)
     lea D_TSS(%r12), %rax
     mov %rax, 48(%rcx)
+
+    mov D_INDEX(%r12), %rsi
+    mov $1, %edi
+    mov $0x00ffff00, %eax
+    call mark
 
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
@@ -787,7 +799,20 @@ hw_agree:
     mov %rsp, %rsi
     and $~(RV_CPU_BLOCK - 1), %rsi
     mov D_INDEX(%rsi), %rsi
-    jmp agree
+    push %rsi
+    call agree
+    pop %rsi
+    push %rax
+    push %rax
+    mov $2, %edi
+    test %eax, %eax
+    mov $0x0000ff00, %eax                       /* green: start */
+    jnz 1f
+    mov $0x00ff00ff, %eax                       /* magenta: do not */
+1:  call mark
+    pop %rax
+    pop %rax
+    ret
 
 /* hw_stopping(hw) -> 1 if a processor is stopping the machine, else 0. */
     .globl hw_stopping
@@ -1047,41 +1072,9 @@ paint_stop:
     mov 16(%r8), %r12                           /* pixels a row */
     mov %rdi, %r13
     mov %rsi, %rbp
-
-    /* The host's tables map only the region and the APIC's page: map the 256 rows painted, by
-     * 2 MiB pages, uncacheable, in a gigabyte's table that is there already or else in
-     * host_pd_screen, which serves one gigabyte only. */
-    mov %r10, %rax
-    shl $8, %rax
-    lea (%r9,%rax), %r15                        /* the end of the rows painted */
-    mov %r9, %rax
-    and $~0x1fffff, %rax                        /* their first 2 MiB */
-    xor %r11d, %r11d                            /* host_pd_screen not yet given a gigabyte */
-10: mov %rax, %rcx
-    shr $30, %rcx
-    cmp $512, %rcx
-    jae 9f                                      /* past what the host's tables can map */
-    movabs $host_pdpt, %rdi
-    mov (%rdi,%rcx,8), %rdx
-    test %rdx, %rdx
-    jnz 11f
-    test %r11, %r11
-    jnz 9f                                      /* host_pd_screen serves another gigabyte */
-    movabs $(host_pd_screen + 0x03), %rdx       /* present, writable */
-    mov %rdx, (%rdi,%rcx,8)
-    mov $1, %r11d
-11: and $~0xfff, %rdx                           /* that gigabyte's table */
-    mov %rax, %rcx
-    shr $21, %rcx
-    and $511, %ecx
-    cmpq $0, (%rdx,%rcx,8)
-    jne 12f                                     /* mapped already: the region or the APIC */
-    mov %rax, %rsi
-    or $0x9b, %rsi                              /* present, writable, PWT, PCD, 2 MiB */
-    mov %rsi, (%rdx,%rcx,8)
-12: add $0x200000, %rax
-    cmp %r15, %rax
-    jb 10b
+    call map_screen
+    test %eax, %eax
+    jz 9f
     mov $0x00ff0000, %eax
     xor %ecx, %ecx
     xor %edx, %edx
@@ -1119,6 +1112,107 @@ paint_stop:
     dec %ebx
     jns 7b
 9:  ret
+
+/* map_screen: maps the first 1024 rows of the screen (rv_screen), or all of them if fewer, in the
+ * host's tables, which otherwise map only the region and the APIC's page: by 2 MiB pages,
+ * uncacheable, in a gigabyte's table that is there already or else in host_pd_screen, which
+ * serves one gigabyte only. rv_prepare calls it, and paint_stop again, which changes nothing then.
+ * Returns eax 1 if those rows are mapped, else 0, with r9 the frame buffer and r10 its bytes a row.
+ * Changes rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r15. */
+map_screen:
+    movabs $rv_screen, %r8
+    mov (%r8), %r9
+    mov 8(%r8), %r10
+    xor %eax, %eax
+    test %r9, %r9
+    jz 13f
+    mov 24(%r8), %rax                           /* rows */
+    mov $1024, %ecx
+    cmp %rcx, %rax
+    cmova %rcx, %rax
+    imul %r10, %rax
+    lea (%r9,%rax), %r15                        /* the end of the rows mapped */
+    mov %r9, %rax
+    and $~0x1fffff, %rax                        /* their first 2 MiB */
+    xor %r11d, %r11d                            /* host_pd_screen not yet given a gigabyte */
+10: mov %rax, %rcx
+    shr $30, %rcx
+    cmp $512, %rcx
+    jae 14f                                     /* past what the host's tables can map */
+    movabs $host_pdpt, %rdi
+    mov (%rdi,%rcx,8), %rdx
+    test %rdx, %rdx
+    jnz 11f
+    test %r11, %r11
+    jnz 14f                                     /* host_pd_screen serves another gigabyte */
+    movabs $(host_pd_screen + 0x03), %rdx       /* present, writable */
+    mov %rdx, (%rdi,%rcx,8)
+    mov $1, %r11d
+11: and $~0xfff, %rdx                           /* that gigabyte's table */
+    mov %rax, %rcx
+    shr $21, %rcx
+    and $511, %ecx
+    cmpq $0, (%rdx,%rcx,8)
+    jne 12f                                     /* mapped already */
+    mov %rax, %rsi
+    or $0x9b, %rsi                              /* present, writable, PWT, PCD, 2 MiB */
+    mov %rsi, (%rdx,%rcx,8)
+12: add $0x200000, %rax
+    cmp %r15, %rax
+    jb 10b
+    mov $1, %eax
+13: ret
+14: xor %eax, %eax
+    ret
+
+/* mark(colour in eax, stage in edi, processor index in rsi): for a machine with no serial port,
+ * how far each processor got, as a 12-pixel square on the screen (rv_screen) at column index % 32
+ * and, in the group of rows for index / 32, at row `stage`: 0 it entered rv_entry, 1 it calls
+ * rv_main, 2 it has the answer of hw_agree (green to start, magenta not). It runs before the
+ * first VM exit, on the firmware's page tables, which map the screen. Changes no register. */
+mark:
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r14
+    movabs $rv_screen, %r8
+    mov (%r8), %r9
+    test %r9, %r9
+    jz 1f
+    mov 8(%r8), %r10
+    mov %rsi, %rcx
+    shr $5, %rcx
+    imul $56, %ecx, %edx
+    shl $4, %edi
+    add %edi, %edx
+    add $260, %edx                              /* y */
+    lea 12(%rdx), %rcx
+    cmp 24(%r8), %rcx
+    ja 1f                                       /* below the screen */
+    mov %esi, %ecx
+    and $31, %ecx
+    shl $4, %ecx
+    add $32, %ecx                               /* x */
+    mov $12, %esi
+    mov $12, %edi
+    call fill_rect
+1:  pop %r14
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    ret
 
 /* fill_rect: the colour in eax over x in ecx, y in edx, width in esi, height in edi, of the frame
  * buffer at r9 with r10 bytes a row. Changes rdx, rdi, r11, r14. */
@@ -1268,11 +1362,11 @@ serial_held:
 stopping:
     .long 0
 /* The screen, which the stub writes in the copy before rv_prepare: the frame buffer, its bytes a
- * row and its pixels a row; 0 where it found no screen to paint (paint_stop). */
+ * row, its pixels a row and its rows; 0 where it found no screen to paint (paint_stop, mark). */
     .balign 8
     .globl rv_screen
 rv_screen:
-    .quad 0, 0, 0
+    .quad 0, 0, 0, 0
 
     .bss
     .balign 4096

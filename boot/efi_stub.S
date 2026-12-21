@@ -160,8 +160,9 @@ efi_entry:
     rep stosb
 
     /* BootServices->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, NULL, &gop): where the
-     * screen is, for the hypervisor to paint why it stopped (rv_screen, in the copy). Only a
-     * frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the host maps. */
+     * screen is, for the hypervisor to paint how far it got and why it stopped (rv_screen, in the
+     * copy). Only a frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the
+     * host maps. */
     mov 0x60(%rbx), %rax
     lea gop_guid(%rip), %rcx
     xor %edx, %edx
@@ -195,6 +196,8 @@ efi_entry:
     shl $2, %r10
     mov %r10, 8(%r11)
     mov %r8, 16(%r11)
+    mov 0x08(%rcx), %r8d                        /* VerticalResolution */
+    mov %r8, 24(%r11)
 1:
 
     /* rv_prepare(count, bsp, size), in the C convention, like rv_entry below. */

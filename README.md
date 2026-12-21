@@ -230,7 +230,10 @@ below). Why it stopped the machine goes to the serial port, and the first proces
 paints it on the screen that the firmware set up, if it is still the one shown: a red band across
 the top, then a row of 16 squares for the stop code's low bits (bit 15 of it marks a fault in the
 host, whose vector the rest gives) and a row of 8 for the processor's APIC ID, most significant
-first, white for 1 and grey for 0. Once Linux has a screen driver of its own, that screen is no
+first, white for 1 and grey for 0. Before that, each processor paints a small square on that
+screen at each step of the start, in a column for each processor (32 to a group of rows): blue when
+it enters the hypervisor, yellow when it calls `rv_main`, then green where the processors agreed to
+start or magenta where they did not. Once Linux has a screen driver of its own, that screen is no
 longer the one shown.
 
 Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
