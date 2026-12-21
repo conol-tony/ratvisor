@@ -25,7 +25,7 @@ use rv_hw::{
 use rv_hw::{IA32_APIC_BASE, IA32_VMX_MISC, NONE_START, TOGETHER};
 use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_rdmsr, hw_vmenter, hw_vmread};
 use rv_hw::{hw_free_serial, hw_hold_serial};
-use rv_screen::show;
+use rv_screen::{progress, show};
 use rv_serial::{put_text, say};
 use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{layout_fits, store_tables};
@@ -102,6 +102,7 @@ fn report(hw: &mut Hw, code: u64, bsp: bool) -> u64
 pub extern "C" fn rv_stopped(hw: &mut Hw, code: u64, apic_id: u64)
     ensures { hw.new ≡ hw.old }
 {
+    progress(hw, b"stopped the machine, code", code, true);
     hw_hold_serial(hw);
     if code >= 0x8000 {
         show(hw, b"ratvisor: ", b"a fault in the host, vector", code - 0x8000, true);
@@ -147,6 +148,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     // Bit 8 of IA32_APIC_BASE says that this is the bootstrap processor, which alone says what
     // the hypervisor does while all goes well.
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    progress(hw, b"in rv_main", 0, false);
     if bsp {
         put_text(hw, b"ratvisor: starting\r\n");
     }
@@ -195,17 +197,21 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         say(hw, b"secondary controls", config.secondary);
     }
 
+    progress(hw, b"probed, turning vmx on", 0, false);
     let status = enter_vmx(hw, &config, layout);
     if status != 0 {
         return refuse(hw, status, bsp);
     }
+    progress(hw, b"vmx on, filling the vmcs", 0, false);
     store_tables(hw, layout, &config);
     if !fill_vmcs(hw, &config, layout, launch) {
         let status = leave_vmx(hw, layout, VMWRITE_FAILED);
         return refuse(hw, status, bsp);
     }
 
+    progress(hw, b"ready, asking the others", 0, false);
     let answer = hw_agree(hw, 1);
+    progress(hw, b"the answer (1 all start, 2 this one alone)", answer, true);
     if answer == NONE_START {
         return leave_vmx(hw, layout, OTHERS_REFUSED);
     }
@@ -214,6 +220,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     }
     // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    progress(hw, b"entering the guest", 0, false);
     let stop = run(hw, regs, &config, layout, launch, bsp);
     if stop < 0x100 {
         if answer == TOGETHER {

@@ -1095,8 +1095,14 @@ map_screen:
 
 /* hw_screen_width(hw), hw_screen_height(hw) -> pixels: rv_screen's, as map_screen left them.
  * hw_put_pixel(hw, x, y, colour): one pixel of it, which rv_screen's width and height bound.
- * hw_screen_line(hw) -> the number of lines that the screen has shown, on any processor. */
-    .globl hw_screen_width, hw_screen_height, hw_put_pixel, hw_screen_line
+ * hw_screen_line(hw) -> the number of lines that the screen has shown, on any processor.
+ * hw_index(hw) -> the calling processor's number (D_INDEX). */
+    .globl hw_screen_width, hw_screen_height, hw_put_pixel, hw_screen_line, hw_index
+hw_index:                                       /* the stack is in the processor's block */
+    mov %rsp, %rax
+    and $~(RV_CPU_BLOCK - 1), %rax
+    mov D_INDEX(%rax), %rax
+    ret
 hw_screen_width:
     movabs $rv_screen, %rax
     mov 16(%rax), %rax

@@ -1,6 +1,8 @@
 //! The screen, for what the hypervisor has to say on a machine with no serial port: each line
 //! that `rv_serial` sends, again as text, in the lower half of the screen that the firmware
-//! reported. Nothing here changes the machine as the contracts see it, and no pixel is written
+//! reported, and each processor's latest in a row of its own above them (`progress`), which no
+//! lock guards, so that a processor that is stuck cannot keep the others' from the screen.
+//! Nothing here changes the machine as the contracts see it, and no pixel is written
 //! outside the screen: `hw_put_pixel` requires its column and its row to be on it.
 //!
 //! A character is a glyph of 5 by 7 dots, each 2 pixels square, in a cell of 12 by 20 pixels.
@@ -9,7 +11,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_hw::{Hw, hw_put_pixel, hw_screen_height, hw_screen_line, hw_screen_width};
+use rv_hw::{Hw, hw_index, hw_put_pixel, hw_screen_height, hw_screen_line, hw_screen_width};
 
 const INK: u32 = 0xffffff;
 const PAPER: u32 = 0x000060;
@@ -94,6 +96,7 @@ fn draw_char(hw: &mut Hw, x: u64, y: u64, byte: u8)
 /// Draws the bytes of a text from column `x` of row `y`, and gives the column after them.
 fn draw_text(hw: &mut Hw, x: u64, y: u64, text: &[u8]) -> u64
     ensures { hw.new ≡ hw.old }
+    ensures within { x ≤ 65536 → result ≤ 65548 }
 {
     if x > FAR {
         return x;
@@ -126,6 +129,41 @@ fn draw_digits(hw: &mut Hw, x: u64, y: u64, value: u64) -> u64
         column += 12;
     }
     column
+}
+
+/// Shows the calling processor's latest step in its own row: rows of 20 pixels from 120 down,
+/// by the processor's number, as far as they stay above the lower half of the screen. The row
+/// says the processor's number, `text`, and if `with_value`, `value` in hexadecimal digits.
+pub fn progress(hw: &mut Hw, text: &[u8], value: u64, with_value: bool)
+    ensures { hw.new ≡ hw.old }
+{
+    let digits = b"0123456789abcdef";
+    let mut width = hw_screen_width(hw);
+    if width > FAR {
+        width = FAR;
+    }
+    let mut height = hw_screen_height(hw);
+    if height > FAR {
+        height = FAR;
+    }
+    let index = hw_index(hw);
+    if index > 1000 {
+        return;
+    }
+    let y = 120 + index * 20;
+    if y + 20 > height / 2 {
+        return;
+    }
+    fill(hw, 0, y, width, 20, PAPER);
+    let mut x = draw_text(hw, 8, y, b"cpu ");
+    draw_char(hw, x, y, digits[((index / 16) % 16) as usize]);
+    draw_char(hw, x + 12, y, digits[(index % 16) as usize]);
+    x = draw_text(hw, x + 24, y, b": ");
+    x = draw_text(hw, x, y, text);
+    if with_value {
+        x = draw_text(hw, x, y, b" ");
+        let _ = draw_digits(hw, x, y, value);
+    }
 }
 
 /// Shows one line: `first`, then `text`, then, if `with_value`, a space and `value` in sixteen
