@@ -86,6 +86,7 @@ efi_entry:
     push %r15
     sub $0x68, %rsp                             /* shadow space, three arguments, six locals */
     mov %rdx, %rbx
+    mov %rdx, system_table(%rip)
     xor %r15d, %r15d
 
     lea text_hello(%rip), %rcx
@@ -199,6 +200,8 @@ efi_entry:
      * those of the Microsoft convention's that rv_entry keeps: rbx, rbp, rsi, rdi and r12 to r15,
      * and the vector registers. */
 enter:
+    lea text_entering(%rip), %rcx
+    call print
     mov %r14, %rdi
     movabs $IMAGE_RV_ENTRY, %rax
     call *%rax
@@ -319,8 +322,12 @@ ap_procedure:
     pop %rbx
     ret
 
-/* print(text in rcx): to the first serial port. Changes rax, rcx, rdx, r8. */
+/* print(text in rcx): to the first serial port, and then to the firmware's console (ConOut), so
+ * that a machine with no serial port shows it on its screen. At most 255 characters reach the
+ * console. Changes rax, rcx, rdx, r8, r9, r10, r11. */
 print:
+    push %rcx
+    sub $0x220, %rsp                            /* shadow space, then 256 UCS-2 characters */
     mov %rcx, %r8
 1:  movzbl (%r8), %ecx
     test %cl, %cl
@@ -334,13 +341,35 @@ print:
     out %al, %dx
     inc %r8
     jmp 1b
-3:  ret
+3:  mov 0x220(%rsp), %r8                        /* the text again, widened into the buffer */
+    lea 0x20(%rsp), %r9
+    mov $255, %r10d
+4:  movzbl (%r8), %eax
+    mov %ax, (%r9)
+    test %eax, %eax
+    jz 5f
+    inc %r8
+    add $2, %r9
+    dec %r10d
+    jnz 4b
+    movw $0, (%r9)
+5:  mov system_table(%rip), %rax
+    test %rax, %rax
+    jz 6f
+    mov 0x40(%rax), %rcx                        /* ConOut */
+    test %rcx, %rcx
+    jz 6f
+    lea 0x20(%rsp), %rdx
+    call *0x08(%rcx)                            /* ConOut->OutputString(ConOut, text) */
+6:  add $0x228, %rsp
+    ret
 
-/* print_hex(value in rcx): sixteen hexadecimal digits, to the first serial port. Changes rax,
- * rcx, rdx, r8, r9, r10. */
+/* print_hex(value in rcx): sixteen hexadecimal digits, by print. Changes rax, rcx, rdx, r8, r9,
+ * r10, r11. */
 print_hex:
+    sub $0x28, %rsp                             /* seventeen bytes of text, keeping rsp aligned */
     mov %rcx, %r9
-    mov $16, %r10d
+    xor %r10d, %r10d
 1:  rol $4, %r9
     mov %r9d, %ecx
     and $15, %ecx
@@ -348,17 +377,19 @@ print_hex:
     jb 2f
     add $0x27, %cl                              /* 10-15 -> 'a'-'f' */
 2:  add $0x30, %cl
-    mov $0x3fd, %edx
-3:  in %dx, %al
-    test $0x20, %al
-    jz 3b
-    mov $0x3f8, %edx
-    mov %cl, %al
-    out %al, %dx
-    dec %r10d
-    jnz 1b
+    mov %cl, (%rsp,%r10)
+    inc %r10d
+    cmp $16, %r10d
+    jb 1b
+    movb $0, 16(%rsp)
+    mov %rsp, %rcx
+    call print
+    add $0x28, %rsp
     ret
 
+    .balign 8
+system_table:                                   /* the firmware's system table, for print */
+    .quad 0
 text_hello:
     .asciz "\r\nratvisor: loading the hypervisor\r\n"
 text_count:
@@ -387,6 +418,8 @@ text_without:
     .asciz "; booting without it\r\n"
 text_late:
     .asciz "ratvisor: still waiting for the other processors to come back to the firmware\r\n"
+text_entering:
+    .asciz "ratvisor: starting the hypervisor on every processor\r\n"
 text_guest:
     .asciz "ratvisor: the firmware now runs as the guest; handing over to the next boot option\r\n"
 

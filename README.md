@@ -223,8 +223,11 @@ prints `Application failed, r = 14` and `error: image not loaded.` and goes on: 
 returns EFI_NOT_FOUND (14) whether or not the hypervisor started, so that a firmware boot manager
 would try its next boot option. On the screen Ubuntu prints its login prompt before cloud-init's
 last messages, so a screen that stops after them waits for a login: press Enter. The hypervisor's
-own messages, among them why it did not start or why it stopped the machine, go only to the serial
-port (COM1): on a machine without one, a stop shows as a machine that no longer responds.
+own messages go to the serial port (COM1), and the stub's also to the firmware's console, which
+is the screen: `ratvisor: starting the hypervisor on every processor` is the last line before it
+starts, and a refusal says why. Once it runs, the screen may no longer show what follows (see
+below). Why it stopped the machine goes only to the serial port: on a machine without one, a stop
+shows as a machine that no longer responds.
 
 Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
 variables, and the first three entries do what they say (the firmware-settings entry was not
@@ -254,7 +257,8 @@ The stick has been tried on two machines:
   printed nothing more, and Ubuntu never started (its journal on the stick has no such boot).
   Where the hypervisor refuses, GRUB goes on as it did on the Celeron, so it most likely
   started and the firmware then ran with its device memory cacheable, as described above. With
-  no serial port, nothing shows this for certain.
+  no serial port, nothing showed this for certain: that test used a stick from before the stub
+  printed to the screen.
 
 ## What is proved
 
@@ -328,8 +332,8 @@ What the contracts say, in brief:
 - **The exit handlers** (`crates/rv_exit`). `handle_exit` gets the basic exit reason that the
   VMCS holds, and:
   - when the guest goes on, has changed only VMCS fields that are not stable, of the entry
-    controls at most bit 9 (a SIPI clears it), and the guest's registers. When it stops, only the VMCS and the guest's registers
-    have changed;
+    controls at most bit 9 (a SIPI clears it), and the guest's registers. When it stops, only the
+    VMCS and the guest's registers have changed;
   - lets the guest go on only after CPUID, XSETBV, INVD, RDMSR, WRMSR, a VMX or SMX instruction,
     a load of CR4, INIT, a SIPI or HLT. After every other exit it stops the machine;
   - for each of those, does what its handler's contract says:
@@ -856,10 +860,10 @@ here.
 - **The environment**, as `Exited` and `Rv.Machine` list it (but for the last item, stated only
   here):
   - every other processor runs the hypervisor too, from its own block, and none writes another's
-    block. The processors share only the agreement's, the serial port's and the stop's
-    variables, in the image's data, and the serial port. The stub starts the hypervisor on every processor that the
-    firmware knows of, only where the firmware has disabled none, and no processor is added
-    later (CPU hot-plug);
+    block. The processors share only the agreement's, the serial port's and the stop's variables,
+    in the image's data, and the serial port. The stub starts the hypervisor on every processor
+    that the firmware knows of, only where the firmware has disabled none, and no processor is
+    added later (CPU hot-plug);
   - the processor writes no memory for the guest except through the EPT. The MSR bitmap and the
     XSS-exiting bitmap keep the guest from the MSRs that would have it write physical memory: the
     local APIC's base, PEBS, the DS area, processor trace and hardware feedback. Nothing proves
@@ -1025,8 +1029,8 @@ do not. The main gaps:
   512 GiB is the whole space.
 - The processors:
   - Where ratvisor runs under a hypervisor, a processor other than the bootstrap processor that
-    halts with interrupts off is parked in the wait-for-SIPI state (see "What it does"). Unlike a halted processor, it
-    ignores NMIs and SMIs, and a SIPI with no INIT before it starts it:
+    halts with interrupts off is parked in the wait-for-SIPI state (see "What it does"). Unlike a
+    halted processor, it ignores NMIs and SMIs, and a SIPI with no INIT before it starts it:
     - Linux sends NMIs by the all-but-self shorthand also while processors are offline (to stop
       the others for kdump or kgdb). It ignores an NMI on an offline processor, so it loses
       nothing.
@@ -1113,10 +1117,10 @@ do not. The main gaps:
     that ratvisor goes back to the firmware exactly when it ends with VMX off. They do not say
     that it tries to leave VMX: a `leave_vmx` that gives up at once and stops the machine meets
     them;
-  - that a handled exit lets the guest go on. A handler that stops after every CPUID, or at
-    every HLT, meets the contracts. In the code, besides the stops that the table gives INIT to the bootstrap processor
-    (GUEST_RESET, 0x103) and INIT or a SIPI while another processor stops the machine
-    (MACHINE_STOPPING, 0x109), the handler stops in two cases:
+  - that a handled exit lets the guest go on. A handler that stops after every CPUID, or at every
+    HLT, meets the contracts. In the code, besides the stops that the table gives INIT to the
+    bootstrap processor (GUEST_RESET, 0x103) and INIT or a SIPI while another processor stops the
+    machine (MACHINE_STOPPING, 0x109), the handler stops in two cases:
     - the processor refuses a VMREAD or VMWRITE;
     - after CPUID, XSETBV, INVD or a HLT that halts, the guest's next instruction would be at
       an address the processor does not take (BAD_GUEST_RIP, 0x107).
