@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Resume
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.ratvisor.crate.needs use run-loop-hw-init-goal, run-loop-hw-preserved-goal
+from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
+from Rattle.ratvisor.specs use Resumable, config_of, launch_of, layout_of, msr_apic_base
+from Rv.Machine use Machine
+from native.Bits use test_bit
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Before the first turn nothing has run: the machine is the one that `run` was given, and the
+-- bitmap of MSRs that `Launchable` says is in place sends the guest's writes to IA32_APIC_BASE
+-- to the host.
+pub run-loop-hw-init {𝓁} : run-loop-hw-init-goal {𝓁}
+run-loop-hw-init known =
+    ( omega,
+      known.requires.1,
+      λ _. (known.requires.0, refl, refl),
+      λ wrong. absurd omega,
+      λ wrong. absurd omega,
+      refl,
+      known.requires.3,
+      apic-comes known.args.hw.old (layout_of known.args.layout.now) (config_of known.args.config.now)
+        known.requires.0.7 )
+
+-- After a turn in which the guest ran and its exit was handled, the guest may be resumed: the
+-- entry left a machine on which it ran (bit 31 of the exit reason, which the hypervisor read and
+-- tested, is off), and `turned-resumable` says why that machine and the handled one are
+-- `Resumable`. The guest's XCR0 is still one that the processor takes, as `handle_exit` says;
+-- neither the entry nor the handling changed what the processors agreed, nor IA32_APIC_BASE,
+-- whose writes the bitmap sends to the host; and the bitmap is still in place.
+pub run-loop-hw-preserved {𝓁} : run-loop-hw-preserved-goal {𝓁}
+run-loop-hw-preserved known =
+    let invariant = known.loop-hw.invariant in
+    let entered = known.hw_vmenter.ensures.exited known.if-hw_vmenter-ne0.is in
+    let read = known.hw_vmread-2.ensures.read known.if-hw_vmread-ne0.is in
+    let served = known.handle_exit-stop.ensures.served known.if-stop-ne0.is in
+    let resumable : Resumable known.borrow-handle_exit.new (config_of known.args.config.now)
+        (layout_of known.args.layout.now) (launch_of known.args.launch.now) =
+        turned-resumable known.loop-hw.hw _ _ _ _ _ _ _ invariant.0 (λ none_ran. (invariant.2 none_ran).0)
+          invariant.3 entered.0
+          (ap (λ v. test_bit v 31) (sym read.1) ∙ sym known.bit.ensures.value ∙ known.if-bit.is) read.0
+          served.0 in
+    let flag = λ (m : Machine). test_bit (m.msr msr_apic_base) 8 in
+    ( omega,
+      served.1,
+      λ wrong. absurd omega,
+      λ _. resumable,
+      λ _.
+        let kept = ap (λ (m : Machine). m.entries) served.0.0 in
+        let same = ap (λ (m : Machine). m.entries) read.0 in
+        let cases : (known.loop-hw.launched ≡ 0) ⊎ (known.loop-hw.launched ≡ 1) = omega in
+        elim cases [
+        | inl none_ran ↦ omega ((invariant.2 none_ran).2, entered.0.3, same, kept)
+        | inr ran ↦ omega (invariant.4 ran, entered.0.3, same, kept)
+        ],
+      ap (λ (m : Machine). m.agreed) served.0.0 ∙ ap (λ (m : Machine). m.agreed) read.0 ∙ entered.0.9
+        ∙ invariant.5,
+      invariant.6 ∙ sym (ap flag served.0.0 ∙ ap flag read.0 ∙ ap (λ v. test_bit v 8) (entered.0.10 invariant.7)),
+      apic-comes known.borrow-handle_exit.new (layout_of known.args.layout.now) (config_of known.args.config.now)
+        resumable.3 )

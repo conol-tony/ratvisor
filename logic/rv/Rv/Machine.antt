@@ -1,0 +1,371 @@
+-- The machine, as far as ratvisor's contracts speak of it. Every hardware primitive of the
+-- assembly layer takes the token of this state, and its contract says how the state changes.
+--
+-- The tables below are total, but only some of their values stand for the machine: the MSRs
+-- that `msr_read` names, CPUID as the host runs it, the fields of the current VMCS by the even
+-- encodings of whole fields, and entries below 512 of pages 0 to 5. The other values are the
+-- contracts' own, and no contract reads them: a frame that keeps a whole table says nothing of
+-- the time stamp counter, of the XSAVE area or of the guest's memory.
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use test_bit
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+pub record Machine : Type 0 where
+  -- 0: VMX is off. 1: on, and nothing is known of the VMCS. 2: on, and the VMCS is clear and
+  -- not current. 3: the VMCS is current, and no guest has run from it. 4: the guest has run, and
+  -- is to be resumed. From 3 on there is a current VMCS.
+  pub mode : ℕ
+  pub cr0 : ℕ
+  pub cr4 : ℕ
+  pub dr7 : ℕ
+  -- Where the hypervisor's pages are in memory: page `p` is at `pages + 4096 * p`.
+  pub pages : ℕ
+  -- How many times a guest has been entered. Nothing reads this: it is here for the contracts
+  -- to say that no guest has run.
+  pub entries : ℕ
+  -- What the processors agreed (`hw_agree`), which nothing reads either: 0 until this processor
+  -- has asked, then 1 if no processor is to start, 2 if all start together, and 3 if this
+  -- processor is the only one, and starts alone.
+  pub agreed : ℕ
+  -- An MSR, by its number. Those that `msr_read` names hold their values while the hypervisor
+  -- runs, but for what the contracts say.
+  pub msr : ℕ → ℕ
+  -- What CPUID gives the host for a leaf and a subleaf, in EAX, EBX, ECX and EDX: registers 0 to
+  -- 3. Some of it depends on XCR0, which the assembly layer sets at each exit, and on MSRs that
+  -- the guest may write, so an entry may change it.
+  pub cpuid : ℕ → ℕ → ℕ → ℕ
+  -- A field of the current VMCS, by its encoding.
+  pub vmcs : ℕ → ℕ
+  -- A page of this processor's block that the processor reads, by its number and the index of
+  -- one of its 512 entries of 64 bits. The first two, the regions for VMXON and for the VMCS, are the
+  -- processor's to use as it likes once VMX is on: for them this is what the hypervisor stored
+  -- there before, and says nothing of what they hold afterwards. Nothing reads them then.
+  pub page : ℕ → ℕ → ℕ
+
+abbrev pub off : ℕ
+off = 0
+
+abbrev pub root : ℕ
+root = 1
+
+abbrev pub idle : ℕ
+idle = 2
+
+abbrev pub ready : ℕ
+ready = 3
+
+abbrev pub running : ℕ
+running = 4
+
+-- What the processors may agree (`agreed`).
+abbrev pub unasked : ℕ
+unasked = 0
+
+abbrev pub none_start : ℕ
+none_start = 1
+
+abbrev pub together : ℕ
+together = 2
+
+abbrev pub alone : ℕ
+alone = 3
+
+-- A table of numbers with one more entry.
+abbrev pub update : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+update table at value index = cond (eqb index at) value (table index)
+
+abbrev pub with_mode : Machine → ℕ → Machine
+with_mode m mode = record m { mode = mode }
+
+abbrev pub with_agreed : Machine → ℕ → Machine
+with_agreed m answer = record m { agreed = answer }
+
+abbrev pub with_cr0 : Machine → ℕ → Machine
+with_cr0 m value = record m { cr0 = value }
+
+abbrev pub with_cr4 : Machine → ℕ → Machine
+with_cr4 m value = record m { cr4 = value }
+
+abbrev pub with_msr : Machine → ℕ → ℕ → Machine
+with_msr m index value = record m { msr = update m.msr index value }
+
+-- VMWRITE.
+abbrev pub with_field : Machine → ℕ → ℕ → Machine
+with_field m field value = record m { vmcs = update m.vmcs field value }
+
+-- One of the hypervisor's pages, written whole.
+abbrev pub with_page : Machine → ℕ → List ℕ → Machine
+with_page m page entries =
+    record m { page = λ p i. cond (eqb p page) (get_or entries i 0) (m.page p i) }
+
+-- Nothing but the current VMCS differs.
+abbrev pub VmcsOnly : Machine → Machine → Type 0
+VmcsOnly old new = new ≡ record old { vmcs = new.vmcs }
+
+-- Nothing but the hypervisor's pages differs.
+abbrev pub PagesOnly : Machine → Machine → Type 0
+PagesOnly old new = new ≡ record old { page = new.page }
+
+-- Nothing but the MSRs differs.
+abbrev pub MsrsOnly : Machine → Machine → Type 0
+MsrsOnly old new = new ≡ record old { msr = new.msr }
+
+-- What CPUID gives for a leaf and a subleaf: EAX, EBX, ECX, EDX.
+abbrev pub cpuid_of : Machine → ℕ → ℕ → List ℕ
+cpuid_of m leaf subleaf =
+    [ m.cpuid leaf subleaf 0, m.cpuid leaf subleaf 1, m.cpuid leaf subleaf 2, m.cpuid leaf subleaf 3 ]
+
+-- Every bit of `value` below bit 64 is a bit of `mask`. Values that come from registers have no
+-- higher bits; where a value could, a contract bounds it on its own.
+abbrev pub Within : ℕ → ℕ → Type 0
+Within value mask = bit_and value (2 ^ 64 - 1 - mask) ≡ 0
+
+-- The MSRs that ratvisor reads. Each holds its value while the hypervisor runs, but for the
+-- first, which the hypervisor may write once.
+abbrev pub msr_feature_control : ℕ
+msr_feature_control = 0x3a
+
+-- IA32_APIC_BASE, of which bit 8 says that this is the bootstrap processor. The guest may not
+-- write it (`bitmap_entry`).
+abbrev pub msr_apic_base : ℕ
+msr_apic_base = 0x1b
+
+abbrev pub msr_sysenter_cs : ℕ
+msr_sysenter_cs = 0x174
+
+abbrev pub msr_sysenter_esp : ℕ
+msr_sysenter_esp = 0x175
+
+abbrev pub msr_sysenter_eip : ℕ
+msr_sysenter_eip = 0x176
+
+abbrev pub msr_misc_enable : ℕ
+msr_misc_enable = 0x1a0
+
+-- The hypervisor's page that holds the bitmap of MSRs. `Rv.Tables` names the other pages and
+-- says what the bitmap holds.
+abbrev pub bitmap_page : ℕ
+bitmap_page = 2
+
+-- Whether the bitmap of MSRs sends the guest's writes to `index`, an MSR below 0x2000, to the
+-- host: bit `index` of the bitmap's third quarter.
+abbrev pub write_comes : Machine → ℕ → Bool
+write_comes m index = test_bit (m.page bitmap_page (256 + index / 64)) (index % 64)
+
+abbrev pub msr_debugctl : ℕ
+msr_debugctl = 0x1d9
+
+abbrev pub msr_pat : ℕ
+msr_pat = 0x277
+
+abbrev pub msr_vmx_basic : ℕ
+msr_vmx_basic = 0x480
+
+-- IA32_VMX_MISC, of which bit 8 says that a guest may wait for a SIPI.
+abbrev pub msr_vmx_misc : ℕ
+msr_vmx_misc = 0x485
+
+abbrev pub msr_cr0_fixed0 : ℕ
+msr_cr0_fixed0 = 0x486
+
+abbrev pub msr_cr0_fixed1 : ℕ
+msr_cr0_fixed1 = 0x487
+
+abbrev pub msr_cr4_fixed0 : ℕ
+msr_cr4_fixed0 = 0x488
+
+abbrev pub msr_cr4_fixed1 : ℕ
+msr_cr4_fixed1 = 0x489
+
+abbrev pub msr_secondary : ℕ
+msr_secondary = 0x48b
+
+abbrev pub msr_ept : ℕ
+msr_ept = 0x48c
+
+abbrev pub msr_true_pin : ℕ
+msr_true_pin = 0x48d
+
+abbrev pub msr_true_primary : ℕ
+msr_true_primary = 0x48e
+
+abbrev pub msr_true_exit : ℕ
+msr_true_exit = 0x48f
+
+abbrev pub msr_true_entry : ℕ
+msr_true_entry = 0x490
+
+abbrev pub msr_efer : ℕ
+msr_efer = 0xc0000080
+
+abbrev pub msr_fs_base : ℕ
+msr_fs_base = 0xc0000100
+
+abbrev pub msr_gs_base : ℕ
+msr_gs_base = 0xc0000101
+
+-- An MSR that the hypervisor may read: one of those above.
+abbrev pub msr_read : ℕ → Bool
+msr_read index =
+    eqb index msr_feature_control
+      || eqb index msr_apic_base
+      || (leb msr_sysenter_cs index && leb index msr_sysenter_eip)
+      || eqb index msr_misc_enable
+      || eqb index msr_debugctl
+      || eqb index msr_pat
+      || eqb index msr_vmx_basic
+      || eqb index msr_vmx_misc
+      || (leb msr_cr0_fixed0 index && leb index msr_cr4_fixed1)
+      || (leb msr_secondary index && leb index msr_true_entry)
+      || eqb index msr_efer
+      || eqb index msr_fs_base
+      || eqb index msr_gs_base
+
+-- An I/O port that the hypervisor may use: the eight of the first serial port, and the two
+-- that reset the machine. None of them changes anything that the contracts speak of.
+abbrev pub port_used : ℕ → Bool
+port_used port = (leb 0x3f8 port && leb port 0x3ff) || eqb port 0xcf9 || eqb port 0x64
+
+-- A page may be written while the processor does not hold it: the two regions before VMX is on,
+-- and the bitmap and the tables before the guest first runs. Each processor writes the pages of
+-- its own block.
+abbrev pub Storable : Machine → ℕ → Type 0
+Storable m page = (page < 6) × (m.mode < running) × (page < 2 → m.mode ≡ off)
+
+-- VMXON does not fault: VMX is off but enabled in CR4, CR0 and CR4 have the bits that VMX
+-- operation needs and none that it forbids, and the firmware has left VMX on for good. The
+-- region is the first of the hypervisor's pages.
+abbrev pub VmxonReady : Machine → ℕ → Type 0
+VmxonReady m region =
+    (m.mode ≡ off)
+      × (region ≡ m.pages)
+      × Within (m.msr msr_cr0_fixed0) m.cr0
+      × Within m.cr0 (m.msr msr_cr0_fixed1)
+      × Within (m.msr msr_cr4_fixed0) m.cr4
+      × Within m.cr4 (m.msr msr_cr4_fixed1)
+      × (test_bit m.cr4 13 ≡ true)
+      × (test_bit (m.msr msr_feature_control) 0 ≡ true)
+      × (test_bit (m.msr msr_feature_control) 2 ≡ true)
+
+-- The field where the processor says why it refused a VMX instruction.
+abbrev pub instruction_error : ℕ
+instruction_error = 0x4400
+
+-- A VMX instruction that fails changes nothing but that field.
+abbrev pub Refused : Machine → Machine → Type 0
+Refused old new = new ≡ with_field old instruction_error (new.vmcs instruction_error)
+
+-- The host's stack pointer and instruction pointer at an exit, which the assembly layer writes
+-- before each entry.
+abbrev pub host_rsp_field : ℕ
+host_rsp_field = 0x6c14
+
+abbrev pub host_rip_field : ℕ
+host_rip_field = 0x6c16
+
+-- An entry that the processor refuses leaves the machine as it was but for three fields: the
+-- host's stack and instruction pointers, which the assembly layer wrote for the entry, and the
+-- error number. What CPUID says of the extended state may differ too, since the assembly layer
+-- loads the guest's XCR0 for the entry and the host's after it, and the guest's may have changed
+-- since the last exit.
+abbrev pub RefusedEntry : Machine → Machine → Type 0
+RefusedEntry old new =
+    (new ≡ record old { vmcs = new.vmcs; cpuid = new.cpuid })
+      × ((field : ℕ)
+           → not (eqb field instruction_error || eqb field host_rsp_field || eqb field host_rip_field)
+               ≡ true
+           → new.vmcs field ≡ old.vmcs field)
+
+-- VMPTRLD makes a clear VMCS current. What its fields hold is not known: VMCLEAR does not say
+-- what it leaves, so a field counts only once it is written.
+abbrev pub Loaded : Machine → Machine → Type 0
+Loaded old new = new ≡ record old { mode = ready; vmcs = new.vmcs }
+
+-- How wide a field is, by bits 13 and 14 of its encoding: 16 bits, 64, 32, or the width of an
+-- address, which is 64 here.
+abbrev pub field_bits : ℕ → ℕ
+field_bits field = cond (eqb (field / 8192 % 4) 0) 16 (cond (eqb (field / 8192 % 4) 2) 32 64)
+
+-- The access rights of one of the guest's segments, from ES to TR. The processor keeps only
+-- bits 0x1f0ff of them.
+abbrev pub rights_field : ℕ → Bool
+rights_field field = leb 0x4814 field && leb field 0x4822
+
+-- A write that the processor stores as it is: the field is named by the encoding of its full
+-- width, which is even (an odd one names the upper half of a 64-bit field), and the value fits
+-- the field and has no bit that the processor drops.
+abbrev pub Writable : ℕ → ℕ → Type 0
+Writable field value =
+    (field % 2 ≡ 0)
+      × (value < 2 ^ field_bits field)
+      × (rights_field field ≡ true → Within value 0x1f0ff)
+
+-- The fields that only the hypervisor writes, and writes once: the controls and the host's
+-- state, which are kinds 0 and 3 in bits 10 and 11 of the encoding. Five are left out. An exit
+-- writes the entry controls (0x4012), to record whether the guest was in long mode, and takes
+-- the injected event (0x4016) as delivered. The hypervisor writes that event and its error code
+-- (0x4018) to raise an exception in the guest. The assembly layer writes the host's stack
+-- pointer and instruction pointer (0x6c14, 0x6c16) at each entry.
+abbrev pub stable : ℕ → Bool
+stable field =
+    (eqb (field / 1024 % 4) 3 && not (eqb field 0x6c14) && not (eqb field 0x6c16))
+      || (eqb (field / 1024 % 4) 0 && not (eqb field 0x4012) && not (eqb field 0x4016)
+            && not (eqb field 0x4018))
+
+-- The field where the processor says why the guest came to the host. Bit 31 says that it found
+-- the guest's state invalid and did not run the guest at all.
+abbrev pub exit_reason : ℕ
+exit_reason = 0x4402
+
+-- The field with the event that the next entry delivers to the guest. Bit 31 says that there is
+-- one.
+abbrev pub entry_event : ℕ
+entry_event = 0x4016
+
+-- The field of the entry controls. Bit 9 says that the guest is in long mode.
+abbrev pub entry_controls_field : ℕ
+entry_controls_field = 0x4012
+
+-- What a VM entry and the exit that ends it leave. The guest has run, unless the exit reason
+-- says that its state was invalid: it may have changed the registers that it owns, the MSRs
+-- that it may write, and the fields of its own state. Where the bitmap of MSRs sends its writes
+-- to IA32_MISC_ENABLE to the host, as ratvisor's does (`bitmap_entry`), bit 34 of that MSR is
+-- as it was; where it sends those to IA32_APIC_BASE, as ratvisor's does too, that MSR is as it
+-- was, and with it the flag that says which processor is the bootstrap processor. The exit writes
+-- bit 9 of the entry controls, to record whether the guest was in long mode, and no other control.
+-- Unless the guest's state was invalid, no event is left to deliver. What the processors agreed
+-- is as it was.
+--
+-- The guest cannot have changed the hypervisor's pages. That its EPT has no way to them, or to
+-- any part of the hypervisor's region, is proved in `RvModel`. The rest is assumed here, with the
+-- clauses on the VMCS, the two MSRs and what the processors agreed, and the README lists it with
+-- the rest of what is trusted:
+--   * every other processor runs the hypervisor too, each from its own block of the region, and
+--     none writes another's block: the UEFI stub starts the hypervisor on every processor that
+--     the firmware knows of, and only where it has disabled none; the processors start together
+--     or not at all (`hw_agree`); and the platform adds no processor later;
+--   * the processor writes no memory for the guest but through the EPT: the MSR bitmap and the
+--     XSS-exiting bitmap keep the guest from the MSRs that would have it write physical memory
+--     (the local APIC's base, PEBS, processor trace and hardware feedback);
+--   * no device writes there: ratvisor programs no IOMMU, and a guest that drives a device
+--     that can write to memory is assumed not to point it at the hypervisor's;
+--   * system management mode, which is the firmware's, leaves them alone, and leaves
+--     IA32_APIC_BASE and bit 34 of IA32_MISC_ENABLE as they were: the guest can raise SMIs.
+abbrev pub Exited : Machine → Machine → Type 0
+Exited old new =
+    (ready ≤ new.mode)
+      × (test_bit (new.vmcs exit_reason) 31 ≡ false → new.mode ≡ running)
+      × (new.pages ≡ old.pages)
+      × (new.entries ≡ old.entries + 1)
+      × (new.page ≡ old.page)
+      × ((field : ℕ) → stable field ≡ true → new.vmcs field ≡ old.vmcs field)
+      × (test_bit (new.vmcs exit_reason) 31 ≡ false → test_bit (new.vmcs entry_event) 31 ≡ false)
+      × (bit_or (new.vmcs entry_controls_field) 0x200 ≡ bit_or (old.vmcs entry_controls_field) 0x200)
+      × (write_comes old msr_misc_enable ≡ true
+           → test_bit (new.msr msr_misc_enable) 34 ≡ test_bit (old.msr msr_misc_enable) 34)
+      × (new.agreed ≡ old.agreed)
+      × (write_comes old msr_apic_base ≡ true → new.msr msr_apic_base ≡ old.msr msr_apic_base)

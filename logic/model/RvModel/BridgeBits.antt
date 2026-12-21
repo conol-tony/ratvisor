@@ -1,0 +1,461 @@
+-- Numbers and words: the lemmas that carry a fact of `Rv`, stated in arithmetic over the native
+-- numbers, to the x86 model, which keeps a register or a VMCS field as a word `Bits 64`.
+--
+-- A value `n` of `Rv` becomes the word `n # 64` of the model. Rv's `Within`, `test_bit`,
+-- `n < 2 ^ k` and `Admits` become the model's `Bits.subsetOf`, `Bits.bit`, `x >>> k == 0 # 64`
+-- (the test of `Vmcs-fits`) and `AllowedBits-admits`. Sections 1 to 3 restate, with their
+-- proofs, lemmas that were first checked in a separate trial project.
+from Prim.Native.Nat use
+    Ordering, bit_and, bit_or, bit_xor, compare, min, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use
+    [], eqBits, eqNat, ~~~◌, ◌#◌, ◌&&&◌, ◌+++◌, ◌<<<◌, ◌==◌, ◌>>>◌, ◌^^^◌, ◌|||◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bits use
+    bit_and-bit_not-add, bit_and-eq-zero, bit_and-le_left, bit_and-two-pow-sub-one, bit_and-zero,
+    bit_and_assoc, bit_and_comm, bit_not, bit_not_of_lt, bit_or-lt-two-pow, bit_xor-lt-two-pow,
+    bit_xor_cancel_left, digit_laws, eq_of_test_bit-eq, test_bit, test_bit-bit_and,
+    two-pow-le-two-pow, two-pow-pos, zero-bit_and
+from native.Bool use eqb
+from native.Compare use is_eq
+from native.Nat use
+    div-eq_of_lt, div-le_self, div-one, min-eq_left, min-eq_right, mod-eq_of_lt, mul-le-mul_right,
+    pow-add, zero-mod
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rv.Launch use Admits, memory_type_ok, pat_ok
+use X86.Std.List
+use X86.Msr.PagingMsr
+from Rv.Machine use Within, field_bits
+from X86.Base.Address use canonicalAt
+from X86.Config.Config use CpuModel, CpuModel-canonical, CpuModel-linearBits, CpuModel-physBits
+from X86.Msr.Masks use CpuModel-aligned, everyBit, high32
+from X86.Msr.VmxSupport use AllowedBits, AllowedBits-admits, AllowedBits-ofHalves
+
+-- ---- 1. Literals: `n # w` and `Bits.toNat`
+
+-- The number of the literal `n # w` is `n` taken modulo `2 ^ w`, and `n` itself when it fits.
+pub toNat_lit : (w n : ℕ) → Bits.toNat (n # w) ≡ n % 2 ^ w
+toNat_lit w n = BitVec.toNat_ofNat w n
+
+pub toNat_lit_small : (w n : ℕ) → n < 2 ^ w → Bits.toNat (n # w) ≡ n
+toNat_lit_small w n h = BitVec.toNat_ofNat w n ∙ mod-eq_of_lt h
+
+-- Every word's number is below `2 ^ w`.
+pub toNat_lt : {w : ℕ} (x : Bits w) → Bits.toNat x < 2 ^ w
+toNat_lt x = BitVec.toNat_lt x
+
+-- A word is the literal of its number.
+pub ofNat_toNat : {w : ℕ} (x : Bits w) → Bits.toNat x # w ≡ x
+ofNat_toNat {w} x =
+    BitVec.ext _ _ (BitVec.toNat_ofNat w (Bits.toNat x) ∙ mod-eq_of_lt (BitVec.toNat_lt x))
+
+-- A word whose number is `n` is the literal `n # w`. This is how an equation on numbers, such as
+-- `Bits.toNat (Vmcs.get v field) ≡ value`, becomes one on words, which `rw` can use in a check.
+pub eq_lit : {w : ℕ} (x : Bits w) (n : ℕ) → Bits.toNat x ≡ n → x ≡ n # w
+eq_lit {w} x n h = sym (ofNat_toNat x) ∙ ap (λ k. k # w) h
+
+-- Literals below `2 ^ w` are injective.
+pub lit_inj : (w a b : ℕ) → a < 2 ^ w → b < 2 ^ w → a # w ≡ b # w → a ≡ b
+lit_inj w a b p q e = sym (toNat_lit_small w a p) ∙ ap (λ v. Bits.toNat v) e ∙ toNat_lit_small w b q
+
+-- ---- 2. The operations, as arithmetic on `Bits.toNat`
+--
+-- Each operation of the model on words, read as the operation of `native` on their numbers, so
+-- that a fact that Rv states in arithmetic answers a test that the model states on words.
+
+-- `&&&` is `bit_and`: the model's VMWRITE keeps `value &&& kept`, and its tests of reserved bits
+-- are `x &&& mask`.
+pub toNat_and :
+    {w : ℕ} (x y : Bits w) → Bits.toNat (x &&& y) ≡ bit_and (Bits.toNat x) (Bits.toNat y)
+unfolding BitVec.◌&&&◌
+toNat_and {w} x y =
+    BitVec.toNat_ofNat w _
+    ∙ mod-eq_of_lt (omega (bit_and-le_left (Bits.toNat x) (Bits.toNat y), BitVec.toNat_lt x))
+
+-- `|||` is `bit_or`.
+pub toNat_or : {w : ℕ} (x y : Bits w) → Bits.toNat (x ||| y) ≡ bit_or (Bits.toNat x) (Bits.toNat y)
+unfolding BitVec.◌|||◌
+toNat_or {w} x y =
+    BitVec.toNat_ofNat w _
+    ∙ mod-eq_of_lt (bit_or-lt-two-pow w _ _ (BitVec.toNat_lt x) (BitVec.toNat_lt y))
+
+-- `^^^` is `bit_xor`: the model's `Bits.splice`, with which VMWRITE stores, is made of it.
+pub toNat_xor :
+    {w : ℕ} (x y : Bits w) → Bits.toNat (x ^^^ y) ≡ bit_xor (Bits.toNat x) (Bits.toNat y)
+unfolding BitVec.◌^^^◌
+toNat_xor {w} x y =
+    BitVec.toNat_ofNat w _
+    ∙ mod-eq_of_lt (bit_xor-lt-two-pow w _ _ (BitVec.toNat_lt x) (BitVec.toNat_lt y))
+
+-- `~~~ x` flips the `w` bits of `x`: the model's tests of the bits outside a mask use it.
+pub toNat_not : {w : ℕ} (x : Bits w) → Bits.toNat (~~~ x) ≡ 2 ^ w - 1 - Bits.toNat x
+unfolding BitVec.~~~◌
+toNat_not {w} x = BitVec.toNat_ofNat w _ ∙ mod-eq_of_lt (omega (two-pow-pos w))
+
+-- The model caps a shift's count at the width. (After `shift_eq` of X86.Proofs.Encode.Feed.)
+pub shift_eq : (n v lo : ℕ) → v < 2 ^ n → v / 2 ^ min lo n % 2 ^ n ≡ v / 2 ^ lo
+shift_eq n v lo h =
+    let cases : (lo ≤ n) ⊎ (n < lo) = omega in
+    elim cases [
+      | inl le ↦
+          let small : v / 2 ^ lo < 2 ^ n = omega (div-le_self v (2 ^ lo)) in
+          rw (min-eq_left le, mod-eq_of_lt small)
+      | inr gt ↦
+          let le : n ≤ lo = omega in
+          let big : v < 2 ^ lo = omega (two-pow-le-two-pow n lo le) in
+          rw (min-eq_right le, div-eq_of_lt big, div-eq_of_lt h) (zero-mod _)
+    ]
+
+-- A shift right by `k` divides by `2 ^ k`: `Vmcs-fits` and the high half of a capability MSR.
+pub toNat_shr : {w : ℕ} (x : Bits w) (k : ℕ) → Bits.toNat (x >>> k) ≡ Bits.toNat x / 2 ^ k
+unfolding BitVec.◌>>>◌
+toNat_shr {w} x k = BitVec.toNat_ofNat w _ ∙ shift_eq w (Bits.toNat x) k (BitVec.toNat_lt x)
+
+-- A shift left by `k ≤ w` multiplies by `2 ^ k`, modulo `2 ^ w`.
+pub toNat_shl :
+    {w : ℕ} (x : Bits w) (k : ℕ) → k ≤ w → Bits.toNat (x <<< k) ≡ Bits.toNat x * 2 ^ k % 2 ^ w
+unfolding BitVec.◌<<<◌
+toNat_shl {w} x k le =
+    BitVec.toNat_ofNat w _ ∙ ap (λ c. Bits.toNat x * 2 ^ c % 2 ^ w) (min-eq_left le)
+
+-- A change of width to `m` keeps the number modulo `2 ^ m`.
+pub toNat_zext : {w : ℕ} (m : ℕ) (x : Bits w) → Bits.toNat (Bits.zext m x) ≡ Bits.toNat x % 2 ^ m
+unfolding Bits.zext BitVec.setWidth
+toNat_zext m x = BitVec.toNat_ofNat m _
+
+-- The bits `lo` to `lo + len - 1` of a word, `Bits.slice x lo len`, are `n / 2 ^ lo % 2 ^ len` of
+-- its number `n`: Rv's `/` and `%` against the model's slices.
+pub toNat_slice : {w : ℕ} (x : Bits w) (lo len : ℕ)
+    → Bits.toNat (Bits.slice x lo len) ≡ Bits.toNat x / 2 ^ lo % 2 ^ len
+unfolding Bits.slice
+toNat_slice x lo len = toNat_zext len (x >>> lo) ∙ ap (λ v. v % 2 ^ len) (toNat_shr x lo)
+
+-- The model's `Bits.field x lo len` is `n / 2 ^ lo % 2 ^ len` of the number `n` of `x`.
+pub field_eq :
+    {w : ℕ} (x : Bits w) (lo len : ℕ) → Bits.field x lo len ≡ Bits.toNat x / 2 ^ lo % 2 ^ len
+unfolding Bits.field
+field_eq = toNat_slice
+
+-- Concatenation puts `x` above the `m` bits of `y`.
+pub toNat_append :
+    {n m : ℕ} (x : Bits n) (y : Bits m) → Bits.toNat (x +++ y) ≡ Bits.toNat x * 2 ^ m + Bits.toNat y
+unfolding BitVec.append
+toNat_append {n} {m} x y =
+    let hx : suc (Bits.toNat x) ≤ 2 ^ n = BitVec.toNat_lt x in
+    BitVec.toNat_ofNat (n + m) _
+    ∙ mod-eq_of_lt (omega (mul-le-mul_right (2 ^ m) hx, BitVec.toNat_lt y, pow-add 2 n m))
+
+-- Addition of words is addition modulo `2 ^ w`.
+pub toNat_add :
+    {w : ℕ} (x y : Bits w) → Bits.toNat (BitVec.add x y) ≡ (Bits.toNat x + Bits.toNat y) % 2 ^ w
+unfolding BitVec.add
+toNat_add {w} x y = BitVec.toNat_ofNat w _
+
+-- ---- 3. One bit: the model's `Bits.bit` is `native.Bits`' `test_bit`
+
+-- The model's test for equality of numbers and `native.Bool`'s are two readings of one comparison.
+same_test : (o : Ordering) → Nat.isEq o ≡ is_eq o
+same_test Ordering.lt = refl
+same_test Ordering.eq = refl
+same_test Ordering.gt = refl
+
+-- So the model's `==` on numbers is `native.Bool`'s `eqb`: a test of the model written with `==`
+-- and a fact of Rv written with `eqb` speak of the same thing.
+pub beq_eq_eqb : (a b : ℕ) → (a == b) ≡ eqb a b
+beq_eq_eqb a b = same_test (compare a b)
+
+-- The model's `Bits.bit x i` is `test_bit` of the number of `x`: Rv's facts about the bits of a
+-- value become the model's tests of the bits of the word.
+pub bit_eq : {w : ℕ} (x : Bits w) (i : ℕ) → Bits.bit x i ≡ test_bit (Bits.toNat x) i
+unfolding Bits.bit BitVec.getLsbD test_bit
+bit_eq x i = ap (λ v. v % 2 == 1) (toNat_shr x i) ∙ beq_eq_eqb (Bits.toNat x / 2 ^ i % 2) 1
+
+-- ---- 4. At a literal `n # 64`
+--
+-- The same at a literal below `2 ^ 64`, where the word's number is the literal's: a slice, a bit,
+-- and `&&&` and `|||` of two literals.
+pub field_lit : (n lo len : ℕ) → n < 2 ^ 64 → Bits.field (n # 64) lo len ≡ n / 2 ^ lo % 2 ^ len
+field_lit n lo len h =
+    field_eq (n # 64) lo len ∙ ap (λ v. v / 2 ^ lo % 2 ^ len) (toNat_lit_small 64 n h)
+
+pub bit_lit : (n i : ℕ) → n < 2 ^ 64 → Bits.bit (n # 64) i ≡ test_bit n i
+bit_lit n i h = bit_eq (n # 64) i ∙ ap (λ v. test_bit v i) (toNat_lit_small 64 n h)
+
+pub and_lit : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → (a # 64) &&& (b # 64) ≡ bit_and a b # 64
+and_lit a b p q = BitVec.ext _ _ (
+    toNat_and (a # 64) (b # 64)
+    ∙ rw (toNat_lit_small 64 a p, toNat_lit_small 64 b q)
+        (sym (toNat_lit_small 64 (bit_and a b) (omega (bit_and-le_left a b)))))
+
+pub or_lit : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → (a # 64) ||| (b # 64) ≡ bit_or a b # 64
+or_lit a b p q = BitVec.ext _ _ (
+    toNat_or (a # 64) (b # 64)
+    ∙ rw (toNat_lit_small 64 a p, toNat_lit_small 64 b q)
+        (sym (toNat_lit_small 64 (bit_or a b) (bit_or-lt-two-pow 64 a b p q))))
+
+-- ---- 5. Tests on words
+
+-- A word whose number is 0 passes the model's test `x == 0 # w`.
+pub beq_zero : {w : ℕ} (x : Bits w) → Bits.toNat x ≡ 0 → (x == 0 # w) ≡ true
+beq_zero {w} x h = rw (h, toNat_lit w 0, zero-mod (2 ^ w)) refl
+
+-- ---- 6. Constant words of the model
+
+-- The model's `everyBit`, the mask of all 64 bits, is `2 ^ 64 - 1`; `high32`, the high half, is
+-- `2 ^ 64 - 2 ^ 32`, and its complement `2 ^ 32 - 1`. The model reads the two halves of a
+-- capability MSR of VMX with them (`AllowedBits-ofHalves`).
+pub everyBit_toNat : Bits.toNat everyBit ≡ 2 ^ 64 - 1
+unfolding everyBit Bits.allOnes BitVec.allOnes
+everyBit_toNat = toNat_lit_small 64 (2 ^ 64 - 1) (omega (two-pow-pos 64))
+
+pub high32_toNat : Bits.toNat high32 ≡ 2 ^ 64 - 2 ^ 32
+unfolding high32
+high32_toNat = toNat_shl everyBit 32 omega ∙ rw everyBit_toNat refl
+
+pub not_high32_toNat : Bits.toNat (~~~ high32) ≡ 2 ^ 32 - 1
+not_high32_toNat = toNat_not high32 ∙ rw high32_toNat refl
+
+-- ---- 7. Rv's tests, as the model's
+--
+-- Each lemma takes words `x` of the model with `Bits.toNat x ≡ n`, where `n` is the number of Rv.
+-- `Bridge.Reflects` and `Bridge.Holds` give equations of this form for the fields of the VMCS.
+
+-- Rv's `Within a b` says that the low 64 bits of `a` are among the bits of `b`. Of words whose
+-- numbers are `a` and `b`, it is the model's `Bits.subsetOf`.
+pub subset_of_within : (x y : Bits 64) (a b : ℕ)
+    → Bits.toNat x ≡ a → Bits.toNat y ≡ b → Within a b → Bits.subsetOf x y ≡ true
+unfolding Bits.subsetOf
+subset_of_within x y a b hx hy w =
+    beq_zero (x &&& ~~~ y) (toNat_and x (~~~ y) ∙ rw (toNat_not y, hx, hy) w)
+
+-- The model's test of a value against the bits that must be on (`required`) and those that may
+-- be (`allowed`), `AllowedBits-admits`, passes for any mask `checked` when the value has all the
+-- required bits and no bit that is not allowed, as Rv's two `Within` say. This serves the VMX
+-- controls and the fixed bits of CR0 and CR4.
+pub admits_of_within : (s : AllowedBits) (checked v : Bits 64) (required allowed value : ℕ)
+    → Bits.toNat s.required ≡ required → Bits.toNat s.allowed ≡ allowed → Bits.toNat v ≡ value
+    → Within required value → Within value allowed → AllowedBits-admits s checked v ≡ true
+unfolding AllowedBits-admits
+admits_of_within s checked v required allowed value hr ha hv w1 w2 =
+    let low : Bits.toNat (s.required &&& ~~~ v) ≡ 0 =
+      toNat_and s.required (~~~ v) ∙ rw (toNat_not v, hr, hv) w1 in
+    let high : Bits.toNat (v &&& ~~~ s.allowed) ≡ 0 =
+      toNat_and v (~~~ s.allowed) ∙ rw (toNat_not s.allowed, hv, ha) w2 in
+    beq_zero _ (
+      toNat_and ((s.required &&& ~~~ v) ||| (v &&& ~~~ s.allowed)) checked
+      ∙ rw (toNat_or (s.required &&& ~~~ v) (v &&& ~~~ s.allowed), low, high)
+          (zero-bit_and (Bits.toNat checked)))
+
+-- A capability MSR of VMX, read as the model reads it: its low half the bits that must be on,
+-- its high half those that may be.
+pub required_toNat :
+    (x : Bits 64) → Bits.toNat (AllowedBits-ofHalves x).required ≡ Bits.toNat x % 2 ^ 32
+unfolding AllowedBits-ofHalves
+required_toNat x =
+    toNat_and x (~~~ high32) ∙ rw not_high32_toNat (bit_and-two-pow-sub-one 32 (Bits.toNat x))
+
+pub allowed_toNat :
+    (x : Bits 64) → Bits.toNat (AllowedBits-ofHalves x).allowed ≡ Bits.toNat x / 2 ^ 32
+unfolding AllowedBits-ofHalves
+allowed_toNat x = toNat_shr x 32
+
+-- Rv's `Admits capability value` is the model's `AllowedBits-admits` of the capability read in
+-- halves, for any mask `checked`: the model's `Vmcs-settingsAllowed` asks it with `everyBit`.
+pub admits_of_Admits : (x checked y : Bits 64) (capability value : ℕ)
+    → Bits.toNat x ≡ capability → Bits.toNat y ≡ value → Admits capability value
+    → AllowedBits-admits (AllowedBits-ofHalves x) checked y ≡ true
+admits_of_Admits x checked y capability value hx hy a =
+    admits_of_within (AllowedBits-ofHalves x) checked y (capability % 2 ^ 32)
+      (capability / 2 ^ 32) value (required_toNat x ∙ ap (λ n. n % 2 ^ 32) hx)
+      (allowed_toNat x ∙ ap (λ n. n / 2 ^ 32) hx) hy a.0 a.1
+
+-- A word whose number is below `2 ^ k` passes the model's test that its bits from `k` up are
+-- clear: the test of `Vmcs-fits`.
+pub fits_of_lt :
+    (x : Bits 64) (n k : ℕ) → Bits.toNat x ≡ n → n < 2 ^ k → (x >>> k == 0 # 64) ≡ true
+fits_of_lt x n k hx lt =
+    beq_zero (x >>> k) (toNat_shr x k ∙ ap (λ a. a / 2 ^ k) hx ∙ div-eq_of_lt lt)
+
+-- An address below `2 ^ 47` is canonical for linear addresses of 48 bits or more.
+pub canonical_at_of_lt : (w : ℕ) (x : Bits 64) (n : ℕ)
+    → Bits.toNat x ≡ n → n < 2 ^ 47 → 48 ≤ w → canonicalAt w x ≡ true
+canonical_at_of_lt w x n hx lt le =
+    let big : n < 2 ^ (w - 1) = omega (two-pow-le-two-pow 47 (w - 1) omega) in
+    rw (fits_of_lt x n (w - 1) hx big) refl
+
+-- The model's processor has linear addresses of 48 bits, or of 57 with five-level paging.
+pub linear_bits_ge : (c : CpuModel) → 48 ≤ CpuModel-linearBits c
+unfolding CpuModel-linearBits
+linear_bits_ge c = grind_qf
+
+-- So an address below `2 ^ 47` is canonical on every processor of the model, whatever its
+-- paging: Rv's bounds `< 2 ^ 47` need nothing of the processor.
+pub canonical_of_lt : (c : CpuModel) (x : Bits 64) (n : ℕ)
+    → Bits.toNat x ≡ n → n < 2 ^ 47 → CpuModel-canonical c x ≡ true
+unfolding CpuModel-canonical
+canonical_of_lt c x n hx lt =
+    canonical_at_of_lt (CpuModel-linearBits c) x n hx lt (linear_bits_ge c)
+
+-- A physical address with its low `zeros` bits clear and below `2 ^ CpuModel-physBits c` passes
+-- the model's `CpuModel-aligned`.
+pub aligned_of : (c : CpuModel) (zeros : ℕ) (x : Bits 64) (n : ℕ)
+    → Bits.toNat x ≡ n → n % 2 ^ zeros ≡ 0 → n < 2 ^ CpuModel-physBits c
+    → CpuModel-aligned c zeros x ≡ true
+unfolding CpuModel-aligned
+aligned_of c zeros x n hx al lt =
+    let low : Bits.field x 0 zeros ≡ 0 = field_eq x 0 zeros ∙ rw (hx, div-one n) al in
+    rw (low, fits_of_lt x n (CpuModel-physBits c) hx lt) refl
+
+-- Writing a whole 64-bit word at bit 0 replaces the word: the model's VMWRITE of a 64-bit
+-- operand to a field (`Bits.splice (Vmcs.get v field) 0 value`) stores the operand.
+pub splice_zero : (x y : Bits 64) → Bits.splice x 0 y ≡ y
+unfolding Bits.splice
+splice_zero x y =
+    let hx = toNat_lt x in
+    let a1 : Bits.toNat (Bits.slice x 0 64) ≡ Bits.toNat x = toNat_slice x 0 64 ∙ omega in
+    let z = Bits.slice x 0 64 ^^^ y in
+    let a2 : Bits.toNat z ≡ bit_xor (Bits.toNat x) (Bits.toNat y) =
+      toNat_xor (Bits.slice x 0 64) y ∙ ap (λ a. bit_xor a (Bits.toNat y)) a1 in
+    let hz = toNat_lt z in
+    let a3 : Bits.toNat (Bits.zext 64 z) ≡ bit_xor (Bits.toNat x) (Bits.toNat y) =
+      toNat_zext 64 z ∙ mod-eq_of_lt hz ∙ a2 in
+    let hz3 = toNat_lt (Bits.zext 64 z) in
+    let a4 : Bits.toNat (Bits.zext 64 z <<< 0) ≡ bit_xor (Bits.toNat x) (Bits.toNat y) =
+      toNat_shl (Bits.zext 64 z) 0 omega ∙ omega in
+    BitVec.ext _ _ (
+      toNat_xor x (Bits.zext 64 z <<< 0) ∙ ap (λ a. bit_xor (Bits.toNat x) a) a4
+      ∙ bit_xor_cancel_left (Bits.toNat x) (Bits.toNat y))
+
+-- ---- 8. Bits that a mask keeps
+
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- Where `Within a b` and both fit in 64 bits, `b` has every bit of `a`: `a &&& b` is `a`.
+pub within_and : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Within a b → bit_and a b ≡ a
+within_and a b ha hb w =
+    let w' : bit_and a (bit_not 64 b) ≡ 0 = ap (bit_and a) (bit_not_of_lt 64 b hb) ∙ w in
+    omega (bit_and-bit_not-add 64 a b, w', bit_and-le_left a b)
+
+-- So a bit that `b` lacks is clear in `a`.
+pub test_bit_of_within : (a b i : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Within a b
+    → test_bit b i ≡ false → test_bit a i ≡ false
+test_bit_of_within a b i ha hb w hbit =
+    ap (λ n. test_bit n i) (sym (within_and a b ha hb w)) ∙ test_bit-bit_and a b i
+    ∙ rw hbit (grind_qf)
+
+-- `Within` is transitive: the bits of `a` are among those of `b`, and those of `b` among those
+-- of `c`.
+pub within_trans : (a b c : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64
+    → Within a b → Within b c → bit_and a c ≡ a
+within_trans a b c ha hb hc w1 w2 =
+    ap (λ n. bit_and n c) (sym (within_and a b ha hb w1)) ∙ bit_and_assoc a b c
+    ∙ ap (bit_and a) (within_and b c hb hc w2) ∙ within_and a b ha hb w1
+
+-- `Within a b` follows from `a &&& b = a`, whatever the size of the numbers.
+pub within_of_and : (a b : ℕ) → bit_and a b ≡ a → Within a b
+within_of_and a b e =
+    let cases : (b < 2 ^ 64) ⊎ (2 ^ 64 ≤ b) = omega in
+    elim cases [
+      | inl lt ↦
+          let disjoint : bit_and b (bit_not 64 b) ≡ 0 =
+            eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+          rw (sym (bit_not_of_lt 64 b lt))
+            (ap (λ x. bit_and x (bit_not 64 b)) (sym e) ∙ bit_and_assoc a b (bit_not 64 b)
+             ∙ ap (bit_and a) disjoint ∙ bit_and-zero a)
+      | inr ge ↦
+          let none : 2 ^ 64 - 1 - b ≡ 0 = omega in
+          rw none (bit_and-zero a)
+    ]
+
+-- The bits of `b` are among those of `a ||| b`, and of `(a ||| b) ||| c`: so Rv's CR0 and CR4
+-- for the guest, made by setting the fixed bits, have them.
+pub within_or_right : (a b : ℕ) → Within b (bit_or a b)
+within_or_right a b =
+    within_of_and b (bit_or a b) (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf)
+
+pub within_or_mid : (a b c : ℕ) → Within b (bit_or (bit_or a b) c)
+within_or_mid a b c =
+    within_of_and b (bit_or (bit_or a b) c) (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf)
+
+-- A number below `2 ^ w` has no bit outside `2 ^ w - 1`, for the three widths of VMCS fields,
+-- and so for each field of the width that Rv's `field_bits` gives it.
+pub within_low16 : (value : ℕ) → value < 2 ^ 16 → Within value (2 ^ 16 - 1)
+within_low16 value lt =
+    bit_and_comm value _ ∙ bit_and-eq-zero 16 (2 ^ 64 - 1 - (2 ^ 16 - 1)) value refl lt
+
+pub within_low32 : (value : ℕ) → value < 2 ^ 32 → Within value (2 ^ 32 - 1)
+within_low32 value lt =
+    bit_and_comm value _ ∙ bit_and-eq-zero 32 (2 ^ 64 - 1 - (2 ^ 32 - 1)) value refl lt
+
+pub within_low64 : (value : ℕ) → Within value (2 ^ 64 - 1)
+within_low64 value = bit_and_comm value 0 ∙ zero-bit_and value
+
+pub within_bits : (field value : ℕ)
+    → value < 2 ^ field_bits field → Within value (2 ^ field_bits field - 1)
+within_bits field value lt =
+    let k = field / 8192 % 4 in
+    by_bool (eqb k 0)
+      (λ yes.
+        let e : 2 ^ field_bits field ≡ 2 ^ 16 =
+          ap (λ b. 2 ^ cond b 16 (cond (eqb k 2) 32 64)) yes in
+        rw e (within_low16 value (omega (lt, e))))
+      (λ no. by_bool (eqb k 2)
+        (λ yes.
+          let e : 2 ^ field_bits field ≡ 2 ^ 32 =
+            ap (λ b. 2 ^ cond b 16 (cond (eqb k 2) 32 64)) no
+            ∙ ap (λ b. 2 ^ cond b 32 64) yes in
+          rw e (within_low32 value (omega (lt, e))))
+        (λ no2.
+          let e : 2 ^ field_bits field ≡ 2 ^ 64 =
+            ap (λ b. 2 ^ cond b 16 (cond (eqb k 2) 32 64)) no
+            ∙ ap (λ b. 2 ^ cond b 32 64) no2 in
+          rw e (within_low64 value)))
+
+-- ---- 9. IA32_PAT
+
+-- Byte `i` of a word whose number is `n`, as the model's `Bits.toBytes` takes it.
+pub byte_toNat : (x : Bits 64) (n i : ℕ)
+    → Bits.toNat x ≡ n → Bits.toNat (Bits.lane x 8 i) ≡ n / 2 ^ (8 * i) % 2 ^ 8
+unfolding Bits.lane
+byte_toNat x n i hx = toNat_slice x (8 * i) 8 ∙ ap (λ a. a / 2 ^ (8 * i) % 2 ^ 8) hx
+
+-- One byte: Rv's test of a memory type is the model's.
+pat_byte : (b : Bits 8) (t : ℕ) → Bits.toNat b ≡ t → memory_type_ok t ≡ true
+    → List.contains [ 0 # 8, 1 # 8, 4 # 8, 5 # 8, 6 # 8, 7 # 8 ] b ≡ true
+pat_byte b t hb ok =
+    grind_qf (hb, ok, toNat_lit 8 0, toNat_lit 8 1, toNat_lit 8 4, toNat_lit 8 5, toNat_lit 8 6,
+      toNat_lit 8 7)
+
+-- Rv's `pat_ok` is the model's `PagingMsr.validPat`: each byte of the value names one of the
+-- memory types 0, 1, 4, 5, 6 and 7. The model's entry asks it of the guest's PAT and of the
+-- host's (`VmcsRegister-admit`).
+pub valid_pat_of : (x : Bits 64) (pat : ℕ)
+    → Bits.toNat x ≡ pat → pat_ok pat ≡ true → PagingMsr.validPat x ≡ true
+unfolding PagingMsr.validPat Bits.toBytes
+valid_pat_of x pat hx ok =
+    let m0 : memory_type_ok (pat % 256) ≡ true = grind_qf ok in
+    let m1 : memory_type_ok (pat / 2 ^ 8 % 256) ≡ true = grind_qf ok in
+    let m2 : memory_type_ok (pat / 2 ^ 16 % 256) ≡ true = grind_qf ok in
+    let m3 : memory_type_ok (pat / 2 ^ 24 % 256) ≡ true = grind_qf ok in
+    let m4 : memory_type_ok (pat / 2 ^ 32 % 256) ≡ true = grind_qf ok in
+    let m5 : memory_type_ok (pat / 2 ^ 40 % 256) ≡ true = grind_qf ok in
+    let m6 : memory_type_ok (pat / 2 ^ 48 % 256) ≡ true = grind_qf ok in
+    let m7 : memory_type_ok (pat / 2 ^ 56 % 256) ≡ true = grind_qf ok in
+    let e0 : Bits.toNat (Bits.lane x 8 0) ≡ pat % 256 =
+      byte_toNat x pat 0 hx ∙ ap (λ a. a % 2 ^ 8) (div-one pat) in
+    let b0 = pat_byte (Bits.lane x 8 0) (pat % 256) e0 m0 in
+    let b1 = pat_byte (Bits.lane x 8 1) (pat / 2 ^ 8 % 256) (byte_toNat x pat 1 hx) m1 in
+    let b2 = pat_byte (Bits.lane x 8 2) (pat / 2 ^ 16 % 256) (byte_toNat x pat 2 hx) m2 in
+    let b3 = pat_byte (Bits.lane x 8 3) (pat / 2 ^ 24 % 256) (byte_toNat x pat 3 hx) m3 in
+    let b4 = pat_byte (Bits.lane x 8 4) (pat / 2 ^ 32 % 256) (byte_toNat x pat 4 hx) m4 in
+    let b5 = pat_byte (Bits.lane x 8 5) (pat / 2 ^ 40 % 256) (byte_toNat x pat 5 hx) m5 in
+    let b6 = pat_byte (Bits.lane x 8 6) (pat / 2 ^ 48 % 256) (byte_toNat x pat 6 hx) m6 in
+    let b7 = pat_byte (Bits.lane x 8 7) (pat / 2 ^ 56 % 256) (byte_toNat x pat 7 hx) m7 in
+    grind_qf (b0, b1, b2, b3, b4, b5, b6, b7)

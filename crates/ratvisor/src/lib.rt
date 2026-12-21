@@ -1,0 +1,208 @@
+//! ratvisor: a minimal hypervisor for one guest, on every logical processor of the machine.
+//!
+//! A UEFI application loads this image and enters `rv_main` through the assembly layer on each
+//! processor, where the assembly layer has recorded the state of the running firmware. `rv_main`
+//! turns VMX on, describes that state to the processor as a guest's, and once every processor is
+//! ready, enters it: from then on the firmware, and the operating system that it boots, run as the
+//! guest. The guest keeps the whole machine but VMX itself, which CPUID no longer offers, the few
+//! MSRs with which it could have the processor write to memory for it, and the hypervisor's own
+//! memory, which its EPT leaves out. What else has to hold for the guest to stay out of that
+//! memory is in `Exited`, in `Rv.Machine`.
+//!
+//! What is proved of this code is in its contracts: no VMX instruction is used but where its
+//! `requires` holds, and the guest is entered only from a state that `Launchable` or `Resumable`
+//! describes, and first only once the processors have agreed to start. `logic/model` says what
+//! those mean in the x86 model.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_exit::{handle_exit, xcr0_fits};
+use rv_hw::{
+    BAD_FIRMWARE, BAD_LAYOUT, ENTRY_FAILED, EXIT_QUALIFICATION, EXIT_REASON, INSTRUCTION_ERROR,
+    LAUNCH_REFUSED, LAUNCH_REFUSED_LATE, NO_HALT_STATE, NO_WAIT_FOR_SIPI, OTHERS_REFUSED, RESUME_REFUSED,
+    VMCS_FAILED, VMWRITE_FAILED,
+};
+use rv_hw::{IA32_APIC_BASE, IA32_VMX_MISC, NONE_START, TOGETHER};
+use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_rdmsr, hw_vmenter, hw_vmread};
+use rv_serial::{put_text, say};
+use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
+use rv_tables::{layout_fits, store_tables};
+
+/// Runs the guest. It returns only when the guest cannot go on, with the reason. Below 0x100
+/// the processor refused the first entry and no guest has run, and if no guest has been entered
+/// the reason is below 0x100. VMX is still on, with the VMCS current. `bsp` says whether this is
+/// the bootstrap processor, as IA32_APIC_BASE does.
+fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool) -> u64
+    requires {
+        specs.Launchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
+            (specs.launch_of launch.now)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+          × (specs.together ≤ hw.old.agreed)
+          × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+    }
+    ensures refused {
+        result < 256
+          → (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.entries ≡ hw.old.entries)
+    }
+    ensures stopped { 0 < result }
+    ensures on { specs.ready ≤ hw.new.mode }
+    ensures first { hw.new.entries ≡ hw.old.entries → result < 256 }
+    ensures agreed { hw.new.agreed ≡ hw.old.agreed }
+{
+    let mut launched: u64 = 0;
+    loop {
+        if hw_vmenter(hw, regs, launched, config, layout, launch) != 0 {
+            let mut error = 0u64;
+            if hw_vmread(hw, INSTRUCTION_ERROR, &mut error) == 0 {
+                say(hw, b"the processor refused to enter the guest, error", error);
+            }
+            return if launched == 0 { LAUNCH_REFUSED } else { RESUME_REFUSED };
+        }
+        let mut reason = 0u64;
+        if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 {
+            return VMCS_FAILED;
+        }
+        if bit(reason, 31) {
+            say(hw, b"the processor found the guest's state invalid, exit", reason);
+            let mut qualification = 0u64;
+            if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) == 0 {
+                say(hw, b"with the qualification", qualification);
+            }
+            return ENTRY_FAILED;
+        }
+        launched = 1;
+        let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp);
+        if stop != 0 {
+            return stop;
+        }
+    }
+}
+
+/// Says why the hypervisor does not start on this processor, and on a processor other than the
+/// bootstrap processor, which one this is, by its APIC ID.
+fn report(hw: &mut Hw, code: u64, bsp: bool) -> u64
+    ensures { (result ≡ code) × (hw.new ≡ hw.old) }
+{
+    if !bsp {
+        let mut id = [0u32; 4];
+        hw_cpuid(hw, 1, 0, &mut id);
+        say(hw, b"on the processor with APIC ID", (id[1] / 0x100_0000) as u64);
+    }
+    say(hw, b"not starting, reason", code);
+    code
+}
+
+/// Says that this processor is not ready, so that no processor starts (`hw_agree`), and why.
+fn refuse(hw: &mut Hw, code: u64, bsp: bool) -> u64
+    requires { hw.old.agreed ≡ specs.unasked }
+    ensures { (result ≡ code) × (hw.new ≡ specs.with_agreed hw.old specs.none_start) }
+{
+    let _ = hw_agree(hw, 0);
+    report(hw, code, bsp)
+}
+
+/// Starts the hypervisor and runs the guest. It returns only when there is no guest to run: below
+/// 0x100 none has run and VMX is off, and the assembly layer gives the firmware back its CR0, CR4
+/// and vector state (the MSR with which it allows VMX may now be locked); from 0x100 on the
+/// machine has to stop. Wherever VMX is off at the end, the result is below 0x100, so that the
+/// firmware goes on.
+///
+/// Every processor asks the others once whether to start (`hw_agree`), and enters its guest only
+/// if all of them are ready, or if it is the only one. Once they have agreed to start together,
+/// none comes back below 0x100: the others' guests run, and a processor that went back to the
+/// firmware outside VMX could write the hypervisor's memory.
+///
+/// The assembly layer calls this once on each processor, with VMX off, and with the layout of
+/// the processor's own pages.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &mut GuestRegs) -> u64
+    requires {
+        (hw.old.mode ≡ specs.off) × (layout.now.pages ≡ hw.old.pages) × (hw.old.agreed ≡ specs.unasked)
+    }
+    ensures { result < 256 → (hw.new.mode ≡ specs.off) × (hw.new.entries ≡ hw.old.entries) }
+    ensures off { hw.new.mode ≡ specs.off → result < 256 }
+    ensures asked { hw.new.agreed ≢ specs.unasked }
+    ensures together { hw.new.agreed ≡ specs.together → 256 ≤ result }
+{
+    // Bit 8 of IA32_APIC_BASE says that this is the bootstrap processor, which alone says what
+    // the hypervisor does while all goes well.
+    let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    if bsp {
+        put_text(hw, b"ratvisor: starting\r\n");
+    }
+    if !layout_fits(layout) {
+        return refuse(hw, BAD_LAYOUT, bsp);
+    }
+    let mut config = Config {
+        revision: 0,
+        secondary: 0,
+        host_cr0: 0,
+        host_cr4: 0,
+        guest_cr0: 0,
+        guest_cr4: 0,
+        efer: 0,
+        pat: 0,
+        debugctl: 0,
+        sysenter_cs: 0,
+        sysenter_esp: 0,
+        sysenter_eip: 0,
+        fs_base: 0,
+        gs_base: 0,
+        dr7: 0,
+        xcr0_may: 0,
+        physical_bits: 0,
+        linear_bits: 0,
+    };
+    let status = probe(hw, launch, &mut config);
+    if status != 0 {
+        return refuse(hw, status, bsp);
+    }
+    // A processor other than the bootstrap processor waits for a SIPI after the INIT with which
+    // the guest starts it, or after a HLT with interrupts off; every other HLT halts the
+    // processor (`exit_init` and `exit_hlt` in rv_exit). Those are activity states 3 and 1.
+    let misc = hw_rdmsr(hw, IA32_VMX_MISC);
+    if !bsp && !bit(misc, 8) {
+        return refuse(hw, NO_WAIT_FOR_SIPI, bsp);
+    }
+    if !bit(misc, 6) {
+        return refuse(hw, NO_HALT_STATE, bsp);
+    }
+    // The assembly layer loads the guest's XCR0 before each entry.
+    if !xcr0_fits(regs.xcr0, config.xcr0_may) {
+        return refuse(hw, BAD_FIRMWARE, bsp);
+    }
+    if bsp {
+        say(hw, b"secondary controls", config.secondary);
+    }
+
+    let status = enter_vmx(hw, &config, layout);
+    if status != 0 {
+        return refuse(hw, status, bsp);
+    }
+    store_tables(hw, layout, &config);
+    if !fill_vmcs(hw, &config, layout, launch) {
+        let status = leave_vmx(hw, layout, VMWRITE_FAILED);
+        return refuse(hw, status, bsp);
+    }
+
+    let answer = hw_agree(hw, 1);
+    if answer == NONE_START {
+        return leave_vmx(hw, layout, OTHERS_REFUSED);
+    }
+    if bsp {
+        put_text(hw, b"ratvisor: entering the guest\r\n");
+    }
+    // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.
+    let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    let stop = run(hw, regs, &config, layout, launch, bsp);
+    if stop < 0x100 {
+        if answer == TOGETHER {
+            // The others' guests run: this processor stays in VMX, and stops.
+            say(hw, b"the processor refused to start with the others, reason", stop);
+            return LAUNCH_REFUSED_LATE;
+        }
+        let status = leave_vmx(hw, layout, stop);
+        return report(hw, status, bsp);
+    }
+    stop
+}

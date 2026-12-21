@@ -1,0 +1,1149 @@
+# ratvisor
+
+A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
+starts it, and it runs on every processor with no operating system under it.
+
+- **Proved code.** Its Rattle code (six crates, about 2,300 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 23 primitives written in
+  assembly. The assembly layer (about 1,600 lines with the UEFI stub) is trusted, and no step
+  checks the linked binary against the proofs.
+- **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
+  model in the Rattle repository, under stated hypotheses. The proofs cover:
+  - that the first VM entry passes the model's entry checks;
+  - that later entries pass its checks of the controls and the host's state;
+  - what the EPT maps, what an exit leaves in the VMCS, and which MSR accesses exit.
+
+  "What is not proved" lists the gaps.
+- **Runs.** It boots the Ubuntu 24.04 cloud image as its guest under QEMU/KVM (nested VMX), on
+  1 to 12 virtual processors, and on 2, 3 and 4 NUMA nodes (the 3 with a node that has no
+  memory). It runs under the guest on every
+  processor. The guest brings up every processor, and it sees its NUMA nodes as it does without
+  ratvisor. No run on physical hardware is recorded here; `tools/usb-image.sh` makes a USB stick
+  to try one (see "On a real machine").
+
+## What it does
+
+`ratvisor.efi` is a UEFI application. Started from the firmware's boot manager, it:
+
+1. asks the firmware how many logical processors there are (`EFI_MP_SERVICES`). If the firmware
+   cannot say, has disabled one, or knows of more than 512, it boots on without the hypervisor;
+2. reserves memory at physical address 0x10000000 that no operating system may use: 2 MiB for
+   the hypervisor's image, and 128 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
+   up to 16 processors. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
+   refuses that memory, it boots on without the hypervisor;
+3. enters the hypervisor on every processor at once. The firmware starts it on the others
+   (`StartupAllAPs`, without waiting for them), and the stub enters it on its own. On each
+   processor, in that processor's 128 KiB:
+   - the assembly layer refuses a processor without XSAVE, AVX, AVX2, BMI1 and BMI2, which the
+     Rattle code uses, or with more than 16 KiB of XSAVE state. Otherwise it records the
+     firmware's state on that processor and calls the Rattle function `rv_main` (`boot/hv.S`);
+   - `rv_main` (`crates/ratvisor`) checks the processor and the firmware's state on it (VMX, the
+     capability MSRs, the control bits it needs, CR0/CR4/EFER/PAT, the segments, the descriptor
+     tables, and the activity states it uses: HLT, and wait-for-SIPI on a processor other than
+     the bootstrap processor). If the firmware left IA32_FEATURE_CONTROL unlocked, it first
+     locks it, with VMX allowed outside SMX;
+   - it turns VMX on and builds that processor's EPT, MSR bitmap and VMCS;
+   - it says whether it is ready, and waits for the answer (`hw_agree`). The processors start
+     together or not at all: the bootstrap processor decides once every processor has come, as
+     soon as one is not ready, or after 10^10 time-stamp-counter ticks (8.4 s on the test
+     machine, whose counter runs at 1.19 GHz);
+   - it enters the running firmware as its guest.
+
+The firmware then boots the next boot option, Ubuntu, which runs under the hypervisor on every
+processor until it powers off.
+
+If a check fails on any processor, every processor returns to the firmware, which goes on
+without a hypervisor. The same happens if a processor refuses VMXON, the VMCLEAR right after it,
+VMPTRLD or a VMWRITE, provided VMX can be turned off again. Three failures stop the machine
+instead:
+- VMCLEAR or VMXOFF is refused on the way out (code 0x105);
+- the processor finds the guest's state invalid at the first entry (code 0x100);
+- with more than one processor, one refuses its first VMLAUNCH after they agreed to start
+  (code 0x108). The others may already run their guests, and the firmware must not go on with a
+  processor outside the hypervisor. With one processor, such a refusal returns to the firmware.
+
+A machine that stops stops on every processor that is still in the hypervisor. The first processor
+to stop says why, with its APIC ID. Where the processors agreed to start together, it sends INIT
+to the others (`stop_machine` in `boot/hv.S`), and each of them stops at its INIT exit (code
+0x109). A processor that waits for a SIPI takes no INIT exit: it stays waiting, and stops at the
+exit of a SIPI that comes later. Where the processors did not agree to start, the first processor
+sends no INIT, which would start a processor in the firmware again: the others stop on their way
+back to the firmware, unless they are back there already.
+
+Two changes outlast a refusal. IA32_FEATURE_CONTROL stays locked on each processor where
+ratvisor locked it, with its other bits as the firmware left them, so the OS cannot then turn on
+what the firmware left off (SGX or LMCE, say). And the hypervisor's memory stays reserved.
+
+Each processor's EPT maps every guest-physical address below 512 GiB (or below the processor's
+physical-address limit, if that is lower) to itself. The hypervisor's memory is the exception,
+all of it, every processor's 128 KiB included: the guest cannot reach it through the EPT, though
+its devices can, by DMA (see "Limits"). The guest keeps its devices, interrupts and memory. The
+exits ratvisor handles:
+
+| Exit | What ratvisor does |
+|---|---|
+| CPUID | **Hidden:** VMX, SMX, x2APIC, SGX and its launch control, PCONFIG, FRED, debug store, processor trace (and its IA32_XSS bit), hardware feedback and thread director. **Hidden where their controls are off:** INVPCID, WAITPKG (TPAUSE, UMWAIT), RDPID, RDTSCP and XSAVES. **Empty:** leaves 0x12, 0x14 and 0x40000001 to 0x4FFFFFFF. **Shown:** the hypervisor bit and leaf 0x40000000 ("ratvisor/x86"). |
+| XSETBV | XCR0 loaded, at CPL 0 and with a value the processor supports; otherwise #GP |
+| INVD | skipped: no cache is invalidated, and nothing is lost by keeping them |
+| a load of CR4 with VMXE set (the guest reads CR4.VMXE as 0) | #GP, as on a processor without VMX |
+| RDMSR and WRMSR outside the bitmap's ranges, and the writes the bitmap intercepts | #GP |
+| VMX and SMX instructions | #UD |
+| INIT to a processor other than the bootstrap processor | the processor waits for a SIPI (activity state 3), at once: a SIPI that comes while the host runs is lost |
+| SIPI, to a processor that waits for one | the processor starts as INIT and the SIPI start it: in real mode, at the page that the SIPI names, with the segments, control registers and flags of the SDM's INIT state, the general registers cleared and EDX holding the processor's signature (CPUID.1:EAX). Where ratvisor runs under a hypervisor, the processor first waits in the hypervisor, about 0.1 s (see below) |
+| HLT | where ratvisor runs under a hypervisor (CPUID.1:ECX[31] set), on a processor other than the bootstrap processor, with interrupts off: the processor waits for a SIPI at once, as INIT would have it (see below). Otherwise: halts (activity state 1), past the HLT |
+| INIT to the bootstrap processor, triple fault | ratvisor resets the machine through port 0xCF9, then the keyboard controller; if neither works, it stops (code 0x103) |
+| INIT or SIPI while another processor stops the machine | this processor stops too (code 0x109) |
+| EPT violation or misconfiguration (the guest reached for memory it does not have) | the machine stops |
+| any other exit | the machine stops |
+
+The bitmap intercepts writes with which the guest could have the processor reach physical memory
+past the EPT:
+- the APIC base, which could lay the APIC's registers over the hypervisor's memory;
+- PEBS, the DS area, processor trace and hardware feedback, whose output the processor writes to
+  memory.
+
+That these are all such MSRs is assumed (see "What is trusted"). Processor trace could also be
+loaded by XRSTORS, through IA32_XSS, whose writes the bitmap leaves to the guest. Where the guest
+has XSAVES, ratvisor sets bit 8 of the XSS-exiting bitmap. The guest's XSAVES and XRSTORS of that
+state then come to the host, which stops the machine.
+
+The bitmap also intercepts writes to IA32_MISC_ENABLE, whose bit 34 would turn no-execute off
+under the host. The exit's load of the host's EFER would then fail.
+
+The guest starts a processor with INIT and a SIPI. In VMX non-root operation INIT only causes an
+exit, and a SIPI causes one only in the wait-for-SIPI state: a SIPI that comes while the
+processor is in VMX root operation, handling the INIT, is lost. Linux sends its first SIPI right
+after INIT, and its second about 20 µs later. Under nested virtualization a processor that the
+guest has halted can take longer than that to reach the host. So the HLT row above: both the
+firmware and Linux leave a processor that they do not use halted with interrupts off, and start
+it again with INIT and a SIPI. Where ratvisor itself runs under a hypervisor, it sends such a
+processor to wait for a SIPI as soon as it halts: it "parks" it. The INIT that comes later finds
+it waiting and is blocked, and the SIPI starts it. A parked processor differs from a halted one:
+the wait-for-SIPI state blocks NMIs and SMIs, and a SIPI that comes with no INIT before it starts
+the processor (see "Limits"). That last difference matters at once: the firmware, like Linux,
+sends two SIPIs, and a processor that parks again before the second comes would start twice. So
+where it parks processors, ratvisor also has a processor that takes a SIPI exit wait in the
+hypervisor before it starts, for 2^27 cycles of the time-stamp counter (`SIPI_QUIET`, 113 ms on
+the test machine, whose counter runs at 1.19 GHz). The second SIPI comes while it waits, and the
+QEMU/KVM host drops a SIPI that comes while the processor is in VMX root operation. Where ratvisor
+runs on the processor itself, a VM exit and entry take about a microsecond, far less than the
+time between Linux's two SIPIs, so ratvisor parks no processor there and does not wait: a HLT
+halts it, as it would without the hypervisor.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `boot/` | the assembly layer: UEFI stub, entry, hardware primitives, VM entry and exit (trusted) |
+| `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
+| `crates/rv_serial` | serial port output |
+| `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT |
+| `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
+| `crates/rv_exit` | the exit handlers |
+| `crates/ratvisor` | `rv_main` and the loop that runs the guest |
+| `crates/*/specs`, `crates/*/proofs` | each crate's spec definitions; the tactic that proves its goals, with its loop invariants and hand-written proofs where it needs them |
+| `logic/rv` | `Rv`: what the contracts say, in plain arithmetic (machine state, VMCS fields, EPT) |
+| `logic/model` | `RvModel`: what that means in the x86 model |
+| `tools/` | build, prove, check, mutate, run, demo and observe scripts, and `usb-image.sh` (see "On a real machine") |
+| `tools/observed/` | what ratvisor read and chose on the test machine: the MSRs and CPUID leaves that it read, and its layout, launch and config records, which `tools/observe.sh` reads back from memory (it does not read the MSRs or CPUID). `RvModel`'s concrete machine restates them |
+| `tools/guest/` | what the demo runs in the guest (evidence, processors, NUMA nodes, trespass, reboot, `init-udelay.sh`), its cloud-init seed, and the login driver (`login_driver.py`), which runs on the host |
+
+## Build and run
+
+Needs:
+- an Intel processor with VMX (the TRUE capability MSRs, unrestricted guest, the controls that
+  save and load EFER and PAT, EPT with a four-level walk, write-back tables, 2 MiB and 1 GiB
+  pages and INVEPT of all contexts, and the HLT and wait-for-SIPI activity states), XSAVE with at
+  most 16 KiB of state, AVX, AVX2, BMI1 and BMI2. `tools/run-qemu.sh` passes the host's through
+  with `-cpu host`; of QEMU's named processor models, few have the wait-for-SIPI state;
+- UEFI firmware that reports every logical processor through `EFI_MP_SERVICES`, at most 512 and
+  none disabled, and starts them for the stub without waiting (OVMF does); that has not locked
+  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 16 processors) and keeps
+  every local APIC in xAPIC mode;
+- the Rattle toolchain in `~/.rattle`;
+- the Rattle sources in `upstream/rattle`, at the commit the toolchain was built from
+  (`~/.rattle/UPSTREAM_COMMIT`, 3237c1496bb7566637d2bacf51c67d8c984d4e56). The proofs are about
+  the x86 model at that commit, and `tools/logic.sh` refuses another one unless `X86_ANY` is set
+  (`tools/check-all.sh` clears it);
+- the standalone AnTT checker, built with `cd upstream/rattle/antt && cargo build --release -p
+  antt -p antt-core` (Rust nightly-2026-08-15, as its `rust-toolchain.toml` pins);
+- gcc and binutils, python3 (the build's `tools/mkflat.py`, the demo's login driver, the mutation
+  scripts), bc (the proving scripts), and flock (the mutation trials);
+- QEMU with KVM and nested VMX, and OVMF: `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd` in
+  `/usr/share/edk2-ovmf/x64`, or in the folder that `OVMF` names;
+- for the demo: `qemu-img`, `xorriso`, and the Ubuntu 24.04 cloud image
+  `noble-server-cloudimg-amd64.img` in `images/ubuntu/`, or named by `UBUNTU_IMAGE`.
+
+Commands:
+
+    tools/build.sh                      # build/ratvisor.efi (compiles only; checks no proofs)
+    tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
+    tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
+    tools/check-all.sh                  # check every proof again, with no cache (not the mutants
+                                        # or the runs)
+
+`run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
+memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU
+(`run-qemu.sh` takes them after `--` instead), such as the NUMA nodes that
+`tools/numa-args.sh NODES PROCESSORS MEMORY` prints; `BARE=1` leaves ratvisor out, to compare;
+`REBOOT=1` lets the guest reset the machine. For example:
+
+    SMP=8 tools/demo.sh build/runs/smp tools/guest/smp.sh
+    SMP=8 MEM=2048 QEMU_ARGS="$(tools/numa-args.sh 2 8 2048)" tools/demo.sh build/runs/numa tools/guest/numa.sh
+
+### On a real machine
+
+ratvisor has not yet run Ubuntu on physical hardware (see the end of this section).
+`tools/usb-image.sh` makes the image of a USB stick to try it, from `build/ratvisor.efi` and the
+Ubuntu cloud image; it mounts the image's partitions with sudo:
+
+    tools/build.sh
+    tools/usb-image.sh build/usb.img
+    sudo dd if=build/usb.img of=/dev/sdX bs=4M conv=fsync oflag=direct   # erases all of /dev/sdX
+
+The image (3.5 GiB; Ubuntu grows its root partition to fill the stick at its first boot) is the
+cloud image with these changes:
+- `\EFI\ratvisor\ratvisor.efi` on its ESP, and a GRUB menu (`\EFI\ubuntu\grub.cfg`) whose first
+  entry finds Ubuntu's `/boot`, has GRUB start the hypervisor, and then boots Ubuntu. The
+  hypervisor returns once the firmware, and GRUB with it, runs as its guest; GRUB says so and
+  loads Linux, which runs as its guest too. The other entries boot Linux on one processor under
+  ratvisor (`nosmp`), Ubuntu without ratvisor, and the firmware's settings;
+- GRUB next to shim in `\EFI\BOOT`, and shim's fallback loader moved out of it, so that booting
+  the stick writes no boot entry into the machine's firmware;
+- a cloud-init seed: user `ubuntu`, password `ubuntu`, on the console only (SSH takes no
+  passwords); a line at each login that says whether Ubuntu runs under ratvisor (CPUID leaf
+  0x40000000); the guest scripts as `ratvisor-evidence`, `ratvisor-smp` and `ratvisor-numa`; and
+  no automatic upgrades, since a new shim or GRUB would rewrite the menu.
+
+The machine needs an Intel processor with AVX2 (4th-generation Core, Haswell, or later; some
+Pentium and Celeron models lack it), VT-x turned on in the firmware's settings, and Secure Boot
+off: ratvisor is not signed, and with Secure Boot on GRUB refuses to start it. Boot the stick from
+the firmware's boot menu, in UEFI mode. When the hypervisor's program returns, Ubuntu's GRUB
+prints `Application failed, r = 14` and `error: image not loaded.` and goes on: the program
+returns EFI_NOT_FOUND (14) whether or not the hypervisor started, so that a firmware boot manager
+would try its next boot option. On the screen Ubuntu prints its login prompt before cloud-init's
+last messages, so a screen that stops after them waits for a login: press Enter. The hypervisor's
+own messages, among them why it did not start or why it stopped the machine, go only to the serial
+port (COM1): on a machine without one, a stop shows as a machine that no longer responds.
+
+Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
+variables, and the first three entries do what they say (the firmware-settings entry was not
+tried). The first starts ratvisor on the 4 processors and boots Ubuntu under it: the login line
+says so, and `ratvisor-evidence` and `ratvisor-smp` pass. The second also starts ratvisor on the
+4 processors, with Linux on one: the login line says so, and `ratvisor-evidence` shows ratvisor
+(`ratvisor-smp` was not run there). The third boots Ubuntu without ratvisor,
+which sees KVM's leaf 0x40000000. cloud-init reports no error, and the firmware has no boot
+entry but its own and the one OVMF makes for the disk.
+
+On a real machine it is likely to fail. Once ratvisor runs, the EPT maps all memory as write-back,
+and the firmware's device memory is uncacheable only through the MTRRs, which no longer apply (see
+"Limits"). GRUB then loads Linux through the firmware's USB driver with the controller's registers
+cacheable, which may not work. Linux maps its device memory uncacheable through its own PAT, but it
+has to be loaded first. The fix would be EPT memory types taken from the MTRRs, which ratvisor does
+not have. Nor does ratvisor work on firmware that leaves the local APICs in x2APIC mode (see
+"Limits").
+
+The stick has been tried on two machines:
+- an Intel Celeron N5095 (Jasper Lake), which has no AVX, AVX2, BMI1 or BMI2. The hypervisor
+  refused it, as above, and Ubuntu booted without it (the login line said so). Rattle compiles
+  only for x86-64-v3 processors (`--processor` offers no lower level, and its compiler's proof
+  assumes one), so ratvisor cannot run on such a processor;
+- a mini PC with an Intel Core i5-13420H, the machine of the runs below, whose firmware leaves the
+  local APICs in xAPIC mode and makes device memory uncacheable through its MTRRs (0x4C000000 to
+  4 GiB, and from 64 GiB up). After GRUB started the hypervisor the screen went black, GRUB
+  printed nothing more, and Ubuntu never started (its journal on the stick has no such boot).
+  Where the hypervisor refuses, GRUB goes on as it did on the Celeron, so it most likely
+  started and the firmware then ran with its device memory cacheable, as described above. With
+  no serial port, nothing shows this for certain.
+
+## What is proved
+
+Sections 1 and 2 are proofs, each checked by a machine. `tools/check-all.sh` checks both again
+with no cache. It builds on the Rattle toolchain's prebuilt logic libraries and its proved
+standard library (`core`), which it takes as already checked. Sections 3 and 4 are tests
+(`tools/mutants.sh`, `tools/demo.sh`), and `check-all.sh` runs neither.
+
+### 1. The code meets its contracts
+
+Every function with a body in the six crates meets its contract and cannot panic
+(`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
+call, which traps instead of returning.
+
+A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
+crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
+
+The contracts of the 23 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
+is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
+have not yet been asked to agree), which the assembly layer's one call on each processor must
+meet. See "What is trusted".
+
+Rattle's proving steps check each crate, in order:
+- `contracts` checks the specs;
+- `theorem` proves that each function's code meets the crate's own contracts, with the
+  hand-written proofs in `proofs/`;
+- `typing` type-checks the theorem's code against the contracts of the crates below.
+
+The guarantee is partial correctness: a function that returns meets its `ensures`. The loop that
+runs the guest returns only when the guest cannot go on, but that comes from its code, not from
+any contract (see "What the proofs do not promise").
+
+What the contracts say, in brief:
+
+- **VMX instructions.** None runs unless its `requires` holds:
+  - VMXON only on a machine that `VmxonReady` describes;
+  - VMWRITE only of an even field encoding, with a value that fits the field and access rights
+    that the processor keeps whole;
+  - the first VMLAUNCH only from a machine where `Launchable` holds, and every VMRESUME only
+    where `Resumable` holds. Both use the same configuration, layout and firmware state (`run`'s
+    loop invariant, `crates/ratvisor/proofs`).
+- **`Launchable`** (`logic/rv/Rv/Launch.antt`):
+  - VMX is on;
+  - the processor takes every control value written, by its capability MSRs: the TRUE ones for
+    the pin, primary, exit and entry controls, and IA32_VMX_PROCBASED_CTLS2 for the secondary
+    controls;
+  - the secondary controls have EPT and unrestricted guest, and nothing ratvisor does not know;
+  - EPT has a four-level walk, write-back tables, 2 MiB and 1 GiB pages, and INVEPT for every
+    context;
+  - the host's CR0, CR4, EFER and PAT are allowed:
+    - no five-level paging, CET, PKS, user interrupts, or any CR4 bit from 26 up;
+    - no SYSCALL;
+    - where the host's EFER turns no-execute on, IA32_MISC_ENABLE does not turn it off;
+  - the hypervisor's pages lie inside its memory (the layout's region);
+  - the firmware's registers, as the assembly layer recorded them, fit a 64-bit guest
+    (`FirmwareFits`). The guest's segments are flat 64-bit ones that ratvisor supplies. If the
+    firmware has no task register, the assembly layer supplies one;
+  - the tables are in place (`Tables`): the MSR bitmap with its intercepts, and an EPT that maps
+    every address below 2^min(39, physical bits) to itself except the hypervisor's memory;
+  - every VMCS field that ratvisor writes holds its value (`Written`).
+- **`Resumable`** (`logic/rv/Rv/Exits.antt`):
+  - the tables are still in place;
+  - every stable field that ratvisor wrote before the launch (`launch_fields`: its controls and
+    host state) still has the value written;
+  - the event to inject is none, or a #UD or #GP of the right form;
+  - the entry controls are ratvisor's but for bit 9, which the exit sets to the guest's mode;
+  - where the host's EFER turns no-execute on, IA32_MISC_ENABLE still has bit 34 off. This
+    follows from `Exited` and the bitmap's intercept of writes to it, and the model's checks at
+    later entries rely on it.
+- **The exit handlers** (`crates/rv_exit`). `handle_exit` gets the basic exit reason that the
+  VMCS holds, and:
+  - when the guest goes on, has changed only VMCS fields that are not stable, of the entry
+    controls at most bit 9 (a SIPI clears it), and the guest's registers. When it stops, only the VMCS and the guest's registers
+    have changed;
+  - lets the guest go on only after CPUID, XSETBV, INVD, RDMSR, WRMSR, a VMX or SMX instruction,
+    a load of CR4, INIT, a SIPI or HLT. After every other exit it stops the machine;
+  - for each of those, does what its handler's contract says:
+    - CPUID answers as `guest_cpuid` says and skips the instruction;
+    - XSETBV loads XCR0 only with a value that the processor takes;
+    - an MSR access and a load of CR4 get #GP;
+    - a VMX instruction gets #UD;
+    - INIT leaves exactly `waiting`: an interruptibility state of 0 (no blocking by STI, MOV SS,
+      SMI or NMI) and activity state 3. It goes on only on a processor other than the bootstrap
+      processor (`init`);
+    - a SIPI leaves exactly `started`, 49 fields written in order: real mode at the page that
+      bits 0 to 7 of the exit qualification name, the rest of the INIT state, activity state 0,
+      ratvisor's entry controls with bit 9 clear, and no event. The general registers are those
+      of `init_regs`: all 0 but RDX, which holds CPUID.1:EAX (`sipi`);
+    - HLT leaves `waiting` where `parks` holds (not the bootstrap processor, RFLAGS.IF clear,
+      and bit 31 of ECX set in CPUID leaf 1, `nested`: ratvisor runs under a hypervisor), and
+      otherwise `halted`: `skipped`, with activity state 1, at a RIP that the processor takes.
+      The general registers do not change (`hlt`);
+  - after an MSR access or a load of CR4, stops only with VMCS_FAILED (0x106), the code it
+    gives when the processor refuses a VMREAD or VMWRITE (`msr_stop`, `cr_stop`);
+  - skips an instruction only to a RIP that is canonical at the processor's linear-address width
+    (`skippable`, in the `cpuid`, `xsetbv`, `invd` and `hlt` clauses). `run`'s loop invariant does
+    not carry this on to later entries.
+- **The processors** (`crates/ratvisor`, with the ghost `agreed` of `Rv.Machine`, which records
+  what `hw_agree` answered):
+  - `run` enters the guest only where the processors agreed to start, together or (as the only
+    processor) alone (its `requires`,
+    `together ≤ agreed`), and `rv_main` asks for that answer on every path (`asked`);
+  - a processor that refuses tells the others before it returns (`refuse`: `with_agreed
+    none_start`), so that they do not start without it;
+  - once they agreed to start together, `rv_main` returns 0x100 or more, which stops the machine
+    (`together`). It never goes back to the firmware alone while the others may run their guests;
+  - `handle_exit` takes `bsp`, whether this is the bootstrap processor, as bit 8 of
+    IA32_APIC_BASE (its `requires`). `rv_main` reads that bit after the agreement and passes it
+    to `run`, whose `requires` ties it to the MSR, and the loop invariant keeps it: `Exited`
+    keeps the MSR wherever the bitmap sends writes to it to the host, as `Tables` says it does.
+
+  What `hw_agree` answers is its contract's, and so assumed: that it answers "together" only
+  when every processor came ready rests on the assembly layer (see "What is trusted"). That
+  `started` is the state that INIT and a SIPI give a processor rests on reading the SDM and the
+  model (`Regs-afterInit`, `X86/Delivery/Startup.antt`), not on a theorem.
+- **VMX on and off** (`crates/rv_setup`):
+  - IA32_FEATURE_CONTROL is written only while it is unlocked, and then only to add the lock and
+    VMX outside SMX, which the processor has. These are the SDM's conditions for WRMSR to it,
+    stated in `hw_wrmsr`'s contract, together with ratvisor's choice of value. `probe` says
+    exactly what the register holds afterwards;
+  - VMXOFF runs only when no VMCS is active, as the SDM asks: after a VMCLEAR, or before any
+    VMPTRLD. If VMCLEAR fails after a VMPTRLD, the machine stops.
+- **`rv_main`** returns below 0x100 only with VMX off and no VM entry made: either none was tried,
+  or the processor refused the VMLAUNCH. Whenever it leaves VMX off, it returns below 0x100.
+  - A VMLAUNCH that fails on the guest's state (bit 31 of the exit reason) counts as an entry,
+    though the guest never ran. The processor has then loaded the host's state, so the loop
+    returns ENTRY_FAILED (0x100) and the machine stops.
+  - Below 0x100 the firmware goes on with VMX off, unless another processor is stopping the
+    machine, in which case this one stops too. No contract says more. The assembly layer
+    gives it back its CR0, CR4, XCR0, vector registers and flags.
+  - Two changes stay. They follow from the code, not from `rv_main`'s contract. Where `probe`
+    ran on a processor with VMX (CPUID.1:ECX[5]) and the firmware had left IA32_FEATURE_CONTROL
+    unlocked, `probe` locked it, with VMX allowed outside SMX (`feature_control_after`). Once
+    locked, it cannot be written again, by ratvisor or the OS, until a power-up reset (a warm
+    reset may keep it). No code after `probe` writes an MSR. And the hypervisor's memory stays
+    reserved.
+- **Refusals.** Some checks accept everything that fits:
+  - the check of the layout (`layout_fits`), and that of the host's CR0, CR4, EFER and PAT
+    against VMX's fixed bits, the processor's own EFER and PAT, and what ratvisor allows
+    (`host_fits`). These two, and `within`, have a `complete` clause;
+  - the check of the firmware's XCR0 (`xcr0_fits` is exact).
+
+  `host_fits` is complete only for the configuration it is given. The host's CR0, CR4, EFER and
+  PAT in that configuration come from `read_config`, which has no contract. A `read_config` that
+  chose other values would make ratvisor refuse a host that fits, and every proof would still
+  pass.
+
+  The other checks are proved only to accept nothing that does not fit, so a version that
+  refused more would still pass. They cover:
+  - VMX and IA32_FEATURE_CONTROL, the VMCS revision, the controls through `admits`, and the
+    EPT's capabilities;
+  - the address widths and the XCR0 bits that the processor has (`sized`);
+  - that the host's CR0 and CR4 are the ones in use with VMX's bits added (`prepared`);
+  - the firmware's control registers, place, segments, MSRs and DR7.
+
+  The checks of the activity states (IA32_VMX_MISC bits 6 and 8, in `rv_main`) are proved in
+  neither direction: no contract mentions them, so a version that skipped them would pass too.
+
+  When `enter_vmx` succeeds, the VMXON and VMCS regions carry the processor's revision
+  (`Regions`).
+
+### 2. What the contracts mean in the x86 model
+
+`logic/model` (`RvModel`) holds theorems about the x86 model that ships with Rattle
+(`upstream/rattle/x86-model`). They state what `Launchable` and `Resumable` imply for the
+processor that the model describes. They also prove, of the model's VM exit, the three clauses
+about the VMCS that `Exited` assumes. The other clauses of `Exited` are assumed; see "What is not
+proved".
+
+Each theorem holds for every machine, configuration and model state that meets its hypotheses.
+Each speaks of one processor: its VMCS, its pages, its MSRs. Nothing in them speaks of the other
+processors, which run the same code on their own pages.
+The shared hypotheses of each module are shown satisfiable by an instance whose MSRs and CPUID
+are the values ratvisor read on QEMU/KVM. The premises of single theorems are not instantiated,
+such as an access and its memory type (`guest_answer`, `identity_other_type`), the guest's
+registers (`guest_root`) or the machine after a skip (`skipped_rip`, `skipped_rip_config`). The
+model's other processor parameters in the instance are chosen (`Bridge.sample_cpu`: every VMCS
+field keeps all 64 bits, no MSR is missing, and the processor's own answer is 0 wherever the
+manuals leave a result to it, so undefined flags come out 0, and approximations and x87
+functions come out exact). That processor does not meet the model's own coherence condition for
+a real chip
+(`CpuModel-vmxCoherent`). The coherent processor of `ConcreteModel` is used only by the concrete
+launch.
+
+The bridge hypotheses are listed under "What is trusted". Three more premises are listed under
+"What is not proved": that the guest runs on the space the VMCS describes (`guest_root`), that
+ExitFrame's list of the model's builders of exit details is complete (behind `keys_fine`), and
+`Fair`, for the theorems that make the guest's WRMSR exactly the exit.
+
+The theorems, by file (all under `logic/model/RvModel`):
+
+- **The first entry** (`FirstEntryHost`, `FirstEntryGuest`, `FirstEntryAll`). At ratvisor's first
+  VMLAUNCH, the model's checks of the controls, the host and the guest (`Vmcs-entryError`, then
+  `VmxGuest-guestFailure`) find no failure (`first_entry_all_exact`):
+  - this holds for every answer to every question the model asks on the way, and in every order
+    the model allows (each rotation of the list of checks);
+  - it needs the platform to answer the model's read of IA32_MISC_ENABLE with the value ratvisor
+    read (`PlatformHolds`). Without that the host check can fail (`xd_example`).
+
+  The checks come in two groups:
+  - first the checks of the controls and of the host's state, and that the exit can load the
+    host's registers (`first_entry_host_all_exact`). If the secondary exit controls (field
+    0x2044, which ratvisor never writes) have a bit set above bit 31, the model asks a choice of
+    the processor's: whether the entry checks only their low half. Either answer passes;
+  - then the checks of the guest's state (`first_entry_guest_all`).
+
+  The model's steps before these checks are not covered (see "What is not proved").
+- **Every later entry** (`ResumeHostAll`, `ResumeAll`). At every VMRESUME, from `Resumable` and
+  the launch machine's `Chosen` and `Describes`, the model's whole check of the controls and of
+  the host's state (`Vmcs-entryError`) finds no failure and keeps the registers
+  (`resume_host_all_exact`):
+  - this holds for every answer to every question the model asks on the way and every rotation of
+    its checks, given that the platform holds Rv's IA32_MISC_ENABLE;
+  - it includes the model's tests that every control in use is one that it models or checks, the
+    TPR-threshold check, the choice about the upper half of field 0x2044, and the check that the
+    exit can load the host's registers (`resume_exit_load_all`);
+  - without `Resumable`'s clause on IA32_MISC_ENABLE bit 34, that load check can fail. On a
+    sample with bit 34 set, it fails with `invalidHost` when the model's processor takes the #GP
+    that it may raise there, and passes when it does not (`resume_xd_example`).
+
+  The rule lists also hold as Booleans of the VMCS (`resume_checks`). The model checks the
+  guest's state again at every VMRESUME, with two allowances that come from the VMCS that the
+  last exit left:
+  - a group of rules that fails may still be accepted, at the processor's choice, if the group's
+    listed fields are unchanged since then and every rule that fails now failed then too
+    (`Vmcs-accepts`);
+  - a register whose field is unchanged since then, and which that VMCS loads, is accepted with
+    only the IA32_MISC_ENABLE test that a load of EFER makes (`Vmcs-loadable`).
+
+  No theorem shows that these checks pass (see "What is not proved").
+- **The EPT** (`EptLaunch`, with `identity_other_type` and `beyond` from `EptConfine`; at every
+  later entry `ResumeAll` restates `guest_space`, `guest_identity`, `guest_confined`,
+  `guest_above` and `guest_root` as `resume_guest_space` and so on):
+  - the model accepts the EPT pointer, and the guest space that it builds from the VMCS is
+    ratvisor's EPT with no APIC-access page (`guest_space`). That the guest then runs on that
+    space is a hypothesis (`guest_root`), part of the unproved rest of the entry;
+  - the model's walk of those tables, read from a memory that holds them (`Holds`), maps every
+    guest-physical address below 2^min(39, physical bits) and outside the hypervisor to itself,
+    write-back and writable (`guest_identity`);
+  - for a write-back access to RAM with the guest's caches on, the model answers that address
+    (`guest_answer`). For RAM of another memory type its answer is `unmodelled`
+    (`identity_other_type`), at which, by a reading of `X86/Sem/Physical.antt`, the model is
+    stuck;
+  - for every address in the hypervisor's memory, and from 2^min(39, physical bits) up to 2^48,
+    the walk ends not present (`guest_confined`, `guest_above`). From 2^48 the root covers
+    nothing (`beyond`). In the model a not-present fault is an EPT violation, and since
+    EPT-violation #VE is off (`ept_violation_ve`), it exits to the host. That step comes from
+    reading `VmxGuest-onNestedFault` and `VmxGuest-onViolation` (`X86/Virt/Vmx/Event.antt`); no
+    theorem proves it.
+- **The exit** (`ExitFrame`, `ExitCalm`). In general the model's VM exit goes back to the host,
+  aborts or gets stuck (`exit_leaves`). Under ratvisor's controls, for every answer to every
+  request it makes, it goes back to the host or gets stuck, and never aborts
+  (`exit_no_abort_resumable`; `fail_no_abort_launched` and `fail_no_abort_resumable` for a failed
+  entry):
+  - this needs the exit's details to write no stable field, no entry control and no entry event
+    (`keys_fine`). ExitFrame proves `keys_fine` of each builder of exit details in the model. Six
+    of the details are literal lists in the model. For five of them (`X86/Virt/Vmx/Event.antt`
+    lines 287, 345, 400 and 442, `X86/Virt/Vmx/Msr.antt` line 188) it proves `keys_fine` of a
+    copy of the list, matched to the source by reading; the time-out's (line 331) it proves on
+    the model's own definition (`timeout_keys`). That ExitFrame's list of builders is complete
+    rests on a text search of X86/, not on a theorem;
+  - when it goes back to the host, the VMCS keeps every stable field, the event to inject is
+    gone, and of the entry controls only bit 9 can change (`exit_leaves`, `exit_exited`). These
+    are the VMCS clauses that `Exited` assumes of the assembly layer, proved against the VMCS as
+    it stands at the exit;
+  - that the guest's run before the exit leaves the stable fields alone is not proved. ExitFrame
+    names two places where the model's run writes them, under controls that ratvisor leaves off;
+  - a failed entry keeps every field but the exit reason, the exit qualification and, with
+    page-modification logging on, that log's index. Ratvisor leaves the logging off
+    (`fail_exited`).
+- **The MSR bitmap** (`MsrBitmap`, `MsrExit`). Take a memory that holds ratvisor's bitmap page
+  (`BitmapHolds`), and a VMCS that the contracts describe at the first entry or at a resume. Then,
+  for every answer the model may get:
+  - its decision whether a guest's write to an MSR below 0x2000 exits is the bit that Rv's
+    `write_comes` reads, unless the model gets stuck, where it makes no claim
+    (`launch_write_decision`, `resume_write_decision`). A read is decided by the bitmap's read
+    bit (`read_exits_served`);
+  - read through the model, the writes below 0x2000 that come to the host are exactly 0x1b,
+    0x1a0, 0x3f1, 0x560 to 0x57f, 0x600, 0x17d0 and 0x17d1, checked over all 0x2000 cases
+    (`comes_exactly`). These are the MSRs that ratvisor means to keep from the guest: those
+    through which it could have the processor write physical memory outside the EPT, and
+    IA32_MISC_ENABLE. That no other MSR can do so is assumed (see "What is trusted");
+  - no read below 0x2000 exits (`read_exits_served` with `read_bit_clear`), and no access in
+    0xC0000000 to 0xC0001FFF does (`high_exits_served` with `high_read_clear` and
+    `high_write_clear`), each with `launch_bitmap` or `resume_bitmap`, unless the model gets
+    stuck;
+  - so the guest's write to IA32_MISC_ENABLE exits, and the read does not, unless the model gets
+    stuck (`launch_misc_enable`, `resume_misc_enable`, `launch_misc_enable_read`;
+    `resume_misc_enable_read` in `MsrExit`).
+
+  `MsrExit` follows the guest's WRMSR of IA32_MISC_ENABLE through the whole instruction:
+  - when the bitmap's byte is RAM, the guest's space has no APIC-access page, and the memory the
+    processor watches is unchanged, the instruction at CPL 0 is exactly the WRMSR exit to the
+    host. At any other CPL it raises #GP (`launch_wrmsr_instruction`, `resume_wrmsr_instruction`,
+    `wrmsr_instruction_gp`). Without those conditions the model may still exit, or it gets stuck;
+  - for every answer and at every CPL, the instruction makes no request but notices to the host
+    and never returns. So the model writes no MSR (`launch_wrmsr_quiet`, `resume_wrmsr_quiet`).
+- **A concrete launch** (`ConcreteData` to `ConcreteNegative`). With the values ratvisor read on
+  QEMU/KVM, the model's VMLAUNCH instruction enters the guest, along one path of the model's
+  choices. A VMCS with one wrong field is refused, which shows the evaluation can tell them
+  apart.
+
+Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
+trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
+they import) have no axioms and no holes. The crates' proofs rest on the 23 primitive contracts,
+which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
+lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
+with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
+declaration.
+
+### 3. Mutation testing
+
+A proof that passes does not show that its contracts say enough. `tools/mutants.sh` tests whether
+they say enough to catch small bugs. It cannot show that the contracts say all they should, and
+it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
+assembly.
+
+It runs 296 mutants:
+- 288 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+  field, an error path that goes on, or a missing step;
+- 2 changes equivalent to the code;
+- 6 changes to a comment.
+
+Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
+that crate and of the proved crates below it. The list says which should fail. The trials use
+the proved outputs in `build/`, so prove the current sources first, and again after every change:
+
+    bash tools/logic.sh && bash tools/prove.sh
+    THREADS=3 tools/mutants.sh          # 10 to 30 minutes
+
+After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
+`RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
+
+275 are refused by the proofs. The other 21 survive, each marked in the list with its reason:
+- 6 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+- 2 are equivalent to the code;
+- 13 lie outside what the proofs claim, and the "Limits" below list them:
+  - a wait on the serial port that never ends;
+  - what the serial port prints;
+  - that a reset resets the machine (two mutants);
+  - a handler that stops after every CPUID, and one that stops at every HLT;
+  - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
+  - a processor that says it is not ready when it is;
+  - a processor that starts without the activity states it uses (two mutants);
+  - an INIT exit, and a SIPI exit, that do not stop the processor while another stops the
+    machine;
+  - a SIPI exit that does not wait under a hypervisor.
+
+The run fails in three cases: a mutant expected to be refused survives, one expected to survive
+is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a
+list that does not read back (for example a `~` entry with no reason, a reason on an entry not
+marked `~`, or a name listed twice), on an unknown mutant, or when a crate is not proved.
+
+Mutation testing found the weak contracts that sections 1 and 2 now close:
+- the exit reason passed to the handler, and the handler for each exit reason;
+- the stop code after a load of CR4;
+- the write to IA32_FEATURE_CONTROL, and VMCLEAR before VMXOFF;
+- the refusal codes that send the firmware on;
+- the layout and host checks, which refused more than they should (now `complete`);
+- the VMXON and VMCS regions, and the MSR bitmap's bit for IA32_MISC_ENABLE.
+
+### 4. Runs
+
+`tools/demo.sh RUN_DIR [SCRIPT]` boots the Ubuntu 24.04 cloud image (an overlay on it, with a
+cloud-init seed) under ratvisor in QEMU/KVM with OVMF, logs in on the serial console, runs a
+script in the guest (`tools/guest/evidence.sh` unless another is named) and powers off. Unless
+said otherwise, the runs below are of the final sources, each on a fresh overlay, on one machine:
+an Intel Core i5-13420H (12 logical processors, time-stamp counter at 1.19 GHz) under Linux KVM
+with nested VMX, QEMU's q35 machine with `-cpu host`, and OVMF (edk2 202611). The guest kept its
+own timing for starting processors.
+
+**One processor** (`tools/demo.sh build/runs/demo`):
+
+    ratvisor: loading the hypervisor
+    ratvisor: logical processors 0000000000000001
+    ratvisor: starting
+    ratvisor: secondary controls 000000000410108a
+    ratvisor: entering the guest
+    ratvisor: the firmware now runs as the guest; handing over to the next boot option
+    ...
+    Ubuntu 24.04.5 LTS ratvisor-guest ttyS0
+    ratvisor-guest login: ubuntu
+
+and in the guest (an excerpt):
+
+    vmx flag count: 0
+    hypervisor flag: hypervisor
+    [    0.011603] Booting paravirtualized kernel on bare hardware
+    leaf 0x40000000: eax=0x40000000 name='ratvisor/x86'
+    leaf 1: ecx=0xffd83203 vmx=0 smx=0 hypervisor=1 osxsave=1
+    leaf 1: x2apic=0 dtes64=0 ds-cpl=0 ds=0
+    leaf 7: sgx=0 processor-trace=0 pconfig=0
+    IA32_APIC_BASE (0x1b) = 0xfee00900; writing it back: refused (EIO)
+    IA32_MISC_ENABLE (0x1a0) = 0x1; writing it back: refused (EIO)
+    IA32_PEBS_ENABLE (0x3f1): the read faults (EIO); writing 0: refused (EIO)
+    IA32_TSC_AUX (0xc0000103) = 0x0; writing it back: written
+    10000000-103fffff : Reserved
+    vmcall: killed by SIGILL
+
+QEMU/KVM's virtual processor has no PEBS, and ratvisor lets reads below 0x2000 through. So the
+IA32_PEBS_ENABLE read faults below ratvisor, and that line does not show the intercept. The
+IA32_TSC_AUX line is a control: 0xC0000103 lies in the bitmap's high range, whose writes ratvisor
+leaves to the guest, so the write goes through, as it does without ratvisor. These lines do show
+ratvisor:
+- IA32_APIC_BASE and IA32_MISC_ENABLE: read, but not written back;
+- leaf 0x40000000, `vmx=0`, and `vmcall` killed by SIGILL.
+
+The same script on the same machine without ratvisor (`BARE=1 SMP=2`) shows the difference:
+
+    vmx flag count: 4
+    [    0.000000] Hypervisor detected: KVM
+    leaf 0x40000000: eax=0x40000001 name='KVMKVMKVM\x00\x00\x00'
+    leaf 1: ecx=0xfff83223 vmx=1 smx=0 hypervisor=1 osxsave=1
+    IA32_MISC_ENABLE (0x1a0) = 0x1; writing it back: written
+    vmcall: returned
+
+**Several processors** (`SMP=8 tools/demo.sh build/runs/smp tools/guest/smp.sh`). The stub starts
+the hypervisor on every processor, and Linux starts all of them under it:
+
+    ratvisor: loading the hypervisor
+    ratvisor: logical processors 0000000000000008
+    ratvisor: starting
+    ...
+    [    0.299987] smp: Brought up 1 node, 8 CPUs
+
+`tools/guest/smp.sh` reads CPUID leaf 0x40000000 and runs VMCALL on each processor. It then takes
+each processor but the first offline and online again, which Linux does with INIT and SIPIs, and
+checks every processor again:
+
+    cpu 7: apic id 7, leaf 0x40000000 'ratvisor/x86', vmx 0, hypervisor 1
+    cpu 7 (affinity [7]): vmcall killed by SIGILL
+    cpu 7 offline: 0-6
+    cpu 7 online again: 0-7
+
+| Processors | Boots | Brought up in each | Offline and online again, in each |
+|---|---|---|---|
+| 1 | 2 | 1 | none to try |
+| 2, while the mutation run loaded the host | 1 | 2 | 1 of 1 |
+| 4 | 2 | 4 | 3 of 3 |
+| 6, as 2 sockets of 3 cores (APIC IDs 0-2 and 4-6), a NUMA node each | 1 | 6 | 5 of 5 |
+| 8 | 2 | 8 | 7 of 7 |
+| 8, while the mutation run loaded the host | 2 | 8 | 7 of 7 |
+| 8, while a loop on the host wrote 2 GB to its disk and read 3.5 GB from it, in a copy that logs INIT, SIPI and HLT exits | 2 | 8 | 7 of 7 |
+| 12 | 1 | 12 | 11 of 11 |
+
+In the table's boots with more than one processor, Linux had brought up its processors 0.27 to
+0.32 s into its boot (0.37 s in one of the two logged boots under disk load), against 0.13 to
+0.23 s (once 0.47 s, and 0.39 s in a logged boot under the same load) before ratvisor waited at
+SIPI exits: Linux starts its processors in parallel, so they
+wait out the 113 ms together.
+
+What the SIPIs did before:
+- Before ratvisor parked processors that halt with interrupts off (see "What it does"), the
+  same boots lost SIPIs: 4-processor boots brought up 1 and 4 processors, and 8-processor boots
+  5, 7 and 5. Making the guest wait 10 ms after INIT (`cpu_init_udelay=10000`, which
+  `tools/guest/init-udelay.sh` sets) also avoided it.
+- With parking, but before the wait at SIPI exits, the logging copy booted 8 processors while the
+  host's disk was busy. OVMF's second SIPI came 12.3 to 21.3 ms after its first, and three of the
+  seven processors, which had parked again 2.4 to 2.8 ms after their first SIPI, started a second
+  time (the other four had parked again 11.9 to 20.0 ms after theirs). None of the three parked
+  again, so each took Linux's INIT as an exit. For two of them, Linux's SIPI came after that exit
+  was handled; the third missed it, and Linux brought up 7 processors ("CPU7 failed to report
+  alive state"). In two more boots of that copy, under the loop of the table's row, the processors
+  parked again 2.1 to 11.4 ms after their SIPI, and none started twice.
+- With the wait, in the table's two logged boots, each processor took one SIPI exit for OVMF's
+  start, and parked again 114 to 119 ms after it.
+
+The guest has twice stalled in boots of earlier sources, and the cause of neither is known:
+- a 1-processor boot of the sources just before the wait at SIPI exits (which a boot with one
+  processor never reaches), on an idle host. The guest printed cloud-init's final message (at
+  20.5 s) and then its shell prompt, then nothing more: not even the echo of the login driver's
+  first command, in the 9 minutes until QEMU's time limit. ratvisor printed no stop;
+- a 6-processor boot (2 sockets of 3 cores) of older sources, while the mutation run loaded the
+  host. The guest brought up its 6 processors, but its shell never echoed the driver's first
+  command, within the driver's 30 s or in the 9 minutes until QEMU's time limit. Its boot had
+  been slow: cloud-init finished at 30 s, just before the shell prompt, against 11 s on an idle
+  host.
+
+To catch such a stall, 24 boots of a copy of the final sources that logs every exit and entry,
+12 with one processor and 12 with two, ran the evidence script while the mutation run loaded the
+host, set to dump the processors' state at the first stall. None stalled.
+
+`REBOOT=1 SMP=4 tools/demo.sh build/runs/reboot tools/guest/reboot.sh` reboots the guest. Linux
+stops the other processors and resets the machine through a port that ratvisor leaves to the
+guest. The firmware starts again, the stub starts the hypervisor again on the 4 processors, and
+Linux boots to its login prompt a second time.
+
+**NUMA nodes** (`SMP=8 MEM=4096 QEMU_ARGS="$(tools/numa-args.sh 2 8 4096)" tools/demo.sh
+build/runs/numa tools/guest/numa.sh`). The EPT maps the guest's memory to itself, and ratvisor
+leaves the firmware's ACPI tables alone, so the guest reads the same SRAT and SLIT as without
+ratvisor. `tools/guest/numa.sh` lists the nodes, then touches 256 MiB on the first processor of
+each node and shows which node the memory came from. Against the same boots without ratvisor
+(`BARE=1`), the guest saw the same SRAT entries, processors per node and distances, and the same
+memory ranges on each node, but for the hypervisor's 4 MiB, 0x10000000-0x103FFFFF, which node 0
+lacks. Node 0 has 4096 kB less, and the other nodes' totals match within 16 kB:
+- 2 nodes of 4 processors and 2 GiB: on both nodes the 256 MiB came from the node itself, with
+  ratvisor (+282 MiB, +265 MiB) and without (+252 MiB, +257 MiB).
+- 4 nodes of 2 processors and 1.5 GiB (`MEM=6144`), nodes 1 to 3 partly or wholly above 4 GiB:
+  on all four nodes the 256 MiB came from the node itself, with ratvisor (+259, +256, +251 and
+  +259 MiB) and without (+314, +259, +266 and +267 MiB).
+- 3 nodes of 2 processors and 2 GiB in all (`MEM=2048`), the middle one with no memory, at
+  distance 20 from its neighbours and 30 between them: the guest sees a node with 0 kB, and
+  memory touched on its processors comes from node 2, at distance 20, with ratvisor and without,
+  as Linux falls back.
+
+**A trespass** (`SMP=4 tools/demo.sh build/runs/trespass tools/guest/trespass-ap.sh`). The script
+reads the hypervisor's first page through `/dev/mem` on processor 3. The EPT has no such page for
+the guest, and ratvisor stops the machine (`GUEST_TOUCHED_HOST`, code 0x104). Processor 3 says
+so, and the others stop at the INIT that it sends them, or stay parked:
+
+    ratvisor: the guest reached for memory that it does not have, at 0000000010000000
+    ratvisor: from its instruction at ffffffff9bbd6fb0
+
+    ratvisor: stopped the machine, code 0000000000000104 on the processor with APIC ID 0000000000000003
+
+The machine then stays halted until QEMU's time limit. The login driver times out waiting for the
+script, as it should. `tools/guest/trespass.sh` does the same from whichever processor runs it.
+
+**No VMX** (`CPU=host,-vmx SMP=4 tools/demo.sh build/runs/novmx`). Every processor refuses, and
+the firmware boots on without the hypervisor:
+
+    ratvisor: loading the hypervisor
+    ratvisor: logical processors 0000000000000004
+    ...
+    ratvisor: on the processor with APIC ID 0000000000000003
+    ratvisor: not starting, reason 0000000000000001
+    ...
+    ratvisor: the hypervisor did not start, reason 0000000000000001; booting without it
+
+Linux then runs under QEMU/KVM alone, on all 4 processors, and sees KVM's leaf 0x40000000.
+
+The logs of the final-source runs and their BARE=1 NUMA comparisons, of the logged boots
+(load-*, post2-log8), of the 1-processor stall (post2-1), of the 24 hunt boots and of the USB
+image's boots are in `build/runs/smp-numa/`, which `.gitignore` leaves out. Those of the bare
+2-processor comparison, the boots before parking and before the wait, and the 6-processor stall
+were not kept.
+
+## What is trusted
+
+The proofs rest on the following. Most are stated where they are used: in the contracts of the
+hardware primitives, in `Rv.Machine`, or as hypotheses of the model theorems. `rv_main`'s
+`requires` is stated in its own contract. The assembly layer's handling of the result and the
+completeness of ExitFrame's list of builders are stated in comments. The toolchain, the image
+tools, the scripts, the model's own claim and the last item of the environment are stated only
+here.
+
+- **The toolchain.**
+  - The Rattle compiler, the AnTT checker and its native arithmetic extension.
+  - The Rattle toolchain's prebuilt, already-checked logic libraries, and its proved standard
+    library crate `core`, which `tools/check-all.sh` does not check again.
+  - The x86 model, as a description of the processor, under its own assumptions
+    (`x86-model/x86/docs/CLAIM.md` A1-A49 and `GUESTS.md` G1-G15). For example:
+    - no machine checks occur (A34);
+    - system management mode acts on RAM as a device (A35);
+    - from the last power-up or RESET of all processors (not INIT) to the start of the claim,
+      software did nothing that the model's profile lets be stuck as `controlBlock`, such as
+      storing to an active VMCS or leaving VMX operation with one not cleared (G13). Code that
+      the model counts as stuck before the start in other ways, which every boot runs, falls
+      under A27.
+  - The link step. The binary is built from the same sources by the same compiler, but its link
+    step runs with `--unproved`. `rattle verdict`, which would tie a proved program to its
+    executable, makes a Linux program, and ratvisor is a freestanding image. So no step checks
+    that the linked machine code is the code the proofs are about.
+  - The tools that place the image. gcc and GNU ld assemble and link the assembly layer and the
+    UEFI stub. `boot/hv.ld`, `boot/layout.h` and `tools/mkflat.py` place the image and turn it
+    into the bytes and sizes that the stub uses. The stub checks only that the image fits in
+    `RV_IMAGE_MAX` (it does not assemble otherwise).
+  - The scripts that run the checks: `tools/check-all.sh`, `tools/logic.sh`, `tools/prove.sh`,
+    `tools/prove/env.sh` and `tools/prove/rv.sh`. The x86 model is pinned only by `logic.sh`,
+    which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
+    with another model; `check-all.sh` clears `X86_ANY` and `X86`.
+- **The assembly layer.**
+  - `boot/hv.S` (about 1,200 lines), `boot/efi_stub.S` (about 400 lines) and `boot/layout.h`.
+  - The contracts of its 23 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+    the proofs assume. Among them:
+    - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
+      in `logic/rv/Rv/Machine.antt`);
+    - `hw_agree` answers "together" only when every processor that the stub counted said it was
+      ready, and the same answer to all of them. Its contract says only that it answers 0 to a
+      processor that is not ready, and records the answer;
+    - `hw_stopping` says whether a processor is stopping the machine, and `hw_hold_serial` and
+      `hw_free_serial` keep two processors' messages apart (a processor that has waited too
+      long for the port takes it over, and only the holder frees it), and `hw_wait` returns once
+      the time-stamp counter has counted a number of cycles. Their contracts say that they
+      change nothing that the proofs speak of; time is not part of it.
+  - The `requires` of `rv_main`: VMX is off, the layout's pages are the machine's, and the
+    processors have not yet been asked to agree. `boot/hv.S` calls it once on each processor,
+    with that processor's layout (in its block's data page), which is trusted to describe the
+    region and that processor's block. That the firmware hands over with VMX off is assumed. A
+    firmware in VMX operation would have CR4.VMXE set, and the Rattle code refuses that. Also the
+    assembly layer's handling of the result: from 0x100 on it stops the machine (`stopped`,
+    `stop_machine`), and below that it gives the firmware back its CR0, CR4, XCR0, vector
+    registers and flags, unless another processor is stopping the machine.
+  - The stub: that it counts every processor, starts the hypervisor on every one of them, and
+    reserves a block for each (see "What it does"); and that it returns to the firmware only
+    once every other processor has come back from the hypervisor into the stub's code, which
+    the firmware frees when the stub returns.
+- **The environment**, as `Exited` and `Rv.Machine` list it (but for the last item, stated only
+  here):
+  - every other processor runs the hypervisor too, from its own block, and none writes another's
+    block. The processors share only the agreement's, the serial port's and the stop's
+    variables, in the image's data, and the serial port. The stub starts the hypervisor on every processor that the
+    firmware knows of, only where the firmware has disabled none, and no processor is added
+    later (CPU hot-plug);
+  - the processor writes no memory for the guest except through the EPT. The MSR bitmap and the
+    XSS-exiting bitmap keep the guest from the MSRs that would have it write physical memory: the
+    local APIC's base, PEBS, the DS area, processor trace and hardware feedback. Nothing proves
+    that no other MSR does so;
+  - no device writes the hypervisor's memory. Ratvisor programs no IOMMU, and the model's devices
+    may write any memory, so this assumes that the guest never points a device that can write
+    memory at the hypervisor's region (see "Limits");
+  - system management mode leaves the hypervisor's region alone. The guest can raise SMIs (port
+    0xB2 and its local APIC are its own) and hand the firmware's SMM handlers buffers of its
+    choosing, so this assumes that those handlers never write there, and that they leave
+    IA32_APIC_BASE and bit 34 of IA32_MISC_ENABLE as they were. While the hypervisor runs,
+    nothing but its own instructions changes the MSRs that it reads;
+  - the processor's own use of the VMXON region and the VMCS is not part of the pages that the
+    contracts speak of;
+  - until the first exit the hypervisor runs on the firmware's IDT, GDT and page tables. Those
+    tables map its region to itself. No NMI or machine check arrives, unless the firmware takes it
+    on a stack of its own (IST) and its handler returns without touching the hypervisor's region:
+    otherwise the processor pushes its frame over data that the compiled code keeps below the
+    stack pointer. A fault in the hypervisor, such as a #GP from a control-register value that
+    the processor refuses, goes to the firmware's handler, which must not return to the
+    hypervisor: the primitives' contracts take such a fault to stop the machine.
+- **The bridge from `Rv` to the model**, as hypotheses of the model theorems:
+  - the model's processor has the VMX capability MSRs and the CPUID leaf 0x80000008 EAX that
+    ratvisor read (`Describes`). `Describes` also assumes:
+    - the processor has each VMCS field that ratvisor writes, and keeps every bit of its width
+      there (of a guest segment's access rights, the bits 0x1f0ff), the XSS-exiting bitmap
+      included where XSAVES is allowed;
+    - it implements and reports every bit of the firmware's EFER, on the assumption that
+      firmware sets no bit of a feature it is not told of;
+  - the model's VMCS holds what Rv's machine holds (`Reflects`);
+  - the model's memory holds ratvisor's EPT pages and MSR bitmap page as Rv's machine records
+    them (`Holds`, `BitmapHolds`);
+  - the platform's IA32_MISC_ENABLE is the one that Rv's machine holds at that entry: at the
+    first entry, the value that ratvisor read (`PlatformHolds`);
+  - the host is in long mode when it enters the guest;
+  - the host RIP that the assembly layer writes is below 2^47 (ratvisor's is below 2^32);
+  - for the skipped RIP, ratvisor's linear-address width (CPUID.7.0:ECX[16]) is the model
+    processor's (`skipped_rip_config`);
+  - three more premises are listed under "What is not proved": that the guest runs on the space
+    the VMCS describes (`guest_root`), that ExitFrame's list of the model's builders of exit
+    details is complete (behind `keys_fine`), and `Fair`.
+- **What the model claims.** In the model's own words (`x86-model/x86/docs/GUESTS.md`), its
+  claim "ends for the whole machine when a guest is stuck, even in user code", "a guest can
+  always bring that about", and so the model "does not support proofs that a host confines an
+  untrusted guest". The confinement theorems say exactly what the model does with ratvisor's
+  EPT. They do not vouch for any guest on real hardware past the first step at which the model is
+  stuck. An ordinary guest, such as the demo's firmware and Ubuntu, reaches such a step while it
+  boots (see "Stuck states"). Nor does the model say anything of side channels or speculation
+  (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
+
+### What is not proved
+
+Some module heads in `logic/model/RvModel` list what their theorems leave out (for example
+`ExitFrame`'s "What the frame does not cover"); others, such as `MsrExit`'s and `EptLaunch`'s,
+do not. The main gaps:
+
+- **Later entries, guest side.** At a VMRESUME the model's checks of the guest's state are not
+  shown to pass. The guest's state at that point is what the processor saved at the exit, with
+  changes made by ratvisor:
+  - the RIP that ratvisor skipped to;
+  - blocking by STI and MOV SS cleared;
+  - a single-step trap pending where the guest was stepping;
+  - the event it injects;
+  - the activity state: HLT after `halted`, wait-for-SIPI after `waiting`. The HLT state adds
+    checks: SS's DPL is 0 (HLT faults outside ring 0 before it can exit), blocking by STI and
+    MOV SS is cleared, and the single-step bit of the pending debug exceptions follows
+    `stepping` (where the guest was not stepping, as the processor saved it). None of this is a
+    theorem;
+  - the real-mode state that `started` writes after a SIPI.
+- **The rest of an entry.** The theorems cover the entry's checks, not what follows them in
+  `VmxGuest-enter` (`X86/Virt/Vmx/Entry.antt`):
+  - more tests at which the model is stuck, such as settings or EFER rules that fail, an
+    unusable or 64-bit-data CS, inactive controls that act, and overlapping control structures.
+    Of these, the settings are proved as a Boolean at every entry and the EFER rules at the
+    first, but no general theorem runs these steps (only the concrete launch does, for one VMCS
+    along one path);
+  - setting up for the guest the space that the VMCS describes (`Virt-enterSpace`), which
+    `guest_root` and `resume_guest_root` take as a hypothesis;
+  - loading the guest's state and MSRs (a failed MSR load fails the entry), and delivering the
+    injected event.
+
+  Nor do they cover the model's steps before the checks:
+  - that a VMCS is current, and the test of its header;
+  - blocking by MOV SS, and the launch state;
+  - a test that is stuck under EPT until an INVEPT of all contexts, if a guest may have run
+    before;
+  - at a VMRESUME, a test that is stuck unless the model knows the VMCS that the last exit left.
+
+  The guest sees the effect of ratvisor's handlers through those steps, and through the
+  registers and XCR0 that the assembly layer loads before each entry, which no theorem ties to
+  the model. So `guest_cpuid` and `xcr0_ok` are not tied to the model at all. `raised` is tied
+  only through the event that `Resumable` allows at the next entry, and `skipped` only through
+  its RIP (`skipped_rip`, which takes `skippable` as a hypothesis).
+- **The guest's run.** `Exited` says that the guest's run leaves alone the hypervisor's pages, the
+  VMCS's stable fields, bit 34 of IA32_MISC_ENABLE and IA32_APIC_BASE (where the bitmap sends
+  the guest's writes to them to the host, as ratvisor's does), and what the processors agreed.
+  The bootstrap-processor flag that `handle_exit`'s `init` and `hlt` clauses rest on is bit 8 of
+  that MSR. This is part of what the assembly layer's contract assumes, not proved over the
+  model's steps:
+  - the exit theorems prove the VMCS clauses against the VMCS at the exit, not across the run;
+  - the EPT theorems show that the guest's walk cannot reach those pages. They do not show that
+    the guest's TLB holds only such walks, or that the tables stay in memory while the guest
+    runs.
+- **Stuck states.** Where the model gets stuck, it makes no claim, and neither do the theorems:
+  the model's claim then ends for the whole machine. A real guest gets there early:
+  - at any access to memory that is not write-back RAM, such as device registers. The EPT leaves
+    "ignore PAT" clear, so the guest's own memory type counts;
+  - at any access to its local APIC through memory. Ratvisor hides x2APIC, so the guest uses
+    xAPIC mode;
+  - when it disables caches or changes the MTRRs, and in system management mode.
+
+  The model's `CLAIM.md` says that stock Linux gets stuck while it boots. So for a real run, the
+  theorems describe the model's checks and walks, not the machine after that point.
+
+  The theorems that make the guest's WRMSR exactly the exit also take `Fair`: the bitmap's byte
+  is RAM, the guest's space has no APIC-access page, and no lease is broken. Where `Fair` fails,
+  the model is stuck if the byte is not RAM or is on the APIC-access page, or if a lease is
+  broken and the processor checks the leases. Otherwise it still decides from the bitmap and
+  goes on: `launch_write_decision` and `resume_write_decision` take no `Fair` and give that
+  decision, but of the theorems about the whole instruction only `launch_wrmsr_quiet` and
+  `resume_wrmsr_quiet` (no MSR written) cover that case.
+- **The exit's details.** That the builders of exit details that ExitFrame covers are all of
+  them, and that its copies of five literal lists match the source, rests on reading the model's
+  sources (see "The exit" above).
+- **From the walk to the exit.** The EPT theorems stop at the walk. That a guest access to an
+  unmapped address reaches that walk (through the guest's TLB, see "The guest's run"), and that
+  the not-present fault becomes an EPT-violation exit, comes from reading the model.
+- **The instances.** The satisfiability instances use a processor that the model would not count
+  as a real chip (see section 2).
+- **The concrete launch** (`ConcreteLaunch`) is not connected to the general theorems.
+- **The RIP's width.** ratvisor checks a skipped RIP against the processor's linear-address
+  width. The model checks it against the guest's CR4.LA57 and a choice of the processor's.
+- **Liveness.** Nothing proves that the hypervisor starts, that the guest is entered, or that
+  any loop ends. Nor that the processors' agreement ends: the bootstrap processor gives up after
+  its time limit, but the others wait for its answer without one.
+- **The other processors.** Every theorem speaks of one processor. That the processors start
+  together or not at all is `hw_agree`'s, in the assembly layer. That a stop stops all of them is
+  `stop_machine`'s, and that of `handle_exit`'s checks of `hw_stopping` at INIT and SIPI exits,
+  which no contract covers (`hw_stopping`'s contract gives its answer no meaning). Nor does any
+  contract cover the wait at a SIPI exit under a hypervisor: time is not part of the state that
+  the contracts speak of, and `hw_wait`'s contract says nothing. Nothing proves
+  that two processors' hypervisors leave each other alone, or what a processor's guest can do to
+  another processor through their shared memory, their local APICs or their caches.
+- **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
+  processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
+  the model's delivery of INIT and SIPI. The model's checks of the guest's state at the
+  VMRESUME that follows them, or that follows `halted`, are not shown to pass either (see
+  "Later entries, guest side").
+
+### Limits
+
+- A guest's devices can reach any memory by DMA, the hypervisor's included.
+- S3 suspend ends the hypervisor: the firmware resumes the OS natively.
+- The EPT maps all of the guest's memory as write-back and combines that with the guest's PAT
+  (its ignore-PAT bit is clear), so the MTRRs no longer apply to anything the guest touches. On
+  real hardware the guest's own PAT must make its device memory uncacheable. The first guest is
+  the firmware, which commonly makes device memory uncacheable through the MTRRs only. On such
+  firmware, device memory may be cached from the moment ratvisor starts. ratvisor has run only
+  under QEMU/KVM, where the host handles the guest's device memory.
+- Nothing is mapped above 512 GiB, device memory included. A guest that touches memory there,
+  such as a 64-bit PCI BAR that the firmware placed high or the memory of a large NUMA machine,
+  stops the machine. Every run so far was on a processor with 39 physical-address bits, where
+  512 GiB is the whole space.
+- The processors:
+  - Where ratvisor runs under a hypervisor, a processor other than the bootstrap processor that
+    halts with interrupts off is parked in the wait-for-SIPI state (see "What it does"). Unlike a halted processor, it
+    ignores NMIs and SMIs, and a SIPI with no INIT before it starts it:
+    - Linux sends NMIs by the all-but-self shorthand also while processors are offline (to stop
+      the others for kdump or kgdb). It ignores an NMI on an offline processor, so it loses
+      nothing.
+    - SMM firmware that waits for every processor at each SMI (EDK2's traditional
+      synchronization, its default) waits out its time limits, about 2 s with EDK2's defaults,
+      on every SMI while a processor is parked. OVMF's SMM build does not wait (it uses relaxed
+      synchronization), and the tested OVMF has no SMM.
+    - On Intel processors EDK2 sends a second SIPI 200 µs after the first. A processor that
+      parked again before it came would start a second time, at the firmware's wakeup page,
+      whose old contents the firmware may have put back by then. Under KVM a processor that
+      OVMF starts at ExitBootServices halts again 2.1 to 20 ms later, and while the host's disk
+      was busy the second SIPI came 12 to 21 ms after the first (measured, see "Runs"). Three
+      of seven processors started twice, never parked again, and one of them then missed
+      Linux's SIPI. Since then a processor waits 2^27 time-stamp-counter cycles in the
+      hypervisor at a SIPI exit, and the host drops a SIPI that comes meanwhile (see "What it
+      does"). A second SIPI later than that wait would still start a processor twice. The wait
+      also delays every start of a parked processor, by 113 ms on the test machine.
+
+    Where ratvisor runs on the processor itself it parks no processor and does not wait, and
+    none of these apply.
+  - Only HLT parks a processor. A processor that the guest leaves in MWAIT is started by INIT
+    and SIPIs as the guest sends them, and under nested virtualization a SIPI can then be lost
+    as described above. QEMU/KVM gives the guest no MWAIT unless asked to (`-overcommit
+    cpu-pm=on`).
+  - With `-overcommit cpu-pm=on`, a multi-processor guest does not boot under ratvisor: the
+    processors that the firmware starts stay halted. The QEMU/KVM host does not take the guest's
+    activity state from ratvisor's VMCS where its processor halted on its own. Boots with one
+    processor work.
+  - INIT does not reset the local APIC as it would without the hypervisor: in VMX non-root
+    operation INIT only causes an exit. The firmware and Linux program the local APIC again when
+    they start a processor.
+  - INIT to the bootstrap processor resets the machine. Without the hypervisor it would run the
+    firmware again from its start. Linux does not send it: a kdump kernel that starts on another
+    processor is told to leave the bootstrap processor alone (`disable_cpu_apicid`), since on
+    hardware that INIT resets or hangs the machine.
+  - CPU hot-plug is not supported, and not detected: a processor added after the start would run
+    outside VMX, with all of memory, the hypervisor's included, open to it.
+  - The hypervisor's memory is one region at 0x10000000, on whichever NUMA node holds that
+    address. Every processor's VMCS, tables and stack are there, however far from its node.
+  - A processor that stops the machine before the processors agreed to start (code 0x105:
+    VMCLEAR or VMXOFF refused) halts alone, in VMX operation. The others halt on their way back
+    to the firmware, unless they are back there already. Where the bootstrap processor is, the
+    stub waits for ever for the halted processor (which INIT cannot start while it is in VMX
+    operation), saying every ten seconds that it still waits: the firmware never goes on.
+  - The stub waits for every other processor to come back from the hypervisor, as a guest or
+    not, for as long as it takes, and says every ten seconds that it still waits. A processor
+    that never comes back holds up the boot there.
+  - The stub starts the other processors with `StartupAllAPs` without waiting for them. The PI
+    specification lets firmware refuse that after the ready-to-boot event, which precedes every
+    boot option. OVMF does not refuse it; firmware that does boots on without the hypervisor.
+  - The agreement waits for 10^10 ticks of the time-stamp counter; on a processor whose counter
+    runs at 1 GHz or less that is 10 s or more.
+- Other exits stop the machine or fault in the guest:
+  - RDMSR and WRMSR of MSRs outside 0-0x1FFF and 0xC0000000-0xC0001FFF raise #GP, even where the
+    processor has the MSR;
+  - task switches and TDCALL stop the machine.
+- The guest cannot load microcode. IA32_BIOS_UPDT_TRIG (0x79) is not in the bitmap, and in VMX
+  non-root operation the processor ignores a WRMSR to it, with no exit and no fault. The machine
+  keeps the firmware's microcode.
+- A few values differ from bare metal:
+  - CPUID hides the features that the table lists, and leaf 0xD's sizes follow XCR0 | 7;
+  - CR0.NE is fixed to 1, and clearing it raises #GP;
+  - the VMX capability MSRs can still be read, although CPUID shows no VMX.
+- The firmware must not be in x2APIC mode, and ratvisor does not check this. On such firmware it
+  starts anyway: the guest finds x2APIC hidden but on, and cannot turn it off, since writes to
+  IA32_APIC_BASE get #GP.
+- The guest can stop the machine on purpose, for example by reaching for the hypervisor's
+  memory. It can also slow the machine through the MSRs that the bitmap leaves to it, which stay
+  in effect while the hypervisor runs: for example the MTRRs, SPEC_CTRL, and the P-state and
+  clock-modulation controls.
+- An NMI that arrives while the hypervisor runs is dropped. Until the first exit the hypervisor
+  runs on the firmware's page tables, GDT and IDT.
+- A reset goes through port 0xCF9, then the keyboard controller. If both fail, the machine
+  stops (code 0x103): INIT, which VMX root operation blocks, cannot reset it.
+- rv_serial stops waiting after a million polls of the port and sends the byte anyway. The
+  assembly layer's own output (the stub's messages, and the host's fault and stop messages)
+  waits for the port without a bound.
+- What the proofs do not promise, each shown by a mutant that `tools/mutants.sh` expects to
+  survive:
+  - that anything ends: the proofs give partial correctness only, so a wait on the serial port
+    that never ends would meet every contract;
+  - that the hypervisor ever starts. The primitives let the processor refuse any VMX
+    instruction, or find the guest's state invalid at the first entry. The contracts say only
+    that ratvisor goes back to the firmware exactly when it ends with VMX off. They do not say
+    that it tries to leave VMX: a `leave_vmx` that gives up at once and stops the machine meets
+    them;
+  - that a handled exit lets the guest go on. A handler that stops after every CPUID, or at
+    every HLT, meets the contracts. In the code, besides the stops that the table gives INIT to the bootstrap processor
+    (GUEST_RESET, 0x103) and INIT or a SIPI while another processor stops the machine
+    (MACHINE_STOPPING, 0x109), the handler stops in two cases:
+    - the processor refuses a VMREAD or VMWRITE;
+    - after CPUID, XSETBV, INVD or a HLT that halts, the guest's next instruction would be at
+      an address the processor does not take (BAD_GUEST_RIP, 0x107).
+
+    After an MSR access or a load of CR4, the contracts fix the stop code at VMCS_FAILED
+    (0x106), but not its cause;
+  - that the processors start. A processor that says it is not ready when it is keeps all of
+    them from starting, and meets the contracts. So does one that skips the check of the
+    activity states (IA32_VMX_MISC bits 6 and 8) and then fails at the entry after its first
+    HLT or INIT;
+  - that a stop stops every processor. A processor's INIT and SIPI exits do not see the other
+    processors, so the contracts cannot say that it stops when another stops the machine (two
+    mutants);
+  - that a SIPI exit under a hypervisor waits before it starts the processor. Time is not part
+    of the contracts' state, so a SIPI exit that does not wait meets them (one mutant);
+  - what the serial port prints;
+  - that a guest's reset resets the machine. Devices are not part of the state that the
+    contracts speak of, so the contracts can bound which ports `reset_machine` writes, but not
+    that it writes them or what it writes (two mutants show it).
+
+## License
+
+ratvisor is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License, version 3, as published by the Free Software Foundation (`LICENSE`). It
+is distributed in the hope that it will be useful, but without any warranty; without even the
+implied warranty of merchantability or fitness for a particular purpose. See the license for
+more details.
+
+It is built with the Rattle toolchain and proved against the x86 model of the Rattle repository,
+which are under the Apache License 2.0 and are not part of this repository.

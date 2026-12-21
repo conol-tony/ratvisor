@@ -1,0 +1,120 @@
+pub mod Allows
+
+from Prim.Native.Nat use bit_or, ℕ, ◌<◌, ◌≤◌
+from Rattle.rv_hw.types use Config, GuestRegs, Launch, Layout
+from RattleOwnership.Formula use Definition, ftrue
+from RattleOwnership.Model use Model, model_at, number_of, unlisted
+from Rv.Data use Config as ConfigRecord, Launch as LaunchRecord, Layout as LayoutRecord
+from Rv.Exits use Resumable, xcr0_ok
+from Rv.Launch use Launchable
+pub from Rv.Launch use Admits
+pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable, VmxonReady, Within, Writable,
+    alone, cpuid_of, field_bits, idle, msr_cr0_fixed0, msr_feature_control, msr_read, none_start, off,
+    port_used, ready, root, running, together, unasked, with_agreed, with_cr0, with_cr4, with_field,
+    with_mode, with_msr, with_page
+pub from native.Bits use test_bit
+from std.Bool use true
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- What the hypervisor writes to IA32_FEATURE_CONTROL when the firmware has left it unlocked: the
+-- firmware's value with the lock (bit 0) and VMX outside SMX (bit 2).
+abbrev pub feature_control_locked : Machine → ℕ
+feature_control_locked m = bit_or (m.msr msr_feature_control) 5
+
+-- How the token's model, a tree of numbers, is read as a machine: a list of eleven parts, of which
+-- the first six are numbers, the next four tables of one, two or three indices, and the last a
+-- number.
+abbrev pub part : Model → ℕ → Model
+part model index = model_at (unlisted model) index
+
+abbrev pub machine_of : Model → Machine
+machine_of model = record {
+  mode = number_of (part model 0);
+  cr0 = number_of (part model 1);
+  cr4 = number_of (part model 2);
+  dr7 = number_of (part model 3);
+  pages = number_of (part model 4);
+  entries = number_of (part model 5);
+  msr = λ index. number_of (part (part model 6) index);
+  cpuid = λ leaf subleaf register. number_of (part (part (part (part model 7) leaf) subleaf) register);
+  vmcs = λ field. number_of (part (part model 8) field);
+  page = λ page index. number_of (part (part (part model 9) page) index);
+  agreed = number_of (part model 10);
+}
+
+-- The token owns no memory.
+abbrev pub owns_nothing {𝓁} : Definition {𝓁}
+owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
+
+-- The three records that the assembly layer and the hypervisor share, as `Rv` has them.
+abbrev pub layout_of : Layout → LayoutRecord
+layout_of l = record {
+  base = l.base;
+  size = l.size;
+  pages = l.pages;
+  pml4 = l.pml4;
+  gdt = l.gdt;
+  idt = l.idt;
+  tss = l.tss;
+}
+
+abbrev pub launch_of : Launch → LaunchRecord
+launch_of f = record {
+  rsp = f.rsp;
+  rip = f.rip;
+  rflags = f.rflags;
+  cr0 = f.cr0;
+  cr3 = f.cr3;
+  cr4 = f.cr4;
+  gdtr_base = f.gdtr_base;
+  gdtr_limit = f.gdtr_limit;
+  idtr_base = f.idtr_base;
+  idtr_limit = f.idtr_limit;
+  cs = f.cs;
+  ss = f.ss;
+  ds = f.ds;
+  es = f.es;
+  fs = f.fs;
+  gs = f.gs;
+  tr = f.tr;
+  tr_base = f.tr_base;
+  tr_limit = f.tr_limit;
+  tr_rights = f.tr_rights;
+  ldtr = f.ldtr;
+  ldtr_base = f.ldtr_base;
+  ldtr_limit = f.ldtr_limit;
+  ldtr_rights = f.ldtr_rights;
+}
+
+abbrev pub config_of : Config → ConfigRecord
+config_of c = record {
+  revision = c.revision;
+  secondary = c.secondary;
+  host_cr0 = c.host_cr0;
+  host_cr4 = c.host_cr4;
+  guest_cr0 = c.guest_cr0;
+  guest_cr4 = c.guest_cr4;
+  efer = c.efer;
+  pat = c.pat;
+  debugctl = c.debugctl;
+  sysenter_cs = c.sysenter_cs;
+  sysenter_esp = c.sysenter_esp;
+  sysenter_eip = c.sysenter_eip;
+  fs_base = c.fs_base;
+  gs_base = c.gs_base;
+  dr7 = c.dr7;
+  xcr0_may = c.xcr0_may;
+  physical_bits = c.physical_bits;
+  linear_bits = c.linear_bits;
+}
+
+-- The state in which the guest may be entered: for the first time, once the processors have
+-- agreed to start, together or alone; or again. The assembly layer loads the guest's XCR0
+-- before the entry, so that has to be a value that the processor takes.
+abbrev pub Enterable : Machine → GuestRegs → ℕ → Config → Layout → Launch → Type 0
+Enterable m regs launched c l f =
+    (launched < 2)
+      × (xcr0_ok regs.xcr0 c.xcr0_may ≡ true)
+      × (launched ≡ 0 → (together ≤ m.agreed) × Launchable m (config_of c) (layout_of l) (launch_of f))
+      × (launched ≡ 1 → Resumable m (config_of c) (layout_of l) (launch_of f))

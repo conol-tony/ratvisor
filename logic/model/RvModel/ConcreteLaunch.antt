@@ -1,0 +1,410 @@
+-- VMLAUNCH run in the model on the concrete machine: the processor `processor0` (observed
+-- capabilities), the VMCS `vmcs0` (what ratvisor writes) and the host's registers as they are on
+-- the test machine when `hw_vmenter` (boot/hv.S) executes VMLAUNCH. The instruction's tree of
+-- requests is walked down one path, with the answers listed at `walk`.
+--
+-- At VMLAUNCH the processor still runs on the firmware's GDT, IDT, segments and CR3: boot/hv.S
+-- never loads its own (no LGDT, LIDT, LTR or move to CR3); they are in the host-state fields,
+-- which take effect at the first VM exit.
+-- So the host's registers are the firmware's (`f0`), but CR4, which also has OSFXSR, OSXSAVE and
+-- VMXE (42668H); XCR0, which `vectors_to_guest` has set back to the firmware's (x87 only);
+-- RFLAGS 46H (interrupts off since `rv_entry`; ZF and PF from `cmp $0, %rbx`); RSP and RIP in the
+-- hypervisor, as on the test machine in one build (RSP as written to the host-RSP field, RIP at
+-- the VMLAUNCH in `hw_vmenter`); and VMX root operation with `vmcs0` current, not launched.
+from RvModel.ConcreteData use c0, f0, page0
+from RvModel.ConcreteModel use fields0, platformMsr0, processor0, support0, vmcs0, writes0
+use X86.Base.Address.{Loc, PAddr}
+use X86.Base.Bits
+use X86.Base.Bits.{Bits}
+use X86.Base.Size.{Size16To32}
+use X86.Base.Table
+use X86.Config.Choice.{Choice}
+use X86.Config.Vmx.{Vmcs, VmxSupport}
+use X86.Init.{
+  Bool, List, Nat, Option, [], addNat, divNat, eqNat, false, modNat, mulNat, none, refl, some,
+  subNat, true, !◌, if◌then◌else◌, ◌#◌, ◌%◌, ◌&&&◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌==◌, ◌^◌,
+  ◌∷◌, ◌≡◌,
+}
+use X86.Machine.Prog.{Exit, Prog}
+use X86.Machine.Prog.Prog.{ask, exit, ret}
+use X86.Machine.Request.{PlatformReq, Req, VirtReq}
+use X86.State.Apic
+use X86.State.Cet
+use X86.State.Control.{
+  Cr0-ofBits, Cr0-toBits, Cr3-ofBits, Cr3-toBits, Cr4-ofBits, Cr4-toBits, Efer-known,
+  Efer-toBits, Flags-ofBits, SystemFlags-ofBits,
+}
+use X86.State.Debug
+use X86.State.Debug.{Dr7-ofBits}
+use X86.State.Fred
+use X86.State.Mode.{Regs-in64BitMode}
+use X86.State.Mxcsr
+use X86.State.Regs
+use X86.State.Regs.{HiddenRegs-initial, Regs, eqGpr}
+use X86.State.Regs.Gpr.{rsp}
+use X86.State.Segment
+use X86.State.Segment.{
+  Selector-null, Selector-ofBits, Selector-toBits, Star-ofBits, SystemSegment-empty, ring0,
+}
+use X86.State.Tiles
+use X86.State.Uintr
+use X86.State.Virt
+use X86.State.Virt.{VirtMode}
+use X86.State.Virt.VirtMode.{vmxGuest, vmxRoot}
+use X86.State.Vmcs
+use X86.State.VmxState.{VmxRoot}
+use X86.State.X87
+use X86.Std.List
+use X86.Std.Nat.{ble, blt}
+use X86.Syntax.System.{VmxOp}
+use X86.Virt.Vmx.Insn.{VmxOp-exec}
+
+-- ## The walk
+
+-- A request, without what it carries of functions.
+pub data Seen : Type 0 where
+  number : (bound : Nat) → Seen
+  shown : (d : Choice) → Seen
+  loaded : (loc : Loc) → Seen
+  stored fenced persisted flushed apicRead apicWritten : Seen
+  msrRead : (index : Nat) → Seen
+  ramAsked : (a : PAddr) → Seen
+  unflushedAsked : Seen
+  cachesAsked : (asid : Bits 32) → Seen
+  notified : Seen
+
+-- How the walk ended: the tree returned, exited, or asked what the walk does not answer.
+pub data End : Type 0 where
+  returned unanswered : End
+  left : (x : Exit) → End
+
+abbrev pub Walked : Type 0
+Walked = List Seen × End × Regs
+
+unfoldable pub note : Seen → Walked → Walked
+note s x = (s ∷ x.0, x.1, x.2)
+
+-- The memory of the test machine where the model reads it: the hypervisor's six pages as
+-- `Rv.Tables` prescribes them (`page0`, eight bytes to an entry, least significant first), and 0
+-- elsewhere.
+unfoldable pub memory0 : PAddr → Nat
+memory0 a =
+    if ble 0x10200000 a && blt a 0x10206000
+    then
+      (let off = a - 0x10200000 in
+        page0 (off / 4096) (off % 4096 / 8) / 2 ^ (8 * (off % 8)) % 256)
+    else 0
+
+-- The value of the bytes at `loc`, the first least significant.
+unfoldable pub bytesAt : Loc → Nat
+bytesAt loc = List.foldr (λ a acc. memory0 a + 256 * acc) 0 loc
+
+-- The answers: every number is 0 (the first of the allowed answers); every choice false (the
+-- model's choices are the ways a processor may differ: false is the plain behaviour); loads as
+-- the memory holds them (`memory0`); MSRs that the platform holds as the test machine's platform
+-- holds them; "is it RAM" true; "are translations cached" false. `saved` follows the registers
+-- that the tree persists, as the machine would.
+unfoldable pub walk : {α : Type 0} → (saved : Regs) → Prog (α × Regs) → Walked
+walk saved (ret a) = ([], End.returned, a.1)
+walk saved (exit x) = ([], End.left x, saved)
+walk saved (ask (Req.any bound) k) = note (Seen.number bound) (walk saved (k 0))
+walk saved (ask (Req.choice d) k) = note (Seen.shown d) (walk saved (k false))
+walk saved (ask (Req.load loc) k) =
+    note (Seen.loaded loc) (walk saved (k (Bits.ofNat (8 * List.length loc) (bytesAt loc))))
+walk saved (ask (Req.store kind bytes) k) = note Seen.stored (walk saved (k tt))
+walk saved (ask (Req.fence f) k) = note Seen.fenced (walk saved (k tt))
+walk saved (ask (Req.persist f) k) = note Seen.persisted (walk (f saved) (k tt))
+walk saved (ask (Req.changeTlb v) k) = note Seen.flushed (walk saved (k tt))
+walk saved (ask Req.readApic k) = note Seen.apicRead (walk saved (k Apic.idle))
+walk saved (ask (Req.writeApic f) k) = note Seen.apicWritten (walk saved (k tt))
+walk saved (ask (Req.platform (PlatformReq.readMsr index)) k) =
+    note (Seen.msrRead (Bits.toNat index)) (walk saved (k (platformMsr0 (Bits.toNat index))))
+walk saved (ask (Req.virt (VirtReq.isRam a)) k) = note (Seen.ramAsked a) (walk saved (k true))
+walk saved (ask (Req.virt VirtReq.unflushed) k) = note Seen.unflushedAsked (walk saved (k false))
+walk saved (ask (Req.virt (VirtReq.caches asid)) k) =
+    note (Seen.cachesAsked asid) (walk saved (k false))
+walk saved (ask (Req.virt (VirtReq.notify x)) k) = note Seen.notified (walk saved (k tt))
+walk saved (ask q k) = ([], End.unanswered, saved)
+
+-- ## The host at VMLAUNCH
+
+-- The VMXON region and the VMCS: the first two of the hypervisor's pages (`Rv.Tables`).
+abbrev pub vmxonAddress : PAddr
+vmxonAddress = 0x10200000
+
+abbrev pub vmcsAddress : PAddr
+vmcsAddress = 0x10201000
+
+-- VMX root operation with `v` current and active, and no guest run yet.
+unfoldable pub rootWith : Vmcs → VmxRoot
+rootWith v = record {
+  region = vmxonAddress;
+  current = some vmcsAddress;
+  active = [ (vmcsAddress, v) ];
+  left = [];
+}
+
+-- The processor's registers at VMLAUNCH, with `v` as the current VMCS.
+unfoldable pub hostWith : Vmcs → Regs
+hostWith v =
+    let d = Segment.flatData (Selector-ofBits (Bits.ofNat 16 f0.ds)) ring0 in
+    record {
+      user = record {
+        gpr = Table.set (Table.const (0 # 64)) rsp (0x1021fc60 # 64);
+        vec = Table.const (0 # 512);
+        mask = Table.const (0 # 64);
+        rip = 0x10000a26 # 64;
+        flags = Flags-ofBits (0x46 # 64);
+        systemFlags = SystemFlags-ofBits (0x46 # 64);
+        mxcsr = Mxcsr.initial;
+        pkru = 0 # 32;
+        ssp = 0 # 64;
+        x87 = X87.initial;
+        tiles = Tiles.initial;
+        cs = Segment.flatCode64 (Selector-ofBits (Bits.ofNat 16 f0.cs)) ring0;
+        ss = d;
+        ds = d;
+        es = d;
+        fs = d;
+        gs = d;
+      };
+      system = record {
+        ldtr = SystemSegment-empty (Selector-null ring0);
+        tr = record {
+          toSystemSegment = record {
+            selector = Selector-null ring0;
+            table = record { base = 0 # 64; limit = Bits.ofNat 32 f0.tr_limit };
+            accessRights = Bits.ofNat 16 f0.tr_rights;
+          };
+          size = Size16To32.b32;
+        };
+        gdtr = record { base = Bits.ofNat 64 f0.gdtr_base; limit = Bits.ofNat 16 f0.gdtr_limit };
+        idtr = record { base = Bits.ofNat 64 f0.idtr_base; limit = Bits.ofNat 16 f0.idtr_limit };
+        cpl = ring0;
+        cr0 = Cr0-ofBits (Bits.ofNat 64 c0.host_cr0);
+        cr2 = 0 # 64;
+        cr3 = Cr3-ofBits (Bits.ofNat 64 f0.cr3);
+        cr4 = Cr4-ofBits (Bits.ofNat 64 c0.host_cr4);
+        cr8 = 0 # 4;
+        xcr0 = record {
+          x87 = true;
+          sse = false;
+          avx = false;
+          bndregs = false;
+          bndcsr = false;
+          opmask = false;
+          zmmHi256 = false;
+          hi16Zmm = false;
+          pkru = false;
+          tilecfg = false;
+          tiledata = false;
+          apx = false;
+        };
+        efer = Efer-known (Bits.ofNat 64 c0.efer);
+        debug = record Debug.initial { dr7 = Dr7-ofBits (Bits.ofNat 64 c0.dr7) };
+        xss = 0 # 64;
+        xfd = 0 # 64;
+        xfdErr = 0 # 64;
+        pkrs = 0 # 32;
+        uintr = Uintr.initial;
+        pasid = 0 # 64;
+        userMsrCtl = 0 # 64;
+        star = Star-ofBits (0 # 64);
+        lstar = 0 # 64;
+        cstar = 0 # 64;
+        fmask = 0 # 64;
+        kernelGsBase = 0 # 64;
+        sysenter = record { cs = Selector-null ring0; rsp = 0 # 64; rip = 0 # 64; spare = 0 # 16 };
+        tscAux = 0 # 32;
+        tscAdjust = 0 # 64;
+        cet = Cet.initial;
+        fred = Fred.initial;
+        virt = record Virt.initial { mode = VirtMode.vmxRoot (rootWith v) };
+        pat = Bits.ofNat 64 c0.pat;
+      };
+      hidden = HiddenRegs-initial;
+    }
+
+-- VMLAUNCH from `hostWith v`, walked.
+unfoldable pub launchWith : Vmcs → Walked
+launchWith v =
+    walk (hostWith v)
+      (VmxOp-exec VmxOp.vmlaunch (record { cpu = processor0; start = hostWith v }) (hostWith v))
+
+-- VMLAUNCH as ratvisor executes it.
+unfoldable pub launch0 : Walked
+launch0 = launchWith vmcs0
+
+-- ## What the walk leaves
+
+-- The VMCS in use after the walk.
+unfoldable pub current : Regs → Option Vmcs
+current r = elim r.virt.mode [
+  | vmxRoot x ↦ List.lookup vmcsAddress x.active
+  | vmxGuest g ↦ some g.vmcs
+  | _ ↦ none
+]
+
+unfoldable pub field : Regs → Nat → Nat
+field r f = elim (current r) [ some v ↦ Bits.toNat (Vmcs.get v f) | none ↦ 0 ]
+
+-- In a guest, and in 64-bit mode.
+unfoldable pub where0 : Regs → Bool × Bool
+where0 r = (Virt.inVmxGuest r.virt, Regs-in64BitMode r)
+
+-- The guest's registers that launch prescribes, in the order of `expected0`.
+unfoldable pub registers : Regs → List Nat
+registers r = [
+  Bits.toNat r.rip, Bits.toNat (Table.get r.gpr rsp), Bits.toNat (Regs.rflags r),
+  Bits.toNat (Cr0-toBits r.cr0), Bits.toNat (Cr3-toBits r.cr3), Bits.toNat (Cr4-toBits r.cr4),
+  Bits.toNat (Efer-toBits r.efer), Bits.toNat r.pat,
+  Bits.toNat (Selector-toBits r.cs.selector), Bits.toNat (Selector-toBits r.ss.selector),
+  Bits.toNat (Selector-toBits r.ds.selector), Bits.toNat (Selector-toBits r.es.selector),
+  Bits.toNat (Selector-toBits r.fs.selector), Bits.toNat (Selector-toBits r.gs.selector),
+  Bits.toNat (Selector-toBits r.tr.selector), Bits.toNat r.tr.table.base,
+  Bits.toNat r.tr.table.limit,
+  Bits.toNat r.gdtr.base, Bits.toNat r.gdtr.limit, Bits.toNat r.idtr.base, Bits.toNat r.idtr.limit,
+  Bits.toNat r.cs.base, Bits.toNat r.cs.limit,
+]
+
+-- What the firmware's state and the configuration prescribe for them: the firmware's RIP, RSP,
+-- RFLAGS, CR3, selectors, task register and descriptor tables; CR0, CR4 (with VMXE), EFER and PAT
+-- from the configuration; CS flat.
+unfoldable pub expected0 : List Nat
+expected0 = [
+  f0.rip, f0.rsp, f0.rflags, c0.guest_cr0, f0.cr3, c0.guest_cr4, c0.efer, c0.pat,
+  f0.cs, f0.ss, f0.ds, f0.es, f0.fs, f0.gs, f0.tr, f0.tr_base, f0.tr_limit,
+  f0.gdtr_base, f0.gdtr_limit, f0.idtr_base, f0.idtr_limit, 0, 0xffffffff,
+]
+
+-- The VM-instruction error, the exit reason and the exit qualification in the VMCS.
+unfoldable pub status : Regs → List Nat
+status r = [ field r Vmcs.instructionError, field r Vmcs.exitReason, field r Vmcs.exitQualification ]
+
+-- ## Fields that ratvisor does not write
+
+-- The processor's fields that ratvisor writes no value to. After VMCLEAR their values are not
+-- defined (SDM 3C 25.11.3), so the entry must not depend on them. They are the read-only fields of
+-- exit information, the CR3-target values (the count is 0), and fields of features that the VMCS
+-- leaves off: I/O bitmaps, MSR lists (the counts are 0), VPID, posted interrupts, PML, the TPR
+-- shadow, VM functions, VMCS shadowing, TSC scaling, the preemption timer, the PDPTEs (the guest is
+-- in long mode), the loading of PERF_GLOBAL_CTRL and of CET state, SMM.
+unfoldable pub unwritten0 : List Nat
+unwritten0 = List.filter (λ f. ! List.any writes0 (λ p. p.0 == f)) fields0
+
+-- Three of them the model reads in a condition before the control that makes them irrelevant:
+-- VM-function controls (`Vmcs-has`, State/VmxControl.antt:393, reads the bit before
+-- `Vmcs-counts`), TPR threshold (`Vmcs-thresholdReached`, CheckControls.antt:153, compares it
+-- to 0 before asking for the TPR shadow), preemption-timer value (`VmxGuest-startTimer`,
+-- Timer.antt:76, asks a choice if it is 1 before it looks at the timer control). The result does not
+-- depend on them, but evaluation cannot pass a condition on an unknown value.
+unfoldable pub undecided0 : List Nat
+undecided0 = [ 0x2018, 0x401c, 0x482e ]
+
+-- ratvisor's VMCS over a VMCS whose unwritten fields hold anything: `junk f` in each, but the
+-- three of `undecided0`, which hold `rest` (as much of it as the processor keeps).
+unfoldable pub junkVmcs : (junk : Nat → Bits 64) (rest : Nat) → Vmcs
+junkVmcs junk rest =
+    Vmcs.setAll (record { fields = []; launched = false })
+      (List.map
+          (λ f.
+            (f,
+              if List.contains undecided0 f
+              then Bits.ofNat 64 rest &&& VmxSupport.kept support0 f
+              else junk f))
+          unwritten0
+        ++ List.map (λ p. (p.0, Bits.ofNat 64 p.1)) writes0)
+
+-- How VMLAUNCH with `v` as the current VMCS ends, where the processor is after it, and the status
+-- fields of the VMCS.
+unfoldable pub outcome : Vmcs → End × (Bool × Bool) × List Nat
+outcome v = ((launchWith v).1, where0 (launchWith v).2, status (launchWith v).2)
+
+-- `unfolding RvModel.ConcreteLaunch.all` runs the walk and reads what it leaves.
+unfoldable pub all : Unit {0}
+unfolding launch0 launchWith walk note memory0 bytesAt hostWith rootWith current field where0
+  registers expected0 status outcome unwritten0 undecided0 junkVmcs RvModel.ConcreteData.page0
+  RvModel.ConcreteModel.all
+all = tt
+
+-- ## VMLAUNCH enters the guest
+
+-- The walk ends in the switch to the guest (`Exit.resume`, "go on from the saved registers"): not
+-- in VMfail (the walk would return, with the next instruction to run), not stuck (no claim), not
+-- at a request that the walk does not answer.
+pub launch0_ends : launch0.1 ≡ End.left Exit.resume
+unfolding all
+launch0_ends = refl
+
+-- After it the processor is in VMX non-root operation (a guest), in 64-bit mode.
+pub launch0_inGuest : where0 launch0.2 ≡ (true, true)
+unfolding all
+launch0_inGuest = refl
+
+-- The guest runs with the registers that launch prescribes: RIP, RSP and RFLAGS where the firmware
+-- called the hypervisor (`f0`); CR0 and CR4 of the configuration (the firmware's, with VMXE in
+-- CR4); the firmware's CR3; EFER and PAT of the configuration; the firmware's selectors, task
+-- register and descriptor tables; CS flat (base 0, limit 4 GiB).
+pub launch0_registers : registers launch0.2 ≡ expected0
+unfolding all
+launch0_registers = refl
+
+-- The VMCS records no VM-instruction error and no exit.
+pub launch0_status : status launch0.2 ≡ [ 0, 0, 0 ]
+unfolding all
+launch0_status = refl
+
+-- What VMLAUNCH asks on the way, in order, each answered as `walk` says:
+-- * whether 10201003H is RAM (yes), and its byte, the top of the VMCS's revision word (11H from
+--   `memory0`; bit 7 clear: not a shadow VMCS);
+-- * the order of the five checks of the controls and the host (any 4: 0), and IA32_MISC_ENABLE
+--   (1A0H: 1, as observed) because the host's EFER has NXE;
+-- * the order of the nine checks of the guest (any 8: 0), and IA32_MISC_ENABLE twice, for the
+--   guest's EFER, checked and then loaded;
+-- * whether the entry keeps the store buffer and the prefetched code (choices: no), with fences,
+--   changes of the TLB and the registers persisted at the switch;
+-- * whether translations of another paging mode are cached for the guest (no);
+-- * which part of the MSR bitmap the processor holds while the guest runs (any 4095, any 4096:
+--   0 and 0, an empty part), whether the bitmap at 10202000H is RAM (yes), and the empty load;
+-- * the APIC written (no SIPI vector, no preemption timer);
+-- * whether exits ignore the interrupt shadow (any 1 on a processor with the hypervisor bit, which
+--   may run the step itself: 0).
+pub launch0_asked :
+    launch0.0
+    ≡ [ Seen.ramAsked 0x10201003, Seen.loaded [ 0x10201003 ], Seen.number 4, Seen.msrRead 0x1a0,
+      Seen.number 8, Seen.msrRead 0x1a0, Seen.msrRead 0x1a0, Seen.shown Choice.entryKeepsBuffer,
+      Seen.fenced, Seen.flushed, Seen.persisted, Seen.shown Choice.guestSwitchKeepsPrefetch,
+      Seen.fenced, Seen.flushed, Seen.flushed, Seen.unflushedAsked, Seen.number 4095,
+      Seen.number 4096, Seen.ramAsked 0x10202000, Seen.loaded [], Seen.persisted, Seen.apicWritten,
+      Seen.number 1, Seen.persisted ]
+unfolding all
+launch0_asked = refl
+
+-- ## The entry does not depend on the fields that ratvisor does not write
+
+-- ratvisor writes 98 fields; 57 of the processor's 155 it leaves unwritten.
+pub unwritten0_count : List.length unwritten0 ≡ 57
+unfolding all
+unwritten0_count = refl
+
+-- VMLAUNCH with `v` enters the guest as with `vmcs0`: in 64-bit mode, with the same registers.
+abbrev pub EntersAsLaunch0 : Vmcs → Type 0
+EntersAsLaunch0 v =
+    (launchWith v).1 ≡ End.left Exit.resume
+      × where0 (launchWith v).2 ≡ (true, true)
+      × registers (launchWith v).2 ≡ expected0
+
+-- Whatever the 54 unwritten fields outside `undecided0` hold, and with those three at 0 ...
+pub junk_zero : (junk : Nat → Bits 64) → EntersAsLaunch0 (junkVmcs junk 0)
+unfolding all
+junk_zero junk = (refl, refl, refl)
+
+-- ... at 5A5A5A5A5A5A5A5AH ...
+pub junk_pattern : (junk : Nat → Bits 64) → EntersAsLaunch0 (junkVmcs junk 0x5a5a5a5a5a5a5a5a)
+unfolding all
+junk_pattern junk = (refl, refl, refl)
+
+-- ... or all ones (as much as the processor keeps), VMLAUNCH enters the same guest.
+pub junk_ones : (junk : Nat → Bits 64) → EntersAsLaunch0 (junkVmcs junk 0xffffffffffffffff)
+unfolding all
+junk_ones junk = (refl, refl, refl)

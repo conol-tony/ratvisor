@@ -1,0 +1,326 @@
+-- One concrete machine: the values that ratvisor read and chose on the test machine (QEMU/KVM with
+-- nested VMX and OVMF; tools/observed/qemu-kvm-ovmf.txt), as the records of `Rv`, and
+-- the machine in which ratvisor first enters the guest there.
+--
+-- The theorem `launchable0` says that this machine satisfies `Launchable`, the precondition of
+-- the first VM entry that the Rattle code establishes. So that precondition is satisfiable, and
+-- by the real values, not only by values chosen to make it so. Every part is proved by
+-- evaluation, but for two quantified parts (the tables and the written fields), which take a
+-- line more.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use launch_fields, write_all
+from Rv.Launch use ChosenControlsFit, Chosen, ControlRegistersFit, FirmwareFits, FixedControlsFit,
+    HostFits, Launchable, LayoutFits, PlaceFits, Prepared, RegistersFit, SegmentsFit, Sized,
+    VmxThere, Written
+from Rv.Machine use Machine, VmxonReady
+from Rv.Tables use Regions, Tables, bitmap_entry, gigabyte_entry, megabyte_entry, region_entry,
+    root_entry
+from native.Bits use test_bit
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, ◌≡◌
+
+-- ## What was observed
+
+-- The MSRs that ratvisor read, by number: IA32_FEATURE_CONTROL, the VMX capabilities 480H to 491H,
+-- EFER, PAT, DEBUGCTL, the SYSENTER MSRs, FS and GS bases, IA32_MISC_ENABLE, MTRRCAP and
+-- MTRR_DEF_TYPE.
+unfoldable pub msr_table : List (ℕ × ℕ)
+msr_table = [
+  (0x3a, 0x100005),
+  (0x480, 0x01d8100011e57ed0),
+  (0x481, 0xff00000016),
+  (0x482, 0xfff9fffe0401e172),
+  (0x483, 0x107fffff00036dff),
+  (0x484, 0x0010f3ff000011ff),
+  (0x485, 0x20000165),
+  (0x486, 0x80000021),
+  (0x487, 0xffffffff),
+  (0x488, 0x2000),
+  (0x489, 0xf52fff),
+  (0x48a, 0x32),
+  (0x48b, 0x06537bff00000000),
+  (0x48c, 0x00000f0106734041),
+  (0x48d, 0xff00000016),
+  (0x48e, 0xfff9fffe04006172),
+  (0x48f, 0x107fffff00036dfb),
+  (0x490, 0x0010f3ff000011fb),
+  (0x491, 0x1),
+  (0xc0000080, 0xd00),
+  (0x277, 0x0007040600070406),
+  (0x1d9, 0),
+  (0x174, 0),
+  (0x175, 0),
+  (0x176, 0),
+  (0xc0000100, 0),
+  (0xc0000101, 0),
+  (0x1a0, 0x1),
+  (0xfe, 0x508),
+  (0x2ff, 0xc06),
+]
+
+-- The CPUID leaves that ratvisor read: leaf, subleaf, then EAX, EBX, ECX, EDX.
+unfoldable pub cpuid_table : List (ℕ × ℕ × List ℕ)
+cpuid_table = [
+  (0, 0, [ 0x20, 0x756e6547, 0x6c65746e, 0x49656e69 ]),
+  (1, 0, [ 0xb06a2, 0x800, 0xfff83223, 0xf8bfbff ]),
+  (7, 0, [ 0x2, 0x219c27eb, 0x184007ac, 0xbc104410 ]),
+  (7, 1, [ 0x810, 0, 0, 0 ]),
+  (0xd, 0, [ 0x207, 0x340, 0xa88, 0 ]),
+  (0xd, 1, [ 0xf, 0x340, 0x1800, 0 ]),
+  (0x80000000, 0, [ 0x80000008, 0, 0, 0 ]),
+  (0x80000001, 0, [ 0xb06a2, 0, 0x121, 0x2c100800 ]),
+  (0x80000008, 0, [ 0x273027, 0x100d000, 0, 0 ]),
+]
+
+-- The value of a table at a number, and 0 where it has none.
+unfoldable pub value_of : List (ℕ × ℕ) → ℕ → ℕ
+value_of [] index = 0
+value_of (x ∷ rest) index = cond (eqb x.0 index) x.1 (value_of rest index)
+
+-- What a table holds at a number, if anything.
+unfoldable pub held_in : List (ℕ × ℕ) → ℕ → Option ℕ
+held_in [] index = none
+held_in (x ∷ rest) index = cond (eqb x.0 index) (some x.1) (held_in rest index)
+
+-- A register of a leaf and subleaf of the CPUID table, and 0 where it has none.
+unfoldable pub cpuid_value : List (ℕ × ℕ × List ℕ) → ℕ → ℕ → ℕ → ℕ
+cpuid_value [] leaf subleaf reg = 0
+cpuid_value (x ∷ rest) leaf subleaf reg =
+    cond (eqb x.0 leaf && eqb x.1 subleaf) (pick x.2 reg) (cpuid_value rest leaf subleaf reg)
+  where
+    pick : List ℕ → ℕ → ℕ
+    pick [] r = 0
+    pick (y ∷ ys) zero = y
+    pick (y ∷ ys) (suc r) = pick ys r
+
+unfoldable pub msr0 : ℕ → ℕ
+msr0 index = value_of msr_table index
+
+unfoldable pub cpuid0 : ℕ → ℕ → ℕ → ℕ
+cpuid0 leaf subleaf reg = cpuid_value cpuid_table leaf subleaf reg
+
+-- What ratvisor chose (`config.*` in the observations).
+unfoldable pub c0 : Config
+c0 = record {
+  revision = 0x11e57ed0;
+  secondary = 0x410108a;
+  host_cr0 = 0x80010033;
+  host_cr4 = 0x42668;
+  guest_cr0 = 0x80010033;
+  guest_cr4 = 0x2668;
+  efer = 0xd00;
+  pat = 0x0007040600070406;
+  debugctl = 0;
+  sysenter_cs = 0;
+  sysenter_esp = 0;
+  sysenter_eip = 0;
+  fs_base = 0;
+  gs_base = 0;
+  dr7 = 0x400;
+  xcr0_may = 0x207;
+  physical_bits = 0x27;
+  linear_bits = 0x30;
+}
+
+-- Where the firmware loaded the hypervisor (`layout.*`).
+unfoldable pub l0 : Layout
+l0 = record {
+  base = 0x10000000;
+  size = 0x400000;
+  pages = 0x10200000;
+  pml4 = 0x10003000;
+  gdt = 0x10007000;
+  idt = 0x10008000;
+  tss = 0x10206000;
+}
+
+-- The firmware's state where it called the hypervisor (`launch.*`).
+unfoldable pub f0 : Launch
+f0 = record {
+  rsp = 0x7fb7c6e0;
+  rip = 0x4011d2;
+  rflags = 0x246;
+  cr0 = 0x80010033;
+  cr3 = 0x7f801000;
+  cr4 = 0x668;
+  gdtr_base = 0x7fcc9000;
+  gdtr_limit = 0x47;
+  idtr_base = 0x7bf8bf58;
+  idtr_limit = 0xfff;
+  cs = 0x38;
+  ss = 0x30;
+  ds = 0x30;
+  es = 0x30;
+  fs = 0x30;
+  gs = 0x30;
+  tr = 0;
+  tr_base = 0;
+  tr_limit = 0xffff;
+  tr_rights = 0x8b;
+  ldtr = 0;
+  ldtr_base = 0;
+  ldtr_limit = 0;
+  ldtr_rights = 0x10000;
+}
+
+-- ## The machine at the first entry
+
+-- The hypervisor's six pages as `Rv.Tables` prescribes them: the two regions with the revision,
+-- the MSR bitmap with the writes that ratvisor intercepts, and the three tables of the EPT. No
+-- other page is read.
+unfoldable pub page0 : ℕ → ℕ → ℕ
+page0 p i =
+    cond (eqb p 0) (region_entry c0.revision i)
+      (cond (eqb p 1) (region_entry c0.revision i)
+        (cond (eqb p 2) (bitmap_entry i)
+          (cond (eqb p 3) (root_entry l0 i)
+            (cond (eqb p 4) (gigabyte_entry l0 c0.physical_bits i)
+              (cond (eqb p 5) (megabyte_entry l0 i) 0)))))
+
+-- The machine just after VMPTRLD: VMX on, the VMCS current, no field written yet. CR0 and CR4 are
+-- the host's (the firmware's, with CR4.VMXE), DR7 is the firmware's, and the MSRs and CPUID are
+-- the observed ones.
+unfoldable pub loaded0 : Machine
+loaded0 = record {
+  mode = 3;
+  cr0 = 0x80010033;
+  cr4 = 0x42668;
+  dr7 = 0x400;
+  pages = 0x10200000;
+  entries = 0;
+  agreed = 0;
+  msr = msr0;
+  cpuid = cpuid0;
+  vmcs = λ _. 0;
+  page = page0;
+}
+
+-- The machine at the first entry: every field of `launch_fields` written, in order.
+unfoldable pub m0 : Machine
+m0 = write_all loaded0 (launch_fields c0 l0 f0)
+
+-- ## Each part of `Launchable`, by evaluation
+
+pub vmx_there0 : VmxThere m0
+unfolding m0 loaded0 msr0 cpuid0 msr_table cpuid_table value_of cpuid_value c0 l0 f0 test_bit
+vmx_there0 = (refl, refl, refl, refl)
+
+pub fixed_controls0 : FixedControlsFit m0
+unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
+fixed_controls0 = ((refl, refl), (refl, refl), (refl, refl), (refl, refl), (refl, refl))
+
+pub chosen_controls0 : ChosenControlsFit m0 c0
+unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
+chosen_controls0 = (refl, (refl, refl), refl, refl, refl, refl, refl, refl, omega, refl, refl)
+
+pub host0 : HostFits m0 c0
+unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
+host0 = (refl, refl, refl, refl, refl, refl, λ _. refl, refl, refl, refl, refl, refl, refl, refl,
+    λ _. refl)
+
+pub sized0 : Sized m0 c0
+unfolding m0 loaded0 cpuid0 cpuid_table cpuid_value c0 l0 f0 test_bit
+sized0 = (refl, omega, omega, refl, refl)
+
+pub chosen0 : Chosen m0 c0
+chosen0 = (vmx_there0, fixed_controls0, chosen_controls0, host0, sized0)
+
+pub layout0 : LayoutFits l0
+unfolding l0
+layout0 = (refl, refl, omega, omega, omega, refl, omega, omega, refl, omega, omega, omega, omega,
+    omega, omega, omega, omega, omega, omega, omega, omega)
+
+pub control_registers0 : ControlRegistersFit m0 c0 f0
+unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
+control_registers0 = (refl, refl, refl, refl, refl, refl, refl, refl, λ _. refl, omega)
+
+pub place0 : PlaceFits f0
+unfolding f0 test_bit
+place0 = (omega, refl, refl, omega, omega, omega, omega)
+
+pub segments0 : SegmentsFit f0
+unfolding f0 test_bit
+segments0 = (omega, refl, omega, refl, omega, omega, omega, omega, omega, refl, omega, omega, refl,
+    omega, omega, omega, refl)
+
+pub registers0 : RegistersFit m0 c0
+unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
+registers0 = (refl, refl, refl, omega, refl, omega, refl, omega, refl, omega, refl, omega, refl, omega)
+
+pub firmware0 : FirmwareFits m0 c0 f0
+firmware0 = (control_registers0, place0, segments0, registers0)
+
+-- The tables are in place: each of the four parts holds for every index, since the machine's pages
+-- are defined by the very functions that `Tables` names.
+pub tables0 : Tables m0 l0 c0
+unfolding m0 loaded0 page0 c0 l0 f0 test_bit
+tables0 = (λ i _. refl, λ i _. refl, λ i _. refl, λ i _. refl)
+
+-- The two regions hold the revision (not part of `Launchable`, but true of this machine).
+pub regions0 : Regions m0 c0
+unfolding m0 loaded0 page0 c0 l0 f0 test_bit
+regions0 = (λ i _. refl, λ i _. refl)
+
+-- ### The written fields
+
+-- Each field of the list holds its value, as a test that evaluation can run.
+unfoldable pub all_written : Machine → List (ℕ × ℕ) → Bool
+all_written m [] = true
+all_written m (x ∷ rest) = eqb (m.vmcs x.0) x.1 && all_written m rest
+
+and_left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and_left true b e = refl
+and_left false b e = absurd (false≢true e)
+
+and_right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and_right true b e = e
+and_right false b e = absurd (false≢true e)
+
+-- If the test passes, `Written` holds: by induction on the list and the index.
+pub written_of_test :
+    (m : Machine) (fields : List (ℕ × ℕ)) → all_written m fields ≡ true → Written m fields
+unfolding all_written
+written_of_test m [] t i field value e = absurd (none-ne-some (field, value) e)
+written_of_test m (x ∷ rest) t zero field value e =
+    subst (λ y. m.vmcs y.0 ≡ y.1) (some-injective x (field, value) e)
+      ((eqb-eq-true_iff (m.vmcs x.0) x.1).0
+        (and_left (eqb (m.vmcs x.0) x.1) (all_written m rest) t))
+written_of_test m (x ∷ rest) t (suc i) field value e =
+    written_of_test m rest (and_right (eqb (m.vmcs x.0) x.1) (all_written m rest) t) i field value e
+
+-- Every field that ratvisor writes before the first entry holds its value in `m0`. The fields
+-- of the list are distinct, so the last write of each is its only one.
+pub written0 : Written m0 (launch_fields c0 l0 f0)
+written0 = written_of_test m0 (launch_fields c0 l0 f0) written0_test
+  where
+    written0_test : all_written m0 (launch_fields c0 l0 f0) ≡ true
+    written0_test = unfold m0 loaded0 c0 l0 f0 all_written test_bit in refl
+
+-- ## The precondition of the first entry holds
+
+-- The machine `m0`, built from the observed values, satisfies `Launchable`: the precondition that
+-- ratvisor's Rattle code establishes before VMLAUNCH is satisfiable by the real values.
+pub launchable0 : Launchable m0 c0 l0 f0
+unfolding m0 loaded0 c0 l0 f0 test_bit
+launchable0 = (refl, refl, refl, refl, chosen0, layout0, firmware0, tables0, written0)
+
+-- ## Before VMX was on
+
+-- The same machine before VMXON: VMX off, CR4 as the firmware had it (40668H, without VMXE).
+unfoldable pub before0 : Machine
+before0 = record loaded0 { mode = 0; cr4 = 0x40668 }
+
+-- What ratvisor chose for the host's CR0 and CR4 is what `Prepared` asks of the machine before
+-- VMX is on.
+pub prepared0 : Prepared before0 c0
+unfolding before0 loaded0 msr0 msr_table value_of c0
+prepared0 = (refl, refl)
+
+-- With CR4.VMXE set, VMXON would not fault on this machine.
+pub vmxon_ready0 : VmxonReady (record before0 { cr4 = 0x42668 }) 0x10200000
+unfolding before0 loaded0 msr0 msr_table value_of c0 test_bit
+vmxon_ready0 = (refl, refl, refl, refl, refl, refl, refl, refl, refl)

@@ -1,0 +1,482 @@
+//! The hardware, as the rest of ratvisor sees it: the token of the machine's state, the
+//! primitives of the assembly layer that act on it, and the records that the assembly layer and
+//! the hypervisor pass to each other.
+//!
+//! The contract of a primitive says how the machine changes, in the words of the `Rv` library.
+//! Nothing checks a primitive against its contract: what the assembly does is taken as said.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use core::marker::{Owns, PhantomData};
+
+/// The machine. The token has no size: the state is the hardware's own. Each primitive takes it,
+/// so that a contract can say what the primitive does to the machine, and no code can make one.
+pub struct Hw(PhantomData<*mut u8>);
+
+unsafe impl Owns for Hw {
+    ghost Value = { specs.Machine };
+    ghost decode = { λ _ model. specs.machine_of model };
+    ghost definition = { specs.owns_nothing };
+}
+
+/// The guest's registers that no VMCS holds, while the host runs.
+#[repr(C)]
+pub struct GuestRegs {
+    pub rax: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub xcr0: u64,
+}
+
+/// The firmware's state where it called the hypervisor, which is where the guest starts. The
+/// task register and the local descriptor table come with what their descriptors say.
+#[repr(C)]
+pub struct Launch {
+    pub rsp: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub gdtr_base: u64,
+    pub gdtr_limit: u64,
+    pub idtr_base: u64,
+    pub idtr_limit: u64,
+    pub cs: u64,
+    pub ss: u64,
+    pub ds: u64,
+    pub es: u64,
+    pub fs: u64,
+    pub gs: u64,
+    pub tr: u64,
+    pub tr_base: u64,
+    pub tr_limit: u64,
+    pub tr_rights: u64,
+    pub ldtr: u64,
+    pub ldtr_base: u64,
+    pub ldtr_limit: u64,
+    pub ldtr_rights: u64,
+}
+
+/// Where the hypervisor is in memory, and where its own tables are.
+#[repr(C)]
+pub struct Layout {
+    pub base: u64,
+    pub size: u64,
+    pub pages: u64,
+    pub pml4: u64,
+    pub gdt: u64,
+    pub idt: u64,
+    pub tss: u64,
+}
+
+/// What ratvisor found and chose, once, before it turned VMX on.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Config {
+    /// The revision that the processor asks for in a VMXON region and in a VMCS.
+    pub revision: u64,
+    /// The secondary controls, which depend on what the processor has.
+    pub secondary: u64,
+    /// CR0 and CR4 of the host in VMX operation, and of the guest at its start.
+    pub host_cr0: u64,
+    pub host_cr4: u64,
+    pub guest_cr0: u64,
+    pub guest_cr4: u64,
+    /// The MSRs and the debug register that the guest starts with. The host keeps EFER and PAT.
+    pub efer: u64,
+    pub pat: u64,
+    pub debugctl: u64,
+    pub sysenter_cs: u64,
+    pub sysenter_esp: u64,
+    pub sysenter_eip: u64,
+    pub fs_base: u64,
+    pub gs_base: u64,
+    pub dr7: u64,
+    /// The parts of the extended state that the processor has.
+    pub xcr0_may: u64,
+    /// How wide a physical address is, and a linear one.
+    pub physical_bits: u64,
+    pub linear_bits: u64,
+}
+
+unsafe extern "C" {
+    /// Writes a byte to an I/O port: one of the serial port's, or one that resets the machine.
+    /// The devices are not part of the machine's state here.
+    pub safe fn hw_out8(hw: &mut Hw, port: u16, value: u8)
+        requires { specs.port_used port ≡ true }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Reads a byte from an I/O port of the serial port's.
+    pub safe fn hw_in8(hw: &mut Hw, port: u16) -> u8
+        requires { specs.port_used port ≡ true }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// CPUID, as the host sees it.
+    pub safe fn hw_cpuid(hw: &Hw, leaf: u32, subleaf: u32, out: &mut [u32; 4])
+        ensures { out.new ≡ specs.cpuid_of hw.now leaf subleaf }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Reads one of the MSRs that hold their values while the hypervisor runs.
+    pub safe fn hw_rdmsr(hw: &Hw, index: u32) -> u64
+        requires { specs.msr_read index ≡ true }
+        ensures { result ≡ hw.now.msr index }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Writes IA32_FEATURE_CONTROL, with which the firmware allows VMX or shuts it, while the
+    /// firmware has left it unlocked. WRMSR to it raises #GP, which would stop the machine, once
+    /// its lock (bit 0) is set, or for a value with a bit that the processor does not have (SDM
+    /// Vol. 3C, "Enabling and Entering VMX Operation"; Vol. 4, IA32_FEATURE_CONTROL). So the value
+    /// only adds the lock and VMX outside SMX (bit 2), which a processor with VMX (CPUID leaf 1,
+    /// ECX bit 5) has.
+    pub safe fn hw_wrmsr(hw: &mut Hw, index: u32, value: u64)
+        requires {
+            (index ≡ specs.msr_feature_control)
+              × (specs.test_bit (hw.old.msr index) 0 ≡ false)
+              × (specs.test_bit (hw.old.cpuid 1 0 2) 5 ≡ true)
+              × (value ≡ specs.feature_control_locked hw.old)
+        }
+        ensures { hw.new ≡ specs.with_msr hw.old index value }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_read_cr0(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.cr0 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_read_cr4(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.cr4 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_read_dr7(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.dr7 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Loads CR0 with the bits that VMX operation needs, and otherwise as it is. A value that
+    /// the processor does not take stops the machine.
+    pub safe fn hw_write_cr0(hw: &mut Hw, value: u64)
+        requires { value ≡ bit_or hw.old.cr0 (hw.old.msr specs.msr_cr0_fixed0) }
+        ensures { hw.new ≡ specs.with_cr0 hw.old value }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Loads CR4 with VMX enabled, and otherwise as it is: what CPUID says depends on some of
+    /// its other bits. A value that the processor does not take stops the machine.
+    pub safe fn hw_write_cr4(hw: &mut Hw, value: u64)
+        requires { value ≡ bit_or hw.old.cr4 0x2000 }
+        ensures { hw.new ≡ specs.with_cr4 hw.old value }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Writes one of the hypervisor's pages that the processor reads, whole. Once VMX is on the
+    /// processor may use the first two as it likes: `specs.Machine` says what that means.
+    pub safe fn hw_store_page(hw: &mut Hw, page: u64, entries: &[u64; 512])
+        requires { specs.Storable hw.old page }
+        ensures { hw.new ≡ specs.with_page hw.old page entries.now }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// VMXON. The result of this and of each VMX instruction below is 0 if the processor took
+    /// it, and otherwise 1 or 2: it refused without or with an error number.
+    pub safe fn hw_vmxon(hw: &mut Hw, region: u64) -> u64
+        requires { specs.VmxonReady hw.old region }
+        ensures on { result ≡ 0 → hw.new ≡ specs.with_mode hw.old specs.root }
+        ensures refused { result ≢ 0 → hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// VMCLEAR of the hypervisor's one VMCS, after which it is clear and none is current.
+    pub safe fn hw_vmclear(hw: &mut Hw, region: u64) -> u64
+        requires { (specs.root ≤ hw.old.mode) × (region ≡ hw.old.pages + 4096) }
+        ensures cleared { result ≡ 0 → hw.new ≡ specs.with_mode hw.old specs.idle }
+        ensures refused { result ≢ 0 → specs.Refused hw.old hw.new }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// VMPTRLD of the hypervisor's one VMCS, which is clear, and which this makes current.
+    pub safe fn hw_vmptrld(hw: &mut Hw, region: u64) -> u64
+        requires { (hw.old.mode ≡ specs.idle) × (region ≡ hw.old.pages + 4096) }
+        ensures loaded { result ≡ 0 → specs.Loaded hw.old hw.new }
+        ensures refused { result ≢ 0 → specs.Refused hw.old hw.new }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// VMXOFF, with no VMCS active: the VMCS is clear and not current (idle), or none has been
+    /// loaded since VMXON (root). The SDM asks software to VMCLEAR each active VMCS before
+    /// VMXOFF, or the VMCS may be corrupted: the processor may hold data of it, which it can
+    /// write back to the region at any later time (Vol. 3C, "Software Use of Virtual-Machine
+    /// Control Structures"). The x86 model makes VMXOFF with an active VMCS stuck, as a misuse
+    /// (`unclearedVmcsLingers`).
+    pub safe fn hw_vmxoff(hw: &mut Hw) -> u64
+        requires { (specs.root ≤ hw.old.mode) × (hw.old.mode ≤ specs.idle) }
+        ensures left { result ≡ 0 → hw.new ≡ specs.with_mode hw.old specs.off }
+        ensures refused { result ≢ 0 → specs.Refused hw.old hw.new }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// VMWRITE to the current VMCS, of a whole field and a value that the processor keeps as it
+    /// is: one that fits the field, and of a segment's access rights only the bits that it has.
+    pub safe fn hw_vmwrite(hw: &mut Hw, field: u64, value: u64) -> u64
+        requires { (specs.ready ≤ hw.old.mode) × specs.Writable field value }
+        ensures written { result ≡ 0 → hw.new ≡ specs.with_field hw.old field value }
+        ensures refused { result ≢ 0 → specs.Refused hw.old hw.new }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// VMREAD from the current VMCS, of a whole field.
+    pub safe fn hw_vmread(hw: &mut Hw, field: u64, out: &mut u64) -> u64
+        requires { (specs.ready ≤ hw.old.mode) × (field % 2 ≡ 0) }
+        ensures read {
+            result ≡ 0
+              → (hw.new ≡ hw.old) × (out.new ≡ hw.old.vmcs field) × (out.new < 2 ^ specs.field_bits field)
+        }
+        ensures refused { result ≢ 0 → specs.Refused hw.old hw.new }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// The processors' agreement to start (`agree` in hv.S). Each processor asks once, saying
+    /// whether it is ready to enter its guest; the answer is the same for all of them: 0 if none
+    /// is to start, 1 if all start together. It is 2 if this processor is the only one, which
+    /// starts alone. A processor that is not ready gets 0. The machine records the answer, one
+    /// more than the result, and nothing else changes.
+    pub safe fn hw_agree(hw: &mut Hw, ready: u64) -> u64
+        requires { (ready < 2) × (hw.old.agreed ≡ specs.unasked) }
+        ensures { (result < 3) × (hw.new ≡ specs.with_agreed hw.old (result + 1)) }
+        ensures not_ready { ready ≡ 0 → result ≡ 0 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Whether a processor is stopping the machine (`stop_machine` in hv.S): 1 if one is.
+    pub safe fn hw_stopping(hw: &Hw) -> u64
+        ensures { result < 2 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Waits until the time-stamp counter has counted `cycles` more. Time is not part of the
+    /// machine's state here, and nothing else changes.
+    pub safe fn hw_wait(hw: &Hw, cycles: u64)
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Holds the serial port for this processor, and frees it: between the two, no other
+    /// processor writes to it, unless this one held it too long. The port is a device, not part
+    /// of the machine's state here.
+    pub safe fn hw_hold_serial(hw: &mut Hw)
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_free_serial(hw: &mut Hw)
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Enters the guest, with VMLAUNCH if `launched` is 0 and with VMRESUME if it is 1, and
+    /// comes back at the guest's next exit with 0. The guest's registers are loaded from `regs`
+    /// and saved there. If the processor refuses the entry, the result is 1 or 2. Before
+    /// VMLAUNCH it runs INVEPT for every context, which `Launchable` says the processor has, so
+    /// that the guest starts with no translation that the EPT does not give.
+    ///
+    /// The last three arguments are not used: they are what the `requires` speaks of. The guest
+    /// may run for ever.
+    pub safe fn hw_vmenter(
+        hw: &mut Hw,
+        regs: &mut GuestRegs,
+        launched: u64,
+        config: &Config,
+        layout: &Layout,
+        launch: &Launch,
+    ) -> u64
+        requires { specs.Enterable hw.old regs.old launched config.now layout.now launch.now }
+        ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+        ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+}
+
+// ------------------------------------------------------------------------------------------------
+// What `rv_main` returns. Below 0x100 no guest has run, VMX is off, and the firmware goes on
+// without the hypervisor, on every processor. From 0x100 on the machine stops. (hv.S has codes
+// of its own: 0x10 to 0x12.)
+// ------------------------------------------------------------------------------------------------
+
+pub const NO_VMX: u64 = 0x01;
+pub const VMX_SHUT: u64 = 0x02;
+pub const NO_TRUE_CONTROLS: u64 = 0x03;
+pub const BAD_PIN_CONTROLS: u64 = 0x04;
+pub const BAD_PRIMARY_CONTROLS: u64 = 0x05;
+pub const BAD_SECONDARY_CONTROLS: u64 = 0x06;
+pub const BAD_EXIT_CONTROLS: u64 = 0x07;
+pub const BAD_ENTRY_CONTROLS: u64 = 0x08;
+pub const BAD_EPT: u64 = 0x09;
+pub const BAD_CR0: u64 = 0x0a;
+pub const BAD_CR4: u64 = 0x0b;
+pub const BAD_FIRMWARE: u64 = 0x0c;
+pub const BAD_LAYOUT: u64 = 0x0d;
+pub const BAD_SIZES: u64 = 0x0e;
+pub const BAD_REVISION: u64 = 0x0f;
+pub const NO_WAIT_FOR_SIPI: u64 = 0x13;
+pub const NO_HALT_STATE: u64 = 0x14;
+pub const VMXON_FAILED: u64 = 0x20;
+pub const VMCLEAR_FAILED: u64 = 0x21;
+pub const VMPTRLD_FAILED: u64 = 0x22;
+pub const VMWRITE_FAILED: u64 = 0x23;
+pub const LAUNCH_REFUSED: u64 = 0x24;
+pub const OTHERS_REFUSED: u64 = 0x25;
+
+pub const ENTRY_FAILED: u64 = 0x100;
+pub const RESUME_REFUSED: u64 = 0x101;
+pub const UNEXPECTED_EXIT: u64 = 0x102;
+pub const GUEST_RESET: u64 = 0x103;
+pub const GUEST_TOUCHED_HOST: u64 = 0x104;
+pub const VMX_STUCK: u64 = 0x105;
+pub const VMCS_FAILED: u64 = 0x106;
+pub const BAD_GUEST_RIP: u64 = 0x107;
+pub const LAUNCH_REFUSED_LATE: u64 = 0x108;
+pub const MACHINE_STOPPING: u64 = 0x109;
+
+/// What the processors may agree (`hw_agree`).
+pub const NONE_START: u64 = 0;
+pub const TOGETHER: u64 = 1;
+pub const ALONE: u64 = 2;
+
+// ------------------------------------------------------------------------------------------------
+// MSRs.
+// ------------------------------------------------------------------------------------------------
+
+pub const IA32_APIC_BASE: u32 = 0x1b;
+pub const IA32_VMX_MISC: u32 = 0x485;
+pub const IA32_VMX_CR0_FIXED0: u32 = 0x486;
+pub const IA32_VMX_CR4_FIXED0: u32 = 0x488;
+
+// ------------------------------------------------------------------------------------------------
+// Bits.
+// ------------------------------------------------------------------------------------------------
+
+/// Whether bit `index` of `value` is on.
+pub fn bit(value: u64, index: u64) -> bool
+    requires { index < 64 }
+    ensures { result ≡ specs.test_bit value index }
+{
+    (value >> index) % 2 == 1
+}
+
+/// Whether every bit of `value` is a bit of `mask`.
+pub fn within(value: u64, mask: u64) -> bool
+    ensures { result ≡ true → specs.Within value mask }
+    ensures complete { specs.Within value mask → result ≡ true }
+{
+    value & !mask == 0
+}
+
+/// Whether the processor takes `value` for a field of controls with this capability: the low
+/// half of the capability has the bits that must be on, and the high half those that may be.
+pub fn admits(capability: u64, value: u64) -> bool
+    ensures { result ≡ true → specs.Admits capability value }
+{
+    within(capability % 0x1_0000_0000, value) && within(value, capability / 0x1_0000_0000)
+}
+
+// ------------------------------------------------------------------------------------------------
+// The fields of a VMCS that ratvisor touches, by their encodings.
+// ------------------------------------------------------------------------------------------------
+
+pub const GUEST_ES: u64 = 0x0800;
+pub const GUEST_CS: u64 = 0x0802;
+pub const GUEST_SS: u64 = 0x0804;
+pub const GUEST_DS: u64 = 0x0806;
+pub const GUEST_FS: u64 = 0x0808;
+pub const GUEST_GS: u64 = 0x080a;
+pub const GUEST_LDTR: u64 = 0x080c;
+pub const GUEST_TR: u64 = 0x080e;
+pub const HOST_ES: u64 = 0x0c00;
+pub const HOST_CS: u64 = 0x0c02;
+pub const HOST_SS: u64 = 0x0c04;
+pub const HOST_DS: u64 = 0x0c06;
+pub const HOST_FS: u64 = 0x0c08;
+pub const HOST_GS: u64 = 0x0c0a;
+pub const HOST_TR: u64 = 0x0c0c;
+pub const MSR_BITMAP: u64 = 0x2004;
+pub const TSC_OFFSET: u64 = 0x2010;
+pub const EPT_POINTER: u64 = 0x201a;
+pub const XSS_EXITING: u64 = 0x202c;
+pub const GUEST_PHYSICAL_ADDRESS: u64 = 0x2400;
+pub const VMCS_LINK: u64 = 0x2800;
+pub const GUEST_DEBUGCTL: u64 = 0x2802;
+pub const GUEST_PAT: u64 = 0x2804;
+pub const GUEST_EFER: u64 = 0x2806;
+pub const HOST_PAT: u64 = 0x2c00;
+pub const HOST_EFER: u64 = 0x2c02;
+pub const PIN_CONTROLS: u64 = 0x4000;
+pub const PRIMARY_CONTROLS: u64 = 0x4002;
+pub const EXCEPTION_BITMAP: u64 = 0x4004;
+pub const PAGE_FAULT_MASK: u64 = 0x4006;
+pub const PAGE_FAULT_MATCH: u64 = 0x4008;
+pub const CR3_TARGET_COUNT: u64 = 0x400a;
+pub const EXIT_CONTROLS: u64 = 0x400c;
+pub const EXIT_MSR_STORE_COUNT: u64 = 0x400e;
+pub const EXIT_MSR_LOAD_COUNT: u64 = 0x4010;
+pub const ENTRY_CONTROLS: u64 = 0x4012;
+pub const ENTRY_MSR_LOAD_COUNT: u64 = 0x4014;
+pub const ENTRY_EVENT: u64 = 0x4016;
+pub const ENTRY_ERROR_CODE: u64 = 0x4018;
+pub const ENTRY_INSTRUCTION_LENGTH: u64 = 0x401a;
+pub const SECONDARY_CONTROLS: u64 = 0x401e;
+pub const INSTRUCTION_ERROR: u64 = 0x4400;
+pub const EXIT_REASON: u64 = 0x4402;
+pub const EXIT_INSTRUCTION_LENGTH: u64 = 0x440c;
+pub const GUEST_ES_LIMIT: u64 = 0x4800;
+pub const GUEST_CS_LIMIT: u64 = 0x4802;
+pub const GUEST_SS_LIMIT: u64 = 0x4804;
+pub const GUEST_DS_LIMIT: u64 = 0x4806;
+pub const GUEST_FS_LIMIT: u64 = 0x4808;
+pub const GUEST_GS_LIMIT: u64 = 0x480a;
+pub const GUEST_LDTR_LIMIT: u64 = 0x480c;
+pub const GUEST_TR_LIMIT: u64 = 0x480e;
+pub const GUEST_GDTR_LIMIT: u64 = 0x4810;
+pub const GUEST_IDTR_LIMIT: u64 = 0x4812;
+pub const GUEST_ES_RIGHTS: u64 = 0x4814;
+pub const GUEST_CS_RIGHTS: u64 = 0x4816;
+pub const GUEST_SS_RIGHTS: u64 = 0x4818;
+pub const GUEST_DS_RIGHTS: u64 = 0x481a;
+pub const GUEST_FS_RIGHTS: u64 = 0x481c;
+pub const GUEST_GS_RIGHTS: u64 = 0x481e;
+pub const GUEST_LDTR_RIGHTS: u64 = 0x4820;
+pub const GUEST_TR_RIGHTS: u64 = 0x4822;
+pub const GUEST_INTERRUPTIBILITY: u64 = 0x4824;
+pub const GUEST_ACTIVITY: u64 = 0x4826;
+pub const GUEST_SYSENTER_CS: u64 = 0x482a;
+pub const HOST_SYSENTER_CS: u64 = 0x4c00;
+pub const CR0_MASK: u64 = 0x6000;
+pub const CR4_MASK: u64 = 0x6002;
+pub const CR0_SHADOW: u64 = 0x6004;
+pub const CR4_SHADOW: u64 = 0x6006;
+pub const EXIT_QUALIFICATION: u64 = 0x6400;
+pub const GUEST_CR0: u64 = 0x6800;
+pub const GUEST_CR3: u64 = 0x6802;
+pub const GUEST_CR4: u64 = 0x6804;
+pub const GUEST_ES_BASE: u64 = 0x6806;
+pub const GUEST_CS_BASE: u64 = 0x6808;
+pub const GUEST_SS_BASE: u64 = 0x680a;
+pub const GUEST_DS_BASE: u64 = 0x680c;
+pub const GUEST_FS_BASE: u64 = 0x680e;
+pub const GUEST_GS_BASE: u64 = 0x6810;
+pub const GUEST_LDTR_BASE: u64 = 0x6812;
+pub const GUEST_TR_BASE: u64 = 0x6814;
+pub const GUEST_GDTR_BASE: u64 = 0x6816;
+pub const GUEST_IDTR_BASE: u64 = 0x6818;
+pub const GUEST_DR7: u64 = 0x681a;
+pub const GUEST_RSP: u64 = 0x681c;
+pub const GUEST_RIP: u64 = 0x681e;
+pub const GUEST_RFLAGS: u64 = 0x6820;
+pub const GUEST_PENDING_DEBUG: u64 = 0x6822;
+pub const GUEST_SYSENTER_ESP: u64 = 0x6824;
+pub const GUEST_SYSENTER_EIP: u64 = 0x6826;
+pub const HOST_CR0: u64 = 0x6c00;
+pub const HOST_CR3: u64 = 0x6c02;
+pub const HOST_CR4: u64 = 0x6c04;
+pub const HOST_FS_BASE: u64 = 0x6c06;
+pub const HOST_GS_BASE: u64 = 0x6c08;
+pub const HOST_TR_BASE: u64 = 0x6c0a;
+pub const HOST_GDTR_BASE: u64 = 0x6c0c;
+pub const HOST_IDTR_BASE: u64 = 0x6c0e;
+pub const HOST_SYSENTER_ESP: u64 = 0x6c10;
+pub const HOST_SYSENTER_EIP: u64 = 0x6c12;

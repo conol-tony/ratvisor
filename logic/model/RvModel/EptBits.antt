@@ -1,0 +1,112 @@
+-- Bits and fields of a 64-bit word, as arithmetic on its number. The x86 model reads EPT entries,
+-- the EPT pointer and the capability MSR as words (`Bits 64`), while ratvisor's contracts speak of
+-- natural numbers; these lemmas turn the model's reading of a word `n # 64` into arithmetic on `n`
+-- that `omega` can decide. The model itself has no such lemmas (`X86/Base/Bits.antt` has none).
+-- After the research files `x86-ept/proj/RvEpt/Fields.antt` and `antt-bits/bridgep/src/Bridge.antt`.
+from Prim.Native.Nat use Ordering, bit_and, compare, min, ℕ, ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use eqBits, eqNat, ◌#◌, ◌&&&◌, ◌==◌, ◌>>>◌
+use X86.Machine.PageEntry
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bits use bit_and-le_left, test_bit, test_bit-mod-two-pow, two-pow-le-two-pow
+from native.Bool use eqb, ltb
+from native.Compare use is_eq
+from native.Nat use div-eq_of_lt, div-le_self, min-eq_left, min-eq_right, mod-eq_of_lt, zero-mod, zero-mul
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The number behind a literal that fits in 64 bits.
+pub toNat_lit : (v : ℕ) → v < 2 ^ 64 → Bits.toNat (v # 64) ≡ v
+toNat_lit v small = rw (BitVec.toNat_ofNat 64) (mod-eq_of_lt small)
+
+-- `Bits.field` of a literal: shift and mask.
+pub field_lit : (v lo len : ℕ) → v < 2 ^ 64 → lo ≤ 64
+    → Bits.field (v # 64) lo len ≡ v / 2 ^ lo % 2 ^ len
+unfolding Bits.field Bits.slice Bits.zext BitVec.setWidth BitVec.◌>>>◌
+field_lit v lo len small low =
+    let shifted : v / 2 ^ lo < 2 ^ 64 = omega (div-le_self v (2 ^ lo)) in
+    rw (BitVec.toNat_ofNat len, BitVec.toNat_ofNat 64, BitVec.toNat_ofNat 64, min-eq_left low,
+        mod-eq_of_lt small, mod-eq_of_lt shifted)
+
+-- `Bits.bit` of a literal.
+pub bit_lit : (v i : ℕ) → v < 2 ^ 64 → i ≤ 64 → Bits.bit (v # 64) i ≡ (v / 2 ^ i % 2 == 1)
+unfolding Bits.bit BitVec.getLsbD BitVec.◌>>>◌
+bit_lit v i small low =
+    let shifted : v / 2 ^ i < 2 ^ 64 = omega (div-le_self v (2 ^ i)) in
+    rw (BitVec.toNat_ofNat 64, BitVec.toNat_ofNat 64, min-eq_left low, mod-eq_of_lt small,
+        mod-eq_of_lt shifted)
+
+pub bit_set : (v i : ℕ) → v < 2 ^ 64 → i ≤ 64 → v / 2 ^ i % 2 ≡ 1 → Bits.bit (v # 64) i ≡ true
+bit_set v i small low h = rw (bit_lit v i small low, h)
+
+pub bit_clear : (v i : ℕ) → v < 2 ^ 64 → i ≤ 64 → v / 2 ^ i % 2 ≡ 0 → Bits.bit (v # 64) i ≡ false
+bit_clear v i small low h = rw (bit_lit v i small low, h)
+
+-- The address field of an entry, from bit `low` up to bit 51 (the model's `PageEntry.frame`).
+pub frame_lit : (v low : ℕ) → v < 2 ^ 64 → low ≤ 64
+    → PageEntry.frame (v # 64) low ≡ v / 2 ^ low % 2 ^ (52 - low) * 2 ^ low
+unfolding PageEntry.frame
+frame_lit v low small le = rw (field_lit v low (52 - low) small le)
+
+-- No address bit at or above a width that the number fits. The width may exceed 64.
+pub frame_above : (v p : ℕ) → v < 2 ^ 64 → v < 2 ^ p → PageEntry.frame (v # 64) p ≡ 0
+unfolding PageEntry.frame Bits.field Bits.slice Bits.zext BitVec.setWidth BitVec.◌>>>◌
+frame_above v p small below =
+    let split : (p ≤ 64) ⊎ (64 ≤ p) = omega in
+    let fits : v < 2 ^ min p 64 = elim split [
+      | inl h ↦ rw (min-eq_left h) below
+      | inr h ↦ rw (min-eq_right h) small
+    ] in
+    rw (BitVec.toNat_ofNat (52 - p), BitVec.toNat_ofNat 64, BitVec.toNat_ofNat 64,
+        mod-eq_of_lt small, div-eq_of_lt fits, zero-mod, zero-mul)
+
+-- The model caps a shift's count at the width (after `shift_eq` of `X86.Proofs.Encode.Feed`).
+pub shift_eq : (n v lo : ℕ) → v < 2 ^ n → v / 2 ^ min lo n % 2 ^ n ≡ v / 2 ^ lo
+shift_eq n v lo h =
+    let cases : (lo ≤ n) ⊎ (n < lo) = omega in
+    elim cases [
+      | inl le ↦
+          let small : v / 2 ^ lo < 2 ^ n = omega (div-le_self v (2 ^ lo)) in
+          rw (min-eq_left le, mod-eq_of_lt small)
+      | inr gt ↦
+          let le : n ≤ lo = omega in
+          let big : v < 2 ^ lo = omega (two-pow-le-two-pow n lo le) in
+          rw (min-eq_right le, div-eq_of_lt big, div-eq_of_lt h) (zero-mod _)
+    ]
+
+pub toNat_shr : {w : ℕ} (x : Bits w) (k : ℕ) → Bits.toNat (x >>> k) ≡ Bits.toNat x / 2 ^ k
+unfolding BitVec.◌>>>◌
+toNat_shr {w} x k = BitVec.toNat_ofNat w _ ∙ shift_eq w (Bits.toNat x) k (BitVec.toNat_lt x)
+
+pub toNat_and :
+    {w : ℕ} (x y : Bits w) → Bits.toNat (x &&& y) ≡ bit_and (Bits.toNat x) (Bits.toNat y)
+unfolding BitVec.◌&&&◌
+toNat_and {w} x y =
+    BitVec.toNat_ofNat w _
+    ∙ mod-eq_of_lt (omega (bit_and-le_left (Bits.toNat x) (Bits.toNat y), BitVec.toNat_lt x))
+
+-- The model's test for equality of numbers and `native.Bool`'s are two readings of one comparison.
+same_test : (o : Ordering) → Nat.isEq o ≡ is_eq o
+same_test Ordering.lt = refl
+same_test Ordering.eq = refl
+same_test Ordering.gt = refl
+
+pub beq_eq_eqb : (a b : ℕ) → (a == b) ≡ eqb a b
+beq_eq_eqb a b = same_test (compare a b)
+
+-- The model's `Bits.bit` is `test_bit` of the contracts, at any width.
+pub bit_eq : {w : ℕ} (x : Bits w) (i : ℕ) → Bits.bit x i ≡ test_bit (Bits.toNat x) i
+unfolding Bits.bit BitVec.getLsbD test_bit
+bit_eq x i = ap (λ v. v % 2 == 1) (toNat_shr x i) ∙ beq_eq_eqb (Bits.toNat x / 2 ^ i % 2) 1
+
+-- A bit below 64 of the word `n # 64` is that bit of `n`, whatever the size of `n`.
+pub bit_word : (n i : ℕ) → i < 64 → Bits.bit (n # 64) i ≡ test_bit n i
+bit_word n i low =
+    let below : ltb i 64 ≡ true = grind in
+    bit_eq (n # 64) i
+    ∙ ap (λ v. test_bit v i) (BitVec.toNat_ofNat 64 n)
+    ∙ test_bit-mod-two-pow 64 n i
+    ∙ ap (λ b. b && test_bit n i) below

@@ -1,0 +1,176 @@
+-- THE GUEST IS CONFINED, from ratvisor's own contracts. Start from the state in which ratvisor first
+-- enters its guest (`Rv.Launch.Launchable`), or from a later one (`Rv.Exits.Resumable`, with what
+-- ratvisor read of the processor, `Chosen`). Add the bridges that say the model's processor,
+-- VMCS and memory are the machine's:
+--   `cpuid`       the model's CPUID leaf 80000008H gives what the machine's gave in EAX;
+--   `capability`  the model's IA32_VMX_EPT_VPID_CAP is the MSR that ratvisor read;
+--   `vmcs`        the model's VMCS holds, in the EPT pointer and the primary and secondary
+--                 controls, what the machine's VMCS holds (cut to 64 bits);
+--   `holds`       the model's memory holds the three EPT pages of the machine.
+-- (That the secondary controls fit in 64 bits, which `RvModel.EptPointer.secondary_unbounded`
+-- shows to matter, comes from `Chosen`: `ChosenControlsFit` bounds them below 2 ^ 32.)
+-- Then the model accepts the VMCS's EPT pointer, builds for the guest the second table at
+-- ratvisor's root under the controls `plain` (`guest_space`, `guest_root`), and the model's walk
+-- of that table maps every address below 2 ^ min 39 c.physical_bits outside the hypervisor to
+-- itself and refuses every access to the hypervisor's memory and everything above
+-- (`guest_identity`, `guest_answer`, `guest_confined`, `guest_above`).
+from Prim.Native.Nat use min, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable
+from Rv.Launch use Chosen, LayoutFits, Launchable
+from Rv.Machine use Machine, msr_ept
+from Rv.Tables use Tables, page_address, root_page
+from RvModel.EptAnswers use root_is
+from RvModel.EptConfine use above, confined, identity, identity_answer
+from RvModel.EptEntries use plain
+from RvModel.EptPointer use
+    EptFields, VmcsHolds, kept_fields_ept, launch_fields_ept, physBits_cpuid, pointer_accepted,
+    space_ratvisor
+from RvModel.EptTables use Holds
+from RvModel.EptWalk use eptRoot, walk
+use X86.Base.Bits
+from X86.Base.Address use Contents, PAddr
+from X86.Config.Config use CpuModel, CpuModel-physBits
+from X86.Config.Vmx use Vmcs
+from X86.Init use eqBits, none, some, ◌#◌, ◌==◌
+from X86.Machine.Guest.NestedEntry use Paging-apicPage
+use X86.Machine.Guest.NestedWalk
+from X86.Machine.Guest.NestedWalk use NestedWalk
+from X86.Machine.Walk use Page, WalkResult, writeBackType
+use X86.Msr.VmxSupport
+from X86.Msr.VmxSupport use CpuModel-acceptsEptPointer, EptCapability-executeOnly
+from X86.State.GuestSpace use GuestUse, NestedPaging
+use X86.State.Paging
+from X86.State.Paging use Paging
+from X86.State.Regs use Regs
+from X86.State.Translation use GuestAccess, NestedFaultCause, Translation
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-has
+from X86.Virt.Vmx.Space use Vmcs-space
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- What the theorems need of the first entry's state: what ratvisor read of the processor, the
+-- layout, the tables, and the three VMCS fields that decide the guest's second table.
+pub launch_facts : (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f
+    → Chosen m c × LayoutFits l × Tables m l c × EptFields m c l
+launch_facts m c l f launchable =
+    (launchable.4, launchable.5, launchable.7, launch_fields_ept m c l f launchable.8)
+
+-- And of a later entry's state; `Chosen`, about MSRs and CPUID, is carried from the first entry.
+pub resume_facts : (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f
+    → LayoutFits l × Tables m l c × EptFields m c l
+resume_facts m c l f resumable = (resumable.2, resumable.3, kept_fields_ept m c l f resumable.4)
+
+-- The guest's walk of `a`, as the model builds it for ratvisor's VMCS: the root table at
+-- ratvisor's root page, under `plain` with the processor's execute-only bit and no paging-write.
+abbrev pub guestWalk : CpuModel → Paging → Contents → Layout → PAddr → NestedWalk
+guestWalk cpu r mem l a =
+    walk cpu r mem
+      (eptRoot (page_address l root_page)
+        (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false))
+      a
+
+module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (host : Regs)
+    (r : Paging) (mem : Contents)
+    (chosen : Chosen m c) (fits : LayoutFits l) (tables : Tables m l c) (fields : EptFields m c l)
+    (cpuid : (cpu.cpuid 0x80000008 0).eax ≡ m.cpuid 0x80000008 0 0 # 32)
+    (capability : VmxSupport.eptVpid cpu.vmx ≡ m.msr msr_ept # 64)
+    (vmcs : VmcsHolds v m) (holds : Holds mem m l) where
+
+  -- The processor's physical-address width, as the model has it, is ratvisor's.
+  pub widths : (32 ≤ c.physical_bits) × (c.physical_bits ≤ CpuModel-physBits cpu)
+  widths = (chosen.4.1, rw (physBits_cpuid m c cpu chosen.4 cpuid) (omega))
+
+  -- The model accepts the VMCS's EPT pointer (the check of `Vmcs-controlRules` for EPT), EPT is
+  -- on, the guest's second table is ratvisor's, and there is no APIC-access page.
+  pub guest_space :
+      (CpuModel-acceptsEptPointer cpu (Vmcs.get v Vmcs.eptPointer) ≡ true)
+        × (Vmcs-has v VmxControl.ept ≡ true)
+        × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).nested
+            ≡ some (NestedPaging.ept (page_address l root_page)
+                (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false)))
+        × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage ≡ none)
+  guest_space =
+      let narrow : c.secondary < 2 ^ 64 = omega chosen.2.8 in
+      let space = space_ratvisor m c l cpu v host fits chosen.2 capability narrow fields vmcs in
+      (rw (vmcs.0, fields.0) (pointer_accepted m c l cpu fits chosen.2 capability),
+        space.0, space.1, space.2)
+
+  -- While the guest runs with that space (VM entry puts it in `r.guest`, changing only
+  -- `sharesMisses`), every walk the model starts for it starts at ratvisor's root, and there is no
+  -- APIC-access page.
+  pub guest_root : r.inGuest ≡ true
+      → r.guest.nested ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).nested
+      → NestedWalk.root r
+        ≡ some (eptRoot (page_address l root_page)
+            (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false))
+  guest_root inGuest entered =
+      root_is r (page_address l root_page)
+        (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false) inGuest
+        (entered ∙ guest_space.2)
+
+  pub guest_apic : r.inGuest ≡ true
+      → r.guest.apicPage ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage
+      → Paging-apicPage r ≡ none
+  unfolding Paging-apicPage Paging.space
+  guest_apic inGuest entered = rw (inGuest, entered, guest_space.3) refl
+
+  -- IDENTITY outside the hypervisor, below 2 ^ min 39 c.physical_bits.
+  pub guest_identity : (a : PAddr)
+      → a < 2 ^ min 39 c.physical_bits
+      → (l.base ≤ a → l.base + l.size ≤ a)
+      → (page : Page)
+        × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
+        × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
+        × (page.writeBack ≡ true)
+        × (page.writable ≡ true)
+        × (page.dirty ≡ true)
+        × ((x : GuestAccess) → x.address ≡ a
+            → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
+  guest_identity =
+      identity m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
+        false tables fits holds widths.0 widths.1
+
+  -- The model's answer there, for RAM, with the guest's caches on and write-back memory.
+  pub guest_answer : (a : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
+      → x.address ≡ a
+      → a < 2 ^ min 39 c.physical_bits
+      → (l.base ≤ a → l.base + l.size ≤ a)
+      → r.inGuest ≡ true
+      → r.guest.apicPage ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage
+      → r.cr0.cd ≡ false
+      → isRam a ≡ true
+      → (x.type == writeBackType) ≡ true
+      → (page : Page)
+        × (NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
+        × (NestedWalk.address (guestWalk cpu r mem l a) page isRam r x ≡ Translation.ok a)
+  guest_answer a isRam x at below out inGuest entered caches ram type =
+      identity_answer m l c cpu r mem
+        (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false tables fits holds
+        widths.0 widths.1 a isRam x at below out (guest_apic inGuest entered) caches ram type
+
+  -- CONFINEMENT: no translation for the hypervisor's memory.
+  pub guest_confined : (a : PAddr) → l.base ≤ a → a < l.base + l.size
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  guest_confined =
+      confined m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
+        false tables fits holds widths.0 widths.1
+
+  -- ABOVE the mapped range, up to 2 ^ 48.
+  pub guest_above : (a : PAddr) → 2 ^ min 39 c.physical_bits ≤ a → a < 2 ^ 48
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  guest_above =
+      above m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
+        false tables fits holds widths.0 widths.1

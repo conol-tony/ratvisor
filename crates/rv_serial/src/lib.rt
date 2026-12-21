@@ -1,0 +1,68 @@
+//! The serial port, for what the hypervisor has to say. Nothing here changes the machine as the
+//! contracts see it: the port is a device, and devices are not part of that state. Each processor
+//! holds the port for the whole of a line, so that the lines of two processors do not mix.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Hw, hw_free_serial, hw_hold_serial, hw_in8, hw_out8};
+
+const COM1: u16 = 0x3f8;
+
+/// Sends one byte. It waits for the transmitter to take another, but not for ever.
+fn put_byte(hw: &mut Hw, byte: u8)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut tries: u32 = 0;
+    while tries < 1000000 {
+        if hw_in8(hw, COM1 + 5) & 0x20 != 0 {
+            break;
+        }
+        tries += 1;
+    }
+    hw_out8(hw, COM1, byte);
+}
+
+/// Sends the bytes of a text.
+fn put_bytes(hw: &mut Hw, text: &[u8])
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: usize = 0;
+    while i < text.len() {
+        put_byte(hw, text[i]);
+        i += 1;
+    }
+}
+
+/// Sends a number as sixteen hexadecimal digits.
+fn put_digits(hw: &mut Hw, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let digits = b"0123456789abcdef";
+    let mut shift: u64 = 64;
+    while shift > 0 {
+        shift -= 4;
+        put_byte(hw, digits[((value >> shift) % 16) as usize]);
+    }
+}
+
+/// Sends a text, whole: while it holds the port, no other processor's bytes come between.
+pub fn put_text(hw: &mut Hw, text: &[u8])
+    ensures { hw.new ≡ hw.old }
+{
+    hw_hold_serial(hw);
+    put_bytes(hw, text);
+    hw_free_serial(hw);
+}
+
+/// Sends one line, whole: the hypervisor's name, a text, and a number.
+pub fn say(hw: &mut Hw, text: &[u8], value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_hold_serial(hw);
+    put_bytes(hw, b"ratvisor: ");
+    put_bytes(hw, text);
+    put_bytes(hw, b" ");
+    put_digits(hw, value);
+    put_bytes(hw, b"\r\n");
+    hw_free_serial(hw);
+}

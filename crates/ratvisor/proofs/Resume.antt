@@ -1,0 +1,103 @@
+-- Why the guest may be entered again after each turn of `run`'s loop: an entry after which the
+-- guest ran leaves a machine that `Resumable` describes, whether the entry was the first one or
+-- not, and handling the exit keeps it so.
+from Prim.Native.Nat use bit_or, ℕ, ◌<◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable, Served
+from Rv.Fields use entry_controls, entry_value
+from Rv.Launch use Launchable
+from Rv.Machine use Exited, Machine, exit_reason, msr_apic_base, msr_misc_enable, running, write_comes
+from Rv.Tables use Tables
+from native.Bits use test_bit
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The hypervisor's pages hold what they held, so its tables are still in place.
+pub tables-kept : (old new : Machine) (l : Layout) (c : Config)
+    → new.page ≡ old.page → Tables old l c → Tables new l c
+tables-kept old new l c same tables = rw same tables
+
+-- The bitmap of MSRs, in place, sends the guest's writes to IA32_MISC_ENABLE to the host.
+pub misc-comes : (m : Machine) (l : Layout) (c : Config)
+    → Tables m l c → write_comes m msr_misc_enable ≡ true
+unfolding test_bit
+misc-comes m l c tables = ap (λ v. test_bit v 32) (tables.0 262 omega)
+
+-- And those to IA32_APIC_BASE.
+pub apic-comes : (m : Machine) (l : Layout) (c : Config)
+    → Tables m l c → write_comes m msr_apic_base ≡ true
+unfolding test_bit
+apic-comes m l c tables = ap (λ v. test_bit v 27) (tables.0 256 omega)
+
+-- (a) After the first entry, if the guest ran: the tables are where they were, every stable
+-- field has the value that was written before the entry, no event is left to deliver, the
+-- entry controls are those written, but for bit 9, which the exit wrote, and IA32_MISC_ENABLE
+-- has no-execute on where the host needs it, as it had at the launch.
+pub launched-resumable : (old new : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable old c l f → Exited old new → new.mode ≡ running
+    → test_bit (new.vmcs exit_reason) 31 ≡ false → Resumable new c l f
+launched-resumable old new c l f first exited ran valid =
+    let written : old.vmcs entry_controls ≡ entry_value = first.8 4 entry_controls entry_value refl in
+    ( ran,
+      first.1 ∙ sym exited.2,
+      first.5,
+      tables-kept old new l c exited.4 first.7,
+      λ i field value listed stable. exited.5 field stable ∙ first.8 i field value listed,
+      rw (exited.6 valid) refl,
+      exited.7 ∙ ap (λ v. bit_or v 0x200) written,
+      λ (nx : test_bit c.efer 11 ≡ true). exited.8 (misc-comes old l c first.7) ∙ first.4.3.14 nx )
+
+-- (b) The same after a later entry.
+pub resumed-resumable : (old new : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable old c l f → Exited old new → new.mode ≡ running
+    → test_bit (new.vmcs exit_reason) 31 ≡ false → Resumable new c l f
+resumed-resumable old new c l f again exited ran valid =
+    ( ran,
+      again.1 ∙ sym exited.2,
+      again.2,
+      tables-kept old new l c exited.4 again.3,
+      λ i field value listed stable. exited.5 field stable ∙ again.4 i field value listed stable,
+      rw (exited.6 valid) refl,
+      exited.7 ∙ again.6,
+      λ (nx : test_bit c.efer 11 ≡ true). exited.8 (misc-comes old l c again.3) ∙ again.7 nx )
+
+-- (c) Handling an exit changes nothing but fields of the VMCS that are not stable, leaves an event
+-- that is none or one of ratvisor's, and leaves the entry controls as they were but for bit 9.
+pub served-resumable : (old new : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable old c l f → Served old new → Resumable new c l f
+served-resumable old new c l f again served =
+    ( ap (λ (m : Machine). m.mode) served.0 ∙ again.0,
+      again.1 ∙ sym (ap (λ (m : Machine). m.pages) served.0),
+      again.2,
+      tables-kept old new l c (ap (λ (m : Machine). m.page) served.0) again.3,
+      λ i field value listed stable. served.1 field stable ∙ again.4 i field value listed stable,
+      served.2,
+      served.3 again.6,
+      λ (nx : test_bit c.efer 11 ≡ true).
+        ap (λ (m : Machine). test_bit (m.msr msr_misc_enable) 34) served.0 ∙ again.7 nx )
+
+-- One turn of the loop: from a machine where the guest may be entered (for the first time if
+-- `launched` is 0, again if it is 1), through an entry after which the guest ran, a read of the
+-- VMCS that changed nothing, and the handling of the exit, to a machine where the guest may be
+-- entered again.
+pub turned-resumable :
+    (old entered read handled : Machine) (launched : ℕ) (c : Config) (l : Layout) (f : Launch)
+    → launched < 2
+    → (launched ≡ 0 → Launchable old c l f)
+    → (launched ≡ 1 → Resumable old c l f)
+    → Exited old entered
+    → test_bit (entered.vmcs exit_reason) 31 ≡ false
+    → read ≡ entered
+    → Served read handled
+    → Resumable handled c l f
+turned-resumable old entered read handled launched c l f below first again exited valid same served =
+    let ran : entered.mode ≡ running = exited.1 valid in
+    let cases : (launched ≡ 0) ⊎ (launched ≡ 1) = omega in
+    let resumable : Resumable entered c l f =
+        elim cases [
+          inl none_ran ↦ launched-resumable old entered c l f (first none_ran) exited ran valid
+        | inr ran_once ↦ resumed-resumable old entered c l f (again ran_once) exited ran valid
+        ] in
+    served-resumable read handled c l f (subst (λ (m : Machine). Resumable m c l f) (sym same) resumable)
+      served

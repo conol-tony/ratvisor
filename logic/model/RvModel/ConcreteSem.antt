@@ -1,0 +1,129 @@
+-- The model's two checks of a VM entry, as VMLAUNCH runs them (in `Sem`, with their requests),
+-- on the concrete VMCS `vmcs0` and processor `processor0`: `Vmcs-entryError` (the controls and
+-- the host's state; CheckHost.antt:71) and `VmxGuest-guestFailure` (the guest's state;
+-- CheckGuest.antt:315). Both find no failure.
+--
+-- What the checks ask of the machine, and how it is answered here:
+-- * the order of the checks: one request `any` (bound 4, then 8), whose answer is the rotation
+--   of the list of checks; every answer is covered (the theorems are for every number `k`);
+-- * the platform's IA32_MISC_ENABLE (1A0H), because host and guest EFER have NXE set and the
+--   model asks whether the platform has turned no-execute off (bit 34): answered with the
+--   value observed on the test machine, 1 (bit 34 clear).
+-- Nothing else is asked (the theorems `entryAsks`, `guestAsks` list the requests). The host's
+-- registers are arbitrary but for EFER, CR0 and CR4, which are the host's (EFER D00H: long mode
+-- with NXE; CR0 80010033H; CR4 42668H).
+from RvModel.ConcreteLaunch use rootWith, vmcsAddress
+from RvModel.ConcreteModel use platformMsr0, processor0, vmcs0
+use X86.Base.Bits
+use X86.Init.{
+  List, Nat, Option, [], none, refl, suc, zero, ◌#◌, ◌∷◌, ◌≤◌, ◌≡◌,
+}
+use X86.Machine.Prog.{Prog}
+use X86.Machine.Prog.Prog.{ask, ret}
+use X86.Machine.Request.{PlatformReq, Req}
+use X86.State.Control.{Cr0-ofBits, Cr4-ofBits, Efer-known}
+use X86.State.Regs.{Regs}
+use X86.Std.List
+use X86.Virt.Vmx.CheckGuest.{VmxGuest-guestFailure}
+use X86.Virt.Vmx.CheckHost.{Vmcs-entryError}
+use X86.Virt.Vmx.Entry.{VmxGuest-ofRoot}
+
+-- ## Answering the requests
+
+-- A request that a check asked: a number up to a bound, or the platform's value of an MSR.
+pub data Asked : Type 0 where
+  number : (bound : Nat) → Asked
+  msr : (index : Nat) → Asked
+
+-- The tree once its requests for numbers are answered from `picks` (then 0) and its reads of
+-- MSRs that the platform holds from what the test machine's platform holds. Any other request
+-- is left unanswered: the tree stops there.
+unfoldable pub serve : {α : Type 0} → (picks : List Nat) → Prog α → Prog α
+serve picks (ask (Req.any bound) k) = serve (List.drop 1 picks) (k (List.getD picks 0 0))
+serve picks (ask (Req.platform (PlatformReq.readMsr index)) k) =
+    serve picks (k (platformMsr0 (Bits.toNat index)))
+serve picks t = t
+
+-- The requests that `serve` answers, in order.
+unfoldable pub asked : {α : Type 0} → (picks : List Nat) → Prog α → List Asked
+asked picks (ask (Req.any bound) k) =
+    Asked.number bound ∷ asked (List.drop 1 picks) (k (List.getD picks 0 0))
+asked picks (ask (Req.platform (PlatformReq.readMsr index)) k) =
+    Asked.msr (Bits.toNat index) ∷ asked picks (k (platformMsr0 (Bits.toNat index)))
+asked picks t = []
+
+-- The host's registers at VMLAUNCH: any, but for EFER (LME, LMA, NXE), CR0 and CR4, which are
+-- the host's (`Rv.Data.Config.efer`, `host_cr0`, `host_cr4` of `c0`).
+abbrev pub hostRegs : Regs → Regs
+hostRegs r = record r {
+  efer = Efer-known (0xd00 # 64);
+  cr0 = Cr0-ofBits (0x80010033 # 64);
+  cr4 = Cr4-ofBits (0x42668 # 64);
+}
+
+-- ## The controls and the host's state
+
+abbrev pub entryCheck : Regs → Prog (Option Nat × Regs)
+entryCheck r =
+    Vmcs-entryError vmcs0 none (record { cpu = processor0; start = hostRegs r }) (hostRegs r)
+
+-- In whatever order the five checks are made, none fails, and the registers are unchanged. The
+-- order is the answer `k` to the request `any 4`, which is a number up to 4.
+pub entryPasses : (r : Regs) (k : Nat) → k ≤ 4 → serve [ k ] (entryCheck r) ≡ ret (none, hostRegs r)
+unfolding serve RvModel.ConcreteModel.all
+entryPasses r zero h = refl
+entryPasses r (suc zero) h = refl
+entryPasses r (suc (suc zero)) h = refl
+entryPasses r (suc (suc (suc zero))) h = refl
+entryPasses r (suc (suc (suc (suc zero)))) h = refl
+entryPasses r (suc (suc (suc (suc (suc k))))) h = absurd omega
+
+-- What the check asks: the order (a number up to 4), then IA32_MISC_ENABLE, for the host's EFER.
+pub entryAsks : (r : Regs) (k : Nat) → k ≤ 4
+    → asked [ k ] (entryCheck r) ≡ [ Asked.number 4, Asked.msr 0x1a0 ]
+unfolding asked RvModel.ConcreteModel.all
+entryAsks r zero h = refl
+entryAsks r (suc zero) h = refl
+entryAsks r (suc (suc zero)) h = refl
+entryAsks r (suc (suc (suc zero))) h = refl
+entryAsks r (suc (suc (suc (suc zero)))) h = refl
+entryAsks r (suc (suc (suc (suc (suc k))))) h = absurd omega
+
+-- ## The guest's state
+
+-- The guest as VMLAUNCH makes it from VMX root operation with `vmcs0` current at 10201000H
+-- (`ConcreteLaunch.rootWith`, the second of the hypervisor's pages).
+abbrev pub guestCheck : Regs → Prog (Option Nat × Regs)
+guestCheck r =
+    VmxGuest-guestFailure (VmxGuest-ofRoot (rootWith vmcs0) vmcsAddress vmcs0)
+      (record { cpu = processor0; start = hostRegs r }) (hostRegs r)
+
+-- In whatever order the nine checks are made, none fails. The order is the answer `k` to the
+-- request `any 8`, which is a number up to 8.
+pub guestPasses : (r : Regs) (k : Nat) → k ≤ 8 → serve [ k ] (guestCheck r) ≡ ret (none, hostRegs r)
+unfolding serve RvModel.ConcreteLaunch.rootWith RvModel.ConcreteModel.all
+guestPasses r zero h = refl
+guestPasses r (suc zero) h = refl
+guestPasses r (suc (suc zero)) h = refl
+guestPasses r (suc (suc (suc zero))) h = refl
+guestPasses r (suc (suc (suc (suc zero)))) h = refl
+guestPasses r (suc (suc (suc (suc (suc zero))))) h = refl
+guestPasses r (suc (suc (suc (suc (suc (suc zero)))))) h = refl
+guestPasses r (suc (suc (suc (suc (suc (suc (suc zero))))))) h = refl
+guestPasses r (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) h = refl
+guestPasses r (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) h = absurd omega
+
+-- What the check asks: the order (a number up to 8), then IA32_MISC_ENABLE, for the guest's EFER.
+pub guestAsks : (r : Regs) (k : Nat) → k ≤ 8
+    → asked [ k ] (guestCheck r) ≡ [ Asked.number 8, Asked.msr 0x1a0 ]
+unfolding asked RvModel.ConcreteLaunch.rootWith RvModel.ConcreteModel.all
+guestAsks r zero h = refl
+guestAsks r (suc zero) h = refl
+guestAsks r (suc (suc zero)) h = refl
+guestAsks r (suc (suc (suc zero))) h = refl
+guestAsks r (suc (suc (suc (suc zero)))) h = refl
+guestAsks r (suc (suc (suc (suc (suc zero))))) h = refl
+guestAsks r (suc (suc (suc (suc (suc (suc zero)))))) h = refl
+guestAsks r (suc (suc (suc (suc (suc (suc (suc zero))))))) h = refl
+guestAsks r (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) h = refl
+guestAsks r (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) h = absurd omega

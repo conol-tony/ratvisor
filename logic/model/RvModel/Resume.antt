@@ -1,0 +1,1666 @@
+-- RATVISOR'S LATER ENTRIES IN THE MODEL. Rv's `Resumable m c l f` (Rv/Exits.antt:225) is what
+-- ratvisor's code establishes before each VMRESUME: the controls and the host's state are as they
+-- were first written (`Kept`), and the event to deliver is none or one of ratvisor's
+-- (`event_ok`). Here, with `RvModel.Bridge`'s `Reflects v m` (the model's VMCS `v` is Rv's VMCS)
+-- and `Describes cpu m` (the model's processor is the one whose MSRs ratvisor read):
+--
+-- 1. The model's control rules (`Vmcs-controlRules`, X86/Virt/Vmx/CheckControls.antt:95), its
+--    rules of the MSR lists (:88) and its host-state rules (`Vmcs-hostRules`,
+--    X86/Virt/Vmx/CheckHost.antt:43) hold again at every later entry, and so does its test that
+--    the exit's address size is the host's (`Vmcs-sizesAgree`, CheckHost.antt:66). The entry
+--    controls (0x4012) are not a stable field: an exit writes bit 9, IA-32e mode guest, with the
+--    guest's EFER.LMA (`VmxGuest-savedMode`, X86/Virt/Vmx/Save.antt:308-312). The theorem takes
+--    the field's value as a hypothesis, ratvisor's 0xd3ff with bit 9 replaced by a Boolean `lma`,
+--    and proves the rules for both values of the bit.
+-- 2. The model's rules of the event to inject (`Vmcs-injectionRules`, CheckControls.antt:120)
+--    hold whenever `event_ok` does.
+-- 3. The model's VM exit writes no field that Rv calls stable (`Rv.Machine.stable`): every list of
+--    fields that `VmxGuest-exit` (X86/Virt/Vmx/Exit.antt:218) writes to the VMCS (the report, the
+--    guest's state, the fields lost after a time-out, the details of the common exits) has no
+--    stable key, so the VMCS it builds keeps every stable field, and so does the log of written
+--    pages that `VmxGuest-loadHost` may close.
+-- 4. The guest's RIP that Rv's `skipped` writes passes the model's rule of the guest's RIP
+--    whenever Rv's `skippable` holds.
+--
+-- Hypotheses beyond Rv's predicates, each explicit in the theorem that needs it: `Chosen m c`
+-- of the machine at this entry (Rv's checks of the processor, which `Launchable` has and
+-- `Resumable` does not repeat), the value of the entry controls, and for a guest that left long
+-- mode the processor's leave to clear bit 9 (bit 9 of the low half of IA32_VMX_TRUE_ENTRY_CTLS
+-- clear), the host's RIP below 2 ^ 47 (the assembly layer writes it), and EFER.LMA of the host's
+-- registers. The samples at the end meet every hypothesis at once, on the processor of
+-- `RvModel.Bridge`. Rv does not give `Chosen` of a later machine, which can be false
+-- (`RvModel.ResumeAll.sample_later_not_chosen`). `RvModel.ResumeAll` proves points 1 and 2 again
+-- from what Rv does give: `Chosen` of the machine at the launch, the entry controls from
+-- `Resumable`, and bit 9 from `FixedControlsFit` (`true_entry_bit9`); `RvModel.ExitFrame` proves
+-- point 3 on the model's whole exit (`exit_leaves`).
+from Prim use Unit, tt
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌%◌, ◌/◌, ◌*◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable, event_ok, event, skipped, skippable, long_code, next_rip, canonical
+from Rv.Fields use pin_controls, pin_value, primary_controls, primary_value, secondary_controls,
+    exit_controls, exit_value, secondary_needed, secondary_liked, entry_controls, cr3_target_count,
+    host_cr0, host_cr3, host_cr4, host_rip, host_efer, host_es, host_cs, host_ss, host_ds, host_fs,
+    host_gs, host_tr, host_data, host_code, host_task, host_fs_base, host_gs_base, host_tr_base,
+    host_gdtr_base, host_idtr_base, host_sysenter_esp, host_sysenter_eip, launch_fields,
+    entry_error_code, guest_cr0, msr_bitmap, ept_pointer, entry_value, exit_msr_store_count,
+    exit_msr_load_count, entry_msr_load_count, guest_rip, guest_cs_rights
+from Rv.Launch use HostFits, LayoutFits, Sized, Chosen, ChosenControlsFit, Admits
+from Rv.Machine use Within, Machine, msr_cr0_fixed0, msr_cr0_fixed1, msr_cr4_fixed0, msr_cr4_fixed1,
+    entry_event, msr_true_entry, running, stable
+from Rv.Tables use page_address, root_page, bitmap_page
+from RvModel.Bridge use Describes, read, field_bit, field_canonical, model_fields, phys_bits, Holds,
+    Reflects, StableAgree, Agree, resume_holds, resume_settings, field_aligned, HoldsStable,
+    stable_holds_at, view, holds_at, kept_of_stable, sample_machine, sample_vmcs, sample_config,
+    sample_layout, sample_launch, sample_cpu, sample_describes, sample_chosen, sample_holds,
+    sample_launchable, get_set_other, get_set_same, describes_view
+from RvModel.BridgeBits use aligned_of, admits_of_within, beq_eq_eqb, canonical_at_of_lt, field_eq,
+    test_bit_of_within, toNat_and, toNat_lit, toNat_lt, toNat_xor, toNat_shl, toNat_slice,
+    fits_of_lt, subset_of_within, beq_zero, field_lit, bit_lit, bit_eq, toNat_shr, toNat_lit_small,
+    eq_lit, toNat_zext, within_and, toNat_not, linear_bits_ge
+from X86.Base.Bits use Bits
+from X86.Base.Prelude use compareNat, leb_iff, ◌≤ᵇ◌
+from X86.Config.Config use CpuModel, CpuModel-physBits, CpuModel-linearBits, CpuModel-canonical
+from X86.Base.Address use canonicalAt
+from X86.Virt.Vmx.CheckGuest use Vmcs-evenAbove
+from X86.Config.Feature use lam
+from X86.Config.Vmx use Vmcs, VmcsFields
+from X86.Delivery.EventKind use EventKind
+from X86.Init use ◌^^^◌, ◌>>>◌, ◌<<<◌, ◌#◌, ◌&&&◌, ~~~◌, ◌!=◌, eqBits, eqNat, if◌then◌else◌,
+    id
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req-Ans
+from X86.Msr.Masks use CpuModel-aligned, bitsBelow, bitsAt, everyBit, CpuModel-bitsFor
+from X86.Msr.VmxSupport use CpuModel-acceptsEptPointer, EptCapability-uncached,
+    EptCapability-writeBack, EptCapability-fourLevels, EptCapability-fiveLevels,
+    EptCapability-flags, EptCapability-shadowStacks
+from X86.Sem.Sem use Sem, Env
+from X86.State.Apic use PreemptionTimer
+from X86.State.Control use Cr4, Cr0-ofBits, Cr4-ofBits, Cr4-linearBits, Efer-known
+from X86.State.Interrupt use Interrupt
+from X86.State.Regs use Regs, Seg, Seg-all
+from X86.State.Vmcs use EptPointer-checksShadowStacks, EptPointer-levels, EptPointer-memoryType,
+    EptPointer-setsFlags, holdsGuest, typeCode
+from X86.State.VmxControl use Vmcs-has, Vmcs-counts, VmxControl
+from X86.State.VmxExit use VmxExit
+from X86.State.VmxState use VmxGuest
+from X86.Virt.Common use EventWord, EventWord-valid, EventWord-vector, EventWord-hasErrorCode,
+    EventWord-nestedException, EventWord-kind, EventWord-isOneOf, Virt-ExitContext
+from X86.Virt.Vmx.Check use EntryRules-hold, EntryRules-results, Vmcs-fits, Vmcs-controlRegsValid
+from X86.Virt.Vmx.CheckControls use Vmcs-controlRules, Vmcs-needed, Vmcs-pages,
+    Vmcs-settingsAllowed, Vmcs-injectionRules, Vmcs-msrListRules, Vmcs-msrLists
+from X86.Virt.Vmx.CheckHost use Vmcs-sizesAgree, Vmcs-hostRules, Vmcs-hostRipFits
+from X86.Virt.Vmx.Event use VmxGuest-asPushed
+from X86.Virt.Vmx.Exit use VmxGuest-withLog, VmxGuest-loseGuest
+from X86.Virt.Vmx.Format use Vmcs-injected, Vmcs-injects, Vmcs-injectsMonitorTrap, Vmcs-cr0, SegmentFields-long, Vmcs-cs
+from X86.Virt.Vmx.Report use OperandInfo-fields, OperandInfo
+from X86.Virt.Vmx.Save use VmxGuest-report, VmxGuest-anyFields, VmxGuest-idleField,
+    VmxGuest-eventFields, VmxGuest-originalFields, VmxGuest-lengthField, VmxGuest-lengthTo,
+    VmxGuest-guestState, VmxGuest-savedSegment, VmxGuest-savedLocalTable, VmxGuest-fieldsOf,
+    VmxGuest-unusable, VmxGuest-savedPlaces, VmxGuest-savedMode, VmxGuest-withLevel
+from X86.Virt.Vmx.Space use Virt-savedPdptes
+from X86.Virt.Vmx.Swap use Vmcs-select, VmcsRegister-savedAtExit, VmcsRegister-alwaysSaved
+from X86.Virt.Vmx.Timer use VmxGuest-timeLeft
+from native.Bits use test_bit, test_bit-bit_and, test_bit-bit_not, bit_not_of_lt, zero-test_bit,
+    bit_xor-mod-two-pow, bit_xor-zero, bit_and-bit_not-two-pow-sub-one, bit_and-bit_or_distrib_left,
+    bit_and-two-pow, bit_and_assoc, bit_and-zero, zero-bit_or, test_bit-mod-two-pow, bit_not,
+    test_bit_def, bit_and-le_left, two-pow-le-two-pow
+from native.Bool use ltb, leb, ltb-eq-true_iff, leb-eq-true_iff, eqb-eq-true_iff, eqb
+from native.Nat use div-eq_of_lt
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌, not, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+use X86.Base.Bits
+use X86.Delivery.EventKind
+use X86.Machine.Prog
+use X86.Msr.VmxSupport
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+use X86.State.Vmcs
+use X86.State.VmxControl
+use X86.Std.BitVec
+use X86.Std.List
+
+-- ---- 1. The controls that ratvisor's values turn on and off
+--
+-- The names of fields that `RvModel.Bridge.model_fields` leaves shut.
+unfoldable more_fields : Unit {0}
+unfolding model_fields Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+more_fields = tt
+
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- A control of the model is on as the bit of the field's value says, once its field counts.
+has_val : (v : Vmcs) (x : VmxControl) (value : ℕ) (b : Bool)
+    → read v x.field ≡ value → Vmcs-counts v x.field ≡ true → test_bit value x.bit ≡ b
+    → Vmcs-has v x ≡ b
+unfolding Vmcs-has
+has_val v x value b h hc hb = grind_qf (field_bit v x.field value x.bit h, hc, hb)
+
+has_off : (v : Vmcs) (x : VmxControl) → Vmcs-counts v x.field ≡ false → Vmcs-has v x ≡ false
+unfolding Vmcs-has
+has_off v x hc = grind_qf hc
+
+-- A bit of `a` is a bit of every `b` of 64 bits with `Within a b`.
+bit_of_within : (a b i : ℕ) → b < 2 ^ 64 → i < 64 → Within a b → test_bit a i ≡ true
+    → test_bit b i ≡ true
+bit_of_within a b i lt low w ha =
+    by_bool (test_bit b i)
+      (λ set. set)
+      (λ clear.
+        let flipped : test_bit (2 ^ 64 - 1 - b) i ≡ true =
+          ap (λ n. test_bit n i) (sym (bit_not_of_lt 64 b lt)) ∙ test_bit-bit_not 64 b i
+          ∙ grind_qf (clear, low) in
+        let both : test_bit (bit_and a (2 ^ 64 - 1 - b)) i ≡ true =
+          test_bit-bit_and a (2 ^ 64 - 1 - b) i ∙ grind_qf (ha, flipped) in
+        let gone : test_bit (bit_and a (2 ^ 64 - 1 - b)) i ≡ false =
+          ap (λ n. test_bit n i) w ∙ zero-test_bit i in
+        grind_qf (both, gone))
+
+-- Which fields of controls count: the four that always do, the secondary controls (primary bit
+-- 31 on), and not the tertiary, function or secondary exit controls (primary bit 17, secondary
+-- bit 13 and exit bit 31 off in ratvisor's values).
+counts_pin : (v : Vmcs) → Vmcs-counts v Vmcs.pinControls ≡ true
+unfolding Vmcs-counts VmxControl.activators more_fields
+counts_pin v = refl
+
+counts_primary : (v : Vmcs) → Vmcs-counts v Vmcs.primaryControls ≡ true
+unfolding Vmcs-counts VmxControl.activators more_fields
+counts_primary v = refl
+
+counts_exit : (v : Vmcs) → Vmcs-counts v Vmcs.exitControls ≡ true
+unfolding Vmcs-counts VmxControl.activators more_fields
+counts_exit v = refl
+
+counts_entry : (v : Vmcs) → Vmcs-counts v Vmcs.entryControls ≡ true
+unfolding Vmcs-counts VmxControl.activators more_fields
+counts_entry v = refl
+
+counts_secondary : (v : Vmcs) → read v primary_controls ≡ primary_value
+    → Vmcs-counts v Vmcs.secondaryControls ≡ true
+unfolding Vmcs-counts VmxControl.activators VmxControl.secondary more_fields test_bit
+counts_secondary v h = grind_qf (field_bit v primary_controls primary_value 31 h)
+
+counts_tertiary : (v : Vmcs) → read v primary_controls ≡ primary_value
+    → Vmcs-counts v Vmcs.tertiaryControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.tertiary more_fields test_bit
+counts_tertiary v h = grind_qf (field_bit v primary_controls primary_value 17 h)
+
+counts_functions : (v : Vmcs) (s : ℕ) → read v secondary_controls ≡ s → test_bit s 13 ≡ false
+    → Vmcs-counts v Vmcs.functionControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.secondary VmxControl.functions more_fields
+counts_functions v s h b = grind_qf (field_bit v secondary_controls s 13 h, b)
+
+counts_secondaryExit : (v : Vmcs) → read v exit_controls ≡ exit_value
+    → Vmcs-counts v Vmcs.secondaryExitControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.secondaryExit more_fields test_bit
+counts_secondaryExit v h = grind_qf (field_bit v exit_controls exit_value 31 h)
+
+-- The controls of each field that the model's rules read, as ratvisor's values set them.
+pin_facts : (v : Vmcs) → read v pin_controls ≡ pin_value
+    → (Vmcs-has v VmxControl.interruptExiting ≡ false) × (Vmcs-has v VmxControl.nmiExiting ≡ false)
+      × (Vmcs-has v VmxControl.virtualNmis ≡ false) × (Vmcs-has v VmxControl.preemption ≡ false)
+      × (Vmcs-has v VmxControl.postedInterrupts ≡ false)
+unfolding VmxControl.interruptExiting VmxControl.nmiExiting VmxControl.virtualNmis
+    VmxControl.preemption VmxControl.postedInterrupts more_fields test_bit
+pin_facts v h =
+    let c = counts_pin v in
+    (has_val v VmxControl.interruptExiting pin_value false h c refl,
+     has_val v VmxControl.nmiExiting pin_value false h c refl,
+     has_val v VmxControl.virtualNmis pin_value false h c refl,
+     has_val v VmxControl.preemption pin_value false h c refl,
+     has_val v VmxControl.postedInterrupts pin_value false h c refl)
+
+primary_facts : (v : Vmcs) → read v primary_controls ≡ primary_value
+    → (Vmcs-has v VmxControl.rdtscExiting ≡ false) × (Vmcs-has v VmxControl.tprShadow ≡ false)
+      × (Vmcs-has v VmxControl.nmiWindow ≡ false) × (Vmcs-has v VmxControl.ioBitmaps ≡ false)
+      × (Vmcs-has v VmxControl.useMsrBitmaps ≡ true)
+unfolding VmxControl.rdtscExiting VmxControl.tprShadow VmxControl.nmiWindow VmxControl.ioBitmaps
+    VmxControl.useMsrBitmaps more_fields test_bit
+primary_facts v h =
+    let c = counts_primary v in
+    (has_val v VmxControl.rdtscExiting primary_value false h c refl,
+     has_val v VmxControl.tprShadow primary_value false h c refl,
+     has_val v VmxControl.nmiWindow primary_value false h c refl,
+     has_val v VmxControl.ioBitmaps primary_value false h c refl,
+     has_val v VmxControl.useMsrBitmaps primary_value true h c refl)
+
+-- The secondary controls: `Chosen` gives the bits of `secondary_needed` (EPT, unrestricted
+-- guest) on, and none outside `secondary_needed + secondary_liked`.
+-- The bits of ratvisor's secondary controls: those of `secondary_needed` are on, and those
+-- outside `secondary_needed + secondary_liked` are off.
+sec_on : (s i : ℕ) → s < 2 ^ 64 → i < 64 → Within secondary_needed s
+    → test_bit secondary_needed i ≡ true → test_bit s i ≡ true
+sec_on s i lt low w b = bit_of_within secondary_needed s i lt low w b
+
+sec_off : (s i : ℕ) → s < 2 ^ 64 → Within s (secondary_needed + secondary_liked)
+    → test_bit (secondary_needed + secondary_liked) i ≡ false → test_bit s i ≡ false
+sec_off s i lt w b = test_bit_of_within s (secondary_needed + secondary_liked) i lt (omega) w b
+
+secondary_facts : (v : Vmcs) (s : ℕ) → read v primary_controls ≡ primary_value
+    → read v secondary_controls ≡ s → Within secondary_needed s
+    → Within s (secondary_needed + secondary_liked)
+    → (Vmcs-has v VmxControl.ept ≡ true) × (Vmcs-has v VmxControl.unrestricted ≡ true)
+      × (Vmcs-has v VmxControl.apicAccesses ≡ false) × (Vmcs-has v VmxControl.x2apicMode ≡ false)
+      × (Vmcs-has v VmxControl.enableVpid ≡ false) × (Vmcs-has v VmxControl.apicRegisters ≡ false)
+      × (Vmcs-has v VmxControl.interruptDelivery ≡ false)
+      × (Vmcs-has v VmxControl.shadowing ≡ false) × (Vmcs-has v VmxControl.pml ≡ false)
+      × (Vmcs-has v VmxControl.eptViolationVe ≡ false)
+      × (Vmcs-has v VmxControl.pasidTranslation ≡ false)
+      × (Vmcs-has v VmxControl.modeBasedExecute ≡ false)
+      × (Vmcs-has v VmxControl.subPageWrites ≡ false)
+      × (Vmcs-has v VmxControl.tracePhysical ≡ false)
+      × (Vmcs-has v VmxControl.tscScaling ≡ false)
+      × (test_bit s 13 ≡ false)
+unfolding VmxControl.ept VmxControl.unrestricted VmxControl.apicAccesses VmxControl.x2apicMode
+    VmxControl.enableVpid VmxControl.apicRegisters VmxControl.interruptDelivery
+    VmxControl.shadowing VmxControl.pml VmxControl.eptViolationVe VmxControl.pasidTranslation
+    VmxControl.modeBasedExecute VmxControl.subPageWrites VmxControl.tracePhysical
+    VmxControl.tscScaling more_fields test_bit
+secondary_facts v s hp hs w1 w2 =
+    let c = counts_secondary v hp in
+    let lt : s < 2 ^ 64 = omega (toNat_lt (Vmcs.get v secondary_controls), hs) in
+    let off : (i : ℕ) → test_bit (secondary_needed + secondary_liked) i ≡ false
+        → test_bit s i ≡ false = λ i b. sec_off s i lt w2 b in
+    (has_val v VmxControl.ept s true hs c (sec_on s 1 lt (omega) w1 refl),
+     has_val v VmxControl.unrestricted s true hs c (sec_on s 7 lt (omega) w1 refl),
+     has_val v VmxControl.apicAccesses s false hs c (off 0 refl),
+     has_val v VmxControl.x2apicMode s false hs c (off 4 refl),
+     has_val v VmxControl.enableVpid s false hs c (off 5 refl),
+     has_val v VmxControl.apicRegisters s false hs c (off 8 refl),
+     has_val v VmxControl.interruptDelivery s false hs c (off 9 refl),
+     has_val v VmxControl.shadowing s false hs c (off 14 refl),
+     has_val v VmxControl.pml s false hs c (off 17 refl),
+     has_val v VmxControl.eptViolationVe s false hs c (off 18 refl),
+     has_val v VmxControl.pasidTranslation s false hs c (off 21 refl),
+     has_val v VmxControl.modeBasedExecute s false hs c (off 22 refl),
+     has_val v VmxControl.subPageWrites s false hs c (off 23 refl),
+     has_val v VmxControl.tracePhysical s false hs c (off 24 refl),
+     has_val v VmxControl.tscScaling s false hs c (off 25 refl),
+     off 13 refl)
+
+tertiary_facts : (v : Vmcs) → read v primary_controls ≡ primary_value
+    → (Vmcs-has v VmxControl.ipiVirtualization ≡ false) × (Vmcs-has v VmxControl.hlat ≡ false)
+      × (Vmcs-has v VmxControl.apicTimer ≡ false) × (Vmcs-has v VmxControl.pebsPhysical ≡ false)
+      × (Vmcs-has v VmxControl.pagingWrite ≡ false)
+      × (Vmcs-has v VmxControl.pagingVerification ≡ false)
+unfolding VmxControl.ipiVirtualization VmxControl.hlat VmxControl.apicTimer VmxControl.pebsPhysical
+    VmxControl.pagingWrite VmxControl.pagingVerification more_fields
+tertiary_facts v h =
+    let c = counts_tertiary v h in
+    (has_off v VmxControl.ipiVirtualization c, has_off v VmxControl.hlat c,
+     has_off v VmxControl.apicTimer c, has_off v VmxControl.pebsPhysical c,
+     has_off v VmxControl.pagingWrite c, has_off v VmxControl.pagingVerification c)
+
+function_facts : (v : Vmcs) (s : ℕ) → read v secondary_controls ≡ s → test_bit s 13 ≡ false
+    → Vmcs-has v VmxControl.eptpSwitching ≡ false
+unfolding VmxControl.eptpSwitching more_fields
+function_facts v s h b = has_off v VmxControl.eptpSwitching (counts_functions v s h b)
+
+exit_facts : (v : Vmcs) → read v exit_controls ≡ exit_value
+    → (Vmcs-has v VmxControl.acknowledge ≡ false) × (Vmcs-has v VmxControl.clearRtitCtl ≡ false)
+      × (Vmcs-has v VmxControl.saveTimer ≡ false) × (Vmcs-has v VmxControl.host64 ≡ true)
+      × (Vmcs-has v VmxControl.loadHostEfer ≡ true) × (Vmcs-has v VmxControl.loadHostCet ≡ false)
+unfolding VmxControl.acknowledge VmxControl.clearRtitCtl VmxControl.saveTimer VmxControl.host64
+    VmxControl.loadHostEfer VmxControl.loadHostCet more_fields test_bit
+exit_facts v h =
+    let c = counts_exit v in
+    (has_val v VmxControl.acknowledge exit_value false h c refl,
+     has_val v VmxControl.clearRtitCtl exit_value false h c refl,
+     has_val v VmxControl.saveTimer exit_value false h c refl,
+     has_val v VmxControl.host64 exit_value true h c refl,
+     has_val v VmxControl.loadHostEfer exit_value true h c refl,
+     has_val v VmxControl.loadHostCet exit_value false h c refl)
+
+entry_facts : (v : Vmcs) (entry : ℕ) → read v entry_controls ≡ entry
+    → test_bit entry 10 ≡ false → test_bit entry 11 ≡ false → test_bit entry 18 ≡ false
+    → (Vmcs-has v VmxControl.enterSmm ≡ false) × (Vmcs-has v VmxControl.endDualMonitor ≡ false)
+      × (Vmcs-has v VmxControl.loadRtitCtl ≡ false)
+unfolding VmxControl.enterSmm VmxControl.endDualMonitor VmxControl.loadRtitCtl more_fields
+entry_facts v entry h b10 b11 b18 =
+    let c = counts_entry v in
+    (has_val v VmxControl.enterSmm entry false h c b10,
+     has_val v VmxControl.endDualMonitor entry false h c b11,
+     has_val v VmxControl.loadRtitCtl entry false h c b18)
+
+-- ---- 2. The control rules
+--
+cr3_le : (v : Vmcs) (cpu : CpuModel) → read v cr3_target_count ≡ 0
+    → Bits.toNat (Vmcs.get v Vmcs.cr3TargetCount) ≤ VmxSupport.cr3TargetLimit cpu.vmx
+unfolding more_fields
+cr3_le v cpu h = omega h
+
+-- Of the pages that the model asks to be aligned, ratvisor's controls name the MSR bitmap only.
+pages_of : (v : Vmcs)
+    → Vmcs-has v VmxControl.ioBitmaps ≡ false → Vmcs-has v VmxControl.useMsrBitmaps ≡ true
+    → Vmcs-has v VmxControl.tprShadow ≡ false → Vmcs-has v VmxControl.apicAccesses ≡ false
+    → Vmcs-has v VmxControl.pml ≡ false → Vmcs-has v VmxControl.subPageWrites ≡ false
+    → Vmcs-has v VmxControl.eptpSwitching ≡ false → Vmcs-has v VmxControl.shadowing ≡ false
+    → Vmcs-has v VmxControl.eptViolationVe ≡ false
+    → Vmcs-has v VmxControl.pasidTranslation ≡ false
+    → Vmcs-select v Vmcs-pages ≡ [ Vmcs.msrBitmaps ]
+unfolding Vmcs-select Vmcs-pages
+pages_of v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 = rw (h1, h2, h3, h4, h5, h6, h7, h8, h9, h10) refl
+
+-- The control rules hold for a VMCS whose controls hold ratvisor's values, whatever the entry
+-- controls but for bits 10, 11 and 18, given the model's test of the settings, the MSR bitmap's
+-- alignment and the EPT pointer.
+controls_of : (v : Vmcs) (cpu : CpuModel) (s entry : ℕ)
+    → read v pin_controls ≡ pin_value → read v primary_controls ≡ primary_value
+    → read v secondary_controls ≡ s → Within secondary_needed s
+    → Within s (secondary_needed + secondary_liked)
+    → read v exit_controls ≡ exit_value → read v entry_controls ≡ entry
+    → test_bit entry 10 ≡ false → test_bit entry 11 ≡ false → test_bit entry 18 ≡ false
+    → read v cr3_target_count ≡ 0
+    → Vmcs-settingsAllowed v cpu ≡ true
+    → CpuModel-aligned cpu 12 (Vmcs.get v Vmcs.msrBitmaps) ≡ true
+    → CpuModel-acceptsEptPointer cpu (Vmcs.get v Vmcs.eptPointer) ≡ true
+    → EntryRules-hold (Vmcs-controlRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-controlRules Vmcs-needed
+controls_of v cpu s entry hpin hprimary hsecondary w1 w2 hexit hentry b10 b11 b18 hcr3 settings
+    aligned accepts =
+    let p = pin_facts v hpin in
+    let q = primary_facts v hprimary in
+    let t = secondary_facts v s hprimary hsecondary w1 w2 in
+    let u = tertiary_facts v hprimary in
+    let fn = function_facts v s hsecondary t.15 in
+    let x = exit_facts v hexit in
+    let e = entry_facts v entry hentry b10 b11 b18 in
+    let pages = pages_of v q.3 q.4 q.1 t.2 t.8 t.12 fn t.7 t.9 t.10 in
+    let cr3 : (Bits.toNat (Vmcs.get v Vmcs.cr3TargetCount) ≤ᵇ VmxSupport.cr3TargetLimit cpu.vmx) ≡ true =
+      (leb_iff _ _).1 (cr3_le v cpu hcr3) in
+    rw pages (grind_qf (settings, cr3, aligned, accepts, p.0, p.1, p.2, p.3, p.4, q.0, q.1, q.2,
+      t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.8, t.11, t.12, t.13, t.14, u.0, u.1, u.2, u.3, u.4, u.5,
+      fn, x.0, x.1, x.2, e.0, e.1, e.2))
+
+-- ---- 3. The host-state rules
+--
+-- The host's CR0, CR3 and CR4 pass the model's test (`HostFits` and `LayoutFits`).
+-- The host's CR0, CR3 and CR4 pass the model's `Vmcs-controlRegsValid`.
+host_regs_valid : (m : Machine) (c : Config) (l : Layout) (v : Vmcs) (cpu : CpuModel)
+    → HostFits m c → LayoutFits l → Sized m c → Describes cpu m
+    → read v host_cr0 ≡ c.host_cr0 → read v host_cr3 ≡ l.pml4 → read v host_cr4 ≡ c.host_cr4
+    → Vmcs-controlRegsValid v cpu everyBit Vmcs.hostCr0 Vmcs.hostCr3 Vmcs.hostCr4 ≡ true
+unfolding Vmcs-controlRegsValid VmxSupport.cr0 VmxSupport.cr4 VmxSupport.VmxMsr-cr0Fixed0
+    VmxSupport.VmxMsr-cr0Fixed1 VmxSupport.VmxMsr-cr4Fixed0 VmxSupport.VmxMsr-cr4Fixed1 Cr4-ofBits
+    Cr0-ofBits model_fields
+host_regs_valid m c l v cpu hf lf sz d h0 h3 h4 =
+    let a0 = admits_of_within (VmxSupport.cr0 cpu.vmx) (everyBit &&& ~~~ bitsAt [ 29, 30 ])
+      (Vmcs.get v Vmcs.hostCr0) (m.msr msr_cr0_fixed0) (m.msr msr_cr0_fixed1) c.host_cr0
+      d.cr0_fixed0 d.cr0_fixed1 h0 hf.0 hf.1 in
+    let a4 = admits_of_within (VmxSupport.cr4 cpu.vmx) everyBit (Vmcs.get v Vmcs.hostCr4)
+      (m.msr msr_cr4_fixed0) (m.msr msr_cr4_fixed1) c.host_cr4 d.cr4_fixed0 d.cr4_fixed1 h4 hf.2
+      hf.3 in
+    let b23 = field_bit v host_cr4 c.host_cr4 23 h4 in
+    let b16 = field_bit v host_cr0 c.host_cr0 16 h0 in
+    let cet : (not (Bits.bit (Vmcs.get v Vmcs.hostCr4) 23) || Bits.bit (Vmcs.get v Vmcs.hostCr0) 16)
+        ≡ true =
+      by_bool (test_bit c.host_cr4 23)
+        (λ yes. grind_qf (b23, b16, hf.6 yes))
+        (λ no. grind_qf (b23, no)) in
+    let mask = CpuModel-bitsFor cpu [ (61, lam), (62, lam) ] in
+    let x = Vmcs.get v Vmcs.hostCr3 &&& ~~~ mask in
+    let n = bit_and l.pml4 (Bits.toNat (~~~ mask)) in
+    let hx : Bits.toNat x ≡ n = toNat_and (Vmcs.get v Vmcs.hostCr3) (~~~ mask) ∙ ap (λ k. bit_and k (Bits.toNat (~~~ mask))) h3 in
+    let small : n ≤ l.pml4 = bit_and-le_left l.pml4 (Bits.toNat (~~~ mask)) in
+    let pb = phys_bits m c cpu sz d in
+    let pow : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 (CpuModel-physBits cpu) (omega (pb, sz.1)) in
+    let al = aligned_of cpu 0 x n hx (omega) (omega (small, lf.10, lf.3, pow)) in
+    grind_qf (a0, a4, cet, al)
+
+linear_ge : (cr4 : Cr4) → 48 ≤ Cr4-linearBits cr4
+unfolding Cr4-linearBits
+linear_ge cr4 = by_bool cr4.la57 (λ yes. rw yes (omega)) (λ no. rw no (omega))
+
+-- A host RIP below 2 ^ 47 is canonical for either width of linear addresses.
+host_rip_fits : (v : Vmcs) (r : Regs) → read v host_rip < 2 ^ 47 → Vmcs-hostRipFits v r ≡ true
+unfolding Vmcs-hostRipFits Segmentation.canonical model_fields
+host_rip_fits v r lt =
+    canonical_at_of_lt (Cr4-linearBits (Cr4-ofBits (Vmcs.get v Vmcs.hostCr4)))
+      (Vmcs.get v Vmcs.hostRip) (read v host_rip) refl lt
+      (linear_ge (Cr4-ofBits (Vmcs.get v Vmcs.hostCr4)))
+
+sel_low : (v : Vmcs) (field value : ℕ) → read v field ≡ value → value % 8 ≡ 0
+    → Bits.field (Vmcs.get v field) 0 3 ≡ 0
+sel_low v field value h z = field_eq (Vmcs.get v field) 0 3 ∙ omega (h, z)
+
+ne_zero : (x : Bits 64) (n : ℕ) → Bits.toNat x ≡ n → eqb n 0 ≡ false → (x != 0 # 64) ≡ true
+ne_zero x n hx hn = grind_qf (hx, toNat_lit 64 0, beq_eq_eqb n 0, hn)
+
+-- The host-state rules hold for every VMCS that holds the stable fields of ratvisor's list, with
+-- ratvisor's exit controls and a host RIP below 2 ^ 47.
+host_of : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    (r : Regs)
+    → Chosen m c → LayoutFits l → Describes cpu m → HoldsStable v (launch_fields c l f)
+    → read v exit_controls ≡ exit_value → read v host_rip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-hostRules model_fields Efer-known Cr4-ofBits
+host_of m c l f v cpu r ch lf d h hexit rip =
+    let hf = ch.3 in
+    let h0 : read v host_cr0 ≡ c.host_cr0 = stable_holds_at h refl refl in
+    let h3 : read v host_cr3 ≡ l.pml4 = stable_holds_at h refl refl in
+    let h4 : read v host_cr4 ≡ c.host_cr4 = stable_holds_at h refl refl in
+    let he : read v host_efer ≡ c.efer = stable_holds_at h refl refl in
+    let regs = host_regs_valid m c l v cpu hf lf ch.4 d h0 h3 h4 in
+    let k1 = field_canonical v cpu host_sysenter_esp 0 (stable_holds_at h refl refl) (omega) in
+    let k2 = field_canonical v cpu host_sysenter_eip 0 (stable_holds_at h refl refl) (omega) in
+    let k3 = field_canonical v cpu host_fs_base 0 (stable_holds_at h refl refl) (omega) in
+    let k4 = field_canonical v cpu host_gs_base 0 (stable_holds_at h refl refl) (omega) in
+    let k5 = field_canonical v cpu host_tr_base l.tss (stable_holds_at h refl refl)
+      (omega (lf.16, lf.3)) in
+    let k6 = field_canonical v cpu host_gdtr_base l.gdt (stable_holds_at h refl refl)
+      (omega (lf.12, lf.3)) in
+    let k7 = field_canonical v cpu host_idtr_base l.idt (stable_holds_at h refl refl)
+      (omega (lf.14, lf.3)) in
+    let s0 = sel_low v host_tr host_task (stable_holds_at h refl refl) refl in
+    let s1 = sel_low v host_es host_data (stable_holds_at h refl refl) refl in
+    let s2 = sel_low v host_cs host_code (stable_holds_at h refl refl) refl in
+    let s3 = sel_low v host_ss host_data (stable_holds_at h refl refl) refl in
+    let s4 = sel_low v host_ds host_data (stable_holds_at h refl refl) refl in
+    let s5 = sel_low v host_fs host_data (stable_holds_at h refl refl) refl in
+    let s6 = sel_low v host_gs host_data (stable_holds_at h refl refl) refl in
+    let n1 = ne_zero (Vmcs.get v host_cs) host_code (stable_holds_at h refl refl) refl in
+    let n2 = ne_zero (Vmcs.get v host_tr) host_task (stable_holds_at h refl refl) refl in
+    let lma = field_bit v host_efer c.efer 10 he ∙ hf.9 in
+    let lme = field_bit v host_efer c.efer 8 he ∙ hf.8 in
+    let pae = field_bit v host_cr4 c.host_cr4 5 h4 ∙ hf.4 in
+    let fits = host_rip_fits v r rip in
+    let x = exit_facts v hexit in
+    rw (s0, s1, s2, s3, s4, s5, s6) (grind_qf (regs, k1, k2, k3, k4, k5, k6, k7, n1, n2, lma, lme, pae,
+      fits, x.3, x.4, x.5))
+
+-- A list of fields that holds in a VMCS holds there stably.
+-- A list of fields that holds in a VMCS holds there stably.
+stable_of_holds : (v : Vmcs) (fields : List (ℕ × ℕ)) → Holds v fields → HoldsStable v fields
+unfolding Agree StableAgree
+stable_of_holds v [] h = tt
+stable_of_holds v (p ∷ rest) h = (λ st. h.0, stable_of_holds v rest h.1)
+
+-- ---- 4. The EPT pointer
+--
+-- The model accepts ratvisor's EPT pointer (`page_address l root_page + 0x1e`) on every processor
+-- whose IA32_VMX_EPT_VPID_CAP is the MSR that ratvisor read (`Describes.ept_caps`): the memory
+-- type, the walk of four tables, the two flags and the root's alignment all pass. (The same
+-- proof as `RvModel.EptPointer.pointer_accepted`, from `Describes`.)
+bit_zero : (n i : ℕ) → n / 2 ^ i % 2 ≡ 0 → test_bit n i ≡ false
+bit_zero n i h = test_bit_def n i ∙ ap (λ k. eqb k 1) h
+
+-- The mask of the EPT pointer's alignment check: every bit but the low 8.
+mask_value : Bits.toNat (~~~ bitsBelow 8) ≡ bit_not 64 (2 ^ 8 - 1)
+unfolding bitsBelow everyBit BitVec.toNat ~~~◌ BitVec.ofNat ◌<<<◌ Bits.allOnes BitVec.allOnes
+mask_value = refl
+
+masked_root : (root : ℕ) → root % 4096 ≡ 0 → root < 2 ^ 52
+    → ((root + 0x1e) # 64) &&& ~~~ bitsBelow 8 ≡ root # 64
+masked_root root aligned small =
+    BitVec.ext _ _
+      (rw (toNat_and ((root + 0x1e) # 64) (~~~ bitsBelow 8),
+           toNat_lit_small 64 (root + 0x1e) (omega), mask_value,
+           bit_and-bit_not-two-pow-sub-one 64 8 (root + 0x1e) (omega),
+           toNat_lit_small 64 root (omega))
+        (omega))
+
+ept_accepted : (m : Machine) (c : Config) (l : Layout) (v : Vmcs) (cpu : CpuModel)
+    → LayoutFits l → ChosenControlsFit m c → Describes cpu m
+    → read v ept_pointer ≡ page_address l root_page + 0x1e
+    → CpuModel-acceptsEptPointer cpu (Vmcs.get v Vmcs.eptPointer) ≡ true
+unfolding
+  CpuModel-acceptsEptPointer EptPointer-memoryType EptPointer-levels EptPointer-setsFlags
+  EptPointer-checksShadowStacks CpuModel-aligned EptCapability-uncached EptCapability-writeBack
+  EptCapability-fourLevels EptCapability-fiveLevels EptCapability-flags EptCapability-shadowStacks
+  VmxSupport.eptVpid VmxSupport.VmxMsr-eptVpid model_fields CpuModel-physBits BitVec.toNat BitVec.ofNat
+ept_accepted m c l v cpu fits chosen d h =
+    let root = page_address l root_page in
+    let small : root + 0x1e < 2 ^ 64 = omega (fits.3, fits.7) in
+    let word : Vmcs.get v Vmcs.eptPointer ≡ (root + 0x1e) # 64 = eq_lit (Vmcs.get v Vmcs.eptPointer) (root + 0x1e) h in
+    let type : Bits.field ((root + 0x1e) # 64) 0 3 ≡ 6 =
+      rw (field_lit (root + 0x1e) 0 3 small) (omega (fits.5)) in
+    let levels : Bits.field ((root + 0x1e) # 64) 3 3 ≡ 3 =
+      rw (field_lit (root + 0x1e) 3 3 small) (omega (fits.5)) in
+    let flags : Bits.bit ((root + 0x1e) # 64) 6 ≡ false =
+      bit_lit (root + 0x1e) 6 small ∙ bit_zero (root + 0x1e) 6 (omega (fits.5)) in
+    let shadow : Bits.bit ((root + 0x1e) # 64) 7 ≡ false =
+      bit_lit (root + 0x1e) 7 small ∙ bit_zero (root + 0x1e) 7 (omega (fits.5)) in
+    let writeBack : Bits.bit (cpu.vmx.capability 0x48C) 14 ≡ true =
+      bit_eq (cpu.vmx.capability 0x48C) 14 ∙ ap (λ n. test_bit n 14) d.ept_caps ∙ chosen.5 in
+    let four : Bits.bit (cpu.vmx.capability 0x48C) 6 ≡ true =
+      bit_eq (cpu.vmx.capability 0x48C) 6 ∙ ap (λ n. test_bit n 6) d.ept_caps ∙ chosen.4 in
+    let masked : ((root + 0x1e) # 64) &&& ~~~ bitsBelow 8 ≡ root # 64 =
+      masked_root root (omega (fits.5)) (omega (fits.3, fits.7)) in
+    let pow : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu =
+      two-pow-le-two-pow 32 (CpuModel-physBits cpu) (omega) in
+    let low : Bits.field (root # 64) 0 12 ≡ 0 =
+      rw (field_lit root 0 12 (omega (fits.3, fits.7))) (omega (fits.5)) in
+    let high : Bits.toNat ((root # 64) >>> CpuModel-physBits cpu) ≡ 0 =
+      rw (toNat_shr (root # 64) (CpuModel-physBits cpu), toNat_lit_small 64 root (omega (fits.3, fits.7)))
+        (div-eq_of_lt (omega (fits.3, fits.7, pow))) in
+    rw (word, type, levels, flags, shadow, writeBack, four, masked, low, high) refl
+
+-- ---- 5. The entry controls at a later entry
+--
+-- Ratvisor's entry controls with bit 9, IA-32e mode guest, given.
+abbrev entry_with : Bool → ℕ
+entry_with lma = cond lma entry_value 0xd1ff
+
+entry_bits : (lma : Bool)
+    → (test_bit (entry_with lma) 10 ≡ false) × (test_bit (entry_with lma) 11 ≡ false)
+      × (test_bit (entry_with lma) 18 ≡ false)
+unfolding test_bit
+entry_bits true = (refl, refl, refl)
+entry_bits false = (refl, refl, refl)
+
+-- The processor takes 0xd1ff if it takes 0xd3ff and does not require bit 9.
+admits_cleared : (cap : ℕ) → Admits cap entry_value → test_bit cap 9 ≡ false → Admits cap 0xd1ff
+admits_cleared cap a b =
+    let low : test_bit (cap % 2 ^ 32) 9 ≡ false = test_bit-mod-two-pow 32 cap 9 ∙ grind_qf b in
+    let split : 2 ^ 64 - 1 - 0xd1ff ≡ bit_or (2 ^ 64 - 1 - entry_value) (2 ^ 9) = refl in
+    let w1 : bit_and (cap % 2 ^ 32) (2 ^ 64 - 1 - 0xd1ff) ≡ 0 =
+      ap (bit_and (cap % 2 ^ 32)) split
+      ∙ bit_and-bit_or_distrib_left (cap % 2 ^ 32) (2 ^ 64 - 1 - entry_value) (2 ^ 9)
+      ∙ ap (λ x. bit_or x (bit_and (cap % 2 ^ 32) (2 ^ 9))) a.0
+      ∙ zero-bit_or (bit_and (cap % 2 ^ 32) (2 ^ 9))
+      ∙ bit_and-two-pow 9 (cap % 2 ^ 32) ∙ rw low refl in
+    let sub : 0xd1ff ≡ bit_and 0xd1ff entry_value = refl in
+    let w2 : bit_and 0xd1ff (2 ^ 64 - 1 - cap / 2 ^ 32) ≡ 0 =
+      ap (λ x. bit_and x (2 ^ 64 - 1 - cap / 2 ^ 32)) sub
+      ∙ bit_and_assoc 0xd1ff entry_value (2 ^ 64 - 1 - cap / 2 ^ 32)
+      ∙ ap (bit_and 0xd1ff) a.1 ∙ bit_and-zero 0xd1ff in
+    (w1, w2)
+
+entry_admits : (cap : ℕ) (lma : Bool) → Admits cap entry_value
+    → (lma ≡ false → test_bit cap 9 ≡ false) → Admits cap (entry_with lma)
+entry_admits cap lma a b9 =
+    by_bool lma
+      (λ yes. rw yes a)
+      (λ no. rw no (admits_cleared cap a (b9 no)))
+
+ofBool_toNat : (b : Bool) → Bits.toNat (Bits.ofBool 1 b) ≡ cond b 1 0
+unfolding Bits.ofBool
+ofBool_toNat true = toNat_lit_small 1 1 (omega)
+ofBool_toNat false = toNat_lit_small 1 0 (omega)
+
+setBit_toNat : (x : Bits 64) (i : ℕ) (b : Bool) → i < 64
+    → Bits.toNat (Bits.setBit x i b)
+      ≡ bit_xor (Bits.toNat x) (bit_xor (Bits.toNat x / 2 ^ i % 2) (cond b 1 0) % 2 ^ 64 * 2 ^ i % 2 ^ 64)
+unfolding Bits.setBit Bits.splice
+setBit_toNat x i b lt =
+    toNat_xor x _
+    ∙ ap (bit_xor (Bits.toNat x))
+        (toNat_shl _ i (omega)
+         ∙ ap (λ k. k * 2 ^ i % 2 ^ 64)
+             (toNat_zext 64 _ ∙ ap (λ k. k % 2 ^ 64)
+               (toNat_xor _ _ ∙ ap (λ k. bit_xor k (Bits.toNat (Bits.ofBool 1 b))) (toNat_slice x i 1)
+                ∙ ap (bit_xor (Bits.toNat x / 2 ^ i % 2 ^ 1)) (ofBool_toNat b))))
+
+-- WHAT AN EXIT WRITES TO THE ENTRY CONTROLS. An exit of a processor that saves long mode writes
+-- the entry controls with bit 9 set to the guest's EFER.LMA (`VmxGuest-savedMode`,
+-- X86/Virt/Vmx/Save.antt:308-312): from ratvisor's value with bit 9 either way, that is
+-- ratvisor's value with bit 9 = LMA. So the hypothesis of `resume_control_rules` on the entry
+-- controls holds again after every exit, with `lma` the guest's EFER.LMA at that exit, and
+-- trivially when the processor does not save long mode and the field keeps its value.
+entry_saved : (b lma : Bool) → Bits.setBit (entry_with b # 64) 9 lma ≡ entry_with lma # 64
+entry_saved true true =
+    BitVec.ext _ _ (setBit_toNat _ 9 true (omega) ∙ rw (toNat_lit_small 64 entry_value (omega)) refl)
+entry_saved true false =
+    BitVec.ext _ _ (setBit_toNat _ 9 false (omega)
+      ∙ rw (toNat_lit_small 64 entry_value (omega), toNat_lit_small 64 0xd1ff (omega)) refl)
+entry_saved false true =
+    BitVec.ext _ _ (setBit_toNat _ 9 true (omega)
+      ∙ rw (toNat_lit_small 64 entry_value (omega), toNat_lit_small 64 0xd1ff (omega)) refl)
+entry_saved false false =
+    BitVec.ext _ _ (setBit_toNat _ 9 false (omega) ∙ rw (toNat_lit_small 64 0xd1ff (omega)) refl)
+
+entry_lt : (lma : Bool) → entry_with lma < 2 ^ 64
+entry_lt true = omega
+entry_lt false = omega
+
+-- The exit then keeps the bits that the processor keeps of the field (`f.1 &&& kept f.0`,
+-- X86/Virt/Vmx/Exit.antt:239): all of ratvisor's value, on a processor that keeps them.
+entry_kept : (lma : Bool) (k : Bits 64) → Within (entry_with lma) (Bits.toNat k)
+    → (entry_with lma # 64) &&& k ≡ entry_with lma # 64
+entry_kept lma k w =
+    BitVec.ext _ _
+      (toNat_and _ k ∙ ap (λ n. bit_and n (Bits.toNat k)) (toNat_lit_small 64 (entry_with lma) (entry_lt lma))
+       ∙ within_and (entry_with lma) (Bits.toNat k) (entry_lt lma) (toNat_lt k) w
+       ∙ sym (toNat_lit_small 64 (entry_with lma) (entry_lt lma)))
+
+-- The control rules, from the fields that hold stably, `Chosen`, `LayoutFits` and `Describes`.
+controls_core : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    (entry : ℕ)
+    → Chosen m c → LayoutFits l → Describes cpu m → HoldsStable v (launch_fields c l f)
+    → read v entry_controls ≡ entry
+    → test_bit entry 10 ≡ false → test_bit entry 11 ≡ false → test_bit entry 18 ≡ false
+    → Vmcs-settingsAllowed v cpu ≡ true
+    → EntryRules-hold (Vmcs-controlRules v cpu) ≡ true
+unfolding Vmcs.msrBitmaps
+controls_core m c l f v cpu entry ch lf d h hentry b10 b11 b18 settings =
+    let hpin : read v pin_controls ≡ pin_value = stable_holds_at h refl refl in
+    let hprimary : read v primary_controls ≡ primary_value = stable_holds_at h refl refl in
+    let hsecondary : read v secondary_controls ≡ c.secondary = stable_holds_at h refl refl in
+    let hexit : read v exit_controls ≡ exit_value = stable_holds_at h refl refl in
+    let hcr3 : read v cr3_target_count ≡ 0 = stable_holds_at h refl refl in
+    let hbitmap : read v msr_bitmap ≡ page_address l bitmap_page = stable_holds_at h refl refl in
+    let hept : read v ept_pointer ≡ page_address l root_page + 0x1e = stable_holds_at h refl refl in
+    let pb = phys_bits m c cpu ch.4 d in
+    let pow : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu =
+      two-pow-le-two-pow 32 (CpuModel-physBits cpu) (omega (pb, ch.4.1)) in
+    let aligned = field_aligned v cpu msr_bitmap (page_address l bitmap_page) 12 hbitmap
+      (omega (lf.5)) (omega (lf.3, lf.7, pow)) in
+    let accepts = ept_accepted m c l v cpu lf ch.2 d hept in
+    controls_of v cpu c.secondary entry hpin hprimary hsecondary ch.2.2 ch.2.3 hexit hentry b10 b11
+      b18 hcr3 settings aligned accepts
+
+-- THEOREM (control rules at a later entry). For every Rv machine `m` that is `Resumable`, whose
+-- processor passed Rv's checks (`Chosen`), every model VMCS `v` that reflects it and every model
+-- processor that `m` describes: if the entry controls hold ratvisor's value with bit 9 = `lma`,
+-- and, when `lma` is false, the processor allows bit 9 clear, the model's control rules hold.
+-- `lma` is true while the guest stays in long mode, false once it left it: both are covered.
+resume_control_rules : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (lma : Bool)
+    → Resumable m c l f → Chosen m c → Reflects v m → Describes cpu m
+    → m.vmcs entry_controls ≡ entry_with lma
+    → (lma ≡ false → test_bit (m.msr msr_true_entry) 9 ≡ false)
+    → EntryRules-hold (Vmcs-controlRules v cpu) ≡ true
+resume_control_rules m c l f v cpu lma R ch r d he b9 =
+    let h = resume_holds m c l f R r in
+    let hentry : read v entry_controls ≡ entry_with lma = r entry_controls ∙ he in
+    let aentry = entry_admits (m.msr msr_true_entry) lma ch.1.3 b9 in
+    let settings = resume_settings m c l f v cpu (entry_with lma) R ch r d aentry hentry in
+    let e = entry_bits lma in
+    controls_core m c l f v cpu (entry_with lma) ch R.2 d h hentry e.0 e.1 e.2 settings
+
+-- ---- 6. The event to inject
+--
+-- The model reads the event as the field 0x4016 with the error code spliced into the upper half;
+-- the lower half is the field's.
+-- The low half of a word whose high half is spliced in is the word's own low half.
+splice_low : (x : Bits 64) (y : Bits 32) → Bits.toNat (Bits.splice x 32 y) % 2 ^ 32 ≡ Bits.toNat x % 2 ^ 32
+unfolding Bits.splice
+splice_low x y =
+    let z = Bits.zext 64 (Bits.slice x 32 32 ^^^ y) in
+    let shifted : Bits.toNat (z <<< 32) % 2 ^ 32 ≡ 0 = rw (toNat_shl z 32 (omega)) (omega) in
+    rw (toNat_xor x (z <<< 32), bit_xor-mod-two-pow 32 (Bits.toNat x) (Bits.toNat (z <<< 32)), shifted,
+        bit_xor-zero (Bits.toNat x % 2 ^ 32)) refl
+
+low_bit : (n i : ℕ) → i < 32 → test_bit n i ≡ test_bit (n % 2 ^ 32) i
+low_bit n i lt =
+    let t : ltb i 32 ≡ true = grind in
+    sym (test_bit-mod-two-pow 32 n i ∙ ap (λ b. b && test_bit n i) t)
+
+splice_bit : (x : Bits 64) (y : Bits 32) (i : ℕ) → i < 32
+    → Bits.bit (Bits.splice x 32 y) i ≡ test_bit (Bits.toNat x) i
+splice_bit x y i lt =
+    bit_eq (Bits.splice x 32 y) i ∙ low_bit (Bits.toNat (Bits.splice x 32 y)) i lt
+    ∙ ap (λ k. test_bit k i) (splice_low x y) ∙ sym (low_bit (Bits.toNat x) i lt)
+
+-- What the model reads of the event, as arithmetic on the field's number `n`.
+-- What the model reads of the event to inject, in terms of the number `n` in the VMCS's field
+-- 0x4016: valid is bit 31, the kind is bits 10:8, the vector bits 7:0, an error code bit 11, and a
+-- nested exception bit 13.
+injected_facts : (v : Vmcs) (n : ℕ) → read v entry_event ≡ n
+    → (EventWord-valid (Vmcs-injected v) ≡ test_bit n 31)
+      × (EventWord-hasErrorCode (Vmcs-injected v) ≡ test_bit n 11)
+      × (EventWord-nestedException (Vmcs-injected v) ≡ test_bit n 13)
+      × (Bits.field (Vmcs-injected v) 8 3 ≡ n / 2 ^ 8 % 2 ^ 3)
+      × (Bits.toNat (EventWord-vector (Vmcs-injected v)) ≡ n % 2 ^ 8)
+unfolding Vmcs-injected EventWord-valid EventWord-hasErrorCode EventWord-nestedException
+    EventWord-vector model_fields
+injected_facts v n h =
+    let x = Vmcs.get v Vmcs.injectedEvent in
+    let y = Bits.zext 32 (Vmcs.get v Vmcs.injectedErrorCode) in
+    let low = splice_low x y in
+    (splice_bit x y 31 (omega) ∙ ap (λ k. test_bit k 31) h,
+     splice_bit x y 11 (omega) ∙ ap (λ k. test_bit k 11) h,
+     splice_bit x y 13 (omega) ∙ ap (λ k. test_bit k 13) h,
+     field_eq (Bits.splice x 32 y) 8 3 ∙ omega (low, h),
+     toNat_slice (Bits.splice x 32 y) 0 8 ∙ omega (low, h))
+
+-- The four cases of `event_ok`: no valid event; #UD; #GP with an error code of 0 in protected
+-- mode; #GP without an error code in real mode, where the unrestricted guest lets the model take
+-- an exception that pushes no error code.
+inject_none : (v : Vmcs) (cpu : CpuModel) → EventWord-valid (Vmcs-injected v) ≡ false
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap
+inject_none v cpu h = grind_qf h
+
+kind_of : (w : EventWord) → Bits.field w 8 3 ≡ 3 → EventWord-kind w ≡ EventKind.hardwareException
+unfolding EventWord-kind EventKind.all
+kind_of w h = rw h refl
+
+event_subset : (v : Vmcs) (n : ℕ) → read v entry_event ≡ n → Within n 0x80002FFF
+    → Bits.subsetOf (Vmcs.get v Vmcs.injectedEvent) (0x80002FFF # 64) ≡ true
+unfolding model_fields
+event_subset v n h w =
+    subset_of_within (Vmcs.get v Vmcs.injectedEvent) (0x80002FFF # 64) n 0x80002FFF h
+      (toNat_lit_small 64 0x80002FFF (omega)) w
+
+inject_ud : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x80000306
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit
+inject_ud v cpu h =
+    let k = injected_facts v 0x80000306 h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x80000306 h refl in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub)
+
+-- The guest's CR0.PE as the model reads it from the VMCS.
+pe_of : (v : Vmcs) (cr0 : ℕ) → read v guest_cr0 ≡ cr0 → (Vmcs-cr0 v).pe ≡ test_bit cr0 0
+unfolding Vmcs-cr0 Cr0-ofBits model_fields
+pe_of v cr0 h = field_bit v guest_cr0 cr0 0 h
+
+inject_gp_protected : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x80000b0d
+    → read v entry_error_code ≡ 0 → (Vmcs-cr0 v).pe ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit Vmcs-fits model_fields
+inject_gp_protected v cpu h hcode pe =
+    let k = injected_facts v 0x80000b0d h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x80000b0d h refl in
+    let fits = fits_of_lt (Vmcs.get v Vmcs.injectedErrorCode) 0 16 hcode (omega) in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub, fits, pe)
+
+inject_gp_real : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x8000030d
+    → (Vmcs-cr0 v).pe ≡ false → Vmcs-has v VmxControl.unrestricted ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit
+inject_gp_real v cpu h pe u =
+    let k = injected_facts v 0x8000030d h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x8000030d h refl in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub, pe, u)
+
+-- THEOREM (injection rules from `event_ok`). For every machine whose event to deliver is one that
+-- `event_ok` allows, the model's rules of the event to inject hold in every VMCS that reflects
+-- it, given an unrestricted guest.
+injection_rules_of : (m : Machine) (v : Vmcs) (cpu : CpuModel)
+    → Reflects v m → event_ok m ≡ true → Vmcs-has v VmxControl.unrestricted ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+injection_rules_of m v cpu r ok u =
+    let n = m.vmcs entry_event in
+    let hn : read v entry_event ≡ n = r entry_event in
+    let k = injected_facts v n hn in
+    let pe = pe_of v (m.vmcs guest_cr0) (r guest_cr0) in
+    by_bool (test_bit n 31)
+      (λ valid.
+        by_bool (eqb n 0x80000306)
+          (λ ud. inject_ud v cpu (hn ∙ (eqb-eq-true_iff n 0x80000306).0 ud))
+          (λ not_ud.
+            by_bool (test_bit (m.vmcs guest_cr0) 0)
+              (λ protected.
+                let gp : eqb n 0x80000b0d ≡ true = grind_qf (ok, valid, not_ud, protected) in
+                let code : eqb (m.vmcs entry_error_code) 0 ≡ true = grind_qf (ok, valid, not_ud, protected) in
+                inject_gp_protected v cpu (hn ∙ (eqb-eq-true_iff n 0x80000b0d).0 gp)
+                  (r entry_error_code ∙ (eqb-eq-true_iff (m.vmcs entry_error_code) 0).0 code)
+                  (pe ∙ protected))
+              (λ real.
+                let gp : eqb n 0x8000030d ≡ true = grind_qf (ok, valid, not_ud, real) in
+                inject_gp_real v cpu (hn ∙ (eqb-eq-true_iff n 0x8000030d).0 gp) (pe ∙ real) u)))
+      (λ invalid. inject_none v cpu (k.0 ∙ invalid))
+
+-- THEOREM (injection rules at a later entry): `Resumable` and `Chosen` give both.
+resume_injection_rules : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Resumable m c l f → Chosen m c → Reflects v m
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+resume_injection_rules m c l f v cpu R ch r =
+    let h = resume_holds m c l f R r in
+    let hprimary : read v primary_controls ≡ primary_value = stable_holds_at h refl refl in
+    let hsecondary : read v secondary_controls ≡ c.secondary = stable_holds_at h refl refl in
+    let t = secondary_facts v c.secondary hprimary hsecondary ch.2.2 ch.2.3 in
+    injection_rules_of m v cpu r R.5 t.1
+
+-- THEOREM (host-state rules at a later entry). The only hypothesis beyond Rv's predicates is the
+-- host RIP, which the assembly layer writes at each entry and Rv does not constrain.
+resume_host_rules : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (r : Regs)
+    → Resumable m c l f → Chosen m c → Reflects v m → Describes cpu m
+    → m.vmcs host_rip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+resume_host_rules m c l f v cpu r R ch rf d rip =
+    let h = resume_holds m c l f R rf in
+    host_of m c l f v cpu r ch R.2 d h (stable_holds_at h refl refl) (omega (rf host_rip, rip))
+
+-- ---- 7. The MSR lists and the address size
+--
+not_zero : (x : Bits 64) → Bits.toNat x ≡ 0 → (x != 0 # 64) ≡ false
+not_zero x h = grind_qf (beq_zero x h)
+
+msr_lists_of : (v : Vmcs) (cpu : CpuModel)
+    → read v exit_msr_store_count ≡ 0 → read v exit_msr_load_count ≡ 0
+    → read v entry_msr_load_count ≡ 0
+    → EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-msrListRules Vmcs-msrLists model_fields
+msr_lists_of v cpu h1 h2 h3 =
+    grind_qf (not_zero (Vmcs.get v exit_msr_store_count) h1,
+      not_zero (Vmcs.get v exit_msr_load_count) h2, not_zero (Vmcs.get v entry_msr_load_count) h3)
+
+-- THEOREM (MSR-list rules at a later entry): the three counts stay 0.
+resume_msr_lists : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Resumable m c l f → Reflects v m
+    → EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true
+resume_msr_lists m c l f v cpu R r =
+    let h = resume_holds m c l f R r in
+    msr_lists_of v cpu (stable_holds_at h refl refl) (stable_holds_at h refl refl)
+      (stable_holds_at h refl refl)
+
+-- THEOREM (the exit's address size is the host's): with the host in long mode, as ratvisor's
+-- host is, the model's `Vmcs-sizesAgree` holds.
+resume_sizes : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (r : Regs)
+    → Resumable m c l f → Reflects v m → r.efer.lma ≡ true
+    → Vmcs-sizesAgree v r ≡ true
+unfolding Vmcs-sizesAgree
+resume_sizes m c l f v r R rf lma =
+    let h = resume_holds m c l f R rf in
+    let x = exit_facts v (stable_holds_at h refl refl) in
+    grind_qf (x.3, lma)
+
+-- ---- 8. The frame of an exit
+--
+-- No key of the list is a stable field.
+unfoldable unstable_keys : VmcsFields → Bool
+unstable_keys [] = true
+unstable_keys (p ∷ rest) = not (stable p.0) && unstable_keys rest
+
+unstable_append : (xs ys : VmcsFields)
+    → unstable_keys (xs ++ ys) ≡ (unstable_keys xs && unstable_keys ys)
+unfolding unstable_keys
+unstable_append [] ys = refl
+unstable_append (p ∷ rest) ys = grind_qf (unstable_append rest ys)
+
+append_true : (xs ys : VmcsFields) → unstable_keys xs ≡ true → unstable_keys ys ≡ true
+    → unstable_keys (xs ++ ys) ≡ true
+append_true xs ys hx hy = unstable_append xs ys ∙ rw (hx, hy) refl
+
+-- Two fields, one stable and one not, are different fields.
+apart : (j k : ℕ) → stable j ≡ true → stable k ≡ false → eqb j k ≡ false
+apart j k sj sk =
+    by_bool (eqb j k) (λ same. grind_qf (sj, sk, ap stable ((eqb-eq-true_iff j k).0 same))) (λ diff. diff)
+
+-- Writing fields with no stable key keeps every stable field.
+setAll_frame : (v : Vmcs) (xs : VmcsFields) (k : ℕ) → unstable_keys xs ≡ true → stable k ≡ true
+    → Vmcs.get (Vmcs.setAll v xs) k ≡ Vmcs.get v k
+unfolding unstable_keys Vmcs.setAll
+setAll_frame v [] k u s = refl
+setAll_frame v (p ∷ rest) k u s =
+    let first : stable p.0 ≡ false = grind_qf u in
+    let others : unstable_keys rest ≡ true = grind_qf u in
+    setAll_frame (Vmcs.set v p.0 p.1) rest k others s
+    ∙ get_set_other v k p.0 p.1 (apart k p.0 s first)
+
+-- Masking the values keeps the keys.
+unstable_masked : (kept : ℕ → Bits 64) (xs : VmcsFields)
+    → unstable_keys (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs) ≡ unstable_keys xs
+unfolding unstable_keys
+unstable_masked kept [] = refl
+unstable_masked kept (p ∷ rest) = ap (λ b. not (stable p.0) && b) (unstable_masked kept rest)
+
+-- The VMCS that an exit builds from the fields it saves keeps every stable field, when no key of
+-- those fields is stable.
+built_frame : (old : Vmcs) (kept : ℕ → Bits 64) (xs : VmcsFields) (k : ℕ)
+    → unstable_keys xs ≡ true → stable k ≡ true
+    → Vmcs.get (Vmcs.setAll old (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs)) k ≡ Vmcs.get old k
+built_frame old kept xs k u s =
+    setAll_frame old (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs) k (unstable_masked kept xs ∙ u) s
+
+-- What a program may return: `Returns P t` says that every value that `t` returns, whatever the
+-- answers to its requests, satisfies `P`.
+unfoldable Returns : {α : Type 0} → (α → Type 0) → Prog α → Type 0
+Returns P (Prog.ret a) = P a
+Returns P (Prog.exit x) = Unit {0}
+Returns P (Prog.ask q k) = (a : Req-Ans q) → Returns P (k a)
+
+returns_bind : {α β : Type 0} (P : α → Type 0) (Q : β → Type 0) (t : Prog α) (f : α → Prog β)
+    → Returns P t → ((a : α) → P a → Returns Q (f a)) → Returns Q (Prog.bind t f)
+unfolding Returns Prog.bind
+returns_bind P Q (Prog.ret a) f h k = k a h
+returns_bind P Q (Prog.exit x) f h k = tt
+returns_bind P Q (Prog.ask q c) f h k = λ a. returns_bind P Q (c a) f (h a) k
+
+returns_all : {α : Type 0} (P : α → Type 0) → ((a : α) → P a) → (t : Prog α) → Returns P t
+unfolding Returns
+returns_all P h (Prog.ret a) = h a
+returns_all P h (Prog.exit x) = tt
+returns_all P h (Prog.ask q c) = λ a. returns_all P h (c a)
+
+-- The same for the model's semantics: in every environment and from every state.
+abbrev SemReturns : {α : Type 0} → (α → Type 0) → Sem α → Type 0
+SemReturns P m = (c : Env) (r : Regs) → Returns (λ x. P x.0) (m c r)
+
+sem_bind : {α β : Type 0} (P : α → Type 0) (Q : β → Type 0) (m : Sem α) (f : α → Sem β)
+    → SemReturns P m → ((a : α) → P a → SemReturns Q (f a)) → SemReturns Q (Sem.◌>>=◌ m f)
+unfolding Sem.◌>>=◌
+sem_bind P Q m f h k c r =
+    returns_bind (λ x. P x.0) (λ y. Q y.0) (m c r) (λ x. f x.0 c x.1) (h c r) (λ x px. k x.0 px c x.1)
+
+sem_pure : {α : Type 0} (P : α → Type 0) (a : α) → P a → SemReturns P (Sem.pure a)
+unfolding Sem.pure Returns
+sem_pure P a h c r = h
+
+sem_all : {α : Type 0} (P : α → Type 0) → ((a : α) → P a) → (m : Sem α) → SemReturns P m
+sem_all P h m c r = returns_all (λ x. P x.0) (λ x. h x.0) (m c r)
+
+-- THEOREM: the log of written pages, if the exit closes one, changes only its index (0x812), a
+-- guest field, so every stable field keeps its value.
+-- The log of written pages, if the exit closes one, changes only its index, a guest field.
+withLog_frame : (v : Vmcs)
+    → SemReturns (λ w. (k : ℕ) → stable k ≡ true → Vmcs.get w k ≡ Vmcs.get v k) (VmxGuest-withLog v)
+unfolding VmxGuest-withLog Vmcs.pmlIndex
+withLog_frame v =
+    by_bool (Vmcs-has v VmxControl.pml)
+      (λ on. rw on
+        (sem_bind (λ _. Unit {0}) _ _ _ (sem_all (λ _. Unit {0}) (λ a. tt) _)
+          (λ x u. sem_pure _ (Vmcs.set v Vmcs.pmlIndex x)
+            (λ k s. get_set_other v k Vmcs.pmlIndex x (apart k Vmcs.pmlIndex s refl)))))
+      (λ off. rw off (sem_pure _ v (λ k s. refl)))
+
+any : {α : Type 0} (m : Sem α) → SemReturns (λ _. Unit {0}) m
+any m = sem_all (λ _. Unit {0}) (λ a. tt) m
+
+returns_mono : {α : Type 0} (P Q : α → Type 0) → ((a : α) → P a → Q a) → (t : Prog α)
+    → Returns P t → Returns Q t
+unfolding Returns
+returns_mono P Q f (Prog.ret a) h = f a h
+returns_mono P Q f (Prog.exit x) h = tt
+returns_mono P Q f (Prog.ask q c) h = λ a. returns_mono P Q f (c a) (h a)
+
+sem_mono : {α : Type 0} (P Q : α → Type 0) → ((a : α) → P a → Q a) → (m : Sem α)
+    → SemReturns P m → SemReturns Q m
+sem_mono P Q f m h c r = returns_mono (λ x. P x.0) (λ x. Q x.0) (λ x. f x.0) (m c r) (h c r)
+
+unfoldable unstable_list : List ℕ → Bool
+unstable_list [] = true
+unstable_list (k ∷ rest) = not (stable k) && unstable_list rest
+
+mapM_keys : (f : ℕ → Sem (ℕ × Bits 64)) (ks : List ℕ)
+    → ((x : ℕ) → SemReturns (λ p. p.0 ≡ x) (f x))
+    → SemReturns (λ fs. unstable_keys fs ≡ unstable_list ks) (Sem.mapM f ks)
+unfolding Sem.mapM unstable_keys unstable_list
+mapM_keys f [] h = sem_pure _ [] refl
+mapM_keys f (a ∷ rest) h =
+    sem_bind _ _ _ _ (h a)
+      (λ b hb. sem_bind _ _ _ _ (mapM_keys f rest h)
+        (λ bs hbs. sem_pure _ (b ∷ bs) (rw (hb, hbs) refl)))
+
+anyFields_keys : (ks : List ℕ)
+    → SemReturns (λ fs. unstable_keys fs ≡ unstable_list ks) (VmxGuest-anyFields ks)
+unfolding VmxGuest-anyFields
+anyFields_keys ks = mapM_keys _ ks (λ x. sem_bind _ _ _ _ (any _) (λ y u. sem_pure _ _ refl))
+
+idle_key : (field bits : ℕ) (usual : Sem (Bits 64))
+    → SemReturns (λ p. p.0 ≡ field) (VmxGuest-idleField field bits usual)
+unfolding VmxGuest-idleField
+idle_key field bits usual =
+    sem_bind _ _ _ _ (any _) (λ b u. sem_bind _ _ _ _ (any _) (λ y u2. sem_pure _ _ refl))
+
+unfoldable PairsOK : List (Sem (ℕ × Bits 64)) → Type 0
+PairsOK [] = Unit {0}
+PairsOK (m ∷ ms) = SemReturns (λ p. stable p.0 ≡ false) m × PairsOK ms
+
+mapM_pairs : (ms : List (Sem (ℕ × Bits 64))) → PairsOK ms
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (Sem.mapM id ms)
+unfolding Sem.mapM PairsOK unstable_keys
+mapM_pairs [] h = sem_pure _ [] refl
+mapM_pairs (m ∷ ms) h =
+    sem_bind _ _ _ _ h.0
+      (λ b hb. sem_bind _ _ _ _ (mapM_pairs ms h.1)
+        (λ bs hbs. sem_pure _ (b ∷ bs) (rw (hb, hbs) refl)))
+
+-- A pair whose key is a given field that is not stable.
+pair_of : (field : ℕ) (m : Sem (ℕ × Bits 64)) → stable field ≡ false
+    → SemReturns (λ p. p.0 ≡ field) m → SemReturns (λ p. stable p.0 ≡ false) m
+pair_of field m s h = sem_mono _ _ (λ p e. ap stable e ∙ s) m h
+
+idle_pair : (field bits : ℕ) (usual : Sem (Bits 64)) → stable field ≡ false
+    → SemReturns (λ p. stable p.0 ≡ false) (VmxGuest-idleField field bits usual)
+idle_pair field bits usual s = pair_of field _ s (idle_key field bits usual)
+
+event_keys : (field : ℕ) (o : Option (Bits 64)) → stable field ≡ false → stable (field + 2) ≡ false
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-eventFields field o)
+unfolding VmxGuest-eventFields unstable_keys PairsOK
+event_keys field (some e) s1 s2 = sem_pure _ _ (rw (s1, s2) refl)
+event_keys field none s1 s2 =
+    mapM_pairs _ (idle_pair field 31 _ s1, (idle_pair (field + 2) 32 _ s2, tt))
+
+original_keys : (o : Option Interrupt)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-originalFields o)
+unfolding VmxGuest-originalFields unstable_keys unstable_list Vmcs.originalData Vmcs.originalEvent
+original_keys (some e) =
+    sem_bind _ _ _ _ (any _)
+      (λ word u. sem_bind _ _ _ _ (any _)
+        (λ extra u2. sem_bind _ _ _ _ (event_keys Vmcs.originalEvent (some word) refl refl)
+          (λ rest h. sem_pure _ _ (rw h refl))))
+original_keys none =
+    sem_bind _ _ _ _ (anyFields_keys (Vmcs.originalData ∷ []))
+      (λ a ha. sem_bind _ _ _ _ (event_keys Vmcs.originalEvent none refl refl)
+        (λ b hb. sem_pure _ _ (unstable_append a b ∙ rw (ha, hb) refl)))
+
+length_branches : (o : Option (Bits 64)) (usual : Sem (Bits 64))
+    → SemReturns (λ p. p.0 ≡ Vmcs.instructionLength)
+        (elim o [
+          | some next ↦ Sem.◌>>=◌ (VmxGuest-lengthTo next) (λ y. Sem.pure (Vmcs.instructionLength, y))
+          | none ↦ VmxGuest-idleField Vmcs.instructionLength 32 usual
+        ])
+length_branches (some next) usual = sem_bind _ _ _ _ (any _) (λ y u. sem_pure _ _ refl)
+length_branches none usual = idle_key Vmcs.instructionLength 32 usual
+
+length_key : (x : VmxExit) (during : Virt-ExitContext)
+    → SemReturns (λ p. p.0 ≡ Vmcs.instructionLength) (VmxGuest-lengthField x during)
+unfolding VmxGuest-lengthField
+length_key x during = length_branches _ _
+
+-- The last five fields of the report: the instruction's length, the linear address, the reason,
+-- the qualification and the event to inject, none of them stable.
+report_tail : (len : ℕ × Bits 64) (linear reason q event : Bits 64) → len.0 ≡ Vmcs.instructionLength
+    → unstable_keys (len ∷ (Vmcs.guestLinear, linear) ∷ (Vmcs.exitReason, reason)
+        ∷ (Vmcs.exitQualification, q) ∷ (Vmcs.injectedEvent, event) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.instructionLength Vmcs.guestLinear Vmcs.exitReason
+    Vmcs.exitQualification Vmcs.injectedEvent
+report_tail len linear reason q event h = rw h refl
+
+-- THEOREM (the report of an exit has no stable key). Every list that `VmxGuest-report` returns,
+-- in every environment and from every state, writes only fields of the exit's information and of
+-- the guest, and the field 0x4016, which Rv does not call stable: an exit clears its valid bit.
+report_keys : (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-report g x during)
+unfolding VmxGuest-report unstable_list PairsOK Vmcs.msrData Vmcs.extendedInfo Vmcs.ioRcx
+    Vmcs.ioRsi Vmcs.ioRdi Vmcs.ioRip Vmcs.instructionInfo Vmcs.guestPhysical Vmcs.guestSmbase
+    Vmcs.exitingEvent
+report_keys g x during =
+    sem_bind _ _ _ _ (any _) (λ locked u.
+      sem_bind _ _ _ _
+        (anyFields_keys (Vmcs.msrData ∷ Vmcs.extendedInfo ∷ Vmcs.ioRcx ∷ Vmcs.ioRsi ∷ Vmcs.ioRdi
+          ∷ Vmcs.ioRip ∷ []))
+        (λ free hfree.
+          sem_bind _ _ _ _
+            (mapM_pairs _ (idle_pair Vmcs.instructionInfo 32 _ refl,
+              (idle_pair Vmcs.guestPhysical 64 _ refl, (idle_pair Vmcs.guestSmbase 32 _ refl, tt))))
+            (λ idle hidle.
+              sem_bind _ _ _ _ (any _) (λ linear u2.
+                sem_bind _ _ _ _ (original_keys _) (λ orig horig.
+                  sem_bind _ _ _ _ (event_keys Vmcs.exitingEvent x.event refl refl) (λ evt hevt.
+                    sem_bind _ _ _ _ (length_key x during) (λ len hlen.
+                      sem_bind _ _ _ _ (any _) (λ q u3.
+                        sem_pure _ _
+                          (append_true _ _
+                            (append_true _ evt
+                              (append_true _ orig (append_true free idle hfree hidle) horig) hevt)
+                            (report_tail len linear _ q _ hlen))))))))))
+
+-- A field that holds the guest's state (type 2) is not stable.
+guest_unstable : (k : ℕ) → holdsGuest k ≡ true → stable k ≡ false
+unfolding holdsGuest typeCode
+guest_unstable k h =
+    let t : k / 1024 % 4 ≡ 2 = (eqb-eq-true_iff _ _).0 (sym (beq_eq_eqb (k / 2 ^ 10 % 4) 2) ∙ h) in
+    rw t refl
+
+guest_list : (ks : List ℕ) → unstable_list (List.filter holdsGuest ks) ≡ true
+unfolding unstable_list
+guest_list [] = refl
+guest_list (k ∷ rest) =
+    by_bool (holdsGuest k)
+      (λ yes. rw (yes, guest_unstable k yes, guest_list rest) refl)
+      (λ no. rw (no, guest_list rest) refl)
+
+-- THEOREM: the fields that a time-out reports as lost are guest fields, none stable.
+lost_keys : (fields : VmcsFields)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-loseGuest fields)
+unfolding VmxGuest-loseGuest
+lost_keys fields =
+    sem_bind _ _ _ _ (any _)
+      (λ u v. sem_mono _ _ (λ fs h. h ∙ guest_list (List.map (λ x. x.0) fields)) _
+        (anyFields_keys (List.filter holdsGuest (List.map (λ x. x.0) fields))))
+
+sem_if : {α : Type 0} (P : α → Type 0) (b : Bool) (m n : Sem α) → SemReturns P m → SemReturns P n
+    → SemReturns P (if b then m else n)
+sem_if P true m n hm hn = hm
+sem_if P false m n hm hn = hn
+
+-- The four fields of a segment that the guest's state has, for each of the eight slots.
+fieldsOf_keys : (k : Vmcs.Slot) (s : _) (rights : Bits 64)
+    → unstable_keys (VmxGuest-fieldsOf k s rights) ≡ true
+unfolding VmxGuest-fieldsOf unstable_keys Vmcs.guestSelector Vmcs.guestBase Vmcs.guestLimit
+    Vmcs.guestRights Vmcs.Slot-number Vmcs.Slot-all
+fieldsOf_keys Vmcs.Slot.es s rights = refl
+fieldsOf_keys Vmcs.Slot.cs s rights = refl
+fieldsOf_keys Vmcs.Slot.ss s rights = refl
+fieldsOf_keys Vmcs.Slot.ds s rights = refl
+fieldsOf_keys Vmcs.Slot.fs s rights = refl
+fieldsOf_keys Vmcs.Slot.gs s rights = refl
+fieldsOf_keys Vmcs.Slot.ldtr s rights = refl
+fieldsOf_keys Vmcs.Slot.tr s rights = refl
+
+unusable_keys : (k : Vmcs.Slot) (sel : _) (base : Bits 64)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-unusable k sel base)
+unfolding VmxGuest-unusable
+unusable_keys k sel base =
+    sem_bind _ _ _ _ (any _) (λ a u. sem_bind _ _ _ _ (any _) (λ b u2. sem_pure _ _ (fieldsOf_keys _ _ _)))
+
+segment_keys : (seg : Seg) → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-savedSegment seg)
+unfolding VmxGuest-savedSegment
+segment_keys seg =
+    sem_bind _ _ _ _ (any _)
+      (λ r u. sem_if _ _ _ _ (sem_pure _ _ (fieldsOf_keys _ _ _))
+        (sem_if _ _ _ _ (unusable_keys _ _ _) (sem_bind _ _ _ _ (any _) (λ b u2. unusable_keys _ _ _))))
+
+local_keys : SemReturns (λ fs. unstable_keys fs ≡ true) VmxGuest-savedLocalTable
+unfolding VmxGuest-savedLocalTable
+local_keys =
+    sem_bind _ _ _ _ (any _)
+      (λ r u. sem_if _ _ _ _ (sem_pure _ _ (fieldsOf_keys _ _ _))
+        (sem_bind _ _ _ _ (any _) (λ b u2. unusable_keys _ _ _)))
+
+mode_if : (b : Bool) (w : Bits 64)
+    → unstable_keys (if b then (Vmcs.entryControls, w) ∷ [] else []) ≡ true
+unfolding unstable_keys Vmcs.entryControls
+mode_if true w = refl
+mode_if false w = refl
+
+mode_keys : (g : VmxGuest) → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-savedMode g)
+unfolding VmxGuest-savedMode
+mode_keys g =
+    sem_bind _ _ _ _ (any _) (λ r u. sem_bind _ _ _ _ (any _) (λ c u2. sem_pure _ _ (mode_if _ _)))
+
+zip_keys : (ks : List ℕ) (top : List (Bits 64)) → unstable_list ks ≡ true
+    → unstable_keys (List.zip ks top) ≡ true
+unfolding unstable_keys unstable_list
+zip_keys [] top h = refl
+zip_keys (k ∷ ks) [] h = refl
+zip_keys (k ∷ ks) (t ∷ top) h =
+    let first : stable k ≡ false = grind_qf h in
+    let rest : unstable_list ks ≡ true = grind_qf h in
+    rw (first, zip_keys ks top rest) refl
+
+pdptes_unstable : unstable_list Vmcs.guestPdptes ≡ true
+unfolding unstable_list Vmcs.guestPdptes Vmcs.guestPdpte0
+pdptes_unstable = refl
+
+pdpte_keys : SemReturns (λ fs. unstable_keys fs ≡ true) Virt-savedPdptes
+unfolding Virt-savedPdptes
+pdpte_keys =
+    sem_bind _ _ _ _ (any _)
+      (λ r u. sem_bind _ _ _ _ (any _)
+        (λ b u2. sem_bind _ _ _ _ (any _) (λ top u3. sem_pure _ _ (zip_keys _ top pdptes_unstable))))
+
+timer_branches : (t : PreemptionTimer) (f : ℕ → Sem VmcsFields) (s e : Sem VmcsFields)
+    → ((n : ℕ) → SemReturns (λ fs. unstable_keys fs ≡ true) (f n))
+    → SemReturns (λ fs. unstable_keys fs ≡ true) s → SemReturns (λ fs. unstable_keys fs ≡ true) e
+    → SemReturns (λ fs. unstable_keys fs ≡ true)
+        (elim t [ | PreemptionTimer.due time ↦ f time | PreemptionTimer.stopped ↦ s
+          | PreemptionTimer.expired ↦ e ])
+timer_branches (PreemptionTimer.due time) f s e hf hs he = hf time
+timer_branches PreemptionTimer.stopped f s e hf hs he = hs
+timer_branches PreemptionTimer.expired f s e hf hs he = he
+
+timer_keys : (g : VmxGuest) → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-timeLeft g)
+unfolding VmxGuest-timeLeft unstable_keys Vmcs.preemptionTimer
+timer_keys g =
+    sem_bind _ _ _ _ (any _)
+      (λ period u. sem_bind _ _ _ _ (any _)
+        (λ u2 u3. sem_bind _ _ _ _ (any _)
+          (λ a u4. timer_branches _ _ _ _
+            (λ n. sem_bind _ _ _ _ (any _) (λ now u5. sem_pure _ _ refl))
+            (sem_bind _ _ _ _ (any _) (λ w u6. sem_pure _ _ refl))
+            (sem_pure _ _ refl))))
+
+-- The keys of any list of pairs, and the lists that the model builds from tables of fields.
+unfoldable keys_ok : {A : Type 0} → List (ℕ × A) → Bool
+keys_ok [] = true
+keys_ok (p ∷ rest) = not (stable p.0) && keys_ok rest
+
+keys_ok_append : {A : Type 0} (xs ys : List (ℕ × A)) → keys_ok xs ≡ true → keys_ok ys ≡ true
+    → keys_ok (xs ++ ys) ≡ true
+unfolding keys_ok
+keys_ok_append [] ys hx hy = hy
+keys_ok_append (p ∷ rest) ys hx hy =
+    let first : stable p.0 ≡ false = grind_qf hx in
+    rw (first, keys_ok_append rest ys (grind_qf hx) hy) refl
+
+keys_ok_split : {A : Type 0} (xs ys : List (ℕ × A)) → keys_ok (xs ++ ys) ≡ true
+    → (keys_ok xs ≡ true) × (keys_ok ys ≡ true)
+unfolding keys_ok
+keys_ok_split [] ys h = (refl, h)
+keys_ok_split (p ∷ rest) ys h =
+    let first : stable p.0 ≡ false = grind_qf h in
+    let more = keys_ok_split rest ys (grind_qf h) in
+    (rw (first, more.0) refl, more.1)
+
+keys_ok_filter : {A : Type 0} (q : ℕ × A → Bool) (xs : List (ℕ × A)) → keys_ok xs ≡ true
+    → keys_ok (List.filter q xs) ≡ true
+unfolding keys_ok
+keys_ok_filter q [] h = refl
+keys_ok_filter q (p ∷ rest) h =
+    let first : stable p.0 ≡ false = grind_qf h in
+    let others = keys_ok_filter q rest (grind_qf h) in
+    by_bool (q p) (λ yes. rw (yes, first, others) refl) (λ no. rw (no, others) refl)
+
+keys_ok_select : {A C : Type 0} (q : C × List (ℕ × A) → Bool) (rows : List (C × List (ℕ × A)))
+    → keys_ok (List.flatMap (λ x. x.1) rows) ≡ true
+    → keys_ok (List.flatMap (λ x. x.1) (List.filter q rows)) ≡ true
+unfolding keys_ok
+keys_ok_select q [] h = refl
+keys_ok_select q (row ∷ rows) h =
+    let parts = keys_ok_split row.1 (List.flatMap (λ x. x.1) rows) h in
+    let others = keys_ok_select q rows parts.1 in
+    by_bool (q row)
+      (λ yes. rw yes (keys_ok_append row.1 _ parts.0 others))
+      (λ no. rw no others)
+
+places_map : {A : Type 0} (f : ℕ × A → Sem (ℕ × Bits 64)) (xs : List (ℕ × A))
+    → ((x : ℕ × A) → SemReturns (λ p. p.0 ≡ x.0) (f x))
+    → SemReturns (λ fs. unstable_keys fs ≡ keys_ok xs) (Sem.mapM f xs)
+unfolding Sem.mapM unstable_keys keys_ok
+places_map f [] h = sem_pure _ [] refl
+places_map f (a ∷ rest) h =
+    sem_bind _ _ _ _ (h a)
+      (λ b hb. sem_bind _ _ _ _ (places_map f rest h)
+        (λ bs hbs. sem_pure _ (b ∷ bs) (rw (hb, hbs) refl)))
+
+saved_ok : keys_ok (List.flatMap (λ x. x.1) VmcsRegister-savedAtExit) ≡ true
+unfolding keys_ok VmcsRegister-savedAtExit X86.Virt.Vmx.Swap.VmcsRegister-debugControls Vmcs.guestDr7
+    Vmcs.guestDebugCtl Vmcs.guestPerfControl Vmcs.guestPat Vmcs.guestEfer
+    X86.Virt.Vmx.Swap.VmcsRegister-fredIn Vmcs.guestFred
+saved_ok = refl
+
+always_ok : keys_ok (List.flatMap (λ x. x.1) VmcsRegister-alwaysSaved) ≡ true
+unfolding keys_ok VmcsRegister-alwaysSaved Vmcs.guestBndcfgs Vmcs.guestRtitCtl Vmcs.guestLbrCtl
+    Vmcs.guestUinv X86.Virt.Vmx.Swap.VmcsRegister-cetFrom Vmcs.guestCet Vmcs.guestPkrs
+    Vmcs.guestSpecCtrl
+always_ok = refl
+
+places_keys : (g : VmxGuest) → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-savedPlaces g)
+unfolding VmxGuest-savedPlaces Vmcs-select
+places_keys g =
+    sem_bind _ _ _ _ (any _)
+      (λ c u. sem_mono _ _
+        (λ fs h. h ∙ keys_ok_append _ _ (keys_ok_select _ VmcsRegister-savedAtExit saved_ok)
+          (keys_ok_filter _ _ always_ok)) _
+        (places_map _ _ (λ x. sem_bind _ _ _ _ (any _) (λ y u2. sem_pure _ _ refl))))
+
+unfoldable PartsOK : List (Sem VmcsFields) → Type 0
+PartsOK [] = Unit {0}
+PartsOK (m ∷ ms) = SemReturns (λ fs. unstable_keys fs ≡ true) m × PartsOK ms
+
+mapM_parts : (ms : List (Sem VmcsFields)) → PartsOK ms
+    → SemReturns (λ ps. unstable_keys (List.flatten ps) ≡ true) (Sem.mapM id ms)
+unfolding Sem.mapM PartsOK unstable_keys
+mapM_parts [] h = sem_pure _ [] refl
+mapM_parts (m ∷ ms) h =
+    sem_bind _ _ _ _ h.0
+      (λ b hb. sem_bind _ _ _ _ (mapM_parts ms h.1)
+        (λ bs hbs. sem_pure _ (b ∷ bs) (append_true b (List.flatten bs) hb hbs)))
+
+withLevel_key : (cpl : Bits 2) (p : ℕ × Bits 64) → (VmxGuest-withLevel cpl p).0 ≡ p.0
+unfolding VmxGuest-withLevel
+withLevel_key cpl p = grind_qf
+
+withLevel_keys : (cpl : Bits 2) (xs : VmcsFields)
+    → unstable_keys (List.map (VmxGuest-withLevel cpl) xs) ≡ unstable_keys xs
+unfolding unstable_keys
+withLevel_keys cpl [] = refl
+withLevel_keys cpl (p ∷ rest) = rw (withLevel_key cpl p, withLevel_keys cpl rest) refl
+
+unstable_nil : unstable_keys [] ≡ true
+unfolding unstable_keys
+unstable_nil = refl
+
+-- The seventeen fields that every exit saves after the segments: all of the guest's state.
+state_tail : (a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 : Bits 64)
+    → unstable_keys ((Vmcs.guestGdtrBase, a1) ∷ (Vmcs.guestGdtrLimit, a2) ∷ (Vmcs.guestIdtrBase, a3)
+        ∷ (Vmcs.guestIdtrLimit, a4) ∷ (Vmcs.guestCr0, a5) ∷ (Vmcs.guestCr3, a6)
+        ∷ (Vmcs.guestCr4, a7) ∷ (Vmcs.guestSysenterCs, a8) ∷ (Vmcs.guestSysenterEsp, a9)
+        ∷ (Vmcs.guestSysenterEip, a10) ∷ (Vmcs.guestRsp, a11) ∷ (Vmcs.guestRip, a12)
+        ∷ (Vmcs.guestRflags, a13) ∷ (Vmcs.guestDeadline, a14) ∷ (Vmcs.activityState, a15)
+        ∷ (Vmcs.pendingDebug, a16) ∷ (Vmcs.interruptibility, a17) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.guestGdtrBase Vmcs.guestGdtrLimit Vmcs.guestIdtrBase Vmcs.guestIdtrLimit
+    Vmcs.guestCr0 Vmcs.guestCr3 Vmcs.guestCr4 Vmcs.guestSysenterCs Vmcs.guestSysenterEsp
+    Vmcs.guestSysenterEip Vmcs.guestRsp Vmcs.guestRip Vmcs.guestRflags Vmcs.guestDeadline
+    Vmcs.activityState Vmcs.pendingDebug Vmcs.interruptibility
+state_tail a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 = refl
+
+-- THEOREM (the guest's state that an exit saves has no stable key). Every list that
+-- `VmxGuest-guestState` returns writes guest fields only, and the entry controls (0x4012, whose
+-- bit 9 it sets to the guest's EFER.LMA), which Rv does not call stable.
+state_keys : (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-guestState g x during)
+unfolding VmxGuest-guestState Seg-all PartsOK
+state_keys g x during =
+    sem_bind _ _ _ _ (any _)
+      (λ r u. sem_bind _ _ _ _
+        (mapM_parts _ (segment_keys _, (segment_keys _, (segment_keys _, (segment_keys _,
+          (segment_keys _, (segment_keys _, (local_keys, (sem_pure _ _ (fieldsOf_keys _ _ _),
+          (places_keys g, (mode_keys g, (pdpte_keys,
+          (sem_if _ _ _ _ (timer_keys g) (sem_pure _ [] unstable_nil), tt)))))))))))))
+        (λ parts hparts. sem_bind _ _ _ _ (any _)
+          (λ traps u2. sem_bind _ _ _ _ (any _)
+            (λ pd u3. sem_bind _ _ _ _ (any _)
+              (λ intr u4. sem_pure _ _
+                (append_true _ _ (withLevel_keys _ (List.flatten parts) ∙ hparts)
+                  (state_tail _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)))))))
+
+-- THE FRAME OF AN EXIT. The VMCS that `VmxGuest-exit` builds (X86/Virt/Vmx/Exit.antt:236-239) is
+-- `Vmcs.setAll g.vmcs (List.map (λ f. (f.0, f.1 &&& kept f.0)) (fields ++ lost))` with
+-- `fields = report ++ guestState ++ x.details`. When no key of the four lists is stable, every
+-- stable field keeps its value.
+exit_vmcs_frame : (old : Vmcs) (kept : ℕ → Bits 64) (report state details lost : VmcsFields)
+    → unstable_keys report ≡ true → unstable_keys state ≡ true → unstable_keys details ≡ true
+    → unstable_keys lost ≡ true → (k : ℕ) → stable k ≡ true
+    → Vmcs.get
+        (Vmcs.setAll old
+          (List.map (λ f. (f.0, f.1 &&& kept f.0)) (((report ++ state) ++ details) ++ lost))) k
+      ≡ Vmcs.get old k
+exit_vmcs_frame old kept report state details lost hr hs hd hl k s =
+    built_frame old kept _ k (append_true _ _ (append_true _ _ (append_true _ _ hr hs) hd) hl) s
+
+-- The details that the exits of the model add, where they are fixed lists or built by a step of
+-- their own.
+details_physical : (a : Bits 64) → unstable_keys ((Vmcs.guestPhysical, a) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.guestPhysical
+details_physical a = refl
+
+details_rflags : (a : Bits 64) → unstable_keys ((Vmcs.guestRflags, a) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.guestRflags
+details_rflags a = refl
+
+details_rip : (a : Bits 64) → unstable_keys ((Vmcs.guestRip, a) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.guestRip
+details_rip a = refl
+
+details_rip_rflags : (a b : Bits 64)
+    → unstable_keys ((Vmcs.guestRip, a) ∷ (Vmcs.guestRflags, b) ∷ []) ≡ true
+unfolding unstable_keys Vmcs.guestRip Vmcs.guestRflags
+details_rip_rflags a b = refl
+
+details_length : (a : Bits 64) (rest : VmcsFields) → unstable_keys rest ≡ true
+    → unstable_keys ((Vmcs.instructionLength, a) ∷ rest) ≡ true
+unfolding unstable_keys Vmcs.instructionLength
+details_length a rest h = rw h refl
+
+operand_keys : (xs : OperandInfo)
+    → SemReturns (λ fs. unstable_keys fs ≡ true) (OperandInfo-fields xs)
+unfolding OperandInfo-fields unstable_keys Vmcs.instructionInfo Vmcs.extendedInfo
+operand_keys xs =
+    sem_bind _ _ _ _ (any _)
+      (λ w u. sem_if _ _ _ _ (sem_pure _ [] refl)
+        (sem_bind _ _ _ _ (any _)
+          (λ c u2. sem_if _ _ _ _ (sem_bind _ _ _ _ (any _) (λ b u3. sem_pure _ _ refl))
+            (sem_pure _ _ refl))))
+
+pushed_keys : (e : Interrupt) → SemReturns (λ fs. unstable_keys fs ≡ true) (VmxGuest-asPushed e)
+unfolding VmxGuest-asPushed unstable_keys Vmcs.guestRip Vmcs.guestRflags
+pushed_keys e =
+    sem_bind _ _ _ _ (any _)
+      (λ r u. sem_bind _ _ _ _ (any _)
+        (λ frame u2. sem_bind _ _ _ _ (any _) (λ lost u3. sem_pure _ _ refl)))
+
+-- ---- 9. The guest's RIP once the instruction is skipped
+--
+-- Rv's `skipped` moves the guest's RIP past the instruction, and `skippable` asks that, in 64-bit
+-- code, the new RIP is canonical at the processor's linear width (ratvisor stops the machine
+-- otherwise). The model's test of the guest's RIP at the next entry (X86/Virt/Vmx/CheckGuest.antt:
+-- 90-92) asks bits 63 to the linear width to be equal in 64-bit code, and the upper 32 bits to be
+-- 0 outside it.
+or_true : (b : Bool) → (b || true) ≡ true
+or_true true = refl
+or_true false = refl
+
+or_right : (b c : Bool) → b ≡ false → (b || c) ≡ true → c ≡ true
+or_right true c e h = grind_qf (e)
+or_right false c e h = h
+
+if_true : (c a b : Bool) → c ≡ true → a ≡ true → (if c then a else b) ≡ true
+if_true true a b e h = h
+if_true false a b e h = grind_qf (e)
+
+if_both : (c a b : Bool) → a ≡ true → b ≡ true → (if c then a else b) ≡ true
+if_both true a b ha hb = ha
+if_both false a b ha hb = hb
+
+cond_short : (c : Bool) (x y : ℕ) → c ≡ false → y < 2 ^ 32 → cond c x y < 2 ^ 32
+cond_short true x y e lt = grind_qf (e)
+cond_short false x y e lt = lt
+
+bit_one : (n i : ℕ) → n / 2 ^ i % 2 ≡ 1 → test_bit n i ≡ true
+bit_one n i h = test_bit_def n i ∙ ap (λ k. eqb k 1) h
+
+-- An arithmetic shift right by one of a word below 2 ^ 63 is the plain shift; of a word from
+-- 2 ^ 63 up, the shift of its complement, complemented.
+sshift_low : (x : Bits 64) (a : ℕ) → Bits.toNat x ≡ a → a < 2 ^ 63
+    → Bits.sshiftRight x 1 ≡ x >>> 1
+unfolding Bits.sshiftRight BitVec.sshiftRight Bits.bit
+sshift_low x a hx lt =
+    rw (bit_eq x 63, hx, bit_zero a 63 (omega)) refl
+
+sshift_high : (x : Bits 64) (a : ℕ) → Bits.toNat x ≡ a → 2 ^ 63 ≤ a
+    → Bits.sshiftRight x 1 ≡ ~~~ (~~~ x >>> 1)
+unfolding Bits.sshiftRight BitVec.sshiftRight Bits.bit
+sshift_high x a hx le =
+    rw (bit_eq x 63, hx, bit_one a 63 (omega (toNat_lt x, hx))) refl
+
+-- The model's test of a long-mode RIP (`Vmcs-evenAbove`, X86/Virt/Vmx/CheckGuest.antt:76) asks
+-- bits 63 to `w` to be equal: it passes for every address that Rv's `canonical` takes, where
+-- bits 63 to `w - 1` are equal.
+canonical_shift : (x : Bits 64) (a w : ℕ) → Bits.toNat x ≡ a → 48 ≤ w → w ≤ 64
+    → (ltb a (2 ^ (w - 1)) || leb (2 ^ 64 - 2 ^ (w - 1)) a) ≡ true
+    → canonicalAt w (Bits.sshiftRight x 1) ≡ true
+canonical_shift x a w hx ge le h =
+    let top : 2 ^ (w - 1) ≤ 2 ^ 63 = two-pow-le-two-pow (w - 1) 63 (omega) in
+    by_bool (ltb a (2 ^ (w - 1)))
+      (λ lo.
+        let lt : a < 2 ^ (w - 1) = (ltb-eq-true_iff a (2 ^ (w - 1))).0 lo in
+        rw (sshift_low x a hx (omega (lt, top)),
+            fits_of_lt (x >>> 1) (a / 2 ^ 1) (w - 1) (toNat_shr x 1 ∙ ap (λ n. n / 2 ^ 1) hx) (omega (lt)))
+          refl)
+      (λ nlo.
+        let hi : 2 ^ 64 - 2 ^ (w - 1) ≤ a =
+            (leb-eq-true_iff (2 ^ 64 - 2 ^ (w - 1)) a).0 (or_right _ _ nlo h) in
+        let below : Bits.toNat x < 2 ^ 64 = toNat_lt x in
+        let y = ~~~ (~~~ (~~~ x >>> 1)) in
+        let ey : Bits.toNat y ≡ (2 ^ 64 - 1 - a) / 2 ^ 1 =
+            omega (toNat_not (~~~ (~~~ x >>> 1)), toNat_not (~~~ x >>> 1), toNat_shr (~~~ x) 1,
+              toNat_not x, hx, below) in
+        rw (sshift_high x a hx (omega (hi, top)),
+            fits_of_lt y ((2 ^ 64 - 1 - a) / 2 ^ 1) (w - 1) ey (omega (hi, hx, below)))
+          (or_true _))
+
+-- Rv's `canonical` at the model processor's width, in the form that `canonical_shift` takes.
+rv_canonical_at : (b : Bool) (a : ℕ) → canonical (if b then 57 else 48) a ≡ true
+    → (ltb a (2 ^ ((if b then 57 else 48) - 1)) || leb (2 ^ 64 - 2 ^ ((if b then 57 else 48) - 1)) a)
+      ≡ true
+rv_canonical_at true a h = h
+rv_canonical_at false a h = h
+
+rv_canonical : (c : CpuModel) (a : ℕ) → canonical (CpuModel-linearBits c) a ≡ true
+    → (ltb a (2 ^ (CpuModel-linearBits c - 1)) || leb (2 ^ 64 - 2 ^ (CpuModel-linearBits c - 1)) a)
+      ≡ true
+unfolding CpuModel-linearBits
+rv_canonical c a h = rv_canonical_at _ a h
+
+linear_bits_le : (c : CpuModel) → CpuModel-linearBits c ≤ 64
+unfolding CpuModel-linearBits
+linear_bits_le c = grind_qf
+
+low_ok : (a w : ℕ) → a < 2 ^ (w - 1) → (ltb a (2 ^ (w - 1)) || leb (2 ^ 64 - 2 ^ (w - 1)) a) ≡ true
+low_ok a w lt = rw ((ltb-eq-true_iff a (2 ^ (w - 1))).1 lt) refl
+
+short_rip : (m : Machine) → long_code m ≡ false → next_rip m < 2 ^ 32
+short_rip m lf = rw lf (omega)
+
+-- THEOREM (the RIP that `skipped` writes passes the model's test). For every Rv machine `m` that
+-- `skippable` allows at the model processor's linear width, every model VMCS `v` that reflects
+-- the machine after `skipped` passes the model's rule of the guest's RIP. Outside 64-bit code the
+-- new RIP has 32 bits, which passes either branch of the rule.
+pub skipped_rip : (m : Machine) (v : Vmcs) (cpu : CpuModel)
+    → Reflects v (skipped m) → skippable (CpuModel-linearBits cpu) m ≡ true
+    → (if Vmcs-has v VmxControl.guest64 && SegmentFields-long (Vmcs-cs v)
+         then Vmcs-evenAbove v cpu Vmcs.guestRip
+         else Vmcs-fits v 32 Vmcs.guestRip) ≡ true
+unfolding Vmcs-evenAbove Vmcs-fits CpuModel-canonical SegmentFields-long Vmcs-cs Vmcs.guestRip
+    VmxControl.guest64 Vmcs.entryControls X86.Virt.Vmx.Format.Vmcs-segmentFields Vmcs.guestRights
+    Vmcs.Slot-number Vmcs.Slot-all
+skipped_rip m v cpu r s =
+    let x = Vmcs.get v Vmcs.guestRip in
+    let w = CpuModel-linearBits cpu in
+    let hx : Bits.toNat x ≡ next_rip m = r guest_rip in
+    let has : Vmcs-has v VmxControl.guest64 ≡ test_bit (m.vmcs entry_controls) 9 =
+        has_val v VmxControl.guest64 (m.vmcs entry_controls) _ (r entry_controls) (counts_entry v) refl in
+    let long : SegmentFields-long (Vmcs-cs v) ≡ test_bit (m.vmcs guest_cs_rights) 13 =
+        field_bit v guest_cs_rights (m.vmcs guest_cs_rights) 13 (r guest_cs_rights) in
+    by_bool (long_code m)
+      (λ lc.
+        let can : canonical w (next_rip m) ≡ true =
+            or_right (not (long_code m)) (canonical w (next_rip m)) (ap not lc) s in
+        if_true (Vmcs-has v VmxControl.guest64 && SegmentFields-long (Vmcs-cs v))
+          (Vmcs-evenAbove v cpu Vmcs.guestRip) (Vmcs-fits v 32 Vmcs.guestRip) (rw (has, long) lc)
+          (canonical_shift x (next_rip m) w hx (linear_bits_ge cpu) (linear_bits_le cpu)
+            (rv_canonical cpu (next_rip m) can)))
+      (λ lf.
+        let lt : next_rip m < 2 ^ 32 = short_rip m lf in
+        let up : 2 ^ 32 ≤ 2 ^ (w - 1) = two-pow-le-two-pow 32 (w - 1) (omega (linear_bits_ge cpu)) in
+        if_both (Vmcs-has v VmxControl.guest64 && SegmentFields-long (Vmcs-cs v))
+          (Vmcs-evenAbove v cpu Vmcs.guestRip) (Vmcs-fits v 32 Vmcs.guestRip)
+          (canonical_shift x (next_rip m) w hx (linear_bits_ge cpu) (linear_bits_le cpu)
+            (low_ok (next_rip m) w (omega (lt, up))))
+          (fits_of_lt x (next_rip m) 32 hx lt))
+
+-- THEOREM, as ratvisor calls it: with `c.linear_bits` (Rv/Launch.antt:96, from CPUID.7.0:ECX[16])
+-- equal to the model processor's width (`CpuModel-linearBits`, 57 with LA57, 48 without).
+pub skipped_rip_config : (m : Machine) (c : Config) (v : Vmcs) (cpu : CpuModel)
+    → Reflects v (skipped m) → c.linear_bits ≡ CpuModel-linearBits cpu
+    → skippable c.linear_bits m ≡ true
+    → (if Vmcs-has v VmxControl.guest64 && SegmentFields-long (Vmcs-cs v)
+         then Vmcs-evenAbove v cpu Vmcs.guestRip
+         else Vmcs-fits v 32 Vmcs.guestRip) ≡ true
+skipped_rip_config m c v cpu r hb s = skipped_rip m v cpu r (subst (λ k. skippable k m ≡ true) hb s)
+
+-- ---- 10. Samples: the hypotheses hold together
+--
+-- On the bridge's sample processor and machine, running, with the bridge's sample VMCS (a guest
+-- in long mode) or that VMCS with bit 9 of the entry controls clear (a guest that left long mode),
+-- every hypothesis of the theorems above holds.
+describes_mode : (cpu : CpuModel) (m : Machine) (k : ℕ)
+    → Describes cpu m → Describes cpu (record m { mode = k })
+describes_mode cpu m k d = record {
+  vmx_basic = d.vmx_basic;
+  cr0_fixed0 = d.cr0_fixed0;
+  cr0_fixed1 = d.cr0_fixed1;
+  cr4_fixed0 = d.cr4_fixed0;
+  cr4_fixed1 = d.cr4_fixed1;
+  secondary_caps = d.secondary_caps;
+  ept_caps = d.ept_caps;
+  true_pin = d.true_pin;
+  true_primary = d.true_primary;
+  true_exit = d.true_exit;
+  true_entry = d.true_entry;
+  address_sizes = d.address_sizes;
+  efer_implemented = d.efer_implemented;
+  efer_reported = d.efer_reported;
+  keeps = d.keeps;
+  keeps_xss = d.keeps_xss;
+}
+
+-- Writing a field that is not stable keeps what a VMCS holds stably.
+stable_set : (v : Vmcs) (fields : List (ℕ × ℕ)) (k : ℕ) (x : Bits 64) → stable k ≡ false
+    → HoldsStable v fields → HoldsStable (Vmcs.set v k x) fields
+unfolding StableAgree
+stable_set v [] k x s h = tt
+stable_set v (p ∷ rest) k x s h =
+    (λ st. ap (λ w. Bits.toNat w)
+        (get_set_other v p.0 k x
+          (by_bool (eqb p.0 k)
+            (λ same. grind_qf (st, s, ap stable ((eqb-eq-true_iff p.0 k).0 same)))
+            (λ diff. diff)))
+      ∙ h.0 st,
+     stable_set v rest k x s h.1)
+
+-- The sample machine of the bridge, running a guest, with a model VMCS `v` as its VMCS.
+abbrev sample_at : Vmcs → Machine
+sample_at v = record (view sample_machine v) { mode = running }
+
+-- The VMCS of the bridge's sample with the entry controls of a guest that left long mode.
+abbrev sample_vmcs32 : Vmcs
+sample_vmcs32 = Vmcs.set sample_vmcs entry_controls (0xd1ff # 64)
+
+sample_stable : HoldsStable sample_vmcs (launch_fields sample_config sample_layout sample_launch)
+sample_stable = stable_of_holds sample_vmcs _ sample_holds
+
+sample_stable32 : HoldsStable sample_vmcs32 (launch_fields sample_config sample_layout sample_launch)
+sample_stable32 = stable_set sample_vmcs _ entry_controls (0xd1ff # 64) refl sample_stable
+
+no_event : read sample_vmcs entry_event ≡ 0
+no_event = holds_at sample_holds refl
+
+no_event32 : read sample_vmcs32 entry_event ≡ 0
+no_event32 = ap (λ w. Bits.toNat w) (get_set_other sample_vmcs entry_event entry_controls (0xd1ff # 64) refl) ∙ no_event
+
+entry64 : read sample_vmcs entry_controls ≡ entry_with true
+entry64 = holds_at sample_holds refl
+
+entry32 : read sample_vmcs32 entry_controls ≡ entry_with false
+entry32 = ap (λ w. Bits.toNat w) (get_set_same sample_vmcs entry_controls (0xd1ff # 64))
+    ∙ toNat_lit_small 64 0xd1ff (omega)
+
+-- Both entry controls are ratvisor's but for bit 9, as `Resumable` asks.
+entry_bit9 : (lma : Bool) → bit_or (entry_with lma) 0x200 ≡ entry_value
+entry_bit9 true = refl
+entry_bit9 false = refl
+
+sample_resumable : (v : Vmcs) → HoldsStable v (launch_fields sample_config sample_layout sample_launch)
+    → read v entry_event ≡ 0
+    → (lma : Bool) → read v entry_controls ≡ entry_with lma
+    → Resumable (sample_at v) sample_config sample_layout sample_launch
+unfolding test_bit
+sample_resumable v h e lma ec =
+    let L = sample_launchable in
+    (refl, L.1, L.5, L.7, kept_of_stable _ h, rw e refl, rw ec (entry_bit9 lma), L.4.3.14)
+
+sample_d : (v : Vmcs) → Describes sample_cpu (sample_at v)
+sample_d v =
+    describes_mode sample_cpu (view sample_machine v) running
+      (describes_view sample_cpu sample_machine v sample_describes)
+
+-- The sample processor allows the entry controls with bit 9 clear (TRUE_ENTRY's low half is
+-- 0x11fb).
+sample_bit9 : test_bit (sample_machine.msr msr_true_entry) 9 ≡ false
+unfolding test_bit
+sample_bit9 = refl
+
+host_rip_zero : read sample_vmcs host_rip ≡ 0
+unfolding Vmcs.get X86.Std.BitVec.toNat X86.Std.BitVec.ofNat test_bit
+host_rip_zero = refl
+
+sample_controls64 : EntryRules-hold (Vmcs-controlRules sample_vmcs sample_cpu) ≡ true
+sample_controls64 =
+    resume_control_rules (sample_at sample_vmcs) sample_config sample_layout sample_launch
+      sample_vmcs sample_cpu true (sample_resumable sample_vmcs sample_stable no_event true entry64) sample_chosen
+      (λ field. refl) (sample_d sample_vmcs) entry64 (λ h. sample_bit9)
+
+sample_controls32 : EntryRules-hold (Vmcs-controlRules sample_vmcs32 sample_cpu) ≡ true
+sample_controls32 =
+    resume_control_rules (sample_at sample_vmcs32) sample_config sample_layout sample_launch
+      sample_vmcs32 sample_cpu false (sample_resumable sample_vmcs32 sample_stable32 no_event32 false entry32)
+      sample_chosen (λ field. refl) (sample_d sample_vmcs32) entry32 (λ h. sample_bit9)
+
+sample_msr_lists : EntryRules-hold (Vmcs-msrListRules sample_vmcs32 sample_cpu) ≡ true
+sample_msr_lists =
+    resume_msr_lists (sample_at sample_vmcs32) sample_config sample_layout sample_launch
+      sample_vmcs32 sample_cpu (sample_resumable sample_vmcs32 sample_stable32 no_event32 false entry32)
+      (λ field. refl)
+
+sample_injection : EntryRules-hold (Vmcs-injectionRules sample_vmcs32 sample_cpu) ≡ true
+sample_injection =
+    resume_injection_rules (sample_at sample_vmcs32) sample_config sample_layout sample_launch
+      sample_vmcs32 sample_cpu (sample_resumable sample_vmcs32 sample_stable32 no_event32 false entry32)
+      sample_chosen (λ field. refl)
+
+sample_host : (r : Regs) → EntryRules-hold (Vmcs-hostRules sample_vmcs sample_cpu r) ≡ true
+sample_host r =
+    resume_host_rules (sample_at sample_vmcs) sample_config sample_layout sample_launch
+      sample_vmcs sample_cpu r (sample_resumable sample_vmcs sample_stable no_event true entry64) sample_chosen
+      (λ field. refl) (sample_d sample_vmcs) (omega host_rip_zero)

@@ -1,0 +1,30 @@
+-- Running a check of the model against answers. The model's checks of a VM entry are programs
+-- (`Prog`) that may ask for a number up to a bound (the order in which a list of checks is made)
+-- and for the platform's value of an MSR (`PlatformReq.readMsr`). `serveWith picks platform t`
+-- answers the numbers from `picks`, then 0, and the platform's MSRs from `platform`. Any other
+-- request is left unanswered, so the program stops there: a theorem `serveWith picks platform t ≡
+-- ret x` says that with those answers the program asks nothing else and ends with `x`.
+--
+-- `PlatformHolds` is the one assumption about the platform that the checks need: it holds, for
+-- IA32_MISC_ENABLE, the value that ratvisor read. Ratvisor reads that MSR and refuses to start if
+-- it has turned off no-execute while EFER turns it on (`Rv.Launch.HostFits`).
+from Prim.Native.Nat use ℕ
+from Rv.Machine use Machine, msr_misc_enable
+from X86.Base.Bits use Bits
+use X86.Base.Bits
+use X86.Init.{List, Option, some, ◌#◌, ◌≡◌}
+use X86.Machine.Prog.{Prog}
+use X86.Machine.Prog.Prog.{ask}
+use X86.Machine.Request.{PlatformReq, Req}
+use X86.Std.List
+
+unfoldable pub serveWith : {α : Type 0} → (picks : List ℕ) → (platform : ℕ → Option (Bits 64))
+    → Prog α → Prog α
+serveWith picks platform (ask (Req.any bound) k) =
+    serveWith (List.drop 1 picks) platform (k (List.getD picks 0 0))
+serveWith picks platform (ask (Req.platform (PlatformReq.readMsr index)) k) =
+    serveWith picks platform (k (platform (Bits.toNat index)))
+serveWith picks platform t = t
+
+abbrev pub PlatformHolds : (ℕ → Option (Bits 64)) → Machine → Type 0
+PlatformHolds platform m = platform msr_misc_enable ≡ some (m.msr msr_misc_enable # 64)

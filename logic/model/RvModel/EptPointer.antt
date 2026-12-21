@@ -1,0 +1,357 @@
+-- RATVISOR'S EPT POINTER IN THE MODEL. ratvisor writes `page_address l root_page + 0x1e` to the
+-- VMCS's EPT pointer (`Rv.Fields.control_fields`, field `ept_pointer`, 0x201a): the root table,
+-- write-back memory for the tables (bits 2:0 = 6), a walk of four tables (bits 5:3 = 3), no
+-- accessed and dirty flags (bit 6 clear) and no shadow-stack checks (bit 7 clear).
+--
+-- Here: the model accepts that pointer (`CpuModel-acceptsEptPointer`, which `Vmcs-controlRules`
+-- asks of a VMCS with EPT on, X86/Virt/Vmx/CheckControls.antt:111) on every processor that offers
+-- what ratvisor asks of IA32_VMX_EPT_VPID_CAP; and the guest's second table that the model then
+-- builds (`Vmcs-space`, at VM entry) is ratvisor's root table, read under `plain`, the controls of
+-- the theorems of `RvModel.EptConfine`, with no APIC-access page.
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Kept
+from Rv.Fields use
+    ept_pointer, launch_fields, primary_controls, primary_value, secondary_controls,
+    secondary_liked, secondary_needed
+from Rv.Launch use Admits, ChosenControlsFit, LayoutFits, Sized, Written
+from Rv.Machine use Machine, Within, msr_ept
+from Rv.Tables use page_address, root_page
+from RvModel.EptBits use
+    beq_eq_eqb, bit_clear, bit_word, field_lit, frame_lit, toNat_and, toNat_lit, toNat_shr
+from RvModel.EptEntries use plain
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Base.Address use PAddr
+from X86.Config.Config use CpuModel, CpuModel-addressLeaf, CpuModel-physBits
+from X86.Config.Vmx use Vmcs
+from X86.Init use eqBits, eqNat, none, some, ◌#◌, ◌&&&◌, ◌<<<◌, ◌==◌, ◌>>>◌, ~~~◌
+use X86.Machine.PageEntry
+from X86.Msr.Masks use CpuModel-aligned, bitsBelow, everyBit
+use X86.Msr.VmxSupport
+from X86.Msr.VmxSupport use
+    CpuModel-acceptsEptPointer, EptCapability-executeOnly, EptCapability-fiveLevels,
+    EptCapability-flags, EptCapability-fourLevels, EptCapability-pages1g, EptCapability-pages2m,
+    EptCapability-shadowStacks, EptCapability-uncached, EptCapability-writeBack
+from X86.Proofs.Basics use by_cases
+from X86.State.GuestSpace use NestedPaging
+from X86.State.Regs use Regs
+use X86.State.Vmcs
+from X86.State.Vmcs use
+    EptPointer-checksShadowStacks, EptPointer-levels, EptPointer-memoryType, EptPointer-setsFlags
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-counts, Vmcs-has, activators
+use X86.Std.BitVec
+from X86.Virt.Vmx.Space use Vmcs-space
+from native.Bits use
+    bit_and-bit_not-two-pow-sub-one, bit_and-eq-zero, bit_and-zero, bit_not, test_bit,
+    test_bit-bit_and, test_bit-bit_not, test_bit-two-pow, two-pow-le-two-pow, zero-test_bit
+from native.Bool use eqb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use div-eq_of_lt, mod-eq_of_lt
+from std.Bool use and-false, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The model's processors have physical addresses of 32 bits at least (`CpuModel-physBits` is a
+-- `max 32 _`), so ratvisor's memory, below 4 GiB, is always within reach.
+pub physBits_least : (cpu : CpuModel) → 32 ≤ CpuModel-physBits cpu
+unfolding CpuModel-physBits
+physBits_least cpu = omega
+
+-- The low byte of a 32-bit word, as a number.
+pub low_byte : (v : ℕ) → Bits.field (v # 32) 0 8 ≡ v % 256
+unfolding Bits.field Bits.slice Bits.zext BitVec.setWidth BitVec.◌>>>◌
+low_byte v = rw (BitVec.toNat_ofNat 8, BitVec.toNat_ofNat 32, BitVec.toNat_ofNat 32) (omega)
+
+-- The model's physical-address width is the one that ratvisor read: CPUID leaf 80000008H gives it
+-- in EAX bits 7:0 (Rv's `Sized`), and `CpuModel-physBits` reads the same bits (raised to 32 at
+-- least, which `Sized` asks anyway). The one bridge is that the model's CPUID answers that leaf as
+-- the machine did.
+pub physBits_cpuid : (m : Machine) (c : Config) (cpu : CpuModel)
+    → Sized m c
+    → (cpu.cpuid 0x80000008 0).eax ≡ m.cpuid 0x80000008 0 0 # 32
+    → CpuModel-physBits cpu ≡ c.physical_bits
+unfolding CpuModel-physBits CpuModel-addressLeaf
+physBits_cpuid m c cpu sized eax =
+    let reported : Bits.field (cpu.cpuid 0x80000008 0).eax 0 8 ≡ c.physical_bits =
+      rw (eax, low_byte (m.cpuid 0x80000008 0 0)) (sym sized.0) in
+    let nonzero : (c.physical_bits == 0) ≡ false =
+      beq_eq_eqb c.physical_bits 0 ∙ (eqb-eq-false_iff c.physical_bits 0).1 (λ zero. omega (sized.1)) in
+    rw (reported, nonzero) (omega (sized.1))
+
+-- The mask of the alignment check: every bit but the low 8, as a number.
+pub mask_value : Bits.toNat (~~~ bitsBelow 8) ≡ bit_not 64 (2 ^ 8 - 1)
+unfolding bitsBelow everyBit BitVec.toNat ~~~◌ BitVec.ofNat ◌<<<◌ Bits.allOnes BitVec.allOnes
+mask_value = refl
+
+-- What the model keeps of the pointer for the alignment check: the pointer with its low 8 bits
+-- cleared, which is the root table.
+pub masked_root : (root : ℕ) → root % 4096 ≡ 0 → root < 2 ^ 52
+    → ((root + 0x1e) # 64) &&& ~~~ bitsBelow 8 ≡ root # 64
+masked_root root aligned small =
+    BitVec.ext _ _
+      (rw (toNat_and ((root + 0x1e) # 64) (~~~ bitsBelow 8),
+           toNat_lit (root + 0x1e) (omega), mask_value,
+           bit_and-bit_not-two-pow-sub-one 64 8 (root + 0x1e) (omega),
+           toNat_lit root (omega))
+        (omega))
+
+-- THE MODEL ACCEPTS RATVISOR'S EPT POINTER on every processor whose IA32_VMX_EPT_VPID_CAP (the
+-- model's `VmxSupport.eptVpid`, which RDMSR 0x48C reads) is the MSR that ratvisor read, given what
+-- ratvisor asks of it (`ChosenControlsFit`: a walk of four tables, bit 6, and write-back memory
+-- for the tables, bit 14). The memory type, the walk's length, the two flags and the alignment of
+-- the root, within the processor's physical addresses, all pass.
+pub pointer_accepted : (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel)
+    → LayoutFits l
+    → ChosenControlsFit m c
+    → VmxSupport.eptVpid cpu.vmx ≡ m.msr msr_ept # 64
+    → CpuModel-acceptsEptPointer cpu ((page_address l root_page + 0x1e) # 64) ≡ true
+unfolding
+  CpuModel-acceptsEptPointer EptPointer-memoryType EptPointer-levels EptPointer-setsFlags
+  EptPointer-checksShadowStacks CpuModel-aligned EptCapability-uncached EptCapability-writeBack
+  EptCapability-fourLevels EptCapability-fiveLevels EptCapability-flags EptCapability-shadowStacks
+  BitVec.toNat BitVec.ofNat
+pointer_accepted m c l cpu fits chosen capability =
+    let small : page_address l root_page + 0x1e < 2 ^ 64 = omega (fits.3, fits.7) in
+    let type : Bits.field ((page_address l root_page + 0x1e) # 64) 0 3 ≡ 6 =
+      rw (field_lit (page_address l root_page + 0x1e) 0 3 small (omega)) (omega (fits.5)) in
+    let levels : Bits.field ((page_address l root_page + 0x1e) # 64) 3 3 ≡ 3 =
+      rw (field_lit (page_address l root_page + 0x1e) 3 3 small (omega)) (omega (fits.5)) in
+    let flags : Bits.bit ((page_address l root_page + 0x1e) # 64) 6 ≡ false =
+      bit_clear (page_address l root_page + 0x1e) 6 small (omega) (omega (fits.5)) in
+    let shadow : Bits.bit ((page_address l root_page + 0x1e) # 64) 7 ≡ false =
+      bit_clear (page_address l root_page + 0x1e) 7 small (omega) (omega (fits.5)) in
+    let writeBack : Bits.bit (VmxSupport.eptVpid cpu.vmx) 14 ≡ true =
+      rw (capability, bit_word (m.msr msr_ept) 14 (omega)) chosen.5 in
+    let four : Bits.bit (VmxSupport.eptVpid cpu.vmx) 6 ≡ true =
+      rw (capability, bit_word (m.msr msr_ept) 6 (omega)) chosen.4 in
+    let masked
+        : ((page_address l root_page + 0x1e) # 64) &&& ~~~ bitsBelow 8 ≡ page_address l root_page # 64 =
+      masked_root (page_address l root_page) (omega (fits.5)) (omega (fits.3, fits.7)) in
+    let pow : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu =
+      two-pow-le-two-pow 32 (CpuModel-physBits cpu) (physBits_least cpu) in
+    let low : Bits.field (page_address l root_page # 64) 0 12 ≡ 0 =
+      rw (field_lit (page_address l root_page) 0 12 (omega (fits.3, fits.7)) (omega)) (omega (fits.5)) in
+    let high : Bits.toNat ((page_address l root_page # 64) >>> CpuModel-physBits cpu) ≡ 0 =
+      rw (toNat_shr (page_address l root_page # 64) (CpuModel-physBits cpu),
+          toNat_lit (page_address l root_page) (omega (fits.3, fits.7)))
+        (div-eq_of_lt (omega (fits.3, fits.7, pow))) in
+    rw (type, levels, flags, shadow, writeBack, four, masked, low, high) refl
+
+-- FINDING, as a checked fact. Rv's `Within value mask` (Rv/Machine.antt:92) is
+-- `bit_and value (2 ^ 64 - 1 - mask) ≡ 0`, and with natural numbers that says nothing of a mask
+-- of 2 ^ 64 or more, since the subtraction stops at 0. So the value 2 ^ 64 for the secondary
+-- controls meets every condition of `ChosenControlsFit` on them (Rv/Launch.antt:63-65), whatever
+-- the processor's MSR, while its low 64 bits, all that VMWRITE stores, are 0: EPT (bit 1) is off.
+-- So Within alone does not bound `c.secondary`; `ChosenControlsFit` therefore also asks
+-- `c.secondary < 2 ^ 32`, which the Rust code checks. The theorems below take
+-- `c.secondary < 2 ^ 64` as a hypothesis, and `RvModel.EptLaunch` gets it from that bound.
+pub secondary_unbounded : (capability : ℕ)
+    → Within secondary_needed (2 ^ 64)
+      × Within (2 ^ 64) (secondary_needed + secondary_liked)
+      × Admits capability (2 ^ 64)
+      × (test_bit (2 ^ 64) 1 ≡ false)
+secondary_unbounded capability =
+    let none : 2 ^ 64 - 1 - 2 ^ 64 ≡ 0 = omega in
+    (rw none (bit_and-zero secondary_needed),
+      bit_and-eq-zero 64 (2 ^ 64) (2 ^ 64 - 1 - (secondary_needed + secondary_liked)) (omega)
+        (omega),
+      (rw none (bit_and-zero (capability % 2 ^ 32)),
+        bit_and-eq-zero 64 (2 ^ 64) (2 ^ 64 - 1 - capability / 2 ^ 32) (omega) (omega)),
+      test_bit-two-pow 64 1)
+
+-- A bit that the mask of `Within value mask` leaves out is clear in the value.
+pub within_clear : (value mask i : ℕ) → Within value mask → mask < 2 ^ 64 → i < 64
+    → test_bit mask i ≡ false → test_bit value i ≡ false
+within_clear value mask i within narrow low outside =
+    by_cases (test_bit value i)
+      (λ set.
+        let inverse : 2 ^ 64 - 1 - mask ≡ bit_not 64 mask = rw (mod-eq_of_lt narrow) refl in
+        let flipped : test_bit (bit_not 64 mask) i ≡ true =
+          rw (test_bit-bit_not 64 mask i, (ltb-eq-true_iff i 64).1 low, outside) refl in
+        let both : test_bit (bit_and value (2 ^ 64 - 1 - mask)) i ≡ true =
+          rw (test_bit-bit_and value (2 ^ 64 - 1 - mask) i, set, inverse, flipped) refl in
+        let gone : test_bit (bit_and value (2 ^ 64 - 1 - mask)) i ≡ false =
+          rw within (zero-test_bit i) in
+        set ∙ sym both ∙ gone)
+      λ clear. clear
+
+-- A bit of `needed` is set in every value of 64 bits with `Within needed value`.
+pub within_set : (needed value i : ℕ) → Within needed value → value < 2 ^ 64 → i < 64
+    → test_bit needed i ≡ true → test_bit value i ≡ true
+within_set needed value i within narrow low wanted =
+    by_cases (test_bit value i)
+      (λ set. set)
+      λ clear.
+        let inverse : 2 ^ 64 - 1 - value ≡ bit_not 64 value = rw (mod-eq_of_lt narrow) refl in
+        let flipped : test_bit (bit_not 64 value) i ≡ true =
+          rw (test_bit-bit_not 64 value i, (ltb-eq-true_iff i 64).1 low, clear) refl in
+        let both : test_bit (bit_and needed (2 ^ 64 - 1 - value)) i ≡ true =
+          rw (test_bit-bit_and needed (2 ^ 64 - 1 - value) i, wanted, inverse, flipped) refl in
+        let gone : test_bit (bit_and needed (2 ^ 64 - 1 - value)) i ≡ false =
+          rw within (zero-test_bit i) in
+        clear ∙ sym (sym both ∙ gone)
+
+-- The three fields that decide the guest's second table, as ratvisor writes them before the
+-- first entry (`Written`) and as they stay for every later one (`Kept`: they are stable fields).
+abbrev pub EptFields : Machine → Config → Layout → Type 0
+EptFields m c l =
+    (m.vmcs ept_pointer ≡ page_address l root_page + 0x1e)
+      × (m.vmcs primary_controls ≡ primary_value)
+      × (m.vmcs secondary_controls ≡ c.secondary)
+
+pub launch_fields_ept : (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Written m (launch_fields c l f) → EptFields m c l
+launch_fields_ept m c l f written =
+    (written 20 ept_pointer (page_address l root_page + 0x1e) refl,
+      written 1 primary_controls primary_value refl,
+      written 2 secondary_controls c.secondary refl)
+
+pub kept_fields_ept : (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Kept m (launch_fields c l f) → EptFields m c l
+kept_fields_ept m c l f kept =
+    (kept 20 ept_pointer (page_address l root_page + 0x1e) refl refl,
+      kept 1 primary_controls primary_value refl refl,
+      kept 2 secondary_controls c.secondary refl refl)
+
+-- The bridge from Rv's VMCS to the model's: in these three fields the model's VMCS holds what
+-- the machine's holds, cut to the 64 bits that VMWRITE stores. (The model names the fields
+-- `Vmcs.eptPointer`, `Vmcs.primaryControls` and `Vmcs.secondaryControls`, with the same numbers.)
+abbrev pub VmcsHolds : Vmcs → Machine → Type 0
+VmcsHolds v m =
+    (Vmcs.get v Vmcs.eptPointer ≡ m.vmcs ept_pointer # 64)
+      × (Vmcs.get v Vmcs.primaryControls ≡ m.vmcs primary_controls # 64)
+      × (Vmcs.get v Vmcs.secondaryControls ≡ m.vmcs secondary_controls # 64)
+
+-- The model's reading of four controls, from the words in the primary and secondary fields.
+-- EPT is secondary bit 1, which counts when primary bit 31 turns the secondary controls on.
+pub has_ept : (v : Vmcs) (secondary primary : ℕ)
+    → Vmcs.get v Vmcs.secondaryControls ≡ secondary # 64
+    → Vmcs.get v Vmcs.primaryControls ≡ primary # 64
+    → test_bit secondary 1 ≡ true → test_bit primary 31 ≡ true
+    → Vmcs-has v VmxControl.ept ≡ true
+unfolding
+  Vmcs-has Vmcs-counts activators VmxControl.ept VmxControl.secondary Vmcs.secondaryControls
+  Vmcs.primaryControls Vmcs.tertiaryControls
+has_ept v secondary primary held heldPrimary on active =
+    rw (held, heldPrimary, bit_word secondary 1 (omega), bit_word primary 31 (omega), on, active)
+      refl
+
+-- Mode-based execute control is secondary bit 22.
+pub has_modeBased : (v : Vmcs) (secondary : ℕ)
+    → Vmcs.get v Vmcs.secondaryControls ≡ secondary # 64
+    → test_bit secondary 22 ≡ false
+    → Vmcs-has v VmxControl.modeBasedExecute ≡ false
+unfolding Vmcs-has VmxControl.modeBasedExecute
+has_modeBased v secondary held off = rw (held, bit_word secondary 22 (omega), off) refl
+
+-- Virtualize APIC accesses is secondary bit 0.
+pub has_apicAccesses : (v : Vmcs) (secondary : ℕ)
+    → Vmcs.get v Vmcs.secondaryControls ≡ secondary # 64
+    → test_bit secondary 0 ≡ false
+    → Vmcs-has v VmxControl.apicAccesses ≡ false
+unfolding Vmcs-has VmxControl.apicAccesses
+has_apicAccesses v secondary held off = rw (held, bit_word secondary 0 (omega), off) refl
+
+-- The paging-write control is tertiary bit 2, which counts only when primary bit 17 turns the
+-- tertiary controls on.
+pub has_pagingWrite : (v : Vmcs) (primary : ℕ)
+    → Vmcs.get v Vmcs.primaryControls ≡ primary # 64
+    → test_bit primary 17 ≡ false
+    → Vmcs-has v VmxControl.pagingWrite ≡ false
+unfolding
+  Vmcs-has Vmcs-counts activators VmxControl.pagingWrite VmxControl.tertiary
+  Vmcs.secondaryControls Vmcs.primaryControls Vmcs.tertiaryControls
+has_pagingWrite v primary held off =
+    rw (held, bit_word primary 17 (omega), off,
+        and-false (Bits.bit (Vmcs.get v 0x2034) 2)) refl
+
+-- After the research file `x86-ept/proj/RvEpt/Eptp.antt` (T-EPTP): with the pointer `root + 0x1e`
+-- and EPT on, the guest's second table is the one at `root`, read under `plain`.
+pub space_nested :
+    (v : Vmcs) (host : Regs) (supported : Bits 64) (root : PAddr)
+    → root % 4096 ≡ 0
+    → root < 2 ^ 52
+    → Vmcs.get v Vmcs.eptPointer ≡ (root + 0x1e) # 64
+    → Vmcs-has v VmxControl.ept ≡ true
+    → Vmcs-has v VmxControl.modeBasedExecute ≡ false
+    → Bits.bit supported EptCapability-pages2m ≡ true
+    → Bits.bit supported EptCapability-pages1g ≡ true
+    → (Vmcs-space v host supported).nested
+      ≡ some (
+        NestedPaging.ept root
+          (plain (Bits.bit supported EptCapability-executeOnly)
+            (Vmcs-has v VmxControl.pagingWrite)))
+unfolding
+  Vmcs-space plain EptPointer-levels EptPointer-memoryType EptPointer-setsFlags
+  EptPointer-checksShadowStacks
+space_nested v host supported root aligned small held ept modeBased pages2m pages1g =
+    let fits : root + 30 < 2 ^ 64 = omega in
+    let type : Bits.field ((root + 30) # 64) 0 3 ≡ 6 =
+      rw (field_lit (root + 30) 0 3 fits (omega)) (omega) in
+    let levels : Bits.field ((root + 30) # 64) 3 3 ≡ 3 =
+      rw (field_lit (root + 30) 3 3 fits (omega)) (omega) in
+    let base : PageEntry.frame ((root + 30) # 64) 12 ≡ root =
+      rw (frame_lit (root + 30) 12 fits (omega)) (omega) in
+    rw (held, ept, modeBased, pages2m, pages1g, type, levels, base,
+        bit_clear (root + 30) 6 fits (omega) (omega), bit_clear (root + 30) 7 fits (omega) (omega),
+        BitVec.toNat_ofNat 8 6)
+
+-- With APIC accesses off, the guest's space has no APIC-access page.
+pub space_apic : (v : Vmcs) (host : Regs) (supported : Bits 64)
+    → Vmcs-has v VmxControl.apicAccesses ≡ false
+    → (Vmcs-space v host supported).apicPage ≡ none
+unfolding Vmcs-space
+space_apic v host supported off = rw off refl
+
+-- THE GUEST'S SECOND TABLE IN THE MODEL. For a VMCS that holds what ratvisor wrote, the space
+-- that the model builds at VM entry (`Vmcs-space`, with the processor's IA32_VMX_EPT_VPID_CAP)
+-- has EPT on, has ratvisor's root table as its second table, read under `plain` with the
+-- paging-write control off (ratvisor's primary controls do not turn the tertiary controls on), and
+-- has no APIC-access page. The model also asks `CpuModel-acceptsEptPointer` of that pointer
+-- (`pointer_accepted`).
+pub space_ratvisor : (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs)
+    (host : Regs)
+    → LayoutFits l
+    → ChosenControlsFit m c
+    → VmxSupport.eptVpid cpu.vmx ≡ m.msr msr_ept # 64
+    → c.secondary < 2 ^ 64
+    → EptFields m c l
+    → VmcsHolds v m
+    → (Vmcs-has v VmxControl.ept ≡ true)
+      × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).nested
+          ≡ some (NestedPaging.ept (page_address l root_page)
+              (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false)))
+      × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage ≡ none)
+unfolding
+  test_bit Bits.bit BitVec.getLsbD BitVec.toNat ◌>>>◌ BitVec.ofNat EptCapability-pages2m
+  EptCapability-pages1g
+space_ratvisor m c l cpu v host fits chosen capability narrow fields holds =
+    let pointer : Vmcs.get v Vmcs.eptPointer ≡ (page_address l root_page + 0x1e) # 64 =
+      holds.0 ∙ ap (λ n. n # 64) fields.0 in
+    let primary : Vmcs.get v Vmcs.primaryControls ≡ primary_value # 64 =
+      holds.1 ∙ ap (λ n. n # 64) fields.1 in
+    let secondary : Vmcs.get v Vmcs.secondaryControls ≡ c.secondary # 64 =
+      holds.2 ∙ ap (λ n. n # 64) fields.2 in
+    let liked : secondary_needed + secondary_liked < 2 ^ 64 = omega in
+    let ept : Vmcs-has v VmxControl.ept ≡ true =
+      has_ept v c.secondary primary_value secondary primary
+        (within_set secondary_needed c.secondary 1 chosen.2 narrow (omega) refl) refl in
+    let modeBased : Vmcs-has v VmxControl.modeBasedExecute ≡ false =
+      has_modeBased v c.secondary secondary
+        (within_clear c.secondary (secondary_needed + secondary_liked) 22 chosen.3 liked (omega)
+          refl) in
+    let apic : Vmcs-has v VmxControl.apicAccesses ≡ false =
+      has_apicAccesses v c.secondary secondary
+        (within_clear c.secondary (secondary_needed + secondary_liked) 0 chosen.3 liked (omega)
+          refl) in
+    let pagingWrite : Vmcs-has v VmxControl.pagingWrite ≡ false =
+      has_pagingWrite v primary_value primary refl in
+    let pages2m : Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-pages2m ≡ true =
+      rw (capability, bit_word (m.msr msr_ept) 16 (omega)) chosen.6 in
+    let pages1g : Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-pages1g ≡ true =
+      rw (capability, bit_word (m.msr msr_ept) 17 (omega)) chosen.7 in
+    (ept,
+      rw (← pagingWrite)
+        (space_nested v host (VmxSupport.eptVpid cpu.vmx) (page_address l root_page)
+          (omega (fits.5)) (omega (fits.3, fits.7)) pointer ept modeBased pages2m pages1g),
+      space_apic v host (VmxSupport.eptVpid cpu.vmx) apic)

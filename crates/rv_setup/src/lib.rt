@@ -1,0 +1,707 @@
+//! Starting: what the processor can do and what ratvisor asks of it, VMX on, and the VMCS filled
+//! in with the firmware's state as the guest's.
+//!
+//! The configuration is read first and checked afterwards, value by value, against the machine:
+//! what is proved is what the checks establish, not how the values were come by.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{
+    BAD_CR0, BAD_CR4, BAD_ENTRY_CONTROLS, BAD_EPT, BAD_EXIT_CONTROLS, BAD_FIRMWARE,
+    BAD_PIN_CONTROLS, BAD_PRIMARY_CONTROLS, BAD_REVISION, BAD_SECONDARY_CONTROLS, BAD_SIZES, NO_TRUE_CONTROLS,
+    NO_VMX, VMCLEAR_FAILED, VMPTRLD_FAILED, VMXON_FAILED, VMX_SHUT, VMX_STUCK,
+};
+use rv_hw::{Config, Hw, Launch, Layout, admits, bit, within};
+use rv_hw::{
+    hw_cpuid, hw_rdmsr, hw_read_cr0, hw_read_cr4, hw_read_dr7, hw_vmclear, hw_vmptrld, hw_vmwrite,
+    hw_vmxoff, hw_vmxon, hw_write_cr0, hw_write_cr4, hw_wrmsr,
+};
+use rv_hw::{
+    CR0_MASK, CR0_SHADOW, CR3_TARGET_COUNT, CR4_MASK, CR4_SHADOW, ENTRY_CONTROLS, ENTRY_ERROR_CODE,
+    ENTRY_EVENT, ENTRY_INSTRUCTION_LENGTH, ENTRY_MSR_LOAD_COUNT, EPT_POINTER, EXCEPTION_BITMAP,
+    EXIT_CONTROLS, EXIT_MSR_LOAD_COUNT, EXIT_MSR_STORE_COUNT, GUEST_ACTIVITY, GUEST_CR0, GUEST_CR3,
+    GUEST_CR4, GUEST_CS, GUEST_CS_BASE, GUEST_CS_LIMIT, GUEST_CS_RIGHTS, GUEST_DEBUGCTL, GUEST_DR7,
+    GUEST_DS, GUEST_DS_BASE, GUEST_DS_LIMIT, GUEST_DS_RIGHTS, GUEST_EFER, GUEST_ES, GUEST_ES_BASE,
+    GUEST_ES_LIMIT, GUEST_ES_RIGHTS, GUEST_FS, GUEST_FS_BASE, GUEST_FS_LIMIT, GUEST_FS_RIGHTS,
+    GUEST_GDTR_BASE, GUEST_GDTR_LIMIT, GUEST_GS, GUEST_GS_BASE, GUEST_GS_LIMIT, GUEST_GS_RIGHTS,
+    GUEST_IDTR_BASE, GUEST_IDTR_LIMIT, GUEST_INTERRUPTIBILITY, GUEST_LDTR, GUEST_LDTR_BASE,
+    GUEST_LDTR_LIMIT, GUEST_LDTR_RIGHTS, GUEST_PAT, GUEST_PENDING_DEBUG, GUEST_RFLAGS, GUEST_RIP,
+    GUEST_RSP, GUEST_SS, GUEST_SS_BASE, GUEST_SS_LIMIT, GUEST_SS_RIGHTS, GUEST_SYSENTER_CS,
+    GUEST_SYSENTER_EIP, GUEST_SYSENTER_ESP, GUEST_TR, GUEST_TR_BASE, GUEST_TR_LIMIT, GUEST_TR_RIGHTS,
+    HOST_CR0, HOST_CR3, HOST_CR4, HOST_CS, HOST_DS, HOST_EFER, HOST_ES, HOST_FS, HOST_FS_BASE,
+    HOST_GDTR_BASE, HOST_GS, HOST_GS_BASE, HOST_IDTR_BASE, HOST_PAT, HOST_SS, HOST_SYSENTER_CS,
+    HOST_SYSENTER_EIP, HOST_SYSENTER_ESP, HOST_TR, HOST_TR_BASE, MSR_BITMAP, PAGE_FAULT_MASK,
+    PAGE_FAULT_MATCH, PIN_CONTROLS, PRIMARY_CONTROLS, SECONDARY_CONTROLS, TSC_OFFSET, VMCS_LINK,
+    XSS_EXITING,
+};
+use rv_tables::{PAGE_EPT_ROOT, PAGE_MSR_BITMAP, PAGE_VMCS, PAGE_VMXON, page_address, store_regions};
+
+// ------------------------------------------------------------------------------------------------
+// What the processor can do, and what ratvisor asks of it.
+// ------------------------------------------------------------------------------------------------
+
+const MSR_FEATURE_CONTROL: u32 = 0x3a;
+const MSR_SYSENTER_CS: u32 = 0x174;
+const MSR_SYSENTER_ESP: u32 = 0x175;
+const MSR_SYSENTER_EIP: u32 = 0x176;
+const MSR_MISC_ENABLE: u32 = 0x1a0;
+const MSR_DEBUGCTL: u32 = 0x1d9;
+const MSR_PAT: u32 = 0x277;
+const MSR_VMX_BASIC: u32 = 0x480;
+const MSR_VMX_CR0_FIXED0: u32 = 0x486;
+const MSR_VMX_CR0_FIXED1: u32 = 0x487;
+const MSR_VMX_CR4_FIXED0: u32 = 0x488;
+const MSR_VMX_CR4_FIXED1: u32 = 0x489;
+const MSR_VMX_SECONDARY: u32 = 0x48b;
+const MSR_VMX_EPT: u32 = 0x48c;
+const MSR_VMX_TRUE_PIN: u32 = 0x48d;
+const MSR_VMX_TRUE_PRIMARY: u32 = 0x48e;
+const MSR_VMX_TRUE_EXIT: u32 = 0x48f;
+const MSR_VMX_TRUE_ENTRY: u32 = 0x490;
+const MSR_EFER: u32 = 0xc000_0080;
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
+
+// The controls that are the same on every processor. Each has every bit that a processor may
+// force on, so that none is on without ratvisor naming it, and besides:
+//
+// pin (0x16): nothing. No interrupt and no NMI comes to the host.
+// primary (0x940061f2): HLT comes to the host (7), the MSR bitmap (28) and the secondary controls
+//   (31). A load or a store of CR3 does not come to the host (15 and 16 are off).
+// exit (0x3f6fff): the host is 64-bit (9), the debug controls are saved (2), and PAT and EFER
+//   are saved and loaded (18 to 21).
+// entry (0xd3ff): the guest is 64-bit at first (9), and the debug controls (2), PAT (14) and
+//   EFER (15) are loaded. An exit writes bit 9 as the guest's long mode, so the processor has to
+//   take the entry controls without it as well (0xd1ff).
+const PIN_VALUE: u64 = 0x16;
+const PRIMARY_VALUE: u64 = 0x9400_61f2;
+const EXIT_VALUE: u64 = 0x003f_6fff;
+const ENTRY_VALUE: u64 = 0xd3ff;
+const ENTRY_VALUE_32: u64 = 0xd1ff;
+
+// The secondary controls: EPT (1) and an unrestricted guest (7), which ratvisor needs, and
+// RDTSCP (3), INVPCID (12), XSAVES (20) and the user wait instructions (26), which the guest has
+// where the processor has them.
+const SECONDARY_NEEDED: u64 = 0x82;
+const SECONDARY_LIKED: u64 = 0x0410_1008;
+
+// With XSAVES on for the guest, its XSAVES and XRSTORS come to the host while IA32_XSS has the
+// state of processor trace on (bit 8): XRSTORS could turn processor trace on behind the MSR
+// bitmap.
+const XSS_EXITING_VALUE: u64 = 0x100;
+
+// The bits that the host's CR4 may have: not five-level paging (12), CET (23), protection keys
+// for supervisor pages (24), user interrupts (25), or anything from bit 26 up.
+const HOST_CR4_ALLOWED: u64 = 0x7f_6fff;
+
+// The host's selectors, in the assembly layer's descriptor table.
+const HOST_CODE: u64 = 0x08;
+const HOST_DATA: u64 = 0x10;
+const HOST_TASK: u64 = 0x18;
+
+// A flat segment of a 64-bit guest: code, and data.
+const FLAT_LIMIT: u64 = 0xffff_ffff;
+const CODE_RIGHTS: u64 = 0xa09b;
+const DATA_RIGHTS: u64 = 0xc093;
+
+/// VMX is there, and the firmware has left it on for good. If the firmware has left that to be
+/// decided, this decides: it allows VMX outside SMX and locks IA32_FEATURE_CONTROL, and so never
+/// locks VMX off (`specs.feature_control_after`).
+fn vmx_there(hw: &mut Hw) -> u64
+    ensures there { result ≡ 0 → specs.VmxThere hw.new }
+    ensures absent { result ≢ 0 → result < 256 }
+    ensures feature { hw.new.msr specs.msr_feature_control ≡ specs.feature_control_after hw.old }
+    ensures frame { specs.MsrsOnly hw.old hw.new }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    if !bit(id[2] as u64, 5) {
+        return NO_VMX;
+    }
+    let found = hw_rdmsr(hw, MSR_FEATURE_CONTROL);
+    if !bit(found, 0) {
+        hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5);
+    }
+    let feature = hw_rdmsr(hw, MSR_FEATURE_CONTROL);
+    if !bit(feature, 0) || !bit(feature, 2) {
+        return VMX_SHUT;
+    }
+    if !bit(hw_rdmsr(hw, MSR_VMX_BASIC), 55) {
+        return NO_TRUE_CONTROLS;
+    }
+    0
+}
+
+/// The processor takes the controls that are the same on every processor.
+fn fixed_controls_fit(hw: &Hw) -> u64
+    ensures fit { result ≡ 0 → specs.FixedControlsFit hw.now }
+    ensures unfit { result ≢ 0 → result < 256 }
+{
+    if !admits(hw_rdmsr(hw, MSR_VMX_TRUE_PIN), PIN_VALUE) {
+        return BAD_PIN_CONTROLS;
+    }
+    if !admits(hw_rdmsr(hw, MSR_VMX_TRUE_PRIMARY), PRIMARY_VALUE) {
+        return BAD_PRIMARY_CONTROLS;
+    }
+    if !admits(hw_rdmsr(hw, MSR_VMX_TRUE_EXIT), EXIT_VALUE) {
+        return BAD_EXIT_CONTROLS;
+    }
+    let entry = hw_rdmsr(hw, MSR_VMX_TRUE_ENTRY);
+    if !admits(entry, ENTRY_VALUE) || !admits(entry, ENTRY_VALUE_32) {
+        return BAD_ENTRY_CONTROLS;
+    }
+    0
+}
+
+/// Reads what the configuration is made of. `fits` checks every value afterwards, so nothing is
+/// said here of what the values are. The processor has secondary controls and EPT, or
+/// `fixed_controls_fit` would have said no.
+fn read_config(hw: &Hw, launch: &Launch) -> Config {
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0x8000_0008, 0, &mut id);
+    let physical_bits = (id[0] % 256) as u64;
+    hw_cpuid(hw, 7, 0, &mut id);
+    let linear_bits: u64 = if bit(id[2] as u64, 16) { 57 } else { 48 };
+    hw_cpuid(hw, 0xd, 0, &mut id);
+    let xcr0_may = (id[0] as u64) + (id[3] as u64) * 0x1_0000_0000;
+    let secondary_cap = hw_rdmsr(hw, MSR_VMX_SECONDARY);
+    let cr0_fixed = hw_rdmsr(hw, MSR_VMX_CR0_FIXED0);
+    let cr4_fixed = hw_rdmsr(hw, MSR_VMX_CR4_FIXED0);
+    Config {
+        revision: hw_rdmsr(hw, MSR_VMX_BASIC) % 0x8000_0000,
+        secondary: secondary_cap % 0x1_0000_0000
+            | SECONDARY_NEEDED
+            | (SECONDARY_LIKED & (secondary_cap / 0x1_0000_0000)),
+        host_cr0: hw_read_cr0(hw) | cr0_fixed,
+        host_cr4: hw_read_cr4(hw) | 0x2000,
+        guest_cr0: launch.cr0 | cr0_fixed,
+        guest_cr4: launch.cr4 | cr4_fixed | 0x2000,
+        efer: hw_rdmsr(hw, MSR_EFER),
+        pat: hw_rdmsr(hw, MSR_PAT),
+        debugctl: hw_rdmsr(hw, MSR_DEBUGCTL),
+        sysenter_cs: hw_rdmsr(hw, MSR_SYSENTER_CS),
+        sysenter_esp: hw_rdmsr(hw, MSR_SYSENTER_ESP),
+        sysenter_eip: hw_rdmsr(hw, MSR_SYSENTER_EIP),
+        fs_base: hw_rdmsr(hw, MSR_FS_BASE),
+        gs_base: hw_rdmsr(hw, MSR_GS_BASE),
+        dr7: hw_read_dr7(hw),
+        xcr0_may,
+        physical_bits,
+        linear_bits,
+    }
+}
+
+/// The processor takes the secondary controls, and its EPT has what the tables use. It has
+/// INVEPT for every context, which the assembly layer runs before the first entry.
+fn chosen_controls_fit(hw: &Hw, config: &Config) -> u64
+    ensures fit { result ≡ 0 → specs.ChosenControlsFit hw.now (specs.config_of config.now) }
+    ensures unfit { result ≢ 0 → result < 256 }
+{
+    if config.revision != hw_rdmsr(hw, MSR_VMX_BASIC) % 0x8000_0000 {
+        return BAD_REVISION;
+    }
+    if !admits(hw_rdmsr(hw, MSR_VMX_SECONDARY), config.secondary)
+        || !within(SECONDARY_NEEDED, config.secondary)
+        || !within(config.secondary, SECONDARY_NEEDED + SECONDARY_LIKED)
+        || config.secondary >= 0x1_0000_0000
+    {
+        return BAD_SECONDARY_CONTROLS;
+    }
+    let ept = hw_rdmsr(hw, MSR_VMX_EPT);
+    if !bit(ept, 6) || !bit(ept, 14) || !bit(ept, 16) || !bit(ept, 17) || !bit(ept, 20) || !bit(ept, 26) {
+        return BAD_EPT;
+    }
+    0
+}
+
+/// A memory type that a PAT entry may name.
+fn memory_type_fits(kind: u64) -> bool
+    ensures { result ≡ specs.memory_type_ok kind }
+{
+    kind < 8 && kind != 2 && kind != 3
+}
+
+/// A value that IA32_PAT may hold.
+fn pat_fits(pat: u64) -> bool
+    ensures { result ≡ specs.pat_ok pat }
+{
+    memory_type_fits(pat % 256)
+        && memory_type_fits(pat / 0x100 % 256)
+        && memory_type_fits(pat / 0x1_0000 % 256)
+        && memory_type_fits(pat / 0x100_0000 % 256)
+        && memory_type_fits(pat / 0x1_0000_0000 % 256)
+        && memory_type_fits(pat / 0x100_0000_0000 % 256)
+        && memory_type_fits(pat / 0x1_0000_0000_0000 % 256)
+        && memory_type_fits(pat / 0x100_0000_0000_0000 % 256)
+}
+
+/// The host's CR0, CR4, EFER and PAT are ones that an exit can load, and none of them lets the
+/// guest's state steer the host: CR4 has no feature outside `HOST_CR4_ALLOWED`, and EFER does
+/// not allow SYSCALL, which would go where the guest's IA32_LSTAR says.
+fn host_fits(hw: &Hw, config: &Config) -> u64
+    ensures fit { result ≡ 0 → specs.HostFits hw.now (specs.config_of config.now) }
+    ensures complete { specs.HostFits hw.now (specs.config_of config.now) → result ≡ 0 }
+    ensures unfit { result ≢ 0 → result < 256 }
+{
+    if !within(hw_rdmsr(hw, MSR_VMX_CR0_FIXED0), config.host_cr0)
+        || !within(config.host_cr0, hw_rdmsr(hw, MSR_VMX_CR0_FIXED1))
+    {
+        return BAD_CR0;
+    }
+    if !within(hw_rdmsr(hw, MSR_VMX_CR4_FIXED0), config.host_cr4)
+        || !within(config.host_cr4, hw_rdmsr(hw, MSR_VMX_CR4_FIXED1))
+        || !bit(config.host_cr4, 5)
+        || !bit(config.host_cr4, 13)
+    {
+        return BAD_CR4;
+    }
+    if bit(config.host_cr4, 23) && !bit(config.host_cr0, 16) {
+        return BAD_CR0;
+    }
+    if config.efer != hw_rdmsr(hw, MSR_EFER) || !bit(config.efer, 8) || !bit(config.efer, 10) {
+        return BAD_FIRMWARE;
+    }
+    if config.pat != hw_rdmsr(hw, MSR_PAT) || !pat_fits(config.pat) {
+        return BAD_FIRMWARE;
+    }
+    if !within(config.host_cr4, HOST_CR4_ALLOWED) {
+        return BAD_CR4;
+    }
+    if bit(config.efer, 0) {
+        return BAD_FIRMWARE;
+    }
+    if bit(config.efer, 11) && bit(hw_rdmsr(hw, MSR_MISC_ENABLE), 34) {
+        return BAD_FIRMWARE;
+    }
+    0
+}
+
+/// The widths of addresses and the parts of the extended state are the processor's.
+fn sized(hw: &Hw, config: &Config) -> u64
+    ensures fit { result ≡ 0 → specs.Sized hw.now (specs.config_of config.now) }
+    ensures unfit { result ≢ 0 → result < 256 }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0x8000_0008, 0, &mut id);
+    if config.physical_bits != (id[0] % 256) as u64
+        || config.physical_bits < 32
+        || config.physical_bits > 52
+    {
+        return BAD_SIZES;
+    }
+    hw_cpuid(hw, 7, 0, &mut id);
+    let linear_bits: u64 = if bit(id[2] as u64, 16) { 57 } else { 48 };
+    if config.linear_bits != linear_bits {
+        return BAD_SIZES;
+    }
+    hw_cpuid(hw, 0xd, 0, &mut id);
+    if config.xcr0_may != (id[0] as u64) + (id[3] as u64) * 0x1_0000_0000 {
+        return BAD_SIZES;
+    }
+    0
+}
+
+/// The host's CR0 and CR4 are to be what they are now, with the bits that VMX operation needs.
+fn prepared(hw: &Hw, config: &Config) -> bool
+    ensures { result ≡ true → specs.Prepared hw.now (specs.config_of config.now) }
+{
+    config.host_cr0 == hw_read_cr0(hw) | hw_rdmsr(hw, MSR_VMX_CR0_FIXED0)
+        && config.host_cr4 == hw_read_cr4(hw) | 0x2000
+}
+
+/// The guest's CR0, CR4 and CR3 are ones that an entry takes.
+fn control_registers_fit(hw: &Hw, config: &Config, launch: &Launch) -> bool
+    ensures {
+        result ≡ true
+          → specs.ControlRegistersFit hw.now (specs.config_of config.now) (specs.launch_of launch.now)
+    }
+{
+    config.guest_cr0 == launch.cr0 | hw_rdmsr(hw, MSR_VMX_CR0_FIXED0)
+        && config.guest_cr4 == launch.cr4 | hw_rdmsr(hw, MSR_VMX_CR4_FIXED0) | 0x2000
+        && within(config.guest_cr0, hw_rdmsr(hw, MSR_VMX_CR0_FIXED1))
+        && within(config.guest_cr4, hw_rdmsr(hw, MSR_VMX_CR4_FIXED1))
+        && bit(launch.cr0, 0)
+        && bit(launch.cr0, 31)
+        && bit(launch.cr4, 5)
+        && !bit(launch.cr4, 13)
+        && (!bit(config.guest_cr4, 23) || bit(config.guest_cr0, 16))
+        && config.physical_bits <= 52
+        && launch.cr3 < (1 << config.physical_bits)
+}
+
+/// Where the guest starts, its flags and its descriptor tables are ones that an entry takes.
+fn place_fits(launch: &Launch) -> bool
+    ensures { result ≡ true → specs.PlaceFits (specs.launch_of launch.now) }
+{
+    launch.rip < (1 << 47)
+        && launch.rflags & !0x3f_7fd5 == 2
+        && !bit(launch.rflags, 17)
+        && launch.gdtr_base < (1 << 47)
+        && launch.gdtr_limit < (1 << 16)
+        && launch.idtr_base < (1 << 47)
+        && launch.idtr_limit < (1 << 16)
+}
+
+/// The guest's segments are ones that an entry takes.
+fn segments_fit(launch: &Launch) -> bool
+    ensures { result ≡ true → specs.SegmentsFit (specs.launch_of launch.now) }
+{
+    launch.cs < (1 << 16)
+        && launch.cs % 4 == 0
+        && launch.ss < (1 << 16)
+        && launch.ss % 4 == 0
+        && launch.ds < (1 << 16)
+        && launch.es < (1 << 16)
+        && launch.fs < (1 << 16)
+        && launch.gs < (1 << 16)
+        && launch.tr < (1 << 16)
+        && !bit(launch.tr, 2)
+        && launch.tr_base < (1 << 47)
+        && launch.tr_limit < (1 << 20)
+        && launch.tr_rights == 0x8b
+        && launch.ldtr < (1 << 16)
+        && launch.ldtr_base < (1 << 47)
+        && launch.ldtr_limit < (1 << 32)
+        && launch.ldtr_rights == 0x1_0000
+}
+
+/// The MSRs and the debug register that the guest starts with are the firmware's, and are ones
+/// that an entry takes.
+fn registers_fit(hw: &Hw, config: &Config) -> bool
+    ensures { result ≡ true → specs.RegistersFit hw.now (specs.config_of config.now) }
+{
+    config.debugctl == hw_rdmsr(hw, MSR_DEBUGCTL)
+        && config.debugctl == 0
+        && config.sysenter_cs == hw_rdmsr(hw, MSR_SYSENTER_CS)
+        && config.sysenter_cs < (1 << 32)
+        && config.sysenter_esp == hw_rdmsr(hw, MSR_SYSENTER_ESP)
+        && config.sysenter_esp < (1 << 47)
+        && config.sysenter_eip == hw_rdmsr(hw, MSR_SYSENTER_EIP)
+        && config.sysenter_eip < (1 << 47)
+        && config.fs_base == hw_rdmsr(hw, MSR_FS_BASE)
+        && config.fs_base < (1 << 47)
+        && config.gs_base == hw_rdmsr(hw, MSR_GS_BASE)
+        && config.gs_base < (1 << 47)
+        && config.dr7 == hw_read_dr7(hw)
+        && config.dr7 < (1 << 32)
+}
+
+/// Everything that the first entry asks of the configuration and of the firmware's state.
+fn fits(hw: &Hw, config: &Config, launch: &Launch) -> u64
+    ensures fit {
+        result ≡ 0
+          → specs.ChosenControlsFit hw.now (specs.config_of config.now)
+              × specs.HostFits hw.now (specs.config_of config.now)
+              × specs.Sized hw.now (specs.config_of config.now)
+              × specs.Prepared hw.now (specs.config_of config.now)
+              × specs.FirmwareFits hw.now (specs.config_of config.now) (specs.launch_of launch.now)
+    }
+    ensures unfit { result ≢ 0 → result < 256 }
+{
+    let status = chosen_controls_fit(hw, config);
+    if status != 0 {
+        return status;
+    }
+    let status = host_fits(hw, config);
+    if status != 0 {
+        return status;
+    }
+    let status = sized(hw, config);
+    if status != 0 {
+        return status;
+    }
+    if !prepared(hw, config) {
+        return BAD_CR0;
+    }
+    if !control_registers_fit(hw, config, launch)
+        || !place_fits(launch)
+        || !segments_fit(launch)
+        || !registers_fit(hw, config)
+    {
+        return BAD_FIRMWARE;
+    }
+    0
+}
+
+/// Finds out whether the processor and the firmware's state are ones that ratvisor can start
+/// on, and with what configuration. Nothing changes but, at most, the MSR with which the
+/// firmware allows VMX, which this locks with VMX on where the processor has VMX and the firmware
+/// left the register unlocked.
+pub fn probe(hw: &mut Hw, launch: &Launch, config: &mut Config) -> u64
+    ensures fit {
+        result ≡ 0
+          → specs.Chosen hw.new (specs.config_of config.new)
+              × specs.Prepared hw.new (specs.config_of config.new)
+              × specs.FirmwareFits hw.new (specs.config_of config.new) (specs.launch_of launch.now)
+    }
+    ensures unfit { result ≢ 0 → result < 256 }
+    ensures feature { hw.new.msr specs.msr_feature_control ≡ specs.feature_control_after hw.old }
+    ensures frame { specs.MsrsOnly hw.old hw.new }
+{
+    let status = vmx_there(hw);
+    if status != 0 {
+        return status;
+    }
+    let status = fixed_controls_fit(hw);
+    if status != 0 {
+        return status;
+    }
+    *config = read_config(hw, launch);
+    fits(hw, config, launch)
+}
+
+// ------------------------------------------------------------------------------------------------
+// VMX on, and off again.
+// ------------------------------------------------------------------------------------------------
+
+/// Leaves VMX operation, when the guest could not be started. The result is `code` if VMX is
+/// off, and otherwise says that the machine has to stop.
+pub fn leave_vmx(hw: &mut Hw, layout: &Layout, code: u64) -> u64
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × (0 < code)
+          × (code < 256)
+    }
+    ensures left { result < 256 → (hw.new.mode ≡ specs.off) × (result ≡ code) }
+    ensures off { hw.new.mode ≡ specs.off → result ≡ code }
+    ensures stuck { 0 < result }
+    ensures frame { (hw.new.entries ≡ hw.old.entries) × (hw.new.agreed ≡ hw.old.agreed) }
+{
+    // VMXOFF comes only once the VMCS is clear: the SDM asks for VMCLEAR of each active VMCS
+    // before VMXOFF, so that the processor writes back the data of it that it holds. If VMCLEAR
+    // fails, the VMCS may still be current or active, and after VMXOFF the processor could still
+    // write its data to the region at any time. VMX cannot be left safely, so the machine stops.
+    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return VMX_STUCK;
+    }
+    if hw_vmxoff(hw) != 0 {
+        return VMX_STUCK;
+    }
+    code
+}
+
+/// Turns VMX on and makes the VMCS current. An error is below 0x100 exactly when VMX is off
+/// again.
+pub fn enter_vmx(hw: &mut Hw, config: &Config, layout: &Layout) -> u64
+    requires {
+        (hw.old.mode ≡ specs.off)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.Chosen hw.old (specs.config_of config.now)
+          × specs.Prepared hw.old (specs.config_of config.now)
+    }
+    ensures on {
+        result ≡ 0
+          → hw.new ≡ record hw.old {
+                mode = specs.ready;
+                cr0 = config.now.host_cr0;
+                cr4 = config.now.host_cr4;
+                page = hw.new.page;
+                vmcs = hw.new.vmcs;
+              }
+    }
+    ensures failed { (result ≢ 0) → (result < 256) → hw.new.mode ≡ specs.off }
+    ensures off { (result ≢ 0) → (hw.new.mode ≡ specs.off) → result < 256 }
+    ensures regions { result ≡ 0 → specs.Regions hw.new (specs.config_of config.now) }
+    ensures frame { (hw.new.entries ≡ hw.old.entries) × (hw.new.agreed ≡ hw.old.agreed) }
+{
+    if hw_read_cr0(hw) != config.host_cr0 {
+        hw_write_cr0(hw, config.host_cr0);
+    }
+    if hw_read_cr4(hw) != config.host_cr4 {
+        hw_write_cr4(hw, config.host_cr4);
+    }
+    store_regions(hw, config);
+    if hw_vmxon(hw, page_address(layout, PAGE_VMXON)) != 0 {
+        return VMXON_FAILED;
+    }
+    // No VMCS has been loaded since VMXON, so none is active, and VMXOFF may come at once.
+    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return if hw_vmxoff(hw) == 0 { VMCLEAR_FAILED } else { VMX_STUCK };
+    }
+    if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return leave_vmx(hw, layout, VMPTRLD_FAILED);
+    }
+    0
+}
+
+// ------------------------------------------------------------------------------------------------
+// The VMCS.
+// ------------------------------------------------------------------------------------------------
+
+/// The controls: which of the guest's actions come to the host, and what an entry and an exit do.
+fn control_fields(config: &Config, layout: &Layout, launch: &Launch) -> [(u64, u64); 22]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures {
+        result
+          ≡ specs.control_fields (specs.config_of config.now) (specs.layout_of layout.now)
+              (specs.launch_of launch.now)
+    }
+{
+    [
+        (PIN_CONTROLS, PIN_VALUE),
+        (PRIMARY_CONTROLS, PRIMARY_VALUE),
+        (SECONDARY_CONTROLS, config.secondary),
+        (EXIT_CONTROLS, EXIT_VALUE),
+        (ENTRY_CONTROLS, ENTRY_VALUE),
+        // No exception of the guest's comes to the host, and no page fault.
+        (EXCEPTION_BITMAP, 0),
+        (PAGE_FAULT_MASK, 0),
+        (PAGE_FAULT_MATCH, 0),
+        (CR3_TARGET_COUNT, 0),
+        (EXIT_MSR_STORE_COUNT, 0),
+        (EXIT_MSR_LOAD_COUNT, 0),
+        (ENTRY_MSR_LOAD_COUNT, 0),
+        (ENTRY_EVENT, 0),
+        (ENTRY_ERROR_CODE, 0),
+        (ENTRY_INSTRUCTION_LENGTH, 0),
+        // The guest owns CR0 and CR4, but for CR4.VMXE: it reads that as off and cannot set it.
+        (CR0_MASK, 0),
+        (CR4_MASK, 0x2000),
+        (CR0_SHADOW, config.guest_cr0),
+        (CR4_SHADOW, launch.cr4),
+        (MSR_BITMAP, page_address(layout, PAGE_MSR_BITMAP)),
+        // A walk of four tables, which are write-back memory.
+        (EPT_POINTER, page_address(layout, PAGE_EPT_ROOT) + 0x1e),
+        (TSC_OFFSET, 0),
+    ]
+}
+
+/// The host's state, which each exit loads. The assembly layer adds the stack and where to go on.
+fn host_fields(config: &Config, layout: &Layout) -> [(u64, u64); 20]
+    ensures { result ≡ specs.host_fields (specs.config_of config.now) (specs.layout_of layout.now) }
+{
+    [
+        (HOST_CR0, config.host_cr0),
+        (HOST_CR3, layout.pml4),
+        (HOST_CR4, config.host_cr4),
+        (HOST_ES, HOST_DATA),
+        (HOST_CS, HOST_CODE),
+        (HOST_SS, HOST_DATA),
+        (HOST_DS, HOST_DATA),
+        (HOST_FS, HOST_DATA),
+        (HOST_GS, HOST_DATA),
+        (HOST_TR, HOST_TASK),
+        (HOST_FS_BASE, 0),
+        (HOST_GS_BASE, 0),
+        (HOST_TR_BASE, layout.tss),
+        (HOST_GDTR_BASE, layout.gdt),
+        (HOST_IDTR_BASE, layout.idt),
+        (HOST_SYSENTER_CS, 0),
+        (HOST_SYSENTER_ESP, 0),
+        (HOST_SYSENTER_EIP, 0),
+        (HOST_EFER, config.efer),
+        (HOST_PAT, config.pat),
+    ]
+}
+
+/// The guest's state at the first entry: the firmware's, where it called the hypervisor.
+fn guest_fields(config: &Config, launch: &Launch) -> [(u64, u64); 53]
+    ensures { result ≡ specs.guest_fields (specs.config_of config.now) (specs.launch_of launch.now) }
+{
+    [
+        (GUEST_CR0, config.guest_cr0),
+        (GUEST_CR3, launch.cr3),
+        (GUEST_CR4, config.guest_cr4),
+        (GUEST_DR7, config.dr7),
+        (GUEST_RSP, launch.rsp),
+        (GUEST_RIP, launch.rip),
+        (GUEST_RFLAGS, launch.rflags),
+        (GUEST_ES, launch.es),
+        (GUEST_CS, launch.cs),
+        (GUEST_SS, launch.ss),
+        (GUEST_DS, launch.ds),
+        (GUEST_FS, launch.fs),
+        (GUEST_GS, launch.gs),
+        (GUEST_LDTR, launch.ldtr),
+        (GUEST_TR, launch.tr),
+        (GUEST_ES_BASE, 0),
+        (GUEST_CS_BASE, 0),
+        (GUEST_SS_BASE, 0),
+        (GUEST_DS_BASE, 0),
+        (GUEST_FS_BASE, config.fs_base),
+        (GUEST_GS_BASE, config.gs_base),
+        (GUEST_LDTR_BASE, launch.ldtr_base),
+        (GUEST_TR_BASE, launch.tr_base),
+        (GUEST_ES_LIMIT, FLAT_LIMIT),
+        (GUEST_CS_LIMIT, FLAT_LIMIT),
+        (GUEST_SS_LIMIT, FLAT_LIMIT),
+        (GUEST_DS_LIMIT, FLAT_LIMIT),
+        (GUEST_FS_LIMIT, FLAT_LIMIT),
+        (GUEST_GS_LIMIT, FLAT_LIMIT),
+        (GUEST_LDTR_LIMIT, launch.ldtr_limit),
+        (GUEST_TR_LIMIT, launch.tr_limit),
+        (GUEST_ES_RIGHTS, DATA_RIGHTS),
+        (GUEST_CS_RIGHTS, CODE_RIGHTS),
+        (GUEST_SS_RIGHTS, DATA_RIGHTS),
+        (GUEST_DS_RIGHTS, DATA_RIGHTS),
+        (GUEST_FS_RIGHTS, DATA_RIGHTS),
+        (GUEST_GS_RIGHTS, DATA_RIGHTS),
+        (GUEST_LDTR_RIGHTS, launch.ldtr_rights),
+        (GUEST_TR_RIGHTS, launch.tr_rights),
+        (GUEST_GDTR_BASE, launch.gdtr_base),
+        (GUEST_IDTR_BASE, launch.idtr_base),
+        (GUEST_GDTR_LIMIT, launch.gdtr_limit),
+        (GUEST_IDTR_LIMIT, launch.idtr_limit),
+        (GUEST_DEBUGCTL, config.debugctl),
+        (GUEST_SYSENTER_CS, config.sysenter_cs),
+        (GUEST_SYSENTER_ESP, config.sysenter_esp),
+        (GUEST_SYSENTER_EIP, config.sysenter_eip),
+        (GUEST_EFER, config.efer),
+        (GUEST_PAT, config.pat),
+        (GUEST_ACTIVITY, 0),
+        (GUEST_INTERRUPTIBILITY, 0),
+        (GUEST_PENDING_DEBUG, 0),
+        (VMCS_LINK, 0xffff_ffff_ffff_ffff),
+    ]
+}
+
+/// Writes the fields to the current VMCS, in order. It stops at one that the processor refuses.
+pub fn write_fields(hw: &mut Hw, fields: &[(u64, u64)]) -> bool
+    requires { (specs.ready ≤ hw.old.mode) × specs.Fit fields.now }
+    ensures written { result ≡ true → hw.new ≡ specs.write_all hw.old fields.now }
+    ensures frame { specs.VmcsOnly hw.old hw.new }
+{
+    let mut i: usize = 0;
+    while i < fields.len() {
+        let (field, value) = fields[i];
+        if hw_vmwrite(hw, field, value) != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Fills the VMCS in for the first entry.
+pub fn fill_vmcs(hw: &mut Hw, config: &Config, layout: &Layout, launch: &Launch) -> bool
+    requires {
+        (specs.ready ≤ hw.old.mode)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.Chosen hw.old (specs.config_of config.now)
+          × specs.FirmwareFits hw.old (specs.config_of config.now) (specs.launch_of launch.now)
+    }
+    ensures written {
+        result ≡ true
+          → specs.Written hw.new
+              (specs.launch_fields (specs.config_of config.now) (specs.layout_of layout.now)
+                (specs.launch_of launch.now))
+    }
+    ensures frame { specs.VmcsOnly hw.old hw.new }
+{
+    let controls = control_fields(config, layout, launch);
+    let host = host_fields(config, layout);
+    let guest = guest_fields(config, launch);
+    if !write_fields(hw, &controls) || !write_fields(hw, &host) || !write_fields(hw, &guest) {
+        return false;
+    }
+    if bit(config.secondary, 20) {
+        let xss = [(XSS_EXITING, XSS_EXITING_VALUE)];
+        if !write_fields(hw, &xss) {
+            return false;
+        }
+    }
+    true
+}

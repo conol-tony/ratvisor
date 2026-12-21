@@ -1,0 +1,698 @@
+//! The guest's exits: what ratvisor does when the guest comes to the host. It goes past the
+//! instruction with the result that the guest is to see, or makes the next entry deliver the
+//! exception that a processor without VMX would have raised, or does what INIT or a SIPI would
+//! have done to a processor other than the bootstrap processor, or stops the machine.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{BAD_GUEST_RIP, GUEST_RESET, GUEST_TOUCHED_HOST, MACHINE_STOPPING, UNEXPECTED_EXIT};
+use rv_hw::{IA32_VMX_CR0_FIXED0, IA32_VMX_CR4_FIXED0, VMCS_FAILED};
+use rv_hw::{Config, GuestRegs, Hw, bit, hw_cpuid, hw_out8, hw_rdmsr, hw_stopping, hw_vmread, hw_vmwrite, hw_wait};
+use rv_hw::{
+    ENTRY_CONTROLS, ENTRY_ERROR_CODE, ENTRY_EVENT, EXIT_INSTRUCTION_LENGTH, EXIT_QUALIFICATION,
+    GUEST_ACTIVITY, GUEST_CR0, GUEST_CR3, GUEST_CR4, GUEST_CS, GUEST_CS_BASE, GUEST_CS_LIMIT,
+    GUEST_CS_RIGHTS, GUEST_DEBUGCTL, GUEST_DR7, GUEST_DS, GUEST_DS_BASE, GUEST_DS_LIMIT,
+    GUEST_DS_RIGHTS, GUEST_EFER, GUEST_ES, GUEST_ES_BASE, GUEST_ES_LIMIT, GUEST_ES_RIGHTS, GUEST_FS,
+    GUEST_FS_BASE, GUEST_FS_LIMIT, GUEST_FS_RIGHTS, GUEST_GDTR_BASE, GUEST_GDTR_LIMIT, GUEST_GS,
+    GUEST_GS_BASE, GUEST_GS_LIMIT, GUEST_GS_RIGHTS, GUEST_IDTR_BASE, GUEST_IDTR_LIMIT,
+    GUEST_INTERRUPTIBILITY, GUEST_LDTR, GUEST_LDTR_BASE, GUEST_LDTR_LIMIT, GUEST_LDTR_RIGHTS,
+    GUEST_PENDING_DEBUG, GUEST_PHYSICAL_ADDRESS, GUEST_RFLAGS, GUEST_RIP, GUEST_RSP, GUEST_SS,
+    GUEST_SS_BASE, GUEST_SS_LIMIT, GUEST_SS_RIGHTS, GUEST_TR, GUEST_TR_BASE, GUEST_TR_LIMIT,
+    GUEST_TR_RIGHTS,
+};
+use rv_serial::say;
+use rv_setup::write_fields;
+
+// The reasons for an exit that ratvisor handles, as the processor numbers them.
+/// How long a SIPI waits in the hypervisor under another hypervisor, in cycles of the
+/// time-stamp counter: about 110 ms at 1.2 GHz, 27 ms at 5 GHz (see `handle_exit`).
+const SIPI_QUIET: u64 = 0x8000000;
+
+const EXIT_TRIPLE_FAULT: u64 = 2;
+const EXIT_INIT: u64 = 3;
+const EXIT_SIPI: u64 = 4;
+const EXIT_CPUID: u64 = 10;
+const EXIT_GETSEC: u64 = 11;
+const EXIT_HLT: u64 = 12;
+const EXIT_INVD: u64 = 13;
+const EXIT_VMCALL: u64 = 18;
+const EXIT_VMXON: u64 = 27;
+const EXIT_CR_ACCESS: u64 = 28;
+const EXIT_RDMSR: u64 = 31;
+const EXIT_WRMSR: u64 = 32;
+const EXIT_EPT_VIOLATION: u64 = 48;
+const EXIT_EPT_MISCONFIGURED: u64 = 49;
+const EXIT_INVEPT: u64 = 50;
+const EXIT_INVVPID: u64 = 53;
+const EXIT_XSETBV: u64 = 55;
+const EXIT_VMFUNC: u64 = 59;
+
+// The entry controls of a guest out of long mode (`specs.entry_value_32`).
+const ENTRY_VALUE_32: u64 = 0xd1ff;
+
+// The exceptions that ratvisor raises in the guest.
+const INVALID_OPCODE: u64 = 6;
+const GENERAL_PROTECTION: u64 = 13;
+
+/// An address that the processor takes as an instruction pointer in 64-bit code. A linear
+/// address has 57 bits with five-level paging, and 48 without.
+fn canonical(bits: u64, address: u64) -> bool
+    ensures { result ≡ specs.canonical bits address }
+{
+    if bits == 57 {
+        address < 0x0100_0000_0000_0000 || address >= 0xff00_0000_0000_0000
+    } else {
+        address < 0x0000_8000_0000_0000 || address >= 0xffff_8000_0000_0000
+    }
+}
+
+/// Goes past the instruction that came to the host, as the processor would have: the guest goes
+/// on after it, the blocking of interrupts that STI or a load of SS began is over, and a guest
+/// that is stepping gets its trap. In 64-bit code the next instruction has to be at an address
+/// that the processor takes, or the machine stops.
+fn skip_instruction(hw: &mut Hw, config: &Config) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done {
+        result ≡ 0
+          → (hw.new ≡ specs.skipped hw.old) × (specs.skippable config.now.linear_bits hw.old ≡ true)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut rip = 0u64;
+    let mut length = 0u64;
+    let mut entry = 0u64;
+    let mut code_rights = 0u64;
+    let mut rflags = 0u64;
+    let mut debugctl = 0u64;
+    let mut blocking = 0u64;
+    let mut pending = 0u64;
+    if hw_vmread(hw, GUEST_RIP, &mut rip) != 0
+        || hw_vmread(hw, EXIT_INSTRUCTION_LENGTH, &mut length) != 0
+        || hw_vmread(hw, ENTRY_CONTROLS, &mut entry) != 0
+        || hw_vmread(hw, GUEST_CS_RIGHTS, &mut code_rights) != 0
+        || hw_vmread(hw, GUEST_RFLAGS, &mut rflags) != 0
+        || hw_vmread(hw, GUEST_DEBUGCTL, &mut debugctl) != 0
+        || hw_vmread(hw, GUEST_INTERRUPTIBILITY, &mut blocking) != 0
+        || hw_vmread(hw, GUEST_PENDING_DEBUG, &mut pending) != 0
+    {
+        return VMCS_FAILED;
+    }
+    // The guest runs 64-bit code if it is in long mode, which the entry controls record at each
+    // exit, and its code segment says so. Outside it the instruction pointer has 32 bits.
+    let long = bit(entry, 9) && bit(code_rights, 13);
+    let sum = rip.wrapping_add(length);
+    let next = if long { sum } else { sum % 0x1_0000_0000 };
+    if long && !canonical(config.linear_bits, next) {
+        say(hw, b"the guest's next instruction is at an address that no processor takes:", next);
+        return BAD_GUEST_RIP;
+    }
+    let stepping = bit(rflags, 8) && !bit(debugctl, 1);
+    let traps = if stepping { pending | 0x4000 } else { pending };
+    if hw_vmwrite(hw, GUEST_RIP, next) != 0
+        || hw_vmwrite(hw, GUEST_INTERRUPTIBILITY, blocking & !3) != 0
+        || hw_vmwrite(hw, GUEST_PENDING_DEBUG, traps) != 0
+    {
+        return VMCS_FAILED;
+    }
+    0
+}
+
+/// Makes the next entry deliver an exception to the guest, in place of the instruction. Real
+/// mode has no error codes. The error code is always 0. It fails only where the processor
+/// refuses a VMREAD or VMWRITE, with VMCS_FAILED (0x106).
+fn raise(hw: &mut Hw, vector: u64, with_code: bool) -> u64
+    requires { (specs.ready ≤ hw.old.mode) × (vector < 32) }
+    ensures done { result ≡ 0 → hw.new ≡ specs.raised hw.old vector with_code }
+    ensures code { result ≢ 0 → result ≡ 0x106 }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut cr0 = 0u64;
+    if hw_vmread(hw, GUEST_CR0, &mut cr0) != 0 {
+        return VMCS_FAILED;
+    }
+    let code: u64 = if with_code && bit(cr0, 0) { 0x800 } else { 0 };
+    if hw_vmwrite(hw, ENTRY_ERROR_CODE, 0) != 0
+        || hw_vmwrite(hw, ENTRY_EVENT, 0x8000_0300 + vector + code) != 0
+    {
+        return VMCS_FAILED;
+    }
+    0
+}
+
+/// One of two values.
+fn either(condition: bool, yes: u32, no: u32) -> u32
+    ensures { result ≡ cond condition yes no }
+{
+    if condition { yes } else { no }
+}
+
+/// A register without the bits of `mask`.
+fn without(value: u32, mask: u32) -> u32
+    ensures { result ≡ specs.without value mask }
+{
+    value & !mask
+}
+
+/// What CPUID tells the guest: what it tells the host, in `a` to `d`, but for what the guest
+/// cannot have.
+fn guest_cpuid(
+    leaf: u32,
+    subleaf: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    secondary: u64,
+    cr4: u64,
+) -> [u32; 4]
+    ensures { result ≡ specs.guest_cpuid leaf subleaf a b c d secondary cr4 }
+{
+    if leaf == 1 {
+        // No VMX and no SMX. A hypervisor is present. OSXSAVE is the guest's own CR4 bit. No
+        // x2APIC and no debug store, whose MSRs the guest may not write.
+        [
+            a,
+            b,
+            without(c, 0x0820_0074) | 0x8000_0000 | either(bit(cr4, 18), 0x0800_0000, 0),
+            without(d, 0x20_0000),
+        ]
+    } else if leaf == 6 {
+        // No hardware feedback and no thread director, whose MSRs the guest may not write.
+        [without(a, 0x88_0000), b, c, d]
+    } else if leaf == 7 && subleaf == 0 {
+        // No SGX, no processor trace, no SGX launch control and no PCONFIG. OSPKE is the
+        // guest's own CR4 bit. INVPCID, TPAUSE and RDPID are there only with their controls.
+        [
+            a,
+            without(without(b, 0x0200_0004), either(bit(secondary, 12), 0, 0x400)),
+            without(
+                without(
+                    without(c, 0x4000_0010) | either(bit(cr4, 22), 0x10, 0),
+                    either(bit(secondary, 26), 0, 0x20),
+                ),
+                either(bit(secondary, 3), 0, 0x40_0000),
+            ),
+            without(d, 0x4_0000),
+        ]
+    } else if leaf == 7 && subleaf == 1 {
+        // No FRED.
+        [without(a, 0x2_0000), b, c, d]
+    } else if leaf == 0xd && subleaf == 1 {
+        // XSAVES is there only with its control, and IA32_XSS has no state of processor trace.
+        [without(a, either(bit(secondary, 20), 0, 0x8)), b, without(c, 0x100), d]
+    } else if leaf == 0x12 || leaf == 0x14 {
+        // What SGX and processor trace would describe.
+        [0, 0, 0, 0]
+    } else if leaf == 0x4000_0000 {
+        // The hypervisor's own leaf: it has no more, and its name is "ratvisor/x86".
+        [0x4000_0000, 0x7674_6172, 0x726f_7369, 0x3638_782f]
+    } else if leaf > 0x4000_0000 && leaf <= 0x4fff_ffff {
+        // Whatever a hypervisor below this one offers is not for the guest.
+        [0, 0, 0, 0]
+    } else if leaf == 0x8000_0001 {
+        // RDTSCP is there only with its control.
+        [a, b, c, without(d, either(bit(secondary, 3), 0, 0x0800_0000))]
+    } else {
+        [a, b, c, d]
+    }
+}
+
+/// The guest's CPUID.
+fn exit_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done {
+        result ≡ 0
+          → (hw.new ≡ specs.skipped hw.old)
+              × (specs.skippable config.now.linear_bits hw.old ≡ true)
+              × (regs.new ≡ specs.cpuid_regs hw.old config.now regs.old)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let leaf = (regs.rax % 0x1_0000_0000) as u32;
+    let subleaf = (regs.rcx % 0x1_0000_0000) as u32;
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, leaf, subleaf, &mut id);
+    let mut cr4 = 0u64;
+    if hw_vmread(hw, GUEST_CR4, &mut cr4) != 0 {
+        return VMCS_FAILED;
+    }
+    let answer = guest_cpuid(leaf, subleaf, id[0], id[1], id[2], id[3], config.secondary, cr4);
+    let status = skip_instruction(hw, config);
+    if status != 0 {
+        return status;
+    }
+    regs.rax = answer[0] as u64;
+    regs.rbx = answer[1] as u64;
+    regs.rcx = answer[2] as u64;
+    regs.rdx = answer[3] as u64;
+    0
+}
+
+/// Whether the processor would take this value of XCR0, of which `may` are the bits that it has.
+pub fn xcr0_fits(value: u64, may: u64) -> bool
+    ensures { result ≡ specs.xcr0_ok value may }
+{
+    value & !may == 0
+        && bit(value, 0)
+        && (!bit(value, 2) || bit(value, 1))
+        && value / 8 % 2 == value / 16 % 2
+        && (value & 0xe0 == 0 || (value & 0xe0 == 0xe0 && bit(value, 2)))
+        && value / 0x2_0000 % 2 == value / 0x4_0000 % 2
+}
+
+/// The guest's XSETBV: XCR0 gets the value, which the assembly layer loads before the guest
+/// runs again, or the guest gets the fault that the processor would have raised.
+fn exit_xsetbv(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done {
+        result ≡ 0
+          → (hw.new
+                ≡ specs.xsetbv_done hw.old config.now.xcr0_may (specs.xsetbv_index regs.old)
+                    (specs.xsetbv_value regs.old))
+              × (regs.new ≡ specs.xsetbv_regs hw.old config.now regs.old)
+              × (specs.xsetbv_ok hw.old config.now.xcr0_may (specs.xsetbv_index regs.old)
+                    (specs.xsetbv_value regs.old)
+                  ≡ true
+                  → specs.skippable config.now.linear_bits hw.old ≡ true)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let index = regs.rcx % 0x1_0000_0000;
+    let value = regs.rax % 0x1_0000_0000 + regs.rdx % 0x1_0000_0000 * 0x1_0000_0000;
+    let mut stack_rights = 0u64;
+    if hw_vmread(hw, GUEST_SS_RIGHTS, &mut stack_rights) != 0 {
+        return VMCS_FAILED;
+    }
+    if index == 0 && stack_rights / 32 % 4 == 0 && xcr0_fits(value, config.xcr0_may) {
+        let status = skip_instruction(hw, config);
+        if status != 0 {
+            return status;
+        }
+        regs.xcr0 = value;
+        0
+    } else {
+        raise(hw, GENERAL_PROTECTION, true)
+    }
+}
+
+/// The guest loaded CR4 with VMXE set, which a processor without VMX does not allow.
+fn exit_cr_access(hw: &mut Hw) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done { result ≡ 0 → (hw.new ≡ specs.raised hw.old 13 true) × (specs.loads_cr4 hw.old ≡ true) }
+    ensures unexpected { result ≡ 0x102 → specs.loads_cr4 hw.old ≡ false }
+    ensures code { specs.loads_cr4 hw.old ≡ true → result ≢ 0 → result ≡ 0x106 }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut qualification = 0u64;
+    if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) != 0 {
+        return VMCS_FAILED;
+    }
+    // Bits 0 to 3 name the register, and bits 4 and 5 the access: 0 is a load.
+    if qualification % 64 == 4 {
+        raise(hw, GENERAL_PROTECTION, true)
+    } else {
+        say(hw, b"the guest's access to a control register came to the host:", qualification);
+        UNEXPECTED_EXIT
+    }
+}
+
+/// CR0 after INIT (`specs.init_cr0`): caching as it was (CD and NW), ET on, and the bits that VMX
+/// needs on, NE among them, but for PE and PG, which an unrestricted guest may clear.
+fn init_cr0(old: u64, fixed0: u64) -> u64
+    ensures { result ≡ specs.init_cr0 old fixed0 }
+{
+    (old & 0x6000_0000) | 0x10 | (fixed0 & 0x7fff_fffe)
+}
+
+/// The guest's state after INIT and a SIPI with the vector `vector` (`specs.start_fields`): real
+/// mode at the page that the vector names, running.
+fn start_fields(cr0: u64, cr4: u64, vector: u64) -> [(u64, u64); 49]
+    requires { vector < 256 }
+    ensures { result ≡ specs.start_fields cr0 cr4 vector }
+{
+    [
+        (GUEST_CR0, cr0),
+        (GUEST_CR3, 0),
+        (GUEST_CR4, cr4),
+        (GUEST_DR7, 0x400),
+        (GUEST_RSP, 0),
+        (GUEST_RIP, 0),
+        (GUEST_RFLAGS, 2),
+        (GUEST_CS, vector * 256),
+        (GUEST_CS_BASE, vector * 4096),
+        (GUEST_CS_LIMIT, 0xffff),
+        (GUEST_CS_RIGHTS, 0x93),
+        (GUEST_SS, 0),
+        (GUEST_SS_BASE, 0),
+        (GUEST_SS_LIMIT, 0xffff),
+        (GUEST_SS_RIGHTS, 0x93),
+        (GUEST_DS, 0),
+        (GUEST_DS_BASE, 0),
+        (GUEST_DS_LIMIT, 0xffff),
+        (GUEST_DS_RIGHTS, 0x93),
+        (GUEST_ES, 0),
+        (GUEST_ES_BASE, 0),
+        (GUEST_ES_LIMIT, 0xffff),
+        (GUEST_ES_RIGHTS, 0x93),
+        (GUEST_FS, 0),
+        (GUEST_FS_BASE, 0),
+        (GUEST_FS_LIMIT, 0xffff),
+        (GUEST_FS_RIGHTS, 0x93),
+        (GUEST_GS, 0),
+        (GUEST_GS_BASE, 0),
+        (GUEST_GS_LIMIT, 0xffff),
+        (GUEST_GS_RIGHTS, 0x93),
+        (GUEST_LDTR, 0),
+        (GUEST_LDTR_BASE, 0),
+        (GUEST_LDTR_LIMIT, 0xffff),
+        (GUEST_LDTR_RIGHTS, 0x82),
+        (GUEST_TR, 0),
+        (GUEST_TR_BASE, 0),
+        (GUEST_TR_LIMIT, 0xffff),
+        (GUEST_TR_RIGHTS, 0x8b),
+        (GUEST_GDTR_BASE, 0),
+        (GUEST_GDTR_LIMIT, 0xffff),
+        (GUEST_IDTR_BASE, 0),
+        (GUEST_IDTR_LIMIT, 0xffff),
+        (GUEST_EFER, 0),
+        (GUEST_INTERRUPTIBILITY, 0),
+        (GUEST_PENDING_DEBUG, 0),
+        (ENTRY_CONTROLS, ENTRY_VALUE_32),
+        (ENTRY_EVENT, 0),
+        (GUEST_ACTIVITY, 0),
+    ]
+}
+
+/// INIT, to a processor other than the bootstrap processor, with which the guest starts that
+/// processor again: the processor goes back at once to wait for the SIPI that follows
+/// (`specs.waiting`), since a SIPI that comes while the host runs is lost. It fails only where
+/// the processor refuses a VMWRITE, with VMCS_FAILED (0x106).
+fn exit_init(hw: &mut Hw) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done { result ≡ 0 → hw.new ≡ specs.waiting hw.old }
+    ensures code { result ≢ 0 → result ≡ 0x106 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    if hw_vmwrite(hw, GUEST_INTERRUPTIBILITY, 0) != 0 || hw_vmwrite(hw, GUEST_ACTIVITY, 3) != 0 {
+        return VMCS_FAILED;
+    }
+    0
+}
+
+/// Whether the hypervisor itself runs under a hypervisor, as bit 31 of ECX in CPUID leaf 1 says:
+/// processors leave that bit 0, and hypervisors set it.
+fn nested(hw: &Hw) -> bool
+    ensures { result ≡ specs.nested hw.now }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    bit(id[2] as u64, 31)
+}
+
+/// HLT. Where the hypervisor itself runs under a hypervisor (`nested`), a processor other than the
+/// bootstrap processor that halts with interrupts off goes at once to wait for a SIPI, as INIT
+/// would send it (`specs.parks`, `specs.waiting`): the firmware and Linux leave processors so
+/// until they start them again, with INIT and a SIPI, and there a SIPI that came while the host
+/// handled that INIT could be lost. Every other HLT halts the processor past the instruction
+/// (`specs.halted`), in 64-bit code only at an address that the processor takes. It fails where
+/// the processor refuses a VMREAD or VMWRITE (VMCS_FAILED, 0x106), or with BAD_GUEST_RIP (0x107)
+/// at an address that it does not take.
+fn exit_hlt(hw: &mut Hw, config: &Config, bsp: bool) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures parked { result ≡ 0 → specs.parks bsp hw.old ≡ true → hw.new ≡ specs.waiting hw.old }
+    ensures halted {
+        result ≡ 0
+          → specs.parks bsp hw.old ≡ false
+          → (hw.new ≡ specs.halted hw.old) × (specs.skippable config.now.linear_bits hw.old ≡ true)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut rflags = 0u64;
+    if hw_vmread(hw, GUEST_RFLAGS, &mut rflags) != 0 {
+        return VMCS_FAILED;
+    }
+    if !bsp && !bit(rflags, 9) && nested(hw) {
+        return exit_init(hw);
+    }
+    let status = skip_instruction(hw, config);
+    if status != 0 {
+        return status;
+    }
+    if hw_vmwrite(hw, GUEST_ACTIVITY, 1) != 0 {
+        return VMCS_FAILED;
+    }
+    0
+}
+
+/// The SIPI after INIT: the host does what the two would have done (`specs.started`), and the
+/// general registers are cleared but for EDX, which holds the processor's signature, CPUID leaf
+/// 1's EAX. It fails only where the processor refuses a VMREAD or VMWRITE, with VMCS_FAILED
+/// (0x106).
+fn exit_sipi(hw: &mut Hw, regs: &mut GuestRegs) -> u64
+    requires { specs.ready ≤ hw.old.mode }
+    ensures done {
+        result ≡ 0
+          → (hw.new ≡ specs.started hw.old) × (regs.new ≡ specs.init_regs regs.old (hw.old.cpuid 1 0 0))
+    }
+    ensures served { result ≡ 0 → specs.Served hw.old hw.new }
+    ensures code { result ≢ 0 → result ≡ 0x106 }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut cr0 = 0u64;
+    if hw_vmread(hw, GUEST_CR0, &mut cr0) != 0 {
+        return VMCS_FAILED;
+    }
+    let mut qualification = 0u64;
+    if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) != 0 {
+        return VMCS_FAILED;
+    }
+    let fixed0 = hw_rdmsr(hw, IA32_VMX_CR0_FIXED0);
+    let cr4 = hw_rdmsr(hw, IA32_VMX_CR4_FIXED0);
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    let fields = start_fields(init_cr0(cr0, fixed0), cr4, qualification % 256);
+    if !write_fields(hw, &fields) {
+        return VMCS_FAILED;
+    }
+    regs.rax = 0;
+    regs.rcx = 0;
+    regs.rdx = id[0] as u64;
+    regs.rbx = 0;
+    regs.rbp = 0;
+    regs.rsi = 0;
+    regs.rdi = 0;
+    regs.r8 = 0;
+    regs.r9 = 0;
+    regs.r10 = 0;
+    regs.r11 = 0;
+    regs.r12 = 0;
+    regs.r13 = 0;
+    regs.r14 = 0;
+    regs.r15 = 0;
+    0
+}
+
+/// Resets the machine, as its own hardware would on the guest's triple fault or INIT: by the
+/// reset control register, whose reset bit has to go from 0 to 1, and failing that by the
+/// keyboard controller.
+fn reset_machine(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_out8(hw, 0xcf9, 0x02);
+    hw_out8(hw, 0xcf9, 0x06);
+    hw_out8(hw, 0x64, 0xfe);
+}
+
+/// Says where the guest was, when it cannot go on.
+fn say_where(hw: &mut Hw)
+    requires { specs.ready ≤ hw.old.mode }
+    ensures { specs.ready ≤ hw.new.mode }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut qualification = 0u64;
+    if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) == 0 {
+        say(hw, b"with the qualification", qualification);
+    }
+    let mut rip = 0u64;
+    if hw_vmread(hw, GUEST_RIP, &mut rip) == 0 {
+        say(hw, b"at the guest's instruction", rip);
+    }
+}
+
+/// Handles one exit, of which `reason` is the basic reason: bits 0 to 15 of the exit reason in the
+/// VMCS. `bsp` says whether this is the bootstrap processor, as IA32_APIC_BASE does. The result is
+/// 0 for the guest to go
+/// on, and otherwise why the machine has to stop. Where the guest goes on, the exit was handled as
+/// its reason's handler says; after any other basic reason the machine stops. Nothing but the VMCS
+/// changes, whether the guest goes on or not. After an MSR access or a load of CR4 the only stop
+/// is VMCS_FAILED (0x106), and a skipped instruction goes on only at an address that the processor
+/// takes. INIT goes on only on a processor other than the bootstrap processor. HLT either parks
+/// the processor until a SIPI or halts it. Beyond what the contract says, INIT and SIPI stop the
+/// processor where `hw_stopping` says that another processor is stopping the machine, and under
+/// another hypervisor a SIPI waits `SIPI_QUIET` first.
+pub fn handle_exit(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, reason: u64, bsp: bool) -> u64
+    requires {
+        (specs.ready ≤ hw.old.mode)
+          × (specs.event_ok hw.old ≡ true)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+          × (reason < 0x10000)
+          × (reason ≡ hw.old.vmcs specs.exit_reason % 0x10000)
+          × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+    }
+    ensures served {
+        result ≡ 0
+          → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures cpuid {
+        result ≡ 0
+          → reason ≡ specs.exit_cpuid
+          → (hw.new ≡ specs.skipped hw.old)
+              × (specs.skippable config.now.linear_bits hw.old ≡ true)
+              × (regs.new ≡ specs.cpuid_regs hw.old config.now regs.old)
+    }
+    ensures xsetbv {
+        result ≡ 0
+          → reason ≡ specs.exit_xsetbv
+          → (hw.new
+                ≡ specs.xsetbv_done hw.old config.now.xcr0_may (specs.xsetbv_index regs.old)
+                    (specs.xsetbv_value regs.old))
+              × (regs.new ≡ specs.xsetbv_regs hw.old config.now regs.old)
+              × (specs.xsetbv_ok hw.old config.now.xcr0_may (specs.xsetbv_index regs.old)
+                    (specs.xsetbv_value regs.old)
+                  ≡ true
+                  → specs.skippable config.now.linear_bits hw.old ≡ true)
+    }
+    ensures invd {
+        result ≡ 0
+          → reason ≡ specs.exit_invd
+          → (hw.new ≡ specs.skipped hw.old)
+              × (specs.skippable config.now.linear_bits hw.old ≡ true)
+              × (regs.new ≡ regs.old)
+    }
+    ensures msr {
+        result ≡ 0
+          → specs.msr_exit reason ≡ true
+          → (hw.new ≡ specs.raised hw.old specs.general_protection true) × (regs.new ≡ regs.old)
+    }
+    ensures vmx {
+        result ≡ 0
+          → specs.vmx_exit reason ≡ true
+          → (hw.new ≡ specs.raised hw.old specs.invalid_opcode false) × (regs.new ≡ regs.old)
+    }
+    ensures cr_access {
+        result ≡ 0
+          → reason ≡ specs.exit_cr_access
+          → (hw.new ≡ specs.raised hw.old specs.general_protection true)
+              × (regs.new ≡ regs.old)
+              × (specs.loads_cr4 hw.old ≡ true)
+    }
+    ensures init {
+        result ≡ 0
+          → reason ≡ specs.exit_init
+          → (specs.test_bit (hw.old.msr specs.msr_apic_base) 8 ≡ false)
+              × (hw.new ≡ specs.waiting hw.old)
+              × (regs.new ≡ regs.old)
+    }
+    ensures sipi {
+        result ≡ 0
+          → reason ≡ specs.exit_sipi
+          → (hw.new ≡ specs.started hw.old) × (regs.new ≡ specs.init_regs regs.old (hw.old.cpuid 1 0 0))
+    }
+    ensures hlt {
+        result ≡ 0
+          → reason ≡ specs.exit_hlt
+          → (specs.parks bsp hw.old ≡ true → hw.new ≡ specs.waiting hw.old)
+              × (specs.parks bsp hw.old ≡ false
+                  → (hw.new ≡ specs.halted hw.old)
+                      × (specs.skippable config.now.linear_bits hw.old ≡ true))
+              × (regs.new ≡ regs.old)
+    }
+    ensures others { result ≡ 0 → specs.goes_on reason ≡ true }
+    ensures msr_stop { specs.msr_exit reason ≡ true → result ≢ 0 → result ≡ 0x106 }
+    ensures cr_stop {
+        reason ≡ specs.exit_cr_access → specs.loads_cr4 hw.old ≡ true → result ≢ 0 → result ≡ 0x106
+    }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    if reason == EXIT_CPUID {
+        exit_cpuid(hw, regs, config)
+    } else if reason == EXIT_XSETBV {
+        exit_xsetbv(hw, regs, config)
+    } else if reason == EXIT_INVD {
+        // The caches are the guest's to drop, and nothing is lost by keeping them.
+        skip_instruction(hw, config)
+    } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR {
+        // An MSR outside the two ranges that every processor has comes here, and a write to
+        // one of those that the bitmap keeps from the guest (`specs.bitmap_entry`).
+        raise(hw, GENERAL_PROTECTION, true)
+    } else if (reason >= EXIT_VMCALL && reason <= EXIT_VMXON)
+        || reason == EXIT_GETSEC
+        || reason == EXIT_INVEPT
+        || reason == EXIT_INVVPID
+        || reason == EXIT_VMFUNC
+    {
+        // The guest has no VMX and no SMX.
+        raise(hw, INVALID_OPCODE, false)
+    } else if reason == EXIT_CR_ACCESS {
+        exit_cr_access(hw)
+    } else if reason == EXIT_INIT {
+        // INIT comes from the guest, to start a processor again, or from a processor that is
+        // stopping the machine (`stop_machine` in hv.S). INIT to the bootstrap processor would
+        // have it run the firmware from its start, under the hypervisor that the firmware
+        // starts: the machine is reset instead.
+        if hw_stopping(hw) != 0 {
+            MACHINE_STOPPING
+        } else if bsp {
+            say(hw, b"the guest reset the bootstrap processor, exit", reason);
+            reset_machine(hw);
+            GUEST_RESET
+        } else {
+            exit_init(hw)
+        }
+    } else if reason == EXIT_SIPI {
+        // Under another hypervisor a processor that parks (`exit_hlt`) waits for a SIPI again
+        // with no INIT, so the second SIPI of the start that this one began would start it
+        // twice: EDK2 sends that SIPI 200 µs after the first, but under load it has come 20 ms
+        // late. KVM drops a SIPI that comes while the processor is in the hypervisor, so the
+        // processor waits here first.
+        if nested(hw) {
+            hw_wait(hw, SIPI_QUIET);
+        }
+        // A processor that waits for a SIPI takes no INIT exit, so the INIT with which another
+        // processor stops the machine can pass it by. A SIPI that comes later stops it.
+        if hw_stopping(hw) != 0 {
+            MACHINE_STOPPING
+        } else {
+            exit_sipi(hw, regs)
+        }
+    } else if reason == EXIT_HLT {
+        exit_hlt(hw, config, bsp)
+    } else if reason == EXIT_TRIPLE_FAULT {
+        say(hw, b"the guest reset the processor, exit", reason);
+        reset_machine(hw);
+        GUEST_RESET
+    } else if reason == EXIT_EPT_VIOLATION || reason == EXIT_EPT_MISCONFIGURED {
+        let mut address = 0u64;
+        if hw_vmread(hw, GUEST_PHYSICAL_ADDRESS, &mut address) == 0 {
+            say(hw, b"the guest reached for memory that it does not have, at", address);
+        }
+        let mut rip = 0u64;
+        if hw_vmread(hw, GUEST_RIP, &mut rip) == 0 {
+            say(hw, b"from its instruction at", rip);
+        }
+        GUEST_TOUCHED_HOST
+    } else {
+        say(hw, b"an exit that ratvisor does not handle:", reason);
+        say_where(hw);
+        UNEXPECTED_EXIT
+    }
+}

@@ -1,0 +1,1078 @@
+#!/usr/bin/env bash
+# Negative controls, all at once: runs each mutant of the list at the end of this file through
+# tools/mutate.sh. A mutant is a small, realistic bug in one crate's code: a check removed or
+# weakened, a wrong constant, bit, bound or field, a branch inverted, an error path that goes on,
+# a missing step. The proof of its crate should refuse it; one that survives marks a place that
+# nothing proved depends on.
+#
+# usage: mutants.sh [--check] [NAME...]      (default: every mutant of the list)
+#
+# Prints one line per mutant, then how many were killed, how many survived as the list expects
+# (by the kind of reason), how many survived that the list expects to be killed, how many were
+# killed that the list expects to survive, and how many could not be tried, each with its names.
+# --check proves nothing: it reads the list back, shows each mutant as read, and checks that its
+# OLD occurs exactly once in its crate's src/lib.rt.
+#
+# Each trial proves only the mutant's own crate, against the proved crates below it, so run
+# tools/prove.sh first; a change that only a crate above would catch survives here. The copy and
+# the log of a mutant stay in build/mutants/NAME and build/mutants/NAME.log.
+#
+# Exit status: 0 if every mutant was killed or survived as the list expects; 1 if the list is
+# wrong about a mutant: one survived that the list expects to be killed, or one marked "~" was
+# killed (a line at the end says so); 2 if the list cannot be read or a mutant could not be tried
+# (its OLD is not there exactly once, it does not compile, or its trial failed with neither an
+# open goal nor a failed proof).
+#
+# The list: one mutant per line, as
+#
+#     CRATE ¦ NAME ¦ OLD ¦ NEW
+#
+# with " ¦ " between the fields (a space, the broken bar U+00A6, a space), which no source holds.
+# OLD and NEW are taken exactly as written, blanks included, but for ⏎ (U+23CE), which stands for
+# a line break. NEW may be empty: the line then ends in " ¦", with or without the blank after it.
+# Each mutant has a comment right above it, of one or more lines that start with "#", which says
+# what bug it stands for. Other lines that start with "#", and blank lines, are skipped.
+#
+# A line that starts with "~" is a mutant that is expected to survive. The first line of its
+# comment starts with the kind of reason why, which is one of three:
+#
+#   "Equivalent" or "Stricter": the mutant does what the code does, or refuses where the code
+#       refuses and more, where the contract only says what holds when the code says yes;
+#   "A no-op control": not a bug but a change of a doc comment, one in each crate, which shows
+#       that the crate's trial can pass at all;
+#   "Outside the proofs": a bug in what the contracts do not claim. They prove partial
+#       correctness only, so not that a loop ends (termination); the primitives let every VMX
+#       instruction be refused, so no contract can demand that the guest is entered or goes on,
+#       and any exit may stop the machine (the hardware's success); devices, such as the serial
+#       port and the reset, are not part of the machine's state (devices); and a refusal code that
+#       a contract states one way only.
+#
+# Any other mutant is expected to be killed, and its comment may not start with one of those.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+self=$(readlink -f "$0")
+source "$here/prove/env.sh"
+export THREADS
+SEP=' ¦ '
+NL='⏎'
+known=(rv_hw rv_serial rv_tables rv_setup rv_exit ratvisor)
+mutants=$ROOT/build/mutants
+declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
+  [outside]='outside the proofs')
+
+# parse LINE: splits a line of the list into crate, name, old, new and expect; or says why not in
+# why, and fails.
+parse() {
+  local line=$1 rest
+  local -a field=()
+  # An empty NEW leaves the line ending in " ¦ ", whose last blank an editor may drop.
+  [[ $line == *' ¦' ]] && line+=' '
+  rest=$line
+  while [[ $rest == *"$SEP"* ]]; do
+    field+=("${rest%%"$SEP"*}")
+    rest=${rest#*"$SEP"}
+  done
+  field+=("$rest")
+  [ ${#field[@]} = 4 ] || { why="${#field[@]} fields, not 4"; return 1; }
+  [ "${field[0]}$SEP${field[1]}$SEP${field[2]}$SEP${field[3]}" = "$line" ] \
+    || { why="its fields do not give it back"; return 1; }
+  crate=${field[0]} expect=killed
+  if [[ $crate == '~'* ]]; then crate=${crate#'~'} expect=survives; fi
+  [[ " ${known[*]} " == *" $crate "* ]] || { why="no crate '$crate'"; return 1; }
+  name=${field[1]}
+  [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { why="the name '$name' is not made of a-z, 0-9 and -"; return 1; }
+  old=${field[2]//"$NL"/$'\n'}
+  new=${field[3]//"$NL"/$'\n'}
+  [ -n "$old" ] || { why="OLD is empty"; return 1; }
+  [ "$old" != "$new" ] || { why="NEW is OLD"; return 1; }
+}
+
+# kind_of LINE: the kind of reason to survive that the first line of a mutant's comment gives, in
+# kind (a key of KIND_TEXT); fails if it gives none.
+kind_of() {
+  case $1 in
+    '# Equivalent'*|'# Stricter'*) kind=equivalent ;;
+    '# A no-op control'*) kind=control ;;
+    '# Outside the proofs'*) kind=outside ;;
+    *) return 1 ;;
+  esac
+}
+
+# occurrences FILE TEXT: how many times TEXT occurs in FILE, counted as mutate.sh counts.
+occurrences() {
+  python3 -c 'import sys; print(open(sys.argv[1]).read().count(sys.argv[2]))' "$1" "$2"
+}
+
+# shown TEXT: TEXT between ‹ and ›, with its line breaks as ⏎.
+shown() { printf '‹%s›' "${1//$'\n'/$NL}"; }
+
+# errors LOG: each error of a trial's log, as its message, a tab, and where it points (if it does).
+errors() {
+  awk '/^(error|warning): / { if (m != "") print m "\t"; m = ""; if (/^error: /) m = substr($0, 8); next }
+       m != "" && /^ *--> / { sub(/^ *--> /, ""); print m "\t" $0; m = "" }
+       END { if (m != "") print m "\t" }' "$1"
+}
+
+# try INDEX: tries one mutant, and sets verdict (killed, survived or error) and text.
+try() {
+  local i=$1 crate=${C[$1]} name=${N[$1]} count out l goals= msg at first= broken=
+  local -a open=() proofs=()
+  count=$(occurrences "$ROOT/crates/$crate/src/lib.rt" "${O[$i]}")
+  if [ "$count" != 1 ]; then
+    verdict=error text="OLD occurs $count times in crates/$crate/src/lib.rt, not once"
+    return
+  fi
+  rm -rf "${mutants:?}/out-$name"
+  out=$(bash "$here/mutate.sh" "$crate" "$name" "${O[$i]}" "${W[$i]}" 2>&1)
+  rm -rf "${mutants:?}/out-$name"          # the trial's cache; the copy and the log stay
+  verdict=error text="mutate.sh said: $(tail -n 1 <<< "$out")"
+  while IFS= read -r l; do
+    case $l in
+      "$name: SURVIVED") verdict=survived text=SURVIVED ;;
+      "$name: killed ("*) verdict=killed goals=${l#"$name: killed ("} goals=${goals%% *} ;;
+    esac
+  done <<< "$out"
+  [ "$verdict" = killed ] || return 0
+  # What failed, by the log. A goal that a function's tactic leaves open, or a written proof (in
+  # proofs/ or specs/) that no longer goes through, kills the mutant. Any other error in the code
+  # says that the mutant does not compile, and could not be tried.
+  while IFS=$'\t' read -r msg at; do
+    at=${at#*/build/mutants/"$name"/}
+    case $at:$msg in
+      proofs/*|specs/*) proofs+=("$at") first=${first:-$msg} ;;
+      src/*:'`'*'` has goals that its tactic'*) msg=${msg#'`'} open+=("${msg%%'`'*}") ;;
+      src/*:'computed as'*) proofs+=("$at") first=${first:-$msg} ;;
+      src/*) broken=${broken:-"does not compile, at $at: ${msg:0:80}"} ;;
+      *) broken=${broken:-"the trial failed: ${msg:0:80}"} ;;
+    esac
+  done < <(errors "$mutants/$name.log")
+  if [ -n "$broken" ]; then
+    verdict=error text=$broken
+  elif [ ${#open[@]} != 0 ] && [ ${#proofs[@]} != 0 ]; then
+    text="killed ($goals goals open: $(printf '%s\n' "${open[@]}" | sort -u | paste -sd ' ');"
+    text+=" and the proof at ${proofs[*]} fails)"
+  elif [ ${#open[@]} != 0 ]; then
+    text="killed ($goals goals open: $(printf '%s\n' "${open[@]}" | sort -u | paste -sd ' '))"
+  elif [ ${#proofs[@]} != 0 ]; then
+    text="killed (no goal open; the proof at ${proofs[*]} fails: ${first:0:70})"
+  else
+    verdict=error text="the trial failed, and its log names no error: $mutants/$name.log"
+  fi
+}
+
+# row INDEX TEXT: a mutant's crate, name and TEXT, in the columns of the summary's lists.
+row() { printf '%-9s  %-36s  %s' "${C[$1]}" "${N[$1]}" "$2"; }
+
+main() {
+  local check= arg line n=0 first bad=0 i k total why crate name old new expect start block kind
+  local -a names=() order=() C=() N=() O=() W=() E=() K=() L=()
+  local -A seen=() index=()
+  for arg in "$@"; do
+    case $arg in
+      --check) check=1 ;;
+      -*) echo "usage: mutants.sh [--check] [NAME...]" >&2; exit 2 ;;
+      *) names+=("$arg") ;;
+    esac
+  done
+
+  # Read the whole list first: a line that does not read back stops everything. block is the
+  # first line of the comment right above the line read, if there is one.
+  first=$(grep -n -m1 "^  cat <<'MUTANTS'\$" "$self" | cut -d: -f1)
+  block=
+  while IFS= read -r line; do
+    n=$((n + 1))
+    case $line in
+      '') block=; continue ;;
+      '#'*) [ -n "$block" ] || block=$line; continue ;;
+    esac
+    if ! parse "$line"; then
+      echo "mutants.sh: line $((first + n)): $why: $line" >&2; bad=1 block=; continue
+    fi
+    kind=
+    if [ -z "$block" ]; then
+      echo "mutants.sh: line $((first + n)): $name has no comment right above it" >&2; bad=1
+    elif [ "$expect" = survives ] && ! kind_of "$block"; then
+      echo "mutants.sh: line $((first + n)): $name is marked ~, but its comment does not start" \
+        "with \"Equivalent\", \"Stricter\", \"A no-op control\" or \"Outside the proofs\"" >&2; bad=1
+    elif [ "$expect" = killed ] && kind_of "$block"; then
+      echo "mutants.sh: line $((first + n)): $name is not marked ~, but its comment gives a reason" \
+        "to survive" >&2; bad=1 kind=
+    fi
+    block=
+    if [ -n "${seen[$name]:-}" ]; then
+      echo "mutants.sh: line $((first + n)): $name is there twice" >&2; bad=1; continue
+    fi
+    seen[$name]=1 index[$name]=${#N[@]}
+    C+=("$crate") N+=("$name") O+=("$old") W+=("$new") E+=("$expect") K+=("$kind")
+    L+=($((first + n)))
+  done < <(list)
+  [ $bad = 0 ] || exit 2
+  if [ ${#names[@]} = 0 ]; then
+    order=("${!N[@]}")
+  else
+    for name in "${names[@]}"; do
+      [ -n "${index[$name]:-}" ] || { echo "mutants.sh: no mutant $name" >&2; exit 2; }
+      order+=("${index[$name]}")
+    done
+  fi
+  total=${#order[@]}
+  local -A bykind=([equivalent]=0 [control]=0 [outside]=0)
+
+  if [ -n "$check" ]; then
+    local tokill=0 tosurvive=0
+    for i in "${order[@]}"; do
+      if [ "${E[$i]}" = killed ]; then
+        tokill=$((tokill + 1))
+        printf 'line %d: %s %s, expected to be killed\n' "${L[$i]}" "${C[$i]}" "${N[$i]}"
+      else
+        tosurvive=$((tosurvive + 1)) bykind[${K[$i]}]=$((bykind[${K[$i]}] + 1))
+        printf 'line %d: %s %s, expected to survive (%s)\n' "${L[$i]}" "${C[$i]}" "${N[$i]}" \
+          "${KIND_TEXT[${K[$i]}]}"
+      fi
+      printf '    old %s\n    new %s\n' "$(shown "${O[$i]}")" "$(shown "${W[$i]}")"
+      n=$(occurrences "$ROOT/crates/${C[$i]}/src/lib.rt" "${O[$i]}")
+      if [ "$n" != 1 ]; then
+        printf '    OLD occurs %s times in crates/%s/src/lib.rt, not once\n' "$n" "${C[$i]}"; bad=1
+      fi
+    done
+    echo "mutants.sh: $total mutants read back: $tokill expected to be killed, $tosurvive to survive" \
+      "(${bykind[equivalent]} equivalent or stricter, ${bykind[control]} no-op controls," \
+      "${bykind[outside]} outside the proofs)"
+    if [ $bad = 0 ]; then
+      echo "mutants.sh: each OLD found once"
+    else
+      echo "mutants.sh: some OLD is not found exactly once"
+    fi
+    exit $((bad * 2))
+  fi
+
+  for crate in "${known[@]}"; do
+    [ -s "${RV_OUT:-$ROOT/build/proved}/$crate.typing" ] \
+      || { echo "mutants.sh: $crate is not proved: run tools/prove.sh first" >&2; exit 2; }
+  done
+  local killed=0 wrongly=0 expected=0 unexpected=0 errors=0
+  local -a kept=() lost=() wrong=() failed=()
+  start=$SECONDS
+  k=0
+  for i in "${order[@]}"; do
+    k=$((k + 1))
+    try "$i"
+    case $verdict in
+      killed)
+        if [ "${E[$i]}" = killed ]; then
+          killed=$((killed + 1))
+        else
+          wrongly=$((wrongly + 1)) text+=", though the list expects it to survive"
+          wrong+=("$(row "$i" "$text")")
+        fi ;;
+      survived)
+        if [ "${E[$i]}" = survives ]; then
+          expected=$((expected + 1)) text="survived, as expected"
+          bykind[${K[$i]}]=$((bykind[${K[$i]}] + 1))
+          kept+=("$(row "$i" "$text (${KIND_TEXT[${K[$i]}]})")")
+        else
+          unexpected=$((unexpected + 1))
+          lost+=("$(row "$i" "$text")")
+        fi ;;
+      error)
+        errors=$((errors + 1)) text="ERROR: $text"
+        failed+=("$(row "$i" "$text")") ;;
+    esac
+    printf '%3d/%d  %-9s  %-36s  %s\n' "$k" "$total" "${C[$i]}" "${N[$i]}" "$text"
+  done
+
+  echo "mutants.sh: $((killed + wrongly)) of $total killed, $((expected + unexpected)) survived" \
+    "($expected as expected), $errors could not be tried, in $((SECONDS - start)) s"
+  printf '  %-47s %4d\n' 'killed, as the list expects' "$killed"
+  printf '  %-47s %4d\n' 'killed, though the list expects it to survive' "$wrongly"
+  printf '  %-47s %4d  (%d equivalent or stricter, %d no-op controls, %d outside the proofs)\n' \
+    'survived, as the list expects' "$expected" "${bykind[equivalent]}" "${bykind[control]}" \
+    "${bykind[outside]}"
+  printf '  %-47s %4d\n' 'survived, though the list expects it killed' "$unexpected"
+  printf '  %-47s %4d\n' 'could not be tried' "$errors"
+  if [ ${#kept[@]} != 0 ]; then
+    echo "survived, as the list expects:"
+    printf '  %s\n' "${kept[@]}"
+  fi
+  if [ ${#lost[@]} != 0 ]; then
+    echo "survived, though the list expects it to be killed:"
+    printf '  %s\n' "${lost[@]}"
+  fi
+  if [ ${#wrong[@]} != 0 ]; then
+    echo "killed, though the list expects it to survive:"
+    printf '  %s\n' "${wrong[@]}"
+  fi
+  if [ ${#failed[@]} != 0 ]; then
+    echo "could not be tried:"
+    printf '  %s\n' "${failed[@]}"
+  fi
+  if [ $wrongly != 0 ]; then
+    echo "mutants.sh: the list is wrong about $wrongly mutant(s) marked ~: they were killed"
+  fi
+  if [ $unexpected != 0 ]; then
+    echo "mutants.sh: $unexpected mutant(s) survived that the list expects to be killed"
+  fi
+  if [ $errors != 0 ]; then exit 2; fi
+  if [ $unexpected != 0 ] || [ $wrongly != 0 ]; then exit 1; fi
+  exit 0
+}
+
+# The mutants, by crate, each under a comment that says what goes wrong.
+list() {
+  cat <<'MUTANTS'
+# ---- rv_hw: the helpers that the checks are made of
+
+# A no-op control, so it survives: a doc comment of rv_hw changes, which shows that its trial can
+# pass.
+~rv_hw ¦ x-baseline-hw ¦ /// Whether bit `index` of `value` is on. ¦ /// Whether bit `index` of `value` is set.
+# bit tests the bit above the one that it is asked for.
+rv_hw ¦ hw-bit-off-by-one ¦ (value >> index) % 2 == 1 ¦ (value >> index) / 2 % 2 == 1
+# within does not complement the mask: 1 is taken to be within 0.
+rv_hw ¦ hw-within-mask-not-complemented ¦ value & !mask == 0 ¦ value & mask == 0
+# admits swaps the halves of a capability: the bits that must be on and those that may be.
+rv_hw ¦ hw-admits-halves-swapped ¦ within(capability % 0x1_0000_0000, value) && within(value, capability / 0x1_0000_0000) ¦ within(capability / 0x1_0000_0000, value) && within(value, capability % 0x1_0000_0000)
+# admits forgets the bits that must be on.
+rv_hw ¦ hw-admits-must-be-one-unchecked ¦ within(capability % 0x1_0000_0000, value) && ¦
+
+# ---- rv_serial: what it may touch (its contracts say nothing of the bytes that it sends)
+
+# A no-op control, so it survives: a doc comment of rv_serial changes, which shows that its trial
+# can pass.
+~rv_serial ¦ x-baseline-serial ¦ /// Sends the bytes of a text. ¦ /// Sends each byte of a text.
+# The second serial port, whose registers the hypervisor may not use.
+rv_serial ¦ serial-com2 ¦ const COM1: u16 = 0x3f8; ¦ const COM1: u16 = 0x2f8;
+# A digit is not cut to four bits, so the table of digits is read past its end.
+rv_serial ¦ serial-hex-digit-unmasked ¦ digits[((value >> shift) % 16) as usize] ¦ digits[(value >> shift) as usize]
+# The text is read one byte past its end.
+rv_serial ¦ serial-text-past-end ¦ while i < text.len() { ¦ while i <= text.len() {
+# Outside the proofs (termination), so it survives: the wait for the transmitter never counts, so
+# a port that never gets ready hangs the hypervisor. Only partial correctness is proved: no crate
+# is #[total], so no contract says that a function returns.
+~rv_serial ¦ serial-wait-forever ¦ tries += 1; ¦
+# Equivalent, so it survives: shift goes down from 64 by fours, so it is above 0 exactly when it
+# is 4 or more.
+~rv_serial ¦ serial-hex-loop-at-least-4 ¦ while shift > 0 { ¦ while shift >= 4 {
+# Outside the proofs (devices), so it survives: the last digit of a number is never sent. The
+# serial port is a device, outside the machine's state, so no contract says what bytes it gets.
+~rv_serial ¦ x-serial-hex-15-digits ¦ while shift > 0 { ¦ while shift > 4 {
+
+# ---- rv_tables: the layout
+
+# A no-op control, so it survives: a doc comment of rv_tables changes, which shows that its trial
+# can pass.
+~rv_tables ¦ x-baseline-tables ¦ /// Where a page of the hypervisor's is in memory. ¦ /// Where a page of the hypervisor's lies in memory.
+# The hypervisor need not start on a 2 MiB boundary: the 2 MiB page below it, which the guest
+# keeps, maps its first bytes.
+rv_tables ¦ tables-fits-base-unaligned ¦ layout.base % 0x20_0000 == 0⏎        && layout.size ¦ layout.size
+# Its size need not be whole 2 MiB pages: the EPT hides only whole ones, so the guest keeps the
+# page that holds its last bytes.
+rv_tables ¦ x-tables-fits-size-unaligned ¦         && layout.size % 0x20_0000 == 0⏎ ¦
+# Equivalent, so it survives: the hypervisor need not have 2 MiB, but the other checks imply it:
+# its six pages lie above its base and below its end, and its size is a multiple of 2 MiB.
+~rv_tables ¦ x-tables-fits-size-check-dropped ¦         && layout.size >= 0x20_0000⏎ ¦
+# Its pages, and with them the EPT, may lie below the hypervisor, in the guest's memory.
+rv_tables ¦ tables-fits-pages-below-base ¦ && layout.base <= layout.pages ¦
+# Its pages need not be on a page boundary.
+rv_tables ¦ x-tables-fits-pages-unaligned ¦         && layout.pages % 4096 == 0⏎ ¦
+# The hypervisor may cross a 1 GiB boundary, and its part in the next gigabyte keeps the 1 GiB
+# page that maps it to the guest.
+rv_tables ¦ tables-fits-no-gigabyte-window ¦ && layout.base / 0x20_0000 % 512 + layout.size / 0x20_0000 <= 512 ¦
+# Room for five of the six pages: the last EPT table may lie outside the hypervisor's memory.
+rv_tables ¦ tables-fits-five-pages ¦ layout.pages + 4096 * 6 ¦ layout.pages + 4096 * 5
+# Room for one gate of the host's interrupt table, not for 256.
+rv_tables ¦ tables-fits-idt-one-gate ¦ layout.idt + 4096 <= ¦ layout.idt + 16 <=
+# The host's PML4 need not be on a page boundary.
+rv_tables ¦ tables-fits-pml4-unaligned ¦ && layout.pml4 % 4096 == 0 ¦
+# The host's PML4 may lie below the hypervisor, in memory that the guest keeps.
+rv_tables ¦ x-tables-fits-pml4-below-base ¦         && layout.base <= layout.pml4⏎ ¦
+# The host's interrupt table may lie below the hypervisor, in memory that the guest keeps.
+rv_tables ¦ x-tables-fits-idt-below-base ¦         && layout.base <= layout.idt⏎ ¦
+# The host's task segment may lie below the hypervisor, in memory that the guest keeps.
+rv_tables ¦ x-tables-fits-tss-below-base ¦         && layout.base <= layout.tss⏎ ¦
+# The hypervisor must be at least 4 MiB, so a 2 MiB one that fits is refused (killed by
+# layout_fits's `complete`: it says yes to every layout that fits).
+rv_tables ¦ tables-fits-size-4m ¦ && layout.size >= 0x20_0000 ¦ && layout.size >= 0x40_0000
+
+# ---- rv_tables: the MSR bitmap
+
+# The guest's writes to IA32_APIC_BASE stay with it: it could move the local APIC over the
+# hypervisor's memory.
+rv_tables ¦ tables-bitmap-no-apic-base ¦ page[256] = 1 << 27; ¦
+# The guest's writes to IA32_MISC_ENABLE stay with it: it could turn no-execute off (XD disable,
+# bit 34), which the host's EFER needs at each exit.
+rv_tables ¦ tables-bitmap-no-misc-enable ¦ page[262] = 1 << 32; ¦
+# The bit of IA32_MISC_ENABLE in the bitmap of reads, so the guest's writes to it stay with it.
+rv_tables ¦ tables-bitmap-misc-enable-read-half ¦ page[262] = 1 << 32; ¦ page[6] = 1 << 32;
+# The bit of MSR 0x1a1 in place of IA32_MISC_ENABLE's (0x1a0), whose writes stay with the guest.
+rv_tables ¦ tables-bitmap-misc-enable-next-msr ¦ page[262] = 1 << 32; ¦ page[262] = 1 << 33;
+# The other half of the word: MSRs 0x540 to 0x55f in place of processor trace's 0x560 to 0x57f.
+rv_tables ¦ tables-bitmap-pt-wrong-half ¦ page[277] = 0xffff_ffff_0000_0000; ¦ page[277] = 0x0000_0000_ffff_ffff;
+# IA32_DS_AREA in the bitmap of reads, so the guest's writes to it stay with the guest.
+rv_tables ¦ tables-bitmap-ds-area-read-half ¦ page[280] = 1; ¦ page[24] = 1;
+# Only the first of the two MSRs of hardware feedback.
+rv_tables ¦ tables-bitmap-feedback-one ¦ page[351] = 3 << 16; ¦ page[351] = 1 << 16;
+# The bit of IA32_PEBS_ENABLE in the word before its own, where it stands for MSR 0x3b1.
+rv_tables ¦ tables-bitmap-pebs-wrong-word ¦ page[271] = 1 << 49; ¦ page[270] = 1 << 49;
+
+# ---- rv_tables: the EPT and the regions
+
+# The hypervisor's own gigabyte keeps its 1 GiB page: the guest reaches all of its memory.
+rv_tables ¦ tables-ept-own-gigabyte-mapped ¦ table[(layout.base >> 30) as usize] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE; ¦
+# The first 2 MiB of the hypervisor are mapped to the guest.
+rv_tables ¦ tables-ept-first-2m-mapped ¦ if i < first || i >= end { ¦ if i <= first || i >= end {
+# Only half of the hypervisor is left out of the EPT.
+rv_tables ¦ tables-ept-half-hidden ¦ let end = first + (layout.size >> 21); ¦ let end = first + (layout.size >> 22);
+# The guest's memory is uncached (memory type 0, not write-back).
+rv_tables ¦ tables-ept-uncached ¦ const EPT_PAGE: u64 = 0xb7; ¦ const EPT_PAGE: u64 = 0x87;
+# Twice as many gigabytes are mapped as the processor can address.
+rv_tables ¦ tables-ept-beyond-physical ¦ 1 << (physical_bits - 30) ¦ 1 << (physical_bits - 29)
+# With 38 physical bits all 512 gigabytes are mapped, twice as many as the processor can address.
+rv_tables ¦ x-tables-ept-cap-38 ¦ if physical_bits >= 39 { 512 } ¦ if physical_bits >= 38 { 512 }
+# The table of the hypervisor's gigabyte maps the first gigabyte in its place.
+rv_tables ¦ x-tables-ept-megabytes-low-gigabyte ¦ let gigabyte = (layout.base >> 30) << 30; ¦ let gigabyte: u64 = 0;
+# The top table points to the table of 2 MiB pages, not to that of gigabytes.
+rv_tables ¦ tables-ept-root-to-megabytes ¦ table[0] = page_address(layout, PAGE_EPT_GIGABYTES) + EPT_TABLE; ¦ table[0] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
+# The table of 2 MiB pages is never stored.
+rv_tables ¦ tables-store-no-megabytes ¦ hw_store_page(hw, PAGE_EPT_MEGABYTES, &megabytes); ¦
+# The VMCS region is never stored, so it lacks the revision.
+rv_tables ¦ tables-regions-no-vmcs ¦ hw_store_page(hw, PAGE_VMCS, &page); ¦
+# The regions carry the shadow-VMCS indicator (bit 31) beside the revision.
+rv_tables ¦ tables-region-shadow-indicator ¦ page[0] = revision; ¦ page[0] = revision | 0x8000_0000;
+
+# ---- rv_setup: VMX is there, and the firmware has left it on
+
+# A no-op control, so it survives: a doc comment of rv_setup changes, which shows that its trial
+# can pass.
+~rv_setup ¦ x-baseline-setup ¦ /// A memory type that a PAT entry may name. ¦ /// A memory type that a PAT entry may hold.
+# The CPUID bit of SMX in place of that of VMX.
+rv_setup ¦ setup-vmx-cpuid-bit ¦ if !bit(id[2] as u64, 5) { ¦ if !bit(id[2] as u64, 6) {
+# CPUID is not asked whether the processor has VMX: IA32_FEATURE_CONTROL gets VMX outside SMX
+# (bit 2) on a processor without it, and WRMSR raises #GP.
+rv_setup ¦ setup-vmx-cpuid-unchecked ¦     if !bit(id[2] as u64, 5) {⏎        return NO_VMX;⏎    }⏎ ¦
+# IA32_FEATURE_CONTROL is written before CPUID is asked whether the processor has VMX: on one
+# without, WRMSR raises #GP.
+rv_setup ¦ setup-feature-written-before-cpuid ¦     if !bit(id[2] as u64, 5) {⏎        return NO_VMX;⏎    }⏎    let found = hw_rdmsr(hw, MSR_FEATURE_CONTROL);⏎    if !bit(found, 0) {⏎        hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5);⏎    }⏎ ¦     let found = hw_rdmsr(hw, MSR_FEATURE_CONTROL);⏎    if !bit(found, 0) {⏎        hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5);⏎    }⏎    if !bit(id[2] as u64, 5) {⏎        return NO_VMX;⏎    }⏎
+# A firmware that has locked VMX off outside SMX is taken: VMXON would fault.
+rv_setup ¦ setup-vmx-outside-smx-unchecked ¦ if !bit(feature, 0) || !bit(feature, 2) { ¦ if !bit(feature, 0) {
+# IA32_FEATURE_CONTROL is locked without VMX outside SMX, which leaves VMX off until the next reset.
+rv_setup ¦ setup-feature-locked-without-vmx ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5); ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 1);
+# IA32_FEATURE_CONTROL gets VMX outside SMX but not its lock, without which VMXON faults.
+rv_setup ¦ setup-feature-allowed-not-locked ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5); ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 4);
+# IA32_FEATURE_CONTROL also gets VMX inside SMX (bit 1), which a processor without SMX does not
+# have: WRMSR raises #GP.
+rv_setup ¦ setup-feature-smx-too ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5); ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 7);
+# The firmware's other bits of IA32_FEATURE_CONTROL are dropped as it is locked, and stay off
+# until the next reset.
+rv_setup ¦ setup-feature-firmware-bits-dropped ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5); ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, 5);
+# IA32_FEATURE_CONTROL is never written: where the firmware left it unlocked, ratvisor never
+# starts.
+rv_setup ¦ setup-feature-never-written ¦ hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5); ¦
+# IA32_FEATURE_CONTROL is written exactly when it is locked, when WRMSR raises #GP, and never
+# when it is not.
+rv_setup ¦ setup-feature-written-when-locked ¦ if !bit(found, 0) { ¦ if bit(found, 0) {
+# IA32_FEATURE_CONTROL is written whether it is locked or not: once it is, WRMSR raises #GP, and
+# firmware normally locks it.
+rv_setup ¦ x-setup-feature-write-when-locked ¦     if !bit(found, 0) {⏎        hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5);⏎    } ¦     hw_wrmsr(hw, MSR_FEATURE_CONTROL, found | 5);
+# Bit 54 of IA32_VMX_BASIC in place of bit 55, which says that the TRUE capabilities are there.
+rv_setup ¦ setup-true-controls-bit ¦ if !bit(hw_rdmsr(hw, MSR_VMX_BASIC), 55) { ¦ if !bit(hw_rdmsr(hw, MSR_VMX_BASIC), 54) {
+# probe calls vmx_there but does not look at its answer.
+rv_setup ¦ setup-probe-vmx-unchecked ¦ let status = vmx_there(hw);⏎    if status != 0 {⏎        return status;⏎    } ¦ vmx_there(hw);
+# probe calls fixed_controls_fit but does not look at its answer.
+rv_setup ¦ x-setup-probe-fixed-unchecked ¦     let status = fixed_controls_fit(hw);⏎    if status != 0 {⏎        return status;⏎    } ¦     fixed_controls_fit(hw);
+
+# ---- rv_setup: the controls that are the same on every processor
+
+# The pin-based controls are not checked against what the processor allows.
+rv_setup ¦ x-setup-pin-unchecked ¦ if !admits(hw_rdmsr(hw, MSR_VMX_TRUE_PIN), PIN_VALUE) { ¦ if false && !admits(hw_rdmsr(hw, MSR_VMX_TRUE_PIN), PIN_VALUE) {
+# The entry controls are checked only as they are with the guest in long mode: an exit that
+# records 32-bit mode leaves controls that the processor may refuse.
+rv_setup ¦ setup-entry-32-unchecked ¦ if !admits(entry, ENTRY_VALUE) || !admits(entry, ENTRY_VALUE_32) { ¦ if !admits(entry, ENTRY_VALUE) {
+# The exit controls are checked against the capability of the entry controls.
+rv_setup ¦ setup-exit-controls-wrong-msr ¦ admits(hw_rdmsr(hw, MSR_VMX_TRUE_EXIT), EXIT_VALUE) ¦ admits(hw_rdmsr(hw, MSR_VMX_TRUE_ENTRY), EXIT_VALUE)
+# No MSR bitmap (bit 28): every RDMSR and WRMSR of the guest comes to the host.
+rv_setup ¦ setup-primary-no-msr-bitmap ¦ const PRIMARY_VALUE: u64 = 0x9400_61f2; ¦ const PRIMARY_VALUE: u64 = 0x8400_61f2;
+
+# ---- rv_setup: the controls that ratvisor chooses
+
+# The revision of the regions is not checked against IA32_VMX_BASIC.
+rv_setup ¦ setup-revision-unchecked ¦ if config.revision != hw_rdmsr(hw, MSR_VMX_BASIC) % 0x8000_0000 {⏎        return BAD_REVISION;⏎    } ¦
+# The revision is compared with 32 bits of IA32_VMX_BASIC, not with 31.
+rv_setup ¦ setup-revision-32-bits ¦ if config.revision != hw_rdmsr(hw, MSR_VMX_BASIC) % 0x8000_0000 { ¦ if config.revision != hw_rdmsr(hw, MSR_VMX_BASIC) % 0x1_0000_0000 {
+# The secondary controls are not checked against what the processor allows.
+rv_setup ¦ setup-secondary-capability-unchecked ¦ !admits(hw_rdmsr(hw, MSR_VMX_SECONDARY), config.secondary)⏎        || !within(SECONDARY_NEEDED ¦ !within(SECONDARY_NEEDED
+# EPT and the unrestricted guest may be off: without EPT the guest reaches all of memory.
+rv_setup ¦ setup-secondary-needed-unchecked ¦ || !within(SECONDARY_NEEDED, config.secondary) ¦
+# Secondary controls other than those that ratvisor wants may be on.
+rv_setup ¦ setup-secondary-liked-unchecked ¦ || !within(config.secondary, SECONDARY_NEEDED + SECONDARY_LIKED) ¦
+# EPT whose tables need not be write-back memory (bit 14), as the EPT pointer says they are.
+rv_setup ¦ setup-ept-wb-unchecked ¦ || !bit(ept, 14) ¦
+# EPT without pages of 1 GiB (bit 17), which the table of gigabytes is made of.
+rv_setup ¦ setup-ept-1g-unchecked ¦ || !bit(ept, 17) ¦
+# No INVEPT of every context (bit 26), which the assembly layer runs before the first entry.
+rv_setup ¦ setup-ept-invept-unchecked ¦ || !bit(ept, 26) ¦
+
+# ---- rv_setup: the host's CR0, CR4, EFER and PAT
+
+# Memory type 3, which is reserved, is taken in IA32_PAT.
+rv_setup ¦ setup-pat-type-3 ¦ kind < 8 && kind != 2 && kind != 3 ¦ kind < 8 && kind != 2
+# The last of the eight entries of IA32_PAT is not checked.
+rv_setup ¦ setup-pat-last-entry-unchecked ¦ && memory_type_fits(pat / 0x100_0000_0000_0000 % 256) ¦
+# CR0 may have bits that VMX operation forbids.
+rv_setup ¦ setup-host-cr0-fixed1-unchecked ¦ || !within(config.host_cr0, hw_rdmsr(hw, MSR_VMX_CR0_FIXED1)) ¦
+# A host without PAE, which long mode needs, is taken.
+rv_setup ¦ setup-host-pae-unchecked ¦ || !bit(config.host_cr4, 5) ¦
+# EFER is compared with IA32_PAT, not with IA32_EFER.
+rv_setup ¦ setup-host-efer-wrong-msr ¦ if config.efer != hw_rdmsr(hw, MSR_EFER) ¦ if config.efer != hw_rdmsr(hw, MSR_PAT)
+# A host that is not in long mode (EFER.LMA) is taken.
+rv_setup ¦ setup-host-lma-unchecked ¦ || !bit(config.efer, 10) ¦
+# IA32_PAT is taken whatever memory types it names.
+rv_setup ¦ setup-host-pat-unchecked ¦ || !pat_fits(config.pat) ¦
+# The host's PAT is not compared with IA32_PAT: an exit may load the host with a PAT that is not
+# the firmware's.
+rv_setup ¦ x-setup-host-pat-msr-unchecked ¦ config.pat != hw_rdmsr(hw, MSR_PAT) ||  ¦
+# The host's CR4 may have CET (bit 23).
+rv_setup ¦ setup-host-cr4-allows-cet ¦ const HOST_CR4_ALLOWED: u64 = 0x7f_6fff; ¦ const HOST_CR4_ALLOWED: u64 = 0xff_6fff;
+# A reserved bit of EFER in place of SCE: a host with SYSCALL on is taken.
+rv_setup ¦ setup-host-syscall-wrong-bit ¦ if bit(config.efer, 0) { ¦ if bit(config.efer, 1) {
+# The XD-disable check reads bit 33 of IA32_MISC_ENABLE, not bit 34.
+rv_setup ¦ setup-xd-disable-wrong-bit ¦ bit(hw_rdmsr(hw, MSR_MISC_ENABLE), 34) ¦ bit(hw_rdmsr(hw, MSR_MISC_ENABLE), 33)
+# EFER.LMA in place of EFER.NXE: the check above has made sure that LMA is on, so this refuses
+# wherever XD is disabled, also where NXE is off and the host fits (killed by host_fits's
+# `complete`: it accepts every host that fits).
+rv_setup ¦ setup-xd-disable-stricter ¦ if bit(config.efer, 11) && ¦ if bit(config.efer, 10) &&
+
+# ---- rv_setup: the widths of addresses and the parts of the extended state
+
+# Fewer than 32 physical bits are taken: the table of gigabytes would shift by a negative amount.
+rv_setup ¦ setup-sized-below-32 ¦ || config.physical_bits < 32 ¦
+# The width of a linear address (bits 8 to 15 of EAX) is taken for that of a physical one.
+rv_setup ¦ setup-sized-physical-from-linear ¦ if config.physical_bits != (id[0] % 256) as u64 ¦ if config.physical_bits != (id[0] / 256 % 256) as u64
+# More linear bits than the processor has are taken: a next instruction that is not canonical passes.
+rv_setup ¦ setup-sized-linear-at-least ¦ if config.linear_bits != linear_bits { ¦ if config.linear_bits < linear_bits {
+# The parts of the extended state above bit 31 (EDX) are left out of the comparison.
+rv_setup ¦ setup-sized-xcr0-low-half ¦ if config.xcr0_may != (id[0] as u64) + (id[3] as u64) * 0x1_0000_0000 { ¦ if config.xcr0_may != (id[0] as u64) {
+
+# ---- rv_setup: the host's control registers, as VMX operation needs them
+
+# The host's CR4 is not compared with what enter_vmx is to load.
+rv_setup ¦ setup-prepared-cr4-unchecked ¦ && config.host_cr4 == hw_read_cr4(hw) | 0x2000 ¦
+# fits never asks whether the host's registers are prepared.
+rv_setup ¦ setup-fits-unprepared ¦ if !prepared(hw, config) {⏎        return BAD_CR0;⏎    } ¦
+
+# ---- rv_setup: the firmware's state, which becomes the guest's
+
+# The guest's CR0 need not be the firmware's: any value with the bits that VMX operation needs is
+# taken.
+rv_setup ¦ x-setup-guest-cr0-unbound ¦ config.guest_cr0 == launch.cr0 | hw_rdmsr(hw, MSR_VMX_CR0_FIXED0) ¦ config.guest_cr0 | hw_rdmsr(hw, MSR_VMX_CR0_FIXED0) == config.guest_cr0
+# The guest's CR4 may have bits that VMX operation forbids.
+rv_setup ¦ setup-guest-cr4-fixed1-unchecked ¦ && within(config.guest_cr4, hw_rdmsr(hw, MSR_VMX_CR4_FIXED1)) ¦
+# A firmware in real mode (CR0.PE off) is taken for a 64-bit one.
+rv_setup ¦ x-setup-guest-pe-unchecked ¦         && bit(launch.cr0, 0)⏎ ¦
+# CR0.CD in place of CR0.PG: a guest without paging is taken for a 64-bit one.
+rv_setup ¦ setup-guest-paging-wrong-bit ¦ && bit(launch.cr0, 31) ¦ && bit(launch.cr0, 30)
+# A firmware with CR4.VMXE on is taken, though the guest is to see it off.
+rv_setup ¦ setup-guest-vmxe-unchecked ¦ && !bit(launch.cr4, 13) ¦
+# The guest's CET with write protection off is taken.
+rv_setup ¦ setup-guest-cet-wp-unchecked ¦ && (!bit(config.guest_cr4, 23) || bit(config.guest_cr0, 16)) ¦
+# The guest's page tables may start at the first address past physical memory.
+rv_setup ¦ setup-guest-cr3-bound ¦ && launch.cr3 < (1 << config.physical_bits) ¦ && launch.cr3 <= (1 << config.physical_bits)
+# Where the guest starts may be above the lower half of a 48-bit address space.
+rv_setup ¦ setup-place-rip-48-bits ¦ launch.rip < (1 << 47) ¦ launch.rip < (1 << 48)
+# Only the always-on bit of RFLAGS is checked, not the reserved ones.
+rv_setup ¦ setup-place-rflags-reserved ¦ && launch.rflags & !0x3f_7fd5 == 2 ¦ && launch.rflags & 2 == 2
+# A firmware in virtual-8086 mode is taken.
+rv_setup ¦ setup-place-v86-unchecked ¦ && !bit(launch.rflags, 17) ¦
+# Code at a privilege other than 0 is taken.
+rv_setup ¦ setup-segments-cs-rpl-unchecked ¦ && launch.cs % 4 == 0 ¦
+# A stack segment at a privilege other than 0 is taken.
+rv_setup ¦ x-setup-segments-ss-rpl-unchecked ¦         && launch.ss % 4 == 0⏎ ¦
+# A task register that names a task segment in the local descriptor table is taken.
+rv_setup ¦ setup-segments-tr-in-ldt ¦ && !bit(launch.tr, 2) ¦
+# An available task segment (type 9) in place of a busy one (type 11).
+rv_setup ¦ setup-segments-tr-not-busy ¦ && launch.tr_rights == 0x8b ¦ && launch.tr_rights == 0x89
+# fits never asks whether the guest's segments are ones that an entry takes.
+rv_setup ¦ x-setup-fits-segments-unchecked ¦         || !segments_fit(launch)⏎ ¦
+# IA32_DEBUGCTL may have bits on.
+rv_setup ¦ setup-registers-debugctl-any ¦ && config.debugctl == 0 ¦
+# DR7 may have bits above bit 31.
+rv_setup ¦ setup-registers-dr7-wide ¦ && config.dr7 < (1 << 32) ¦
+
+# ---- rv_setup: VMX on, and off again
+
+# A VMXOFF refused without an error number (1) is taken as done: VMX may still be on.
+rv_setup ¦ setup-leave-vmxoff-fail-1 ¦ if hw_vmxoff(hw) != 0 { ¦ if hw_vmxoff(hw) > 1 {
+# No VMCLEAR before VMXOFF: the VMCS may still be active, and the processor may write its data to
+# the region at any later time.
+rv_setup ¦ setup-leave-no-vmclear ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmxoff ¦ if hw_vmxoff
+# VMCLEAR's answer is not looked at: VMXOFF may come with the VMCS still active.
+rv_setup ¦ setup-leave-vmclear-failure-ignored ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmxoff ¦ hw_vmclear(hw, page_address(layout, PAGE_VMCS));⏎    if hw_vmxoff
+# A VMCLEAR refused without an error number (1) is taken as done.
+rv_setup ¦ setup-leave-vmclear-fail-1 ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK; ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) > 1 {⏎        return VMX_STUCK;
+# After a refused VMCLEAR, leave_vmx gives back the refusal code, which says that VMX is off,
+# though it is on.
+rv_setup ¦ setup-leave-vmclear-fail-gives-code ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK; ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return code;
+# After a refused VMCLEAR, VMXOFF comes all the same, with the VMCS maybe still active.
+rv_setup ¦ setup-leave-vmclear-fail-vmxoff ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK; ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        hw_vmxoff(hw);⏎        return VMX_STUCK;
+# VMXOFF comes before VMCLEAR, which then runs with VMX off.
+rv_setup ¦ setup-leave-vmxoff-before-vmclear ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmxoff(hw) != 0 { ¦ if hw_vmxoff(hw) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {
+# VMCLEAR of the VMXON region, in place of the VMCS.
+rv_setup ¦ x-setup-leave-vmclear-vmxon-page ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK; ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMXON)) != 0 {⏎        return VMX_STUCK;
+# leave_vmx says that the machine has to stop also once VMX is off: every refusal after VMXON
+# halts the machine where the firmware could have gone on without the hypervisor.
+rv_setup ¦ x-setup-leave-always-stuck ¦         return VMX_STUCK;⏎    }⏎    code⏎} ¦         return VMX_STUCK;⏎    }⏎    VMX_STUCK⏎}
+# CR4 is not loaded, so VMXON finds CR4.VMXE off.
+rv_setup ¦ setup-enter-cr4-not-loaded ¦ hw_write_cr4(hw, config.host_cr4); ¦
+# CR0 is not loaded, so VMXON may find off a bit that VMX operation needs.
+rv_setup ¦ x-setup-enter-cr0-not-loaded ¦         hw_write_cr0(hw, config.host_cr0);⏎ ¦
+# The regions are never stored, so they lack the revision, and VMXON is refused on every
+# machine (killed by enter_vmx's `regions`: when it succeeds, the regions are in place).
+rv_setup ¦ setup-enter-no-regions ¦ store_regions(hw, config); ¦
+# The regions are stored after VMXON, when the processor may already hold them.
+rv_setup ¦ x-setup-enter-regions-after-vmxon ¦     store_regions(hw, config);⏎    if hw_vmxon(hw, page_address(layout, PAGE_VMXON)) != 0 {⏎        return VMXON_FAILED;⏎    }⏎ ¦     if hw_vmxon(hw, page_address(layout, PAGE_VMXON)) != 0 {⏎        return VMXON_FAILED;⏎    }⏎    store_regions(hw, config);⏎
+# VMXON is given the VMCS region.
+rv_setup ¦ setup-enter-vmxon-wrong-region ¦ if hw_vmxon(hw, page_address(layout, PAGE_VMXON)) != 0 { ¦ if hw_vmxon(hw, page_address(layout, PAGE_VMCS)) != 0 {
+# After a refused VMCLEAR, VMX is left on, and the firmware gets a code that says that it is off.
+rv_setup ¦ setup-enter-vmclear-fail-left-on ¦ return if hw_vmxoff(hw) == 0 { VMCLEAR_FAILED } else { VMX_STUCK }; ¦ return VMCLEAR_FAILED;
+# After a refused VMCLEAR, VMXOFF's answer is not looked at: where VMXOFF is refused too, VMX
+# stays on, and the firmware gets a code that says that it is off.
+rv_setup ¦ setup-enter-vmxoff-refusal-ignored ¦ return if hw_vmxoff(hw) == 0 { VMCLEAR_FAILED } else { VMX_STUCK }; ¦ hw_vmxoff(hw);⏎        return VMCLEAR_FAILED;
+# After a refused VMCLEAR, the machine stops also once VMXOFF has left VMX, where the firmware
+# could have gone on without the hypervisor.
+rv_setup ¦ setup-enter-vmclear-fail-stops ¦ return if hw_vmxoff(hw) == 0 { VMCLEAR_FAILED } else { VMX_STUCK }; ¦ hw_vmxoff(hw);⏎        return VMX_STUCK;
+# A VMPTRLD refused without an error number (1) is taken as done.
+rv_setup ¦ setup-enter-vmptrld-fail-1 ¦ if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 { ¦ if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) > 1 {
+
+# ---- rv_setup: the VMCS
+
+# EPT is off in the secondary controls that are written: the guest reaches all of memory.
+rv_setup ¦ setup-vmcs-secondary-without-ept ¦ (SECONDARY_CONTROLS, config.secondary), ¦ (SECONDARY_CONTROLS, config.secondary & !2),
+# The guest is entered as after an exit from 32-bit code: not in IA-32e mode.
+rv_setup ¦ setup-vmcs-entry-32-bit ¦ (ENTRY_CONTROLS, ENTRY_VALUE), ¦ (ENTRY_CONTROLS, ENTRY_VALUE_32),
+# An exit loads an MSR from a list at an address that ratvisor never wrote, in the guest's memory.
+rv_setup ¦ x-setup-vmcs-exit-msr-load ¦ (EXIT_MSR_LOAD_COUNT, 0), ¦ (EXIT_MSR_LOAD_COUNT, 1),
+# CR4.VMXE is the guest's: it can turn VMX on.
+rv_setup ¦ setup-vmcs-guest-owns-vmxe ¦ (CR4_MASK, 0x2000), ¦ (CR4_MASK, 0),
+# The guest reads CR4.VMXE as on.
+rv_setup ¦ setup-vmcs-cr4-shadow-with-vmxe ¦ (CR4_SHADOW, launch.cr4), ¦ (CR4_SHADOW, config.guest_cr4),
+# The MSR bitmap is the EPT's top table.
+rv_setup ¦ setup-vmcs-msr-bitmap-page ¦ (MSR_BITMAP, page_address(layout, PAGE_MSR_BITMAP)), ¦ (MSR_BITMAP, page_address(layout, PAGE_EPT_ROOT)),
+# The EPT with accessed and dirty flags (bit 6), which the processor then writes in its tables.
+rv_setup ¦ setup-vmcs-ept-dirty-flags ¦ page_address(layout, PAGE_EPT_ROOT) + 0x1e ¦ page_address(layout, PAGE_EPT_ROOT) + 0x5e
+# The host's CR3 is its descriptor table.
+rv_setup ¦ setup-vmcs-host-cr3 ¦ (HOST_CR3, layout.pml4), ¦ (HOST_CR3, layout.gdt),
+# The VMCS link pointer is 0, not ~0, so VM entry looks for a shadow VMCS at address 0.
+rv_setup ¦ setup-vmcs-link-zero ¦ (VMCS_LINK, 0xffff_ffff_ffff_ffff), ¦ (VMCS_LINK, 0),
+# The guest's code segment gets the rights of data.
+rv_setup ¦ setup-vmcs-cs-data-rights ¦ (GUEST_CS_RIGHTS, CODE_RIGHTS), ¦ (GUEST_CS_RIGHTS, DATA_RIGHTS),
+# The guest starts halted (activity state 1).
+rv_setup ¦ setup-vmcs-guest-halted ¦ (GUEST_ACTIVITY, 0), ¦ (GUEST_ACTIVITY, 1),
+# The XSS-exiting bitmap is written by the control of RDTSCP (bit 3), not by that of XSAVES (20).
+rv_setup ¦ setup-vmcs-xss-wrong-control ¦ if bit(config.secondary, 20) { ¦ if bit(config.secondary, 3) {
+# XSAVES and XRSTORS come to the host for bit 7 of IA32_XSS, not for processor trace (bit 8).
+rv_setup ¦ setup-vmcs-xss-wrong-bit ¦ const XSS_EXITING_VALUE: u64 = 0x100; ¦ const XSS_EXITING_VALUE: u64 = 0x80;
+# A VMWRITE refused without an error number (1) is taken as done.
+rv_setup ¦ setup-vmcs-write-fail-1 ¦ if hw_vmwrite(hw, field, value) != 0 { ¦ if hw_vmwrite(hw, field, value) > 1 {
+# The host's state is never written.
+rv_setup ¦ setup-vmcs-no-host-fields ¦ || !write_fields(hw, &host) ¦
+
+# Outside the proofs (going on), so it survives: leave_vmx gives up at once and stops the machine,
+# without trying VMCLEAR and VMXOFF. The processor may refuse any VMX instruction, and the
+# contracts say only that ratvisor goes back to the firmware when VMX is off: not that it tries.
+~rv_setup ¦ x-leave-stuck-at-once ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmxoff(hw) != 0 { ¦ if true {
+
+# ---- rv_exit: going past the guest's instruction
+
+# A no-op control, so it survives: a doc comment of rv_exit changes, which shows that its trial
+# can pass.
+~rv_exit ¦ x-baseline-exit ¦ /// One of two values. ¦ /// One value of two.
+# A 48-bit address counts as canonical below 2^48, not below 2^47.
+rv_exit ¦ exit-canonical-48-wide ¦ address < 0x0000_8000_0000_0000 || address >= 0xffff_8000_0000_0000 ¦ address < 0x0001_0000_0000_0000 || address >= 0xffff_0000_0000_0000
+# A 57-bit address counts as canonical below 2^57, not below 2^56.
+rv_exit ¦ x-exit-canonical-57-wide ¦ address < 0x0100_0000_0000_0000 || address >= 0xff00_0000_0000_0000 ¦ address < 0x0200_0000_0000_0000 || address >= 0xfe00_0000_0000_0000
+# 64-bit code is read from CS.L alone, without the guest's IA-32e mode.
+rv_exit ¦ exit-skip-long-from-cs-only ¦ let long = bit(entry, 9) && bit(code_rights, 13); ¦ let long = bit(code_rights, 13);
+# Outside 64-bit code the next instruction pointer is not cut to 32 bits.
+rv_exit ¦ exit-skip-no-32-bit-wrap ¦ let next = if long { sum } else { sum % 0x1_0000_0000 }; ¦ let next = sum;
+# The check of the next instruction pointer takes five-level paging for granted.
+rv_exit ¦ exit-skip-canonical-57 ¦ if long && !canonical(config.linear_bits, next) { ¦ if long && !canonical(57, next) {
+# After a next instruction that is not canonical, the guest goes on at the same one.
+rv_exit ¦ exit-skip-bad-rip-goes-on ¦ return BAD_GUEST_RIP; ¦ return 0;
+# The instruction pointer is added up without wrapping, which can overflow.
+rv_exit ¦ exit-skip-rip-overflow ¦ let sum = rip.wrapping_add(length); ¦ let sum = rip + length;
+# Single-stepping ignores DEBUGCTL.BTF.
+rv_exit ¦ exit-skip-trap-ignores-btf ¦ let stepping = bit(rflags, 8) && !bit(debugctl, 1); ¦ let stepping = bit(rflags, 8);
+# The blocking by MOV SS is kept past the instruction.
+rv_exit ¦ exit-skip-mov-ss-blocking-kept ¦ blocking & !3 ¦ blocking & !1
+# The single-step trap is never made pending.
+rv_exit ¦ exit-skip-pending-debug-unwritten ¦ || hw_vmwrite(hw, GUEST_PENDING_DEBUG, traps) != 0 ¦
+
+# ---- rv_exit: raising an exception in the guest
+
+# An error code in real mode, which VM entry refuses.
+rv_exit ¦ exit-raise-code-in-real-mode ¦ let code: u64 = if with_code && bit(cr0, 0) { 0x800 } else { 0 }; ¦ let code: u64 = if with_code { 0x800 } else { 0 };
+# A software exception (type 6) in place of a hardware one (type 3).
+rv_exit ¦ exit-raise-software-type ¦ 0x8000_0300 + vector + code ¦ 0x8000_0600 + vector + code
+
+# ---- rv_exit: CPUID
+
+# VMX (leaf 1, ECX bit 5) is shown to the guest.
+rv_exit ¦ exit-cpuid-vmx-shown ¦ without(c, 0x0820_0074) ¦ without(c, 0x0820_0054)
+# x2APIC (leaf 1, ECX bit 21) is shown, though the guest may not write IA32_APIC_BASE to turn it on.
+rv_exit ¦ exit-cpuid-x2apic-shown ¦ without(c, 0x0820_0074) ¦ without(c, 0x0800_0074)
+# The debug store (leaf 1, EDX bit 21) is shown, though the guest may not write its MSRs.
+rv_exit ¦ x-exit-cpuid-ds-shown ¦ without(d, 0x20_0000), ¦ d,
+# Processor trace (leaf 7, EBX bit 25) is shown, though its MSRs are the host's.
+rv_exit ¦ exit-cpuid-pt-shown ¦ without(without(b, 0x0200_0004) ¦ without(without(b, 0x0000_0004)
+# SGX (leaf 7, EBX bit 2) is shown, though the controls do not allow it.
+rv_exit ¦ x-exit-cpuid-sgx-shown ¦ without(without(b, 0x0200_0004) ¦ without(without(b, 0x0200_0000)
+# INVPCID is shown exactly when its control is off.
+rv_exit ¦ exit-cpuid-invpcid-inverted ¦ either(bit(secondary, 12), 0, 0x400) ¦ either(bit(secondary, 12), 0x400, 0)
+# FRED (leaf 7, subleaf 1, EAX bit 17) is shown.
+rv_exit ¦ exit-cpuid-fred-shown ¦ [without(a, 0x2_0000), b, c, d] ¦ [a, b, c, d]
+# The state of processor trace is shown as one that IA32_XSS may have (leaf 0xd, subleaf 1, ECX bit 8).
+rv_exit ¦ exit-cpuid-xss-pt-shown ¦ b, without(c, 0x100), d] ¦ b, c, d]
+# Leaf 0x14, which describes processor trace, is passed through.
+rv_exit ¦ exit-cpuid-pt-leaf-shown ¦ } else if leaf == 0x12 || leaf == 0x14 { ¦ } else if leaf == 0x12 {
+# Only the first 256 leaves above 0x40000000 are emptied: a hypervisor below shows through.
+rv_exit ¦ exit-cpuid-hypervisor-leaves-shown ¦ leaf <= 0x4fff_ffff ¦ leaf <= 0x4000_00ff
+# Every subleaf of leaf 7 is masked as subleaf 0.
+rv_exit ¦ exit-cpuid-subleaf-ignored ¦ } else if leaf == 7 && subleaf == 0 { ¦ } else if leaf == 7 {
+# OSXSAVE and OSPKE are taken from the guest's CR0, not from its CR4.
+rv_exit ¦ exit-cpuid-cr0-for-cr4 ¦ if hw_vmread(hw, GUEST_CR4, &mut cr4) != 0 { ¦ if hw_vmread(hw, GUEST_CR0, &mut cr4) != 0 {
+# EDX keeps what the guest had.
+rv_exit ¦ exit-cpuid-rdx-unset ¦ regs.rdx = answer[3] as u64; ¦
+# The guest is not moved past its CPUID, so it runs it again, for ever.
+rv_exit ¦ exit-cpuid-not-skipped ¦ config.secondary, cr4);⏎    let status = skip_instruction(hw, config); ¦ config.secondary, cr4);⏎    let status: u64 = 0;
+
+# ---- rv_exit: XSETBV and XCR0
+
+# XSETBV at any privilege: the guest's user code may load XCR0.
+rv_exit ¦ exit-xsetbv-any-privilege ¦ index == 0 && stack_rights / 32 % 4 == 0 && ¦ index == 0 &&
+# XSETBV of any register, not only of XCR0.
+rv_exit ¦ exit-xsetbv-any-index ¦ if index == 0 && stack_rights ¦ if stack_rights
+# XCR0 gets a value that the processor refuses, so that the host faults when it loads it.
+rv_exit ¦ exit-xsetbv-value-unchecked ¦ && xcr0_fits(value, config.xcr0_may) { ¦ {
+# The value is RAX whole, not EDX:EAX.
+rv_exit ¦ exit-xsetbv-value-from-rax ¦ let value = regs.rax % 0x1_0000_0000 + regs.rdx % 0x1_0000_0000 * 0x1_0000_0000; ¦ let value = regs.rax;
+# XCR0 keeps its old value, though XSETBV is gone past.
+rv_exit ¦ exit-xsetbv-xcr0-unsaved ¦ regs.xcr0 = value; ¦
+# XCR0 may have parts that the processor does not have.
+rv_exit ¦ exit-xcr0-beyond-processor ¦ value & !may == 0⏎        && bit(value, 0) ¦ bit(value, 0)
+# XCR0 without the state of x87 (bit 0), which the processor refuses, is taken.
+rv_exit ¦ x-exit-xcr0-no-x87 ¦         && bit(value, 0)⏎ ¦
+# AVX without SSE is taken.
+rv_exit ¦ exit-xcr0-avx-without-sse ¦ && (!bit(value, 2) || bit(value, 1)) ¦
+# One of the two parts of MPX's state (bits 3 and 4) is taken without the other.
+rv_exit ¦ x-exit-xcr0-mpx-half ¦         && value / 8 % 2 == value / 16 % 2⏎ ¦
+# AVX-512 without AVX is taken.
+rv_exit ¦ exit-xcr0-avx512-without-avx ¦ (value & 0xe0 == 0xe0 && bit(value, 2)) ¦ (value & 0xe0 == 0xe0)
+# One of the two parts of AMX's state (bits 17 and 18) is taken without the other.
+rv_exit ¦ exit-xcr0-amx-half ¦ && value / 0x2_0000 % 2 == value / 0x4_0000 % 2 ¦
+
+# ---- rv_exit: control registers
+
+# A VMREAD refused without an error number (1) is taken as done.
+rv_exit ¦ exit-cr-read-fail-1 ¦ if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) != 0 {⏎        return VMCS_FAILED;⏎    }⏎    // Bits 0 to 3 ¦ if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) > 1 {⏎        return VMCS_FAILED;⏎    }⏎    // Bits 0 to 3
+# The #GP for CR4.VMXE has no error code, which VM entry refuses outside real mode.
+rv_exit ¦ exit-cr-gp-without-code ¦ if qualification % 64 == 4 {⏎        raise(hw, GENERAL_PROTECTION, true) ¦ if qualification % 64 == 4 {⏎        raise(hw, GENERAL_PROTECTION, false)
+# A store of CR4 (MOV from CR4, access 1) is taken for a load: it raises #GP.
+rv_exit ¦ exit-cr-store-taken-for-load ¦ if qualification % 64 == 4 { ¦ if qualification % 16 == 4 {
+# The guest's load of CR4 with VMXE stops the machine, in place of #GP, and an access with the
+# qualification 5 (a load of CR5, which no processor has) raises #GP.
+rv_exit ¦ x-exit-cr4-load-stops ¦ if qualification % 64 == 4 { ¦ if qualification % 64 == 5 {
+# The guest's load of CR4 with VMXE stops the machine as an unexpected exit, in place of #GP
+# (killed by exit_cr_access's `unexpected`: it says UNEXPECTED_EXIT only for another access).
+rv_exit ¦ exit-cr4-load-stops-only ¦ if qualification % 64 == 4 {⏎        raise(hw, GENERAL_PROTECTION, true) ¦ if qualification % 64 == 4 {⏎        UNEXPECTED_EXIT
+# Every access to a control register that comes to the host raises #GP, whatever the
+# qualification says it was.
+rv_exit ¦ exit-cr-access-always-gp ¦ exit_cr_access(hw) ¦ raise(hw, GENERAL_PROTECTION, true)
+# A load of CR4 with VMXE raises #UD, not #GP.
+rv_exit ¦ exit-cr-access-raises-ud ¦ exit_cr_access(hw) ¦ raise(hw, INVALID_OPCODE, false)
+# The guest's load of CR4 with VMXE stops the machine with the code of a reset, in place of #GP
+# (killed by exit_cr_access's `code`: after a load of CR4 the only stop is VMCS_FAILED).
+rv_exit ¦ exit-cr4-load-stops-reset ¦ if qualification % 64 == 4 {⏎        raise(hw, GENERAL_PROTECTION, true) ¦ if qualification % 64 == 4 {⏎        GUEST_RESET
+# Every handled access to a control register then stops the machine, with the code of a reset
+# (killed by handle_exit's `cr_stop`).
+rv_exit ¦ exit-cr-access-then-stop ¦ exit_cr_access(hw) ¦ { let status = exit_cr_access(hw); if status == 0 { GUEST_RESET } else { status } }
+# Outside the proofs (going on), so it survives: every CPUID stops the machine, as if the guest's
+# next instruction were at an address that the processor does not take. No contract says that a
+# handled exit lets the guest go on: handle_exit's clauses say what was done where the guest goes
+# on, and a stop is always allowed.
+~rv_exit ¦ x-exit-cpuid-stops ¦ exit_cpuid(hw, regs, config) ¦ BAD_GUEST_RIP
+
+# ---- rv_exit: MSRs and VMX instructions
+
+# The #GP for an MSR has no error code.
+rv_exit ¦ exit-msr-gp-without-code ¦ (`specs.bitmap_entry`).⏎        raise(hw, GENERAL_PROTECTION, true) ¦ (`specs.bitmap_entry`).⏎        raise(hw, GENERAL_PROTECTION, false)
+# RDMSR and WRMSR are gone past with no #GP: a write that the bitmap keeps from the guest is
+# dropped as if done, and a read leaves EDX:EAX as they were.
+rv_exit ¦ x-exit-msr-gp-skipped ¦ (`specs.bitmap_entry`).⏎        raise(hw, GENERAL_PROTECTION, true) ¦ (`specs.bitmap_entry`).⏎        skip_instruction(hw, config)
+# RDMSR and WRMSR raise #UD, not #GP.
+rv_exit ¦ exit-msr-raises-ud ¦ (`specs.bitmap_entry`).⏎        raise(hw, GENERAL_PROTECTION, true) ¦ (`specs.bitmap_entry`).⏎        raise(hw, INVALID_OPCODE, false)
+# The guest's RDMSR stops the machine, as an exit that ratvisor does not handle, in place of #GP
+# (killed by handle_exit's `msr_stop`: after an MSR exit the machine stops only on VMCS_FAILED).
+rv_exit ¦ exit-rdmsr-stops ¦ } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR { ¦ } else if reason == EXIT_WRMSR {
+# INVEPT raises #GP, as an MSR does, not #UD.
+rv_exit ¦ exit-invept-raises-gp ¦ } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR { ¦ } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR || reason == EXIT_INVEPT {
+# The #UD for a VMX instruction has an error code, which VM entry refuses.
+rv_exit ¦ exit-vmx-ud-with-code ¦ raise(hw, INVALID_OPCODE, false) ¦ raise(hw, INVALID_OPCODE, true)
+# The guest's VMX instructions are gone past as if done, in place of #UD: a guest that probes for
+# VMX or for a hypercall is misled.
+rv_exit ¦ x-exit-vmx-instructions-skipped ¦ raise(hw, INVALID_OPCODE, false) ¦ skip_instruction(hw, config)
+# The VMX instructions raise #GP, not #UD.
+rv_exit ¦ exit-vmx-raises-gp ¦ raise(hw, INVALID_OPCODE, false) ¦ raise(hw, GENERAL_PROTECTION, true)
+# The range of the VMX instructions reaches to the access of a control register (28), which then
+# raises #UD.
+rv_exit ¦ exit-vmx-range-covers-cr ¦ reason <= EXIT_VMXON) ¦ reason <= EXIT_CR_ACCESS)
+# The range of the VMX instructions starts at RSM (17), which then raises #UD.
+rv_exit ¦ exit-rsm-raises-ud ¦ (reason >= EXIT_VMCALL && ¦ (reason >= 17 &&
+
+# ---- rv_exit: reset, EPT violations, the exits that are not handled, and dispatch
+
+# The reset control register is written at 0xcf8, a port that the hypervisor may not use.
+rv_exit ¦ exit-reset-wrong-port ¦ hw_out8(hw, 0xcf9, 0x06); ¦ hw_out8(hw, 0xcf8, 0x06);
+# Outside the proofs (devices), so it survives: the guest's triple fault does not reset the
+# machine, which only stops. Devices are not part of the machine's state, so no contract can say
+# that the machine resets.
+~rv_exit ¦ exit-reset-not-done ¦ say(hw, b"the guest reset the processor, exit", reason);⏎        reset_machine(hw); ¦ say(hw, b"the guest reset the processor, exit", reason);
+# Outside the proofs (devices), so it survives: the reset control register is asked for a soft
+# reset (0x04), which reaches the processor as INIT, which VMX root operation blocks: the machine
+# halts, in place of a reset.
+~rv_exit ¦ x-exit-reset-soft ¦ hw_out8(hw, 0xcf9, 0x06); ¦ hw_out8(hw, 0xcf9, 0x04);
+# After a triple fault the guest goes on, at the same instruction.
+rv_exit ¦ exit-triple-fault-goes-on ¦ reset_machine(hw);⏎        GUEST_RESET ¦ reset_machine(hw);⏎        0
+# INIT is handled as INVD: the guest goes on past its instruction.
+rv_exit ¦ exit-init-resumes ¦ } else if reason == EXIT_INVD { ¦ } else if reason == EXIT_INVD || reason == EXIT_INIT {
+# After an EPT violation the guest goes on, at the same instruction.
+rv_exit ¦ exit-ept-violation-goes-on ¦ say(hw, b"from its instruction at", rip);⏎        }⏎        GUEST_TOUCHED_HOST ¦ say(hw, b"from its instruction at", rip);⏎        }⏎        0
+# An EPT misconfiguration raises #GP in the guest, as an MSR does, and the guest goes on.
+rv_exit ¦ exit-ept-misconfig-raises-gp ¦ } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR { ¦ } else if reason == EXIT_RDMSR || reason == EXIT_WRMSR || reason == EXIT_EPT_MISCONFIGURED {
+# An exit that ratvisor does not handle returns a code of the refusals (below 0x100), which says
+# that no guest has run.
+rv_exit ¦ exit-unexpected-low-code ¦ say_where(hw);⏎        UNEXPECTED_EXIT ¦ say_where(hw);⏎        0x02
+# An exit that ratvisor does not handle is gone past, as if its instruction were done.
+rv_exit ¦ exit-unknown-skipped ¦ say(hw, b"an exit that ratvisor does not handle:", reason);⏎        say_where(hw);⏎        UNEXPECTED_EXIT ¦ skip_instruction(hw, config)
+# An exception or NMI of the guest (reason 0) is ignored, and the guest goes on at the same
+# instruction.
+rv_exit ¦ exit-exception-or-nmi-ignored ¦ if reason == EXIT_CPUID { ¦ if reason == 0 {⏎        0⏎    } else if reason == EXIT_CPUID {
+# XSETBV is handled as CPUID.
+rv_exit ¦ exit-xsetbv-handled-as-cpuid ¦ exit_xsetbv(hw, regs, config) ¦ exit_cpuid(hw, regs, config)
+# CPUID is handled as XSETBV.
+rv_exit ¦ exit-cpuid-handled-as-xsetbv ¦ exit_cpuid(hw, regs, config) ¦ exit_xsetbv(hw, regs, config)
+# CPUID is gone past with no answer: RAX to RDX keep what the guest had.
+rv_exit ¦ exit-cpuid-skipped-only ¦ exit_cpuid(hw, regs, config) ¦ skip_instruction(hw, config)
+# INVD raises #UD, in place of going past.
+rv_exit ¦ exit-invd-raises-ud ¦ nothing is lost by keeping them.⏎        skip_instruction(hw, config) ¦ nothing is lost by keeping them.⏎        raise(hw, INVALID_OPCODE, false)
+# INVD is handled as CPUID, which overwrites RAX to RDX.
+rv_exit ¦ exit-invd-handled-as-cpuid ¦ nothing is lost by keeping them.⏎        skip_instruction(hw, config) ¦ nothing is lost by keeping them.⏎        exit_cpuid(hw, regs, config)
+
+# ---- rv_exit: INIT and SIPI
+
+# INIT to the bootstrap processor is handled as INIT to another: it waits for a SIPI, where the
+# firmware would run from its start.
+rv_exit ¦ exit-init-bsp-waits ¦ } else if bsp { ¦ } else if false {
+# After INIT to the bootstrap processor, the guest goes on as if the INIT were handled.
+rv_exit ¦ exit-init-bsp-reset-goes-on ¦ reset_machine(hw);⏎            GUEST_RESET ¦ reset_machine(hw);⏎            0
+# Outside the proofs, so it survives: whether another processor is stopping the machine is not
+# part of the machine's state in the contracts, so none can say that INIT from a stopping
+# processor stops this one. A processor other than the bootstrap processor would wait for a SIPI
+# that never comes, and the bootstrap processor would reset the machine, which loses the message.
+~rv_exit ¦ x-exit-init-ignores-stopping ¦ if hw_stopping(hw) != 0 {⏎            MACHINE_STOPPING⏎        } else if bsp { ¦ if false {⏎            MACHINE_STOPPING⏎        } else if bsp {
+# INIT leaves the processor running, at the instruction where the INIT came.
+rv_exit ¦ exit-init-no-wait ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 3) ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 0)
+# INIT leaves blocking by STI or MOV SS, with which a processor may not wait for a SIPI.
+rv_exit ¦ exit-init-keeps-blocking ¦ if hw_vmwrite(hw, GUEST_INTERRUPTIBILITY, 0) != 0 || hw_vmwrite(hw, GUEST_ACTIVITY, 3) != 0 { ¦ if hw_vmwrite(hw, GUEST_ACTIVITY, 3) != 0 {
+# A VMWRITE at INIT refused without an error number (1) is taken as done.
+rv_exit ¦ exit-init-write-fail-1 ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 3) != 0 { ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 3) > 1 {
+# A SIPI is handled as INIT: the processor waits again.
+rv_exit ¦ exit-sipi-as-init ¦ exit_sipi(hw, regs) ¦ exit_init(hw)
+# A SIPI is gone past with nothing done: the processor keeps waiting.
+rv_exit ¦ exit-sipi-ignored ¦ exit_sipi(hw, regs) ¦ 0
+# Outside the proofs, as x-exit-init-ignores-stopping is, so it survives: a processor that waits
+# for a SIPI when another stops the machine takes no INIT exit, and a SIPI that comes later would
+# start its guest while the others stop.
+~rv_exit ¦ x-exit-sipi-ignores-stopping ¦ if hw_stopping(hw) != 0 {⏎            MACHINE_STOPPING⏎        } else {⏎            exit_sipi(hw, regs)⏎        } ¦ exit_sipi(hw, regs)
+# Outside the proofs, so it survives: time is not part of the machine's state in the contracts.
+# Under another hypervisor the second SIPI of a start would start a parked processor twice.
+~rv_exit ¦ x-exit-sipi-no-quiet ¦ if nested(hw) {⏎            hw_wait(hw, SIPI_QUIET); ¦ if false {⏎            hw_wait(hw, SIPI_QUIET);
+# The SIPI's vector gives CS the selector vector * 1000H, the base's value.
+rv_exit ¦ exit-sipi-selector-page ¦ (GUEST_CS, vector * 256), ¦ (GUEST_CS, vector * 4096),
+# The SIPI's vector gives CS the base vector * 100H, the selector's value.
+rv_exit ¦ exit-sipi-base-selector ¦ (GUEST_CS_BASE, vector * 4096), ¦ (GUEST_CS_BASE, vector * 256),
+# The processor starts at offset FFF0H, as after INIT alone, not at the start of the SIPI's page.
+rv_exit ¦ exit-sipi-reset-offset ¦ (GUEST_RIP, 0), ¦ (GUEST_RIP, 0xfff0),
+# After the SIPI the processor still waits.
+rv_exit ¦ exit-sipi-still-waiting ¦ (GUEST_ACTIVITY, 0), ¦ (GUEST_ACTIVITY, 3),
+# After the SIPI the entry controls still say long mode, which real mode cannot have.
+rv_exit ¦ exit-sipi-long-mode ¦ (ENTRY_CONTROLS, ENTRY_VALUE_32), ¦ (ENTRY_CONTROLS, 0xd3ff),
+# After the SIPI an event is left to deliver: #GP with an error code.
+rv_exit ¦ exit-sipi-event-left ¦ (ENTRY_EVENT, 0), ¦ (ENTRY_EVENT, 0x8000_0b0d),
+# The SIPI's vector is the qualification's low 9 bits, not 8.
+rv_exit ¦ exit-sipi-vector-9-bits ¦ start_fields(init_cr0(cr0, fixed0), cr4, qualification % 256) ¦ start_fields(init_cr0(cr0, fixed0), cr4, qualification % 512)
+# CR4 after the SIPI is 0, without the bits that VMX operation needs.
+rv_exit ¦ exit-sipi-cr4-zero ¦ start_fields(init_cr0(cr0, fixed0), cr4, qualification % 256) ¦ start_fields(init_cr0(cr0, fixed0), 0, qualification % 256)
+# CR0 after the SIPI loses the cache bits, CD and NW, which INIT keeps.
+rv_exit ¦ exit-sipi-cr0-cache-lost ¦ (old & 0x6000_0000) | 0x10 ¦ 0x10
+# CR0 after the SIPI has PE and PG, as the fixed bits say without an unrestricted guest.
+rv_exit ¦ exit-sipi-cr0-protected ¦ (fixed0 & 0x7fff_fffe) ¦ fixed0
+# CR0 after the SIPI has no ET.
+rv_exit ¦ exit-sipi-cr0-no-et ¦ (old & 0x6000_0000) | 0x10 | ¦ (old & 0x6000_0000) |
+# EDX after the SIPI is 0, not the processor's signature.
+rv_exit ¦ exit-sipi-edx-zero ¦ regs.rdx = id[0] as u64; ¦ regs.rdx = 0;
+# EDX after the SIPI is CPUID leaf 1's EBX, not its EAX.
+rv_exit ¦ exit-sipi-edx-ebx ¦ regs.rdx = id[0] as u64; ¦ regs.rdx = id[1] as u64;
+# RBX keeps what it had before INIT.
+rv_exit ¦ exit-sipi-rbx-kept ¦ regs.rbx = 0;⏎    regs.rbp = 0; ¦ regs.rbp = 0;
+# A VMWRITE that the processor refuses at the SIPI is taken as done.
+rv_exit ¦ exit-sipi-write-fail-ignored ¦ if !write_fields(hw, &fields) {⏎        return VMCS_FAILED;⏎    }⏎    regs.rax = 0; ¦ write_fields(hw, &fields);⏎    regs.rax = 0;
+
+# ---- rv_exit: HLT
+
+# No HLT parks the processor: the firmware's and Linux's parked processors halt, and a SIPI that
+# comes while the host handles their INIT is lost.
+rv_exit ¦ exit-hlt-never-parks ¦ if !bsp && !bit(rflags, 9) && nested(hw) { ¦ if false {
+# The bootstrap processor parks too, where INIT would reset the machine.
+rv_exit ¦ exit-hlt-parks-bsp ¦ if !bsp && !bit(rflags, 9) && nested(hw) { ¦ if !bit(rflags, 9) && nested(hw) {
+# A processor parks though interrupts are on, which would have woken it.
+rv_exit ¦ exit-hlt-parks-with-interrupts ¦ if !bsp && !bit(rflags, 9) && nested(hw) { ¦ if !bsp && nested(hw) {
+# The trap flag (bit 8) is taken for the interrupt flag.
+rv_exit ¦ exit-hlt-wrong-flag ¦ if !bsp && !bit(rflags, 9) && nested(hw) { ¦ if !bsp && !bit(rflags, 8) && nested(hw) {
+# A processor parks also where the hypervisor runs on the processor itself, where nothing loses
+# the SIPI, and where the wait-for-SIPI state's differences from HLT matter: the SMIs that the
+# firmware sends every processor, and the firmware's second SIPI.
+rv_exit ¦ exit-hlt-parks-unnested ¦ if !bsp && !bit(rflags, 9) && nested(hw) { ¦ if !bsp && !bit(rflags, 9) {
+# The hypervisor bit is read from bit 30 of ECX.
+rv_exit ¦ exit-nested-wrong-bit ¦ bit(id[2] as u64, 31) ¦ bit(id[2] as u64, 30)
+# The hypervisor bit is read from EDX.
+rv_exit ¦ exit-nested-wrong-register ¦ bit(id[2] as u64, 31) ¦ bit(id[3] as u64, 31)
+# The hypervisor bit is read from the hypervisor's own leaf.
+rv_exit ¦ exit-nested-wrong-leaf ¦ hw_cpuid(hw, 1, 0, &mut id);⏎    bit(id[2] as u64, 31) ¦ hw_cpuid(hw, 0x4000_0000, 0, &mut id);⏎    bit(id[2] as u64, 31)
+# The hypervisor is taken to run under a hypervisor everywhere.
+rv_exit ¦ exit-nested-always ¦ bit(id[2] as u64, 31) ¦ true
+# A VMREAD of RFLAGS that fails is gone past, and the processor decides on 0.
+rv_exit ¦ exit-hlt-read-fail-ignored ¦ if hw_vmread(hw, GUEST_RFLAGS, &mut rflags) != 0 {⏎        return VMCS_FAILED;⏎    }⏎    if !bsp ¦ let _ = hw_vmread(hw, GUEST_RFLAGS, &mut rflags);⏎    if !bsp
+# The HLT is gone past but the processor does not halt: it runs on.
+rv_exit ¦ exit-hlt-runs-on ¦ if hw_vmwrite(hw, GUEST_ACTIVITY, 1) != 0 {⏎        return VMCS_FAILED;⏎    }⏎    0⏎} ¦ 0⏎}
+# The processor waits for a SIPI after every HLT, the bootstrap processor too.
+rv_exit ¦ exit-hlt-always-waits ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 1) ¦ hw_vmwrite(hw, GUEST_ACTIVITY, 3)
+# The processor halts on the HLT itself: once woken, it runs the HLT again.
+rv_exit ¦ exit-hlt-not-skipped ¦ let status = skip_instruction(hw, config);⏎    if status != 0 {⏎        return status;⏎    }⏎    if hw_vmwrite(hw, GUEST_ACTIVITY, 1) ¦ if hw_vmwrite(hw, GUEST_ACTIVITY, 1)
+# A HLT is handled as INVD: gone past, with no halt.
+rv_exit ¦ exit-hlt-as-invd ¦ exit_hlt(hw, config, bsp) ¦ skip_instruction(hw, config)
+# Outside the proofs (that a handled exit lets the guest go on), so it survives: HLT stops the
+# machine, as an exit that ratvisor does not handle.
+~rv_exit ¦ x-exit-hlt-unhandled ¦ } else if reason == EXIT_HLT {⏎        exit_hlt(hw, config, bsp)⏎    } ¦ }
+
+# ---- ratvisor: the run loop
+
+# A no-op control, so it survives: a doc comment of ratvisor changes, which shows that its trial
+# can pass.
+~ratvisor ¦ x-baseline-main ¦ /// Says why the hypervisor does not start on this processor ¦ /// Says why the hypervisor will not start on this processor
+# The first entry is a VMRESUME.
+ratvisor ¦ main-first-entry-resume ¦ let mut launched: u64 = 0; ¦ let mut launched: u64 = 1;
+# Every entry is a VMLAUNCH, also once the guest has run.
+ratvisor ¦ main-launch-again ¦ launched = 1; ¦ launched = 0;
+# Bit 30 of the exit reason in place of bit 31: a failed entry is handled as an exit.
+ratvisor ¦ main-entry-failure-bit ¦ if bit(reason, 31) { ¦ if bit(reason, 30) {
+# After a failed entry the loop goes on, and handles it as an exit.
+ratvisor ¦ main-entry-failure-goes-on ¦ return ENTRY_FAILED; ¦
+# A failed entry returns the code of a refused VMLAUNCH (below 0x100), which says that no guest
+# has run.
+ratvisor ¦ x-main-entry-failure-low ¦ return ENTRY_FAILED; ¦ return LAUNCH_REFUSED;
+# A refused VMRESUME returns the code of a refused VMLAUNCH (below 0x100), which says that no
+# guest has run.
+ratvisor ¦ main-resume-refused-low ¦ return if launched == 0 { LAUNCH_REFUSED } else { RESUME_REFUSED }; ¦ return LAUNCH_REFUSED;
+# A refused VMLAUNCH returns the code of a refused VMRESUME, which halts the machine where the
+# firmware could have gone on without the hypervisor.
+ratvisor ¦ x-main-launch-refused-stops ¦ return if launched == 0 { LAUNCH_REFUSED } else { RESUME_REFUSED }; ¦ return RESUME_REFUSED;
+# An entry refused without an error number (1) is handled as an exit.
+ratvisor ¦ main-entry-refused-1 ¦ if hw_vmenter(hw, regs, launched, config, layout, launch) != 0 { ¦ if hw_vmenter(hw, regs, launched, config, layout, launch) > 1 {
+# A VMREAD of the exit reason refused without an error number (1) is taken as done.
+ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
+# handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason, bsp);
+# handle_exit gets 17 bits of the exit reason, not 16.
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x2_0000, bsp);
+# handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0001, bsp);
+# handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
+# the guest's first exit stops the machine.
+ratvisor ¦ x-main-reason-high-half ¦ handle_exit(hw, regs, config, reason % 0x1_0000, bsp) ¦ handle_exit(hw, regs, config, reason / 0x1_0000, bsp)
+# A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
+ratvisor ¦ x-main-stop-ignored ¦         if stop != 0 { ¦         if stop > 0x102 {
+# handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
+# go on, and later stops come back as refusals below 0x100.
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp) % 0x102;
+# A stop of handle_exit comes back below 0x100, as if no guest had run.
+ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎ ¦             return stop % 0x100;⏎
+# After a stop of handle_exit, the guest is entered again.
+ratvisor ¦ x-main-stop-continued ¦             return stop;⏎ ¦             continue;⏎
+
+# ---- ratvisor: rv_main
+
+# The layout is never checked.
+ratvisor ¦ main-layout-unchecked ¦ if !layout_fits(layout) {⏎        return refuse(hw, BAD_LAYOUT, bsp);⏎    } ¦
+# A layout that does not fit is reported with ENTRY_FAILED (0x100), which halts the machine
+# before VMX is ever touched, where the firmware could have gone on.
+ratvisor ¦ x-main-layout-refusal-stops ¦ return refuse(hw, BAD_LAYOUT, bsp); ¦ return refuse(hw, ENTRY_FAILED, bsp);
+# probe's answer is not looked at.
+ratvisor ¦ main-probe-unchecked ¦ let status = probe(hw, launch, &mut config);⏎    if status != 0 {⏎        return refuse(hw, status, bsp);⏎    } ¦ probe(hw, launch, &mut config);
+# The guest's XCR0 is never checked.
+ratvisor ¦ main-xcr0-unchecked ¦ if !xcr0_fits(regs.xcr0, config.xcr0_may) {⏎        return refuse(hw, BAD_FIRMWARE, bsp);⏎    } ¦
+# enter_vmx's answer is not looked at.
+ratvisor ¦ main-enter-unchecked ¦ let status = enter_vmx(hw, &config, layout);⏎    if status != 0 {⏎        return refuse(hw, status, bsp);⏎    } ¦ enter_vmx(hw, &config, layout);
+# The EPT and the MSR bitmap are never stored.
+ratvisor ¦ main-tables-not-stored ¦ store_tables(hw, layout, &config); ¦
+# The guest is entered exactly when the VMCS could not be filled in.
+ratvisor ¦ main-fill-inverted ¦ if !fill_vmcs(hw, &config, layout, launch) { ¦ if fill_vmcs(hw, &config, layout, launch) {
+# After a refused VMWRITE, VMX is left on, and the firmware gets a code that says that it is off.
+ratvisor ¦ main-fill-failure-left-on ¦ let status = leave_vmx(hw, layout, VMWRITE_FAILED); ¦ let status = VMWRITE_FAILED;
+# After a refused VMWRITE, VMXOFF comes with the VMCS still current, without VMCLEAR.
+ratvisor ¦ main-vmxoff-with-current-vmcs ¦ let status = leave_vmx(hw, layout, VMWRITE_FAILED); ¦ let status = if rv_hw::hw_vmxoff(hw) == 0 { VMWRITE_FAILED } else { VMCS_FAILED };
+# ENTRY_FAILED (0x100) is taken for a refusal, and handed to leave_vmx.
+ratvisor ¦ main-leave-boundary ¦ if stop < 0x100 { ¦ if stop <= 0x100 {
+# After a refused VMLAUNCH, VMXOFF comes with the VMCS still current, without VMCLEAR.
+ratvisor ¦ main-vmxoff-after-refused-entry ¦ let status = leave_vmx(hw, layout, stop); ¦ let status = if rv_hw::hw_vmxoff(hw) == 0 { stop } else { 0x105 };
+# leave_vmx's answer is not looked at: the refusal goes back to the firmware, below 0x100, though
+# VMX may still be on.
+ratvisor ¦ x-main-leave-result-ignored ¦         let status = leave_vmx(hw, layout, stop);⏎        return report(hw, status, bsp); ¦         leave_vmx(hw, layout, stop);⏎        return report(hw, stop, bsp);
+# A stop after the guest has run is reported with a code below 0x100, as if none had run.
+ratvisor ¦ main-stop-reported-low ¦ return report(hw, status, bsp);⏎    }⏎    stop ¦ return report(hw, status, bsp);⏎    }⏎    stop % 0x100
+
+# ---- ratvisor: the processors' agreement, and which is the bootstrap processor
+
+# A processor that does not start does not tell the others, which may then start without it.
+ratvisor ¦ main-refuse-silent ¦ let _ = hw_agree(hw, 0);⏎ ¦
+# The guest is entered whatever the others answered.
+ratvisor ¦ main-none-start-enters ¦ if answer == NONE_START { ¦ if false {
+# The others are never asked: the guest is entered at once.
+ratvisor ¦ main-agree-skipped ¦ let answer = hw_agree(hw, 1); ¦ let answer = TOGETHER;
+# Outside the proofs (the hardware's success), so it survives: the processor says that it is not
+# ready when it is, and so no processor starts. No contract can demand that the guest is entered.
+~ratvisor ¦ x-main-agree-not-ready ¦ let answer = hw_agree(hw, 1); ¦ let answer = hw_agree(hw, 0);
+# After the processors agreed to start together, one whose VMLAUNCH the processor refused goes
+# back to the firmware, outside VMX, while the others' guests run.
+ratvisor ¦ main-together-backs-out ¦ if answer == TOGETHER { ¦ if false {
+# The same, by taking the answer for "alone" (ALONE, 2), which this crate does not import.
+ratvisor ¦ main-together-taken-for-alone ¦ if answer == TOGETHER { ¦ if answer == 2 {
+# The same, by returning a refusal code, below 0x100, with VMX still on.
+ratvisor ¦ main-together-refusal-low ¦ return LAUNCH_REFUSED_LATE; ¦ return LAUNCH_REFUSED;
+# The run loop takes bit 9 of IA32_APIC_BASE, which is reserved, for the bootstrap processor's
+# flag: every processor takes itself for another, and INIT to the bootstrap processor makes it
+# wait for a SIPI.
+ratvisor ¦ main-bsp-wrong-bit ¦ // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.⏎    let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8); ¦ // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.⏎    let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 9);
+# The run loop takes the flag as read before the probe, which may have written MSRs since.
+ratvisor ¦ main-bsp-stale ¦ // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.⏎    let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);⏎ ¦
+# Outside the proofs (the hardware's success), so it survives: a processor other than the
+# bootstrap processor starts though it cannot wait for a SIPI; at its first INIT, or its first HLT
+# with interrupts off, the processor would refuse the entry, and the machine would stop. No
+# contract can demand that an entry works.
+~ratvisor ¦ x-main-no-sipi-check ¦ if !bsp && !bit(misc, 8) { ¦ if false {
+# Outside the proofs (the hardware's success), so it survives: a processor without the HLT
+# activity state starts; at the guest's first HLT the processor would refuse the entry, and the
+# machine would stop. No contract can demand that an entry works.
+~ratvisor ¦ x-main-no-halt-check ¦ if !bit(misc, 6) {⏎        return refuse(hw, NO_HALT_STATE, bsp);⏎    } ¦
+MUTANTS
+}
+
+main "$@"

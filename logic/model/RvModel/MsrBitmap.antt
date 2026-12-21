@@ -1,0 +1,729 @@
+-- The bitmap of MSRs: Rv's `write_comes` is the model's decision that a guest's write exits.
+--
+-- Rv's `Exited` says that bit 34 of IA32_MISC_ENABLE keeps its value while the guest runs when
+-- `write_comes old msr_misc_enable` is true, that is when the bitmap in the machine's page 2
+-- sends the guest's writes of that MSR to the host. This file shows what that bit means in the
+-- x86 model. The model decides whether an access to an
+-- MSR exits in `VmxGuest-msrExits` (X86/Virt/Vmx/Msr.antt): with the control "use MSR bitmaps"
+-- on, an MSR in one of the two ranges of 0x2000 MSRs is looked up in the bitmap whose address is
+-- the VMCS field 0x2004, reads in its first 0x4000 bits and writes in the next 0x4000; otherwise
+-- the access exits.
+--
+--   1. The bitmap in the model's memory: a memory that holds the machine's page 2 has bit `k` of
+--      the bitmap in byte `k / 8`, bit `k % 8` (`bitmap_bit`), and with Rv's `Tables` that is
+--      bit `k % 64` of `bitmap_entry (k / 64)` (`bitmap_bit_entry`).
+--   2. A server that answers the model's requests from a memory, and what it does with the
+--      lease checks of `Virt-mapBit` (`leases_served`, `mapbit_served`).
+--   3. The decision: for an MSR at place `k` of the bitmap it is bit `first + k` of the page
+--      (`placed_exits_served`; `low_exits_served` below 0x2000, `high_exits_served` from
+--      0xC0000000 to 0xC0001FFF); a write below 0x2000 gives `write_comes m n`
+--      (`write_exits_served`); an MSR in neither range, or the control off, exits with no request
+--      (`outside_exits_served`, `off_exits_served`). With `Tables`, the writes below 0x2000 that
+--      come are exactly those to 0x1b, 0x1a0, 0x3f1, 0x560 to 0x57f, 0x600, 0x17d0 and 0x17d1
+--      (`comes_exactly`); no read below 0x2000 comes (`read_bit_clear`), nor any access in the
+--      second range (`high_read_clear`, `high_write_clear`).
+--   4. From Rv's contracts: under `Launchable` or `Resumable` and `Reflects`, the model's VMCS
+--      has the control on and the bitmap at page 2 (`launch_bitmap`, `resume_bitmap`), so the
+--      model's decision for a write to IA32_MISC_ENABLE is `write_comes m msr_misc_enable`, which
+--      is true (`launch_misc_enable`, `resume_misc_enable`), and for a read it is false
+--      (`launch_misc_enable_read`); with fair answers it is `ret (true, r)` outright
+--      (`launch_misc_enable_fair`).
+--   5. The bridge's sample machine, with ResumeAll's memory, meets every hypothesis at once.
+--
+-- The answers that the model asks for besides the memory: whether the byte is RAM
+-- (`VirtReq.isRam`), and one free pick (`Req.any 1`, from `maySkip`) of whether to check the
+-- leases. With the bitmap's byte not RAM, or on the APIC-access page of the registers, or with a
+-- lease broken and the pick 0, the model is stuck (`Exit.stuck`, where it makes no claim); in
+-- every other case it returns the bitmap's bit. The model never returns another answer
+-- (`outcome_cases`).
+from Prim use absurd, tt
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable
+from Rv.Fields use msr_bitmap, primary_controls, primary_value
+from Rv.Launch use Launchable
+from Rv.Machine use Machine, msr_misc_enable, write_comes
+from Rv.Tables use Tables, bitmap_entry, bitmap_page, page_address
+from RvModel.Bridge use Reflects, entering, holds_at, launch_holds, model_fields, read,
+    resume_holds, sample_all, sample_config, sample_launch, sample_layout, sample_machine,
+    sample_msr, sample_vmcs, stable_holds_at, view
+from RvModel.BridgeBits use bit_eq, toNat_lit, toNat_lit_small, toNat_lt, toNat_shl, toNat_zext
+from RvModel.EntryControls use controls_of, has_plain
+from RvModel.EntryHost use sample_rip, sample_rsp
+from RvModel.EptWalk use entryAt
+from RvModel.ResumeAll use memory_entry, sample_entry_gp, sample_entry_reflects_gp, sample_later,
+    sample_memory, sample_msr_kept, sample_resuming, sample_vmcs_gp
+from native.Bits use test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, zero-test_bit
+from native.Bool use eq_of_all_below, eqb, eqb-eq-false_iff, leb, ltb, ltb-eq-true_iff
+from std.Bool use cond, false≢true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+use X86.Base.Table
+from X86.Base.Address use Bytes, Bytes-loc, Contents, Contents-holds, Contents-read, Loc-place, PAddr
+from X86.Base.Prelude use compareNat, ltb_iff, ◌<ᵇ◌
+from X86.Config.Choice use Choice
+from X86.Config.Vmx use Vmcs
+from X86.Init use Bool, List, Option, [], eqBits, eqList, eqNat, eqPair, false, none, some, true,
+    !◌, ◌!=◌, ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌, ◌||◌, ◌∷◌
+from X86.Machine.Guest.NestedEntry use Paging-apicPage, Paging-onApicAccessPage
+use X86.Machine.Prog
+from X86.Machine.Prog use Exit, Prog, Unmodelled
+from X86.Machine.Prog.Prog use ask, exit, ret
+from X86.Machine.Request use PlatformReq, Req, VirtReq
+from X86.Proofs.Basics use and_left, and_right, beq_self, by_cases, eq_of_beq
+from X86.Proofs.Bytes use Bits-toNat_lane, Contents-holds_place, place_values
+use X86.Sem.Physical
+use X86.Sem.Sem
+from X86.Sem.Sem use Env, Sem, ◌>>=◌
+from X86.State.Mode use Regs-paging
+use X86.State.Paging
+from X86.State.Regs use Regs
+from X86.State.Virt use Lease
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-has
+from X86.State.VmxState use VmxGuest
+use X86.Std.BitVec
+use X86.Std.List
+use X86.Std.Option
+from X86.Virt.ControlMemory use Virt-checkLeases, Virt-loadPhysical, Virt-mapBit, Virt-misusedIf,
+    Virt-physical
+from X86.Virt.Intercept use Virt-msrPlace
+from X86.Virt.Vmx.Space use Vmcs-space
+from X86.Virt.Vmx.Msr use VmxGuest-msrExits
+
+-- ---- 1. The bitmap in the model's memory
+
+-- THE BRIDGE for the bitmap: the model's memory `mem` holds the machine's page `bitmap_page`, each
+-- of its 512 entries as the eight bytes, the lowest first, at `page_address l bitmap_page + 8 * i`.
+-- It is `RvModel.EptTables.Holds` for page 2 in place of pages 3 to 5.
+abbrev pub BitmapHolds : Contents → Machine → Layout → Type 0
+BitmapHolds mem m l =
+    (i : ℕ) → i < 512 → entryAt mem (page_address l bitmap_page) i ≡ m.page bitmap_page i # 64
+
+-- A memory that holds the bytes of `v` from `s` on, numbered from `k`, has byte `k + j` of `v` at
+-- `s + j`.
+byte_at : (t : Contents) {w : ℕ} (v : Bits w) (n s k j : ℕ)
+    → Contents-holds t (List.map (λ x. (x.0, Bits.lane v 8 x.1)) (List.zipIdxFrom (List.range' s n) k))
+      ≡ true
+    → j < n → Table.get t (s + j) ≡ Bits.lane v 8 (k + j)
+unfolding Contents-holds
+byte_at t v zero s k j h lt = absurd omega
+byte_at t v (suc n) s k zero h lt =
+    let e0 : s + 0 ≡ s = omega in
+    let e1 : k + 0 ≡ k = omega in
+    rw (e0, e1) (eq_of_beq (Table.get t s) (Bits.lane v 8 k) (and_left _ _ h))
+byte_at t v (suc n) s k (suc j) h lt =
+    let e0 : s + suc j ≡ suc s + j = omega in
+    let e1 : k + suc j ≡ suc k + j = omega in
+    rw (e0, e1) (byte_at t v n (suc s) (suc k) j (and_right _ _ h) (omega))
+
+-- An entry of a table that reads `v` has byte `j` of `v` at its `j`-th address.
+entry_bytes : (mem : Contents) (base e : ℕ) (v : Bits 64) → entryAt mem base e ≡ v
+    → (j : ℕ) → j < 8 → Table.get mem (base + 8 * e + j) ≡ Bits.lane v 8 j
+unfolding entryAt Loc-place
+entry_bytes mem base e v h j lt =
+    let held : Contents-holds mem (Loc-place (List.range' (base + 8 * e) 8) v) ≡ true =
+      (Contents-holds_place mem (List.range' (base + 8 * e) 8) refl v).1 (sym h) in
+    let e0 : 0 + j ≡ j = omega in
+    byte_at mem v 8 (base + 8 * e) 0 j held lt ∙ ap (Bits.lane v 8) e0
+
+-- Bit `b` of byte `j` of a 64-bit word is bit `8 * j + b` of its number.
+lane_bit : (x j b : ℕ) → j < 8 → b < 8 → Bits.bit (Bits.lane (x # 64) 8 j) b ≡ test_bit x (8 * j + b)
+lane_bit x j b hj hb =
+    let t1 : Bits.toNat (Bits.lane (x # 64) 8 j) ≡ Bits.toNat (x # 64) / 2 ^ (8 * j) % 256 =
+      Bits-toNat_lane (x # 64) j (omega) in
+    let t2 : Bits.toNat (x # 64) ≡ x % 2 ^ 64 = toNat_lit 64 x in
+    let l1 : ltb b 8 ≡ true = (ltb-eq-true_iff b 8).1 hb in
+    let l2 : ltb (8 * j + b) 64 ≡ true = (ltb-eq-true_iff (8 * j + b) 64).1 (omega) in
+    rw (bit_eq (Bits.lane (x # 64) 8 j) b, t1, t2, test_bit-mod-two-pow 8 (x % 2 ^ 64 / 2 ^ (8 * j)) b,
+        test_bit-div-two-pow (8 * j) (x % 2 ^ 64) b, test_bit-mod-two-pow 64 x (8 * j + b), l1, l2)
+      refl
+
+-- THEOREM (the byte of bit `k`). Bit `k` of the bitmap, `k` below 0x8000, is in its byte `k / 8`,
+-- which is byte `k / 8 % 8` of entry `k / 64`.
+pub bitmap_byte : (mem : Contents) (m : Machine) (l : Layout) → BitmapHolds mem m l
+    → (k : ℕ) → k < 0x8000
+    → Table.get mem (page_address l bitmap_page + k / 8)
+      ≡ Bits.lane (m.page bitmap_page (k / 64) # 64) 8 (k / 8 % 8)
+bitmap_byte mem m l h k lt =
+    let addr : page_address l bitmap_page + k / 8
+        ≡ page_address l bitmap_page + 8 * (k / 64) + k / 8 % 8 = omega in
+    ap (Table.get mem) addr
+    ∙ entry_bytes mem (page_address l bitmap_page) (k / 64) (m.page bitmap_page (k / 64) # 64)
+        (h (k / 64) (omega)) (k / 8 % 8) (omega)
+
+-- So bit `k % 8` of that byte is bit `k % 64` of the entry.
+pub bitmap_bit : (mem : Contents) (m : Machine) (l : Layout) → BitmapHolds mem m l
+    → (k : ℕ) → k < 0x8000
+    → Bits.bit (Table.get mem (page_address l bitmap_page + k / 8)) (k % 8)
+      ≡ test_bit (m.page bitmap_page (k / 64)) (k % 64)
+bitmap_bit mem m l h k lt =
+    let e : 8 * (k / 8 % 8) + k % 8 ≡ k % 64 = omega in
+    ap (λ y. Bits.bit y (k % 8)) (bitmap_byte mem m l h k lt)
+    ∙ lane_bit (m.page bitmap_page (k / 64)) (k / 8 % 8) (k % 8) (omega) (omega)
+    ∙ ap (test_bit (m.page bitmap_page (k / 64))) e
+
+-- Each entry of ratvisor's bitmap fits in 64 bits.
+cond_lt : (b : Bool) (x y n : ℕ) → x < n → y < n → cond b x y < n
+cond_lt true x y n p q = p
+cond_lt false x y n p q = q
+
+pub bitmap_entry_lt : (e : ℕ) → bitmap_entry e < 2 ^ 64
+bitmap_entry_lt e =
+    cond_lt (eqb e 256) (2 ^ 27) _ (2 ^ 64) (omega)
+      (cond_lt (eqb e 262) (2 ^ 32) _ (2 ^ 64) (omega)
+        (cond_lt (eqb e 271) (2 ^ 49) _ (2 ^ 64) (omega)
+          (cond_lt (eqb e 277) (2 ^ 64 - 2 ^ 32) _ (2 ^ 64) (omega)
+            (cond_lt (eqb e 280) 1 _ (2 ^ 64) (omega)
+              (cond_lt (eqb e 351) (2 ^ 16 + 2 ^ 17) 0 (2 ^ 64) (omega) (omega))))))
+
+-- THEOREM (the bridge with `Tables`). Where the machine's page holds ratvisor's bitmap, the byte
+-- of the model's memory that holds bit `k` is byte `k / 8 % 8` of `bitmap_entry (k / 64)`: as a
+-- word, as a number, and bit by bit.
+pub bitmap_byte_entry : (mem : Contents) (m : Machine) (l : Layout) (c : Config)
+    → BitmapHolds mem m l → Tables m l c → (k : ℕ) → k < 0x8000
+    → Table.get mem (page_address l bitmap_page + k / 8)
+      ≡ Bits.lane (bitmap_entry (k / 64) # 64) 8 (k / 8 % 8)
+bitmap_byte_entry mem m l c h tables k lt =
+    bitmap_byte mem m l h k lt
+    ∙ ap (λ x. Bits.lane (x # 64) 8 (k / 8 % 8)) (tables.0 (k / 64) (omega))
+
+pub bitmap_byte_value : (mem : Contents) (m : Machine) (l : Layout) (c : Config)
+    → BitmapHolds mem m l → Tables m l c → (k : ℕ) → k < 0x8000
+    → Bits.toNat (Table.get mem (page_address l bitmap_page + k / 8))
+      ≡ bitmap_entry (k / 64) / 2 ^ (8 * (k / 8 % 8)) % 256
+bitmap_byte_value mem m l c h tables k lt =
+    ap (λ y. Bits.toNat y) (bitmap_byte_entry mem m l c h tables k lt)
+    ∙ Bits-toNat_lane (bitmap_entry (k / 64) # 64) (k / 8 % 8) (omega)
+    ∙ ap (λ x. x / 2 ^ (8 * (k / 8 % 8)) % 256)
+        (toNat_lit_small 64 (bitmap_entry (k / 64)) (bitmap_entry_lt (k / 64)))
+
+pub bitmap_bit_entry : (mem : Contents) (m : Machine) (l : Layout) (c : Config)
+    → BitmapHolds mem m l → Tables m l c → (k : ℕ) → k < 0x8000
+    → Bits.bit (Table.get mem (page_address l bitmap_page + k / 8)) (k % 8)
+      ≡ test_bit (bitmap_entry (k / 64)) (k % 64)
+bitmap_bit_entry mem m l c h tables k lt =
+    bitmap_bit mem m l h k lt ∙ ap (λ x. test_bit x (k % 64)) (tables.0 (k / 64) (omega))
+
+-- ---- 2. A server of the model's requests, and the bitmap's lookup served
+--
+-- `serveMem a picks t` answers the requests of `t` that an access to the bitmap makes, and those of
+-- a few kinds more: loads from the memory `a.memory`, which is what the processor reads (the
+-- honest answer; the theorems below assume of it that it holds the bitmap, and the fair ones
+-- also that it holds the bytes of every lease); whether an address is RAM with `a.ram`; the
+-- model's choices with `a.choices`; reads of the platform's MSRs with `a.platform`; and the free
+-- picks of `Req.any` with the list `picks`, in order (0 once it runs out). A pick is not cut to
+-- the request's bound, as the processor's answer is; since the theorems hold for every list of
+-- picks, they cover every answer that the processor may give. They hold for every `a.ram` and
+-- every choice too. Any other request stays unanswered.
+pub record Answers : Type 0 where
+  pub memory : Contents
+  pub ram : PAddr → Bool
+  pub choices : Choice → Bool
+  pub platform : ℕ → Option (Bits 64)
+
+unfoldable pub serveMem : {α : Type 0} → (a : Answers) → (picks : List ℕ) → Prog α → Prog α
+serveMem a picks (ask (Req.any bound) k) =
+    serveMem a (List.drop 1 picks) (k (List.getD picks 0 0))
+serveMem a picks (ask (Req.choice d) k) = serveMem a picks (k (a.choices d))
+serveMem a picks (ask (Req.load loc) k) =
+    serveMem a picks (k (Contents-read a.memory (8 * List.length loc) loc))
+serveMem a picks (ask (Req.virt (VirtReq.isRam p)) k) = serveMem a picks (k (a.ram p))
+serveMem a picks (ask (Req.platform (PlatformReq.readMsr index)) k) =
+    serveMem a picks (k (a.platform (Bits.toNat index)))
+serveMem a picks t = t
+
+-- What the served lookup of a bit `b` in the byte at `A` comes to: the model is stuck if the byte
+-- is on the APIC-access page of the registers or not RAM, or if the first pick is 0 (check the
+-- leases) and a lease is broken; otherwise it returns `b`.
+abbrev pub Outcome : Answers → List ℕ → Regs → ℕ → Bool → Prog (Bool × Regs)
+Outcome a picks r A b =
+    cond (Paging-onApicAccessPage (Regs-paging r) A || ! a.ram A)
+      (exit (Exit.stuck Unmodelled.controlBlock))
+      (cond (List.getD picks 0 0 != 0 || List.all r.virt.leases (λ x. Contents-holds a.memory x.seen))
+        (ret (b, r))
+        (exit (Exit.stuck Unmodelled.controlBlock)))
+
+-- For every answer, the outcome is the bit or a stuck state: never the other value.
+pub outcome_cases : (a : Answers) (picks : List ℕ) (r : Regs) (A : ℕ) (b : Bool)
+    → (Outcome a picks r A b ≡ ret (b, r))
+      ⊎ (Outcome a picks r A b ≡ exit (Exit.stuck Unmodelled.controlBlock))
+outcome_cases a picks r A b =
+    by_cases (Paging-onApicAccessPage (Regs-paging r) A || ! a.ram A)
+      (λ bad. inr (rw bad refl))
+      (λ good.
+        by_cases (List.getD picks 0 0 != 0 || List.all r.virt.leases (λ x. Contents-holds a.memory x.seen))
+          (λ go. inl (rw (good, go) refl))
+          (λ stop. inr (rw (good, stop) refl)))
+
+-- With the byte in RAM and off the APIC-access page, and the leases intact, the outcome is the
+-- bit whatever the picks.
+pub outcome_fair : (a : Answers) (picks : List ℕ) (r : Regs) (A : ℕ) (b : Bool)
+    → Paging-onApicAccessPage (Regs-paging r) A ≡ false → a.ram A ≡ true
+    → List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true
+    → Outcome a picks r A b ≡ ret (b, r)
+outcome_fair a picks r A b noapic ram held =
+    by_cases (List.getD picks 0 0 != 0)
+      (λ skip. rw (noapic, ram, skip) refl)
+      (λ check. rw (noapic, ram, check, held) refl)
+
+-- With no APIC-access page in the registers' guest space, no byte is on it...
+pub off_apic_page : (r : Regs) (A : ℕ) → r.virt.space.apicPage ≡ none
+    → Paging-onApicAccessPage (Regs-paging r) A ≡ false
+unfolding Paging-onApicAccessPage Paging-apicPage Paging.space
+off_apic_page r A h =
+    by_cases (Regs-paging r).inGuest (λ yes. rw (yes, h) refl) (λ no. rw no refl)
+
+-- ... and the space that an entry builds from a VMCS (`Vmcs-space`) has none when the control
+-- "virtualize APIC accesses" is off, as in ratvisor's controls (`launch_no_apic` below).
+pub space_no_apic : (v : Vmcs) (host : Regs) (supported : Bits 64)
+    → Vmcs-has v VmxControl.apicAccesses ≡ false → (Vmcs-space v host supported).apicPage ≡ none
+unfolding Vmcs-space
+space_no_apic v host supported h = rw h refl
+
+read_values : (t : Contents) (b : Bytes) → Contents-holds t b ≡ true
+    → List.map (Table.get t) (Bytes-loc b) ≡ List.map (λ x. x.1) b
+unfolding Contents-holds Bytes-loc
+read_values t [] h = refl
+read_values t (y ∷ b) h =
+    let first : Table.get t y.0 ≡ y.1 = eq_of_beq (Table.get t y.0) y.1 (and_left _ _ h) in
+    rw first (ap (y.1 ∷◌) (read_values t b (and_right _ _ h)))
+
+place_read : (t : Contents) (b : Bytes) → Contents-holds t b ≡ true
+    → Loc-place (Bytes-loc b) (Contents-read t (8 * List.length (Bytes-loc b)) (Bytes-loc b)) ≡ b
+unfolding Contents-read
+place_read t b h = rw (read_values t b h) (place_values b)
+
+place_read_broken : (t : Contents) (b : Bytes) → Contents-holds t b ≡ false
+    → (Loc-place (Bytes-loc b) (Contents-read t (8 * List.length (Bytes-loc b)) (Bytes-loc b)) == b)
+      ≡ false
+place_read_broken t b h =
+    let L = Bytes-loc b in
+    let v = Contents-read t (8 * List.length L) L in
+    by_cases (Loc-place L v == b)
+      (λ e.
+        let held : Contents-holds t (Loc-place L v) ≡ true = (Contents-holds_place t L refl v).1 refl in
+        absurd (false≢true (sym h ∙ ap (Contents-holds t) (sym (eq_of_beq _ _ e)) ∙ held)))
+      (λ e. e)
+
+abbrev leaseCheck : Lease → Sem Unit
+leaseCheck x = do
+  Virt-misusedIf (Loc-place (Bytes-loc x.seen) (← Sem.ask (Req.load (Bytes-loc x.seen))) != x.seen)
+
+-- The lease checks, served: they pass exactly when the memory holds what each lease saw.
+pub leases_served : {β : Type 0} (a : Answers) (picks : List ℕ) (env : Env) (r : Regs)
+    (xs : List Lease) (f : Unit × Regs → Prog β)
+    → serveMem a picks (Prog.bind (Sem.forM leaseCheck xs env r) f)
+      ≡ cond (List.all xs (λ x. Contents-holds a.memory x.seen)) (serveMem a picks (f (tt, r)))
+          (exit (Exit.stuck Unmodelled.controlBlock))
+unfolding serveMem Sem.forM Sem.pure Sem.◌>>=◌ Sem.ask Sem.lift Prog.request Prog.bind
+    Virt-misusedIf Sem.when Sem.stuck
+leases_served a picks env r [] f = refl
+leases_served a picks env r (x ∷ xs) f =
+    by_cases (Contents-holds a.memory x.seen)
+      (λ held. rw (place_read a.memory x.seen held, beq_self x.seen, held) (leases_served a picks env r xs f))
+      (λ broken. rw (place_read_broken a.memory x.seen broken, broken) refl)
+
+loaded_byte : (t : Contents) (A : ℕ) → Bits.zext 8 (Contents-read t 8 [ A ]) <<< 0 ≡ Table.get t A
+unfolding Contents-read Bits.ofBytes Bits.ofList
+loaded_byte t A =
+    let v = Contents-read t 8 [ A ] in
+    let e1 : Bits.toNat (Bits.zext 8 v <<< 0) ≡ Bits.toNat (Bits.zext 8 v) * 2 ^ 0 % 2 ^ 8 =
+      toNat_shl (Bits.zext 8 v) 0 (omega) in
+    let e2 : Bits.toNat (Bits.zext 8 v) ≡ Bits.toNat v % 2 ^ 8 = toNat_zext 8 v in
+    let e3 : Bits.toNat v ≡ (Bits.toNat (Table.get t A) + 2 ^ 8 * 0) % 2 ^ 8 = BitVec.toNat_ofNat 8 _ in
+    let b = toNat_lt (Table.get t A) in
+    BitVec.ext _ _ (omega (e1, e2, e3, b))
+
+inside_page : (A : ℕ) → (4096 <ᵇ A % 4096 + 1) ≡ false
+inside_page A =
+    by_cases (4096 <ᵇ A % 4096 + 1)
+      (λ past. absurd (omega ((ltb_iff 4096 (A % 4096 + 1)).0 past)))
+      (λ e. e)
+
+-- THEOREM (a bit of a bitmap, served). The model's `Virt-mapBit map i`, served, is bit `i % 8` of
+-- the memory's byte at `map + i / 8`, or a stuck state, for every answer.
+pub mapbit_served : (a : Answers) (picks : List ℕ) (map : Bits 64) (i : ℕ) (env : Env) (r : Regs)
+    → serveMem a picks (Virt-mapBit map i env r)
+      ≡ Outcome a picks r (Bits.toNat map + i / 8)
+          (Bits.bit (Table.get a.memory (Bits.toNat map + i / 8)) (i % 8))
+unfolding serveMem Virt-mapBit Virt-loadPhysical Virt-physical Virt-misusedIf Sem.◌>>=◌ Sem.pure
+    Sem.regs Sem.lift Sem.ask Sem.when Sem.maySkip Sem.anyBool Sem.stuck Prog.bind Prog.request
+    Prog.anyBool Prog.anyUpTo Physical.loadPiece Virt-checkLeases
+mapbit_served a picks map i env r =
+    let A = Bits.toNat map + i / 8 in
+    by_cases (Paging-onApicAccessPage (Regs-paging r) A)
+      (λ apic. rw apic refl)
+      (λ noapic. by_cases (a.ram A)
+         (λ ram. rw (noapic, inside_page A, ram)
+           (by_cases (List.getD picks 0 0 == 0)
+              (λ zero. rw zero
+                (leases_served a (List.drop 1 picks) env r r.virt.leases _
+                  ∙ ap (λ v. cond (List.all r.virt.leases (λ x. Contents-holds a.memory x.seen))
+                        (ret (Bits.bit v (i % 8), r)) (exit (Exit.stuck Unmodelled.controlBlock)))
+                      (loaded_byte a.memory A)))
+              (λ nonzero. rw nonzero (ap (λ v. ret (Bits.bit v (i % 8), r)) (loaded_byte a.memory A)))))
+         (λ noram. rw (noapic, inside_page A, noram) refl))
+
+-- ---- 3. The model's decision for an MSR
+
+-- An MSR below 0x2000 is in the first range, at its own number.
+pub place_low : (n : ℕ) → n < 0x2000 → Virt-msrPlace [ 0, 0xC0000000 ] (n # 32) ≡ some n
+unfolding Virt-msrPlace
+place_low n lt =
+    let e1 : Bits.toNat (n # 32) ≡ n = toNat_lit_small 32 n (omega) in
+    let e2 : n / 0x2000 ≡ 0 = omega in
+    let e3 : n % 0x2000 ≡ n = omega in
+    rw (e1, e2, e3) (ap some (omega))
+
+-- An MSR from 0xC0000000 to 0xC0001FFF is in the second range, at 0x2000 more than its number's
+-- last 13 bits.
+pub place_high : (n : ℕ) → 0xC0000000 ≤ n → n < 0xC0002000
+    → Virt-msrPlace [ 0, 0xC0000000 ] (n # 32) ≡ some (0x2000 + n % 0x2000)
+unfolding Virt-msrPlace
+place_high n lo hi =
+    let e1 : Bits.toNat (n # 32) ≡ n = toNat_lit_small 32 n (omega) in
+    let e2 : n / 0x2000 ≡ 0x60000 = omega in
+    rw (e1, e2) (ap some (omega))
+
+-- Any other MSR is in neither range.
+pub place_none : (n : ℕ) → n < 2 ^ 32 → n / 0x2000 ≢ 0 → n / 0x2000 ≢ 0x60000
+    → Virt-msrPlace [ 0, 0xC0000000 ] (n # 32) ≡ none
+unfolding Virt-msrPlace
+place_none n lt ne0 ne1 =
+    let e1 : Bits.toNat (n # 32) ≡ n = toNat_lit_small 32 n lt in
+    by_cases (0 == n / 0x2000)
+      (λ e. absurd (ne0 (sym (eq_of_beq 0 (n / 0x2000) e))))
+      (λ f0. by_cases (0x60000 == n / 0x2000)
+         (λ e. absurd (ne1 (sym (eq_of_beq 0x60000 (n / 0x2000) e))))
+         (λ f1. rw (e1, f0, f1) refl))
+
+-- THEOREM (the decision, served). For a VMX guest whose VMCS has "use MSR bitmaps" on and the
+-- bitmap at ratvisor's page 2, with a memory that holds that page: the model's decision whether an
+-- access to an MSR at place `k` of the bitmap exits, with the access's bits from `first` on (0 for
+-- reads, 0x4000 for writes), is bit `first + k` of the machine's page, or a stuck state.
+pub placed_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (first : ℕ) (index : Bits 32) (k : ℕ)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page
+    → Virt-msrPlace [ 0, 0xC0000000 ] index ≡ some k → first + k < 0x8000
+    → serveMem a picks (VmxGuest-msrExits g first index env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (first + k) / 8)
+          (test_bit (m.page bitmap_page ((first + k) / 64)) ((first + k) % 64))
+unfolding VmxGuest-msrExits model_fields
+placed_exits_served a picks g env r m l first index k h on hmap place lt2 =
+    let i = first + k in
+    rw (place, on)
+      (mapbit_served a picks (Vmcs.get g.vmcs Vmcs.msrBitmaps) i env r
+        ∙ ap (λ x. Outcome a picks r (x + i / 8) (Bits.bit (Table.get a.memory (x + i / 8)) (i % 8))) hmap
+        ∙ ap (Outcome a picks r (page_address l bitmap_page + i / 8)) (bitmap_bit a.memory m l h i lt2))
+
+-- For an MSR `n` below 0x2000 the place is `n`.
+pub low_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (first n : ℕ)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page
+    → n < 0x2000 → first + n < 0x8000
+    → serveMem a picks (VmxGuest-msrExits g first (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (first + n) / 8)
+          (test_bit (m.page bitmap_page ((first + n) / 64)) ((first + n) % 64))
+low_exits_served a picks g env r m l first n h on hmap lt lt2 =
+    placed_exits_served a picks g env r m l first (n # 32) n h on hmap (place_low n lt) lt2
+
+-- For an MSR of the second range, the place is `0x2000 + n % 0x2000`.
+pub high_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (first n : ℕ)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page
+    → 0xC0000000 ≤ n → n < 0xC0002000 → first ≤ 0x4000
+    → serveMem a picks (VmxGuest-msrExits g first (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (first + (0x2000 + n % 0x2000)) / 8)
+          (test_bit (m.page bitmap_page ((first + (0x2000 + n % 0x2000)) / 64))
+            ((first + (0x2000 + n % 0x2000)) % 64))
+high_exits_served a picks g env r m l first n h on hmap lo hi f =
+    placed_exits_served a picks g env r m l first (n # 32) (0x2000 + n % 0x2000) h on hmap
+      (place_high n lo hi) (omega)
+
+-- THEOREM (no place, or the bitmaps off: the access exits). For an MSR in neither range, or with
+-- "use MSR bitmaps" off, the model's decision is true, with no request: nothing to serve.
+pub outside_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (first : ℕ) (index : Bits 32)
+    → Virt-msrPlace [ 0, 0xC0000000 ] index ≡ none
+    → serveMem a picks (VmxGuest-msrExits g first index env r) ≡ ret (true, r)
+unfolding VmxGuest-msrExits serveMem Sem.pure
+outside_exits_served a picks g env r first index none_ = rw none_ refl
+
+off_filter : (o : Option ℕ) (b : Bool) → b ≡ false → Option.filter (λ _. b) o ≡ none
+off_filter none b e = refl
+off_filter (some k) b e = rw e refl
+
+pub off_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (first : ℕ) (index : Bits 32)
+    → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ false
+    → serveMem a picks (VmxGuest-msrExits g first index env r) ≡ ret (true, r)
+unfolding VmxGuest-msrExits serveMem Sem.pure
+off_exits_served a picks g env r first index off =
+    rw (off_filter (Virt-msrPlace [ 0, 0xC0000000 ] index) (Vmcs-has g.vmcs VmxControl.useMsrBitmaps) off)
+      refl
+
+-- Writes: the decision is Rv's `write_comes m n`.
+pub write_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (n : ℕ)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → serveMem a picks (VmxGuest-msrExits g 0x4000 (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (0x4000 + n) / 8) (write_comes m n)
+write_exits_served a picks g env r m l n h on hmap lt =
+    let e2 : (0x4000 + n) / 64 ≡ 256 + n / 64 = omega in
+    let e3 : (0x4000 + n) % 64 ≡ n % 64 = omega in
+    low_exits_served a picks g env r m l 0x4000 n h on hmap lt (omega)
+    ∙ ap (Outcome a picks r (page_address l bitmap_page + (0x4000 + n) / 8))
+        (ap (λ e. test_bit (m.page bitmap_page e) ((0x4000 + n) % 64)) e2
+          ∙ ap (test_bit (m.page bitmap_page (256 + n / 64))) e3)
+
+-- Reads: the decision is bit `n` of the page's first quarter.
+pub read_exits_served : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (n : ℕ)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → serveMem a picks (VmxGuest-msrExits g 0 (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + n / 8)
+          (test_bit (m.page bitmap_page (n / 64)) (n % 64))
+read_exits_served a picks g env r m l n h on hmap lt =
+    let e0 : 0 + n ≡ n = omega in
+    low_exits_served a picks g env r m l 0 n h on hmap lt (omega)
+    ∙ ap (λ i. Outcome a picks r (page_address l bitmap_page + i / 8)
+          (test_bit (m.page bitmap_page (i / 64)) (i % 64))) e0
+
+-- Ratvisor's bitmap has no bit set in its first 256 entries, the bits of the reads...
+pub entry_zero_below : (e : ℕ) → e < 256 → bitmap_entry e ≡ 0
+entry_zero_below e lt =
+    let f : (x : ℕ) → 256 ≤ x → eqb e x ≡ false = λ x le. (eqb-eq-false_iff e x).1 (λ q. absurd omega) in
+    rw (f 256 (omega), f 262 (omega), f 271 (omega), f 277 (omega), f 280 (omega), f 351 (omega)) refl
+
+-- ... nor in its last 160 entries (the writes of the second range among them).
+pub entry_zero_above : (e : ℕ) → 352 ≤ e → bitmap_entry e ≡ 0
+entry_zero_above e le =
+    let f : (x : ℕ) → x < 352 → eqb e x ≡ false = λ x lt. (eqb-eq-false_iff e x).1 (λ q. absurd omega) in
+    rw (f 256 (omega), f 262 (omega), f 271 (omega), f 277 (omega), f 280 (omega), f 351 (omega)) refl
+
+-- So with `Tables`, the read bit of every MSR below 0x2000 is clear.
+pub read_bit_clear : (m : Machine) (l : Layout) (c : Config) → Tables m l c → (n : ℕ) → n < 0x2000
+    → test_bit (m.page bitmap_page (n / 64)) (n % 64) ≡ false
+read_bit_clear m l c tables n lt =
+    ap (λ x. test_bit x (n % 64)) (tables.0 (n / 64) (omega) ∙ entry_zero_below (n / 64) (omega))
+    ∙ zero-test_bit (n % 64)
+
+-- With `Tables`, `write_comes m n` is bit `n % 64` of ratvisor's entry `256 + n / 64`.
+pub comes_entry : (m : Machine) (l : Layout) (c : Config) → Tables m l c → (n : ℕ) → n < 0x2000
+    → write_comes m n ≡ test_bit (bitmap_entry (256 + n / 64)) (n % 64)
+comes_entry m l c tables n lt = ap (λ x. test_bit x (n % 64)) (tables.0 (256 + n / 64) (omega))
+
+-- The MSRs whose writes ratvisor's bitmap sends to the host.
+abbrev pub intercepted : ℕ → Bool
+intercepted n =
+    eqb n 0x1b || eqb n 0x1a0 || eqb n 0x3f1 || (leb 0x560 n && leb n 0x57f) || eqb n 0x600
+      || eqb n 0x17d0 || eqb n 0x17d1
+
+abbrev bit_num : Bool → ℕ
+bit_num b = cond b 1 0
+
+bit_num_inj : (b d : Bool) → bit_num b ≡ bit_num d → b ≡ d
+bit_num_inj true true e = refl
+bit_num_inj true false e = absurd (omega e)
+bit_num_inj false true e = absurd (omega e)
+bit_num_inj false false e = refl
+
+-- By computation, at each of the 0x2000 MSRs.
+entries_intercept : (n : ℕ) → n < 0x2000
+    → bit_num (test_bit (bitmap_entry (256 + n / 64)) (n % 64)) ≡ bit_num (intercepted n)
+unfolding test_bit
+entries_intercept n lt =
+    eq_of_all_below 0x2000 (λ i. bit_num (test_bit (bitmap_entry (256 + i / 64)) (i % 64)))
+      (λ i. bit_num (intercepted i)) refl n lt
+
+-- THEOREM (the writes that come). With `Tables`, a write to an MSR below 0x2000 comes to the host
+-- exactly when the MSR is 0x1b, 0x1a0, 0x3f1, one of 0x560 to 0x57f, 0x600, 0x17d0 or 0x17d1.
+pub comes_exactly : (m : Machine) (l : Layout) (c : Config) → Tables m l c → (n : ℕ) → n < 0x2000
+    → write_comes m n ≡ intercepted n
+comes_exactly m l c tables n lt =
+    comes_entry m l c tables n lt ∙ bit_num_inj _ _ (entries_intercept n lt)
+
+-- So IA32_MISC_ENABLE's writes come.
+pub comes_misc_enable : (m : Machine) (l : Layout) (c : Config) → Tables m l c
+    → write_comes m msr_misc_enable ≡ true
+comes_misc_enable m l c tables = comes_exactly m l c tables msr_misc_enable (omega)
+
+-- With `Tables`, no bit of the second range is set, for reads (entries 128 to 255) or writes
+-- (entries 384 to 511).
+pub high_read_clear : (m : Machine) (l : Layout) (c : Config) → Tables m l c → (j : ℕ) → j < 0x2000
+    → test_bit (m.page bitmap_page ((0 + (0x2000 + j)) / 64)) ((0 + (0x2000 + j)) % 64) ≡ false
+high_read_clear m l c tables j lt =
+    ap (λ x. test_bit x ((0 + (0x2000 + j)) % 64))
+      (tables.0 ((0 + (0x2000 + j)) / 64) (omega) ∙ entry_zero_below ((0 + (0x2000 + j)) / 64) (omega))
+    ∙ zero-test_bit ((0 + (0x2000 + j)) % 64)
+
+pub high_write_clear : (m : Machine) (l : Layout) (c : Config) → Tables m l c → (j : ℕ) → j < 0x2000
+    → test_bit (m.page bitmap_page ((0x4000 + (0x2000 + j)) / 64)) ((0x4000 + (0x2000 + j)) % 64)
+      ≡ false
+high_write_clear m l c tables j lt =
+    ap (λ x. test_bit x ((0x4000 + (0x2000 + j)) % 64))
+      (tables.0 ((0x4000 + (0x2000 + j)) / 64) (omega)
+        ∙ entry_zero_above ((0x4000 + (0x2000 + j)) / 64) (omega))
+    ∙ zero-test_bit ((0x4000 + (0x2000 + j)) % 64)
+
+-- ---- 4. From Rv's contracts
+
+-- Ratvisor's primary controls turn the MSR bitmaps on.
+pub msr_bitmaps_on : (w : Vmcs) → read w primary_controls ≡ primary_value
+    → Vmcs-has w VmxControl.useMsrBitmaps ≡ true
+unfolding VmxControl.useMsrBitmaps VmxControl.activators model_fields test_bit Vmcs.tertiaryControls
+    Vmcs.functionControls Vmcs.secondaryExitControls
+msr_bitmaps_on w h = has_plain w Vmcs.primaryControls 28 primary_value refl h
+
+-- THEOREM (the bitmap at the first entry). Under `Launchable`, a model VMCS that reflects the
+-- machine has "use MSR bitmaps" on and the bitmap at page 2.
+pub launch_bitmap : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m
+    → (Vmcs-has v VmxControl.useMsrBitmaps ≡ true) × (read v msr_bitmap ≡ page_address l bitmap_page)
+launch_bitmap m c l f v L r =
+    let h = launch_holds m c l f L r in
+    (msr_bitmaps_on v (holds_at h refl), holds_at h refl)
+
+-- THEOREM (the bitmap at a later entry). The same under `Resumable`: both fields are stable.
+pub resume_bitmap : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Resumable m c l f → Reflects v m
+    → (Vmcs-has v VmxControl.useMsrBitmaps ≡ true) × (read v msr_bitmap ≡ page_address l bitmap_page)
+resume_bitmap m c l f v R r =
+    let h = resume_holds m c l f R r in
+    (msr_bitmaps_on v (stable_holds_at h refl refl), stable_holds_at h refl refl)
+
+-- THEOREM (Rv's `write_comes` is the model's decision). Under `Launchable` and `Reflects`, with a
+-- memory that holds the machine's page 2, the model's decision whether the guest's write to an MSR
+-- below 0x2000 exits is `write_comes m n`, or a stuck state; for IA32_MISC_ENABLE that is true.
+pub launch_write_decision : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → serveMem a picks (VmxGuest-msrExits g 0x4000 (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (0x4000 + n) / 8) (write_comes m n)
+launch_write_decision a picks g env r m c l f n L refl_ h lt =
+    let b = launch_bitmap m c l f g.vmcs L refl_ in
+    write_exits_served a picks g env r m l n h b.0 b.1 lt
+
+pub resume_write_decision : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → serveMem a picks (VmxGuest-msrExits g 0x4000 (n # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + (0x4000 + n) / 8) (write_comes m n)
+resume_write_decision a picks g env r m c l f n R refl_ h lt =
+    let b = resume_bitmap m c l f g.vmcs R refl_ in
+    write_exits_served a picks g env r m l n h b.0 b.1 lt
+
+-- For IA32_MISC_ENABLE: `write_comes m msr_misc_enable` holds, and the model's decision agrees.
+pub launch_misc_enable : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → (write_comes m msr_misc_enable ≡ true)
+      × (serveMem a picks (VmxGuest-msrExits g 0x4000 (msr_misc_enable # 32) env r)
+          ≡ Outcome a picks r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8) true)
+launch_misc_enable a picks g env r m c l f L refl_ h =
+    let comes = comes_misc_enable m l c L.7 in
+    (comes, launch_write_decision a picks g env r m c l f msr_misc_enable L refl_ h (omega)
+      ∙ ap (Outcome a picks r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)) comes)
+
+pub resume_misc_enable : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → (write_comes m msr_misc_enable ≡ true)
+      × (serveMem a picks (VmxGuest-msrExits g 0x4000 (msr_misc_enable # 32) env r)
+          ≡ Outcome a picks r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8) true)
+resume_misc_enable a picks g env r m c l f R refl_ h =
+    let comes = comes_misc_enable m l c R.3 in
+    (comes, resume_write_decision a picks g env r m c l f msr_misc_enable R refl_ h (omega)
+      ∙ ap (Outcome a picks r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)) comes)
+
+-- And a read of IA32_MISC_ENABLE stays with the guest: the model's decision is false.
+pub launch_misc_enable_read : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → serveMem a picks (VmxGuest-msrExits g 0 (msr_misc_enable # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + msr_misc_enable / 8) false
+launch_misc_enable_read a picks g env r m c l f L refl_ h =
+    let b = launch_bitmap m c l f g.vmcs L refl_ in
+    read_exits_served a picks g env r m l msr_misc_enable h b.0 b.1 (omega)
+    ∙ ap (Outcome a picks r (page_address l bitmap_page + msr_misc_enable / 8))
+        (read_bit_clear m l c L.7 msr_misc_enable (omega))
+
+-- Ratvisor's controls leave "virtualize APIC accesses" off.
+pub launch_no_apic : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → Vmcs-has v VmxControl.apicAccesses ≡ false
+launch_no_apic m c l f v L r = (controls_of m c l f v L (launch_holds m c l f L r)).apic_accesses
+
+-- With fair answers (the bitmap's byte in RAM, the leases intact) and no APIC-access page in the
+-- registers' guest space, the model's decision for a write to IA32_MISC_ENABLE is to exit,
+-- whatever the picks.
+pub launch_misc_enable_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → r.virt.space.apicPage ≡ none
+    → a.ram (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8) ≡ true
+    → List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true
+    → serveMem a picks (VmxGuest-msrExits g 0x4000 (msr_misc_enable # 32) env r) ≡ ret (true, r)
+launch_misc_enable_fair a picks g env r m c l f L refl_ h noapic ram held =
+    let A = page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8 in
+    (launch_misc_enable a picks g env r m c l f L refl_ h).1
+    ∙ outcome_fair a picks r A true (off_apic_page r A noapic) ram held
+
+-- ---- 5. The bridge's sample
+
+-- ResumeAll's memory of the sample machine holds its bitmap page.
+pub sample_bitmap : BitmapHolds sample_memory (view sample_machine sample_vmcs) sample_layout
+sample_bitmap i lt = memory_entry sample_layout sample_machine.page bitmap_page i lt
+
+-- INSTANCE on the bridge's sample: with ResumeAll's memory (and any other answers) and any guest
+-- that runs on the sample VMCS, every hypothesis holds at once: the write to IA32_MISC_ENABLE
+-- comes to the host and the read does not, unless the model is stuck.
+pub sample_misc_enable : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    → (write_comes (view sample_machine sample_vmcs) msr_misc_enable ≡ true)
+      × (serveMem (record a { memory = sample_memory }) picks
+            (VmxGuest-msrExits (record g { vmcs = sample_vmcs }) 0x4000 (msr_misc_enable # 32) env r)
+          ≡ Outcome (record a { memory = sample_memory }) picks r
+              (page_address sample_layout bitmap_page + (0x4000 + msr_misc_enable) / 8) true)
+sample_misc_enable a picks g env r =
+    launch_misc_enable (record a { memory = sample_memory }) picks (record g { vmcs = sample_vmcs })
+      env r (view sample_machine sample_vmcs) sample_config sample_layout sample_launch sample_all.0
+      sample_all.1 sample_bitmap
+
+pub sample_misc_enable_read : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    → serveMem (record a { memory = sample_memory }) picks
+        (VmxGuest-msrExits (record g { vmcs = sample_vmcs }) 0 (msr_misc_enable # 32) env r)
+      ≡ Outcome (record a { memory = sample_memory }) picks r
+          (page_address sample_layout bitmap_page + msr_misc_enable / 8) false
+sample_misc_enable_read a picks g env r =
+    launch_misc_enable_read (record a { memory = sample_memory }) picks
+      (record g { vmcs = sample_vmcs }) env r (view sample_machine sample_vmcs) sample_config
+      sample_layout sample_launch sample_all.0 sample_all.1 sample_bitmap
+
+-- And at a later entry: ResumeAll's resumable sample (`sample_resuming`), whose machine has the
+-- same pages, meets every hypothesis at once too.
+pub sample_resume_bitmap :
+    BitmapHolds sample_memory (entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip)
+      sample_layout
+sample_resume_bitmap i lt = memory_entry sample_layout sample_machine.page bitmap_page i lt
+
+pub sample_resume_misc_enable : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    → (write_comes (entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip)
+          msr_misc_enable
+        ≡ true)
+      × (serveMem (record a { memory = sample_memory }) picks
+            (VmxGuest-msrExits (record g { vmcs = sample_entry_gp }) 0x4000 (msr_misc_enable # 32) env r)
+          ≡ Outcome (record a { memory = sample_memory }) picks r
+              (page_address sample_layout bitmap_page + (0x4000 + msr_misc_enable) / 8) true)
+sample_resume_misc_enable a picks g env r =
+    resume_misc_enable (record a { memory = sample_memory }) picks (record g { vmcs = sample_entry_gp })
+      env r (entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip) sample_config
+      sample_layout sample_launch (sample_resuming sample_msr sample_msr_kept)
+      (sample_entry_reflects_gp sample_msr) sample_resume_bitmap

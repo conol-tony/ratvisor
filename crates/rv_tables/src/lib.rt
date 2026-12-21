@@ -1,0 +1,175 @@
+//! The pages that the processor reads: the regions for VMXON and for the VMCS, the bitmap of
+//! MSRs that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB
+//! and leaves the hypervisor's own out.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Config, Hw, Layout, hw_store_page};
+
+pub const PAGE_VMXON: u64 = 0;
+pub const PAGE_VMCS: u64 = 1;
+pub const PAGE_MSR_BITMAP: u64 = 2;
+pub const PAGE_EPT_ROOT: u64 = 3;
+pub const PAGE_EPT_GIGABYTES: u64 = 4;
+pub const PAGE_EPT_MEGABYTES: u64 = 5;
+
+// An EPT entry that names the next table: it may be read, written and executed.
+const EPT_TABLE: u64 = 0x07;
+// An EPT entry that maps a page for reading, writing and executing, as write-back memory.
+const EPT_PAGE: u64 = 0xb7;
+
+/// Whether the hypervisor lies as the tables below take it to: on 2 MiB boundaries within one
+/// gigabyte, below 4 GiB, with its pages and its own tables inside it, from their first bytes to
+/// their last.
+pub fn layout_fits(layout: &Layout) -> bool
+    ensures { result ≡ true → specs.LayoutFits (specs.layout_of layout.now) }
+    ensures complete { specs.LayoutFits (specs.layout_of layout.now) → result ≡ true }
+{
+    layout.base % 0x20_0000 == 0
+        && layout.size % 0x20_0000 == 0
+        && layout.size >= 0x20_0000
+        && layout.base <= 0x1_0000_0000
+        && layout.size <= 0x1_0000_0000
+        && layout.base + layout.size <= 0x1_0000_0000
+        && layout.base / 0x20_0000 % 512 + layout.size / 0x20_0000 <= 512
+        && layout.pages % 4096 == 0
+        && layout.base <= layout.pages
+        && layout.pages <= 0x1_0000_0000
+        && layout.pages + 4096 * 6 <= layout.base + layout.size
+        && layout.pml4 % 4096 == 0
+        && layout.base <= layout.pml4
+        && layout.pml4 < layout.base + layout.size
+        && layout.base <= layout.gdt
+        && layout.gdt < layout.base + layout.size
+        && layout.base <= layout.idt
+        && layout.idt < layout.base + layout.size
+        && layout.base <= layout.tss
+        && layout.tss < layout.base + layout.size
+        && layout.pml4 + 3 * 4096 <= layout.base + layout.size
+        && layout.gdt + 0x28 <= layout.base + layout.size
+        && layout.idt + 4096 <= layout.base + layout.size
+        && layout.tss + 0x68 <= layout.base + layout.size
+}
+
+/// Where a page of the hypervisor's is in memory.
+pub fn page_address(layout: &Layout, page: u64) -> u64
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (page < 6) }
+    ensures { result ≡ specs.page_address (specs.layout_of layout.now) page }
+{
+    layout.pages + 4096 * page
+}
+
+/// A region for VMXON or for a VMCS: the revision that the processor asks for, then zeros.
+fn region(revision: u64) -> [u64; 512]
+    ensures { (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.region_entry revision i }
+{
+    let mut page = [0u64; 512];
+    page[0] = revision;
+    page
+}
+
+/// The bitmap of MSRs: the guest's writes to the MSRs with which it could have the processor
+/// write to physical memory come to the host, and those to IA32_MISC_ENABLE.
+/// `specs.bitmap_entry` says which they are.
+fn msr_bitmap() -> [u64; 512]
+    ensures { (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.bitmap_entry i }
+{
+    let mut page = [0u64; 512];
+    // The second half of the page is for writes: of the MSRs from 0 on, then from 0xc0000000.
+    page[256] = 1 << 27; // IA32_APIC_BASE, 0x1b
+    page[262] = 1 << 32; // IA32_MISC_ENABLE, 0x1a0
+    page[271] = 1 << 49; // IA32_PEBS_ENABLE, 0x3f1
+    page[277] = 0xffff_ffff_0000_0000; // processor trace, 0x560 to 0x57f
+    page[280] = 1; // IA32_DS_AREA, 0x600
+    page[351] = 3 << 16; // hardware feedback, 0x17d0 and 0x17d1
+    page
+}
+
+/// The top EPT table. Its first entry covers the first 512 GiB, and nothing is above that.
+fn ept_root(layout: &Layout) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.root_entry (specs.layout_of layout.now) i }
+{
+    let mut table = [0u64; 512];
+    table[0] = page_address(layout, PAGE_EPT_GIGABYTES) + EPT_TABLE;
+    table
+}
+
+/// The EPT table of gigabytes: each maps to itself as one page, up to what the processor can
+/// address, but the one that holds the hypervisor, which has a table of its own.
+fn ept_gigabytes(layout: &Layout, physical_bits: u64) -> [u64; 512]
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × (32 ≤ physical_bits) × (physical_bits ≤ 52)
+    }
+    ensures {
+        (i : ℕ) → i < 512
+          → specs.get_or result i 0 ≡ specs.gigabyte_entry (specs.layout_of layout.now) physical_bits i
+    }
+{
+    let mut table = [0u64; 512];
+    let count: u64 = if physical_bits >= 39 { 512 } else { 1 << (physical_bits - 30) };
+    let mut i: u64 = 0;
+    while i < count {
+        table[i as usize] = (i << 30) + EPT_PAGE;
+        i += 1;
+    }
+    table[(layout.base >> 30) as usize] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
+    table
+}
+
+/// The EPT table of the hypervisor's gigabyte: each 2 MiB maps to itself, but the hypervisor's
+/// own, which the guest cannot reach at all.
+fn ept_megabytes(layout: &Layout) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures {
+        (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.megabyte_entry (specs.layout_of layout.now) i
+    }
+{
+    let mut table = [0u64; 512];
+    let gigabyte = (layout.base >> 30) << 30;
+    let first = (layout.base >> 21) % 512;
+    let end = first + (layout.size >> 21);
+    let mut i: u64 = 0;
+    while i < 512 {
+        if i < first || i >= end {
+            table[i as usize] = gigabyte + (i << 21) + EPT_PAGE;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// Puts the two regions in place, before VMX is on.
+pub fn store_regions(hw: &mut Hw, config: &Config)
+    requires { hw.old.mode ≡ specs.off }
+    ensures {
+        specs.Regions hw.new (specs.config_of config.now) × specs.PagesOnly hw.old hw.new
+    }
+{
+    let page = region(config.revision);
+    hw_store_page(hw, PAGE_VMXON, &page);
+    hw_store_page(hw, PAGE_VMCS, &page);
+}
+
+/// Puts the bitmap and the EPT in place, before the guest runs.
+pub fn store_tables(hw: &mut Hw, layout: &Layout, config: &Config)
+    requires {
+        (hw.old.mode < specs.running)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × (32 ≤ config.now.physical_bits)
+          × (config.now.physical_bits ≤ 52)
+    }
+    ensures {
+        specs.Tables hw.new (specs.layout_of layout.now) (specs.config_of config.now)
+          × specs.PagesOnly hw.old hw.new
+    }
+{
+    let bitmap = msr_bitmap();
+    hw_store_page(hw, PAGE_MSR_BITMAP, &bitmap);
+    let root = ept_root(layout);
+    hw_store_page(hw, PAGE_EPT_ROOT, &root);
+    let gigabytes = ept_gigabytes(layout, config.physical_bits);
+    hw_store_page(hw, PAGE_EPT_GIGABYTES, &gigabytes);
+    let megabytes = ept_megabytes(layout);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES, &megabytes);
+}

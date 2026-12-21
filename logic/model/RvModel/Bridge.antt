@@ -1,0 +1,1133 @@
+-- The bridge between Rv's machine and the x86 model's: how a model VMCS is said to hold the
+-- fields that ratvisor writes, how the model's processor is said to be the one that Rv's machine
+-- reads, and the lemmas that move facts across. The proofs that the model's checks of a VM entry
+-- pass for ratvisor's first entry and for its later ones are built on these definitions.
+--
+-- Rv keeps a field's value as a native number, `m.vmcs field : ℕ`, and the model as a word,
+-- `Vmcs.get v field : Bits 64`. A field is reflected when the number of the model's word is Rv's
+-- number: `Bits.toNat (Vmcs.get v field) ≡ m.vmcs field`. That says more than
+-- `Vmcs.get v field ≡ m.vmcs field # 64`: it also says that Rv's number fits in 64 bits, which
+-- `Launchable` does not say of every field (see the comment above `Reflects`).
+from Prim use Unit, absurd, tt
+from Prim.Native.Nat use bit_and, ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Kept, Resumable
+from Rv.Tables use bitmap_entry, bitmap_page, gigabyte_entry, gigabytes_page, megabyte_entry,
+    megabytes_page, root_entry, root_page
+from Rv.Fields use control_fields, cr0_mask, cr0_shadow, cr3_target_count, cr4_mask, cr4_shadow,
+    entry_controls, entry_error_code, entry_instruction_length, entry_msr_load_count, ept_pointer,
+    exception_bitmap, exit_controls, exit_msr_load_count, exit_msr_store_count, guest_activity,
+    guest_cr0, guest_cr3, guest_cr4, guest_cs, guest_cs_base, guest_cs_limit, guest_cs_rights,
+    guest_debugctl, guest_dr7, guest_ds, guest_ds_base, guest_ds_limit, guest_ds_rights,
+    guest_efer, guest_es, guest_es_base, guest_es_limit, guest_es_rights, guest_fields, guest_fs,
+    guest_fs_base, guest_fs_limit, guest_fs_rights, guest_gdtr_base, guest_gdtr_limit, guest_gs,
+    guest_gs_base, guest_gs_limit, guest_gs_rights, guest_idtr_base, guest_idtr_limit,
+    guest_interruptibility, guest_ldtr, guest_ldtr_base, guest_ldtr_limit, guest_ldtr_rights,
+    guest_pat, guest_pending_debug, guest_rflags, guest_rip, guest_rsp, guest_ss, guest_ss_base,
+    guest_ss_limit, guest_ss_rights, guest_sysenter_cs, guest_sysenter_eip, guest_sysenter_esp,
+    guest_tr, guest_tr_base, guest_tr_limit, guest_tr_rights, host_cr0, host_cr3, host_cr4,
+    host_cs, host_ds, host_efer, host_es, host_fields, host_fs, host_fs_base, host_gdtr_base,
+    host_gs, host_gs_base, host_idtr_base, host_pat, host_rip, host_rsp, host_ss, host_sysenter_cs,
+    host_sysenter_eip, host_sysenter_esp, host_tr, host_tr_base, launch_fields, msr_bitmap,
+    page_fault_mask, page_fault_match, pin_controls, primary_controls, secondary_controls,
+    tsc_offset, vmcs_link, xss_exiting, xss_exiting_value
+from Rv.Fields use entry_value, exit_value, pin_value, primary_value, secondary_liked,
+    secondary_needed
+from Rv.Launch use Admits, Chosen, Launchable, Sized, VmxThere, Written
+from Rv.Machine use Machine, field_bits, msr_cr0_fixed0, msr_cr0_fixed1, msr_cr4_fixed0,
+    msr_cr4_fixed1, msr_efer, msr_ept, msr_secondary, msr_true_entry, msr_true_exit, msr_true_pin,
+    msr_true_primary, msr_vmx_basic, entry_event, stable, update, with_field
+from native.Bits use test_bit
+from native.Bool use eqb, leb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Config.Config use CpuModel, CpuModel-addressLeaf, CpuModel-asReported, CpuModel-physBits,
+    Vendor
+from X86.Config.Feature use CpuidResult, CpuidResult-get
+from X86.Config.Vmx use Vmcs
+from X86.Msr.Masks use everyBit
+from X86.Msr.PagingMsr use Efer-implemented
+use X86.Msr.VmxSupport
+use X86.Msr.PagingMsr
+from X86.Msr.VmxSupport use AllowedBits-admits, AllowedBits-ofHalves, Default1Field-all
+from X86.Init use eqBits, eqNat, ◌!=◌, ◌#◌, ◌&&&◌
+use X86.Std.List
+use X86.State.Vmcs
+from RvModel.BridgeBits use admits_of_Admits, admits_of_within, valid_pat_of, within_or_mid,
+    within_or_right, aligned_of, beq_eq_eqb, bit_eq, canonical_of_lt, eq_lit,
+    field_eq, fits_of_lt, splice_zero, test_bit_of_within, toNat_and, toNat_lit, toNat_lit_small,
+    toNat_lt,
+    within_bits, within_trans
+from native.Bits use bit_and-two-pow-sub-one, bit_and-zero
+from X86.Virt.Vmx.Check use Vmcs-canonical, Vmcs-fits
+from X86.Msr.Masks use CpuModel-aligned
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-counts
+from X86.Virt.Vmx.CheckControls use Vmcs-settingsAllowed
+from Rv.Machine use Within
+from X86.State.Regs use Seg
+from X86.Virt.Vmx.Format use Vmcs-hostSelector
+
+-- ---- 1. Tables of numbers and lists of fields
+--
+-- A list of fields, as Rv writes them, pairs each field's encoding with its value. A table
+-- `t : ℕ → ℕ` gives a value for each field. Both Rv's machine (`m.vmcs`) and the model's VMCS
+-- (`read v`, below) are such tables.
+
+-- `Agree t fields`: the table has, at the field of each entry of the list, the entry's value.
+-- Over a list that is written out, as `launch_fields` is, it is a product of one equation per
+-- field; `agree_at` takes one out by the field's encoding.
+unfoldable pub Agree : (ℕ → ℕ) → List (ℕ × ℕ) → Type 0
+Agree t [] = Unit {0}
+Agree t (p ∷ rest) = (t p.0 ≡ p.1) × Agree t rest
+
+-- The value of the first entry of the list for a field, if there is one. It computes for the
+-- fields that Rv names, since their encodings are numerals: `value_of (launch_fields c l f)
+-- guest_cr0` is `some c.guest_cr0`, by `refl`.
+abbrev pub value_of : List (ℕ × ℕ) → ℕ → Option ℕ
+value_of [] k = none
+value_of (p ∷ rest) k = cond (eqb p.0 k) (some p.1) (value_of rest k)
+
+-- No entry of the list is for field `k`.
+abbrev pub absent : List (ℕ × ℕ) → ℕ → Bool
+absent [] k = true
+absent (p ∷ rest) k = not (eqb p.0 k) && absent rest k
+
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- A table that agrees with a list has the value that the list gives a field.
+pub agree_at : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) {k x : ℕ}
+    → Agree t fields → value_of fields k ≡ some x → t k ≡ x
+unfolding Agree
+agree_at [] h q = grind_qf
+agree_at (p ∷ rest) {k} {x} h q =
+    by_bool (eqb p.0 k)
+      (λ yes. grind_qf (h.0, yes, q))
+      (λ no. agree_at rest h.1 (sym (ap (λ b. cond b (some p.1) (value_of rest k)) no) ∙ q))
+
+-- Rv states that a machine has the fields of a list (`Written`) by the entries' positions. That
+-- is the same as `Agree`, in both directions.
+pub agree_of_written : {t : ℕ → ℕ} (fields : List (ℕ × ℕ))
+    → ((i field value : ℕ) → get_elem? fields i ≡ some (field, value) → t field ≡ value)
+    → Agree t fields
+unfolding Agree
+agree_of_written [] w = tt
+agree_of_written (p ∷ rest) w = (w 0 p.0 p.1 refl, agree_of_written rest (λ i. w (suc i)))
+
+pub written_of_agree : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) → Agree t fields
+    → (i field value : ℕ) → get_elem? fields i ≡ some (field, value) → t field ≡ value
+unfolding Agree
+written_of_agree [] h i field value e = grind_qf e
+written_of_agree (p ∷ rest) h zero field value e = grind_qf (h.0, e)
+written_of_agree (p ∷ rest) h (suc i) field value e = written_of_agree rest h.1 i field value e
+
+-- Two tables that are equal at each field agree with the same lists.
+pub agree_ext : {t s : ℕ → ℕ} (fields : List (ℕ × ℕ))
+    → ((k : ℕ) → t k ≡ s k) → Agree t fields → Agree s fields
+unfolding Agree
+agree_ext [] e h = tt
+agree_ext (p ∷ rest) e h = (sym (e p.0) ∙ h.0, agree_ext rest e h.1)
+
+-- Writing a field that the list does not name keeps the table's agreement with the list.
+pub agree_update : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) (k x : ℕ)
+    → absent fields k ≡ true → Agree t fields → Agree (update t k x) fields
+unfolding Agree
+agree_update [] k x a h = tt
+agree_update (p ∷ rest) k x a h = (grind_qf (h.0, a), agree_update rest k x (grind_qf a) h.1)
+
+-- `StableAgree t fields`: as `Agree`, for the fields of the list that Rv calls stable, the
+-- controls and the host's state, which no exit changes. Rv's `Kept` is this, by positions.
+unfoldable pub StableAgree : (ℕ → ℕ) → List (ℕ × ℕ) → Type 0
+StableAgree t [] = Unit {0}
+StableAgree t (p ∷ rest) = (stable p.0 ≡ true → t p.0 ≡ p.1) × StableAgree t rest
+
+-- The lemmas of `Agree`, for `StableAgree`: a stable field's value, the two directions against
+-- Rv's `Kept`, equal tables, and a write to a field that the list does not name.
+pub stable_at : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) {k x : ℕ}
+    → StableAgree t fields → value_of fields k ≡ some x → stable k ≡ true → t k ≡ x
+unfolding StableAgree
+stable_at [] h q s = grind_qf
+stable_at (p ∷ rest) {k} {x} h q s =
+    by_bool (eqb p.0 k)
+      (λ yes. grind_qf (h.0, yes, q, s))
+      (λ no. stable_at rest h.1 (sym (ap (λ b. cond b (some p.1) (value_of rest k)) no) ∙ q) s)
+
+pub stable_of_kept : {t : ℕ → ℕ} (fields : List (ℕ × ℕ))
+    → ((i field value : ℕ)
+        → get_elem? fields i ≡ some (field, value) → stable field ≡ true → t field ≡ value)
+    → StableAgree t fields
+unfolding StableAgree
+stable_of_kept [] w = tt
+stable_of_kept (p ∷ rest) w = (w 0 p.0 p.1 refl, stable_of_kept rest (λ i. w (suc i)))
+
+pub kept_of_stable : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) → StableAgree t fields
+    → (i field value : ℕ)
+    → get_elem? fields i ≡ some (field, value) → stable field ≡ true → t field ≡ value
+unfolding StableAgree
+kept_of_stable [] h i field value e s = grind_qf e
+kept_of_stable (p ∷ rest) h zero field value e s = grind_qf (h.0, e, s)
+kept_of_stable (p ∷ rest) h (suc i) field value e s = kept_of_stable rest h.1 i field value e s
+
+pub stable_ext : {t s : ℕ → ℕ} (fields : List (ℕ × ℕ))
+    → ((k : ℕ) → t k ≡ s k) → StableAgree t fields → StableAgree s fields
+unfolding StableAgree
+stable_ext [] e h = tt
+stable_ext (p ∷ rest) e h = (λ st. sym (e p.0) ∙ h.0 st, stable_ext rest e h.1)
+
+pub stable_update : {t : ℕ → ℕ} (fields : List (ℕ × ℕ)) (k x : ℕ)
+    → absent fields k ≡ true → StableAgree t fields → StableAgree (update t k x) fields
+unfolding StableAgree
+stable_update [] k x a h = tt
+stable_update (p ∷ rest) k x a h =
+    (λ st. grind_qf (h.0 st, a), stable_update rest k x (grind_qf a) h.1)
+
+-- ---- 2. The model's VMCS against Rv's
+--
+-- The number that the model's VMCS `v` holds in a field. A field that `v` lacks reads 0.
+abbrev pub read : Vmcs → ℕ → ℕ
+read v field = Bits.toNat (Vmcs.get v field)
+
+-- `Holds v fields`: each field of the list holds its value in the model's VMCS `v`. Each entry
+-- `(field, value)` says `Bits.toNat (Vmcs.get v field) ≡ value`, which is
+-- `Vmcs.get v field ≡ value # 64` together with `value < 2 ^ 64` (`holds_get`, `holds_lt`).
+-- It speaks of no other field: the other fields of `v` may hold anything.
+abbrev pub Holds : Vmcs → List (ℕ × ℕ) → Type 0
+Holds v fields = Agree (read v) fields
+
+-- `Reflects v m`: Rv's VMCS is the model's VMCS, field by field. It relates the two at one
+-- moment: `m` is Rv's machine, and `v` the model's current VMCS, at the same instruction.
+--
+-- It is stated by numbers, `Bits.toNat (Vmcs.get v field) ≡ m.vmcs field`, and not by words,
+-- `Vmcs.get v field ≡ m.vmcs field # 64`, because Rv's `Within` and `Admits` speak only of the low
+-- 64 bits of a number and `Launchable` bounds not every value below 2 ^ 64. With the second form,
+-- `c.secondary = 2 ^ 64` meets every condition that `Launchable` puts on it (each `Within` of it
+-- holds, since its low 64 bits are 0), and the model's VMCS would hold 0 in the secondary
+-- controls: no EPT and no unrestricted guest where Rv counts on both, and a failed check of the
+-- settings where MSR 0x48B requires them. With the first form that machine has no model VMCS at
+-- all. The real VMCS holds no such number either, since each VMWRITE that Rv's contracts allow
+-- has `value < 2 ^ field_bits field`.
+abbrev pub Reflects : Vmcs → Machine → Type 0
+Reflects v m = (field : ℕ) → read v field ≡ m.vmcs field
+
+-- What `Reflects` gives at one field, as a word, and as a bound on Rv's number.
+pub reflects_get :
+    (m : Machine) {v : Vmcs} → Reflects v m → (field : ℕ) → Vmcs.get v field ≡ m.vmcs field # 64
+reflects_get m {v} r field = eq_lit (Vmcs.get v field) (m.vmcs field) (r field)
+
+pub reflects_lt : (m : Machine) {v : Vmcs} → Reflects v m → (field : ℕ) → m.vmcs field < 2 ^ 64
+reflects_lt m {v} r field = grind_qf (toNat_lt (Vmcs.get v field), r field)
+
+-- One field of a list that holds: its number, its word, and the bound on its value.
+pub holds_at : {v : Vmcs} {fields : List (ℕ × ℕ)} {field value : ℕ}
+    → Holds v fields → value_of fields field ≡ some value → read v field ≡ value
+holds_at {fields = fields} h q = agree_at fields h q
+
+pub holds_get : {v : Vmcs} {fields : List (ℕ × ℕ)} {field value : ℕ}
+    → Holds v fields → value_of fields field ≡ some value → Vmcs.get v field ≡ value # 64
+holds_get {v} {fields} {field} {value} h q =
+    eq_lit (Vmcs.get v field) value (agree_at fields h q)
+
+pub holds_lt : {v : Vmcs} {fields : List (ℕ × ℕ)} {field value : ℕ}
+    → Holds v fields → value_of fields field ≡ some value → value < 2 ^ 64
+holds_lt {v} {fields} {field} {value} h q =
+    grind_qf (toNat_lt (Vmcs.get v field), agree_at fields h q)
+
+-- The lemma that the bridge rests on: where Rv's machine has written a list of fields and the
+-- model's VMCS reflects that machine, the model's VMCS holds the list.
+pub written_holds : (m : Machine) {v : Vmcs} (fields : List (ℕ × ℕ))
+    → Written m fields → Reflects v m → Holds v fields
+written_holds m {v} fields w r = agree_ext fields (λ k. sym (r k)) (agree_of_written fields w)
+
+-- At the first entry: the model's VMCS holds every field that ratvisor writes before it.
+pub launch_holds : (m : Machine) (c : Config) (l : Layout) (f : Launch) {v : Vmcs}
+    → Launchable m c l f → Reflects v m → Holds v (launch_fields c l f)
+launch_holds m c l f L r = written_holds m (launch_fields c l f) L.8 r
+
+-- At a later entry: the model's VMCS holds the stable fields of that list, the controls and the
+-- host's state, as Rv's `Resumable` keeps them.
+abbrev pub HoldsStable : Vmcs → List (ℕ × ℕ) → Type 0
+HoldsStable v fields = StableAgree (read v) fields
+
+pub kept_holds : (m : Machine) {v : Vmcs} (fields : List (ℕ × ℕ))
+    → Kept m fields → Reflects v m → HoldsStable v fields
+kept_holds m {v} fields w r = stable_ext fields (λ k. sym (r k)) (stable_of_kept fields w)
+
+pub resume_holds : (m : Machine) (c : Config) (l : Layout) (f : Launch) {v : Vmcs}
+    → Resumable m c l f → Reflects v m → HoldsStable v (launch_fields c l f)
+resume_holds m c l f R r = kept_holds m (launch_fields c l f) R.4 r
+
+-- One stable field of a list that holds stably: its number in the model's VMCS.
+pub stable_holds_at : {v : Vmcs} {fields : List (ℕ × ℕ)} {field value : ℕ}
+    → HoldsStable v fields → value_of fields field ≡ some value → stable field ≡ true
+    → read v field ≡ value
+stable_holds_at {fields = fields} h q s = stable_at fields h q s
+
+-- ---- 3. Writes to the VMCS
+--
+-- The model's VMCS after a write of `x` to field `k`: field `k` reads `x`, and every other field
+-- reads what it read before.
+pub get_set_same : (v : Vmcs) (k : ℕ) (x : Bits 64) → Vmcs.get (Vmcs.set v k x) k ≡ x
+unfolding Vmcs.get Vmcs.set
+get_set_same v k x = grind_qf (beq_eq_eqb k k)
+
+lookup_filter : (l : List (ℕ × Bits 64)) (j k : ℕ) → eqb j k ≡ false
+    → List.lookup j (List.filter (λ y. y.0 != k) l) ≡ List.lookup j l
+lookup_filter [] j k e = refl
+lookup_filter (y ∷ ys) j k e =
+    grind_qf (lookup_filter ys j k e, beq_eq_eqb y.0 k, beq_eq_eqb j y.0, e)
+
+pub get_set_other : (v : Vmcs) (j k : ℕ) (x : Bits 64)
+    → eqb j k ≡ false → Vmcs.get (Vmcs.set v k x) j ≡ Vmcs.get v j
+unfolding Vmcs.get Vmcs.set
+get_set_other v j k x e = grind_qf (lookup_filter v.fields j k e, beq_eq_eqb j k, e)
+
+-- A write to the model's VMCS of a word whose number is `value` keeps it a reflection of Rv's
+-- machine after Rv's write of `value` to the same field.
+pub reflects_set : (m : Machine) {v : Vmcs} → Reflects v m
+    → (field value : ℕ) (x : Bits 64) → Bits.toNat x ≡ value
+    → Reflects (Vmcs.set v field x) (with_field m field value)
+reflects_set m {v} r field value x hx j =
+    by_bool (eqb j field)
+      (λ yes. grind_qf (get_set_same v field x, hx, yes))
+      (λ no. grind_qf (get_set_other v j field x no, r j, no))
+
+-- The model's VMWRITE of a 64-bit operand `x` to a field stores
+-- `Bits.splice (Vmcs.get v field) 0 x &&& kept`, where `kept` (`VmxSupport.kept`) has the bits of
+-- the field that the processor keeps (`Virt/Vmx/Field.antt`, `VmxRoot-writeField`). Where `kept`
+-- has every bit of `value`, that is Rv's write of `value`.
+pub reflects_vmwrite : (m : Machine) {v : Vmcs} → Reflects v m
+    → (field value : ℕ) (x kept : Bits 64) → Bits.toNat x ≡ value
+    → bit_and value (Bits.toNat kept) ≡ value
+    → Reflects (Vmcs.set v field (Bits.splice (Vmcs.get v field) 0 x &&& kept))
+        (with_field m field value)
+reflects_vmwrite m {v} r field value x kept hx hk =
+    reflects_set m r field value _
+      (rw (splice_zero (Vmcs.get v field) x, toNat_and x kept, hx) hk)
+
+-- The machine at the VMLAUNCH or VMRESUME instruction. The assembly layer writes the host's RSP
+-- and RIP (`boot/hv.S`, `hw_vmenter`) after the Rust layer's last write, so `Launchable` and
+-- `Resumable` hold of the machine before them; these lemmas carry both across the two writes.
+abbrev pub entering : Machine → ℕ → ℕ → Machine
+entering m rsp rip = with_field (with_field m host_rsp rsp) host_rip rip
+
+-- A field absent from both branches of a choice of lists is absent from the one chosen.
+absent_cond : (b : Bool) (xs ys : List (ℕ × ℕ)) (k : ℕ)
+    → absent xs k ≡ true → absent ys k ≡ true → absent (cond b xs ys) k ≡ true
+absent_cond true xs ys k p q = p
+absent_cond false xs ys k p q = q
+
+-- `launch_fields` has neither the host's RSP nor its RIP.
+pub launch_absent_rsp : (c : Config) (l : Layout) (f : Launch)
+    → absent (launch_fields c l f) host_rsp ≡ true
+launch_absent_rsp c l f =
+    absent_cond (test_bit c.secondary 20) [ (xss_exiting, xss_exiting_value) ] [] host_rsp refl refl
+
+pub launch_absent_rip : (c : Config) (l : Layout) (f : Launch)
+    → absent (launch_fields c l f) host_rip ≡ true
+launch_absent_rip c l f =
+    absent_cond (test_bit c.secondary 20) [ (xss_exiting, xss_exiting_value) ] [] host_rip refl refl
+
+pub launchable_entering : (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ)
+    → Launchable m c l f → Launchable (entering m rsp rip) c l f
+launchable_entering m c l f rsp rip L =
+    let fields = launch_fields c l f in
+    let w1 =
+      agree_update fields host_rsp rsp (launch_absent_rsp c l f) (agree_of_written fields L.8) in
+    let w2 = agree_update fields host_rip rip (launch_absent_rip c l f) w1 in
+    (L.0, L.1, L.2, L.3, L.4, L.5, L.6, L.7, written_of_agree fields w2)
+
+pub resumable_entering : (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ)
+    → Resumable m c l f → Resumable (entering m rsp rip) c l f
+resumable_entering m c l f rsp rip R =
+    let fields = launch_fields c l f in
+    let w1 =
+      stable_update fields host_rsp rsp (launch_absent_rsp c l f) (stable_of_kept fields R.4) in
+    let w2 = stable_update fields host_rip rip (launch_absent_rip c l f) w1 in
+    (R.0, R.1, R.2, R.3, kept_of_stable fields w2, R.5, R.6, R.7)
+
+-- Rv's machine with the model's VMCS: the same machine, but that each field's number is what
+-- the model's VMCS `v` holds there.
+abbrev pub view : Machine → Vmcs → Machine
+view m v = record m { vmcs = read v }
+
+-- The model's VMCS reflects that machine, by definition.
+pub view_reflects : (m : Machine) (v : Vmcs) → Reflects v (view m v)
+view_reflects m v field = refl
+
+-- So the theorems that assume `Launchable m c l f` and `Reflects v m` cover every model VMCS `v`
+-- that holds the fields that ratvisor writes, whatever its other fields hold: for such a `v`,
+-- the machine `view m v` is launchable and `v` reflects it.
+pub launchable_view : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Holds v (launch_fields c l f) → Launchable (view m v) c l f
+launchable_view m c l f v L h =
+    (L.0, L.1, L.2, L.3, L.4, L.5, L.6, L.7, written_of_agree (launch_fields c l f) h)
+
+-- ---- 4. The encodings of the fields
+--
+-- The model numbers the fields of the VMCS as Rv does (`ℕ`, `X86/State/Vmcs.antt`), but names
+-- them by definitions that do not unfold unless asked. `model_fields` names them all on its
+-- `unfolding` line: a proof that writes `unfolding RvModel.Bridge.model_fields` sees the model's
+-- names of ratvisor's fields as numerals, so that `holds_at h refl` finds them in `launch_fields`.
+unfoldable pub model_fields : Unit {0}
+unfolding
+  X86.State.Vmcs.activityState
+  X86.State.Vmcs.cr0Mask
+  X86.State.Vmcs.cr0Shadow
+  X86.State.Vmcs.cr3TargetCount
+  X86.State.Vmcs.cr4Mask
+  X86.State.Vmcs.cr4Shadow
+  X86.State.Vmcs.entryControls
+  X86.State.Vmcs.entryMsrLoadCount
+  X86.State.Vmcs.eptPointer
+  X86.State.Vmcs.exceptionBitmap
+  X86.State.Vmcs.exitControls
+  X86.State.Vmcs.exitMsrLoadCount
+  X86.State.Vmcs.exitMsrStoreCount
+  X86.State.Vmcs.guestCr0
+  X86.State.Vmcs.guestCr3
+  X86.State.Vmcs.guestCr4
+  X86.State.Vmcs.guestDebugCtl
+  X86.State.Vmcs.guestDr7
+  X86.State.Vmcs.guestEfer
+  X86.State.Vmcs.guestGdtrBase
+  X86.State.Vmcs.guestGdtrLimit
+  X86.State.Vmcs.guestIdtrBase
+  X86.State.Vmcs.guestIdtrLimit
+  X86.State.Vmcs.guestPat
+  X86.State.Vmcs.guestRflags
+  X86.State.Vmcs.guestRip
+  X86.State.Vmcs.guestRsp
+  X86.State.Vmcs.guestSysenterCs
+  X86.State.Vmcs.guestSysenterEip
+  X86.State.Vmcs.guestSysenterEsp
+  X86.State.Vmcs.hostCr0
+  X86.State.Vmcs.hostCr3
+  X86.State.Vmcs.hostCr4
+  X86.State.Vmcs.hostEfer
+  X86.State.Vmcs.hostEsSelector
+  X86.State.Vmcs.hostFsBase
+  X86.State.Vmcs.hostGdtrBase
+  X86.State.Vmcs.hostGsBase
+  X86.State.Vmcs.hostIdtrBase
+  X86.State.Vmcs.hostPat
+  X86.State.Vmcs.hostRip
+  X86.State.Vmcs.hostRsp
+  X86.State.Vmcs.hostSysenterCs
+  X86.State.Vmcs.hostSysenterEip
+  X86.State.Vmcs.hostSysenterEsp
+  X86.State.Vmcs.hostTrBase
+  X86.State.Vmcs.hostTrSelector
+  X86.State.Vmcs.injectedErrorCode
+  X86.State.Vmcs.injectedEvent
+  X86.State.Vmcs.injectedLength
+  X86.State.Vmcs.interruptibility
+  X86.State.Vmcs.linkPointer
+  X86.State.Vmcs.msrBitmaps
+  X86.State.Vmcs.pageFaultMask
+  X86.State.Vmcs.pageFaultMatch
+  X86.State.Vmcs.pendingDebug
+  X86.State.Vmcs.pinControls
+  X86.State.Vmcs.primaryControls
+  X86.State.Vmcs.secondaryControls
+  X86.State.Vmcs.tscOffset
+  X86.State.Vmcs.xssExiting
+  X86.State.Vmcs.guestSelector
+  X86.State.Vmcs.guestLimit
+  X86.State.Vmcs.guestRights
+  X86.State.Vmcs.guestBase
+  X86.State.Vmcs.Slot-number
+  X86.State.Vmcs.Slot-all
+  X86.Virt.Vmx.Format.Vmcs-hostSelector
+  X86.State.Regs.Seg-number
+  X86.State.Regs.Seg-all
+model_fields = tt
+
+-- The model's names of the fields of `launch_fields`, in its order, but for `xss_exiting`.
+abbrev pub model_keys : List ℕ
+model_keys = [
+  Vmcs.pinControls, Vmcs.primaryControls, Vmcs.secondaryControls, Vmcs.exitControls,
+  Vmcs.entryControls, Vmcs.exceptionBitmap, Vmcs.pageFaultMask, Vmcs.pageFaultMatch,
+  Vmcs.cr3TargetCount, Vmcs.exitMsrStoreCount, Vmcs.exitMsrLoadCount, Vmcs.entryMsrLoadCount,
+  Vmcs.injectedEvent, Vmcs.injectedErrorCode, Vmcs.injectedLength, Vmcs.cr0Mask, Vmcs.cr4Mask,
+  Vmcs.cr0Shadow, Vmcs.cr4Shadow, Vmcs.msrBitmaps, Vmcs.eptPointer, Vmcs.tscOffset, Vmcs.hostCr0,
+  Vmcs.hostCr3, Vmcs.hostCr4, (Vmcs-hostSelector Seg.es), (Vmcs-hostSelector Seg.cs),
+  (Vmcs-hostSelector Seg.ss), (Vmcs-hostSelector Seg.ds), (Vmcs-hostSelector Seg.fs),
+  (Vmcs-hostSelector Seg.gs), Vmcs.hostTrSelector, Vmcs.hostFsBase, Vmcs.hostGsBase,
+  Vmcs.hostTrBase, Vmcs.hostGdtrBase, Vmcs.hostIdtrBase, Vmcs.hostSysenterCs, Vmcs.hostSysenterEsp,
+  Vmcs.hostSysenterEip, Vmcs.hostEfer, Vmcs.hostPat, Vmcs.guestCr0, Vmcs.guestCr3, Vmcs.guestCr4,
+  Vmcs.guestDr7, Vmcs.guestRsp, Vmcs.guestRip, Vmcs.guestRflags, (Vmcs.guestSelector Vmcs.Slot.es),
+  (Vmcs.guestSelector Vmcs.Slot.cs), (Vmcs.guestSelector Vmcs.Slot.ss),
+  (Vmcs.guestSelector Vmcs.Slot.ds), (Vmcs.guestSelector Vmcs.Slot.fs),
+  (Vmcs.guestSelector Vmcs.Slot.gs), (Vmcs.guestSelector Vmcs.Slot.ldtr),
+  (Vmcs.guestSelector Vmcs.Slot.tr), (Vmcs.guestBase Vmcs.Slot.es), (Vmcs.guestBase Vmcs.Slot.cs),
+  (Vmcs.guestBase Vmcs.Slot.ss), (Vmcs.guestBase Vmcs.Slot.ds), (Vmcs.guestBase Vmcs.Slot.fs),
+  (Vmcs.guestBase Vmcs.Slot.gs), (Vmcs.guestBase Vmcs.Slot.ldtr), (Vmcs.guestBase Vmcs.Slot.tr),
+  (Vmcs.guestLimit Vmcs.Slot.es), (Vmcs.guestLimit Vmcs.Slot.cs), (Vmcs.guestLimit Vmcs.Slot.ss),
+  (Vmcs.guestLimit Vmcs.Slot.ds), (Vmcs.guestLimit Vmcs.Slot.fs), (Vmcs.guestLimit Vmcs.Slot.gs),
+  (Vmcs.guestLimit Vmcs.Slot.ldtr), (Vmcs.guestLimit Vmcs.Slot.tr),
+  (Vmcs.guestRights Vmcs.Slot.es), (Vmcs.guestRights Vmcs.Slot.cs),
+  (Vmcs.guestRights Vmcs.Slot.ss), (Vmcs.guestRights Vmcs.Slot.ds),
+  (Vmcs.guestRights Vmcs.Slot.fs), (Vmcs.guestRights Vmcs.Slot.gs),
+  (Vmcs.guestRights Vmcs.Slot.ldtr), (Vmcs.guestRights Vmcs.Slot.tr), Vmcs.guestGdtrBase,
+  Vmcs.guestIdtrBase, Vmcs.guestGdtrLimit, Vmcs.guestIdtrLimit, Vmcs.guestDebugCtl,
+  Vmcs.guestSysenterCs, Vmcs.guestSysenterEsp, Vmcs.guestSysenterEip, Vmcs.guestEfer,
+  Vmcs.guestPat, Vmcs.activityState, Vmcs.interruptibility, Vmcs.pendingDebug, Vmcs.linkPointer
+]
+
+-- Rv's encodings are the model's: the fields of `launch_fields`, in order, are the model's
+-- fields that `model_keys` names, and the XSS-exiting bitmap, the host's RSP and its RIP are
+-- the model's `xssExiting`, `hostRsp` and `hostRip`. No encoding differs.
+pub encodings_agree : (c : Config) (l : Layout) (f : Launch)
+    → List.map (λ p. p.0) (control_fields c l f ++ host_fields c l ++ guest_fields c f)
+        ≡ model_keys
+unfolding model_fields
+encodings_agree c l f = refl
+
+pub more_encodings_agree :
+    (xss_exiting ≡ Vmcs.xssExiting) × (host_rsp ≡ Vmcs.hostRsp) × (host_rip ≡ Vmcs.hostRip)
+unfolding model_fields
+more_encodings_agree = (refl, refl, refl)
+
+-- The model's table of widths, `[16, 64, 32, 64]` by bits 14:13 of the encoding, is Rv's
+-- `cond` of `field_bits`.
+width_code : (k : ℕ) → k < 4
+    → ◌≡◌ {A = ℕ} (List.getD [ 16, 64, 32, 64 ] k 0) (cond (eqb k 0) 16 (cond (eqb k 2) 32 64))
+width_code zero h = refl
+width_code (suc zero) h = refl
+width_code (suc (suc zero)) h = refl
+width_code (suc (suc (suc zero))) h = refl
+width_code (suc (suc (suc (suc k)))) h = grind_qf h
+
+-- The model's width of a field is Rv's `field_bits`, for every number.
+pub widths_agree : (field : ℕ) → Vmcs.width field ≡ field_bits field
+unfolding Vmcs.width Vmcs.widthCode
+widths_agree field = width_code (field / 2 ^ 13 % 4) omega
+
+-- ---- 5. The processor
+--
+-- `member k keys`: `k` is one of the numbers of the list.
+abbrev pub member : ℕ → List ℕ → Bool
+member k [] = false
+member k (x ∷ rest) = eqb x k || member k rest
+
+-- The fields that ratvisor writes before the first entry, but for the XSS-exiting bitmap, which
+-- it writes only on a processor that has it; then the host's RSP and RIP, which the assembly
+-- layer writes before each entry.
+abbrev pub written_keys : List ℕ
+written_keys = [
+  pin_controls, primary_controls, secondary_controls, exit_controls, entry_controls,
+  exception_bitmap, page_fault_mask, page_fault_match, cr3_target_count, exit_msr_store_count,
+  exit_msr_load_count, entry_msr_load_count, entry_event, entry_error_code,
+  entry_instruction_length, cr0_mask, cr4_mask, cr0_shadow, cr4_shadow, msr_bitmap, ept_pointer,
+  tsc_offset, host_cr0, host_cr3, host_cr4, host_es, host_cs, host_ss, host_ds, host_fs, host_gs,
+  host_tr, host_fs_base, host_gs_base, host_tr_base, host_gdtr_base, host_idtr_base,
+  host_sysenter_cs, host_sysenter_esp, host_sysenter_eip, host_efer, host_pat, guest_cr0,
+  guest_cr3, guest_cr4, guest_dr7, guest_rsp, guest_rip, guest_rflags, guest_es, guest_cs,
+  guest_ss, guest_ds, guest_fs, guest_gs, guest_ldtr, guest_tr, guest_es_base, guest_cs_base,
+  guest_ss_base, guest_ds_base, guest_fs_base, guest_gs_base, guest_ldtr_base, guest_tr_base,
+  guest_es_limit, guest_cs_limit, guest_ss_limit, guest_ds_limit, guest_fs_limit, guest_gs_limit,
+  guest_ldtr_limit, guest_tr_limit, guest_es_rights, guest_cs_rights, guest_ss_rights,
+  guest_ds_rights, guest_fs_rights, guest_gs_rights, guest_ldtr_rights, guest_tr_rights,
+  guest_gdtr_base, guest_idtr_base, guest_gdtr_limit, guest_idtr_limit, guest_debugctl,
+  guest_sysenter_cs, guest_sysenter_esp, guest_sysenter_eip, guest_efer, guest_pat, guest_activity,
+  guest_interruptibility, guest_pending_debug, vmcs_link,
+  host_rsp, host_rip
+]
+
+-- The rights of a guest's segment, fields 0x4814 to 0x4822.
+abbrev pub rights_field : ℕ → Bool
+rights_field field = leb 0x4814 field && leb field 0x4822
+
+-- The bits of a field that the processor must keep for ratvisor: all the bits of its width, but
+-- of a guest's segment rights only those that are not reserved, 0x1f0ff (the model's
+-- `definedRights`). Ratvisor writes no reserved bit of rights: its rights are 0xc093, 0xa09b,
+-- 0x8b (Rv's `SegmentsFit`) and 0x10000.
+abbrev pub keep_mask : ℕ → ℕ
+keep_mask field = cond (rights_field field) 0x1f0ff (2 ^ field_bits field - 1)
+
+-- `Describes cpu m`: the model's processor `cpu` is the processor of Rv's machine `m`, as far as
+-- the checks of a VM entry read it. Each field is an assumption that the theorems built on the
+-- bridge make about the hardware, and each holds of a real processor, as the comments say.
+pub record Describes (cpu : CpuModel) (m : Machine) : Type 0 where
+  -- The capability MSRs of VMX that ratvisor reads are the model's `VmxSupport.capability` at
+  -- the same numbers: IA32_VMX_BASIC (its bit 55 makes the model read the TRUE MSRs below), the
+  -- fixed bits of CR0 and CR4, the secondary controls, EPT and VPID, and the TRUE pin-based,
+  -- primary, exit and entry controls. Rv reads them by RDMSR, so they are the real MSRs.
+  pub vmx_basic : Bits.toNat (cpu.vmx.capability 0x480) ≡ m.msr msr_vmx_basic
+  pub cr0_fixed0 : Bits.toNat (cpu.vmx.capability 0x486) ≡ m.msr msr_cr0_fixed0
+  pub cr0_fixed1 : Bits.toNat (cpu.vmx.capability 0x487) ≡ m.msr msr_cr0_fixed1
+  pub cr4_fixed0 : Bits.toNat (cpu.vmx.capability 0x488) ≡ m.msr msr_cr4_fixed0
+  pub cr4_fixed1 : Bits.toNat (cpu.vmx.capability 0x489) ≡ m.msr msr_cr4_fixed1
+  pub secondary_caps : Bits.toNat (cpu.vmx.capability 0x48b) ≡ m.msr msr_secondary
+  pub ept_caps : Bits.toNat (cpu.vmx.capability 0x48c) ≡ m.msr msr_ept
+  pub true_pin : Bits.toNat (cpu.vmx.capability 0x48d) ≡ m.msr msr_true_pin
+  pub true_primary : Bits.toNat (cpu.vmx.capability 0x48e) ≡ m.msr msr_true_primary
+  pub true_exit : Bits.toNat (cpu.vmx.capability 0x48f) ≡ m.msr msr_true_exit
+  pub true_entry : Bits.toNat (cpu.vmx.capability 0x490) ≡ m.msr msr_true_entry
+  -- CPUID leaf 0x80000008, EAX: bits 7:0 are the width of a physical address, which the model's
+  -- `CpuModel-physBits` reads. Rv reads the same register by CPUID.
+  pub address_sizes : Bits.toNat (cpu.cpuid 0x80000008 0).eax ≡ m.cpuid 0x80000008 0 0
+  -- The host's EFER, which ratvisor gives the host and the guest, has only bits that the
+  -- processor implements, and only bits of features that CPUID reports: the model's entry tests
+  -- EFER against both (`VmcsRegister-admit`). A real EFER holds no other bit, since WRMSR
+  -- refuses a bit that is not implemented, and firmware sets no bit of a feature that it is not
+  -- told of.
+  pub efer_implemented : Bits.subsetOf (m.msr msr_efer # 64) (Efer-implemented cpu) ≡ true
+  pub efer_reported :
+      Bits.subsetOf (m.msr msr_efer # 64) (Efer-implemented (CpuModel-asReported cpu)) ≡ true
+  -- The processor has each field that ratvisor writes, and keeps the bits of `keep_mask` there:
+  -- the model's VMWRITE stores `value &&& VmxSupport.kept field`, so this is what makes it
+  -- store the value that Rv's `with_field` records (`reflects_after_vmwrite`). The model's own
+  -- account of a real processor, `CpuModel-keepsListedFields` (`Chip/VmxValid.antt`), keeps
+  -- every bit of the width of each field that the processor has, but perhaps only
+  -- `definedRights` of a guest's rights. The fields that need a control (EPT's pointer, PAT
+  -- and EFER for the guest and the host) are there, since `Launchable` has the processor
+  -- allow those controls. The XSS-exiting bitmap is there where the processor allows XSAVES
+  -- (bit 52 of IA32_VMX_PROCBASED_CTLS2), which ratvisor's `xss_fields` asks.
+  pub keeps : (field : ℕ) → member field written_keys ≡ true
+      → Within (keep_mask field) (Bits.toNat (cpu.vmx.kept field))
+  pub keeps_xss : test_bit (m.msr msr_secondary) 52 ≡ true
+      → Within (keep_mask xss_exiting) (Bits.toNat (cpu.vmx.kept xss_exiting))
+
+-- `Describes` reads Rv's MSRs and CPUID, and no field of the VMCS: it holds of the machine with
+-- any VMCS, as `view` makes it.
+pub describes_view : (cpu : CpuModel) (m : Machine) (v : Vmcs)
+    → Describes cpu m → Describes cpu (view m v)
+describes_view cpu m v d = record {
+  vmx_basic = d.vmx_basic;
+  cr0_fixed0 = d.cr0_fixed0;
+  cr0_fixed1 = d.cr0_fixed1;
+  cr4_fixed0 = d.cr4_fixed0;
+  cr4_fixed1 = d.cr4_fixed1;
+  secondary_caps = d.secondary_caps;
+  ept_caps = d.ept_caps;
+  true_pin = d.true_pin;
+  true_primary = d.true_primary;
+  true_exit = d.true_exit;
+  true_entry = d.true_entry;
+  address_sizes = d.address_sizes;
+  efer_implemented = d.efer_implemented;
+  efer_reported = d.efer_reported;
+  keeps = d.keeps;
+  keeps_xss = d.keeps_xss;
+}
+
+-- ---- 6. What the processor's description gives
+--
+-- Bit 55 of IA32_VMX_BASIC, which Rv's `VmxThere` checks: the model then reads the TRUE
+-- capability MSRs for the four fields of default1 controls.
+pub true_msrs : (m : Machine) (cpu : CpuModel)
+    → VmxThere m → Describes cpu m → VmxSupport.hasTrueMsrs cpu.vmx ≡ true
+unfolding VmxSupport.hasTrueMsrs VmxSupport.basic VmxSupport.VmxMsr-basic
+true_msrs m cpu t d =
+    bit_eq (cpu.vmx.capability 0x480) 55 ∙ ap (λ n. test_bit n 55) d.vmx_basic ∙ t.3
+
+-- The model's width of a physical address is Rv's `physical_bits`.
+pub phys_bits : (m : Machine) (c : Config) (cpu : CpuModel)
+    → Sized m c → Describes cpu m → CpuModel-physBits cpu ≡ c.physical_bits
+unfolding CpuModel-physBits CpuModel-addressLeaf
+phys_bits m c cpu s d =
+    let e : Bits.field (cpu.cpuid 0x80000008 0).eax 0 8 ≡ c.physical_bits =
+      field_eq (cpu.cpuid 0x80000008 0).eax 0 8 ∙ omega (d.address_sizes, s.0) in
+    rw e (grind_qf s.1)
+
+-- ---- 7. The smoke test: the pin-based controls pass the model's test of settings
+--
+-- From `Launchable`, `Reflects` and `Describes`: the model's test of the pin-based controls
+-- against the TRUE capability MSR 0x48D passes for the model's VMCS.
+pub pin_allowed : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m
+    → AllowedBits-admits (AllowedBits-ofHalves (cpu.vmx.capability 0x48D)) everyBit
+        (Vmcs.get v Vmcs.pinControls)
+      ≡ true
+unfolding model_fields
+pin_allowed m c l f v cpu L r d =
+    admits_of_Admits (cpu.vmx.capability 0x48D) everyBit (Vmcs.get v Vmcs.pinControls)
+      (m.msr msr_true_pin) pin_value d.true_pin (holds_at (launch_holds m c l f L r) refl) L.4.1.0
+
+-- The whole of the model's test of settings (`Vmcs-settingsAllowed`), for a VMCS whose five
+-- fields of controls hold ratvisor's pin-based, primary and exit controls, and secondary and
+-- entry controls that the processor admits. The entry controls are a parameter, since an exit
+-- handler may change them (Rv's `stable` leaves them out); the secondary controls are no more
+-- than ratvisor needs and likes, so they do not turn on the VM functions.
+pub settings_of : (m : Machine) (v : Vmcs) (cpu : CpuModel) (secondary entry : ℕ)
+    → VmxThere m → Describes cpu m
+    → Admits (m.msr msr_true_pin) pin_value → Admits (m.msr msr_true_primary) primary_value
+    → Admits (m.msr msr_true_exit) exit_value → Admits (m.msr msr_true_entry) entry
+    → Admits (m.msr msr_secondary) secondary
+    → Within secondary (secondary_needed + secondary_liked)
+    → read v pin_controls ≡ pin_value → read v primary_controls ≡ primary_value
+    → read v secondary_controls ≡ secondary → read v exit_controls ≡ exit_value
+    → read v entry_controls ≡ entry
+    → Vmcs-settingsAllowed v cpu ≡ true
+unfolding Vmcs-settingsAllowed VmxSupport.controls Default1Field-all Vmcs-counts
+    VmxControl.activators VmxControl.secondary VmxControl.tertiary VmxControl.functions
+    VmxControl.secondaryExit model_fields Vmcs.functionControls Vmcs.tertiaryControls
+    Vmcs.secondaryExitControls VmxSupport.VmxMsr-secondary VmxSupport.VmxMsr-functions
+    VmxSupport.VmxMsr-tertiary VmxSupport.VmxMsr-secondaryExit test_bit
+settings_of m v cpu secondary entry t d apin aprimary aexit aentry asecondary wsecondary
+    hpin hprimary hsecondary hexit hentry =
+    let pin = admits_of_Admits (cpu.vmx.capability 0x48D) everyBit (Vmcs.get v pin_controls)
+      (m.msr msr_true_pin) pin_value d.true_pin hpin apin in
+    let primary = admits_of_Admits (cpu.vmx.capability 0x48E) everyBit
+      (Vmcs.get v primary_controls) (m.msr msr_true_primary) primary_value d.true_primary hprimary
+      aprimary in
+    let exit = admits_of_Admits (cpu.vmx.capability 0x48F) everyBit (Vmcs.get v exit_controls)
+      (m.msr msr_true_exit) exit_value d.true_exit hexit aexit in
+    let entry_ok = admits_of_Admits (cpu.vmx.capability 0x490) everyBit (Vmcs.get v entry_controls)
+      (m.msr msr_true_entry) entry d.true_entry hentry aentry in
+    let second = admits_of_Admits (cpu.vmx.capability 0x48B) everyBit
+      (Vmcs.get v secondary_controls) (m.msr msr_secondary) secondary d.secondary_caps hsecondary
+      asecondary in
+    let b31 : Bits.bit (Vmcs.get v primary_controls) 31 ≡ true =
+      bit_eq (Vmcs.get v primary_controls) 31 ∙ ap (λ n. test_bit n 31) hprimary in
+    let b17 : Bits.bit (Vmcs.get v primary_controls) 17 ≡ false =
+      bit_eq (Vmcs.get v primary_controls) 17 ∙ ap (λ n. test_bit n 17) hprimary in
+    let e31 : Bits.bit (Vmcs.get v exit_controls) 31 ≡ false =
+      bit_eq (Vmcs.get v exit_controls) 31 ∙ ap (λ n. test_bit n 31) hexit in
+    let slt : secondary < 2 ^ 64 =
+      grind_qf (toNat_lt (Vmcs.get v secondary_controls), hsecondary) in
+    let b13 : Bits.bit (Vmcs.get v secondary_controls) 13 ≡ false =
+      bit_eq (Vmcs.get v secondary_controls) 13 ∙ ap (λ n. test_bit n 13) hsecondary
+      ∙ test_bit_of_within secondary (secondary_needed + secondary_liked) 13 slt omega wsecondary
+          refl in
+    grind_qf (true_msrs m cpu t d, pin, primary, exit, entry_ok, second, b31, b17, e31, b13)
+
+-- So at the first entry the model's test of settings passes.
+pub settings_allowed :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m → Vmcs-settingsAllowed v cpu ≡ true
+settings_allowed m c l f v cpu L r d =
+    let h = launch_holds m c l f L r in
+    settings_of m v cpu c.secondary entry_value L.4.0 d L.4.1.0 L.4.1.1 L.4.1.2 L.4.1.3 L.4.2.1
+      L.4.2.3 (holds_at h refl) (holds_at h refl) (holds_at h refl) (holds_at h refl)
+      (holds_at h refl)
+
+-- And at a later entry, where the entry controls are ones that the processor admits: the other
+-- four fields of controls are stable, so `Resumable` keeps them. `Resumable` says nothing of the
+-- processor, so what `Launchable` checked of it comes as `Chosen m c`, which reads only MSRs
+-- that no exit changes.
+pub resume_settings :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel) (entry : ℕ)
+    → Resumable m c l f → Chosen m c → Reflects v m → Describes cpu m
+    → Admits (m.msr msr_true_entry) entry → read v entry_controls ≡ entry
+    → Vmcs-settingsAllowed v cpu ≡ true
+resume_settings m c l f v cpu entry R ch r d aentry hentry =
+    let h = resume_holds m c l f R r in
+    settings_of m v cpu c.secondary entry ch.0 d ch.1.0 ch.1.1 ch.1.2 aentry ch.2.1 ch.2.3
+      (stable_holds_at h refl refl) (stable_holds_at h refl refl) (stable_holds_at h refl refl)
+      (stable_holds_at h refl refl) hentry
+
+-- ---- 8. The model's VMWRITE on the processor of `Describes`
+--
+-- `keep_mask` fits in 64 bits.
+pub keep_mask_lt : (field : ℕ) → keep_mask field < 2 ^ 64
+keep_mask_lt field = grind_qf
+
+-- A value that fits the width of a field that is not a guest's rights has no bit outside
+-- `keep_mask`. Rv's `hw_vmwrite` asks `value < 2 ^ field_bits field` of every write.
+pub keep_of_fit : (field value : ℕ)
+    → rights_field field ≡ false → value < 2 ^ field_bits field → Within value (keep_mask field)
+keep_of_fit field value nr lt =
+    rw (ap (λ b. cond b 0x1f0ff (2 ^ field_bits field - 1)) nr) (within_bits field value lt)
+
+-- The model's VMWRITE of `value` to a field that ratvisor writes, on the processor that
+-- `Describes` describes, records what Rv's `with_field` records, where `value` has no bit outside
+-- `keep_mask`: `Reflects` holds after the two writes if it held before. This is the use of
+-- `Describes.keeps`: no theorem about the checks of an entry needs it, but it is why a VMCS that
+-- ratvisor has written reflects Rv's machine.
+pub reflects_after_vmwrite : (m : Machine) (v : Vmcs) (cpu : CpuModel) (field value : ℕ)
+    → Reflects v m → Describes cpu m → member field written_keys ≡ true
+    → value < 2 ^ 64 → Within value (keep_mask field)
+    → Reflects
+        (Vmcs.set v field (Bits.splice (Vmcs.get v field) 0 (value # 64) &&& cpu.vmx.kept field))
+        (with_field m field value)
+reflects_after_vmwrite m v cpu field value r d mem lt w =
+    reflects_vmwrite m r field value (value # 64) (cpu.vmx.kept field) (toNat_lit_small 64 value lt)
+      (within_trans value (keep_mask field) (Bits.toNat (cpu.vmx.kept field)) lt
+        (keep_mask_lt field)
+        (toNat_lt (cpu.vmx.kept field)) w (d.keeps field mem))
+
+-- The processor of `Describes` has each field that ratvisor writes: the model's VMWRITE and
+-- VMREAD of it do not fail for want of the field (`VmxSupport.hasField`).
+pub has_field : (m : Machine) (cpu : CpuModel) (field : ℕ)
+    → Describes cpu m → member field written_keys ≡ true → VmxSupport.hasField cpu.vmx field ≡ true
+unfolding VmxSupport.hasField
+has_field m cpu field d mem =
+    let mask = keep_mask field in
+    let k = Bits.toNat (cpu.vmx.kept field) in
+    let w = d.keeps field mem in
+    let lt = keep_mask_lt field in
+    let pos : 0 < mask = grind_qf in
+    let low = bit_and-two-pow-sub-one 64 mask in
+    by_bool (eqb k 0)
+      (λ kz.
+        let k0 : k ≡ 0 = grind_qf kz in
+        let w0 : bit_and mask (2 ^ 64 - 1) ≡ 0 =
+          sym (ap (λ j. bit_and mask (2 ^ 64 - 1 - j)) k0) ∙ w in
+        absurd (omega (sym low ∙ w0, pos, lt)))
+      (λ knz. rw (toNat_lit 64 0, beq_eq_eqb k 0, knz) refl)
+
+-- ---- 9. Fields as the model's checks read them
+--
+-- A field that holds `value` (by `Holds`, `HoldsStable` or `Reflects`) read in the forms that the
+-- model's checks of an entry use.
+pub field_bit : (v : Vmcs) (field value i : ℕ)
+    → read v field ≡ value → Bits.bit (Vmcs.get v field) i ≡ test_bit value i
+field_bit v field value i h = bit_eq (Vmcs.get v field) i ∙ ap (λ n. test_bit n i) h
+
+pub field_fits : (v : Vmcs) (field value k : ℕ)
+    → read v field ≡ value → value < 2 ^ k → Vmcs-fits v k field ≡ true
+unfolding Vmcs-fits
+field_fits v field value k h lt = fits_of_lt (Vmcs.get v field) value k h lt
+
+pub field_canonical : (v : Vmcs) (cpu : CpuModel) (field value : ℕ)
+    → read v field ≡ value → value < 2 ^ 47 → Vmcs-canonical v cpu field ≡ true
+unfolding Vmcs-canonical
+field_canonical v cpu field value h lt = canonical_of_lt cpu (Vmcs.get v field) value h lt
+
+pub field_aligned : (v : Vmcs) (cpu : CpuModel) (field value zeros : ℕ)
+    → read v field ≡ value → value % 2 ^ zeros ≡ 0 → value < 2 ^ CpuModel-physBits cpu
+    → CpuModel-aligned cpu zeros (Vmcs.get v field) ≡ true
+field_aligned v cpu field value zeros h al lt =
+    aligned_of cpu zeros (Vmcs.get v field) value h al lt
+
+-- ---- 10. Facts that the checks of the host's and the guest's state ask, at the first entry
+--
+-- CR0 and CR4 of the host and of the guest pass the model's test against the fixed bits of VMX
+-- (`Vmcs-controlRegsValid`), whatever mask of bits the test checks.
+pub host_cr0_admits :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m → (checked : Bits 64)
+    → AllowedBits-admits (VmxSupport.cr0 cpu.vmx) checked (Vmcs.get v Vmcs.hostCr0) ≡ true
+unfolding VmxSupport.cr0 VmxSupport.VmxMsr-cr0Fixed0 VmxSupport.VmxMsr-cr0Fixed1 model_fields
+host_cr0_admits m c l f v cpu L r d checked =
+    admits_of_within (VmxSupport.cr0 cpu.vmx) checked (Vmcs.get v Vmcs.hostCr0)
+      (m.msr msr_cr0_fixed0) (m.msr msr_cr0_fixed1) c.host_cr0 d.cr0_fixed0 d.cr0_fixed1
+      (holds_at (launch_holds m c l f L r) refl) L.4.3.0 L.4.3.1
+
+pub host_cr4_admits :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m → (checked : Bits 64)
+    → AllowedBits-admits (VmxSupport.cr4 cpu.vmx) checked (Vmcs.get v Vmcs.hostCr4) ≡ true
+unfolding VmxSupport.cr4 VmxSupport.VmxMsr-cr4Fixed0 VmxSupport.VmxMsr-cr4Fixed1 model_fields
+host_cr4_admits m c l f v cpu L r d checked =
+    admits_of_within (VmxSupport.cr4 cpu.vmx) checked (Vmcs.get v Vmcs.hostCr4)
+      (m.msr msr_cr4_fixed0) (m.msr msr_cr4_fixed1) c.host_cr4 d.cr4_fixed0 d.cr4_fixed1
+      (holds_at (launch_holds m c l f L r) refl) L.4.3.2 L.4.3.3
+
+pub guest_cr0_admits :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m → (checked : Bits 64)
+    → AllowedBits-admits (VmxSupport.cr0 cpu.vmx) checked (Vmcs.get v Vmcs.guestCr0) ≡ true
+unfolding VmxSupport.cr0 VmxSupport.VmxMsr-cr0Fixed0 VmxSupport.VmxMsr-cr0Fixed1 model_fields
+guest_cr0_admits m c l f v cpu L r d checked =
+    admits_of_within (VmxSupport.cr0 cpu.vmx) checked (Vmcs.get v Vmcs.guestCr0)
+      (m.msr msr_cr0_fixed0) (m.msr msr_cr0_fixed1) c.guest_cr0 d.cr0_fixed0 d.cr0_fixed1
+      (holds_at (launch_holds m c l f L r) refl)
+      (rw L.6.0.0 (within_or_right f.cr0 (m.msr msr_cr0_fixed0))) L.6.0.2
+
+pub guest_cr4_admits :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m → (checked : Bits 64)
+    → AllowedBits-admits (VmxSupport.cr4 cpu.vmx) checked (Vmcs.get v Vmcs.guestCr4) ≡ true
+unfolding VmxSupport.cr4 VmxSupport.VmxMsr-cr4Fixed0 VmxSupport.VmxMsr-cr4Fixed1 model_fields
+guest_cr4_admits m c l f v cpu L r d checked =
+    admits_of_within (VmxSupport.cr4 cpu.vmx) checked (Vmcs.get v Vmcs.guestCr4)
+      (m.msr msr_cr4_fixed0) (m.msr msr_cr4_fixed1) c.guest_cr4 d.cr4_fixed0 d.cr4_fixed1
+      (holds_at (launch_holds m c l f L r) refl)
+      (rw L.6.0.1 (within_or_mid f.cr4 (m.msr msr_cr4_fixed0) 0x2000)) L.6.0.3
+
+-- The guest's and the host's EFER are the host's EFER as Rv read it, the word of which
+-- `Describes.efer_implemented` and `Describes.efer_reported` speak.
+pub efer_words : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m
+    → (Vmcs.get v Vmcs.guestEfer ≡ m.msr msr_efer # 64)
+      × (Vmcs.get v Vmcs.hostEfer ≡ m.msr msr_efer # 64)
+unfolding model_fields
+efer_words m c l f v L r =
+    let h = launch_holds m c l f L r in
+    (holds_get h refl ∙ ap (λ n. n # 64) L.4.3.7, holds_get h refl ∙ ap (λ n. n # 64) L.4.3.7)
+
+-- The guest's and the host's PAT pass the model's `PagingMsr.validPat`.
+pub pat_valid : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m
+    → (PagingMsr.validPat (Vmcs.get v Vmcs.guestPat) ≡ true)
+      × (PagingMsr.validPat (Vmcs.get v Vmcs.hostPat) ≡ true)
+unfolding model_fields
+pat_valid m c l f v L r =
+    let h = launch_holds m c l f L r in
+    (valid_pat_of (Vmcs.get v Vmcs.guestPat) c.pat (holds_at h refl) L.4.3.11,
+     valid_pat_of (Vmcs.get v Vmcs.hostPat) c.pat (holds_at h refl) L.4.3.11)
+
+-- ---- 11. A processor of which `Describes` holds
+--
+-- The registers of the QEMU/KVM guest of `tools/observed/qemu-kvm-ovmf.txt`, as
+-- ratvisor read them there: each MSR and CPUID register of that file, and 0 for every other one.
+abbrev pub sample_msr : ℕ → ℕ
+sample_msr i =
+    cond (eqb i 0x3a) 0x100005
+    (cond (eqb i 0x480) 0x01d8100011e57ed0
+    (cond (eqb i 0x481) 0x000000ff00000016
+    (cond (eqb i 0x482) 0xfff9fffe0401e172
+    (cond (eqb i 0x483) 0x107fffff00036dff
+    (cond (eqb i 0x484) 0x0010f3ff000011ff
+    (cond (eqb i 0x485) 0x0000000020000165
+    (cond (eqb i 0x486) 0x80000021
+    (cond (eqb i 0x487) 0xffffffff
+    (cond (eqb i 0x488) 0x2000
+    (cond (eqb i 0x489) 0xf52fff
+    (cond (eqb i 0x48a) 0x32
+    (cond (eqb i 0x48b) 0x06537bff00000000
+    (cond (eqb i 0x48c) 0x00000f0106734041
+    (cond (eqb i 0x48d) 0x000000ff00000016
+    (cond (eqb i 0x48e) 0xfff9fffe04006172
+    (cond (eqb i 0x48f) 0x107fffff00036dfb
+    (cond (eqb i 0x490) 0x0010f3ff000011fb
+    (cond (eqb i 0x491) 1
+    (cond (eqb i 0xc0000080) 0xd00
+    (cond (eqb i 0x277) 0x0007040600070406
+    (cond (eqb i 0x1a0) 1
+    (cond (eqb i 0xfe) 0x508
+    (cond (eqb i 0x2ff) 0xc06 0)))))))))))))))))))))))
+
+-- One leaf of CPUID: its EAX, EBX, ECX and EDX, by Rv's numbers 0 to 3 of the registers.
+abbrev pub sample_regs : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+sample_regs reg a b c d =
+    cond (eqb reg 0) a (cond (eqb reg 1) b (cond (eqb reg 2) c (cond (eqb reg 3) d 0)))
+
+-- CPUID by leaf, subleaf and register.
+abbrev pub sample_cpuid : ℕ → ℕ → ℕ → ℕ
+sample_cpuid leaf subleaf reg =
+    cond (eqb leaf 0 && eqb subleaf 0) (sample_regs reg 0x20 0x756e6547 0x6c65746e 0x49656e69)
+    (cond (eqb leaf 1 && eqb subleaf 0) (sample_regs reg 0xb06a2 0x800 0xfff83223 0x0f8bfbff)
+    (cond (eqb leaf 7 && eqb subleaf 0) (sample_regs reg 2 0x219c27eb 0x184007ac 0xbc104410)
+    (cond (eqb leaf 7 && eqb subleaf 1) (sample_regs reg 0x810 0 0 0)
+    (cond (eqb leaf 0xd && eqb subleaf 0) (sample_regs reg 0x207 0x340 0xa88 0)
+    (cond (eqb leaf 0xd && eqb subleaf 1) (sample_regs reg 0xf 0x340 0x1800 0)
+    (cond (eqb leaf 0x80000000 && eqb subleaf 0) (sample_regs reg 0x80000008 0 0 0)
+    (cond (eqb leaf 0x80000001 && eqb subleaf 0) (sample_regs reg 0xb06a2 0 0x121 0x2c100800)
+    (cond (eqb leaf 0x80000008 && eqb subleaf 0) (sample_regs reg 0x273027 0x100d000 0 0)
+      0))))))))
+
+-- The same registers as the model's words of 32 bits.
+abbrev pub sample_leaf : ℕ → ℕ → CpuidResult
+sample_leaf leaf subleaf = record {
+  eax = sample_cpuid leaf subleaf 0 # 32;
+  ebx = sample_cpuid leaf subleaf 1 # 32;
+  ecx = sample_cpuid leaf subleaf 2 # 32;
+  edx = sample_cpuid leaf subleaf 3 # 32;
+}
+
+-- The model's processor with those registers. It has the features that its CPUID reports, and
+-- its VMCS keeps every bit of every field.
+abbrev pub sample_cpu : CpuModel
+sample_cpu = record {
+  vendor = Vendor.intel;
+  cpuid = sample_leaf;
+  result = λ r w inputs. 0 # w;
+  lacksMsr = λ index. false;
+  features = λ x. Bits.bit (CpuidResult-get (sample_leaf x.leaf x.subleaf) x.reg) x.bit;
+  vmx = record {
+    capability = λ i. sample_msr i # 64;
+    kept = λ field. everyBit;
+    undocumented = λ field. false;
+    read = λ image. record { fields = []; launched = false };
+    write = λ v old. old;
+  };
+}
+
+-- Where the hypervisor lay on that machine (`boot/layout.h` and the same file).
+abbrev pub sample_layout : Layout
+sample_layout = record {
+  base = 0x10000000;
+  size = 0x400000;
+  pages = 0x10200000;
+  pml4 = 0x10003000;
+  gdt = 0x10007000;
+  idt = 0x10008000;
+  tss = 0x10206000;
+}
+
+-- Rv's machine on that processor, ready for the first entry: CR4 has VMXE (bit 13), which
+-- ratvisor sets before VMXON, and its pages hold the MSR bitmap and the EPT tables that ratvisor
+-- builds.
+abbrev pub sample_machine : Machine
+sample_machine = record {
+  mode = 3;
+  cr0 = 0x80010033;
+  cr4 = 0x42668;
+  dr7 = 0x400;
+  pages = 0x10200000;
+  entries = 0;
+  agreed = 0;
+  msr = sample_msr;
+  cpuid = sample_cpuid;
+  vmcs = λ field. 0;
+  page = λ p i.
+    cond (eqb p bitmap_page) (bitmap_entry i)
+    (cond (eqb p root_page) (root_entry sample_layout i)
+    (cond (eqb p gigabytes_page) (gigabyte_entry sample_layout 0x27 i)
+    (cond (eqb p megabytes_page) (megabyte_entry sample_layout i) 0)));
+}
+
+-- `Describes` holds of them: its assumptions can be met, by registers that a real processor
+-- (here a virtual one) reports.
+pub sample_describes : Describes sample_cpu sample_machine
+unfolding X86.Proofs.Unfold.all test_bit
+sample_describes = record {
+  vmx_basic = refl;
+  cr0_fixed0 = refl;
+  cr0_fixed1 = refl;
+  cr4_fixed0 = refl;
+  cr4_fixed1 = refl;
+  secondary_caps = refl;
+  ept_caps = refl;
+  true_pin = refl;
+  true_primary = refl;
+  true_exit = refl;
+  true_entry = refl;
+  address_sizes = refl;
+  efer_implemented = refl;
+  efer_reported = refl;
+  keeps = λ field mem. bit_and-zero (keep_mask field);
+  keeps_xss = λ s. bit_and-zero (keep_mask xss_exiting);
+}
+
+-- Ratvisor's choices on that machine, as its code made them from those registers (the same
+-- file).
+abbrev pub sample_config : Config
+sample_config = record {
+  revision = 0x11e57ed0;
+  secondary = 0x410108a;
+  host_cr0 = 0x80010033;
+  host_cr4 = 0x42668;
+  guest_cr0 = 0x80010033;
+  guest_cr4 = 0x2668;
+  efer = 0xd00;
+  pat = 0x0007040600070406;
+  debugctl = 0;
+  sysenter_cs = 0;
+  sysenter_esp = 0;
+  sysenter_eip = 0;
+  fs_base = 0;
+  gs_base = 0;
+  dr7 = 0x400;
+  xcr0_may = 0x207;
+  physical_bits = 0x27;
+  linear_bits = 0x30;
+}
+
+-- Rv's checks of the processor pass there: `Chosen`, the part of `Launchable` that the theorems
+-- about the controls rest on, holds together with `Describes`.
+pub sample_chosen : Chosen sample_machine sample_config
+unfolding test_bit
+sample_chosen =
+    ((refl, refl, refl, refl),
+     ((refl, refl), (refl, refl), (refl, refl), (refl, refl), (refl, refl)),
+     (refl, (refl, refl), refl, refl, refl, refl, refl, refl, omega, refl, refl),
+     (refl, refl, refl, refl, refl, refl, λ h. refl, refl, refl, refl, refl, refl, refl, refl,
+      λ h. refl),
+     (refl, omega, omega, refl, refl))
+
+-- And so the smoke test applies to a real processor's registers: on `sample_cpu`, every model
+-- VMCS whose five fields of controls hold ratvisor's values passes the model's test of
+-- settings.
+pub sample_settings : (v : Vmcs)
+    → read v pin_controls ≡ pin_value → read v primary_controls ≡ primary_value
+    → read v secondary_controls ≡ 0x410108a → read v exit_controls ≡ exit_value
+    → read v entry_controls ≡ entry_value
+    → Vmcs-settingsAllowed v sample_cpu ≡ true
+sample_settings v hpin hprimary hsecondary hexit hentry =
+    let ch = sample_chosen in
+    settings_of sample_machine v sample_cpu 0x410108a entry_value ch.0 sample_describes ch.1.0
+      ch.1.1 ch.1.2 ch.1.3 ch.2.1 ch.2.3 hpin hprimary hsecondary hexit hentry
+
+-- The firmware's state where it called the hypervisor on that machine (the same file).
+abbrev pub sample_launch : Launch
+sample_launch = record {
+  rsp = 0x7fb7c6e0;
+  rip = 0x4011d2;
+  rflags = 0x246;
+  cr0 = 0x80010033;
+  cr3 = 0x7f801000;
+  cr4 = 0x668;
+  gdtr_base = 0x7fcc9000;
+  gdtr_limit = 0x47;
+  idtr_base = 0x7bf8bf58;
+  idtr_limit = 0xfff;
+  cs = 0x38;
+  ss = 0x30;
+  ds = 0x30;
+  es = 0x30;
+  fs = 0x30;
+  gs = 0x30;
+  tr = 0;
+  tr_base = 0;
+  tr_limit = 0xffff;
+  tr_rights = 0x8b;
+  ldtr = 0;
+  ldtr_base = 0;
+  ldtr_limit = 0;
+  ldtr_rights = 0x10000;
+}
+
+-- A model VMCS that holds ratvisor's fields for that machine, and nothing else.
+abbrev pub sample_vmcs : Vmcs
+sample_vmcs = record {
+  fields =
+    List.map (λ p. (p.0, p.1 # 64)) (launch_fields sample_config sample_layout sample_launch);
+  launched = false;
+}
+
+-- That VMCS holds ratvisor's fields: each value is below `2 ^ 64`, so its literal's number is
+-- the value.
+pub sample_holds : Holds sample_vmcs (launch_fields sample_config sample_layout sample_launch)
+unfolding Agree test_bit X86.Std.BitVec.toNat Vmcs.get X86.Std.BitVec.ofNat
+sample_holds =
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl,
+    tt))))))))))))))))))))))))))))))))))))))))))))))))
+    ))))))))))))))))))))))))))))))))))))))))))))))))
+
+-- Rv's machine with that VMCS is launchable: every check of `Launchable` passes on the
+-- registers that ratvisor read, with the choices that it made.
+pub sample_launchable :
+    Launchable (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+unfolding test_bit
+sample_launchable =
+    (refl, refl, refl, refl, sample_chosen,
+     (refl, refl, omega, omega, omega, refl, omega, omega, refl, omega, omega, omega, omega, omega,
+      omega, omega, omega, omega, omega, omega, omega),
+     ((refl, refl, refl, refl, refl, refl, refl, refl, λ h. refl, omega),
+      (omega, refl, refl, omega, omega, omega, omega),
+      (omega, refl, omega, refl, omega, omega, omega, omega, omega, refl, omega, omega, refl, omega,
+       omega, omega, refl),
+      (refl, refl, refl, omega, refl, omega, refl, omega, refl, omega, refl, omega, refl, omega)),
+     (λ i h. refl, λ i h. refl, λ i h. refl, λ i h. refl),
+     written_of_agree (launch_fields sample_config sample_layout sample_launch) sample_holds)
+
+-- All the assumptions at once: on the sample, Rv's machine with the model's VMCS is launchable,
+-- the model's VMCS reflects it, and the model's processor is the one it reads. So the
+-- hypotheses of the theorems built on the bridge do not contradict each other.
+pub sample_all :
+    Launchable (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      × Reflects sample_vmcs (view sample_machine sample_vmcs)
+      × Describes sample_cpu (view sample_machine sample_vmcs)
+sample_all =
+    (sample_launchable, view_reflects sample_machine sample_vmcs,
+     describes_view sample_cpu sample_machine sample_vmcs sample_describes)

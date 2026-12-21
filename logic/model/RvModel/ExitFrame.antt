@@ -1,0 +1,3295 @@
+-- THE FRAME OF A VM EXIT, IN THE MODEL ITSELF.
+--
+-- On the Rattle side, `hw_vmenter` (`Rv.Machine.Exited`) assumes three facts about the VMCS after
+-- a VM exit: every stable field keeps its value; if bit 31 of the exit reason is clear, bit 31 of
+-- the entry event (0x4016) is clear; and the entry controls (0x4012) keep every bit but bit 9.
+-- This file proves them of the model's own VM exit, `VmxGuest-exit` (X86/Virt/Vmx/Exit.antt:
+-- 216-244), and of everything it calls, for every way the program can end and for every answer
+-- to every request:
+--   * `exit_leaves`: the exit resumes the host with a VMCS `v` current at the guest's address
+--     that has `Frame` against the VMCS the guest holds at the exit (the three facts; the second
+--     even when bit 31 of the exit reason is set), or it ends in a VMX abort (the processor
+--     shuts down), or it is stuck (the model makes no claim). It never raises a fault, never
+--     returns and never stops the processor otherwise.
+--   * `failEntry_leaves`: a failed entry (X86/Virt/Vmx/Entry.antt:182-190) resumes the host with
+--     every field kept but the exit reason (bit 31 set), the exit qualification and the index of
+--     the log of written pages, and, with that log off, every field but the first two; or it
+--     ends in a VMX abort; or it is stuck.
+--   * `exit_exited`, `fail_exited`: the same in Rv's terms (`VmcsExited`, the clauses of
+--     `Exited` about the VMCS), for every pair of machines that the two VMCSes reflect.
+--   * `exit_rv`, `exit_resumable`, `fail_rv`: the hypotheses drawn from Rv's predicates (`Kept`
+--     and the entry controls of `Resumable`, and `Describes`); `exit_sample` and `fail_sample`:
+--     all of them met at once by the bridge's sample machine, VMCS and processor.
+--   * Sections 11 and 12: the details of every exit that the model builds keep the frame, and
+--     the exit in place of an instruction hands the hypervisor only such details.
+-- This closes the links that Resume.antt left: the VMCS that the exit stores is
+-- `Vmcs.setAll g.vmcs (List.map masked (report ++ guestState ++ x.details ++ lost))` followed by
+-- `VmxGuest-withLog` (`built_frame`, `frame_logged`), and `VmxGuest-loadHost` writes nothing else
+-- to the VMCS (`loadHost_leaves`).
+--
+-- No platform hypothesis is needed: `Leaves` quantifies over every answer to every request, so
+-- the theorems hold whatever the platform answers, `PlatformHolds` or not.
+--
+-- What the frame does not cover (findings):
+--   * with the log of written pages on, a failed entry also writes its index (0x812, a field
+--     of the guest's state, so Rv's frame still holds);
+--   * the frame is against the VMCS that the guest holds at the exit. Before the exit, the
+--     guest's run writes stable fields in two places of the model: the SPEC_CTRL shadow (0x204c,
+--     X86/Virt/Vmx/Msr.antt:124, with the tertiary control that virtualizes IA32_SPEC_CTRL), and
+--     the EPT pointer (0x201a) and EPTP index (0x0004) by VMFUNC (X86/Virt/Vmx/GuestOps.antt:
+--     245-249, with VM functions on). Ratvisor turns on neither control;
+--   * a VMX abort (PDPTEs of the host that fail the checks, leaving long mode for a host that
+--     is not 64-bit, a fault on the MSR lists) shuts the processor down, so `hw_vmenter` does
+--     not return then.
+from Prim use Unit, tt, ⊥, absurd
+from Prim.Native.Nat use ℕ, ◌^◌, ◌-◌, ◌+◌, ◌*◌
+from X86.Machine.Prog use Prog, Exit, Stop, Unmodelled
+from X86.Machine.Request use Req, Req-Ans
+from X86.Sem.Sem use Sem, Env
+from X86.Config.Config use CpuModel
+from X86.Config.Choice use Choice
+from X86.Base.Bits use Bits
+from X86.Init use ◌!=◌, ◌==◌, eqNat, eqBits, eqBool, List, [], ◌∷◌, ◌++◌
+use X86.Base.Bits
+use X86.Std.List
+from X86.Base.Address use PAddr
+from X86.Machine.Memory use Fence, StoreKind
+from X86.Sem.Physical use Piece, Atomicity, Atomicity-isSingle
+from X86.Base.Address use Loc
+from X86.Config.Choice.Choice use tearInsideLine, storeTearsMidLine
+use X86.Sem.Access
+from X86.State.VmxState use VmxGuest, VmxRoot
+from X86.Virt.Vmx.Exit use VmxGuest-abort, VmxGuest-checkHostPdptes, VmxGuest-loadHost, VmxGuest-exit,
+    VmxGuest-withLog
+from X86.Virt.Common use Virt-setMode, Virt-setVirt, Virt-persistVirt
+from X86.State.Virt use Virt
+from X86.Virt.ControlMemory use Virt-setLeases, Virt-release
+from X86.Virt.Space use Virt-flushEach, Virt-settleNestedFault, Virt-switchTo, Virt-leaveSpace,
+    Virt-closeLog
+from X86.Sem.PageRoot use dropPdptes, checkShortRoot, badPdptes, pdptes, hostAddress
+from X86.State.Translation use TlbFlush, AccessKind
+from X86.State.GuestSpace use GuestSpace
+from X86.State.Virt use Lease
+from X86.Machine.Request use VirtReq
+from X86.Init use ◌#◌, addNat, mulNat, ◌&&&◌
+from X86.State.Regs use Seg
+from X86.Config.Vmx use Vmcs, VmcsFields
+use X86.State.Vmcs
+from X86.State.Segment use Segment, Selector, Selector-isNull
+from X86.Sem.SegmentLoad use setSegment
+from X86.Virt.Vmx.Exit use anyUnusable, VmxGuest-loadHostData, VmxGuest-selectorIn
+from X86.Virt.Vmx.Format use Vmcs-hostSelector
+from X86.Machine.Request use PlatformReq
+from X86.Msr.Masks use anyWithin, disturb
+from X86.Virt.Common use Virt-orAny
+use X86.Msr.PlatformMsr
+use X86.Msr.MsrRule
+use X86.Msr.IntelMsr
+use X86.Msr.MsrSwitch
+from X86.Msr.MsrRule use MsrRule, MsrRange-contains
+from X86.Msr.MsrSwitch use MsrSwitch
+from X86.Virt.Vmx.Swap use VmcsRegister, VmcsRegister-write, Vmcs-loadPlace, keptInMsr
+from X86.Sem.Registers use setUintr
+from X86.State.Control use Efer-known
+use X86.Std.Option
+from X86.Virt.Vmx.Swap use Vmcs-msrEntries
+from X86.Virt.Vmx.Field use VmxRoot-hold
+from X86.Virt.Vmx.Format use VmxAbort-pdptes, VmxAbort-leavingLongMode
+from X86.State.Control use Cr3-toBits
+from X86.State.Mode use Regs-paging
+from X86.State.VmxControl use Vmcs-has, Vmcs-counts, activators
+use X86.State.VmxControl
+from native.Bool use eqb
+from RvModel.Bridge use get_set_other, get_set_same
+from RvModel.BridgeBits use toNat_lit_small, toNat_xor, toNat_shl, toNat_zext, toNat_slice, toNat_and,
+    toNat_lt, test_bit_of_within
+from native.Bits use test_bit, digit_laws, eq_of_test_bit-eq, test_bit-bit_or, test_bit-bit_and
+from native.Bool use ltb, leb
+from Prim.Native.Nat use bit_xor, bit_or, bit_and, ◌%◌, ◌/◌, ◌<◌
+from std.Bool use cond, not
+from Rv.Machine use stable, Within
+from native.Bool use eqb-eq-true_iff
+from X86.Virt.Vmx.Format use ExitReason-entryFailed
+from X86.Virt.Vmx.Entry use VmxGuest-failEntry
+use X86.Init.{◌+◌ as xadd, ◌*◌ as xmul}
+from X86.Config.Quirk use Quirk
+from X86.State.Paging use Paging
+from X86.Machine.PageEntry use PageEntry
+use X86.Config.Quirk
+use X86.State.Paging
+use X86.State.Virt
+from X86.State.Translation use TlbOp
+from X86.State.Apic use Apic
+from X86.Sem.Fault use stuckIf, stuckUnless, orStuck
+from X86.Sem.Access use fence, discardPrefetch
+from X86.Sem.Registers use writeApic
+from X86.Virt.ControlMemory use Virt-misusedIf, Virt-physical, Virt-storePhysical, Virt-checkLeases
+from X86.Virt.Space use Virt-changeTlb
+from X86.Init use Option, some, none, !◌
+use X86.Sem.Physical
+from X86.Sem.Interleave use Prog-reorder, Prog-shuffle, Prog-reorders, Prog-permute, Prog-overtake,
+    Prog-interleave, Prog-interleaveAll, Prog-parAll
+from X86.Base.Prelude use ◌≤ᵇ◌, compareNat
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌
+from X86.Init use if◌then◌else◌
+from X86.State.Regs use Regs
+from X86.State.Virt use VirtMode
+from X86.Virt.Supervise use Virt-savedAfter
+from X86.Virt.Common use Virt-resume, ActivityState, ActivityState-ending
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from X86.Virt.Vmx.Exit use VmxGuest-excuseWrite, VmxGuest-savePpr, VmxGuest-mayUndoBlocking,
+    VmxGuest-loseGuest
+from X86.Virt.Common use Virt-ExitContext, Virt-eventWord
+use X86.Virt.VirtualApic
+from X86.State.Control use SystemFlags
+from X86.Sem.Registers use gpr, setGpr, forgetUpperHalf, usuallyKeepUpperHalves, setSystemFlags
+from X86.Sem.SegmentLoad use mayDropUpperRsp
+from X86.Sem.Stack use clearUpperRsp
+from X86.State.Regs use Gpr
+from X86.Virt.Vmx.Space use Virt-usualBit, Virt-savedPdptes
+from X86.Virt.Vmx.Save use VmxGuest-report, VmxGuest-anyFields, VmxGuest-idleField, VmxGuest-idleCode,
+    VmxGuest-eventFields, VmxGuest-originalWord, VmxGuest-originalExtra, VmxGuest-originalFields,
+    VmxGuest-reportedAddress, VmxGuest-lengthTo, VmxGuest-usualLength, VmxGuest-lengthField,
+    VmxExit-savedQualification
+from X86.State.VmxExit use VmxExit
+use X86.State.VmxExit
+from X86.Config.Config use CpuModel-has
+from X86.Config.Feature use hypervisor
+from X86.State.Interrupt use Interrupt, Exception, DebugCause, DebugCause-isTrap, Regs-notifiedBy
+use X86.State.Translation.{Access as MemAccess, PageFaultCause}
+from X86.Delivery.FredDelivery use Fred-eventData, Fred-debugData
+from X86.Delivery.Gate use Delivery-errorCode, Delivery-pageFaultCode, Delivery-reportsFetch
+from X86.Sem.Breakpoint use currentHits, codeHits, DebugCause-reportsCode, DebugCause-heldHits,
+    breakpoints, comparedSlots, dropUndefined
+from X86.Delivery.EventKind use EventKind, eqEventKind, Interrupt-kind, Interrupt-isDoubleFault,
+    Interrupt-byInstruction
+from X86.State.Mode use Regs-inRealMode
+from X86.State.Debug use PendingBreakpoint-hits, BreakpointKind, Dr7-length
+use X86.State.Debug
+from X86.Init use id
+use X86.State.Regs
+from X86.State.Regs use Seg-all, eqSeg, InterruptShadow, eqInterruptShadow
+from X86.State.Segment use SystemSegment, SystemSegment-present
+from X86.Virt.Rights use Segment-usable
+from X86.Virt.Vmx.Save use VmxGuest-guestState, VmxGuest-savedSegment, VmxGuest-savedLocalTable,
+    VmxGuest-fieldsOf, VmxGuest-unusable, VmxGuest-savedPlaces, VmxGuest-savedMode, VmxGuest-withLevel,
+    VmxGuest-savedTraps, VmxGuest-pendingTraps, VmxGuest-stillNoted, VmxGuest-pendingHits,
+    VmxExit-byVector
+from X86.Virt.Vmx.Swap use VmcsRegister-read, VmcsRegister-savedAtExit, VmcsRegister-alwaysSaved,
+    Vmcs-select, lastWritten, loadableBits, counterEnables
+use X86.Msr.VmxSupport
+use X86.Msr.DebugMsr
+from X86.Msr.DebugMsr use DebugMsr
+from X86.State.Debug use Debug
+from X86.Msr.IntelMsr use CpuModel-counterVersion
+from X86.Base.Prelude use ◌<ᵇ◌
+from X86.State.Apic use PreemptionTimer
+from X86.State.VmxState use DeepWait
+from X86.Virt.Vmx.Timer use VmxGuest-timeLeft, VmxGuest-timerPeriod, VmxGuest-setTimer,
+    VmxGuest-endDeepWait
+from X86.Machine.Guest.GuestWalk use Paging-holdsPdptes
+from X86.Virt.Vmx.Format use Vmcs-pends, Vmcs-flags, Vmcs-blockedByMovSs, PendingDebug-enabled,
+    PendingDebug-singleStep
+from X86.State.Mode use Regs-stepsInstructions
+from X86.Config.Feature use busLockDetect
+from X86.Delivery.EventKind use VectorOf-debug
+from RvModel.BridgeBits use beq_eq_eqb
+from Rv.Machine use Machine, exit_reason, entry_event, entry_controls_field
+from Rv.Fields use entry_controls, entry_value, launch_fields, exit_qualification
+from Rv.Exits use Kept, Resumable
+from Rv.Data use Config, Launch, Layout
+from RvModel.Bridge use Reflects, Describes, view, view_reflects, describes_view, sample_machine,
+    sample_vmcs, sample_cpu, sample_describes, sample_config, sample_layout, sample_launch, sample_holds,
+    written_of_agree
+from RvModel.BridgeBits use within_trans, within_of_and, within_low32, toNat_lt
+from native.Bits use le-bit_or_left
+from X86.Virt.Vmx.Event use VmxGuest-asPushed, VmxGuest-flagsAsPushed, VmxGuest-timeoutExit
+from X86.Virt.Vmx.Report use OperandInfo, OperandInfo-fields, ExitReport-value, ExitReport,
+    VmxGuest-exitWith
+from X86.Virt.Vmx.Msr use VmxGuest-listReport
+from X86.Virt.Vmx.ControlReg use VmxGuest-lmswReport
+from X86.Syntax.Operand use RegMem
+from X86.Base.Size use Size
+from X86.Machine.Guest.GuestNotice use GuestNotice
+from X86.State.Virt use VmExit
+use X86.State.Virt
+from X86.Virt.Common use Virt-vmExit
+from X86.Virt.Vmx.Event use VmxGuest-onRequest
+from X86.Sem.Sem use anyBits
+from X86.Machine.Guest.Arrival use Arrival
+from X86.Virt.Vmx.Signal use VmxGuest-exitOnArrival, VmxGuest-processPosted
+from X86.Virt.Common use ActivityState, Virt-resume
+from X86.State.Vmcs use holdsGuest, typeCode
+from X86.Virt.Vmx.Swap use Vmcs-lostGuest
+use X86.Machine.Prog
+use X86.Sem.Sem
+
+-- ---- 1. Every way a program ends
+--
+-- `Calm R t`: every way that the program `t` can end, whatever the answers to its requests, is a
+-- value that satisfies `R`, or a stuck state (where the model makes no claim). It raises no
+-- fault, never stops the processor and never resumes another context.
+unfoldable pub Calm : {α : Type 0} → (α → Type 0) → Prog α → Type 0
+Calm R (Prog.ret a) = R a
+Calm R (Prog.exit (Exit.stuck u)) = Unit {0}
+Calm R (Prog.exit x) = ⊥
+Calm R (Prog.ask q k) = (a : Req-Ans q) → Calm R (k a)
+
+calm_bind : {α β : Type 0} {R : α → Type 0} {S : β → Type 0} (t : Prog α) (f : α → Prog β)
+    → Calm R t → ((a : α) → R a → Calm S (f a)) → Calm S (Prog.bind t f)
+unfolding Calm Prog.bind
+calm_bind (Prog.ret a) f h k = k a h
+calm_bind (Prog.exit (Exit.stuck u)) f h k = tt
+calm_bind (Prog.exit x) f h k = absurd h
+calm_bind (Prog.ask q c) f h k = λ a. calm_bind (c a) f (h a) k
+
+calm_mono : {α : Type 0} {R S : α → Type 0} (t : Prog α) → ((a : α) → R a → S a)
+    → Calm R t → Calm S t
+unfolding Calm
+calm_mono (Prog.ret a) f h = f a h
+calm_mono (Prog.exit (Exit.stuck u)) f h = tt
+calm_mono (Prog.exit x) f h = absurd h
+calm_mono (Prog.ask q c) f h = λ a. calm_mono (c a) f (h a)
+
+-- The same for the model's semantics `Sem α = Env → Regs → Prog (α × Regs)`, from the
+-- registers `r` in the environment `c`: `R` speaks of the value and of the registers after.
+abbrev SCalm : {α : Type 0} → (α → Regs → Type 0) → Sem α → Env → Regs → Type 0
+SCalm R m c r = Calm (λ x. R x.0 x.1) (m c r)
+
+sc_bind : {α β : Type 0} (R : α → Regs → Type 0) (S : β → Regs → Type 0) (m : Sem α)
+    (f : α → Sem β) (c : Env) (r : Regs)
+    → SCalm R m c r → ((a : α) (r' : Regs) → R a r' → SCalm S (f a) c r')
+    → SCalm S (Sem.◌>>=◌ m f) c r
+unfolding Sem.◌>>=◌
+sc_bind R S m f c r h k = calm_bind (m c r) (λ x. f x.0 c x.1) h (λ x hx. k x.0 x.1 hx)
+
+sc_pure : {α : Type 0} (R : α → Regs → Type 0) (a : α) (c : Env) (r : Regs) → R a r
+    → SCalm R (Sem.pure a) c r
+unfolding Sem.pure Calm
+sc_pure R a c r h = h
+
+sc_regs : (R : Regs → Regs → Type 0) (c : Env) (r : Regs) → R r r → SCalm R Sem.regs c r
+unfolding Sem.regs Calm
+sc_regs R c r h = h
+
+sc_cpu : (R : CpuModel → Regs → Type 0) (c : Env) (r : Regs) → R c.cpu r → SCalm R Sem.cpu c r
+unfolding Sem.cpu Calm
+sc_cpu R c r h = h
+
+sc_start : (R : Regs → Regs → Type 0) (c : Env) (r : Regs) → R c.start r
+    → SCalm R Sem.startRegs c r
+unfolding Sem.startRegs Calm
+sc_start R c r h = h
+
+sc_modify : (R : Unit → Regs → Type 0) (f : Regs → Regs) (c : Env) (r : Regs) → R tt (f r)
+    → SCalm R (Sem.modifyRegs f) c r
+unfolding Sem.modifyRegs Calm
+sc_modify R f c r h = h
+
+sc_lift : {α : Type 0} (R : α → Regs → Type 0) (S : α → Type 0) (t : Prog α) (c : Env) (r : Regs)
+    → Calm S t → ((a : α) → S a → R a r) → SCalm R (Sem.lift t) c r
+unfolding Sem.lift Calm
+sc_lift R S t c r h k = calm_bind t (λ a. Prog.ret (a, r)) h k
+
+sc_ask : (q : Req) (R : Req-Ans q → Regs → Type 0) (c : Env) (r : Regs)
+    → ((a : Req-Ans q) → R a r) → SCalm R (Sem.ask q) c r
+unfolding Sem.ask Sem.lift Prog.request Prog.bind Calm
+sc_ask q R c r h = h
+
+sc_stuck : {α : Type 0} (R : α → Regs → Type 0) (u : Unmodelled) (c : Env) (r : Regs)
+    → SCalm R (Sem.stuck u) c r
+unfolding Sem.stuck Sem.lift Prog.bind Calm
+sc_stuck R u c r = tt
+
+sc_persist : (R : Unit → Regs → Type 0) (f : Regs → Regs) (c : Env) (r : Regs) → R tt (f r)
+    → SCalm R (Sem.persist f) c r
+unfolding Sem.persist Sem.◌>>=◌ Sem.ask Sem.lift Prog.request Prog.bind Sem.modifyRegs Calm
+sc_persist R f c r h = λ a. h
+
+sc_commit : (R : Unit → Regs → Type 0) (c : Env) (r : Regs) → R tt r → SCalm R Sem.commit c r
+unfolding Sem.commit Sem.persist Sem.◌>>=◌ Sem.regs Sem.ask Sem.lift Prog.request Prog.bind
+    Sem.modifyRegs Calm
+sc_commit R c r h = λ a. h
+
+sc_if : {α : Type 0} (R : α → Regs → Type 0) (b : Bool) (m n : Sem α) (c : Env) (r : Regs)
+    → SCalm R m c r → SCalm R n c r → SCalm R (if b then m else n) c r
+sc_if R true m n c r hm hn = hm
+sc_if R false m n c r hm hn = hn
+
+sc_when : (R : Unit → Regs → Type 0) (b : Bool) (m : Sem Unit) (c : Env) (r : Regs)
+    → SCalm R m c r → R tt r → SCalm R (Sem.when b m) c r
+unfolding Sem.when
+sc_when R b m c r hm h = sc_if R b m (Sem.pure tt) c r hm (sc_pure R tt c r h)
+
+-- `Ends Q s x`: what the exit `x` of a program leaves in the processor's saved registers, which
+-- are what the machine goes on from (X86/Machine/Step.antt:155-172). `s` takes the saved
+-- registers where the program began to the saved registers at the exit, as the requests
+-- `persist f` on the way change them (`Virt-savedAfter`, X86/Virt/Supervise.antt:100). At
+-- `resume` the saved registers satisfy `Q`; at a stop they show a VMX abort (the processor
+-- shuts down and runs nothing more); at a stuck state the model makes no claim; a fault, or a
+-- stop of any other kind, is ruled out.
+unfoldable pub Ends : (Q : Regs → Type 0) (s : Regs → Regs) (x : Exit) → Type 0
+Ends Q s Exit.resume = (y : Regs) → Q (s y)
+Ends Q s (Exit.stop Stop.shutdown) = (y : Regs) → (s y).virt.mode ≡ VirtMode.vmxAborted
+Ends Q s (Exit.stuck u) = Unit {0}
+Ends Q s x = ⊥
+
+-- `Leaves Q R s t`: every way that `t` can end, for every answer to every request, satisfies
+-- `Ends Q` if it is an exit and `R` if it is a value.
+unfoldable pub Leaves : {α : Type 0} (Q : Regs → Type 0) (R : α → Type 0) (s : Regs → Regs)
+    (t : Prog α) → Type 0
+Leaves Q R s (Prog.ret a) = R a
+Leaves Q R s (Prog.exit x) = Ends Q s x
+Leaves Q R s (Prog.ask q k) = (a : Req-Ans q) → Leaves Q R (λ y. Virt-savedAfter (s y) q) (k a)
+
+lv_calm : {α : Type 0} (Q : Regs → Type 0) (R : α → Type 0) (t : Prog α) → Calm R t
+    → (s : Regs → Regs) → Leaves Q R s t
+unfolding Calm Leaves Ends
+lv_calm Q R (Prog.ret a) h s = h
+lv_calm Q R (Prog.exit (Exit.stuck u)) h s = tt
+lv_calm Q R (Prog.exit x) h s = absurd h
+lv_calm Q R (Prog.ask q k) h s = λ a. lv_calm Q R (k a) (h a) (λ y. Virt-savedAfter (s y) q)
+
+lv_bind : {α β : Type 0} (Q : Regs → Type 0) (R : α → Type 0) (S : β → Type 0) (t : Prog α)
+    (f : α → Prog β) (s : Regs → Regs)
+    → Leaves Q R s t → ((a : α) → R a → (s' : Regs → Regs) → Leaves Q S s' (f a))
+    → Leaves Q S s (Prog.bind t f)
+unfolding Leaves Prog.bind
+lv_bind Q R S (Prog.ret a) f s h k = k a h s
+lv_bind Q R S (Prog.exit x) f s h k = h
+lv_bind Q R S (Prog.ask q c) f s h k = λ a. lv_bind Q R S (c a) f (λ y. Virt-savedAfter (s y) q) (h a) k
+
+-- The same for the model's semantics, from every saved state.
+abbrev SLeaves : {α : Type 0} → (Regs → Type 0) → (α → Regs → Type 0) → Sem α → Env → Regs
+    → Type 0
+SLeaves Q R m c r = (s : Regs → Regs) → Leaves Q (λ x. R x.0 x.1) s (m c r)
+
+sl_bind : {α β : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (S : β → Regs → Type 0)
+    (m : Sem α) (f : α → Sem β) (c : Env) (r : Regs)
+    → SLeaves Q R m c r → ((a : α) (r' : Regs) → R a r' → SLeaves Q S (f a) c r')
+    → SLeaves Q S (Sem.◌>>=◌ m f) c r
+unfolding Sem.◌>>=◌
+sl_bind Q R S m f c r h k s =
+    lv_bind Q (λ x. R x.0 x.1) (λ y. S y.0 y.1) (m c r) (λ x. f x.0 c x.1) s (h s)
+      (λ x hx s'. k x.0 x.1 hx s')
+
+sl_calm : {α : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (m : Sem α) (c : Env)
+    (r : Regs) → SCalm R m c r → SLeaves Q R m c r
+sl_calm Q R m c r h s = lv_calm Q (λ x. R x.0 x.1) (m c r) h s
+
+sl_if : {α : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (b : Bool) (m n : Sem α)
+    (c : Env) (r : Regs) → SLeaves Q R m c r → SLeaves Q R n c r
+    → SLeaves Q R (if b then m else n) c r
+sl_if Q R true m n c r hm hn = hm
+sl_if Q R false m n c r hm hn = hn
+
+-- The model ends a switch between guest and host by `Virt-resume` (X86/Virt/Common.antt:
+-- `commit`, then the exit of the activity state): the working registers become the saved ones.
+sl_resume : {α : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (c : Env) (r : Regs) → Q r
+    → SLeaves Q R (Virt-resume ActivityState.active) c r
+unfolding Virt-resume Sem.commit Sem.persist Sem.◌>>=◌ Sem.regs Sem.ask Sem.lift Prog.request
+    Prog.bind Sem.modifyRegs Leaves Ends Virt-savedAfter ActivityState-ending
+sl_resume Q R c r h s = λ a y. h
+
+sl_shutdown : {α : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (c : Env) (r : Regs)
+    → r.virt.mode ≡ VirtMode.vmxAborted → SLeaves Q R (Virt-resume ActivityState.shutdown) c r
+unfolding Virt-resume Sem.commit Sem.persist Sem.◌>>=◌ Sem.regs Sem.ask Sem.lift Prog.request
+    Prog.bind Sem.modifyRegs Leaves Ends Virt-savedAfter ActivityState-ending
+sl_shutdown Q R c r h s = λ a y. h
+
+sl_when : (Q : Regs → Type 0) (R : Unit → Regs → Type 0) (b : Bool) (m : Sem Unit) (c : Env)
+    (r : Regs) → SLeaves Q R m c r → R tt r → SLeaves Q R (Sem.when b m) c r
+unfolding Sem.when
+sl_when Q R b m c r hm h =
+    sl_if Q R b m (Sem.pure tt) c r hm (sl_calm Q R (Sem.pure tt) c r (sc_pure R tt c r h))
+
+-- ---- 2. Requests and choices
+--
+-- The primitive steps of the model: each request, each open choice and each register access ends
+-- in a value, for every answer.
+calm_ret : {α : Type 0} (R : α → Type 0) (a : α) → R a → Calm R (Prog.ret a)
+unfolding Calm
+calm_ret R a h = h
+
+calm_request : (q : Req) (R : Req-Ans q → Type 0) → ((a : Req-Ans q) → R a)
+    → Calm R (Prog.request q)
+unfolding Prog.request Calm
+calm_request q R h = h
+
+calm_if : {α : Type 0} (R : α → Type 0) (b : Bool) (t u : Prog α) → Calm R t → Calm R u
+    → Calm R (if b then t else u)
+calm_if R true t u ht hu = ht
+calm_if R false t u ht hu = hu
+
+calm_anyUpTo : (R : ℕ → Type 0) (bound : ℕ) → ((n : ℕ) → R n) → Calm R (Prog.anyUpTo bound)
+unfolding Prog.anyUpTo Calm
+calm_anyUpTo R bound h =
+    calm_if R (bound == 0) (Prog.ret 0) (Prog.request (Req.any bound)) (h 0)
+      (calm_request (Req.any bound) R h)
+
+calm_anyBool : (R : Bool → Type 0) → ((b : Bool) → R b) → Calm R Prog.anyBool
+unfolding Prog.anyBool
+calm_anyBool R h =
+    calm_bind (Prog.anyUpTo 1) (λ n. Prog.ret (n != 0)) (calm_anyUpTo (λ _. Unit {0}) 1 (λ n. tt))
+      (λ n u. calm_ret R (n != 0) (h (n != 0)))
+
+calm_shows : (R : Bool → Type 0) (d : Choice) → ((b : Bool) → R b) → Calm R (Prog.shows d)
+unfolding Prog.shows
+calm_shows R d h = calm_request (Req.choice d) R h
+
+-- The Sem forms, which keep the registers.
+sc_anyUpTo : (R : ℕ → Regs → Type 0) (bound : ℕ) (c : Env) (r : Regs) → ((n : ℕ) → R n r)
+    → SCalm R (Sem.anyUpTo bound) c r
+sc_anyUpTo R bound c r h =
+    sc_lift R (λ _. Unit {0}) (Prog.anyUpTo bound) c r (calm_anyUpTo (λ _. Unit {0}) bound (λ n. tt))
+      (λ n u. h n)
+
+sc_anyBool : (R : Bool → Regs → Type 0) (c : Env) (r : Regs) → ((b : Bool) → R b r)
+    → SCalm R Sem.anyBool c r
+unfolding Sem.anyBool
+sc_anyBool R c r h =
+    sc_lift R (λ _. Unit {0}) Prog.anyBool c r (calm_anyBool (λ _. Unit {0}) (λ b. tt)) (λ b u. h b)
+
+sc_shows : (R : Bool → Regs → Type 0) (d : Choice) (c : Env) (r : Regs) → ((b : Bool) → R b r)
+    → SCalm R (Sem.shows d) c r
+unfolding Sem.shows
+sc_shows R d c r h =
+    sc_lift R (λ _. Unit {0}) (Prog.shows d) c r (calm_shows (λ _. Unit {0}) d (λ b. tt)) (λ b u. h b)
+
+sc_showsIf : (R : Bool → Regs → Type 0) (d : Choice) (matters : Bool) (c : Env) (r : Regs)
+    → ((b : Bool) → R b r) → SCalm R (Sem.showsIf d matters) c r
+unfolding Sem.showsIf
+sc_showsIf R d matters c r h =
+    sc_if R matters (Sem.shows d) (Sem.pure false) c r (sc_shows R d c r h) (sc_pure R false c r (h false))
+
+sc_anyBits : (n : ℕ) (R : Bits n → Regs → Type 0) (c : Env) (r : Regs) → ((x : Bits n) → R x r)
+    → SCalm R (Sem.anyBits n) c r
+unfolding Sem.anyBits
+sc_anyBits n R c r h =
+    sc_bind (λ _ r'. r' ≡ r) R (Sem.anyUpTo (2 ^ n - 1)) (λ k. Sem.pure (Bits.ofNat n k)) c r
+      (sc_anyUpTo (λ _ r'. r' ≡ r) (2 ^ n - 1) c r (λ k. refl))
+      (λ k r' e. sc_pure R (Bits.ofNat n k) c r' (subst (λ z. R (Bits.ofNat n k) z) (sym e) (h _)))
+
+sc_anyOf : {α : Type 0} (R : α → Regs → Type 0) (first : α) (rest : List α) (c : Env) (r : Regs)
+    → ((x : α) → R x r) → SCalm R (Sem.anyOf first rest) c r
+unfolding Sem.anyOf
+sc_anyOf R first rest c r h =
+    sc_bind (λ _ r'. r' ≡ r) R (Sem.anyUpTo (List.length rest))
+      (λ k. Sem.pure (List.getD rest k first)) c r
+      (sc_anyUpTo (λ _ r'. r' ≡ r) (List.length rest) c r (λ k. refl))
+      (λ k r' e. sc_pure R _ c r' (subst (λ z. R (List.getD rest k first) z) (sym e) (h _)))
+
+sc_maybe : (R : Unit → Regs → Type 0) (m : Sem Unit) (c : Env) (r : Regs) → SCalm R m c r
+    → R tt r → SCalm R (Sem.maybe m) c r
+unfolding Sem.maybe
+sc_maybe R m c r hm h =
+    sc_bind (λ _ r'. r' ≡ r) R Sem.anyBool (λ b. Sem.when b m) c r
+      (sc_anyBool (λ _ r'. r' ≡ r) c r (λ b. refl))
+      (λ b r' e. subst (λ z. SCalm R (Sem.when b m) c z) (sym e) (sc_when R b m c r hm h))
+
+-- `Keep I m c`: from any registers that satisfy `I`, the step `m` is calm (it ends in a value or
+-- a stuck state) and leaves registers that satisfy `I`. With `I` trivial it says that the step
+-- is calm; with `I r = (r.virt.mode ≡ M)` that it also keeps the VMX state.
+abbrev Keep : {α : Type 0} → (Regs → Type 0) → Sem α → Env → Type 0
+Keep I m c = (r : Regs) → I r → SCalm (λ _ r'. I r') m c r
+
+k_bind : {α β : Type 0} (I : Regs → Type 0) (m : Sem α) (f : α → Sem β) (c : Env) → Keep I m c
+    → ((a : α) → Keep I (f a) c) → Keep I (Sem.◌>>=◌ m f) c
+k_bind I m f c h k r i = sc_bind (λ _ r'. I r') (λ _ r'. I r') m f c r (h r i) (λ a r' i'. k a r' i')
+
+k_pure : {α : Type 0} (I : Regs → Type 0) (a : α) (c : Env) → Keep I (Sem.pure a) c
+k_pure I a c r i = sc_pure (λ _ r'. I r') a c r i
+
+k_regs : (I : Regs → Type 0) (c : Env) → Keep I Sem.regs c
+k_regs I c r i = sc_regs (λ _ r'. I r') c r i
+
+k_cpu : (I : Regs → Type 0) (c : Env) → Keep I Sem.cpu c
+k_cpu I c r i = sc_cpu (λ _ r'. I r') c r i
+
+k_start : (I : Regs → Type 0) (c : Env) → Keep I Sem.startRegs c
+k_start I c r i = sc_start (λ _ r'. I r') c r i
+
+k_modify : (I : Regs → Type 0) (f : Regs → Regs) (c : Env) → ((r : Regs) → I r → I (f r))
+    → Keep I (Sem.modifyRegs f) c
+k_modify I f c h r i = sc_modify (λ _ r'. I r') f c r (h r i)
+
+k_persist : (I : Regs → Type 0) (f : Regs → Regs) (c : Env) → ((r : Regs) → I r → I (f r))
+    → Keep I (Sem.persist f) c
+k_persist I f c h r i = sc_persist (λ _ r'. I r') f c r (h r i)
+
+k_commit : (I : Regs → Type 0) (c : Env) → Keep I Sem.commit c
+k_commit I c r i = sc_commit (λ _ r'. I r') c r i
+
+k_ask : (I : Regs → Type 0) (q : Req) (c : Env) → Keep I (Sem.ask q) c
+k_ask I q c r i = sc_ask q (λ _ r'. I r') c r (λ a. i)
+
+k_askThen : {β : Type 0} (I : Regs → Type 0) (q : Req) (f : Req-Ans q → Sem β) (c : Env)
+    → ((a : Req-Ans q) → Keep I (f a) c) → Keep I (Sem.◌>>=◌ (Sem.ask q) f) c
+k_askThen I q f c k = k_bind I (Sem.ask q) f c (k_ask I q c) k
+
+k_lift : {α : Type 0} (I : Regs → Type 0) (S : α → Type 0) (t : Prog α) (c : Env) → Calm S t
+    → Keep I (Sem.lift t) c
+k_lift I S t c h r i = sc_lift (λ _ r'. I r') S t c r h (λ a s. i)
+
+k_stuck : {α : Type 0} (I : Regs → Type 0) (u : Unmodelled) (c : Env) → Keep I (Sem.stuck {α = α} u) c
+k_stuck I u c r i = sc_stuck (λ _ r'. I r') u c r
+
+k_if : {α : Type 0} (I : Regs → Type 0) (b : Bool) (m n : Sem α) (c : Env) → Keep I m c
+    → Keep I n c → Keep I (if b then m else n) c
+k_if I true m n c hm hn = hm
+k_if I false m n c hm hn = hn
+
+k_when : (I : Regs → Type 0) (b : Bool) (m : Sem Unit) (c : Env) → Keep I m c
+    → Keep I (Sem.when b m) c
+unfolding Sem.when
+k_when I b m c h = k_if I b m (Sem.pure tt) c h (k_pure I tt c)
+
+k_anyUpTo : (I : Regs → Type 0) (bound : ℕ) (c : Env) → Keep I (Sem.anyUpTo bound) c
+k_anyUpTo I bound c r i = sc_anyUpTo (λ _ r'. I r') bound c r (λ n. i)
+
+k_anyBool : (I : Regs → Type 0) (c : Env) → Keep I Sem.anyBool c
+k_anyBool I c r i = sc_anyBool (λ _ r'. I r') c r (λ b. i)
+
+k_anyBits : (I : Regs → Type 0) (n : ℕ) (c : Env) → Keep I (Sem.anyBits n) c
+k_anyBits I n c r i = sc_anyBits n (λ _ r'. I r') c r (λ x. i)
+
+k_anyOf : {α : Type 0} (I : Regs → Type 0) (first : α) (rest : List α) (c : Env)
+    → Keep I (Sem.anyOf first rest) c
+k_anyOf I first rest c r i = sc_anyOf (λ _ r'. I r') first rest c r (λ x. i)
+
+k_shows : (I : Regs → Type 0) (d : Choice) (c : Env) → Keep I (Sem.shows d) c
+k_shows I d c r i = sc_shows (λ _ r'. I r') d c r (λ b. i)
+
+k_showsIf : (I : Regs → Type 0) (d : Choice) (matters : Bool) (c : Env)
+    → Keep I (Sem.showsIf d matters) c
+k_showsIf I d matters c r i = sc_showsIf (λ _ r'. I r') d matters c r (λ b. i)
+
+k_maybe : (I : Regs → Type 0) (m : Sem Unit) (c : Env) → Keep I m c → Keep I (Sem.maybe m) c
+unfolding Sem.maybe
+k_maybe I m c h = k_bind I Sem.anyBool (λ b. Sem.when b m) c (k_anyBool I c) (λ b. k_when I b m c h)
+
+k_forM : {α : Type 0} (I : Regs → Type 0) (f : α → Sem Unit) (xs : List α) (c : Env)
+    → ((a : α) → Keep I (f a) c) → Keep I (Sem.forM f xs) c
+unfolding Sem.forM
+k_forM I f [] c h = k_pure I tt c
+k_forM I f (a ∷ rest) c h = k_bind I (f a) (λ _. Sem.forM f rest) c (h a) (λ u. k_forM I f rest c h)
+
+k_mapM : {α β : Type 0} (I : Regs → Type 0) (f : α → Sem β) (xs : List α) (c : Env)
+    → ((a : α) → Keep I (f a) c) → Keep I (Sem.mapM f xs) c
+unfolding Sem.mapM
+k_mapM I f [] c h = k_pure I [] c
+k_mapM I f (a ∷ rest) c h =
+    k_bind I (f a) (λ b. Sem.◌>>=◌ (Sem.mapM f rest) (λ bs. Sem.pure (b ∷ bs))) c (h a)
+      (λ b. k_bind I (Sem.mapM f rest) (λ bs. Sem.pure (b ∷ bs)) c (k_mapM I f rest c h)
+        (λ bs. k_pure I (b ∷ bs) c))
+
+-- A step that ends in a value or a stuck state, and of whose registers nothing is said.
+abbrev Fine : {α : Type 0} → Sem α → Env → Type 0
+Fine m c = Keep (λ _. Unit {0}) m c
+
+sc_then : {α β : Type 0} (S : β → Regs → Type 0) (m : Sem α) (f : α → Sem β) (c : Env) (r : Regs)
+    → Fine m c → ((a : α) (r' : Regs) → SCalm S (f a) c r') → SCalm S (Sem.◌>>=◌ m f) c r
+sc_then S m f c r h k = sc_bind (λ _ _. Unit {0}) S m f c r (h r tt) (λ a r' u. k a r')
+
+-- ---- 3. The steps of the exit, one by one
+--
+-- Steps that only ask and choose, and keep the registers: they keep every invariant.
+misused_keep : (I : Regs → Type 0) (b : Bool) (c : Env) → Keep I (Virt-misusedIf b) c
+unfolding Virt-misusedIf
+misused_keep I b c = k_when I b (Sem.stuck Unmodelled.controlBlock) c (k_stuck I _ c)
+
+stuckIf_keep : (I : Regs → Type 0) (b : Bool) (c : Env) → Keep I (stuckIf b) c
+stuckIf_keep I b c = k_when I b (Sem.stuck Unmodelled.system) c (k_stuck I _ c)
+
+stuckUnless_keep : (I : Regs → Type 0) (b : Bool) (c : Env) → Keep I (stuckUnless b) c
+unfolding stuckUnless
+stuckUnless_keep I b c = stuckIf_keep I (! b) c
+
+orStuck_keep : {α : Type 0} (I : Regs → Type 0) (o : Option α) (c : Env) → Keep I (orStuck o) c
+unfolding orStuck
+orStuck_keep I (some a) c = k_pure I a c
+orStuck_keep I none c = k_stuck I _ c
+
+usually_keep : (I : Regs → Type 0) (d : Choice) (u : Bool) (c : Env) → Keep I (Sem.usually d u) c
+unfolding Sem.usually
+usually_keep I d u c = k_bind I _ _ c (k_shows I d c) (λ b. k_pure I _ c)
+
+whenShown_keep : (I : Regs → Type 0) (d : Choice) (m : Sem Unit) (c : Env) → Keep I m c
+    → Keep I (Sem.whenShown d m) c
+unfolding Sem.whenShown
+whenShown_keep I d m c h = k_bind I _ _ c (k_shows I d c) (λ b. k_when I b m c h)
+
+unlessShown_keep : (I : Regs → Type 0) (d : Choice) (m : Sem Unit) (c : Env) → Keep I m c
+    → Keep I (Sem.unlessShown d m) c
+unfolding Sem.unlessShown
+unlessShown_keep I d m c h = k_bind I _ _ c (k_shows I d c) (λ b. k_when I (! b) m c h)
+
+changeTlb_keep : (I : Regs → Type 0) (v : TlbOp) (c : Env) → Keep I (Virt-changeTlb v) c
+unfolding Virt-changeTlb
+changeTlb_keep I v c = k_ask I (Req.changeTlb v) c
+
+fence_keep : (I : Regs → Type 0) (f : Fence) (c : Env) → Keep I (fence f) c
+unfolding fence
+fence_keep I f c = k_ask I (Req.fence f) c
+
+writeApic_keep : (I : Regs → Type 0) (f : Apic → Apic) (c : Env) → Keep I (writeApic f) c
+unfolding writeApic
+writeApic_keep I f c = k_ask I (Req.writeApic f) c
+
+physical_keep : (I : Regs → Type 0) (a : PAddr) (bytes : ℕ) (c : Env)
+    → Keep I (Virt-physical a bytes) c
+unfolding Virt-physical
+physical_keep I a bytes c =
+    k_bind I _ _ c (k_regs I c)
+      (λ r0. k_askThen I _ _ c
+        (λ b. k_bind I _ _ c (misused_keep I _ c) (λ u. k_pure I _ c)))
+
+storePiece_calm : {n : ℕ} (kind : StoreKind) (v : Bits n) (p : Piece)
+    → Calm (λ _. Unit {0}) (Physical.storePiece kind v p)
+unfolding Physical.storePiece Prog.request Calm
+storePiece_calm kind v p = λ u. tt
+
+storePhysical_keep : {n : ℕ} (I : Regs → Type 0) (a : PAddr) (v : Bits n) (c : Env)
+    → Keep I (Virt-storePhysical a v) c
+unfolding Virt-storePhysical
+storePhysical_keep I a v c =
+    k_bind I _ _ c (physical_keep I a _ c)
+      (λ loc. k_lift I (λ _. Unit {0}) _ c (storePiece_calm _ v _))
+
+checkLeases_keep : (I : Regs → Type 0) (c : Env) → Keep I Virt-checkLeases c
+unfolding Virt-checkLeases
+checkLeases_keep I c =
+    k_bind I _ _ c (k_regs I c)
+      (λ r0. k_forM I _ _ c
+        (λ x. k_askThen I _ _ c (λ b. misused_keep I _ c)))
+
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- Programs that end in a value or a stuck state, whatever the value.
+abbrev PCalm : {α : Type 0} → Prog α → Type 0
+PCalm t = Calm (λ _. Unit {0}) t
+
+calm_mapM : {α β : Type 0} (f : α → Prog β) (xs : List α) → ((a : α) → PCalm (f a))
+    → PCalm (Prog.mapM f xs)
+unfolding Prog.mapM Calm
+calm_mapM f [] h = tt
+calm_mapM f (a ∷ rest) h =
+    calm_bind (f a) _ (h a) (λ b u. calm_bind (Prog.mapM f rest) _ (calm_mapM f rest h) (λ bs u2. tt))
+
+calm_forM : {α : Type 0} (f : α → Prog Unit) (xs : List α) → ((a : α) → PCalm (f a))
+    → PCalm (Prog.forM f xs)
+unfolding Prog.forM Calm
+calm_forM f [] h = tt
+calm_forM f (a ∷ rest) h = calm_bind (f a) _ (h a) (λ b u. calm_forM f rest h)
+
+reorder_calm : {α : Type 0} (passes : α → α → Bool) (xs : List α)
+    → PCalm (Prog-reorder passes xs)
+unfolding Prog-reorder Calm
+reorder_calm passes [] = tt
+reorder_calm passes (a ∷ rest) =
+    calm_bind (Prog-reorder passes rest) _ (reorder_calm passes rest)
+      (λ later u. calm_bind (Prog.anyUpTo _) _ (calm_anyUpTo (λ _. Unit {0}) _ (λ n. tt)) (λ i u2. tt))
+
+shuffle_calm : {α : Type 0} (d : Choice) (xs : List α) → PCalm (Prog-shuffle d xs)
+unfolding Prog-shuffle Prog-reorders Prog-permute Calm
+shuffle_calm d xs =
+    calm_bind {R = λ _. Unit {0}} (if List.length xs ≤ᵇ 1 then Prog.ret false else Prog.shows d) _
+      (calm_if (λ _. Unit {0}) (List.length xs ≤ᵇ 1) (Prog.ret false) (Prog.shows d) tt
+        (calm_shows (λ _. Unit {0}) d (λ b. tt)))
+      (λ b u. calm_if (λ _. Unit {0}) b _ _ (reorder_calm (λ _ _. true) xs) tt)
+
+permute_calm : {α : Type 0} (xs : List α) → PCalm (Prog-permute xs)
+unfolding Prog-permute
+permute_calm xs = reorder_calm (λ _ _. true) xs
+
+-- Interleavings of two calm programs are calm.
+overtake_calm : {β γ : Type 0} (resume : Prog β → Prog γ) (u : Prog β) → PCalm u
+    → ((v : Prog β) → PCalm v → PCalm (resume v)) → PCalm (Prog-overtake resume u)
+unfolding Prog-overtake Calm
+overtake_calm resume (Prog.ask q k) hu hr =
+    calm_bind Prog.anyBool _ (calm_anyBool (λ _. Unit {0}) (λ b. tt))
+      (elim [
+        | false ↦ λ w. hr (Prog.ask q k) hu
+        | true ↦ λ w a. overtake_calm resume (k a) (hu a) hr
+      ])
+overtake_calm resume (Prog.ret b) hu hr = hr (Prog.ret b) tt
+overtake_calm resume (Prog.exit x) hu hr =
+    calm_bind Prog.anyBool _ (calm_anyBool (λ _. Unit {0}) (λ b. tt))
+      (λ b w. calm_if (λ _. Unit {0}) b (Prog.exit x) (resume (Prog.exit x)) hu (hr (Prog.exit x) hu))
+
+interleave_calm : {α β : Type 0} (t : Prog α) (u : Prog β) → PCalm t → PCalm u
+    → PCalm (Prog-interleave t u)
+unfolding Prog-interleave Calm
+interleave_calm (Prog.ask q k) u ht hu =
+    overtake_calm (λ rest. Prog.ask q λ a. Prog-interleave (k a) rest) u hu
+      (λ v hv a. interleave_calm (k a) v (ht a) hv)
+interleave_calm (Prog.ret a) u ht hu = calm_bind u _ hu (λ b w. tt)
+interleave_calm (Prog.exit x) u ht hu = overtake_calm (λ _. Prog.exit x) u hu (λ v hv. ht)
+
+unfoldable AllCalm : {α : Type 0} → List (Prog α) → Type 0
+AllCalm [] = Unit {0}
+AllCalm (t ∷ ts) = PCalm t × AllCalm ts
+
+interleaveAll_calm : {α : Type 0} (ts : List (Prog α)) → AllCalm ts
+    → PCalm (Prog-interleaveAll ts)
+unfolding Prog-interleaveAll AllCalm Calm
+interleaveAll_calm [] h = tt
+interleaveAll_calm (t ∷ rest) h =
+    calm_bind (Prog-interleave t (Prog-interleaveAll rest)) _
+      (interleave_calm t (Prog-interleaveAll rest) h.0 (interleaveAll_calm rest h.1)) (λ x w. tt)
+
+mapId_calm : {α : Type 0} (ts : List (Prog α)) → AllCalm ts → PCalm (Prog.mapM (λ t. t) ts)
+unfolding Prog.mapM AllCalm Calm
+mapId_calm [] h = tt
+mapId_calm (t ∷ rest) h =
+    calm_bind t _ h.0 (λ b w. calm_bind (Prog.mapM (λ t'. t') rest) _ (mapId_calm rest h.1) (λ bs w2. tt))
+
+parAll_calm : {α : Type 0} (d : Choice) (ts : List (Prog α)) → AllCalm ts
+    → PCalm (Prog-parAll d ts)
+unfolding Prog-parAll Prog-reorders Calm
+parAll_calm d ts h =
+    calm_bind {R = λ _. Unit {0}} (if List.length ts ≤ᵇ 1 then Prog.ret false else Prog.shows d) _
+      (calm_if (λ _. Unit {0}) (List.length ts ≤ᵇ 1) (Prog.ret false) (Prog.shows d) tt
+        (calm_shows (λ _. Unit {0}) d (λ b. tt)))
+      (λ b w. calm_if (λ _. Unit {0}) b _ _ (interleaveAll_calm ts h) (mapId_calm ts h))
+
+-- A load from memory, however it tears.
+tears_calm : (cpu : CpuModel) (a : Atomicity) (start size : ℕ)
+    → PCalm (Physical.tears cpu a start size)
+unfolding Physical.tears Calm
+tears_calm cpu a start size = go (Physical.tearing cpu a start size) refl
+  where
+    go : (o : Option Choice) → Physical.tearing cpu a start size ≡ o
+        → PCalm (Physical.tears cpu a start size)
+    go none e = rw e tt
+    go (some d) e = rw e (calm_shows (λ _. Unit {0}) d (λ b. tt))
+
+arrange_calm : {α : Type 0} (a : Atomicity) (isStore : Bool) (ps : List α)
+    → PCalm (Physical.arrange a isStore ps)
+unfolding Physical.arrange
+arrange_calm a isStore ps =
+    calm_if (λ _. Unit {0}) (Atomicity-isSingle a) _ (Prog-permute ps) (shuffle_calm _ ps) (permute_calm ps)
+
+words_calm : (d : Choice) (skew : ℕ) → PCalm (Physical.words d skew)
+unfolding Physical.words Calm
+words_calm d skew = calm_bind (Prog.shows d) _ (calm_shows (λ _. Unit {0}) d (λ b. tt)) (λ b u. tt)
+
+fineGrain_calm : (a : Atomicity) (skew size : ℕ) → PCalm (Physical.fineGrain a skew size)
+unfolding Physical.fineGrain Calm
+fineGrain_calm Atomicity.bytewise skew size = tt
+fineGrain_calm Atomicity.direct skew size =
+    calm_bind (Prog.anyUpTo (size - 2)) _ (calm_anyUpTo (λ _. Unit {0}) _ (λ n. tt)) (λ n u. tt)
+fineGrain_calm Atomicity.lane skew size = words_calm _ skew
+fineGrain_calm a skew size = calm_bind (Physical.words _ skew) _ (words_calm _ skew) (λ s u. tt)
+
+grain_calm : (a : Atomicity) (isStore : Bool) (skew size : ℕ)
+    → PCalm (Physical.grain a isStore skew size)
+unfolding Physical.grain Calm
+grain_calm a isStore skew size =
+    calm_bind {R = λ _. Unit {0}} _ _
+      (calm_if (λ _. Unit {0}) (Atomicity-isSingle a) (Prog.shows tearInsideLine) (Prog.ret true)
+        (calm_shows (λ _. Unit {0}) _ (λ b. tt)) tt)
+      (λ fine u. calm_if (λ _. Unit {0}) fine _ _ (fineGrain_calm a skew size)
+        (calm_bind {R = λ _. Unit {0}} _ _
+          (calm_if (λ _. Unit {0}) isStore (Prog.shows storeTearsMidLine) (Prog.ret false)
+            (calm_shows (λ _. Unit {0}) _ (λ b. tt)) tt)
+          (λ m u2. tt)))
+
+split_calm : (cpu : CpuModel) (a : Atomicity) (isStore : Bool) (p : Piece)
+    → PCalm (Physical.split cpu a isStore p)
+unfolding Physical.split Calm
+split_calm cpu a isStore p =
+    calm_bind (Physical.tears cpu a _ _) _ (tears_calm cpu a _ _)
+      (λ b u. calm_if (λ _. Unit {0}) b _ _
+        (calm_bind (Physical.grain a isStore _ _) _ (grain_calm a isStore _ _)
+          (λ g u2. arrange_calm a isStore _))
+        (calm_ret (λ _. Unit {0}) (p ∷ []) tt))
+
+loadPiece_calm : (n : ℕ) (p : Piece) → PCalm (Physical.loadPiece n p)
+unfolding Physical.loadPiece Calm
+loadPiece_calm n p =
+    calm_bind _ _ (calm_request (Req.load p.loc) (λ _. Unit {0}) (λ a. tt)) (λ x u. tt)
+
+loadPieces_calm : (n : ℕ) (ps : List Piece) → PCalm (Physical.loadPieces n ps)
+unfolding Physical.loadPieces Calm
+loadPieces_calm n ps =
+    calm_bind (Prog.mapM (Physical.loadPiece n) ps) _ (calm_mapM _ ps (λ p. loadPiece_calm n p))
+      (λ xs u. tt)
+
+load_calm : (cpu : CpuModel) (a : Atomicity) (n : ℕ) (loc : Loc)
+    → PCalm (Physical.load cpu a n loc)
+unfolding Physical.load
+load_calm cpu a n loc =
+    calm_bind (Physical.split cpu a false _) _ (split_calm cpu a false _)
+      (λ ps u. loadPieces_calm n ps)
+
+access_load_keep : (I : Regs → Type 0) (n : ℕ) (loc : Loc) (c : Env) → Keep I (Access.load n loc) c
+unfolding Access.load Access.loadAs
+access_load_keep I n loc c =
+    k_bind I _ _ c (k_cpu I c) (λ cpu. k_lift I (λ _. Unit {0}) _ c (load_calm cpu _ n loc))
+
+-- Computations run side by side (`parAll`): each is detached from the registers, and their
+-- requests interleave.
+unfoldable AllFine : {α : Type 0} → Env → List (Sem α) → Type 0
+AllFine c [] = Unit {0}
+AllFine c (m ∷ ms) = Fine m c × AllFine c ms
+
+allFine_map : {α β : Type 0} (f : β → Sem α) (xs : List β) (c : Env) → ((b : β) → Fine (f b) c)
+    → AllFine c (List.map f xs)
+unfolding AllFine
+allFine_map f [] c h = tt
+allFine_map f (b ∷ rest) c h = (h b, allFine_map f rest c h)
+
+detach_sc : {α : Type 0} (m : Sem α) (c : Env) (r : Regs) → Fine m c
+    → SCalm (λ t r'. PCalm t × (r' ≡ r)) (Sem.detach m) c r
+unfolding Sem.detach Calm
+detach_sc m c r h = (calm_bind (m c r) (λ x. Prog.ret x.0) (h r tt) (λ x u. tt), refl)
+
+detachAll_sc : {α : Type 0} (ms : List (Sem α)) (c : Env) (r : Regs) → AllFine c ms
+    → SCalm (λ ts r'. AllCalm ts × (r' ≡ r)) (Sem.mapM Sem.detach ms) c r
+unfolding Sem.mapM AllFine AllCalm
+detachAll_sc [] c r h = sc_pure (λ ts r'. AllCalm ts × (r' ≡ r)) [] c r (tt, refl)
+detachAll_sc (m ∷ ms) c r h =
+    sc_bind (λ t r'. PCalm t × (r' ≡ r)) (λ ts r'. AllCalm ts × (r' ≡ r)) (Sem.detach m) _ c r
+      (detach_sc m c r h.0)
+      (λ t r1 ht. sc_bind (λ ts r'. AllCalm ts × (r' ≡ r1)) (λ ts r'. AllCalm ts × (r' ≡ r))
+        (Sem.mapM Sem.detach ms) _ c r1 (detachAll_sc ms c r1 h.1)
+        (λ ts r2 hts. sc_pure (λ ts' r'. AllCalm ts' × (r' ≡ r)) (t ∷ ts) c r2
+          ((ht.0, hts.0), hts.1 ∙ ht.1)))
+
+parAll_keep : {α : Type 0} (I : Regs → Type 0) (ms : List (Sem α)) (c : Env) → AllFine c ms
+    → Keep I (Sem.parAll ms) c
+unfolding Sem.parAll Sem.parAllUnder
+parAll_keep I ms c h r i =
+    sc_bind (λ ts r'. AllCalm ts × (r' ≡ r)) (λ _ r'. I r') (Sem.mapM Sem.detach ms) _ c r
+      (detachAll_sc ms c r h)
+      (λ ts r' hts. sc_lift (λ _ r''. I r'') (λ _. Unit {0}) (Prog-parAll _ ts) c r'
+        (parAll_calm _ ts hts.0) (λ a u. subst I (sym hts.1) i))
+
+sl_maybe : (Q : Regs → Type 0) (R : Unit → Regs → Type 0) (m : Sem Unit) (c : Env) (r : Regs)
+    → SLeaves Q R m c r → R tt r → SLeaves Q R (Sem.maybe m) c r
+unfolding Sem.maybe
+sl_maybe Q R m c r hm h =
+    sl_bind Q (λ _ r'. r' ≡ r) R Sem.anyBool (λ b. Sem.when b m) c r
+      (sl_calm Q (λ _ r'. r' ≡ r) Sem.anyBool c r (sc_anyBool (λ _ r'. r' ≡ r) c r (λ b. refl)))
+      (λ b r' e. subst (λ z. SLeaves Q R (Sem.when b m) c z) (sym e) (sl_when Q R b m c r hm h))
+
+-- A step that keeps `I`, or that makes `R` hold, followed by the rest of the program.
+sl_keep : {α β : Type 0} (Q : Regs → Type 0) (S : β → Regs → Type 0) (I : Regs → Type 0)
+    (m : Sem α) (f : α → Sem β) (c : Env) (r : Regs) → Keep I m c → I r
+    → ((a : α) (r' : Regs) → I r' → SLeaves Q S (f a) c r') → SLeaves Q S (Sem.◌>>=◌ m f) c r
+sl_keep Q S I m f c r h i k =
+    sl_bind Q (λ _ r'. I r') S m f c r (sl_calm Q (λ _ r'. I r') m c r (h r i)) k
+
+sl_step : {α β : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (S : β → Regs → Type 0)
+    (m : Sem α) (f : α → Sem β) (c : Env) (r : Regs) → ((r0 : Regs) → SCalm R m c r0)
+    → ((a : α) (r' : Regs) → R a r' → SLeaves Q S (f a) c r') → SLeaves Q S (Sem.◌>>=◌ m f) c r
+sl_step Q R S m f c r h k = sl_bind Q R S m f c r (sl_calm Q R m c r (h r)) k
+
+fine_modify : (f : Regs → Regs) (c : Env) → Fine (Sem.modifyRegs f) c
+fine_modify f c = k_modify (λ _. Unit {0}) f c (λ r u. tt)
+
+fine_persist : (f : Regs → Regs) (c : Env) → Fine (Sem.persist f) c
+fine_persist f c = k_persist (λ _. Unit {0}) f c (λ r u. tt)
+
+setLeases_fine : (f : List Lease → List Lease) (c : Env) → Fine (Virt-setLeases f) c
+unfolding Virt-setLeases Virt-persistVirt
+setLeases_fine f c = fine_persist _ c
+
+release_fine : (pages : List PAddr) (c : Env) → Fine (Virt-release pages) c
+unfolding Virt-release
+release_fine pages c = setLeases_fine _ c
+
+abbrev ModeIs : VirtMode → Regs → Type 0
+ModeIs M r = r.virt.mode ≡ M
+
+setMode_sc : (M : VirtMode) (c : Env) (r : Regs)
+    → SCalm (λ _ r'. ModeIs M r') (Virt-setMode M) c r
+unfolding Virt-setMode Virt-setVirt Sem.modifyRegs Calm
+setMode_sc M c r = refl
+
+setVirt_mode : (f : Virt → Virt) (M : VirtMode) → ((v : Virt) → (f v).mode ≡ M) → (c : Env)
+    (r : Regs) → SCalm (λ _ r'. ModeIs M r') (Virt-setVirt f) c r
+unfolding Virt-setVirt Sem.modifyRegs Calm
+setVirt_mode f M h c r = h r.virt
+
+setVirt_sc : (f : Virt → Virt) (c : Env) (r : Regs)
+    → SCalm (λ _ r'. r' ≡ record r { virt = f r.virt }) (Virt-setVirt f) c r
+unfolding Virt-setVirt Sem.modifyRegs Calm
+setVirt_sc f c r = refl
+
+-- A VMX abort (X86/Virt/Vmx/Exit.antt:89-95): the processor shuts down, with the VMX state
+-- `vmxAborted` in its saved registers. It never returns.
+abort_leaves : {α : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (g : VmxGuest)
+    (indicator : Bits 32) (c : Env) (r : Regs) → SLeaves Q R (VmxGuest-abort g indicator) c r
+unfolding VmxGuest-abort
+abort_leaves Q R g ind c r =
+    sl_keep Q R (λ _. Unit {0}) _ _ c r (storePhysical_keep (λ _. Unit {0}) _ ind c) tt
+      (λ u r1 w1. sl_keep Q R (λ _. Unit {0}) _ _ c r1 (setLeases_fine _ c) tt
+        (λ u2 r2 w2. sl_step Q (λ _ r'. ModeIs VirtMode.vmxAborted r') R _ _ c r2
+          (setMode_sc VirtMode.vmxAborted c)
+          (λ u3 r3 e3. sl_keep Q R (ModeIs VirtMode.vmxAborted) _ _ c r3
+            (k_modify (ModeIs VirtMode.vmxAborted) (λ r0. record r0 { cr0.pg = false }) c
+              (λ r0 i. i))
+            e3
+            (λ u4 r4 e4. sl_shutdown Q R c r4 e4))))
+
+-- The steps of `VmxGuest-loadHost` after it has written the VMX state: they keep it.
+discard_keep : (I : Regs → Type 0) (c : Env) → Keep I discardPrefetch c
+unfolding discardPrefetch
+discard_keep I c =
+    k_bind I _ _ c (fence_keep I _ c) (λ u. k_ask I (Req.changeTlb TlbOp.dropFailedWalks) c)
+
+flushEach_keep : (I : Regs → Type 0) (fs : List TlbFlush) (c : Env) → Keep I (Virt-flushEach fs) c
+unfolding Virt-flushEach
+flushEach_keep I fs c = k_forM I _ fs c (λ f. changeTlb_keep I _ c)
+
+settle_keep : (I : Regs → Type 0) (r0 : Regs) (c : Env) → Keep I (Virt-settleNestedFault r0) c
+unfolding Virt-settleNestedFault
+settle_keep I r0 c = k_forM I _ _ c (λ site. changeTlb_keep I _ c)
+
+dropPdptes_keep : (I : Regs → Type 0) (c : Env) → Keep I dropPdptes c
+unfolding dropPdptes
+dropPdptes_keep I c =
+    k_bind I _ _ c (k_regs I c)
+      (λ r0. k_when I _ _ c (k_ask I (Req.changeTlb TlbOp.dropPdptes) c))
+
+switchTo_keep : (M : VirtMode) (s : GuestSpace) (fs : List TlbFlush) (c : Env)
+    → Keep (ModeIs M) (Virt-switchTo s fs) c
+unfolding Virt-switchTo Virt-setVirt
+switchTo_keep M s fs c =
+    k_bind (ModeIs M) _ _ c (flushEach_keep (ModeIs M) fs c)
+      (λ u. k_bind (ModeIs M) _ _ c (k_modify (ModeIs M) _ c (λ r i. i))
+        (λ u2. k_bind (ModeIs M) _ _ c (k_commit (ModeIs M) c)
+          (λ u3. unlessShown_keep (ModeIs M) _ _ c (discard_keep (ModeIs M) c))))
+
+leaveSpace_keep : (M : VirtMode) (refused : Option GuestSpace) (c : Env)
+    → Keep (ModeIs M) (Virt-leaveSpace refused) c
+unfolding Virt-leaveSpace
+leaveSpace_keep M refused c =
+    k_bind (ModeIs M) _ _ c (k_start (ModeIs M) c)
+      (λ st. k_bind (ModeIs M) _ _ c (k_regs (ModeIs M) c)
+        (λ now. k_bind (ModeIs M) _ _ c (misused_keep (ModeIs M) _ c)
+          (λ u. k_bind (ModeIs M) _ _ c (k_start (ModeIs M) c)
+            (λ st2. k_bind (ModeIs M) _ _ c
+              (k_when (ModeIs M) _ _ c
+                (k_bind (ModeIs M) _ _ c (k_showsIf (ModeIs M) _ _ c)
+                  (λ early. k_bind (ModeIs M) _ _ c (k_showsIf (ModeIs M) _ _ c)
+                    (λ b. k_when (ModeIs M) _ _ c (fence_keep (ModeIs M) _ c)))))
+              (λ u2. k_bind (ModeIs M) _ _ c (switchTo_keep M _ _ c)
+                (λ u3. k_bind (ModeIs M) _ _ c (settle_keep (ModeIs M) now c)
+                  (λ u4. k_bind (ModeIs M) _ _ c (dropPdptes_keep (ModeIs M) c)
+                    (λ u5. k_bind (ModeIs M) _ _ c (k_regs (ModeIs M) c)
+                      (λ r6. k_bind (ModeIs M) _ _ c
+                        (k_when (ModeIs M) _ _ c (flushEach_keep (ModeIs M) _ c))
+                        (λ u6. changeTlb_keep (ModeIs M) _ c))))))))))
+
+quirk_keep : (I : Regs → Type 0) (q : Quirk) (c : Env) → Keep I (Sem.quirk q) c
+unfolding Sem.quirk Sem.◌>>=◌ Sem.cpu Prog.bind
+quirk_keep I q c r i = go (Quirk.liftedBy q) refl
+  where
+    go : (o : Option Choice) → Quirk.liftedBy q ≡ o → SCalm (λ _ r'. I r') (Sem.quirk q) c r
+    go (some d) e = rw e (usually_keep I d _ c r i)
+    go none e = rw e (k_pure I _ c r i)
+
+checkShortRoot_keep : (I : Regs → Type 0) (p : Paging) (c : Env) → Keep I (checkShortRoot p) c
+unfolding checkShortRoot
+checkShortRoot_keep I p c = k_bind I _ _ c (quirk_keep I _ c) (λ b. stuckIf_keep I _ c)
+
+badPdptes_keep : (I : Regs → Type 0) (p : Paging) (top : List PageEntry) (c : Env)
+    → Keep I (badPdptes p top) c
+unfolding badPdptes
+badPdptes_keep I p top c = k_bind I _ _ c (k_cpu I c) (λ cpu. k_pure I _ c)
+
+-- Outside a guest an address is its own host address: no translation, so no fault.
+hostAddress_keep : (I : Regs → Type 0) → ((r : Regs) → I r → Virt.inGuest r.virt ≡ false)
+    → (a : PAddr) (kind : AccessKind) (c : Env) → Keep I (hostAddress a kind) c
+unfolding hostAddress Sem.◌>>=◌ Sem.regs Prog.bind Paging.nested Paging.space Sem.pure Calm
+hostAddress_keep I h a kind c r i = rw (h r i) i
+
+pdptes_keep : (I : Regs → Type 0) → ((r : Regs) → I r → Virt.inGuest r.virt ≡ false)
+    → (p : Paging) (c : Env) → Keep I (pdptes p) c
+unfolding pdptes
+pdptes_keep I h p c =
+    by_bool (! Paging.usesPae p || Paging.usesNpt p)
+      (λ yes. rw yes (k_pure I _ c))
+      (λ no. rw no
+        (k_bind I _ _ c (hostAddress_keep I h _ _ c)
+          (λ table. k_bind I _ _ c (k_when I _ _ c (k_stuck I _ c))
+            (λ u. k_askThen I (Req.virt (VirtReq.isRam table)) _ c
+              (λ b. k_bind I _ _ c (k_when I _ _ c (k_stuck I _ c))
+                (λ u2. parAll_keep I _ c
+                  (allFine_map (λ i. Access.load 64 (List.range' (xadd table (xmul 8 i)) 8)) (List.range 4) c
+                    (λ i. access_load_keep (λ _. Unit {0}) 64 _ c))))))))
+
+inGuest_root : (x : VmxRoot) (r : Regs) → ModeIs (VirtMode.vmxRoot x) r → Virt.inGuest r.virt ≡ false
+unfolding Virt.inGuest
+inGuest_root x r e = rw e refl
+
+setSegment_fine : (seg : Seg) (s : Segment) (c : Env) → Fine (setSegment seg s) c
+unfolding setSegment
+setSegment_fine seg s c = fine_modify _ c
+
+anyUnusable_fine : (s : Selector) (base : Bits 64) (c : Env) → Fine (anyUnusable s base) c
+unfolding anyUnusable
+anyUnusable_fine s base c =
+    k_bind (λ _. Unit {0}) _ _ c (k_anyBits (λ _. Unit {0}) 2 c)
+      (λ a. k_bind (λ _. Unit {0}) _ _ c (k_anyBits (λ _. Unit {0}) 32 c)
+        (λ b. k_bind (λ _. Unit {0}) _ _ c (k_anyBits (λ _. Unit {0}) 16 c)
+          (λ d. k_pure (λ _. Unit {0}) _ c)))
+
+loadHostData_fine : (v : Vmcs) (seg : Seg) (c : Env) → Fine (VmxGuest-loadHostData v seg) c
+unfolding VmxGuest-loadHostData
+loadHostData_fine v seg c =
+    k_if (λ _. Unit {0}) (! Selector-isNull (VmxGuest-selectorIn v (Vmcs-hostSelector seg))) _ _ c
+      (setSegment_fine _ _ c)
+      (k_bind (λ _. Unit {0}) _ _ c (k_cpu (λ _. Unit {0}) c)
+        (λ cp. k_bind (λ _. Unit {0}) _ _ c (k_anyBits (λ _. Unit {0}) 64 c)
+          (λ o. k_bind (λ _. Unit {0}) _ _ c (anyUnusable_fine _ _ c)
+            (λ x. setSegment_fine _ _ c))))
+
+-- The same steps with nothing to keep (`Fine`), written once.
+f_bind : {α β : Type 0} (m : Sem α) (f : α → Sem β) (c : Env) → Fine m c
+    → ((a : α) → Fine (f a) c) → Fine (Sem.◌>>=◌ m f) c
+f_bind m f c h k = k_bind (λ _. Unit {0}) m f c h k
+
+f_pure : {α : Type 0} (a : α) (c : Env) → Fine (Sem.pure a) c
+f_pure a c = k_pure (λ _. Unit {0}) a c
+
+f_regs : (c : Env) → Fine Sem.regs c
+f_regs c = k_regs (λ _. Unit {0}) c
+
+f_cpu : (c : Env) → Fine Sem.cpu c
+f_cpu c = k_cpu (λ _. Unit {0}) c
+
+f_start : (c : Env) → Fine Sem.startRegs c
+f_start c = k_start (λ _. Unit {0}) c
+
+f_if : {α : Type 0} (b : Bool) (m n : Sem α) (c : Env) → Fine m c → Fine n c
+    → Fine (if b then m else n) c
+f_if b m n c hm hn = k_if (λ _. Unit {0}) b m n c hm hn
+
+f_when : (b : Bool) (m : Sem Unit) (c : Env) → Fine m c → Fine (Sem.when b m) c
+f_when b m c h = k_when (λ _. Unit {0}) b m c h
+
+f_anyBits : (n : ℕ) (c : Env) → Fine (Sem.anyBits n) c
+f_anyBits n c = k_anyBits (λ _. Unit {0}) n c
+
+f_anyBool : (c : Env) → Fine Sem.anyBool c
+f_anyBool c = k_anyBool (λ _. Unit {0}) c
+
+f_anyOf : {α : Type 0} (first : α) (rest : List α) (c : Env) → Fine (Sem.anyOf first rest) c
+f_anyOf first rest c = k_anyOf (λ _. Unit {0}) first rest c
+
+f_shows : (d : Choice) (c : Env) → Fine (Sem.shows d) c
+f_shows d c = k_shows (λ _. Unit {0}) d c
+
+f_showsIf : (d : Choice) (matters : Bool) (c : Env) → Fine (Sem.showsIf d matters) c
+f_showsIf d matters c = k_showsIf (λ _. Unit {0}) d matters c
+
+f_stuck : {α : Type 0} (u : Unmodelled) (c : Env) → Fine (Sem.stuck {α = α} u) c
+f_stuck u c = k_stuck (λ _. Unit {0}) u c
+
+f_mapM : {α β : Type 0} (f : α → Sem β) (xs : List α) (c : Env) → ((a : α) → Fine (f a) c)
+    → Fine (Sem.mapM f xs) c
+f_mapM f xs c h = k_mapM (λ _. Unit {0}) f xs c h
+
+f_forM : {α : Type 0} (f : α → Sem Unit) (xs : List α) (c : Env) → ((a : α) → Fine (f a) c)
+    → Fine (Sem.forM f xs) c
+f_forM f xs c h = k_forM (λ _. Unit {0}) f xs c h
+
+-- An `elim` on an option, with each branch calm.
+k_elimOpt : {A α : Type 0} (I : Regs → Type 0) (o : Option A) (fs : A → Sem α) (n : Sem α)
+    (c : Env) → ((a : A) → Keep I (fs a) c) → Keep I n c
+    → Keep I (elim o [ | some a ↦ fs a | none ↦ n ]) c
+k_elimOpt I (some a) fs n c hs hn = hs a
+k_elimOpt I none fs n c hs hn = hn
+
+askPlatform_keep : (I : Regs → Type 0) (q : PlatformReq) (c : Env) → Keep I (Sem.askPlatform q) c
+unfolding Sem.askPlatform
+askPlatform_keep I q c = k_ask I (Req.platform q) c
+
+anyWithin_fine : (bits : Bits 64) (c : Env) → Fine (anyWithin bits) c
+unfolding anyWithin
+anyWithin_fine bits c = f_bind _ _ c (f_anyBits 64 c) (λ a. f_pure _ c)
+
+disturb_fine : (bits v : Bits 64) (c : Env) → Fine (disturb bits v) c
+unfolding disturb
+disturb_fine bits v c =
+    f_if (bits == (0 # 64)) _ _ c (f_pure _ c) (f_bind _ _ c (anyWithin_fine bits c) (λ w. f_pure _ c))
+
+orAny_fine : (o : Option (Bits 64)) (c : Env) → Fine (Virt-orAny o) c
+unfolding Virt-orAny
+orAny_fine (some x) c = f_pure x c
+orAny_fine none c = f_anyBits 64 c
+
+held_fine : (index : Bits 32) (c : Env) → Fine (PlatformMsr.held index) c
+unfolding PlatformMsr.held
+held_fine index c = askPlatform_keep (λ _. Unit {0}) (PlatformReq.readMsr index) c
+
+observe_fine : (rule : MsrRule) (h : Option (Bits 64)) (c : Env) → Fine (MsrRule.observe rule h) c
+unfolding MsrRule.observe
+observe_fine rule h c = f_bind _ _ c (disturb_fine _ _ c) (λ d. f_pure _ c)
+
+hasMetrics_fine : (c : Env) → Fine PlatformMsr.hasMetrics c
+unfolding PlatformMsr.hasMetrics
+hasMetrics_fine c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_bind _ _ c (held_fine _ c)
+        (λ h. f_bind _ _ c (observe_fine _ _ c) (λ o. f_pure _ c)))
+
+described_fine : (index : Bits 32) (c : Env) → Fine (PlatformMsr.described index) c
+unfolding PlatformMsr.described
+described_fine index c =
+    f_bind _ _ c
+      (f_if
+        (MsrRange-contains
+          (record { first = IntelMsr.perfGlobalCtrl; last = IntelMsr.perfGlobalStatusSet })
+          (Bits.toNat index))
+        _ _ c (hasMetrics_fine c) (f_pure _ c))
+      (λ metrics. f_bind _ _ c (f_cpu c)
+        (λ cp. f_bind _ _ c (f_regs c) (λ rg. f_pure _ c)))
+
+setting_fine : (reg : ℕ) (c : Env) → Fine (PlatformMsr.setting reg) c
+unfolding PlatformMsr.setting
+setting_fine reg c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_bind _ _ c (described_fine _ c)
+        (λ d. k_elimOpt (λ _. Unit {0}) (Option.filter (λ _. ! cp.lacksMsr (Bits.ofNat 32 reg)) d)
+          _ _ c
+          (λ rule. f_bind _ _ c (held_fine _ c)
+            (λ h. f_bind _ _ c (observe_fine _ _ c) (λ o. f_pure _ c)))
+          (f_pure _ c)))
+
+applies_fine : (x : MsrSwitch) (c : Env) → Fine (MsrSwitch.applies x) c
+unfolding MsrSwitch.applies
+applies_fine x c = f_bind _ _ c (setting_fine _ c) (λ s. f_pure _ c)
+
+-- The registers that the host's state loads (X86/Virt/Vmx/Swap.antt:122-140).
+regWrite_fine : (v : Bits 64) (x : VmcsRegister) (c : Env) → Fine (VmcsRegister-write v x) c
+unfolding VmcsRegister-write setUintr
+regWrite_fine v VmcsRegister.dr7 c = fine_modify _ c
+regWrite_fine v VmcsRegister.debugCtl c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_bind _ _ c (stuckUnless_keep (λ _. Unit {0}) _ c) (λ u. fine_modify _ c))
+regWrite_fine v VmcsRegister.pat c = fine_modify _ c
+regWrite_fine v VmcsRegister.efer c =
+    f_bind _ _ c
+      (f_if (Efer-known v).nxe _ _ c (applies_fine _ c) (f_pure _ c))
+      (λ d. f_bind _ _ c (fine_modify _ c)
+        (λ u. f_when _ _ c (k_maybe (λ _. Unit {0}) _ c (fine_modify _ c))))
+regWrite_fine v VmcsRegister.pkrs c = fine_modify _ c
+regWrite_fine v VmcsRegister.ssp c = fine_modify _ c
+regWrite_fine v VmcsRegister.uinv c = fine_modify _ c
+regWrite_fine v (VmcsRegister.cet reg) c = fine_modify _ c
+regWrite_fine v (VmcsRegister.fred reg) c = fine_modify _ c
+regWrite_fine v (VmcsRegister.platform index) c =
+    f_bind _ _ c (described_fine _ c)
+      (λ o. f_bind _ _ c (orStuck_keep (λ _. Unit {0}) o c)
+        (λ rule. f_bind _ _ c (stuckUnless_keep (λ _. Unit {0}) _ c)
+          (λ u. f_bind _ _ c (f_cpu c)
+            (λ cp. askPlatform_keep (λ _. Unit {0})
+              (PlatformReq.writeMsr (Bits.ofNat 32 index) (keptInMsr cp index v)) c))))
+
+loadPlace_fine : (v : Vmcs) (x : ℕ × VmcsRegister) (c : Env) → Fine (Vmcs-loadPlace v x) c
+unfolding Vmcs-loadPlace
+loadPlace_fine v x c = regWrite_fine _ _ c
+
+sl_inv : {α β : Type 0} (Q : Regs → Type 0) (R : α → Regs → Type 0) (S : β → Regs → Type 0)
+    (I : Regs → Type 0) (m : Sem α) (f : α → Sem β) (c : Env) (r : Regs)
+    → ((r0 : Regs) → I r0 → SCalm R m c r0) → I r
+    → ((a : α) (r' : Regs) → R a r' → SLeaves Q S (f a) c r') → SLeaves Q S (Sem.◌>>=◌ m f) c r
+sl_inv Q R S I m f c r h i k = sl_bind Q R S m f c r (sl_calm Q R m c r (h r i)) k
+
+sl_forM_empty : {α β : Type 0} (Q : Regs → Type 0) (R : β → Regs → Type 0) (f : α → Sem Unit)
+    (l : List α) (n : Sem β) (c : Env) (r : Regs) → l ≡ [] → SLeaves Q R n c r
+    → SLeaves Q R (Sem.◌>>=◌ (Sem.forM f l) (λ _. n)) c r
+unfolding Sem.forM Sem.◌>>=◌ Sem.pure Prog.bind
+sl_forM_empty Q R f l n c r e h =
+    subst (λ l'. SLeaves Q R (Sem.◌>>=◌ (Sem.forM f l') (λ _. n)) c r) (sym e) h
+
+-- With a count of 0 (ratvisor's lists of MSRs are empty), the list of entries is empty.
+msrEntries_nil : (I : Regs → Type 0) (v : Vmcs) (area count : ℕ) (c : Env)
+    → Bits.toNat (Vmcs.get v count) ≡ 0
+    → (r : Regs) → I r → SCalm (λ l r'. (l ≡ []) × I r') (Vmcs-msrEntries v area count) c r
+unfolding Vmcs-msrEntries
+msrEntries_nil I v area count c e r i =
+    rw e
+      (sc_bind (λ _ r'. I r') (λ l r'. (l ≡ []) × I r') Sem.cpu _ c r (sc_cpu (λ _ r'. I r') c r i)
+        (λ cp r1 i1. sc_bind (λ _ r'. I r') (λ l r'. (l ≡ []) × I r') _ _ c r1
+          (stuckUnless_keep I _ c r1 i1)
+          (λ u r2 i2. sc_pure (λ l r'. (l ≡ []) × I r') _ c r2 (refl, i2))))
+
+persistVirt_fine : (f : Virt → Virt) (c : Env) → Fine (Virt-persistVirt f) c
+unfolding Virt-persistVirt
+persistVirt_fine f c = fine_persist _ c
+
+closeLog_fine : (page index : Bits 64) (c : Env) → Fine (Virt-closeLog page index) c
+unfolding Virt-closeLog
+closeLog_fine page index c =
+    f_bind _ _ c (persistVirt_fine _ c)
+      (λ u. k_askThen (λ _. Unit {0}) (Req.virt VirtReq.logged) _ c
+        (λ pages. f_bind _ _ c (f_forM _ _ c (λ x. storePhysical_keep (λ _. Unit {0}) _ _ c))
+          (λ u2. f_pure _ c)))
+
+-- The VMCS that the host holds after an exit is the one built, with the index of the log of
+-- written pages (0x812) changed if the log is on (`VmxGuest-withLog`, X86/Virt/Vmx/Exit.antt:160).
+abbrev Logged : Vmcs → Vmcs → Type 0
+Logged saved v =
+    (i : Bits 64) × (v ≡ (if Vmcs-has saved VmxControl.pml then Vmcs.set saved Vmcs.pmlIndex i else saved))
+
+withLog_on : (saved : Vmcs) (c : Env) (r : Regs) → Vmcs-has saved VmxControl.pml ≡ true
+    → SCalm (λ v _. (i : Bits 64) × (v ≡ Vmcs.set saved Vmcs.pmlIndex i)) (VmxGuest-withLog saved) c r
+unfolding VmxGuest-withLog
+withLog_on saved c r on =
+    rw on
+      (sc_then (λ v _. (i : Bits 64) × (v ≡ Vmcs.set saved Vmcs.pmlIndex i)) _ _ c r (closeLog_fine _ _ c)
+        (λ i r'. sc_pure (λ v _. (i' : Bits 64) × (v ≡ Vmcs.set saved Vmcs.pmlIndex i')) _ c r'
+          (i, refl)))
+
+withLog_off : (saved : Vmcs) (c : Env) (r : Regs) → Vmcs-has saved VmxControl.pml ≡ false
+    → SCalm (λ v _. v ≡ saved) (VmxGuest-withLog saved) c r
+unfolding VmxGuest-withLog
+withLog_off saved c r off = rw off (sc_pure (λ v _. v ≡ saved) saved c r refl)
+
+withLog_sc : (saved : Vmcs) (c : Env) (r : Regs)
+    → SCalm (λ v _. Logged saved v) (VmxGuest-withLog saved) c r
+withLog_sc saved c r =
+    by_bool (Vmcs-has saved VmxControl.pml)
+      (λ on. calm_mono {R = λ x. (i : Bits 64) × (x.0 ≡ Vmcs.set saved Vmcs.pmlIndex i)}
+        {S = λ x. Logged saved x.0} (VmxGuest-withLog saved c r)
+        (λ x h. (h.0, h.1 ∙ rw on refl)) (withLog_on saved c r on))
+      (λ off. calm_mono {R = λ x. x.0 ≡ saved} {S = λ x. Logged saved x.0} (VmxGuest-withLog saved c r)
+        (λ x h. (0 # 64, h ∙ rw off refl)) (withLog_off saved c r off))
+
+-- The log changes no field but its index.
+logged_get : (saved v : Vmcs) (k : ℕ) → Logged saved v → eqb k Vmcs.pmlIndex ≡ false
+    → Vmcs.get v k ≡ Vmcs.get saved k
+logged_get saved v k lv ne =
+    ap (λ w. Vmcs.get w k) lv.1
+    ∙ by_bool (Vmcs-has saved VmxControl.pml)
+        (λ on. rw on (get_set_other saved k Vmcs.pmlIndex lv.0 ne))
+        (λ off. rw off refl)
+
+-- The check of the host's PDPTEs (X86/Virt/Vmx/Exit.antt:151-158): outside a guest it reads no
+-- guest memory; it returns with the VMX state kept, or aborts.
+checkHost_leaves : (Q : Regs → Type 0) (x : VmxRoot) (g : VmxGuest) (before : Regs) (c : Env)
+    (r : Regs) → ModeIs (VirtMode.vmxRoot x) r
+    → SLeaves Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') (VmxGuest-checkHostPdptes g before) c r
+unfolding VmxGuest-checkHostPdptes
+checkHost_leaves Q x g before c r e =
+    sl_keep Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') (ModeIs (VirtMode.vmxRoot x)) _ _ c r
+      (k_regs (ModeIs (VirtMode.vmxRoot x)) c) e
+      (λ r0 r1 e1. sl_keep Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') (ModeIs (VirtMode.vmxRoot x))
+        _ _ c r1 (checkShortRoot_keep (ModeIs (VirtMode.vmxRoot x)) _ c) e1
+        (λ u r2 e2. sl_keep Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') (ModeIs (VirtMode.vmxRoot x))
+          _ _ c r2 (pdptes_keep (ModeIs (VirtMode.vmxRoot x)) (inGuest_root x) _ c) e2
+          (λ top r3 e3. sl_keep Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r')
+            (ModeIs (VirtMode.vmxRoot x)) _ _ c r3
+            (badPdptes_keep (ModeIs (VirtMode.vmxRoot x)) _ _ c) e3
+            (λ bad r4 e4. sl_when Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') _ _ c r4
+              (sl_if Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r')
+                (Paging.usesPae (Regs-paging before) && Cr3-toBits before.cr3 == Cr3-toBits r0.cr3)
+                _ _ c r4
+                (sl_maybe Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') _ c r4
+                  (abort_leaves Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') g VmxAbort-pdptes c r4) e4)
+                (abort_leaves Q (λ _ r'. ModeIs (VirtMode.vmxRoot x) r') g VmxAbort-pdptes c r4))
+              e4))))
+
+pml_apart : eqb Vmcs.exitMsrLoadCount Vmcs.pmlIndex ≡ false
+unfolding Vmcs.exitMsrLoadCount Vmcs.pmlIndex
+pml_apart = refl
+
+-- THEOREM (how the host's state is loaded, X86/Virt/Vmx/Exit.antt:169-185). `VmxGuest-loadHost g
+-- saved` ends, for every answer to every request, in one of three ways: it resumes the host with
+-- the VMX state `vmxRoot (VmxRoot-hold g.root g.address v)` in its saved registers, where `v` is
+-- `saved` with at most the index of the log of written pages changed (`Logged`); or it aborts
+-- (VMX abort: the processor shuts down); or it is stuck (the model claims nothing). It never
+-- returns a value and never raises a fault. So the VMCS the host holds afterwards is `saved`
+-- itself: loading the host's state writes nothing else to the VMCS. The one hypothesis: the
+-- VM-exit MSR-load count of `saved` is 0, as ratvisor writes it (Rv's `control_fields`).
+pub loadHost_leaves : {α : Type 0} (Q : Regs → Type 0) (g : VmxGuest) (saved : Vmcs) (c : Env)
+    (r : Regs) → Bits.toNat (Vmcs.get saved Vmcs.exitMsrLoadCount) ≡ 0
+    → ((v : Vmcs) (y : Regs) → Logged saved v
+        → ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) y → Q y)
+    → SLeaves Q (λ (_ : α) _. ⊥) (VmxGuest-loadHost g saved) c r
+unfolding VmxGuest-loadHost
+loadHost_leaves Q g saved c r cnt hq =
+    sl_step Q (λ v _. Logged saved v) (λ _ _. ⊥) _ _ c r (withLog_sc saved c)
+      (λ v r1 lv. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r1 (f_regs c) tt
+      (λ before r2 w2. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r2 (setLeases_fine _ c) tt
+      (λ u3 r3 w3. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r3
+        (writeApic_keep (λ _. Unit {0}) _ c) tt
+      (λ u4 r4 w4. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r4 (fine_modify _ c) tt
+      (λ u5 r5 w5. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r5
+        (f_forM _ _ c (λ seg. loadHostData_fine v seg c)) tt
+      (λ u6 r6 w6. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r6
+        (f_forM _ _ c (λ x. loadPlace_fine v x c)) tt
+      (λ u7 r7 w7. sl_keep Q (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r7
+        (f_forM _ _ c (λ x. regWrite_fine _ x c)) tt
+      (λ u8 r8 w8. sl_step Q
+        (λ _ r'. ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) r')
+        (λ _ _. ⊥) _ _ c r8
+        (setVirt_mode (λ s. record s {
+          mode = VirtMode.vmxRoot (VmxRoot-hold g.root g.address v); injected = none })
+          (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) (λ s. refl) c)
+      (λ u9 r9 e9. sl_keep Q (λ _ _. ⊥) (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)))
+        _ _ c r9 (k_start (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) c)
+        e9
+      (λ st r10 e10. sl_keep Q (λ _ _. ⊥)
+        (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) _ _ c r10
+        (k_cpu (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) c) e10
+      (λ cp r11 e11. sl_keep Q (λ _ _. ⊥)
+        (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) _ _ c r11
+        (leaveSpace_keep (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) _ c) e11
+      (λ u12 r12 e12. sl_bind Q (λ _ r'. ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) r')
+        (λ _ _. ⊥) _ _ c r12
+        (checkHost_leaves Q (VmxRoot-hold g.root g.address v) g before c r12 e12)
+      (λ u13 r13 e13. sl_inv Q
+        (λ l r'. (l ≡ []) × ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) r')
+        (λ _ _. ⊥) (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) _ _ c r13
+        (msrEntries_nil (ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v))) v _ _ c
+          (ap Bits.toNat (logged_get saved v Vmcs.exitMsrLoadCount lv pml_apart) ∙ cnt))
+        e13
+      (λ l r14 h14. sl_forM_empty Q (λ _ _. ⊥) _ l _ c r14 h14.0
+        (sl_resume Q (λ _ _. ⊥) c r14 (hq v r14 lv h14.1))))))))))))))))
+
+-- ---- A failed VM entry
+--
+-- The VMCS that a failed entry hands to `VmxGuest-loadHost` (X86/Virt/Vmx/Entry.antt:186-190): the
+-- VMCS of the entry with the exit reason (0x4402, bit 31 set) and the qualification (0x6400)
+-- written.
+abbrev failed : Vmcs → ℕ → ℕ → Vmcs
+failed old code info =
+    Vmcs.setAll old
+      ((Vmcs.exitReason, Bits.setBit (Bits.ofNat 64 code) ExitReason-entryFailed true)
+        ∷ (Vmcs.exitQualification, Bits.ofNat 64 info) ∷ [])
+
+failed_get : (old : Vmcs) (code info k : ℕ) → eqb k Vmcs.exitReason ≡ false
+    → eqb k Vmcs.exitQualification ≡ false → Vmcs.get (failed old code info) k ≡ Vmcs.get old k
+unfolding Vmcs.setAll
+failed_get old code info k ne1 ne2 =
+    get_set_other (Vmcs.set old Vmcs.exitReason _) k Vmcs.exitQualification _ ne2
+    ∙ get_set_other old k Vmcs.exitReason _ ne1
+
+reason_apart : eqb Vmcs.exitReason Vmcs.exitQualification ≡ false
+unfolding Vmcs.exitReason Vmcs.exitQualification
+reason_apart = refl
+
+failed_reason : (old : Vmcs) (code info : ℕ)
+    → Vmcs.get (failed old code info) Vmcs.exitReason
+      ≡ Bits.setBit (Bits.ofNat 64 code) ExitReason-entryFailed true
+unfolding Vmcs.setAll
+failed_reason old code info =
+    get_set_other (Vmcs.set old Vmcs.exitReason _) Vmcs.exitReason Vmcs.exitQualification _
+      reason_apart
+    ∙ get_set_same old Vmcs.exitReason _
+
+-- Whether the log of written pages is on reads only the secondary and primary controls.
+has_pml_of : (v w : Vmcs) → Vmcs.get v 0x401E ≡ Vmcs.get w 0x401E
+    → Vmcs.get v 0x4002 ≡ Vmcs.get w 0x4002 → Vmcs-has v VmxControl.pml ≡ Vmcs-has w VmxControl.pml
+unfolding Vmcs-has Vmcs-counts VmxControl.pml activators VmxControl.secondary Vmcs.secondaryControls
+    Vmcs.primaryControls
+has_pml_of v w e1 e2 = rw (e1, e2) refl
+
+sec_reason : eqb 0x401E Vmcs.exitReason ≡ false
+unfolding Vmcs.exitReason
+sec_reason = refl
+
+sec_qual : eqb 0x401E Vmcs.exitQualification ≡ false
+unfolding Vmcs.exitQualification
+sec_qual = refl
+
+pri_reason : eqb 0x4002 Vmcs.exitReason ≡ false
+unfolding Vmcs.exitReason
+pri_reason = refl
+
+pri_qual : eqb 0x4002 Vmcs.exitQualification ≡ false
+unfolding Vmcs.exitQualification
+pri_qual = refl
+
+load_reason : eqb Vmcs.exitMsrLoadCount Vmcs.exitReason ≡ false
+unfolding Vmcs.exitMsrLoadCount Vmcs.exitReason
+load_reason = refl
+
+load_qual : eqb Vmcs.exitMsrLoadCount Vmcs.exitQualification ≡ false
+unfolding Vmcs.exitMsrLoadCount Vmcs.exitQualification
+load_qual = refl
+
+reason_pml : eqb Vmcs.exitReason Vmcs.pmlIndex ≡ false
+unfolding Vmcs.exitReason Vmcs.pmlIndex
+reason_pml = refl
+
+has_pml_failed : (old : Vmcs) (code info : ℕ)
+    → Vmcs-has (failed old code info) VmxControl.pml ≡ Vmcs-has old VmxControl.pml
+has_pml_failed old code info =
+    has_pml_of (failed old code info) old (failed_get old code info 0x401E sec_reason sec_qual)
+      (failed_get old code info 0x4002 pri_reason pri_qual)
+
+-- What a failed entry leaves: the host runs with the VMX state holding a VMCS `v` whose exit
+-- reason is the entry's code with bit 31 set, that keeps every other field of the entry's VMCS
+-- but the qualification and the index of the log of written pages, and, with the log off, keeps
+-- every field but the exit reason and the qualification.
+abbrev pub FailOK : VmxGuest → ℕ → ℕ → Regs → Type 0
+FailOK g code info y =
+    (v : Vmcs) × ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) y
+    × (Vmcs.get v Vmcs.exitReason ≡ Bits.setBit (Bits.ofNat 64 code) ExitReason-entryFailed true)
+    × ((k : ℕ) → eqb k Vmcs.exitReason ≡ false → eqb k Vmcs.exitQualification ≡ false
+        → eqb k Vmcs.pmlIndex ≡ false → Vmcs.get v k ≡ Vmcs.get g.vmcs k)
+    × (Vmcs-has g.vmcs VmxControl.pml ≡ false
+        → (k : ℕ) → eqb k Vmcs.exitReason ≡ false → eqb k Vmcs.exitQualification ≡ false
+        → Vmcs.get v k ≡ Vmcs.get g.vmcs k)
+
+failed_ok : (g : VmxGuest) (code info : ℕ) (v : Vmcs) (y : Regs) → Logged (failed g.vmcs code info) v
+    → ModeIs (VirtMode.vmxRoot (VmxRoot-hold g.root g.address v)) y → FailOK g code info y
+failed_ok g code info v y lv e =
+    (v, e,
+      logged_get (failed g.vmcs code info) v Vmcs.exitReason lv reason_pml
+        ∙ failed_reason g.vmcs code info,
+      (λ k n1 n2 n3. logged_get (failed g.vmcs code info) v k lv n3 ∙ failed_get g.vmcs code info k n1 n2),
+      (λ off k n1 n2.
+        ap (λ w. Vmcs.get w k) lv.1
+        ∙ rw (has_pml_failed g.vmcs code info, off) (failed_get g.vmcs code info k n1 n2)))
+
+-- THEOREM (a failed VM entry, X86/Virt/Vmx/Entry.antt:182-190). For every guest `g`, codes, start
+-- state and answers to its requests, `VmxGuest-failEntry g code info` ends by resuming the host
+-- with `FailOK` (the exit reason has bit 31 set; every field but the exit reason, the
+-- qualification and, with the log of written pages on, its index keeps its value), or by a VMX
+-- abort, or stuck; it never returns and never raises. Hypothesis: the VM-exit MSR-load count of
+-- the entry's VMCS is 0, as ratvisor writes it.
+pub failEntry_leaves : (g : VmxGuest) (code info : ℕ) (c : Env) (r : Regs)
+    → Bits.toNat (Vmcs.get g.vmcs Vmcs.exitMsrLoadCount) ≡ 0
+    → SLeaves (FailOK g code info) (λ _ _. ⊥) (VmxGuest-failEntry g code info) c r
+unfolding VmxGuest-failEntry
+failEntry_leaves g code info c r cnt =
+    sl_keep (FailOK g code info) (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r (f_start c) tt
+      (λ st r1 w1. sl_keep (FailOK g code info) (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r1 (fine_modify _ c) tt
+        (λ u r2 w2. loadHost_leaves (FailOK g code info) g (failed g.vmcs code info) c r2
+          (ap Bits.toNat (failed_get g.vmcs code info Vmcs.exitMsrLoadCount load_reason load_qual) ∙ cnt)
+          (failed_ok g code info)))
+
+-- ---- Bits of a word with one bit set
+ofBool_toNat : (b : Bool) → Bits.toNat (Bits.ofBool 1 b) ≡ cond b 1 0
+unfolding Bits.ofBool
+ofBool_toNat true = toNat_lit_small 1 1 (omega)
+ofBool_toNat false = toNat_lit_small 1 0 (omega)
+
+setBit_toNat : (x : Bits 64) (i : ℕ) (b : Bool) → i < 64
+    → Bits.toNat (Bits.setBit x i b)
+      ≡ bit_xor (Bits.toNat x) (bit_xor (Bits.toNat x / 2 ^ i % 2) (cond b 1 0) % 2 ^ 64 * 2 ^ i % 2 ^ 64)
+unfolding Bits.setBit Bits.splice
+setBit_toNat x i b lt =
+    toNat_xor x _
+    ∙ ap (bit_xor (Bits.toNat x))
+        (toNat_shl _ i (omega)
+         ∙ ap (λ k. k * 2 ^ i % 2 ^ 64)
+             (toNat_zext 64 _ ∙ ap (λ k. k % 2 ^ 64)
+               (toNat_xor _ _ ∙ ap (λ k. bit_xor k (Bits.toNat (Bits.ofBool 1 b))) (toNat_slice x i 1)
+                ∙ ap (bit_xor (Bits.toNat x / 2 ^ i % 2 ^ 1)) (ofBool_toNat b))))
+
+setBit_same : (x : Bits 64) (i : ℕ) (b : Bool) → i < 64
+    → test_bit (Bits.toNat (Bits.setBit x i b)) i ≡ b
+setBit_same x i b lt =
+    let s0 : i - i ≡ 0 = omega in
+    let s1 : i + 0 ≡ i = omega in
+    let s2 : ltb i 64 ≡ true = grind in
+    let s3 : leb i i ≡ true = grind in
+    ap (λ n. test_bit n i) (setBit_toNat x i b lt) ∙ simp digit_laws (rw (s0, s1, s2, s3) (grind_qf))
+
+setBit_other : (x : Bits 64) (i j : ℕ) (b : Bool) → i < 64 → eqb j i ≡ false
+    → test_bit (Bits.toNat (Bits.setBit x i b)) j ≡ test_bit (Bits.toNat x) j
+setBit_other x i j b lt ne =
+    ap (λ n. test_bit n j) (setBit_toNat x i b lt)
+    ∙ by_bool (leb i j)
+        (λ above.
+          let a1 : ltb (j - i) 1 ≡ false = grind in
+          let a2 : eqb (j - i) 0 ≡ false = grind in
+          simp digit_laws (rw (above, a1, a2) grind_qf))
+        (λ below. simp digit_laws (rw below grind_qf))
+
+-- ---- The frame of the VMCS an exit builds, as arithmetic on its list of writes
+--
+-- Rv's three facts about the VMCS after an exit (Rv/Machine.antt, `Exited`): every field with
+-- `stable field ≡ true` keeps its value; bit 31 (valid) of the entry event 0x4016 is clear; the
+-- entry controls 0x4012 keep every bit but bit 9.
+abbrev pub Frame : Vmcs → Vmcs → Type 0
+Frame old v =
+    ((k : ℕ) → stable k ≡ true → Vmcs.get v k ≡ Vmcs.get old k)
+    × (test_bit (Bits.toNat (Vmcs.get v 0x4016)) 31 ≡ false)
+    × (bit_or (Bits.toNat (Vmcs.get v 0x4012)) 0x200 ≡ bit_or (Bits.toNat (Vmcs.get old 0x4012)) 0x200)
+
+-- A key that a write may have without touching any of the three: not stable, and neither 0x4012
+-- nor 0x4016.
+unfoldable pub key_ok : ℕ → Bool
+key_ok k = not (stable k) && not (eqb k 0x4012) && not (eqb k 0x4016)
+
+-- A write that keeps the three, given the old entry controls `o`: a key as above; or the entry
+-- event with bit 31 clear; or the entry controls with every bit but bit 9 as in `o`.
+unfoldable pub pair_ok : Bits 64 → ℕ × Bits 64 → Bool
+pair_ok o p =
+    key_ok p.0
+    || (eqb p.0 0x4016 && not (test_bit (Bits.toNat p.1) 31))
+    || (eqb p.0 0x4012 && eqb (bit_or (Bits.toNat p.1) 0x200) (bit_or (Bits.toNat o) 0x200))
+
+unfoldable pub all_ok : Bits 64 → VmcsFields → Bool
+all_ok o [] = true
+all_ok o (p ∷ rest) = pair_ok o p && all_ok o rest
+
+-- Some write is to the entry event.
+unfoldable pub has_event : VmcsFields → Bool
+has_event [] = false
+has_event (p ∷ rest) = eqb p.0 0x4016 || has_event rest
+
+-- Every key is `key_ok` (the details of an exit, and the guest fields).
+unfoldable pub keys_fine : VmcsFields → Bool
+keys_fine [] = true
+keys_fine (p ∷ rest) = key_ok p.0 && keys_fine rest
+
+all_ok_append : (o : Bits 64) (xs ys : VmcsFields) → all_ok o xs ≡ true → all_ok o ys ≡ true
+    → all_ok o (xs ++ ys) ≡ true
+unfolding all_ok
+all_ok_append o [] ys hx hy = hy
+all_ok_append o (p ∷ rest) ys hx hy =
+    let first : pair_ok o p ≡ true = grind_qf hx in
+    rw (first, all_ok_append o rest ys (grind_qf hx) hy) refl
+
+has_event_left : (xs ys : VmcsFields) → has_event xs ≡ true → has_event (xs ++ ys) ≡ true
+unfolding has_event
+has_event_left [] ys h = grind_qf h
+has_event_left (p ∷ rest) ys h =
+    by_bool (eqb p.0 0x4016) (λ e. rw e refl)
+      (λ n. rw (n, has_event_left rest ys (grind_qf (h, n))) refl)
+
+has_event_right : (xs ys : VmcsFields) → has_event ys ≡ true → has_event (xs ++ ys) ≡ true
+unfolding has_event
+has_event_right [] ys h = h
+has_event_right (p ∷ rest) ys h = rw (has_event_right rest ys h) grind_qf
+
+keys_fine_ok : (o : Bits 64) (xs : VmcsFields) → keys_fine xs ≡ true → all_ok o xs ≡ true
+unfolding keys_fine all_ok pair_ok
+keys_fine_ok o [] h = refl
+keys_fine_ok o (p ∷ rest) h =
+    let first : key_ok p.0 ≡ true = grind_qf h in
+    rw (first, keys_fine_ok o rest (grind_qf h)) refl
+
+keys_fine_append : (xs ys : VmcsFields) → keys_fine xs ≡ true → keys_fine ys ≡ true
+    → keys_fine (xs ++ ys) ≡ true
+unfolding keys_fine
+keys_fine_append [] ys hx hy = hy
+keys_fine_append (p ∷ rest) ys hx hy =
+    let first : key_ok p.0 ≡ true = grind_qf hx in
+    rw (first, keys_fine_append rest ys (grind_qf hx) hy) refl
+
+-- Two fields, one stable and one not, are different fields.
+apart : (j k : ℕ) → stable j ≡ true → stable k ≡ false → eqb j k ≡ false
+apart j k sj sk =
+    by_bool (eqb j k) (λ same. grind_qf (sj, sk, ap stable ((eqb-eq-true_iff j k).0 same))) (λ diff. diff)
+
+-- A write that keeps the three is not to a stable field.
+pair_unstable : (o : Bits 64) (p : ℕ × Bits 64) → pair_ok o p ≡ true → stable p.0 ≡ false
+unfolding pair_ok key_ok
+pair_unstable o p h =
+    by_bool (stable p.0)
+      (λ st.
+        let n1 : eqb p.0 0x4016 ≡ false = apart p.0 0x4016 st refl in
+        let n2 : eqb p.0 0x4012 ≡ false = apart p.0 0x4012 st refl in
+        grind_qf (h, st, n1, n2))
+      (λ ns. ns)
+
+-- (1) Every stable field keeps its value.
+setAll_stable : (o : Bits 64) (v : Vmcs) (xs : VmcsFields) (k : ℕ) → all_ok o xs ≡ true
+    → stable k ≡ true → Vmcs.get (Vmcs.setAll v xs) k ≡ Vmcs.get v k
+unfolding all_ok Vmcs.setAll
+setAll_stable o v [] k h s = refl
+setAll_stable o v (p ∷ rest) k h s =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    setAll_stable o (Vmcs.set v p.0 p.1) rest k (grind_qf h) s
+    ∙ get_set_other v k p.0 p.1 (apart k p.0 s (pair_unstable o p first))
+
+-- The value a write gives a field, as the write's key says.
+get_after : (v : Vmcs) (p : ℕ × Bits 64) (k : ℕ) (P : Bits 64 → Type 0) → P (Vmcs.get v k)
+    → (eqb k p.0 ≡ true → P p.1) → P (Vmcs.get (Vmcs.set v p.0 p.1) k)
+get_after v p k P hv hp =
+    by_bool (eqb k p.0)
+      (λ same. subst (λ j. P (Vmcs.get (Vmcs.set v j p.1) k)) ((eqb-eq-true_iff k p.0).0 same)
+        (subst P (sym (get_set_same v k p.1)) (hp same)))
+      (λ diff. subst P (sym (get_set_other v k p.0 p.1 diff)) hv)
+
+-- (2) The entry event: once bit 31 is clear it stays clear, and a write to it clears it.
+event_keep : (o : Bits 64) (v : Vmcs) (xs : VmcsFields) → all_ok o xs ≡ true
+    → test_bit (Bits.toNat (Vmcs.get v 0x4016)) 31 ≡ false
+    → test_bit (Bits.toNat (Vmcs.get (Vmcs.setAll v xs) 0x4016)) 31 ≡ false
+unfolding all_ok Vmcs.setAll pair_ok key_ok
+event_keep o v [] h hv = hv
+event_keep o v (p ∷ rest) h hv =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    event_keep o (Vmcs.set v p.0 p.1) rest (grind_qf h)
+      (get_after v p 0x4016 (λ w. test_bit (Bits.toNat w) 31 ≡ false) hv
+        (λ same.
+          let e : eqb p.0 0x4016 ≡ true = ap (λ j. eqb j 0x4016) (sym ((eqb-eq-true_iff 0x4016 p.0).0 same)) in
+          let n12 : eqb p.0 0x4012 ≡ false =
+            ap (λ j. eqb j 0x4012) (sym ((eqb-eq-true_iff 0x4016 p.0).0 same)) in
+          grind_qf (first, e, n12)))
+
+event_set : (o : Bits 64) (v : Vmcs) (xs : VmcsFields) → all_ok o xs ≡ true → has_event xs ≡ true
+    → test_bit (Bits.toNat (Vmcs.get (Vmcs.setAll v xs) 0x4016)) 31 ≡ false
+unfolding all_ok has_event Vmcs.setAll pair_ok key_ok
+event_set o v [] h he = grind_qf he
+event_set o v (p ∷ rest) h he =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    by_bool (eqb p.0 0x4016)
+      (λ e.
+        let n12 : eqb p.0 0x4012 ≡ false =
+          ap (λ j. eqb j 0x4012) ((eqb-eq-true_iff p.0 0x4016).0 e) in
+        event_keep o (Vmcs.set v p.0 p.1) rest (grind_qf h)
+          (subst (λ j. test_bit (Bits.toNat (Vmcs.get (Vmcs.set v j p.1) 0x4016)) 31 ≡ false)
+            (sym ((eqb-eq-true_iff p.0 0x4016).0 e))
+            (ap (λ w. test_bit (Bits.toNat w) 31) (get_set_same v 0x4016 p.1)
+              ∙ grind_qf (first, e, n12))))
+      (λ n. event_set o (Vmcs.set v p.0 p.1) rest (grind_qf h) (grind_qf (he, n)))
+
+-- (3) The entry controls: every write keeps all bits but bit 9.
+ctl_keep : (o : Bits 64) (v : Vmcs) (xs : VmcsFields) → all_ok o xs ≡ true
+    → bit_or (Bits.toNat (Vmcs.get v 0x4012)) 0x200 ≡ bit_or (Bits.toNat o) 0x200
+    → bit_or (Bits.toNat (Vmcs.get (Vmcs.setAll v xs) 0x4012)) 0x200 ≡ bit_or (Bits.toNat o) 0x200
+unfolding all_ok Vmcs.setAll pair_ok key_ok
+ctl_keep o v [] h hv = hv
+ctl_keep o v (p ∷ rest) h hv =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    ctl_keep o (Vmcs.set v p.0 p.1) rest (grind_qf h)
+      (get_after v p 0x4012 (λ w. bit_or (Bits.toNat w) 0x200 ≡ bit_or (Bits.toNat o) 0x200) hv
+        (λ same.
+          let e : eqb p.0 0x4012 ≡ true =
+            ap (λ j. eqb j 0x4012) (sym ((eqb-eq-true_iff 0x4012 p.0).0 same)) in
+          let n16 : eqb p.0 0x4016 ≡ false =
+            ap (λ j. eqb j 0x4016) (sym ((eqb-eq-true_iff 0x4012 p.0).0 same)) in
+          let both : eqb (bit_or (Bits.toNat p.1) 0x200) (bit_or (Bits.toNat o) 0x200) ≡ true =
+            grind_qf (first, e, n16) in
+          (eqb-eq-true_iff _ _).0 both))
+
+-- The exit keeps of each written value the bits that the processor keeps (`f.1 &&& kept f.0`).
+mask_bit31 : (x k : Bits 64) → test_bit (Bits.toNat x) 31 ≡ false
+    → test_bit (Bits.toNat (x &&& k)) 31 ≡ false
+mask_bit31 x k h =
+    ap (λ n. test_bit n 31) (toNat_and x k) ∙ test_bit-bit_and _ _ 31 ∙ rw h refl
+
+mask_4012 : (x o k : Bits 64) → bit_or (Bits.toNat x) 0x200 ≡ bit_or (Bits.toNat o) 0x200
+    → Within (Bits.toNat o) (Bits.toNat k)
+    → bit_or (Bits.toNat (x &&& k)) 0x200 ≡ bit_or (Bits.toNat o) 0x200
+mask_4012 x o k e w =
+    ap (λ n. bit_or n 0x200) (toNat_and x k)
+    ∙ eq_of_test_bit-eq _ _ (λ i.
+        let ei : test_bit (bit_or (Bits.toNat x) 0x200) i ≡ test_bit (bit_or (Bits.toNat o) 0x200) i =
+          ap (λ n. test_bit n i) e in
+        by_bool (test_bit (Bits.toNat k) i)
+          (λ kt. grind_qf (test_bit-bit_or (bit_and (Bits.toNat x) (Bits.toNat k)) 0x200 i,
+            test_bit-bit_and (Bits.toNat x) (Bits.toNat k) i, kt, ei,
+            test_bit-bit_or (Bits.toNat x) 0x200 i, test_bit-bit_or (Bits.toNat o) 0x200 i))
+          (λ kf.
+            let off : test_bit (Bits.toNat o) i ≡ false =
+              test_bit_of_within (Bits.toNat o) (Bits.toNat k) i (toNat_lt o) (toNat_lt k) w kf in
+            grind_qf (test_bit-bit_or (bit_and (Bits.toNat x) (Bits.toNat k)) 0x200 i,
+              test_bit-bit_and (Bits.toNat x) (Bits.toNat k) i, kf, off,
+              test_bit-bit_or (Bits.toNat o) 0x200 i)))
+
+pair_masked : (o : Bits 64) (kept : ℕ → Bits 64) (p : ℕ × Bits 64)
+    → Within (Bits.toNat o) (Bits.toNat (kept 0x4012)) → pair_ok o p ≡ true
+    → pair_ok o (p.0, p.1 &&& kept p.0) ≡ true
+unfolding pair_ok
+pair_masked o kept p w h =
+    by_bool (key_ok p.0) (λ kk. rw kk refl)
+      (λ nk. by_bool (eqb p.0 0x4016)
+        (λ e16.
+          let b31 : test_bit (Bits.toNat p.1) 31 ≡ false = grind_qf (h, nk, e16) in
+          rw (nk, e16, mask_bit31 p.1 (kept p.0) b31) refl)
+        (λ n16.
+          let e12 : eqb p.0 0x4012 ≡ true = grind_qf (h, nk, n16) in
+          let same : eqb (bit_or (Bits.toNat p.1) 0x200) (bit_or (Bits.toNat o) 0x200) ≡ true =
+            grind_qf (h, nk, n16, e12) in
+          let kp : kept p.0 ≡ kept 0x4012 = ap kept ((eqb-eq-true_iff p.0 0x4012).0 e12) in
+          let m : bit_or (Bits.toNat (p.1 &&& kept p.0)) 0x200 ≡ bit_or (Bits.toNat o) 0x200 =
+            rw kp (mask_4012 p.1 o (kept 0x4012) ((eqb-eq-true_iff _ _).0 same) w) in
+          let me : eqb (bit_or (Bits.toNat (p.1 &&& kept p.0)) 0x200) (bit_or (Bits.toNat o) 0x200)
+              ≡ true = (eqb-eq-true_iff _ _).1 m in
+          rw (nk, n16, e12, me) refl))
+
+all_masked : (o : Bits 64) (kept : ℕ → Bits 64) (xs : VmcsFields)
+    → Within (Bits.toNat o) (Bits.toNat (kept 0x4012)) → all_ok o xs ≡ true
+    → all_ok o (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs) ≡ true
+unfolding all_ok
+all_masked o kept [] w h = refl
+all_masked o kept (p ∷ rest) w h =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    rw (pair_masked o kept p w first, all_masked o kept rest w (grind_qf h)) refl
+
+has_masked : (kept : ℕ → Bits 64) (xs : VmcsFields) → has_event xs ≡ true
+    → has_event (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs) ≡ true
+unfolding has_event
+has_masked kept [] h = h
+has_masked kept (p ∷ rest) h =
+    by_bool (eqb p.0 0x4016) (λ e. rw e refl)
+      (λ n. rw (n, has_masked kept rest (grind_qf (h, n))) refl)
+
+-- THEOREM (the frame of the VMCS an exit builds, as a pure function). For every old VMCS, every
+-- `kept` mask and every list of writes that keep the three (`all_ok`) and write the entry event
+-- (`has_event`), on a processor that keeps every bit of the old entry controls, the VMCS
+-- `Vmcs.setAll old (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs)` (X86/Virt/Vmx/Exit.antt:236-237)
+-- has the frame Rv assumes.
+pub built_frame : (old : Vmcs) (kept : ℕ → Bits 64) (xs : VmcsFields)
+    → all_ok (Vmcs.get old 0x4012) xs ≡ true → has_event xs ≡ true
+    → Within (Bits.toNat (Vmcs.get old 0x4012)) (Bits.toNat (kept 0x4012))
+    → Frame old (Vmcs.setAll old (List.map (λ f. (f.0, f.1 &&& kept f.0)) xs))
+built_frame old kept xs h he w =
+    let ms = all_masked (Vmcs.get old 0x4012) kept xs w h in
+    ((λ k s. setAll_stable (Vmcs.get old 0x4012) old _ k ms s),
+      event_set (Vmcs.get old 0x4012) old _ ms (has_masked kept xs he),
+      ctl_keep (Vmcs.get old 0x4012) old _ ms refl)
+
+pml_unstable : stable Vmcs.pmlIndex ≡ false
+unfolding Vmcs.pmlIndex
+pml_unstable = refl
+
+event_pml : eqb 0x4016 Vmcs.pmlIndex ≡ false
+unfolding Vmcs.pmlIndex
+event_pml = refl
+
+ctl_pml : eqb 0x4012 Vmcs.pmlIndex ≡ false
+unfolding Vmcs.pmlIndex
+ctl_pml = refl
+
+-- Closing the log of written pages keeps the frame.
+pub frame_logged : (old v w : Vmcs) → Frame old v → Logged v w → Frame old w
+frame_logged old v w f lw =
+    ((λ k s. logged_get v w k lw (apart k Vmcs.pmlIndex s pml_unstable) ∙ f.0 k s),
+      rw (logged_get v w 0x4016 lw event_pml) f.1,
+      rw (logged_get v w 0x4012 lw ctl_pml) f.2)
+
+-- The two writes of an exit that are not `key_ok`.
+setBit9_or : (o : Bits 64) (b : Bool)
+    → bit_or (Bits.toNat (Bits.setBit o 9 b)) 0x200 ≡ bit_or (Bits.toNat o) 0x200
+unfolding test_bit
+setBit9_or o b =
+    eq_of_test_bit-eq _ _ (λ j.
+      by_bool (eqb j 9)
+        (λ e.
+          let t : test_bit 0x200 j ≡ true =
+            subst (λ i. test_bit 0x200 i ≡ true) (sym ((eqb-eq-true_iff j 9).0 e)) refl in
+          grind_qf (test_bit-bit_or (Bits.toNat (Bits.setBit o 9 b)) 0x200 j,
+            test_bit-bit_or (Bits.toNat o) 0x200 j, t))
+        (λ n. grind_qf (test_bit-bit_or (Bits.toNat (Bits.setBit o 9 b)) 0x200 j,
+          test_bit-bit_or (Bits.toNat o) 0x200 j, setBit_other o 9 j b (omega) n)))
+
+mode_pair : (old : Vmcs) (b : Bool)
+    → pair_ok (Vmcs.get old 0x4012) (Vmcs.entryControls, Bits.setBit (Vmcs.get old Vmcs.entryControls) 9 b)
+      ≡ true
+unfolding pair_ok key_ok Vmcs.entryControls
+mode_pair old b =
+    let e : eqb (bit_or (Bits.toNat (Bits.setBit (Vmcs.get old 0x4012) 9 b)) 0x200)
+        (bit_or (Bits.toNat (Vmcs.get old 0x4012)) 0x200) ≡ true =
+      (eqb-eq-true_iff _ _).1 (setBit9_or (Vmcs.get old 0x4012) b) in
+    rw e refl
+
+inj_pair : (o x : Bits 64) → pair_ok o (Vmcs.injectedEvent, Bits.setBit x 31 false) ≡ true
+unfolding pair_ok key_ok Vmcs.injectedEvent
+inj_pair o x = rw (setBit_same x 31 false (omega)) refl
+
+-- ---- 4. Steps with a value
+--
+-- `Gives P m c`: from any registers, the step `m` is calm (it ends in a value or a stuck state)
+-- and every value it returns satisfies `P`.
+unfoldable pub Gives : {α : Type 0} → (α → Type 0) → Sem α → Env → Type 0
+Gives P m c = (r : Regs) → SCalm (λ a _. P a) m c r
+
+g_bind : {α β : Type 0} (P : α → Type 0) (T : β → Type 0) (m : Sem α) (f : α → Sem β) (c : Env)
+    → Gives P m c → ((a : α) → P a → Gives T (f a) c) → Gives T (Sem.◌>>=◌ m f) c
+unfolding Gives
+g_bind P T m f c h k r = sc_bind (λ a _. P a) (λ b _. T b) m f c r (h r) (λ a r' pa. k a pa r')
+
+g_then : {α β : Type 0} (T : β → Type 0) (m : Sem α) (f : α → Sem β) (c : Env)
+    → Fine m c → ((a : α) → Gives T (f a) c) → Gives T (Sem.◌>>=◌ m f) c
+unfolding Gives
+g_then T m f c h k r = sc_then (λ b _. T b) m f c r h (λ a r'. k a r')
+
+g_pure : {α : Type 0} (T : α → Type 0) (a : α) (c : Env) → T a → Gives T (Sem.pure a) c
+unfolding Gives
+g_pure T a c h r = sc_pure (λ b _. T b) a c r h
+
+g_if : {α : Type 0} (T : α → Type 0) (b : Bool) (m n : Sem α) (c : Env) → Gives T m c
+    → Gives T n c → Gives T (if b then m else n) c
+g_if T true m n c hm hn = hm
+g_if T false m n c hm hn = hn
+
+g_mono : {α : Type 0} (P T : α → Type 0) (m : Sem α) (c : Env) → ((a : α) → P a → T a)
+    → Gives P m c → Gives T m c
+unfolding Gives
+g_mono P T m c k h r = calm_mono {R = λ x. P x.0} {S = λ x. T x.0} (m c r) (λ x p. k x.0 p) (h r)
+
+g_fine : {α : Type 0} (T : α → Type 0) (m : Sem α) (c : Env) → Fine m c → ((a : α) → T a)
+    → Gives T m c
+unfolding Gives
+g_fine T m c h k r = calm_mono {R = λ x. Unit {0}} {S = λ x. T x.0} (m c r) (λ x u. k x.0) (h r tt)
+
+f_gives : {α : Type 0} (T : α → Type 0) (m : Sem α) (c : Env) → Gives T m c → Fine m c
+unfolding Gives
+f_gives T m c h r u = calm_mono {R = λ x. T x.0} {S = λ x. Unit {0}} (m c r) (λ x t. tt) (h r)
+
+g_elimOpt : {A α : Type 0} (T : α → Type 0) (o : Option A) (fs : A → Sem α) (n : Sem α) (c : Env)
+    → ((a : A) → Gives T (fs a) c) → Gives T n c → Gives T (elim o [ | some a ↦ fs a | none ↦ n ]) c
+g_elimOpt T (some a) fs n c hs hn = hs a
+g_elimOpt T none fs n c hs hn = hn
+
+-- ---- 5. The steps of the exit before the report (X86/Virt/Vmx/Exit.antt:218-227)
+excuse_fine : (g : VmxGuest) (during : Virt-ExitContext) (c : Env)
+    → Fine (VmxGuest-excuseWrite g during) c
+unfolding VmxGuest-excuseWrite
+excuse_fine g during c = f_when _ _ c (release_fine _ c)
+
+savePpr_fine : (g : VmxGuest) (c : Env) → Fine (VmxGuest-savePpr g) c
+unfolding VmxGuest-savePpr VirtualApic.write
+savePpr_fine g c = storePhysical_keep (λ _. Unit {0}) _ _ c
+
+flags_fine : (f : SystemFlags → SystemFlags) (c : Env) → Fine (setSystemFlags f) c
+unfolding setSystemFlags
+flags_fine f c = fine_modify _ c
+
+mayUndo_fine : (c : Env) → Fine VmxGuest-mayUndoBlocking c
+unfolding VmxGuest-mayUndoBlocking
+mayUndo_fine c =
+    f_bind _ _ c (f_start c)
+      (λ start. f_bind _ _ c (f_when _ _ c (k_maybe (λ _. Unit {0}) _ c (fine_modify _ c)))
+        (λ u. k_maybe (λ _. Unit {0}) _ c (fine_modify _ c)))
+
+gpr_fine : (g : Gpr) (c : Env) → Fine (gpr g) c
+unfolding gpr
+gpr_fine g c = f_bind _ _ c (f_regs c) (λ r. f_pure _ c)
+
+setGpr_fine : (g : Gpr) (v : Bits 64) (c : Env) → Fine (setGpr g v) c
+unfolding setGpr
+setGpr_fine g v c = fine_modify _ c
+
+forget_fine : (g : Gpr) (c : Env) → Fine (forgetUpperHalf g) c
+unfolding forgetUpperHalf
+forget_fine g c =
+    f_bind _ _ c (gpr_fine g c) (λ v. f_bind _ _ c (f_anyBits 32 c) (λ w. setGpr_fine _ _ c))
+
+upper_fine : (d : Choice) (c : Env) → Fine (usuallyKeepUpperHalves d) c
+unfolding usuallyKeepUpperHalves
+upper_fine d c = whenShown_keep (λ _. Unit {0}) d _ c (f_forM _ _ c (λ g. forget_fine g c))
+
+dropRsp_fine : (c : Env) → Fine mayDropUpperRsp c
+unfolding mayDropUpperRsp clearUpperRsp
+dropRsp_fine c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_when _ _ c (whenShown_keep (λ _. Unit {0}) _ _ c
+        (f_bind _ _ c (gpr_fine _ c) (λ v. setGpr_fine _ _ c))))
+
+-- ---- 6. The report of why the guest left (X86/Virt/Vmx/Save.antt:107-202)
+usualBit_fine : (b : Bool) (c : Env) → Fine (Virt-usualBit b) c
+unfolding Virt-usualBit
+usualBit_fine b c = usually_keep (λ _. Unit {0}) _ b c
+
+unfoldable keys_list : List ℕ → Bool
+keys_list [] = true
+keys_list (k ∷ ks) = key_ok k && keys_list ks
+
+keys_cons : (p : ℕ × Bits 64) (rest : VmcsFields) → key_ok p.0 ≡ true → keys_fine rest ≡ true
+    → keys_fine (p ∷ rest) ≡ true
+unfolding keys_fine
+keys_cons p rest h1 h2 = rw (h1, h2) refl
+
+mapM_keys : (f : ℕ → Sem (ℕ × Bits 64)) (xs : List ℕ) (c : Env)
+    → ((k : ℕ) → Gives (λ p. p.0 ≡ k) (f k) c)
+    → Gives (λ fs. keys_fine fs ≡ keys_list xs) (Sem.mapM f xs) c
+unfolding Sem.mapM keys_list keys_fine
+mapM_keys f [] c h = g_pure _ [] c refl
+mapM_keys f (k ∷ ks) c h =
+    g_bind (λ p. p.0 ≡ k) _ _ _ c (h k)
+      (λ p hp. g_bind (λ fs. keys_fine fs ≡ keys_list ks) _ _ _ c (mapM_keys f ks c h)
+        (λ fs hfs. g_pure _ (p ∷ fs) c (rw (hp, hfs) refl)))
+
+anyFields_keys : (fields : List ℕ) (c : Env)
+    → Gives (λ fs. keys_fine fs ≡ keys_list fields) (VmxGuest-anyFields fields) c
+unfolding VmxGuest-anyFields
+anyFields_keys fields c =
+    mapM_keys _ fields c (λ k. g_then _ _ _ c (anyWithin_fine _ c) (λ w. g_pure _ _ c refl))
+
+idleField_key : (field bits : ℕ) (usual : Sem (Bits 64)) (c : Env) → Fine usual c
+    → Gives (λ p. p.0 ≡ field) (VmxGuest-idleField field bits usual) c
+unfolding VmxGuest-idleField
+idleField_key field bits usual c h =
+    g_then _ _ _ c (f_shows _ c)
+      (λ b. g_then _ _ _ c (f_if b _ _ c (anyWithin_fine _ c) h) (λ w. g_pure _ _ c refl))
+
+idleField_ok : (field bits : ℕ) (usual : Sem (Bits 64)) (c : Env) → Fine usual c
+    → key_ok field ≡ true → Gives (λ p. key_ok p.0 ≡ true) (VmxGuest-idleField field bits usual) c
+idleField_ok field bits usual c h k =
+    g_mono _ _ (VmxGuest-idleField field bits usual) c (λ p e. ap key_ok e ∙ k)
+      (idleField_key field bits usual c h)
+
+idleCode_fine : (c : Env) → Fine VmxGuest-idleCode c
+unfolding VmxGuest-idleCode
+idleCode_fine c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_if (CpuModel-has cp hypervisor) _ _ c (anyWithin_fine _ c) (f_pure _ c))
+
+unfoldable PairsGive : Env → List (Sem (ℕ × Bits 64)) → Type 0
+PairsGive c [] = Unit {0}
+PairsGive c (m ∷ ms) = Gives (λ p. key_ok p.0 ≡ true) m c × PairsGive c ms
+
+mapM_pairs : (ms : List (Sem (ℕ × Bits 64))) (c : Env) → PairsGive c ms
+    → Gives (λ fs. keys_fine fs ≡ true) (Sem.mapM id ms) c
+unfolding Sem.mapM PairsGive keys_fine
+mapM_pairs [] c h = g_pure _ [] c refl
+mapM_pairs (m ∷ ms) c h =
+    g_bind (λ p. key_ok p.0 ≡ true) _ _ _ c h.0
+      (λ p hp. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c (mapM_pairs ms c h.1)
+        (λ fs hfs. g_pure _ (p ∷ fs) c (rw (hp, hfs) refl)))
+
+eventFields_keys : (field : ℕ) (o : Option (Bits 64)) (c : Env) → key_ok field ≡ true
+    → key_ok (xadd field 2) ≡ true
+    → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-eventFields field o) c
+unfolding VmxGuest-eventFields PairsGive keys_fine
+eventFields_keys field (some e) c h1 h2 = g_pure _ _ c (rw (h1, h2) refl)
+eventFields_keys field none c h1 h2 =
+    mapM_pairs _ c
+      (idleField_ok _ _ _ c (f_pure _ c) h1, (idleField_ok _ _ _ c (idleCode_fine c) h2, tt))
+
+pageFaultCode_fine : (acc : MemAccess) (cause : PageFaultCause) (c : Env)
+    → Fine (Delivery-pageFaultCode acc cause) c
+unfolding Delivery-pageFaultCode Delivery-reportsFetch
+pageFaultCode_fine acc cause c =
+    f_bind _ _ c
+      (f_bind _ _ c (f_regs c)
+        (λ r. f_bind _ _ c (f_showsIf _ _ c) (λ b. f_if b _ _ c (f_anyBool c) (f_pure _ c))))
+      (λ v. f_pure _ c)
+
+errorCode_fine : (e : Interrupt) (c : Env) → Fine (Delivery-errorCode e) c
+unfolding Delivery-errorCode
+errorCode_fine (Interrupt.exception (Exception.pageFault a acc cause)) c =
+    f_bind _ _ c (pageFaultCode_fine acc cause c) (λ v. f_pure _ c)
+errorCode_fine e c = f_pure _ c
+
+eventWord_fine : (kind : EventKind) (e : Interrupt) (c : Env) → Fine (Virt-eventWord kind e) c
+unfolding Virt-eventWord
+eventWord_fine kind e c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_bind _ _ c (f_if (Regs-inRealMode r) _ _ c (f_pure _ c) (errorCode_fine e c))
+        (λ code. f_bind _ _ c (orAny_fine code c) (λ w. f_pure _ c)))
+
+quirkIf_fine : (q : Quirk) (matters : Bool) (c : Env) → Fine (Sem.quirkIf q matters) c
+unfolding Sem.quirkIf
+quirkIf_fine q matters c = f_if matters _ _ c (quirk_keep (λ _. Unit {0}) q c) (f_pure _ c)
+
+comparedSlots_fine : (c : Env) → Fine comparedSlots c
+unfolding comparedSlots
+comparedSlots_fine c =
+    f_bind _ _ c (f_regs c) (λ r. f_bind _ _ c (f_showsIf _ _ c) (λ a. f_pure _ c))
+
+breakpoints_fine : (w : BreakpointKind) (c : Env) → Fine (breakpoints w) c
+unfolding breakpoints
+breakpoints_fine w c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_bind _ _ c (comparedSlots_fine c)
+        (λ d. f_bind _ _ c (f_regs c)
+          (λ r. f_bind _ _ c (f_regs c)
+            (λ r2. f_bind _ _ c (quirkIf_fine _ _ c) (λ split. f_pure _ c)))))
+
+dropUndefined_fine : (hits : Bits 4) (c : Env) → Fine (dropUndefined hits) c
+unfolding dropUndefined
+dropUndefined_fine hits c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_bind _ _ c (f_when _ _ c (whenShown_keep (λ _. Unit {0}) _ _ c (f_stuck _ c)))
+        (λ u. f_bind _ _ c (f_when _ _ c (whenShown_keep (λ _. Unit {0}) _ _ c (f_stuck _ c)))
+          (λ u2. f_if
+            ((hits &&& Bits.ofFlags 4 (List.map (λ i. (i, true))
+                (List.filter (λ i. Dr7-length r.debug.dr7 i != 1)
+                    (Debug.watching r.debug BreakpointKind.code)
+                  ++ (if r.cr4.de then [] else Debug.watching r.debug BreakpointKind.port))))
+              == 0 # 4)
+            _ _ c (f_pure _ c) (f_bind _ _ c (f_anyBits 4 c) (λ a. f_pure _ c)))))
+
+codeHits_fine : (c : Env) → Fine codeHits c
+unfolding codeHits
+codeHits_fine c =
+    f_bind _ _ c (f_regs c) (λ r. f_bind _ _ c (breakpoints_fine _ c) (λ bs. dropUndefined_fine _ c))
+
+heldHits_fine : (r : Regs) (cause : DebugCause) (c : Env) → Fine (DebugCause-heldHits r cause) c
+unfolding DebugCause-heldHits
+heldHits_fine r cause c =
+    f_if (DebugCause-isTrap cause || PendingBreakpoint-hits r.breakpointDue == 0 # 4) _ _ c
+      (f_pure _ c) (f_bind _ _ c (quirk_keep (λ _. Unit {0}) _ c) (λ q. f_pure _ c))
+
+reportsCode_fine : (r : Regs) (cause : DebugCause) (c : Env)
+    → Fine (DebugCause-reportsCode r cause) c
+unfolding DebugCause-reportsCode
+reportsCode_fine r DebugCause.registerAccess c = quirk_keep (λ _. Unit {0}) _ c
+reportsCode_fine r cause c = f_showsIf _ _ c
+
+currentHits_fine : (r : Regs) (cause : DebugCause) (c : Env) → Fine (currentHits r cause) c
+unfolding currentHits
+currentHits_fine r cause c =
+    f_bind _ _ c (f_shows _ c)
+      (λ b. f_if b _ _ c (f_anyBits 4 c)
+        (f_bind _ _ c (reportsCode_fine r cause c)
+          (λ b2. f_if b2 _ _ c
+            (f_bind _ _ c (heldHits_fine r cause c)
+              (λ h. f_bind _ _ c (codeHits_fine c) (λ k. f_pure _ c)))
+            (heldHits_fine r cause c))))
+
+debugData_fine : (cause : DebugCause) (c : Env) → Fine (Fred-debugData cause) c
+unfolding Fred-debugData
+debugData_fine cause c =
+    f_bind _ _ c (f_start c)
+      (λ start. f_bind _ _ c (currentHits_fine start cause c)
+        (λ h. f_bind _ _ c (f_regs c) (λ r. f_pure _ c)))
+
+fredData_fine : (e : Interrupt) (c : Env) → Fine (Fred-eventData e) c
+unfolding Fred-eventData
+fredData_fine (Interrupt.exception (Exception.debug cause)) c = debugData_fine cause c
+fredData_fine (Interrupt.nmi sources) c = f_bind _ _ c (f_cpu c) (λ cp. f_pure _ c)
+fredData_fine e c = f_pure _ c
+
+originalWord_fine : (e : Interrupt) (c : Env) → Fine (VmxGuest-originalWord e) c
+unfolding VmxGuest-originalWord
+originalWord_fine e c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_bind _ _ c (f_start c)
+        (λ s. f_bind _ _ c
+          (f_if
+            ((r.cr4.fred && Interrupt-kind e == EventKind.hardwareException
+                && (Option.isSome s.delivering
+                  || Option.any (λ x. x.nestedException) r.virt.injected))
+              && Interrupt-isDoubleFault e)
+            _ _ c (f_anyOf _ _ c) (f_pure _ c))
+          (λ marks. f_bind _ _ c (eventWord_fine _ _ c)
+            (λ w. f_bind _ _ c (usualBit_fine _ c) (λ u. f_pure _ c)))))
+
+originalExtra_fine : (e : Interrupt) (c : Env) → Fine (VmxGuest-originalExtra e) c
+unfolding VmxGuest-originalExtra
+originalExtra_fine e c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_if (! r.cr4.fred || Regs-notifiedBy r e) _ _ c (f_anyBits 64 c)
+        (f_bind _ _ c (fredData_fine e c) (λ d. f_pure _ c)))
+
+origData_k : key_ok Vmcs.originalData ≡ true
+unfolding key_ok Vmcs.originalData
+origData_k = refl
+
+origEvent_k : key_ok Vmcs.originalEvent ≡ true
+unfolding key_ok Vmcs.originalEvent
+origEvent_k = refl
+
+origCode_k : key_ok (xadd Vmcs.originalEvent 2) ≡ true
+unfolding key_ok Vmcs.originalEvent
+origCode_k = refl
+
+origData_list : keys_list (Vmcs.originalData ∷ []) ≡ true
+unfolding keys_list key_ok Vmcs.originalData
+origData_list = refl
+
+originalFields_keys : (o : Option Interrupt) (c : Env)
+    → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-originalFields o) c
+unfolding VmxGuest-originalFields
+originalFields_keys (some e) c =
+    g_then _ _ _ c (originalWord_fine e c)
+      (λ word. g_then _ _ _ c (originalExtra_fine e c)
+        (λ extra. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c
+          (eventFields_keys _ _ c origEvent_k origCode_k)
+          (λ ev hev. g_pure _ _ c (keys_cons _ ev origData_k hev))))
+originalFields_keys none c =
+    g_bind (λ fs. keys_fine fs ≡ keys_list (Vmcs.originalData ∷ [])) _ _ _ c (anyFields_keys _ c)
+      (λ a ha. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c
+        (eventFields_keys _ _ c origEvent_k origCode_k)
+        (λ ev hev. g_pure _ _ c (keys_fine_append a ev (ha ∙ origData_list) hev)))
+
+reported_fine : (la : Bits 64) (c : Env) → Fine (VmxGuest-reportedAddress la) c
+unfolding VmxGuest-reportedAddress
+reported_fine la c = f_bind _ _ c (f_regs c) (λ r. f_bind _ _ c (f_showsIf _ _ c) (λ b. f_pure _ c))
+
+linear_fine : (o : Option (Bits 64)) (c : Env)
+    → Fine (Option.getD (Option.map VmxGuest-reportedAddress o) (Sem.anyBits 64)) c
+linear_fine (some la) c = reported_fine la c
+linear_fine none c = f_anyBits 64 c
+
+lengthTo_fine : (next : Bits 64) (c : Env) → Fine (VmxGuest-lengthTo next) c
+unfolding VmxGuest-lengthTo
+lengthTo_fine next c = f_bind _ _ c (f_regs c) (λ r. f_pure _ c)
+
+usualLength_fine : (during : Virt-ExitContext) (c : Env) → Fine (VmxGuest-usualLength during) c
+unfolding VmxGuest-usualLength
+usualLength_fine during c =
+    k_elimOpt (λ _. Unit {0}) (Option.filter (λ _. Option.isNone during.event) during.next) _ _ c
+      (λ next. lengthTo_fine next c) (anyWithin_fine _ c)
+
+lenGetD_fine : (o : Option (Bits 64)) (during : Virt-ExitContext) (c : Env)
+    → Fine (Option.getD (Option.map VmxGuest-lengthTo o) (VmxGuest-usualLength during)) c
+lenGetD_fine (some next) during c = lengthTo_fine next c
+lenGetD_fine none during c = usualLength_fine during c
+
+lengthField_key : (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    → Gives (λ p. p.0 ≡ Vmcs.instructionLength) (VmxGuest-lengthField x during) c
+unfolding VmxGuest-lengthField
+lengthField_key x during c =
+    g_elimOpt _
+      (Option.or x.nextRip
+        (if List.contains [ VmxExit.eptMisconfigured, VmxExit.instructionTimeout ] x.code then none
+         else Option.map (λ y. y.1) (Option.filter (λ y. Interrupt-byInstruction y.0) during.event)))
+      _ _ c
+      (λ next. g_then _ _ _ c (lengthTo_fine next c) (λ l. g_pure _ _ c refl))
+      (idleField_key _ _ _ c
+        (lenGetD_fine
+          (Option.map (λ y. y.1) (Option.filter (λ y. Interrupt-byInstruction y.0) during.event))
+          during c))
+
+savedQual_fine : (x : VmxExit) (c : Env) → Fine (VmxExit-savedQualification x) c
+unfolding VmxExit-savedQualification
+savedQual_fine x c =
+    f_bind _ _ c (f_cpu c) (λ cp. f_bind _ _ c (f_showsIf _ _ c) (λ free. disturb_fine _ _ c))
+
+-- The fields the report names, none of them stable nor 0x4012 nor 0x4016: kinds 1 (the exit's
+-- information) and 2 (the guest's state).
+pair_key : (o : Bits 64) (p : ℕ × Bits 64) → key_ok p.0 ≡ true → pair_ok o p ≡ true
+unfolding pair_ok
+pair_key o p h = rw h refl
+
+all_cons : (o : Bits 64) (p : ℕ × Bits 64) (rest : VmcsFields) → pair_ok o p ≡ true
+    → all_ok o rest ≡ true → all_ok o (p ∷ rest) ≡ true
+unfolding all_ok
+all_cons o p rest h1 h2 = rw (h1, h2) refl
+
+all_nil : (o : Bits 64) → all_ok o [] ≡ true
+unfolding all_ok
+all_nil o = refl
+
+has_cons : (p : ℕ × Bits 64) (rest : VmcsFields) → has_event rest ≡ true
+    → has_event (p ∷ rest) ≡ true
+unfolding has_event
+has_cons p rest h = by_bool (eqb p.0 0x4016) (λ e. rw e refl) (λ n. rw (n, h) refl)
+
+linear_k : key_ok Vmcs.guestLinear ≡ true
+unfolding key_ok Vmcs.guestLinear
+linear_k = refl
+
+reason_k : key_ok Vmcs.exitReason ≡ true
+unfolding key_ok Vmcs.exitReason
+reason_k = refl
+
+qual_k : key_ok Vmcs.exitQualification ≡ true
+unfolding key_ok Vmcs.exitQualification
+qual_k = refl
+
+len_k : key_ok Vmcs.instructionLength ≡ true
+unfolding key_ok Vmcs.instructionLength
+len_k = refl
+
+info_k : key_ok Vmcs.instructionInfo ≡ true
+unfolding key_ok Vmcs.instructionInfo
+info_k = refl
+
+physical_k : key_ok Vmcs.guestPhysical ≡ true
+unfolding key_ok Vmcs.guestPhysical
+physical_k = refl
+
+smbase_k : key_ok Vmcs.guestSmbase ≡ true
+unfolding key_ok Vmcs.guestSmbase
+smbase_k = refl
+
+exiting_k : key_ok Vmcs.exitingEvent ≡ true
+unfolding key_ok Vmcs.exitingEvent
+exiting_k = refl
+
+exitingCode_k : key_ok (xadd Vmcs.exitingEvent 2) ≡ true
+unfolding key_ok Vmcs.exitingEvent
+exitingCode_k = refl
+
+free_list : keys_list [ Vmcs.msrData, Vmcs.extendedInfo, Vmcs.ioRcx, Vmcs.ioRsi, Vmcs.ioRdi, Vmcs.ioRip ]
+    ≡ true
+unfolding keys_list key_ok Vmcs.msrData Vmcs.extendedInfo Vmcs.ioRcx Vmcs.ioRsi Vmcs.ioRdi Vmcs.ioRip
+free_list = refl
+
+tail4_ok : (o a b q w : Bits 64)
+    → all_ok o [ (Vmcs.guestLinear, a), (Vmcs.exitReason, b), (Vmcs.exitQualification, q),
+        (Vmcs.injectedEvent, Bits.setBit w 31 false) ] ≡ true
+tail4_ok o a b q w =
+    all_cons o _ _ (pair_key o (Vmcs.guestLinear, a) linear_k)
+      (all_cons o _ _ (pair_key o (Vmcs.exitReason, b) reason_k)
+        (all_cons o _ _ (pair_key o (Vmcs.exitQualification, q) qual_k)
+          (all_cons o _ _ (inj_pair o w) (all_nil o))))
+
+tail4_has : (a b q w : Bits 64)
+    → has_event [ (Vmcs.guestLinear, a), (Vmcs.exitReason, b), (Vmcs.exitQualification, q),
+        (Vmcs.injectedEvent, w) ] ≡ true
+unfolding has_event Vmcs.guestLinear Vmcs.exitReason Vmcs.exitQualification Vmcs.injectedEvent
+tail4_has a b q w = refl
+
+-- The list the report returns keeps the three, and writes the entry event (its last write, which
+-- clears bit 31 of the event the entry injected).
+report_list : (o : Bits 64) (free idle orig ev : VmcsFields) (len : ℕ × Bits 64) (a b q w : Bits 64)
+    → keys_fine free ≡ true → keys_fine idle ≡ true → keys_fine orig ≡ true → keys_fine ev ≡ true
+    → key_ok len.0 ≡ true
+    → (all_ok o (free ++ idle ++ orig ++ ev ++ [ len, (Vmcs.guestLinear, a), (Vmcs.exitReason, b),
+          (Vmcs.exitQualification, q), (Vmcs.injectedEvent, Bits.setBit w 31 false) ]) ≡ true)
+      × (has_event (free ++ idle ++ orig ++ ev ++ [ len, (Vmcs.guestLinear, a), (Vmcs.exitReason, b),
+          (Vmcs.exitQualification, q), (Vmcs.injectedEvent, Bits.setBit w 31 false) ]) ≡ true)
+report_list o free idle orig ev len a b q w hf hi ho he hl =
+    (all_ok_append o (free ++ idle ++ orig ++ ev) _
+        (all_ok_append o (free ++ idle ++ orig) ev
+          (all_ok_append o (free ++ idle) orig
+            (all_ok_append o free idle (keys_fine_ok o free hf) (keys_fine_ok o idle hi))
+            (keys_fine_ok o orig ho))
+          (keys_fine_ok o ev he))
+        (all_cons o len _ (pair_key o len hl) (tail4_ok o a b q w)),
+      has_event_right (free ++ idle ++ orig ++ ev) _ (has_cons len _ (tail4_has a b q _)))
+
+-- THEOREM (the report, X86/Virt/Vmx/Save.antt:182-202). `VmxGuest-report g x during` is calm from
+-- any registers (it raises no fault, never stops nor resumes), and every list it returns writes
+-- only fields of kinds 1 and 2 but its last write, which clears bit 31 of the entry event 0x4016.
+-- So it keeps the three facts of Rv's frame, and it writes the entry event.
+pub report_ok : (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    → Gives (λ fs. (all_ok (Vmcs.get g.vmcs 0x4012) fs ≡ true) × (has_event fs ≡ true))
+        (VmxGuest-report g x during) c
+unfolding VmxGuest-report PairsGive
+report_ok g x during c =
+    g_then _ _ _ c (f_if (x.code == VmxExit.busLock) _ _ c (usualBit_fine true c) (f_pure _ c))
+      (λ locked. g_bind (λ fs. keys_fine fs ≡ keys_list [ Vmcs.msrData, Vmcs.extendedInfo, Vmcs.ioRcx,
+            Vmcs.ioRsi, Vmcs.ioRdi, Vmcs.ioRip ]) _ _ _ c (anyFields_keys _ c)
+        (λ free hfree. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c
+          (mapM_pairs _ c (idleField_ok _ _ _ c (f_pure _ c) info_k,
+            (idleField_ok _ _ _ c (f_pure _ c) physical_k,
+            (idleField_ok _ _ _ c (f_anyOf _ _ c) smbase_k, tt))))
+          (λ idle hidle. g_then _ _ _ c (linear_fine x.linear c)
+            (λ linear. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c (originalFields_keys _ c)
+              (λ orig horig. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c
+                (eventFields_keys _ _ c exiting_k exitingCode_k)
+                (λ ev hev. g_bind (λ p. p.0 ≡ Vmcs.instructionLength) _ _ _ c
+                  (lengthField_key x during c)
+                  (λ len hlen. g_then _ _ _ c (savedQual_fine x c)
+                    (λ q. g_pure _ _ c
+                      (report_list (Vmcs.get g.vmcs 0x4012) free idle orig ev len linear _ q
+                        (Vmcs.get g.vmcs Vmcs.injectedEvent) (hfree ∙ free_list) hidle horig hev
+                        (ap key_ok hlen ∙ len_k))))))))))
+
+-- ---- 7. The guest's state that the exit saves (X86/Virt/Vmx/Save.antt:204-360)
+keys_nil : keys_fine [] ≡ true
+unfolding keys_fine
+keys_nil = refl
+
+keys_part : (o : Bits 64) (m : Sem VmcsFields) (c : Env) → Gives (λ fs. keys_fine fs ≡ true) m c
+    → Gives (λ fs. all_ok o fs ≡ true) m c
+keys_part o m c h = g_mono _ _ m c (λ fs e. keys_fine_ok o fs e) h
+
+unfoldable PartsGive : Bits 64 → Env → List (Sem VmcsFields) → Type 0
+PartsGive o c [] = Unit {0}
+PartsGive o c (m ∷ ms) = Gives (λ fs. all_ok o fs ≡ true) m c × PartsGive o c ms
+
+mapM_parts : (o : Bits 64) (ms : List (Sem VmcsFields)) (c : Env) → PartsGive o c ms
+    → Gives (λ ps. all_ok o (List.flatten ps) ≡ true) (Sem.mapM id ms) c
+unfolding Sem.mapM PartsGive
+mapM_parts o [] c h = g_pure _ [] c (all_nil o)
+mapM_parts o (m ∷ ms) c h =
+    g_bind (λ fs. all_ok o fs ≡ true) _ _ _ c h.0
+      (λ b hb. g_bind (λ ps. all_ok o (List.flatten ps) ≡ true) _ _ _ c (mapM_parts o ms c h.1)
+        (λ bs hbs. g_pure _ (b ∷ bs) c (all_ok_append o b (List.flatten bs) hb hbs)))
+
+-- The four fields of a segment, for each of the eight slots: guest fields (kind 2).
+fieldsOf_ok : (k : Vmcs.Slot) (s : SystemSegment) (rights : Bits 64)
+    → keys_fine (VmxGuest-fieldsOf k s rights) ≡ true
+unfolding VmxGuest-fieldsOf keys_fine key_ok Vmcs.guestSelector Vmcs.guestBase Vmcs.guestLimit
+    Vmcs.guestRights Vmcs.Slot-number Vmcs.Slot-all
+fieldsOf_ok Vmcs.Slot.es s rights = refl
+fieldsOf_ok Vmcs.Slot.cs s rights = refl
+fieldsOf_ok Vmcs.Slot.ss s rights = refl
+fieldsOf_ok Vmcs.Slot.ds s rights = refl
+fieldsOf_ok Vmcs.Slot.fs s rights = refl
+fieldsOf_ok Vmcs.Slot.gs s rights = refl
+fieldsOf_ok Vmcs.Slot.ldtr s rights = refl
+fieldsOf_ok Vmcs.Slot.tr s rights = refl
+
+unusable_ok : (k : Vmcs.Slot) (sel : Selector) (base : Bits 64) (c : Env)
+    → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-unusable k sel base) c
+unfolding VmxGuest-unusable
+unusable_ok k sel base c =
+    g_then _ _ _ c (f_anyBits 32 c)
+      (λ a. g_then _ _ _ c (anyWithin_fine _ c) (λ b. g_pure _ _ c (fieldsOf_ok _ _ _)))
+
+segment_ok : (seg : Seg) (c : Env) → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-savedSegment seg) c
+unfolding VmxGuest-savedSegment
+segment_ok seg c =
+    g_then _ _ _ c (f_regs c)
+      (λ r. g_if _ (Segment-usable (Regs.segment r seg)) _ _ c (g_pure _ _ c (fieldsOf_ok _ _ _))
+        (g_if _ (seg == Seg.fs || seg == Seg.gs) _ _ c (unusable_ok _ _ _ c)
+          (g_then _ _ _ c (anyWithin_fine _ c) (λ b. unusable_ok _ _ _ c))))
+
+local_ok : (c : Env) → Gives (λ fs. keys_fine fs ≡ true) VmxGuest-savedLocalTable c
+unfolding VmxGuest-savedLocalTable
+local_ok c =
+    g_then _ _ _ c (f_regs c)
+      (λ r. g_if _ (SystemSegment-present r.ldtr) _ _ c (g_pure _ _ c (fieldsOf_ok _ _ _))
+        (g_then _ _ _ c (f_anyBits 64 c) (λ b. unusable_ok _ _ _ c)))
+
+-- The registers the exit saves to the VMCS (X86/Virt/Vmx/Swap.antt:105-119).
+unfoldable kfine : {A : Type 0} → List (ℕ × A) → Bool
+kfine [] = true
+kfine (p ∷ rest) = key_ok p.0 && kfine rest
+
+kfine_append : {A : Type 0} (xs ys : List (ℕ × A)) → kfine xs ≡ true → kfine ys ≡ true
+    → kfine (xs ++ ys) ≡ true
+unfolding kfine
+kfine_append [] ys hx hy = hy
+kfine_append (p ∷ rest) ys hx hy =
+    let first : key_ok p.0 ≡ true = grind_qf hx in
+    rw (first, kfine_append rest ys (grind_qf hx) hy) refl
+
+kfine_split : {A : Type 0} (xs ys : List (ℕ × A)) → kfine (xs ++ ys) ≡ true
+    → (kfine xs ≡ true) × (kfine ys ≡ true)
+unfolding kfine
+kfine_split [] ys h = (refl, h)
+kfine_split (p ∷ rest) ys h =
+    let first : key_ok p.0 ≡ true = grind_qf h in
+    let more = kfine_split rest ys (grind_qf h) in
+    (rw (first, more.0) refl, more.1)
+
+kfine_filter : {A : Type 0} (q : ℕ × A → Bool) (xs : List (ℕ × A)) → kfine xs ≡ true
+    → kfine (List.filter q xs) ≡ true
+unfolding kfine
+kfine_filter q [] h = refl
+kfine_filter q (p ∷ rest) h =
+    let first : key_ok p.0 ≡ true = grind_qf h in
+    let others = kfine_filter q rest (grind_qf h) in
+    by_bool (q p) (λ yes. rw (yes, first, others) refl) (λ no. rw (no, others) refl)
+
+kfine_select : {A C : Type 0} (q : C × List (ℕ × A) → Bool) (rows : List (C × List (ℕ × A)))
+    → kfine (List.flatMap (λ x. x.1) rows) ≡ true
+    → kfine (List.flatMap (λ x. x.1) (List.filter q rows)) ≡ true
+unfolding kfine
+kfine_select q [] h = refl
+kfine_select q (row ∷ rows) h =
+    let parts = kfine_split row.1 (List.flatMap (λ x. x.1) rows) h in
+    let others = kfine_select q rows parts.1 in
+    by_bool (q row)
+      (λ yes. rw yes (kfine_append row.1 _ parts.0 others))
+      (λ no. rw no others)
+
+places_map : {A : Type 0} (f : ℕ × A → Sem (ℕ × Bits 64)) (xs : List (ℕ × A)) (c : Env)
+    → kfine xs ≡ true → ((x : ℕ × A) → Gives (λ p. p.0 ≡ x.0) (f x) c)
+    → Gives (λ fs. keys_fine fs ≡ true) (Sem.mapM f xs) c
+unfolding Sem.mapM kfine
+places_map f [] c hk h = g_pure _ [] c keys_nil
+places_map f (a ∷ rest) c hk h =
+    let first : key_ok a.0 ≡ true = grind_qf hk in
+    g_bind (λ p. p.0 ≡ a.0) _ _ _ c (h a)
+      (λ b hb. g_bind (λ fs. keys_fine fs ≡ true) _ _ _ c (places_map f rest c (grind_qf hk) h)
+        (λ bs hbs. g_pure _ (b ∷ bs) c (keys_cons b bs (ap key_ok hb ∙ first) hbs)))
+
+saved_kfine : kfine (List.flatMap (λ x. x.1) VmcsRegister-savedAtExit) ≡ true
+unfolding kfine key_ok VmcsRegister-savedAtExit X86.Virt.Vmx.Swap.VmcsRegister-debugControls
+    Vmcs.guestDr7 Vmcs.guestDebugCtl Vmcs.guestPerfControl Vmcs.guestPat Vmcs.guestEfer
+    X86.Virt.Vmx.Swap.VmcsRegister-fredIn Vmcs.guestFred
+saved_kfine = refl
+
+always_kfine : kfine (List.flatMap (λ x. x.1) VmcsRegister-alwaysSaved) ≡ true
+unfolding kfine key_ok VmcsRegister-alwaysSaved Vmcs.guestBndcfgs Vmcs.guestRtitCtl Vmcs.guestLbrCtl
+    Vmcs.guestUinv X86.Virt.Vmx.Swap.VmcsRegister-cetFrom Vmcs.guestCet Vmcs.guestPkrs
+    Vmcs.guestSpecCtrl
+always_kfine = refl
+
+select_kfine : (v : Vmcs) → kfine (Vmcs-select v VmcsRegister-savedAtExit) ≡ true
+unfolding Vmcs-select
+select_kfine v = kfine_select (λ x. Vmcs-has v x.0) VmcsRegister-savedAtExit saved_kfine
+
+places_list : (g : VmxGuest) (cp : CpuModel)
+    → kfine (Vmcs-select g.vmcs VmcsRegister-savedAtExit
+        ++ List.filter (λ x. VmxSupport.hasField cp.vmx x.0)
+          (List.flatMap (λ x. x.1) VmcsRegister-alwaysSaved)) ≡ true
+places_list g cp =
+    kfine_append (Vmcs-select g.vmcs VmcsRegister-savedAtExit)
+      (List.filter (λ x. VmxSupport.hasField cp.vmx x.0)
+        (List.flatMap (λ x. x.1) VmcsRegister-alwaysSaved))
+      (select_kfine g.vmcs) (kfine_filter (λ x. VmxSupport.hasField cp.vmx x.0) _ always_kfine)
+
+debugRead_fine : (d : Debug) (m : DebugMsr) (c : Env) → Fine (DebugMsr.read d m) c
+unfolding DebugMsr.read
+debugRead_fine d DebugMsr.debugCtl c = disturb_fine _ _ c
+debugRead_fine d (DebugMsr.mask i) c = f_pure _ c
+
+counterEnables_fine : (cp : CpuModel) (c : Env) → Fine (counterEnables cp) c
+unfolding counterEnables
+counterEnables_fine cp c = f_bind _ _ c (hasMetrics_fine c) (λ m. f_pure _ c)
+
+loadable_fine : (cp : CpuModel) (c : Env) → Fine (loadableBits cp) c
+unfolding loadableBits
+loadable_fine cp c = f_bind _ _ c (counterEnables_fine cp c) (λ e. f_pure _ c)
+
+lastWritten_fine : (index : ℕ) (defined : Bits 64) (c : Env) → Fine (lastWritten index defined) c
+unfolding lastWritten
+lastWritten_fine index defined c =
+    f_bind _ _ c (described_fine _ c)
+      (λ o. f_bind _ _ c (orStuck_keep (λ _. Unit {0}) o c)
+        (λ rule. f_bind _ _ c (held_fine _ c)
+          (λ h. f_bind _ _ c (orAny_fine _ c)
+            (λ v. f_bind _ _ c (f_cpu c)
+              (λ cp. f_if (index == IntelMsr.perfGlobalCtrl && 3 <ᵇ CpuModel-counterVersion cp) _ _ c
+                (disturb_fine _ _ c) (f_anyOf _ _ c))))))
+
+regRead_fine : (x : VmcsRegister) (c : Env) → Fine (VmcsRegister-read x) c
+unfolding VmcsRegister-read
+regRead_fine VmcsRegister.debugCtl c = f_bind _ _ c (f_regs c) (λ r. debugRead_fine _ _ c)
+regRead_fine (VmcsRegister.platform index) c =
+    f_bind _ _ c (f_cpu c)
+      (λ cp. f_bind _ _ c (loadable_fine cp c)
+        (λ bits. k_elimOpt (λ _. Unit {0}) (List.lookup index bits) _ _ c
+          (λ b. lastWritten_fine index b.1 c)
+          (f_bind _ _ c (setting_fine index c) (λ s. orAny_fine s c))))
+regRead_fine x c = f_bind _ _ c (f_regs c) (λ r. f_pure _ c)
+
+places_ok : (g : VmxGuest) (c : Env) → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-savedPlaces g) c
+unfolding VmxGuest-savedPlaces
+places_ok g c =
+    g_then _ _ _ c (f_cpu c)
+      (λ cp. places_map _ _ c (places_list g cp)
+        (λ x. g_then _ _ _ c (regRead_fine x.1 c) (λ y. g_pure _ _ c refl)))
+
+-- The entry controls the exit writes: bit 9 set to the guest's EFER.LMA (when the processor
+-- saves it), every other bit as before.
+guest64_bit : VmxControl.guest64.bit ≡ 9
+unfolding VmxControl.guest64
+guest64_bit = refl
+
+mode_list : (v : Vmcs) (b lma : Bool)
+    → all_ok (Vmcs.get v 0x4012)
+        (if b then [ (Vmcs.entryControls,
+            Bits.setBit (Vmcs.get v Vmcs.entryControls) VmxControl.guest64.bit lma) ] else []) ≡ true
+mode_list v true lma = rw guest64_bit (all_cons _ _ _ (mode_pair v lma) (all_nil _))
+mode_list v false lma = all_nil _
+
+mode_ok : (g : VmxGuest) (c : Env)
+    → Gives (λ fs. all_ok (Vmcs.get g.vmcs 0x4012) fs ≡ true) (VmxGuest-savedMode g) c
+unfolding VmxGuest-savedMode
+mode_ok g c =
+    g_then _ _ _ c (f_regs c)
+      (λ r. g_then _ _ _ c (f_cpu c)
+        (λ cp. g_pure _ _ c (mode_list g.vmcs (VmxSupport.savesLongMode cp.vmx) r.efer.lma)))
+
+zip_ok : (ks : List ℕ) (top : List (Bits 64)) → keys_list ks ≡ true
+    → keys_fine (List.zip ks top) ≡ true
+unfolding keys_list keys_fine
+zip_ok [] top h = refl
+zip_ok (k ∷ ks) [] h = refl
+zip_ok (k ∷ ks) (t ∷ top) h =
+    let first : key_ok k ≡ true = grind_qf h in
+    rw (first, zip_ok ks top (grind_qf h)) refl
+
+pdptes_list : keys_list Vmcs.guestPdptes ≡ true
+unfolding keys_list key_ok Vmcs.guestPdptes Vmcs.guestPdpte0
+pdptes_list = refl
+
+pdpte_ok : (c : Env) → Gives (λ fs. keys_fine fs ≡ true) Virt-savedPdptes c
+unfolding Virt-savedPdptes
+pdpte_ok c =
+    g_then _ _ _ c (f_regs c)
+      (λ rr. g_then _ _ _ c (f_shows _ c)
+        (λ b. g_then _ _ _ c
+          (f_if (Paging-holdsPdptes (Regs-paging rr)) _ _ c
+            (f_mapM _ _ c (λ e. disturb_fine _ _ c)) (f_mapM _ _ c (λ e. f_anyBits 64 c)))
+          (λ top. g_pure _ _ c (zip_ok _ top pdptes_list))))
+
+-- The VMX-preemption timer (X86/Virt/Vmx/Timer.antt:49-128).
+period_fine : (c : Env) → Fine VmxGuest-timerPeriod c
+unfolding VmxGuest-timerPeriod
+period_fine c = f_bind _ _ c (f_cpu c) (λ cp. f_pure _ c)
+
+setTimer_fine : (f : ℕ → ℕ) (c : Env) → Fine (VmxGuest-setTimer f) c
+unfolding VmxGuest-setTimer
+setTimer_fine f c = writeApic_keep (λ _. Unit {0}) _ c
+
+endDeepWait_fine : (w : DeepWait) (c : Env) → Fine (VmxGuest-endDeepWait w) c
+unfolding VmxGuest-endDeepWait
+endDeepWait_fine w c =
+    f_bind _ _ c (period_fine c)
+      (λ p. f_bind _ _ c (askPlatform_keep (λ _. Unit {0}) PlatformReq.clock c)
+        (λ now. setTimer_fine _ c))
+
+timerList : (w : Bits 64) → keys_fine [ (Vmcs.preemptionTimer, w) ] ≡ true
+unfolding keys_fine key_ok Vmcs.preemptionTimer
+timerList w = refl
+
+timer_branches : (t : PreemptionTimer) (fdue : ℕ → Sem VmcsFields) (s e : Sem VmcsFields) (c : Env)
+    → ((n : ℕ) → Gives (λ fs. keys_fine fs ≡ true) (fdue n) c)
+    → Gives (λ fs. keys_fine fs ≡ true) s c → Gives (λ fs. keys_fine fs ≡ true) e c
+    → Gives (λ fs. keys_fine fs ≡ true)
+        (elim t [ | PreemptionTimer.due time ↦ fdue time | PreemptionTimer.stopped ↦ s
+          | PreemptionTimer.expired ↦ e ]) c
+timer_branches (PreemptionTimer.due time) fdue s e c hf hs he = hf time
+timer_branches PreemptionTimer.stopped fdue s e c hf hs he = hs
+timer_branches PreemptionTimer.expired fdue s e c hf hs he = he
+
+timer_ok : (g : VmxGuest) (c : Env) → Gives (λ fs. keys_fine fs ≡ true) (VmxGuest-timeLeft g) c
+unfolding VmxGuest-timeLeft
+timer_ok g c =
+    g_then _ _ _ c (period_fine c)
+      (λ period. g_then _ _ _ c (f_forM _ _ c (λ w. endDeepWait_fine w c))
+        (λ u. g_then _ _ _ c (k_ask (λ _. Unit {0}) Req.readApic c)
+          (λ a. timer_branches a.preemptionTimer _ _ _ c
+            (λ n. g_then _ _ _ c (askPlatform_keep (λ _. Unit {0}) PlatformReq.clock c)
+              (λ now. g_pure _ _ c (timerList _)))
+            (g_then _ _ _ c (anyWithin_fine _ c) (λ w. g_pure _ _ c (timerList w)))
+            (g_pure _ _ c (timerList _)))))
+
+-- The pending debug exceptions (X86/Virt/Vmx/Save.antt:235-302).
+stillNoted_fine : (g : VmxGuest) (c : Env) → Fine (VmxGuest-stillNoted g) c
+unfolding VmxGuest-stillNoted
+stillNoted_fine g c =
+    f_if (Vmcs-pends g.vmcs PendingDebug-enabled || Vmcs-pends g.vmcs PendingDebug-singleStep
+        || g.noted == 0 # 64) _ _ c (f_pure _ c) (f_anyOf _ _ c)
+
+pendingHits_fine : (doubtful : Bool) (c : Env) → Fine (VmxGuest-pendingHits doubtful) c
+unfolding VmxGuest-pendingHits
+pendingHits_fine doubtful c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_bind _ _ c (f_shows _ c)
+        (λ b. f_if b _ _ c (f_anyBits 4 c)
+          (f_bind _ _ c (codeHits_fine c)
+            (λ k. f_bind _ _ c (f_showsIf _ _ c) (λ b2. f_pure _ c)))))
+
+pendingTraps_fine : (g : VmxGuest) (sure locked : Bool) (c : Env)
+    → Fine (VmxGuest-pendingTraps g sure locked) c
+unfolding VmxGuest-pendingTraps
+pendingTraps_fine g sure locked c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_bind _ _ c (f_cpu c)
+        (λ cp. f_bind _ _ c
+          (f_if (! sure && locked && r.debug.debugCtl.bld && CpuModel-has cp busLockDetect) _ _ c
+            (f_anyOf _ _ c) (f_pure _ c))
+          (λ saved. f_bind _ _ c (f_showsIf _ _ c)
+            (λ due. f_bind _ _ c
+              (f_if ((r.interruptShadow == InterruptShadow.movSs && Regs-stepsInstructions r)
+                  && (Vmcs-blockedByMovSs g.vmcs && (Vmcs-flags g.vmcs).tf
+                    && r.rip == Vmcs.get g.vmcs Vmcs.guestRip)
+                  && ! Vmcs-pends g.vmcs PendingDebug-singleStep) _ _ c
+                (f_anyBool c) (f_showsIf _ _ c))
+              (λ hidden. f_bind _ _ c (stillNoted_fine g c)
+                (λ n. f_bind _ _ c (pendingHits_fine _ c) (λ h. f_pure _ c)))))))
+
+savedTraps_fine : (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    → Fine (VmxGuest-savedTraps g x during) c
+unfolding VmxGuest-savedTraps
+savedTraps_fine g x during c =
+    f_bind _ _ c (f_regs c)
+      (λ r. f_if
+        (List.contains [ VmxExit.init, VmxExit.tprThreshold, VmxExit.virtualizedEoi,
+            VmxExit.apicWrite, VmxExit.monitorTrap, VmxExit.busLock ] x.code
+          || (r.interruptShadow == InterruptShadow.movSs && ! VmxExit-byVector x VectorOf-debug))
+        _ _ c (pendingTraps_fine _ _ _ c) (f_pure _ c))
+
+-- The privilege level goes into the rights of SS, a guest field.
+rights_ss_k : key_ok (Vmcs.guestRights Vmcs.Slot.ss) ≡ true
+unfolding key_ok Vmcs.guestRights Vmcs.Slot-number Vmcs.Slot-all
+rights_ss_k = refl
+
+withLevel_pair : (o : Bits 64) (cpl : Bits 2) (p : ℕ × Bits 64) → pair_ok o p ≡ true
+    → pair_ok o (VmxGuest-withLevel cpl p) ≡ true
+unfolding VmxGuest-withLevel
+withLevel_pair o cpl p h =
+    by_bool (p.0 == Vmcs.guestRights Vmcs.Slot.ss)
+      (λ yes. rw yes (pair_key o (p.0, Bits.splice p.1 5 cpl)
+        (ap key_ok ((eqb-eq-true_iff _ _).0 (sym (beq_eq_eqb _ _) ∙ yes)) ∙ rights_ss_k)))
+      (λ no. rw no h)
+
+withLevel_ok : (o : Bits 64) (cpl : Bits 2) (xs : VmcsFields) → all_ok o xs ≡ true
+    → all_ok o (List.map (VmxGuest-withLevel cpl) xs) ≡ true
+unfolding all_ok
+withLevel_ok o cpl [] h = refl
+withLevel_ok o cpl (p ∷ rest) h =
+    let first : pair_ok o p ≡ true = grind_qf h in
+    rw (withLevel_pair o cpl p first, withLevel_ok o cpl rest (grind_qf h)) refl
+
+state17_keys : (a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 : Bits 64)
+    → keys_fine [ (Vmcs.guestGdtrBase, a1), (Vmcs.guestGdtrLimit, a2), (Vmcs.guestIdtrBase, a3),
+        (Vmcs.guestIdtrLimit, a4), (Vmcs.guestCr0, a5), (Vmcs.guestCr3, a6), (Vmcs.guestCr4, a7),
+        (Vmcs.guestSysenterCs, a8), (Vmcs.guestSysenterEsp, a9), (Vmcs.guestSysenterEip, a10),
+        (Vmcs.guestRsp, a11), (Vmcs.guestRip, a12), (Vmcs.guestRflags, a13), (Vmcs.guestDeadline, a14),
+        (Vmcs.activityState, a15), (Vmcs.pendingDebug, a16), (Vmcs.interruptibility, a17) ] ≡ true
+unfolding keys_fine key_ok Vmcs.guestGdtrBase Vmcs.guestGdtrLimit Vmcs.guestIdtrBase
+    Vmcs.guestIdtrLimit Vmcs.guestCr0 Vmcs.guestCr3 Vmcs.guestCr4 Vmcs.guestSysenterCs
+    Vmcs.guestSysenterEsp Vmcs.guestSysenterEip Vmcs.guestRsp Vmcs.guestRip Vmcs.guestRflags
+    Vmcs.guestDeadline Vmcs.activityState Vmcs.pendingDebug Vmcs.interruptibility
+state17_keys a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 = refl
+
+state_value : (o : Bits 64) (cpl : Bits 2) (flat : VmcsFields)
+    (a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 : Bits 64) → all_ok o flat ≡ true
+    → all_ok o (List.map (VmxGuest-withLevel cpl) flat ++ [ (Vmcs.guestGdtrBase, a1),
+        (Vmcs.guestGdtrLimit, a2), (Vmcs.guestIdtrBase, a3), (Vmcs.guestIdtrLimit, a4),
+        (Vmcs.guestCr0, a5), (Vmcs.guestCr3, a6), (Vmcs.guestCr4, a7), (Vmcs.guestSysenterCs, a8),
+        (Vmcs.guestSysenterEsp, a9), (Vmcs.guestSysenterEip, a10), (Vmcs.guestRsp, a11),
+        (Vmcs.guestRip, a12), (Vmcs.guestRflags, a13), (Vmcs.guestDeadline, a14),
+        (Vmcs.activityState, a15), (Vmcs.pendingDebug, a16), (Vmcs.interruptibility, a17) ]) ≡ true
+state_value o cpl flat a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 h =
+    all_ok_append o (List.map (VmxGuest-withLevel cpl) flat) _ (withLevel_ok o cpl flat h)
+      (keys_fine_ok o _
+        (state17_keys a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17))
+
+-- THEOREM (the guest's state, X86/Virt/Vmx/Save.antt:325-360). `VmxGuest-guestState g x during` is
+-- calm from any registers, and every list it returns writes guest fields (kind 2) and the entry
+-- controls 0x4012, these with every bit but bit 9 as in `g.vmcs`. So it keeps Rv's frame.
+pub state_ok : (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    → Gives (λ fs. all_ok (Vmcs.get g.vmcs 0x4012) fs ≡ true) (VmxGuest-guestState g x during) c
+unfolding VmxGuest-guestState Seg-all PartsGive
+state_ok g x during c =
+    g_then _ _ _ c (f_regs c)
+      (λ r. g_bind (λ ps. all_ok (Vmcs.get g.vmcs 0x4012) (List.flatten ps) ≡ true) _ _ _ c
+        (mapM_parts _ _ c
+          (keys_part _ _ c (segment_ok _ c), (keys_part _ _ c (segment_ok _ c),
+          (keys_part _ _ c (segment_ok _ c), (keys_part _ _ c (segment_ok _ c),
+          (keys_part _ _ c (segment_ok _ c), (keys_part _ _ c (segment_ok _ c),
+          (keys_part _ _ c (local_ok c), (g_pure _ _ c (keys_fine_ok _ _ (fieldsOf_ok _ _ _)),
+          (keys_part _ _ c (places_ok g c), (mode_ok g c, (keys_part _ _ c (pdpte_ok c),
+          (g_if _ (Vmcs-has g.vmcs VmxControl.saveTimer) _ _ c (keys_part _ _ c (timer_ok g c))
+            (g_pure _ _ c (all_nil _)), tt)))))))))))))
+        (λ parts hparts. g_then _ _ _ c (savedTraps_fine g x during c)
+          (λ traps. g_then _ _ _ c (disturb_fine _ _ c)
+            (λ pd. g_then _ _ _ c (disturb_fine _ _ c)
+              (λ intr. g_pure _ _ c
+                (state_value _ r.cpl (List.flatten parts) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+                  hparts))))))
+
+-- ---- 8. The guest's state lost at a time-out (X86/Virt/Vmx/Exit.antt:211-214)
+holds_key : (k : ℕ) → holdsGuest k ≡ true → key_ok k ≡ true
+unfolding holdsGuest typeCode key_ok
+holds_key k h =
+    let t : k / 1024 % 4 ≡ 2 = (eqb-eq-true_iff _ _).0 (sym (beq_eq_eqb _ _) ∙ h) in
+    let n3 : eqb (k / 1024 % 4) 3 ≡ false = rw t refl in
+    let n0 : eqb (k / 1024 % 4) 0 ≡ false = rw t refl in
+    let a12 : eqb k 0x4012 ≡ false =
+      by_bool (eqb k 0x4012)
+        (λ e. e ∙ ap (λ n. eqb n 0)
+          (subst (λ j. j / 1024 % 4 ≡ 2) ((eqb-eq-true_iff k 0x4012).0 e) t))
+        (λ n. n) in
+    let a16 : eqb k 0x4016 ≡ false =
+      by_bool (eqb k 0x4016)
+        (λ e. e ∙ ap (λ n. eqb n 0)
+          (subst (λ j. j / 1024 % 4 ≡ 2) ((eqb-eq-true_iff k 0x4016).0 e) t))
+        (λ n. n) in
+    rw (n3, n0, a12, a16) refl
+
+guest_keys : (l : List ℕ) → keys_list (List.filter holdsGuest l) ≡ true
+unfolding keys_list
+guest_keys [] = refl
+guest_keys (k ∷ ks) =
+    by_bool (holdsGuest k) (λ yes. rw (yes, holds_key k yes, guest_keys ks) refl)
+      (λ no. rw (no, guest_keys ks) refl)
+
+lose_ok : (fields : VmcsFields) (c : Env)
+    → Gives (λ l. keys_fine l ≡ true) (VmxGuest-loseGuest fields) c
+unfolding VmxGuest-loseGuest
+lose_ok fields c =
+    g_then _ _ _ c (f_forM _ _ c (λ k. f_bind _ _ c (f_anyBits 64 c) (λ v. setGpr_fine _ _ c)))
+      (λ u. g_mono _ _ (VmxGuest-anyFields (List.filter holdsGuest (List.map (λ x. x.0) fields))) c
+        (λ l e. e ∙ guest_keys _) (anyFields_keys _ c))
+
+lost_ok : (g : VmxGuest) (fields : VmcsFields) (c : Env)
+    → Gives (λ l. keys_fine l ≡ true)
+        (if Vmcs-lostGuest (Vmcs.setAll g.vmcs fields) then VmxGuest-loseGuest fields else Sem.pure []) c
+lost_ok g fields c =
+    g_if _ (Vmcs-lostGuest (Vmcs.setAll g.vmcs fields)) _ _ c (lose_ok fields c)
+      (g_pure _ [] c keys_nil)
+
+-- ---- 9. The exit
+--
+-- The VMCS the exit builds (X86/Virt/Vmx/Exit.antt:228-237) from the four lists: the report, the
+-- guest's state, the details of the exit, and the guest fields lost at a time-out.
+exit_frame : (g : VmxGuest) (kept : ℕ → Bits 64) (rep st details lost : VmcsFields)
+    → (all_ok (Vmcs.get g.vmcs 0x4012) rep ≡ true) × (has_event rep ≡ true)
+    → all_ok (Vmcs.get g.vmcs 0x4012) st ≡ true → all_ok (Vmcs.get g.vmcs 0x4012) details ≡ true
+    → keys_fine lost ≡ true → Within (Bits.toNat (Vmcs.get g.vmcs 0x4012)) (Bits.toNat (kept 0x4012))
+    → Frame g.vmcs
+        (Vmcs.setAll g.vmcs (List.map (λ f. (f.0, f.1 &&& kept f.0)) (rep ++ st ++ details ++ lost)))
+exit_frame g kept rep st details lost hr hs hd hl w =
+    built_frame g.vmcs kept (rep ++ st ++ details ++ lost)
+      (all_ok_append _ (rep ++ st ++ details) lost
+        (all_ok_append _ (rep ++ st) details (all_ok_append _ rep st hr.0 hs) hd)
+        (keys_fine_ok _ lost hl))
+      (has_event_left (rep ++ st ++ details) lost
+        (has_event_left (rep ++ st) details (has_event_left rep st hr.1)))
+      w
+
+store_stable : stable Vmcs.exitMsrStoreCount ≡ true
+unfolding Vmcs.exitMsrStoreCount
+store_stable = refl
+
+load_stable : stable Vmcs.exitMsrLoadCount ≡ true
+unfolding Vmcs.exitMsrLoadCount
+load_stable = refl
+
+sl_fine : {α β : Type 0} (Q : Regs → Type 0) (S : β → Regs → Type 0) (m : Sem α) (f : α → Sem β)
+    (c : Env) (r : Regs) → Fine m c → ((a : α) (r' : Regs) → SLeaves Q S (f a) c r')
+    → SLeaves Q S (Sem.◌>>=◌ m f) c r
+sl_fine Q S m f c r h k = sl_keep Q S (λ _. Unit {0}) m f c r h tt (λ a r' u. k a r')
+
+sl_gives : {α β : Type 0} (Q : Regs → Type 0) (P : α → Type 0) (S : β → Regs → Type 0) (m : Sem α)
+    (f : α → Sem β) (c : Env) (r : Regs) → Gives P m c
+    → ((a : α) (r' : Regs) → P a → SLeaves Q S (f a) c r') → SLeaves Q S (Sem.◌>>=◌ m f) c r
+unfolding Gives
+sl_gives Q P S m f c r h k = sl_step Q (λ a _. P a) S m f c r h k
+
+-- What the host finds when the exit resumes it: the VMX state `vmxRoot` holds, at the guest's
+-- address, a VMCS `v` with Rv's frame against the VMCS of the guest.
+abbrev pub ExitOK : VmxGuest → Regs → Type 0
+ExitOK g y = (v : Vmcs) × (root : VmxRoot)
+    × ModeIs (VirtMode.vmxRoot (VmxRoot-hold root g.address v)) y × Frame g.vmcs v
+
+-- THEOREM (the frame of a VM exit, X86/Virt/Vmx/Exit.antt:216-244). For every guest `g`, exit `x`
+-- and context, from every registers, `VmxGuest-exit g x during` ends, for every answer to every
+-- request, in one of three ways:
+--   * it resumes the host, whose saved registers hold the VMX state `vmxRoot` with a VMCS `v`
+--     current at the guest's address, and `v` has Rv's frame against `g.vmcs`: every stable
+--     field keeps its value, bit 31 of the entry event 0x4016 is clear, and the entry controls
+--     0x4012 keep every bit but bit 9;
+--   * or it aborts (VMX abort: the processor shuts down, the saved VMX state is `vmxAborted`);
+--   * or it is stuck (the model makes no claim).
+-- It never raises a fault, never returns a value and never stops the processor otherwise.
+-- The hypotheses: the details of the exit keep the frame (section 10 proves it of the model's
+-- builders of details); the VM-exit MSR-store and MSR-load counts are 0, as ratvisor writes them;
+-- the processor keeps every bit that the entry controls hold (Rv's `Describes.keeps` gives it for
+-- the 32 bits of the field).
+pub exit_leaves : {α : Type 0} (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    (r : Regs) → all_ok (Vmcs.get g.vmcs 0x4012) x.details ≡ true
+    → Bits.toNat (Vmcs.get g.vmcs Vmcs.exitMsrStoreCount) ≡ 0
+    → Bits.toNat (Vmcs.get g.vmcs Vmcs.exitMsrLoadCount) ≡ 0
+    → Within (Bits.toNat (Vmcs.get g.vmcs 0x4012)) (Bits.toNat (c.cpu.vmx.kept 0x4012))
+    → SLeaves (ExitOK g) (λ (_ : α) _. ⊥) (VmxGuest-exit g x during) c r
+unfolding VmxGuest-exit
+exit_leaves g x during c r hd hs hl hw =
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r (excuse_fine g during c) (λ u1 r1.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r1 (checkLeases_keep (λ _. Unit {0}) c) (λ u2 r2.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r2 (f_when _ _ c (savePpr_fine g c)) (λ u3 r3.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r3 (f_when _ _ c (flags_fine _ c)) (λ u4 r4.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r4 (f_regs c) (λ ra r5.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r5 (f_when _ _ c (fine_modify _ c)) (λ u6 r6.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r6 (f_regs c) (λ rb r7.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r7 (f_when _ _ c (mayUndo_fine c)) (λ u8 r8.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r8 (f_regs c) (λ rc r9.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r9 (f_when _ _ c (upper_fine _ c)) (λ u10 r10.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r10 (dropRsp_fine c) (λ u11 r11.
+  sl_step (ExitOK g) (λ cp _. cp ≡ c.cpu) (λ _ _. ⊥) _ _ c r11
+    (λ r0. sc_cpu (λ cp _. cp ≡ c.cpu) c r0 refl) (λ cp r12 ecp.
+  sl_gives (ExitOK g) (λ fs. (all_ok (Vmcs.get g.vmcs 0x4012) fs ≡ true) × (has_event fs ≡ true))
+    (λ _ _. ⊥) _ _ c r12 (report_ok g x during c) (λ rep r13 hrep.
+  sl_gives (ExitOK g) (λ fs. all_ok (Vmcs.get g.vmcs 0x4012) fs ≡ true) (λ _ _. ⊥) _ _ c r13
+    (state_ok g x during c) (λ st r14 hst.
+  sl_gives (ExitOK g) (λ l. keys_fine l ≡ true) (λ _ _. ⊥) _ _ c r14
+    (lost_ok g (rep ++ st ++ x.details) c) (λ lost r15 hlost.
+  let F = exit_frame g cp.vmx.kept rep st x.details lost hrep hst hd hlost
+      (subst (λ z. Within (Bits.toNat (Vmcs.get g.vmcs 0x4012)) (Bits.toNat (z.vmx.kept 0x4012)))
+        (sym ecp) hw) in
+  sl_inv (ExitOK g) (λ l r'. (l ≡ []) × Unit {0}) (λ _ _. ⊥) (λ _. Unit {0}) _ _ c r15
+    (msrEntries_nil (λ _. Unit {0}) _ _ _ c (ap Bits.toNat (F.0 Vmcs.exitMsrStoreCount store_stable) ∙ hs))
+    tt (λ es r16 h16.
+  sl_forM_empty (ExitOK g) (λ _ _. ⊥) _ es _ c r16 h16.0
+  (sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r16 (f_regs c) (λ rd r17.
+  sl_bind (ExitOK g) (λ _ _. Unit {0}) (λ _ _. ⊥) _ _ c r17
+    (sl_when (ExitOK g) (λ _ _. Unit {0}) _ _ c r17
+      (sl_bind (ExitOK g) (λ _ _. Unit {0}) (λ _ _. Unit {0}) _ _ c r17
+        (sl_calm (ExitOK g) (λ _ _. Unit {0})
+          (Sem.anyOf VmxAbort-pdptes [ VmxAbort-leavingLongMode ]) c r17
+          (k_anyOf (λ _. Unit {0}) VmxAbort-pdptes [ VmxAbort-leavingLongMode ] c r17 tt))
+        (λ ind r' u. abort_leaves (ExitOK g) (λ _ _. Unit {0}) g ind c r'))
+      tt)
+    (λ u18 r18 w18.
+  sl_fine (ExitOK g) (λ _ _. ⊥) _ _ c r18 (fine_modify _ c) (λ u19 r19.
+  loadHost_leaves (ExitOK g) _ _ c r19 (ap Bits.toNat (F.0 Vmcs.exitMsrLoadCount load_stable) ∙ hl)
+    (λ w y lw mode. (w, _, mode, frame_logged g.vmcs _ w F lw))))))))))))))))))))))
+
+-- ---- 10. In Rv's terms
+--
+-- Rv's three clauses about the VMCS in `Exited` (Rv/Machine.antt:315-317), between the machine
+-- that the guest's VMCS reflects (`old`) and the machine that the VMCS of the exit reflects
+-- (`new`).
+abbrev pub VmcsExited : Machine → Machine → Type 0
+VmcsExited old new =
+    ((field : ℕ) → stable field ≡ true → new.vmcs field ≡ old.vmcs field)
+    × (test_bit (new.vmcs exit_reason) 31 ≡ false → test_bit (new.vmcs entry_event) 31 ≡ false)
+    × (bit_or (new.vmcs entry_controls_field) 0x200 ≡ bit_or (old.vmcs entry_controls_field) 0x200)
+
+-- `Frame` between two VMCSes gives Rv's clauses between any machines that they reflect.
+frame_exited : (old v : Vmcs) (m m' : Machine) → Reflects old m → Reflects v m' → Frame old v
+    → VmcsExited m m'
+frame_exited old v m m' ro rv F =
+    ((λ field s. sym (rv field) ∙ ap Bits.toNat (F.0 field s) ∙ ro field),
+     (λ z. ap (λ n. test_bit n 31) (sym (rv 0x4016)) ∙ F.1),
+     (ap (λ n. bit_or n 0x200) (sym (rv 0x4012)) ∙ F.2 ∙ ap (λ n. bit_or n 0x200) (ro 0x4012)))
+
+-- THEOREM (Rv's frame, of the model's exit). Whenever the exit resumes the host (`ExitOK`), the
+-- machine that the VMCS current for the host reflects and the machine that the guest's VMCS
+-- reflects meet the three clauses of Rv's `Exited` about the VMCS: stable fields keep their
+-- values, bit 31 of the entry event is clear (whatever the exit reason), and the entry controls
+-- keep every bit but bit 9.
+pub exit_exited : (g : VmxGuest) (y : Regs) (h : ExitOK g y) (m m' : Machine) → Reflects g.vmcs m
+    → Reflects h.0 m' → VmcsExited m m'
+exit_exited g y h m m' rg rv = frame_exited g.vmcs h.0 m m' rg rv h.3
+
+-- THEOREM (Rv's frame, of a failed entry). Whenever a failed entry resumes the host (`FailOK`),
+-- for the machines that the entry's VMCS and the VMCS current for the host reflect: Rv's three
+-- clauses hold (the second as the exit reason has bit 31 set), every field but the exit reason
+-- (0x4402), the exit qualification (0x6400) and the index of the log of written pages (0x812)
+-- keeps its value, and with that log off every field but the first two does.
+pub fail_exited : (g : VmxGuest) (code info : ℕ) (y : Regs) (h : FailOK g code info y) (m m' : Machine)
+    → Reflects g.vmcs m → Reflects h.0 m'
+    → VmcsExited m m' × (test_bit (m'.vmcs exit_reason) 31 ≡ true)
+      × ((field : ℕ) → eqb field exit_reason ≡ false → eqb field exit_qualification ≡ false
+          → eqb field 0x812 ≡ false → m'.vmcs field ≡ m.vmcs field)
+      × (Vmcs-has g.vmcs VmxControl.pml ≡ false → (field : ℕ) → eqb field exit_reason ≡ false
+          → eqb field exit_qualification ≡ false → m'.vmcs field ≡ m.vmcs field)
+unfolding Vmcs.exitReason Vmcs.exitQualification Vmcs.pmlIndex ExitReason-entryFailed
+fail_exited g code info y h m m' rg rv =
+    let keep : (field : ℕ) → eqb field exit_reason ≡ false → eqb field exit_qualification ≡ false
+          → eqb field 0x812 ≡ false → m'.vmcs field ≡ m.vmcs field =
+      λ field n1 n2 n3. sym (rv field) ∙ ap Bits.toNat (h.3 field n1 n2 n3) ∙ rg field in
+    let set : test_bit (m'.vmcs exit_reason) 31 ≡ true =
+      ap (λ n. test_bit n 31) (sym (rv 0x4402)) ∙ ap (λ w. test_bit (Bits.toNat w) 31) h.2
+      ∙ setBit_same (Bits.ofNat 64 code) 31 true (omega) in
+    let st : (field : ℕ) → stable field ≡ true → m'.vmcs field ≡ m.vmcs field =
+      λ field s. keep field (apart field 0x4402 s refl) (apart field 0x6400 s refl)
+        (apart field 0x812 s refl) in
+    ((st, (λ z. absurd (grind_qf (z, set))), ap (λ n. bit_or n 0x200) (keep 0x4012 refl refl refl)),
+     set, keep,
+     (λ off field n1 n2. sym (rv field) ∙ ap Bits.toNat (h.4 off field n1 n2) ∙ rg field))
+
+-- The VM-exit MSR-store and MSR-load counts (0x400e, 0x4010) are 0 in a VMCS that reflects a
+-- machine keeping ratvisor's stable fields, as Rv's `Resumable` has it: ratvisor writes 0 there.
+counts_zero : (m : Machine) (cfg : Config) (l : Layout) (f : Launch) (v : Vmcs) → Reflects v m
+    → Kept m (launch_fields cfg l f)
+    → (Bits.toNat (Vmcs.get v Vmcs.exitMsrStoreCount) ≡ 0)
+      × (Bits.toNat (Vmcs.get v Vmcs.exitMsrLoadCount) ≡ 0)
+unfolding Vmcs.exitMsrStoreCount Vmcs.exitMsrLoadCount
+counts_zero m cfg l f v rv k = (rv 0x400e ∙ k 9 0x400e 0 refl refl, rv 0x4010 ∙ k 10 0x4010 0 refl refl)
+
+-- The processor keeps every bit of the entry controls: Rv's `Describes` has it keep the 32 bits
+-- of the field, and the entry controls are ratvisor's but for bit 9, below 2 ^ 32.
+entry_within : (m : Machine) (v : Vmcs) (cpu : CpuModel) → Reflects v m
+    → bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value → Describes cpu m
+    → Within (Bits.toNat (Vmcs.get v 0x4012)) (Bits.toNat (cpu.vmx.kept 0x4012))
+entry_within m v cpu rv e d =
+    let lo : Bits.toNat (Vmcs.get v 0x4012) < 2 ^ 32 =
+      omega (rv 0x4012, e, le-bit_or_left (m.vmcs 0x4012) 0x200) in
+    within_of_and _ _
+      (within_trans (Bits.toNat (Vmcs.get v 0x4012)) (2 ^ 32 - 1) (Bits.toNat (cpu.vmx.kept 0x4012))
+        (omega (lo)) (omega) (toNat_lt (cpu.vmx.kept 0x4012))
+        (within_low32 _ lo) (d.keeps 0x4012 refl))
+
+-- THEOREM (the exit, from Rv's predicates). `exit_leaves` with its hypotheses but the details
+-- drawn from Rv's: the guest's VMCS reflects a machine `m` that keeps ratvisor's stable fields
+-- and has ratvisor's entry controls but for bit 9 (both parts of Rv's `Resumable`), and the
+-- processor is the one that `m`'s capability MSRs describe (`Describes`). The details of the
+-- exit hold no stable field, nor the entry controls or the entry event (`keys_fine`; section 11
+-- shows it of every builder of details in the model).
+pub exit_rv : {α : Type 0} (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env) (r : Regs)
+    (m : Machine) (cfg : Config) (l : Layout) (f : Launch) → Reflects g.vmcs m
+    → Kept m (launch_fields cfg l f) → bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value
+    → Describes c.cpu m → keys_fine x.details ≡ true
+    → SLeaves (ExitOK g) (λ (_ : α) _. ⊥) (VmxGuest-exit g x during) c r
+exit_rv g x during c r m cfg l f rg k e d hd =
+    exit_leaves g x during c r (keys_fine_ok _ x.details hd) (counts_zero m cfg l f g.vmcs rg k).0
+      (counts_zero m cfg l f g.vmcs rg k).1 (entry_within m g.vmcs c.cpu rg e d)
+
+-- The same from Rv's `Resumable` as a whole.
+pub exit_resumable : {α : Type 0} (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    (r : Regs) (m : Machine) (cfg : Config) (l : Layout) (f : Launch) → Reflects g.vmcs m
+    → Resumable m cfg l f → Describes c.cpu m → keys_fine x.details ≡ true
+    → SLeaves (ExitOK g) (λ (_ : α) _. ⊥) (VmxGuest-exit g x during) c r
+exit_resumable g x during c r m cfg l f rg res d hd = exit_rv g x during c r m cfg l f rg res.4 res.6 d hd
+
+-- THEOREM (a failed entry, from Rv's predicates): `failEntry_leaves` with the MSR-load count
+-- drawn from a machine that keeps ratvisor's stable fields.
+pub fail_rv : (g : VmxGuest) (code info : ℕ) (c : Env) (r : Regs) (m : Machine) (cfg : Config) (l : Layout)
+    (f : Launch) → Reflects g.vmcs m → Kept m (launch_fields cfg l f)
+    → SLeaves (FailOK g code info) (λ _ _. ⊥) (VmxGuest-failEntry g code info) c r
+fail_rv g code info c r m cfg l f rg k = failEntry_leaves g code info c r (counts_zero m cfg l f g.vmcs rg k).1
+
+-- ---- The hypotheses met at once
+--
+-- Rv's sample machine with the sample VMCS (`Bridge.sample_all`: launchable, reflected by the
+-- VMCS, described by the sample processor) keeps ratvisor's fields and has its entry controls.
+sample_kept : Kept (view sample_machine sample_vmcs) (launch_fields sample_config sample_layout sample_launch)
+sample_kept i field value e s =
+    written_of_agree (launch_fields sample_config sample_layout sample_launch) sample_holds i field value e
+
+sample_entry : bit_or ((view sample_machine sample_vmcs).vmcs entry_controls) 0x200 ≡ entry_value
+sample_entry =
+    ap (λ n. bit_or n 0x200)
+      (written_of_agree (launch_fields sample_config sample_layout sample_launch) sample_holds 4
+        entry_controls entry_value refl)
+    ∙ refl
+
+-- THEOREM (the hypotheses of the exit can all hold). Any guest given the sample VMCS, any
+-- environment given the sample processor, any registers, and an exit with no details
+-- (`VmxExit.plain`, how the model starts the exits for INIT, SIPI, interrupts and triple faults)
+-- meet every hypothesis of `exit_rv`, so the exit ends as `exit_leaves` says.
+pub exit_sample : {α : Type 0} (g : VmxGuest) (code : ℕ) (during : Virt-ExitContext) (c : Env) (r : Regs)
+    → SLeaves (ExitOK (record g { vmcs = sample_vmcs })) (λ (_ : α) _. ⊥)
+        (VmxGuest-exit (record g { vmcs = sample_vmcs }) (VmxExit.plain code) during)
+        (record c { cpu = sample_cpu }) r
+unfolding VmxExit.plain
+exit_sample g code during c r =
+    exit_rv (record g { vmcs = sample_vmcs }) (VmxExit.plain code) during (record c { cpu = sample_cpu }) r
+      (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      (view_reflects sample_machine sample_vmcs) sample_kept sample_entry
+      (describes_view sample_cpu sample_machine sample_vmcs sample_describes) keys_nil
+
+-- The same for a failed entry.
+pub fail_sample : (g : VmxGuest) (code info : ℕ) (c : Env) (r : Regs)
+    → SLeaves (FailOK (record g { vmcs = sample_vmcs }) code info) (λ _ _. ⊥)
+        (VmxGuest-failEntry (record g { vmcs = sample_vmcs }) code info) c r
+fail_sample g code info c r =
+    fail_rv (record g { vmcs = sample_vmcs }) code info c r (view sample_machine sample_vmcs)
+      sample_config sample_layout sample_launch (view_reflects sample_machine sample_vmcs) sample_kept
+
+-- ---- 11. The details of every exit
+--
+-- `exit_leaves` asks of the details of the exit, `x.details`, that they keep the frame; every
+-- builder of details in the model writes only fields that are not stable, nor the entry controls
+-- or the entry event (`keys_fine`), as this section shows. A search of X86/ for `details` finds
+-- every place that builds them: `VmxExit.plain` and `VmxExit.qualified` (none,
+-- State/VmxExit.antt:20-31), `ExitReport-value` (none, Virt/Vmx/Report.antt:129), the report
+-- of LMSW (none, Virt/Vmx/ControlReg.antt:147-155), the report of RDMSRLIST and WRMSRLIST
+-- (Virt/Vmx/Msr.antt:168-175), the exit in place of an instruction (Virt/Vmx/Report.antt:226-232),
+-- and the exits of Virt/Vmx/Event.antt at lines 197-205, 233-237, 284-288, 326-332, 342-346,
+-- 396-401 and 439-443. Every other report or exit is one of these with fields other than
+-- `details` changed.
+--
+-- `Yields P m`: every value that `m` returns, in every environment, from every registers and
+-- whatever the answers to its requests, satisfies `P`. Shut, so that the program is matched as
+-- it stands.
+unfoldable pub PYields : {α : Type 0} → (α → Type 0) → Prog α → Type 0
+PYields P (Prog.ret a) = P a
+PYields P (Prog.exit x) = Unit {0}
+PYields P (Prog.ask q k) = (a : Req-Ans q) → PYields P (k a)
+
+py_bind : {α β : Type 0} (P : α → Type 0) (Q : β → Type 0) (t : Prog α) (f : α → Prog β)
+    → PYields P t → ((a : α) → P a → PYields Q (f a)) → PYields Q (Prog.bind t f)
+unfolding PYields Prog.bind
+py_bind P Q (Prog.ret a) f h k = k a h
+py_bind P Q (Prog.exit x) f h k = tt
+py_bind P Q (Prog.ask q c) f h k = λ a. py_bind P Q (c a) f (h a) k
+
+py_all : {α : Type 0} (t : Prog α) → PYields (λ _. Unit {0}) t
+unfolding PYields
+py_all (Prog.ret a) = tt
+py_all (Prog.exit x) = tt
+py_all (Prog.ask q c) = λ a. py_all (c a)
+
+unfoldable pub Yields : {α : Type 0} → (α → Type 0) → Sem α → Type 0
+Yields P m = (c : Env) (r : Regs) → PYields (λ x. P x.0) (m c r)
+
+y_bind : {α β : Type 0} (P : α → Type 0) (Q : β → Type 0) (m : Sem α) (f : α → Sem β)
+    → Yields P m → ((a : α) → P a → Yields Q (f a)) → Yields Q (Sem.◌>>=◌ m f)
+unfolding Yields Sem.◌>>=◌
+y_bind P Q m f h k c r =
+    py_bind (λ x. P x.0) (λ y. Q y.0) (m c r) (λ x. f x.0 c x.1) (h c r) (λ x px. k x.0 px c x.1)
+
+y_pure : {α : Type 0} (P : α → Type 0) (a : α) → P a → Yields P (Sem.pure a)
+unfolding Yields Sem.pure PYields
+y_pure P a h c r = h
+
+y_any : {α : Type 0} (m : Sem α) → Yields (λ _. Unit {0}) m
+unfolding Yields
+y_any m c r = py_all (m c r)
+
+y_if : {α : Type 0} (P : α → Type 0) (b : Bool) (m n : Sem α) → Yields P m → Yields P n
+    → Yields P (if b then m else n)
+y_if P true m n h k = h
+y_if P false m n h k = k
+
+-- The fields that the details write.
+dk_rip : key_ok Vmcs.guestRip ≡ true
+unfolding key_ok Vmcs.guestRip
+dk_rip = refl
+
+dk_rflags : key_ok Vmcs.guestRflags ≡ true
+unfolding key_ok Vmcs.guestRflags
+dk_rflags = refl
+
+dk_physical : key_ok Vmcs.guestPhysical ≡ true
+unfolding key_ok Vmcs.guestPhysical
+dk_physical = refl
+
+dk_info : key_ok Vmcs.instructionInfo ≡ true
+unfolding key_ok Vmcs.instructionInfo
+dk_info = refl
+
+dk_extended : key_ok Vmcs.extendedInfo ≡ true
+unfolding key_ok Vmcs.extendedInfo
+dk_extended = refl
+
+dk_length : key_ok Vmcs.instructionLength ≡ true
+unfolding key_ok Vmcs.instructionLength
+dk_length = refl
+
+dk_msr : key_ok Vmcs.msrData ≡ true
+unfolding key_ok Vmcs.msrData
+dk_msr = refl
+
+-- The details of the exits with none, and of a plain report.
+plain_keys : (code : ℕ) → keys_fine (VmxExit.plain code).details ≡ true
+unfolding VmxExit.plain
+plain_keys code = keys_nil
+
+qualified_keys : (code : ℕ) (info : Bits 64) → keys_fine (VmxExit.qualified code info).details ≡ true
+unfolding VmxExit.qualified VmxExit.plain
+qualified_keys code info = keys_nil
+
+value_keys : (v : Bits 64) → keys_fine (ExitReport-value v).details ≡ true
+unfolding ExitReport-value
+value_keys v = keys_nil
+
+-- The details written as lists in Virt/Vmx/Event.antt: the guest-physical address (EPT
+-- violations and misconfigurations, lines 287 and 345), RFLAGS (a time-out, line 331), RIP and
+-- RFLAGS (a task switch, line 400), RIP (a triple fault, line 442).
+physical_keys : (p : Bits 64) → keys_fine ((Vmcs.guestPhysical, p) ∷ []) ≡ true
+physical_keys p = keys_cons _ _ dk_physical keys_nil
+
+rflags_keys : (b : Bits 64) → keys_fine ((Vmcs.guestRflags, b) ∷ []) ≡ true
+rflags_keys b = keys_cons _ _ dk_rflags keys_nil
+
+rip_keys : (a : Bits 64) → keys_fine ((Vmcs.guestRip, a) ∷ []) ≡ true
+rip_keys a = keys_cons _ _ dk_rip keys_nil
+
+rip_rflags_keys : (a b : Bits 64) → keys_fine ((Vmcs.guestRip, a) ∷ (Vmcs.guestRflags, b) ∷ []) ≡ true
+rip_rflags_keys a b = keys_cons _ _ dk_rip (keys_cons _ _ dk_rflags keys_nil)
+
+-- RIP and RFLAGS as an event pushed them (Virt/Vmx/Event.antt:167-176), the details of an
+-- exception's exit (line 202).
+pub asPushed_keys : (e : Interrupt) → Yields (λ l. keys_fine l ≡ true) (VmxGuest-asPushed e)
+unfolding VmxGuest-asPushed
+asPushed_keys e =
+    y_bind _ _ _ _ (y_any _) (λ r u1. y_bind _ _ _ _ (y_any _) (λ frame u2.
+      y_bind _ _ _ _ (y_any _) (λ lost u3. y_pure _ _ (rip_rflags_keys _ _))))
+
+-- A filter on RFLAGS keeps only RFLAGS.
+rflags_only : (l : VmcsFields) → keys_fine (List.filter (λ x. x.0 == Vmcs.guestRflags) l) ≡ true
+unfolding keys_fine
+rflags_only [] = refl
+rflags_only (p ∷ rest) =
+    let others = rflags_only rest in
+    by_bool (p.0 == Vmcs.guestRflags)
+      (λ yes.
+        let first : key_ok p.0 ≡ true =
+          subst (λ k. key_ok k ≡ true)
+            (sym ((eqb-eq-true_iff p.0 Vmcs.guestRflags).0 (sym (beq_eq_eqb _ _) ∙ yes))) dk_rflags in
+        rw (yes, first, others) refl)
+      (λ no. rw (no, others) refl)
+
+-- RFLAGS as the event that was being delivered pushed it (Virt/Vmx/Event.antt:179-182), added
+-- to the details of an exit for an access (line 237).
+flagsAsPushed_keys : (during : Virt-ExitContext)
+    → Yields (λ l. keys_fine l ≡ true) (VmxGuest-flagsAsPushed during)
+unfolding VmxGuest-flagsAsPushed
+flagsAsPushed_keys during =
+    y_bind _ _ _ _ (y_any _) (λ pushed u. y_pure _ _ (rflags_only (List.flatten pushed)))
+
+-- The exit for an access: the details of the exit it is given, then those of the event.
+access_keys : (x : VmxExit) (pushed : VmcsFields) → keys_fine x.details ≡ true
+    → keys_fine pushed ≡ true → keys_fine (record x { details = x.details ++ pushed }).details ≡ true
+access_keys x pushed hx hp = keys_fine_append x.details pushed hx hp
+
+-- The exit for a time-out (Virt/Vmx/Event.antt:326-332).
+pub timeout_keys : (g : VmxGuest) (during : Virt-ExitContext)
+    → Yields (λ x. keys_fine x.details ≡ true) (VmxGuest-timeoutExit g during)
+unfolding VmxGuest-timeoutExit
+timeout_keys g during =
+    y_bind _ _ _ _ (y_any _) (λ a1 u1. y_bind _ _ _ _ (y_any _) (λ a2 u2.
+      y_bind _ _ _ _ (y_any _) (λ a3 u3. y_bind _ _ _ _ (y_any _) (λ a4 u4.
+        y_bind _ _ _ _ (y_any _) (λ a5 u5. y_pure _ _ (rflags_keys _))))))
+
+-- The information about the operands of an instruction (Virt/Vmx/Report.antt:109-119): the
+-- instruction information (0x440e) and the extended one (0x2406), both read-only data.
+pub operand_keys : (xs : OperandInfo) → Yields (λ l. keys_fine l ≡ true) (OperandInfo-fields xs)
+unfolding OperandInfo-fields
+operand_keys xs =
+    y_bind _ _ _ _ (y_any _) (λ a u1.
+      y_if _ (List.isEmpty xs) _ _ (y_pure _ [] keys_nil)
+        (y_bind _ _ _ _ (y_any _) (λ cp u2.
+          y_if _ (VmxSupport.hasField cp.vmx Vmcs.extendedInfo) _ _
+            (y_bind _ _ _ _ (y_any _) (λ b u3.
+              y_pure _ _ (keys_cons _ _ dk_info (keys_cons _ _ dk_extended keys_nil))))
+            (y_pure _ _ (keys_cons _ _ dk_info keys_nil)))))
+
+-- The report of RDMSRLIST and WRMSRLIST (Virt/Vmx/Msr.antt:168-175): the instruction length
+-- before the details it is given, which are none or the MSR's data (lines 179, 188 and 195).
+pub list_keys : (index : Bits 32) (details : VmcsFields) → keys_fine details ≡ true
+    → Yields (λ x. keys_fine x.details ≡ true) (VmxGuest-listReport index details)
+unfolding VmxGuest-listReport
+list_keys index details h = y_bind _ _ _ _ (y_any _) (λ a u. y_pure _ _ (keys_cons _ _ dk_length h))
+
+msr_keys : (v : Bits 64) → keys_fine ((Vmcs.msrData, v) ∷ []) ≡ true
+msr_keys v = keys_cons _ _ dk_msr keys_nil
+
+-- The report of LMSW (Virt/Vmx/ControlReg.antt:147-155): no details.
+lmsw_keys : (v : Bits 16) (rm : RegMem Size.b16)
+    → Yields (λ x. keys_fine x.details ≡ true) (VmxGuest-lmswReport v rm)
+unfolding VmxGuest-lmswReport ExitReport-value
+lmsw_keys v (RegMem.reg a) = y_pure _ _ keys_nil
+lmsw_keys v (RegMem.mem a) = y_bind _ _ _ _ (y_any _) (λ la u. y_pure _ _ keys_nil)
+
+-- ---- 12. The exits that the guest hands the hypervisor
+--
+-- The exit in place of an instruction (Virt/Vmx/Report.antt:226-232) is handed to the
+-- hypervisor as a request (`Virt-vmExit`, Virt/Common.antt:118-119), which
+-- `VmxGuest-onRequest` (Virt/Vmx/Event.antt:407) turns into `VmxGuest-exit`. `Sends t`: each
+-- exit of a VMX guest that `t` hands the hypervisor has details that `keys_fine` accepts.
+unfoldable pub ExitOf : VmExit → Type 0
+ExitOf (VmExit.vmx x) = keys_fine x.details ≡ true
+ExitOf (VmExit.svm x) = Unit {0}
+
+unfoldable pub NoticeOf : GuestNotice → Type 0
+NoticeOf (GuestNotice.exit e) = ExitOf e
+NoticeOf _ = Unit {0}
+
+unfoldable pub VirtOf : VirtReq → Type 0
+VirtOf (VirtReq.notify n) = NoticeOf n
+VirtOf _ = Unit {0}
+
+unfoldable pub ExitReq : Req → Type 0
+ExitReq (Req.virt v) = VirtOf v
+ExitReq _ = Unit {0}
+
+unfoldable pub Sends : {α : Type 0} → Prog α → Type 0
+Sends (Prog.ret a) = Unit {0}
+Sends (Prog.exit x) = Unit {0}
+Sends (Prog.ask q k) = ExitReq q × ((a : Req-Ans q) → Sends (k a))
+
+sends_bind : {α β : Type 0} (P : α → Type 0) (t : Prog α) (f : α → Prog β) → Sends t → PYields P t
+    → ((a : α) → P a → Sends (f a)) → Sends (Prog.bind t f)
+unfolding Sends PYields Prog.bind
+sends_bind P (Prog.ret a) f h y k = k a y
+sends_bind P (Prog.exit x) f h y k = tt
+sends_bind P (Prog.ask q c) f h y k = (h.0, λ a. sends_bind P (c a) f (h.1 a) (y a) k)
+
+unfoldable pub SSends : {α : Type 0} → Sem α → Type 0
+SSends m = (c : Env) (r : Regs) → Sends (m c r)
+
+ss_bind : {α β : Type 0} (P : α → Type 0) (m : Sem α) (f : α → Sem β) → SSends m → Yields P m
+    → ((a : α) → P a → SSends (f a)) → SSends (Sem.◌>>=◌ m f)
+unfolding SSends Yields Sem.◌>>=◌
+ss_bind P m f h y k c r =
+    sends_bind (λ x. P x.0) (m c r) (λ x. f x.0 c x.1) (h c r) (y c r) (λ x px. k x.0 px c x.1)
+
+ss_then : {α β : Type 0} (m : Sem α) (f : α → Sem β) → SSends m → ((a : α) → SSends (f a))
+    → SSends (Sem.◌>>=◌ m f)
+ss_then m f h k = ss_bind (λ _. Unit {0}) m f h (y_any m) (λ a u. k a)
+
+ss_pure : {α : Type 0} (a : α) → SSends (Sem.pure a)
+unfolding SSends Sem.pure Sends
+ss_pure a c r = tt
+
+ss_regs : SSends Sem.regs
+unfolding SSends Sem.regs Sends
+ss_regs c r = tt
+
+ss_cpu : SSends Sem.cpu
+unfolding SSends Sem.cpu Sends
+ss_cpu c r = tt
+
+ss_if : {α : Type 0} (b : Bool) (m n : Sem α) → SSends m → SSends n → SSends (if b then m else n)
+ss_if true m n h k = h
+ss_if false m n h k = k
+
+ss_stuck : {α : Type 0} (u : Unmodelled) → SSends (Sem.stuck {α = α} u)
+unfolding SSends Sem.stuck Sem.lift Prog.bind Sends
+ss_stuck u c r = tt
+
+ss_ask : (q : Req) → ExitReq q → SSends (Sem.ask q)
+unfolding SSends Sem.ask Sem.lift Prog.request Prog.bind Sends
+ss_ask q h c r = (h, λ a. tt)
+
+ss_anyUpTo : (bound : ℕ) → SSends (Sem.lift (Prog.anyUpTo bound))
+unfolding SSends Sem.lift Prog.anyUpTo Prog.request Prog.bind Sends ExitReq
+ss_anyUpTo bound c r = by_bool (bound == 0) (λ z. rw z tt) (λ nz. rw nz (tt, λ a. tt))
+
+ss_anyBits : (n : ℕ) → SSends (anyBits n)
+unfolding anyBits
+ss_anyBits n = ss_then _ _ (ss_anyUpTo (2 ^ n - 1)) (λ k. ss_pure _)
+
+ss_anyWithin : (bits : Bits 64) → SSends (anyWithin bits)
+unfolding anyWithin
+ss_anyWithin bits = ss_then _ _ (ss_anyBits 64) (λ b. ss_pure _)
+
+-- The information about the operands hands the hypervisor no exit.
+operand_sends : (xs : OperandInfo) → SSends (OperandInfo-fields xs)
+unfolding OperandInfo-fields
+operand_sends xs =
+    ss_then _ _ (ss_anyWithin _) (λ a.
+      ss_if (List.isEmpty xs) _ _ (ss_pure _)
+        (ss_then _ _ ss_cpu (λ cp.
+          ss_if (VmxSupport.hasField cp.vmx Vmcs.extendedInfo) _ _
+            (ss_then _ _ (ss_anyBits 64) (λ b. ss_pure _))
+            (ss_pure _))))
+
+-- Handing the hypervisor an exit whose details `keys_fine` accepts.
+ss_vmExit : {α : Type 0} (x : VmxExit) → keys_fine x.details ≡ true
+    → SSends (Virt-vmExit {α = α} (VmExit.vmx x))
+unfolding Virt-vmExit ExitReq VirtOf NoticeOf ExitOf
+ss_vmExit x h =
+    ss_then _ _ (ss_ask (Req.virt (VirtReq.notify (GuestNotice.exit (VmExit.vmx x)))) h)
+      (λ u. ss_stuck _)
+
+-- THEOREM (the exit in place of an instruction, Virt/Vmx/Report.antt:226-232). For every report
+-- whose details `keys_fine` accepts (section 11: every report that the model builds), the exit
+-- that `VmxGuest-exitWith` hands the hypervisor has details that `keys_fine` accepts: the
+-- information about the operands, then the report's details.
+pub exitWith_sends : {α : Type 0} (code : ℕ) (x : ExitReport) → keys_fine x.details ≡ true
+    → SSends (VmxGuest-exitWith {α = α} code x)
+unfolding VmxGuest-exitWith
+exitWith_sends code x h =
+    ss_then _ _ ss_regs (λ a.
+      ss_bind _ _ _ (operand_sends x.info) (operand_keys x.info)
+        (λ fs hf. ss_vmExit _ (keys_fine_append fs x.details hf h)))
+
+-- THEOREM (the hypervisor's side of that request, Virt/Vmx/Event.antt:407). An exit handed to
+-- the hypervisor with details that `keys_fine` accepts ends as `exit_rv` says.
+pub onRequest_rv : {α : Type 0} (g : VmxGuest) (x : VmxExit) (during : Virt-ExitContext) (c : Env)
+    (r : Regs) (m : Machine) (cfg : Config) (l : Layout) (f : Launch) → Reflects g.vmcs m
+    → Kept m (launch_fields cfg l f) → bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value
+    → Describes c.cpu m → keys_fine x.details ≡ true
+    → SLeaves (ExitOK g) (λ _ _. ⊥)
+        (VmxGuest-onRequest g during (Req.virt (VirtReq.notify (GuestNotice.exit (VmExit.vmx x))))) c r
+unfolding VmxGuest-onRequest
+onRequest_rv g x during c r m cfg l f rg k e d hd = exit_rv g x during c r m cfg l f rg k e d hd
+
+-- ---- 13. The exits for an arrival at the processor
+--
+-- X86/Virt/Supervise.antt:170 hands the hypervisor the exit that `VmxGuest-exitOnArrival`
+-- (X86/Virt/Vmx/Signal.antt:80-111) returns. Every exit it returns has details that `keys_fine`
+-- accepts: INIT, SIPI, NMI and interrupts exit with none, and the other arrivals are stuck or
+-- resume the guest.
+y_exit : {α : Type 0} (P : α → Type 0) (e : Exit) → Yields P (Sem.lift (Prog.exit e))
+unfolding Yields Sem.lift Prog.bind PYields
+y_exit P e c r = tt
+
+y_stuck : {α : Type 0} (P : α → Type 0) (u : Unmodelled) → Yields P (Sem.stuck {α = α} u)
+unfolding Sem.stuck
+y_stuck P u = y_exit P (Exit.stuck u)
+
+y_resume : {α : Type 0} (P : α → Type 0) (a : ActivityState) → Yields P (Virt-resume {α = α} a)
+unfolding Virt-resume
+y_resume P a = y_bind _ _ _ _ (y_any _) (λ u v. y_exit P _)
+
+pub arrival_keys : (g : VmxGuest) (began : ActivityState) (a : Arrival)
+    → Yields (λ x. keys_fine x.details ≡ true) (VmxGuest-exitOnArrival g began a)
+unfolding VmxGuest-exitOnArrival VmxExit.plain VmxExit.qualified VmxGuest-processPosted keys_fine
+arrival_keys g began Arrival.init = y_bind _ _ _ _ (y_any _) (λ u v. y_pure _ _ refl)
+arrival_keys g began Arrival.sipi =
+    y_bind _ _ _ _ (y_any _) (λ a1 u1. y_bind _ _ _ _ (y_any _) (λ a2 u2.
+      y_bind _ _ _ _ (y_any _) (λ a3 u3. y_bind _ _ _ _ (y_any _) (λ a4 u4. y_pure _ _ refl))))
+arrival_keys g began Arrival.nmi =
+    y_bind _ _ _ _ (y_any _) (λ a1 u1. y_bind _ _ _ _ (y_any _) (λ a2 u2.
+      y_bind _ _ _ _ (y_any _) (λ a3 u3. y_bind _ _ _ _ (y_any _) (λ a4 u4. y_pure _ _ refl))))
+arrival_keys g began Arrival.user = y_stuck _ _
+arrival_keys g began Arrival.virtualNmi = y_stuck _ _
+arrival_keys g began Arrival.owed = y_stuck _ _
+arrival_keys g began Arrival.preemption = y_stuck _ _
+arrival_keys g began Arrival.doorbell =
+    y_bind _ _ _ _ (y_any _) (λ a0 u0. y_bind _ _ _ _ (y_any _) (λ a1 u1.
+      y_bind _ _ _ _ (y_any _) (λ a2 u2. y_bind _ _ _ _ (y_any _) (λ a3 u3. y_resume _ began))))
+arrival_keys g began Arrival.interrupt = y_bind _ _ _ _ (y_any _) (λ e u. y_pure _ _ refl)

@@ -1,0 +1,30 @@
+-- What the writes after INIT and a SIPI, as `exit_sipi` makes them, leave in the VMCS.
+from Prim.Native.Nat use ℕ
+from Rv.Exits use Served, event_ok, start_fields
+from Rv.Fields use entry_controls, entry_value_32, write_all
+from Rv.Launch use Written
+from Rv.Machine use Machine, VmcsOnly, entry_event
+from Rv.Writes use write_all-stable, written-write_all
+from std.Bool use true
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- With no event in the VMCS, there is none to deliver that is not ratvisor's.
+pub event_ok-none : (m : Machine) → m.vmcs entry_event ≡ 0 → event_ok m ≡ true
+unfolding native.Bits.test_bit
+event_ok-none m none = rw none refl
+
+-- The list names no stable field, and its fields differ: so the stable fields are as they were,
+-- the event is none (the 48th pair), and the entry controls are those that ratvisor first wrote
+-- with bit 9 off (the 47th).
+pub start-served : (old new : Machine) (cr0 cr4 vector : ℕ)
+    → VmcsOnly old new → new ≡ write_all old (start_fields cr0 cr4 vector) → Served old new
+start-served old new cr0 cr4 vector only state =
+    let written : Written new (start_fields cr0 cr4 vector) =
+        subst⁻¹ (λ m. Written m (start_fields cr0 cr4 vector)) state
+          (written-write_all old (start_fields cr0 cr4 vector) refl) in
+    let controls : new.vmcs entry_controls ≡ entry_value_32 = written 46 entry_controls entry_value_32 refl in
+    (only,
+     λ field steady.
+       ap (λ (m : Machine). m.vmcs field) state ∙ write_all-stable old (start_fields cr0 cr4 vector) field refl steady,
+     event_ok-none new (written 47 entry_event 0 refl),
+     λ _. rw controls refl)

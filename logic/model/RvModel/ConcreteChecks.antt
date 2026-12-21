@@ -1,0 +1,122 @@
+-- The pure rule lists of the model's VM-entry checks, evaluated on the concrete VMCS `vmcs0` (what
+-- ratvisor writes on the test machine) and the concrete processor `processor0` (its observed
+-- CPUID and capability MSRs). Each lemma is one list, proved by evaluation (`refl`).
+--
+-- These are the Boolean rules that `Vmcs-entryError` (CheckHost.antt:71) and
+-- `VmxGuest-guestFailure` (CheckGuest.antt:315) run; `ConcreteSem` runs those two themselves.
+-- Together they say: with the real capabilities, the VMCS that ratvisor builds breaks none of the
+-- rules that the model checks of the controls, of the host's state and of the guest's state.
+from RvModel.ConcreteModel use processor0, vmcs0
+use X86.Init.{Bool, refl, true, ◌++◌, ◌≡◌}
+use X86.State.Debug.{DebugCtl}
+use X86.State.Regs.{Regs}
+use X86.State.VmxControl
+use X86.Virt.Vmx.Check.{EntryRules-hold, Vmcs-usesOnly}
+use X86.Virt.Vmx.CheckControls.{
+  Vmcs-controlRules, Vmcs-injectionRules, Vmcs-msrListRules, Vmcs-settingsAllowed,
+}
+use X86.Virt.Vmx.CheckGuest.{
+  Vmcs-eferRules, Vmcs-eventRules, Vmcs-registerRules, Vmcs-segmentRules,
+}
+use X86.Virt.Vmx.CheckHost.{Vmcs-hostRules, Vmcs-sizesAgree}
+
+-- ## Which controls are used
+
+-- Every control that the capabilities let differ from its default, and that differs, is one that
+-- the model has named and modelled: CR3-load and -store exiting off, MSR bitmaps, the secondary
+-- controls (EPT, RDTSCP, unrestricted guest, INVPCID, XSAVES, user wait and pause), a 64-bit host,
+-- PAT and EFER saved and loaded, a 64-bit guest. So the entry is never stuck on an unmodelled
+-- control (`Entry.antt:304`, `CheckGuest.antt:342`).
+pub usesOnly0 : Vmcs-usesOnly vmcs0 processor0 VmxControl.modelled ≡ true
+unfolding RvModel.ConcreteModel.all
+usesOnly0 = refl
+
+-- The same against the larger list that `Vmcs-entryError` asks for first (`CheckHost.antt:75`).
+pub usesOnlyChecked0 :
+    Vmcs-usesOnly vmcs0 processor0 (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+unfolding RvModel.ConcreteModel.all
+usesOnlyChecked0 = refl
+
+-- ## Controls (VMfail 7 if one fails)
+
+-- Each field of controls has the bits that its capability MSR requires and only bits that it
+-- allows: pin 16H against 48DH, primary 940061F2H against 48EH, exit 3F6FFFH against 48FH, entry
+-- D3FFH against 490H, secondary 410108AH against 48BH.
+pub settingsAllowed0 : Vmcs-settingsAllowed vmcs0 processor0 ≡ true
+unfolding RvModel.ConcreteModel.all
+settingsAllowed0 = refl
+
+-- The rules on the controls: settings allowed; no more CR3 targets than the processor has (0 of
+-- 0); the MSR bitmap page-aligned and below 2^39; no SMM controls; the EPT pointer one that the
+-- processor accepts (write-back, four levels, aligned, below 2^39); an unrestricted guest only
+-- with EPT.
+pub controlRules0 : EntryRules-hold (Vmcs-controlRules vmcs0 processor0) ≡ true
+unfolding RvModel.ConcreteModel.all
+controlRules0 = refl
+
+-- No MSR-load or -store list (all counts 0).
+pub msrListRules0 : EntryRules-hold (Vmcs-msrListRules vmcs0 processor0) ≡ true
+unfolding RvModel.ConcreteModel.all
+msrListRules0 = refl
+
+-- No event to inject (the field is 0), so no rule on injection applies.
+pub injectionRules0 : EntryRules-hold (Vmcs-injectionRules vmcs0 processor0) ≡ true
+unfolding RvModel.ConcreteModel.all
+injectionRules0 = refl
+
+-- The three as the first check of `Vmcs-entryError` makes them, in one.
+pub allControls0 :
+    EntryRules-hold
+      (Vmcs-controlRules vmcs0 processor0
+        ++ Vmcs-msrListRules vmcs0 processor0
+        ++ Vmcs-injectionRules vmcs0 processor0)
+    ≡ true
+unfolding RvModel.ConcreteModel.all
+allControls0 = refl
+
+-- ## Host state (VMfail 8 if one fails)
+
+-- The "host address-space size" control agrees with a host in long mode, whatever else the
+-- processor's registers hold. (ratvisor's host always runs in long mode.)
+pub sizesAgree0 : (r : Regs) → Vmcs-sizesAgree vmcs0 (record r { efer.lma = true }) ≡ true
+unfolding RvModel.ConcreteModel.all
+sizesAgree0 r = refl
+
+-- The host's CR0 (80010033H) and CR4 (42668H) within the fixed bits, its CR3 (10003000H) below
+-- 2^39; its bases canonical; its selectors with RPL and TI 0, CS and TR not null; host EFER
+-- (D00H) with LMA = LME = 1 for a 64-bit host; CR4.PAE and a canonical host RIP. This holds for
+-- every value of the processor's registers: the rules read them only through the CR4 that they
+-- replace.
+pub hostRules0 : (r : Regs) → EntryRules-hold (Vmcs-hostRules vmcs0 processor0 r) ≡ true
+unfolding RvModel.ConcreteModel.all
+hostRules0 r = refl
+
+-- ## Guest state (an entry that fails exits with reason 33 and bit 31)
+
+-- The guest's CR0 (80010033H) and CR4 (2668H) within the fixed bits (PE and PG need not be, for
+-- an unrestricted guest, but they are), its CR3 below 2^39; the SYSENTER MSRs and the bases of the
+-- descriptor tables canonical and their limits 16 bits wide; RIP 4011D2H canonical for 64-bit
+-- code; RFLAGS 246H with bit 1 set and no reserved bit; paging with protection, and PAE for a
+-- 64-bit guest.
+pub registerRules0 : EntryRules-hold (Vmcs-registerRules vmcs0 processor0) ≡ true
+unfolding RvModel.ConcreteModel.all
+registerRules0 = refl
+
+-- The guest's EFER (D00H) has LMA = LME = 1, as a 64-bit guest with paging must.
+pub eferRules0 : EntryRules-hold (Vmcs-eferRules vmcs0) ≡ true
+unfolding RvModel.ConcreteModel.all
+eferRules0 = refl
+
+-- The guest's segments: TR a busy 64-bit TSS (rights 8BH), usable, in the GDT, with a limit that
+-- fits; LDTR unusable; CS 64-bit code at privilege 0 (A09BH), SS and the data segments flat
+-- read/write data (C093H) at privilege 0, all present and well formed.
+pub segmentRules0 : EntryRules-hold (Vmcs-segmentRules vmcs0 processor0) ≡ true
+unfolding RvModel.ConcreteModel.all
+segmentRules0 = refl
+
+-- Activity state active, no blocking of interrupts, no pending debug exception: the rules hold
+-- for every DEBUGCTL of the host and either answer about hidden enclaves and transactions.
+pub eventRules0 : (host : DebugCtl) (hidden : Bool)
+    → EntryRules-hold (Vmcs-eventRules vmcs0 processor0 host hidden) ≡ true
+unfolding RvModel.ConcreteModel.all
+eventRules0 host hidden = refl

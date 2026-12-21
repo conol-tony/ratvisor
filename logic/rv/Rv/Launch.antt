@@ -1,0 +1,250 @@
+-- What holds when ratvisor first enters the guest. Every clause is something that the hypervisor
+-- has checked at run time or has done itself, so the first entry is never tried on a machine or
+-- from a firmware state that it does not fit. For such a state, `RvModel.FirstEntryHost` and
+-- `RvModel.FirstEntryGuest` prove that the x86 model's checks of a VM entry find no failure, and
+-- `RvModel.EptLaunch` what the guest's EPT maps, under the bridge's hypotheses (`RvModel.Bridge`,
+-- `RvModel.Serve`).
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use entry_value, entry_value_32, exit_value, launch_fields, pin_value, primary_value,
+    secondary_liked, secondary_needed
+from Rv.Machine use Machine, Within, msr_cr0_fixed0, msr_cr0_fixed1, msr_cr4_fixed0, msr_cr4_fixed1,
+    msr_debugctl, msr_efer, msr_ept, msr_feature_control, msr_fs_base, msr_gs_base, msr_misc_enable,
+    msr_pat, msr_secondary, msr_sysenter_cs, msr_sysenter_eip, msr_sysenter_esp, msr_true_entry,
+    msr_true_exit, msr_true_pin, msr_true_primary, msr_vmx_basic, ready
+from Rv.Tables use Tables, first_megabytes, page_count
+from native.Bits use test_bit
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The processor takes `value` for a field of controls with this capability: the low half of the
+-- capability has the bits that must be on, and the high half those that may be.
+abbrev pub Admits : ℕ → ℕ → Type 0
+Admits capability value = Within (capability % 2 ^ 32) value × Within value (capability / 2 ^ 32)
+
+-- A memory type that a PAT entry may name: 0, 1, 4, 5, 6 or 7.
+abbrev pub memory_type_ok : ℕ → Bool
+memory_type_ok type = ltb type 8 && not (eqb type 2) && not (eqb type 3)
+
+-- A value that IA32_PAT may hold: each of its eight bytes names a memory type.
+abbrev pub pat_ok : ℕ → Bool
+pat_ok pat =
+    memory_type_ok (pat % 256) && memory_type_ok (pat / 2 ^ 8 % 256)
+      && memory_type_ok (pat / 2 ^ 16 % 256) && memory_type_ok (pat / 2 ^ 24 % 256)
+      && memory_type_ok (pat / 2 ^ 32 % 256) && memory_type_ok (pat / 2 ^ 40 % 256)
+      && memory_type_ok (pat / 2 ^ 48 % 256) && memory_type_ok (pat / 2 ^ 56 % 256)
+
+-- VMX is there, and the firmware has left it on for good. The capabilities that say which
+-- default controls may be off are there.
+abbrev pub VmxThere : Machine → Type 0
+VmxThere m =
+    (test_bit (m.cpuid 1 0 2) 5 ≡ true)
+      × (test_bit (m.msr msr_feature_control) 0 ≡ true)
+      × (test_bit (m.msr msr_feature_control) 2 ≡ true)
+      × (test_bit (m.msr msr_vmx_basic) 55 ≡ true)
+
+-- The processor takes the controls that are the same on every processor, and the entry controls
+-- also as an exit leaves them when the guest has left long mode.
+abbrev pub FixedControlsFit : Machine → Type 0
+FixedControlsFit m =
+    Admits (m.msr msr_true_pin) pin_value
+      × Admits (m.msr msr_true_primary) primary_value
+      × Admits (m.msr msr_true_exit) exit_value
+      × Admits (m.msr msr_true_entry) entry_value
+      × Admits (m.msr msr_true_entry) entry_value_32
+
+-- The processor takes the secondary controls, which have what ratvisor needs, and of what it
+-- likes no more than the processor has. EPT has a walk of four tables, write-back memory for
+-- them, and pages of 2 MiB and of 1 GiB. The processor has INVEPT for every context, which the
+-- assembly layer runs before the first entry, so that no translation from before is left. The
+-- regions get the revision that the processor asks for.
+abbrev pub ChosenControlsFit : Machine → Config → Type 0
+ChosenControlsFit m c =
+    (c.revision ≡ m.msr msr_vmx_basic % 2 ^ 31)
+      × Admits (m.msr msr_secondary) c.secondary
+      × Within secondary_needed c.secondary
+      × Within c.secondary (secondary_needed + secondary_liked)
+      × (test_bit (m.msr msr_ept) 6 ≡ true)
+      × (test_bit (m.msr msr_ept) 14 ≡ true)
+      × (test_bit (m.msr msr_ept) 16 ≡ true)
+      × (test_bit (m.msr msr_ept) 17 ≡ true)
+      × (c.secondary < 2 ^ 32)
+      × (test_bit (m.msr msr_ept) 20 ≡ true)
+      × (test_bit (m.msr msr_ept) 26 ≡ true)
+
+-- The bits that the host's CR4 may have: none of the features whose state the guest would
+-- control while the host runs, or that the host's tables do not have. That leaves out five-level
+-- paging (12), CET (23), protection keys for supervisor pages (24), user interrupts (25), and
+-- every bit from 26 up, FRED among them.
+abbrev pub host_cr4_allowed : ℕ
+host_cr4_allowed = 0x7f6fff
+
+-- The host's CR0 and CR4 have the bits that VMX operation needs and none that it forbids. The
+-- host is in long mode, so with PAE, and CET needs write protection. It keeps EFER and PAT as
+-- they are, and the guest starts with them. CR4 has no bit that the host does not allow, and
+-- EFER does not allow SYSCALL, so that a SYSCALL in the host faults rather than going where the
+-- guest's IA32_LSTAR says. Where EFER turns no-execute on, IA32_MISC_ENABLE has not turned it off
+-- (bit 34), so that an entry or an exit may load that EFER.
+abbrev pub HostFits : Machine → Config → Type 0
+HostFits m c =
+    Within (m.msr msr_cr0_fixed0) c.host_cr0
+      × Within c.host_cr0 (m.msr msr_cr0_fixed1)
+      × Within (m.msr msr_cr4_fixed0) c.host_cr4
+      × Within c.host_cr4 (m.msr msr_cr4_fixed1)
+      × (test_bit c.host_cr4 5 ≡ true)
+      × (test_bit c.host_cr4 13 ≡ true)
+      × (test_bit c.host_cr4 23 ≡ true → test_bit c.host_cr0 16 ≡ true)
+      × (c.efer ≡ m.msr msr_efer)
+      × (test_bit c.efer 8 ≡ true)
+      × (test_bit c.efer 10 ≡ true)
+      × (c.pat ≡ m.msr msr_pat)
+      × (pat_ok c.pat ≡ true)
+      × Within c.host_cr4 host_cr4_allowed
+      × (test_bit c.efer 0 ≡ false)
+      × (test_bit c.efer 11 ≡ true → test_bit (m.msr msr_misc_enable) 34 ≡ false)
+
+-- How wide a physical address is, and a linear one: 57 bits where the processor has five-level
+-- paging. The parts of the extended state that the processor has, for XCR0.
+abbrev pub Sized : Machine → Config → Type 0
+Sized m c =
+    (c.physical_bits ≡ m.cpuid 0x80000008 0 0 % 256)
+      × (32 ≤ c.physical_bits)
+      × (c.physical_bits ≤ 52)
+      × (c.linear_bits ≡ cond (test_bit (m.cpuid 7 0 2) 16) 57 48)
+      × (c.xcr0_may ≡ m.cpuid 0xd 0 0 + m.cpuid 0xd 0 3 * 2 ^ 32)
+
+-- The processor has what ratvisor needs, and the controls and the host's state are ones that it
+-- takes.
+abbrev pub Chosen : Machine → Config → Type 0
+Chosen m c = VmxThere m × FixedControlsFit m × ChosenControlsFit m c × HostFits m c × Sized m c
+
+-- Before VMX is on: the host's CR0 and CR4 are to be what they are now, with the bits that VMX
+-- operation needs.
+abbrev pub Prepared : Machine → Config → Type 0
+Prepared m c =
+    (c.host_cr0 ≡ bit_or m.cr0 (m.msr msr_cr0_fixed0)) × (c.host_cr4 ≡ bit_or m.cr4 0x2000)
+
+-- The hypervisor lies on 2 MiB boundaries within one gigabyte, below 4 GiB, and its pages and
+-- tables are inside it: the host's three page tables, which follow each other from its PML4,
+-- its descriptor table of five entries of 8 bytes, its interrupt table of 256 gates of 16, and
+-- its task segment of 0x68 bytes.
+abbrev pub LayoutFits : Layout → Type 0
+LayoutFits l =
+    (l.base % 2 ^ 21 ≡ 0)
+      × (l.size % 2 ^ 21 ≡ 0)
+      × (2 ^ 21 ≤ l.size)
+      × (l.base + l.size ≤ 2 ^ 32)
+      × (first_megabytes l + l.size / 2 ^ 21 ≤ 512)
+      × (l.pages % 4096 ≡ 0)
+      × (l.base ≤ l.pages)
+      × (l.pages + 4096 * page_count ≤ l.base + l.size)
+      × (l.pml4 % 4096 ≡ 0)
+      × (l.base ≤ l.pml4)
+      × (l.pml4 < l.base + l.size)
+      × (l.base ≤ l.gdt)
+      × (l.gdt < l.base + l.size)
+      × (l.base ≤ l.idt)
+      × (l.idt < l.base + l.size)
+      × (l.base ≤ l.tss)
+      × (l.tss < l.base + l.size)
+      × (l.pml4 + 3 * 4096 ≤ l.base + l.size)
+      × (l.gdt + 0x28 ≤ l.base + l.size)
+      × (l.idt + 4096 ≤ l.base + l.size)
+      × (l.tss + 0x68 ≤ l.base + l.size)
+
+-- The guest starts with CR0 and CR4 as the firmware has them, and with the bits that VMX
+-- operation needs. It sees its own CR4.VMXE, which is off. It is in protected mode with paging
+-- and PAE, which long mode has, and its page tables are where the processor can reach.
+abbrev pub ControlRegistersFit : Machine → Config → Launch → Type 0
+ControlRegistersFit m c f =
+    (c.guest_cr0 ≡ bit_or f.cr0 (m.msr msr_cr0_fixed0))
+      × (c.guest_cr4 ≡ bit_or (bit_or f.cr4 (m.msr msr_cr4_fixed0)) 0x2000)
+      × Within c.guest_cr0 (m.msr msr_cr0_fixed1)
+      × Within c.guest_cr4 (m.msr msr_cr4_fixed1)
+      × (test_bit f.cr0 0 ≡ true)
+      × (test_bit f.cr0 31 ≡ true)
+      × (test_bit f.cr4 5 ≡ true)
+      × (test_bit f.cr4 13 ≡ false)
+      × (test_bit c.guest_cr4 23 ≡ true → test_bit c.guest_cr0 16 ≡ true)
+      × (f.cr3 < 2 ^ c.physical_bits)
+
+-- Where the guest starts, its flags, and its descriptor tables: at addresses in the lower half,
+-- with no reserved flag set and not in virtual-8086 mode.
+abbrev pub PlaceFits : Launch → Type 0
+PlaceFits f =
+    (f.rip < 2 ^ 47)
+      × (bit_and f.rflags (2 ^ 64 - 1 - 0x3f7fd5) ≡ 2)
+      × (test_bit f.rflags 17 ≡ false)
+      × (f.gdtr_base < 2 ^ 47)
+      × (f.gdtr_limit < 2 ^ 16)
+      × (f.idtr_base < 2 ^ 47)
+      × (f.idtr_limit < 2 ^ 16)
+
+-- The guest's segments. Code and stack are at privilege 0. The task register names a busy
+-- 64-bit task segment in the global table. There is no local descriptor table.
+abbrev pub SegmentsFit : Launch → Type 0
+SegmentsFit f =
+    (f.cs < 2 ^ 16)
+      × (f.cs % 4 ≡ 0)
+      × (f.ss < 2 ^ 16)
+      × (f.ss % 4 ≡ 0)
+      × (f.ds < 2 ^ 16)
+      × (f.es < 2 ^ 16)
+      × (f.fs < 2 ^ 16)
+      × (f.gs < 2 ^ 16)
+      × (f.tr < 2 ^ 16)
+      × (test_bit f.tr 2 ≡ false)
+      × (f.tr_base < 2 ^ 47)
+      × (f.tr_limit < 2 ^ 20)
+      × (f.tr_rights ≡ 0x8b)
+      × (f.ldtr < 2 ^ 16)
+      × (f.ldtr_base < 2 ^ 47)
+      × (f.ldtr_limit < 2 ^ 32)
+      × (f.ldtr_rights ≡ 0x10000)
+
+-- The MSRs and the debug register that the guest starts with are the firmware's, and are ones
+-- that an entry takes.
+abbrev pub RegistersFit : Machine → Config → Type 0
+RegistersFit m c =
+    (c.debugctl ≡ m.msr msr_debugctl)
+      × (c.debugctl ≡ 0)
+      × (c.sysenter_cs ≡ m.msr msr_sysenter_cs)
+      × (c.sysenter_cs < 2 ^ 32)
+      × (c.sysenter_esp ≡ m.msr msr_sysenter_esp)
+      × (c.sysenter_esp < 2 ^ 47)
+      × (c.sysenter_eip ≡ m.msr msr_sysenter_eip)
+      × (c.sysenter_eip < 2 ^ 47)
+      × (c.fs_base ≡ m.msr msr_fs_base)
+      × (c.fs_base < 2 ^ 47)
+      × (c.gs_base ≡ m.msr msr_gs_base)
+      × (c.gs_base < 2 ^ 47)
+      × (c.dr7 ≡ m.dr7)
+      × (c.dr7 < 2 ^ 32)
+
+-- The firmware's state is one that a guest can start in: 64-bit code at the highest privilege,
+-- with paging, at addresses in the lower half, and with no task or local descriptor table of
+-- an unusual kind.
+abbrev pub FirmwareFits : Machine → Config → Launch → Type 0
+FirmwareFits m c f = ControlRegistersFit m c f × PlaceFits f × SegmentsFit f × RegistersFit m c
+
+-- Each field of the list has its value in the current VMCS.
+abbrev pub Written : Machine → List (ℕ × ℕ) → Type 0
+Written m fields =
+    (i field value : ℕ) → get_elem? fields i ≡ some (field, value) → m.vmcs field ≡ value
+
+-- The state in which the guest may first be entered.
+abbrev pub Launchable : Machine → Config → Layout → Launch → Type 0
+Launchable m c l f =
+    (m.mode ≡ ready)
+      × (l.pages ≡ m.pages)
+      × (m.cr0 ≡ c.host_cr0)
+      × (m.cr4 ≡ c.host_cr4)
+      × Chosen m c
+      × LayoutFits l
+      × FirmwareFits m c f
+      × Tables m l c
+      × Written m (launch_fields c l f)

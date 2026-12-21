@@ -1,0 +1,106 @@
+-- Negative controls: the concrete VMCS `vmcs0` with one field changed to a wrong value. For each,
+-- the model's rule list that covers the field evaluates to false, and VMLAUNCH (walked as in
+-- `ConcreteLaunch`, same host, same answers) fails as the SDM says it must. They show that the
+-- positive results of `ConcreteChecks`, `ConcreteSem` and `ConcreteLaunch` are not vacuous: the
+-- same evaluation does tell a bad VMCS from a good one.
+--
+-- A fourth change is a positive control: without the unrestricted-guest control the entry still
+-- succeeds, as it must for this guest, whose CR0 has PE and PG set.
+from RvModel.ConcreteLaunch use End, expected0, launchWith, outcome, registers
+from RvModel.ConcreteModel use processor0, vmcs0
+from Rv.Fields use guest_tr_rights, host_cr4, secondary_controls
+use X86.Config.Vmx.{Vmcs}
+use X86.Init.{[], false, refl, true, ◌#◌, ◌&&◌, ◌∷◌, ◌≡◌}
+use X86.Machine.Prog.{Exit}
+use X86.State.Regs.{Regs}
+use X86.State.Vmcs
+use X86.State.VmxControl
+use X86.Virt.Vmx.Check.{EntryRules-hold, Vmcs-usesOnly}
+use X86.Virt.Vmx.CheckControls.{Vmcs-controlRules, Vmcs-settingsAllowed}
+use X86.Virt.Vmx.CheckGuest.{Vmcs-registerRules, Vmcs-segmentRules}
+use X86.Virt.Vmx.CheckHost.{Vmcs-hostRules}
+
+-- ## EPT off, unrestricted guest on
+
+-- The secondary controls without "enable EPT" (bit 1) but still with "unrestricted guest" (bit 7):
+-- 4101088H for 410108AH. An unrestricted guest needs EPT (SDM 3C 27.2.1.1).
+unfoldable pub noEpt : Vmcs
+noEpt = Vmcs.set vmcs0 secondary_controls (0x4101088 # 64)
+
+-- Every control is still modelled and allowed by the capabilities ...
+pub noEpt_allowed :
+    (Vmcs-usesOnly noEpt processor0 VmxControl.modelled && Vmcs-settingsAllowed noEpt processor0)
+    ≡ true
+unfolding noEpt RvModel.ConcreteLaunch.all
+noEpt_allowed = refl
+
+-- ... but the rules on the controls fail.
+pub noEpt_controls : EntryRules-hold (Vmcs-controlRules noEpt processor0) ≡ false
+unfolding noEpt RvModel.ConcreteLaunch.all
+noEpt_controls = refl
+
+-- VMLAUNCH fails: VMfail with error 7 ("invalid control field"), the processor stays in the host
+-- (in 64-bit mode) and goes on to the next instruction.
+pub noEpt_launch : outcome noEpt ≡ (End.returned, (false, true), [ 7, 0, 0 ])
+unfolding noEpt RvModel.ConcreteLaunch.all
+noEpt_launch = refl
+
+-- ## Guest TR not busy
+
+-- The guest's TR with access rights 89H (an available TSS) for 8BH (a busy one). TR must be a
+-- busy TSS (SDM 3C 27.3.1.2).
+unfoldable pub freeTss : Vmcs
+freeTss = Vmcs.set vmcs0 guest_tr_rights (0x89 # 64)
+
+pub freeTss_segments : EntryRules-hold (Vmcs-segmentRules freeTss processor0) ≡ false
+unfolding freeTss RvModel.ConcreteLaunch.all
+freeTss_segments = refl
+
+-- VMLAUNCH fails after the checks of the controls and the host: the entry exits to the host, with
+-- exit reason 33 ("invalid guest state") and bit 31 ("entry failed") set, 80000021H.
+pub freeTss_launch : outcome freeTss ≡ (End.left Exit.resume, (false, true), [ 0, 0x80000021, 0 ])
+unfolding freeTss RvModel.ConcreteLaunch.all
+freeTss_launch = refl
+
+-- ## Host CR4 without VMXE
+
+-- The host-CR4 field without VMXE: 40668H for 42668H. The host's CR4 must have the bits that
+-- IA32_VMX_CR4_FIXED0 requires, VMXE among them (SDM 3C 27.2.2).
+unfoldable pub noVmxe : Vmcs
+noVmxe = Vmcs.set vmcs0 host_cr4 (0x40668 # 64)
+
+-- The rules on the host fail, whatever the processor's registers.
+pub noVmxe_host : (r : Regs) → EntryRules-hold (Vmcs-hostRules noVmxe processor0 r) ≡ false
+unfolding noVmxe RvModel.ConcreteLaunch.all
+noVmxe_host r = refl
+
+-- VMLAUNCH fails: VMfail with error 8 ("invalid host-state field").
+pub noVmxe_launch : outcome noVmxe ≡ (End.returned, (false, true), [ 8, 0, 0 ])
+unfolding noVmxe RvModel.ConcreteLaunch.all
+noVmxe_launch = refl
+
+-- ## Positive control: no unrestricted guest
+
+-- The secondary controls without "unrestricted guest" (bit 7): 410100AH.
+unfoldable pub restricted : Vmcs
+restricted = Vmcs.set vmcs0 secondary_controls (0x410100a # 64)
+
+-- The rules still hold: the guest's CR0 (80010033H) has PE and PG, which the fixed bits require
+-- of a guest that is not unrestricted.
+pub restricted_rules :
+    (Vmcs-usesOnly restricted processor0 VmxControl.modelled
+      && EntryRules-hold (Vmcs-controlRules restricted processor0)
+      && EntryRules-hold (Vmcs-registerRules restricted processor0))
+    ≡ true
+unfolding restricted RvModel.ConcreteLaunch.all
+restricted_rules = refl
+
+-- VMLAUNCH enters the guest ...
+pub restricted_launch : outcome restricted ≡ (End.left Exit.resume, (true, true), [ 0, 0, 0 ])
+unfolding restricted RvModel.ConcreteLaunch.all
+restricted_launch = refl
+
+-- ... with the same registers.
+pub restricted_registers : registers (launchWith restricted).2 ≡ expected0
+unfolding restricted RvModel.ConcreteLaunch.all
+restricted_registers = refl

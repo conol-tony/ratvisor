@@ -1,0 +1,94 @@
+-- What writing a list of fields leaves in the VMCS, and when the values of a list fit their fields.
+-- The lemmas for any list are in `Rv.Writes`; those here are about the lists that `fill_vmcs` writes.
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use Fit, control_fields, guest_fields, host_fields, launch_fields, secondary_liked,
+    secondary_needed, write_all, xss_exiting, xss_exiting_value, xss_fields
+from Rv.Launch use Chosen, FirmwareFits, LayoutFits, Written
+from Rv.Machine use Machine
+from Rv.Tables use page_count
+from Rv.Writes use distinct, fit_of_fits, write_all-four, written-write_all
+from native.Bits use bit_and-bit_not-add, bit_and-le_right, test_bit
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ---- Bits
+
+-- A word with no bit outside `mask` is no larger than `mask`.
+pub within-le : (x mask : ℕ) → x < 2 ^ 64 → mask < 2 ^ 64 → bit_and x (2 ^ 64 - 1 - mask) ≡ 0 → x ≤ mask
+within-le x mask small narrow outside =
+    let shares : bit_and x (2 ^ 64 - 1 - mask % 2 ^ 64) + bit_and x mask % 2 ^ 64 ≡ x % 2 ^ 64 =
+        bit_and-bit_not-add 64 x mask in
+    let same : bit_and x (2 ^ 64 - 1 - mask % 2 ^ 64) ≡ bit_and x (2 ^ 64 - 1 - mask) =
+        ap (λ m. bit_and x (2 ^ 64 - 1 - m)) (mod-eq_of_lt narrow) in
+    omega (shares, same, outside, bit_and-le_right x mask)
+
+-- ---- The fields that are written before the guest first runs
+
+-- They differ, whether or not XSAVES is on: a computation over the encodings.
+distinct-with : (c : Config) (l : Layout) (f : Launch) (xsaves : Bool)
+    → distinct
+        (control_fields c l f ++ host_fields c l ++ guest_fields c f
+          ++ cond xsaves [ (xss_exiting, xss_exiting_value) ] [])
+        ≡ true
+distinct-with c l f true = refl
+distinct-with c l f false = refl
+
+pub distinct-launch : (c : Config) (l : Layout) (f : Launch) → distinct (launch_fields c l f) ≡ true
+distinct-launch c l f = distinct-with c l f (test_bit c.secondary 20)
+
+-- Written one after the other: the controls, the host's state, the guest's, and the last list.
+pub written-launch : (c : Config) (l : Layout) (f : Launch) {m0 m1 m2 m3 m4 : Machine}
+    {controls host guest last : List (ℕ × ℕ)}
+    → m1 ≡ write_all m0 controls
+    → m2 ≡ write_all m1 host
+    → m3 ≡ write_all m2 guest
+    → m4 ≡ write_all m3 last
+    → controls ≡ control_fields c l f
+    → host ≡ host_fields c l
+    → guest ≡ guest_fields c f
+    → last ≡ xss_fields c
+    → Written m4 (launch_fields c l f)
+written-launch c l f {m0} {m1} {m2} {m3} {m4} {controls} {host} {guest} {last} e0 e1 e2 e3 is_c is_h is_g is_l =
+    let lists : controls ++ host ++ guest ++ last ≡ launch_fields c l f =
+        λ i. is_c i ++ is_h i ++ is_g i ++ is_l i in
+    let state : m4 ≡ write_all m0 (launch_fields c l f) =
+        e3
+        ∙ ap (λ m. write_all m last) (e2 ∙ ap (λ m. write_all m guest) (e1 ∙ ap (λ m. write_all m host) e0))
+        ∙ write_all-four m0 controls host guest last
+        ∙ ap (λ list. write_all m0 list) lists in
+    subst⁻¹ (λ m. Written m (launch_fields c l f)) state
+      (written-write_all m0 (launch_fields c l f) (distinct-launch c l f))
+
+-- ---- Values that fit their fields
+
+-- The controls fit: the secondary controls have no bit above the 32 of their field.
+pub fit-controls : (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → LayoutFits l → Chosen m c → c.guest_cr0 < 2 ^ 64 → f.cr4 < 2 ^ 64 → c.secondary < 2 ^ 64
+    → Fit (control_fields c l f)
+fit-controls m c l f layout chosen guest_cr0 cr4 secondary =
+    let narrow : c.secondary ≤ secondary_needed + secondary_liked =
+        within-le c.secondary (secondary_needed + secondary_liked) secondary omega chosen.2.3 in
+    let below : l.pages + 4096 * page_count ≤ 2 ^ 32 = omega (layout.3, layout.7) in
+    fit_of_fits (control_fields c l f) omega
+
+-- The guest's state fits: the firmware's segments, descriptor tables and MSRs are as narrow as
+-- `FirmwareFits` says, the rest are words, and the access rights of the task register and of the
+-- local descriptor table are the two values that it allows, which the processor keeps whole.
+pub fit-guest : (m : Machine) (c : Config) (f : Launch) → FirmwareFits m c f
+    → c.guest_cr0 < 2 ^ 64 → c.guest_cr4 < 2 ^ 64 → f.cr3 < 2 ^ 64 → f.rsp < 2 ^ 64
+    → f.rflags < 2 ^ 64 → c.efer < 2 ^ 64 → c.pat < 2 ^ 64
+    → Fit (guest_fields c f)
+fit-guest m c f firmware cr0 cr4 cr3 rsp rflags efer pat =
+    let place = firmware.1 in
+    let segments = firmware.2 in
+    let registers = firmware.3 in
+    fit_of_fits (guest_fields c f)
+      (rw (segments.16, segments.12)
+        (omega
+          (place.0, place.3, place.4, place.5, place.6,
+           segments.0, segments.2, segments.4, segments.5, segments.6, segments.7, segments.8,
+           segments.10, segments.11, segments.13, segments.14, segments.15,
+           registers.1, registers.3, registers.5, registers.7, registers.9, registers.11, registers.13)))

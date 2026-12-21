@@ -1,0 +1,968 @@
+-- # RvModel.FirstEntryAll: the host side of ratvisor's first VMLAUNCH for every list of picks,
+-- # and both checks of that VMLAUNCH as one program
+--
+-- `RvModel.FirstEntryHost` proves that the model's host-side entry check `Vmcs-entryError`
+-- (X86/Virt/Vmx/CheckHost.antt:71-102) finds no failure at ratvisor's first VMLAUNCH, but only
+-- when its requests are answered by `serveWith [ k ] platform`: the rotation `k`, then 0 for every
+-- later `Req.any`. The check may ask a later `Req.any`: when the host's EFER has NXE, the load
+-- check (CheckHost.antt:100) reads IA32_MISC_ENABLE, and `MsrRule.observe` asks a number for the
+-- bits of it that another processor may change (`Masks.disturb`, X86/Msr/Masks.antt:48-49), where
+-- the processor model has any: bits 3, 16, 23 and 38, with thermal monitor, SpeedStep, xTPR or
+-- turbo (X86/Msr/IntelMsr.antt:121-128). If bit 34 (XD disable) came out set, `mayGpIf` would ask
+-- one more number, whether the processor raises #GP. Bit 34 is never one of those bits, so the
+-- answers cannot matter. This file proves that: the theorems hold for every list of picks, on
+-- every processor model.
+--
+-- The theorems:
+-- * `entry_error_ends`: when field 0x2044 fits in 32 bits, `Vmcs-entryError` ends with `none` and
+--   the registers unchanged at every node of its tree of requests (`FirstEntryGuest.Ends`): every
+--   rotation, every disturbance of IA32_MISC_ENABLE, with the platform answering `readMsr`.
+-- * `first_entry_host_all`: so `serveWith picks platform` ends with `(none, r)` for every `picks`,
+--   under the hypotheses of `FirstEntryHost.first_entry_host`.
+-- * `first_entry_host_all_wide`, `first_entry_host_all_exact`: without the hypothesis on field
+--   0x2044, as `first_entry_host_wide` and `first_entry_host_exact` state it, for every `picks`.
+-- * `first_entry_all`, `first_entry_all_exact`: the two programs that the model's VMLAUNCH runs
+--   on its way into the guest, as one program `launch_checks`, served with every list of picks:
+--   first `Vmcs-entryError v (List.lookup a x.left)` (X86/Virt/Vmx/Insn.antt:131, `left` is bound
+--   at Insn.antt:127); on `none`, `VmxGuest-enter (VmxGuest-ofRoot x a v)` (Insn.antt:133), which
+--   first writes the virtual PPR where the choice `failedEntryLoads` shows and the VMCS delivers
+--   virtual interrupts (X86/Virt/Vmx/Entry.antt:301-302; ratvisor's does not, so nothing is
+--   asked), and then runs `VmxGuest-guestFailure` (Entry.antt:303). The guest check consumes the
+--   picks that the host check leaves.
+-- * `sample_first_entry_host_all`, `sample_first_entry_all`: the bridge's sample, with
+--   FirstEntryHost's platform that answers IA32_MISC_ENABLE (0x1a0) with 1; it meets every
+--   hypothesis at once (`FirstEntryHost.sample_hypotheses`).
+-- * `xd_example` (from `host_order_only`, `host_xd_fails`, computed): on the sample, with
+--   ResumeAll's platform whose IA32_MISC_ENABLE has bit 34 set, every hypothesis of
+--   `first_entry_host_all` but `PlatformHolds` holds; with `[ 0 ]` the host check passes, with
+--   `[ 0, 1 ]` it fails with `invalidHost`. So `PlatformHolds` is needed here, not only assumed,
+--   and the statement for every list of picks says more than the one for `[ k ]`.
+--
+-- Copied, because they are private where they are: sections 1 and 2 from RvModel.FirstEntryGuest
+-- (the lemmas about `Ends`, and the proof that the model's question about IA32_MISC_ENABLE answers
+-- no on every processor and for every disturbance); `entry_error_checks`, `entry_error_wide`,
+-- `first_facts`, `narrow_fits`, `wide_of_le` and `wide_fits` from RvModel.FirstEntryHost;
+-- `describes_entering` from RvModel.FirstEntryGuest. `Ends`, `entry_checks`, `guestFailure_ends`
+-- and the samples are imported.
+from Prim use absurd, tt, ⊥
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use test_bit, test_bit-bit_and, test_bit-bit_xor, test_bit-mod-two-pow
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+use X86.Init.{Bool, List, Option, false, true, some, none, ◌#◌, inr, ◌⊎◌, ◌∷◌, ◌++◌, [],
+    if◌then◌else◌, ◌==◌, eqNat, eqBits, eqBool, ◌^^^◌, ◌&&&◌, ~~~◌, ◌&&◌, ◌>>>◌}
+use X86.Std.Option
+use X86.Std.List
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Machine.Prog.Prog use ask, ret
+from X86.Machine.Request use PlatformReq, Req
+from X86.Sem.Sem use Env, Sem, onFault, pure, whenShownIf, ◌>>=◌, ◌>>◌
+use X86.Sem.Sem
+from X86.Sem.Fault use mayGpIf, stuckUnless
+from X86.State.Regs use Regs
+from X86.State.Interrupt use Exception
+from X86.Msr.Masks use disturb, everyBit
+use X86.Msr.MsrRule
+from X86.Msr.MsrRule use MsrRule
+use X86.Msr.PlatformMsr
+use X86.Msr.IntelMsr
+use X86.Msr.AmdMsr
+use X86.Msr.MsrSwitch
+from X86.Config.Config use CpuModel, CpuModel-asReported, CpuModel-has
+from X86.Config.Feature use speedStep, thermalMonitor, turbo, xtpr
+from X86.Config.Quirk use CpuModel-hasQuirk, Quirk
+from X86.Config.Choice use Choice
+from X86.Config.Choice.Choice use failedEntryLoads
+from X86.Config.Vmx use Vmcs
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxState use VmxRoot
+from X86.Base.Address use PAddr
+from X86.Base.Prelude use ◌<ᵇ◌, compareNat
+from X86.Virt.Vmx.Check use EntryCheck, EntryCheck-anyFailure, EntryCheck-firstFailure,
+    EntryRules-hold, Vmcs-fits, Vmcs-loadable, Vmcs-usesOnly
+from X86.Virt.Vmx.CheckControls use Vmcs-hasVirtualTpr
+from X86.Virt.Vmx.CheckHost use Vmcs-entryError, Vmcs-hostRules, Vmcs-sizesAgree
+from X86.Virt.Vmx.CheckGuest use VmxGuest-guestFailure
+from X86.Virt.Vmx.Entry use VmxGuest-ofRoot
+from X86.Virt.Vmx.Exit use VmxGuest-delivers, VmxGuest-savePpr
+from X86.Virt.Vmx.Apic use VmxGuest-virtualizePpr
+from X86.Virt.Vmx.Format use VmxError-invalidHost
+from X86.Virt.Vmx.Swap use VmcsRegister-loadedAtExit
+from Rv.Data use Config, Launch, Layout
+from Rv.Launch use HostFits, Launchable
+from Rv.Machine use Machine, msr_misc_enable
+from RvModel.BridgeBits use beq_eq_eqb, bit_eq, fits_of_lt, toNat_and, toNat_lit, toNat_shr,
+    toNat_xor
+from RvModel.Serve use PlatformHolds, serveWith
+from RvModel.Bridge use Describes, Reflects, entering, launch_holds, launchable_entering, read,
+    sample_cpu, sample_config, sample_launch, sample_layout, sample_machine, sample_vmcs, view
+from RvModel.EntryControls use ControlChecks, ControlState, control_checks_of_holds, controls_of
+from RvModel.EntryHost use HostFields, LmaReflects, host_fields_at_launch, host_loads_nx,
+    host_loads_plain, host_rules_at_vmlaunch, sample_entry_vmcs, sample_rip, sample_rsp, with_lma
+from RvModel.FirstEntryHost use entry_checks, sample_platform, sample_hypotheses
+from RvModel.FirstEntryGuest use Ends, guestFailure_ends
+from RvModel.ResumeAll use host_regs, host_regs_lma, xd_platform
+
+-- ## 1. Programs that end (copied from RvModel.FirstEntryGuest, where they are private)
+
+-- What `Ends` is for: whatever numbers `serveWith` is given, it runs `t` to a value that meets
+-- `P`.
+ends_serve : {α : Type 0} (platform : ℕ → Option (Bits 64)) (t : Prog α) (P : α → Type 0)
+    → Ends platform t P → (picks : List ℕ) → (a : α) × P a × (serveWith picks platform t ≡ ret a)
+unfolding serveWith Ends
+ends_serve platform (ret a) P h picks = (a, h, refl)
+ends_serve platform (ask (Req.any bound) k) P h picks =
+    ends_serve platform (k (List.getD picks 0 0)) P (h (List.getD picks 0 0)) (List.drop 1 picks)
+ends_serve platform (ask (Req.platform (PlatformReq.readMsr index)) k) P h picks =
+    ends_serve platform (k (platform (Bits.toNat index))) P h picks
+ends_serve platform t P h picks = absurd h
+
+-- A program that ends with `a` at every node is served to `ret a` by every list of picks.
+serve_of_ends : {α : Type 0} (platform : ℕ → Option (Bits 64)) (t : Prog α) (a : α)
+    → Ends platform t (λ y. y ≡ a) → (picks : List ℕ) → serveWith picks platform t ≡ ret a
+serve_of_ends platform t a h picks =
+    let e = ends_serve platform t (λ y. y ≡ a) h picks in
+    e.2 ∙ ap (λ y. ret y) e.1
+
+-- Through a bind: if `t` ends in `P`, and `f a` ends in `Q` for each `a` that meets `P`, then
+-- `bind t f` ends in `Q`.
+ends_bind : {α β : Type 0} (platform : ℕ → Option (Bits 64)) (t : Prog α) (P : α → Type 0)
+    (f : α → Prog β) (Q : β → Type 0)
+    → Ends platform t P → ((a : α) → P a → Ends platform (f a) Q)
+    → Ends platform (Prog.bind t f) Q
+unfolding Ends Prog.bind
+ends_bind platform (ret a) P f Q h g = g a h
+ends_bind platform (ask (Req.any bound) k) P f Q h g =
+    λ n. ends_bind platform (k n) P f Q (h n) g
+ends_bind platform (ask (Req.platform (PlatformReq.readMsr index)) k) P f Q h g =
+    ends_bind platform (k (platform (Bits.toNat index))) P f Q h g
+ends_bind platform t P f Q h g = absurd h
+
+-- `Prog.attempt` of a program that ends returns its value: there is no fault to catch.
+ends_attempt : {α : Type 0} (platform : ℕ → Option (Bits 64)) (t : Prog α) (P : α → Type 0)
+    → Ends platform t P
+    → Ends platform (Prog.attempt t) (λ y. (a : α) × P a × (y ≡ inr a))
+unfolding Ends Prog.attempt
+ends_attempt platform (ret a) P h = (a, h, refl)
+ends_attempt platform (ask (Req.any bound) k) P h = λ n. ends_attempt platform (k n) P (h n)
+ends_attempt platform (ask (Req.platform (PlatformReq.readMsr index)) k) P h =
+    ends_attempt platform (k (platform (Bits.toNat index))) P h
+ends_attempt platform t P h = absurd h
+
+-- The same through a bind of the model's semantics, which threads the registers.
+ends_sbind : {α β : Type 0} (platform : ℕ → Option (Bits 64)) (m : Sem α) (f : α → Sem β)
+    (env : Env) (r : Regs) (P : α × Regs → Type 0) (Q : β × Regs → Type 0)
+    → Ends platform (m env r) P → ((x : α × Regs) → P x → Ends platform (f x.0 env x.1) Q)
+    → Ends platform (X86.Sem.Sem.◌>>=◌ m f env r) Q
+unfolding X86.Sem.Sem.◌>>=◌
+ends_sbind platform m f env r P Q h g = ends_bind platform (m env r) P (λ x. f x.0 env x.1) Q h g
+
+-- The fault handler of a program that ends is never called.
+ends_onFault : {α : Type 0} (platform : ℕ → Option (Bits 64)) (m : Sem α)
+    (handler : Exception → Sem α) (env : Env) (r : Regs) (Q : α × Regs → Type 0)
+    → Ends platform (m env r) Q → Ends platform (onFault m handler env r) Q
+unfolding X86.Sem.Sem.onFault X86.Sem.Sem.attempt X86.Sem.Sem.detach X86.Sem.Sem.lift
+    X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.pure X86.Sem.Sem.regs X86.Sem.Sem.modifyRegs Prog.bind Ends
+ends_onFault {α} platform m handler env r Q h =
+    let t1 : Prog ((α × Regs) × Regs) = Prog.bind (m env r) (λ x. ret ((x.0, x.1), x.1)) in
+    let t2 : Prog (α × Regs) = Prog.bind t1 (λ x. ret x.0) in
+    let t3 : Prog (Exception ⊎ (α × Regs)) = Prog.attempt t2 in
+    let t4 : Prog ((Exception ⊎ (α × Regs)) × Regs) = Prog.bind t3 (λ a. ret (a, r)) in
+    let e1 : Ends platform t1 (λ w. Q w.0) =
+      ends_bind platform (m env r) Q (λ x. ret ((x.0, x.1), x.1)) (λ w. Q w.0) h (λ x hx. hx) in
+    let e2 : Ends platform t2 Q = ends_bind platform t1 (λ w. Q w.0) (λ x. ret x.0) Q e1 (λ x hx. hx) in
+    let e3 = ends_attempt platform t2 Q e2 in
+    let e4 : Ends platform t4 (λ z. (a : α × Regs) × Q a × (z.0 ≡ inr a)) =
+      ends_bind platform t3 (λ y. (a : α × Regs) × Q a × (y ≡ inr a)) (λ a. ret (a, r))
+        (λ z. (a : α × Regs) × Q a × (z.0 ≡ inr a)) e3 (λ y hy. hy) in
+    ends_bind platform t4 (λ z. (a : α × Regs) × Q a × (z.0 ≡ inr a)) _ Q e4
+      (λ z hz. rw hz.2 hz.1)
+
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- A program equal to `ret a` ends with `a`.
+ends_of_eq : {α : Type 0} (platform : ℕ → Option (Bits 64)) (t : Prog α) (a : α)
+    → t ≡ ret a → Ends platform t (λ y. y ≡ a)
+unfolding Ends
+ends_of_eq platform t a e = rw e refl
+
+-- `anyUpTo b` ends with whatever number is picked (0, with no question, when `b` is 0).
+ends_anyUpTo : (platform : ℕ → Option (Bits 64)) (b : ℕ) (P : ℕ → Type 0)
+    → ((n : ℕ) → P n) → Ends platform (Prog.anyUpTo b) P
+unfolding Ends Prog.anyUpTo Prog.request
+ends_anyUpTo platform b P h = by_bool (b == 0) (λ e. rw e (h 0)) (λ e. rw e h)
+
+-- Each check of a list passes, with `true` and the registers kept, at every node of its tree.
+AllPass : (platform : ℕ → Option (Bits 64)) → Env → Regs → List EntryCheck → Type 0
+AllPass platform env r [] = Unit
+AllPass platform env r (x ∷ rest) =
+    Ends platform (EntryCheck.passes x env r) (λ y. y ≡ (true, r)) × AllPass platform env r rest
+
+-- That is kept by appending, dropping and taking, so by every rotation of the list.
+allPass_append : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (xs ys : List EntryCheck)
+    → AllPass platform env r xs → AllPass platform env r ys → AllPass platform env r (xs ++ ys)
+unfolding AllPass
+allPass_append platform env r [] ys hx hy = hy
+allPass_append platform env r (x ∷ xs) ys hx hy = (hx.0, allPass_append platform env r xs ys hx.1 hy)
+
+allPass_drop : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (k : ℕ) (xs : List EntryCheck)
+    → AllPass platform env r xs → AllPass platform env r (List.drop k xs)
+unfolding AllPass
+allPass_drop platform env r zero xs h = h
+allPass_drop platform env r (suc k) [] h = h
+allPass_drop platform env r (suc k) (x ∷ xs) h = allPass_drop platform env r k xs h.1
+
+allPass_take : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (k : ℕ) (xs : List EntryCheck)
+    → AllPass platform env r xs → AllPass platform env r (List.take k xs)
+unfolding AllPass
+allPass_take platform env r zero xs h = tt
+allPass_take platform env r (suc k) [] h = tt
+allPass_take platform env r (suc k) (x ∷ xs) h = (h.0, allPass_take platform env r k xs h.1)
+
+-- If every check passes, the first failure that the list finds, in its order, is none.
+firstFailure_ends : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (xs : List EntryCheck)
+    → AllPass platform env r xs
+    → Ends platform (EntryCheck-firstFailure xs env r) (λ y. y ≡ (none, r))
+unfolding AllPass EntryCheck-firstFailure X86.Sem.Sem.pure Ends
+firstFailure_ends platform env r [] h = refl
+firstFailure_ends platform env r (x ∷ xs) h =
+    ends_sbind platform (EntryCheck.passes x)
+      (λ b. if b then EntryCheck-firstFailure xs else X86.Sem.Sem.pure (some (EntryCheck.number x)))
+      env r (λ y. y ≡ (true, r)) (λ y. y ≡ (none, r)) h.0
+      (λ y hy. rw hy (firstFailure_ends platform env r xs h.1))
+
+-- And so in every order: `EntryCheck-anyFailure` asks for a number `k` and runs the list rotated
+-- by `k`, whatever `k` is.
+anyFailure_ends : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (xs : List EntryCheck)
+    → AllPass platform env r xs
+    → Ends platform (EntryCheck-anyFailure xs env r) (λ y. y ≡ (none, r))
+unfolding EntryCheck-anyFailure X86.Sem.Sem.lift Ends
+anyFailure_ends platform env r xs h =
+    ends_sbind platform (X86.Sem.Sem.anyUpTo (List.length xs - 1))
+      (λ k. EntryCheck-firstFailure (List.drop k xs ++ List.take k xs))
+      env r (λ y. y.1 ≡ r) (λ y. y ≡ (none, r))
+      (ends_bind platform (Prog.anyUpTo (List.length xs - 1)) (λ _. Unit) (λ a. ret (a, r))
+        (λ y. y.1 ≡ r) (ends_anyUpTo platform (List.length xs - 1) (λ _. Unit) (λ _. tt))
+        (λ a _. refl))
+      (λ y hy. rw hy (firstFailure_ends platform env r (List.drop y.0 xs ++ List.take y.0 xs)
+        (allPass_append platform env r (List.drop y.0 xs) (List.take y.0 xs)
+          (allPass_drop platform env r y.0 xs h) (allPass_take platform env r y.0 xs h))))
+
+-- ## 2. IA32_MISC_ENABLE (copied from RvModel.FirstEntryGuest, where they are private)
+
+-- `disturb bits v` flips any of `bits` of `v`: it ends, whatever number the platform picks, with
+-- `v` or with `v ^^^ (n &&& bits)`, and keeps the registers.
+disturb_ends : (platform : ℕ → Option (Bits 64)) (bits v : Bits 64) (env : Env) (r : Regs)
+    (Q : Bits 64 → Type 0)
+    → Q v → ((n : ℕ) → Q (v ^^^ (Bits.ofNat 64 n &&& bits)))
+    → Ends platform (disturb bits v env r) (λ y. Q y.0 × (y.1 ≡ r))
+unfolding disturb X86.Msr.Masks.anyWithin X86.Sem.Sem.anyBits X86.Sem.Sem.lift X86.Sem.Sem.◌>>=◌
+    X86.Sem.Sem.pure Prog.bind Prog.anyUpTo Prog.request Ends
+disturb_ends platform bits v env r Q hv hn =
+    by_bool (bits == 0 # 64) (λ e. rw e (hv, refl)) (λ e. rw e (λ n. (hn n, refl)))
+
+-- `MsrRule.observe rule held` is that disturbance of what the platform holds, less the bits that
+-- are always clear.
+observe_ends : (platform : ℕ → Option (Bits 64)) (rule : MsrRule) (held : Option (Bits 64))
+    (env : Env) (r : Regs) (Q : Bits 64 → Type 0)
+    → Q (Option.getD held (0 # 64) &&& ~~~ MsrRule.alwaysClear rule)
+    → ((n : ℕ) → Q ((Option.getD held (0 # 64)
+          ^^^ (Bits.ofNat 64 n &&& (if Option.isSome held then rule.volatile else everyBit)))
+        &&& ~~~ MsrRule.alwaysClear rule))
+    → Ends platform (MsrRule.observe rule held env r) (λ y. Q y.0 × (y.1 ≡ r))
+unfolding MsrRule.observe X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.pure Ends
+observe_ends platform rule held env r Q hv hn =
+    let u : Bits 64 = if Option.isSome held then rule.volatile else everyBit in
+    let w : Bits 64 = Option.getD held (0 # 64) in
+    ends_bind platform (disturb u w env r) (λ y. Q (y.0 &&& ~~~ MsrRule.alwaysClear rule) × (y.1 ≡ r))
+      _ (λ y. Q y.0 × (y.1 ≡ r))
+      (disturb_ends platform u w env r (λ z. Q (z &&& ~~~ MsrRule.alwaysClear rule)) hv hn)
+      (λ y hy. hy)
+
+-- A case analysis on an option that keeps the equation of each case.
+by_option : {A C : Type 0} (o : Option A) → (o ≡ none → C) → ((a : A) → o ≡ some a → C) → C
+by_option none n s = n refl
+by_option (some a) n s = s a refl
+
+-- `PlatformMsr.setting reg`: no value if the processor lists no rule for the register or lacks
+-- it, and otherwise what `observe` makes of the platform's answer to `readMsr`. Stated for a
+-- register whose rule `described` finds without a question.
+setting_ends : (platform : ℕ → Option (Bits 64)) (reg : ℕ) (env : Env) (r : Regs)
+    (Q : Option (Bits 64) → Type 0)
+    → PlatformMsr.described (Bits.ofNat 32 reg) env r
+      ≡ ret (Option.map (λ x. MsrRule.accepting x (Bits.ofFlags 64 [ (48, false) ]))
+          (PlatformMsr.listed env.cpu r (Bits.toNat (Bits.ofNat 32 reg))), r)
+    → Q none
+    → ((rule : MsrRule) → PlatformMsr.listed env.cpu r (Bits.toNat (Bits.ofNat 32 reg)) ≡ some rule
+        → Ends platform
+            (MsrRule.observe (MsrRule.accepting rule (Bits.ofFlags 64 [ (48, false) ]))
+              (platform (Bits.toNat (Bits.ofNat 32 reg))) env r)
+            (λ y. Q (some y.0) × (y.1 ≡ r)))
+    → Ends platform (PlatformMsr.setting reg env r) (λ y. Q y.0 × (y.1 ≡ r))
+unfolding PlatformMsr.setting PlatformMsr.held X86.Sem.Sem.askPlatform X86.Sem.Sem.ask
+    X86.Sem.Sem.lift X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.cpu X86.Sem.Sem.pure Prog.bind Prog.request Ends
+setting_ends platform reg env r Q hd hnone hsome =
+    let index : Bits 32 = Bits.ofNat 32 reg in
+    let found : Option MsrRule = PlatformMsr.listed env.cpu r (Bits.toNat index) in
+    ends_bind platform (PlatformMsr.described index env r)
+      (λ y. y ≡ (Option.map (λ x. MsrRule.accepting x (Bits.ofFlags 64 [ (48, false) ])) found, r))
+      _ (λ y. Q y.0 × (y.1 ≡ r))
+      (ends_of_eq platform _ _ hd)
+      (λ y hy. rw hy (by_option found
+        (λ e. rw e (hnone, refl))
+        (λ rule e. rw e (by_bool (env.cpu.lacksMsr index)
+          (λ l. rw l (hnone, refl))
+          (λ l. rw l
+            (ends_bind platform
+              (MsrRule.observe (MsrRule.accepting rule (Bits.ofFlags 64 [ (48, false) ]))
+                (platform (Bits.toNat index)) env r)
+              (λ z. Q (some z.0) × (z.1 ≡ r)) _ (λ z. Q z.0 × (z.1 ≡ r)) (hsome rule e)
+              (λ z hz. hz)))))))
+
+-- IA32_MISC_ENABLE (0x1A0) is outside the counters' global controls, so `described` finds its
+-- rule without a question.
+described_misc : (env : Env) (r : Regs)
+    → PlatformMsr.described (Bits.ofNat 32 0x1a0) env r
+      ≡ ret (Option.map (λ x. MsrRule.accepting x (Bits.ofFlags 64 [ (48, false) ]))
+          (PlatformMsr.listed env.cpu r (Bits.toNat (Bits.ofNat 32 0x1a0))), r)
+unfolding PlatformMsr.described MsrRule.MsrRange-contains IntelMsr.perfGlobalCtrl
+    IntelMsr.perfGlobalStatusSet X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Sem.Sem.◌>>=◌
+    X86.Sem.Sem.cpu X86.Sem.Sem.regs X86.Sem.Sem.pure Prog.bind
+described_misc env r = refl
+
+-- Bit 34 of a word with bits only at 3, 16, 23 and 38 is clear: the bits of IA32_MISC_ENABLE that
+-- another processor may change (`IntelMsr.miscEnableRule`) leave XD disable alone.
+flags_bit34 : (a b c d : Bool)
+    → Bits.bit (Bits.ofFlags 64 [ (3, a), (16, b), (23, c), (38, d) ]) 34 ≡ false
+unfolding X86.Proofs.Unfold.all
+flags_bit34 true true true true = refl
+flags_bit34 true true true false = refl
+flags_bit34 true true false true = refl
+flags_bit34 true true false false = refl
+flags_bit34 true false true true = refl
+flags_bit34 true false true false = refl
+flags_bit34 true false false true = refl
+flags_bit34 true false false false = refl
+flags_bit34 false true true true = refl
+flags_bit34 false true true false = refl
+flags_bit34 false true false true = refl
+flags_bit34 false true false false = refl
+flags_bit34 false false true true = refl
+flags_bit34 false false true false = refl
+flags_bit34 false false false true = refl
+flags_bit34 false false false false = refl
+
+-- On a processor of Intel's kind, the rule that the model lists for IA32_MISC_ENABLE is
+-- `miscEnableRule`, for the processor as it reports itself.
+listed_misc_intel : (c : CpuModel) (r : Regs) → CpuModel-hasQuirk c Quirk.amdRegisters ≡ false
+    → PlatformMsr.listed c r 0x1a0 ≡ some (IntelMsr.miscEnableRule (CpuModel-asReported c) r)
+unfolding X86.Proofs.Unfold.all
+listed_misc_intel c r q = rw q refl
+
+-- On a processor of AMD's kind the model lists no rule for it: whatever family and model
+-- group, no row of the AMD table holds 0x1A0.
+listed_misc_amd : (c : CpuModel) (r : Regs) → CpuModel-hasQuirk c Quirk.amdRegisters ≡ true
+    → PlatformMsr.listed c r 0x1a0 ≡ none
+unfolding X86.Proofs.Unfold.all
+listed_misc_amd c r q =
+    by_bool (AmdMsr.family (CpuModel-asReported c) == 0x17)
+      (λ f. by_bool (AmdMsr.modelGroup (CpuModel-asReported c) <ᵇ 3)
+        (λ g. rw (q, f, g) refl) (λ g. rw (q, f, g) refl))
+      (λ f. rw (q, f) refl)
+
+-- The rule's volatile bits, those of `miscEnableRule`, leave bit 34 alone.
+misc_volatile : (c : CpuModel) (r : Regs) → Bits.bit (IntelMsr.miscEnableRule c r).volatile 34 ≡ false
+unfolding IntelMsr.miscEnableRule X86.Msr.Masks.CpuModel-bitsFor
+misc_volatile c r =
+    flags_bit34 (CpuModel-has c thermalMonitor) (CpuModel-has c speedStep) (CpuModel-has c xtpr)
+      (CpuModel-has c turbo)
+
+-- What the model may list for IA32_MISC_ENABLE: nothing, or a rule whose bit 34 is not volatile.
+VolatileClear : Option MsrRule → Type 0
+VolatileClear none = Unit
+VolatileClear (some rule) = Bits.bit rule.volatile 34 ≡ false
+
+listed_misc_clear : (c : CpuModel) (r : Regs) → VolatileClear (PlatformMsr.listed c r 0x1a0)
+unfolding VolatileClear
+listed_misc_clear c r =
+    by_bool (CpuModel-hasQuirk c Quirk.amdRegisters)
+      (λ q. rw (listed_misc_amd c r q) tt)
+      (λ q. rw (listed_misc_intel c r q) (misc_volatile (CpuModel-asReported c) r))
+
+-- Bits of words, as Booleans.
+and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+and_clear_left : (x y : Bits 64) (i : ℕ) → Bits.bit x i ≡ false → Bits.bit (x &&& y) i ≡ false
+and_clear_left x y i hx =
+    let hx' : test_bit (Bits.toNat x) i ≡ false = sym (bit_eq x i) ∙ hx in
+    bit_eq (x &&& y) i ∙ ap (λ n. test_bit n i) (toNat_and x y)
+    ∙ test_bit-bit_and (Bits.toNat x) (Bits.toNat y) i ∙ rw hx' refl
+
+and_clear_right : (x y : Bits 64) (i : ℕ) → Bits.bit y i ≡ false → Bits.bit (x &&& y) i ≡ false
+and_clear_right x y i hy =
+    let hy' : test_bit (Bits.toNat y) i ≡ false = sym (bit_eq y i) ∙ hy in
+    bit_eq (x &&& y) i ∙ ap (λ n. test_bit n i) (toNat_and x y)
+    ∙ test_bit-bit_and (Bits.toNat x) (Bits.toNat y) i ∙ rw hy' (and_false (test_bit (Bits.toNat x) i))
+
+xor_clear : (x y : Bits 64) (i : ℕ) → Bits.bit x i ≡ false → Bits.bit y i ≡ false
+    → Bits.bit (x ^^^ y) i ≡ false
+xor_clear x y i hx hy =
+    let hx' : test_bit (Bits.toNat x) i ≡ false = sym (bit_eq x i) ∙ hx in
+    let hy' : test_bit (Bits.toNat y) i ≡ false = sym (bit_eq y i) ∙ hy in
+    bit_eq (x ^^^ y) i ∙ ap (λ n. test_bit n i) (toNat_xor x y)
+    ∙ test_bit-bit_xor (Bits.toNat x) (Bits.toNat y) i ∙ rw (hx', hy') refl
+
+lit_bit34 : (n : ℕ) → test_bit n 34 ≡ false → Bits.bit (n # 64) 34 ≡ false
+lit_bit34 n h =
+    bit_eq (n # 64) 34 ∙ ap (λ k. test_bit k 34) (toNat_lit 64 n) ∙ test_bit-mod-two-pow 64 n 34
+    ∙ rw h refl
+
+-- THE QUESTION ABOUT IA32_MISC_ENABLE. Where the platform holds the value that ratvisor read,
+-- and that value has XD disable (bit 34) clear, `MsrSwitch.applies MsrSwitch.noExecuteOff` ends
+-- with `false` and keeps the registers, whatever numbers are picked for the bits that the rule
+-- lets another processor change, and on every processor of the model: on Intel's kind the rule
+-- does not let bit 34 change, and AMD's kind has no such register.
+applies_false : (platform : ℕ → Option (Bits 64)) (m : Machine) (env : Env) (r : Regs)
+    → PlatformHolds platform m → test_bit (m.msr msr_misc_enable) 34 ≡ false
+    → Ends platform (MsrSwitch.applies MsrSwitch.noExecuteOff env r) (λ y. y ≡ (false, r))
+unfolding MsrSwitch.applies MsrSwitch.noExecuteOff IntelMsr.miscEnable X86.Sem.Sem.◌>>=◌
+    X86.Sem.Sem.pure X86.Std.BitVec.toNat X86.Std.BitVec.ofNat VolatileClear Ends MsrRule.accepting
+applies_false platform m env r hp hb =
+    let Q : Option (Bits 64) → Type 0 = λ o. Option.any (λ x. Bits.bit x 34 == true) o ≡ false in
+    let w : Bits 64 = m.msr msr_misc_enable # 64 in
+    let hw : Bits.bit w 34 ≡ false = lit_bit34 (m.msr msr_misc_enable) hb in
+    let hp' : platform (Bits.toNat (Bits.ofNat 32 0x1a0)) ≡ some w = hp in
+    let hsome : (rule : MsrRule)
+        → PlatformMsr.listed env.cpu r (Bits.toNat (Bits.ofNat 32 0x1a0)) ≡ some rule
+        → Ends platform
+            (MsrRule.observe (MsrRule.accepting rule (Bits.ofFlags 64 [ (48, false) ]))
+              (platform (Bits.toNat (Bits.ofNat 32 0x1a0))) env r)
+            (λ y. Q (some y.0) × (y.1 ≡ r)) = λ rule e.
+      let vc : Bits.bit rule.volatile 34 ≡ false =
+        subst (λ o. VolatileClear o) e (listed_misc_clear env.cpu r) in
+      let ac = MsrRule.alwaysClear (MsrRule.accepting rule (Bits.ofFlags 64 [ (48, false) ])) in
+      rw hp' (observe_ends platform (MsrRule.accepting rule (Bits.ofFlags 64 [ (48, false) ])) (some w)
+        env r (λ z. (Bits.bit z 34 == true) ≡ false)
+        (ap (λ b. b == true) (and_clear_left w (~~~ ac) 34 hw))
+        (λ n. ap (λ b. b == true) (and_clear_left (w ^^^ (Bits.ofNat 64 n &&& rule.volatile)) (~~~ ac) 34
+            (xor_clear w (Bits.ofNat 64 n &&& rule.volatile) 34 hw
+              (and_clear_right (Bits.ofNat 64 n) rule.volatile 34 vc))))) in
+    ends_bind {β = Bool × Regs} platform (PlatformMsr.setting 0x1a0 env r) (λ y. Q y.0 × (y.1 ≡ r)) _
+      (λ y. y ≡ (false, r))
+      (setting_ends platform 0x1a0 env r Q (described_misc env r) refl hsome)
+      (λ y hy. rw (hy.0, hy.1) refl)
+
+-- ## 3. The five checks of the host side, at every node
+
+-- The form that `EntryHost.host_loads_nx` gives for the load check when the host's EFER has NXE.
+-- At every node it ends with `true` and keeps the registers: `applies` answers no whatever the
+-- disturbance, so `mayGpIf` asks nothing and raises nothing, and the fault handler is not called.
+nx_check_ends : (platform : ℕ → Option (Bits 64)) (m : Machine) (env : Env) (r : Regs)
+    → PlatformHolds platform m → test_bit (m.msr msr_misc_enable) 34 ≡ false
+    → Ends platform
+        (onFault
+            (do
+              mayGpIf (← MsrSwitch.applies MsrSwitch.noExecuteOff)
+              pure true)
+            (λ _. pure false)
+            env r)
+        (λ y. y ≡ (true, r))
+unfolding mayGpIf X86.Sem.Sem.when X86.Sem.Sem.pure X86.Sem.Sem.◌>>=◌ Prog.bind Ends
+nx_check_ends platform m env r hp hb =
+    ends_onFault platform _ (λ _. pure false) env r (λ y. y ≡ (true, r))
+      (ends_sbind platform (MsrSwitch.applies MsrSwitch.noExecuteOff)
+        (λ x. ◌>>◌ (mayGpIf x) (pure true)) env r
+        (λ y. y ≡ (false, r)) (λ y. y ≡ (true, r)) (applies_false platform m env r hp hb)
+        (λ y hy. rw hy refl))
+
+-- The fifth check, that the VM exit can load what it loads, at every node. If the host's EFER
+-- has NXE, the only question is IA32_MISC_ENABLE bit 34, which `HostFits` (.14) and the platform
+-- answer. If NXE is clear, nothing is asked.
+load_check_ends : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (v : Vmcs)
+    (left : Option Vmcs) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → Describes env.cpu m → PlatformHolds platform m
+    → Ends platform (Vmcs-loadable v env.cpu left VmcsRegister-loadedAtExit env r)
+        (λ y. y ≡ (true, r))
+unfolding X86.Sem.Sem.pure Ends
+load_check_ends platform env r v left m c l hf host d ph =
+    by_bool (test_bit c.efer 11)
+      (λ nx. rw (host_loads_nx v env.cpu left m c l hf host d nx)
+        (nx_check_ends platform m env r ph (host.14 nx)))
+      (λ nx. rw (host_loads_plain v env.cpu left m c l hf host d nx) refl)
+
+-- All five checks pass at every node, whatever the answer to `exitControlsNarrow`. Each fact
+-- comes from `EntryControls` or `EntryHost`.
+checks_pass : (platform : ℕ → Option (Bits 64)) (env : Env) (r : Regs) (v : Vmcs)
+    (left : Option Vmcs) (narrow : Bool) (m : Machine) (c : Config) (l : Layout)
+    → ControlChecks v env.cpu r → EntryRules-hold (Vmcs-hostRules v env.cpu r) ≡ true
+    → HostFields v c l → HostFits m c → Describes env.cpu m → PlatformHolds platform m
+    → AllPass platform env r (entry_checks v left env.cpu r narrow)
+unfolding AllPass entry_checks X86.Sem.Sem.pure Ends
+checks_pass platform env r v left narrow m c l cc hr hf host d ph =
+    (ap (λ b. (b, r)) (cc.entry_rules narrow),
+     (rw (cc.threshold left) refl,
+      (ap (λ b. (b, r)) cc.sizes_agree,
+       (ap (λ b. (b, r)) hr,
+        (load_check_ends platform env r v left m c l hf host d ph, tt)))))
+
+-- What `Vmcs-entryError` does before its checks, when field 0x2044 fits in 32 bits (copied from
+-- RvModel.FirstEntryHost). It is not stuck because the VMCS uses only modelled controls. It
+-- writes no virtual TPR because there is none. It asks neither `sizesAreHostState` nor
+-- `exitControlsNarrow` because the sizes agree and the field fits. So it goes straight to the
+-- checks.
+entry_error_checks : (v : Vmcs) (left : Option Vmcs) (env : Env) (r : Regs)
+    → Vmcs-usesOnly v env.cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+    → Vmcs-hasVirtualTpr v env.cpu ≡ false
+    → Vmcs-sizesAgree v r ≡ true
+    → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ true
+    → Vmcs-entryError v left env r ≡ EntryCheck-anyFailure (entry_checks v left env.cpu r false) env r
+unfolding Vmcs-entryError X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.cpu X86.Sem.Sem.regs X86.Sem.Sem.pure
+    Prog.bind stuckUnless X86.Sem.Sem.when X86.Sem.Sem.showsIf entry_checks
+entry_error_checks v left env r u t s f = rw (u, t, s, f)
+
+-- The same when field 0x2044 has a bit set above bit 31 (copied from RvModel.FirstEntryHost).
+-- Then CheckHost.antt:81 asks the choice `exitControlsNarrow` (Config/Choice.antt:1015-1017)
+-- before the checks.
+entry_error_wide : (v : Vmcs) (left : Option Vmcs) (env : Env) (r : Regs)
+    → Vmcs-usesOnly v env.cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+    → Vmcs-hasVirtualTpr v env.cpu ≡ false
+    → Vmcs-sizesAgree v r ≡ true
+    → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ false
+    → Vmcs-entryError v left env r
+      ≡ ask (Req.choice Choice.exitControlsNarrow)
+          (λ narrow. EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)
+unfolding Vmcs-entryError X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.cpu X86.Sem.Sem.regs X86.Sem.Sem.pure
+    Prog.bind stuckUnless X86.Sem.Sem.when X86.Sem.Sem.showsIf X86.Sem.Sem.shows X86.Sem.Sem.lift
+    Prog.shows Prog.request entry_checks
+entry_error_wide v left env r u t s f = rw (u, t, s, f)
+
+-- What the earlier files give at the first VMLAUNCH (copied from RvModel.FirstEntryHost): the
+-- control checks, the host rules, and the host fields. The host is in long mode because the Rv
+-- machine's EFER has LMA set (`HostFits` .7 and .9) and the registers reflect it.
+first_facts :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (env : Env) (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47
+    → ControlChecks v env.cpu r × (EntryRules-hold (Vmcs-hostRules v env.cpu r) ≡ true)
+      × HostFields v c l
+first_facts m c l f rsp rip v env r L rf d lma lt =
+    let L2 = launchable_entering m c l f rsp rip L in
+    let h = launch_holds (entering m rsp rip) c l f L2 rf in
+    let long : r.efer.lma ≡ true = lma ∙ ap (λ n. test_bit n 10) (sym L.4.3.7) ∙ L.4.3.9 in
+    (control_checks_of_holds m c l f v env.cpu r L h d long,
+     host_rules_at_vmlaunch m c l f rsp rip v env.cpu r L rf d lt,
+     host_fields_at_launch (entering m rsp rip) c l f v L2 rf)
+
+-- A field whose number is below `2 ^ 32` fits in 32 bits (copied from RvModel.FirstEntryHost).
+narrow_fits : (v : Vmcs) → read v Vmcs.secondaryExitControls < 2 ^ 32
+    → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ true
+unfolding Vmcs-fits
+narrow_fits v lt =
+    fits_of_lt (Vmcs.get v Vmcs.secondaryExitControls) (read v Vmcs.secondaryExitControls) 32 refl lt
+
+-- A word whose number is at least `2 ^ 32` has a bit set above bit 31 (copied from
+-- RvModel.FirstEntryHost).
+wide_of_le : (x : Bits 64) → 2 ^ 32 ≤ Bits.toNat x → (x >>> 32 == 0 # 64) ≡ false
+wide_of_le x le =
+    let pos : 1 ≤ Bits.toNat x / 2 ^ 32 = omega in
+    rw (toNat_shr x 32, toNat_lit 64 0)
+      (beq_eq_eqb (Bits.toNat x / 2 ^ 32) 0 ∙ grind)
+
+-- A field whose number is at least `2 ^ 32` does not fit in 32 bits (copied from
+-- RvModel.FirstEntryHost).
+wide_fits : (v : Vmcs) → 2 ^ 32 ≤ read v Vmcs.secondaryExitControls
+    → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ false
+unfolding Vmcs-fits
+wide_fits v le = wide_of_le (Vmcs.get v Vmcs.secondaryExitControls) le
+
+-- ## 4. The host check for every list of picks
+
+-- THEOREM (the tree of requests, after the choice). Whatever the answer `narrow` to
+-- `exitControlsNarrow`, the five checks that `Vmcs-entryError` hands to `EntryCheck-anyFailure`
+-- find no failure and keep the registers at every node of their tree: every rotation, every
+-- number picked for the volatile bits of IA32_MISC_ENABLE, with the platform answering
+-- `readMsr`. As `Ends` is empty at `exit` and at every other request, nothing else is asked and
+-- no check faults or gets stuck.
+pub host_checks_end : (platform : ℕ → Option (Bits 64))
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (left : Option Vmcs)
+    (env : Env) (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → (narrow : Bool)
+    → Ends platform (EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)
+        (λ y. y ≡ (none, r))
+host_checks_end platform m c l f rsp rip v left env r L rf d lma lt ph narrow =
+    let facts = first_facts m c l f rsp rip v env r L rf d lma lt in
+    anyFailure_ends platform env r (entry_checks v left env.cpu r narrow)
+      (checks_pass platform env r v left narrow m c l facts.0 facts.1 facts.2 L.4.3 d ph)
+
+-- THEOREM (the tree of requests). When field 0x2044 fits in 32 bits, `Vmcs-entryError` itself
+-- ends with `none` and the registers unchanged at every node of its tree.
+pub entry_error_ends : (platform : ℕ → Option (Bits 64))
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (left : Option Vmcs)
+    (env : Env) (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ true
+    → Ends platform (Vmcs-entryError v left env r) (λ y. y ≡ (none, r))
+entry_error_ends platform m c l f rsp rip v left env r L rf d lma lt ph fits =
+    let cc = (first_facts m c l f rsp rip v env r L rf d lma lt).0 in
+    rw (entry_error_checks v left env r cc.uses_only cc.virtual_tpr cc.sizes_agree fits)
+      (host_checks_end platform m c l f rsp rip v left env r L rf d lma lt ph false)
+
+-- THEOREM. Ratvisor's first VMLAUNCH passes the model's host-side entry check for EVERY list of
+-- picks: the first number is the rotation of the five checks; the next goes to the model's
+-- disturbance of the volatile bits of IA32_MISC_ENABLE, where the processor model has such bits
+-- (`mayGpIf`'s question, which would take another, is never asked). The hypotheses are those of
+-- `FirstEntryHost.first_entry_host`: Rv's
+-- machine `m` can launch; the model's VMCS `v` is `m`'s with the host RSP and RIP that the
+-- assembly writes; the model's processor is `m`'s; its EFER.LMA is `m`'s; the host RIP is
+-- canonical; the platform answers IA32_MISC_ENABLE with `m`'s value; and field 0x2044, which
+-- ratvisor never writes, is below `2 ^ 32` (without that the statement is false,
+-- `FirstEntryHost.wide_example`; see `first_entry_host_all_exact`). `left` is any copy of the VMCS
+-- kept from a last exit.
+pub first_entry_host_all :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (left : Option Vmcs)
+    (env : Env) (r : Regs) (platform : ℕ → Option (Bits 64)) (picks : List ℕ)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → read v Vmcs.secondaryExitControls < 2 ^ 32
+    → serveWith picks platform (Vmcs-entryError v left env r) ≡ ret (none, r)
+first_entry_host_all m c l f rsp rip v left env r platform picks L rf d lma lt ph sx =
+    serve_of_ends platform (Vmcs-entryError v left env r) (none, r)
+      (entry_error_ends platform m c l f rsp rip v left env r L rf d lma lt ph (narrow_fits v sx))
+      picks
+
+-- `serveWith` leaves a choice unanswered, whatever the picks.
+serve_choice : {α : Type 0} (platform : ℕ → Option (Bits 64)) (picks : List ℕ) (d : Choice)
+    (k : Bool → Prog α)
+    → serveWith picks platform (ask (Req.choice d) k) ≡ ask (Req.choice d) k
+unfolding serveWith
+serve_choice platform picks d k = refl
+
+-- THEOREM (the other case). When field 0x2044 is at least `2 ^ 32`, the model asks the choice
+-- `exitControlsNarrow` (CheckHost.antt:81) before any check, and `serveWith` does not answer it,
+-- whatever the picks. Whichever way the processor answers, the checks then find no failure, for
+-- every list of picks.
+pub first_entry_host_all_wide :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (left : Option Vmcs)
+    (env : Env) (r : Regs) (platform : ℕ → Option (Bits 64)) (picks : List ℕ)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → 2 ^ 32 ≤ read v Vmcs.secondaryExitControls
+    → (serveWith picks platform (Vmcs-entryError v left env r)
+        ≡ ask (Req.choice Choice.exitControlsNarrow)
+            (λ narrow. EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r))
+      × ((narrow : Bool)
+          → serveWith picks platform (EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)
+            ≡ ret (none, r))
+first_entry_host_all_wide m c l f rsp rip v left env r platform picks L rf d lma lt ph wide =
+    let cc = (first_facts m c l f rsp rip v env r L rf d lma lt).0 in
+    (rw (entry_error_wide v left env r cc.uses_only cc.virtual_tpr cc.sizes_agree (wide_fits v wide))
+       (serve_choice platform picks Choice.exitControlsNarrow
+         (λ narrow. EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)),
+     λ narrow. serve_of_ends platform _ (none, r)
+       (host_checks_end platform m c l f rsp rip v left env r L rf d lma lt ph narrow) picks)
+
+-- THEOREM (both cases, with no hypothesis on field 0x2044). If the field fits in 32 bits, the
+-- served check ends with no error number. Otherwise it waits only for the choice
+-- `exitControlsNarrow`, and every answer then leads to no error number. For every list of picks.
+pub first_entry_host_all_exact :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (left : Option Vmcs)
+    (env : Env) (r : Regs) (platform : ℕ → Option (Bits 64)) (picks : List ℕ)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m
+    → (serveWith picks platform (Vmcs-entryError v left env r)
+        ≡ (if Vmcs-fits v 32 Vmcs.secondaryExitControls
+            then ret (none, r)
+            else ask (Req.choice Choice.exitControlsNarrow)
+              (λ narrow. EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)))
+      × ((narrow : Bool)
+          → serveWith picks platform (EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)
+            ≡ ret (none, r))
+first_entry_host_all_exact m c l f rsp rip v left env r platform picks L rf d lma lt ph =
+    let cc = (first_facts m c l f rsp rip v env r L rf d lma lt).0 in
+    (by_bool (Vmcs-fits v 32 Vmcs.secondaryExitControls)
+       (λ fits. rw fits
+         (serve_of_ends platform (Vmcs-entryError v left env r) (none, r)
+           (entry_error_ends platform m c l f rsp rip v left env r L rf d lma lt ph fits) picks))
+       (λ wide. rw wide
+         (rw (entry_error_wide v left env r cc.uses_only cc.virtual_tpr cc.sizes_agree wide)
+           (serve_choice platform picks Choice.exitControlsNarrow
+             (λ narrow. EntryCheck-anyFailure (entry_checks v left env.cpu r narrow) env r)))),
+     λ narrow. serve_of_ends platform _ (none, r)
+       (host_checks_end platform m c l f rsp rip v left env r L rf d lma lt ph narrow) picks)
+
+-- ## 5. Both checks of VMLAUNCH, as one program
+
+-- What the model's VMLAUNCH does once the host check has found no failure, up to the guest
+-- check: `VmxGuest-enter (VmxGuest-ofRoot root addr v)` (Insn.antt:133) first writes the virtual
+-- PPR where the VMCS delivers virtual interrupts and the choice `failedEntryLoads` shows
+-- (Entry.antt:301-302), then runs `VmxGuest-guestFailure` (Entry.antt:303). The result pairs the
+-- host check's error number (none here) with the guest check's.
+unfoldable pub guest_part : (root : VmxRoot) (addr : PAddr) (v : Vmcs) → Sem (Option ℕ × Option ℕ)
+guest_part root addr v = do
+  whenShownIf failedEntryLoads (VmxGuest-delivers (VmxGuest-ofRoot root addr v))
+    do VmxGuest-savePpr (← VmxGuest-virtualizePpr (VmxGuest-ofRoot root addr v))
+  guest ← VmxGuest-guestFailure (VmxGuest-ofRoot root addr v)
+  pure (none, guest)
+
+-- After the host check, as Insn.antt:131-134 branches on it: an error number ends the entry
+-- (there VMLAUNCH fails with it, `VmxRoot-vmFail`, and the guest check is not run); `none` goes
+-- on into the guest.
+unfoldable pub after_host : (root : VmxRoot) (addr : PAddr) (v : Vmcs) → Option ℕ
+    → Sem (Option ℕ × Option ℕ)
+after_host root addr v (some error) = pure (some error, none)
+after_host root addr v none = guest_part root addr v
+
+-- THE TWO CHECKS OF VMLAUNCH, in the model's order. At VMLAUNCH from VMX root operation `root`
+-- with the VMCS `v` current at `addr`, `VmxRoot-vmEntry` (Insn.antt:120-134) runs
+-- `Vmcs-entryError v left` with `left = List.lookup addr root.left` (Insn.antt:127, 131), and on
+-- `none` `VmxGuest-enter (VmxGuest-ofRoot root addr v)`, whose first check is
+-- `VmxGuest-guestFailure` (Entry.antt:303). The checks share the requests: the guest check gets
+-- the picks that the host check leaves. The steps of `VmxRoot-vmEntry` before the host check (the
+-- VMCS's header, MOV SS blocking, the launch state, `stuckIf`) are not included.
+unfoldable pub launch_checks : (root : VmxRoot) (addr : PAddr) (v : Vmcs)
+    → Sem (Option ℕ × Option ℕ)
+launch_checks root addr v =
+    X86.Sem.Sem.◌>>=◌ (Vmcs-entryError v (List.lookup addr root.left)) (after_host root addr v)
+
+-- `Describes` reads Rv's MSRs and CPUID, which the two writes before VMLAUNCH leave alone (copied
+-- from RvModel.FirstEntryGuest).
+describes_entering : (cpu : CpuModel) (m : Machine) (rsp rip : ℕ)
+    → Describes cpu m → Describes cpu (entering m rsp rip)
+describes_entering cpu m rsp rip d = record {
+  vmx_basic = d.vmx_basic;
+  cr0_fixed0 = d.cr0_fixed0;
+  cr0_fixed1 = d.cr0_fixed1;
+  cr4_fixed0 = d.cr4_fixed0;
+  cr4_fixed1 = d.cr4_fixed1;
+  secondary_caps = d.secondary_caps;
+  ept_caps = d.ept_caps;
+  true_pin = d.true_pin;
+  true_primary = d.true_primary;
+  true_exit = d.true_exit;
+  true_entry = d.true_entry;
+  address_sizes = d.address_sizes;
+  efer_implemented = d.efer_implemented;
+  efer_reported = d.efer_reported;
+  keeps = d.keeps;
+  keeps_xss = d.keeps_xss;
+}
+
+-- Ratvisor's VMCS does not deliver virtual interrupts (secondary control 9 is off: Rv's
+-- `ChosenControlsFit`, through `EntryControls.controls_of`), so the write of the virtual PPR is
+-- not asked about.
+delivers_off : (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (root : VmxRoot) (addr : PAddr)
+    → Launchable m c l f → Reflects v (entering m rsp rip)
+    → VmxGuest-delivers (VmxGuest-ofRoot root addr v) ≡ false
+unfolding VmxGuest-delivers VmxGuest-ofRoot
+delivers_off m c l f rsp rip v root addr L rf =
+    let k : ControlState v = controls_of m c l f v L
+      (launch_holds (entering m rsp rip) c l f (launchable_entering m c l f rsp rip L) rf) in
+    k.interrupt_delivery
+
+-- The part after the host check ends with `(none, none)` at every node: the PPR step asks
+-- nothing, and the guest check is `FirstEntryGuest.guestFailure_ends`.
+guest_part_ends : (platform : ℕ → Option (Bits 64))
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (root : VmxRoot) (addr : PAddr) (env : Env) (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m
+    → PlatformHolds platform m
+    → Ends platform (guest_part root addr v env r) (λ y. y ≡ ((none, none), r))
+unfolding guest_part X86.Sem.Sem.when X86.Sem.Sem.pure X86.Sem.Sem.◌>>=◌ Prog.bind Ends
+guest_part_ends platform m c l f rsp rip v root addr env r L rf d ph =
+    rw (delivers_off m c l f rsp rip v root addr L rf)
+      (ends_sbind platform (VmxGuest-guestFailure (VmxGuest-ofRoot root addr v))
+        (λ guest. pure (none, guest)) env r (λ y. y ≡ (none, r)) (λ y. y ≡ ((none, none), r))
+        (guestFailure_ends platform (entering m rsp rip) c l f v root addr env r
+          (launchable_entering m c l f rsp rip L) rf (describes_entering env.cpu m rsp rip d) ph)
+        (λ y hy. rw hy refl))
+
+-- THEOREM (the tree of requests of both checks). When field 0x2044 fits in 32 bits, the two
+-- checks of VMLAUNCH end with `(none, none)` and the registers unchanged at every node of their
+-- joint tree of requests.
+pub launch_checks_ends : (platform : ℕ → Option (Bits 64))
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (root : VmxRoot) (addr : PAddr) (env : Env) (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → Vmcs-fits v 32 Vmcs.secondaryExitControls ≡ true
+    → Ends platform (launch_checks root addr v env r) (λ y. y ≡ ((none, none), r))
+unfolding launch_checks after_host
+launch_checks_ends platform m c l f rsp rip v root addr env r L rf d lma lt ph fits =
+    ends_sbind platform (Vmcs-entryError v (List.lookup addr root.left)) (after_host root addr v)
+      env r (λ y. y ≡ (none, r)) (λ y. y ≡ ((none, none), r))
+      (entry_error_ends platform m c l f rsp rip v (List.lookup addr root.left) env r L rf d lma lt
+        ph fits)
+      (λ y hy. rw hy (guest_part_ends platform m c l f rsp rip v root addr env r L rf d ph))
+
+-- THEOREM. At ratvisor's first VMLAUNCH, the model's two checks of the entry, the host-side
+-- check `Vmcs-entryError` and then the guest-state check `VmxGuest-guestFailure`, both find no
+-- failure, for EVERY list of picks shared between them, and keep the registers. The hypotheses
+-- are those of `first_entry_host_all`; the guest check needs no more (`guestFailure_ends`).
+-- `root`, `addr`, `env` and `r` are arbitrary, so are the VMCS that the last exit left (none at
+-- the first VMLAUNCH) and the first registers.
+pub first_entry_all :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (root : VmxRoot) (addr : PAddr) (env : Env) (r : Regs) (platform : ℕ → Option (Bits 64))
+    (picks : List ℕ)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m → read v Vmcs.secondaryExitControls < 2 ^ 32
+    → serveWith picks platform (launch_checks root addr v env r) ≡ ret ((none, none), r)
+first_entry_all m c l f rsp rip v root addr env r platform picks L rf d lma lt ph sx =
+    serve_of_ends platform (launch_checks root addr v env r) ((none, none), r)
+      (launch_checks_ends platform m c l f rsp rip v root addr env r L rf d lma lt ph
+        (narrow_fits v sx))
+      picks
+
+-- THEOREM (both cases, with no hypothesis on field 0x2044). If the field fits in 32 bits, the two
+-- checks end with `(none, none)`. Otherwise they wait only for the choice `exitControlsNarrow`,
+-- and for either answer the five host checks and then the guest check find no failure, for every
+-- list of picks.
+pub first_entry_all_exact :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (root : VmxRoot) (addr : PAddr) (env : Env) (r : Regs) (platform : ℕ → Option (Bits 64))
+    (picks : List ℕ)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes env.cpu m → LmaReflects r m
+    → rip < 2 ^ 47 → PlatformHolds platform m
+    → (serveWith picks platform (launch_checks root addr v env r)
+        ≡ (if Vmcs-fits v 32 Vmcs.secondaryExitControls
+            then ret ((none, none), r)
+            else ask (Req.choice Choice.exitControlsNarrow)
+              (λ narrow. X86.Sem.Sem.◌>>=◌
+                (EntryCheck-anyFailure (entry_checks v (List.lookup addr root.left) env.cpu r narrow))
+                (after_host root addr v) env r)))
+      × ((narrow : Bool)
+          → serveWith picks platform
+              (X86.Sem.Sem.◌>>=◌
+                (EntryCheck-anyFailure (entry_checks v (List.lookup addr root.left) env.cpu r narrow))
+                (after_host root addr v) env r)
+            ≡ ret ((none, none), r))
+unfolding launch_checks X86.Sem.Sem.◌>>=◌ Prog.bind
+first_entry_all_exact m c l f rsp rip v root addr env r platform picks L rf d lma lt ph =
+    let left = List.lookup addr root.left in
+    let cc = (first_facts m c l f rsp rip v env r L rf d lma lt).0 in
+    let rest : (narrow : Bool)
+        → Ends platform
+            (X86.Sem.Sem.◌>>=◌ (EntryCheck-anyFailure (entry_checks v left env.cpu r narrow))
+              (after_host root addr v) env r)
+            (λ y. y ≡ ((none, none), r)) = λ narrow.
+      ends_sbind platform (EntryCheck-anyFailure (entry_checks v left env.cpu r narrow))
+        (after_host root addr v) env r (λ y. y ≡ (none, r)) (λ y. y ≡ ((none, none), r))
+        (host_checks_end platform m c l f rsp rip v left env r L rf d lma lt ph narrow)
+        (λ y hy. rw hy (unfold after_host in
+          guest_part_ends platform m c l f rsp rip v root addr env r L rf d ph)) in
+    (by_bool (Vmcs-fits v 32 Vmcs.secondaryExitControls)
+       (λ fits. rw fits
+         (serve_of_ends platform (launch_checks root addr v env r) ((none, none), r)
+           (launch_checks_ends platform m c l f rsp rip v root addr env r L rf d lma lt ph fits)
+           picks))
+       (λ wide. rw (wide, entry_error_wide v left env r cc.uses_only cc.virtual_tpr cc.sizes_agree wide)
+         (serve_choice platform picks Choice.exitControlsNarrow _)),
+     λ narrow. serve_of_ends platform _ ((none, none), r) (rest narrow) picks)
+
+-- ## 6. The bridge's sample
+
+-- `first_entry_host_all` for the sample: its first VMLAUNCH passes the model's host-side entry
+-- check for every list of picks, every copy of the VMCS kept from a last exit, and every register
+-- state with EFER.LMA set, with FirstEntryHost's platform that answers IA32_MISC_ENABLE (0x1a0)
+-- with 1, the sample machine's value. `FirstEntryHost.sample_hypotheses` shows that the sample
+-- meets every hypothesis at once.
+pub sample_first_entry_host_all : (left : Option Vmcs) (start r0 : Regs) (picks : List ℕ)
+    → serveWith picks sample_platform
+        (Vmcs-entryError sample_entry_vmcs left (record { cpu = sample_cpu; start = start })
+          (with_lma r0 true))
+      ≡ ret (none, with_lma r0 true)
+sample_first_entry_host_all left start r0 picks =
+    let h = sample_hypotheses r0 in
+    first_entry_host_all (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_rsp sample_rip sample_entry_vmcs left (record { cpu = sample_cpu; start = start })
+      (with_lma r0 true) sample_platform picks h.0 h.1 h.2 h.3 h.4 h.5 h.6
+
+-- `first_entry_all` for the sample: both checks of its first VMLAUNCH find no failure, for every
+-- root state, VMCS address, first registers, register state with EFER.LMA set, and list of
+-- picks.
+pub sample_first_entry_all : (root : VmxRoot) (addr : PAddr) (start r0 : Regs) (picks : List ℕ)
+    → serveWith picks sample_platform
+        (launch_checks root addr sample_entry_vmcs (record { cpu = sample_cpu; start = start })
+          (with_lma r0 true))
+      ≡ ret ((none, none), with_lma r0 true)
+sample_first_entry_all root addr start r0 picks =
+    let h = sample_hypotheses r0 in
+    first_entry_all (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_rsp sample_rip sample_entry_vmcs root addr (record { cpu = sample_cpu; start = start })
+      (with_lma r0 true) sample_platform picks h.0 h.1 h.2 h.3 h.4 h.5 h.6
+
+-- ## 7. What the later picks are for (FINDING, computed)
+--
+-- `serveWith [ k ]` answers 0 to every number after the rotation, so it never takes the #GP that
+-- the model lets the processor raise (`mayGpIf`, a number up to 1) when the host's EFER turns
+-- no-execute on while IA32_MISC_ENABLE turns it off. So `FirstEntryHost.first_entry_host` assumes
+-- `PlatformHolds` without needing it (argued in general; computed here for one platform and
+-- `k = 0`). Over all picks it is needed (`xd_example`). Computed on the sample, with the host's
+-- registers as after an exit (`ResumeAll.host_regs`: EFER 0xd00, with NXE) and ResumeAll's
+-- platform whose IA32_MISC_ENABLE is `2 ^ 34 + 1` (XD disable set), at the first VMLAUNCH (no
+-- VMCS left by an exit). On the sample processor the model asks no number for the volatile bits
+-- of IA32_MISC_ENABLE (it has none of the four features), so the second pick goes to `mayGpIf`.
+
+-- With `[ 0 ]` the host check passes on that platform.
+pub host_order_only : (start r0 : Regs)
+    → serveWith [ 0 ] xd_platform
+        (Vmcs-entryError sample_entry_vmcs none (record { cpu = sample_cpu; start = start })
+          (host_regs r0))
+      ≡ ret (none, host_regs r0)
+unfolding X86.Proofs.Unfold.all serveWith Vmcs.get Vmcs.set test_bit
+host_order_only start r0 = refl
+
+-- With `[ 0, 1 ]` the second number answers `mayGpIf`'s question (does the processor raise #GP?
+-- yes): the load check fails and the host check reports `invalidHost`, so VMLAUNCH would fail.
+pub host_xd_fails : (start r0 : Regs)
+    → serveWith [ 0, 1 ] xd_platform
+        (Vmcs-entryError sample_entry_vmcs none (record { cpu = sample_cpu; start = start })
+          (host_regs r0))
+      ≡ ret (some VmxError-invalidHost, host_regs r0)
+unfolding X86.Proofs.Unfold.all serveWith Vmcs.get Vmcs.set test_bit
+host_xd_fails start r0 = refl
+
+-- The number of an MSR answer, 0 for none.
+answer_toNat : Option (Bits 64) → ℕ
+answer_toNat none = 0
+answer_toNat (some x) = Bits.toNat x
+
+-- ResumeAll's platform does not answer as the sample machine says: its IA32_MISC_ENABLE is
+-- `2 ^ 34 + 1`, the sample's is 1.
+xd_not_holds : PlatformHolds xd_platform (view sample_machine sample_vmcs) → ⊥
+unfolding answer_toNat
+xd_not_holds h =
+    let e : Bits.toNat ((2 ^ 34 + 1) # 64) ≡ Bits.toNat (1 # 64) = ap answer_toNat h in
+    absurd (omega (e, toNat_lit 64 (2 ^ 34 + 1), toNat_lit 64 1))
+
+-- A counterexample to `first_entry_host_all` without `PlatformHolds`. On the sample, with the
+-- host's registers as after an exit and ResumeAll's platform whose IA32_MISC_ENABLE has XD
+-- disable set, every other hypothesis holds and `PlatformHolds` does not. The served check
+-- passes with `[ 0 ]`, as `serveWith [ k ]` cannot tell, and fails with `[ 0, 1 ]`.
+pub xd_example : (start r0 : Regs)
+    → Launchable (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      × Reflects sample_entry_vmcs (entering (view sample_machine sample_vmcs) sample_rsp sample_rip)
+      × Describes sample_cpu (view sample_machine sample_vmcs)
+      × LmaReflects (host_regs r0) (view sample_machine sample_vmcs)
+      × (sample_rip < 2 ^ 47)
+      × (read sample_entry_vmcs Vmcs.secondaryExitControls < 2 ^ 32)
+      × (PlatformHolds xd_platform (view sample_machine sample_vmcs) → ⊥)
+      × (serveWith [ 0 ] xd_platform
+          (Vmcs-entryError sample_entry_vmcs none (record { cpu = sample_cpu; start = start })
+            (host_regs r0))
+        ≡ ret (none, host_regs r0))
+      × (serveWith [ 0, 1 ] xd_platform
+          (Vmcs-entryError sample_entry_vmcs none (record { cpu = sample_cpu; start = start })
+            (host_regs r0))
+        ≡ ret (some VmxError-invalidHost, host_regs r0))
+xd_example start r0 =
+    let h = sample_hypotheses r0 in
+    (h.0, h.1, h.2, host_regs_lma r0, h.4, h.6, xd_not_holds, host_order_only start r0,
+     host_xd_fails start r0)

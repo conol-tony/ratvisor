@@ -1,0 +1,112 @@
+pub mod Allows
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from Rattle.rv_hw.types use Config, GuestRegs
+from Rv.Exits use exit_cpuid, exit_cr_access, exit_getsec, exit_hlt, exit_init, exit_invd, exit_invept, exit_invvpid,
+    exit_rdmsr, exit_sipi, exit_vmcall, exit_vmfunc, exit_vmxon, exit_wrmsr, exit_xsetbv,
+    guest_cpuid as answer, xsetbv_ok
+from Rv.Fields use exit_qualification, guest_cr4
+from Rv.Machine use Machine
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+
+pub from Rv.Exits use Served, canonical, event_ok, exit_cpuid, exit_cr_access, exit_hlt, exit_init,
+    exit_invd, exit_sipi, exit_xsetbv, general_protection, guest_cpuid, halted, init_cr0,
+    interrupts_on, invalid_opcode, nested, parks, raised, skippable, skipped, start_fields, started,
+    waiting,
+    without, xcr0_ok, xsetbv_done, xsetbv_ok
+pub from Rv.Machine use VmcsOnly, exit_reason, msr_apic_base, ready
+pub from native.Bits use test_bit
+
+-- The guest's registers after its CPUID: the leaf is in EAX and the subleaf in ECX, and the
+-- answer goes to EAX, EBX, ECX and EDX, whose upper halves become zero.
+abbrev pub cpuid_regs : Machine → Config → GuestRegs → GuestRegs
+cpuid_regs m c r =
+    let leaf = r.rax % 2 ^ 32 in
+    let subleaf = r.rcx % 2 ^ 32 in
+    let found =
+        answer leaf subleaf (m.cpuid leaf subleaf 0) (m.cpuid leaf subleaf 1) (m.cpuid leaf subleaf 2)
+          (m.cpuid leaf subleaf 3) c.secondary (m.vmcs guest_cr4) in
+    record r {
+      rax = get_or found 0 0;
+      rbx = get_or found 1 0;
+      rcx = get_or found 2 0;
+      rdx = get_or found 3 0;
+    }
+
+-- What the guest's XSETBV asks for: the index is in ECX, and the value in EDX and EAX.
+abbrev pub xsetbv_index : GuestRegs → ℕ
+xsetbv_index r = r.rcx % 2 ^ 32
+
+abbrev pub xsetbv_value : GuestRegs → ℕ
+xsetbv_value r = r.rax % 2 ^ 32 + r.rdx % 2 ^ 32 * 2 ^ 32
+
+-- The guest's registers after its XSETBV: XCR0 has the value, if the processor would take it.
+abbrev pub xsetbv_regs : Machine → Config → GuestRegs → GuestRegs
+xsetbv_regs m c r =
+    record r {
+      xcr0 = cond (xsetbv_ok m c.xcr0_may (xsetbv_index r) (xsetbv_value r)) (xsetbv_value r) r.xcr0;
+    }
+
+-- The guest's registers after INIT: all clear, but for EDX, which holds the processor's
+-- signature, and XCR0, which INIT keeps.
+abbrev pub init_regs : GuestRegs → ℕ → GuestRegs
+init_regs r signature =
+    record r {
+      rax = 0;
+      rcx = 0;
+      rdx = signature;
+      rbx = 0;
+      rbp = 0;
+      rsi = 0;
+      rdi = 0;
+      r8 = 0;
+      r9 = 0;
+      r10 = 0;
+      r11 = 0;
+      r12 = 0;
+      r13 = 0;
+      r14 = 0;
+      r15 = 0;
+    }
+
+-- The exits of the guest's RDMSR and WRMSR, which come to the host for an MSR outside the two
+-- ranges that every processor has, and for a write that the bitmap of MSRs keeps from the guest.
+abbrev pub msr_exit : ℕ → Bool
+msr_exit reason = eqb reason exit_rdmsr || eqb reason exit_wrmsr
+
+-- The exits of the VMX and SMX instructions, which the guest does not have: VMCALL to VMXON (18
+-- to 27), GETSEC, INVEPT, INVVPID and VMFUNC.
+abbrev pub vmx_exit : ℕ → Bool
+vmx_exit reason =
+    (leb exit_vmcall reason && leb reason exit_vmxon)
+      || eqb reason exit_getsec
+      || eqb reason exit_invept
+      || eqb reason exit_invvpid
+      || eqb reason exit_vmfunc
+
+-- The exit of an access to a control register came from a load of CR4: bits 0 to 3 of the
+-- qualification name the register, and bits 4 and 5 the access, of which 0 is a load. Under
+-- ratvisor's controls only that load, with VMXE set, comes to the host.
+abbrev pub loads_cr4 : Machine → Bool
+loads_cr4 m = eqb (m.vmcs exit_qualification % 64) 4
+
+-- The basic reasons after which the guest may go on: the instructions that ratvisor does for it
+-- (CPUID, XSETBV and INVD), and those for which it raises an exception. That is #GP for RDMSR and
+-- WRMSR, as a processor raises for an MSR that it does not have, and here also for a write that
+-- the bitmap keeps from the guest; #UD for the VMX and SMX instructions, which the guest does not
+-- have; and #GP for a load of CR4 with VMXE set. Then INIT and the SIPI after it, to a processor
+-- other than the bootstrap processor, and HLT. After every other reason the machine stops: an EPT
+-- violation or misconfiguration, a triple fault, and each reason that ratvisor does not handle.
+abbrev pub goes_on : ℕ → Bool
+goes_on reason =
+    eqb reason exit_cpuid
+      || eqb reason exit_xsetbv
+      || eqb reason exit_invd
+      || msr_exit reason
+      || vmx_exit reason
+      || eqb reason exit_cr_access
+      || eqb reason exit_init
+      || eqb reason exit_sipi
+      || eqb reason exit_hlt

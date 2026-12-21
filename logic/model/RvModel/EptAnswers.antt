@@ -1,0 +1,167 @@
+-- What the model's own functions answer from the walks of `RvModel.EptWalk`: whether a finished
+-- walk serves an access (`NestedWalk.serves`), the address that the model then gives
+-- (`NestedWalk.address`), the cause of a fault (`NestedWalk.faultCause`), which addresses a walk
+-- covers (`NestedWalk.covers`), and the walk that has read nothing (`NestedWalk.root`). Also why
+-- `RvModel.EptWalk.step` is the step that the model's page walker takes.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RvModel.EptBits use beq_eq_eqb
+from RvModel.EptEntries use plain, ramPage
+from RvModel.EptWalk use eptRoot, entryIn, missed, reached, step, tableRights
+from X86.Base.Address use Contents, Contents-holds, Loc-place, PAddr
+from X86.Config.Config use CpuModel
+from X86.Init use eqBits, eqNat, none, some, ◌==◌
+from X86.Machine.Guest.NestedEntry use
+    EptEntry-ignoresPat, Paging-apicPage, Paging-onApicAccessPage
+use X86.Machine.Guest.NestedWalk
+from X86.Machine.Guest.NestedWalk use NestedWalk
+from X86.Machine.PageEntry use PageEntry, PageLevel, PageLevel-entryBytes, PageLevel-indexBits,
+    PageLevel-is32, PageLevel-shift, eqPageLevel
+from X86.Machine.PageEntry.PageLevel use pt
+from X86.Machine.Walk use Page, PhysFrame, WalkResult, writeBackType
+from X86.Proofs.Bytes use Contents-holds_place
+use X86.State.Paging
+from X86.State.GuestSpace use EptControls, GuestUse, NestedPaging
+from X86.State.Paging use Paging
+from X86.State.Translation use GuestAccess, NestedFaultCause, Translation
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- A walk that ended in one of ratvisor's large pages serves every access: a read, a write or a
+-- fetch, by user or supervisor code, to data or code or to the guest's own page tables, and a
+-- supervisor shadow-stack access too, since the EPT pointer leaves shadow-stack checks off.
+pub serves_reached :
+    (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
+    (last : PageEntry) (base : PAddr) (x : GuestAccess)
+    → (level == pt) ≡ false
+    → NestedWalk.serves
+        (reached root (plain executeOnly pagingWrite) r level tag last
+          (WalkResult.page (ramPage base)))
+        x
+      ≡ some (ramPage base)
+unfolding
+  reached tableRights plain ramPage NestedWalk.serves NestedWalk.allows NestedWalk.permits
+  NestedWalk.tableOnApic NestedWalk.allowsFetch NestedWalk.allowsRead NestedWalk.checksShadow
+serves_reached root executeOnly pagingWrite r level tag last base x large = rw large grind_qf
+
+-- The address that such a walk gives for an address `a`: the page's base and `a`'s offset in it.
+pub target_reached :
+    (root : PAddr) (c : EptControls) (r : Paging) (level : PageLevel) (tag : ℕ) (last : PageEntry)
+    (result : WalkResult) (page : Page) (a : PAddr)
+    → NestedWalk.target (reached root c r level tag last result) page a
+      ≡ page.base + a % 2 ^ PageLevel-shift level
+unfolding reached NestedWalk.target
+target_reached root c r level tag last result page a = refl
+
+-- The model's answer for an access that such a walk serves, where there is no APIC-access page,
+-- the address is RAM and the guest has not turned caches off (its CR0.CD): the address itself,
+-- if the guest asks for write-back memory (`x.type`, the PAT type of the guest's own paging).
+-- ratvisor's leaves do not set "ignore PAT", so the guest's type counts.
+pub address_reached :
+    (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
+    (last : PageEntry) (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
+    → Paging-apicPage r ≡ none
+    → r.cr0.cd ≡ false
+    → isRam (base + x.address % 2 ^ PageLevel-shift level) ≡ true
+    → (x.type == writeBackType) ≡ true
+    → NestedWalk.address
+        (reached root (plain executeOnly pagingWrite) r level tag last
+          (WalkResult.page (ramPage base)))
+        (ramPage base) isRam r x
+      ≡ Translation.ok (base + x.address % 2 ^ PageLevel-shift level)
+unfolding
+  reached plain ramPage NestedWalk.address NestedWalk.target NestedWalk.ignoresPat
+  Paging-onApicAccessPage
+address_reached root executeOnly pagingWrite r level tag last base isRam x noApic caches ram type =
+    rw (noApic, ram, caches, type)
+
+-- And where the guest asks for another memory type, the model does not say what happens: the
+-- answer is `unmodelled`, which leaves the run stuck (the model has write-back memory only).
+pub address_other_type :
+    (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
+    (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
+    → Paging-apicPage r ≡ none
+    → isRam (base + x.address % 2 ^ PageLevel-shift level) ≡ true
+    → (x.type == writeBackType) ≡ false
+    → (last : PageEntry) → EptEntry-ignoresPat last ≡ false
+    → NestedWalk.address
+        (reached root (plain executeOnly pagingWrite) r level tag last
+          (WalkResult.page (ramPage base)))
+        (ramPage base) isRam r x
+      ≡ Translation.unmodelled
+unfolding
+  reached plain ramPage NestedWalk.address NestedWalk.target NestedWalk.ignoresPat
+  Paging-onApicAccessPage
+address_other_type root executeOnly pagingWrite r level tag base isRam x noApic ram type last ipat =
+    rw (noApic, ram, type, ipat) grind_qf
+
+-- A walk that came to an entry 0 serves nothing, and reports that the address is not present: an
+-- EPT violation, not a misconfiguration, for every access and every use.
+pub faultCause_missed :
+    (root : PAddr) (c : EptControls) (r : Paging) (level : PageLevel) (tag : ℕ) (x : GuestAccess)
+    (site : GuestUse)
+    → NestedWalk.faultCause (missed root c r level tag) x site ≡ some NestedFaultCause.notPresent
+unfolding missed NestedWalk.faultCause
+faultCause_missed root c r level tag x site = refl
+
+pub serves_missed :
+    (root : PAddr) (c : EptControls) (r : Paging) (level : PageLevel) (tag : ℕ) (x : GuestAccess)
+    → NestedWalk.serves (missed root c r level tag) x ≡ none
+unfolding missed NestedWalk.serves
+serves_missed root c r level tag x = refl
+
+-- The walk that has read nothing, for a guest whose second table is `NestedPaging.ept root c`, is
+-- `eptRoot root c`: this is where the model starts every walk of that guest.
+pub root_is : (r : Paging) (root : PAddr) (c : EptControls)
+    → r.inGuest ≡ true
+    → r.guest.nested ≡ some (NestedPaging.ept root c)
+    → NestedWalk.root r ≡ some (eptRoot root c)
+unfolding NestedWalk.root NestedWalk.rootOf Paging.space eptRoot
+root_is r root c inGuest nested = rw (inGuest, nested) refl
+
+-- A walk of four levels covers the addresses below 2 ^ 48. For a wider address the model does not
+-- walk at all: `GuestTlb-Resolve.beyond` answers `NestedWalk.beyond`, an EPT violation (not
+-- present) with no rights (SDM 3C 31.3.2).
+pub covers_root_beyond : (root : PAddr) (executeOnly pagingWrite : Bool) (a : PAddr)
+    → 2 ^ 48 ≤ a
+    → NestedWalk.covers (eptRoot root (plain executeOnly pagingWrite)) a ≡ false
+unfolding
+  eptRoot plain NestedWalk.covers NestedWalk.shift NestedWalk.start PageLevel-shift
+  PageLevel-indexBits
+covers_root_beyond root executeOnly pagingWrite a high =
+    beq_eq_eqb 0 (a / 2 ^ 48) ∙ (eqb-eq-false_iff 0 (a / 2 ^ 48)).1 (λ same. omega)
+
+pub covers_root_within : (root : PAddr) (executeOnly pagingWrite : Bool) (a : PAddr)
+    → a < 2 ^ 48
+    → NestedWalk.covers (eptRoot root (plain executeOnly pagingWrite)) a ≡ true
+unfolding
+  eptRoot plain NestedWalk.covers NestedWalk.shift NestedWalk.start PageLevel-shift
+  PageLevel-indexBits
+covers_root_within root executeOnly pagingWrite a low =
+    beq_eq_eqb 0 (a / 2 ^ 48) ∙ (eqb-eq-true_iff 0 (a / 2 ^ 48)).1 (omega)
+
+-- What the memory system lets the walker read is the entry that memory holds: the premise
+-- `current` of `Memory.Serve.walkRead` for the read `Tlb.read _ (NestedWalk.entry w t a) e` is
+-- `Contents-holds mem (Loc-place (NestedWalk.entry w t a) e)`, with `mem` the processor's view
+-- of memory (or the memory itself where the walker skips the store buffer).
+pub read_entry : (mem : Contents) (w : NestedWalk) (t : PhysFrame) (a : PAddr) (e : PageEntry)
+    → PageLevel-is32 w.level ≡ false
+    → Contents-holds mem (Loc-place (NestedWalk.entry w t a) e) ≡ true
+    → e ≡ entryIn mem w t a
+unfolding entryIn NestedWalk.entry PageLevel-entryBytes
+read_entry mem w t a e wide held =
+    (Contents-holds_place mem (NestedWalk.entry w t a) (rw wide refl) e).0 held
+
+-- So the walk that the model's page walker builds is the walk of `RvModel.EptWalk`, one step at a
+-- time: `GuestTlb-Fill.extend` and `GuestTlb-Resolve.fault` take `NestedWalk.next w cpu r a e`
+-- for an entry `e` that memory answers, and that is `step cpu r mem a w`.
+pub next_is_step :
+    (cpu : CpuModel) (r : Paging) (mem : Contents) (a : PAddr) (w : NestedWalk) (t : PhysFrame)
+    (e : PageEntry)
+    → w.result ≡ WalkResult.table t
+    → PageLevel-is32 w.level ≡ false
+    → Contents-holds mem (Loc-place (NestedWalk.entry w t a) e) ≡ true
+    → NestedWalk.next w cpu r a e ≡ step cpu r mem a w
+unfolding step
+next_is_step cpu r mem a w t e found wide held =
+    rw (read_entry mem w t a e wide held, found)

@@ -1,0 +1,113 @@
+-- What writing a list of fields leaves in the VMCS, and when the values of a list fit their
+-- fields: lemmas that the proofs of more than one crate use.
+from Prim use Unit, absurd
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌<◌, ◌^◌
+from Rv.Fields use Fit, write_all
+from Rv.Launch use Written
+from Rv.Machine use Machine, Within, Writable, field_bits, rights_field, stable, with_field
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Writing a list
+
+pub write_all-append : (m : Machine) (front back : List (ℕ × ℕ))
+    → write_all m (front ++ back) ≡ write_all (write_all m front) back
+write_all-append m [] back = refl
+write_all-append m (pair ∷ front) back = write_all-append (with_field m pair.0 pair.1) front back
+
+-- Four lists written one after the other are written as one.
+pub write_all-four : (m : Machine) (a b c d : List (ℕ × ℕ))
+    → write_all (write_all (write_all (write_all m a) b) c) d ≡ write_all m (a ++ b ++ c ++ d)
+write_all-four m a b c d =
+    sym (write_all-append m (a ++ b ++ c) d
+      ∙ ap (λ k. write_all k d)
+          (write_all-append m (a ++ b) c ∙ ap (λ k. write_all k c) (write_all-append m a b)))
+
+-- `field` is the field of no pair of the list.
+abbrev pub absent : ℕ → List (ℕ × ℕ) → Bool
+absent field [] = true
+absent field (pair ∷ rest) = not (eqb field pair.0) && absent field rest
+
+-- No two pairs of the list name the same field.
+abbrev pub distinct : List (ℕ × ℕ) → Bool
+distinct [] = true
+distinct (pair ∷ rest) = absent pair.0 rest && distinct rest
+
+-- Writing other fields leaves a field as it was.
+pub write_all-absent : (m : Machine) (field : ℕ) (list : List (ℕ × ℕ))
+    → absent field list ≡ true → (write_all m list).vmcs field ≡ m.vmcs field
+write_all-absent m field [] _ = refl
+write_all-absent m field (pair ∷ rest) fresh =
+    let later : absent field rest ≡ true = grind_qf only fresh in
+    let differs : eqb field pair.0 ≡ false = grind_qf only fresh in
+    let kept : (with_field m pair.0 pair.1).vmcs field ≡ m.vmcs field = rw differs refl in
+    write_all-absent (with_field m pair.0 pair.1) field rest later ∙ kept
+
+-- Writing a list whose fields differ leaves each of them with its value in the list.
+pub written-write_all : (m : Machine) (list : List (ℕ × ℕ)) → distinct list ≡ true → Written (write_all m list) list
+written-write_all m [] _ i field value found = absurd (grind_qf only found)
+written-write_all m (pair ∷ rest) apart zero field value found =
+    let same : pair ≡ (field, value) = grind_qf only found in
+    let fresh : absent pair.0 rest ≡ true = grind_qf only apart in
+    let kept = write_all-absent (with_field m pair.0 pair.1) pair.0 rest fresh in
+    let itself : eqb pair.0 pair.0 ≡ true = (eqb-eq-true_iff pair.0 pair.0).1 refl in
+    let wrote : (with_field m pair.0 pair.1).vmcs pair.0 ≡ pair.1 = rw itself refl in
+    let field_is : pair.0 ≡ field = ap (λ p. p.0) same in
+    let value_is : pair.1 ≡ value = ap (λ p. p.1) same in
+    rw (← field_is, ← value_is) (kept ∙ wrote)
+written-write_all m (pair ∷ rest) apart (suc i) field value found =
+    let later : distinct rest ≡ true = grind_qf only apart in
+    written-write_all (with_field m pair.0 pair.1) rest later i field value found
+
+-- ---- Lists of fields that are not stable
+
+-- No pair of the list names a stable field.
+abbrev pub unstable : List (ℕ × ℕ) → Bool
+unstable [] = true
+unstable (pair ∷ rest) = not (stable pair.0) && unstable rest
+
+-- A stable field is the field of no pair of such a list.
+pub absent-unstable : (field : ℕ) (list : List (ℕ × ℕ))
+    → unstable list ≡ true → stable field ≡ true → absent field list ≡ true
+absent-unstable field [] _ _ = refl
+absent-unstable field (pair ∷ rest) others steady =
+    let later : unstable rest ≡ true = grind_qf only others in
+    let moving : stable pair.0 ≡ false = grind_qf only others in
+    let apart : field ≡ pair.0 → true ≡ false =
+        λ same. sym steady ∙ ap stable same ∙ moving in
+    let differs : eqb field pair.0 ≡ false =
+        grind_qf only (apart, eqb-eq-true_iff field pair.0) in
+    let rest_absent = absent-unstable field rest later steady in
+    rw (differs, rest_absent) refl
+
+-- Writing such a list leaves every stable field as it was.
+pub write_all-stable : (m : Machine) (list : List (ℕ × ℕ)) (field : ℕ)
+    → unstable list ≡ true → stable field ≡ true → (write_all m list).vmcs field ≡ m.vmcs field
+write_all-stable m list field others steady =
+    write_all-absent m field list (absent-unstable field list others steady)
+
+-- ---- Values that fit their fields
+
+-- What `Writable` asks of one write, with the part on access rights computed away for a field
+-- of another kind.
+abbrev pub Writes : ℕ → ℕ → Type 0
+Writes field value =
+    (field % 2 ≡ 0) × (value < 2 ^ field_bits field) × cond (rights_field field) (Within value 0x1f0ff) Unit
+
+pub writable_of_writes : (field value : ℕ) → Writes field value → Writable field value
+writable_of_writes field value w =
+    (w.0, w.1, λ rights. subst (λ b. cond b (Within value 0x1f0ff) Unit) rights w.2)
+
+-- Each write of the list is one that the processor keeps as it is, spelled out pair by pair.
+abbrev pub Fits : List (ℕ × ℕ) → Type 0
+Fits [] = Unit
+Fits (pair ∷ rest) = Writes pair.0 pair.1 × Fits rest
+
+pub fit_of_fits : (list : List (ℕ × ℕ)) → Fits list → Fit list
+fit_of_fits [] _ i field value found = absurd (grind_qf only found)
+fit_of_fits (pair ∷ rest) fits zero field value found =
+    let same : pair ≡ (field, value) = grind_qf only found in
+    writable_of_writes field value (subst (λ p. Writes p.0 p.1) same fits.0)
+fit_of_fits (pair ∷ rest) fits (suc i) field value found = fit_of_fits rest fits.1 i field value found

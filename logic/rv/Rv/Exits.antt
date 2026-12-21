@@ -1,0 +1,380 @@
+-- What ratvisor does when the guest comes to the host: it goes past the instruction with the
+-- result that the guest is to see, or it makes the next entry deliver the exception that a
+-- processor without VMX would have raised.
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use entry_controls, entry_error_code, entry_value, entry_value_32, exit_instruction_length,
+    exit_qualification, guest_activity, guest_cr0, guest_cr3, guest_cr4, guest_cs, guest_cs_base,
+    guest_cs_limit, guest_cs_rights, guest_debugctl, guest_dr7, guest_ds, guest_ds_base, guest_ds_limit,
+    guest_ds_rights, guest_efer, guest_es, guest_es_base, guest_es_limit, guest_es_rights, guest_fs,
+    guest_fs_base, guest_fs_limit, guest_fs_rights, guest_gdtr_base, guest_gdtr_limit, guest_gs,
+    guest_gs_base, guest_gs_limit, guest_gs_rights, guest_idtr_base, guest_idtr_limit,
+    guest_interruptibility, guest_ldtr, guest_ldtr_base, guest_ldtr_limit, guest_ldtr_rights,
+    guest_pending_debug, guest_rflags, guest_rip, guest_rsp, guest_ss, guest_ss_base, guest_ss_limit,
+    guest_ss_rights, guest_tr, guest_tr_base, guest_tr_limit, guest_tr_rights, launch_fields, write_all
+from Rv.Launch use LayoutFits
+from Rv.Machine use Machine, VmcsOnly, entry_event, msr_cr0_fixed0, msr_cr4_fixed0, msr_misc_enable,
+    running, stable, with_field
+from Rv.Tables use Tables
+from native.Bits use test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The reasons for an exit that ratvisor handles, as the processor numbers them.
+abbrev pub exit_triple_fault : ℕ
+exit_triple_fault = 2
+
+abbrev pub exit_init : ℕ
+exit_init = 3
+
+abbrev pub exit_sipi : ℕ
+exit_sipi = 4
+
+abbrev pub exit_cpuid : ℕ
+exit_cpuid = 10
+
+abbrev pub exit_hlt : ℕ
+exit_hlt = 12
+
+abbrev pub exit_getsec : ℕ
+exit_getsec = 11
+
+abbrev pub exit_invd : ℕ
+exit_invd = 13
+
+abbrev pub exit_vmcall : ℕ
+exit_vmcall = 18
+
+abbrev pub exit_vmxon : ℕ
+exit_vmxon = 27
+
+abbrev pub exit_cr_access : ℕ
+exit_cr_access = 28
+
+abbrev pub exit_rdmsr : ℕ
+exit_rdmsr = 31
+
+abbrev pub exit_wrmsr : ℕ
+exit_wrmsr = 32
+
+abbrev pub exit_ept_violation : ℕ
+exit_ept_violation = 48
+
+abbrev pub exit_ept_misconfigured : ℕ
+exit_ept_misconfigured = 49
+
+abbrev pub exit_invept : ℕ
+exit_invept = 50
+
+abbrev pub exit_invvpid : ℕ
+exit_invvpid = 53
+
+abbrev pub exit_xsetbv : ℕ
+exit_xsetbv = 55
+
+abbrev pub exit_vmfunc : ℕ
+exit_vmfunc = 59
+
+-- The exceptions that ratvisor raises in the guest.
+abbrev pub invalid_opcode : ℕ
+invalid_opcode = 6
+
+abbrev pub general_protection : ℕ
+general_protection = 13
+
+-- A 32-bit register without the bits of `mask`.
+abbrev pub without : ℕ → ℕ → ℕ
+without value mask = bit_and value (2 ^ 32 - 1 - mask)
+
+-- What CPUID tells the guest: what it tells the host, but for what the guest cannot have. The
+-- arguments are the leaf and subleaf that the guest asked for, the host's four registers for
+-- them, the secondary controls, and the guest's CR4.
+--
+-- Leaf 1: no VMX (ECX bit 5) and no SMX (6); a hypervisor is present (31); OSXSAVE (27) is the
+-- guest's own CR4 bit 18; no x2APIC (ECX 21), since the guest may not write IA32_APIC_BASE to
+-- turn it on; no debug store (EDX 21, ECX 2 and 4), whose MSRs the guest may not write. Leaf 6:
+-- no hardware feedback (EAX 19) and no thread director (EAX 23), for the same reason. Leaf 7: no
+-- SGX (EBX 2), no processor trace (EBX 25), no SGX launch control (ECX 30) and no PCONFIG (EDX
+-- 18), which the controls do not allow; OSPKE (ECX 4) is the guest's own CR4 bit 22; INVPCID
+-- (EBX 10), TPAUSE (ECX 5) and RDPID (ECX 22) only with their controls; no FRED (subleaf 1, EAX
+-- 17). Leaf 0xd, subleaf 1: XSAVES (EAX 3) only with its control, and no state of processor
+-- trace in IA32_XSS (ECX 8). Leaves 0x12 and 0x14, which describe SGX and processor trace, are
+-- empty. Leaf 0x40000000 is the hypervisor's own, with its name "ratvisor/x86", and the rest of
+-- that range is empty. Leaf 0x80000001: RDTSCP (EDX 27) only with its control.
+abbrev pub guest_cpuid : (leaf subleaf a b c d secondary cr4 : ℕ) → List ℕ
+guest_cpuid leaf subleaf a b c d secondary cr4 =
+    cond (eqb leaf 1)
+      [ a, b,
+        bit_or (bit_or (without c 0x8200074) 0x80000000) (cond (test_bit cr4 18) 0x8000000 0),
+        without d 0x200000 ]
+    (cond (eqb leaf 6) [ without a 0x880000, b, c, d ]
+    (cond (eqb leaf 7 && eqb subleaf 0)
+      [ a,
+        without (without b 0x2000004) (cond (test_bit secondary 12) 0 0x400),
+        without
+          (without (bit_or (without c 0x40000010) (cond (test_bit cr4 22) 0x10 0))
+            (cond (test_bit secondary 26) 0 0x20))
+          (cond (test_bit secondary 3) 0 0x400000),
+        without d 0x40000 ]
+    (cond (eqb leaf 7 && eqb subleaf 1) [ without a 0x20000, b, c, d ]
+    (cond (eqb leaf 0xd && eqb subleaf 1)
+      [ without a (cond (test_bit secondary 20) 0 0x8), b, without c 0x100, d ]
+    (cond (eqb leaf 0x12 || eqb leaf 0x14) [ 0, 0, 0, 0 ]
+    (cond (eqb leaf 0x40000000) [ 0x40000000, 0x76746172, 0x726f7369, 0x3638782f ]
+    (cond (ltb 0x40000000 leaf && leb leaf 0x4fffffff) [ 0, 0, 0, 0 ]
+    (cond (eqb leaf 0x80000001)
+      [ a, b, c, without d (cond (test_bit secondary 3) 0 0x8000000) ]
+      [ a, b, c, d ]))))))))
+
+-- Whether the processor would take this value of XCR0, of which `may` are the bits that it has:
+-- x87 state always; AVX only with SSE; the two parts of MPX together; the three parts of AVX-512
+-- together and with AVX; the two parts of AMX together.
+abbrev pub xcr0_ok : (value may : ℕ) → Bool
+xcr0_ok value may =
+    eqb (bit_and value (2 ^ 64 - 1 - may)) 0
+      && test_bit value 0
+      && (not (test_bit value 2) || test_bit value 1)
+      && eqb (value / 2 ^ 3 % 2) (value / 2 ^ 4 % 2)
+      && (eqb (bit_and value 0xe0) 0 || (eqb (bit_and value 0xe0) 0xe0 && test_bit value 2))
+      && eqb (value / 2 ^ 17 % 2) (value / 2 ^ 18 % 2)
+
+-- An address that the processor takes as an instruction pointer in 64-bit code: all its bits
+-- from the top one of a linear address up are equal. A linear address has 57 bits with
+-- five-level paging, and 48 without.
+abbrev pub canonical : (bits address : ℕ) → Bool
+canonical bits address =
+    cond (eqb bits 57)
+      (ltb address (2 ^ 56) || leb (2 ^ 64 - 2 ^ 56) address)
+      (ltb address (2 ^ 47) || leb (2 ^ 64 - 2 ^ 47) address)
+
+-- The guest runs 64-bit code: it is in long mode, which the entry controls record at each exit,
+-- and its code segment says so.
+abbrev pub long_code : Machine → Bool
+long_code m = test_bit (m.vmcs entry_controls) 9 && test_bit (m.vmcs guest_cs_rights) 13
+
+-- Where the guest goes on after the instruction that came to the host. Outside 64-bit code the
+-- instruction pointer has 32 bits.
+abbrev pub next_rip : Machine → ℕ
+next_rip m =
+    cond (long_code m)
+      ((m.vmcs guest_rip + m.vmcs exit_instruction_length) % 2 ^ 64)
+      ((m.vmcs guest_rip + m.vmcs exit_instruction_length) % 2 ^ 64 % 2 ^ 32)
+
+-- The guest is stepping through its instructions one at a time: the trap flag is on, and traps
+-- are not for branches only.
+abbrev pub stepping : Machine → Bool
+stepping m = test_bit (m.vmcs guest_rflags) 8 && not (test_bit (m.vmcs guest_debugctl) 1)
+
+-- The machine once the guest's instruction is done with: the guest goes on after it, the blocking
+-- of interrupts that STI or a load of SS began is over, and a guest that is stepping gets its
+-- trap.
+abbrev pub skipped : Machine → Machine
+skipped m =
+    with_field
+      (with_field (with_field m guest_rip (next_rip m)) guest_interruptibility
+        (bit_and (m.vmcs guest_interruptibility) (2 ^ 64 - 1 - 3)))
+      guest_pending_debug
+      (cond (stepping m) (bit_or (m.vmcs guest_pending_debug) 0x4000) (m.vmcs guest_pending_debug))
+
+-- Whether the instruction can be gone past: in 64-bit code the next one has to be at an address
+-- that the processor takes.
+abbrev pub skippable : (linear_bits : ℕ) → Machine → Bool
+skippable linear_bits m = not (long_code m) || canonical linear_bits (next_rip m)
+
+-- The event that an entry delivers: valid (bit 31), a hardware exception (type 3 in bits 8 to
+-- 10), with an error code (bit 11) or without.
+abbrev pub event : (vector : ℕ) (with_code : Bool) → ℕ
+event vector with_code = 0x80000300 + vector + cond with_code 0x800 0
+
+-- The machine once the next entry is to raise an exception in the guest. Real mode has no error
+-- codes. The error code is always 0.
+abbrev pub raised : Machine → (vector : ℕ) (with_code : Bool) → Machine
+raised m vector with_code =
+    with_field (with_field m entry_error_code 0) entry_event
+      (event vector (with_code && test_bit (m.vmcs guest_cr0) 0))
+
+-- The privilege level that the guest runs at.
+abbrev pub privilege : Machine → ℕ
+privilege m = m.vmcs guest_ss_rights / 2 ^ 5 % 4
+
+-- XSETBV, with the index from the guest's ECX and the value from its EDX and EAX: whether the
+-- processor would do it. Only XCR0 is there, only the highest privilege may load it, and only
+-- with a value that the processor takes.
+abbrev pub xsetbv_ok : Machine → (may index value : ℕ) → Bool
+xsetbv_ok m may index value = eqb index 0 && eqb (privilege m) 0 && xcr0_ok value may
+
+-- The machine after the guest's XSETBV: past the instruction, or with a general protection
+-- fault to deliver.
+abbrev pub xsetbv_done : Machine → (may index value : ℕ) → Machine
+xsetbv_done m may index value =
+    cond (xsetbv_ok m may index value) (skipped m) (raised m general_protection true)
+
+-- The event that the next entry delivers is none, or one of the two that ratvisor raises: an
+-- invalid opcode, or a general protection fault, which has an error code, of 0, outside real
+-- mode.
+abbrev pub event_ok : Machine → Bool
+event_ok m =
+    not (test_bit (m.vmcs entry_event) 31)
+      || eqb (m.vmcs entry_event) (event invalid_opcode false)
+      || (eqb (m.vmcs entry_event) (event general_protection (test_bit (m.vmcs guest_cr0) 0))
+            && eqb (m.vmcs entry_error_code) 0)
+
+-- INIT, to a processor other than the bootstrap processor, which the guest sends to start that
+-- processor again, and the SIPI after it. In VMX non-root operation INIT does nothing but cause an
+-- exit, and a SIPI causes one only in the wait-for-SIPI state: one that comes while the processor
+-- is in VMX root operation is lost (SDM Vol. 3C, "Other Causes of VM Exits"). So on INIT the host
+-- only sends the processor back to wait for a SIPI (activity state 3), at once, with no blocking
+-- by STI or MOV SS, which that state may not have; the rest of the guest's state is as the exit
+-- left it, and the processor runs none of it.
+abbrev pub waiting : Machine → Machine
+waiting m = with_field (with_field m guest_interruptibility 0) guest_activity 3
+
+-- HLT. Interrupts are on in the guest where its RFLAGS.IF (bit 9) is set.
+abbrev pub interrupts_on : Machine → Bool
+interrupts_on m = test_bit (m.vmcs guest_rflags) 9
+
+-- A processor halted as HLT halts it (activity state 1), once the guest has gone past the HLT,
+-- as `skipped` says: an interrupt then wakes it after the HLT, and a guest that was stepping
+-- gets its trap there.
+abbrev pub halted : Machine → Machine
+halted m = with_field (skipped m) guest_activity 1
+
+-- Whether ratvisor itself runs under a hypervisor: bit 31 of ECX in CPUID leaf 1, which
+-- processors leave 0 and hypervisors set.
+abbrev pub nested : Machine → Bool
+nested m = test_bit (m.cpuid 1 0 2) 31
+
+-- A processor other than the bootstrap processor that halts with interrupts off waits for what
+-- only INIT, NMI, SMI or a reset ends. Both the firmware's loop for processors that it does not
+-- use and Linux's for those it takes offline are such, and both are started again by INIT and a
+-- SIPI. A SIPI that comes while the processor is in VMX root operation, handling the INIT, is
+-- lost, and under nested virtualization the INIT can take longer to reach the host than the
+-- guest waits before its SIPIs. So there (`nested`), on such a HLT the host sends the processor
+-- to wait for a SIPI at once, as an INIT would (`waiting`): the INIT that comes later finds it
+-- waiting, and the processor blocks it; the SIPI starts it. It differs from a halted processor
+-- in what NMI and SMI do, which the wait-for-SIPI state blocks, and in a SIPI that comes with no
+-- INIT before it, which starts it. Every other HLT halts the processor (`halted`), and so does
+-- every HLT where ratvisor runs on the processor itself, where the host handles an INIT in far
+-- less time than the guest waits between its two SIPIs.
+abbrev pub parks : (bsp : Bool) → Machine → Bool
+parks bsp m = not bsp && not (interrupts_on m) && nested m
+
+-- On the SIPI the host does what INIT and the SIPI would have done together (SDM Vol. 3A,
+-- "Initialization Overview", Table 10-1, and "Startup IPI"; the x86 model's `Regs-afterInit`):
+-- the processor is in real mode, with CS at the page that the SIPI's vector names, bits 0 to 7 of
+-- the exit qualification (selector vector * 100H, base vector * 1000H) and IP 0, every segment
+-- of 64 KiB, null descriptor tables of 64 KiB, interrupts off, no paging, EFER clear, and it runs.
+-- The local APIC, which the host does not reach, is left as it was, and so are the MSRs and the
+-- vector registers, which INIT keeps too.
+--
+-- Its CR0 keeps the cache bits (CD, NW) and has ET, and the bits that VMX operation needs, but
+-- for PE and PG, which an unrestricted guest may have off: NE, which the processor reads back as
+-- set. Its CR4 is what VMX operation needs: VMXE, which the guest reads as off (`cr4_mask`).
+abbrev pub init_cr0 : (old fixed0 : ℕ) → ℕ
+init_cr0 old fixed0 = bit_or (bit_or (bit_and old 0x60000000) 0x10) (bit_and fixed0 0x7ffffffe)
+
+abbrev pub sipi_vector : Machine → ℕ
+sipi_vector m = m.vmcs exit_qualification % 256
+
+-- Each segment as INIT leaves it: a selector of 0, but for CS, a base that the selector gives
+-- in real mode, and 64 KiB of accessed data that may be read and written (rights 93H), but for
+-- the local descriptor table and the task register, which are of their own types: an LDT (82H)
+-- and a busy 32-bit task segment (8BH).
+abbrev pub start_fields : (cr0 cr4 vector : ℕ) → List (ℕ × ℕ)
+start_fields cr0 cr4 vector = [
+  (guest_cr0, cr0),
+  (guest_cr3, 0),
+  (guest_cr4, cr4),
+  (guest_dr7, 0x400),
+  (guest_rsp, 0),
+  (guest_rip, 0),
+  (guest_rflags, 2),
+  (guest_cs, vector * 256),
+  (guest_cs_base, vector * 4096),
+  (guest_cs_limit, 0xffff),
+  (guest_cs_rights, 0x93),
+  (guest_ss, 0),
+  (guest_ss_base, 0),
+  (guest_ss_limit, 0xffff),
+  (guest_ss_rights, 0x93),
+  (guest_ds, 0),
+  (guest_ds_base, 0),
+  (guest_ds_limit, 0xffff),
+  (guest_ds_rights, 0x93),
+  (guest_es, 0),
+  (guest_es_base, 0),
+  (guest_es_limit, 0xffff),
+  (guest_es_rights, 0x93),
+  (guest_fs, 0),
+  (guest_fs_base, 0),
+  (guest_fs_limit, 0xffff),
+  (guest_fs_rights, 0x93),
+  (guest_gs, 0),
+  (guest_gs_base, 0),
+  (guest_gs_limit, 0xffff),
+  (guest_gs_rights, 0x93),
+  (guest_ldtr, 0),
+  (guest_ldtr_base, 0),
+  (guest_ldtr_limit, 0xffff),
+  (guest_ldtr_rights, 0x82),
+  (guest_tr, 0),
+  (guest_tr_base, 0),
+  (guest_tr_limit, 0xffff),
+  (guest_tr_rights, 0x8b),
+  (guest_gdtr_base, 0),
+  (guest_gdtr_limit, 0xffff),
+  (guest_idtr_base, 0),
+  (guest_idtr_limit, 0xffff),
+  (guest_efer, 0),
+  (guest_interruptibility, 0),
+  (guest_pending_debug, 0),
+  -- Out of long mode, with no event to deliver.
+  (entry_controls, entry_value_32),
+  (entry_event, 0),
+  (guest_activity, 0),
+]
+
+-- The machine once the host has done what INIT and the SIPI do.
+abbrev pub started : Machine → Machine
+started m =
+    write_all m
+      (start_fields (init_cr0 (m.vmcs guest_cr0) (m.msr msr_cr0_fixed0)) (m.msr msr_cr4_fixed0)
+        (sipi_vector m))
+
+-- What handling an exit leaves: nothing but the VMCS differs, of that no stable field, and the
+-- event to deliver is none or one of ratvisor's. If the entry controls were those that ratvisor
+-- first wrote, but for bit 9, which says whether the guest is in long mode, they still are.
+abbrev pub Served : Machine → Machine → Type 0
+Served old new =
+    VmcsOnly old new
+      × ((field : ℕ) → stable field ≡ true → new.vmcs field ≡ old.vmcs field)
+      × (event_ok new ≡ true)
+      × (bit_or (old.vmcs entry_controls) 0x200 ≡ entry_value
+           → bit_or (new.vmcs entry_controls) 0x200 ≡ entry_value)
+
+-- Each stable field of the list has its value in the current VMCS.
+abbrev pub Kept : Machine → List (ℕ × ℕ) → Type 0
+Kept m fields =
+    (i field value : ℕ)
+      → get_elem? fields i ≡ some (field, value) → stable field ≡ true → m.vmcs field ≡ value
+
+-- The state in which a guest that has run may be entered again: the tables are as they were
+-- built, the controls and the host's state are as they were first written, but for bit 9 of the
+-- entry controls, which the last exit wrote, and the event to deliver is none or one of
+-- ratvisor's. The guest's own state is what the processor saved at the exit, but for what
+-- `skipped` and `raised` write. IA32_MISC_ENABLE still has no-execute on, where the host's
+-- EFER needs it, as at the launch (`HostFits`).
+abbrev pub Resumable : Machine → Config → Layout → Launch → Type 0
+Resumable m c l f =
+    (m.mode ≡ running)
+      × (l.pages ≡ m.pages)
+      × LayoutFits l
+      × Tables m l c
+      × Kept m (launch_fields c l f)
+      × (event_ok m ≡ true)
+      × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
+      × (test_bit c.efer 11 ≡ true → test_bit (m.msr msr_misc_enable) 34 ≡ false)

@@ -1,0 +1,112 @@
+-- The pages that the processor reads: the regions for VMXON and for the VMCS, the bitmap of MSRs
+-- that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB and
+-- leaves the hypervisor's own out.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rv.Data use Config, Layout
+from Rv.Machine use Machine
+pub from Rv.Machine use bitmap_page
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌||◌
+from std.Path use ◌≡◌
+
+abbrev pub vmxon_page : ℕ
+vmxon_page = 0
+
+abbrev pub vmcs_page : ℕ
+vmcs_page = 1
+
+-- The bitmap of MSRs is on page 2, `bitmap_page`, which `Rv.Machine` names for `Exited`.
+
+abbrev pub root_page : ℕ
+root_page = 3
+
+abbrev pub gigabytes_page : ℕ
+gigabytes_page = 4
+
+abbrev pub megabytes_page : ℕ
+megabytes_page = 5
+
+abbrev pub page_count : ℕ
+page_count = 6
+
+-- Where a page of the hypervisor's is in memory.
+abbrev pub page_address : Layout → ℕ → ℕ
+page_address l page = l.pages + 4096 * page
+
+-- An EPT entry that names the next table: it may be read, written and executed.
+abbrev pub table_flags : ℕ
+table_flags = 0x07
+
+-- An EPT entry that maps a page of 1 GiB or 2 MiB for reading, writing and executing, as
+-- write-back memory.
+abbrev pub page_flags : ℕ
+page_flags = 0xb7
+
+-- A region for VMXON or for a VMCS: the revision that the processor asks for, then zeros.
+abbrev pub region_entry : ℕ → ℕ → ℕ
+region_entry revision i = cond (eqb i 0) revision 0
+
+-- The top table. Its first entry covers the first 512 GiB, and nothing is above that.
+abbrev pub root_entry : Layout → ℕ → ℕ
+root_entry l i = cond (eqb i 0) (page_address l gigabytes_page + table_flags) 0
+
+-- How many gigabytes the processor can address, up to the 512 of one table.
+abbrev pub gigabytes : ℕ → ℕ
+gigabytes physical_bits = cond (leb 39 physical_bits) 512 (2 ^ (physical_bits - 30))
+
+-- The table of gigabytes: each maps to itself as one page, but the one that holds the
+-- hypervisor, which has a table of its own.
+abbrev pub gigabyte_entry : Layout → ℕ → ℕ → ℕ
+gigabyte_entry l physical_bits i =
+    cond (eqb i (l.base / 2 ^ 30)) (page_address l megabytes_page + table_flags)
+      (cond (ltb i (gigabytes physical_bits)) (i * 2 ^ 30 + page_flags) 0)
+
+-- The first of the hypervisor's 2 MiB pages in its gigabyte, and the first one after them.
+abbrev pub first_megabytes : Layout → ℕ
+first_megabytes l = l.base / 2 ^ 21 % 512
+
+abbrev pub end_megabytes : Layout → ℕ
+end_megabytes l = first_megabytes l + l.size / 2 ^ 21
+
+-- The table of the hypervisor's gigabyte: each 2 MiB maps to itself, but the hypervisor's own,
+-- which have no entry.
+abbrev pub megabyte_entry : Layout → ℕ → ℕ
+megabyte_entry l i =
+    cond (ltb i (first_megabytes l) || leb (end_megabytes l) i)
+      (l.base / 2 ^ 30 * 2 ^ 30 + i * 2 ^ 21 + page_flags) 0
+
+-- The hypervisor has stored the processor's revision in the two regions.
+abbrev pub Regions : Machine → Config → Type 0
+Regions m c =
+    ((i : ℕ) → i < 512 → m.page vmxon_page i ≡ region_entry c.revision i)
+      × ((i : ℕ) → i < 512 → m.page vmcs_page i ≡ region_entry c.revision i)
+
+-- The bitmap of MSRs, as 512 entries of 64 bits. Its quarters of 1 KiB say which reads of the
+-- MSRs from 0 to 0x1fff come to the host, which reads of those from 0xc0000000 to 0xc0001fff,
+-- and then which writes of each. Bit `n` of a quarter is the MSR `n` above its start.
+--
+-- Every read stays with the guest. So does every write, but to the MSRs with which the guest
+-- could have the processor itself write to physical memory, past the EPT: IA32_APIC_BASE
+-- (0x1b), which could move the local APIC's registers over the hypervisor's memory;
+-- IA32_PEBS_ENABLE (0x3f1) and IA32_DS_AREA (0x600), with which samples of the performance
+-- counters are written, even while the host runs; those of processor trace (0x560 to 0x57f),
+-- whose output goes to physical addresses; and those of hardware feedback (0x17d0, 0x17d1),
+-- whose table the processor writes. Writes to IA32_MISC_ENABLE (0x1a0) come to the host as
+-- well: its bit 34 would turn no-execute off, and the host's EFER, which every exit loads, has
+-- it on. The host answers each such write with a general protection fault.
+abbrev pub bitmap_entry : ℕ → ℕ
+bitmap_entry i =
+    cond (eqb i 256) (2 ^ 27)
+      (cond (eqb i 262) (2 ^ 32)
+        (cond (eqb i 271) (2 ^ 49)
+          (cond (eqb i 277) (2 ^ 64 - 2 ^ 32)
+            (cond (eqb i 280) 1
+              (cond (eqb i 351) (2 ^ 16 + 2 ^ 17) 0)))))
+
+-- The bitmap is in place, and the three tables of the EPT.
+abbrev pub Tables : Machine → Layout → Config → Type 0
+Tables m l c =
+    ((i : ℕ) → i < 512 → m.page bitmap_page i ≡ bitmap_entry i)
+      × ((i : ℕ) → i < 512 → m.page root_page i ≡ root_entry l i)
+      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ gigabyte_entry l c.physical_bits i)
+      × ((i : ℕ) → i < 512 → m.page megabytes_page i ≡ megabyte_entry l i)

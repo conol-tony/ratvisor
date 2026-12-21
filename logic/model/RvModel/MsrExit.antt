@@ -1,0 +1,1385 @@
+-- From the bitmap's decision to the exit: a guest's WRMSR, in the model, at the first entry and at
+-- the later ones.
+from Prim use absurd, tt, ⊥
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use cond, false≢true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from native.Bits use test_bit
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable, exit_wrmsr
+from Rv.Fields use entry_controls, entry_value, launch_fields, msr_bitmap, primary_controls,
+    primary_value
+from Rv.Launch use Chosen, Launchable
+from Rv.Machine use Machine, entry_event, msr_misc_enable, write_comes
+from Rv.Tables use Tables, bitmap_page, page_address
+from RvModel.Bridge use Agree, Describes, Holds, Reflects, StableAgree, entering, holds_at,
+    kept_of_stable, launch_holds, model_fields, read, resume_holds, sample_all, sample_config,
+    sample_cpu, sample_describes, sample_launch, sample_launchable, sample_layout, sample_machine,
+    sample_msr, sample_vmcs, stable_holds_at, view
+from RvModel.BridgeBits use eq_lit, toNat_lit_small, toNat_lt, toNat_shl, toNat_zext
+from RvModel.EntryControls use has_plain, has_secondary, has_tertiary
+from RvModel.EntryHost use sample_rip, sample_rsp
+from RvModel.ExitFrame use ExitOK, ExitOf, ExitReq, Leaves, NoticeOf, Sends, VirtOf, keys_fine,
+    onRequest_rv
+from RvModel.MsrBitmap use Answers, BitmapHolds, Outcome, bitmap_bit, comes_exactly,
+    comes_misc_enable, high_write_clear, intercepted, launch_bitmap, launch_misc_enable_read,
+    launch_no_apic, leases_served, off_apic_page, outcome_fair, place_high, place_low, place_none,
+    read_bit_clear, read_exits_served, resume_bitmap, resume_misc_enable, sample_bitmap,
+    sample_resume_bitmap, serveMem
+from RvModel.ResumeAll use resumed_state, sample_entry_gp, sample_entry_reflects_gp, sample_later,
+    sample_memory, sample_msr_kept, sample_resuming, sample_vmcs_gp
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+use X86.Base.Table
+from X86.Base.Address use Bytes-loc, Contents, Contents-holds, Contents-read, Loc-place
+from X86.Base.Prelude use compareNat, ltb_iff, ◌<ᵇ◌
+from X86.Config.Config use CpuModel
+from X86.Config.Vmx use Vmcs, VmcsFields
+from X86.Init use Bool, List, [], eqBits, eqList, eqNat, eqPair, false, none, some, true, !◌, ◌!=◌,
+    ◌#◌, ◌&&◌, ◌&&&◌, ◌++◌, ◌+++◌, ◌<<<◌, ◌==◌, ◌||◌, ◌∷◌
+from X86.Insn.ReadWrite use readEdxEax, readGpr, readGprPair
+use X86.Insn.System.Privileged
+from X86.Insn.System.Privileged use SystemAccess-direct
+from X86.Machine.Guest.GuestNotice use GuestNotice
+from X86.Machine.Guest.NestedEntry use Paging-onApicAccessPage
+use X86.Machine.Prog
+from X86.Machine.Prog use Exit, Prog, Unmodelled
+from X86.Machine.Prog.Prog use ask, exit, ret
+from X86.Machine.Request use PlatformReq, Req, Req-Ans, VirtReq
+use X86.Msr.Msr
+from X86.Msr.Masks use anyWithin, bitsBelow
+use X86.Msr.VmxSupport
+from X86.Proofs.Basics use beq_self, by_cases
+from X86.Proofs.Monad use Prog-bind_assoc
+use X86.Sem.Physical
+use X86.Sem.Sem
+from X86.Sem.Sem use Env, Sem, ◌>>=◌
+from X86.Sem.Fault use gpIf, requireCpl0
+from X86.Sem.Registers use gpr
+from X86.State.Interrupt use ErrorCode-zero, Exception
+from X86.State.Mode use Regs-paging
+from X86.State.Regs use Gpr, Regs, eqGpr
+from X86.State.Segment use ring0
+from X86.State.Virt use Lease, VmExit
+use X86.State.Vmcs
+from X86.State.Vmcs use extendedInfo, instructionInfo
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-has
+use X86.State.VmxExit
+from X86.State.VmxExit use VmxExit
+from X86.State.VmxState use VmxGuest
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from X86.Syntax.System use Privileged
+from X86.Virt.Common use Virt-ExitContext, Virt-vmExit
+from X86.Virt.ControlMemory use Virt-checkLeases, Virt-loadPhysical, Virt-mapBit, Virt-misusedIf,
+    Virt-physical
+from X86.Virt.Intercept use Virt-msrPlace
+from X86.Virt.Vmx.ApicAccess use VmxGuest-throughApic
+from X86.Virt.Vmx.Event use VmxGuest-onRequest
+from X86.Virt.Vmx.GuestInsn use VmxGuest-access, VmxGuest-altered, VmxGuest-beforePrivilege,
+    VmxGuest-dispatch, VmxGuest-run, VmxGuest-runPrivileged
+from X86.Virt.Vmx.Msr use VmxGuest-exitOnWrite, VmxGuest-msrExits, VmxGuest-namedMsr,
+    VmxGuest-writeMsr, VmxGuest-writeOrExit
+from X86.Virt.Vmx.Refused use Prog-notingReads, Virt-notingReads
+from X86.Virt.Vmx.Report use ExitReport, ExitReport-nothing, ExitReport-value, OperandInfo,
+    OperandInfo-fields, VmxGuest-exitWith, VmxGuest-needing
+
+-- ---- 1. The decisions at a later entry
+
+-- THEOREM (a read at a later entry). Under `Resumable` and `Reflects`, with a memory that holds
+-- the machine's page 2, the model's decision for a read of IA32_MISC_ENABLE is false, or the
+-- model is stuck.
+pub resume_misc_enable_read : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → serveMem a picks (VmxGuest-msrExits g 0 (msr_misc_enable # 32) env r)
+      ≡ Outcome a picks r (page_address l bitmap_page + msr_misc_enable / 8) false
+resume_misc_enable_read a picks g env r m c l f R refl_ h =
+    let b = resume_bitmap m c l f g.vmcs R refl_ in
+    read_exits_served a picks g env r m l msr_misc_enable h b.0 b.1 (omega)
+    ∙ ap (Outcome a picks r (page_address l bitmap_page + msr_misc_enable / 8))
+        (read_bit_clear m l c R.3 msr_misc_enable (omega))
+
+-- THEOREM (a write at a later entry, with fair answers). With the bitmap's byte in RAM and off
+-- the APIC-access page, and the leases intact, the decision for a write to IA32_MISC_ENABLE is
+-- to exit, whatever the picks.
+pub resume_misc_enable_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → r.virt.space.apicPage ≡ none
+    → a.ram (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8) ≡ true
+    → List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true
+    → serveMem a picks (VmxGuest-msrExits g 0x4000 (msr_misc_enable # 32) env r) ≡ ret (true, r)
+resume_misc_enable_fair a picks g env r m c l f R refl_ h noapic ram held =
+    let A = page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8 in
+    (resume_misc_enable a picks g env r m c l f R refl_ h).1
+    ∙ outcome_fair a picks r A true (off_apic_page r A noapic) ram held
+
+-- And the read, with fair answers: it stays with the guest, at the first entry and at a later one.
+pub launch_misc_enable_read_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → r.virt.space.apicPage ≡ none
+    → a.ram (page_address l bitmap_page + msr_misc_enable / 8) ≡ true
+    → List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true
+    → serveMem a picks (VmxGuest-msrExits g 0 (msr_misc_enable # 32) env r) ≡ ret (false, r)
+launch_misc_enable_read_fair a picks g env r m c l f L refl_ h noapic ram held =
+    let A = page_address l bitmap_page + msr_misc_enable / 8 in
+    launch_misc_enable_read a picks g env r m c l f L refl_ h
+    ∙ outcome_fair a picks r A false (off_apic_page r A noapic) ram held
+
+pub resume_misc_enable_read_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → r.virt.space.apicPage ≡ none
+    → a.ram (page_address l bitmap_page + msr_misc_enable / 8) ≡ true
+    → List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true
+    → serveMem a picks (VmxGuest-msrExits g 0 (msr_misc_enable # 32) env r) ≡ ret (false, r)
+resume_misc_enable_read_fair a picks g env r m c l f R refl_ h noapic ram held =
+    let A = page_address l bitmap_page + msr_misc_enable / 8 in
+    resume_misc_enable_read a picks g env r m c l f R refl_ h
+    ∙ outcome_fair a picks r A false (off_apic_page r A noapic) ram held
+
+-- THEOREM (no APIC-access page at a later entry). With the launch machine's `Chosen` (which
+-- `Launchable` gives, and which bounds the secondary controls that ratvisor chose once), a VMCS
+-- that reflects a resumable machine leaves "virtualize APIC accesses" off.
+pub resume_no_apic : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Chosen m0 c → Resumable m c l f → Reflects v m → Vmcs-has v VmxControl.apicAccesses ≡ false
+resume_no_apic m0 m c l f v ch R r = (resumed_state m0 m c l f v ch R r).apic_accesses
+
+-- From `Resumable` and `Reflects` alone, "use TPR shadow" is off: it is a primary control, and
+-- the primary controls are stable.
+pub resume_tpr_off : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Resumable m c l f → Reflects v m → Vmcs-has v VmxControl.tprShadow ≡ false
+unfolding VmxControl.tprShadow VmxControl.activators model_fields test_bit Vmcs.tertiaryControls
+    Vmcs.functionControls Vmcs.secondaryExitControls
+resume_tpr_off m c l f v R r =
+    has_plain v Vmcs.primaryControls 21 primary_value refl
+      (stable_holds_at (resume_holds m c l f R r) refl refl)
+
+-- ---- 2. The decision, followed by the rest of the program
+
+-- What the served lookup of a bit `b` in the byte at `A` comes to when the program goes on with
+-- `f`: a stuck state as in `Outcome`, or `f` on the bit, served with the picks after the one
+-- that the lookup takes.
+abbrev pub Then : {β : Type 0} → Answers → List ℕ → Regs → ℕ → Bool → (Bool × Regs → Prog β)
+    → Prog β
+Then a picks r A b f =
+    cond (Paging-onApicAccessPage (Regs-paging r) A || ! a.ram A)
+      (exit (Exit.stuck Unmodelled.controlBlock))
+      (cond (List.getD picks 0 0 != 0 || List.all r.virt.leases (λ x. Contents-holds a.memory x.seen))
+        (serveMem a (List.drop 1 picks) (f (b, r)))
+        (exit (Exit.stuck Unmodelled.controlBlock)))
+
+-- Copied from RvModel.MsrBitmap, where they are private.
+abbrev leaseCheck : Lease → Sem Unit
+leaseCheck x = do
+  Virt-misusedIf (Loc-place (Bytes-loc x.seen) (← Sem.ask (Req.load (Bytes-loc x.seen))) != x.seen)
+
+loaded_byte : (t : Contents) (A : ℕ) → Bits.zext 8 (Contents-read t 8 [ A ]) <<< 0 ≡ Table.get t A
+unfolding Contents-read Bits.ofBytes Bits.ofList
+loaded_byte t A =
+    let v = Contents-read t 8 [ A ] in
+    let e1 : Bits.toNat (Bits.zext 8 v <<< 0) ≡ Bits.toNat (Bits.zext 8 v) * 2 ^ 0 % 2 ^ 8 =
+      toNat_shl (Bits.zext 8 v) 0 (omega) in
+    let e2 : Bits.toNat (Bits.zext 8 v) ≡ Bits.toNat v % 2 ^ 8 = toNat_zext 8 v in
+    let e3 : Bits.toNat v ≡ (Bits.toNat (Table.get t A) + 2 ^ 8 * 0) % 2 ^ 8 = BitVec.toNat_ofNat 8 _ in
+    let b = toNat_lt (Table.get t A) in
+    BitVec.ext _ _ (omega (e1, e2, e3, b))
+
+inside_page : (A : ℕ) → (4096 <ᵇ A % 4096 + 1) ≡ false
+inside_page A =
+    by_cases (4096 <ᵇ A % 4096 + 1)
+      (λ past. absurd (omega ((ltb_iff 4096 (A % 4096 + 1)).0 past)))
+      (λ e. e)
+
+-- THEOREM (a bit of a bitmap, served, and what follows). `RvModel.MsrBitmap.mapbit_served` with
+-- the rest of the program: for every answer, a stuck state, or the rest on the bit.
+pub mapbit_then : {β : Type 0} (a : Answers) (picks : List ℕ) (map : Bits 64) (i : ℕ) (env : Env)
+    (r : Regs) (f : Bool × Regs → Prog β)
+    → serveMem a picks (Prog.bind (Virt-mapBit map i env r) f)
+      ≡ Then a picks r (Bits.toNat map + i / 8)
+          (Bits.bit (Table.get a.memory (Bits.toNat map + i / 8)) (i % 8)) f
+unfolding serveMem Virt-mapBit Virt-loadPhysical Virt-physical Virt-misusedIf Sem.◌>>=◌ Sem.pure
+    Sem.regs Sem.lift Sem.ask Sem.when Sem.maySkip Sem.anyBool Sem.stuck Prog.bind Prog.request
+    Prog.anyBool Prog.anyUpTo Physical.loadPiece Virt-checkLeases
+mapbit_then a picks map i env r f =
+    let A = Bits.toNat map + i / 8 in
+    by_cases (Paging-onApicAccessPage (Regs-paging r) A)
+      (λ apic. rw apic refl)
+      (λ noapic. by_cases (a.ram A)
+         (λ ram. rw (noapic, inside_page A, ram)
+           (by_cases (List.getD picks 0 0 == 0)
+              (λ zero. rw zero
+                (ap (serveMem a (List.drop 1 picks))
+                    (Prog-bind_assoc (Sem.forM leaseCheck r.virt.leases env r) _ f)
+                 ∙ leases_served a (List.drop 1 picks) env r r.virt.leases _
+                 ∙ ap (λ v. cond (List.all r.virt.leases (λ x. Contents-holds a.memory x.seen))
+                       (serveMem a (List.drop 1 picks) (f (Bits.bit v (i % 8), r)))
+                       (exit (Exit.stuck Unmodelled.controlBlock)))
+                     (loaded_byte a.memory A)))
+              (λ nonzero. rw nonzero
+                (ap (λ v. serveMem a (List.drop 1 picks) (f (Bits.bit v (i % 8), r)))
+                  (loaded_byte a.memory A)))))
+         (λ noram. rw (noapic, inside_page A, noram) refl))
+
+-- THEOREM (the decision, served, and what follows). For an MSR at place `k` of the bitmap, with
+-- the access's bits from `first` on: a stuck state, or the rest of the program on bit
+-- `first + k` of the machine's page.
+pub placed_then : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (first : ℕ) (index : Bits 32) (k : ℕ) (f : Bool × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page
+    → Virt-msrPlace [ 0, 0xC0000000 ] index ≡ some k → first + k < 0x8000
+    → serveMem a picks (Prog.bind (VmxGuest-msrExits g first index env r) f)
+      ≡ Then a picks r (page_address l bitmap_page + (first + k) / 8)
+          (test_bit (m.page bitmap_page ((first + k) / 64)) ((first + k) % 64)) f
+unfolding VmxGuest-msrExits model_fields
+placed_then a picks g env r m l first index k f h on hmap place lt2 =
+    let i = first + k in
+    rw (place, on)
+      (mapbit_then a picks (Vmcs.get g.vmcs Vmcs.msrBitmaps) i env r f
+        ∙ ap (λ x. Then a picks r (x + i / 8) (Bits.bit (Table.get a.memory (x + i / 8)) (i % 8)) f)
+            hmap
+        ∙ ap (λ b. Then a picks r (page_address l bitmap_page + i / 8) b f)
+            (bitmap_bit a.memory m l h i lt2))
+
+-- For an MSR in neither range, the decision asks nothing and is true: the rest of the program goes
+-- on with `true`, served with the same picks.
+pub outside_then : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (first : ℕ) (index : Bits 32) (f : Bool × Regs → Prog β)
+    → Virt-msrPlace [ 0, 0xC0000000 ] index ≡ none
+    → serveMem a picks (Prog.bind (VmxGuest-msrExits g first index env r) f)
+      ≡ serveMem a picks (f (true, r))
+unfolding VmxGuest-msrExits Sem.pure Prog.bind
+outside_then a picks g env r first index f none_ = rw none_ refl
+
+-- Writes below 0x2000: the bit is Rv's `write_comes m n`.
+pub write_then : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (l : Layout) (n : ℕ) (f : Bool × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → serveMem a picks (Prog.bind (VmxGuest-msrExits g 0x4000 (n # 32) env r) f)
+      ≡ Then a picks r (page_address l bitmap_page + (0x4000 + n) / 8) (write_comes m n) f
+write_then a picks g env r m l n f h on hmap lt =
+    let e2 : (0x4000 + n) / 64 ≡ 256 + n / 64 = omega in
+    let e3 : (0x4000 + n) % 64 ≡ n % 64 = omega in
+    placed_then a picks g env r m l 0x4000 (n # 32) n f h on hmap (place_low n lt) (omega)
+    ∙ ap (λ b. Then a picks r (page_address l bitmap_page + (0x4000 + n) / 8) b f)
+        (ap (λ e. test_bit (m.page bitmap_page e) ((0x4000 + n) % 64)) e2
+          ∙ ap (test_bit (m.page bitmap_page (256 + n / 64))) e3)
+
+-- Fair answers for a lookup of the byte at `A`: no APIC-access page in the registers' guest
+-- space, the byte in RAM, and every lease intact (as in `RvModel.MsrBitmap.launch_misc_enable_fair`).
+abbrev pub Fair : Answers → Regs → ℕ → Type 0
+Fair a r A =
+    (r.virt.space.apicPage ≡ none) × (a.ram A ≡ true)
+      × (List.all r.virt.leases (λ x. Contents-holds a.memory x.seen) ≡ true)
+
+-- With fair answers the lookup comes to the bit, whatever the picks: the rest of the program goes
+-- on with it, served with the picks after the first.
+pub then_fair : {β : Type 0} (a : Answers) (picks : List ℕ) (r : Regs) (A : ℕ) (b : Bool)
+    (f : Bool × Regs → Prog β)
+    → Fair a r A → Then a picks r A b f ≡ serveMem a (List.drop 1 picks) (f (b, r))
+then_fair a picks r A b f fair =
+    let noapic = off_apic_page r A fair.0 in
+    by_cases (List.getD picks 0 0 != 0)
+      (λ skip. rw (noapic, fair.1, skip) refl)
+      (λ check. rw (noapic, fair.1, check, fair.2) refl)
+
+-- ---- 3. The exit
+
+-- The exit that `VmxGuest-exitWith code x` hands the host from the registers `r`, with the
+-- details `fs` of the operands before the report's own (X86/Virt/Vmx/Report.antt:226-232).
+abbrev pub exitRecord : ℕ → ExitReport → Regs → VmcsFields → VmxExit
+exitRecord code x r fs =
+    record (VmxExit.qualified code x.qualification) {
+      linear = x.linear;
+      nextRip = some r.rip;
+      details = fs ++ x.details;
+    }
+
+-- The program that hands the host the exit `e` and goes no further: the request of `Virt-vmExit`
+-- (X86/Virt/Common.antt:118-119), the form that `RvModel.ExitFrame.exitWith_sends` speaks of,
+-- after which the guest's program is stuck whatever the host answers. `Virt-supervise` handles
+-- the request before it runs the rest (X86/Virt/Supervise.antt:133-137); for the WRMSR exit at a
+-- later entry the handler never returns (`resume_wrmsr_host` below), so the guest never reaches
+-- the stop.
+abbrev pub ExitsWith : {β : Type 0} → VmxExit → Prog β
+ExitsWith e =
+    ask (Req.virt (VirtReq.notify (GuestNotice.exit (VmExit.vmx e))))
+      (λ _. exit (Exit.stuck Unmodelled.system))
+
+-- THEOREM (the exit of a report with no operands, served). The exit of a report without
+-- information about the operands, as WRMSR and WRMSRNS give, served with any answers and followed
+-- by anything, is the request that hands the host the exit with the report's qualification, the
+-- next instruction at the guest's RIP, and the report's details; nothing follows it.
+pub exitWith_value : {β γ : Type 0} (a : Answers) (picks : List ℕ) (env : Env) (r : Regs)
+    (code : ℕ) (q : Bits 64) (f : γ × Regs → Prog β)
+    → serveMem a picks (Prog.bind (VmxGuest-exitWith {α = γ} code (ExitReport-value q) env r) f)
+      ≡ ExitsWith (exitRecord code (ExitReport-value q) r [])
+unfolding VmxGuest-exitWith OperandInfo-fields anyWithin Sem.anyBits Sem.◌>>=◌ Sem.pure Sem.regs
+    Sem.cpu Sem.lift Sem.ask Sem.stuck Prog.bind Prog.request Prog.anyUpTo Virt-vmExit serveMem
+    ExitReport-value
+exitWith_value a picks env r code q f = refl
+
+-- The details about the operands that the served exit of a report with information `xs` carries
+-- (X86/Virt/Vmx/Report.antt:109-119), from the processor `cpu` and the picks `p0` and `p1`
+-- that the server gives: none when there is no information, else the instruction information,
+-- and the extended one if the processor has that field.
+abbrev pub operandDetails : CpuModel → OperandInfo → ℕ → ℕ → VmcsFields
+operandDetails cpu xs p0 p1 =
+    let narrow : Bits 64 → Bits 64 =
+      λ old. List.foldl (λ v x. Bits.splice v x.0.start (Bits.ofNat x.0.bits x.1)) old xs in
+    let wide : Bits 64 → Bits 64 =
+      λ old. List.foldl (λ v x. Bits.splice v x.0.wideStart (Bits.ofNat x.0.wideBits x.1)) old xs in
+    let first : ℕ × Bits 64 = (instructionInfo, narrow (Bits.ofNat 64 p0 &&& bitsBelow 32)) in
+    cond (List.isEmpty xs) []
+      (cond (VmxSupport.hasField cpu.vmx extendedInfo)
+        [ first, (extendedInfo, wide (Bits.ofNat 64 p1)) ]
+        [ first ])
+
+-- The exit that `VmxGuest-exitWith code x`, served with the picks `picks`, hands the host.
+abbrev pub servedExit : Env → Regs → List ℕ → ℕ → ExitReport → VmxExit
+servedExit env r picks code x =
+    exitRecord code x r
+      (operandDetails env.cpu x.info (List.getD picks 0 0) (List.getD (List.drop 1 picks) 0 0))
+
+-- THEOREM (the exit of any report, served). For every report (also those with information about
+-- the operands, as WRMSRNS with an immediate, UWRMSR and WRMSRLIST give), the served exit is the
+-- request that hands the host the exit with the report's qualification and linear address, the
+-- next instruction at the guest's RIP, and the details about the operands before the report's
+-- own; nothing follows it.
+pub exitWith_served : {β γ : Type 0} (a : Answers) (picks : List ℕ) (env : Env) (r : Regs)
+    (code : ℕ) (x : ExitReport) (f : γ × Regs → Prog β)
+    → serveMem a picks (Prog.bind (VmxGuest-exitWith {α = γ} code x env r) f)
+      ≡ ExitsWith (servedExit env r picks code x)
+unfolding VmxGuest-exitWith OperandInfo-fields anyWithin Sem.anyBits Sem.◌>>=◌ Sem.pure Sem.regs
+    Sem.cpu Sem.lift Sem.ask Sem.stuck Prog.bind Prog.request Prog.anyUpTo Virt-vmExit serveMem
+exitWith_served a picks env r code x f =
+    by_cases (List.isEmpty x.info)
+      (λ none_. rw none_ refl)
+      (λ some_. by_cases (VmxSupport.hasField env.cpu.vmx extendedInfo)
+         (λ ext. rw (some_, ext) refl)
+         (λ noext. rw (some_, noext) refl))
+
+-- ---- 4. The write or the exit
+
+-- THEOREM (the exit on a write, served). With the bitmaps on at page 2 and a memory that holds
+-- it, and fair answers, a write to an MSR `n` below 0x2000 goes, after the decision, to the exit
+-- when Rv's `write_comes m n` is set, and to the rest of the program otherwise; the decision takes
+-- one pick. This is the step that WRMSR, WRMSRNS, WRMSRLIST and UWRMSR share
+-- (X86/Virt/Vmx/Msr.antt:154, 159, 188, 207), for every exit code and report.
+pub exitOnWrite_served : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x (n # 32) env r) f)
+      ≡ cond (write_comes m n)
+          (serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-exitWith code x env r) f))
+          (serveMem a (List.drop 1 picks) (f (tt, r)))
+unfolding VmxGuest-exitOnWrite Sem.◌>>=◌ Sem.when Sem.pure Prog.bind
+exitOnWrite_served {β} a picks g env r m l code x n f h on hmap lt fair =
+    let A = page_address l bitmap_page + (0x4000 + n) / 8 in
+    let k : Bool × Regs → Prog β =
+      λ y. Prog.bind (Sem.when y.0 (VmxGuest-exitWith {α = Unit {0}} code x) env y.1) f in
+    ap (serveMem a picks) (Prog-bind_assoc (VmxGuest-msrExits g 0x4000 (n # 32) env r) _ f)
+    ∙ write_then a picks g env r m l n k h on hmap lt
+    ∙ then_fair a picks r A (write_comes m n) k fair
+    ∙ by_cases (write_comes m n) (λ yes. rw yes refl) (λ no. rw no refl)
+
+-- THEOREM (the write or the exit, served). For WRMSR's and WRMSRNS's reports (no information
+-- about the operands): where `write_comes m n` is set, the served program is the request that
+-- hands the host the exit, and nothing follows it, so the MSR is not written; where it is clear,
+-- the program goes on with the model's write path, `VmxGuest-writeMsr`, from the same registers.
+pub writeOrExit_served : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (q : Bits 64) (n : ℕ) (v : Bits 64)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → serveMem a picks
+        (Prog.bind (VmxGuest-writeOrExit g code (ExitReport-value q) (n # 32) v env r) f)
+      ≡ cond (write_comes m n) (ExitsWith (exitRecord code (ExitReport-value q) r []))
+          (serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-writeMsr g (n # 32) v env r) f))
+unfolding VmxGuest-writeOrExit Sem.◌>>=◌
+writeOrExit_served a picks g env r m l code q n v f h on hmap lt fair =
+    ap (serveMem a picks)
+      (Prog-bind_assoc (VmxGuest-exitOnWrite g code (ExitReport-value q) (n # 32) env r) _ f)
+    ∙ exitOnWrite_served a picks g env r m l code (ExitReport-value q) n _ h on hmap lt fair
+    ∙ by_cases (write_comes m n)
+        (λ yes. rw (yes, exitWith_value a (List.drop 1 picks) env r code q _) refl)
+        (λ no. rw no refl)
+
+-- The two steps of the write or the exit, as a decision followed by the rest of the program.
+exitOnWrite_bind : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (code : ℕ) (x : ExitReport) (index : Bits 32) (f : Unit × Regs → Prog β)
+    → serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x index env r) f)
+      ≡ serveMem a picks (Prog.bind (VmxGuest-msrExits g 0x4000 index env r)
+          (λ y. Prog.bind (Sem.when y.0 (VmxGuest-exitWith {α = Unit {0}} code x) env y.1) f))
+unfolding VmxGuest-exitOnWrite Sem.◌>>=◌
+exitOnWrite_bind a picks g env r code x index f =
+    ap (serveMem a picks) (Prog-bind_assoc (VmxGuest-msrExits g 0x4000 index env r) _ f)
+
+writeOrExit_bind : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (code : ℕ) (x : ExitReport) (index : Bits 32) (v : Bits 64)
+    (f : Unit × Regs → Prog β)
+    → serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code x index v env r) f)
+      ≡ serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x index env r)
+          (λ y. Prog.bind (VmxGuest-writeMsr g index v env y.1) f))
+unfolding VmxGuest-writeOrExit Sem.◌>>=◌
+writeOrExit_bind a picks g env r code x index v f =
+    ap (serveMem a picks) (Prog-bind_assoc (VmxGuest-exitOnWrite g code x index env r) _ f)
+
+-- THEOREM (the decision to exit, for every report). Where `write_comes m n` is set, the served
+-- step that WRMSR, WRMSRNS, WRMSRLIST and UWRMSR share is the exit request, and nothing follows:
+-- whatever the code, the report, and the rest of the instruction.
+pub exitOnWrite_exits : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8) → write_comes m n ≡ true
+    → serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x (n # 32) env r) f)
+      ≡ ExitsWith (servedExit env r (List.drop 1 picks) code x)
+exitOnWrite_exits a picks g env r m l code x n f h on hmap lt fair set_ =
+    exitOnWrite_served a picks g env r m l code x n f h on hmap lt fair
+    ∙ rw set_ (exitWith_served a (List.drop 1 picks) env r code x f)
+
+-- And where it is clear, the step passes: the rest of the instruction runs from the same
+-- registers, with the picks after the one that the decision takes.
+pub exitOnWrite_passes : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8) → write_comes m n ≡ false
+    → serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x (n # 32) env r) f)
+      ≡ serveMem a (List.drop 1 picks) (f (tt, r))
+exitOnWrite_passes a picks g env r m l code x n f h on hmap lt fair clear_ =
+    exitOnWrite_served a picks g env r m l code x n f h on hmap lt fair ∙ rw clear_ refl
+
+-- THEOREM (the write or the exit, for every report: WRMSR, WRMSRNS, and WRMSRNS with an
+-- immediate). Exit request where `write_comes m n` is set; the model's write path where clear.
+pub writeOrExit_exits : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ) (v : Bits 64)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8) → write_comes m n ≡ true
+    → serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code x (n # 32) v env r) f)
+      ≡ ExitsWith (servedExit env r (List.drop 1 picks) code x)
+writeOrExit_exits a picks g env r m l code x n v f h on hmap lt fair set_ =
+    writeOrExit_bind a picks g env r code x (n # 32) v f
+    ∙ exitOnWrite_exits a picks g env r m l code x n
+        (λ y. Prog.bind (VmxGuest-writeMsr g (n # 32) v env y.1) f) h on hmap lt fair set_
+
+pub writeOrExit_writes : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ) (v : Bits 64)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8) → write_comes m n ≡ false
+    → serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code x (n # 32) v env r) f)
+      ≡ serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-writeMsr g (n # 32) v env r) f)
+writeOrExit_writes a picks g env r m l code x n v f h on hmap lt fair clear_ =
+    writeOrExit_bind a picks g env r code x (n # 32) v f
+    ∙ exitOnWrite_passes a picks g env r m l code x n
+        (λ y. Prog.bind (VmxGuest-writeMsr g (n # 32) v env y.1) f) h on hmap lt fair clear_
+
+-- THEOREM (an MSR in neither range). Its write exits whatever the bitmap holds, with no lookup.
+pub writeOrExit_outside : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (code : ℕ) (q : Bits 64) (index : Bits 32) (v : Bits 64) (f : Unit × Regs → Prog β)
+    → Virt-msrPlace [ 0, 0xC0000000 ] index ≡ none
+    → serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code (ExitReport-value q) index v env r) f)
+      ≡ ExitsWith (exitRecord code (ExitReport-value q) r [])
+unfolding Sem.when
+writeOrExit_outside a picks g env r code q index v f none_ =
+    writeOrExit_bind a picks g env r code (ExitReport-value q) index v f
+    ∙ exitOnWrite_bind a picks g env r code (ExitReport-value q) index _
+    ∙ outside_then a picks g env r 0x4000 index _ none_
+    ∙ exitWith_value a picks env r code q _
+
+-- THEOREM (the second range). With `Tables`, a write to an MSR from 0xC0000000 to 0xC0001FFF
+-- goes on with the model's write path: ratvisor's bitmap sends none of them to the host.
+pub writeOrExit_high : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (c : Config) (code : ℕ) (x : ExitReport) (n : ℕ)
+    (v : Bits 64) (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Tables m l c → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page
+    → 0xC0000000 ≤ n → n < 0xC0002000
+    → Fair a r (page_address l bitmap_page + (0x4000 + (0x2000 + n % 0x2000)) / 8)
+    → serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code x (n # 32) v env r) f)
+      ≡ serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-writeMsr g (n # 32) v env r) f)
+unfolding Sem.when Sem.pure Prog.bind
+writeOrExit_high {β} a picks g env r m l c code x n v f h tables on hmap lo hi fair =
+    let k = 0x2000 + n % 0x2000 in
+    let A = page_address l bitmap_page + (0x4000 + k) / 8 in
+    let rest : Unit × Regs → Prog β = λ y. Prog.bind (VmxGuest-writeMsr g (n # 32) v env y.1) f in
+    let then_ : Bool × Regs → Prog β =
+      λ y. Prog.bind (Sem.when y.0 (VmxGuest-exitWith {α = Unit {0}} code x) env y.1) rest in
+    writeOrExit_bind a picks g env r code x (n # 32) v f
+    ∙ exitOnWrite_bind a picks g env r code x (n # 32) rest
+    ∙ placed_then a picks g env r m l 0x4000 (n # 32) k then_ h on hmap (place_high n lo hi) (omega)
+    ∙ then_fair a picks r A _ then_ fair
+    ∙ rw (high_write_clear m l c tables (n % 0x2000) (omega)) refl
+
+-- The exit of a guest's WRMSR (X86/Virt/Vmx/GuestInsn.antt:161-163): exit reason 32, which is
+-- Rv's `exit_wrmsr`, qualification 0, no linear address, the next instruction at the guest's RIP,
+-- and no details.
+abbrev pub wrmsrExit : Regs → VmxExit
+wrmsrExit r = exitRecord VmxExit.wrmsr ExitReport-nothing r []
+
+pub wrmsr_exit_code : (r : Regs) → (wrmsrExit r).code ≡ exit_wrmsr
+unfolding VmxExit.qualified VmxExit.plain VmxExit.wrmsr
+wrmsr_exit_code r = refl
+
+-- THEOREM (IA32_MISC_ENABLE at the first entry, written). Under `Launchable` and `Reflects`, with
+-- a memory that holds the machine's page 2 and fair answers, the guest's WRMSR to
+-- IA32_MISC_ENABLE, served, followed by anything, is the request that hands the host the WRMSR
+-- exit, and nothing follows: the MSR is not written.
+pub launch_wrmsr_misc_enable : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest)
+    (env : Env) (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Bits 64)
+    (k : Unit × Regs → Prog β)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → serveMem a picks
+        (Prog.bind
+          (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (msr_misc_enable # 32) v env r) k)
+      ≡ ExitsWith (wrmsrExit r)
+unfolding ExitReport-nothing
+launch_wrmsr_misc_enable a picks g env r m c l f v k L refl_ h fair =
+    let b = launch_bitmap m c l f g.vmcs L refl_ in
+    writeOrExit_served a picks g env r m l VmxExit.wrmsr (0 # 64) msr_misc_enable v k h b.0 b.1
+      (omega) fair
+    ∙ rw (comes_misc_enable m l c L.7) refl
+
+-- THEOREM (IA32_MISC_ENABLE at a later entry, written). The same under `Resumable`.
+pub resume_wrmsr_misc_enable : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest)
+    (env : Env) (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Bits 64)
+    (k : Unit × Regs → Prog β)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → serveMem a picks
+        (Prog.bind
+          (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (msr_misc_enable # 32) v env r) k)
+      ≡ ExitsWith (wrmsrExit r)
+unfolding ExitReport-nothing
+resume_wrmsr_misc_enable a picks g env r m c l f v k R refl_ h fair =
+    let b = resume_bitmap m c l f g.vmcs R refl_ in
+    writeOrExit_served a picks g env r m l VmxExit.wrmsr (0 # 64) msr_misc_enable v k h b.0 b.1
+      (omega) fair
+    ∙ rw (comes_misc_enable m l c R.3) refl
+
+-- THEOREM (every MSR below 0x2000 at the first entry). The guest's WRMSR exits exactly for the
+-- MSRs that ratvisor's bitmap names (`RvModel.MsrBitmap.intercepted`: 0x1b, 0x1a0, 0x3f1, 0x560
+-- to 0x57f, 0x600, 0x17d0, 0x17d1), and otherwise goes on with the model's write path.
+pub launch_wrmsr_low : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ) (v : Bits 64)
+    (k : Unit × Regs → Prog β)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → serveMem a picks
+        (Prog.bind (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (n # 32) v env r) k)
+      ≡ cond (intercepted n) (ExitsWith (wrmsrExit r))
+          (serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-writeMsr g (n # 32) v env r) k))
+unfolding ExitReport-nothing
+launch_wrmsr_low a picks g env r m c l f n v k L refl_ h lt fair =
+    let b = launch_bitmap m c l f g.vmcs L refl_ in
+    writeOrExit_served a picks g env r m l VmxExit.wrmsr (0 # 64) n v k h b.0 b.1 lt fair
+    ∙ rw (comes_exactly m l c L.7 n lt) refl
+
+pub resume_wrmsr_low : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ) (v : Bits 64)
+    (k : Unit × Regs → Prog β)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → serveMem a picks
+        (Prog.bind (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (n # 32) v env r) k)
+      ≡ cond (intercepted n) (ExitsWith (wrmsrExit r))
+          (serveMem a (List.drop 1 picks) (Prog.bind (VmxGuest-writeMsr g (n # 32) v env r) k))
+unfolding ExitReport-nothing
+resume_wrmsr_low a picks g env r m c l f n v k R refl_ h lt fair =
+    let b = resume_bitmap m c l f g.vmcs R refl_ in
+    writeOrExit_served a picks g env r m l VmxExit.wrmsr (0 # 64) n v k h b.0 b.1 lt fair
+    ∙ rw (comes_exactly m l c R.3 n lt) refl
+
+-- ---- 5. The guest's WRMSR, and the order of its checks
+--
+-- A guest's instruction runs as `VmxGuest-dispatch` (X86/Virt/Vmx/GuestInsn.antt:428-458) says;
+-- for WRMSR that is `VmxGuest-throughApic` around `VmxGuest-altered` (lines 408-410): first
+-- `VmxGuest-beforePrivilege` (nothing, for WRMSR), then `Privileged.require`, which raises #UD
+-- if `raisesUd wrmsr` (never) and then #GP(0) unless CPL is 0, and then the body
+-- (X86/Insn/System/Privileged.antt:277-280): read ECX and EDX:EAX, the write or the exit, and
+-- `afterWrite`. The checks of the write itself (an MSR that the processor lacks, reserved bits,
+-- the x2APIC range: `Msr.checkPresent` and the MSR's own `write`) are inside
+-- `VmxGuest-writeMsr`, after the decision: an exit pre-empts them.
+
+-- ECX and EDX:EAX, as WRMSR reads them.
+abbrev pub ecx : Regs → Bits 32
+ecx r = Bits.zext 32 (Table.get r.gpr Gpr.rcx)
+
+abbrev pub edxEax : Regs → Bits 64
+edxEax r = Bits.zext 32 (Table.get r.gpr Gpr.rdx) +++ Bits.zext 32 (Table.get r.gpr Gpr.rax)
+
+-- THEOREM (WRMSR's body, with the guest's access). It asks nothing before the write or the exit,
+-- whose MSR is ECX and whose value is EDX:EAX; `afterWrite` comes after.
+pub wrmsr_body : (g : VmxGuest) (env : Env) (r : Regs)
+    → Privileged.execWith (VmxGuest-access g Privileged.wrmsr) Privileged.wrmsr env r
+      ≡ Prog.bind
+          (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (ecx r) (edxEax r) env r)
+          (λ y. (Msr.spec (Msr.ofIndex (ecx r))).afterWrite env y.1)
+unfolding Privileged.execWith VmxGuest-access SystemAccess-direct readGpr readEdxEax readGprPair
+    gpr Sem.◌>>=◌ Sem.pure Sem.regs Prog.bind
+wrmsr_body g env r = refl
+
+-- CPL 0 passes the test of `requireCpl0`.
+cpl_ok : (r : Regs) → r.cpl ≡ ring0 → (r.cpl != ring0) ≡ false
+cpl_ok r h = ap (λ x. x != ring0) h ∙ rw (beq_self ring0) refl
+
+-- The checks before the decision pass where CPL is 0 ...
+wrmsr_altered_ok : (g : VmxGuest) (env : Env) (r : Regs) → (r.cpl != ring0) ≡ false
+    → VmxGuest-altered g (Instr.privileged Privileged.wrmsr) env r
+      ≡ Privileged.execWith (VmxGuest-access g Privileged.wrmsr) Privileged.wrmsr env r
+unfolding VmxGuest-altered VmxGuest-beforePrivilege Privileged.require Privileged.raisesUd
+    requireCpl0 gpIf Sem.raiseIf Sem.when Sem.◌>>=◌ Sem.pure Sem.regs Prog.bind
+    VmxGuest-runPrivileged
+wrmsr_altered_ok g env r ok = rw ok refl
+
+-- THEOREM (the checks before the decision pass at CPL 0). There the instruction is its body.
+pub wrmsr_altered : (g : VmxGuest) (env : Env) (r : Regs) → r.cpl ≡ ring0
+    → VmxGuest-altered g (Instr.privileged Privileged.wrmsr) env r
+      ≡ Privileged.execWith (VmxGuest-access g Privileged.wrmsr) Privileged.wrmsr env r
+wrmsr_altered g env r cpl0 = wrmsr_altered_ok g env r (cpl_ok r cpl0)
+
+-- THEOREM (privilege first). At another CPL, the instruction raises #GP(0) at once: no decision,
+-- no exit, no write.
+pub wrmsr_altered_gp : (g : VmxGuest) (env : Env) (r : Regs) → (r.cpl != ring0) ≡ true
+    → VmxGuest-altered g (Instr.privileged Privileged.wrmsr) env r
+      ≡ exit (Exit.raise (Exception.generalProtection ErrorCode-zero))
+unfolding VmxGuest-altered VmxGuest-beforePrivilege Privileged.require Privileged.raisesUd
+    requireCpl0 gpIf Sem.raiseIf Sem.when Sem.◌>>=◌ Sem.pure Sem.regs Sem.raise Sem.lift Prog.bind
+wrmsr_altered_gp g env r user = rw user refl
+
+-- Without both "virtualize APIC accesses" and "use TPR shadow", the APIC-access page plays no
+-- part: the instruction is dispatched as it is.
+pub wrmsr_dispatch : (g : VmxGuest) (env : Env) (r : Regs)
+    → (Vmcs-has g.vmcs VmxControl.apicAccesses && Vmcs-has g.vmcs VmxControl.tprShadow) ≡ false
+    → VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r
+      ≡ VmxGuest-altered g (Instr.privileged Privileged.wrmsr) env r
+unfolding VmxGuest-dispatch VmxGuest-throughApic
+wrmsr_dispatch g env r off = rw off refl
+
+and_off : (x y : Bool) → y ≡ false → (x && y) ≡ false
+and_off true y e = e
+and_off false y e = refl
+
+-- At the first entry "virtualize APIC accesses" is off; at a later one "use TPR shadow" is. Either
+-- keeps the APIC-access page out of the dispatch.
+pub launch_apic_out : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m
+    → (Vmcs-has v VmxControl.apicAccesses && Vmcs-has v VmxControl.tprShadow) ≡ false
+launch_apic_out m c l f v L r = rw (launch_no_apic m c l f v L r) refl
+
+pub resume_apic_out : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Resumable m c l f → Reflects v m
+    → (Vmcs-has v VmxControl.apicAccesses && Vmcs-has v VmxControl.tprShadow) ≡ false
+resume_apic_out m c l f v R r =
+    and_off (Vmcs-has v VmxControl.apicAccesses) _ (resume_tpr_off m c l f v R r)
+
+-- The guest's WRMSR at CPL 0, dispatched: its body.
+pub wrmsr_dispatched : (g : VmxGuest) (env : Env) (r : Regs)
+    → (Vmcs-has g.vmcs VmxControl.apicAccesses && Vmcs-has g.vmcs VmxControl.tprShadow) ≡ false
+    → r.cpl ≡ ring0
+    → VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r
+      ≡ Prog.bind
+          (VmxGuest-writeOrExit g VmxExit.wrmsr ExitReport-nothing (ecx r) (edxEax r) env r)
+          (λ y. (Msr.spec (Msr.ofIndex (ecx r))).afterWrite env y.1)
+wrmsr_dispatched g env r off cpl0 =
+    wrmsr_dispatch g env r off ∙ wrmsr_altered g env r cpl0 ∙ wrmsr_body g env r
+
+-- THEOREM (the guest's WRMSR to IA32_MISC_ENABLE at the first entry). Under `Launchable` and
+-- `Reflects`, with a memory that holds the machine's page 2 and fair answers, the guest's WRMSR
+-- at CPL 0 with ECX = 0x1a0, served, is the request that hands the host the WRMSR exit, and
+-- nothing follows: the MSR is not written, whatever EDX:EAX holds.
+pub launch_wrmsr_instruction : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ msr_misc_enable # 32
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ ExitsWith (wrmsrExit r)
+launch_wrmsr_instruction a picks g env r m c l f L refl_ h fair cpl0 hecx =
+    ap (serveMem a picks)
+      (wrmsr_dispatched g env r (launch_apic_out m c l f g.vmcs L refl_) cpl0)
+    ∙ rw hecx (launch_wrmsr_misc_enable a picks g env r m c l f (edxEax r) _ L refl_ h fair)
+
+-- THEOREM (the same at a later entry), from `Resumable` and `Reflects`.
+pub resume_wrmsr_instruction : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ msr_misc_enable # 32
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ ExitsWith (wrmsrExit r)
+resume_wrmsr_instruction a picks g env r m c l f R refl_ h fair cpl0 hecx =
+    ap (serveMem a picks)
+      (wrmsr_dispatched g env r (resume_apic_out m c l f g.vmcs R refl_) cpl0)
+    ∙ rw hecx (resume_wrmsr_misc_enable a picks g env r m c l f (edxEax r) _ R refl_ h fair)
+
+-- THEOREM (the guest's WRMSR to any MSR below 0x2000, at the first entry and at a later one).
+-- It exits exactly where ratvisor's bitmap names the MSR, and otherwise is the model's write
+-- path followed by `afterWrite`.
+pub launch_wrmsr_instruction_low : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ n # 32
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ cond (intercepted n) (ExitsWith (wrmsrExit r))
+          (serveMem a (List.drop 1 picks)
+            (Prog.bind (VmxGuest-writeMsr g (n # 32) (edxEax r) env r)
+              (λ y. (Msr.spec (Msr.ofIndex (n # 32))).afterWrite env y.1)))
+launch_wrmsr_instruction_low a picks g env r m c l f n L refl_ h lt fair cpl0 hecx =
+    ap (serveMem a picks)
+      (wrmsr_dispatched g env r (launch_apic_out m c l f g.vmcs L refl_) cpl0)
+    ∙ rw hecx (launch_wrmsr_low a picks g env r m c l f n (edxEax r) _ L refl_ h lt fair)
+
+pub resume_wrmsr_instruction_low : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (c : Config) (l : Layout) (f : Launch) (n : ℕ)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l → n < 0x2000
+    → Fair a r (page_address l bitmap_page + (0x4000 + n) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ n # 32
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ cond (intercepted n) (ExitsWith (wrmsrExit r))
+          (serveMem a (List.drop 1 picks)
+            (Prog.bind (VmxGuest-writeMsr g (n # 32) (edxEax r) env r)
+              (λ y. (Msr.spec (Msr.ofIndex (n # 32))).afterWrite env y.1)))
+resume_wrmsr_instruction_low a picks g env r m c l f n R refl_ h lt fair cpl0 hecx =
+    ap (serveMem a picks)
+      (wrmsr_dispatched g env r (resume_apic_out m c l f g.vmcs R refl_) cpl0)
+    ∙ rw hecx (resume_wrmsr_low a picks g env r m c l f n (edxEax r) _ R refl_ h lt fair)
+
+-- THEOREM (privilege before the bitmap). Outside CPL 0 the guest's WRMSR, served, is #GP(0),
+-- whatever the MSR and the bitmap: the decision is never made.
+pub wrmsr_instruction_gp : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    → (Vmcs-has g.vmcs VmxControl.apicAccesses && Vmcs-has g.vmcs VmxControl.tprShadow) ≡ false
+    → (r.cpl != ring0) ≡ true
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ exit (Exit.raise (Exception.generalProtection ErrorCode-zero))
+unfolding serveMem
+wrmsr_instruction_gp a picks g env r off user =
+    ap (serveMem a picks) (wrmsr_dispatch g env r off ∙ wrmsr_altered_gp g env r user)
+
+-- ---- 5b. Up to `VmxGuest-run`, and WRMSRLIST
+--
+-- `VmxGuest-run` (X86/Virt/Vmx/GuestInsn.antt:460-464) runs the dispatch under
+-- `Virt-notingReads`, which passes every request on and adds a notice before some faults
+-- (X86/Virt/Vmx/Refused.antt:72-84), and then the bookkeeping of the time-out. Neither touches
+-- an exit request.
+
+isAsk : {α : Type 0} → Prog α → Bool
+isAsk (Prog.ret _) = false
+isAsk (Prog.exit _) = false
+isAsk (Prog.ask _ _) = true
+
+-- If the served program is an exit request, so is the served program with the notices, followed
+-- by anything.
+pub noted_exits : {α β : Type 0} (whole : Prog α) (next : Bits 64) (f : α → Prog β) (a : Answers)
+    (picks : List ℕ) (t : Prog α) (e : VmxExit)
+    → serveMem a picks t ≡ ExitsWith e
+    → serveMem a picks (Prog.bind (Prog-notingReads whole next t) f) ≡ ExitsWith e
+unfolding serveMem Prog-notingReads Prog.bind isAsk
+noted_exits whole next f a picks (Prog.ret x) e h = absurd (false≢true (ap isAsk h))
+noted_exits whole next f a picks (Prog.exit x) e h = absurd (false≢true (ap isAsk h))
+noted_exits whole next f a picks (Prog.ask (Req.any bound) k) e h =
+    noted_exits whole next f a (List.drop 1 picks) (k (List.getD picks 0 0)) e h
+noted_exits whole next f a picks (Prog.ask (Req.choice d) k) e h =
+    noted_exits whole next f a picks (k (a.choices d)) e h
+noted_exits whole next f a picks (Prog.ask (Req.load loc) k) e h =
+    noted_exits whole next f a picks (k (Contents-read a.memory (8 * List.length loc) loc)) e h
+noted_exits whole next f a picks (Prog.ask (Req.virt (VirtReq.isRam p)) k) e h =
+    noted_exits whole next f a picks (k (a.ram p)) e h
+noted_exits whole next f a picks (Prog.ask (Req.platform (PlatformReq.readMsr index)) k) e h =
+    noted_exits whole next f a picks (k (a.platform (Bits.toNat index))) e h
+noted_exits whole next f a picks (Prog.ask q k) e h =
+    ap (λ t. serveMem a picks (Prog.bind (Prog-notingReads whole next t) f)) h
+
+pub run_exits : (a : Answers) (picks : List ℕ) (g : VmxGuest) (i : Instr) (env : Env) (r : Regs)
+    (e : VmxExit)
+    → serveMem a picks (VmxGuest-dispatch g i env r) ≡ ExitsWith e
+    → serveMem a picks (VmxGuest-run g i env r) ≡ ExitsWith e
+unfolding VmxGuest-run Virt-notingReads Sem.◌>>=◌
+run_exits a picks g i env r e h =
+    noted_exits (VmxGuest-dispatch g i env r) r.rip _ a picks (VmxGuest-dispatch g i env r) e h
+
+-- THEOREM (the guest's WRMSR to IA32_MISC_ENABLE, as the VMX guest runs it). At the first entry
+-- and at a later one.
+pub launch_wrmsr_run : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ msr_misc_enable # 32
+    → serveMem a picks (VmxGuest-run g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ ExitsWith (wrmsrExit r)
+launch_wrmsr_run a picks g env r m c l f L refl_ h fair cpl0 hecx =
+    run_exits a picks g (Instr.privileged Privileged.wrmsr) env r (wrmsrExit r)
+      (launch_wrmsr_instruction a picks g env r m c l f L refl_ h fair cpl0 hecx)
+
+pub resume_wrmsr_run : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → Fair a r (page_address l bitmap_page + (0x4000 + msr_misc_enable) / 8)
+    → r.cpl ≡ ring0 → ecx r ≡ msr_misc_enable # 32
+    → serveMem a picks (VmxGuest-run g (Instr.privileged Privileged.wrmsr) env r)
+      ≡ ExitsWith (wrmsrExit r)
+resume_wrmsr_run a picks g env r m c l f R refl_ h fair cpl0 hecx =
+    run_exits a picks g (Instr.privileged Privileged.wrmsr) env r (wrmsrExit r)
+      (resume_wrmsr_instruction a picks g env r m c l f R refl_ h fair cpl0 hecx)
+
+-- Every privileged instruction is dispatched as it is when the APIC-access page plays no part.
+pub privileged_dispatch : (g : VmxGuest) (k : Privileged) (env : Env) (r : Regs)
+    → (Vmcs-has g.vmcs VmxControl.apicAccesses && Vmcs-has g.vmcs VmxControl.tprShadow) ≡ false
+    → VmxGuest-dispatch g (Instr.privileged k) env r ≡ VmxGuest-altered g (Instr.privileged k) env r
+unfolding VmxGuest-dispatch VmxGuest-throughApic
+privileged_dispatch g k env r off = rw off refl
+
+-- THEOREM (WRMSRLIST never comes to the decision in ratvisor's guest). It needs "enable MSR
+-- lists", a tertiary control, and ratvisor's primary controls leave the tertiary ones inactive
+-- (bit 17 clear): the instruction raises #UD first, before the privilege check and the bitmap.
+pub wrmsrlist_ud : (g : VmxGuest) (env : Env) (r : Regs)
+    → read g.vmcs primary_controls ≡ primary_value
+    → VmxGuest-altered g (Instr.privileged Privileged.wrmsrlist) env r
+      ≡ exit (Exit.raise Exception.invalidOpcode)
+unfolding VmxGuest-altered VmxGuest-beforePrivilege VmxGuest-needing VmxControl.enableMsrLists
+    Sem.raise Sem.lift Sem.◌>>=◌ Prog.bind
+wrmsrlist_ud g env r hp = rw (has_tertiary g.vmcs 6 hp) refl
+
+pub resume_wrmsrlist_ud : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsrlist) env r)
+      ≡ exit (Exit.raise Exception.invalidOpcode)
+unfolding serveMem
+resume_wrmsrlist_ud a picks g env r m c l f R refl_ =
+    ap (serveMem a picks)
+      (privileged_dispatch g Privileged.wrmsrlist env r (resume_apic_out m c l f g.vmcs R refl_)
+        ∙ wrmsrlist_ud g env r (stable_holds_at (resume_holds m c l f R refl_) refl refl))
+
+pub launch_wrmsrlist_ud : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m
+    → serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsrlist) env r)
+      ≡ exit (Exit.raise Exception.invalidOpcode)
+unfolding serveMem
+launch_wrmsrlist_ud a picks g env r m c l f L refl_ =
+    ap (serveMem a picks)
+      (privileged_dispatch g Privileged.wrmsrlist env r (launch_apic_out m c l f g.vmcs L refl_)
+        ∙ wrmsrlist_ud g env r (holds_at (launch_holds m c l f L refl_) refl))
+
+-- ---- 6. Nothing is written, and the host takes over
+
+-- Requests that change nothing: notices to the host.
+unfoldable pub NoticeOnly : VirtReq → Type 0
+NoticeOnly (VirtReq.notify _) = Unit {0}
+NoticeOnly _ = ⊥
+
+unfoldable pub OnlyNotice : Req → Type 0
+OnlyNotice (Req.virt v) = NoticeOnly v
+OnlyNotice _ = ⊥
+
+-- `Quiet t`: however its requests are answered, `t` makes no request but notices to the host and
+-- never returns. So it writes no MSR: not one of the platform's (that takes a
+-- `PlatformReq.writeMsr` request), and not one that the registers hold (registers change when a
+-- program returns them, or by a `Req.persist` request; an exit keeps the saved ones,
+-- X86/Machine/Prog.antt:35).
+unfoldable pub Quiet : {α : Type 0} → Prog α → Type 0
+Quiet (Prog.ret a) = ⊥
+Quiet (Prog.exit x) = Unit {0}
+Quiet (Prog.ask q k) = OnlyNotice q × ((a : Req-Ans q) → Quiet (k a))
+
+-- THEOREM (the exit writes nothing).
+pub exitsWith_quiet : {β : Type 0} (e : VmxExit) → Quiet (ExitsWith {β = β} e)
+unfolding Quiet OnlyNotice NoticeOnly
+exitsWith_quiet e = (tt, λ _. tt)
+
+-- THEOREM (no write, for every answer). Where `write_comes m n` is set, the served step that the
+-- MSR writes share is quiet whatever the answers, fair or not: the exit request, or a stuck state
+-- (the byte on the APIC-access page or not RAM, or a lease broken). A stuck state is where the
+-- model makes no claim, so there "quiet" says only that the model describes no write.
+pub exitOnWrite_quiet : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000 → write_comes m n ≡ true
+    → Quiet (serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x (n # 32) env r) f))
+unfolding Quiet Sem.when
+exitOnWrite_quiet {β} a picks g env r m l code x n f h on hmap lt set_ =
+    let A = page_address l bitmap_page + (0x4000 + n) / 8 in
+    let k : Bool × Regs → Prog β =
+      λ y. Prog.bind (Sem.when y.0 (VmxGuest-exitWith {α = Unit {0}} code x) env y.1) f in
+    let e : serveMem a picks (Prog.bind (VmxGuest-exitOnWrite g code x (n # 32) env r) f)
+        ≡ Then a picks r A true k =
+      exitOnWrite_bind a picks g env r code x (n # 32) f
+      ∙ write_then a picks g env r m l n k h on hmap lt
+      ∙ ap (λ b. Then a picks r A b k) set_ in
+    rw e
+      (by_cases (Paging-onApicAccessPage (Regs-paging r) A || ! a.ram A)
+        (λ stop. rw stop tt)
+        (λ go. rw go
+          (by_cases
+            (List.getD picks 0 0 != 0 || List.all r.virt.leases (λ y. Contents-holds a.memory y.seen))
+            (λ pass. rw (pass, exitWith_served a (List.drop 1 picks) env r code x f)
+              (exitsWith_quiet {β = β} _))
+            (λ stop. rw stop tt))))
+
+pub writeOrExit_quiet : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (m : Machine) (l : Layout) (code : ℕ) (x : ExitReport) (n : ℕ) (v : Bits 64)
+    (f : Unit × Regs → Prog β)
+    → BitmapHolds a.memory m l → Vmcs-has g.vmcs VmxControl.useMsrBitmaps ≡ true
+    → read g.vmcs msr_bitmap ≡ page_address l bitmap_page → n < 0x2000 → write_comes m n ≡ true
+    → Quiet (serveMem a picks (Prog.bind (VmxGuest-writeOrExit g code x (n # 32) v env r) f))
+writeOrExit_quiet a picks g env r m l code x n v f h on hmap lt set_ =
+    rw (writeOrExit_bind a picks g env r code x (n # 32) v f)
+      (exitOnWrite_quiet a picks g env r m l code x n
+        (λ y. Prog.bind (VmxGuest-writeMsr g (n # 32) v env y.1) f) h on hmap lt set_)
+
+-- THEOREM (the guest's WRMSR does not write IA32_MISC_ENABLE, for every answer and at every
+-- CPL). At CPL 0 the served instruction is the exit request or a stuck state, where the model
+-- makes no claim; elsewhere #GP.
+pub launch_wrmsr_quiet : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Launchable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → ecx r ≡ msr_misc_enable # 32
+    → Quiet (serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r))
+unfolding Quiet
+launch_wrmsr_quiet a picks g env r m c l f L refl_ h hecx =
+    let off = launch_apic_out m c l f g.vmcs L refl_ in
+    let b = launch_bitmap m c l f g.vmcs L refl_ in
+    by_cases (r.cpl != ring0)
+      (λ user. rw (wrmsr_instruction_gp a picks g env r off user) tt)
+      (λ ok. rw (wrmsr_dispatch g env r off ∙ wrmsr_altered_ok g env r ok ∙ wrmsr_body g env r)
+        (rw hecx
+          (writeOrExit_quiet a picks g env r m l VmxExit.wrmsr ExitReport-nothing msr_misc_enable
+            (edxEax r) _ h b.0 b.1 (omega) (comes_misc_enable m l c L.7))))
+
+pub resume_wrmsr_quiet : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    (m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Resumable m c l f → Reflects g.vmcs m → BitmapHolds a.memory m l
+    → ecx r ≡ msr_misc_enable # 32
+    → Quiet (serveMem a picks (VmxGuest-dispatch g (Instr.privileged Privileged.wrmsr) env r))
+unfolding Quiet
+resume_wrmsr_quiet a picks g env r m c l f R refl_ h hecx =
+    let off = resume_apic_out m c l f g.vmcs R refl_ in
+    let b = resume_bitmap m c l f g.vmcs R refl_ in
+    by_cases (r.cpl != ring0)
+      (λ user. rw (wrmsr_instruction_gp a picks g env r off user) tt)
+      (λ ok. rw (wrmsr_dispatch g env r off ∙ wrmsr_altered_ok g env r ok ∙ wrmsr_body g env r)
+        (rw hecx
+          (writeOrExit_quiet a picks g env r m l VmxExit.wrmsr ExitReport-nothing msr_misc_enable
+            (edxEax r) _ h b.0 b.1 (omega) (comes_misc_enable m l c R.3))))
+
+-- The WRMSR exit has no details, so `keys_fine` accepts them, and the request is one that
+-- `RvModel.ExitFrame.Sends` accepts.
+pub wrmsr_keys_fine : (r : Regs) → keys_fine (wrmsrExit r).details ≡ true
+unfolding keys_fine ExitReport-nothing ExitReport-value
+wrmsr_keys_fine r = refl
+
+pub wrmsr_exit_sends : {β : Type 0} (r : Regs) → Sends (ExitsWith {β = β} (wrmsrExit r))
+unfolding Sends ExitReq VirtOf NoticeOf ExitOf
+wrmsr_exit_sends r = (wrmsr_keys_fine r, λ _. tt)
+
+-- `RvModel.ExitFrame.SLeaves`, which that module keeps private: copied here unchanged.
+abbrev SLeaves : {α : Type 0} → (Regs → Type 0) → (α → Regs → Type 0) → Sem α → Env → Regs
+    → Type 0
+SLeaves Q R m c r = (s : Regs → Regs) → Leaves Q (λ x. R x.0 x.1) s (m c r)
+
+-- THEOREM (the host takes over). At a later entry, the hypervisor's handling of that request
+-- (X86/Virt/Vmx/Event.antt:407) ends, whatever is answered, as `RvModel.ExitFrame.exit_rv` says:
+-- it resumes the host with a VMCS that has Rv's frame against the guest's (`ExitOK`), or aborts,
+-- or is stuck; it never returns, so the rest of the guest's program does not run.
+pub resume_wrmsr_host : (g : VmxGuest) (r : Regs) (during : Virt-ExitContext) (c : Env)
+    (r' : Regs) (m : Machine) (cfg : Config) (l : Layout) (f : Launch)
+    → Resumable m cfg l f → Reflects g.vmcs m → Describes c.cpu m
+    → SLeaves (ExitOK g) (λ _ _. ⊥)
+        (VmxGuest-onRequest g during
+          (Req.virt (VirtReq.notify (GuestNotice.exit (VmExit.vmx (wrmsrExit r)))))) c r'
+resume_wrmsr_host g r during c r' m cfg l f R refl_ desc =
+    onRequest_rv {α = Unit {0}} g (wrmsrExit r) during c r' m cfg l f refl_ R.4 R.6 desc
+      (wrmsr_keys_fine r)
+
+-- ---- 7. Without `Chosen`, "virtualize APIC accesses" may be on at a later entry
+--
+-- `resume_no_apic` takes the launch machine's `Chosen`: `Resumable` and `Reflects` alone do not
+-- bound the secondary controls, and the claim without it is false. The counterexample: the
+-- bridge's sample with bit 0 of the secondary controls set (0x410108b for 0x410108a), at a
+-- later entry. It is resumable, its VMCS reflects it, and the control is on.
+
+abbrev pub apic_config : Config
+apic_config = record sample_config { secondary = 0x410108b }
+
+abbrev pub apic_vmcs : Vmcs
+apic_vmcs = record {
+  fields = List.map (λ p. (p.0, p.1 # 64)) (launch_fields apic_config sample_layout sample_launch);
+  launched = false;
+}
+
+-- As `RvModel.Bridge.sample_holds`.
+pub apic_holds : Holds apic_vmcs (launch_fields apic_config sample_layout sample_launch)
+unfolding Agree test_bit X86.Std.BitVec.toNat Vmcs.get X86.Std.BitVec.ofNat
+apic_holds =
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+    (refl, (refl, (refl, (refl, (refl,
+    tt))))))))))))))))))))))))))))))))))))))))))))))))
+    ))))))))))))))))))))))))))))))))))))))))))))))))
+
+abbrev pub apic_machine : Machine
+apic_machine = sample_later sample_msr apic_vmcs
+
+-- Copied from RvModel.ResumeAll, where it is private.
+stable_of_agree : (t : ℕ → ℕ) (fields : List (ℕ × ℕ)) → Agree t fields → StableAgree t fields
+unfolding Agree StableAgree
+stable_of_agree t [] h = tt
+stable_of_agree t (p ∷ rest) h = (λ st. h.0, stable_of_agree t rest h.1)
+
+pub apic_resumable : Resumable apic_machine apic_config sample_layout sample_launch
+unfolding test_bit
+apic_resumable =
+    let L = sample_launchable in
+    let e : read apic_vmcs entry_event ≡ 0 = holds_at apic_holds refl in
+    let ec : read apic_vmcs entry_controls ≡ entry_value = holds_at apic_holds refl in
+    (refl, refl, L.5, L.7, kept_of_stable _ (stable_of_agree (read apic_vmcs) _ apic_holds),
+     rw e refl, rw ec refl, λ _. sample_msr_kept)
+
+pub apic_reflects : Reflects apic_vmcs apic_machine
+apic_reflects field = refl
+
+pub apic_on : Vmcs-has apic_vmcs VmxControl.apicAccesses ≡ true
+unfolding VmxControl.apicAccesses test_bit
+apic_on =
+    has_secondary apic_vmcs 0 0x410108b (holds_at apic_holds refl) (holds_at apic_holds refl)
+
+-- THEOREM (counterexample). "virtualize APIC accesses" off does not follow from `Resumable` and
+-- `Reflects` alone.
+pub resume_no_apic_needs_chosen :
+    ((m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+       → Resumable m c l f → Reflects v m → Vmcs-has v VmxControl.apicAccesses ≡ false)
+    → ⊥
+resume_no_apic_needs_chosen claim =
+    false≢true
+      (sym (claim apic_machine apic_config sample_layout sample_launch apic_vmcs apic_resumable
+              apic_reflects)
+        ∙ apic_on)
+
+-- And `Chosen` rules that configuration out, on any machine: its bit 0 is not among the
+-- secondary controls that ratvisor needs or likes.
+pub apic_not_chosen : (m0 : Machine) → Chosen m0 apic_config → ⊥
+apic_not_chosen m0 ch = absurd (grind_qf ch.2.3)
+
+-- ---- 8. Samples: every hypothesis at once, on the bridge's sample
+
+-- Answers with ResumeAll's memory of the sample machine, in which every byte is RAM.
+abbrev pub sample_answers : Answers → Answers
+sample_answers a = record a { memory = sample_memory; ram = λ _. true }
+
+-- Registers at CPL 0 with ECX = `n`, no leases, and no APIC-access page.
+abbrev pub sample_regs_at : ℕ → Regs → Regs
+sample_regs_at n r0 = record r0 {
+  cpl = ring0;
+  gpr = Table.set r0.gpr Gpr.rcx (n # 64);
+  virt = record r0.virt { leases = []; space = record r0.virt.space { apicPage = none } };
+}
+
+abbrev pub sample_regs : Regs → Regs
+sample_regs r0 = sample_regs_at msr_misc_enable r0
+
+pub sample_fair : (a : Answers) (n : ℕ) (r0 : Regs) (A : ℕ)
+    → Fair (sample_answers a) (sample_regs_at n r0) A
+sample_fair a n r0 A = (refl, refl, refl)
+
+pub sample_cpl : (n : ℕ) (r0 : Regs) → (sample_regs_at n r0).cpl ≡ ring0
+sample_cpl n r0 = refl
+
+pub sample_ecx : (n : ℕ) (r0 : Regs) → n < 2 ^ 32 → ecx (sample_regs_at n r0) ≡ n # 32
+unfolding Table.get Table.set
+sample_ecx n r0 lt =
+    eq_lit _ n (toNat_zext 32 (n # 64) ∙ ap (λ x. x % 2 ^ 32) (toNat_lit_small 64 n (omega)) ∙ omega)
+
+-- The machine of ResumeAll's resumable sample.
+abbrev pub sample_resumed : Machine
+sample_resumed = entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip
+
+-- INSTANCE (section 1) of the decisions at a later entry, and of the read at the first.
+pub sample_resume_misc_enable_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-msrExits (record g { vmcs = sample_entry_gp }) 0x4000 (msr_misc_enable # 32) env
+          (sample_regs r0))
+      ≡ ret (true, sample_regs r0)
+sample_resume_misc_enable_fair a picks g env r0 =
+    resume_misc_enable_fair (sample_answers a) picks (record g { vmcs = sample_entry_gp }) env
+      (sample_regs r0) sample_resumed sample_config sample_layout sample_launch
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+      sample_resume_bitmap refl refl refl
+
+pub sample_resume_misc_enable_read_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest)
+    (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-msrExits (record g { vmcs = sample_entry_gp }) 0 (msr_misc_enable # 32) env
+          (sample_regs r0))
+      ≡ ret (false, sample_regs r0)
+sample_resume_misc_enable_read_fair a picks g env r0 =
+    resume_misc_enable_read_fair (sample_answers a) picks (record g { vmcs = sample_entry_gp }) env
+      (sample_regs r0) sample_resumed sample_config sample_layout sample_launch
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+      sample_resume_bitmap refl refl refl
+
+pub sample_launch_misc_enable_read_fair : (a : Answers) (picks : List ℕ) (g : VmxGuest)
+    (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-msrExits (record g { vmcs = sample_vmcs }) 0 (msr_misc_enable # 32) env
+          (sample_regs r0))
+      ≡ ret (false, sample_regs r0)
+sample_launch_misc_enable_read_fair a picks g env r0 =
+    launch_misc_enable_read_fair (sample_answers a) picks (record g { vmcs = sample_vmcs }) env
+      (sample_regs r0) (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_all.0 sample_all.1 sample_bitmap refl refl refl
+
+-- INSTANCE of `resume_no_apic` and `resume_tpr_off`: the launch machine's `Chosen` from
+-- `Launchable` on the bridge's sample, and ResumeAll's resumable sample.
+pub sample_resume_no_apic : Vmcs-has sample_entry_gp VmxControl.apicAccesses ≡ false
+sample_resume_no_apic =
+    resume_no_apic (view sample_machine sample_vmcs) sample_resumed sample_config sample_layout
+      sample_launch sample_entry_gp sample_all.0.4 (sample_resuming sample_msr sample_msr_kept)
+      (sample_entry_reflects_gp sample_msr)
+
+pub sample_resume_tpr_off : Vmcs-has sample_entry_gp VmxControl.tprShadow ≡ false
+sample_resume_tpr_off =
+    resume_tpr_off sample_resumed sample_config sample_layout sample_launch sample_entry_gp
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+
+-- INSTANCE (sections 4 and 5): the guest's WRMSR to IA32_MISC_ENABLE, at the first entry and at
+-- a later one, exits to the host, whatever EDX:EAX, the picks, the guest's other state, and the
+-- other answers.
+pub sample_wrmsr_launch : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-dispatch (record g { vmcs = sample_vmcs }) (Instr.privileged Privileged.wrmsr) env
+          (sample_regs r0))
+      ≡ ExitsWith (wrmsrExit (sample_regs r0))
+sample_wrmsr_launch a picks g env r0 =
+    launch_wrmsr_instruction (sample_answers a) picks (record g { vmcs = sample_vmcs }) env
+      (sample_regs r0) (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_all.0 sample_all.1 sample_bitmap (sample_fair a msr_misc_enable r0 (page_address sample_layout bitmap_page + (0x4000 + msr_misc_enable) / 8))
+      (sample_cpl msr_misc_enable r0) (sample_ecx msr_misc_enable r0 (omega))
+
+pub sample_wrmsr_resume : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-dispatch (record g { vmcs = sample_entry_gp }) (Instr.privileged Privileged.wrmsr)
+          env (sample_regs r0))
+      ≡ ExitsWith (wrmsrExit (sample_regs r0))
+sample_wrmsr_resume a picks g env r0 =
+    resume_wrmsr_instruction (sample_answers a) picks (record g { vmcs = sample_entry_gp }) env
+      (sample_regs r0) sample_resumed sample_config sample_layout sample_launch
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+      sample_resume_bitmap (sample_fair a msr_misc_enable r0 (page_address sample_layout bitmap_page + (0x4000 + msr_misc_enable) / 8))
+      (sample_cpl msr_misc_enable r0) (sample_ecx msr_misc_enable r0 (omega))
+
+-- The other side, on the same sample: a WRMSR to the TSC (0x10) is not intercepted, and goes on
+-- with the model's write path.
+pub sample_wrmsr_tsc : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-dispatch (record g { vmcs = sample_entry_gp }) (Instr.privileged Privileged.wrmsr)
+          env (sample_regs_at 0x10 r0))
+      ≡ serveMem (sample_answers a) (List.drop 1 picks)
+          (Prog.bind
+            (VmxGuest-writeMsr (record g { vmcs = sample_entry_gp }) (0x10 # 32)
+              (edxEax (sample_regs_at 0x10 r0)) env (sample_regs_at 0x10 r0))
+            (λ y. (Msr.spec (Msr.ofIndex (0x10 # 32))).afterWrite env y.1))
+sample_wrmsr_tsc a picks g env r0 =
+    resume_wrmsr_instruction_low (sample_answers a) picks (record g { vmcs = sample_entry_gp }) env
+      (sample_regs_at 0x10 r0) sample_resumed sample_config sample_layout sample_launch 0x10
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+      sample_resume_bitmap (omega)
+      (sample_fair a 0x10 r0 (page_address sample_layout bitmap_page + (0x4000 + 0x10) / 8))
+      (sample_cpl 0x10 r0) (sample_ecx 0x10 r0 (omega))
+
+-- Outside CPL 0, #GP(0) on the same sample.
+abbrev pub sample_user : Regs → Regs
+sample_user r0 = record (sample_regs r0) { cpl = 3 # 2 }
+
+pub sample_wrmsr_gp : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → serveMem (sample_answers a) picks
+        (VmxGuest-dispatch (record g { vmcs = sample_entry_gp }) (Instr.privileged Privileged.wrmsr)
+          env (sample_user r0))
+      ≡ exit (Exit.raise (Exception.generalProtection ErrorCode-zero))
+unfolding BitVec.toNat BitVec.ofNat
+sample_wrmsr_gp a picks g env r0 =
+    wrmsr_instruction_gp (sample_answers a) picks (record g { vmcs = sample_entry_gp }) env
+      (sample_user r0)
+      (resume_apic_out sample_resumed sample_config sample_layout sample_launch sample_entry_gp
+        (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr))
+      refl
+
+-- INSTANCE of the other ranges: EFER (0xC0000080) goes on with the write path, and an MSR in
+-- neither range (0x40000000) exits.
+pub sample_write_efer : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r0 : Regs) (code : ℕ) (x : ExitReport) (v : Bits 64) (f : Unit × Regs → Prog β)
+    → serveMem (sample_answers a) picks
+        (Prog.bind
+          (VmxGuest-writeOrExit (record g { vmcs = sample_vmcs }) code x (0xC0000080 # 32) v env
+            (sample_regs r0))
+          f)
+      ≡ serveMem (sample_answers a) (List.drop 1 picks)
+          (Prog.bind
+            (VmxGuest-writeMsr (record g { vmcs = sample_vmcs }) (0xC0000080 # 32) v env
+              (sample_regs r0))
+            f)
+sample_write_efer a picks g env r0 code x v f =
+    let b = launch_bitmap (view sample_machine sample_vmcs) sample_config sample_layout
+      sample_launch sample_vmcs sample_all.0 sample_all.1 in
+    writeOrExit_high (sample_answers a) picks (record g { vmcs = sample_vmcs }) env (sample_regs r0)
+      (view sample_machine sample_vmcs) sample_layout sample_config code x 0xC0000080 v f
+      sample_bitmap sample_all.0.7 b.0 b.1 (omega) (omega)
+      (sample_fair a msr_misc_enable r0
+        (page_address sample_layout bitmap_page + (0x4000 + (0x2000 + 0xC0000080 % 0x2000)) / 8))
+
+pub sample_write_outside : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r : Regs) (code : ℕ) (q v : Bits 64) (f : Unit × Regs → Prog β)
+    → serveMem a picks
+        (Prog.bind (VmxGuest-writeOrExit g code (ExitReport-value q) (0x40000000 # 32) v env r) f)
+      ≡ ExitsWith (exitRecord code (ExitReport-value q) r [])
+sample_write_outside a picks g env r code q v f =
+    writeOrExit_outside a picks g env r code q (0x40000000 # 32) v f
+      (place_none 0x40000000 (omega) (λ e. absurd (omega e)) (λ e. absurd (omega e)))
+
+-- INSTANCE of `resume_wrmsr_host`: ResumeAll's resumable sample, and the bridge's processor,
+-- which `Describes` that machine (it reads only the MSRs and CPUID, which are the sample's).
+pub sample_describes_resumed : Describes sample_cpu sample_resumed
+sample_describes_resumed =
+    let d = sample_describes in
+    record {
+      vmx_basic = d.vmx_basic;
+      cr0_fixed0 = d.cr0_fixed0;
+      cr0_fixed1 = d.cr0_fixed1;
+      cr4_fixed0 = d.cr4_fixed0;
+      cr4_fixed1 = d.cr4_fixed1;
+      secondary_caps = d.secondary_caps;
+      ept_caps = d.ept_caps;
+      true_pin = d.true_pin;
+      true_primary = d.true_primary;
+      true_exit = d.true_exit;
+      true_entry = d.true_entry;
+      address_sizes = d.address_sizes;
+      efer_implemented = d.efer_implemented;
+      efer_reported = d.efer_reported;
+      keeps = d.keeps;
+      keeps_xss = d.keeps_xss;
+    }
+
+pub sample_wrmsr_host : (g : VmxGuest) (r0 : Regs) (during : Virt-ExitContext) (env : Env)
+    (r' : Regs)
+    → SLeaves (ExitOK (record g { vmcs = sample_entry_gp })) (λ _ _. ⊥)
+        (VmxGuest-onRequest (record g { vmcs = sample_entry_gp }) during
+          (Req.virt (VirtReq.notify (GuestNotice.exit (VmExit.vmx (wrmsrExit (sample_regs r0)))))))
+        (record env { cpu = sample_cpu }) r'
+sample_wrmsr_host g r0 during env r' =
+    resume_wrmsr_host (record g { vmcs = sample_entry_gp }) (sample_regs r0) during
+      (record env { cpu = sample_cpu }) r' sample_resumed sample_config sample_layout sample_launch
+      (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr)
+      sample_describes_resumed
+
+-- INSTANCE of the guest's WRMSR as the VMX guest runs it, and of WRMSRLIST's #UD.
+pub sample_wrmsr_run : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → (serveMem (sample_answers a) picks
+          (VmxGuest-run (record g { vmcs = sample_vmcs }) (Instr.privileged Privileged.wrmsr) env
+            (sample_regs r0))
+        ≡ ExitsWith (wrmsrExit (sample_regs r0)))
+      × (serveMem (sample_answers a) picks
+          (VmxGuest-run (record g { vmcs = sample_entry_gp }) (Instr.privileged Privileged.wrmsr)
+            env (sample_regs r0))
+        ≡ ExitsWith (wrmsrExit (sample_regs r0)))
+sample_wrmsr_run a picks g env r0 =
+    (run_exits (sample_answers a) picks (record g { vmcs = sample_vmcs })
+       (Instr.privileged Privileged.wrmsr) env (sample_regs r0) (wrmsrExit (sample_regs r0))
+       (sample_wrmsr_launch a picks g env r0),
+     run_exits (sample_answers a) picks (record g { vmcs = sample_entry_gp })
+       (Instr.privileged Privileged.wrmsr) env (sample_regs r0) (wrmsrExit (sample_regs r0))
+       (sample_wrmsr_resume a picks g env r0))
+
+pub sample_wrmsrlist_ud : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r : Regs)
+    → serveMem a picks
+        (VmxGuest-dispatch (record g { vmcs = sample_entry_gp })
+          (Instr.privileged Privileged.wrmsrlist) env r)
+      ≡ exit (Exit.raise Exception.invalidOpcode)
+sample_wrmsrlist_ud a picks g env r =
+    resume_wrmsrlist_ud a picks (record g { vmcs = sample_entry_gp }) env r sample_resumed
+      sample_config sample_layout sample_launch (sample_resuming sample_msr sample_msr_kept)
+      (sample_entry_reflects_gp sample_msr)
+
+-- INSTANCE of the step for a report with information about the operands (WRMSRNS with an
+-- immediate, X86/Virt/Vmx/GuestInsn.antt:170-172): to IA32_MISC_ENABLE it exits; to the TSC it
+-- goes on with the write path.
+pub sample_wrmsrns_imm : {β : Type 0} (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env)
+    (r0 : Regs) (src : Gpr) (v : Bits 64) (f : Unit × Regs → Prog β)
+    → (serveMem (sample_answers a) picks
+          (Prog.bind
+            (VmxGuest-writeOrExit (record g { vmcs = sample_vmcs }) VmxExit.wrmsrnsImm
+              (VmxGuest-namedMsr (msr_misc_enable # 32) src) (msr_misc_enable # 32) v env
+              (sample_regs r0))
+            f)
+        ≡ ExitsWith
+            (servedExit env (sample_regs r0) (List.drop 1 picks) VmxExit.wrmsrnsImm
+              (VmxGuest-namedMsr (msr_misc_enable # 32) src)))
+      × (serveMem (sample_answers a) picks
+          (Prog.bind
+            (VmxGuest-writeOrExit (record g { vmcs = sample_vmcs }) VmxExit.wrmsrnsImm
+              (VmxGuest-namedMsr (0x10 # 32) src) (0x10 # 32) v env (sample_regs r0))
+            f)
+        ≡ serveMem (sample_answers a) (List.drop 1 picks)
+            (Prog.bind
+              (VmxGuest-writeMsr (record g { vmcs = sample_vmcs }) (0x10 # 32) v env
+                (sample_regs r0))
+              f))
+sample_wrmsrns_imm a picks g env r0 src v f =
+    let m = view sample_machine sample_vmcs in
+    let b = launch_bitmap m sample_config sample_layout sample_launch sample_vmcs sample_all.0
+      sample_all.1 in
+    (writeOrExit_exits (sample_answers a) picks (record g { vmcs = sample_vmcs }) env
+       (sample_regs r0) m sample_layout VmxExit.wrmsrnsImm
+       (VmxGuest-namedMsr (msr_misc_enable # 32) src) msr_misc_enable v f sample_bitmap b.0 b.1
+       (omega) (sample_fair a msr_misc_enable r0 (page_address sample_layout bitmap_page + (0x4000 + msr_misc_enable) / 8))
+       (comes_misc_enable m sample_layout sample_config sample_all.0.7),
+     writeOrExit_writes (sample_answers a) picks (record g { vmcs = sample_vmcs }) env
+       (sample_regs r0) m sample_layout VmxExit.wrmsrnsImm (VmxGuest-namedMsr (0x10 # 32) src)
+       0x10 v f sample_bitmap b.0 b.1 (omega)
+       (sample_fair a msr_misc_enable r0 (page_address sample_layout bitmap_page + (0x4000 + 0x10) / 8))
+       (comes_exactly m sample_layout sample_config sample_all.0.7 0x10 (omega)))
+
+-- INSTANCE of the quiet theorems: on ResumeAll's resumable sample, with ResumeAll's memory and
+-- any other answers (fair or not), any picks and any registers with ECX = 0x1a0, at any CPL.
+pub sample_wrmsr_quiet : (a : Answers) (picks : List ℕ) (g : VmxGuest) (env : Env) (r0 : Regs)
+    → Quiet
+        (serveMem (record a { memory = sample_memory }) picks
+          (VmxGuest-dispatch (record g { vmcs = sample_entry_gp })
+            (Instr.privileged Privileged.wrmsr) env
+            (record r0 { gpr = Table.set r0.gpr Gpr.rcx (msr_misc_enable # 64) })))
+unfolding Table.get Table.set
+sample_wrmsr_quiet a picks g env r0 =
+    resume_wrmsr_quiet (record a { memory = sample_memory }) picks
+      (record g { vmcs = sample_entry_gp }) env
+      (record r0 { gpr = Table.set r0.gpr Gpr.rcx (msr_misc_enable # 64) }) sample_resumed
+      sample_config sample_layout sample_launch (sample_resuming sample_msr sample_msr_kept)
+      (sample_entry_reflects_gp sample_msr) sample_resume_bitmap
+      (eq_lit _ msr_misc_enable
+        (toNat_zext 32 (msr_misc_enable # 64)
+          ∙ ap (λ x. x % 2 ^ 32) (toNat_lit_small 64 msr_misc_enable (omega)) ∙ omega))

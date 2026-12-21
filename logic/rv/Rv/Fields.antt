@@ -1,0 +1,501 @@
+-- The VMCS: the encodings of the fields that ratvisor touches, and every field that it writes
+-- before the guest first runs, with its value.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Machine use Machine, Writable, entry_event, with_field
+from Rv.Tables use bitmap_page, page_address, root_page
+from native.Bits use test_bit
+from std.Bool use cond
+from native.List use get_elem?
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub guest_es : ℕ
+guest_es = 0x0800
+
+abbrev pub guest_cs : ℕ
+guest_cs = 0x0802
+
+abbrev pub guest_ss : ℕ
+guest_ss = 0x0804
+
+abbrev pub guest_ds : ℕ
+guest_ds = 0x0806
+
+abbrev pub guest_fs : ℕ
+guest_fs = 0x0808
+
+abbrev pub guest_gs : ℕ
+guest_gs = 0x080a
+
+abbrev pub guest_ldtr : ℕ
+guest_ldtr = 0x080c
+
+abbrev pub guest_tr : ℕ
+guest_tr = 0x080e
+
+abbrev pub host_es : ℕ
+host_es = 0x0c00
+
+abbrev pub host_cs : ℕ
+host_cs = 0x0c02
+
+abbrev pub host_ss : ℕ
+host_ss = 0x0c04
+
+abbrev pub host_ds : ℕ
+host_ds = 0x0c06
+
+abbrev pub host_fs : ℕ
+host_fs = 0x0c08
+
+abbrev pub host_gs : ℕ
+host_gs = 0x0c0a
+
+abbrev pub host_tr : ℕ
+host_tr = 0x0c0c
+
+abbrev pub msr_bitmap : ℕ
+msr_bitmap = 0x2004
+
+abbrev pub tsc_offset : ℕ
+tsc_offset = 0x2010
+
+abbrev pub ept_pointer : ℕ
+ept_pointer = 0x201a
+
+abbrev pub xss_exiting : ℕ
+xss_exiting = 0x202c
+
+abbrev pub guest_physical_address : ℕ
+guest_physical_address = 0x2400
+
+abbrev pub vmcs_link : ℕ
+vmcs_link = 0x2800
+
+abbrev pub guest_debugctl : ℕ
+guest_debugctl = 0x2802
+
+abbrev pub guest_pat : ℕ
+guest_pat = 0x2804
+
+abbrev pub guest_efer : ℕ
+guest_efer = 0x2806
+
+abbrev pub host_pat : ℕ
+host_pat = 0x2c00
+
+abbrev pub host_efer : ℕ
+host_efer = 0x2c02
+
+abbrev pub pin_controls : ℕ
+pin_controls = 0x4000
+
+abbrev pub primary_controls : ℕ
+primary_controls = 0x4002
+
+abbrev pub exception_bitmap : ℕ
+exception_bitmap = 0x4004
+
+abbrev pub page_fault_mask : ℕ
+page_fault_mask = 0x4006
+
+abbrev pub page_fault_match : ℕ
+page_fault_match = 0x4008
+
+abbrev pub cr3_target_count : ℕ
+cr3_target_count = 0x400a
+
+abbrev pub exit_controls : ℕ
+exit_controls = 0x400c
+
+abbrev pub exit_msr_store_count : ℕ
+exit_msr_store_count = 0x400e
+
+abbrev pub exit_msr_load_count : ℕ
+exit_msr_load_count = 0x4010
+
+abbrev pub entry_controls : ℕ
+entry_controls = 0x4012
+
+abbrev pub entry_msr_load_count : ℕ
+entry_msr_load_count = 0x4014
+
+abbrev pub entry_error_code : ℕ
+entry_error_code = 0x4018
+
+abbrev pub entry_instruction_length : ℕ
+entry_instruction_length = 0x401a
+
+abbrev pub secondary_controls : ℕ
+secondary_controls = 0x401e
+
+abbrev pub exit_instruction_length : ℕ
+exit_instruction_length = 0x440c
+
+abbrev pub guest_es_limit : ℕ
+guest_es_limit = 0x4800
+
+abbrev pub guest_cs_limit : ℕ
+guest_cs_limit = 0x4802
+
+abbrev pub guest_ss_limit : ℕ
+guest_ss_limit = 0x4804
+
+abbrev pub guest_ds_limit : ℕ
+guest_ds_limit = 0x4806
+
+abbrev pub guest_fs_limit : ℕ
+guest_fs_limit = 0x4808
+
+abbrev pub guest_gs_limit : ℕ
+guest_gs_limit = 0x480a
+
+abbrev pub guest_ldtr_limit : ℕ
+guest_ldtr_limit = 0x480c
+
+abbrev pub guest_tr_limit : ℕ
+guest_tr_limit = 0x480e
+
+abbrev pub guest_gdtr_limit : ℕ
+guest_gdtr_limit = 0x4810
+
+abbrev pub guest_idtr_limit : ℕ
+guest_idtr_limit = 0x4812
+
+abbrev pub guest_es_rights : ℕ
+guest_es_rights = 0x4814
+
+abbrev pub guest_cs_rights : ℕ
+guest_cs_rights = 0x4816
+
+abbrev pub guest_ss_rights : ℕ
+guest_ss_rights = 0x4818
+
+abbrev pub guest_ds_rights : ℕ
+guest_ds_rights = 0x481a
+
+abbrev pub guest_fs_rights : ℕ
+guest_fs_rights = 0x481c
+
+abbrev pub guest_gs_rights : ℕ
+guest_gs_rights = 0x481e
+
+abbrev pub guest_ldtr_rights : ℕ
+guest_ldtr_rights = 0x4820
+
+abbrev pub guest_tr_rights : ℕ
+guest_tr_rights = 0x4822
+
+abbrev pub guest_interruptibility : ℕ
+guest_interruptibility = 0x4824
+
+abbrev pub guest_activity : ℕ
+guest_activity = 0x4826
+
+abbrev pub guest_sysenter_cs : ℕ
+guest_sysenter_cs = 0x482a
+
+abbrev pub host_sysenter_cs : ℕ
+host_sysenter_cs = 0x4c00
+
+abbrev pub cr0_mask : ℕ
+cr0_mask = 0x6000
+
+abbrev pub cr4_mask : ℕ
+cr4_mask = 0x6002
+
+abbrev pub cr0_shadow : ℕ
+cr0_shadow = 0x6004
+
+abbrev pub cr4_shadow : ℕ
+cr4_shadow = 0x6006
+
+abbrev pub exit_qualification : ℕ
+exit_qualification = 0x6400
+
+abbrev pub guest_cr0 : ℕ
+guest_cr0 = 0x6800
+
+abbrev pub guest_cr3 : ℕ
+guest_cr3 = 0x6802
+
+abbrev pub guest_cr4 : ℕ
+guest_cr4 = 0x6804
+
+abbrev pub guest_es_base : ℕ
+guest_es_base = 0x6806
+
+abbrev pub guest_cs_base : ℕ
+guest_cs_base = 0x6808
+
+abbrev pub guest_ss_base : ℕ
+guest_ss_base = 0x680a
+
+abbrev pub guest_ds_base : ℕ
+guest_ds_base = 0x680c
+
+abbrev pub guest_fs_base : ℕ
+guest_fs_base = 0x680e
+
+abbrev pub guest_gs_base : ℕ
+guest_gs_base = 0x6810
+
+abbrev pub guest_ldtr_base : ℕ
+guest_ldtr_base = 0x6812
+
+abbrev pub guest_tr_base : ℕ
+guest_tr_base = 0x6814
+
+abbrev pub guest_gdtr_base : ℕ
+guest_gdtr_base = 0x6816
+
+abbrev pub guest_idtr_base : ℕ
+guest_idtr_base = 0x6818
+
+abbrev pub guest_dr7 : ℕ
+guest_dr7 = 0x681a
+
+abbrev pub guest_rsp : ℕ
+guest_rsp = 0x681c
+
+abbrev pub guest_rip : ℕ
+guest_rip = 0x681e
+
+abbrev pub guest_rflags : ℕ
+guest_rflags = 0x6820
+
+abbrev pub guest_pending_debug : ℕ
+guest_pending_debug = 0x6822
+
+abbrev pub guest_sysenter_esp : ℕ
+guest_sysenter_esp = 0x6824
+
+abbrev pub guest_sysenter_eip : ℕ
+guest_sysenter_eip = 0x6826
+
+abbrev pub host_cr0 : ℕ
+host_cr0 = 0x6c00
+
+abbrev pub host_cr3 : ℕ
+host_cr3 = 0x6c02
+
+abbrev pub host_cr4 : ℕ
+host_cr4 = 0x6c04
+
+abbrev pub host_fs_base : ℕ
+host_fs_base = 0x6c06
+
+abbrev pub host_gs_base : ℕ
+host_gs_base = 0x6c08
+
+abbrev pub host_tr_base : ℕ
+host_tr_base = 0x6c0a
+
+abbrev pub host_gdtr_base : ℕ
+host_gdtr_base = 0x6c0c
+
+abbrev pub host_idtr_base : ℕ
+host_idtr_base = 0x6c0e
+
+abbrev pub host_sysenter_esp : ℕ
+host_sysenter_esp = 0x6c10
+
+abbrev pub host_sysenter_eip : ℕ
+host_sysenter_eip = 0x6c12
+
+abbrev pub host_rsp : ℕ
+host_rsp = 0x6c14
+
+abbrev pub host_rip : ℕ
+host_rip = 0x6c16
+
+-- The controls that do not depend on the processor: each is the bits that every processor has
+-- on by default, with what ratvisor needs.
+
+-- Nothing of the pin-based controls: interrupts and NMIs go to the guest.
+abbrev pub pin_value : ℕ
+pin_value = 0x16
+
+-- The default less the exits on loads and stores of CR3, with exits on HLT (bit 7), the MSR
+-- bitmap (bit 28) and the secondary controls (bit 31).
+abbrev pub primary_value : ℕ
+primary_value = 0x940061f2
+
+-- The default, with: save the debug controls (2), a 64-bit host (9), save and load PAT (18, 19),
+-- save and load EFER (20, 21).
+abbrev pub exit_value : ℕ
+exit_value = 0x3f6fff
+
+-- The default, with: load the debug controls (2), a 64-bit guest (9), load PAT (14) and EFER (15).
+abbrev pub entry_value : ℕ
+entry_value = 0xd3ff
+
+-- The entry controls once an exit has found the guest out of long mode: bit 9 off.
+abbrev pub entry_value_32 : ℕ
+entry_value_32 = 0xd1ff
+
+-- The secondary controls that ratvisor needs: EPT (1) and an unrestricted guest (7).
+abbrev pub secondary_needed : ℕ
+secondary_needed = 0x82
+
+-- Those that it turns on where the processor has them, so that the guest can use what they
+-- allow: RDTSCP (3), INVPCID (12), XSAVES (20), and TPAUSE and UMWAIT (26).
+abbrev pub secondary_liked : ℕ
+secondary_liked = 0x04101008
+
+-- The host's selectors, in the assembly layer's descriptor table.
+abbrev pub host_code : ℕ
+host_code = 0x08
+
+abbrev pub host_data : ℕ
+host_data = 0x10
+
+abbrev pub host_task : ℕ
+host_task = 0x18
+
+-- A flat segment of a 64-bit guest: its limit, and the rights of code and of data.
+abbrev pub flat_limit : ℕ
+flat_limit = 0xffffffff
+
+abbrev pub code_rights : ℕ
+code_rights = 0xa09b
+
+abbrev pub data_rights : ℕ
+data_rights = 0xc093
+
+-- The controls: which of the guest's actions come to the host, and what an entry and an exit do.
+abbrev pub control_fields : Config → Layout → Launch → List (ℕ × ℕ)
+control_fields c l f = [
+  (pin_controls, pin_value),
+  (primary_controls, primary_value),
+  (secondary_controls, c.secondary),
+  (exit_controls, exit_value),
+  (entry_controls, entry_value),
+  -- No exception of the guest's comes to the host, and no page fault.
+  (exception_bitmap, 0),
+  (page_fault_mask, 0),
+  (page_fault_match, 0),
+  (cr3_target_count, 0),
+  (exit_msr_store_count, 0),
+  (exit_msr_load_count, 0),
+  (entry_msr_load_count, 0),
+  (entry_event, 0),
+  (entry_error_code, 0),
+  (entry_instruction_length, 0),
+  -- The guest owns CR0 and CR4, but for CR4.VMXE: it reads that as off and cannot set it.
+  (cr0_mask, 0),
+  (cr4_mask, 0x2000),
+  (cr0_shadow, c.guest_cr0),
+  (cr4_shadow, f.cr4),
+  (msr_bitmap, page_address l bitmap_page),
+  -- A walk of four tables, which are write-back memory, with no accessed or dirty flags.
+  (ept_pointer, page_address l root_page + 0x1e),
+  (tsc_offset, 0),
+]
+
+-- The host's state, which each exit loads. The assembly layer adds the stack and where to go on.
+abbrev pub host_fields : Config → Layout → List (ℕ × ℕ)
+host_fields c l = [
+  (host_cr0, c.host_cr0),
+  (host_cr3, l.pml4),
+  (host_cr4, c.host_cr4),
+  (host_es, host_data),
+  (host_cs, host_code),
+  (host_ss, host_data),
+  (host_ds, host_data),
+  (host_fs, host_data),
+  (host_gs, host_data),
+  (host_tr, host_task),
+  (host_fs_base, 0),
+  (host_gs_base, 0),
+  (host_tr_base, l.tss),
+  (host_gdtr_base, l.gdt),
+  (host_idtr_base, l.idt),
+  (host_sysenter_cs, 0),
+  (host_sysenter_esp, 0),
+  (host_sysenter_eip, 0),
+  (host_efer, c.efer),
+  (host_pat, c.pat),
+]
+
+-- The guest's state at the first entry: the firmware's, where it called the hypervisor.
+abbrev pub guest_fields : Config → Launch → List (ℕ × ℕ)
+guest_fields c f = [
+  (guest_cr0, c.guest_cr0),
+  (guest_cr3, f.cr3),
+  (guest_cr4, c.guest_cr4),
+  (guest_dr7, c.dr7),
+  (guest_rsp, f.rsp),
+  (guest_rip, f.rip),
+  (guest_rflags, f.rflags),
+  (guest_es, f.es),
+  (guest_cs, f.cs),
+  (guest_ss, f.ss),
+  (guest_ds, f.ds),
+  (guest_fs, f.fs),
+  (guest_gs, f.gs),
+  (guest_ldtr, f.ldtr),
+  (guest_tr, f.tr),
+  (guest_es_base, 0),
+  (guest_cs_base, 0),
+  (guest_ss_base, 0),
+  (guest_ds_base, 0),
+  (guest_fs_base, c.fs_base),
+  (guest_gs_base, c.gs_base),
+  (guest_ldtr_base, f.ldtr_base),
+  (guest_tr_base, f.tr_base),
+  (guest_es_limit, flat_limit),
+  (guest_cs_limit, flat_limit),
+  (guest_ss_limit, flat_limit),
+  (guest_ds_limit, flat_limit),
+  (guest_fs_limit, flat_limit),
+  (guest_gs_limit, flat_limit),
+  (guest_ldtr_limit, f.ldtr_limit),
+  (guest_tr_limit, f.tr_limit),
+  (guest_es_rights, data_rights),
+  (guest_cs_rights, code_rights),
+  (guest_ss_rights, data_rights),
+  (guest_ds_rights, data_rights),
+  (guest_fs_rights, data_rights),
+  (guest_gs_rights, data_rights),
+  (guest_ldtr_rights, f.ldtr_rights),
+  (guest_tr_rights, f.tr_rights),
+  (guest_gdtr_base, f.gdtr_base),
+  (guest_idtr_base, f.idtr_base),
+  (guest_gdtr_limit, f.gdtr_limit),
+  (guest_idtr_limit, f.idtr_limit),
+  (guest_debugctl, c.debugctl),
+  (guest_sysenter_cs, c.sysenter_cs),
+  (guest_sysenter_esp, c.sysenter_esp),
+  (guest_sysenter_eip, c.sysenter_eip),
+  (guest_efer, c.efer),
+  (guest_pat, c.pat),
+  (guest_activity, 0),
+  (guest_interruptibility, 0),
+  (guest_pending_debug, 0),
+  (vmcs_link, 0xffffffffffffffff),
+]
+
+-- With XSAVES on for the guest, its XSAVES and XRSTORS come to the host only while IA32_XSS
+-- has the state of processor trace (bit 8) on: XRSTORS could otherwise turn processor trace on
+-- behind the MSR bitmap. The field exists only on a processor that has that control.
+abbrev pub xss_exiting_value : ℕ
+xss_exiting_value = 0x100
+
+abbrev pub xss_fields : Config → List (ℕ × ℕ)
+xss_fields c = cond (test_bit c.secondary 20) [ (xss_exiting, xss_exiting_value) ] []
+
+-- Every field that is written before the guest first runs, in the order of the writes.
+abbrev pub launch_fields : Config → Layout → Launch → List (ℕ × ℕ)
+launch_fields c l f = control_fields c l f ++ host_fields c l ++ guest_fields c f ++ xss_fields c
+
+-- The machine after each field of the list has been written, in order.
+abbrev pub write_all : Machine → List (ℕ × ℕ) → Machine
+write_all m [] = m
+write_all m (pair ∷ rest) = write_all (with_field m pair.0 pair.1) rest
+
+-- Each write of the list is one that the processor stores as it is.
+abbrev pub Fit : List (ℕ × ℕ) → Type 0
+Fit fields = (i field value : ℕ) → get_elem? fields i ≡ some (field, value) → Writable field value

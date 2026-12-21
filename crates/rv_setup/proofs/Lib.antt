@@ -1,0 +1,71 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Fields
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.rv_hw.specs use config_of, launch_of, layout_of
+from Rattle.rv_setup.crate.needs use fill_vmcs-returns-clause-written-goal,
+    fill_vmcs-write_fields-else-not-write_fields-2-requires-goal, fill_vmcs-write_fields-requires-goal
+from Rattle.rv_setup.crate.proofs.Fields use fit-controls, fit-guest, written-launch
+from Rv.Fields use Fit, xss_exiting, xss_exiting_value
+from Rv.Machine use Machine
+from native.Bits use test_bit
+from native.List use drop_of_length-le
+from std.Bool use cond, false, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, drop_next, drop_of_length-le)
+
+-- The controls fit their fields.
+pub fill_vmcs-write_fields-requires {𝓁} : fill_vmcs-write_fields-requires-goal {𝓁}
+fill_vmcs-write_fields-requires known =
+    (known.requires.0,
+     subst⁻¹ Fit known.control_fields-controls.ensures.value
+       (fit-controls known.args.hw.old (config_of known.args.config.now) (layout_of known.args.layout.now)
+          (launch_of known.args.launch.now) known.requires.1 known.requires.2
+          known.ranges.config-guest_cr0 known.ranges.launch-cr4 known.ranges.config-secondary))
+
+-- The guest's state fits too. The two lists before it changed nothing but the VMCS, so a VMCS is
+-- still current.
+pub fill_vmcs-write_fields-else-not-write_fields-2-requires {𝓁}
+    : fill_vmcs-write_fields-else-not-write_fields-2-requires-goal {𝓁}
+fill_vmcs-write_fields-else-not-write_fields-2-requires known =
+    let first = ap (λ (m : Machine). m.mode) known.write_fields.ensures.frame in
+    let second = ap (λ (m : Machine). m.mode) known.write_fields-else-not-write_fields.ensures.frame in
+    (omega (known.requires.0, first, second),
+     subst⁻¹ Fit known.guest_fields-guest.ensures.value
+       (fit-guest known.args.hw.old (config_of known.args.config.now) (launch_of known.args.launch.now)
+          known.requires.3 known.ranges.config-guest_cr0 known.ranges.config-guest_cr4
+          known.ranges.launch-cr3 known.ranges.launch-rsp known.ranges.launch-rflags
+          known.ranges.config-efer known.ranges.config-pat))
+
+-- The three lists, and the fourth where XSAVES is on, are written in order, so each field holds
+-- its value.
+pub fill_vmcs-returns-clause-written {𝓁} : fill_vmcs-returns-clause-written-goal {𝓁}
+fill_vmcs-returns-clause-written known _ =
+    let c = config_of known.args.config.now in
+    let l = layout_of known.args.layout.now in
+    let f = launch_of known.args.launch.now in
+    let e0 = known.write_fields.ensures.written known.if-not-write_fields.is in
+    let e1 = known.write_fields-else-not-write_fields.ensures.written
+        known.if-not-write_fields-else-not-write_fields.is in
+    let e2 = known.write_fields-else-not-write_fields-2.ensures.written
+        known.if-not-write_fields-else-not-write_fields-2.is in
+    let is_c = known.control_fields-controls.ensures.value in
+    let is_h = known.host_fields-host.ensures.value in
+    let is_g = known.guest_fields-guest.ensures.value in
+    elim known.if-bit.branch [
+    | inl way ↦
+        let on : test_bit c.secondary 20 ≡ true = sym known.bit.ensures.value ∙ way.if-bit.is in
+        written-launch c l f e0 e1 e2
+          (way.write_fields-then-bit.ensures.written way.if-not-write_fields-then-bit.is)
+          is_c is_h is_g (ap (λ b. cond b [ (xss_exiting, xss_exiting_value) ] []) (sym on))
+    | inr way ↦
+        let off : test_bit c.secondary 20 ≡ false = sym known.bit.ensures.value ∙ way.if-bit.is in
+        written-launch c l f {last = []} e0 e1 e2 way.end-hw is_c is_h is_g
+          (ap (λ b. cond b [ (xss_exiting, xss_exiting_value) ] []) (sym off))
+    ]

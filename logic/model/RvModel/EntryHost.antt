@@ -1,0 +1,775 @@
+-- The host's state at ratvisor's first VM entry, in the x86 model.
+--
+-- At VMLAUNCH the model's `Vmcs-entryError` (X86/Virt/Vmx/CheckHost.antt, SDM 3C 29.2) looks at
+-- the host's side of the VMCS in three checks, after one condition on all the controls:
+--   * `stuckUnless (Vmcs-usesOnly ...)`: each control that differs from its default is one that
+--     the model knows; if not, the model stops (`stuck`) and says nothing of the entry;
+--   * `Vmcs-sizesAgree v r`: the exit control "host address-space size" matches the processor's
+--     EFER.LMA (error `invalidHost` where the model shows this as a check of the host);
+--   * `EntryRules-hold (Vmcs-hostRules v c r)`: the six rules on the host's control registers,
+--     selectors, bases, EFER, CR4.PAE and RIP (error `invalidHost`);
+--   * `Vmcs-loadable v c left VmcsRegister-loadedAtExit`: the MSRs that the exit loads (PAT and
+--     EFER for ratvisor) may be loaded (error `invalidHost`).
+--
+-- From Rv's `Launchable m c l f`, the bridge's `Reflects v m` (the model's VMCS holds the
+-- numbers of Rv's fields) and `Describes cpu m` (the model's processor reports the MSRs and CPUID
+-- leaves that Rv read), this file proves, for every machine, configuration, layout, firmware
+-- state, VMCS and processor:
+--   * the condition on the controls (`controls_known_at_launch`);
+--   * the six host rules, for every register state (`host_rules_hold`, `host_rules_at_vmlaunch`);
+--   * the sizes, given the register bridge `LmaReflects` (`sizes_agree_at_launch`);
+--   * the load check, down to one question that the model puts to the platform (`host_loads`,
+--     `host_loads_nx`, `host_loads_plain`).
+-- `host_checks_at_vmlaunch` puts the four together, and `sample_host_checks` shows that its
+-- hypotheses hold together, on the bridge's sample of a real (virtual) processor.
+--
+-- The assumptions beyond Rv and the bridge, each an explicit hypothesis:
+--   * The assembly layer writes the host's RSP and RIP (0x6c14, 0x6c16) just before VMLAUNCH
+--     (`boot/hv.S`), and Rv says nothing of their values. The theorems assume only that the host
+--     RIP is below 2 ^ 47, a canonical address of the lower half. Ratvisor's RIP is inside the
+--     hypervisor, below 2 ^ 32, which is more. Nothing is assumed of the host RSP: no check of the
+--     host's state reads it.
+--   * `Vmcs-sizesAgree` reads the processor's current EFER.LMA, which is register state, not a
+--     field of the VMCS. `LmaReflects r m` says that it is bit 10 of the EFER that Rv read.
+-- What is left: ratvisor's EFER has NXE (bit 11). For a host EFER with NXE, the model's load
+-- check asks the platform for IA32_MISC_ENABLE (`MsrSwitch.noExecuteOff`: bit 34, XD disable)
+-- and may fail with #GP if that bit is set. Neither Rv nor `Describes` says what the platform
+-- answers, so `host_loads_nx` stops at that question.
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use entry_controls, entry_value, exit_controls, exit_value, host_code, host_data,
+    host_rip, host_rsp, host_task, pin_controls, pin_value, primary_controls, primary_value,
+    secondary_controls, secondary_liked, secondary_needed
+from Rv.Launch use HostFits, LayoutFits, Launchable
+from Rv.Machine use Machine, Within, with_field, msr_cr0_fixed0, msr_cr0_fixed1, msr_cr4_fixed0,
+    msr_cr4_fixed1, msr_efer
+from native.Bits use bit_and-le_left, bit_and_assoc, bit_and_comm, bit_xor-zero, test_bit,
+    two-pow-le-two-pow, zero-bit_and
+from native.Bool use eqb
+from native.Nat use le-max_left
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Config.Config use CpuModel, CpuModel-asReported, CpuModel-physBits
+from X86.Msr.PagingMsr use Efer-implemented
+use X86.Msr.PagingMsr
+use X86.Msr.MsrRule
+from X86.Sem.Fault use gpIf, mayGpIf
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, attempt, detach, lift, modifyRegs, onFault, pure, raiseIf, regs, when,
+    ◌>>=◌, ◌>>◌
+use X86.Machine.Prog
+use X86.Msr.MsrSwitch
+from X86.State.Interrupt use Exception
+from Prim use tt
+from X86.Proofs.Monad use Sem-bind_assoc, Sem-pure_bind
+use X86.Config.Feature
+from X86.Config.Vmx use Vmcs
+from X86.Init use [], eqBits, eqNat, if◌then◌else◌, ~~~◌, ◌!=◌, ◌#◌, ◌&&&◌, ◌++◌, ◌==◌, ◌^^^◌, ◌∷◌,
+    !◌
+from X86.Msr.Masks use CpuModel-aligned, CpuModel-bitsFor, bitsAt, everyBit
+use X86.Msr.VmxSupport
+from X86.State.Control use Cr0-ofBits, Cr4-linearBits, Cr4-ofBits, Efer-known
+from X86.State.Regs use Regs, Seg, Seg-all
+use X86.Sem.Segmentation
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-counts, Vmcs-has
+use X86.Std.List
+use X86.Std.Option
+from X86.Init use Option
+from X86.Virt.Vmx.Check use EntryRules-hold, EntryRules-results, Vmcs-canonical, Vmcs-agrees,
+    Vmcs-loadable, Vmcs-usesOnly, VmcsRegister-admit, VmcsRegister-checkSwitch,
+    Vmcs-controlRegsValid
+from X86.Virt.Vmx.CheckHost use Vmcs-hostRipFits, Vmcs-hostRules, Vmcs-sizesAgree
+from X86.Virt.Vmx.Format use Vmcs-hostSelector
+from X86.Virt.Vmx.Swap use Vmcs-select, VmcsRegister, VmcsRegister-loadedAtExit
+from RvModel.BridgeBits use admits_of_within, aligned_of, beq_eq_eqb, canonical_at_of_lt, eq_lit,
+    field_eq, subset_of_within, test_bit_of_within, toNat_and, toNat_lit, toNat_lt, toNat_xor,
+    valid_pat_of, within_of_and, within_trans
+from RvModel.Bridge use Describes, Reflects, entering, field_bit, field_canonical, holds_at,
+    launchable_entering, launch_holds, model_fields, read, reflects_set, sample_all, sample_config,
+    sample_cpu, sample_launch, sample_layout, sample_machine, sample_vmcs, view, view_reflects
+
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- ---- 1. The exit controls that the checks read
+--
+-- Ratvisor's exit controls are `exit_value` = 0x3f6fff. Each lemma reads one control of the
+-- model (`Vmcs-has`) off a VMCS whose exit-controls field holds that number. The secondary exit
+-- controls do not count, since bit 31 is clear.
+
+-- The host is 64-bit: "host address-space size" (bit 9) is on.
+host64_on : (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.host64 ≡ true
+unfolding Vmcs-has VmxControl.host64 Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+host64_on v e = rw (field_bit v exit_controls exit_value 9 e) refl
+
+-- The exit loads the host's EFER (bit 21).
+load_efer_on :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostEfer ≡ true
+unfolding Vmcs-has VmxControl.loadHostEfer Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+load_efer_on v e = rw (field_bit v exit_controls exit_value 21 e) refl
+
+-- The exit does not load the host's CET state (bit 28), so the two CET rules ask nothing.
+load_cet_off :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostCet ≡ false
+unfolding Vmcs-has VmxControl.loadHostCet Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+load_cet_off v e = rw (field_bit v exit_controls exit_value 28 e) refl
+
+-- The exit does not load IA32_PERF_GLOBAL_CTRL (bit 12).
+load_perf_off :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostPerf ≡ false
+unfolding Vmcs-has VmxControl.loadHostPerf Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+load_perf_off v e = rw (field_bit v exit_controls exit_value 12 e) refl
+
+-- The exit loads the host's PAT (bit 19).
+load_pat_on :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostPat ≡ true
+unfolding Vmcs-has VmxControl.loadHostPat Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+load_pat_on v e = rw (field_bit v exit_controls exit_value 19 e) refl
+
+-- The exit does not load the host's PKRS (bit 29).
+load_pkrs_off :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostPkrs ≡ false
+unfolding Vmcs-has VmxControl.loadHostPkrs Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+load_pkrs_off v e = rw (field_bit v exit_controls exit_value 29 e) refl
+
+-- Nor the host's FRED state, a secondary exit control: those do not count.
+load_fred_off :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostFred ≡ false
+unfolding Vmcs-has VmxControl.loadHostFred Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+    VmxControl.secondaryExit
+load_fred_off v e = grind_qf (field_bit v exit_controls exit_value 31 e)
+
+-- Nor IA32_SPEC_CTRL, also a secondary exit control.
+load_spec_off :
+    (v : Vmcs) → read v exit_controls ≡ exit_value → Vmcs-has v VmxControl.loadHostSpecCtrl ≡ false
+unfolding Vmcs-has VmxControl.loadHostSpecCtrl Vmcs-counts VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+    VmxControl.secondaryExit
+load_spec_off v e = grind_qf (field_bit v exit_controls exit_value 31 e)
+
+-- ---- 2. The host's fields that Rv writes
+--
+-- The facts about the model's VMCS that the checks of the host need, each a field of Rv's
+-- `launch_fields` read through the bridge. They are stated of the VMCS alone, so that a proof at
+-- a later entry can supply them too.
+pub record HostFields (v : Vmcs) (c : Config) (l : Layout) : Type 0 where
+  pub exits : read v exit_controls ≡ exit_value
+  pub cr0 : read v Vmcs.hostCr0 ≡ c.host_cr0
+  pub cr3 : read v Vmcs.hostCr3 ≡ l.pml4
+  pub cr4 : read v Vmcs.hostCr4 ≡ c.host_cr4
+  pub es_sel : read v (Vmcs-hostSelector Seg.es) ≡ host_data
+  pub cs_sel : read v (Vmcs-hostSelector Seg.cs) ≡ host_code
+  pub ss_sel : read v (Vmcs-hostSelector Seg.ss) ≡ host_data
+  pub ds_sel : read v (Vmcs-hostSelector Seg.ds) ≡ host_data
+  pub fs_sel : read v (Vmcs-hostSelector Seg.fs) ≡ host_data
+  pub gs_sel : read v (Vmcs-hostSelector Seg.gs) ≡ host_data
+  pub tr_sel : read v Vmcs.hostTrSelector ≡ host_task
+  pub fs_base : read v Vmcs.hostFsBase ≡ 0
+  pub gs_base : read v Vmcs.hostGsBase ≡ 0
+  pub tr_base : read v Vmcs.hostTrBase ≡ l.tss
+  pub gdtr_base : read v Vmcs.hostGdtrBase ≡ l.gdt
+  pub idtr_base : read v Vmcs.hostIdtrBase ≡ l.idt
+  pub sysenter_esp : read v Vmcs.hostSysenterEsp ≡ 0
+  pub sysenter_eip : read v Vmcs.hostSysenterEip ≡ 0
+  pub efer : read v Vmcs.hostEfer ≡ c.efer
+  pub pat : read v Vmcs.hostPat ≡ c.pat
+
+-- At the first entry, every model VMCS that reflects a launchable machine has those fields: Rv's
+-- writes are there, through `launch_holds`.
+pub host_fields_at_launch : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → HostFields v c l
+unfolding model_fields
+host_fields_at_launch m c l f v L rf =
+    let h = launch_holds m c l f L rf in
+    record {
+      exits = holds_at h refl;
+      cr0 = holds_at h refl;
+      cr3 = holds_at h refl;
+      cr4 = holds_at h refl;
+      es_sel = holds_at h refl;
+      cs_sel = holds_at h refl;
+      ss_sel = holds_at h refl;
+      ds_sel = holds_at h refl;
+      fs_sel = holds_at h refl;
+      gs_sel = holds_at h refl;
+      tr_sel = holds_at h refl;
+      fs_base = holds_at h refl;
+      gs_base = holds_at h refl;
+      tr_base = holds_at h refl;
+      gdtr_base = holds_at h refl;
+      idtr_base = holds_at h refl;
+      sysenter_esp = holds_at h refl;
+      sysenter_eip = holds_at h refl;
+      efer = holds_at h refl;
+      pat = holds_at h refl;
+    }
+
+-- ---- 3. The pieces of the host rules
+
+-- CET needs write protection: if the host's CR4 has CET (bit 23), its CR0 has WP (bit 16), as
+-- Rv's `HostFits` says of the numbers.
+cet_wp : (v : Vmcs) (cr0 cr4 : ℕ) → read v Vmcs.hostCr0 ≡ cr0 → read v Vmcs.hostCr4 ≡ cr4
+    → (test_bit cr4 23 ≡ true → test_bit cr0 16 ≡ true)
+    → (! (Cr4-ofBits (Vmcs.get v Vmcs.hostCr4)).cet || (Cr0-ofBits (Vmcs.get v Vmcs.hostCr0)).wp)
+      ≡ true
+unfolding Cr4-ofBits Cr0-ofBits
+cet_wp v cr0 cr4 h0 h4 imp =
+    rw (field_bit v Vmcs.hostCr4 cr4 23 h4, field_bit v Vmcs.hostCr0 cr0 16 h0)
+      (by_bool (test_bit cr4 23) (λ on. rw (on, imp on) refl) (λ off. rw off refl))
+
+-- Every processor of the model has at least 32 physical address bits.
+phys_ge : (cpu : CpuModel) → 32 ≤ CpuModel-physBits cpu
+unfolding CpuModel-physBits
+phys_ge cpu = le-max_left 32 _
+
+-- A host CR3 below 2 ^ 32 has no bit beyond the processor's physical address width, whatever the
+-- processor: the CR3 rule asks nothing of the processor for ratvisor's tables.
+cr3_aligned : (v : Vmcs) (cpu : CpuModel) (cr3 : ℕ) (mask : Bits 64)
+    → read v Vmcs.hostCr3 ≡ cr3 → cr3 < 2 ^ 32
+    → CpuModel-aligned cpu 0 (Vmcs.get v Vmcs.hostCr3 &&& mask) ≡ true
+cr3_aligned v cpu cr3 mask h lt =
+    let n = bit_and cr3 (Bits.toNat mask) in
+    let hx : Bits.toNat (Vmcs.get v Vmcs.hostCr3 &&& mask) ≡ n =
+      toNat_and (Vmcs.get v Vmcs.hostCr3) mask ∙ ap (λ a. bit_and a (Bits.toNat mask)) h in
+    let le : n ≤ cr3 = bit_and-le_left cr3 (Bits.toNat mask) in
+    let wide : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu =
+      two-pow-le-two-pow 32 (CpuModel-physBits cpu) (phys_ge cpu) in
+    aligned_of cpu 0 (Vmcs.get v Vmcs.hostCr3 &&& mask) n hx omega (omega (le, lt, wide))
+
+-- A selector field holding a multiple of 8 has RPL 0 and TI 0 (its bits 0 to 2 are clear).
+selector_clear : (v : Vmcs) (field n : ℕ) → read v field ≡ n → n % 8 ≡ 0
+    → (Bits.field (Vmcs.get v field) 0 3 == 0) ≡ true
+selector_clear v field n h z =
+    let e : Bits.field (Vmcs.get v field) 0 3 ≡ 0 = field_eq (Vmcs.get v field) 0 3 ∙ omega (h, z) in
+    rw e refl
+
+-- A field holding a number other than 0 is not the null word.
+nonnull : (v : Vmcs) (field n : ℕ) → read v field ≡ n → eqb n 0 ≡ false
+    → (Vmcs.get v field != 0 # 64) ≡ true
+nonnull v field n h z = rw (h, toNat_lit 64 0, beq_eq_eqb n 0, z) refl
+
+-- Both widths of linear addresses, 48 and 57 bits, are at least 48.
+wide_enough : (b : Bool) → 48 ≤ (if b then 57 else 48)
+wide_enough true = omega
+wide_enough false = omega
+
+-- A host RIP below 2 ^ 47 is canonical in the paging mode that the exit enters, with 4-level or
+-- with 5-level paging. Of the register state `r`, this rule reads nothing: the model takes CR4
+-- from the host's field.
+rip_fits : (v : Vmcs) (r : Regs) (rip : ℕ) → read v Vmcs.hostRip ≡ rip → rip < 2 ^ 47
+    → Vmcs-hostRipFits v r ≡ true
+unfolding Vmcs-hostRipFits Segmentation.canonical Cr4-linearBits Cr4-ofBits
+rip_fits v r rip h lt =
+    canonical_at_of_lt (if Bits.bit (Vmcs.get v Vmcs.hostCr4) 12 then 57 else 48)
+      (Vmcs.get v Vmcs.hostRip) rip h lt (wide_enough (Bits.bit (Vmcs.get v Vmcs.hostCr4) 12))
+
+-- The seven bases that the first rule checks are canonical: SYSENTER_ESP, SYSENTER_EIP, the FS
+-- and GS bases are 0, and the TR, GDTR and IDTR bases lie inside the hypervisor, below 2 ^ 32
+-- (Rv's `LayoutFits`).
+bases_canonical : (v : Vmcs) (cpu : CpuModel) (c : Config) (l : Layout)
+    → HostFields v c l → LayoutFits l
+    → List.all [ Vmcs.hostSysenterEsp, Vmcs.hostSysenterEip, Vmcs.hostFsBase, Vmcs.hostGsBase,
+          Vmcs.hostTrBase, Vmcs.hostGdtrBase, Vmcs.hostIdtrBase ] (Vmcs-canonical v cpu)
+      ≡ true
+bases_canonical v cpu c l hf lay =
+    let c1 = field_canonical v cpu Vmcs.hostSysenterEsp 0 hf.sysenter_esp omega in
+    let c2 = field_canonical v cpu Vmcs.hostSysenterEip 0 hf.sysenter_eip omega in
+    let c3 = field_canonical v cpu Vmcs.hostFsBase 0 hf.fs_base omega in
+    let c4 = field_canonical v cpu Vmcs.hostGsBase 0 hf.gs_base omega in
+    let c5 = field_canonical v cpu Vmcs.hostTrBase l.tss hf.tr_base (omega (lay.16, lay.3)) in
+    let c6 = field_canonical v cpu Vmcs.hostGdtrBase l.gdt hf.gdtr_base (omega (lay.12, lay.3)) in
+    let c7 = field_canonical v cpu Vmcs.hostIdtrBase l.idt hf.idtr_base (omega (lay.14, lay.3)) in
+    rw (c1, c2, c3, c4, c5, c6, c7) refl
+
+-- The TR selector and the six segment selectors of the host (0x18, 0x08, 0x10) have bits 0 to 2
+-- clear.
+selectors_clear : (v : Vmcs) (c : Config) (l : Layout) → HostFields v c l
+    → List.all (Vmcs.hostTrSelector ∷ List.map Vmcs-hostSelector Seg-all)
+        (λ f. Bits.field (Vmcs.get v f) 0 3 == 0)
+      ≡ true
+unfolding Seg-all
+selectors_clear v c l hf =
+    let t = selector_clear v Vmcs.hostTrSelector host_task hf.tr_sel refl in
+    let e = selector_clear v (Vmcs-hostSelector Seg.es) host_data hf.es_sel refl in
+    let s1 = selector_clear v (Vmcs-hostSelector Seg.cs) host_code hf.cs_sel refl in
+    let s2 = selector_clear v (Vmcs-hostSelector Seg.ss) host_data hf.ss_sel refl in
+    let s3 = selector_clear v (Vmcs-hostSelector Seg.ds) host_data hf.ds_sel refl in
+    let s4 = selector_clear v (Vmcs-hostSelector Seg.fs) host_data hf.fs_sel refl in
+    let s5 = selector_clear v (Vmcs-hostSelector Seg.gs) host_data hf.gs_sel refl in
+    rw (t, e, s1, s2, s3, s4, s5) refl
+
+-- The host's CR0 and CR4 have every bit that VMX operation fixes to 1 and none that it fixes to
+-- 0 (the processor's fixed MSRs, which `Describes` ties to the numbers that Rv read), CET has
+-- WP, and CR3 is aligned within the physical address width.
+host_control_regs : (v : Vmcs) (cpu : CpuModel) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → LayoutFits l → Describes cpu m
+    → Vmcs-controlRegsValid v cpu everyBit Vmcs.hostCr0 Vmcs.hostCr3 Vmcs.hostCr4 ≡ true
+unfolding Vmcs-controlRegsValid VmxSupport.cr0 VmxSupport.VmxMsr-cr0Fixed0
+    VmxSupport.VmxMsr-cr0Fixed1 VmxSupport.cr4 VmxSupport.VmxMsr-cr4Fixed0
+    VmxSupport.VmxMsr-cr4Fixed1
+host_control_regs v cpu m c l hf host lay d =
+    let cr0 = admits_of_within (VmxSupport.cr0 cpu.vmx) (everyBit &&& ~~~ bitsAt [ 29, 30 ])
+      (Vmcs.get v Vmcs.hostCr0) (m.msr msr_cr0_fixed0) (m.msr msr_cr0_fixed1) c.host_cr0
+      d.cr0_fixed0 d.cr0_fixed1 hf.cr0 host.0 host.1 in
+    let cr4 = admits_of_within (VmxSupport.cr4 cpu.vmx) everyBit (Vmcs.get v Vmcs.hostCr4)
+      (m.msr msr_cr4_fixed0) (m.msr msr_cr4_fixed1) c.host_cr4 d.cr4_fixed0 d.cr4_fixed1 hf.cr4
+      host.2 host.3 in
+    let wp = cet_wp v c.host_cr0 c.host_cr4 hf.cr0 hf.cr4 host.6 in
+    let cr3 = cr3_aligned v cpu l.pml4
+      (~~~ CpuModel-bitsFor cpu [ (61, Feature.lam), (62, Feature.lam) ]) hf.cr3
+      (omega (lay.10, lay.3)) in
+    grind_qf (cr0, cr4, wp, cr3)
+
+-- The host's EFER has LMA (bit 10) and LME (bit 8), as the 64-bit host needs.
+efer_long : (v : Vmcs) (efer : ℕ) → read v Vmcs.hostEfer ≡ efer
+    → test_bit efer 10 ≡ true → test_bit efer 8 ≡ true
+    → ((Efer-known (Vmcs.get v Vmcs.hostEfer)).lma ≡ true)
+      × ((Efer-known (Vmcs.get v Vmcs.hostEfer)).lme ≡ true)
+unfolding Efer-known
+efer_long v efer h b10 b8 =
+    (field_bit v Vmcs.hostEfer efer 10 h ∙ b10, field_bit v Vmcs.hostEfer efer 8 h ∙ b8)
+
+-- The host's CR4 has PAE (bit 5), as the 64-bit host needs.
+cr4_pae : (v : Vmcs) (cr4 : ℕ) → read v Vmcs.hostCr4 ≡ cr4 → test_bit cr4 5 ≡ true
+    → (Cr4-ofBits (Vmcs.get v Vmcs.hostCr4)).pae ≡ true
+unfolding Cr4-ofBits
+cr4_pae v cr4 h b = field_bit v Vmcs.hostCr4 cr4 5 h ∙ b
+
+-- ---- 4. The host rules
+
+-- All six host rules of the model hold of a VMCS with ratvisor's host fields, on every processor
+-- that `Describes` Rv's machine and in every register state `r`, if the host RIP is below
+-- 2 ^ 47. The first rule checks the control registers, bases and selectors; the second EFER,
+-- since the exit loads it; the third CR4.PAE and the RIP, since the host is 64-bit; the fourth
+-- (for a 32-bit host) and the two CET rules ask nothing here.
+pub host_rules_of : (v : Vmcs) (cpu : CpuModel) (r : Regs) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → LayoutFits l → Describes cpu m
+    → read v Vmcs.hostRip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+unfolding Vmcs-hostRules EntryRules-hold EntryRules-results
+host_rules_of v cpu r m c l hf host lay d rip =
+    let regs = host_control_regs v cpu m c l hf host lay d in
+    let bases = bases_canonical v cpu c l hf lay in
+    let sels = selectors_clear v c l hf in
+    let cs = nonnull v (Vmcs-hostSelector Seg.cs) host_code hf.cs_sel refl in
+    let tr = nonnull v Vmcs.hostTrSelector host_task hf.tr_sel refl in
+    let long = host64_on v hf.exits in
+    let load = load_efer_on v hf.exits in
+    let cet = load_cet_off v hf.exits in
+    let efer = efer_long v c.efer hf.efer host.9 host.8 in
+    let pae = cr4_pae v c.host_cr4 hf.cr4 host.4 in
+    let fits = rip_fits v r (read v Vmcs.hostRip) refl rip in
+    grind_qf (regs, bases, sels, cs, tr, long, load, cet, efer.0, efer.1, pae, fits)
+
+-- At the first entry: for a launchable machine, every model VMCS that reflects it and every
+-- processor that describes it pass the host rules, where the machine's host RIP field is below
+-- 2 ^ 47.
+pub host_rules_hold :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel) (r : Regs)
+    → Launchable m c l f → Reflects v m → Describes cpu m → m.vmcs host_rip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+unfolding model_fields
+host_rules_hold m c l f v cpu r L rf d lt =
+    let e : read v Vmcs.hostRip ≡ m.vmcs host_rip = rf host_rip in
+    host_rules_of v cpu r m c l (host_fields_at_launch m c l f v L rf) L.4.3 L.5 d (omega (e, lt))
+
+-- The same at the VMLAUNCH instruction itself: Rv's machine is launchable before the assembly
+-- layer writes the host's RSP and RIP (`entering`), and the only assumption about those writes
+-- is that the RIP written is below 2 ^ 47.
+pub host_rules_at_vmlaunch :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (cpu : CpuModel)
+    (r : Regs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes cpu m → rip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+unfolding model_fields
+host_rules_at_vmlaunch m c l f rsp rip v cpu r L rf d lt =
+    let L2 = launchable_entering m c l f rsp rip L in
+    let e : read v Vmcs.hostRip ≡ rip = rf host_rip in
+    host_rules_of v cpu r m c l (host_fields_at_launch (entering m rsp rip) c l f v L2 rf) L.4.3 L.5
+      d (omega (e, lt))
+
+-- ---- 5. The sizes
+
+-- The host address-space size agrees with the processor where the exit controls are ratvisor's
+-- and the processor is in long mode (EFER.LMA).
+pub sizes_agree : (v : Vmcs) (r : Regs) → read v exit_controls ≡ exit_value → r.efer.lma ≡ true
+    → Vmcs-sizesAgree v r ≡ true
+unfolding Vmcs-sizesAgree
+sizes_agree v r e lma = rw (host64_on v e, lma) refl
+
+-- The register bridge for that check: the model's current EFER.LMA is bit 10 of the EFER MSR
+-- that Rv read. `Vmcs-sizesAgree` reads the processor's registers, which Rv does not describe.
+abbrev pub LmaReflects : Regs → Machine → Type 0
+LmaReflects r m = r.efer.lma ≡ test_bit (m.msr msr_efer) 10
+
+-- At the first entry the sizes agree: Rv's `HostFits` says that the EFER that Rv read has LMA.
+pub sizes_agree_at_launch :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (r : Regs)
+    → Launchable m c l f → Reflects v m → LmaReflects r m → Vmcs-sizesAgree v r ≡ true
+sizes_agree_at_launch m c l f v r L rf lma =
+    sizes_agree v r (host_fields_at_launch m c l f v L rf).exits
+      (lma ∙ ap (λ n. test_bit n 10) (sym L.4.3.7) ∙ L.4.3.9)
+
+-- ---- 6. The MSRs that the exit loads
+
+-- Of the registers that an exit may load, ratvisor's controls pick PAT and EFER, in that order.
+select_at_exit : (v : Vmcs) → read v exit_controls ≡ exit_value
+    → Vmcs-select v VmcsRegister-loadedAtExit
+      ≡ [ (Vmcs.hostPat, VmcsRegister.pat), (Vmcs.hostEfer, VmcsRegister.efer) ]
+unfolding Vmcs-select VmcsRegister-loadedAtExit
+select_at_exit v e =
+    rw (load_perf_off v e, load_pat_on v e, load_efer_on v e, load_cet_off v e, load_pkrs_off v e,
+        load_fred_off v e, load_spec_off v e) refl
+
+-- The PAT row of the load check does nothing for a valid PAT, whether the model checks it as a
+-- switch or admits it afresh.
+pat_row : (cpu : CpuModel) (x : Bits 64) → PagingMsr.validPat x ≡ true → (b : Bool)
+    → (if b then VmcsRegister-checkSwitch x VmcsRegister.pat
+        else VmcsRegister-admit cpu x VmcsRegister.pat)
+      ≡ pure tt
+unfolding VmcsRegister-checkSwitch VmcsRegister-admit gpIf raiseIf when
+pat_row cpu x valid true = refl
+pat_row cpu x valid false = rw valid refl
+
+-- The EFER row is only its switch check, for an EFER with no bit that the processor (and the
+-- processor as it reports itself) lacks.
+efer_row : (cpu : CpuModel) (x : Bits 64)
+    → Bits.subsetOf x (Efer-implemented cpu) ≡ true
+    → Bits.subsetOf x (Efer-implemented (CpuModel-asReported cpu)) ≡ true
+    → (b : Bool)
+    → (if b then VmcsRegister-checkSwitch x VmcsRegister.efer
+        else VmcsRegister-admit cpu x VmcsRegister.efer)
+      ≡ VmcsRegister-checkSwitch x VmcsRegister.efer
+unfolding VmcsRegister-admit MsrRule.admit MsrRule.control gpIf mayGpIf raiseIf when Bits.subsetOf
+efer_row cpu x impl reported true = refl
+efer_row cpu x impl reported false =
+    let cs = VmcsRegister-checkSwitch x VmcsRegister.efer in
+    rw (impl, reported)
+      (ap (λ s. ◌>>=◌ s (λ _. cs)) (Sem-pure_bind tt (λ _. pure tt)) ∙ Sem-pure_bind tt (λ _. cs))
+
+-- So the two rows are the EFER switch check alone.
+forM_rows : (v : Vmcs) (cpu : CpuModel) (known : ℕ → Bool)
+    → PagingMsr.validPat (Vmcs.get v Vmcs.hostPat) ≡ true
+    → Bits.subsetOf (Vmcs.get v Vmcs.hostEfer) (Efer-implemented cpu) ≡ true
+    → Bits.subsetOf (Vmcs.get v Vmcs.hostEfer) (Efer-implemented (CpuModel-asReported cpu)) ≡ true
+    → Sem.forM
+        (λ (x : ℕ × VmcsRegister). if known x.0 then VmcsRegister-checkSwitch (Vmcs.get v x.0) x.1
+          else VmcsRegister-admit cpu (Vmcs.get v x.0) x.1)
+        [ (Vmcs.hostPat, VmcsRegister.pat), (Vmcs.hostEfer, VmcsRegister.efer) ]
+      ≡ Sem.forM (λ (x : ℕ × VmcsRegister). VmcsRegister-checkSwitch (Vmcs.get v x.0) x.1)
+          [ (Vmcs.hostEfer, VmcsRegister.efer) ]
+unfolding Sem.forM
+forM_rows v cpu known valid impl reported =
+    let cs = VmcsRegister-checkSwitch (Vmcs.get v Vmcs.hostEfer) VmcsRegister.efer in
+    rw (pat_row cpu (Vmcs.get v Vmcs.hostPat) valid (known Vmcs.hostPat),
+        efer_row cpu (Vmcs.get v Vmcs.hostEfer) impl reported (known Vmcs.hostEfer))
+      (Sem-pure_bind tt (λ _. ◌>>=◌ cs (λ _. pure tt)))
+
+-- The load check of a VMCS with ratvisor's host fields, on a processor that describes Rv's
+-- machine, is the switch check of the host's EFER and nothing else, for every VMCS `left` that
+-- the last exit left: the PAT is valid (Rv's `pat_ok`), and the EFER has no bit that the
+-- processor lacks (`Describes`).
+pub host_loads :
+    (v : Vmcs) (cpu : CpuModel) (left : Option Vmcs) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → Describes cpu m
+    → Vmcs-loadable v cpu left VmcsRegister-loadedAtExit
+      ≡ onFault
+          (do
+            Sem.forM (λ (x : ℕ × VmcsRegister). VmcsRegister-checkSwitch (Vmcs.get v x.0) x.1)
+              [ (Vmcs.hostEfer, VmcsRegister.efer) ]
+            pure true)
+          (λ _. pure false)
+unfolding Vmcs-loadable
+host_loads v cpu left m c l hf host d =
+    let word : Vmcs.get v Vmcs.hostEfer ≡ m.msr msr_efer # 64 =
+      eq_lit (Vmcs.get v Vmcs.hostEfer) (m.msr msr_efer) (hf.efer ∙ host.7) in
+    let impl = ap (λ x. Bits.subsetOf x (Efer-implemented cpu)) word ∙ d.efer_implemented in
+    let reported =
+      ap (λ x. Bits.subsetOf x (Efer-implemented (CpuModel-asReported cpu))) word
+      ∙ d.efer_reported in
+    let valid = valid_pat_of (Vmcs.get v Vmcs.hostPat) c.pat hf.pat host.11 in
+    let known : ℕ → Bool = λ f.
+      Option.any
+        (λ w. Vmcs-agrees v [ f ] w
+          && Option.isSome (List.lookup f (Vmcs-select w VmcsRegister-loadedAtExit)))
+        left in
+    rw (select_at_exit v hf.exits)
+      (ap (λ t. onFault (◌>>=◌ t (λ _. pure true)) (λ _. pure false))
+        (forM_rows v cpu known valid impl reported))
+
+-- The same at the first entry, from Rv's `Launchable`.
+pub host_loads_at_launch :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    (left : Option Vmcs)
+    → Launchable m c l f → Reflects v m → Describes cpu m
+    → Vmcs-loadable v cpu left VmcsRegister-loadedAtExit
+      ≡ onFault
+          (do
+            Sem.forM (λ (x : ℕ × VmcsRegister). VmcsRegister-checkSwitch (Vmcs.get v x.0) x.1)
+              [ (Vmcs.hostEfer, VmcsRegister.efer) ]
+            pure true)
+          (λ _. pure false)
+host_loads_at_launch m c l f v cpu left L rf d =
+    host_loads v cpu left m c l (host_fields_at_launch m c l f v L rf) L.4.3 d
+
+-- The EFER switch check asks about the platform only if the host's EFER has NXE (bit 11).
+efer_switch : (v : Vmcs) (efer : ℕ) → read v Vmcs.hostEfer ≡ efer
+    → VmcsRegister-checkSwitch (Vmcs.get v Vmcs.hostEfer) VmcsRegister.efer
+      ≡ when (test_bit efer 11) (do mayGpIf (← MsrSwitch.applies MsrSwitch.noExecuteOff))
+unfolding VmcsRegister-checkSwitch Efer-known
+efer_switch v efer h = rw (field_bit v Vmcs.hostEfer efer 11 h) refl
+
+-- A computation that cannot fail keeps its result under `onFault`.
+onFault_pure : {α : Type 0} (a : α) (handler : Exception → Sem α) → onFault (pure a) handler ≡ pure a
+unfolding onFault attempt detach lift Prog.attempt Prog.bind modifyRegs pure ◌>>=◌ regs
+onFault_pure a handler = refl
+
+-- Where ratvisor's EFER lacks NXE, the load check passes outright.
+pub host_loads_plain :
+    (v : Vmcs) (cpu : CpuModel) (left : Option Vmcs) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → Describes cpu m → test_bit c.efer 11 ≡ false
+    → Vmcs-loadable v cpu left VmcsRegister-loadedAtExit ≡ pure true
+unfolding Sem.forM when
+host_loads_plain v cpu left m c l hf host d nx =
+    rw (host_loads v cpu left m c l hf host d, efer_switch v c.efer hf.efer, nx)
+      (ap (λ s. onFault (◌>>=◌ s (λ _. pure true)) (λ _. pure false))
+         (Sem-pure_bind tt (λ _. pure tt))
+       ∙ ap (λ s. onFault s (λ _. pure false)) (Sem-pure_bind tt (λ _. pure true))
+       ∙ onFault_pure true (λ _. pure false))
+
+-- Where it has NXE, as on real machines, what is left of the load check is exactly one question:
+-- does the platform's IA32_MISC_ENABLE have XD disable (bit 34)? If so, the model may raise #GP
+-- and the entry fails with `invalidHost`. Rv and `Describes` say nothing of that answer, so the
+-- proof stops here.
+pub host_loads_nx :
+    (v : Vmcs) (cpu : CpuModel) (left : Option Vmcs) (m : Machine) (c : Config) (l : Layout)
+    → HostFields v c l → HostFits m c → Describes cpu m → test_bit c.efer 11 ≡ true
+    → Vmcs-loadable v cpu left VmcsRegister-loadedAtExit
+      ≡ onFault
+          (do
+            mayGpIf (← MsrSwitch.applies MsrSwitch.noExecuteOff)
+            pure true)
+          (λ _. pure false)
+unfolding Sem.forM when
+host_loads_nx v cpu left m c l hf host d nx =
+    let s = ◌>>=◌ (MsrSwitch.applies MsrSwitch.noExecuteOff) (λ x. mayGpIf x) in
+    rw (host_loads v cpu left m c l hf host d, efer_switch v c.efer hf.efer, nx)
+      (ap (λ t. onFault t (λ _. pure false)) (Sem-bind_assoc s (λ _. pure tt) (λ _. pure true))
+       ∙ ap (λ k. onFault (◌>>=◌ s k) (λ _. pure false))
+           (λ i a. Sem-pure_bind tt (λ _. pure true) i)
+       ∙ ap (λ t. onFault t (λ _. pure false))
+           (Sem-bind_assoc (MsrSwitch.applies MsrSwitch.noExecuteOff) (λ x. mayGpIf x)
+             (λ _. pure true)))
+
+-- ---- 7. The controls that the model knows
+--
+-- Before any check, `Vmcs-entryError` stops unless each control that may differ from its default
+-- and does is one that the model knows (`modelled` or `checkedOnly`). For each field of
+-- controls, `named` is the set of the bits of the controls known there.
+abbrev named : ℕ → Bits 64
+named f = bitsAt (List.map (λ y. y.bit)
+    (List.filter (λ y. y.field == f) (VmxControl.modelled ++ VmxControl.checkedOnly)))
+
+-- The known bits of each field, by evaluation of the model's lists.
+named_pin : Bits.toNat (named Vmcs.pinControls) ≡ 233
+unfolding X86.Proofs.Unfold.all
+named_pin = refl
+
+named_primary : Bits.toNat (named Vmcs.primaryControls) ≡ 4227571340
+unfolding X86.Proofs.Unfold.all
+named_primary = refl
+
+named_exit : Bits.toNat (named Vmcs.exitControls) ≡ 4294742532
+unfolding X86.Proofs.Unfold.all
+named_exit = refl
+
+named_entry : Bits.toNat (named Vmcs.entryControls) ≡ 67104260
+unfolding X86.Proofs.Unfold.all
+named_entry = refl
+
+named_secondary : Bits.toNat (named Vmcs.secondaryControls) ≡ 3489660927
+unfolding X86.Proofs.Unfold.all
+named_secondary = refl
+
+-- Fewer bits stay within the same mask.
+within_and_left : (x k b : ℕ) → Within x b → Within (bit_and x k) b
+within_and_left x k b w =
+    bit_and_assoc x k (2 ^ 64 - 1 - b)
+    ∙ ap (bit_and x) (bit_and_comm k (2 ^ 64 - 1 - b))
+    ∙ sym (bit_and_assoc x (2 ^ 64 - 1 - b) k)
+    ∙ ap (λ n. bit_and n k) w
+    ∙ zero-bit_and k
+
+-- One field passes the test whatever the processor allows and requires, if the bits in which
+-- its value differs from the default are all known.
+uses_field : (x u n : Bits 64) (s : VmxSupport.AllowedBits) (value d k : ℕ)
+    → Bits.toNat x ≡ value → Bits.toNat u ≡ d → Bits.toNat n ≡ k → Within (bit_xor value d) k
+    → Bits.subsetOf ((x ^^^ u) &&& s.allowed &&& ~~~ s.required) n ≡ true
+uses_field x u n s value d k hx hu hn w =
+    let xor : Bits.toNat (x ^^^ u) ≡ bit_xor value d =
+      toNat_xor x u ∙ ap (λ a. bit_xor a (Bits.toNat u)) hx ∙ ap (bit_xor value) hu in
+    subset_of_within ((x ^^^ u) &&& s.allowed &&& ~~~ s.required) n
+      (bit_and (bit_and (bit_xor value d) (Bits.toNat s.allowed)) (Bits.toNat (~~~ s.required))) k
+      (toNat_and ((x ^^^ u) &&& s.allowed) (~~~ s.required)
+        ∙ ap (λ a. bit_and a (Bits.toNat (~~~ s.required)))
+            (toNat_and (x ^^^ u) s.allowed ∙ ap (λ a. bit_and a (Bits.toNat s.allowed)) xor))
+      hn
+      (within_and_left _ _ k (within_and_left _ _ k w))
+
+-- A VMCS with ratvisor's five fields of controls uses only controls that the model knows, on
+-- every processor: the pin controls are the default; the primary, exit and entry controls differ
+-- from it only in known bits; the secondary controls are among those that Rv allows (EPT,
+-- RDTSCP, unrestricted guest, INVPCID, XSAVES, user wait), all known; the function, tertiary
+-- and secondary exit controls do not count.
+pub controls_known : (v : Vmcs) (cpu : CpuModel) (c : Config)
+    → read v pin_controls ≡ pin_value → read v primary_controls ≡ primary_value
+    → read v secondary_controls ≡ c.secondary
+    → Within c.secondary (secondary_needed + secondary_liked)
+    → read v exit_controls ≡ exit_value → read v entry_controls ≡ entry_value
+    → Vmcs-usesOnly v cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+unfolding Vmcs-usesOnly VmxSupport.controls VmxSupport.Default1Field-all model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls Vmcs-counts
+    VmxControl.activators VmxControl.secondary VmxControl.tertiary VmxControl.functions
+    VmxControl.secondaryExit test_bit
+controls_known v cpu c pin pri sec within ext ent =
+    let halves : ℕ → ℕ → VmxSupport.AllowedBits = λ t m.
+      VmxSupport.AllowedBits-ofHalves
+        (cpu.vmx.capability (if VmxSupport.hasTrueMsrs cpu.vmx then t else m)) in
+    let small : c.secondary < 2 ^ 64 = omega (sec, toNat_lt (Vmcs.get v secondary_controls)) in
+    let wide : Within c.secondary 3489660927 =
+      within_of_and c.secondary 3489660927
+        (within_trans c.secondary 0x0410108a 3489660927 small omega omega within refl) in
+    let bit13 : test_bit c.secondary 13 ≡ false =
+      test_bit_of_within c.secondary 0x0410108a 13 small omega within refl in
+    let sec_ok : Within (bit_xor c.secondary 0) 3489660927 = rw (bit_xor-zero c.secondary) wide in
+    rw (field_bit v primary_controls primary_value 31 pri,
+        field_bit v primary_controls primary_value 17 pri,
+        field_bit v exit_controls exit_value 31 ext,
+        field_bit v secondary_controls c.secondary 13 sec, bit13,
+        uses_field (Vmcs.get v Vmcs.pinControls) (0x16 # 64) (named Vmcs.pinControls)
+          (halves 0x48d 0x481) pin_value 0x16 233 pin (toNat_lit 64 0x16) named_pin refl,
+        uses_field (Vmcs.get v Vmcs.primaryControls) (0x401e172 # 64) (named Vmcs.primaryControls)
+          (halves 0x48e 0x482) primary_value 0x401e172 4227571340 pri (toNat_lit 64 0x401e172)
+          named_primary refl,
+        uses_field (Vmcs.get v Vmcs.exitControls) (0x36dff # 64) (named Vmcs.exitControls)
+          (halves 0x48f 0x483) exit_value 0x36dff 4294742532 ext (toNat_lit 64 0x36dff)
+          named_exit refl,
+        uses_field (Vmcs.get v Vmcs.entryControls) (0x11ff # 64) (named Vmcs.entryControls)
+          (halves 0x490 0x484) entry_value 0x11ff 67104260 ent (toNat_lit 64 0x11ff)
+          named_entry refl,
+        uses_field (Vmcs.get v Vmcs.secondaryControls) (0 # 64) (named Vmcs.secondaryControls)
+          (VmxSupport.AllowedBits-ofHalves (cpu.vmx.capability VmxSupport.VmxMsr-secondary))
+          c.secondary 0 3489660927 sec (toNat_lit 64 0) named_secondary sec_ok)
+      refl
+
+-- At the first entry, the model does not stop at that condition.
+pub controls_known_at_launch :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m
+    → Vmcs-usesOnly v cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+unfolding model_fields
+controls_known_at_launch m c l f v cpu L rf =
+    let h = launch_holds m c l f L rf in
+    controls_known v cpu c (holds_at h refl) (holds_at h refl) (holds_at h refl) L.4.2.3
+      (holds_at h refl) (holds_at h refl)
+
+-- ---- 8. Together, at VMLAUNCH
+
+-- Everything that `Vmcs-entryError` asks of the host at ratvisor's VMLAUNCH: the model does not
+-- stop, the sizes agree, the six host rules hold, and the load check is the EFER switch check
+-- alone. The hypotheses: Rv's machine is launchable before the assembly layer's two writes, the
+-- model's VMCS reflects the machine after them, the model's processor describes the machine, its
+-- EFER.LMA is the EFER that Rv read, and the host RIP written is below 2 ^ 47.
+pub host_checks_at_vmlaunch :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs) (cpu : CpuModel)
+    (r : Regs) (left : Option Vmcs)
+    → Launchable m c l f → Reflects v (entering m rsp rip) → Describes cpu m → LmaReflects r m
+    → rip < 2 ^ 47
+    → (Vmcs-usesOnly v cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true)
+      × (Vmcs-sizesAgree v r ≡ true)
+      × (EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true)
+      × (Vmcs-loadable v cpu left VmcsRegister-loadedAtExit
+          ≡ onFault
+              (do
+                Sem.forM (λ (x : ℕ × VmcsRegister). VmcsRegister-checkSwitch (Vmcs.get v x.0) x.1)
+                  [ (Vmcs.hostEfer, VmcsRegister.efer) ]
+                pure true)
+              (λ _. pure false))
+host_checks_at_vmlaunch m c l f rsp rip v cpu r left L rf d lma lt =
+    let L2 = launchable_entering m c l f rsp rip L in
+    let hf = host_fields_at_launch (entering m rsp rip) c l f v L2 rf in
+    (controls_known_at_launch (entering m rsp rip) c l f v cpu L2 rf,
+     sizes_agree_at_launch (entering m rsp rip) c l f v r L2 rf lma,
+     host_rules_at_vmlaunch m c l f rsp rip v cpu r L rf d lt,
+     host_loads v cpu left m c l hf L.4.3 d)
+
+-- ---- 9. The hypotheses hold together
+
+-- A host stack and a host RIP inside the hypervisor on the bridge's sample machine
+-- (`boot/layout.h`: the stack's top, and an address in the image).
+abbrev pub sample_rsp : ℕ
+sample_rsp = 0x10220000
+
+abbrev pub sample_rip : ℕ
+sample_rip = 0x10001000
+
+-- The sample VMCS after the assembly layer's two writes.
+abbrev pub sample_entry_vmcs : Vmcs
+sample_entry_vmcs =
+    Vmcs.set (Vmcs.set sample_vmcs host_rsp (sample_rsp # 64)) host_rip (sample_rip # 64)
+
+-- It reflects the sample machine at VMLAUNCH.
+pub sample_entry_reflects :
+    Reflects sample_entry_vmcs (entering (view sample_machine sample_vmcs) sample_rsp sample_rip)
+sample_entry_reflects =
+    let m0 = view sample_machine sample_vmcs in
+    let r1 = reflects_set m0 (view_reflects sample_machine sample_vmcs) host_rsp sample_rsp
+      (sample_rsp # 64) (toNat_lit 64 sample_rsp) in
+    reflects_set (with_field m0 host_rsp sample_rsp) r1 host_rip sample_rip (sample_rip # 64)
+      (toNat_lit 64 sample_rip)
+
+-- A register state with a given EFER.LMA.
+abbrev pub with_lma : Regs → Bool → Regs
+with_lma r b = record r { efer = record r.efer { lma = b } }
+
+-- `LmaReflects` can be met on every machine: set LMA as the EFER that Rv read has it.
+pub lma_reflects : (r : Regs) (m : Machine)
+    → LmaReflects (with_lma r (test_bit (m.msr msr_efer) 10)) m
+lma_reflects r m = refl
+
+-- On the sample (a QEMU/KVM processor's registers, ratvisor's choices there, its layout), every
+-- hypothesis of `host_checks_at_vmlaunch` holds, so they do not contradict each other, and the
+-- four conclusions follow, in every register state in long mode and for every VMCS left by an
+-- exit.
+pub sample_host_checks : (r : Regs) (left : Option Vmcs)
+    → (Vmcs-usesOnly sample_entry_vmcs sample_cpu (VmxControl.modelled ++ VmxControl.checkedOnly)
+        ≡ true)
+      × (Vmcs-sizesAgree sample_entry_vmcs (with_lma r true) ≡ true)
+      × (EntryRules-hold (Vmcs-hostRules sample_entry_vmcs sample_cpu (with_lma r true)) ≡ true)
+      × (Vmcs-loadable sample_entry_vmcs sample_cpu left VmcsRegister-loadedAtExit
+          ≡ onFault
+              (do
+                Sem.forM
+                  (λ (x : ℕ × VmcsRegister).
+                    VmcsRegister-checkSwitch (Vmcs.get sample_entry_vmcs x.0) x.1)
+                  [ (Vmcs.hostEfer, VmcsRegister.efer) ]
+                pure true)
+              (λ _. pure false))
+unfolding test_bit
+sample_host_checks r left =
+    host_checks_at_vmlaunch (view sample_machine sample_vmcs) sample_config sample_layout
+      sample_launch sample_rsp sample_rip sample_entry_vmcs sample_cpu (with_lma r true) left
+      sample_all.0 sample_entry_reflects sample_all.2 refl omega

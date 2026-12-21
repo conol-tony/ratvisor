@@ -1,0 +1,1007 @@
+-- The guest's state at ratvisor's first VM entry, in the x86 model. From Rv's `Launchable m c l f`
+-- and the bridge (`Reflects`, `Describes`), the model's checks of the guest's state at VM entry
+-- (SDM 3C 29.3.1, `X86/Virt/Vmx/CheckGuest.antt`) pass for every model VMCS `v` that reflects
+-- Rv's machine `m`.
+--
+-- The model states those checks as lists of rules `EntryRules = List (Bool × List Bool)`: where
+-- the first part of a rule holds, so must each Boolean of its list (`Check.antt:43-50`). The
+-- proofs here are general: they hold for every machine, configuration, layout, launch state,
+-- VMCS and processor that meet the hypotheses, and evaluate no concrete VMCS. Each proof has
+-- three steps.
+--
+-- 1. Field facts. `Bridge.launch_holds` gives, for each field that ratvisor writes, the number
+--    that the model's VMCS holds there (`read v field ≡ value`), and so its word.
+-- 2. Atom facts. Each test that a rule list applies to the VMCS (a bit of the guest's CR0, the
+--    rights of its code segment, whether a control is on, ...) is computed from those facts and
+--    from what Rv's `FirmwareFits` and `Chosen` say of the values.
+-- 3. Combination. A lemma per rule list (`register_rules_of`, ...) unfolds the list and closes
+--    the Boolean that it is from the atom facts alone.
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use entry_controls, entry_value, exit_controls, exit_value, guest_cr0, guest_cr3,
+    guest_cr4, guest_cs_base, guest_ds_base, guest_efer, guest_es_base, guest_fs_base,
+    guest_gdtr_base, guest_gdtr_limit, guest_gs_base, guest_idtr_base, guest_idtr_limit,
+    guest_rflags, guest_rip, guest_ss_base, guest_sysenter_eip, guest_sysenter_esp, pin_value,
+    primary_controls, primary_value, secondary_controls, secondary_liked, secondary_needed,
+    vmcs_link
+from Rv.Launch use Launchable
+from Rv.Machine use Machine, Within, msr_cr0_fixed0, msr_cr4_fixed0
+from RvModel.Bridge use Describes, Reflects, field_bit, field_canonical, field_fits,
+    guest_cr0_admits, guest_cr4_admits, holds_at, holds_get, launch_holds, phys_bits, read,
+    sample_all, sample_config, sample_cpu, sample_launch, sample_layout, sample_machine,
+    sample_vmcs, view
+from RvModel.BridgeBits use aligned_of, beq_zero, bit_eq, canonical_at_of_lt, canonical_of_lt,
+    field_eq, subset_of_within, test_bit_of_within, toNat_and, toNat_lit_small, toNat_lt,
+    toNat_shr, toNat_xor, within_and
+from native.Bits use bit_and-le_left, bit_and-zero, bit_and_assoc, bit_and_comm, bit_xor-zero,
+    test_bit, test_bit-bit_and, test_bit-bit_or, test_bit_of_lt-two-pow, zero-bit_and
+from native.Nat use div-eq_of_lt
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use X86.Base.Bits
+from X86.Base.Address use PAddr
+from X86.Base.Bits use Bits
+from X86.Config.Config use CpuModel, CpuModel-canonical, CpuModel-has, CpuModel-physBits
+from X86.Config.Feature use busLockDetect, hypervisor
+from X86.Config.Vmx use Vmcs
+from X86.Delivery.EventKind use EventKind
+from X86.Delivery.EventKind.EventKind use external, nmi
+from X86.Init use List, Option, [], eqBits, if◌then◌else◌, !◌, ~~~◌, ◌#◌, ◌&&&◌, ◌==◌, ◌^^^◌,
+    ◌|||◌, ◌∷◌
+from X86.Machine.Prog use Prog
+from X86.Msr.Masks use CpuModel-aligned, CpuModel-bitsFor, bitsAt, everyBit
+use X86.Msr.VmxSupport
+from X86.Msr.VmxSupport use Vmcs-checkedInCr0
+use X86.Sem.Segmentation
+from X86.Sem.Sem use Env, anyBoolIf
+from X86.State.Control use Cr0-ofBits, Cr3-ofBits, Cr3-toBits, Cr4-linearBits, Cr4-ofBits,
+    Efer-known, SystemFlags-ofBits
+from X86.State.Debug use DebugCtl
+from X86.State.Mode use Regs-paging
+use X86.State.Paging
+from X86.State.Paging use Paging
+from X86.State.Regs use Regs
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-counts, Vmcs-has
+use X86.Std.List
+from X86.Std.Nat use eqNat
+use X86.Std.Option
+from X86.Virt.Common use EventWord-isOneOf, EventWord-valid
+from X86.Virt.Common.ActivityState use active, halted, shutdown, waitForSipi
+from X86.Virt.Vmx.Check use EntryRules-hold, EntryRules-results, Vmcs-canonical,
+    Vmcs-controlRegsValid, Vmcs-fits, Vmcs-usesOnly
+from X86.Virt.Vmx.CheckGuest use SegmentFields-wellFormed, Vmcs-activityRules, Vmcs-baseRules,
+    Vmcs-blockingRules, Vmcs-dataRules, Vmcs-eferAccepted, Vmcs-eferRules, Vmcs-evenAbove,
+    Vmcs-eventRules, Vmcs-eventsAccepted, Vmcs-linkValid, Vmcs-pdptesValid, Vmcs-pendingDebugRules,
+    Vmcs-protectedRules, Vmcs-registerRules, Vmcs-ripFitsPaging, Vmcs-segmentRules,
+    Vmcs-segmentsAccepted, Vmcs-systemSegmentRules
+from X86.Virt.Vmx.Format use PendingDebug-busLock, PendingDebug-enabled, PendingDebug-hits,
+    PendingDebug-singleStep, PendingDebug-transaction, SegmentFields, SegmentFields-accessed,
+    SegmentFields-big, SegmentFields-dpl, SegmentFields-granular, SegmentFields-isBusyTask32,
+    SegmentFields-isConformingCode, SegmentFields-isLocal, SegmentFields-isNonconformingCode,
+    SegmentFields-isSystem, SegmentFields-isWritableData, SegmentFields-long,
+    SegmentFields-present, SegmentFields-readable, SegmentFields-type, SegmentFields-usable,
+    Vmcs-blockedByMovSs,
+    Vmcs-blockedByNmi, Vmcs-blockedBySmi, Vmcs-blockedBySti, Vmcs-cr0, Vmcs-cr4, Vmcs-cs,
+    Vmcs-flags, Vmcs-inState, Vmcs-injected, Vmcs-injects, Vmcs-leftEnclave, Vmcs-pends,
+    Vmcs-segmentFields, Vmcs-ss
+
+-- ---- 1. Numbers and bits
+--
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- A bit of `a` is a bit of `a | b`: the guest's CR0 and CR4, which Rv makes by setting the fixed
+-- bits of VMX in the firmware's, keep the firmware's bits.
+pub bit_or_left : (a b i : ℕ) → test_bit a i ≡ true → test_bit (bit_or a b) i ≡ true
+bit_or_left a b i h = test_bit-bit_or a b i ∙ rw h refl
+
+-- Where `Within a b` and both fit in 64 bits, a bit of `a` is a bit of `b`: the secondary
+-- controls have the bits of `secondary_needed`, EPT and the unrestricted guest.
+pub bit_of_within : (a b i : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Within a b → test_bit a i ≡ true
+    → test_bit b i ≡ true
+bit_of_within a b i ha hb w t =
+    let e : test_bit a i ≡ (test_bit a i && test_bit b i) =
+      ap (λ n. test_bit n i) (sym (within_and a b ha hb w)) ∙ test_bit-bit_and a b i in
+    grind_qf (e, t)
+
+-- A word whose number is `n` passes the model's test `x == n # 64`.
+pub beq_of_toNat : (x : Bits 64) (n : ℕ) → Bits.toNat x ≡ n → n < 2 ^ 64 → (x == n # 64) ≡ true
+beq_of_toNat x n hx lt = rw (hx, toNat_lit_small 64 n lt) (X86.Std.Nat.beq_self n)
+
+-- An arithmetic shift right by one of a word whose top bit is clear halves its number. The
+-- model's test of the guest's RIP in 64-bit code, `Vmcs-evenAbove`, shifts it so.
+pub sshift_one : (x : Bits 64) (n : ℕ) → Bits.toNat x ≡ n → n < 2 ^ 63
+    → Bits.toNat (Bits.sshiftRight x 1) ≡ n / 2
+unfolding Bits.sshiftRight X86.Std.BitVec.sshiftRight Bits.bit
+sshift_one x n hx lt =
+    let top : X86.Std.BitVec.getLsbD x 63 ≡ false =
+      bit_eq x 63 ∙ ap (λ k. test_bit k 63) hx ∙ test_bit_of_lt-two-pow 63 n 63 lt omega in
+    rw top (toNat_shr x 1 ∙ ap (λ k. k / 2 ^ 1) hx)
+
+-- So an address below 2^47 passes `Vmcs-evenAbove`, on every processor of the model.
+pub even_above_of_lt : (v : Vmcs) (cpu : CpuModel) (field n : ℕ) → read v field ≡ n → n < 2 ^ 47
+    → Vmcs-evenAbove v cpu field ≡ true
+unfolding Vmcs-evenAbove
+even_above_of_lt v cpu field n h lt =
+    canonical_of_lt cpu (Bits.sshiftRight (Vmcs.get v field) 1) (n / 2)
+      (sshift_one (Vmcs.get v field) n h omega) omega
+
+-- ---- 2. The controls
+--
+-- A control is on in the model (`Vmcs-has`) when its bit is set and the field that holds it
+-- counts: the entry controls always count, the secondary controls only with bit 31 of the
+-- primary controls (`VmxControl.activators`).
+
+-- Ratvisor's entry controls, 0xd3ff, have "IA-32e mode guest" (bit 9): the guest is 64-bit.
+pub guest64_on : (v : Vmcs) → read v entry_controls ≡ entry_value
+    → Vmcs-has v VmxControl.guest64 ≡ true
+unfolding Vmcs-has VmxControl.guest64 Vmcs-counts VmxControl.activators RvModel.Bridge.model_fields
+    Vmcs.functionControls Vmcs.tertiaryControls Vmcs.secondaryExitControls test_bit
+guest64_on v h = grind_qf (field_bit v entry_controls entry_value 9 h)
+
+-- They load the guest's EFER (bit 15)...
+pub load_efer_on : (v : Vmcs) → read v entry_controls ≡ entry_value
+    → Vmcs-has v VmxControl.loadGuestEfer ≡ true
+unfolding Vmcs-has VmxControl.loadGuestEfer Vmcs-counts VmxControl.activators
+    RvModel.Bridge.model_fields Vmcs.functionControls Vmcs.tertiaryControls
+    Vmcs.secondaryExitControls test_bit
+load_efer_on v h = grind_qf (field_bit v entry_controls entry_value 15 h)
+
+-- ...and do not load the guest's CET state (bit 20).
+pub load_cet_off : (v : Vmcs) → read v entry_controls ≡ entry_value
+    → Vmcs-has v VmxControl.loadGuestCet ≡ false
+unfolding Vmcs-has VmxControl.loadGuestCet Vmcs-counts VmxControl.activators
+    RvModel.Bridge.model_fields Vmcs.functionControls Vmcs.tertiaryControls
+    Vmcs.secondaryExitControls test_bit
+load_cet_off v h = grind_qf (field_bit v entry_controls entry_value 20 h)
+
+-- The guest is unrestricted: bit 7 of the secondary controls, which Rv's `ChosenControlsFit`
+-- makes contain `secondary_needed` = 0x82, and bit 31 of the primary controls, 0x940061f2.
+pub unrestricted_on : (v : Vmcs) (secondary : ℕ) → read v secondary_controls ≡ secondary
+    → Within 0x82 secondary → read v primary_controls ≡ primary_value
+    → Vmcs-has v VmxControl.unrestricted ≡ true
+unfolding Vmcs-has VmxControl.unrestricted VmxControl.secondary Vmcs-counts VmxControl.activators
+    RvModel.Bridge.model_fields Vmcs.functionControls Vmcs.tertiaryControls
+    Vmcs.secondaryExitControls test_bit
+unrestricted_on v secondary hs w hp =
+    let lt : secondary < 2 ^ 64 = grind_qf (toNat_lt (Vmcs.get v secondary_controls), hs) in
+    let b7 : test_bit secondary 7 ≡ true = bit_of_within 0x82 secondary 7 omega lt w refl in
+    grind_qf (field_bit v secondary_controls secondary 7 hs, b7,
+      field_bit v primary_controls primary_value 31 hp)
+
+-- ---- 3. Control registers, flags and the instruction pointer
+
+-- The guest's CR0 has PE (bit 0) and PG (bit 31), where its number has them.
+pub cr0_bits : (v : Vmcs) (cr0 : ℕ) → read v guest_cr0 ≡ cr0 → test_bit cr0 0 ≡ true
+    → test_bit cr0 31 ≡ true → ((Vmcs-cr0 v).pe ≡ true) × ((Vmcs-cr0 v).pg ≡ true)
+unfolding Vmcs-cr0 Cr0-ofBits RvModel.Bridge.model_fields
+cr0_bits v cr0 h t0 t31 = (field_bit v guest_cr0 cr0 0 h ∙ t0, field_bit v guest_cr0 cr0 31 h ∙ t31)
+
+-- The guest's CR4 has PAE (bit 5), where its number has it.
+pub cr4_pae : (v : Vmcs) (cr4 : ℕ) → read v guest_cr4 ≡ cr4 → test_bit cr4 5 ≡ true
+    → (Vmcs-cr4 v).pae ≡ true
+unfolding Vmcs-cr4 Cr4-ofBits RvModel.Bridge.model_fields
+cr4_pae v cr4 h t = field_bit v guest_cr4 cr4 5 h ∙ t
+
+-- The guest is not in virtual-8086 mode: RFLAGS bit 17 is clear.
+pub flags_vm_off : (v : Vmcs) (flags : ℕ) → read v guest_rflags ≡ flags → test_bit flags 17 ≡ false
+    → (Vmcs-flags v).vm ≡ false
+unfolding Vmcs-flags SystemFlags-ofBits RvModel.Bridge.model_fields
+flags_vm_off v flags h t = field_bit v guest_rflags flags 17 h ∙ t
+
+-- RFLAGS has bit 1 and no reserved bit: Rv's `PlaceFits` states the model's test in arithmetic.
+pub flags_reserved : (v : Vmcs) (flags : ℕ) → read v guest_rflags ≡ flags
+    → bit_and flags (2 ^ 64 - 1 - 0x3f7fd5) ≡ 2
+    → (Vmcs.get v Vmcs.guestRflags &&& ~~~ 0x3F7FD5 # 64 == 2 # 64) ≡ true
+unfolding RvModel.Bridge.model_fields
+flags_reserved v flags h e =
+    let n : Bits.toNat (Vmcs.get v Vmcs.guestRflags &&& ~~~ 0x3F7FD5 # 64) ≡ 2 =
+      toNat_and (Vmcs.get v Vmcs.guestRflags) (~~~ 0x3F7FD5 # 64)
+      ∙ rw (h, RvModel.BridgeBits.toNat_not (0x3F7FD5 # 64), toNat_lit_small 64 0x3F7FD5 omega) e in
+    beq_of_toNat (Vmcs.get v Vmcs.guestRflags &&& ~~~ 0x3F7FD5 # 64) 2 n omega
+
+-- CET needs write protection: where the guest's CR4 has CET (bit 23), its CR0 has WP (bit 16).
+pub cet_wp : (v : Vmcs) (cr0 cr4 : ℕ) → read v guest_cr0 ≡ cr0 → read v guest_cr4 ≡ cr4
+    → (test_bit cr4 23 ≡ true → test_bit cr0 16 ≡ true)
+    → (not (Cr4-ofBits (Vmcs.get v Vmcs.guestCr4)).cet
+        || (Cr0-ofBits (Vmcs.get v Vmcs.guestCr0)).wp) ≡ true
+unfolding Cr0-ofBits Cr4-ofBits RvModel.Bridge.model_fields
+cet_wp v cr0 cr4 h0 h4 imp =
+    let e4 = field_bit v guest_cr4 cr4 23 h4 in
+    let e0 = field_bit v guest_cr0 cr0 16 h0 in
+    by_bool (test_bit cr4 23)
+      (λ yes. grind_qf (e4, e0, yes, imp yes))
+      (λ no. grind_qf (e4, no))
+
+-- The guest's CR3, masked by any word, is below 2 ^ (the processor's physical address width), as
+-- `CpuModel-aligned c 0` asks. The model masks off bits 61 and 62, which turn on linear address
+-- masking (LAM); Rv's `ControlRegistersFit` bounds the firmware's CR3 by 2 ^ `c.physical_bits`.
+pub cr3_aligned : (v : Vmcs) (cpu : CpuModel) (cr3 : ℕ) (mask : Bits 64) → read v guest_cr3 ≡ cr3
+    → cr3 < 2 ^ CpuModel-physBits cpu
+    → CpuModel-aligned cpu 0 (Vmcs.get v Vmcs.guestCr3 &&& mask) ≡ true
+unfolding RvModel.Bridge.model_fields
+cr3_aligned v cpu cr3 mask h lt =
+    aligned_of cpu 0 (Vmcs.get v Vmcs.guestCr3 &&& mask) (bit_and cr3 (Bits.toNat mask))
+      (toNat_and (Vmcs.get v Vmcs.guestCr3) mask ∙ ap (λ k. bit_and k (Bits.toNat mask)) h) omega
+      (omega (bit_and-le_left cr3 (Bits.toNat mask), lt))
+
+-- ---- 4. The guest's segments
+--
+-- The model reads a guest segment as four words (`Vmcs-segmentFields`), and its tests of
+-- segments (`SegmentFields-*`, `Format.antt:39-108`) read the rights and the limit. Where those
+-- two words are known literals, the tests evaluate. Ratvisor's segments are of four kinds.
+
+-- A flat 64-bit code segment: rights 0xa09b (accessed, readable, code, present, L, G), limit
+-- 0xffffffff.
+pub code_facts : (s : SegmentFields) → s.rights ≡ 0xa09b # 64 → s.limit ≡ 0xffffffff # 64
+    → (SegmentFields-isWritableData s ≡ false) × (SegmentFields-isNonconformingCode s ≡ true)
+      × (SegmentFields-isConformingCode s ≡ false) × (SegmentFields-isSystem s ≡ false)
+      × (SegmentFields-wellFormed s ≡ true) × (SegmentFields-dpl s ≡ 0)
+      × (SegmentFields-long s ≡ true) × (SegmentFields-big s ≡ false)
+unfolding SegmentFields-isWritableData SegmentFields-isNonconformingCode
+    SegmentFields-isConformingCode SegmentFields-isSystem SegmentFields-wellFormed SegmentFields-dpl
+    SegmentFields-long SegmentFields-big SegmentFields-type SegmentFields-present
+    SegmentFields-granular Bits.bit Bits.field Bits.slice Bits.zext Bits.subsetOf
+    X86.State.Vmcs.definedRights X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.◌>>>◌
+    X86.Std.BitVec.setWidth X86.Std.BitVec.getLsbD X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.~~~◌
+code_facts s er el = rw (er, el) (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- A flat data segment: rights 0xc093 (accessed, writable, present, B, G), limit 0xffffffff.
+pub data_facts : (s : SegmentFields) → s.rights ≡ 0xc093 # 64 → s.limit ≡ 0xffffffff # 64
+    → (SegmentFields-usable s ≡ true) × (SegmentFields-accessed s ≡ true)
+      × (SegmentFields-readable s ≡ true) × (SegmentFields-isSystem s ≡ false)
+      × (SegmentFields-wellFormed s ≡ true) × (SegmentFields-isWritableData s ≡ true)
+      × (SegmentFields-dpl s ≡ 0)
+unfolding SegmentFields-usable SegmentFields-accessed SegmentFields-readable SegmentFields-isSystem
+    SegmentFields-wellFormed SegmentFields-isWritableData SegmentFields-dpl SegmentFields-type
+    SegmentFields-present SegmentFields-granular Bits.bit Bits.field Bits.slice Bits.zext
+    Bits.subsetOf X86.State.Vmcs.definedRights X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+    X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.setWidth X86.Std.BitVec.getLsbD X86.Std.BitVec.◌&&&◌
+    X86.Std.BitVec.~~~◌
+data_facts s er el = rw (er, el) (refl, refl, refl, refl, refl, refl, refl)
+
+-- A busy 64-bit task segment: rights 0x8b (type 11, present, byte granularity).
+pub tss_rights : (s : SegmentFields) → s.rights ≡ 0x8b # 64
+    → (SegmentFields-usable s ≡ true) × (SegmentFields-isBusyTask32 s ≡ true)
+      × (SegmentFields-isSystem s ≡ true) × (SegmentFields-present s ≡ true)
+      × (Bits.subsetOf s.rights Vmcs.definedRights ≡ true) × (SegmentFields-granular s ≡ false)
+unfolding SegmentFields-usable SegmentFields-isBusyTask32 SegmentFields-isSystem SegmentFields-type
+    SegmentFields-present SegmentFields-granular Bits.bit Bits.field Bits.slice Bits.zext
+    Bits.subsetOf X86.State.Vmcs.definedRights X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+    X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.setWidth X86.Std.BitVec.getLsbD X86.Std.BitVec.◌&&&◌
+    X86.Std.BitVec.~~~◌
+tss_rights s er = rw er (refl, refl, refl, refl, refl, refl)
+
+-- An unusable segment: rights 0x10000, ratvisor's LDTR.
+pub unusable_facts : (s : SegmentFields) → s.rights ≡ 0x10000 # 64 → SegmentFields-usable s ≡ false
+unfolding SegmentFields-usable Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+    X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.getLsbD
+unusable_facts s er = rw er refl
+
+-- A present segment with no reserved bit of rights, byte granularity and a limit below 2^20 is
+-- well formed: the task register, whose limit Rv's `SegmentsFit` bounds so.
+pub well_formed_small : (s : SegmentFields) (lim : ℕ) → SegmentFields-present s ≡ true
+    → Bits.subsetOf s.rights Vmcs.definedRights ≡ true → SegmentFields-granular s ≡ false
+    → Bits.toNat s.limit ≡ lim → lim < 2 ^ 20 → SegmentFields-wellFormed s ≡ true
+unfolding SegmentFields-wellFormed
+well_formed_small s lim p q g hl lt =
+    let z : Bits.field s.limit 20 12 ≡ 0 =
+      field_eq s.limit 20 12 ∙ ap (λ n. n / 2 ^ 20 % 2 ^ 12) hl
+      ∙ ap (λ n. n % 2 ^ 12) (div-eq_of_lt lt) in
+    grind_qf (p, q, g, z)
+
+-- A selector whose bit 2 is clear names the global descriptor table.
+pub local_off : (s : SegmentFields) (sel : ℕ) → Bits.toNat s.selector ≡ sel → test_bit sel 2 ≡ false
+    → SegmentFields-isLocal s ≡ false
+unfolding SegmentFields-isLocal
+local_off s sel h t = bit_eq s.selector 2 ∙ ap (λ n. test_bit n 2) h ∙ t
+
+-- ---- 5. Events, blocking and pending debug exceptions
+--
+-- Ratvisor's first entry starts the guest active (activity state 0), with no blocking
+-- (interruptibility 0), no pending debug exception and no event to inject.
+
+pub activity_facts : (cpu : CpuModel) (v : Vmcs) → Vmcs.get v Vmcs.activityState ≡ 0 # 64
+    → (VmxSupport.hasActivity cpu.vmx (Bits.toNat (Vmcs.get v Vmcs.activityState)) ≡ true)
+      × (Vmcs-inState v active ≡ true) × (Vmcs-inState v halted ≡ false)
+      × (Vmcs-inState v shutdown ≡ false) × (Vmcs-inState v waitForSipi ≡ false)
+unfolding VmxSupport.hasActivity Vmcs-inState X86.Virt.Vmx.Format.ActivityState-number
+    X86.Virt.Vmx.Format.ActivityState-all X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+activity_facts cpu v e = rw e (refl, refl, refl, refl, refl)
+
+pub blocking_facts : (v : Vmcs) → Vmcs.get v Vmcs.interruptibility ≡ 0 # 64
+    → (Vmcs-fits v 5 Vmcs.interruptibility ≡ true) × (Vmcs-blockedBySmi v ≡ false)
+      × (Vmcs-blockedBySti v ≡ false) × (Vmcs-blockedByMovSs v ≡ false)
+      × (Vmcs-blockedByNmi v ≡ false) × (Vmcs-leftEnclave v ≡ false)
+unfolding Vmcs-fits Vmcs-blockedBySmi Vmcs-blockedBySti Vmcs-blockedByMovSs Vmcs-blockedByNmi
+    Vmcs-leftEnclave Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.◌>>>◌
+    X86.Std.BitVec.getLsbD
+blocking_facts v e = rw e (refl, refl, refl, refl, refl, refl)
+
+-- The word 0 has no bit outside any word.
+pub zero_subset : (y : Bits 64) → Bits.subsetOf (0 # 64) y ≡ true
+unfolding Bits.subsetOf
+zero_subset y =
+    beq_zero (0 # 64 &&& ~~~ y)
+      (toNat_and (0 # 64) (~~~ y) ∙ rw (toNat_lit_small 64 0 omega) (zero-bit_and _))
+
+pub pending_facts : (v : Vmcs) → Vmcs.get v Vmcs.pendingDebug ≡ 0 # 64
+    → ((y : Bits 64) → Bits.subsetOf (Vmcs.get v Vmcs.pendingDebug) y ≡ true)
+      × (Vmcs-pends v PendingDebug-transaction ≡ false)
+      × (Vmcs-pends v PendingDebug-singleStep ≡ false)
+unfolding Vmcs-pends PendingDebug-transaction PendingDebug-singleStep Bits.bit
+    X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.getLsbD
+pending_facts v e = (λ y. rw e (zero_subset y), rw e refl, rw e refl)
+
+-- No event to inject: the model joins the event field and its error code into one word
+-- (`Vmcs-injected`), whose valid bit 31 is that of the event field.
+pub no_event : (v : Vmcs) → Vmcs.get v Vmcs.injectedEvent ≡ 0 # 64
+    → Vmcs.get v Vmcs.injectedErrorCode ≡ 0 # 64 → EventWord-valid (Vmcs-injected v) ≡ false
+unfolding EventWord-valid Vmcs-injected Bits.bit Bits.splice Bits.zext Bits.slice
+    X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌<<<◌
+    X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.setWidth X86.Std.BitVec.getLsbD
+no_event v e1 e2 = rw (e1, e2) refl
+
+-- So the entry injects no event of any kind.
+pub injects_none : (v : Vmcs) (kinds : List EventKind) → EventWord-valid (Vmcs-injected v) ≡ false
+    → Vmcs-injects v kinds ≡ false
+unfolding Vmcs-injects EventWord-isOneOf
+injects_none v kinds h = rw h refl
+
+-- ---- 6. The rule lists, from the facts about their tests
+--
+-- Each lemma unfolds one rule list of `CheckGuest.antt` and closes it from facts about the tests
+-- that it applies, which stay unexpanded. A rule whose first part is false holds whatever its
+-- list says; the facts name the tests that decide each rule.
+
+-- `Vmcs-registerRules` (`CheckGuest.antt:79-100`): CR0, CR3 and CR4 against the fixed bits of
+-- VMX and the physical address width; canonical SYSENTER_ESP, SYSENTER_EIP and bases of the GDT
+-- and IDT; 16-bit limits of the GDT and IDT; RIP, which in 64-bit code must be canonical; the
+-- reserved bits of RFLAGS. Then: paging needs protection; a 64-bit guest needs paging and PAE;
+-- a guest that is not 64-bit needs PCIDE and FRED off; virtual-8086 mode needs a guest that is
+-- not 64-bit; an injected external interrupt needs IF; loaded CET state needs a canonical SSP.
+-- The last four are vacuous for ratvisor's guest, as the facts about `long`, `vm`, the injected
+-- event and `loadGuestCet` show.
+pub register_rules_of : (v : Vmcs) (cpu : CpuModel)
+    → Vmcs-controlRegsValid v cpu (Vmcs-checkedInCr0 v) Vmcs.guestCr0 Vmcs.guestCr3 Vmcs.guestCr4
+        ≡ true
+    → Vmcs-canonical v cpu Vmcs.guestSysenterEsp ≡ true
+    → Vmcs-canonical v cpu Vmcs.guestSysenterEip ≡ true
+    → Vmcs-canonical v cpu Vmcs.guestGdtrBase ≡ true
+    → Vmcs-canonical v cpu Vmcs.guestIdtrBase ≡ true
+    → Vmcs-fits v 16 Vmcs.guestGdtrLimit ≡ true
+    → Vmcs-fits v 16 Vmcs.guestIdtrLimit ≡ true
+    → Vmcs-has v VmxControl.guest64 ≡ true
+    → SegmentFields-long (Vmcs-cs v) ≡ true
+    → Vmcs-evenAbove v cpu Vmcs.guestRip ≡ true
+    → (Vmcs.get v Vmcs.guestRflags &&& ~~~ 0x3F7FD5 # 64 == 2 # 64) ≡ true
+    → (Vmcs-cr0 v).pe ≡ true
+    → (Vmcs-cr0 v).pg ≡ true
+    → (Vmcs-cr4 v).pae ≡ true
+    → (Vmcs-flags v).vm ≡ false
+    → Vmcs-injects v [ external ] ≡ false
+    → Vmcs-has v VmxControl.loadGuestCet ≡ false
+    → EntryRules-hold (Vmcs-registerRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-registerRules
+register_rules_of v cpu a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 = grind_qf
+
+-- `Vmcs-eferRules` (`CheckGuest.antt:102-108`): where the entry loads EFER, LMA is the
+-- "IA-32e mode guest" control, and with paging LME is LMA.
+pub efer_rules_of : (v : Vmcs)
+    → Vmcs-has v VmxControl.loadGuestEfer ≡ true
+    → Vmcs-has v VmxControl.guest64 ≡ true
+    → (Efer-known (Vmcs.get v Vmcs.guestEfer)).lma ≡ true
+    → (Efer-known (Vmcs.get v Vmcs.guestEfer)).lme ≡ true
+    → EntryRules-hold (Vmcs-eferRules v) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-eferRules
+efer_rules_of v a b c d = grind_qf (a, b, c, d)
+
+-- `Vmcs-segmentRules` (`CheckGuest.antt:172-182`): the task register and the LDTR
+-- (`:110-123`), the bases (`:125-134`), and, outside virtual-8086 mode, the protected-mode rules
+-- of CS and SS (`:144-170`) and the data rules of ES, DS, FS and GS (`:136-142`). The rules on
+-- the RPL of SS and of the data segments bind only a guest that is not unrestricted. Ratvisor's
+-- guest is unrestricted (the fact about `VmxControl.unrestricted`), and Rv does not bound the
+-- RPL of the firmware's DS, ES, FS and GS, so the data rule needs that fact.
+pub segment_rules_of : (v : Vmcs) (cpu : CpuModel)
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.tr) ≡ true
+    → SegmentFields-isBusyTask32 (Vmcs-segmentFields v Vmcs.Slot.tr) ≡ true
+    → SegmentFields-isLocal (Vmcs-segmentFields v Vmcs.Slot.tr) ≡ false
+    → CpuModel-canonical cpu (Vmcs-segmentFields v Vmcs.Slot.tr).base ≡ true
+    → SegmentFields-isSystem (Vmcs-segmentFields v Vmcs.Slot.tr) ≡ true
+    → SegmentFields-wellFormed (Vmcs-segmentFields v Vmcs.Slot.tr) ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.ldtr) ≡ false
+    → Vmcs-fits v 32 (Vmcs.guestBase Vmcs.Slot.cs) ≡ true
+    → Vmcs-canonical v cpu (Vmcs.guestBase Vmcs.Slot.fs) ≡ true
+    → Vmcs-canonical v cpu (Vmcs.guestBase Vmcs.Slot.gs) ≡ true
+    → Vmcs-fits v 32 (Vmcs.guestBase Vmcs.Slot.es) ≡ true
+    → Vmcs-fits v 32 (Vmcs.guestBase Vmcs.Slot.ss) ≡ true
+    → Vmcs-fits v 32 (Vmcs.guestBase Vmcs.Slot.ds) ≡ true
+    → (Vmcs-flags v).vm ≡ false
+    → SegmentFields-isWritableData (Vmcs-cs v) ≡ false
+    → SegmentFields-isNonconformingCode (Vmcs-cs v) ≡ true
+    → SegmentFields-isConformingCode (Vmcs-cs v) ≡ false
+    → SegmentFields-isSystem (Vmcs-cs v) ≡ false
+    → SegmentFields-wellFormed (Vmcs-cs v) ≡ true
+    → SegmentFields-dpl (Vmcs-cs v) ≡ 0
+    → SegmentFields-long (Vmcs-cs v) ≡ true
+    → SegmentFields-big (Vmcs-cs v) ≡ false
+    → SegmentFields-usable (Vmcs-ss v) ≡ true
+    → SegmentFields-isWritableData (Vmcs-ss v) ≡ true
+    → SegmentFields-isSystem (Vmcs-ss v) ≡ false
+    → SegmentFields-wellFormed (Vmcs-ss v) ≡ true
+    → SegmentFields-dpl (Vmcs-ss v) ≡ 0
+    → Vmcs-has v VmxControl.unrestricted ≡ true
+    → (Vmcs-cr0 v).pe ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.es) ≡ true
+    → SegmentFields-accessed (Vmcs-segmentFields v Vmcs.Slot.es) ≡ true
+    → SegmentFields-readable (Vmcs-segmentFields v Vmcs.Slot.es) ≡ true
+    → SegmentFields-isSystem (Vmcs-segmentFields v Vmcs.Slot.es) ≡ false
+    → SegmentFields-wellFormed (Vmcs-segmentFields v Vmcs.Slot.es) ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.ss) ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.ds) ≡ true
+    → SegmentFields-accessed (Vmcs-segmentFields v Vmcs.Slot.ds) ≡ true
+    → SegmentFields-readable (Vmcs-segmentFields v Vmcs.Slot.ds) ≡ true
+    → SegmentFields-isSystem (Vmcs-segmentFields v Vmcs.Slot.ds) ≡ false
+    → SegmentFields-wellFormed (Vmcs-segmentFields v Vmcs.Slot.ds) ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.fs) ≡ true
+    → SegmentFields-accessed (Vmcs-segmentFields v Vmcs.Slot.fs) ≡ true
+    → SegmentFields-readable (Vmcs-segmentFields v Vmcs.Slot.fs) ≡ true
+    → SegmentFields-isSystem (Vmcs-segmentFields v Vmcs.Slot.fs) ≡ false
+    → SegmentFields-wellFormed (Vmcs-segmentFields v Vmcs.Slot.fs) ≡ true
+    → SegmentFields-usable (Vmcs-segmentFields v Vmcs.Slot.gs) ≡ true
+    → SegmentFields-accessed (Vmcs-segmentFields v Vmcs.Slot.gs) ≡ true
+    → SegmentFields-readable (Vmcs-segmentFields v Vmcs.Slot.gs) ≡ true
+    → SegmentFields-isSystem (Vmcs-segmentFields v Vmcs.Slot.gs) ≡ false
+    → SegmentFields-wellFormed (Vmcs-segmentFields v Vmcs.Slot.gs) ≡ true
+    → EntryRules-hold (Vmcs-segmentRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-segmentRules Vmcs-systemSegmentRules
+    Vmcs-baseRules Vmcs-protectedRules Vmcs-dataRules
+segment_rules_of v cpu a1 a2 a3 a4 a5 a6 a7 b1 b2 b3 b4 b5 b6 vm p1 p2 p3 p4 p5 p6 p7 p8 s1 s2 s3
+    s4 s5 u pe e1 e2 e3 e4 e5 ss1 d1 d2 d3 d4 d5 f1 f2 f3 f4 f5 g1 g2 g3 g4 g5 = grind_qf
+
+-- `Vmcs-eventRules` (`CheckGuest.antt:184-240`): the activity state, the blocking of interrupts
+-- and the pending debug exceptions, for every DEBUGCTL of the host and whether or not a
+-- hypervisor hides enclaves and transactions.
+pub event_rules_of : (v : Vmcs) (cpu : CpuModel) (host : DebugCtl) (hidden : Bool)
+    → Vmcs.get v Vmcs.activityState ≡ 0 # 64
+    → Vmcs.get v Vmcs.interruptibility ≡ 0 # 64
+    → Vmcs.get v Vmcs.pendingDebug ≡ 0 # 64
+    → Vmcs.get v Vmcs.injectedEvent ≡ 0 # 64
+    → Vmcs.get v Vmcs.injectedErrorCode ≡ 0 # 64
+    → EntryRules-hold (Vmcs-eventRules v cpu host hidden) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-eventRules Vmcs-activityRules Vmcs-blockingRules
+    Vmcs-pendingDebugRules
+event_rules_of v cpu host hidden ea ei ep ee eec =
+    let a = activity_facts cpu v ea in
+    let b = blocking_facts v ei in
+    let p = pending_facts v ep in
+    let always =
+      PendingDebug-hits
+      ||| bitsAt [ PendingDebug-enabled, PendingDebug-singleStep, PendingDebug-transaction ] in
+    grind_qf (a.0, a.1, a.2, a.3, a.4, b.0, b.1, b.2, b.3, b.4, b.5,
+      p.0 (always ||| CpuModel-bitsFor cpu [ (PendingDebug-busLock, busLockDetect) ]), p.1, p.2,
+      no_event v ee eec)
+
+-- ---- 7. At ratvisor's first entry
+--
+-- The facts of the sections above, from `Launchable m c l f` (Rv's contract of the first entry),
+-- `Reflects v m` (the model's VMCS is Rv's) and, for the control registers, `Describes cpu m`
+-- (the model's processor has the capability MSRs and the address width that Rv read). The
+-- components of `Launchable` used: `L.4` is `Chosen` (`L.4.2.2`: the secondary controls contain
+-- 0x82; `L.4.3.8`, `L.4.3.9`: EFER has LME and LMA; `L.4.4`: the address width), `L.6` is
+-- `FirmwareFits` (`L.6.0` the control registers, `L.6.1` RIP, RFLAGS and the descriptor tables,
+-- `L.6.2` the segments, `L.6.3` the MSRs), and `L.8`, through `launch_holds`, the fields.
+
+-- The guest's EFER (Rv's `c.efer`, the host's) has LME (bit 8) and LMA (bit 10).
+pub efer_bits : (v : Vmcs) (efer : ℕ) → read v guest_efer ≡ efer → test_bit efer 8 ≡ true
+    → test_bit efer 10 ≡ true
+    → ((Efer-known (Vmcs.get v Vmcs.guestEfer)).lme ≡ true)
+      × ((Efer-known (Vmcs.get v Vmcs.guestEfer)).lma ≡ true)
+unfolding Efer-known RvModel.Bridge.model_fields
+efer_bits v efer h t8 t10 =
+    (field_bit v guest_efer efer 8 h ∙ t8, field_bit v guest_efer efer 10 h ∙ t10)
+
+-- The guest's CR0, CR3 and CR4 pass the model's `Vmcs-controlRegsValid` (`Check.antt:137-144`):
+-- CR0 and CR4 have the bits that VMX fixes to 1 and none that it fixes to 0 (in CR0, of the bits
+-- that `Vmcs-checkedInCr0` checks, less NW and CD; the bridge's `guest_cr0_admits` holds for any
+-- such mask), CET only with WP, and CR3 below 2 ^ (physical address width).
+pub control_regs_valid :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m
+    → Vmcs-controlRegsValid v cpu (Vmcs-checkedInCr0 v) Vmcs.guestCr0 Vmcs.guestCr3 Vmcs.guestCr4
+      ≡ true
+unfolding Vmcs-controlRegsValid
+control_regs_valid m c l f v cpu L r d =
+    let h = launch_holds m c l f L r in
+    let a1 = guest_cr0_admits m c l f v cpu L r d (Vmcs-checkedInCr0 v &&& ~~~ bitsAt [ 29, 30 ]) in
+    let a2 = guest_cr4_admits m c l f v cpu L r d everyBit in
+    let a3 = cet_wp v c.guest_cr0 c.guest_cr4 (holds_at h refl) (holds_at h refl) L.6.0.8 in
+    let lam = X86.Config.Feature.lam in
+    let a4 = cr3_aligned v cpu f.cr3 (~~~ CpuModel-bitsFor cpu [ (61, lam), (62, lam) ])
+      (holds_at h refl) (rw (phys_bits m c cpu L.4.4 d) L.6.0.9) in
+    grind_qf (a1, a2, a3, a4)
+
+-- THEOREM. At the first entry the model's `Vmcs-registerRules` hold.
+pub guest_register_rules :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Describes cpu m
+    → EntryRules-hold (Vmcs-registerRules v cpu) ≡ true
+unfolding RvModel.Bridge.model_fields Vmcs-segmentFields Vmcs-cs
+guest_register_rules m c l f v cpu L r d =
+    let h = launch_holds m c l f L r in
+    let cr = L.6.0 in
+    let place = L.6.1 in
+    let regs = L.6.3 in
+    let hentry : read v entry_controls ≡ entry_value = holds_at h refl in
+    let hflags : read v guest_rflags ≡ f.rflags = holds_at h refl in
+    let t0 : test_bit c.guest_cr0 0 ≡ true =
+      ap (λ n. test_bit n 0) cr.0 ∙ bit_or_left f.cr0 (m.msr msr_cr0_fixed0) 0 cr.4 in
+    let t31 : test_bit c.guest_cr0 31 ≡ true =
+      ap (λ n. test_bit n 31) cr.0 ∙ bit_or_left f.cr0 (m.msr msr_cr0_fixed0) 31 cr.5 in
+    let t5 : test_bit c.guest_cr4 5 ≡ true =
+      ap (λ n. test_bit n 5) cr.1
+      ∙ bit_or_left (bit_or f.cr4 (m.msr msr_cr4_fixed0)) 0x2000 5
+          (bit_or_left f.cr4 (m.msr msr_cr4_fixed0) 5 cr.6) in
+    let pe_pg = cr0_bits v c.guest_cr0 (holds_at h refl) t0 t31 in
+    let cs = code_facts (Vmcs-cs v) (holds_get h refl) (holds_get h refl) in
+    register_rules_of v cpu (control_regs_valid m c l f v cpu L r d)
+      (field_canonical v cpu guest_sysenter_esp c.sysenter_esp (holds_at h refl) regs.5)
+      (field_canonical v cpu guest_sysenter_eip c.sysenter_eip (holds_at h refl) regs.7)
+      (field_canonical v cpu guest_gdtr_base f.gdtr_base (holds_at h refl) place.3)
+      (field_canonical v cpu guest_idtr_base f.idtr_base (holds_at h refl) place.5)
+      (field_fits v guest_gdtr_limit f.gdtr_limit 16 (holds_at h refl) place.4)
+      (field_fits v guest_idtr_limit f.idtr_limit 16 (holds_at h refl) place.6)
+      (guest64_on v hentry) cs.6
+      (even_above_of_lt v cpu guest_rip f.rip (holds_at h refl) place.0)
+      (flags_reserved v f.rflags hflags place.1) pe_pg.0 pe_pg.1
+      (cr4_pae v c.guest_cr4 (holds_at h refl) t5) (flags_vm_off v f.rflags hflags place.2)
+      (injects_none v [ external ] (no_event v (holds_get h refl) (holds_get h refl)))
+      (load_cet_off v hentry)
+
+-- THEOREM. At the first entry the model's `Vmcs-eferRules` hold.
+pub guest_efer_rules : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → EntryRules-hold (Vmcs-eferRules v) ≡ true
+unfolding RvModel.Bridge.model_fields
+guest_efer_rules m c l f v L r =
+    let h = launch_holds m c l f L r in
+    let hentry : read v entry_controls ≡ entry_value = holds_at h refl in
+    let e = efer_bits v c.efer (holds_at h refl) L.4.3.8 L.4.3.9 in
+    efer_rules_of v (load_efer_on v hentry) (guest64_on v hentry) e.1 e.0
+
+-- THEOREM. At the first entry the model's `Vmcs-segmentRules` hold, on every processor.
+pub guest_segment_rules :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → EntryRules-hold (Vmcs-segmentRules v cpu) ≡ true
+unfolding RvModel.Bridge.model_fields Vmcs-segmentFields Vmcs-cs Vmcs-ss
+guest_segment_rules m c l f v cpu L r =
+    let h = launch_holds m c l f L r in
+    let seg = L.6.2 in
+    let regs = L.6.3 in
+    let cr = L.6.0 in
+    let tr_r : (Vmcs-segmentFields v Vmcs.Slot.tr).rights ≡ 0x8b # 64 =
+      holds_get h refl ∙ ap (λ n. n # 64) seg.12 in
+    let tr = tss_rights (Vmcs-segmentFields v Vmcs.Slot.tr) tr_r in
+    let tr_sel : Bits.toNat (Vmcs-segmentFields v Vmcs.Slot.tr).selector ≡ f.tr = holds_at h refl in
+    let tr_base : Bits.toNat (Vmcs-segmentFields v Vmcs.Slot.tr).base ≡ f.tr_base =
+      holds_at h refl in
+    let tr_lim : Bits.toNat (Vmcs-segmentFields v Vmcs.Slot.tr).limit ≡ f.tr_limit =
+      holds_at h refl in
+    let ldtr_r : (Vmcs-segmentFields v Vmcs.Slot.ldtr).rights ≡ 0x10000 # 64 =
+      holds_get h refl ∙ ap (λ n. n # 64) seg.16 in
+    let t0 : test_bit c.guest_cr0 0 ≡ true =
+      ap (λ n. test_bit n 0) cr.0 ∙ bit_or_left f.cr0 (m.msr msr_cr0_fixed0) 0 cr.4 in
+    let t31 : test_bit c.guest_cr0 31 ≡ true =
+      ap (λ n. test_bit n 31) cr.0 ∙ bit_or_left f.cr0 (m.msr msr_cr0_fixed0) 31 cr.5 in
+    let pe_pg = cr0_bits v c.guest_cr0 (holds_at h refl) t0 t31 in
+    let cs = code_facts (Vmcs-cs v) (holds_get h refl) (holds_get h refl) in
+    let ss = data_facts (Vmcs-ss v) (holds_get h refl) (holds_get h refl) in
+    let es = data_facts (Vmcs-segmentFields v Vmcs.Slot.es) (holds_get h refl) (holds_get h refl) in
+    let ss1 =
+      data_facts (Vmcs-segmentFields v Vmcs.Slot.ss) (holds_get h refl) (holds_get h refl) in
+    let ds = data_facts (Vmcs-segmentFields v Vmcs.Slot.ds) (holds_get h refl) (holds_get h refl) in
+    let fs = data_facts (Vmcs-segmentFields v Vmcs.Slot.fs) (holds_get h refl) (holds_get h refl) in
+    let gs = data_facts (Vmcs-segmentFields v Vmcs.Slot.gs) (holds_get h refl) (holds_get h refl) in
+    segment_rules_of v cpu tr.0 tr.1
+      (local_off (Vmcs-segmentFields v Vmcs.Slot.tr) f.tr tr_sel seg.9)
+      (canonical_of_lt cpu (Vmcs-segmentFields v Vmcs.Slot.tr).base f.tr_base tr_base seg.10)
+      tr.2
+      (well_formed_small (Vmcs-segmentFields v Vmcs.Slot.tr) f.tr_limit tr.3 tr.4 tr.5 tr_lim
+        seg.11)
+      (unusable_facts (Vmcs-segmentFields v Vmcs.Slot.ldtr) ldtr_r)
+      (field_fits v guest_cs_base 0 32 (holds_at h refl) omega)
+      (field_canonical v cpu guest_fs_base c.fs_base (holds_at h refl) regs.9)
+      (field_canonical v cpu guest_gs_base c.gs_base (holds_at h refl) regs.11)
+      (field_fits v guest_es_base 0 32 (holds_at h refl) omega)
+      (field_fits v guest_ss_base 0 32 (holds_at h refl) omega)
+      (field_fits v guest_ds_base 0 32 (holds_at h refl) omega)
+      (flags_vm_off v f.rflags (holds_at h refl) L.6.1.2)
+      cs.0 cs.1 cs.2 cs.3 cs.4 cs.5 cs.6 cs.7 ss.0 ss.5 ss.3 ss.4 ss.6
+      (unrestricted_on v c.secondary (holds_at h refl) L.4.2.2 (holds_at h refl)) pe_pg.0
+      es.0 es.1 es.2 es.3 es.4 ss1.0 ds.0 ds.1 ds.2 ds.3 ds.4 fs.0 fs.1 fs.2 fs.3 fs.4
+      gs.0 gs.1 gs.2 gs.3 gs.4
+
+-- THEOREM. At the first entry the model's `Vmcs-eventRules` hold, whatever the host's DEBUGCTL
+-- and whether or not enclaves and transactions are hidden.
+pub guest_event_rules :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → (host : DebugCtl) (hidden : Bool)
+    → EntryRules-hold (Vmcs-eventRules v cpu host hidden) ≡ true
+unfolding RvModel.Bridge.model_fields
+guest_event_rules m c l f v cpu L r host hidden =
+    let h = launch_holds m c l f L r in
+    event_rules_of v cpu host hidden (holds_get h refl) (holds_get h refl) (holds_get h refl)
+      (holds_get h refl) (holds_get h refl)
+
+-- ---- 8. The other checks of `VmxGuest-guestFailure` (`CheckGuest.antt:315-343`)
+--
+-- The model runs these checks in `Sem`: given the processor and the first registers `env` and
+-- the registers `r`, each check is a tree of requests to the platform. Those below ask nothing:
+-- they return `true` and leave the registers as they were.
+
+-- The checks of EFER, of the segments and of events accept a rule list that holds, whatever
+-- VMCS the last exit left (`Vmcs-accepts`, `CheckGuest.antt:249-255`).
+pub efer_accepted : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → (left : Option Vmcs) (env : Env) (r : Regs)
+    → Vmcs-eferAccepted v left env r ≡ Prog.ret (true, r)
+unfolding Vmcs-eferAccepted X86.Virt.Vmx.CheckGuest.Vmcs-accepts X86.Sem.Sem.pure
+efer_accepted m c l f v L rf left env r = rw (guest_efer_rules m c l f v L rf) refl
+
+pub segments_accepted :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → (left : Option Vmcs) (env : Env) (r : Regs)
+    → Vmcs-segmentsAccepted v cpu left env r ≡ Prog.ret (true, r)
+unfolding Vmcs-segmentsAccepted X86.Virt.Vmx.CheckGuest.Vmcs-accepts X86.Sem.Sem.pure
+segments_accepted m c l f v cpu L rf left env r = rw (guest_segment_rules m c l f v cpu L rf) refl
+
+-- The check of events asks whether a hypervisor hides an enclave or a transaction only where
+-- the guest left an enclave or has a transaction pending; ratvisor's guest has neither.
+pub events_accepted :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → (left : Option Vmcs) (env : Env) (r : Regs)
+    → Vmcs-eventsAccepted v cpu left env r ≡ Prog.ret (true, r)
+unfolding Vmcs-eventsAccepted X86.Virt.Vmx.CheckGuest.Vmcs-accepts X86.Sem.Sem.pure
+    X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.regs X86.Machine.Prog.bind RvModel.Bridge.model_fields
+events_accepted m c l f v cpu L rf left env r =
+    let h = launch_holds m c l f L rf in
+    let b = blocking_facts v (holds_get h refl) in
+    let p = pending_facts v (holds_get h refl) in
+    let quiet :
+        (CpuModel-has cpu hypervisor
+          && (Vmcs-leftEnclave v || Vmcs-pends v PendingDebug-transaction)) ≡ false =
+      grind_qf (b.5, p.1) in
+    rw (quiet, guest_event_rules m c l f v cpu L rf r.debug.debugCtl false) refl
+
+-- The guest's RIP, shifted right by one, is canonical for 4-level and 5-level paging alike.
+pub rip_canonical : (v : Vmcs) (g : Regs) (n : ℕ) → read v guest_rip ≡ n → n < 2 ^ 47
+    → Segmentation.canonical g (Bits.sshiftRight (Vmcs.get v Vmcs.guestRip) 1) ≡ true
+unfolding Segmentation.canonical Cr4-linearBits RvModel.Bridge.model_fields
+rip_canonical v g n h lt =
+    let wide : 48 ≤ Cr4-linearBits g.cr4 = grind_qf in
+    canonical_at_of_lt (Cr4-linearBits g.cr4) (Bits.sshiftRight (Vmcs.get v Vmcs.guestRip) 1)
+      (n / 2) (sshift_one (Vmcs.get v Vmcs.guestRip) n h omega) omega wide
+
+-- So the check of RIP against the paging of the guest (`CheckGuest.antt:275-279`) passes
+-- without asking whether the processor checks a wider RIP.
+pub rip_fits_paging : (v : Vmcs) (n : ℕ) (env : Env) (r : Regs) → read v guest_rip ≡ n
+    → n < 2 ^ 47 → Vmcs-ripFitsPaging v env r ≡ Prog.ret (true, r)
+unfolding Vmcs-ripFitsPaging X86.Sem.Sem.pure X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.regs
+    X86.Sem.Sem.showsIf X86.Machine.Prog.bind
+rip_fits_paging v n env r h lt = rw (rip_canonical v (record r { cr4 = Vmcs-cr4 v }) n h lt) refl
+
+-- The VMCS link pointer is all ones, so the model reads no shadow VMCS
+-- (`CheckGuest.antt:281-289`).
+pub link_valid : (v : Vmcs) (cpu : CpuModel) (current : PAddr) (env : Env) (r : Regs)
+    → read v vmcs_link ≡ 0xffffffffffffffff
+    → Vmcs-linkValid v cpu current env r ≡ Prog.ret (true, r)
+unfolding Vmcs-linkValid X86.Sem.Sem.pure RvModel.Bridge.model_fields
+link_valid v cpu current env r h =
+    let e : (Vmcs.get v Vmcs.linkPointer == everyBit) ≡ true =
+      rw (h, RvModel.BridgeBits.everyBit_toNat) refl in
+    rw e refl
+
+-- Paging with PAE needs LMA clear: neither a host nor a guest in IA-32e mode uses it.
+pub no_pae : (p : Paging) → p.efer.lma ≡ true → Paging.usesPae p ≡ false
+unfolding Paging.usesPae
+no_pae p h = grind_qf (h)
+
+-- The PDPTEs are checked only for a guest that uses PAE paging (`CheckGuest.antt:292-311`);
+-- ratvisor's guest is 64-bit. The check also asks whether it may skip the entries that the host
+-- uses, which only a host that uses PAE paging can; a host in IA-32e mode, as ratvisor's (a
+-- 64-bit UEFI program), does not.
+pub pdptes_valid : (v : Vmcs) (env : Env) (r : Regs) → read v entry_controls ≡ entry_value
+    → r.efer.lma ≡ true → Vmcs-pdptesValid v env r ≡ Prog.ret (true, r)
+unfolding Vmcs-pdptesValid X86.Sem.Sem.pure X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.regs X86.Sem.Sem.cpu
+    X86.Machine.Prog.bind
+pdptes_valid v env r he hl =
+    let guest = record (Regs-paging r) {
+      cr0 = Vmcs-cr0 v;
+      cr3 = Cr3-ofBits (Vmcs.get v Vmcs.guestCr3);
+      cr4 = Vmcs-cr4 v;
+      efer.lma = Vmcs-has v VmxControl.guest64;
+    } in
+    rw (no_pae (Regs-paging r) hl, no_pae guest (guest64_on v he)) refl
+
+-- From any host: the check asks at most the one question that only a host with PAE paging and
+-- the guest's CR3 raises (whether it may skip the host's entries), and returns true whatever the
+-- answer. The PDPTE check does not apply to ratvisor's 64-bit guest.
+pub pdptes_valid_any_host : (v : Vmcs) (env : Env) (r : Regs) → read v entry_controls ≡ entry_value
+    → Vmcs-pdptesValid v env r
+      ≡ X86.Machine.Prog.bind
+          (anyBoolIf
+             (Paging.usesPae (Regs-paging r)
+               && Cr3-toBits (Regs-paging r).cr3 == Vmcs.get v Vmcs.guestCr3)
+             env r)
+          (λ x. Prog.ret (true, x.1))
+unfolding Vmcs-pdptesValid X86.Sem.Sem.pure X86.Sem.Sem.◌>>=◌ X86.Sem.Sem.regs X86.Sem.Sem.cpu
+    X86.Machine.Prog.bind
+pdptes_valid_any_host v env r he =
+    let guest = record (Regs-paging r) {
+      cr0 = Vmcs-cr0 v;
+      cr3 = Cr3-ofBits (Vmcs.get v Vmcs.guestCr3);
+      cr4 = Vmcs-cr4 v;
+      efer.lma = Vmcs-has v VmxControl.guest64;
+    } in
+    rw (no_pae guest (guest64_on v he)) refl
+
+-- No event is an NMI injected while STI blocks (`CheckGuest.antt:336-339`).
+pub nmi_after_sti : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m
+    → (! (Vmcs-injects v [ nmi ] && Vmcs-blockedBySti v)) ≡ true
+unfolding RvModel.Bridge.model_fields
+nmi_after_sti m c l f v L rf =
+    let h = launch_holds m c l f L rf in
+    let b = blocking_facts v (holds_get h refl) in
+    grind_qf (injects_none v [ nmi ] (no_event v (holds_get h refl) (holds_get h refl)), b.2)
+
+-- THEOREM. At the first entry the check of RIP against the guest's paging passes.
+pub guest_rip_fits_paging : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → (env : Env) (r : Regs)
+    → Vmcs-ripFitsPaging v env r ≡ Prog.ret (true, r)
+guest_rip_fits_paging m c l f v L rf env r =
+    rip_fits_paging v f.rip env r (holds_at (launch_holds m c l f L rf) refl) L.6.1.0
+
+-- THEOREM. At the first entry the check of the VMCS link pointer passes, whatever the address
+-- of the current VMCS.
+pub guest_link_valid :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → (current : PAddr) (env : Env) (r : Regs)
+    → Vmcs-linkValid v cpu current env r ≡ Prog.ret (true, r)
+guest_link_valid m c l f v cpu L rf current env r =
+    link_valid v cpu current env r (holds_at (launch_holds m c l f L rf) refl)
+
+-- THEOREM. At the first entry, from a host in IA-32e mode, the check of the PDPTEs passes.
+pub guest_pdptes_valid : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → (env : Env) (r : Regs) → r.efer.lma ≡ true
+    → Vmcs-pdptesValid v env r ≡ Prog.ret (true, r)
+guest_pdptes_valid m c l f v L rf env r hl =
+    pdptes_valid v env r (holds_at (launch_holds m c l f L rf) refl) hl
+
+-- THEOREM. At the first entry, from any host, the check of the PDPTEs returns true whatever the
+-- platform answers.
+pub guest_pdptes_any_host : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Launchable m c l f → Reflects v m → (env : Env) (r : Regs)
+    → Vmcs-pdptesValid v env r
+      ≡ X86.Machine.Prog.bind
+          (anyBoolIf
+             (Paging.usesPae (Regs-paging r)
+               && Cr3-toBits (Regs-paging r).cr3 == Vmcs.get v Vmcs.guestCr3)
+             env r)
+          (λ x. Prog.ret (true, x.1))
+guest_pdptes_any_host m c l f v L rf env r =
+    pdptes_valid_any_host v env r (holds_at (launch_holds m c l f L rf) refl)
+
+-- ---- 9. The hypotheses can be met
+--
+-- `Bridge.sample_all` proves `Launchable`, `Reflects` and `Describes` of one concrete machine,
+-- configuration, layout, launch state, VMCS and processor: the registers that ratvisor read in
+-- a QEMU/KVM guest (`Bridge.antt`, section 11). So the theorems above apply to it, and their
+-- hypotheses do not contradict each other.
+pub sample_guest_rules :
+    (EntryRules-hold (Vmcs-registerRules sample_vmcs sample_cpu) ≡ true)
+    × (EntryRules-hold (Vmcs-eferRules sample_vmcs) ≡ true)
+    × (EntryRules-hold (Vmcs-segmentRules sample_vmcs sample_cpu) ≡ true)
+    × ((host : DebugCtl) (hidden : Bool)
+        → EntryRules-hold (Vmcs-eventRules sample_vmcs sample_cpu host hidden) ≡ true)
+sample_guest_rules =
+    let m = view sample_machine sample_vmcs in
+    let s = sample_all in
+    (guest_register_rules m sample_config sample_layout sample_launch sample_vmcs sample_cpu
+       s.0 s.1 s.2,
+     guest_efer_rules m sample_config sample_layout sample_launch sample_vmcs s.0 s.1,
+     guest_segment_rules m sample_config sample_layout sample_launch sample_vmcs sample_cpu
+       s.0 s.1,
+     guest_event_rules m sample_config sample_layout sample_launch sample_vmcs sample_cpu
+       s.0 s.1)
+
+-- ---- 10. The controls that the model knows
+--
+-- `VmxGuest-guestFailure` ends with `stuckUnless (failure || Vmcs-usesOnly v c modelled)`
+-- (`CheckGuest.antt:342`): an entry that passes while a control that the model does not model
+-- differs from its default is outside the model.
+
+-- A word's bits, masked by any bits and by the complement of any bits, stay among the bits of
+-- `n` where the word's are.
+pub subset_masked : (x n a r : Bits 64) (k nn : ℕ) → Bits.toNat x ≡ k → Bits.toNat n ≡ nn
+    → Within k nn → Bits.subsetOf (x &&& a &&& ~~~ r) n ≡ true
+subset_masked x n a r k nn hx hn w =
+    let A = Bits.toNat a in
+    let R = Bits.toNat (~~~ r) in
+    let M = 2 ^ 64 - 1 - nn in
+    let e : bit_and (bit_and (bit_and k A) R) M ≡ 0 =
+      bit_and_assoc (bit_and k A) R M
+      ∙ bit_and_assoc k A (bit_and R M)
+      ∙ ap (bit_and k) (sym (bit_and_assoc A R M) ∙ bit_and_comm (bit_and A R) M)
+      ∙ sym (bit_and_assoc k M (bit_and A R))
+      ∙ ap (λ z. bit_and z (bit_and A R)) w
+      ∙ zero-bit_and (bit_and A R) in
+    let t : Bits.toNat (x &&& a &&& ~~~ r) ≡ bit_and (bit_and k A) R =
+      toNat_and (x &&& a) (~~~ r)
+      ∙ ap (λ z. bit_and z R) (toNat_and x a ∙ ap (λ z. bit_and z A) hx) in
+    subset_of_within (x &&& a &&& ~~~ r) n (bit_and (bit_and k A) R) nn t hn e
+
+-- `Within` is transitive.
+pub within_within : (a b c : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Within a b → Within b c → Within a c
+within_within a b c ha hb w1 w2 =
+    ap (λ z. bit_and z (2 ^ 64 - 1 - c)) (sym (within_and a b ha hb w1))
+    ∙ bit_and_assoc a b (2 ^ 64 - 1 - c) ∙ ap (bit_and a) w2 ∙ bit_and-zero a
+
+-- The model's default of a field of controls (`Default1Field-all`, 0 for the fields that have
+-- none), and the bits of the field that it names in `VmxControl.modelled`: the two words that
+-- `Vmcs-usesOnly` (`Check.antt:148-156`) compares a field with.
+abbrev pub usual_of : ℕ → Bits 64
+usual_of field =
+    Option.getD
+      (Option.map (λ y. y.default1)
+        (List.find? (λ y. y.field == field) VmxSupport.Default1Field-all))
+      (0 # 64)
+
+abbrev pub named_of : ℕ → Bits 64
+named_of field =
+    bitsAt (List.map (λ y. y.bit) (List.filter (λ y. y.field == field) VmxControl.modelled))
+
+-- A field passes `Vmcs-usesOnly`, whatever bits the processor allows and requires and whether it
+-- counts, when the bits where it differs from its default are named.
+pub entry_ok : (v : Vmcs) (field : ℕ) (usual named allowed required : Bits 64) (counts : Bool)
+    (k nn : ℕ) → Bits.toNat (Vmcs.get v field ^^^ usual) ≡ k → Bits.toNat named ≡ nn → Within k nn
+    → (! counts || Bits.subsetOf ((Vmcs.get v field ^^^ usual) &&& allowed &&& ~~~ required) named)
+      ≡ true
+entry_ok v field usual named allowed required counts k nn hk hn w =
+    grind_qf (subset_masked (Vmcs.get v field ^^^ usual) named allowed required k nn hk hn w)
+
+-- The bits where ratvisor's controls differ from the defaults are named: none of the pin-based
+-- controls (0x16); HLT exiting, CR3-load and -store exiting, MSR bitmaps and the secondary
+-- controls (bits 7, 15, 16, 28, 31 of 0x940061f2); a 64-bit host, PAT and EFER saved and loaded at exit (bits 9,
+-- 18 to 21 of 0x3f6fff); a 64-bit guest, PAT and EFER loaded at entry (bits 9, 14, 15 of
+-- 0xd3ff); and the secondary controls that Rv may turn on, 0x0410108a: EPT, RDTSCP,
+-- unrestricted guest, INVPCID, XSAVES, user wait and pause. Closed facts, by evaluation.
+pub closed_pin : Within (Bits.toNat ((pin_value # 64) ^^^ usual_of Vmcs.pinControls))
+    (Bits.toNat (named_of Vmcs.pinControls))
+unfolding X86.Proofs.Unfold.all
+closed_pin = refl
+
+pub closed_primary : Within (Bits.toNat ((primary_value # 64) ^^^ usual_of Vmcs.primaryControls))
+    (Bits.toNat (named_of Vmcs.primaryControls))
+unfolding X86.Proofs.Unfold.all
+closed_primary = refl
+
+pub closed_exit : Within (Bits.toNat ((exit_value # 64) ^^^ usual_of Vmcs.exitControls))
+    (Bits.toNat (named_of Vmcs.exitControls))
+unfolding X86.Proofs.Unfold.all
+closed_exit = refl
+
+pub closed_entry : Within (Bits.toNat ((entry_value # 64) ^^^ usual_of Vmcs.entryControls))
+    (Bits.toNat (named_of Vmcs.entryControls))
+unfolding X86.Proofs.Unfold.all
+closed_entry = refl
+
+pub usual_secondary : Bits.toNat (usual_of Vmcs.secondaryControls) ≡ 0
+unfolding X86.Proofs.Unfold.all
+usual_secondary = refl
+
+pub closed_secondary : Within (secondary_needed + secondary_liked)
+    (Bits.toNat (named_of Vmcs.secondaryControls))
+unfolding X86.Proofs.Unfold.all
+closed_secondary = refl
+
+-- The tertiary controls, the VM functions and the secondary exit controls do not count: bit 17
+-- of the primary controls, bit 13 of the secondary controls (outside 0x0410108a) and bit 31 of
+-- the exit controls are clear.
+pub tertiary_off : (v : Vmcs) → read v primary_controls ≡ primary_value
+    → Vmcs-counts v Vmcs.tertiaryControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.tertiary VmxControl.secondary
+    VmxControl.functions VmxControl.secondaryExit RvModel.Bridge.model_fields Vmcs.functionControls
+    Vmcs.tertiaryControls Vmcs.secondaryExitControls test_bit
+tertiary_off v h = grind_qf (field_bit v primary_controls primary_value 17 h)
+
+pub functions_off : (v : Vmcs) (secondary : ℕ) → read v secondary_controls ≡ secondary
+    → Within secondary (secondary_needed + secondary_liked)
+    → Vmcs-counts v Vmcs.functionControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.tertiary VmxControl.secondary
+    VmxControl.functions VmxControl.secondaryExit RvModel.Bridge.model_fields Vmcs.functionControls
+    Vmcs.tertiaryControls Vmcs.secondaryExitControls test_bit
+functions_off v secondary hs w =
+    let lt : secondary < 2 ^ 64 = grind_qf (toNat_lt (Vmcs.get v secondary_controls), hs) in
+    let b13 : test_bit secondary 13 ≡ false =
+      test_bit_of_within secondary (secondary_needed + secondary_liked) 13 lt omega w refl in
+    grind_qf (field_bit v secondary_controls secondary 13 hs, b13)
+
+pub secondary_exit_off : (v : Vmcs) → read v exit_controls ≡ exit_value
+    → Vmcs-counts v Vmcs.secondaryExitControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.tertiary VmxControl.secondary
+    VmxControl.functions VmxControl.secondaryExit RvModel.Bridge.model_fields Vmcs.functionControls
+    Vmcs.tertiaryControls Vmcs.secondaryExitControls test_bit
+secondary_exit_off v h = grind_qf (field_bit v exit_controls exit_value 31 h)
+
+-- THEOREM. At the first entry ratvisor uses only controls that the model has modelled, on every
+-- processor of the model, so the entry is not stuck at `CheckGuest.antt:342` (nor at the same
+-- test of the controls, `Entry.antt:304`).
+pub guest_uses_only :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Reflects v m → Vmcs-usesOnly v cpu VmxControl.modelled ≡ true
+unfolding Vmcs-usesOnly VmxSupport.controls VmxSupport.Default1Field-all RvModel.Bridge.model_fields
+guest_uses_only m c l f v cpu L rf =
+    let h = launch_holds m c l f L rf in
+    let cap = cpu.vmx.capability in
+    let trueMsrs = VmxSupport.hasTrueMsrs cpu.vmx in
+    let ab_pin = VmxSupport.AllowedBits-ofHalves (cap (if trueMsrs then 0x48D else 0x481)) in
+    let ab_pri = VmxSupport.AllowedBits-ofHalves (cap (if trueMsrs then 0x48E else 0x482)) in
+    let ab_exit = VmxSupport.AllowedBits-ofHalves (cap (if trueMsrs then 0x48F else 0x483)) in
+    let ab_entry = VmxSupport.AllowedBits-ofHalves (cap (if trueMsrs then 0x490 else 0x484)) in
+    let ab_sec = VmxSupport.AllowedBits-ofHalves (cap VmxSupport.VmxMsr-secondary) in
+    let e_pin : Vmcs.get v Vmcs.pinControls ≡ pin_value # 64 = holds_get h refl in
+    let e_pri : Vmcs.get v Vmcs.primaryControls ≡ primary_value # 64 = holds_get h refl in
+    let e_exit : Vmcs.get v Vmcs.exitControls ≡ exit_value # 64 = holds_get h refl in
+    let e_entry : Vmcs.get v Vmcs.entryControls ≡ entry_value # 64 = holds_get h refl in
+    let hs : Bits.toNat (Vmcs.get v Vmcs.secondaryControls) ≡ c.secondary = holds_at h refl in
+    let lt : c.secondary < 2 ^ 64 = grind_qf (toNat_lt (Vmcs.get v Vmcs.secondaryControls), hs) in
+    let k_sec :
+        Bits.toNat (Vmcs.get v Vmcs.secondaryControls ^^^ usual_of Vmcs.secondaryControls)
+          ≡ c.secondary =
+      toNat_xor (Vmcs.get v Vmcs.secondaryControls) (usual_of Vmcs.secondaryControls)
+      ∙ rw (hs, usual_secondary) (bit_xor-zero c.secondary) in
+    let w_sec : Within c.secondary (Bits.toNat (named_of Vmcs.secondaryControls)) =
+      within_within c.secondary (secondary_needed + secondary_liked)
+        (Bits.toNat (named_of Vmcs.secondaryControls)) lt omega L.4.2.3 closed_secondary in
+    let ok_pin =
+      entry_ok v Vmcs.pinControls (usual_of Vmcs.pinControls) (named_of Vmcs.pinControls)
+        ab_pin.allowed ab_pin.required (Vmcs-counts v Vmcs.pinControls)
+        (Bits.toNat ((pin_value # 64) ^^^ usual_of Vmcs.pinControls))
+        (Bits.toNat (named_of Vmcs.pinControls))
+        (ap (λ z. Bits.toNat (z ^^^ usual_of Vmcs.pinControls)) e_pin) refl closed_pin in
+    let ok_pri =
+      entry_ok v Vmcs.primaryControls (usual_of Vmcs.primaryControls)
+        (named_of Vmcs.primaryControls) ab_pri.allowed ab_pri.required
+        (Vmcs-counts v Vmcs.primaryControls)
+        (Bits.toNat ((primary_value # 64) ^^^ usual_of Vmcs.primaryControls))
+        (Bits.toNat (named_of Vmcs.primaryControls))
+        (ap (λ z. Bits.toNat (z ^^^ usual_of Vmcs.primaryControls)) e_pri) refl closed_primary in
+    let ok_exit =
+      entry_ok v Vmcs.exitControls (usual_of Vmcs.exitControls) (named_of Vmcs.exitControls)
+        ab_exit.allowed ab_exit.required (Vmcs-counts v Vmcs.exitControls)
+        (Bits.toNat ((exit_value # 64) ^^^ usual_of Vmcs.exitControls))
+        (Bits.toNat (named_of Vmcs.exitControls))
+        (ap (λ z. Bits.toNat (z ^^^ usual_of Vmcs.exitControls)) e_exit) refl closed_exit in
+    let ok_entry =
+      entry_ok v Vmcs.entryControls (usual_of Vmcs.entryControls) (named_of Vmcs.entryControls)
+        ab_entry.allowed ab_entry.required (Vmcs-counts v Vmcs.entryControls)
+        (Bits.toNat ((entry_value # 64) ^^^ usual_of Vmcs.entryControls))
+        (Bits.toNat (named_of Vmcs.entryControls))
+        (ap (λ z. Bits.toNat (z ^^^ usual_of Vmcs.entryControls)) e_entry) refl closed_entry in
+    let ok_sec =
+      entry_ok v Vmcs.secondaryControls (usual_of Vmcs.secondaryControls)
+        (named_of Vmcs.secondaryControls) ab_sec.allowed ab_sec.required
+        (Vmcs-counts v Vmcs.secondaryControls) c.secondary
+        (Bits.toNat (named_of Vmcs.secondaryControls)) k_sec refl w_sec in
+    grind_qf (ok_pin, ok_pri, ok_exit, ok_entry, ok_sec,
+      functions_off v c.secondary (holds_at h refl) L.4.2.3, tertiary_off v (holds_at h refl),
+      secondary_exit_off v (holds_at h refl))
+
+-- At the concrete sample of `Bridge.sample_all`, as in section 9.
+pub sample_uses_only : Vmcs-usesOnly sample_vmcs sample_cpu VmxControl.modelled ≡ true
+sample_uses_only =
+    guest_uses_only (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_vmcs sample_cpu sample_all.0 sample_all.1

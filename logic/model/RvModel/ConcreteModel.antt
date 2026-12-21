@@ -1,0 +1,181 @@
+-- The model's side of the concrete machine of `ConcreteData`: a processor of the x86 model whose
+-- CPUID and VMX capability MSRs are the ones observed on the test machine, and the VMCS that the
+-- model holds once ratvisor has written the fields of `launch_fields c0 l0 f0`.
+--
+-- Nothing here is chosen to make a check pass: the processor's CPUID table and its capability
+-- MSRs 480H-491H are the very tables of `ConcreteData` (`cpuid0`, `msr0`), and the VMCS is the
+-- very list of `Rv.Fields.launch_fields`, plus the host's stack and instruction pointers that the
+-- assembly layer writes at each entry.
+from Prim.Native.Nat use ℕ
+from RvModel.ConcreteData use c0, cpuid0, cpuid_table, cpuid_value, f0, held_in, l0, msr0,
+    msr_table, value_of
+from Rv.Fields use host_rip, host_rsp, launch_fields
+use X86.Base.Bits
+use X86.Base.Bits.{Bits}
+use X86.Chip.VmxValid.{CpuModel-listedFields, CpuModel-vmxCoherent}
+use X86.Config.Config.{CpuModel}
+use X86.Config.Config.Vendor.{intel}
+use X86.Config.Feature.{CpuidResult, CpuidResult-get, Feature}
+use X86.Config.Vmx.{Vmcs, VmxSupport}
+use X86.Init.{
+  Bool, List, Nat, Option, [], addNat, divNat, eqBits, eqNat, false, mulNat, refl, subNat, true,
+  if◌then◌else◌, ◌!=◌, ◌#◌, ◌&&&◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌,
+}
+use X86.Msr.Masks.{bitsBelow}
+use X86.Msr.VmxSupport
+use X86.State.Vmcs
+use X86.Std.List
+use X86.Std.Option
+
+-- ## A layout for the VMCS in memory
+--
+-- Intel does not document how a VMCS is laid out in its region, so the model takes the layout as
+-- a parameter of the processor. This one gives each field a word of 64 bits, in a fixed order; it
+-- is the layout of the Lean runner (`x86-run/X86Run/Boot/Vmcs.lean`), as research/x86-machine
+-- ported it to AnTT. It matters only to VMPTRLD and VMCLEAR, which no theorem here runs.
+
+unfoldable pub pack : (kept : Nat → Bits 64) (v : Vmcs) → List Nat → Nat
+pack kept v [] = 0
+pack kept v (f ∷ fs) = Bits.toNat (Vmcs.get v f &&& kept f) + 2 ^ 64 * pack kept v fs
+
+unfoldable pub unpack : (kept : Nat → Bits 64) → List Nat → Nat → List (Nat × Bits 64)
+unpack kept [] x = []
+unpack kept (f ∷ fs) x = (f, Bits.ofNat 64 x &&& kept f) ∷ unpack kept fs (x / 2 ^ 64)
+
+-- A field of the list keeps all the bits of its width; any other field does not exist.
+unfoldable pub stored : (fs : List Nat) (f : Nat) → Bits 64
+stored fs f = if List.contains fs f then bitsBelow (Vmcs.width f) else 0 # 64
+
+unfoldable pub layout : (capability : Nat → Bits 64) (fs : List Nat) → VmxSupport
+layout capability fs = record {
+  capability = capability;
+  kept = stored fs;
+  undocumented = λ _. false;
+  write = λ v _. Bits.ofNat 32704 (pack (stored fs) v fs);
+  read = λ image.
+      let held = unpack (stored fs) fs (Bits.toNat image) in
+      record {
+        fields = held;
+        launched =
+            image
+            != Bits.ofNat 32704 (pack (stored fs) (record { fields = held; launched = false }) fs);
+      };
+}
+
+-- ## The processor of the test machine
+
+-- CPUID as observed, leaf by leaf; a leaf or subleaf that was not read gives zeros, as an absent
+-- leaf does in the model.
+unfoldable pub cpuidResult0 : (leaf subleaf : Nat) → CpuidResult
+cpuidResult0 leaf subleaf = record {
+  eax = Bits.ofNat 32 (cpuid0 leaf subleaf 0);
+  ebx = Bits.ofNat 32 (cpuid0 leaf subleaf 1);
+  ecx = Bits.ofNat 32 (cpuid0 leaf subleaf 2);
+  edx = Bits.ofNat 32 (cpuid0 leaf subleaf 3);
+}
+
+-- The features that work are those that CPUID reports.
+unfoldable pub features0 : Feature → Bool
+features0 f = Bits.bit (CpuidResult-get (cpuidResult0 f.leaf f.subleaf) f.reg) f.bit
+
+-- The VMX capability MSRs: the observed values of 480H to 491H. The two that were not read, 492H
+-- (tertiary controls) and 493H (secondary exit controls), read 0; neither exists on this
+-- processor, since IA32_VMX_PROCBASED_CTLS (482H) does not allow bit 17 and IA32_VMX_EXIT_CTLS
+-- (483H) does not allow bit 31.
+unfoldable pub capability0 : (index : Nat) → Bits 64
+capability0 index = Bits.ofNat 64 (msr0 index)
+
+-- The processor before it is told which VMCS fields exist, to work those out: they depend only
+-- on the capabilities and the features.
+unfoldable pub bare0 : CpuModel
+bare0 = record {
+  vendor = intel;
+  cpuid = cpuidResult0;
+  result = λ _ w _. 0 # w;
+  -- IA32_PERF_CAPABILITIES (345H) does not exist: CPUID.1:ECX bit 15 (PDCM) is clear, and reading
+  -- it faults under nested KVM. Of the other MSRs nothing is assumed.
+  lacksMsr = λ index. Bits.toNat index == 0x345;
+  features = features0;
+  vmx = layout capability0 [];
+}
+
+-- The fields that the manual lists and that this processor has, by the model's own list.
+unfoldable pub fields0 : List Nat
+fields0 = List.map (λ x. x.0) (List.filter (λ x. x.1) (CpuModel-listedFields bare0))
+
+unfoldable pub support0 : VmxSupport
+support0 = layout capability0 fields0
+
+-- The processor of the test machine, as far as the model asks.
+unfoldable pub processor0 : CpuModel
+processor0 = record bare0 { vmx = support0 }
+
+-- What the platform holds of the MSRs that ratvisor read: the observed values.
+unfoldable pub platformMsr0 : (index : Nat) → Option (Bits 64)
+platformMsr0 index = Option.map (Bits.ofNat 64) (held_in msr_table index)
+
+-- ## The VMCS
+
+-- The host's stack and instruction pointers, which the assembly layer writes at each entry
+-- (`hw_vmenter` in boot/hv.S): its own stack, in the block of the processor with index 0
+-- (10200000H to 10220000H), and the address of its code at `vmexit_return`. Both are as they
+-- were on the test machine, in one build (`tools/observe.sh` reads the first from the block's
+-- data page; the second is in that build's symbol table).
+unfoldable pub assembly_fields : List (ℕ × ℕ)
+assembly_fields = [ (host_rsp, 0x1021fc60), (host_rip, 0x10000a52) ]
+
+-- The VMCS that a list of VMWRITEs leaves in the model, starting from one with no field written.
+unfoldable pub vmcsOf : List (ℕ × ℕ) → Vmcs
+vmcsOf fs =
+    Vmcs.setAll (record { fields = []; launched = false })
+      (List.map (λ p. (p.0, Bits.ofNat 64 p.1)) fs)
+
+-- What ratvisor writes before the first entry.
+unfoldable pub writes0 : List (ℕ × ℕ)
+writes0 = launch_fields c0 l0 f0 ++ assembly_fields
+
+-- The VMCS at the first VMLAUNCH.
+unfoldable pub vmcs0 : Vmcs
+vmcs0 = vmcsOf writes0
+
+-- ## Facts about the processor and the VMCS
+
+-- The processor has 155 VMCS fields.
+pub fields0_count : List.length fields0 ≡ 155
+unfolding fields0 bare0 capability0 msr0 msr_table value_of features0 cpuidResult0 cpuid0
+  cpuid_table cpuid_value layout stored X86.Proofs.Unfold.all
+fields0_count = refl
+
+-- Each field that ratvisor writes exists on this processor and keeps the whole value written:
+-- the model's VMWRITE (`VmxRoot-writeField`) stores `value &&& kept field`, which is the value.
+-- So `vmcs0` is what the model's VMWRITEs leave, field by field.
+pub writes0_kept :
+    List.all writes0
+      (λ p. VmxSupport.hasField support0 p.0
+        && (Bits.ofNat 64 p.1 &&& support0.kept p.0 == Bits.ofNat 64 p.1))
+    ≡ true
+unfolding writes0 assembly_fields support0 fields0 bare0 capability0 msr0 msr_table value_of
+  features0 cpuidResult0 cpuid0 cpuid_table cpuid_value layout stored c0 l0 f0 native.Bits.test_bit
+  X86.Proofs.Unfold.all
+writes0_kept = refl
+
+-- ## What the processor is
+
+-- `unfolding RvModel.ConcreteModel.all` evaluates the concrete machine and the model together.
+unfoldable pub all : Unit {0}
+unfolding vmcs0 vmcsOf writes0 assembly_fields processor0 bare0 support0 fields0 capability0
+  features0 cpuidResult0 platformMsr0 layout stored pack unpack RvModel.ConcreteData.c0
+  RvModel.ConcreteData.l0 RvModel.ConcreteData.f0 RvModel.ConcreteData.msr0
+  RvModel.ConcreteData.msr_table RvModel.ConcreteData.cpuid0 RvModel.ConcreteData.cpuid_table
+  RvModel.ConcreteData.value_of RvModel.ConcreteData.held_in RvModel.ConcreteData.cpuid_value
+  native.Bits.test_bit X86.Proofs.Unfold.all
+all = tt
+
+-- The processor is coherent in the sense of the model (`Chip/VmxValid.antt`): its capability
+-- MSRs agree with each other, with its CPUID features and with its fields. All 21 parts hold:
+-- among them, the controls that load CET state are allowed and CPUID reports CET; CR4 may hold
+-- only bits that the processor implements (F52FFFH, within what CPUID reports); an unrestricted
+-- guest is allowed and IA32_VMX_MISC bit 5 says that exits save the guest's long mode.
+pub processor0_coherent : CpuModel-vmxCoherent processor0 ≡ true
+unfolding all
+processor0_coherent = refl

@@ -1,0 +1,25 @@
+pub mod Allows
+
+from Prim.Native.Nat use bit_or, ℕ
+from Rv.Machine use Machine
+from native.Bits use test_bit
+from std.Bool use cond
+
+pub from Rattle.rv_hw.specs use config_of, launch_of, layout_of
+pub from Rv.Fields use Fit, control_fields, guest_fields, host_fields, launch_fields, write_all
+pub from Rv.Launch use Chosen, ChosenControlsFit, ControlRegistersFit, FirmwareFits, FixedControlsFit,
+    HostFits, LayoutFits, PlaceFits, Prepared, RegistersFit, SegmentsFit, Sized, VmxThere, Written,
+    memory_type_ok, pat_ok
+pub from Rv.Machine use MsrsOnly, VmcsOnly, msr_feature_control, off, ready, root
+pub from Rv.Tables use Regions
+
+-- What IA32_FEATURE_CONTROL holds once the hypervisor has looked at it. Where the processor has
+-- VMX (CPUID leaf 1, ECX bit 5) and the firmware has not locked the register (bit 0), it is the
+-- firmware's value with VMX allowed outside SMX (bit 2) and the lock; otherwise it is the
+-- firmware's value. So the hypervisor never locks the register with VMX off outside SMX.
+abbrev pub feature_control_after : Machine → ℕ
+feature_control_after m =
+    cond (test_bit (m.cpuid 1 0 2) 5)
+      (cond (test_bit (m.msr msr_feature_control) 0) (m.msr msr_feature_control)
+         (bit_or (m.msr msr_feature_control) 5))
+      (m.msr msr_feature_control)

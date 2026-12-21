@@ -1,0 +1,308 @@
+-- ratvisor's EPT in the model's memory, and where the walk of each guest-physical address ends.
+--
+-- `Rv.Tables` says what the machine's pages 3, 4 and 5 hold (`Machine.page p i` is entry `i` of
+-- page `p`, at `page_address l p + 8 * i`). `Holds` is the one bridge to the model: the model's
+-- memory holds those numbers there, as the 8 bytes that the walker reads. From `Tables`, `Holds`,
+-- `LayoutFits` and the width of physical addresses, each lemma below computes the walk of the
+-- model (`RvModel.EptWalk.walk`) for one range of addresses.
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Layout
+from Rv.Launch use LayoutFits
+from Rv.Machine use Machine
+from Rv.Tables use
+    Tables, end_megabytes, first_megabytes, gigabyte_entry, gigabytes, gigabytes_page,
+    megabyte_entry, megabytes_page, page_address, page_count, page_flags, root_entry, root_page,
+    table_flags
+from RvModel.EptEntries use leafEntry, plain, ramPage, tableEntry
+from RvModel.EptWalk use
+    entryAt, eptRoot, missed, reached, step_missed, step_page, step_pd_absent, step_pd_leaf,
+    step_pdpt_absent, step_pdpt_leaf, step_pdpt_table, step_pml4_absent, step_pml4_table, walk
+from X86.Base.Address use Contents, PAddr
+from X86.Config.Config use CpuModel, CpuModel-physBits
+from X86.Init use ◌#◌
+from X86.Machine.Guest.NestedWalk use NestedWalk
+from X86.Machine.PageEntry use PageLevel, PageLevel-shift
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4
+from X86.Machine.Walk use WalkResult
+from X86.Proofs.Basics use by_cases
+from X86.State.GuestSpace use EptControls
+from X86.State.Paging use Paging
+from native.Bits use two-pow-le-two-pow
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff,
+    ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use min-eq_left, min-eq_right, pow-add, sub-add_cancel
+from std.Bool use Bool
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- THE BRIDGE. The model's memory `mem` holds the machine's three EPT pages: entry `i` of page `p`,
+-- read as the walker reads it (eight bytes, the lowest first) from physical address
+-- `l.pages + 4096 * p + 8 * i`, is the number `m.page p i`. For the memory of a running machine
+-- of the model, `mem` is what the walker reads: the processor's view of memory
+-- (`Memory.view`), or `Memory.contents` where the walker may skip the store buffer.
+abbrev pub Holds : Contents → Machine → Layout → Type 0
+Holds mem m l =
+    (p i : ℕ) → root_page ≤ p → p < page_count → i < 512
+      → entryAt mem (page_address l p) i ≡ m.page p i # 64
+
+-- How many gigabytes the table of gigabytes maps: `gigabytes pb` of them, that is all the
+-- addresses below `2 ^ min 39 pb`.
+pub gigabytes_span : (pb : ℕ) → 30 ≤ pb → gigabytes pb * 2 ^ 30 ≡ 2 ^ min 39 pb
+gigabytes_span pb low =
+    by_cases (leb 39 pb)
+      (λ big. rw (big, min-eq_left ((leb-eq-true_iff 39 pb).0 big)) refl)
+      λ less.
+        let narrow : pb ≤ 39 = omega ((leb-eq-false_iff 39 pb).0 less) in
+        rw (less, min-eq_right narrow, ← pow-add 2 (pb - 30) 30, sub-add_cancel low) refl
+
+pub gigabytes_below : (pb : ℕ) → 30 ≤ pb → gigabytes pb * 2 ^ 30 ≤ 2 ^ pb
+gigabytes_below pb low =
+    by_cases (leb 39 pb)
+      (λ big.
+        let bound : 2 ^ 39 ≤ 2 ^ pb = two-pow-le-two-pow 39 pb ((leb-eq-true_iff 39 pb).0 big) in
+        rw big (omega bound))
+      λ less. rw (less, ← pow-add 2 (pb - 30) 30, sub-add_cancel low) (omega)
+
+pub gigabytes_least : (pb : ℕ) → 32 ≤ pb → 4 ≤ gigabytes pb
+gigabytes_least pb low =
+    by_cases (leb 39 pb)
+      (λ big. rw big (omega))
+      λ less.
+        let bound : 2 ^ 2 ≤ 2 ^ (pb - 30) = two-pow-le-two-pow 2 (pb - 30) (omega) in
+        rw less (omega bound)
+
+pub gigabytes_most : (pb : ℕ) → gigabytes pb ≤ 512
+gigabytes_most pb =
+    by_cases (leb 39 pb)
+      (λ big. rw big (omega))
+      λ less.
+        let narrow : pb - 30 ≤ 8 = omega ((leb-eq-false_iff 39 pb).0 less) in
+        let bound : 2 ^ (pb - 30) ≤ 2 ^ 8 = two-pow-le-two-pow (pb - 30) 8 narrow in
+        rw less (omega bound)
+
+-- ratvisor's entries, case by case, as numbers.
+
+pub root_entry_zero : (l : Layout) → root_entry l 0 ≡ page_address l gigabytes_page + table_flags
+root_entry_zero l = refl
+
+pub root_entry_other : (l : Layout) (i : ℕ) → i ≢ 0 → root_entry l i ≡ 0
+root_entry_other l i other = rw ((eqb-eq-false_iff i 0).1 other)
+
+pub gigabyte_entry_split : (l : Layout) (pb : ℕ)
+    → gigabyte_entry l pb (l.base / 2 ^ 30) ≡ page_address l megabytes_page + table_flags
+gigabyte_entry_split l pb = rw ((eqb-eq-true_iff (l.base / 2 ^ 30) (l.base / 2 ^ 30)).1 refl)
+
+pub gigabyte_entry_leaf : (l : Layout) (pb i : ℕ) → i ≢ l.base / 2 ^ 30 → i < gigabytes pb
+    → gigabyte_entry l pb i ≡ i * 2 ^ 30 + page_flags
+gigabyte_entry_leaf l pb i other below =
+    rw ((eqb-eq-false_iff i (l.base / 2 ^ 30)).1 other, (ltb-eq-true_iff i (gigabytes pb)).1 below)
+
+pub gigabyte_entry_absent : (l : Layout) (pb i : ℕ) → i ≢ l.base / 2 ^ 30 → gigabytes pb ≤ i
+    → gigabyte_entry l pb i ≡ 0
+gigabyte_entry_absent l pb i other above =
+    rw ((eqb-eq-false_iff i (l.base / 2 ^ 30)).1 other, (ltb-eq-false_iff i (gigabytes pb)).1 above)
+
+pub megabyte_entry_leaf : (l : Layout) (j : ℕ) → (j < first_megabytes l) ⊎ (end_megabytes l ≤ j)
+    → megabyte_entry l j ≡ l.base / 2 ^ 30 * 2 ^ 30 + j * 2 ^ 21 + page_flags
+megabyte_entry_leaf l j out = elim out [
+  | inl before ↦ rw ((ltb-eq-true_iff j (first_megabytes l)).1 before)
+  | inr after ↦
+      rw ((ltb-eq-false_iff j (first_megabytes l)).1 (omega after),
+          (leb-eq-true_iff (end_megabytes l) j).1 after)
+]
+
+pub megabyte_entry_hole : (l : Layout) (j : ℕ) → first_megabytes l ≤ j → j < end_megabytes l
+    → megabyte_entry l j ≡ 0
+megabyte_entry_hole l j from below =
+    rw ((ltb-eq-false_iff j (first_megabytes l)).1 from,
+        (leb-eq-false_iff (end_megabytes l) j).1 below)
+
+-- The walk that ends in a page of `2 ^ PageLevel-shift level` bytes which maps `a` to itself.
+unfoldable pub leafWalk :
+    (root : PAddr) (c : EptControls) (r : Paging) (level : PageLevel) (a : PAddr) → NestedWalk
+leafWalk root c r level a =
+    reached root c r level (a / 2 ^ PageLevel-shift level)
+      (leafEntry (a / 2 ^ PageLevel-shift level * 2 ^ PageLevel-shift level))
+      (WalkResult.page (ramPage (a / 2 ^ PageLevel-shift level * 2 ^ PageLevel-shift level)))
+
+-- For a machine `m` whose pages hold ratvisor's tables (`Tables`, `LayoutFits`), a model memory
+-- that holds those pages (`Holds`), and a processor whose physical addresses are at least as wide
+-- as ratvisor took them to be (`c.physical_bits`, at least 32 as `Chosen` checks).
+module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (mem : Contents)
+    (executeOnly pagingWrite : Bool) (tables : Tables m l c) (fits : LayoutFits l)
+    (holds : Holds mem m l) (wide : 32 ≤ c.physical_bits)
+    (width : c.physical_bits ≤ CpuModel-physBits cpu) where
+  -- What the walker reads from each table, as the model's memory holds it.
+
+  pub root_read_zero : entryAt mem (page_address l root_page) 0 ≡ tableEntry (page_address l gigabytes_page)
+  unfolding tableEntry
+  root_read_zero = holds root_page 0 omega omega omega ∙ ap (λ v. v # 64) (tables.1 0 omega)
+
+  pub root_read_other : (i : ℕ) → i < 512 → i ≢ 0 → entryAt mem (page_address l root_page) i ≡ 0 # 64
+  root_read_other i below other =
+      holds root_page i omega omega below
+      ∙ ap (λ v. v # 64) (tables.1 i below ∙ root_entry_other l i other)
+
+  pub gig_read_split : entryAt mem (page_address l gigabytes_page) (l.base / 2 ^ 30) ≡ tableEntry (page_address l megabytes_page)
+  unfolding tableEntry
+  gig_read_split =
+      let s : l.base / 2 ^ 30 < 512 = omega (fits.2, fits.3) in
+      holds gigabytes_page (l.base / 2 ^ 30) omega omega s
+      ∙ ap (λ v. v # 64)
+          (tables.2 (l.base / 2 ^ 30) s ∙ gigabyte_entry_split l c.physical_bits)
+
+  pub gig_read_leaf : (i : ℕ) → i < 512 → i ≢ l.base / 2 ^ 30 → i < gigabytes c.physical_bits
+      → entryAt mem (page_address l gigabytes_page) i ≡ leafEntry (i * 2 ^ 30)
+  unfolding leafEntry
+  gig_read_leaf i below other mapped =
+      holds gigabytes_page i omega omega below
+      ∙ ap (λ v. v # 64)
+          (tables.2 i below ∙ gigabyte_entry_leaf l c.physical_bits i other mapped)
+
+  pub gig_read_absent : (i : ℕ) → i < 512 → i ≢ l.base / 2 ^ 30 → gigabytes c.physical_bits ≤ i
+      → entryAt mem (page_address l gigabytes_page) i ≡ 0 # 64
+  gig_read_absent i below other above =
+      holds gigabytes_page i omega omega below
+      ∙ ap (λ v. v # 64)
+          (tables.2 i below ∙ gigabyte_entry_absent l c.physical_bits i other above)
+
+  pub meg_read_leaf : (j : ℕ) → j < 512 → (j < first_megabytes l) ⊎ (end_megabytes l ≤ j)
+      → entryAt mem (page_address l megabytes_page) j ≡ leafEntry (l.base / 2 ^ 30 * 2 ^ 30 + j * 2 ^ 21)
+  unfolding leafEntry
+  meg_read_leaf j below out =
+      holds megabytes_page j omega omega below
+      ∙ ap (λ v. v # 64) (tables.3 j below ∙ megabyte_entry_leaf l j out)
+
+  pub meg_read_hole : (j : ℕ) → first_megabytes l ≤ j → j < end_megabytes l
+      → entryAt mem (page_address l megabytes_page) j ≡ 0 # 64
+  meg_read_hole j from below =
+      let inside : j < 512 = omega (fits.4) in
+      holds megabytes_page j omega omega inside
+      ∙ ap (λ v. v # 64) (tables.3 j inside ∙ megabyte_entry_hole l j from below)
+
+  -- Where each table lies: in the hypervisor's pages, aligned, below 4 GiB.
+  pub gig_place : ((page_address l gigabytes_page) % 4096 ≡ 0) × ((page_address l gigabytes_page) < 2 ^ 52)
+      × ((page_address l gigabytes_page) + 4096 ≤ 2 ^ CpuModel-physBits cpu)
+  gig_place =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      (omega (fits.5), omega (fits.3, fits.7), omega (fits.3, fits.7, pow32))
+
+  pub meg_place : ((page_address l megabytes_page) % 4096 ≡ 0) × ((page_address l megabytes_page) < 2 ^ 52)
+      × ((page_address l megabytes_page) + 4096 ≤ 2 ^ CpuModel-physBits cpu)
+  meg_place =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      (omega (fits.5), omega (fits.3, fits.7), omega (fits.3, fits.7, pow32))
+
+  -- The walk of each guest-physical address, by where it lies.
+
+  -- A gigabyte that the table of gigabytes maps whole: a 1 GiB page that maps `a` to itself.
+  pub walk_gig : (a : PAddr) → a / 2 ^ 30 < gigabytes c.physical_bits
+      → a / 2 ^ 30 ≢ l.base / 2 ^ 30
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a
+  unfolding walk leafWalk PageLevel-shift
+  walk_gig a mapped other =
+      let most : gigabytes c.physical_bits ≤ 512 = gigabytes_most c.physical_bits in
+      let span : gigabytes c.physical_bits * 2 ^ 30 ≤ 2 ^ CpuModel-physBits cpu =
+        omega (gigabytes_below c.physical_bits omega,
+               two-pow-le-two-pow c.physical_bits (CpuModel-physBits cpu) width) in
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ a / 2 ^ 30 = omega in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ leafEntry (a / 2 ^ 30 * 2 ^ 30) =
+        rw second (gig_read_leaf (a / 2 ^ 30) omega other mapped) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_leaf cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) (a / 2 ^ 30 * 2 ^ 30) omega omega omega middle,
+          step_page cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30)
+            (leafEntry (a / 2 ^ 30 * 2 ^ 30)) (a / 2 ^ 30 * 2 ^ 30))
+        (step_page cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30)
+          (leafEntry (a / 2 ^ 30 * 2 ^ 30)) (a / 2 ^ 30 * 2 ^ 30))
+
+  -- The hypervisor's gigabyte, outside the hypervisor: a 2 MiB page that maps `a` to itself.
+  pub walk_small : (a : PAddr) → a / 2 ^ 30 ≡ l.base / 2 ^ 30
+      → (a < l.base) ⊎ (l.base + l.size ≤ a)
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pd a
+  unfolding walk leafWalk PageLevel-shift
+  walk_small a here outside =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega (fits.2, fits.3) in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ l.base / 2 ^ 30 = omega (fits.2, fits.3) in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ tableEntry (page_address l megabytes_page) =
+        rw second gig_read_split in
+      let out : (a / 2 ^ 21 % 2 ^ 9 < first_megabytes l)
+          ⊎ (end_megabytes l ≤ a / 2 ^ 21 % 2 ^ 9) = elim outside [
+        | inl before ↦ inl (omega (fits.0, fits.1, fits.4))
+        | inr after ↦ inr (omega (fits.0, fits.1, fits.4))
+      ] in
+      let base : l.base / 2 ^ 30 * 2 ^ 30 + a / 2 ^ 21 % 2 ^ 9 * 2 ^ 21 ≡ a / 2 ^ 21 * 2 ^ 21 =
+        omega in
+      let low : entryAt mem (page_address l megabytes_page) (a / 2 ^ 21 % 2 ^ 9) ≡ leafEntry (a / 2 ^ 21 * 2 ^ 21) =
+        rw (← base) (meg_read_leaf (a / 2 ^ 21 % 2 ^ 9) omega out) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) (page_address l megabytes_page) meg_place.0 meg_place.1 meg_place.2 middle,
+          step_pd_leaf cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 30)
+            (tableEntry (page_address l megabytes_page)) (page_address l megabytes_page) (a / 2 ^ 21 * 2 ^ 21) omega omega
+            (omega (fits.2, fits.3)) low)
+        (step_page cpu r mem a (page_address l root_page) executeOnly pagingWrite pd (a / 2 ^ 21)
+          (leafEntry (a / 2 ^ 21 * 2 ^ 21)) (a / 2 ^ 21 * 2 ^ 21))
+
+  -- The hypervisor's own memory: the entry of its 2 MiB page is 0, so the walk fails there as
+  -- not present.
+  pub walk_hole : (a : PAddr) → l.base ≤ a → a < l.base + l.size
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pd (a / 2 ^ 21)
+  unfolding walk
+  walk_hole a from below =
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega (fits.3) in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ l.base / 2 ^ 30 = omega (fits.0, fits.1, fits.3, fits.4) in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ tableEntry (page_address l megabytes_page) =
+        rw second gig_read_split in
+      let low : entryAt mem (page_address l megabytes_page) (a / 2 ^ 21 % 2 ^ 9) ≡ 0 # 64 =
+        meg_read_hole (a / 2 ^ 21 % 2 ^ 9) (omega (fits.0, fits.1, fits.4))
+          (omega (fits.0, fits.1, fits.4)) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) (page_address l megabytes_page) meg_place.0 meg_place.1 meg_place.2 middle,
+          step_pd_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 30)
+            (tableEntry (page_address l megabytes_page)) (page_address l megabytes_page) low)
+        (step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pd (a / 2 ^ 21))
+
+  -- Past the gigabytes that the table maps, within the first 512 GiB: the entry is 0.
+  pub walk_beyond : (a : PAddr) → a < 2 ^ 39 → gigabytes c.physical_bits ≤ a / 2 ^ 30
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt (a / 2 ^ 30)
+  unfolding walk
+  walk_beyond a low beyond =
+      let least : 4 ≤ gigabytes c.physical_bits = gigabytes_least c.physical_bits wide in
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ a / 2 ^ 30 = omega in
+      let other : a / 2 ^ 30 ≢ l.base / 2 ^ 30 = omega (fits.2, fits.3) in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ 0 # 64 =
+        rw second (gig_read_absent (a / 2 ^ 30) omega other beyond) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) middle,
+          step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30))
+        (step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30))
+
+  -- From 512 GiB up to the 2 ^ 48 that a walk of four levels covers: the root's entry is 0.
+  pub walk_above : (a : PAddr) → 2 ^ 39 ≤ a → a < 2 ^ 48
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pml4 (a / 2 ^ 39)
+  unfolding walk
+  walk_above a high bound =
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ 0 # 64 =
+        root_read_other (a / 2 ^ 39 % 2 ^ 9) omega omega in
+      rw (step_pml4_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite top,
+          step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pml4 (a / 2 ^ 39),
+          step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pml4 (a / 2 ^ 39))
+        (step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pml4 (a / 2 ^ 39))

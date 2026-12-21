@@ -1,0 +1,1035 @@
+-- The checks of a later VM entry (VMRESUME) that the VMCS's controls and host state decide, from
+-- the hypotheses that Rv and the bridge supply: the control rules, the rules of the MSR lists, the
+-- rules of the event to inject, the host rules, the size agreement (`resume_checks`), and the
+-- check that the host's state can be loaded at the next exit (`resume_exit_load`). The checks of
+-- the guest's state at a later entry are not covered here.
+--
+-- Rv says what holds at each later entry: `Resumable m c l f` of the machine `m` at that time. An
+-- exit leaves the machine's MSRs and CPUID free, but for bit 34 of IA32_MISC_ENABLE
+-- (`Machine.Exited`), and the guest writes most MSRs without an exit (`Rv.Tables.bitmap_entry`). So `Chosen` and `Describes`,
+-- which read the MSRs and CPUID leaves that describe the processor, are taken of the LAUNCH
+-- machine `m0` (`Launchable m0 c l f` gives `Chosen m0 c`), and only `Resumable` and `Reflects`
+-- of the later machine `m`. That is honest because the processor that `Describes` speaks of does
+-- not change between entries: the VMX capability MSRs are read-only, CPUID leaf 0x80000008 is
+-- fixed, the model's `CpuModel` is one constant, and the host's IA32_EFER is loaded from the
+-- host field (the launch value, `c.efer`) at each exit. The one MSR that a check reads and that
+-- a guest could change is IA32_MISC_ENABLE. Its writes come to the host, so `Resumable` says
+-- that it still has no-execute on, and section 7 shows that this answers that check on every
+-- processor.
+--
+-- RvModel.Resume proves the first of these checks too, but it assumes `Chosen m c` and
+-- `Describes cpu m` of the LATER machine, which Rv does not give. Everything here is rebuilt from the public parts of Bridge, BridgeBits,
+-- EntryControls, EntryHost, EptPointer and EptLaunch; the helpers on injected events (section 3)
+-- are copies of private ones in RvModel.Resume.
+--
+-- 1. The entry controls from `Resumable`, and the launch machine.
+-- 2. The control rules and the MSR-list rules.   3. The event injection rules.
+-- 4. The host rules, the size agreement, and every check together (`resume_checks`).
+-- 5. The EPT at a later entry.   6. Samples: every hypothesis met at once.
+-- 7. The check that the host state can be loaded at the next exit (`serveWith`, `PlatformHolds`).
+-- 8. A memory that holds the machine's pages, for the EPT's sample.
+from Prim use absurd, tt, ⊥
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌%◌, ◌/◌, ◌*◌, suc, zero
+from Rv.Data use Config, Launch, Layout
+from Rv.Exits use Resumable, event_ok
+from Rv.Fields use entry_controls, entry_value, entry_value_32, pin_controls, pin_value,
+    primary_controls, primary_value, secondary_controls, secondary_needed, secondary_liked,
+    exit_controls, exit_value, ept_pointer
+from Rv.Launch use Admits, Chosen, FixedControlsFit, Launchable
+from Rv.Machine use Machine, Within, msr_true_entry
+from Rv.Tables use Tables, page_address, root_page
+from RvModel.Bridge use Describes, Reflects, read, resume_holds, stable_holds_at, settings_of,
+    model_fields
+from RvModel.BridgeBits use eq_lit, beq_zero, test_bit_of_within
+from RvModel.EntryControls use ControlState, has_plain, has_secondary, has_tertiary, has_function,
+    test_bit_needed, holds_lt_read, cr3_targets, pages_aligned, eptp_accepted
+from native.Bits use test_bit, test_bit-bit_and, zero-test_bit, test_bit-mod-two-pow, bit_or-add-bit_and,
+    bit_and-two-pow
+from native.Bool use ltb
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌, cond
+from std.Path use fun_ext, ◌≡◌, refl, ap, sym, ◌∙◌
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Config.Config use CpuModel
+from X86.Config.Vmx use Vmcs
+from X86.Init use eqBits, eqNat, ◌#◌, ◌==◌
+from X86.Msr.VmxSupport use CpuModel-acceptsEptPointer
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-has
+from X86.Virt.Vmx.Check use EntryRules-hold, EntryRules-results
+from X86.Virt.Vmx.CheckControls use Vmcs-controlRules, Vmcs-needed, Vmcs-msrListRules, Vmcs-msrLists,
+    Vmcs-settingsAllowed
+from Rv.Fields use entry_error_code, guest_cr0
+from Rv.Machine use entry_event
+from RvModel.Bridge use field_bit
+from RvModel.BridgeBits use toNat_xor, toNat_shl, field_eq, toNat_slice, subset_of_within,
+    toNat_lit_small, fits_of_lt, bit_eq
+from native.Bits use bit_xor-mod-two-pow, bit_xor-zero
+from native.Bool use eqb-eq-true_iff, eqb
+from X86.Delivery.EventKind use EventKind
+use X86.Delivery.EventKind
+from X86.Init use ◌^^^◌, ◌<<<◌
+from X86.State.Control use Cr0-ofBits
+from X86.Virt.Common use EventWord, EventWord-valid, EventWord-vector, EventWord-hasErrorCode,
+    EventWord-nestedException, EventWord-kind, EventWord-isOneOf
+from X86.Virt.Vmx.Check use Vmcs-fits
+from X86.Virt.Vmx.CheckControls use Vmcs-injectionRules
+from X86.Virt.Vmx.Format use Vmcs-injected, Vmcs-injects, Vmcs-injectsMonitorTrap, Vmcs-cr0
+use X86.Std.BitVec
+from Rv.Fields use host_rip
+from RvModel.Bridge use entering, resumable_entering
+from RvModel.EntryHost use HostFields, host_rules_of, sizes_agree, LmaReflects
+from X86.State.Regs use Regs
+from X86.State.Control use Efer-known
+from X86.Virt.Vmx.CheckHost use Vmcs-hostRules, Vmcs-sizesAgree
+from Prim.Native.Nat use min
+from Rv.Machine use msr_ept
+from RvModel.Bridge use reflects_get
+from RvModel.EptEntries use plain
+from RvModel.EptLaunch use guestWalk, guest_space, guest_identity, guest_confined, guest_above,
+    guest_root
+from RvModel.EptPointer use VmcsHolds, kept_fields_ept
+from RvModel.EptTables use Holds
+from X86.Base.Address use Contents, PAddr
+from X86.Init use none, some
+use X86.Machine.Guest.NestedWalk
+from X86.Machine.Walk use Page, WalkResult
+use X86.Msr.VmxSupport
+from X86.Msr.VmxSupport use EptCapability-executeOnly
+from X86.State.GuestSpace use GuestUse, NestedPaging
+from X86.State.Paging use Paging
+from X86.State.Translation use GuestAccess, NestedFaultCause
+from X86.Virt.Vmx.Space use Vmcs-space
+from Rv.Machine use msr_misc_enable, stable, running, with_field
+from Rv.Fields use host_rsp, launch_fields
+from RvModel.Bridge use Agree, StableAgree, HoldsStable, get_set_same, get_set_other, holds_at,
+    kept_of_stable, reflects_set, view, sample_machine, sample_vmcs, sample_config, sample_layout,
+    sample_launch, sample_cpu, sample_msr, sample_holds, sample_launchable, sample_all
+from RvModel.BridgeBits use toNat_lit
+from RvModel.EntryHost use sample_rsp, sample_rip
+from std.List use List, [], ◌∷◌
+from RvModel.EntryHost use host_loads_nx, host_loads_plain
+from RvModel.FirstEntryHost use nx_check_served
+from RvModel.Serve use serveWith, PlatformHolds
+from X86.Init use Option
+from X86.Machine.Prog.Prog use ret
+use X86.Msr.MsrSwitch
+from X86.Sem.Sem use Sem, Env, onFault, pure, ◌>>=◌, ◌>>◌
+from X86.Sem.Fault use mayGpIf
+from X86.Virt.Vmx.Check use Vmcs-loadable
+from X86.Virt.Vmx.Swap use VmcsRegister-loadedAtExit
+use X86.Std.List
+use X86.Base.Table
+from X86.Base.Address use Contents-write, Loc-place
+from X86.Base.Bits use Byte
+from X86.Proofs.Bytes use Contents-read_congr, Contents-read_write_place, nodup
+from X86.Proofs.Basics use eq_of_beq, beq_false_of_ne
+from RvModel.EptWalk use entryAt
+from std.Bool use false≢true
+from std.Path use ap₂, subst
+
+-- ---- 1. The entry controls, and the launch machine
+--
+-- A case analysis on a Boolean that keeps the equation of each case.
+by_bool : {C : Type 0} (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- The entry controls that ratvisor writes: `entry_value` for a guest in IA-32e mode (bit 9 set),
+-- `entry_value_32` for a 32-bit guest.
+abbrev pub entry_with : Bool → ℕ
+entry_with lma = cond lma entry_value entry_value_32
+
+-- The last part of `Resumable` says that the entry controls with bit 9 set are `entry_value`. So
+-- they ARE `entry_with lma`, `lma` being their bit 9: an exit may change bit 9 (the processor
+-- saves there whether the guest was in IA-32e mode) and nothing else.
+pub entry_split : (x : ℕ) → bit_or x 0x200 ≡ entry_value → x ≡ entry_with (test_bit x 9)
+entry_split x h =
+    let s : bit_or x 0x200 + bit_and x 0x200 ≡ x + 0x200 = bit_or-add-bit_and x 0x200 in
+    let a : bit_and x 0x200 ≡ cond (test_bit x 9) 0x200 0 = bit_and-two-pow 9 x in
+    by_bool (test_bit x 9)
+      (λ on.
+        let a1 : bit_and x 0x200 ≡ 0x200 = a ∙ ap (λ b. cond b 0x200 0) on in
+        rw on (omega (s, h, a1)))
+      (λ off.
+        let a0 : bit_and x 0x200 ≡ 0 = a ∙ ap (λ b. cond b 0x200 0) off in
+        rw off (omega (s, h, a0)))
+
+-- IA32_VMX_TRUE_ENTRY_CTLS allows both values of the entry controls: `FixedControlsFit` says so
+-- of each (its new last part is the 32-bit value).
+pub entry_admitted : (m : Machine) (lma : Bool) → FixedControlsFit m
+    → Admits (m.msr msr_true_entry) (entry_with lma)
+entry_admitted m true fc = fc.3
+entry_admitted m false fc = fc.4
+
+-- What RvModel.Resume's `resume_control_rules` assumed for a 32-bit guest: bit 9 of the low
+-- (allowed-0) half of IA32_VMX_TRUE_ENTRY_CTLS is clear, so the processor lets an entry clear
+-- bit 9. It follows from `FixedControlsFit`, which `Chosen` gives of the launch machine.
+pub true_entry_bit9 : (m : Machine) → FixedControlsFit m → test_bit (m.msr msr_true_entry) 9 ≡ false
+true_entry_bit9 m fc =
+    let cap = m.msr msr_true_entry in
+    let t : test_bit (bit_and (cap % 2 ^ 32) (2 ^ 64 - 1 - entry_value_32)) 9
+        ≡ (test_bit (cap % 2 ^ 32) 9 && test_bit (2 ^ 64 - 1 - entry_value_32) 9) =
+      test_bit-bit_and (cap % 2 ^ 32) (2 ^ 64 - 1 - entry_value_32) 9 in
+    let z : test_bit (bit_and (cap % 2 ^ 32) (2 ^ 64 - 1 - entry_value_32)) 9 ≡ false =
+      ap (λ n. test_bit n 9) fc.4.0 ∙ zero-test_bit 9 in
+    let low : test_bit (cap % 2 ^ 32) 9 ≡ (ltb 9 32 && test_bit cap 9) = test_bit-mod-two-pow 32 cap 9 in
+    let mask9 : test_bit (2 ^ 64 - 1 - entry_value_32) 9 ≡ true = unfold test_bit in refl in
+    grind_qf (t, z, low, mask9)
+
+-- The later machine `m` with the MSRs and CPUID of the launch machine `m0`: the processor as it
+-- was described at the launch, with the state of the later entry.
+abbrev pub hybrid : Machine → Machine → Machine
+hybrid m0 m = record m { msr = m0.msr; cpuid = m0.cpuid }
+
+-- The hybrid is chosen exactly when the launch machine is (`Chosen` reads only MSRs and CPUID)...
+pub hybrid_chosen : (m0 m : Machine) (c : Config) → Chosen (hybrid m0 m) c ≡ Chosen m0 c
+hybrid_chosen m0 m c = refl
+
+-- ... it is resumable when `m` is, since the launch machine's IA32_MISC_ENABLE has no-execute on
+-- where the host needs it (`HostFits`, in `Chosen`) ...
+pub hybrid_resumable : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch)
+    → Chosen m0 c → Resumable m c l f → Resumable (hybrid m0 m) c l f
+hybrid_resumable m0 m c l f ch R = (R.0, R.1, R.2, R.3, R.4, R.5, R.6, ch.3.14)
+
+-- ... a VMCS reflects it exactly when it reflects `m` ...
+pub hybrid_reflects : (m0 m : Machine) (v : Vmcs) → Reflects v (hybrid m0 m) ≡ Reflects v m
+hybrid_reflects m0 m v = refl
+
+-- ... and it has the tables exactly when `m` has them. These three hold by `refl`, so a theorem
+-- that asks them of one machine applies to the hybrid at no cost (section 5 does so).
+pub hybrid_tables : (m0 m : Machine) (c : Config) (l : Layout) → Tables (hybrid m0 m) l c ≡ Tables m l c
+hybrid_tables m0 m c l = refl
+
+-- ---- 2. The control rules and the MSR-list rules
+--
+-- Bits 10 and 11 of the entry controls (entry to SMM, deactivate the dual-monitor treatment) are
+-- clear in both values.
+entry_bits : (lma : Bool)
+    → (test_bit (entry_with lma) 10 ≡ false) × (test_bit (entry_with lma) 11 ≡ false)
+unfolding test_bit
+entry_bits true = (refl, refl)
+entry_bits false = (refl, refl)
+
+-- RvModel.EntryControls.controls_state, which is stated for `entry_value` only, for any value of
+-- the entry controls whose bits 10 and 11 are clear.
+pub controls_state_entry : (w : Vmcs) (secondary entry : ℕ)
+    → read w pin_controls ≡ pin_value → read w primary_controls ≡ primary_value
+    → read w exit_controls ≡ exit_value → read w entry_controls ≡ entry
+    → test_bit entry 10 ≡ false → test_bit entry 11 ≡ false
+    → read w secondary_controls ≡ secondary
+    → Within secondary_needed secondary → Within secondary (secondary_needed + secondary_liked)
+    → ControlState w
+unfolding VmxControl.virtualNmis VmxControl.postedInterrupts VmxControl.tprShadow
+    VmxControl.nmiWindow VmxControl.ioBitmaps VmxControl.useMsrBitmaps VmxControl.saveTimer
+    VmxControl.host64 VmxControl.enterSmm VmxControl.endDualMonitor VmxControl.apicAccesses
+    VmxControl.ept VmxControl.x2apicMode VmxControl.enableVpid VmxControl.unrestricted
+    VmxControl.apicRegisters VmxControl.interruptDelivery VmxControl.shadowing VmxControl.pml
+    VmxControl.eptViolationVe VmxControl.pasidTranslation VmxControl.subPageWrites
+    VmxControl.tracePhysical VmxControl.tscScaling VmxControl.hlat VmxControl.ipiVirtualization
+    VmxControl.apicTimer VmxControl.eptpSwitching VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+controls_state_entry w secondary entry hpin hprimary hexit hentry b10 b11 hsec wn wl =
+    let lt : secondary < 2 ^ 64 = holds_lt_read w secondary_controls secondary hsec in
+    let big : secondary_needed + secondary_liked < 2 ^ 64 = omega in
+    let small : secondary_needed < 2 ^ 64 = omega in
+    let liked = secondary_needed + secondary_liked in
+    record {
+      virtual_nmis = has_plain w Vmcs.pinControls 5 pin_value refl hpin;
+      posted_interrupts = has_plain w Vmcs.pinControls 7 pin_value refl hpin;
+      tpr_shadow = has_plain w Vmcs.primaryControls 21 primary_value refl hprimary;
+      nmi_window = has_plain w Vmcs.primaryControls 22 primary_value refl hprimary;
+      io_bitmaps = has_plain w Vmcs.primaryControls 25 primary_value refl hprimary;
+      use_msr_bitmaps = has_plain w Vmcs.primaryControls 28 primary_value refl hprimary;
+      save_timer = has_plain w Vmcs.exitControls 22 exit_value refl hexit;
+      host64 = has_plain w Vmcs.exitControls 9 exit_value refl hexit;
+      enter_smm = has_plain w Vmcs.entryControls 10 entry refl hentry ∙ b10;
+      end_dual_monitor = has_plain w Vmcs.entryControls 11 entry refl hentry ∙ b11;
+      apic_accesses = has_secondary w 0 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 0 lt big wl refl;
+      ept = has_secondary w 1 secondary hprimary hsec
+        ∙ test_bit_needed secondary_needed secondary 1 small lt wn refl;
+      x2apic_mode = has_secondary w 4 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 4 lt big wl refl;
+      enable_vpid = has_secondary w 5 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 5 lt big wl refl;
+      unrestricted = has_secondary w 7 secondary hprimary hsec
+        ∙ test_bit_needed secondary_needed secondary 7 small lt wn refl;
+      apic_registers = has_secondary w 8 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 8 lt big wl refl;
+      interrupt_delivery = has_secondary w 9 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 9 lt big wl refl;
+      shadowing = has_secondary w 14 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 14 lt big wl refl;
+      pml = has_secondary w 17 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 17 lt big wl refl;
+      ept_violation_ve = has_secondary w 18 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 18 lt big wl refl;
+      pasid_translation = has_secondary w 21 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 21 lt big wl refl;
+      sub_page_writes = has_secondary w 23 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 23 lt big wl refl;
+      trace_physical = has_secondary w 24 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 24 lt big wl refl;
+      tsc_scaling = has_secondary w 25 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 25 lt big wl refl;
+      hlat = has_tertiary w 1 hprimary;
+      ipi_virtualization = has_tertiary w 4 hprimary;
+      apic_timer = has_tertiary w 8 hprimary;
+      eptp_switching = has_function w 0 secondary hsec
+        (test_bit_of_within secondary liked 13 lt big wl refl);
+    }
+
+-- At a later entry the VMCS holds `entry_with lma` in the entry controls, `lma` being the bit
+-- that the last exit saved.
+pub resumed_entry : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Resumable m c l f → Reflects v m
+    → read v entry_controls ≡ entry_with (test_bit (m.vmcs entry_controls) 9)
+resumed_entry m c l f v R r = r entry_controls ∙ entry_split (m.vmcs entry_controls) R.6
+
+-- The control fields of the VMCS at a later entry, as the control rules read them.
+pub resumed_state : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Chosen m0 c → Resumable m c l f → Reflects v m → ControlState v
+resumed_state m0 m c l f v ch R r =
+    let h = resume_holds m c l f R r in
+    let bits = entry_bits (test_bit (m.vmcs entry_controls) 9) in
+    controls_state_entry v c.secondary (entry_with (test_bit (m.vmcs entry_controls) 9))
+      (stable_holds_at h refl refl) (stable_holds_at h refl refl) (stable_holds_at h refl refl)
+      (resumed_entry m c l f v R r) bits.0 bits.1 (stable_holds_at h refl refl) ch.2.2 ch.2.3
+
+-- Every control that the VMCS sets at a later entry is allowed by the capability MSRs of the
+-- processor, which the launch machine describes.
+pub resumed_settings : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Chosen m0 c → Describes cpu m0 → Resumable m c l f → Reflects v m
+    → Vmcs-settingsAllowed v cpu ≡ true
+resumed_settings m0 m c l f v cpu ch d R r =
+    let h = resume_holds m c l f R r in
+    let lma = test_bit (m.vmcs entry_controls) 9 in
+    settings_of m0 v cpu c.secondary (entry_with lma) ch.0 d ch.1.0 ch.1.1 ch.1.2
+      (entry_admitted m0 lma ch.1) ch.2.1 ch.2.3 (stable_holds_at h refl refl)
+      (stable_holds_at h refl refl) (stable_holds_at h refl refl) (stable_holds_at h refl refl)
+      (resumed_entry m c l f v R r)
+
+-- The processor accepts the EPT pointer of the VMCS at a later entry.
+pub resumed_eptp : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Chosen m0 c → Describes cpu m0 → Resumable m c l f → Reflects v m
+    → CpuModel-acceptsEptPointer cpu (Vmcs.get v Vmcs.eptPointer) ≡ true
+unfolding model_fields
+resumed_eptp m0 m c l f v cpu ch d R r =
+    let h = resume_holds m c l f R r in
+    let e : Vmcs.get v Vmcs.eptPointer ≡ (page_address l root_page + 0x1e) # 64 =
+      eq_lit (Vmcs.get v Vmcs.eptPointer) (page_address l root_page + 0x1e)
+        (stable_holds_at h refl refl) in
+    rw e (eptp_accepted m0 c l cpu R.2 ch.2 d)
+
+-- THEOREM (control rules at a later entry). Only Rv's predicates and the bridge: the launch
+-- machine is chosen and describes the processor; the later machine is resumable and the VMCS
+-- reflects it. The two extra hypotheses of RvModel.Resume's `resume_control_rules` (the value of
+-- the entry controls, bit 9 of TRUE_ENTRY) are derived above.
+pub resume_control_rules_at : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Chosen m0 c → Describes cpu m0 → Resumable m c l f → Reflects v m
+    → EntryRules-hold (Vmcs-controlRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-controlRules Vmcs-needed
+resume_control_rules_at m0 m c l f v cpu ch d R r =
+    let h = resume_holds m c l f R r in
+    let k = resumed_state m0 m c l f v ch R r in
+    let settings = resumed_settings m0 m c l f v cpu ch d R r in
+    let cr3 = cr3_targets v cpu (stable_holds_at h refl refl) in
+    let pages = pages_aligned v cpu l R.2 k (stable_holds_at h refl refl) in
+    let eptp = resumed_eptp m0 m c l f v cpu ch d R r in
+    grind_qf (settings, cr3, pages, k.enter_smm, k.end_dual_monitor, k.tpr_shadow, k.x2apic_mode,
+      k.posted_interrupts, k.ipi_virtualization, k.enable_vpid, k.ept, eptp, k.tsc_scaling, k.hlat,
+      k.apic_timer, k.virtual_nmis, k.nmi_window, k.apic_registers, k.interrupt_delivery,
+      k.trace_physical, k.save_timer)
+
+-- THEOREM (MSR-list rules at a later entry). The counts of the MSR lists are 0 at every entry
+-- (`Resumable` keeps them), so the model's rules on the lists hold.
+pub resume_msr_lists_at : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Resumable m c l f → Reflects v m → EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-msrListRules Vmcs-msrLists model_fields
+resume_msr_lists_at m c l f v cpu R r =
+    let h = resume_holds m c l f R r in
+    let store : (Vmcs.get v Vmcs.exitMsrStoreCount == 0 # 64) ≡ true =
+      beq_zero _ (stable_holds_at h refl refl) in
+    let load : (Vmcs.get v Vmcs.exitMsrLoadCount == 0 # 64) ≡ true =
+      beq_zero _ (stable_holds_at h refl refl) in
+    let entry : (Vmcs.get v Vmcs.entryMsrLoadCount == 0 # 64) ≡ true =
+      beq_zero _ (stable_holds_at h refl refl) in
+    grind_qf (store, load, entry)
+
+-- ---- 3. The event injection rules
+--
+-- Helpers copied from RvModel.Resume, where they are private: the low 32 bits of a field.
+splice_low : (x : Bits 64) (y : Bits 32) → Bits.toNat (Bits.splice x 32 y) % 2 ^ 32 ≡ Bits.toNat x % 2 ^ 32
+unfolding Bits.splice
+splice_low x y =
+    let z = Bits.zext 64 (Bits.slice x 32 32 ^^^ y) in
+    let shifted : Bits.toNat (z <<< 32) % 2 ^ 32 ≡ 0 = rw (toNat_shl z 32 (omega)) (omega) in
+    rw (toNat_xor x (z <<< 32), bit_xor-mod-two-pow 32 (Bits.toNat x) (Bits.toNat (z <<< 32)), shifted,
+        bit_xor-zero (Bits.toNat x % 2 ^ 32)) refl
+
+low_bit : (n i : ℕ) → i < 32 → test_bit n i ≡ test_bit (n % 2 ^ 32) i
+low_bit n i lt =
+    let t : ltb i 32 ≡ true = grind in
+    sym (test_bit-mod-two-pow 32 n i ∙ ap (λ b. b && test_bit n i) t)
+
+splice_bit : (x : Bits 64) (y : Bits 32) (i : ℕ) → i < 32
+    → Bits.bit (Bits.splice x 32 y) i ≡ test_bit (Bits.toNat x) i
+splice_bit x y i lt =
+    bit_eq (Bits.splice x 32 y) i ∙ low_bit (Bits.toNat (Bits.splice x 32 y)) i lt
+    ∙ ap (λ k. test_bit k i) (splice_low x y) ∙ sym (low_bit (Bits.toNat x) i lt)
+
+-- What the model reads of the event, as arithmetic on the field's number `n`.
+-- What the model reads of the event to inject, in terms of the number `n` in the VMCS's field
+-- 0x4016: valid is bit 31, the kind is bits 10:8, the vector bits 7:0, an error code bit 11, and a
+-- nested exception bit 13.
+injected_facts : (v : Vmcs) (n : ℕ) → read v entry_event ≡ n
+    → (EventWord-valid (Vmcs-injected v) ≡ test_bit n 31)
+      × (EventWord-hasErrorCode (Vmcs-injected v) ≡ test_bit n 11)
+      × (EventWord-nestedException (Vmcs-injected v) ≡ test_bit n 13)
+      × (Bits.field (Vmcs-injected v) 8 3 ≡ n / 2 ^ 8 % 2 ^ 3)
+      × (Bits.toNat (EventWord-vector (Vmcs-injected v)) ≡ n % 2 ^ 8)
+unfolding Vmcs-injected EventWord-valid EventWord-hasErrorCode EventWord-nestedException
+    EventWord-vector model_fields
+injected_facts v n h =
+    let x = Vmcs.get v Vmcs.injectedEvent in
+    let y = Bits.zext 32 (Vmcs.get v Vmcs.injectedErrorCode) in
+    let low = splice_low x y in
+    (splice_bit x y 31 (omega) ∙ ap (λ k. test_bit k 31) h,
+     splice_bit x y 11 (omega) ∙ ap (λ k. test_bit k 11) h,
+     splice_bit x y 13 (omega) ∙ ap (λ k. test_bit k 13) h,
+     field_eq (Bits.splice x 32 y) 8 3 ∙ omega (low, h),
+     toNat_slice (Bits.splice x 32 y) 0 8 ∙ omega (low, h))
+
+-- The four cases of `event_ok`: no valid event; #UD; #GP with an error code of 0 in protected
+-- mode; #GP without an error code in real mode, where the unrestricted guest lets the model take
+-- an exception that pushes no error code.
+inject_none : (v : Vmcs) (cpu : CpuModel) → EventWord-valid (Vmcs-injected v) ≡ false
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap
+inject_none v cpu h = grind_qf h
+
+kind_of : (w : EventWord) → Bits.field w 8 3 ≡ 3 → EventWord-kind w ≡ EventKind.hardwareException
+unfolding EventWord-kind EventKind.all
+kind_of w h = rw h refl
+
+event_subset : (v : Vmcs) (n : ℕ) → read v entry_event ≡ n → Within n 0x80002FFF
+    → Bits.subsetOf (Vmcs.get v Vmcs.injectedEvent) (0x80002FFF # 64) ≡ true
+unfolding model_fields
+event_subset v n h w =
+    subset_of_within (Vmcs.get v Vmcs.injectedEvent) (0x80002FFF # 64) n 0x80002FFF h
+      (toNat_lit_small 64 0x80002FFF (omega)) w
+
+inject_ud : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x80000306
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit
+inject_ud v cpu h =
+    let k = injected_facts v 0x80000306 h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x80000306 h refl in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub)
+
+-- The guest's CR0.PE as the model reads it from the VMCS.
+pe_of : (v : Vmcs) (cr0 : ℕ) → read v guest_cr0 ≡ cr0 → (Vmcs-cr0 v).pe ≡ test_bit cr0 0
+unfolding Vmcs-cr0 Cr0-ofBits model_fields
+pe_of v cr0 h = field_bit v guest_cr0 cr0 0 h
+
+inject_gp_protected : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x80000b0d
+    → read v entry_error_code ≡ 0 → (Vmcs-cr0 v).pe ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit Vmcs-fits model_fields
+inject_gp_protected v cpu h hcode pe =
+    let k = injected_facts v 0x80000b0d h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x80000b0d h refl in
+    let fits = fits_of_lt (Vmcs.get v Vmcs.injectedErrorCode) 0 16 hcode (omega) in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub, fits, pe)
+
+inject_gp_real : (v : Vmcs) (cpu : CpuModel) → read v entry_event ≡ 0x8000030d
+    → (Vmcs-cr0 v).pe ≡ false → Vmcs-has v VmxControl.unrestricted ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules Vmcs-injects EventWord-isOneOf
+    Vmcs-injectsMonitorTrap test_bit
+inject_gp_real v cpu h pe u =
+    let k = injected_facts v 0x8000030d h in
+    let kind = kind_of (Vmcs-injected v) k.3 in
+    let sub = event_subset v 0x8000030d h refl in
+    grind_qf (k.0, k.1, k.2, k.4, kind, sub, pe, u)
+
+-- THEOREM (injection rules from `event_ok`). For every machine whose event to deliver is one that
+-- `event_ok` allows, the model's rules of the event to inject hold in every VMCS that reflects
+-- it, given an unrestricted guest.
+injection_rules_of : (m : Machine) (v : Vmcs) (cpu : CpuModel)
+    → Reflects v m → event_ok m ≡ true → Vmcs-has v VmxControl.unrestricted ≡ true
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+injection_rules_of m v cpu r ok u =
+    let n = m.vmcs entry_event in
+    let hn : read v entry_event ≡ n = r entry_event in
+    let k = injected_facts v n hn in
+    let pe = pe_of v (m.vmcs guest_cr0) (r guest_cr0) in
+    by_bool (test_bit n 31)
+      (λ valid.
+        by_bool (eqb n 0x80000306)
+          (λ ud. inject_ud v cpu (hn ∙ (eqb-eq-true_iff n 0x80000306).0 ud))
+          (λ not_ud.
+            by_bool (test_bit (m.vmcs guest_cr0) 0)
+              (λ protected.
+                let gp : eqb n 0x80000b0d ≡ true = grind_qf (ok, valid, not_ud, protected) in
+                let code : eqb (m.vmcs entry_error_code) 0 ≡ true = grind_qf (ok, valid, not_ud, protected) in
+                inject_gp_protected v cpu (hn ∙ (eqb-eq-true_iff n 0x80000b0d).0 gp)
+                  (r entry_error_code ∙ (eqb-eq-true_iff (m.vmcs entry_error_code) 0).0 code)
+                  (pe ∙ protected))
+              (λ real.
+                let gp : eqb n 0x8000030d ≡ true = grind_qf (ok, valid, not_ud, real) in
+                inject_gp_real v cpu (hn ∙ (eqb-eq-true_iff n 0x8000030d).0 gp) (pe ∙ real) u)))
+      (λ invalid. inject_none v cpu (k.0 ∙ invalid))
+
+-- THEOREM (event injection rules at a later entry). `Resumable` says that the field of the event
+-- to inject holds none, or #UD, or #GP (`event_ok`); the guest is unrestricted (`Chosen` of the
+-- launch machine, through the controls that the VMCS keeps). Each passes the model's rules.
+pub resume_injection_rules_at : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel)
+    → Chosen m0 c → Resumable m c l f → Reflects v m
+    → EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+resume_injection_rules_at m0 m c l f v cpu ch R r =
+    injection_rules_of m v cpu r R.5 (resumed_state m0 m c l f v ch R r).unrestricted
+
+-- ---- 4. The host rules, the size agreement, and every check together
+--
+-- The host-state fields at a later entry are those that ratvisor wrote at the launch (`Kept`),
+-- and the exit controls are `exit_value`.
+pub resumed_host_fields : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    → Resumable m c l f → Reflects v m → HostFields v c l
+unfolding model_fields
+resumed_host_fields m c l f v R r =
+    let h = resume_holds m c l f R r in
+    record {
+      exits = stable_holds_at h refl refl;
+      cr0 = stable_holds_at h refl refl;
+      cr3 = stable_holds_at h refl refl;
+      cr4 = stable_holds_at h refl refl;
+      es_sel = stable_holds_at h refl refl;
+      cs_sel = stable_holds_at h refl refl;
+      ss_sel = stable_holds_at h refl refl;
+      ds_sel = stable_holds_at h refl refl;
+      fs_sel = stable_holds_at h refl refl;
+      gs_sel = stable_holds_at h refl refl;
+      tr_sel = stable_holds_at h refl refl;
+      fs_base = stable_holds_at h refl refl;
+      gs_base = stable_holds_at h refl refl;
+      tr_base = stable_holds_at h refl refl;
+      gdtr_base = stable_holds_at h refl refl;
+      idtr_base = stable_holds_at h refl refl;
+      sysenter_esp = stable_holds_at h refl refl;
+      sysenter_eip = stable_holds_at h refl refl;
+      efer = stable_holds_at h refl refl;
+      pat = stable_holds_at h refl refl;
+    }
+
+-- THEOREM (host-state rules at a later entry). The only hypothesis beyond Rv's predicates and the
+-- bridge is the bound on the host RIP, which the assembly layer writes at each entry and Rv does
+-- not constrain.
+pub resume_host_rules_at : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (r : Regs)
+    → Chosen m0 c → Describes cpu m0 → Resumable m c l f → Reflects v m
+    → m.vmcs host_rip < 2 ^ 47
+    → EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true
+unfolding model_fields
+resume_host_rules_at m0 m c l f v cpu r ch d R rf rip =
+    host_rules_of v cpu r m0 c l (resumed_host_fields m c l f v R rf) ch.3 R.2 d
+      (omega (rf host_rip, rip))
+
+-- THEOREM (size agreement at a later entry): the host address-space size bit of the exit controls
+-- agrees with the current EFER.LMA. `LmaReflects r m0` says that the current EFER.LMA is bit 10
+-- of the launch machine's IA32_EFER. It holds because each exit loads the host's IA32_EFER from
+-- its field, which holds `c.efer`, the launch value (`HostFits`), and the host leaves EFER alone.
+pub resume_sizes_at : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs) (r : Regs)
+    → Chosen m0 c → LmaReflects r m0 → Resumable m c l f → Reflects v m
+    → Vmcs-sizesAgree v r ≡ true
+resume_sizes_at m0 m c l f v r ch lma R rf =
+    sizes_agree v r (resumed_host_fields m c l f v R rf).exits
+      (lma ∙ ap (λ n. test_bit n 10) (sym ch.3.7) ∙ ch.3.9)
+
+-- THEOREM (every check of a later entry). At an entry that the assembly layer makes
+-- (`entering m rsp rip`: it writes the host RSP and RIP), the five groups of checks pass: the
+-- control rules, the MSR-list rules, the injection rules, the host-state rules and the size
+-- agreement. Hypotheses: the launch machine is chosen and describes the processor; the current
+-- EFER.LMA is that of the launch EFER; the later machine is resumable; the VMCS reflects the
+-- entering machine; the host RIP is canonical (below 2^47).
+pub resume_checks : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ) (v : Vmcs)
+    (cpu : CpuModel) (r : Regs)
+    → Chosen m0 c → Describes cpu m0 → LmaReflects r m0
+    → Resumable m c l f → Reflects v (entering m rsp rip) → rip < 2 ^ 47
+    → (EntryRules-hold (Vmcs-controlRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true)
+      × (Vmcs-sizesAgree v r ≡ true)
+resume_checks m0 m c l f rsp rip v cpu r ch d lma R rf lt =
+    let R2 = resumable_entering m c l f rsp rip R in
+    (resume_control_rules_at m0 (entering m rsp rip) c l f v cpu ch d R2 rf,
+     resume_msr_lists_at (entering m rsp rip) c l f v cpu R2 rf,
+     resume_injection_rules_at m0 (entering m rsp rip) c l f v cpu ch R2 rf,
+     resume_host_rules_at m0 (entering m rsp rip) c l f v cpu r ch d R2 rf lt,
+     resume_sizes_at m0 (entering m rsp rip) c l f v r ch lma R2 rf)
+
+-- The same from `Launchable m0 c l f`, which is what Rv's launch gives.
+pub resume_checks_launched : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (rsp rip : ℕ)
+    (v : Vmcs) (cpu : CpuModel) (r : Regs)
+    → Launchable m0 c l f → Describes cpu m0 → LmaReflects r m0
+    → Resumable m c l f → Reflects v (entering m rsp rip) → rip < 2 ^ 47
+    → (EntryRules-hold (Vmcs-controlRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-hostRules v cpu r) ≡ true)
+      × (Vmcs-sizesAgree v r ≡ true)
+resume_checks_launched m0 m c l f rsp rip v cpu r L d lma R rf lt =
+    resume_checks m0 m c l f rsp rip v cpu r L.4 d lma R rf lt
+
+-- ---- 5. The EPT at a later entry
+--
+-- The bridges that RvModel.EptLaunch asks, from `Describes cpu m0`: CPUID leaf 0x80000008 ...
+pub cpuid_bridge : (cpu : CpuModel) (m0 : Machine) → Describes cpu m0
+    → (cpu.cpuid 0x80000008 0).eax ≡ m0.cpuid 0x80000008 0 0 # 32
+cpuid_bridge cpu m0 d = eq_lit (cpu.cpuid 0x80000008 0).eax (m0.cpuid 0x80000008 0 0) d.address_sizes
+
+-- ... and the EPT and VPID capability MSR ...
+pub capability_bridge : (cpu : CpuModel) (m0 : Machine) → Describes cpu m0
+    → VmxSupport.eptVpid cpu.vmx ≡ m0.msr msr_ept # 64
+unfolding VmxSupport.eptVpid VmxSupport.VmxMsr-eptVpid
+capability_bridge cpu m0 d = eq_lit (cpu.vmx.capability 0x48c) (m0.msr msr_ept) d.ept_caps
+
+-- ... and, from `Reflects v m`, the three fields of the VMCS that the EPT reads.
+pub vmcs_bridge : (m : Machine) (v : Vmcs) → Reflects v m → VmcsHolds v m
+unfolding model_fields
+vmcs_bridge m v r =
+    (reflects_get m r ept_pointer, reflects_get m r primary_controls,
+     reflects_get m r secondary_controls)
+
+-- THEOREMS (the EPT at a later entry). RvModel.EptLaunch's results, applied to the hybrid
+-- machine: `Chosen` and the processor's bridges come from the launch machine `m0`; the layout,
+-- the tables, the kept fields and the VMCS from the later machine `m`, where `Resumable` gives
+-- them (its parts 3, 4 and 5). So the guest's view of memory at every later entry is the one of
+-- the launch. The one bridge to the model's memory is `Holds mem m l`: the memory that the
+-- walker reads holds the machine's pages (section 8 gives such a memory).
+module _ (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (cpu : CpuModel) (v : Vmcs)
+    (host : Regs) (r : Paging) (mem : Contents)
+    (chosen : Chosen m0 c) (describes : Describes cpu m0)
+    (resumable : Resumable m c l f) (reflects : Reflects v m) (holds : Holds mem m l) where
+
+  -- The processor accepts the EPT pointer, EPT is on, the guest's nested paging is ratvisor's EPT,
+  -- and no APIC page is virtualized.
+  pub resume_guest_space :
+      (CpuModel-acceptsEptPointer cpu (Vmcs.get v Vmcs.eptPointer) ≡ true)
+        × (Vmcs-has v VmxControl.ept ≡ true)
+        × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).nested
+            ≡ some (NestedPaging.ept (page_address l root_page)
+                (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false)))
+        × ((Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage ≡ none)
+  resume_guest_space =
+      guest_space (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- Every guest-physical address below the width of addresses and outside the hypervisor's memory
+  -- is mapped to itself: write-back, writable, dirty.
+  pub resume_guest_identity : (a : PAddr)
+      → a < 2 ^ min 39 c.physical_bits
+      → (l.base ≤ a → l.base + l.size ≤ a)
+      → (page : Page)
+        × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
+        × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
+        × (page.writeBack ≡ true)
+        × (page.writable ≡ true)
+        × (page.dirty ≡ true)
+        × ((x : GuestAccess) → x.address ≡ a
+            → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
+  resume_guest_identity =
+      guest_identity (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- Every guest-physical address inside the hypervisor's memory faults: no access is served.
+  pub resume_guest_confined : (a : PAddr) → l.base ≤ a → a < l.base + l.size
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  resume_guest_confined =
+      guest_confined (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- Every guest-physical address at or above the width of addresses (up to 2^48) faults too.
+  pub resume_guest_above : (a : PAddr) → 2 ^ min 39 c.physical_bits ≤ a → a < 2 ^ 48
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  resume_guest_above =
+      guest_above (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- While the guest runs with the VMCS's nested paging, the walk starts at ratvisor's EPT root.
+  pub resume_guest_root : r.inGuest ≡ true
+      → r.guest.nested ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).nested
+      → NestedWalk.root r
+        ≡ some (RvModel.EptWalk.eptRoot (page_address l root_page)
+            (plain (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false))
+  resume_guest_root =
+      guest_root (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+-- ---- 6. Samples: every hypothesis met at once
+--
+-- A VMCS that holds the launch fields holds the stable ones ...
+stable_of_agree : (t : ℕ → ℕ) (fields : List (ℕ × ℕ)) → Agree t fields → StableAgree t fields
+unfolding Agree StableAgree
+stable_of_agree t [] h = tt
+stable_of_agree t (p ∷ rest) h = (λ st. h.0, stable_of_agree t rest h.1)
+
+-- ... and setting a field that is not stable keeps them.
+stable_set : (v : Vmcs) (fields : List (ℕ × ℕ)) (k : ℕ) (x : Bits 64) → stable k ≡ false
+    → HoldsStable v fields → HoldsStable (Vmcs.set v k x) fields
+unfolding StableAgree
+stable_set v [] k x s h = tt
+stable_set v (p ∷ rest) k x s h =
+    (λ st. ap (λ w. Bits.toNat w)
+        (get_set_other v p.0 k x
+          (by_bool (eqb p.0 k)
+            (λ same. grind_qf (st, s, ap stable ((eqb-eq-true_iff p.0 k).0 same)))
+            (λ diff. diff)))
+      ∙ h.0 st,
+     stable_set v rest k x s h.1)
+
+-- The MSRs with bit 34 (XD Bit Disable) of IA32_MISC_ENABLE set, as a guest could leave them if
+-- its writes to that MSR did not come to the host; every other MSR as in the bridge's sample.
+abbrev pub sample_xd_msr : ℕ → ℕ
+sample_xd_msr i = cond (eqb i msr_misc_enable) (2 ^ 34 + 1) (sample_msr i)
+
+-- Rv's machine at a later entry on the bridge's sample: running, one entry made, the VMCS `v`,
+-- and the MSRs `msr`, which Rv leaves free after an exit but for bit 34 of IA32_MISC_ENABLE.
+abbrev pub sample_later : (ℕ → ℕ) → Vmcs → Machine
+sample_later msr v = record (view sample_machine v) { mode = running; entries = 1; msr = msr }
+
+-- The sample VMCS with bit 9 of the entry controls clear, as an exit from a guest outside IA-32e
+-- mode leaves it ...
+abbrev pub sample_vmcs32 : Vmcs
+sample_vmcs32 = Vmcs.set sample_vmcs entry_controls (entry_value_32 # 64)
+
+-- ... with a #GP to inject (vector 13, hardware exception, error code 0) ...
+abbrev pub sample_vmcs_gp : Vmcs
+sample_vmcs_gp = Vmcs.set sample_vmcs32 entry_event (0x80000b0d # 64)
+
+-- ... and with the host RSP and RIP that the assembly layer writes at the entry.
+abbrev pub sample_entry_gp : Vmcs
+sample_entry_gp =
+    Vmcs.set (Vmcs.set sample_vmcs_gp host_rsp (sample_rsp # 64)) host_rip (sample_rip # 64)
+
+-- The stable fields of these VMCSs are the launch ones.
+sample_stable : HoldsStable sample_vmcs (launch_fields sample_config sample_layout sample_launch)
+sample_stable = stable_of_agree (read sample_vmcs) _ sample_holds
+
+sample_stable_gp : HoldsStable sample_vmcs_gp (launch_fields sample_config sample_layout sample_launch)
+sample_stable_gp =
+    stable_set sample_vmcs32 _ entry_event (0x80000b0d # 64) refl
+      (stable_set sample_vmcs _ entry_controls (entry_value_32 # 64) refl sample_stable)
+
+-- The fields of that VMCS that `Resumable` reads.
+gp_event : read sample_vmcs_gp entry_event ≡ 0x80000b0d
+gp_event = ap (λ w. Bits.toNat w) (get_set_same sample_vmcs32 entry_event (0x80000b0d # 64))
+    ∙ toNat_lit_small 64 0x80000b0d (omega)
+
+gp_entry : read sample_vmcs_gp entry_controls ≡ entry_value_32
+gp_entry = ap (λ w. Bits.toNat w) (get_set_other sample_vmcs32 entry_controls entry_event (0x80000b0d # 64) refl)
+    ∙ ap (λ w. Bits.toNat w) (get_set_same sample_vmcs entry_controls (entry_value_32 # 64))
+    ∙ toNat_lit_small 64 entry_value_32 (omega)
+
+gp_cr0 : read sample_vmcs_gp guest_cr0 ≡ 0x80010033
+gp_cr0 = ap (λ w. Bits.toNat w) (get_set_other sample_vmcs32 guest_cr0 entry_event (0x80000b0d # 64) refl)
+    ∙ ap (λ w. Bits.toNat w) (get_set_other sample_vmcs guest_cr0 entry_controls (entry_value_32 # 64) refl)
+    ∙ holds_at sample_holds refl
+
+gp_code : read sample_vmcs_gp entry_error_code ≡ 0
+gp_code = ap (λ w. Bits.toNat w) (get_set_other sample_vmcs32 entry_error_code entry_event (0x80000b0d # 64) refl)
+    ∙ ap (λ w. Bits.toNat w) (get_set_other sample_vmcs entry_error_code entry_controls (entry_value_32 # 64) refl)
+    ∙ holds_at sample_holds refl
+
+-- That machine is resumable, whatever its MSRs, so long as IA32_MISC_ENABLE has no-execute on.
+pub sample_resumable_gp : (msr : ℕ → ℕ) → test_bit (msr msr_misc_enable) 34 ≡ false
+    → Resumable (sample_later msr sample_vmcs_gp) sample_config sample_layout sample_launch
+unfolding test_bit
+sample_resumable_gp msr kept =
+    let L = sample_launchable in
+    (refl, refl, L.5, L.7, kept_of_stable _ sample_stable_gp,
+     rw (gp_event, gp_cr0, gp_code) refl, rw gp_entry refl, λ _. kept)
+
+-- The VMCS with the host RSP and RIP reflects the machine as the assembly layer enters it.
+pub sample_entry_reflects_gp : (msr : ℕ → ℕ)
+    → Reflects sample_entry_gp (entering (sample_later msr sample_vmcs_gp) sample_rsp sample_rip)
+sample_entry_reflects_gp msr =
+    let m = sample_later msr sample_vmcs_gp in
+    let r1 = reflects_set m (λ field. refl) host_rsp sample_rsp (sample_rsp # 64)
+      (toNat_lit 64 sample_rsp) in
+    reflects_set (with_field m host_rsp sample_rsp) r1 host_rip sample_rip (sample_rip # 64)
+      (toNat_lit 64 sample_rip)
+
+-- The entering machine is resumable.
+pub sample_resuming : (msr : ℕ → ℕ) → test_bit (msr msr_misc_enable) 34 ≡ false
+    → Resumable (entering (sample_later msr sample_vmcs_gp) sample_rsp sample_rip)
+        sample_config sample_layout sample_launch
+sample_resuming msr kept =
+    resumable_entering (sample_later msr sample_vmcs_gp) sample_config sample_layout sample_launch
+      sample_rsp sample_rip (sample_resumable_gp msr kept)
+
+-- A machine where bit 34 of IA32_MISC_ENABLE is set is not chosen (the last part of `HostFits`
+-- fails) ...
+pub sample_later_not_chosen : Chosen (sample_later sample_xd_msr sample_vmcs_gp) sample_config → ⊥
+unfolding test_bit
+sample_later_not_chosen ch = absurd (grind_qf (ch.3.14 refl))
+
+-- ... and not resumable (the last part of `Resumable` fails). A guest cannot bring it about: its
+-- writes to that MSR come to the host, and the exit keeps bit 34 (`Machine.Exited`).
+pub sample_xd_not_resumable :
+    Resumable (sample_later sample_xd_msr sample_vmcs_gp) sample_config sample_layout sample_launch → ⊥
+unfolding test_bit
+sample_xd_not_resumable R = absurd (grind_qf (R.7 refl))
+
+-- The sample's own IA32_MISC_ENABLE has no-execute on.
+pub sample_msr_kept : test_bit (sample_msr msr_misc_enable) 34 ≡ false
+unfolding test_bit
+sample_msr_kept = refl
+
+-- Registers whose EFER is ratvisor's host EFER, 0xd00 (SCE, LME, LMA, NXE), as after each exit.
+abbrev pub host_regs : Regs → Regs
+host_regs r = record r { efer = Efer-known (0xd00 # 64) }
+
+-- They meet the hypothesis on EFER.LMA.
+pub host_regs_lma : (r0 : Regs) → LmaReflects (host_regs r0) (view sample_machine sample_vmcs)
+unfolding test_bit Efer-known Bits.bit BitVec.getLsbD BitVec.toNat BitVec.◌>>>◌ BitVec.ofNat
+host_regs_lma r0 = refl
+
+-- INSTANCE of `resume_checks_launched` on the bridge's sample, for any MSRs of the later machine
+-- in which IA32_MISC_ENABLE has no-execute on (the 32-bit branch, with a #GP to inject): every
+-- hypothesis holds at once, so all five checks pass.
+pub sample_resume_checks : (msr : ℕ → ℕ) (r0 : Regs) → test_bit (msr msr_misc_enable) 34 ≡ false
+    → (EntryRules-hold (Vmcs-controlRules sample_entry_gp sample_cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-msrListRules sample_entry_gp sample_cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-injectionRules sample_entry_gp sample_cpu) ≡ true)
+      × (EntryRules-hold (Vmcs-hostRules sample_entry_gp sample_cpu (host_regs r0)) ≡ true)
+      × (Vmcs-sizesAgree sample_entry_gp (host_regs r0) ≡ true)
+sample_resume_checks msr r0 kept =
+    resume_checks_launched (view sample_machine sample_vmcs) (sample_later msr sample_vmcs_gp)
+      sample_config sample_layout sample_launch sample_rsp sample_rip sample_entry_gp sample_cpu
+      (host_regs r0) sample_all.0 sample_all.2 (host_regs_lma r0) (sample_resumable_gp msr kept)
+      (sample_entry_reflects_gp msr) (omega)
+
+-- ---- 7. The check that the host state can be loaded at the next exit
+--
+-- At an entry the model also checks that the registers which the next exit loads can be loaded
+-- (`Vmcs-loadable`, X86/Virt/Vmx/CheckHost.antt:100). With ratvisor's host EFER (NXE set) that
+-- check comes down to one question: whether IA32_MISC_ENABLE turns no-execute off (bit 34). If
+-- it does, the processor may fault (`mayGpIf`, X86/Virt/Vmx/Check.antt:83) and the entry fails.
+pub resume_host_loads_nx : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (left : Option Vmcs)
+    → Chosen m0 c → Describes cpu m0 → Resumable m c l f → Reflects v m
+    → test_bit c.efer 11 ≡ true
+    → Vmcs-loadable v cpu left VmcsRegister-loadedAtExit
+      ≡ onFault
+          (do
+            mayGpIf (← MsrSwitch.applies MsrSwitch.noExecuteOff)
+            pure true)
+          (λ _. pure false)
+resume_host_loads_nx m0 m c l f v cpu left ch d R r nx =
+    host_loads_nx v cpu left m0 c l (resumed_host_fields m c l f v R r) ch.3 d nx
+
+-- THEOREM (the exit-load check at every later entry, on every processor). The platform holds the
+-- later machine's MSRs (`PlatformHolds platform m`), and `Resumable` says that IA32_MISC_ENABLE
+-- still has no-execute on there, because the guest's writes to it come to the host. So the check
+-- passes and keeps the registers. Served with no picks, the model's disturbance of the volatile
+-- bits of that MSR gets 0, and its platform question the machine's value.
+pub resume_exit_load : (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (env : Env) (r : Regs) (left : Option Vmcs) (platform : ℕ → Option (Bits 64))
+    → Chosen m0 c → Describes env.cpu m0 → Resumable m c l f → Reflects v m
+    → PlatformHolds platform m
+    → serveWith [] platform (Vmcs-loadable v env.cpu left VmcsRegister-loadedAtExit env r)
+      ≡ ret (true, r)
+unfolding pure serveWith
+resume_exit_load m0 m c l f v env r left platform ch d R rf ph =
+    by_bool (test_bit c.efer 11)
+      (λ nx. rw (resume_host_loads_nx m0 m c l f v env.cpu left ch d R rf nx)
+        (nx_check_served platform env r (m.msr msr_misc_enable) ph (R.7 nx)))
+      (λ nx. rw (host_loads_plain v env.cpu left m0 c l (resumed_host_fields m c l f v R rf) ch.3 d nx)
+        refl)
+
+-- That remaining check, as a program of the model.
+abbrev pub nx_check : Sem Bool
+nx_check =
+    onFault
+      (do
+        mayGpIf (← MsrSwitch.applies MsrSwitch.noExecuteOff)
+        pure true)
+      (λ _. pure false)
+
+-- A platform with its answer for IA32_MISC_ENABLE replaced by `a`; replacing it by its own answer
+-- changes nothing.
+abbrev patched : (ℕ → Option (Bits 64)) → Option (Bits 64) → ℕ → Option (Bits 64)
+patched platform a i = cond (eqb i msr_misc_enable) a (platform i)
+
+patched_same : (platform : ℕ → Option (Bits 64))
+    → patched platform (platform msr_misc_enable) ≡ platform
+patched_same platform =
+    fun_ext (λ i. by_bool (eqb i msr_misc_enable)
+      (λ e. rw e (ap platform (sym ((eqb-eq-true_iff i msr_misc_enable).0 e))))
+      (λ ne. rw ne refl))
+
+-- On the sample processor, while the platform holds 1 in IA32_MISC_ENABLE, the check passes,
+-- whatever the model's other choices.
+nx_check_kept : (picks : List ℕ) (platform : ℕ → Option (Bits 64)) (r0 : Regs)
+    → serveWith picks (patched platform (some (1 # 64)))
+        (nx_check (record { cpu = sample_cpu; start = host_regs r0 }) (host_regs r0))
+      ≡ ret (true, host_regs r0)
+unfolding serveWith X86.Proofs.Unfold.all test_bit
+nx_check_kept picks platform r0 = refl
+
+-- A platform where bit 34 of IA32_MISC_ENABLE is set, as a guest could leave it if its writes to
+-- that MSR did not come to the host.
+abbrev pub xd_platform : ℕ → Option (Bits 64)
+xd_platform i = cond (eqb i msr_misc_enable) (some ((2 ^ 34 + 1) # 64)) none
+
+-- There the processor may fault: with the choice 1, the check fails, and so would the VMRESUME.
+-- This is why ratvisor's bitmap sends those writes to the host.
+pub nx_check_xd : (r0 : Regs)
+    → serveWith [ 1 ] xd_platform
+        (nx_check (record { cpu = sample_cpu; start = host_regs r0 }) (host_regs r0))
+      ≡ ret (false, host_regs r0)
+unfolding serveWith X86.Proofs.Unfold.all test_bit
+nx_check_xd r0 = refl
+
+-- On the sample processor the check passes for every answer to the model's choices, not only
+-- for those of `serveWith []`, while the platform holds the launch value of IA32_MISC_ENABLE.
+pub sample_exit_load_kept : (m : Machine) (f : Launch) (v : Vmcs) (picks : List ℕ)
+    (platform : ℕ → Option (Bits 64)) (left : Option Vmcs) (r0 : Regs)
+    → Resumable m sample_config sample_layout f → Reflects v m
+    → PlatformHolds platform (view sample_machine sample_vmcs)
+    → serveWith picks platform
+        (Vmcs-loadable v sample_cpu left VmcsRegister-loadedAtExit
+          (record { cpu = sample_cpu; start = host_regs r0 }) (host_regs r0))
+      ≡ ret (true, host_regs r0)
+unfolding test_bit
+sample_exit_load_kept m f v picks platform left r0 R r ph =
+    let env : Env = record { cpu = sample_cpu; start = host_regs r0 } in
+    ap (λ t. serveWith picks platform (t env (host_regs r0)))
+      (resume_host_loads_nx (view sample_machine sample_vmcs) m sample_config sample_layout f v
+        sample_cpu left sample_all.0.4 sample_all.2 R r refl)
+    ∙ ap (λ p. serveWith picks p (nx_check env (host_regs r0))) (sym (patched_same platform))
+    ∙ ap (λ a. serveWith picks (patched platform a) (nx_check env (host_regs r0))) ph
+    ∙ nx_check_kept picks platform r0
+
+-- A platform that answers IA32_MISC_ENABLE with 1, the value of the bridge's sample.
+abbrev pub sample_platform : ℕ → Option (Bits 64)
+sample_platform i = cond (eqb i msr_misc_enable) (some (1 # 64)) none
+
+-- INSTANCE: the later machine whose MSRs are the launch ones, the platform at that time, and the
+-- check passing for every answer to the model's choices.
+pub sample_exit_load_unchanged : (picks : List ℕ) (left : Option Vmcs) (r0 : Regs)
+    → PlatformHolds sample_platform
+        (entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip)
+      × (serveWith picks sample_platform
+          (Vmcs-loadable sample_entry_gp sample_cpu left VmcsRegister-loadedAtExit
+            (record { cpu = sample_cpu; start = host_regs r0 }) (host_regs r0))
+        ≡ ret (true, host_regs r0))
+sample_exit_load_unchanged picks left r0 =
+    (refl,
+     sample_exit_load_kept (entering (sample_later sample_msr sample_vmcs_gp) sample_rsp sample_rip)
+       sample_launch sample_entry_gp picks sample_platform left r0
+       (sample_resuming sample_msr sample_msr_kept) (sample_entry_reflects_gp sample_msr) refl)
+
+-- ---- 8. A memory that holds the machine's pages
+--
+-- The addresses of `List.range' s n` lie from `s` up to `s + n` ...
+in_range : (s n a : ℕ) → List.contains (List.range' s n) a ≡ true → (s ≤ a) × (a < s + n)
+in_range s zero a h = absurd (false≢true h)
+in_range s (suc n) a h =
+    by_bool (a == s)
+      (λ e. let q = eq_of_beq a s e in (omega (q), omega (q)))
+      (λ ne.
+        let rest = in_range (suc s) n a
+          (subst (λ b. (b || List.contains (List.range' (suc s) n) a) ≡ true) ne h) in
+        (omega (rest.0), omega (rest.1)))
+
+-- ... none is below `s` ...
+below_range : (s n a : ℕ) → a < s → List.contains (List.range' s n) a ≡ false
+below_range s zero a h = refl
+below_range s (suc n) a h =
+    rw (beq_false_of_ne a s (λ e. omega (e, h))) (below_range (suc s) n a (omega (h)))
+
+-- ... and none is repeated.
+nodup_range : (s n : ℕ) → nodup (List.range' s n) ≡ true
+nodup_range s zero = refl
+nodup_range s (suc n) = rw (below_range (suc s) n s (omega), nodup_range (suc s) n) refl
+
+-- A memory that holds each page word `page p i` at `page_address l p + 8 * i`, the lowest byte
+-- first: each address takes its byte from the entry it falls in.
+abbrev entry_byte : Layout → (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → Byte
+entry_byte l page a p i =
+    Table.get (Contents-write (Table.const (0 # 8))
+      (Loc-place (List.range' (page_address l p + 8 * i) 8) (page p i # 64))) a
+
+abbrev pub page_memory : Layout → (ℕ → ℕ → ℕ) → Contents
+page_memory l page =
+    Table.ofFn (λ a. entry_byte l page a ((a - l.pages) / 4096) (((a - l.pages) % 4096) / 8))
+
+-- Entry `i` of page `p` reads `page p i` there.
+pub memory_entry : (l : Layout) (page : ℕ → ℕ → ℕ) (p i : ℕ) → i < 512
+    → entryAt (page_memory l page) (page_address l p) i ≡ page p i # 64
+unfolding entryAt
+memory_entry l page p i hi =
+    let s = page_address l p + 8 * i in
+    let u = Contents-write (Table.const (0 # 8)) (Loc-place (List.range' s 8) (page p i # 64)) in
+    Contents-read_congr (page_memory l page) u (List.range' s 8) 64
+      (λ a ha.
+        let b = in_range s 8 a ha in
+        let e2 : (a - l.pages) / 4096 ≡ p = omega (b.0, b.1, hi) in
+        let e3 : ((a - l.pages) % 4096) / 8 ≡ i = omega (b.0, b.1, hi) in
+        Table.get_ofFn _ a ∙ ap₂ (entry_byte l page a) e2 e3)
+    ∙ Contents-read_write_place (Table.const (0 # 8)) (List.range' s 8) {w = 64} refl
+        (nodup_range s 8) (page p i # 64)
+
+-- So that memory meets the EPT's memory bridge `Holds`, for every machine and layout.
+pub memory_holds : (m : Machine) (l : Layout) → Holds (page_memory l m.page) m l
+memory_holds m l p i lo hi hi2 = memory_entry l m.page p i hi2
+
+-- The memory of the bridge's sample machine.
+abbrev pub sample_memory : Contents
+sample_memory = page_memory sample_layout sample_machine.page
+
+-- INSTANCE on the bridge's sample, at a later entry with any MSRs in which IA32_MISC_ENABLE has
+-- no-execute on: every hypothesis of the EPT theorems holds at once (with a concrete memory);
+-- here, the hypervisor's memory is out of the guest's reach.
+pub sample_ept_confined : (msr : ℕ → ℕ) → test_bit (msr msr_misc_enable) 34 ≡ false
+    → (host : Regs) (r : Paging) (a : PAddr)
+    → sample_layout.base ≤ a → a < sample_layout.base + sample_layout.size
+    → ((guestWalk sample_cpu r sample_memory sample_layout a).result ≡ WalkResult.failed false)
+      × ((x : GuestAccess) → NestedWalk.serves (guestWalk sample_cpu r sample_memory sample_layout a) x ≡ none)
+      × ((x : GuestAccess) (site : GuestUse)
+          → NestedWalk.faultCause (guestWalk sample_cpu r sample_memory sample_layout a) x site
+            ≡ some NestedFaultCause.notPresent)
+sample_ept_confined msr kept host r =
+    resume_guest_confined (view sample_machine sample_vmcs)
+      (entering (sample_later msr sample_vmcs_gp) sample_rsp sample_rip) sample_config sample_layout
+      sample_launch sample_cpu sample_entry_gp host r sample_memory sample_all.0.4 sample_all.2
+      (sample_resuming msr kept) (sample_entry_reflects_gp msr)
+      (memory_holds (entering (sample_later msr sample_vmcs_gp) sample_rsp sample_rip) sample_layout)

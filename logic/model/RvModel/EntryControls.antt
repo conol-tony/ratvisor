@@ -1,0 +1,927 @@
+-- The checks of a VM entry on its controls, at ratvisor's first entry: what the x86 model asks of
+-- the VM-execution, VM-exit and VM-entry control fields (X86/Virt/Vmx/Check.antt,
+-- CheckControls.antt and CheckHost.antt) passes for every model VMCS that holds the fields that
+-- ratvisor writes before its VMLAUNCH, on every processor of which `Describes` holds.
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Launch, Layout
+from Rv.Fields use cr3_target_count, entry_controls, entry_value, exit_controls, exit_value,
+    launch_fields, msr_bitmap, pin_controls, pin_value, primary_controls, primary_value,
+    secondary_controls, secondary_liked, secondary_needed, xss_exiting, xss_exiting_value
+from Rv.Launch use ChosenControlsFit, HostFits, Launchable, LayoutFits
+from Rv.Machine use Machine, Within, msr_efer, msr_ept
+from Rv.Tables use bitmap_page, page_address, root_page
+from RvModel.Bridge use Agree, Describes, Holds, Reflects, absent, field_aligned, field_bit,
+    get_set_other, holds_at, holds_get, launch_holds, model_fields, read, sample_all,
+    sample_config, sample_cpu, sample_launch, sample_layout, sample_machine, sample_vmcs,
+    settings_of, view
+from RvModel.BridgeBits use aligned_of, beq_zero, bit_eq, bit_lit, field_lit, subset_of_within,
+    test_bit_of_within, toNat_and, toNat_lit, toNat_lit_small, toNat_lt, toNat_xor, within_and,
+    within_of_and, within_trans
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Base.Prelude use compareNat, leb_iff, ◌≤ᵇ◌
+from X86.Config.Config use CpuModel, CpuModel-physBits
+from X86.Config.Vmx use Vmcs, VmxSupport
+from X86.Init use eqBits, eqNat, id, !◌, if◌then◌else◌, ~~~◌, ◌#◌, ◌&&&◌, ◌<<<◌, ◌==◌, ◌^^^◌,
+    ◌||◌
+from X86.Msr.Masks use CpuModel-aligned, bitsAt, bitsBelow, everyBit, high32
+use X86.Msr.VmxSupport
+from X86.Msr.VmxSupport use AllowedBits, AllowedBits-ofHalves, CpuModel-acceptsEptPointer,
+    Default1Field, Default1Field-all, EptCapability-fiveLevels, EptCapability-flags,
+    EptCapability-fourLevels, EptCapability-shadowStacks, EptCapability-uncached,
+    EptCapability-writeBack
+from X86.State.Vmcs use EptPointer-checksShadowStacks, EptPointer-levels, EptPointer-memoryType,
+    EptPointer-setsFlags
+use X86.Std.BitVec
+from X86.Virt.Vmx.Check use EntryRules, EntryRules-hold, EntryRules-results, Vmcs-usesOnly
+from X86.Virt.Vmx.CheckControls use Vmcs-controlRules, Vmcs-hasVirtualTpr, Vmcs-injectionRules,
+    Vmcs-msrListRules, Vmcs-msrLists, Vmcs-needed, Vmcs-pages, Vmcs-settingsAllowed,
+    Vmcs-thresholdReached
+from X86.Sem.Sem use pure
+from X86.State.Control use Efer, Efer-known
+from X86.Virt.Vmx.CheckHost use Vmcs-sizesAgree
+from X86.Virt.Vmx.Format use Vmcs-injected, Vmcs-injects, Vmcs-injectsMonitorTrap
+from X86.Virt.Common use EventWord-isOneOf, EventWord-valid
+from X86.Delivery.EventKind use EventKind
+from X86.State.Regs use Regs
+from X86.Virt.Vmx.Swap use Vmcs-select
+use X86.State.Vmcs
+use X86.State.VmxControl
+from X86.State.VmxControl use Vmcs-counts, Vmcs-has, VmxControl
+use X86.Std.List
+use X86.Std.Option
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and_assoc, bit_and_comm,
+    bit_and_left_comm, bit_not, bit_xor-zero, test_bit, test_bit-bit_and, test_bit_def,
+    two-pow-le-two-pow, zero-bit_and
+from native.Bool use eqb
+from Prim use tt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Bits of numbers
+--
+-- Rv states the secondary controls by `Within`; these read single bits out of it.
+
+-- A bit that `a` has is set in every value `b` of 64 bits with `Within a b`: the controls that
+-- ratvisor needs (EPT and an unrestricted guest) are on.
+pub test_bit_needed : (a b i : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Within a b
+    → test_bit a i ≡ true → test_bit b i ≡ true
+test_bit_needed a b i ha hb w h =
+    let e : test_bit a i ≡ (test_bit a i && test_bit b i) =
+      ap (λ n. test_bit n i) (sym (within_and a b ha hb w)) ∙ test_bit-bit_and a b i in
+    grind_qf (e, h)
+
+-- The number that a field holds fits in 64 bits.
+pub holds_lt_read : (w : Vmcs) (field value : ℕ) → read w field ≡ value → value < 2 ^ 64
+holds_lt_read w field value h = grind_qf (toNat_lt (Vmcs.get w field), h)
+
+-- ---- 2. Which controls are on
+--
+-- The model's `Vmcs-has w x` is bit `x.bit` of the field `x.field`, where the field counts: the
+-- pin-based, primary, exit and entry controls always count, the secondary controls when primary
+-- bit 31 is set, the tertiary controls when primary bit 17 is, the VM functions when primary bit
+-- 31 and secondary bit 13 are, and the secondary exit controls when exit bit 31 is
+-- (`VmxControl.activators`, X86/State/VmxControl.antt:379-393).
+
+-- A control of a field that needs no other control to count is on exactly when its bit is set in
+-- the number that the field holds.
+pub has_plain : (w : Vmcs) (field i value : ℕ)
+    → List.lookup field VmxControl.activators ≡ none → read w field ≡ value
+    → Vmcs-has w (record { field = field; bit = i }) ≡ test_bit value i
+unfolding Vmcs-has Vmcs-counts
+has_plain w field i value nolookup h = grind_qf (nolookup, field_bit w field value i h)
+
+-- A secondary control is on exactly when its bit is set, since ratvisor's primary controls set
+-- bit 31, which makes the secondary controls count.
+pub has_secondary : (w : Vmcs) (i secondary : ℕ) → read w primary_controls ≡ primary_value
+    → read w secondary_controls ≡ secondary
+    → Vmcs-has w (record { field = Vmcs.secondaryControls; bit = i }) ≡ test_bit secondary i
+unfolding Vmcs-has Vmcs-counts VmxControl.activators VmxControl.secondary model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+has_secondary w i secondary hp hs =
+    let p31 : test_bit primary_value 31 ≡ true = unfold test_bit in refl in
+    grind_qf (field_bit w secondary_controls secondary i hs,
+      field_bit w primary_controls primary_value 31 hp, p31)
+
+-- No tertiary control is on: ratvisor's primary controls leave bit 17 clear, so the tertiary
+-- controls do not count, whatever the field holds (ratvisor does not write it).
+pub has_tertiary : (w : Vmcs) (i : ℕ) → read w primary_controls ≡ primary_value
+    → Vmcs-has w (record { field = Vmcs.tertiaryControls; bit = i }) ≡ false
+unfolding Vmcs-has Vmcs-counts VmxControl.activators VmxControl.tertiary model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+has_tertiary w i hp =
+    let p17 : test_bit primary_value 17 ≡ false = unfold test_bit in refl in
+    grind_qf (field_bit w primary_controls primary_value 17 hp, p17)
+
+-- No VM function is on where secondary bit 13 is clear, which `Within` gives of ratvisor's
+-- secondary controls.
+pub has_function : (w : Vmcs) (i secondary : ℕ) → read w secondary_controls ≡ secondary
+    → test_bit secondary 13 ≡ false
+    → Vmcs-has w (record { field = Vmcs.functionControls; bit = i }) ≡ false
+unfolding Vmcs-has Vmcs-counts VmxControl.activators VmxControl.secondary VmxControl.functions
+    model_fields Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+has_function w i secondary hs off =
+    grind_qf (field_bit w secondary_controls secondary 13 hs, off)
+
+-- What ratvisor's controls turn on in the model, for each control that the checks of an entry
+-- on the controls read where its value matters (as a premise, or as a conclusion of a premise
+-- that holds). The pin-based controls are the default 0x16; the primary ones the default with
+-- the MSR bitmap (28) and the secondary controls (31) on and CR3 exits off; the exit ones the
+-- default with a 64-bit host (9) and the PAT and EFER loads and saves; the entry ones the default
+-- with a 64-bit guest (9) and loads of PAT and EFER; the secondary ones EPT (1) and an
+-- unrestricted guest (7), and perhaps RDTSCP (3), INVPCID (12), XSAVES (20) and user wait (26),
+-- which no check of the controls reads. No tertiary control and no VM function counts.
+pub record ControlState (w : Vmcs) : Type 0 where
+  pub virtual_nmis : Vmcs-has w VmxControl.virtualNmis ≡ false
+  pub posted_interrupts : Vmcs-has w VmxControl.postedInterrupts ≡ false
+  pub tpr_shadow : Vmcs-has w VmxControl.tprShadow ≡ false
+  pub nmi_window : Vmcs-has w VmxControl.nmiWindow ≡ false
+  pub io_bitmaps : Vmcs-has w VmxControl.ioBitmaps ≡ false
+  pub use_msr_bitmaps : Vmcs-has w VmxControl.useMsrBitmaps ≡ true
+  pub save_timer : Vmcs-has w VmxControl.saveTimer ≡ false
+  pub host64 : Vmcs-has w VmxControl.host64 ≡ true
+  pub enter_smm : Vmcs-has w VmxControl.enterSmm ≡ false
+  pub end_dual_monitor : Vmcs-has w VmxControl.endDualMonitor ≡ false
+  pub apic_accesses : Vmcs-has w VmxControl.apicAccesses ≡ false
+  pub ept : Vmcs-has w VmxControl.ept ≡ true
+  pub x2apic_mode : Vmcs-has w VmxControl.x2apicMode ≡ false
+  pub enable_vpid : Vmcs-has w VmxControl.enableVpid ≡ false
+  pub unrestricted : Vmcs-has w VmxControl.unrestricted ≡ true
+  pub apic_registers : Vmcs-has w VmxControl.apicRegisters ≡ false
+  pub interrupt_delivery : Vmcs-has w VmxControl.interruptDelivery ≡ false
+  pub shadowing : Vmcs-has w VmxControl.shadowing ≡ false
+  pub pml : Vmcs-has w VmxControl.pml ≡ false
+  pub ept_violation_ve : Vmcs-has w VmxControl.eptViolationVe ≡ false
+  pub pasid_translation : Vmcs-has w VmxControl.pasidTranslation ≡ false
+  pub sub_page_writes : Vmcs-has w VmxControl.subPageWrites ≡ false
+  pub trace_physical : Vmcs-has w VmxControl.tracePhysical ≡ false
+  pub tsc_scaling : Vmcs-has w VmxControl.tscScaling ≡ false
+  pub hlat : Vmcs-has w VmxControl.hlat ≡ false
+  pub ipi_virtualization : Vmcs-has w VmxControl.ipiVirtualization ≡ false
+  pub apic_timer : Vmcs-has w VmxControl.apicTimer ≡ false
+  pub eptp_switching : Vmcs-has w VmxControl.eptpSwitching ≡ false
+
+-- Those states, for a VMCS whose five fields of controls hold ratvisor's values, with secondary
+-- controls that have what ratvisor needs and no more than it likes (Rv's `ChosenControlsFit`).
+pub controls_state : (w : Vmcs) (secondary : ℕ)
+    → read w pin_controls ≡ pin_value → read w primary_controls ≡ primary_value
+    → read w exit_controls ≡ exit_value → read w entry_controls ≡ entry_value
+    → read w secondary_controls ≡ secondary
+    → Within secondary_needed secondary → Within secondary (secondary_needed + secondary_liked)
+    → ControlState w
+unfolding VmxControl.virtualNmis VmxControl.postedInterrupts VmxControl.tprShadow
+    VmxControl.nmiWindow VmxControl.ioBitmaps VmxControl.useMsrBitmaps VmxControl.saveTimer
+    VmxControl.host64 VmxControl.enterSmm VmxControl.endDualMonitor VmxControl.apicAccesses
+    VmxControl.ept VmxControl.x2apicMode VmxControl.enableVpid VmxControl.unrestricted
+    VmxControl.apicRegisters VmxControl.interruptDelivery VmxControl.shadowing VmxControl.pml
+    VmxControl.eptViolationVe VmxControl.pasidTranslation VmxControl.subPageWrites
+    VmxControl.tracePhysical VmxControl.tscScaling VmxControl.hlat VmxControl.ipiVirtualization
+    VmxControl.apicTimer VmxControl.eptpSwitching VmxControl.activators model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls test_bit
+controls_state w secondary hpin hprimary hexit hentry hsec wn wl =
+    let lt : secondary < 2 ^ 64 = holds_lt_read w secondary_controls secondary hsec in
+    let big : secondary_needed + secondary_liked < 2 ^ 64 = omega in
+    let small : secondary_needed < 2 ^ 64 = omega in
+    let liked = secondary_needed + secondary_liked in
+    record {
+      virtual_nmis = has_plain w Vmcs.pinControls 5 pin_value refl hpin;
+      posted_interrupts = has_plain w Vmcs.pinControls 7 pin_value refl hpin;
+      tpr_shadow = has_plain w Vmcs.primaryControls 21 primary_value refl hprimary;
+      nmi_window = has_plain w Vmcs.primaryControls 22 primary_value refl hprimary;
+      io_bitmaps = has_plain w Vmcs.primaryControls 25 primary_value refl hprimary;
+      use_msr_bitmaps = has_plain w Vmcs.primaryControls 28 primary_value refl hprimary;
+      save_timer = has_plain w Vmcs.exitControls 22 exit_value refl hexit;
+      host64 = has_plain w Vmcs.exitControls 9 exit_value refl hexit;
+      enter_smm = has_plain w Vmcs.entryControls 10 entry_value refl hentry;
+      end_dual_monitor = has_plain w Vmcs.entryControls 11 entry_value refl hentry;
+      apic_accesses = has_secondary w 0 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 0 lt big wl refl;
+      ept = has_secondary w 1 secondary hprimary hsec
+        ∙ test_bit_needed secondary_needed secondary 1 small lt wn refl;
+      x2apic_mode = has_secondary w 4 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 4 lt big wl refl;
+      enable_vpid = has_secondary w 5 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 5 lt big wl refl;
+      unrestricted = has_secondary w 7 secondary hprimary hsec
+        ∙ test_bit_needed secondary_needed secondary 7 small lt wn refl;
+      apic_registers = has_secondary w 8 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 8 lt big wl refl;
+      interrupt_delivery = has_secondary w 9 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 9 lt big wl refl;
+      shadowing = has_secondary w 14 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 14 lt big wl refl;
+      pml = has_secondary w 17 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 17 lt big wl refl;
+      ept_violation_ve = has_secondary w 18 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 18 lt big wl refl;
+      pasid_translation = has_secondary w 21 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 21 lt big wl refl;
+      sub_page_writes = has_secondary w 23 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 23 lt big wl refl;
+      trace_physical = has_secondary w 24 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 24 lt big wl refl;
+      tsc_scaling = has_secondary w 25 secondary hprimary hsec
+        ∙ test_bit_of_within secondary liked 25 lt big wl refl;
+      hlat = has_tertiary w 1 hprimary;
+      ipi_virtualization = has_tertiary w 4 hprimary;
+      apic_timer = has_tertiary w 8 hprimary;
+      eptp_switching = has_function w 0 secondary hsec
+        (test_bit_of_within secondary liked 13 lt big wl refl);
+    }
+
+-- The same states, from Rv's launch contract and a model VMCS that holds ratvisor's fields.
+pub controls_of : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs)
+    → Launchable m c l f → Holds w (launch_fields c l f) → ControlState w
+controls_of m c l f w L h =
+    controls_state w c.secondary (holds_at h refl) (holds_at h refl) (holds_at h refl)
+      (holds_at h refl) (holds_at h refl) L.4.2.2 L.4.2.3
+
+-- ---- 3. The facts that the first rule of the controls asks
+--
+-- `Vmcs-controlRules` (X86/Virt/Vmx/CheckControls.antt:95-118) starts with a rule that always
+-- applies: the settings are allowed, the CR3-target count is within the processor's limit, each
+-- page that an enabled control names is aligned and addressable, and the entry neither enters SMM
+-- nor ends the dual-monitor treatment.
+
+-- The model's processors have physical addresses of 32 bits at least (`CpuModel-physBits` is a
+-- `max 32 _`), so ratvisor's memory, below 4 GiB, is within reach on every one of them.
+pub phys_least : (cpu : CpuModel) → 32 ≤ CpuModel-physBits cpu
+unfolding CpuModel-physBits
+phys_least cpu = omega
+
+-- An address below 4 GiB is below the processor's physical width.
+pub below_phys : (cpu : CpuModel) (n : ℕ) → n < 2 ^ 32 → n < 2 ^ CpuModel-physBits cpu
+below_phys cpu n lt = omega (two-pow-le-two-pow 32 (CpuModel-physBits cpu) (phys_least cpu))
+
+-- The CR3-target count, which ratvisor writes 0, is within the processor's limit, whatever it is.
+pub cr3_targets : (w : Vmcs) (cpu : CpuModel) → read w cr3_target_count ≡ 0
+    → (Bits.toNat (Vmcs.get w Vmcs.cr3TargetCount) ≤ᵇ VmxSupport.cr3TargetLimit cpu.vmx) ≡ true
+unfolding model_fields
+cr3_targets w cpu h = rw h ((leb_iff 0 (VmxSupport.cr3TargetLimit cpu.vmx)).1 omega)
+
+-- Of the controls that name a page (`Vmcs-pages`), ratvisor turns on only the MSR bitmap.
+pub pages_selected : (w : Vmcs) → ControlState w → Vmcs-select w Vmcs-pages ≡ [ Vmcs.msrBitmaps ]
+unfolding Vmcs-select Vmcs-pages
+pages_selected w k =
+    rw (k.io_bitmaps, k.use_msr_bitmaps, k.tpr_shadow, k.apic_accesses, k.pml, k.sub_page_writes,
+        k.eptp_switching, k.shadowing, k.ept_violation_ve, k.pasid_translation) refl
+
+-- And the MSR bitmap, the hypervisor's page 2, is aligned and below 4 GiB.
+pub pages_aligned : (w : Vmcs) (cpu : CpuModel) (l : Layout) → LayoutFits l → ControlState w
+    → read w msr_bitmap ≡ page_address l bitmap_page
+    → List.all (Vmcs-select w Vmcs-pages) (λ x. CpuModel-aligned cpu 12 (Vmcs.get w x)) ≡ true
+unfolding model_fields
+pages_aligned w cpu l fits k h =
+    let aligned : CpuModel-aligned cpu 12 (Vmcs.get w Vmcs.msrBitmaps) ≡ true =
+      field_aligned w cpu msr_bitmap (page_address l bitmap_page) 12 h (omega (fits.5))
+        (below_phys cpu (page_address l bitmap_page) (omega (fits.3, fits.7))) in
+    rw (pages_selected w k, aligned) refl
+
+-- A bit of IA32_VMX_EPT_VPID_CAP as the model reads it (`VmxSupport.eptVpid`) is the bit of the
+-- MSR that ratvisor read.
+pub ept_cap_bit : (m : Machine) (cpu : CpuModel) (i : ℕ) → Describes cpu m
+    → Bits.bit (VmxSupport.eptVpid cpu.vmx) i ≡ test_bit (m.msr msr_ept) i
+unfolding VmxSupport.eptVpid VmxSupport.VmxMsr-eptVpid
+ept_cap_bit m cpu i d = bit_eq (cpu.vmx.capability 0x48C) i ∙ ap (λ n. test_bit n i) d.ept_caps
+
+-- The mask with which the model takes the address out of an EPT pointer: every bit but the low 8.
+pub not_below8 : Bits.toNat (~~~ bitsBelow 8) ≡ bit_not 64 (2 ^ 8 - 1)
+unfolding bitsBelow everyBit X86.Std.BitVec.toNat ~~~◌ X86.Std.BitVec.ofNat ◌<<<◌ Bits.allOnes
+    X86.Std.BitVec.allOnes
+not_below8 = refl
+
+-- Ratvisor's EPT pointer with its low 8 bits cleared is its root table.
+pub masked_root : (root : ℕ) → root % 4096 ≡ 0 → root + 0x1e < 2 ^ 64
+    → Bits.toNat (((root + 0x1e) # 64) &&& ~~~ bitsBelow 8) ≡ root
+masked_root root al lt =
+    toNat_and ((root + 0x1e) # 64) (~~~ bitsBelow 8)
+    ∙ rw (toNat_lit_small 64 (root + 0x1e) lt, not_below8,
+          bit_and-bit_not-two-pow-sub-one 64 8 (root + 0x1e) lt)
+        (omega)
+
+-- The model accepts ratvisor's EPT pointer (`CpuModel-acceptsEptPointer`, Msr/VmxSupport.antt:251)
+-- on the processor of `Describes`: write-back memory for the tables (bits 2:0 = 6), which
+-- `ChosenControlsFit` checks the processor offers (bit 14 of IA32_VMX_EPT_VPID_CAP); a walk of
+-- four tables (bits 5:3 = 3, offered by bit 6); no accessed and dirty flags (bit 6) and no
+-- shadow-stack checks (bit 7), so those need nothing; and the root table aligned, and below 4 GiB.
+-- After `pointer_accepted` of `RvModel.EptPointer`, restated here on `Describes`.
+pub eptp_accepted : (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel)
+    → LayoutFits l → ChosenControlsFit m c → Describes cpu m
+    → CpuModel-acceptsEptPointer cpu ((page_address l root_page + 0x1e) # 64) ≡ true
+unfolding CpuModel-acceptsEptPointer EptPointer-memoryType EptPointer-levels EptPointer-setsFlags
+    EptPointer-checksShadowStacks EptCapability-uncached EptCapability-writeBack
+    EptCapability-fourLevels EptCapability-fiveLevels EptCapability-flags
+    EptCapability-shadowStacks
+eptp_accepted m c l cpu fits ch d =
+    let small : page_address l root_page + 0x1e < 2 ^ 64 = omega (fits.3, fits.7) in
+    let type : Bits.field ((page_address l root_page + 0x1e) # 64) 0 3 ≡ 6 =
+      field_lit (page_address l root_page + 0x1e) 0 3 small ∙ omega (fits.5) in
+    let levels : Bits.field ((page_address l root_page + 0x1e) # 64) 3 3 ≡ 3 =
+      field_lit (page_address l root_page + 0x1e) 3 3 small ∙ omega (fits.5) in
+    let e6 : (page_address l root_page + 0x1e) / 2 ^ 6 % 2 ≡ 0 = omega (fits.5) in
+    let e7 : (page_address l root_page + 0x1e) / 2 ^ 7 % 2 ≡ 0 = omega (fits.5) in
+    let flags : Bits.bit ((page_address l root_page + 0x1e) # 64) 6 ≡ false =
+      bit_lit (page_address l root_page + 0x1e) 6 small
+      ∙ test_bit_def (page_address l root_page + 0x1e) 6 ∙ ap (λ x. eqb x 1) e6 in
+    let shadow : Bits.bit ((page_address l root_page + 0x1e) # 64) 7 ≡ false =
+      bit_lit (page_address l root_page + 0x1e) 7 small
+      ∙ test_bit_def (page_address l root_page + 0x1e) 7 ∙ ap (λ x. eqb x 1) e7 in
+    let write_back : Bits.bit (VmxSupport.eptVpid cpu.vmx) 14 ≡ true =
+      ept_cap_bit m cpu 14 d ∙ ch.5 in
+    let four : Bits.bit (VmxSupport.eptVpid cpu.vmx) 6 ≡ true = ept_cap_bit m cpu 6 d ∙ ch.4 in
+    let aligned :
+        CpuModel-aligned cpu 12 (((page_address l root_page + 0x1e) # 64) &&& ~~~ bitsBelow 8)
+          ≡ true =
+      aligned_of cpu 12 (((page_address l root_page + 0x1e) # 64) &&& ~~~ bitsBelow 8)
+        (page_address l root_page)
+        (masked_root (page_address l root_page) (omega (fits.5)) small) (omega (fits.5))
+        (below_phys cpu (page_address l root_page) (omega (fits.3, fits.7))) in
+    rw (type, levels, flags, shadow, write_back, four, aligned) refl
+
+-- The same of the model's VMCS field: EPT is on, so the model asks it.
+pub eptp_ok : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Describes cpu m → Holds w (launch_fields c l f)
+    → CpuModel-acceptsEptPointer cpu (Vmcs.get w Vmcs.eptPointer) ≡ true
+unfolding model_fields
+eptp_ok m c l f w cpu L d h =
+    let e : Vmcs.get w Vmcs.eptPointer ≡ (page_address l root_page + 0x1e) # 64 =
+      holds_get h refl in
+    rw e (eptp_accepted m c l cpu L.5 L.4.2 d)
+
+-- The settings of the five fields of controls are ones that the processor allows (the bridge's
+-- `settings_of`, on a VMCS that holds ratvisor's fields).
+pub settings_hold : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Describes cpu m → Holds w (launch_fields c l f)
+    → Vmcs-settingsAllowed w cpu ≡ true
+settings_hold m c l f w cpu L d h =
+    settings_of m w cpu c.secondary entry_value L.4.0 d L.4.1.0 L.4.1.1 L.4.1.2 L.4.1.3 L.4.2.1
+      L.4.2.3 (holds_at h refl) (holds_at h refl) (holds_at h refl) (holds_at h refl)
+      (holds_at h refl)
+
+-- ---- 4. `Vmcs-controlRules`
+--
+-- THE RULES ON THE CONTROLS HOLD. For every model VMCS `w` that holds the fields that ratvisor
+-- writes before its first entry, on the processor of `Describes`, every rule of
+-- `Vmcs-controlRules` holds: the first rule by the facts above; the rules whose premise is a
+-- control ratvisor leaves off (TPR shadow, x2APIC mode, posted interrupts, IPI virtualization,
+-- VPID, TSC scaling, HLAT, APIC-timer virtualization) by that premise; the rule of EPT by the
+-- pointer's acceptance; and each rule of `Vmcs-needed` because its premise is off, or, for the
+-- unrestricted guest, because EPT is on. No field is read that ratvisor does not write: the
+-- fields that a rule reads only under a control that is off (the TPR threshold, the VPID, the
+-- TSC multiplier, ...) are never needed.
+pub control_rules_hold :
+    (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (cpu : CpuModel)
+    → Launchable m c l f → Describes cpu m → Holds w (launch_fields c l f)
+    → EntryRules-hold (Vmcs-controlRules w cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-controlRules Vmcs-needed
+control_rules_hold m c l f w cpu L d h =
+    let k = controls_of m c l f w L h in
+    let settings = settings_hold m c l f w cpu L d h in
+    let cr3 = cr3_targets w cpu (holds_at h refl) in
+    let pages = pages_aligned w cpu l L.5 k (holds_at h refl) in
+    let eptp = eptp_ok m c l f w cpu L d h in
+    grind_qf (settings, cr3, pages, k.enter_smm, k.end_dual_monitor, k.tpr_shadow, k.x2apic_mode,
+      k.posted_interrupts, k.ipi_virtualization, k.enable_vpid, k.ept, eptp, k.tsc_scaling, k.hlat,
+      k.apic_timer, k.virtual_nmis, k.nmi_window, k.apic_registers, k.interrupt_delivery,
+      k.trace_physical, k.save_timer)
+
+-- ---- 5. `Vmcs-msrListRules`
+--
+-- THE RULES ON THE MSR LISTS HOLD (`Vmcs-msrListRules`, X86/Virt/Vmx/CheckControls.antt:88).
+-- Ratvisor writes 0 to the three counts of MSRs to store at an exit, to load at an exit and to
+-- load at an entry, so no rule on a list's address applies, and the address fields, which
+-- ratvisor does not write, are never read.
+pub msr_list_rules_hold : (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (cpu : CpuModel)
+    → Holds w (launch_fields c l f) → EntryRules-hold (Vmcs-msrListRules w cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-msrListRules Vmcs-msrLists model_fields
+msr_list_rules_hold c l f w cpu h =
+    let store : (Vmcs.get w Vmcs.exitMsrStoreCount == 0 # 64) ≡ true =
+      beq_zero _ (holds_at h refl) in
+    let load : (Vmcs.get w Vmcs.exitMsrLoadCount == 0 # 64) ≡ true =
+      beq_zero _ (holds_at h refl) in
+    let entry : (Vmcs.get w Vmcs.entryMsrLoadCount == 0 # 64) ≡ true =
+      beq_zero _ (holds_at h refl) in
+    grind_qf (store, load, entry)
+
+-- ---- 6. `Vmcs-injectionRules`
+--
+-- The word of the event to inject when both of its fields are 0 has no valid bit.
+pub zero_event_invalid : EventWord-valid (Bits.splice (0 # 64) 32 (Bits.zext 32 (0 # 64))) ≡ false
+unfolding X86.Proofs.Unfold.all
+zero_event_invalid = refl
+
+-- No event is injected at the first entry: ratvisor writes 0 to the field of the event (0x4016)
+-- and to its error code (0x4018), so the word that the model reads (`Vmcs-injected`) is not valid.
+pub injected_invalid : (c : Config) (l : Layout) (f : Launch) (w : Vmcs)
+    → Holds w (launch_fields c l f) → EventWord-valid (Vmcs-injected w) ≡ false
+unfolding Vmcs-injected model_fields
+injected_invalid c l f w h =
+    let event : Vmcs.get w Vmcs.injectedEvent ≡ 0 # 64 = holds_get h refl in
+    let code : Vmcs.get w Vmcs.injectedErrorCode ≡ 0 # 64 = holds_get h refl in
+    rw (event, code) zero_event_invalid
+
+-- Without a valid event the model injects no kind of event, and no monitor trap.
+pub injects_none : (w : Vmcs) (kinds : List EventKind) → EventWord-valid (Vmcs-injected w) ≡ false
+    → Vmcs-injects w kinds ≡ false
+unfolding Vmcs-injects EventWord-isOneOf
+injects_none w kinds e = rw e refl
+
+pub monitor_trap_none : (w : Vmcs) → EventWord-valid (Vmcs-injected w) ≡ false
+    → Vmcs-injectsMonitorTrap w ≡ false
+unfolding Vmcs-injectsMonitorTrap
+monitor_trap_none w e = rw (injects_none w [ EventKind.other ] e) refl
+
+-- THE RULES ON EVENT INJECTION HOLD. Every premise of `Vmcs-injectionRules`
+-- (X86/Virt/Vmx/CheckControls.antt:120-143) asks for a valid event, or for an event of some kind,
+-- which needs one; the injected instruction length (0x401a), which ratvisor also writes 0, is
+-- read only under such a premise.
+pub injection_rules_hold : (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (cpu : CpuModel)
+    → Holds w (launch_fields c l f) → EntryRules-hold (Vmcs-injectionRules w cpu) ≡ true
+unfolding EntryRules-hold EntryRules-results Vmcs-injectionRules
+injection_rules_hold c l f w cpu h =
+    let e = injected_invalid c l f w h in
+    grind_qf (e, injects_none w [ EventKind.nmi ] e,
+      injects_none w [ EventKind.hardwareException ] e, injects_none w [ EventKind.other ] e,
+      injects_none w
+        [ EventKind.softwareInterrupt, EventKind.privilegedException,
+          EventKind.softwareException ]
+        e,
+      monitor_trap_none w e)
+
+-- ---- 7. `Vmcs-sizesAgree`
+--
+-- THE SIZES AGREE. `Vmcs-sizesAgree` (X86/Virt/Vmx/CheckHost.antt:66-68) compares the exit control
+-- "host address-space size", which ratvisor sets (bit 9 of 0x3f6fff), with EFER.LMA of the
+-- processor that executes VMLAUNCH: a state of the processor, not of the VMCS. Rv's `HostFits`
+-- has the host's EFER with LMA (bit 10 of `c.efer`, which is the MSR that ratvisor read); the
+-- hypothesis here is that the model's processor is in that state, `r.efer.lma ≡ true`.
+pub sizes_agree_hold : (w : Vmcs) (r : Regs) → ControlState w → r.efer.lma ≡ true
+    → Vmcs-sizesAgree w r ≡ true
+unfolding Vmcs-sizesAgree
+sizes_agree_hold w r k lma = grind_qf (k.host64, lma)
+
+-- ---- 8. `Vmcs-usesOnly`
+--
+-- `Vmcs-usesOnly v c known` (X86/Virt/Vmx/Check.antt:148-156) asks, of each field of controls
+-- that counts, that each bit in which the field differs from its default, among the bits that
+-- the processor lets differ, be the bit of a control in `known`. The entry is stuck where it
+-- fails for `known = VmxControl.modelled ++ VmxControl.checkedOnly` (CheckHost.antt:75), and a
+-- passed entry is stuck where it fails for `VmxControl.modelled` (CheckGuest.antt:342). It holds
+-- for both: the primary controls differ from their default in CR3-load and CR3-store exiting,
+-- the MSR bitmap and the secondary controls (bits 15, 16, 28, 31); the exit controls in a 64-bit
+-- host and the PAT and EFER loads and saves (bits 9, 18-21); the entry controls in a 64-bit
+-- guest and the PAT and EFER loads (bits 9, 14, 15); the pin-based controls not at all; the
+-- secondary controls, whose default is 0, at most in EPT, RDTSCP, an unrestricted guest,
+-- INVPCID, XSAVES and user wait (bits 1, 3, 7, 12, 20, 26); and the VM functions, the tertiary
+-- and the secondary exit controls do not count. Every one of those controls is modelled.
+
+-- The default of a field of controls as `Vmcs-usesOnly` takes it: the default1 settings of the
+-- pin-based, primary, exit and entry controls, and 0 for the other fields.
+unfoldable pub usual_of : (field : ℕ) → Bits 64
+usual_of field =
+    Option.getD
+      (Option.map (λ (y : Default1Field). y.default1)
+        (List.find? (λ (y : Default1Field). y.field == field) Default1Field-all))
+      (0 # 64)
+
+-- The bits of a field that are the bits of controls in `known`.
+unfoldable pub named_of : (known : List VmxControl) (field : ℕ) → Bits 64
+named_of known field =
+    bitsAt
+      (List.map (λ (y : VmxControl). y.bit)
+        (List.filter (λ (y : VmxControl). y.field == field) known))
+
+-- The test of `Vmcs-usesOnly` on one field of controls `x.0`, of which the processor allows and
+-- requires the bits of `x.1`.
+unfoldable pub field_ok : (v : Vmcs) (known : List VmxControl) (x : ℕ × AllowedBits) → Bool
+field_ok v known x =
+    ! Vmcs-counts v x.0
+    || Bits.subsetOf ((Vmcs.get v x.0 ^^^ usual_of x.0) &&& x.1.allowed &&& ~~~ x.1.required)
+      (named_of known x.0)
+
+-- `Vmcs-usesOnly` is that test on each field of controls.
+pub uses_only_split : (v : Vmcs) (cpu : CpuModel) (known : List VmxControl)
+    → Vmcs-usesOnly v cpu known ≡ List.all (VmxSupport.controls cpu.vmx) (field_ok v known)
+unfolding Vmcs-usesOnly field_ok usual_of named_of
+uses_only_split v cpu known = refl
+
+-- The fields of controls that the model knows (`VmxSupport.controls`) are the pin-based,
+-- primary, exit, entry and secondary controls, the VM functions, and the tertiary and secondary
+-- exit controls: a test that passes on each of them, whatever the processor allows, passes on all.
+pub all_controls : (x : VmxSupport) (p : ℕ × AllowedBits → Bool)
+    → ((s : AllowedBits) → p (Vmcs.pinControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.primaryControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.exitControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.entryControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.secondaryControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.functionControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.tertiaryControls, s) ≡ true)
+    → ((s : AllowedBits) → p (Vmcs.secondaryExitControls, s) ≡ true)
+    → List.all (VmxSupport.controls x) p ≡ true
+unfolding VmxSupport.controls Default1Field-all
+all_controls x p h1 h2 h3 h4 h5 h6 h7 h8 =
+    grind_qf (
+      h1 (AllowedBits-ofHalves (x.capability (if VmxSupport.hasTrueMsrs x then 0x48D else 0x481))),
+      h2 (AllowedBits-ofHalves (x.capability (if VmxSupport.hasTrueMsrs x then 0x48E else 0x482))),
+      h3 (AllowedBits-ofHalves (x.capability (if VmxSupport.hasTrueMsrs x then 0x48F else 0x483))),
+      h4 (AllowedBits-ofHalves (x.capability (if VmxSupport.hasTrueMsrs x then 0x490 else 0x484))),
+      h5 (AllowedBits-ofHalves (x.capability VmxSupport.VmxMsr-secondary)),
+      h6 (record { required = 0 # 64; allowed = x.capability VmxSupport.VmxMsr-functions }),
+      h7 (record { required = 0 # 64; allowed = x.capability VmxSupport.VmxMsr-tertiary }),
+      h8 (record { required = 0 # 64; allowed = x.capability VmxSupport.VmxMsr-secondaryExit }))
+
+-- Bits of `x` among those of `n` stay among them once some are cleared.
+pub within_masked : (x a r n : ℕ) → Within x n → Within (bit_and (bit_and x a) r) n
+within_masked x a r n w =
+    bit_and_assoc (bit_and x a) r (2 ^ 64 - 1 - n)
+    ∙ bit_and_assoc x a (bit_and r (2 ^ 64 - 1 - n))
+    ∙ ap (λ t. bit_and x (bit_and a t)) (bit_and_comm r (2 ^ 64 - 1 - n))
+    ∙ ap (bit_and x) (bit_and_left_comm a (2 ^ 64 - 1 - n) r)
+    ∙ sym (bit_and_assoc x (2 ^ 64 - 1 - n) (bit_and a r))
+    ∙ ap (λ t. bit_and t (bit_and a r)) w
+    ∙ zero-bit_and (bit_and a r)
+
+-- The same of words: where the bits of `x` are among those of `y`, so are those of
+-- `x &&& a &&& r`, whatever `a` and `r` are (`Vmcs-usesOnly` masks the bits that differ from the
+-- default with those that the processor allows and does not require).
+pub subset_masked : (x a r y : Bits 64) (n b : ℕ) → Bits.toNat x ≡ n → Bits.toNat y ≡ b
+    → Within n b → Bits.subsetOf (x &&& a &&& r) y ≡ true
+subset_masked x a r y n b hx hy w =
+    subset_of_within (x &&& a &&& r) y (bit_and (bit_and n (Bits.toNat a)) (Bits.toNat r)) b
+      (toNat_and (x &&& a) r ∙ rw (toNat_and x a, hx) refl) hy
+      (within_masked n (Bits.toNat a) (Bits.toNat r) b w)
+
+-- A field that counts passes the test where the bits by which it differs from its default are
+-- among the named ones, whatever the processor allows and requires.
+pub field_ok_of : (v : Vmcs) (known : List VmxControl) (field : ℕ) (s : AllowedBits) (n b : ℕ)
+    → Bits.toNat (Vmcs.get v field ^^^ usual_of field) ≡ n → Bits.toNat (named_of known field) ≡ b
+    → Within n b → field_ok v known (field, s) ≡ true
+unfolding field_ok
+field_ok_of v known field s n b hn hb w =
+    grind_qf (subset_masked (Vmcs.get v field ^^^ usual_of field) s.allowed (~~~ s.required)
+      (named_of known field) n b hn hb w)
+
+-- A field that does not count passes the test.
+pub field_ok_off : (v : Vmcs) (known : List VmxControl) (field : ℕ) (s : AllowedBits)
+    → Vmcs-counts v field ≡ false → field_ok v known (field, s) ≡ true
+unfolding field_ok
+field_ok_off v known field s h = grind_qf h
+
+-- The bits by which a field that holds `value` differs from the default `d`.
+pub differs : (v : Vmcs) (field value d : ℕ) → read v field ≡ value → usual_of field ≡ d # 64
+    → d < 2 ^ 64 → Bits.toNat (Vmcs.get v field ^^^ usual_of field) ≡ bit_xor value d
+differs v field value d h u lt =
+    toNat_xor (Vmcs.get v field) (usual_of field) ∙ rw (h, u, toNat_lit_small 64 d lt) refl
+
+-- The defaults: those of the SDM (A.3.1-A.5) for the four fields with default1 controls, and 0
+-- for the secondary controls.
+pub usual_pin : usual_of Vmcs.pinControls ≡ 0x16 # 64
+unfolding usual_of X86.Proofs.Unfold.all
+usual_pin = refl
+
+pub usual_primary : usual_of Vmcs.primaryControls ≡ 0x401E172 # 64
+unfolding usual_of X86.Proofs.Unfold.all
+usual_primary = refl
+
+pub usual_exit : usual_of Vmcs.exitControls ≡ 0x36DFF # 64
+unfolding usual_of X86.Proofs.Unfold.all
+usual_exit = refl
+
+pub usual_entry : usual_of Vmcs.entryControls ≡ 0x11FF # 64
+unfolding usual_of X86.Proofs.Unfold.all
+usual_entry = refl
+
+pub usual_secondary : usual_of Vmcs.secondaryControls ≡ 0 # 64
+unfolding usual_of X86.Proofs.Unfold.all
+usual_secondary = refl
+
+-- Of the fields that need other controls to count, none counts for ratvisor: the VM functions
+-- need secondary bit 13, the tertiary controls primary bit 17, and the secondary exit controls
+-- exit bit 31, and each is clear.
+pub counts_function : (w : Vmcs) (secondary : ℕ) → read w secondary_controls ≡ secondary
+    → test_bit secondary 13 ≡ false → Vmcs-counts w Vmcs.functionControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.secondary VmxControl.functions model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+counts_function w secondary hs off = grind_qf (field_bit w secondary_controls secondary 13 hs, off)
+
+pub counts_tertiary : (w : Vmcs) → read w primary_controls ≡ primary_value
+    → Vmcs-counts w Vmcs.tertiaryControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.tertiary model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+counts_tertiary w hp =
+    let p17 : test_bit primary_value 17 ≡ false = unfold test_bit in refl in
+    grind_qf (field_bit w primary_controls primary_value 17 hp, p17)
+
+pub counts_secondary_exit : (w : Vmcs) → read w exit_controls ≡ exit_value
+    → Vmcs-counts w Vmcs.secondaryExitControls ≡ false
+unfolding Vmcs-counts VmxControl.activators VmxControl.secondaryExit model_fields
+    Vmcs.tertiaryControls Vmcs.functionControls Vmcs.secondaryExitControls
+counts_secondary_exit w hx =
+    let e31 : test_bit exit_value 31 ≡ false = unfold test_bit in refl in
+    grind_qf (field_bit w exit_controls exit_value 31 hx, e31)
+
+-- `Vmcs-usesOnly` for a list `known` of controls whose bits, in each field that counts, include
+-- the bits by which ratvisor's values differ from the defaults (`pin` ... `sec` are the numbers of
+-- the named bits of the five fields).
+pub uses_only_of : (w : Vmcs) (cpu : CpuModel) (known : List VmxControl)
+    (secondary pin primary exit entry sec : ℕ)
+    → read w pin_controls ≡ pin_value → read w primary_controls ≡ primary_value
+    → read w exit_controls ≡ exit_value → read w entry_controls ≡ entry_value
+    → read w secondary_controls ≡ secondary
+    → Within secondary (secondary_needed + secondary_liked)
+    → Bits.toNat (named_of known Vmcs.pinControls) ≡ pin
+    → Bits.toNat (named_of known Vmcs.primaryControls) ≡ primary
+    → Bits.toNat (named_of known Vmcs.exitControls) ≡ exit
+    → Bits.toNat (named_of known Vmcs.entryControls) ≡ entry
+    → Bits.toNat (named_of known Vmcs.secondaryControls) ≡ sec
+    → Within (bit_xor pin_value 0x16) pin → Within (bit_xor primary_value 0x401E172) primary
+    → Within (bit_xor exit_value 0x36DFF) exit → Within (bit_xor entry_value 0x11FF) entry
+    → Within (secondary_needed + secondary_liked) sec
+    → Vmcs-usesOnly w cpu known ≡ true
+unfolding model_fields
+uses_only_of w cpu known secondary pin primary exit entry sec hpin hprimary hexit hentry hsec wl
+    npin nprimary nexit nentry nsec dpin dprimary dexit dentry dsec =
+    let lt : secondary < 2 ^ 64 = holds_lt_read w secondary_controls secondary hsec in
+    let liked = secondary_needed + secondary_liked in
+    let sec_lt : sec < 2 ^ 64 = grind_qf (toNat_lt (named_of known Vmcs.secondaryControls), nsec) in
+    let within_sec : Within secondary sec =
+      within_of_and secondary sec (within_trans secondary liked sec lt omega sec_lt wl dsec) in
+    let differs_sec :
+        Bits.toNat (Vmcs.get w Vmcs.secondaryControls ^^^ usual_of Vmcs.secondaryControls)
+          ≡ secondary =
+      differs w Vmcs.secondaryControls secondary 0 hsec usual_secondary omega
+      ∙ bit_xor-zero secondary in
+    let bit13 : test_bit secondary 13 ≡ false =
+      test_bit_of_within secondary liked 13 lt omega wl (unfold test_bit in refl) in
+    uses_only_split w cpu known
+    ∙ all_controls cpu.vmx (field_ok w known)
+        (λ s. field_ok_of w known Vmcs.pinControls s (bit_xor pin_value 0x16) pin
+          (differs w Vmcs.pinControls pin_value 0x16 hpin usual_pin omega) npin dpin)
+        (λ s. field_ok_of w known Vmcs.primaryControls s (bit_xor primary_value 0x401E172) primary
+          (differs w Vmcs.primaryControls primary_value 0x401E172 hprimary usual_primary omega)
+          nprimary dprimary)
+        (λ s. field_ok_of w known Vmcs.exitControls s (bit_xor exit_value 0x36DFF) exit
+          (differs w Vmcs.exitControls exit_value 0x36DFF hexit usual_exit omega) nexit dexit)
+        (λ s. field_ok_of w known Vmcs.entryControls s (bit_xor entry_value 0x11FF) entry
+          (differs w Vmcs.entryControls entry_value 0x11FF hentry usual_entry omega) nentry dentry)
+        (λ s.
+          field_ok_of w known Vmcs.secondaryControls s secondary sec differs_sec nsec within_sec)
+        (λ s. field_ok_off w known Vmcs.functionControls s (counts_function w secondary hsec bit13))
+        (λ s. field_ok_off w known Vmcs.tertiaryControls s (counts_tertiary w hprimary))
+        (λ s. field_ok_off w known Vmcs.secondaryExitControls s (counts_secondary_exit w hexit))
+
+-- The named bits of each field, for the two lists with which the model calls `Vmcs-usesOnly`.
+pub named_all :
+    Bits.toNat (named_of (VmxControl.modelled ++ VmxControl.checkedOnly) Vmcs.pinControls) ≡ 0xe9
+    × Bits.toNat (named_of (VmxControl.modelled ++ VmxControl.checkedOnly) Vmcs.primaryControls)
+      ≡ 0xfbfb9e8c
+    × Bits.toNat (named_of (VmxControl.modelled ++ VmxControl.checkedOnly) Vmcs.exitControls)
+      ≡ 0xfffc9204
+    × Bits.toNat (named_of (VmxControl.modelled ++ VmxControl.checkedOnly) Vmcs.entryControls)
+      ≡ 0x3ffee04
+    × Bits.toNat (named_of (VmxControl.modelled ++ VmxControl.checkedOnly) Vmcs.secondaryControls)
+      ≡ 0xcfffffff
+unfolding named_of X86.Proofs.Unfold.all
+named_all = (refl, refl, refl, refl, refl)
+
+pub named_modelled : Bits.toNat (named_of VmxControl.modelled Vmcs.pinControls) ≡ 0xe9
+    × Bits.toNat (named_of VmxControl.modelled Vmcs.primaryControls) ≡ 0xfbfb9e8c
+    × Bits.toNat (named_of VmxControl.modelled Vmcs.exitControls) ≡ 0xfffc9204
+    × Bits.toNat (named_of VmxControl.modelled Vmcs.entryControls) ≡ 0x1ffee04
+    × Bits.toNat (named_of VmxControl.modelled Vmcs.secondaryControls) ≡ 0xce5fffff
+unfolding named_of X86.Proofs.Unfold.all
+named_modelled = (refl, refl, refl, refl, refl)
+
+-- THE CONTROLS ARE KNOWN TO THE MODEL, at the check that the entry makes (CheckHost.antt:75).
+pub uses_only_hold : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs)
+    (cpu : CpuModel) → Launchable m c l f → Holds w (launch_fields c l f)
+    → Vmcs-usesOnly w cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+uses_only_hold m c l f w cpu L h =
+    uses_only_of w cpu (VmxControl.modelled ++ VmxControl.checkedOnly) c.secondary 0xe9 0xfbfb9e8c
+      0xfffc9204 0x3ffee04 0xcfffffff (holds_at h refl) (holds_at h refl) (holds_at h refl)
+      (holds_at h refl) (holds_at h refl) L.4.2.3 named_all.0 named_all.1 named_all.2
+      named_all.3 named_all.4 refl refl refl refl refl
+
+-- And at the check after a passed entry (CheckGuest.antt:342), which names only the modelled ones.
+pub uses_only_modelled : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs)
+    (cpu : CpuModel) → Launchable m c l f → Holds w (launch_fields c l f)
+    → Vmcs-usesOnly w cpu VmxControl.modelled ≡ true
+uses_only_modelled m c l f w cpu L h =
+    uses_only_of w cpu VmxControl.modelled c.secondary 0xe9 0xfbfb9e8c 0xfffc9204 0x1ffee04
+      0xce5fffff (holds_at h refl) (holds_at h refl) (holds_at h refl) (holds_at h refl)
+      (holds_at h refl) L.4.2.3 named_modelled.0 named_modelled.1 named_modelled.2
+      named_modelled.3 named_modelled.4 refl refl refl refl refl
+
+-- ---- 9. The checks as the entry makes them
+--
+-- `Vmcs-entryError` (X86/Virt/Vmx/CheckHost.antt:71-102) checks the rules of the controls on
+-- `checked`, which is the VMCS itself or, where the processor reports the secondary exit controls
+-- 32 bits wide (`exitControlsNarrow`), the VMCS with their high half cleared; and the rules of
+-- the MSR lists and of injection on the VMCS itself, all in one list.
+
+-- `List.all` over a concatenation, both ways.
+all_append : {A : Type 0} (p : A → Bool) (xs ys : List A) → List.all xs p ≡ true
+    → List.all ys p ≡ true → List.all (xs ++ ys) p ≡ true
+all_append p [] ys hx hy = hy
+all_append p (x ∷ xs) ys hx hy = grind_qf (hx, all_append p xs ys (grind_qf hx) hy)
+
+all_left : {A : Type 0} (p : A → Bool) (xs ys : List A) → List.all (xs ++ ys) p ≡ true
+    → List.all xs p ≡ true
+all_left p [] ys h = refl
+all_left p (x ∷ xs) ys h = grind_qf (h, all_left p xs ys (grind_qf h))
+
+all_right : {A : Type 0} (p : A → Bool) (xs ys : List A) → List.all (xs ++ ys) p ≡ true
+    → List.all ys p ≡ true
+all_right p [] ys h = h
+all_right p (x ∷ xs) ys h = all_right p xs ys (grind_qf h)
+
+all_flat : {A B : Type 0} (g : A → List B) (p : B → Bool) (a b : List A)
+    → List.all (List.flatMap g a) p ≡ true → List.all (List.flatMap g b) p ≡ true
+    → List.all (List.flatMap g (a ++ b)) p ≡ true
+all_flat g p [] b ha hb = hb
+all_flat g p (x ∷ a) b ha hb =
+    all_append p (g x) (List.flatMap g (a ++ b)) (all_left p (g x) (List.flatMap g a) ha)
+      (all_flat g p a b (all_right p (g x) (List.flatMap g a) ha) hb)
+
+-- Two lists of rules that hold hold together.
+pub hold_append : (a b : EntryRules) → EntryRules-hold a ≡ true → EntryRules-hold b ≡ true
+    → EntryRules-hold (a ++ b) ≡ true
+unfolding EntryRules-hold EntryRules-results
+hold_append a b ha hb = all_flat (λ x. List.map (λ y. ! x.0 || y) x.1) id a b ha hb
+
+-- A write to a field that the list does not name keeps the fields of the list.
+pub holds_set : (v : Vmcs) (fields : List (ℕ × ℕ)) (k : ℕ) (x : Bits 64)
+    → absent fields k ≡ true → Holds v fields → Holds (Vmcs.set v k x) fields
+unfolding Agree
+holds_set v [] k x a h = tt
+holds_set v (p ∷ rest) k x a h =
+    (ap (λ y. Bits.toNat y) (get_set_other v p.0 k x (grind_qf a)) ∙ h.0,
+     holds_set v rest k x (grind_qf a) h.1)
+
+absent_choice : (b : Bool) (xs ys : List (ℕ × ℕ)) (k : ℕ) → absent xs k ≡ true
+    → absent ys k ≡ true → absent (cond b xs ys) k ≡ true
+absent_choice true xs ys k p q = p
+absent_choice false xs ys k p q = q
+
+-- Ratvisor does not write the secondary exit controls (0x2044).
+pub launch_absent_secondary_exit : (c : Config) (l : Layout) (f : Launch)
+    → absent (launch_fields c l f) Vmcs.secondaryExitControls ≡ true
+unfolding Vmcs.secondaryExitControls
+launch_absent_secondary_exit c l f =
+    absent_choice (test_bit c.secondary 20) [ (xss_exiting, xss_exiting_value) ] []
+      Vmcs.secondaryExitControls refl refl
+
+-- So the VMCS with any value in the secondary exit controls holds ratvisor's fields too, and
+-- either choice of `checked` does.
+pub checked_holds : (c : Config) (l : Layout) (f : Launch) (w : Vmcs) (narrow : Bool)
+    → Holds w (launch_fields c l f)
+    → Holds
+        (if narrow
+          then Vmcs.set w Vmcs.secondaryExitControls
+            (Vmcs.get w Vmcs.secondaryExitControls &&& ~~~ high32)
+          else w)
+        (launch_fields c l f)
+checked_holds c l f w true h =
+    holds_set w (launch_fields c l f) Vmcs.secondaryExitControls
+      (Vmcs.get w Vmcs.secondaryExitControls &&& ~~~ high32) (launch_absent_secondary_exit c l f) h
+checked_holds c l f w false h = h
+
+-- THE FIRST CHECK OF THE CONTROLS PASSES, as `Vmcs-entryError` states it, whatever the processor
+-- reports of the width of the secondary exit controls.
+pub entry_rules_hold : (m : Machine) (c : Config) (l : Layout) (f : Launch) (w : Vmcs)
+    (cpu : CpuModel) (narrow : Bool)
+    → Launchable m c l f → Describes cpu m → Holds w (launch_fields c l f)
+    → EntryRules-hold
+        (Vmcs-controlRules
+            (if narrow
+              then Vmcs.set w Vmcs.secondaryExitControls
+                (Vmcs.get w Vmcs.secondaryExitControls &&& ~~~ high32)
+              else w)
+            cpu
+          ++ Vmcs-msrListRules w cpu ++ Vmcs-injectionRules w cpu)
+        ≡ true
+entry_rules_hold m c l f w cpu narrow L d h =
+    hold_append _ _
+      (hold_append _ _ (control_rules_hold m c l f _ cpu L d (checked_holds c l f w narrow h))
+        (msr_list_rules_hold c l f w cpu h))
+      (injection_rules_hold c l f w cpu h)
+
+-- The second check of the controls, of the TPR threshold, passes at once: without a TPR shadow
+-- there is no virtual TPR (`Vmcs-hasVirtualTpr`, X86/Virt/Vmx/CheckControls.antt:145), so
+-- `Vmcs-thresholdReached` (line 149) is `pure true` and reads no memory, and the entry does not
+-- trim the virtual TPR either (`entryTrimsTpr`, CheckHost.antt:76). The TPR threshold, which
+-- ratvisor does not write, does not matter.
+pub virtual_tpr_off : (w : Vmcs) (cpu : CpuModel) → ControlState w
+    → Vmcs-hasVirtualTpr w cpu ≡ false
+unfolding Vmcs-hasVirtualTpr
+virtual_tpr_off w cpu k = grind_qf k.tpr_shadow
+
+pub threshold_reached : (w : Vmcs) (cpu : CpuModel) (left : Option Vmcs) → ControlState w
+    → Vmcs-thresholdReached w cpu left ≡ pure true
+unfolding Vmcs-thresholdReached
+threshold_reached w cpu left k =
+    let e : (Bits.field (Vmcs.get w Vmcs.tprThreshold) 0 4 == 0
+          || ! Vmcs-hasVirtualTpr w cpu
+          || Vmcs-has w VmxControl.apicAccesses
+          || Vmcs-has w VmxControl.interruptDelivery) ≡ true =
+      grind_qf (virtual_tpr_off w cpu k) in
+    rw e refl
+
+-- EFER.LMA, which `Vmcs-sizesAgree` reads, is set in the EFER that ratvisor read (Rv's
+-- `HostFits`: bit 10 of `c.efer`, which is `m.msr msr_efer`). So the hypothesis of
+-- `sizes_agree_hold` holds of a processor whose EFER is the one that ratvisor read.
+pub lma_of_read : (m : Machine) (c : Config) (r : Regs) → HostFits m c
+    → r.efer ≡ Efer-known (m.msr msr_efer # 64) → r.efer.lma ≡ true
+unfolding Efer-known
+lma_of_read m c r hf e =
+    let low : m.msr msr_efer % 2 ^ 64 / 2 ^ 10 % 2 ≡ m.msr msr_efer / 2 ^ 10 % 2 = omega in
+    ap (λ x. x.lma) e
+    ∙ bit_eq (m.msr msr_efer # 64) 10
+    ∙ ap (λ n. test_bit n 10) (toNat_lit 64 (m.msr msr_efer))
+    ∙ test_bit_def (m.msr msr_efer % 2 ^ 64) 10
+    ∙ ap (λ x. eqb x 1) low
+    ∙ sym (test_bit_def (m.msr msr_efer) 10)
+    ∙ ap (λ n. test_bit n 10) (sym hf.7)
+    ∙ hf.9
+
+-- ---- 10. All the checks of the controls at the first entry
+--
+-- What the checks of a VM entry ask of the control fields, of the model's VMCS `v` on the
+-- processor `cpu` whose registers are `r`: the model knows every control that is on, under both
+-- lists with which it asks; the settings are allowed; the rules of the controls, of the MSR lists
+-- and of injection hold, alone and as `Vmcs-entryError` lists them; the host's address-space size
+-- agrees with EFER.LMA; and there is no virtual TPR, so the check of the TPR threshold passes.
+pub record ControlChecks (v : Vmcs) (cpu : CpuModel) (r : Regs) : Type 0 where
+  pub uses_only : Vmcs-usesOnly v cpu (VmxControl.modelled ++ VmxControl.checkedOnly) ≡ true
+  pub uses_only_modelled : Vmcs-usesOnly v cpu VmxControl.modelled ≡ true
+  pub settings : Vmcs-settingsAllowed v cpu ≡ true
+  pub control_rules : EntryRules-hold (Vmcs-controlRules v cpu) ≡ true
+  pub msr_list_rules : EntryRules-hold (Vmcs-msrListRules v cpu) ≡ true
+  pub injection_rules : EntryRules-hold (Vmcs-injectionRules v cpu) ≡ true
+  pub entry_rules : (narrow : Bool)
+      → EntryRules-hold
+          (Vmcs-controlRules
+              (if narrow
+                then Vmcs.set v Vmcs.secondaryExitControls
+                  (Vmcs.get v Vmcs.secondaryExitControls &&& ~~~ high32)
+                else v)
+              cpu
+            ++ Vmcs-msrListRules v cpu ++ Vmcs-injectionRules v cpu)
+          ≡ true
+  pub sizes_agree : Vmcs-sizesAgree v r ≡ true
+  pub virtual_tpr : Vmcs-hasVirtualTpr v cpu ≡ false
+  pub threshold : (left : Option Vmcs) → Vmcs-thresholdReached v cpu left ≡ pure true
+
+-- THE CHECKS ON THE CONTROLS PASS, for every model VMCS that holds the fields that ratvisor
+-- writes before its first entry (whatever its other fields hold), on every processor of which
+-- `Describes` holds, in 64-bit mode (EFER.LMA, as the host that ratvisor runs on is: see
+-- `lma_of_read`).
+pub control_checks_of_holds : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (r : Regs)
+    → Launchable m c l f → Holds v (launch_fields c l f) → Describes cpu m → r.efer.lma ≡ true
+    → ControlChecks v cpu r
+control_checks_of_holds m c l f v cpu r L h d lma =
+    let k = controls_of m c l f v L h in
+    record {
+      uses_only = uses_only_hold m c l f v cpu L h;
+      uses_only_modelled = uses_only_modelled m c l f v cpu L h;
+      settings = settings_hold m c l f v cpu L d h;
+      control_rules = control_rules_hold m c l f v cpu L d h;
+      msr_list_rules = msr_list_rules_hold c l f v cpu h;
+      injection_rules = injection_rules_hold c l f v cpu h;
+      entry_rules = λ narrow. entry_rules_hold m c l f v cpu narrow L d h;
+      sizes_agree = sizes_agree_hold v r k lma;
+      virtual_tpr = virtual_tpr_off v cpu k;
+      threshold = λ left. threshold_reached v cpu left k;
+    }
+
+-- THE SAME, for every model VMCS that reflects Rv's launchable machine.
+pub control_checks_pass : (m : Machine) (c : Config) (l : Layout) (f : Launch) (v : Vmcs)
+    (cpu : CpuModel) (r : Regs)
+    → Launchable m c l f → Reflects v m → Describes cpu m → r.efer.lma ≡ true
+    → ControlChecks v cpu r
+control_checks_pass m c l f v cpu r L rv d lma =
+    control_checks_of_holds m c l f v cpu r L (launch_holds m c l f L rv) d lma
+
+-- ---- 11. The hypotheses hold together
+--
+-- The model's registers `r0` with EFER set to `x`.
+abbrev pub with_efer : Regs → Efer → Regs
+with_efer r0 x = record r0 { system = record r0.system { efer = x } }
+
+-- On the bridge's sample, the QEMU/KVM guest on which ratvisor ran (`sample_all`: Rv's machine
+-- with the sample VMCS is launchable, the VMCS reflects it, and `sample_cpu` is its processor),
+-- with any registers whose EFER is the one that ratvisor read there, every hypothesis of
+-- `control_checks_pass` holds, and so do its conclusions.
+pub sample_control_checks : (r0 : Regs)
+    → ControlChecks sample_vmcs sample_cpu
+        (with_efer r0 (Efer-known (sample_machine.msr msr_efer # 64)))
+sample_control_checks r0 =
+    let all = sample_all in
+    control_checks_pass (view sample_machine sample_vmcs) sample_config sample_layout sample_launch
+      sample_vmcs sample_cpu (with_efer r0 (Efer-known (sample_machine.msr msr_efer # 64)))
+      all.0 all.1 all.2
+      (lma_of_read (view sample_machine sample_vmcs) sample_config
+        (with_efer r0 (Efer-known (sample_machine.msr msr_efer # 64))) all.0.4.3 refl)

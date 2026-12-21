@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.ratvisor.crate.given use run-given
+from Rattle.ratvisor.specs use Launchable, Resumable, config_of, launch_of, layout_of, msr_apic_base,
+    test_bit, xcr0_ok
+from Rv.Machine use write_comes
+from std.Bool use true
+from std.Path use ◌≡◌
+
+-- Each time round: either no guest has run, and the machine is ready for VMLAUNCH with its pages
+-- and its count of entries as `run` found them; or the guest has run, and the machine is ready
+-- for VMRESUME. The guest's XCR0 is one that the processor takes, what the processors agreed is
+-- as `run` found it, and so is IA32_APIC_BASE, of which `bsp` is the flag that says whether this
+-- is the bootstrap processor: the bitmap of MSRs sends the guest's writes to it to the host.
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-hw = λ now.
+      (now.launched < 2)
+        × (xcr0_ok now.regs.old.xcr0 now.args.config.now.xcr0_may ≡ true)
+        × (now.launched ≡ 0
+             → Launchable now.hw.old (config_of now.args.config.now) (layout_of now.args.layout.now)
+                 (launch_of now.args.launch.now)
+               × (now.hw.old.pages ≡ now.args.hw.old.pages)
+               × (now.hw.old.entries ≡ now.args.hw.old.entries))
+        × (now.launched ≡ 1
+             → Resumable now.hw.old (config_of now.args.config.now) (layout_of now.args.layout.now)
+                 (launch_of now.args.launch.now))
+        × (now.launched ≡ 1 → now.args.hw.old.entries < now.hw.old.entries)
+        × (now.hw.old.agreed ≡ now.args.hw.old.agreed)
+        × (now.args.bsp ≡ test_bit (now.hw.old.msr msr_apic_base) 8)
+        × (write_comes now.hw.old msr_apic_base ≡ true);
+}
