@@ -27,22 +27,22 @@ from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
 from std.Bool use Bool, false, true
 from std.Path use refl, ◌∙◌, ◌≡◌
 
--- A walk that ended in one of ratvisor's large pages serves every access: a read, a write or a
+-- A walk that ended in one of ratvisor's large pages, of any type, serves every access: a read, a write or a
 -- fetch, by user or supervisor code, to data or code or to the guest's own page tables, and a
 -- supervisor shadow-stack access too, since the EPT pointer leaves shadow-stack checks off.
 pub serves_reached :
     (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
-    (last : PageEntry) (base : PAddr) (x : GuestAccess)
+    (last : PageEntry) (type : ℕ) (base : PAddr) (x : GuestAccess)
     → (level == pt) ≡ false
     → NestedWalk.serves
         (reached root (plain executeOnly pagingWrite) r level tag last
-          (WalkResult.page (ramPage base)))
+          (WalkResult.page (ramPage type base)))
         x
-      ≡ some (ramPage base)
+      ≡ some (ramPage type base)
 unfolding
   reached tableRights plain ramPage NestedWalk.serves NestedWalk.allows NestedWalk.permits
   NestedWalk.tableOnApic NestedWalk.allowsFetch NestedWalk.allowsRead NestedWalk.checksShadow
-serves_reached root executeOnly pagingWrite r level tag last base x large = rw large grind_qf
+serves_reached root executeOnly pagingWrite r level tag last type base x large = rw large grind_qf
 
 -- The address that such a walk gives for an address `a`: the page's base and `a`'s offset in it.
 pub target_reached :
@@ -55,45 +55,48 @@ target_reached root c r level tag last result page a = refl
 
 -- The model's answer for an access that such a walk serves, where there is no APIC-access page,
 -- the address is RAM and the guest has not turned caches off (its CR0.CD): the address itself,
--- if the guest asks for write-back memory (`x.type`, the PAT type of the guest's own paging).
--- ratvisor's leaves do not set "ignore PAT", so the guest's type counts.
+-- if the page is write-back memory (type 6) and the guest asks for write-back memory too (`x.type`,
+-- the PAT type of the guest's own paging). ratvisor's leaves do not set "ignore PAT", so the
+-- guest's type counts.
 pub address_reached :
     (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
-    (last : PageEntry) (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
+    (last : PageEntry) (type : ℕ) (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
     → Paging-apicPage r ≡ none
     → r.cr0.cd ≡ false
     → isRam (base + x.address % 2 ^ PageLevel-shift level) ≡ true
+    → type ≡ 6
     → (x.type == writeBackType) ≡ true
     → NestedWalk.address
         (reached root (plain executeOnly pagingWrite) r level tag last
-          (WalkResult.page (ramPage base)))
-        (ramPage base) isRam r x
+          (WalkResult.page (ramPage type base)))
+        (ramPage type base) isRam r x
       ≡ Translation.ok (base + x.address % 2 ^ PageLevel-shift level)
 unfolding
   reached plain ramPage NestedWalk.address NestedWalk.target NestedWalk.ignoresPat
   Paging-onApicAccessPage
-address_reached root executeOnly pagingWrite r level tag last base isRam x noApic caches ram type =
-    rw (noApic, ram, caches, type)
+address_reached root executeOnly pagingWrite r level tag last type base isRam x noApic caches ram wb
+    guest =
+    rw (noApic, ram, caches, wb, guest)
 
 -- And where the guest asks for another memory type, the model does not say what happens: the
 -- answer is `unmodelled`, which leaves the run stuck (the model has write-back memory only).
 pub address_other_type :
     (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (level : PageLevel) (tag : ℕ)
-    (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
+    (type : ℕ) (base : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
     → Paging-apicPage r ≡ none
     → isRam (base + x.address % 2 ^ PageLevel-shift level) ≡ true
     → (x.type == writeBackType) ≡ false
     → (last : PageEntry) → EptEntry-ignoresPat last ≡ false
     → NestedWalk.address
         (reached root (plain executeOnly pagingWrite) r level tag last
-          (WalkResult.page (ramPage base)))
-        (ramPage base) isRam r x
+          (WalkResult.page (ramPage type base)))
+        (ramPage type base) isRam r x
       ≡ Translation.unmodelled
 unfolding
   reached plain ramPage NestedWalk.address NestedWalk.target NestedWalk.ignoresPat
   Paging-onApicAccessPage
-address_other_type root executeOnly pagingWrite r level tag base isRam x noApic ram type last ipat =
-    rw (noApic, ram, type, ipat) grind_qf
+address_other_type root executeOnly pagingWrite r level tag type base isRam x noApic ram guest last ipat =
+    rw (noApic, ram, guest, ipat) grind_qf
 
 -- A walk that came to an entry 0 serves nothing, and reports that the address is not present: an
 -- EPT violation, not a misconfiguration, for every access and every use.

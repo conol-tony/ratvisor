@@ -19,7 +19,7 @@ from Rv.Data use Config, Launch, Layout
 from Rv.Exits use Resumable
 from Rv.Launch use Chosen, LayoutFits, Launchable
 from Rv.Machine use Machine, msr_ept
-from Rv.Tables use Tables, page_address, root_page
+from Rv.Tables use Tables, ept_type, page_address, root_page
 from RvModel.EptAnswers use root_is
 from RvModel.EptConfine use above, confined, identity, identity_answer
 from RvModel.EptEntries use plain
@@ -32,7 +32,7 @@ use X86.Base.Bits
 from X86.Base.Address use Contents, PAddr
 from X86.Config.Config use CpuModel, CpuModel-physBits
 from X86.Config.Vmx use Vmcs
-from X86.Init use eqBits, none, some, ◌#◌, ◌==◌
+from X86.Init use eqBits, eqNat, none, some, ◌#◌, ◌==◌
 from X86.Machine.Guest.NestedEntry use Paging-apicPage
 use X86.Machine.Guest.NestedWalk
 from X86.Machine.Guest.NestedWalk use NestedWalk
@@ -126,7 +126,8 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
       → (page : Page)
         × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
         × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
-        × (page.writeBack ≡ true)
+        × (page.type ≡ ept_type c a)
+        × (page.writeBack ≡ (ept_type c a == 6))
         × (page.writable ≡ true)
         × (page.dirty ≡ true)
         × ((x : GuestAccess) → x.address ≡ a
@@ -135,7 +136,8 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
       identity m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
         false tables fits holds widths.0 widths.1
 
-  -- The model's answer there, for RAM, with the guest's caches on and write-back memory.
+  -- The model's answer there, for RAM that the MTRRs make write-back, with the guest's caches on
+  -- and a write-back access.
   pub guest_answer : (a : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
       → x.address ≡ a
       → a < 2 ^ min 39 c.physical_bits
@@ -144,14 +146,15 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
       → r.guest.apicPage ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage
       → r.cr0.cd ≡ false
       → isRam a ≡ true
+      → ept_type c a ≡ 6
       → (x.type == writeBackType) ≡ true
       → (page : Page)
         × (NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
         × (NestedWalk.address (guestWalk cpu r mem l a) page isRam r x ≡ Translation.ok a)
-  guest_answer a isRam x at below out inGuest entered caches ram type =
+  guest_answer a isRam x at below out inGuest entered caches ram wb type =
       identity_answer m l c cpu r mem
         (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false tables fits holds
-        widths.0 widths.1 a isRam x at below out (guest_apic inGuest entered) caches ram type
+        widths.0 widths.1 a isRam x at below out (guest_apic inGuest entered) caches ram wb type
 
   -- CONFINEMENT: no translation for the hypervisor's memory.
   pub guest_confined : (a : PAddr) → l.base ≤ a → a < l.base + l.size

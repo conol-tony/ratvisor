@@ -3,7 +3,7 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (seven crates, about 2,500 lines) is proved to meet its
+- **Proved code.** Its Rattle code (seven crates, about 2,800 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 27 primitives written in
   assembly. The assembly layer (about 1,750 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -28,12 +28,12 @@ starts it, and it runs on every processor with no operating system under it.
 1. asks the firmware how many logical processors there are (`EFI_MP_SERVICES`). If the firmware
    cannot say, has disabled one, or knows of more than 512, it boots on without the hypervisor;
 2. reserves memory at physical address 0x10000000 that no operating system may use: 2 MiB for
-   the hypervisor's image, and 128 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
-   up to 16 processors. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
+   the hypervisor's image, and 256 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
+   up to 8 processors, and 6 MiB for 16. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
    refuses that memory, it boots on without the hypervisor;
 3. enters the hypervisor on every processor at once. The firmware starts it on the others
    (`StartupAllAPs`, without waiting for them), and the stub enters it on its own. On each
-   processor, in that processor's 128 KiB:
+   processor, in that processor's 256 KiB:
    - the assembly layer refuses a processor without XSAVE, AVX, AVX2, BMI1 and BMI2, which the
      Rattle code uses, or with more than 16 KiB of XSAVE state. Otherwise it records the
      firmware's state on that processor and calls the Rattle function `rv_main` (`boot/hv.S`);
@@ -42,7 +42,9 @@ starts it, and it runs on every processor with no operating system under it.
      tables, and the activity states it uses: HLT, and wait-for-SIPI on a processor other than
      the bootstrap processor). If the firmware left IA32_FEATURE_CONTROL unlocked, it first
      locks it, with VMX allowed outside SMX;
-   - it turns VMX on and builds that processor's EPT, MSR bitmap and VMCS;
+   - it reads the firmware's MTRRs (it refuses a processor with more than 32 variable ranges,
+     code 0x15), turns VMX on and builds that processor's EPT, with the MTRRs' memory types, its
+     MSR bitmap and its VMCS;
    - it says whether it is ready, and waits for the answer (`hw_agree`). The processors start
      together or not at all: the bootstrap processor decides once every processor has come, as
      soon as one is not ready, or after 10^10 time-stamp-counter ticks (8.4 s on the test
@@ -75,8 +77,13 @@ ratvisor locked it, with its other bits as the firmware left them, so the OS can
 what the firmware left off (SGX or LMCE, say). And the hypervisor's memory stays reserved.
 
 Each processor's EPT maps every guest-physical address below 512 GiB (or below the processor's
-physical-address limit, if that is lower) to itself. The hypervisor's memory is the exception,
-all of it, every processor's 128 KiB included: the guest cannot reach it through the EPT, though
+physical-address limit, if that is lower) to itself, with the memory type that the firmware's
+MTRRs give it: in pieces of 2 MiB in the first four gigabytes, where the firmware puts device
+memory and the hypervisor lies, and of 1 GiB above (`logic/rv/Rv/Mtrr.antt`). A piece with more
+than one type is uncacheable, as are the first 2 MiB while the fixed-range MTRRs are on. Under
+EPT the processor no longer applies the MTRRs, so this is what keeps device memory uncacheable
+for the firmware, which runs as the guest. The hypervisor's memory is the exception,
+all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT, though
 its devices can, by DMA (see "Limits"). The guest keeps its devices, interrupts and memory. The
 exits ratvisor handles:
 
@@ -245,13 +252,10 @@ says so, and `ratvisor-evidence` and `ratvisor-smp` pass. The second also starts
 which sees KVM's leaf 0x40000000. cloud-init reports no error, and the firmware has no boot
 entry but its own and the one OVMF makes for the disk.
 
-On a real machine it is likely to fail. Once ratvisor runs, the EPT maps all memory as write-back,
-and the firmware's device memory is uncacheable only through the MTRRs, which no longer apply (see
-"Limits"). GRUB then loads Linux through the firmware's USB driver with the controller's registers
-cacheable, which may not work. Linux maps its device memory uncacheable through its own PAT, but it
-has to be loaded first. The fix would be EPT memory types taken from the MTRRs, which ratvisor does
-not have. Nor does ratvisor work on firmware that leaves the local APICs in x2APIC mode (see
-"Limits").
+Until the EPT took its memory types from the MTRRs, it failed on the real machine below: the EPT
+mapped all memory as write-back, and the firmware's device memory, uncacheable only through the
+MTRRs, became cacheable the moment ratvisor started. ratvisor does not work on firmware that
+leaves the local APICs in x2APIC mode (see "Limits").
 
 The stick has been tried on two machines:
 - an Intel Celeron N5095 (Jasper Lake), which has no AVX, AVX2, BMI1 or BMI2. The hypervisor
@@ -265,7 +269,14 @@ The stick has been tried on two machines:
   Where the hypervisor refuses, GRUB goes on as it did on the Celeron, so it most likely
   started and the firmware then ran with its device memory cacheable, as described above. With
   no serial port, nothing showed this for certain: that test used a stick from before the stub
-  printed to the screen.
+  printed to the screen. Later sticks showed each processor's progress on the screen: every
+  processor entered the guest, and then the whole machine froze. An unproved test build that
+  made the 3rd, 4th and 64th-and-up gigabytes uncacheable got through GRUB and into Linux's EFI
+  stub before it stopped, which matched the MTRRs' device memory, part of which (0x4C000000 to
+  2 GiB) that build still left write-back. The EPT now takes all of its types from the MTRRs,
+  and Linux still stops on that machine before its first console message. For finding where,
+  `SHOW_EXITS` in `crates/rv_exit` (off in every build) has each exit redraw its processor's row
+  with the exit's reason and the guest's instruction pointer; both settings are proved.
 
 ## What is proved
 
@@ -325,7 +336,10 @@ What the contracts say, in brief:
     (`FirmwareFits`). The guest's segments are flat 64-bit ones that ratvisor supplies. If the
     firmware has no task register, the assembly layer supplies one;
   - the tables are in place (`Tables`): the MSR bitmap with its intercepts, and an EPT that maps
-    every address below 2^min(39, physical bits) to itself except the hypervisor's memory;
+    every address below 2^min(39, physical bits) to itself except the hypervisor's memory, each
+    piece with the type that `leaf_type` computes from the MTRRs in the configuration;
+  - those MTRRs are the processor's (`MtrrsRead`, from `probe`): IA32_MTRR_DEF_TYPE, the count
+    of variable ranges (at most 32) and each range's base and mask;
   - every VMCS field that ratvisor writes holds its value (`Written`).
 - **`Resumable`** (`logic/rv/Rv/Exits.antt`):
   - the tables are still in place;
@@ -505,9 +519,12 @@ The theorems, by file (all under `logic/model/RvModel`):
     space is a hypothesis (`guest_root`), part of the unproved rest of the entry;
   - the model's walk of those tables, read from a memory that holds them (`Holds`), maps every
     guest-physical address below 2^min(39, physical bits) and outside the hypervisor to itself,
-    write-back and writable (`guest_identity`);
-  - for a write-back access to RAM with the guest's caches on, the model answers that address
-    (`guest_answer`). For RAM of another memory type its answer is `unmodelled`
+    writable, with the memory type that the MTRRs give it (`ept_type`), so write-back exactly
+    where that type is 6 (`guest_identity`). No entry is misconfigured, since every type is one
+    of the five that the EPT has (`Usable`);
+  - for a write-back access to RAM that the MTRRs make write-back, with the guest's caches on,
+    the model answers that address (`guest_answer`). The model has write-back memory only, so it
+    says nothing of the device memory that the MTRRs make uncacheable. For RAM of another memory type its answer is `unmodelled`
     (`identity_other_type`), at which, by a reading of `X86/Sem/Physical.antt`, the model is
     stuck;
   - for every address in the hypervisor's memory, and from 2^min(39, physical bits) up to 2^48,
@@ -584,8 +601,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 296 mutants:
-- 288 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 311 mutants:
+- 303 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 6 changes to a comment.
@@ -600,16 +617,17 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-275 are refused by the proofs. The other 21 survive, each marked in the list with its reason:
+289 are refused by the proofs. The other 22 survive, each marked in the list with its reason:
 - 6 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 13 lie outside what the proofs claim, and the "Limits" below list them:
+- 14 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
   - a handler that stops after every CPUID, and one that stops at every HLT;
   - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
-  - a processor that says it is not ready when it is;
+  - a processor that says it is not ready when it is, and one that counts its variable MTRRs as
+    256 or more and refuses itself;
   - a processor that starts without the activity states it uses (two mutants);
   - an INIT exit, and a SIPI exit, that do not stop the processor while another stops the
     machine;
@@ -1031,12 +1049,13 @@ do not. The main gaps:
 
 - A guest's devices can reach any memory by DMA, the hypervisor's included.
 - S3 suspend ends the hypervisor: the firmware resumes the OS natively.
-- The EPT maps all of the guest's memory as write-back and combines that with the guest's PAT
-  (its ignore-PAT bit is clear), so the MTRRs no longer apply to anything the guest touches. On
-  real hardware the guest's own PAT must make its device memory uncacheable. The first guest is
-  the firmware, which commonly makes device memory uncacheable through the MTRRs only. On such
-  firmware, device memory may be cached from the moment ratvisor starts. ratvisor has run only
-  under QEMU/KVM, where the host handles the guest's device memory.
+- The EPT's memory types are the MTRRs' as the firmware left them when ratvisor started, and
+  the EPT combines them with the guest's PAT (its ignore-PAT bit is clear). The guest's later
+  writes to the MTRRs go to the processor, where under EPT they change nothing. A piece of 2 MiB
+  (or 1 GiB from the fifth gigabyte up) with more than one type is uncacheable, which is correct
+  but slow for the memory in it that could be cached; so are the first 2 MiB while the fixed
+  ranges are on. Where variable ranges overlap with types that the SDM leaves undefined, ratvisor
+  takes uncacheable. The theorem of the model's answer covers write-back memory only.
 - Nothing is mapped above 512 GiB, device memory included. A guest that touches memory there,
   such as a 64-bit PCI BAR that the firmware placed high or the memory of a large NUMA machine,
   stops the machine. Every run so far was on a processor with 39 physical-address bits, where
@@ -1142,7 +1161,8 @@ do not. The main gaps:
     After an MSR access or a load of CR4, the contracts fix the stop code at VMCS_FAILED
     (0x106), but not its cause;
   - that the processors start. A processor that says it is not ready when it is keeps all of
-    them from starting, and meets the contracts. So does one that skips the check of the
+    them from starting, and meets the contracts. So does one that counts the variable MTRRs
+    wrongly, as 256 or more, and refuses itself. So does one that skips the check of the
     activity states (IA32_VMX_MISC bits 6 and 8) and then fails at the entry after its first
     HLT or INIT;
   - that a stop stops every processor. A processor's INIT and SIPI exits do not see the other

@@ -1,0 +1,158 @@
+-- The memory types that the firmware gave physical memory through its MTRRs (SDM vol. 3,
+-- "Memory Type Range Registers"), which ratvisor copies into the EPT: under EPT the processor
+-- takes a guest access's type from the EPT entry and the guest's PAT, and no longer from the
+-- MTRRs, so device memory that the MTRRs make uncacheable would otherwise be cached.
+--
+-- The numbers of the types are those of the MTRRs and of the EPT alike: 0 uncacheable (UC),
+-- 1 write-combining (WC), 4 write-through (WT), 5 write-protected (WP) and 6 write-back (WB).
+--
+-- A region here is 2 ^ shift bytes from `start`, a multiple of 2 ^ shift, for shift 21 or 30.
+-- The fixed ranges, which give the first MiB types of its own in pieces of 4 to 64 KiB, are not
+-- read: the first 2 MiB are `mixed` while they are on. Its type is one number when every address in it has the same type, and otherwise
+-- `mixed`.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config
+from Rv.Machine use Machine
+from native.Bits use test_bit
+from native.Bool use eqb, ltb
+from native.Bool use eqb-eq-true_iff
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+-- The MSRs. IA32_MTRRCAP: bits 7:0 the number of variable ranges, bit 8 the fixed ranges.
+-- IA32_MTRR_DEF_TYPE: bits 7:0 the default type, bit 10 the fixed ranges on, bit 11 the MTRRs
+-- on. The variable range `n`: its base (with its type in bits 7:0) at 0x200 + 2 n, its mask (with
+-- bit 11 for "valid") at 0x201 + 2 n.
+abbrev pub msr_mtrr_cap : ℕ
+msr_mtrr_cap = 0xfe
+
+abbrev pub msr_mtrr_def : ℕ
+msr_mtrr_def = 0x2ff
+
+abbrev pub msr_mtrr_base : ℕ → ℕ
+msr_mtrr_base n = 0x200 + 2 * n
+
+abbrev pub msr_mtrr_mask : ℕ → ℕ
+msr_mtrr_mask n = 0x201 + 2 * n
+
+-- How many variable ranges ratvisor keeps: a processor with more is refused.
+abbrev pub mtrr_most : ℕ
+mtrr_most = 32
+
+-- A region whose addresses have more than one type.
+abbrev pub mixed : ℕ
+mixed = 256
+
+-- No variable range covers the region (while the ranges are added up).
+abbrev pub uncovered : ℕ
+uncovered = 257
+
+-- A type as the EPT takes it: the five that it has, and uncacheable for the numbers that the
+-- MTRRs reserve.
+unfoldable pub sane : ℕ → ℕ
+sane t = cond (eqb t 1 || eqb t 4 || eqb t 5 || eqb t 6) t 0
+
+-- The type where two variable ranges overlap: their type if they agree, write-through where one
+-- is write-through and the other write-back, and otherwise uncacheable (which UC with any type
+-- is, and which ratvisor takes where the SDM leaves the type undefined).
+abbrev pub overlap : ℕ → ℕ → ℕ
+overlap a b = cond (eqb a b) a (cond ((eqb a 4 && eqb b 6) || (eqb a 6 && eqb b 4)) 4 0)
+
+-- The mask's address bits, 12 and up: an address is in the range when those bits of it are those
+-- of the base.
+abbrev pub address_bits : ℕ → ℕ
+address_bits v = v / 4096 * 4096
+
+-- Whether a variable range covers the region: 0 none of it, 1 all of it, 2 perhaps a part. A
+-- range covers all or none of the region when its mask has no bit below `shift`, whatever bits it
+-- has above; otherwise ratvisor takes it as covering a part.
+abbrev pub covers : ℕ → ℕ → ℕ → ℕ → ℕ
+covers base mask start shift =
+    cond (not (test_bit mask 11)) 0
+      (cond (not (eqb (address_bits mask % 2 ^ shift) 0)) 2
+        (cond (eqb (bit_and start (address_bits mask)) (bit_and (address_bits base) (address_bits mask)))
+          1 0))
+
+-- One more range, of type `t`, with what `covers` says of it, added to what the ranges before it
+-- said.
+abbrev pub add_range : ℕ → ℕ → ℕ → ℕ
+add_range sofar cover t =
+    cond (eqb cover 0) sofar
+      (cond (eqb cover 2) mixed
+        (cond (eqb sofar uncovered) t (cond (eqb sofar mixed) mixed (overlap sofar t))))
+
+-- What the first `n` variable ranges say of the region.
+abbrev pub ranges : Config → ℕ → ℕ → ℕ → ℕ
+ranges c zero start shift = uncovered
+ranges c (suc n) start shift =
+    add_range (ranges c n start shift) (covers (c.mtrr_base n) (c.mtrr_mask n) start shift)
+      (sane (c.mtrr_base n % 256))
+
+-- The type of a region, or `mixed`: uncacheable everywhere while the MTRRs are off; `mixed` in
+-- the first MiB while the fixed ranges are on; elsewhere that of the variable ranges, or the
+-- default type where none covers it.
+abbrev pub region_type : Config → ℕ → ℕ → ℕ
+region_type c start shift =
+    cond (not (test_bit c.mtrr_def 11)) 0
+      (cond (ltb start (2 ^ 20) && test_bit c.mtrr_def 10) mixed
+        (cond (eqb (ranges c c.mtrr_count start shift) uncovered) (sane (c.mtrr_def % 256))
+          (ranges c c.mtrr_count start shift)))
+
+-- The type that an EPT leaf for the region gets: the region's, or uncacheable where it is
+-- `mixed`, which is right for every address, if slower for those that could be cached. It is
+-- always one of the five types (`sane`), so the processor never finds the entry misconfigured.
+abbrev pub leaf_type : Config → ℕ → ℕ → ℕ
+leaf_type c start shift = sane (region_type c start shift)
+
+-- The configuration holds the MTRRs as the machine has them, where the processor has MTRRs
+-- (CPUID leaf 1, EDX bit 12): IA32_MTRR_DEF_TYPE, the number of variable ranges that
+-- IA32_MTRRCAP gives, and the base and the mask of each.
+abbrev pub MtrrsRead : Machine → Config → Type 0
+MtrrsRead m c =
+    test_bit (m.cpuid 1 0 3) 12 ≡ true
+      → (c.mtrr_def ≡ m.msr msr_mtrr_def)
+          × (c.mtrr_count ≡ m.msr msr_mtrr_cap % 256)
+          × ((n : ℕ) → n < c.mtrr_count
+              → (c.mtrr_base n ≡ m.msr (msr_mtrr_base n)) × (c.mtrr_mask n ≡ m.msr (msr_mtrr_mask n)))
+
+-- One range more, as a loop that counts from 0 adds them.
+pub ranges_next : (c : Config) (n start shift : ℕ)
+    → ranges c (n + 1) start shift
+      ≡ add_range (ranges c n start shift) (covers (c.mtrr_base n) (c.mtrr_mask n) start shift)
+          (sane (c.mtrr_base n % 256))
+ranges_next c n start shift =
+    let next : n + 1 ≡ suc n = omega in
+    ap (λ k. ranges c k start shift) next
+
+-- A memory type that the EPT has: 0, 1, 4, 5 or 6.
+abbrev pub Usable : ℕ → Type 0
+Usable t = (t ≡ 0) ⊎ ((t ≡ 1) ⊎ ((t ≡ 4) ⊎ ((t ≡ 5) ⊎ (t ≡ 6))))
+
+bool_cases : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+bool_cases true f g = f refl
+bool_cases false f g = g refl
+
+-- `sane` gives only those, so the type of every leaf is one of them.
+pub sane_usable : (t : ℕ) → Usable (sane t)
+unfolding sane
+sane_usable t =
+    bool_cases (eqb t 1) (λ one. rw one (inr (inl ((eqb-eq-true_iff t 1).0 one))))
+      λ not1. bool_cases (eqb t 4) (λ four. rw (not1, four) (inr (inr (inl ((eqb-eq-true_iff t 4).0 four)))))
+        λ not4. bool_cases (eqb t 5)
+          (λ five. rw (not1, not4, five) (inr (inr (inr (inl ((eqb-eq-true_iff t 5).0 five))))))
+          λ not5. bool_cases (eqb t 6)
+            (λ six. rw (not1, not4, not5, six) (inr (inr (inr (inr ((eqb-eq-true_iff t 6).0 six))))))
+            λ not6. rw (not1, not4, not5, not6) (inl refl)
+
+pub leaf_usable : (c : Config) (start shift : ℕ) → Usable (leaf_type c start shift)
+leaf_usable c start shift = sane_usable (region_type c start shift)
+
+pub usable_small : (t : ℕ) → Usable t → t ≤ 6
+usable_small t u = elim u [
+  | inl e ↦ omega e
+  | inr u1 ↦ elim u1 [
+    | inl e ↦ omega e
+    | inr u2 ↦ elim u2 [ | inl e ↦ omega e | inr u3 ↦ elim u3 [ | inl e ↦ omega e | inr e ↦ omega e ] ]
+    ]
+]

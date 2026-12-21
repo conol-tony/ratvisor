@@ -14,6 +14,7 @@
 -- walker's step is this step (`RvModel.EptAnswers.next_is_step`). That the processor's TLB holds
 -- only prefixes of these walks (an invariant of `GuestTlb-Fill` and of the stores the guest
 -- makes) is not proved here.
+from Rv.Mtrr use Usable, usable_small
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RvModel.EptEntries use
     follow_absent, follow_leaf_pd, follow_leaf_pdpt, follow_table_pdpt, follow_table_pml4, leafEntry,
@@ -169,20 +170,22 @@ module _ (cpu : CpuModel) (r : Paging) (mem : Contents) (a : PAddr) (root : PAdd
           meet_table executeOnly pagingWrite b _ aligned small, readable_table b aligned small)
 
   -- The table of gigabytes maps 1 GiB.
-  pub step_pdpt_leaf : (tag : ℕ) (last : PageEntry) (t b : PAddr)
+  pub step_pdpt_leaf : (tag : ℕ) (last : PageEntry) (t : PAddr) (type : ℕ) (b : PAddr)
+      → Usable type
       → b % 2 ^ 30 ≡ 0
       → b < 2 ^ 52
       → b + 2 ^ 30 ≤ 2 ^ CpuModel-physBits cpu
-      → entryAt mem t (a / 2 ^ 30 % 2 ^ 9) ≡ leafEntry b
+      → entryAt mem t (a / 2 ^ 30 % 2 ^ 9) ≡ leafEntry type b
       → step cpu r mem a (reached root c r pdpt tag last (tableAt t))
-        ≡ reached root c r pdpt (a / 2 ^ 30) (leafEntry b) (WalkResult.page (ramPage b))
+        ≡ reached root c r pdpt (a / 2 ^ 30) (leafEntry type b) (WalkResult.page (ramPage type b))
   unfolding
     step entryIn entryAt reached tableRights plain NestedWalk.next NestedWalk.entry
     NestedWalk.entryAddress NestedWalk.follow NestedWalk.meet PageEntry.trim PageLevel-is32
     PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
-  step_pdpt_leaf tag last t b aligned small below read =
-      rw (read, follow_leaf_pdpt executeOnly pagingWrite cpu b aligned small below,
-          meet_leaf executeOnly pagingWrite b _ omega small, readable_leaf b omega small)
+  step_pdpt_leaf tag last t type b usable aligned small below read =
+      let st : type ≤ 6 = usable_small type usable in
+      rw (read, follow_leaf_pdpt executeOnly pagingWrite cpu type b usable aligned small below,
+          meet_leaf executeOnly pagingWrite type b _ st omega small, readable_leaf type b st omega small)
 
   pub step_pdpt_absent : (tag : ℕ) (last : PageEntry) (t : PAddr)
       → entryAt mem t (a / 2 ^ 30 % 2 ^ 9) ≡ 0 # 64
@@ -196,20 +199,22 @@ module _ (cpu : CpuModel) (r : Paging) (mem : Contents) (a : PAddr) (root : PAdd
       rw (read, follow_absent c cpu pdpt, meet_absent executeOnly pagingWrite _, readable_absent)
 
   -- The table of megabytes maps 2 MiB.
-  pub step_pd_leaf : (tag : ℕ) (last : PageEntry) (t b : PAddr)
+  pub step_pd_leaf : (tag : ℕ) (last : PageEntry) (t : PAddr) (type : ℕ) (b : PAddr)
+      → Usable type
       → b % 2 ^ 21 ≡ 0
       → b < 2 ^ 52
       → b + 2 ^ 21 ≤ 2 ^ CpuModel-physBits cpu
-      → entryAt mem t (a / 2 ^ 21 % 2 ^ 9) ≡ leafEntry b
+      → entryAt mem t (a / 2 ^ 21 % 2 ^ 9) ≡ leafEntry type b
       → step cpu r mem a (reached root c r pd tag last (tableAt t))
-        ≡ reached root c r pd (a / 2 ^ 21) (leafEntry b) (WalkResult.page (ramPage b))
+        ≡ reached root c r pd (a / 2 ^ 21) (leafEntry type b) (WalkResult.page (ramPage type b))
   unfolding
     step entryIn entryAt reached tableRights plain NestedWalk.next NestedWalk.entry
     NestedWalk.entryAddress NestedWalk.follow NestedWalk.meet PageEntry.trim PageLevel-is32
     PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
-  step_pd_leaf tag last t b aligned small below read =
-      rw (read, follow_leaf_pd executeOnly pagingWrite cpu b aligned small below,
-          meet_leaf executeOnly pagingWrite b _ omega small, readable_leaf b omega small)
+  step_pd_leaf tag last t type b usable aligned small below read =
+      let st : type ≤ 6 = usable_small type usable in
+      rw (read, follow_leaf_pd executeOnly pagingWrite cpu type b usable aligned small below,
+          meet_leaf executeOnly pagingWrite type b _ st omega small, readable_leaf type b st omega small)
 
   pub step_pd_absent : (tag : ℕ) (last : PageEntry) (t : PAddr)
       → entryAt mem t (a / 2 ^ 21 % 2 ^ 9) ≡ 0 # 64
@@ -224,11 +229,11 @@ module _ (cpu : CpuModel) (r : Paging) (mem : Contents) (a : PAddr) (root : PAdd
 
   -- A walk that has ended reads no more.
 
-  pub step_page : (level : PageLevel) (tag : ℕ) (last : PageEntry) (b : PAddr)
-      → step cpu r mem a (reached root c r level tag last (WalkResult.page (ramPage b)))
-        ≡ reached root c r level tag last (WalkResult.page (ramPage b))
+  pub step_page : (level : PageLevel) (tag : ℕ) (last : PageEntry) (type : ℕ) (b : PAddr)
+      → step cpu r mem a (reached root c r level tag last (WalkResult.page (ramPage type b)))
+        ≡ reached root c r level tag last (WalkResult.page (ramPage type b))
   unfolding step reached
-  step_page level tag last b = refl
+  step_page level tag last type b = refl
 
   pub step_missed : (level : PageLevel) (tag : ℕ)
       → step cpu r mem a (missed root c r level tag) ≡ missed root c r level tag

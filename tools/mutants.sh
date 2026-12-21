@@ -378,7 +378,7 @@ rv_tables ¦ x-tables-fits-pages-unaligned ¦         && layout.pages % 4096 == 
 # page that maps it to the guest.
 rv_tables ¦ tables-fits-no-gigabyte-window ¦ && layout.base / 0x20_0000 % 512 + layout.size / 0x20_0000 <= 512 ¦
 # Room for five of the six pages: the last EPT table may lie outside the hypervisor's memory.
-rv_tables ¦ tables-fits-five-pages ¦ layout.pages + 4096 * 6 ¦ layout.pages + 4096 * 5
+rv_tables ¦ tables-fits-eight-pages ¦ layout.pages + 4096 * 9 ¦ layout.pages + 4096 * 8
 # Room for one gate of the host's interrupt table, not for 256.
 rv_tables ¦ tables-fits-idt-one-gate ¦ layout.idt + 4096 <= ¦ layout.idt + 16 <=
 # The host's PML4 need not be on a page boundary.
@@ -416,24 +416,48 @@ rv_tables ¦ tables-bitmap-pebs-wrong-word ¦ page[271] = 1 << 49; ¦ page[270] 
 
 # ---- rv_tables: the EPT and the regions
 
-# The hypervisor's own gigabyte keeps its 1 GiB page: the guest reaches all of its memory.
-rv_tables ¦ tables-ept-own-gigabyte-mapped ¦ table[(layout.base >> 30) as usize] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE; ¦
+# The hypervisor's own gigabyte has no hole: the guest reaches all of its memory.
+rv_tables ¦ tables-ept-own-gigabyte-mapped ¦ let mine = g == layout.base >> 30; ¦ let mine = false;
 # The first 2 MiB of the hypervisor are mapped to the guest.
-rv_tables ¦ tables-ept-first-2m-mapped ¦ if i < first || i >= end { ¦ if i <= first || i >= end {
+rv_tables ¦ tables-ept-first-2m-mapped ¦ if mine && first <= i && i < end { ¦ if mine && first < i && i < end {
 # Only half of the hypervisor is left out of the EPT.
 rv_tables ¦ tables-ept-half-hidden ¦ let end = first + (layout.size >> 21); ¦ let end = first + (layout.size >> 22);
-# The guest's memory is uncached (memory type 0, not write-back).
-rv_tables ¦ tables-ept-uncached ¦ const EPT_PAGE: u64 = 0xb7; ¦ const EPT_PAGE: u64 = 0x87;
+# The gigabytes from the fifth on are uncached whatever the MTRRs say.
+rv_tables ¦ tables-ept-gigabytes-uncached ¦ (i << 30) + 0x87 + 8 * leaf_type(config, i << 30, 30, 1 << 30) ¦ (i << 30) + 0x87
+# The first four gigabytes are write-back whatever the MTRRs say: the bug that froze the mini PC.
+rv_tables ¦ tables-ept-megabytes-write-back ¦ start + 0x87 + 8 * leaf_type(config, start, 21, 1 << 21) ¦ start + 0x87 + 8 * 6
+# A 2 MiB page takes the type of the 2 MiB below it.
+rv_tables ¦ tables-ept-megabytes-type-shifted ¦ leaf_type(config, start, 21, 1 << 21) ¦ leaf_type(config, start - (1 << 21), 21, 1 << 21)
 # Twice as many gigabytes are mapped as the processor can address.
 rv_tables ¦ tables-ept-beyond-physical ¦ 1 << (physical_bits - 30) ¦ 1 << (physical_bits - 29)
 # With 38 physical bits all 512 gigabytes are mapped, twice as many as the processor can address.
 rv_tables ¦ x-tables-ept-cap-38 ¦ if physical_bits >= 39 { 512 } ¦ if physical_bits >= 38 { 512 }
-# The table of the hypervisor's gigabyte maps the first gigabyte in its place.
-rv_tables ¦ x-tables-ept-megabytes-low-gigabyte ¦ let gigabyte = (layout.base >> 30) << 30; ¦ let gigabyte: u64 = 0;
+# Each table of 2 MiB pages maps the first gigabyte.
+rv_tables ¦ x-tables-ept-megabytes-low-gigabyte ¦ let start = (g << 30) + (i << 21); ¦ let start = i << 21;
+# The first four gigabytes all name the first table of 2 MiB pages.
+rv_tables ¦ tables-ept-one-megabytes-table ¦ page_address(layout, PAGE_EPT_MEGABYTES + i) + EPT_TABLE ¦ page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE
 # The top table points to the table of 2 MiB pages, not to that of gigabytes.
 rv_tables ¦ tables-ept-root-to-megabytes ¦ table[0] = page_address(layout, PAGE_EPT_GIGABYTES) + EPT_TABLE; ¦ table[0] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
-# The table of 2 MiB pages is never stored.
-rv_tables ¦ tables-store-no-megabytes ¦ hw_store_page(hw, PAGE_EPT_MEGABYTES, &megabytes); ¦
+# The table of the fourth gigabyte is never stored.
+rv_tables ¦ tables-store-no-megabytes ¦ hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes); ¦ 
+
+# ---- rv_tables: the memory types of the MTRRs
+
+# Where write-through and write-back ranges overlap, the type is write-back (the SDM: write-through).
+rv_tables ¦ tables-mtrr-overlap-write-back ¦ (a == 6 && b == 4) {⏎        4⏎ ¦ (a == 6 && b == 4) {⏎        6⏎
+# A variable range that is not valid (mask bit 11 clear) counts.
+rv_tables ¦ tables-mtrr-invalid-range-counts ¦     if !bit(mask, 11) {⏎        return 0;⏎    }⏎ ¦ 
+# A range that covers part of a region is taken as covering all of it.
+rv_tables ¦ tables-mtrr-part-as-whole ¦         return 2; ¦         return 1;
+# A region of more than one type, or a reserved type, becomes write-back instead of uncacheable.
+rv_tables ¦ tables-mtrr-mixed-write-back ¦ if t == 1 || t == 4 || t == 5 || t == 6 { t } else { 0 } ¦ if t == 1 || t == 4 || t == 5 || t == 6 { t } else { 6 }
+# Memory that no range covers is write-back, whatever the default type.
+rv_tables ¦ tables-mtrr-default-ignored ¦ if found == UNCOVERED { sane(config.mtrr_def % 256) } else { found } ¦ if found == UNCOVERED { 6 } else { found }
+# The MTRRs count even while they are off.
+rv_tables ¦ tables-mtrr-off-ignored ¦     if !bit(config.mtrr_def, 11) {⏎        return 0;⏎    }⏎ ¦ 
+# The fixed ranges are taken as on by the wrong bit of IA32_MTRR_DEF_TYPE.
+rv_tables ¦ tables-mtrr-fixed-wrong-bit ¦ if start < 0x10_0000 && bit(config.mtrr_def, 10) { ¦ if start < 0x10_0000 && bit(config.mtrr_def, 9) {
+
 # The VMCS region is never stored, so it lacks the revision.
 rv_tables ¦ tables-regions-no-vmcs ¦ hw_store_page(hw, PAGE_VMCS, &page); ¦
 # The regions carry the shadow-VMCS indicator (bit 31) beside the revision.
@@ -679,6 +703,22 @@ rv_setup ¦ setup-vmcs-no-host-fields ¦ || !write_fields(hw, &host) ¦
 # without trying VMCLEAR and VMXOFF. The processor may refuse any VMX instruction, and the
 # contracts say only that ratvisor goes back to the firmware when VMX is off: not that it tries.
 ~rv_setup ¦ x-leave-stuck-at-once ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return VMX_STUCK;⏎    }⏎    if hw_vmxoff(hw) != 0 { ¦ if true {
+
+# ---- rv_setup: reading the MTRRs
+
+# A processor with 33 variable ranges is let through, with the last one not read.
+rv_setup ¦ setup-mtrr-too-many-allowed ¦ if config.mtrr_count > 32 { ¦ if config.mtrr_count > 33 {
+# The masks are read from the bases' MSRs.
+rv_setup ¦ setup-mtrr-masks-from-bases ¦ read_ranges(hw, 0x201, kept) ¦ read_ranges(hw, 0x200, kept)
+# Outside the proofs (refusals), so it survives: the count takes bit 8 of IA32_MTRRCAP (the fixed
+# ranges), so every processor that has fixed ranges counts 256 or more and is refused. Refusing is
+# always allowed: the contracts say what holds when the hypervisor starts, not that it starts.
+# QEMU's processors have fixed ranges, so every test run would stop.
+~rv_setup ¦ setup-mtrr-count-wide ¦ mtrr_count = cap % 256; ¦ mtrr_count = cap % 512;
+# Of 32 variable ranges, the last one is not read.
+rv_setup ¦ setup-mtrr-last-range-unread ¦ let kept = if mtrr_count < 32 { mtrr_count } else { 32 }; ¦ let kept = if mtrr_count < 32 { mtrr_count } else { 31 };
+# Each range is read from the next pair of MSRs.
+rv_setup ¦ setup-mtrr-ranges-off-by-one ¦ hw_rdmsr(hw, first + 2 * (n as u32)) ¦ hw_rdmsr(hw, first + 2 * (n as u32) + 2)
 
 # ---- rv_exit: going past the guest's instruction
 

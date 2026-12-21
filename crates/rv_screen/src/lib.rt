@@ -166,6 +166,43 @@ pub fn progress(hw: &mut Hw, text: &[u8], value: u64, with_value: bool)
     }
 }
 
+/// Shows an exit in the calling processor's row, as `progress` places it: "exit", the basic
+/// reason in hexadecimal digits, and the guest's instruction pointer. For finding where a guest
+/// stops on a machine with no serial port: the row keeps the latest exit while the guest runs.
+pub fn exit_row(hw: &mut Hw, reason: u64, rip: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let digits = b"0123456789abcdef";
+    let mut width = hw_screen_width(hw);
+    if width > FAR {
+        width = FAR;
+    }
+    let mut height = hw_screen_height(hw);
+    if height > FAR {
+        height = FAR;
+    }
+    let index = hw_index(hw);
+    if index > 1000 {
+        return;
+    }
+    let y = 120 + index * 20;
+    if y + 20 > height / 2 {
+        return;
+    }
+    fill(hw, 0, y, width, 20, PAPER);
+    let mut x = draw_text(hw, 8, y, b"cpu ");
+    draw_char(hw, x, y, digits[((index / 16) % 16) as usize]);
+    draw_char(hw, x + 12, y, digits[(index % 16) as usize]);
+    x = draw_text(hw, x + 24, y, b": exit ");
+    if x > FAR {
+        return;
+    }
+    draw_char(hw, x, y, digits[((reason / 16) % 16) as usize]);
+    draw_char(hw, x + 12, y, digits[(reason % 16) as usize]);
+    x = draw_text(hw, x + 24, y, b" at ");
+    let _ = draw_digits(hw, x, y, rip);
+}
+
 /// Shows one line: `first`, then `text`, then, if `with_value`, a space and `value` in sixteen
 /// hexadecimal digits. The lines take turns in the lower half of the screen, from its middle
 /// down, and the line after the newest is left blank, to mark where the newest is.

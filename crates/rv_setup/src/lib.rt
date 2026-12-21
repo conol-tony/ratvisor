@@ -9,7 +9,7 @@
 use rv_hw::{
     BAD_CR0, BAD_CR4, BAD_ENTRY_CONTROLS, BAD_EPT, BAD_EXIT_CONTROLS, BAD_FIRMWARE,
     BAD_PIN_CONTROLS, BAD_PRIMARY_CONTROLS, BAD_REVISION, BAD_SECONDARY_CONTROLS, BAD_SIZES, NO_TRUE_CONTROLS,
-    NO_VMX, VMCLEAR_FAILED, VMPTRLD_FAILED, VMXON_FAILED, VMX_SHUT, VMX_STUCK,
+    NO_VMX, TOO_MANY_MTRRS, VMCLEAR_FAILED, VMPTRLD_FAILED, VMXON_FAILED, VMX_SHUT, VMX_STUCK,
 };
 use rv_hw::{Config, Hw, Launch, Layout, admits, bit, within};
 use rv_hw::{
@@ -58,6 +58,8 @@ const MSR_VMX_TRUE_PIN: u32 = 0x48d;
 const MSR_VMX_TRUE_PRIMARY: u32 = 0x48e;
 const MSR_VMX_TRUE_EXIT: u32 = 0x48f;
 const MSR_VMX_TRUE_ENTRY: u32 = 0x490;
+const MSR_MTRR_CAP: u32 = 0xfe;
+const MSR_MTRR_DEF: u32 = 0x2ff;
 const MSR_EFER: u32 = 0xc000_0080;
 const MSR_FS_BASE: u32 = 0xc000_0100;
 const MSR_GS_BASE: u32 = 0xc000_0101;
@@ -156,8 +158,28 @@ fn fixed_controls_fit(hw: &Hw) -> u64
 /// Reads what the configuration is made of. `fits` checks every value afterwards, so nothing is
 /// said here of what the values are. The processor has secondary controls and EPT, or
 /// `fixed_controls_fit` would have said no.
-fn read_config(hw: &Hw, launch: &Launch) -> Config {
+///
+/// The MTRRs are the exception: what it reads of them is the machine's (`specs.MtrrsRead`), so
+/// that the EPT has the memory types that the firmware gave. Of more than 32 variable ranges it
+/// keeps 32, and `probe` refuses such a processor. A processor without MTRRs has memory that is
+/// write-back, which the values say as the MTRRs on, with write-back by default and no range.
+fn read_config(hw: &Hw, launch: &Launch) -> Config
+    ensures mtrrs { result.mtrr_count ≤ 32 → specs.MtrrsRead hw.now (specs.config_of result) }
+{
     let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    let mut mtrr_def: u64 = 0x806;
+    let mut mtrr_count: u64 = 0;
+    let mut mtrr_base = [0u64; 32];
+    let mut mtrr_mask = [0u64; 32];
+    if bit(id[3] as u64, 12) {
+        let cap = hw_rdmsr(hw, MSR_MTRR_CAP);
+        mtrr_def = hw_rdmsr(hw, MSR_MTRR_DEF);
+        mtrr_count = cap % 256;
+        let kept = if mtrr_count < 32 { mtrr_count } else { 32 };
+        mtrr_base = read_ranges(hw, 0x200, kept);
+        mtrr_mask = read_ranges(hw, 0x201, kept);
+    }
     hw_cpuid(hw, 0x8000_0008, 0, &mut id);
     let physical_bits = (id[0] % 256) as u64;
     hw_cpuid(hw, 7, 0, &mut id);
@@ -188,7 +210,25 @@ fn read_config(hw: &Hw, launch: &Launch) -> Config {
         xcr0_may,
         physical_bits,
         linear_bits,
+        mtrr_def,
+        mtrr_count,
+        mtrr_base,
+        mtrr_mask,
     }
+}
+
+/// The bases (from 0x200) or the masks (from 0x201) of the first `count` variable ranges.
+fn read_ranges(hw: &Hw, first: u32, count: u64) -> [u64; 32]
+    requires { ((first ≡ 0x200) ⊎ (first ≡ 0x201)) × (count ≤ 32) }
+    ensures { (n : ℕ) → n < count → specs.get_or result n 0 ≡ hw.now.msr (first + 2 * n) }
+{
+    let mut values = [0u64; 32];
+    let mut n: u64 = 0;
+    while n < count {
+        values[n as usize] = hw_rdmsr(hw, first + 2 * (n as u32));
+        n += 1;
+    }
+    values
 }
 
 /// The processor takes the secondary controls, and its EPT has what the tables use. It has
@@ -437,6 +477,9 @@ pub fn probe(hw: &mut Hw, launch: &Launch, config: &mut Config) -> u64
     ensures unfit { result ≢ 0 → result < 256 }
     ensures feature { hw.new.msr specs.msr_feature_control ≡ specs.feature_control_after hw.old }
     ensures frame { specs.MsrsOnly hw.old hw.new }
+    ensures mtrrs {
+        result ≡ 0 → (config.new.mtrr_count ≤ 32) × specs.MtrrsRead hw.new (specs.config_of config.new)
+    }
 {
     let status = vmx_there(hw);
     if status != 0 {
@@ -447,6 +490,9 @@ pub fn probe(hw: &mut Hw, launch: &Launch, config: &mut Config) -> u64
         return status;
     }
     *config = read_config(hw, launch);
+    if config.mtrr_count > 32 {
+        return TOO_MANY_MTRRS;
+    }
     fits(hw, config, launch)
 }
 

@@ -1,8 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌≤◌
-from Rattle.rv_setup.crate.given use write_fields-given
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rv_setup.crate.given use read_ranges-given, write_fields-given
+from native.List use get_or
+from std.Logic use ◌⊎◌
 from Rv.Fields use write_all
 from Rv.Machine use VmcsOnly, ready
 from native.List use drop, length
@@ -18,3 +20,11 @@ write_fields = record {
         × (write_all now.hw.old (drop now.i now.args.fields.now)
             ≡ write_all now.args.hw.old now.args.fields.now);
 }
+
+-- The MSRs read so far are in place, and the rest is still 0.
+abbrev pub read_ranges {𝓁} : read_ranges-given {𝓁, _}
+read_ranges = record {
+  loop-n = λ now. (now.n ≤ now.count) × (now.count ≤ 32) × ((now.first ≡ 0x200) ⊎ (now.first ≡ 0x201))
+    × ((j : ℕ) → j < now.n → get_or now.values j 0 ≡ now.hw.now.msr (now.first + 2 * j));
+}
+

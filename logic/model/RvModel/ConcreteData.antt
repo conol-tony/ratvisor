@@ -7,7 +7,7 @@
 -- by the real values, not only by values chosen to make it so. Every part is proved by
 -- evaluation, but for two quantified parts (the tables and the written fields), which take a
 -- line more.
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
 from Rv.Data use Config, Launch, Layout
 from Rv.Fields use launch_fields, write_all
 from Rv.Launch use ChosenControlsFit, Chosen, ControlRegistersFit, FirmwareFits, FixedControlsFit,
@@ -17,8 +17,9 @@ from Rv.Machine use Machine, VmxonReady
 from Rv.Tables use Regions, Tables, bitmap_entry, gigabyte_entry, megabyte_entry, region_entry,
     root_entry
 from native.Bits use test_bit
-from native.Bool use eqb, eqb-eq-true_iff
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use refl, subst, ◌≡◌
@@ -124,6 +125,10 @@ c0 = record {
   xcr0_may = 0x207;
   physical_bits = 0x27;
   linear_bits = 0x30;
+  mtrr_def = 0xc06;
+  mtrr_count = 0;
+  mtrr_base = λ _. 0;
+  mtrr_mask = λ _. 0;
 }
 
 -- Where the firmware loaded the hypervisor (`layout.*`).
@@ -169,8 +174,8 @@ f0 = record {
 
 -- ## The machine at the first entry
 
--- The hypervisor's six pages as `Rv.Tables` prescribes them: the two regions with the revision,
--- the MSR bitmap with the writes that ratvisor intercepts, and the three tables of the EPT. No
+-- The hypervisor's nine pages as `Rv.Tables` prescribes them: the two regions with the revision,
+-- the MSR bitmap with the writes that ratvisor intercepts, and the six tables of the EPT. No
 -- other page is read.
 unfoldable pub page0 : ℕ → ℕ → ℕ
 page0 p i =
@@ -178,8 +183,8 @@ page0 p i =
       (cond (eqb p 1) (region_entry c0.revision i)
         (cond (eqb p 2) (bitmap_entry i)
           (cond (eqb p 3) (root_entry l0 i)
-            (cond (eqb p 4) (gigabyte_entry l0 c0.physical_bits i)
-              (cond (eqb p 5) (megabyte_entry l0 i) 0)))))
+            (cond (eqb p 4) (gigabyte_entry l0 c0 i)
+              (cond (leb 5 p && ltb p 9) (megabyte_entry l0 c0 (p - 5) i) 0)))))
 
 -- The machine just after VMPTRLD: VMX on, the VMCS current, no field written yet. CR0 and CR4 are
 -- the host's (the firmware's, with CR4.VMXE), DR7 is the firmware's, and the MSRs and CPUID are
@@ -256,11 +261,20 @@ registers0 = (refl, refl, refl, omega, refl, omega, refl, omega, refl, omega, re
 pub firmware0 : FirmwareFits m0 c0 f0
 firmware0 = (control_registers0, place0, segments0, registers0)
 
--- The tables are in place: each of the four parts holds for every index, since the machine's pages
--- are defined by the very functions that `Tables` names.
+-- The tables are in place: each part holds for every index, since the machine's pages are
+-- defined by the very functions that `Tables` names; the four tables of megabytes, one by one.
 pub tables0 : Tables m0 l0 c0
 unfolding m0 loaded0 page0 c0 l0 f0 test_bit
-tables0 = (λ i _. refl, λ i _. refl, λ i _. refl, λ i _. refl)
+tables0 = (λ i _. refl, λ i _. refl, λ i _. refl,
+    λ g i below _.
+      let cases : (g ≡ 0) ⊎ ((g ≡ 1) ⊎ ((g ≡ 2) ⊎ (g ≡ 3))) = omega in
+      elim cases [
+      | inl e ↦ rw e refl
+      | inr more ↦ elim more [
+        | inl e ↦ rw e refl
+        | inr rest ↦ elim rest [ | inl e ↦ rw e refl | inr e ↦ rw e refl ]
+        ]
+      ])
 
 -- The two regions hold the revision (not part of `Launchable`, but true of this machine).
 pub regions0 : Regions m0 c0

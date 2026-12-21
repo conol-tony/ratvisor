@@ -2,23 +2,35 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.rv_tables.crate.given use ept_gigabytes-given, ept_megabytes-given
-from Rattle.rv_tables.specs use layout_of, megabyte_entry
+from Rattle.rv_tables.crate.given use
+    ept_gigabytes-given, ept_megabytes-given, ranges-given
+from Rattle.rv_tables.specs use config_of, gigabyte_entry, layout_of, megabyte_entry
+from Rattle.rv_tables.specs use ranges as ranges_spec
 from native.List use get_or
 from std.Path use ◌≡◌
 
--- The gigabytes below `i` map to themselves, and the entries from `i` on are still 0.
-abbrev pub ept_gigabytes {𝓁} : ept_gigabytes-given {𝓁, _}
-ept_gigabytes = record {
-  loop-i = λ now. (now.i ≤ now.count)
-    × ((j : ℕ) → j < now.i → get_or now.table j 0 ≡ j * 2 ^ 30 + 0xb7)
-    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+-- The first `n` ranges have been added up.
+abbrev pub ranges {𝓁} : ranges-given {𝓁, _}
+ranges = record {
+  loop-n = λ now. (now.n ≤ now.config.now.mtrr_count) × (now.size ≡ 2 ^ now.shift) × (now.shift < 64)
+    × (now.config.now.mtrr_count ≤ 32)
+    × (now.sofar ≡ ranges_spec (config_of now.config.now) now.n now.start now.shift);
 }
 
 -- The entries below `i` are the spec's, and those from `i` on are still 0.
-abbrev pub ept_megabytes {𝓁} : ept_megabytes-given {𝓁, _}
-ept_megabytes = record {
-  loop-i = λ now. (now.i ≤ 512)
-    × ((j : ℕ) → j < now.i → get_or now.table j 0 ≡ megabyte_entry (layout_of now.layout.now) j)
+abbrev pub ept_gigabytes {𝓁} : ept_gigabytes-given {𝓁, _}
+ept_gigabytes = record {
+  loop-i = λ now. (now.i ≤ now.count) × (now.count ≤ 512) × (now.config.now.mtrr_count ≤ 32)
+    × ((j : ℕ) → j < now.i
+        → get_or now.table j 0 ≡ gigabyte_entry (layout_of now.layout.now) (config_of now.config.now) j)
     × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
 }
+
+abbrev pub ept_megabytes {𝓁} : ept_megabytes-given {𝓁, _}
+ept_megabytes = record {
+  loop-i = λ now. (now.i ≤ 512) × (now.g < 4) × (now.config.now.mtrr_count ≤ 32)
+    × ((j : ℕ) → j < now.i
+        → get_or now.table j 0 ≡ megabyte_entry (layout_of now.layout.now) (config_of now.config.now) now.g j)
+    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+}
+

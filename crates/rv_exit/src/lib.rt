@@ -20,6 +20,7 @@ use rv_hw::{
     GUEST_SS_BASE, GUEST_SS_LIMIT, GUEST_SS_RIGHTS, GUEST_TR, GUEST_TR_BASE, GUEST_TR_LIMIT,
     GUEST_TR_RIGHTS,
 };
+use rv_screen::exit_row;
 use rv_serial::say;
 use rv_setup::write_fields;
 
@@ -27,6 +28,11 @@ use rv_setup::write_fields;
 /// How long a SIPI waits in the hypervisor under another hypervisor, in cycles of the
 /// time-stamp counter: about 110 ms at 1.2 GHz, 27 ms at 5 GHz (see `handle_exit`).
 const SIPI_QUIET: u64 = 0x8000000;
+
+/// Whether each exit is shown in its processor's row on the screen (`exit_row`), with the guest's
+/// instruction pointer: off, but for builds that look for where a guest stops. INIT is never
+/// shown: the SIPI that follows it may come while the host runs, and drawing takes long.
+const SHOW_EXITS: bool = false;
 
 const EXIT_TRIPLE_FAULT: u64 = 2;
 const EXIT_INIT: u64 = 3;
@@ -623,6 +629,13 @@ pub fn handle_exit(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, reason: u
     }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
+    if SHOW_EXITS && reason != EXIT_INIT {
+        let mut rip = 0u64;
+        if hw_vmread(hw, GUEST_RIP, &mut rip) != 0 {
+            return VMCS_FAILED;
+        }
+        exit_row(hw, reason, rip);
+    }
     if reason == EXIT_CPUID {
         exit_cpuid(hw, regs, config)
     } else if reason == EXIT_XSETBV {

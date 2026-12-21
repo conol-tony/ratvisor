@@ -213,7 +213,8 @@ msr_fs_base = 0xc0000100
 abbrev pub msr_gs_base : ℕ
 msr_gs_base = 0xc0000101
 
--- An MSR that the hypervisor may read: one of those above.
+-- An MSR that the hypervisor may read: one of those above, or of the MTRRs (`Rv.Mtrr`: 0xfe, and
+-- 0x200 to 0x2ff, of which the processor has only those that its IA32_MTRRCAP names).
 abbrev pub msr_read : ℕ → Bool
 msr_read index =
     eqb index msr_feature_control
@@ -227,6 +228,8 @@ msr_read index =
       || (leb msr_cr0_fixed0 index && leb index msr_cr4_fixed1)
       || (leb msr_secondary index && leb index msr_true_entry)
       || eqb index msr_efer
+      || eqb index 0xfe
+      || (leb 0x200 index && leb index 0x2ff)
       || eqb index msr_fs_base
       || eqb index msr_gs_base
 
@@ -239,7 +242,7 @@ port_used port = (leb 0x3f8 port && leb port 0x3ff) || eqb port 0xcf9 || eqb por
 -- and the bitmap and the tables before the guest first runs. Each processor writes the pages of
 -- its own block.
 abbrev pub Storable : Machine → ℕ → Type 0
-Storable m page = (page < 6) × (m.mode < running) × (page < 2 → m.mode ≡ off)
+Storable m page = (page < 9) × (m.mode < running) × (page < 2 → m.mode ≡ off)
 
 -- VMXON does not fault: VMX is off but enabled in CR4, CR0 and CR4 have the bits that VMX
 -- operation needs and none that it forbids, and the firmware has left VMX on for good. The

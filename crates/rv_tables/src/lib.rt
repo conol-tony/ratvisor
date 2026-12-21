@@ -1,22 +1,26 @@
 //! The pages that the processor reads: the regions for VMXON and for the VMCS, the bitmap of
-//! MSRs that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB
-//! and leaves the hypervisor's own out.
+//! MSRs that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB,
+//! with the memory types that the firmware's MTRRs give (`Rv.Mtrr`), and leaves the hypervisor's
+//! own out.
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_hw::{Config, Hw, Layout, hw_store_page};
+use rv_hw::{Config, Hw, Layout, bit, hw_store_page};
 
 pub const PAGE_VMXON: u64 = 0;
 pub const PAGE_VMCS: u64 = 1;
 pub const PAGE_MSR_BITMAP: u64 = 2;
 pub const PAGE_EPT_ROOT: u64 = 3;
 pub const PAGE_EPT_GIGABYTES: u64 = 4;
+/// The first of the four tables of the first four gigabytes, one a gigabyte.
 pub const PAGE_EPT_MEGABYTES: u64 = 5;
 
 // An EPT entry that names the next table: it may be read, written and executed.
 const EPT_TABLE: u64 = 0x07;
-// An EPT entry that maps a page for reading, writing and executing, as write-back memory.
-const EPT_PAGE: u64 = 0xb7;
+
+// What `Rv.Mtrr` calls a region of more than one type, and one that no variable range covers.
+const MIXED: u64 = 256;
+const UNCOVERED: u64 = 257;
 
 /// Whether the hypervisor lies as the tables below take it to: on 2 MiB boundaries within one
 /// gigabyte, below 4 GiB, with its pages and its own tables inside it, from their first bytes to
@@ -35,7 +39,7 @@ pub fn layout_fits(layout: &Layout) -> bool
         && layout.pages % 4096 == 0
         && layout.base <= layout.pages
         && layout.pages <= 0x1_0000_0000
-        && layout.pages + 4096 * 6 <= layout.base + layout.size
+        && layout.pages + 4096 * 9 <= layout.base + layout.size
         && layout.pml4 % 4096 == 0
         && layout.base <= layout.pml4
         && layout.pml4 < layout.base + layout.size
@@ -53,7 +57,7 @@ pub fn layout_fits(layout: &Layout) -> bool
 
 /// Where a page of the hypervisor's is in memory.
 pub fn page_address(layout: &Layout, page: u64) -> u64
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (page < 6) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (page < 9) }
     ensures { result ≡ specs.page_address (specs.layout_of layout.now) page }
 {
     layout.pages + 4096 * page
@@ -95,44 +99,159 @@ fn ept_root(layout: &Layout) -> [u64; 512]
     table
 }
 
-/// The EPT table of gigabytes: each maps to itself as one page, up to what the processor can
-/// address, but the one that holds the hypervisor, which has a table of its own.
-fn ept_gigabytes(layout: &Layout, physical_bits: u64) -> [u64; 512]
+// ------------------------------------------------------------------------------------------------
+// Memory types, as `Rv.Mtrr` gives them.
+// ------------------------------------------------------------------------------------------------
+
+/// A type as the EPT takes it.
+fn sane(t: u64) -> u64
+    ensures { result ≡ specs.sane t }
+    ensures small { result ≤ 6 }
+{
+    if t == 1 || t == 4 || t == 5 || t == 6 { t } else { 0 }
+}
+
+/// The type where two variable ranges overlap.
+fn overlap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.overlap a b }
+{
+    if a == b {
+        a
+    } else if (a == 4 && b == 6) || (a == 6 && b == 4) {
+        4
+    } else {
+        0
+    }
+}
+
+/// Whether a variable range covers the region of `size` (2 ^ `shift`) bytes from `start`: 0 none
+/// of it, 1 all of it, 2 perhaps a part.
+fn covers(base: u64, mask: u64, start: u64, shift: u64, size: u64) -> u64
+    requires { (size ≡ 2 ^ shift) × (shift < 64) }
+    ensures { result ≡ specs.covers base mask start shift }
+{
+    if !bit(mask, 11) {
+        return 0;
+    }
+    let bits = mask / 4096 * 4096;
+    if bits % size != 0 {
+        return 2;
+    }
+    if start & bits == base / 4096 * 4096 & bits { 1 } else { 0 }
+}
+
+/// One more range added to what the ranges before it said.
+fn add_range(sofar: u64, cover: u64, t: u64) -> u64
+    ensures { result ≡ specs.add_range sofar cover t }
+{
+    if cover == 0 {
+        sofar
+    } else if cover == 2 {
+        MIXED
+    } else if sofar == UNCOVERED {
+        t
+    } else if sofar == MIXED {
+        MIXED
+    } else {
+        overlap(sofar, t)
+    }
+}
+
+/// What the variable ranges say of the region.
+fn ranges(config: &Config, start: u64, shift: u64, size: u64) -> u64
+    requires { (size ≡ 2 ^ shift) × (shift < 64) × (config.now.mtrr_count ≤ 32) }
+    ensures { result ≡ specs.ranges (specs.config_of config.now) config.now.mtrr_count start shift }
+{
+    let mut sofar = UNCOVERED;
+    let mut n: u64 = 0;
+    while n < config.mtrr_count {
+        let base = config.mtrr_base[n as usize];
+        let cover = covers(base, config.mtrr_mask[n as usize], start, shift, size);
+        sofar = add_range(sofar, cover, sane(base % 256));
+        n += 1;
+    }
+    sofar
+}
+
+/// The type of the region of `size` (2 ^ `shift`) bytes from `start`, or `MIXED`.
+fn region_type(config: &Config, start: u64, shift: u64, size: u64) -> u64
+    requires { (size ≡ 2 ^ shift) × (shift < 64) × (config.now.mtrr_count ≤ 32) }
+    ensures { result ≡ specs.region_type (specs.config_of config.now) start shift }
+{
+    if !bit(config.mtrr_def, 11) {
+        return 0;
+    }
+    if start < 0x10_0000 && bit(config.mtrr_def, 10) {
+        return MIXED;
+    }
+    let found = ranges(config, start, shift, size);
+    if found == UNCOVERED { sane(config.mtrr_def % 256) } else { found }
+}
+
+/// The type of an EPT leaf for the region: its type, or uncacheable where it is `MIXED`.
+fn leaf_type(config: &Config, start: u64, shift: u64, size: u64) -> u64
+    requires { (size ≡ 2 ^ shift) × (shift < 64) × (config.now.mtrr_count ≤ 32) }
+    ensures { result ≡ specs.leaf_type (specs.config_of config.now) start shift }
+    ensures small { result ≤ 6 }
+{
+    sane(region_type(config, start, shift, size))
+}
+
+// ------------------------------------------------------------------------------------------------
+// The EPT.
+// ------------------------------------------------------------------------------------------------
+
+/// The EPT table of gigabytes: each of the first four names a table of its own; each other maps
+/// to itself as one page with its type, up to what the processor can address.
+fn ept_gigabytes(layout: &Layout, config: &Config) -> [u64; 512]
     requires {
-        specs.LayoutFits (specs.layout_of layout.now) × (32 ≤ physical_bits) × (physical_bits ≤ 52)
+        specs.LayoutFits (specs.layout_of layout.now)
+          × (32 ≤ config.now.physical_bits)
+          × (config.now.physical_bits ≤ 52)
+          × (config.now.mtrr_count ≤ 32)
     }
     ensures {
         (i : ℕ) → i < 512
-          → specs.get_or result i 0 ≡ specs.gigabyte_entry (specs.layout_of layout.now) physical_bits i
+          → specs.get_or result i 0
+              ≡ specs.gigabyte_entry (specs.layout_of layout.now) (specs.config_of config.now) i
     }
 {
     let mut table = [0u64; 512];
+    let physical_bits = config.physical_bits;
     let count: u64 = if physical_bits >= 39 { 512 } else { 1 << (physical_bits - 30) };
     let mut i: u64 = 0;
     while i < count {
-        table[i as usize] = (i << 30) + EPT_PAGE;
+        if i < 4 {
+            table[i as usize] = page_address(layout, PAGE_EPT_MEGABYTES + i) + EPT_TABLE;
+        } else {
+            table[i as usize] = (i << 30) + 0x87 + 8 * leaf_type(config, i << 30, 30, 1 << 30);
+        }
         i += 1;
     }
-    table[(layout.base >> 30) as usize] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
     table
 }
 
-/// The EPT table of the hypervisor's gigabyte: each 2 MiB maps to itself, but the hypervisor's
-/// own, which the guest cannot reach at all.
-fn ept_megabytes(layout: &Layout) -> [u64; 512]
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
+/// The EPT table of gigabyte `g`, one of the first four: each 2 MiB maps to itself with its type,
+/// but the hypervisor's own, which the guest cannot reach at all.
+fn ept_megabytes(layout: &Layout, config: &Config, g: u64) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (g < 4) × (config.now.mtrr_count ≤ 32) }
     ensures {
-        (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.megabyte_entry (specs.layout_of layout.now) i
+        (i : ℕ) → i < 512
+          → specs.get_or result i 0
+              ≡ specs.megabyte_entry (specs.layout_of layout.now) (specs.config_of config.now) g i
     }
 {
     let mut table = [0u64; 512];
-    let gigabyte = (layout.base >> 30) << 30;
     let first = (layout.base >> 21) % 512;
     let end = first + (layout.size >> 21);
+    let mine = g == layout.base >> 30;
     let mut i: u64 = 0;
     while i < 512 {
-        if i < first || i >= end {
-            table[i as usize] = gigabyte + (i << 21) + EPT_PAGE;
+        if mine && first <= i && i < end {
+            // The hypervisor's: no entry.
+        } else {
+            let start = (g << 30) + (i << 21);
+            table[i as usize] = start + 0x87 + 8 * leaf_type(config, start, 21, 1 << 21);
         }
         i += 1;
     }
@@ -158,6 +277,7 @@ pub fn store_tables(hw: &mut Hw, layout: &Layout, config: &Config)
           × specs.LayoutFits (specs.layout_of layout.now)
           × (32 ≤ config.now.physical_bits)
           × (config.now.physical_bits ≤ 52)
+          × (config.now.mtrr_count ≤ 32)
     }
     ensures {
         specs.Tables hw.new (specs.layout_of layout.now) (specs.config_of config.now)
@@ -168,8 +288,14 @@ pub fn store_tables(hw: &mut Hw, layout: &Layout, config: &Config)
     hw_store_page(hw, PAGE_MSR_BITMAP, &bitmap);
     let root = ept_root(layout);
     hw_store_page(hw, PAGE_EPT_ROOT, &root);
-    let gigabytes = ept_gigabytes(layout, config.physical_bits);
+    let gigabytes = ept_gigabytes(layout, config);
     hw_store_page(hw, PAGE_EPT_GIGABYTES, &gigabytes);
-    let megabytes = ept_megabytes(layout);
+    let megabytes = ept_megabytes(layout, config, 0);
     hw_store_page(hw, PAGE_EPT_MEGABYTES, &megabytes);
+    let megabytes = ept_megabytes(layout, config, 1);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 1, &megabytes);
+    let megabytes = ept_megabytes(layout, config, 2);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 2, &megabytes);
+    let megabytes = ept_megabytes(layout, config, 3);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes);
 }

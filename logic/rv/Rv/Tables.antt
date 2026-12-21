@@ -1,12 +1,13 @@
 -- The pages that the processor reads: the regions for VMXON and for the VMCS, the bitmap of MSRs
--- that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB and
--- leaves the hypervisor's own out.
+-- that come to the host, and the EPT, which maps the guest's memory to itself below 512 GiB, with
+-- the memory types of the firmware's MTRRs (`Rv.Mtrr`), and leaves the hypervisor's own out.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rv.Data use Config, Layout
 from Rv.Machine use Machine
+from Rv.Mtrr use leaf_type
 pub from Rv.Machine use bitmap_page
 from native.Bool use eqb, leb, ltb
-from std.Bool use cond, ◌||◌
+from std.Bool use Bool, cond, ◌&&◌
 from std.Path use ◌≡◌
 
 abbrev pub vmxon_page : ℕ
@@ -23,11 +24,12 @@ root_page = 3
 abbrev pub gigabytes_page : ℕ
 gigabytes_page = 4
 
-abbrev pub megabytes_page : ℕ
-megabytes_page = 5
+-- The tables of the first four gigabytes, by the gigabyte.
+abbrev pub megabytes_page : ℕ → ℕ
+megabytes_page g = 5 + g
 
 abbrev pub page_count : ℕ
-page_count = 6
+page_count = 9
 
 -- Where a page of the hypervisor's is in memory.
 abbrev pub page_address : Layout → ℕ → ℕ
@@ -37,10 +39,10 @@ page_address l page = l.pages + 4096 * page
 abbrev pub table_flags : ℕ
 table_flags = 0x07
 
--- An EPT entry that maps a page of 1 GiB or 2 MiB for reading, writing and executing, as
--- write-back memory.
-abbrev pub page_flags : ℕ
-page_flags = 0xb7
+-- An EPT entry that maps a page of 1 GiB or 2 MiB for reading, writing and executing, with
+-- memory type `t` (bits 5:3), and the guest's PAT taken into account (bit 6 clear).
+abbrev pub page_flags : ℕ → ℕ
+page_flags t = 0x87 + 8 * t
 
 -- A region for VMXON or for a VMCS: the revision that the processor asks for, then zeros.
 abbrev pub region_entry : ℕ → ℕ → ℕ
@@ -54,12 +56,13 @@ root_entry l i = cond (eqb i 0) (page_address l gigabytes_page + table_flags) 0
 abbrev pub gigabytes : ℕ → ℕ
 gigabytes physical_bits = cond (leb 39 physical_bits) 512 (2 ^ (physical_bits - 30))
 
--- The table of gigabytes: each maps to itself as one page, but the one that holds the
--- hypervisor, which has a table of its own.
-abbrev pub gigabyte_entry : Layout → ℕ → ℕ → ℕ
-gigabyte_entry l physical_bits i =
-    cond (eqb i (l.base / 2 ^ 30)) (page_address l megabytes_page + table_flags)
-      (cond (ltb i (gigabytes physical_bits)) (i * 2 ^ 30 + page_flags) 0)
+-- The table of gigabytes: each of the first four has a table of its own, where the MTRRs give
+-- device memory and RAM types of their own and the hypervisor lies; each other gigabyte maps to
+-- itself as one page, with its type.
+abbrev pub gigabyte_entry : Layout → Config → ℕ → ℕ
+gigabyte_entry l c i =
+    cond (ltb i 4) (page_address l (megabytes_page i) + table_flags)
+      (cond (ltb i (gigabytes c.physical_bits)) (i * 2 ^ 30 + page_flags (leaf_type c (i * 2 ^ 30) 30)) 0)
 
 -- The first of the hypervisor's 2 MiB pages in its gigabyte, and the first one after them.
 abbrev pub first_megabytes : Layout → ℕ
@@ -68,12 +71,21 @@ first_megabytes l = l.base / 2 ^ 21 % 512
 abbrev pub end_megabytes : Layout → ℕ
 end_megabytes l = first_megabytes l + l.size / 2 ^ 21
 
--- The table of the hypervisor's gigabyte: each 2 MiB maps to itself, but the hypervisor's own,
--- which have no entry.
-abbrev pub megabyte_entry : Layout → ℕ → ℕ
-megabyte_entry l i =
-    cond (ltb i (first_megabytes l) || leb (end_megabytes l) i)
-      (l.base / 2 ^ 30 * 2 ^ 30 + i * 2 ^ 21 + page_flags) 0
+-- Whether the 2 MiB `i` of gigabyte `g` is the hypervisor's.
+abbrev pub hypervisors : Layout → ℕ → ℕ → Bool
+hypervisors l g i = eqb g (l.base / 2 ^ 30) && leb (first_megabytes l) i && ltb i (end_megabytes l)
+
+-- The table of gigabyte `g`, one of the first four: each 2 MiB maps to itself with its type, but
+-- the hypervisor's own, which have no entry.
+abbrev pub megabyte_entry : Layout → Config → ℕ → ℕ → ℕ
+megabyte_entry l c g i =
+    cond (hypervisors l g i) 0 (g * 2 ^ 30 + i * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + i * 2 ^ 21) 21))
+
+-- The memory type that the EPT gives the address `a` below 512 GiB, outside the hypervisor: that
+-- of its gigabyte from the fifth on, and that of its 2 MiB in the first four.
+abbrev pub ept_type : Config → ℕ → ℕ
+ept_type c a =
+    cond (ltb (a / 2 ^ 30) 4) (leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21) (leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30)
 
 -- The hypervisor has stored the processor's revision in the two regions.
 abbrev pub Regions : Machine → Config → Type 0
@@ -103,10 +115,10 @@ bitmap_entry i =
             (cond (eqb i 280) 1
               (cond (eqb i 351) (2 ^ 16 + 2 ^ 17) 0)))))
 
--- The bitmap is in place, and the three tables of the EPT.
+-- The bitmap is in place, and the six tables of the EPT.
 abbrev pub Tables : Machine → Layout → Config → Type 0
 Tables m l c =
     ((i : ℕ) → i < 512 → m.page bitmap_page i ≡ bitmap_entry i)
       × ((i : ℕ) → i < 512 → m.page root_page i ≡ root_entry l i)
-      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ gigabyte_entry l c.physical_bits i)
-      × ((i : ℕ) → i < 512 → m.page megabytes_page i ≡ megabyte_entry l i)
+      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ gigabyte_entry l c i)
+      × ((g i : ℕ) → g < 4 → i < 512 → m.page (megabytes_page g) i ≡ megabyte_entry l c g i)

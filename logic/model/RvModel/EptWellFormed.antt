@@ -1,8 +1,8 @@
--- NO ENTRY IS A MISCONFIGURATION. Every one of the 512 entries of each of ratvisor's three EPT
+-- NO ENTRY IS A MISCONFIGURATION. Every one of the 512 entries of each of ratvisor's six EPT
 -- tables, as the machine holds it (`m.page`, under `Tables m l c`), is either not present (it is
 -- 0) or not an EPT misconfiguration when read at its level by a processor whose physical addresses
 -- are at least `c.physical_bits` wide (SDM 3C 31.3.3.1: reserved bits at or above that width, a
--- reserved memory type, address bits below the page size, a page size that the processor does
+-- reserved memory type (the MTRRs' types are all `Usable`), address bits below the page size, a page size that the processor does
 -- not allow). The model's step (`EptControls-follow`) asks whether an entry is present before it
 -- asks whether it is misconfigured, so these two cases are all there is: no walk of these tables
 -- can end in a misconfiguration (`RvModel.EptConfine.walk_ends` says so of the walks).
@@ -14,14 +14,15 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌�
 from Rv.Data use Config, Layout
 from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
+from Rv.Mtrr use leaf_type, leaf_usable
 from Rv.Tables use
-    Tables, end_megabytes, first_megabytes, gigabytes, gigabytes_page, megabytes_page,
-    page_address, page_flags, root_page, table_flags
+    Tables, gigabytes, gigabytes_page, hypervisors, megabytes_page, page_address, page_flags,
+    root_page, table_flags
 from RvModel.EptEntries use
     leafEntry, misconfigured_leaf_pd, misconfigured_leaf_pdpt, misconfigured_table_pdpt,
     misconfigured_table_pml4, plain, present_absent, tableEntry
 from RvModel.EptTables use
-    gigabyte_entry_absent, gigabyte_entry_leaf, gigabyte_entry_split, gigabytes_below,
+    gigabyte_entry_absent, gigabyte_entry_leaf, gigabyte_entry_table, gigabytes_below,
     megabyte_entry_hole, megabyte_entry_leaf, root_entry_other, root_entry_zero
 from X86.Config.Config use CpuModel, CpuModel-physBits
 from X86.Init use ◌#◌
@@ -67,68 +68,65 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (executeOnly p
             tables.1 i below ∙ root_entry_other l i ((eqb-eq-false_iff i 0).0 other) in
           inl (rw value (present_absent (plain executeOnly pagingWrite)))
 
-  -- The table of gigabytes: the hypervisor's gigabyte names the table of megabytes, the other
-  -- gigabytes below 2 ^ min 39 c.physical_bits are 1 GiB pages, and the rest are 0.
+  -- The table of gigabytes: each of the first four names a table of megabytes, the other
+  -- gigabytes below 2 ^ min 39 c.physical_bits are 1 GiB pages of their type, and the rest are 0.
   pub gigabytes_sound : (i : ℕ) → i < 512
       → Sound (plain executeOnly pagingWrite) cpu pdpt (m.page gigabytes_page i # 64)
   unfolding tableEntry leafEntry plain
   gigabytes_sound i below =
       let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
-      by_cases (eqb i (l.base / 2 ^ 30))
-        (λ same.
-          let here : i ≡ l.base / 2 ^ 30 = (eqb-eq-true_iff _ _).0 same in
-          let value : m.page gigabytes_page i ≡ page_address l megabytes_page + table_flags =
-            tables.2 i below ∙ rw here (gigabyte_entry_split l c.physical_bits) in
+      by_cases (ltb i 4)
+        (λ low.
+          let four : i < 4 = (ltb-eq-true_iff _ _).0 low in
+          let value : m.page gigabytes_page i ≡ page_address l (megabytes_page i) + table_flags =
+            tables.2 i below ∙ gigabyte_entry_table l c i four in
           inr
             (rw value
               (misconfigured_table_pdpt (plain executeOnly pagingWrite) cpu
-                (page_address l megabytes_page) (omega (fits.5)) (omega (fits.3, fits.7))
-                (omega (fits.3, fits.7, pow32)))))
-        λ apart.
-          let other : i ≢ l.base / 2 ^ 30 = (eqb-eq-false_iff _ _).0 apart in
+                (page_address l (megabytes_page i)) (omega (fits.5)) (omega (fits.3, fits.7, four))
+                (omega (fits.3, fits.7, pow32, four)))))
+        λ high.
+          let four : 4 ≤ i = (ltb-eq-false_iff _ _).0 high in
           by_cases (ltb i (gigabytes c.physical_bits))
             (λ mapped.
               let inside : i < gigabytes c.physical_bits = (ltb-eq-true_iff _ _).0 mapped in
               let span : gigabytes c.physical_bits * 2 ^ 30 ≤ 2 ^ CpuModel-physBits cpu =
                 omega (gigabytes_below c.physical_bits (omega),
                        two-pow-le-two-pow c.physical_bits (CpuModel-physBits cpu) width) in
-              let value : m.page gigabytes_page i ≡ i * 2 ^ 30 + page_flags =
-                tables.2 i below ∙ gigabyte_entry_leaf l c.physical_bits i other inside in
+              let value
+                  : m.page gigabytes_page i ≡ i * 2 ^ 30 + page_flags (leaf_type c (i * 2 ^ 30) 30) =
+                tables.2 i below ∙ gigabyte_entry_leaf l c i four inside in
               inr
                 (rw value
-                  (misconfigured_leaf_pdpt (plain executeOnly pagingWrite) cpu (i * 2 ^ 30) refl
+                  (misconfigured_leaf_pdpt (plain executeOnly pagingWrite) cpu
+                    (leaf_type c (i * 2 ^ 30) 30) (i * 2 ^ 30) (leaf_usable c (i * 2 ^ 30) 30) refl
                     (omega) (omega) (omega))))
             λ beyond.
               let past : gigabytes c.physical_bits ≤ i = (ltb-eq-false_iff _ _).0 beyond in
               let value : m.page gigabytes_page i ≡ 0 =
-                tables.2 i below ∙ gigabyte_entry_absent l c.physical_bits i other past in
+                tables.2 i below ∙ gigabyte_entry_absent l c i four past in
               inl (rw value (present_absent (plain executeOnly pagingWrite)))
 
-  -- The table of megabytes: the hypervisor's own 2 MiB pages are 0, the others 2 MiB pages.
-  pub megabytes_sound : (j : ℕ) → j < 512
-      → Sound (plain executeOnly pagingWrite) cpu pd (m.page megabytes_page j # 64)
+  -- The tables of megabytes: the hypervisor's own 2 MiB pages are 0, the others 2 MiB pages of
+  -- their type.
+  pub megabytes_sound : (g j : ℕ) → g < 4 → j < 512
+      → Sound (plain executeOnly pagingWrite) cpu pd (m.page (megabytes_page g) j # 64)
   unfolding leafEntry plain
-  megabytes_sound j below =
+  megabytes_sound g j gb below =
       let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
-      let page : (j < first_megabytes l) ⊎ (end_megabytes l ≤ j)
-          → Sound (plain executeOnly pagingWrite) cpu pd (m.page megabytes_page j # 64) =
-        λ out.
+      by_cases (hypervisors l g j)
+        (λ mine.
+          let value : m.page (megabytes_page g) j ≡ 0 =
+            tables.3 g j gb below ∙ megabyte_entry_hole l c g j mine in
+          inl (rw value (present_absent (plain executeOnly pagingWrite))))
+        λ other.
           let value
-              : m.page megabytes_page j ≡ l.base / 2 ^ 30 * 2 ^ 30 + j * 2 ^ 21 + page_flags =
-            tables.3 j below ∙ megabyte_entry_leaf l j out in
+              : m.page (megabytes_page g) j
+                ≡ g * 2 ^ 30 + j * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21) =
+            tables.3 g j gb below ∙ megabyte_entry_leaf l c g j other in
           inr
             (rw value
               (misconfigured_leaf_pd (plain executeOnly pagingWrite) cpu
-                (l.base / 2 ^ 30 * 2 ^ 30 + j * 2 ^ 21) refl (omega) (omega (fits.3))
-                (omega (fits.3, pow32)))) in
-      by_cases (ltb j (first_megabytes l))
-        (λ before. page (inl ((ltb-eq-true_iff _ _).0 before)))
-        λ notBefore.
-          let from : first_megabytes l ≤ j = (ltb-eq-false_iff _ _).0 notBefore in
-          by_cases (leb (end_megabytes l) j)
-            (λ after. page (inr ((leb-eq-true_iff _ _).0 after)))
-            λ inside.
-              let value : m.page megabytes_page j ≡ 0 =
-                tables.3 j below
-                  ∙ megabyte_entry_hole l j from ((leb-eq-false_iff _ _).0 inside) in
-              inl (rw value (present_absent (plain executeOnly pagingWrite)))
+                (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21) (g * 2 ^ 30 + j * 2 ^ 21)
+                (leaf_usable c (g * 2 ^ 30 + j * 2 ^ 21) 21) refl (omega) (omega (gb, below))
+                (omega (gb, below, pow32))))

@@ -20,11 +20,12 @@ OUT=${RV_OUT:-$ROOT/build/proved}
 source "$here/prove/rv.sh"
 declare -A uses=(
   [rv_hw]="core"
-  [rv_serial]="core rv_hw"
+  [rv_screen]="core rv_hw"
+  [rv_serial]="core rv_hw rv_screen"
   [rv_tables]="core rv_hw"
-  [rv_setup]="core rv_hw rv_serial rv_tables"
-  [rv_exit]="core rv_hw rv_serial rv_tables rv_setup"
-  [ratvisor]="core rv_hw rv_serial rv_tables rv_setup rv_exit"
+  [rv_setup]="core rv_hw rv_screen rv_serial rv_tables"
+  [rv_exit]="core rv_hw rv_screen rv_serial rv_tables rv_setup"
+  [ratvisor]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit"
 )
 mutants=$ROOT/build/mutants
 mkdir -p "$mutants"
