@@ -25,7 +25,7 @@ mkdir -p "$out"
 unset AXIOMS RV_THEOREM_OPTIONS RV_VERDICT_OPTIONS X86 X86_ANY
 export ANTT_HOME=$ROOT/upstream/rattle/antt
 antt=$ANTT_HOME/target/release/antt
-crates=(rv_hw rv_serial rv_tables rv_setup rv_exit ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit ratvisor)
 failed=0
 
 step() {   # step NAME COMMAND...: runs COMMAND with its output in OUT/NAME.log

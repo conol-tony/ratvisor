@@ -3,9 +3,9 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (six crates, about 2,300 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 23 primitives written in
-  assembly. The assembly layer (about 1,600 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** Its Rattle code (seven crates, about 2,500 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 27 primitives written in
+  assembly. The assembly layer (about 1,750 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -136,7 +136,8 @@ halts it, as it would without the hypervisor.
 |---|---|
 | `boot/` | the assembly layer: UEFI stub, entry, hardware primitives, VM entry and exit (trusted) |
 | `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
-| `crates/rv_serial` | serial port output |
+| `crates/rv_screen` | the same lines as text on the screen that the firmware reported |
+| `crates/rv_serial` | serial port output, each line also to `rv_screen` |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
@@ -223,18 +224,14 @@ prints `Application failed, r = 14` and `error: image not loaded.` and goes on: 
 returns EFI_NOT_FOUND (14) whether or not the hypervisor started, so that a firmware boot manager
 would try its next boot option. On the screen Ubuntu prints its login prompt before cloud-init's
 last messages, so a screen that stops after them waits for a login: press Enter. The hypervisor's
-own messages go to the serial port (COM1), and the stub's also to the firmware's console, which
-is the screen: `ratvisor: starting the hypervisor on every processor` is the last line before it
-starts, and a refusal says why. Once it runs, the screen may no longer show what follows (see
-below). Why it stopped the machine goes to the serial port, and the first processor to stop also
-paints it on the screen that the firmware set up, if it is still the one shown: a red band across
-the top, then a row of 16 squares for the stop code's low bits (bit 15 of it marks a fault in the
-host, whose vector the rest gives) and a row of 8 for the processor's APIC ID, most significant
-first, white for 1 and grey for 0. Before that, each processor paints a small square on that
-screen at each step of the start, in a column for each processor (32 to a group of rows): blue when
-it enters the hypervisor, yellow when it calls `rv_main`, then green where the processors agreed to
-start or magenta where they did not. Once Linux has a screen driver of its own, that screen is no
-longer the one shown.
+messages go to the serial port (COM1), and also to the screen: the stub's through the firmware's
+console (`ratvisor: starting the hypervisor on every processor` is its last line), and those of
+the hypervisor itself as white text on a dark blue band in the lower half of the screen that the
+firmware set up (`crates/rv_screen`). Its lines take turns there, from the middle down; a blank
+band follows the newest. If it stops the machine, its last lines say why: the stop code (`stopped
+the machine, code`, or `a fault in the host, vector`) and the processor's APIC ID, after what the
+code that stopped had to say. Once Linux has a screen driver of its own, that screen may no
+longer be the one shown.
 
 Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
 variables, and the first three entries do what they say (the firmware-settings entry was not
@@ -276,14 +273,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the six crates meets its contract and cannot panic
+Every function with a body in the seven crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 23 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 27 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
 have not yet been asked to agree), which the assembly layer's one call on each processor must
@@ -571,7 +568,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 23 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 27 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -839,8 +836,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 1,200 lines), `boot/efi_stub.S` (about 400 lines) and `boot/layout.h`.
-  - The contracts of its 23 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 1,250 lines), `boot/efi_stub.S` (about 500 lines) and `boot/layout.h`.
+  - The contracts of its 27 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -852,6 +849,11 @@ here.
       long for the port takes it over, and only the holder frees it), and `hw_wait` returns once
       the time-stamp counter has counted a number of cycles. Their contracts say that they
       change nothing that the proofs speak of; time is not part of it.
+    - `hw_screen_width` and `hw_screen_height` give the size of the screen as far as the host's
+      page tables map it (`map_screen`), and `hw_put_pixel` writes one pixel of it, which its
+      `requires` keeps within that size; that the stub found a frame buffer of 32-bit pixels
+      at the address that it records is trusted. `hw_screen_line` counts the lines shown. The
+      screen is a device: their contracts say that the machine's state does not change.
   - The `requires` of `rv_main`: VMX is off, the layout's pages are the machine's, and the
     processors have not yet been asked to agree. `boot/hv.S` calls it once on each processor,
     with that processor's layout (in its block's data page), which is trusted to describe the
@@ -860,6 +862,8 @@ here.
     assembly layer's handling of the result: from 0x100 on it stops the machine (`stopped`,
     `stop_machine`), and below that it gives the firmware back its CR0, CR4, XCR0, vector
     registers and flags, unless another processor is stopping the machine.
+  - The call of `rv_stopped` (`crates/ratvisor`), which shows the stop code on the screen: the
+    assembly layer calls it on the first processor to stop the machine, with an aligned stack.
   - The stub: that it counts every processor, starts the hypervisor on every one of them, and
     reserves a block for each (see "What it does"); and that it returns to the firmware only
     once every other processor has come back from the hypervisor into the stub's code, which

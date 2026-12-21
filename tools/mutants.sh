@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_serial rv_tables rv_setup rv_exit ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')

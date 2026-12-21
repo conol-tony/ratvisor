@@ -209,7 +209,7 @@ rv_prepare:
     call *(%rbx)
     add $8, %rbx
     jmp 1b
-2:  push %r15                                  /* the screen, for paint_stop after an exit */
+2:  push %r15                                  /* the screen, for the host's page tables */
     call map_screen
     pop %r15
     xor %eax, %eax
@@ -246,10 +246,6 @@ rv_entry:
     add %rax, %r12                              /* r12: this processor's block, from here on */
     mov %rdi, D_INDEX(%r12)
     mov %rsp, D_FW_RSP(%r12)
-    mov %rdi, %rsi
-    xor %edi, %edi
-    mov $0x000000ff, %eax                       /* blue in either pixel order's low byte */
-    call mark
 
     /* The Rattle code is compiled for processors with AVX2, BMI1 and BMI2, and its runtime copies
      * memory with AVX, so the host needs them and the vector registers: refuse a processor
@@ -407,11 +403,6 @@ rv_entry:
     lea D_TSS(%r12), %rax
     mov %rax, 48(%rcx)
 
-    mov D_INDEX(%r12), %rsi
-    mov $1, %edi
-    mov $0x00ffff00, %eax
-    call mark
-
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
     lea D_LAYOUT(%r12), %rsi
@@ -475,9 +466,11 @@ stopped:
     call put_hex
     lea newline_text(%rip), %rsi
     call put_text
-    mov %r13, %rdi
-    mov %rbx, %rsi
-    call paint_stop
+    mov %r13, %rsi                              /* rv_stopped(hw, code, APIC ID) */
+    mov %rbx, %rdx
+    mov %rsp, %rdi                              /* the token has no size; any address will do */
+    and $-16, %rsp
+    call rv_stopped
     jmp stop_machine
 
 /* system_segment: what the firmware's descriptor table says of the selector in eax, as the
@@ -799,20 +792,7 @@ hw_agree:
     mov %rsp, %rsi
     and $~(RV_CPU_BLOCK - 1), %rsi
     mov D_INDEX(%rsi), %rsi
-    push %rsi
-    call agree
-    pop %rsi
-    push %rax
-    push %rax
-    mov $2, %edi
-    test %eax, %eax
-    mov $0x0000ff00, %eax                       /* green: start */
-    jnz 1f
-    mov $0x00ff00ff, %eax                       /* magenta: do not */
-1:  call mark
-    pop %rax
-    pop %rax
-    ret
+    jmp agree
 
 /* hw_stopping(hw) -> 1 if a processor is stopping the machine, else 0. */
     .globl hw_stopping
@@ -1040,7 +1020,7 @@ host_fault:
     iretq
 1:  call stop_first
     jnz hw_stop                                 /* another processor is stopping the machine */
-    mov (%rsp), %r13                            /* the vector, for paint_stop */
+    mov (%rsp), %r13                            /* the vector, for rv_stopped */
     lea fault_text(%rip), %rsi
     call put_text
     mov $6, %ebx                                /* the vector, then what the processor pushed */
@@ -1053,83 +1033,31 @@ host_fault:
     mov $1, %eax
     cpuid
     shr $24, %ebx                               /* this processor's initial APIC ID */
-    mov %rbx, %rsi
-    mov %r13, %rdi
-    or $0x8000, %rdi                            /* a fault, not a stop code */
-    call paint_stop
+    mov %rbx, %rdx
+    mov %r13, %rsi
+    or $0x8000, %rsi                            /* a fault's vector, not a stop code */
+    mov %rsp, %rdi
+    and $-16, %rsp
+    call rv_stopped
     jmp stop_machine
-
-/* paint_stop(code in rdi, APIC ID in rsi): for a machine with no serial port, what stopped it, on
- * the screen that the stub found (rv_screen), if any: a red band across the top, then the code's
- * low 16 bits and the APIC ID's low 8 as squares, most significant first, white for 1 and grey for
- * 0. The first processor to stop calls it, on its way to hw_stop; it changes any register. */
-paint_stop:
-    movabs $rv_screen, %r8
-    mov (%r8), %r9                              /* the frame buffer, 32 bits a pixel */
-    test %r9, %r9
-    jz 9f
-    mov 8(%r8), %r10                            /* bytes a row */
-    mov 16(%r8), %r12                           /* pixels a row */
-    mov %rdi, %r13
-    mov %rsi, %rbp
-    call map_screen
-    test %eax, %eax
-    jz 9f
-    mov $0x00ff0000, %eax
-    xor %ecx, %ecx
-    xor %edx, %edx
-    mov %r12d, %esi
-    mov $96, %edi
-    call fill_rect
-    mov $15, %ebx
-5:  bt %rbx, %r13
-    mov $0x00ffffff, %eax
-    jc 6f
-    mov $0x00404040, %eax
-6:  mov $15, %ecx
-    sub %ebx, %ecx
-    imul $40, %ecx
-    add $32, %ecx
-    mov $128, %edx
-    mov $32, %esi
-    mov $32, %edi
-    call fill_rect
-    dec %ebx
-    jns 5b
-    mov $7, %ebx
-7:  bt %rbx, %rbp
-    mov $0x00ffffff, %eax
-    jc 8f
-    mov $0x00404040, %eax
-8:  mov $7, %ecx
-    sub %ebx, %ecx
-    imul $40, %ecx
-    add $32, %ecx
-    mov $192, %edx
-    mov $32, %esi
-    mov $32, %edi
-    call fill_rect
-    dec %ebx
-    jns 7b
-9:  ret
 
 /* map_screen: maps the first 1024 rows of the screen (rv_screen), or all of them if fewer, in the
  * host's tables, which otherwise map only the region and the APIC's page: by 2 MiB pages,
  * uncacheable, in a gigabyte's table that is there already or else in host_pd_screen, which
- * serves one gigabyte only. rv_prepare calls it, and paint_stop again, which changes nothing then.
- * Returns eax 1 if those rows are mapped, else 0, with r9 the frame buffer and r10 its bytes a row.
+ * serves one gigabyte only. rv_prepare calls it, once. Afterwards rv_screen says only what is
+ * mapped: its rows are at most 1024, and a screen that could not be mapped has none, and no width.
  * Changes rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r15. */
 map_screen:
     movabs $rv_screen, %r8
     mov (%r8), %r9
     mov 8(%r8), %r10
-    xor %eax, %eax
     test %r9, %r9
-    jz 13f
+    jz 14f
     mov 24(%r8), %rax                           /* rows */
     mov $1024, %ecx
     cmp %rcx, %rax
     cmova %rcx, %rax
+    mov %rax, 24(%r8)
     imul %r10, %rax
     lea (%r9,%rax), %r15                        /* the end of the rows mapped */
     mov %r9, %rax
@@ -1160,80 +1088,35 @@ map_screen:
 12: add $0x200000, %rax
     cmp %r15, %rax
     jb 10b
-    mov $1, %eax
-13: ret
-14: xor %eax, %eax
+    ret
+14: movq $0, 16(%r8)                            /* no screen */
+    movq $0, 24(%r8)
     ret
 
-/* mark(colour in eax, stage in edi, processor index in rsi): for a machine with no serial port,
- * how far each processor got, as a 12-pixel square on the screen (rv_screen) at column index % 32
- * and, in the group of rows for index / 32, at row `stage`: 0 it entered rv_entry, 1 it calls
- * rv_main, 2 it has the answer of hw_agree (green to start, magenta not). It runs before the
- * first VM exit, on the firmware's page tables, which map the screen. Changes no register. */
-mark:
-    push %rax
-    push %rcx
-    push %rdx
-    push %rsi
-    push %rdi
-    push %r8
-    push %r9
-    push %r10
-    push %r11
-    push %r14
+/* hw_screen_width(hw), hw_screen_height(hw) -> pixels: rv_screen's, as map_screen left them.
+ * hw_put_pixel(hw, x, y, colour): one pixel of it, which rv_screen's width and height bound.
+ * hw_screen_line(hw) -> the number of lines that the screen has shown, on any processor. */
+    .globl hw_screen_width, hw_screen_height, hw_put_pixel, hw_screen_line
+hw_screen_width:
+    movabs $rv_screen, %rax
+    mov 16(%rax), %rax
+    ret
+hw_screen_height:
+    movabs $rv_screen, %rax
+    mov 24(%rax), %rax
+    ret
+hw_put_pixel:
     movabs $rv_screen, %r8
-    mov (%r8), %r9
-    test %r9, %r9
-    jz 1f
-    mov 8(%r8), %r10
-    mov %rsi, %rcx
-    shr $5, %rcx
-    imul $56, %ecx, %edx
-    shl $4, %edi
-    add %edi, %edx
-    add $260, %edx                              /* y */
-    lea 12(%rdx), %rcx
-    cmp 24(%r8), %rcx
-    ja 1f                                       /* below the screen */
-    mov %esi, %ecx
-    and $31, %ecx
-    shl $4, %ecx
-    add $32, %ecx                               /* x */
-    mov $12, %esi
-    mov $12, %edi
-    call fill_rect
-1:  pop %r14
-    pop %r11
-    pop %r10
-    pop %r9
-    pop %r8
-    pop %rdi
-    pop %rsi
-    pop %rdx
-    pop %rcx
-    pop %rax
+    mov 8(%r8), %rax                            /* bytes a row */
+    imul %rdx, %rax
+    add (%r8), %rax
+    mov %ecx, (%rax,%rsi,4)
     ret
-
-/* fill_rect: the colour in eax over x in ecx, y in edx, width in esi, height in edi, of the frame
- * buffer at r9 with r10 bytes a row. Changes rdx, rdi, r11, r14. */
-fill_rect:
-1:  test %edi, %edi
-    jz 3f
-    mov %rdx, %r11
-    imul %r10, %r11
-    add %r9, %r11
-    lea (%r11,%rcx,4), %r11
-    mov %esi, %r14d
-2:  test %r14d, %r14d
-    jz 4f
-    mov %eax, (%r11)
-    add $4, %r11
-    dec %r14d
-    jmp 2b
-4:  inc %edx
-    dec %edi
-    jmp 1b
-3:  ret
+hw_screen_line:
+    movabs $screen_lines, %rdx
+    mov $1, %eax
+    lock xadd %rax, (%rdx)
+    ret
 
 /* put_text(text in rsi), put_hex(value in rdi), put_char(al): to the first serial port. */
 put_text:
@@ -1329,7 +1212,7 @@ host_pd:                                        /* the region's pages: rv_prepar
     .fill 512, 8, 0
 host_pd_apic:                                   /* the APIC's page, if not in the region's GiB */
     .fill 512, 8, 0
-host_pd_screen:                                 /* the screen's rows, for paint_stop */
+host_pd_screen:                                 /* the screen's rows, if not in those GiBs */
     .fill 512, 8, 0
 
     .balign 16
@@ -1362,11 +1245,13 @@ serial_held:
 stopping:
     .long 0
 /* The screen, which the stub writes in the copy before rv_prepare: the frame buffer, its bytes a
- * row, its pixels a row and its rows; 0 where it found no screen to paint (paint_stop, mark). */
+ * row, its pixels a row and its rows; 0 where it found no screen (map_screen, hw_screen_width). */
     .balign 8
     .globl rv_screen
 rv_screen:
     .quad 0, 0, 0, 0
+screen_lines:
+    .quad 0
 
     .bss
     .balign 4096

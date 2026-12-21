@@ -24,6 +24,8 @@ use rv_hw::{
 };
 use rv_hw::{IA32_APIC_BASE, IA32_VMX_MISC, NONE_START, TOGETHER};
 use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_rdmsr, hw_vmenter, hw_vmread};
+use rv_hw::{hw_free_serial, hw_hold_serial};
+use rv_screen::show;
 use rv_serial::{put_text, say};
 use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{layout_fits, store_tables};
@@ -90,6 +92,24 @@ fn report(hw: &mut Hw, code: u64, bsp: bool) -> u64
     }
     say(hw, b"not starting, reason", code);
     code
+}
+
+/// Says, on the screen as on the serial port, that the machine is stopping, and why: the code with
+/// which `rv_main` returned, or from 0x8000 on, the vector of a fault in the host. The assembly
+/// layer calls this once, on the first processor to stop the machine, which has said the same on
+/// the serial port already.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_stopped(hw: &mut Hw, code: u64, apic_id: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_hold_serial(hw);
+    if code >= 0x8000 {
+        show(hw, b"ratvisor: ", b"a fault in the host, vector", code - 0x8000, true);
+    } else {
+        show(hw, b"ratvisor: ", b"stopped the machine, code", code, true);
+    }
+    show(hw, b"ratvisor: ", b"on the processor with APIC ID", apic_id, true);
+    hw_free_serial(hw);
 }
 
 /// Says that this processor is not ready, so that no processor starts (`hw_agree`), and why.

@@ -1,0 +1,160 @@
+//! The screen, for what the hypervisor has to say on a machine with no serial port: each line
+//! that `rv_serial` sends, again as text, in the lower half of the screen that the firmware
+//! reported. Nothing here changes the machine as the contracts see it, and no pixel is written
+//! outside the screen: `hw_put_pixel` requires its column and its row to be on it.
+//!
+//! A character is a glyph of 5 by 7 dots, each 2 pixels square, in a cell of 12 by 20 pixels.
+//! The font has the digits, the small letters (a capital is shown as its small letter), and
+//! `:',.-()/_`. Any other byte from 32 on is shown as `?`, and one below 32 takes no room.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Hw, hw_put_pixel, hw_screen_height, hw_screen_line, hw_screen_width};
+
+const INK: u32 = 0xffffff;
+const PAPER: u32 = 0x000060;
+
+/// How far from the screen's corner anything is drawn, in pixels: past it, nothing is.
+const FAR: u64 = 0x10000;
+
+/// Sets a pixel, if it is on the screen.
+fn plot(hw: &mut Hw, x: u64, y: u64, colour: u32)
+    ensures { hw.new ≡ hw.old }
+{
+    if x < hw_screen_width(hw) && y < hw_screen_height(hw) {
+        hw_put_pixel(hw, x, y, colour);
+    }
+}
+
+/// Fills a rectangle with a colour, as far as it is on the screen and within `FAR`.
+fn fill(hw: &mut Hw, x: u64, y: u64, width: u64, height: u64, colour: u32)
+    ensures { hw.new ≡ hw.old }
+{
+    if x > FAR || y > FAR || width > FAR || height > FAR {
+        return;
+    }
+    let mut j: u64 = 0;
+    while j < height {
+        let mut i: u64 = 0;
+        while i < width {
+            plot(hw, x + i, y + j, colour);
+            i += 1;
+        }
+        j += 1;
+    }
+}
+
+/// The dots of row `row` of a byte's glyph, the leftmost in bit 0.
+fn glyph_row(byte: u8, row: u64) -> u8
+    requires { row < 7 }
+{
+    let order = b"0123456789abcdefghijklmnopqrstuvwxyz:',.-()/_";
+    let font = b"\x0e\x11\x19\x15\x13\x11\x0e\x04\x06\x04\x04\x04\x04\x0e\x0e\x11\x10\x08\x04\x02\x1f\x1f\x08\x04\x08\x10\x11\x0e\x08\x0c\x0a\x09\x1f\x08\x08\x1f\x01\x0f\x10\x10\x11\x0e\x0c\x02\x01\x0f\x11\x11\x0e\x1f\x10\x08\x04\x02\x02\x02\x0e\x11\x11\x0e\x11\x11\x0e\x0e\x11\x11\x1e\x10\x08\x06\x00\x00\x0e\x10\x1e\x11\x1e\x01\x01\x0d\x13\x11\x11\x0f\x00\x00\x0e\x01\x01\x11\x0e\x10\x10\x16\x19\x11\x11\x1e\x00\x00\x0e\x11\x1f\x01\x0e\x0c\x12\x02\x07\x02\x02\x02\x00\x1e\x11\x11\x1e\x10\x0e\x01\x01\x0d\x13\x11\x11\x11\x04\x00\x06\x04\x04\x04\x0e\x08\x00\x0c\x08\x08\x09\x06\x01\x01\x09\x05\x03\x05\x09\x06\x04\x04\x04\x04\x04\x0e\x00\x00\x0b\x15\x15\x11\x11\x00\x00\x0d\x13\x11\x11\x11\x00\x00\x0e\x11\x11\x11\x0e\x00\x00\x0f\x11\x0f\x01\x01\x00\x00\x16\x19\x1e\x10\x10\x00\x00\x0d\x13\x01\x01\x01\x00\x00\x0e\x01\x0e\x10\x0f\x02\x02\x07\x02\x02\x12\x0c\x00\x00\x11\x11\x11\x19\x16\x00\x00\x11\x11\x11\x0a\x04\x00\x00\x11\x11\x15\x15\x0a\x00\x00\x11\x0a\x04\x0a\x11\x00\x00\x11\x11\x1e\x10\x0e\x00\x00\x1f\x08\x04\x02\x1f\x00\x06\x06\x00\x06\x06\x00\x06\x04\x02\x00\x00\x00\x00\x00\x00\x00\x00\x06\x04\x02\x00\x00\x00\x00\x00\x06\x06\x00\x00\x00\x1f\x00\x00\x00\x08\x04\x02\x02\x02\x04\x08\x02\x04\x08\x08\x08\x04\x02\x00\x10\x08\x04\x02\x01\x00\x00\x00\x00\x00\x00\x00\x1f\x0e\x11\x10\x08\x04\x00\x04";
+    let mut wanted = byte;
+    if byte >= 65 && byte <= 90 {
+        wanted = byte + 32;
+    }
+    // The glyph's number: that of `?`, 45, unless the byte is in `order`.
+    let mut glyph: u64 = 45;
+    let mut i: usize = 0;
+    while i < 45 {
+        if order[i] == wanted && glyph == 45 {
+            glyph = i as u64;
+        }
+        i += 1;
+    }
+    font[(glyph * 7 + row) as usize]
+}
+
+/// Draws one character's cell, with its top left corner at column `x` and row `y`.
+fn draw_char(hw: &mut Hw, x: u64, y: u64, byte: u8)
+    ensures { hw.new ≡ hw.old }
+{
+    if x > FAR || y > FAR {
+        return;
+    }
+    fill(hw, x, y, 12, 20, PAPER);
+    if byte == 32 {
+        return;
+    }
+    let mut row: u64 = 0;
+    while row < 7 {
+        let dots = glyph_row(byte, row) as u64;
+        let mut dot: u64 = 0;
+        while dot < 5 {
+            if (dots >> dot) & 1 != 0 {
+                fill(hw, x + 1 + 2 * dot, y + 3 + 2 * row, 2, 2, INK);
+            }
+            dot += 1;
+        }
+        row += 1;
+    }
+}
+
+/// Draws the bytes of a text from column `x` of row `y`, and gives the column after them.
+fn draw_text(hw: &mut Hw, x: u64, y: u64, text: &[u8]) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    if x > FAR {
+        return x;
+    }
+    let mut column = x;
+    let mut i: usize = 0;
+    while i < text.len() && column <= FAR {
+        if text[i] >= 32 {
+            draw_char(hw, column, y, text[i]);
+            column += 12;
+        }
+        i += 1;
+    }
+    column
+}
+
+/// Draws a number as sixteen hexadecimal digits, and gives the column after them.
+fn draw_digits(hw: &mut Hw, x: u64, y: u64, value: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    let digits = b"0123456789abcdef";
+    if x > FAR {
+        return x;
+    }
+    let mut column = x;
+    let mut shift: u64 = 64;
+    while shift > 0 {
+        shift -= 4;
+        draw_char(hw, column, y, digits[((value >> shift) % 16) as usize]);
+        column += 12;
+    }
+    column
+}
+
+/// Shows one line: `first`, then `text`, then, if `with_value`, a space and `value` in sixteen
+/// hexadecimal digits. The lines take turns in the lower half of the screen, from its middle
+/// down, and the line after the newest is left blank, to mark where the newest is.
+pub fn show(hw: &mut Hw, first: &[u8], text: &[u8], value: u64, with_value: bool)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut width = hw_screen_width(hw);
+    if width > FAR {
+        width = FAR;
+    }
+    let mut height = hw_screen_height(hw);
+    if height > FAR {
+        height = FAR;
+    }
+    let top = height / 2;
+    let lines = (height - top) / 20;
+    if lines < 2 {
+        return;
+    }
+    let line = hw_screen_line(hw) % lines;
+    let y = top + line * 20;
+    fill(hw, 0, y, width, 20, PAPER);
+    let mut x = draw_text(hw, 8, y, first);
+    x = draw_text(hw, x, y, text);
+    if with_value {
+        x = draw_text(hw, x, y, b" ");
+        let _ = draw_digits(hw, x, y, value);
+    }
+    fill(hw, 0, top + ((line + 1) % lines) * 20, width, 20, PAPER);
+}
