@@ -230,8 +230,11 @@ the hypervisor itself as white text on a dark blue band in the lower half of the
 firmware set up (`crates/rv_screen`). Its lines take turns there, from the middle down; a blank
 band follows the newest. If it stops the machine, its last lines say why: the stop code (`stopped
 the machine, code`, or `a fault in the host, vector`) and the processor's APIC ID, after what the
-code that stopped had to say. Once Linux has a screen driver of its own, that screen may no
-longer be the one shown.
+code that stopped had to say. Above that band each processor has a row of its own, from 120
+pixels down, with its latest step through `rv_main` (`cpu 03: entering the guest`) or the last
+thing it said, which it draws without the lock that keeps the log lines apart, so that a stuck
+processor cannot hide the others'. Once Linux has a screen driver of its own, that screen may
+no longer be the one shown.
 
 Under QEMU/KVM the image boots as a USB disk on an xHCI controller, with OVMF and fresh firmware
 variables, and the first three entries do what they say (the firmware-settings entry was not
