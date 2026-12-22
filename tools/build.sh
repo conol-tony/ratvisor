@@ -12,16 +12,18 @@ mkdir -p $out
 
 # The Rattle crates, each after those that it uses. `interface` says what a crate offers,
 # `bodies` compiles it to MIR, and `object` to machine code.
-crates=(rv_hw rv_screen rv_serial rv_shell rv_tables rv_setup rv_exit ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term rv_shell ratvisor)
 declare -A uses=(
   [rv_hw]=""
   [rv_screen]="rv_hw"
   [rv_serial]="rv_hw rv_screen"
-  [rv_shell]="rv_hw rv_screen rv_serial"
+  [rv_vm]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit"
+  [rv_term]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm"
+  [rv_shell]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term"
   [rv_tables]="rv_hw"
   [rv_setup]="rv_hw rv_screen rv_serial rv_tables"
   [rv_exit]="rv_hw rv_screen rv_serial rv_tables rv_setup"
-  [ratvisor]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_shell"
+  [ratvisor]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term rv_shell"
 )
 objects=()
 for crate in "${crates[@]}"; do
@@ -51,7 +53,7 @@ ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -o $out/hv.image
 # Join the two, and flatten the result into the bytes that the stub copies into place.
 $rattle link --unproved --crate-name ratvisor --threads 4 --table-space 65536 \
   --output $out/hv.elf --image $out/hv.image "${objects[@]}" $library/core/core.rts
-python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare rv_screen
+python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare rv_screen rv_files
 
 # Every processor's record says that its thread-local data starts at 0, and all of them share one
 # record page layout (hv.S): that holds only while the code has no thread-local data, which it

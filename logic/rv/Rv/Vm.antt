@@ -1,0 +1,270 @@
+-- A virtual machine of the shell's: its memory, the tables with which the processor that runs it
+-- finds that memory and nothing else, and the state in which it starts. The processor's pages
+-- (`Rv.Tables`) and its VMCS are those that the firmware's guest had there before.
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rv.Data use Config, Layout
+from Rv.Exits use Kept, Served, event_ok
+from Rv.Fields use host_fields, xss_fields
+from Rv.Fields use cr0_mask, cr0_shadow, cr3_target_count, cr4_mask, cr4_shadow, entry_controls,
+    entry_error_code, entry_instruction_length, entry_msr_load_count, entry_value,
+    entry_value_32, ept_pointer, exception_bitmap, exit_controls, exit_msr_load_count,
+    exit_msr_store_count, exit_value, guest_activity, guest_cr0, guest_cr3, guest_cr4, guest_cs,
+    guest_cs_base, guest_cs_limit, guest_cs_rights, guest_debugctl, guest_dr7, guest_ds,
+    guest_ds_base, guest_ds_limit, guest_ds_rights, guest_efer, guest_es, guest_es_base,
+    guest_es_limit, guest_es_rights, guest_fs, guest_fs_base, guest_fs_limit, guest_fs_rights,
+    guest_gdtr_base, guest_gdtr_limit, guest_gs, guest_gs_base, guest_gs_limit, guest_gs_rights,
+    guest_idtr_base, guest_idtr_limit, guest_interruptibility, guest_ldtr, guest_ldtr_base,
+    guest_ldtr_limit, guest_ldtr_rights, guest_pat, guest_pending_debug, guest_rflags, guest_rip,
+    guest_rsp, guest_ss, guest_ss_base, guest_ss_limit, guest_ss_rights, guest_sysenter_cs,
+    guest_sysenter_eip, guest_sysenter_esp, guest_tr, guest_tr_base, guest_tr_limit,
+    guest_tr_rights, msr_bitmap, page_fault_mask, page_fault_match, pin_controls, pin_value,
+    primary_controls, secondary_controls, tsc_offset, vmcs_link
+from Rv.Launch use Admits, Chosen, LayoutFits, Written
+from Rv.Machine use Exited, Machine, bitmap_page, entry_event, exit_reason, write_comes, msr_misc_enable, msr_true_primary, ready, running, together
+from Rv.Tables use gigabytes_page, megabytes_page, page_address, root_entry, root_page
+from native.Bits use test_bit
+from native.Bool use eqb, ltb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Where a machine's memory is, in bytes: the guest's address `a` below `size` is `base + a`. And
+-- how its processor starts: 0 running, or 3 waiting for a SIPI, as all but its first do.
+pub record Vm : Type 0 where
+  pub base : ℕ
+  pub size : ℕ
+  pub start : ℕ
+
+-- The memory is whole pages of 2 MiB, at most 3 GiB of them, in the memory set aside for
+-- virtual machines, which no EPT of the firmware's maps.
+abbrev pub VmFits : Layout → Vm → Type 0
+VmFits l v =
+    (v.base % 2 ^ 21 ≡ 0)
+      × (v.size % 2 ^ 21 ≡ 0)
+      × (2 ^ 21 ≤ v.size)
+      × (v.size ≤ 3 * 2 ^ 30)
+      × (l.pool * 2 ^ 30 ≤ v.base)
+      × (v.base + v.size ≤ l.pool_end * 2 ^ 30)
+
+-- The table of gigabytes names the four tables of megabytes, and maps nothing more.
+abbrev pub vm_gigabyte_entry : Layout → ℕ → ℕ
+vm_gigabyte_entry l i = cond (ltb i 4) (page_address l (megabytes_page i) + 0x07) 0
+
+-- Each 2 MiB of the machine's memory is a write-back page that may be read, written and
+-- executed; no other address has an entry.
+abbrev pub vm_megabyte_entry : Vm → ℕ → ℕ → ℕ
+vm_megabyte_entry v g i =
+    cond (ltb (g * 2 ^ 30 + i * 2 ^ 21) v.size) (v.base + (g * 2 ^ 30 + i * 2 ^ 21) + 0xb7) 0
+
+-- The bitmap of MSRs. Every read stays with the machine, and every write comes to the host but
+-- those to: the controls of speculation (0x48 and 0x49); SYSENTER's three MSRs (0x174 to 0x176) and the PAT (0x277), which the VMCS keeps for
+-- each guest; the time-stamp deadline (0x6e0); of the local APIC, the task priority (0x808), the
+-- end of interrupt (0x80b), the spurious vector (0x80f), the error status (0x828), the entries
+-- for the timer (0x832) and for errors (0x837), the timer's count (0x838) and divider (0x83e),
+-- and the interrupt to itself (0x83f), none of which reaches another processor; EFER and
+-- SYSCALL's (0xc0000080 to 0xc0000084); and the bases of FS and GS with TSC_AUX (0xc0000100 to
+-- 0xc0000103).
+abbrev pub vm_bitmap_entry : ℕ → ℕ
+vm_bitmap_entry i =
+    cond (ltb i 256) 0
+      (cond (eqb i 257) (2 ^ 64 - 1 - (2 ^ 8 + 2 ^ 9)) (cond (eqb i 261) (2 ^ 64 - 1 - (2 ^ 52 + 2 ^ 53 + 2 ^ 54))
+        (cond (eqb i 265) (2 ^ 64 - 1 - 2 ^ 55)
+          (cond (eqb i 283) (2 ^ 64 - 1 - 2 ^ 32)
+            (cond (eqb i 288)
+              (2 ^ 64 - 1
+                - (2 ^ 8 + 2 ^ 11 + 2 ^ 15 + 2 ^ 40 + 2 ^ 50 + 2 ^ 55 + 2 ^ 56 + 2 ^ 62 + 2 ^ 63))
+              (cond (eqb i 386) (2 ^ 64 - 1 - 0x1f)
+                (cond (eqb i 388) (2 ^ 64 - 1 - 0xf) (2 ^ 64 - 1))))))))
+
+abbrev pub VmTables : Machine → Layout → Vm → Type 0
+VmTables m l v =
+    ((i : ℕ) → i < 512 → m.page bitmap_page i ≡ vm_bitmap_entry i)
+      × ((i : ℕ) → i < 512 → m.page root_page i ≡ root_entry l i)
+      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ vm_gigabyte_entry l i)
+      × ((g i : ℕ) → g < 4 → i < 512 → m.page (megabytes_page g) i ≡ vm_megabyte_entry v g i)
+
+-- The primary controls of the firmware's guest, and every I/O instruction comes to the host (24).
+abbrev pub vm_primary_value : ℕ
+vm_primary_value = 0x950061f2
+
+abbrev pub vm_control_fields : Config → Layout → List (ℕ × ℕ)
+vm_control_fields c l = [
+  (pin_controls, pin_value),
+  (primary_controls, vm_primary_value),
+  (secondary_controls, c.secondary),
+  (exit_controls, exit_value),
+  (entry_controls, entry_value_32),
+  (exception_bitmap, 0),
+  (page_fault_mask, 0),
+  (page_fault_match, 0),
+  (cr3_target_count, 0),
+  (exit_msr_store_count, 0),
+  (exit_msr_load_count, 0),
+  (entry_msr_load_count, 0),
+  (entry_event, 0),
+  (entry_error_code, 0),
+  (entry_instruction_length, 0),
+  (cr0_mask, 0),
+  (cr4_mask, 0x2000),
+  (cr0_shadow, 0x31),
+  (cr4_shadow, 0),
+  (msr_bitmap, page_address l bitmap_page),
+  (ept_pointer, page_address l root_page + 0x1e),
+  (tsc_offset, 0),
+]
+
+-- The start that Linux's 32-bit boot protocol asks for: protected mode without paging, flat
+-- segments, interrupts off, at 1 MiB. RSI, which names the boot parameters, is in the registers.
+abbrev pub vm_guest_fields : ℕ → List (ℕ × ℕ)
+vm_guest_fields start = [
+  (guest_cr0, 0x31),
+  (guest_cr3, 0),
+  (guest_cr4, 0x2000),
+  (guest_dr7, 0x400),
+  (guest_rsp, 0),
+  (guest_rip, 0x100000),
+  (guest_rflags, 2),
+  (guest_es, 0x18),
+  (guest_cs, 0x10),
+  (guest_ss, 0x18),
+  (guest_ds, 0x18),
+  (guest_fs, 0x18),
+  (guest_gs, 0x18),
+  (guest_ldtr, 0),
+  (guest_tr, 0),
+  (guest_es_base, 0),
+  (guest_cs_base, 0),
+  (guest_ss_base, 0),
+  (guest_ds_base, 0),
+  (guest_fs_base, 0),
+  (guest_gs_base, 0),
+  (guest_ldtr_base, 0),
+  (guest_tr_base, 0),
+  (guest_es_limit, 0xffffffff),
+  (guest_cs_limit, 0xffffffff),
+  (guest_ss_limit, 0xffffffff),
+  (guest_ds_limit, 0xffffffff),
+  (guest_fs_limit, 0xffffffff),
+  (guest_gs_limit, 0xffffffff),
+  (guest_ldtr_limit, 0),
+  (guest_tr_limit, 0xffff),
+  (guest_es_rights, 0xc093),
+  (guest_cs_rights, 0xc09b),
+  (guest_ss_rights, 0xc093),
+  (guest_ds_rights, 0xc093),
+  (guest_fs_rights, 0xc093),
+  (guest_gs_rights, 0xc093),
+  (guest_ldtr_rights, 0x10000),
+  (guest_tr_rights, 0x8b),
+  (guest_gdtr_base, 0),
+  (guest_idtr_base, 0),
+  (guest_gdtr_limit, 0),
+  (guest_idtr_limit, 0),
+  (guest_debugctl, 0),
+  (guest_sysenter_cs, 0),
+  (guest_sysenter_esp, 0),
+  (guest_sysenter_eip, 0),
+  (guest_efer, 0),
+  (guest_pat, 0x0007040600070406),
+  (guest_activity, start),
+  (guest_interruptibility, 0),
+  (guest_pending_debug, 0),
+  (vmcs_link, 0xffffffffffffffff),
+]
+
+abbrev pub vm_fields : Config → Layout → ℕ → List (ℕ × ℕ)
+vm_fields c l start = vm_control_fields c l ++ host_fields c l ++ vm_guest_fields start ++ xss_fields c
+
+-- The states in which a virtual machine may be entered, for the first time and again: as
+-- `Launchable` and `Resumable`, with the machine's own tables, controls and start.
+abbrev pub VmLaunchable : Machine → Config → Layout → Vm → Type 0
+VmLaunchable m c l v =
+    (m.mode ≡ ready)
+      × (l.pages ≡ m.pages)
+      × (m.cr0 ≡ c.host_cr0)
+      × (m.cr4 ≡ c.host_cr4)
+      × Chosen m c
+      × Admits (m.msr msr_true_primary) vm_primary_value
+      × LayoutFits l
+      × VmFits l v
+      × VmTables m l v
+      × Written m (vm_fields c l v.start)
+      × ((v.start ≡ 0) ⊎ (v.start ≡ 3))
+      × (together ≤ m.agreed)
+
+abbrev pub VmResumable : Machine → Config → Layout → Vm → Type 0
+VmResumable m c l v =
+    (m.mode ≡ running)
+      × (l.pages ≡ m.pages)
+      × LayoutFits l
+      × VmFits l v
+      × VmTables m l v
+      × Kept m (vm_fields c l v.start)
+      × (event_ok m ≡ true)
+      × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
+      × (test_bit c.efer 11 ≡ true → test_bit (m.msr msr_misc_enable) 34 ≡ false)
+
+-- ISOLATION, as the tables have it: a page that the table of gigabyte `g` maps, for the machine's
+-- 2 MiB `i`, lies in the machine's memory from its first byte to its last.
+pub vm_page_inside : (l : Layout) (v : Vm) (g i : ℕ) → VmFits l v → (g * 2 ^ 30 + i * 2 ^ 21) < v.size
+    → (v.base ≤ v.base + (g * 2 ^ 30 + i * 2 ^ 21))
+      × (v.base + (g * 2 ^ 30 + i * 2 ^ 21) + 2 ^ 21 ≤ v.base + v.size)
+vm_page_inside l v g i fits below = (omega, omega (fits.1, below))
+
+-- ---- Why a virtual machine may be entered again after each turn, as for the firmware's guest.
+
+vm-misc-comes : (m : Machine) (l : Layout) (v : Vm) → VmTables m l v → write_comes m msr_misc_enable ≡ true
+unfolding test_bit
+vm-misc-comes m l v tables = ap (λ x. test_bit x 32) (tables.0 262 omega)
+
+-- After an entry in which the machine ran, whether it was the first or not.
+pub vm-ran : (old new : Machine) (launched : ℕ) (c : Config) (l : Layout) (v : Vm)
+    → launched < 2
+    → (launched ≡ 0 → VmLaunchable old c l v)
+    → (launched ≡ 1 → VmResumable old c l v)
+    → Exited old new
+    → test_bit (new.vmcs exit_reason) 31 ≡ false
+    → VmResumable new c l v
+vm-ran old new launched c l v below first again exited valid =
+    let cases : (launched ≡ 0) ⊎ (launched ≡ 1) = omega in
+    elim cases [
+    | inl none ↦
+        let was = first none in
+        let written : old.vmcs entry_controls ≡ entry_value_32 = was.9 4 entry_controls entry_value_32 refl in
+        ( exited.1 valid,
+          was.1 ∙ sym exited.2,
+          was.6,
+          was.7,
+          rw exited.4 was.8,
+          λ i field value listed stable. exited.5 field stable ∙ was.9 i field value listed,
+          rw (exited.6 valid) refl,
+          exited.7 ∙ ap (λ x. bit_or x 0x200) written,
+          λ (nx : test_bit c.efer 11 ≡ true). exited.8 (vm-misc-comes old l v was.8) ∙ was.4.3.14 nx )
+    | inr ran ↦
+        let was = again ran in
+        ( exited.1 valid,
+          was.1 ∙ sym exited.2,
+          was.2,
+          was.3,
+          rw exited.4 was.4,
+          λ i field value listed stable. exited.5 field stable ∙ was.5 i field value listed stable,
+          rw (exited.6 valid) refl,
+          exited.7 ∙ was.7,
+          λ (nx : test_bit c.efer 11 ≡ true). exited.8 (vm-misc-comes old l v was.4) ∙ was.8 nx )
+    ]
+
+-- Handling an exit keeps it so.
+pub vm-served : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
+    → VmResumable old c l v → Served old new → VmResumable new c l v
+vm-served old new c l v was served =
+    ( ap (λ (m : Machine). m.mode) served.0 ∙ was.0,
+      was.1 ∙ sym (ap (λ (m : Machine). m.pages) served.0),
+      was.2,
+      was.3,
+      rw (ap (λ (m : Machine). m.page) served.0) was.4,
+      λ i field value listed stable. served.1 field stable ∙ was.5 i field value listed stable,
+      served.2,
+      served.3 was.7,
+      λ (nx : test_bit c.efer 11 ≡ true).
+        ap (λ (m : Machine). test_bit (m.msr msr_misc_enable) 34) served.0 ∙ was.8 nx )

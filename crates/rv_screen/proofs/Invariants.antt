@@ -2,45 +2,58 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rv_screen.crate.given use
-    draw_char-given, draw_digits-given, draw_low_digits-given, draw_text-given, fill-given, glyph_row-given
-from RattleGenerated.Prelude use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+    blank-given, draw_char-given, draw_digits-given, draw_text-given, keep-given, show-given, show_console-given
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 
--- Drawing leaves the machine as it was; the bounds that the code checked on entry stay, so that
--- no sum overflows.
-abbrev pub fill {𝓁} : fill-given {𝓁, _}
-fill = record {
-  loop-j = λ now. (now.hw.old ≡ now.args.hw.old) × (now.x ≤ 65536) × (now.y ≤ 65536) ×
-    (now.width ≤ 65536) × (now.height ≤ 65536);
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.x ≤ 65536) × (now.y ≤ 65536) ×
-    (now.width ≤ 65536) × (now.height ≤ 65536) × (now.j < now.height);
-}
-
-abbrev pub glyph_row {𝓁} : glyph_row-given {𝓁, _}
-glyph_row = record {
-  loop-i = λ now. (now.glyph ≤ 45) × (now.row < 7);
-}
-
+-- Drawing leaves the machine as it was; the bounds that the code checked stay, so that no sum
+-- overflows and no byte is taken from outside the kept text.
 abbrev pub draw_char {𝓁} : draw_char-given {𝓁, _}
 draw_char = record {
-  loop-row = λ now. (now.hw.old ≡ now.args.hw.old) × (now.x ≤ 65536) × (now.y ≤ 65536);
-  loop-dot = λ now. (now.hw.old ≡ now.args.hw.old) × (now.x ≤ 65536) × (now.y ≤ 65536) ×
-    (now.row < 7);
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.column < 240) × (now.row < 120);
 }
 
 abbrev pub draw_text {𝓁} : draw_text-given {𝓁, _}
 draw_text = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.column ≤ 65548);
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.args.column ≤ now.at)
+    × (now.args.column ≤ now.end → now.at ≤ now.end);
 }
 
--- `shift` counts down from 64 by fours, and the column moves 12 for each digit.
+abbrev pub blank {𝓁} : blank-given {𝓁, _}
+blank = record {
+  loop-at = λ now. now.hw.old ≡ now.args.hw.old;
+}
+
 abbrev pub draw_digits {𝓁} : draw_digits-given {𝓁, _}
 draw_digits = record {
-  loop-shift = λ now. (now.hw.old ≡ now.args.hw.old) × (now.shift % 4 ≡ 0) × (now.shift ≤ 64) ×
-    (now.x ≤ 65536) × (now.column + 3 * now.shift ≡ now.x + 192);
+  loop-left = λ now. (now.hw.old ≡ now.args.hw.old) × (now.left ≤ now.count) × (now.count ≤ 16)
+    × (now.column ≤ 65536);
 }
 
-abbrev pub draw_low_digits {𝓁} : draw_low_digits-given {𝓁, _}
-draw_low_digits = record {
-  loop-shift = λ now. (now.hw.old ≡ now.args.hw.old) × (now.shift % 4 ≡ 0) × (now.shift ≤ 64) ×
-    (now.x ≤ 65536) × (now.args.count ≤ 16) × (now.column + 3 * now.shift ≡ now.x + 12 * now.args.count);
+abbrev pub keep {𝓁} : keep-given {𝓁, _}
+keep = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line < 128) × (now.at ≤ 240);
+}
+
+abbrev pub show {𝓁} : show-given {𝓁, _}
+show = record {
+  loop-left = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line < 128) × (now.at ≤ 240)
+    × (now.left ≤ 16) × (now.look.columns ≤ 240) × (now.look.top ≤ 43) × (now.look.lines < 120);
+  loop-at = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line < 128)
+    × (now.look.columns ≤ 240) × (now.look.top ≤ 43) × (now.look.lines < 120);
+  loop-column = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line < 128)
+    × (now.look.columns ≤ 240) × (now.look.top ≤ 43) × (now.number < now.look.lines)
+    × (now.look.lines < 120);
+  loop-row = λ now. (now.hw.old ≡ now.args.hw.old) × (now.look.lines ≤ now.number)
+    × (now.look.columns ≤ 240) × (now.look.top ≤ 43) × (now.look.lines < 120);
+  loop-column-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.look.lines ≤ now.number)
+    × (now.row < now.look.lines) × (now.before + now.look.lines ≡ now.number + now.row)
+    × (now.look.columns ≤ 240) × (now.look.top ≤ 43) × (now.look.lines < 120);
+}
+
+abbrev pub show_console {𝓁} : show_console-given {𝓁, _}
+show_console = record {
+  loop-row = λ now. (now.hw.old ≡ now.args.hw.old) × (now.row ≤ 120) × (now.look.top ≤ 43)
+    × (now.look.lines < 120);
+  loop-column = λ now. (now.hw.old ≡ now.args.hw.old) × (now.row < 120) × (now.look.top ≤ 43)
+    × (now.look.lines < 120) × (now.line < 128) × (now.look.columns ≤ 240);
 }

@@ -30,10 +30,14 @@ use rv_serial::{put_text, say};
 use rv_shell::{Shell, new_shell, take_key};
 use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{layout_fits, store_tables};
+use rv_vm::{here, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
 /// second argument of `rv_entry`.
 const WITH_SHELL: u64 = 1;
+
+/// Why `run` returns where the shell wants this processor for a virtual machine.
+const TAKEN: u64 = 0x1ff;
 
 /// The basic reason of a VMCALL's exit.
 const EXIT_VMCALL: u64 = 18;
@@ -91,6 +95,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures on { specs.ready ≤ hw.new.mode }
     ensures first { hw.new.entries ≡ hw.old.entries → result < 256 }
     ensures agreed { hw.new.agreed ≡ hw.old.agreed }
+    ensures pages { hw.new.pages ≡ hw.old.pages }
 {
     let mut launched: u64 = 0;
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
@@ -115,6 +120,10 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             return ENTRY_FAILED;
         }
         launched = 1;
+        if !bsp && wanted(hw) {
+            // The firmware's guest is not entered on this processor again.
+            return TAKEN;
+        }
         let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
@@ -190,6 +199,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     // Bit 8 of IA32_APIC_BASE says that this is the bootstrap processor, which alone says what
     // the hypervisor does while all goes well.
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    here(hw);
     progress(hw, b"in rv_main", 0, false);
     if bsp {
         put_text(hw, b"ratvisor: starting\r\n");
@@ -257,7 +267,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
 
     progress(hw, b"ready, asking the others", 0, false);
     let answer = hw_agree(hw, 1);
-    progress(hw, b"the answer (1 all start, 2 this one alone)", answer, true);
+    progress(hw, b"answer (1 all, 2 alone)", answer, true);
     if answer == NONE_START {
         return leave_vmx(hw, layout, OTHERS_REFUSED);
     }
@@ -268,6 +278,9 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
     progress(hw, b"entering the guest", 0, false);
     let stop = run(hw, regs, &config, layout, launch, bsp);
+    if stop == TAKEN {
+        return serve(hw, regs, &config, layout);
+    }
     if stop < 0x100 {
         if answer == TOGETHER {
             // The others' guests run: this processor stays in VMX, and stops.

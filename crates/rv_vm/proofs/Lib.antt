@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.rv_vm.crate.needs use run_vm-loop-hw-preserved-goal
+from Rattle.rv_vm.specs use VmResumable, config_of, layout_of, vm_of
+from Rv.Machine use Machine
+from Rv.Vm use vm-ran, vm-served
+from native.Bits use test_bit
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- After a turn in which the machine ran and its exit was handled, it may be resumed: the entry left
+-- a processor on which it ran (bit 31 of the exit reason, which the host read and tested, is off),
+-- the reads changed nothing, and handling the exit kept what `VmResumable` asks.
+pub run_vm-loop-hw-preserved {𝓁} : run_vm-loop-hw-preserved-goal {𝓁}
+run_vm-loop-hw-preserved known =
+    let invariant = known.loop-hw.invariant in
+    let c = config_of known.args.config.now in
+    let l = layout_of known.args.layout.now in
+    let v = vm_of known.args.base known.args.size known.args.start in
+    let entered = known.hw_vmenter_vm.ensures.exited known.if-hw_vmenter_vm-ne0.is in
+    let read = known.hw_vmread.ensures.read known.if-hw_vmread-ne0.is in
+    let served = known.handle_vm-stop.ensures.served known.if-stop-ne0.is in
+    let ran : VmResumable known.borrow-hw_vmenter_vm-2.new c l v =
+        vm-ran known.loop-hw.hw known.borrow-hw_vmenter_vm-2.new known.loop-hw.launched c l v invariant.0 invariant.2 invariant.3 entered.0
+          (ap (λ x. test_bit x 31) (sym read.1) ∙ sym known.bit.ensures.value ∙ known.if-bit.is) in
+    let resumable = vm-served known.borrow-hw_vmread-2.new known.borrow-handle_vm.new c l v
+        (subst (λ (m : Machine). VmResumable m c l v) (sym read.0) ran) served.0 in
+    let agreed = ap (λ (m : Machine). m.agreed) served.0.0 ∙ ap (λ (m : Machine). m.agreed) read.0
+        ∙ entered.0.9 ∙ invariant.6 in
+    ( omega,
+      served.1,
+      λ wrong. absurd omega,
+      λ _. resumable,
+      omega (resumable.0),
+      ap (λ (m : Machine). m.pages) served.0.0 ∙ ap (λ (m : Machine). m.pages) read.0 ∙ entered.0.2 ∙ invariant.5,
+      agreed )

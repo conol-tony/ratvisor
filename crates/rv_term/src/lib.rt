@@ -1,0 +1,705 @@
+//! A terminal, which shows what a virtual machine's serial port sends where the shell's console
+//! was, and on the first serial port as it is. It knows the control sequences of a VT102 and the
+//! colours that Linux's programs use. Characters outside ASCII are shown as one like them, or `?`.
+//!
+//! What is shown is worked out in the text that the processors share (`hw_text_get`): a plane of
+//! characters and one of their colours, and two more of what the screen shows, so that only what
+//! differs is drawn.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Hw, hw_ring_count, hw_ring_get, hw_text_get, hw_text_put};
+use rv_screen::{draw_char, hide_console, look, show_console, title};
+use rv_serial::echo;
+use rv_vm::{first_output, output};
+
+// The planes.
+const TEXT: u64 = 0;
+const COLOURS: u64 = 1;
+const SHOWN_TEXT: u64 = 2;
+const SHOWN_COLOURS: u64 = 3;
+
+/// Light grey on black. A character's colours are the ink in bits 0 to 2, the paper in bits 3 to 5,
+/// bold in bit 6, and both the other way round in bit 7.
+const PLAIN: u8 = 7;
+
+// What the next byte belongs to: text, an escape sequence, a control sequence, a string that is not
+// shown, that string's end, or the one byte that is left of a sequence.
+const GROUND: u64 = 0;
+const ESCAPE: u64 = 1;
+const CONTROL: u64 = 2;
+const STRING: u64 = 3;
+const STRING_END: u64 = 4;
+const ONE_MORE: u64 = 5;
+
+/// How many bytes `follow` takes at most, before it draws.
+const AT_ONCE: u64 = 8192;
+
+/// The terminal. The cursor is at column `x` of row `y`; `x` is `columns` when the last column has
+/// just been written, and the next character starts a new row. Rows `top` to before `bottom` scroll.
+#[derive(Drop)]
+pub struct Term {
+    vm: u64,
+    at: u64,
+    pub columns: u64,
+    pub rows: u64,
+    pub top: u64,
+    pub bottom: u64,
+    pub x: u64,
+    pub y: u64,
+    saved_x: u64,
+    saved_y: u64,
+    colours: u8,
+    saved_colours: u8,
+    state: u64,
+    args: [u64; 8],
+    pub count: u64,
+    private: bool,
+    code: u64,
+    more: u64,
+    cursor: bool,
+    first_row: u64,
+    double: bool,
+}
+
+/// A terminal that shows nothing.
+pub fn no_term() -> Term
+    ensures { specs.Fits result }
+{
+    Term {
+        vm: 0,
+        at: 0,
+        columns: 80,
+        rows: 24,
+        top: 0,
+        bottom: 24,
+        x: 0,
+        y: 0,
+        saved_x: 0,
+        saved_y: 0,
+        colours: PLAIN,
+        saved_colours: PLAIN,
+        state: GROUND,
+        args: [0; 8],
+        count: 0,
+        private: false,
+        code: 0,
+        more: 0,
+        cursor: true,
+        first_row: 0,
+        double: false,
+    }
+}
+
+fn put(hw: &mut Hw, plane: u64, row: u64, column: u64, byte: u8)
+    requires { plane < 4 }
+    ensures { hw.new ≡ hw.old }
+{
+    if row < 120 && column < 240 {
+        hw_text_put(hw, 128 + plane * 120 + row, column, byte);
+    }
+}
+
+fn get(hw: &Hw, plane: u64, row: u64, column: u64) -> u8
+    requires { plane < 4 }
+{
+    if row < 120 && column < 240 { hw_text_get(hw, 128 + plane * 120 + row, column) } else { 32 }
+}
+
+/// Clears a row from column `from` to before `to`.
+fn clear(hw: &mut Hw, colours: u8, row: u64, from: u64, to: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut column = from;
+    while column < to {
+        put(hw, TEXT, row, column, 32);
+        put(hw, COLOURS, row, column, colours);
+        column += 1;
+    }
+}
+
+fn copy_row(hw: &mut Hw, from: u64, to: u64, columns: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut column: u64 = 0;
+    while column < columns {
+        let byte = get(hw, TEXT, from, column);
+        put(hw, TEXT, to, column, byte);
+        let colours = get(hw, COLOURS, from, column);
+        put(hw, COLOURS, to, column, colours);
+        column += 1;
+    }
+}
+
+/// Moves the rows from `top` to before the region's end up by `count`, and clears those below.
+fn scroll_up(hw: &mut Hw, term: &Term, top: u64, count: u64)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut row = top;
+    while row < term.bottom {
+        if count < term.bottom - row {
+            copy_row(hw, row + count, row, term.columns);
+        } else {
+            clear(hw, term.colours & 0x3f, row, 0, term.columns);
+        }
+        row += 1;
+    }
+}
+
+/// Moves them down, and clears those above.
+fn scroll_down(hw: &mut Hw, term: &Term, top: u64, count: u64)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut row = term.bottom;
+    while row > top {
+        row -= 1;
+        if row >= count && row - count >= top {
+            copy_row(hw, row - count, row, term.columns);
+        } else {
+            clear(hw, term.colours & 0x3f, row, 0, term.columns);
+        }
+    }
+}
+
+/// The cursor one row down, with a scroll at the region's end.
+fn down(hw: &mut Hw, term: &mut Term)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new × (term.new.x ≡ term.old.x) }
+{
+    if term.y + 1 == term.bottom {
+        scroll_up(hw, term, term.top, 1);
+    } else if term.y + 1 < term.rows {
+        term.y += 1;
+    }
+}
+
+/// Puts the cursor at a place, or as near to it as there is one.
+fn go(term: &mut Term, x: u64, y: u64)
+    requires { specs.Fits term.old }
+    ensures { specs.Fits term.new }
+{
+    term.x = if x < term.columns { x } else { term.columns - 1 };
+    term.y = if y < term.rows { y } else { term.rows - 1 };
+}
+
+/// Writes one character at the cursor.
+fn write(hw: &mut Hw, term: &mut Term, byte: u8)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    if term.x >= term.columns {
+        term.x = 0;
+        down(hw, term);
+    }
+    put(hw, TEXT, term.y, term.x, byte);
+    put(hw, COLOURS, term.y, term.x, term.colours);
+    term.x += 1;
+}
+
+/// The character that is shown for one outside ASCII.
+fn like(code: u64) -> u8
+{
+    if code == 0xa0 {
+        32
+    } else if code == 0x2018 || code == 0x2019 {
+        39
+    } else if code == 0x201c || code == 0x201d {
+        34
+    } else if code == 0x2010 || code == 0x2011 || code == 0x2013 || code == 0x2014 || code == 0x2500 || code == 0x2550 {
+        45
+    } else if code == 0x2502 || code == 0x2551 {
+        124
+    } else if code >= 0x2500 && code < 0x2580 {
+        43
+    } else if code == 0x2022 || code == 0x25cf || code == 0x25cb {
+        42
+    } else if code >= 0x2580 && code < 0x25a0 {
+        35
+    } else {
+        63
+    }
+}
+
+/// Argument `index` of a control sequence, or `other` if it is not there or 0.
+fn arg(term: &Term, index: usize, other: u64) -> u64
+    ensures { ((1 ≤ result) × (result < 10000)) ⊎ (result ≡ other) }
+{
+    if index < 8 && (index as u64) < term.count {
+        let value = term.args[index] % 10000;
+        if value != 0 {
+            return value;
+        }
+    }
+    other
+}
+
+/// The one of the eight colours that is nearest to one of the 256.
+fn nearest(colour: u64) -> u64
+    ensures { result < 8 }
+{
+    if colour < 16 {
+        colour % 8
+    } else if colour < 232 {
+        let red = (colour - 16) / 36;
+        let green = (colour - 16) / 6 % 6;
+        let blue = (colour - 16) % 6;
+        let r: u64 = if red >= 3 { 1 } else { 0 };
+        let g: u64 = if green >= 3 { 2 } else { 0 };
+        let b: u64 = if blue >= 3 { 4 } else { 0 };
+        r + g + b
+    } else if colour < 244 {
+        0
+    } else {
+        7
+    }
+}
+
+fn with_ink(colours: u8, ink: u64) -> u8
+{
+    colours & 0xf8 | (ink % 8) as u8
+}
+
+fn with_paper(colours: u8, paper: u64) -> u8
+{
+    colours & 0xc7 | (paper % 8 * 8) as u8
+}
+
+/// Sets the colours that a control sequence ending in `m` asks for.
+fn colour(term: &mut Term)
+    requires { specs.Fits term.old }
+    ensures { specs.Fits term.new }
+{
+    let mut colours = term.colours;
+    if term.count == 0 {
+        colours = PLAIN;
+    }
+    let mut i: usize = 0;
+    while i < 8 && (i as u64) < term.count {
+        let what = arg(term, i, 0);
+        if what == 0 {
+            colours = PLAIN;
+        } else if what == 1 {
+            colours = colours | 0x40;
+        } else if what == 22 {
+            colours = colours & 0xbf;
+        } else if what == 7 {
+            colours = colours | 0x80;
+        } else if what == 27 {
+            colours = colours & 0x7f;
+        } else if what >= 30 && what < 38 {
+            colours = with_ink(colours, what - 30);
+        } else if what == 39 {
+            colours = with_ink(colours, 7);
+        } else if what >= 40 && what < 48 {
+            colours = with_paper(colours, what - 40);
+        } else if what == 49 {
+            colours = with_paper(colours, 0);
+        } else if what >= 90 && what < 98 {
+            colours = with_ink(colours, what - 90) | 0x40;
+        } else if what >= 100 && what < 108 {
+            colours = with_paper(colours, what - 100);
+        } else if what == 38 || what == 48 {
+            // One of 256 colours, or three parts, which count as one of the cube's.
+            let kind = arg(term, i + 1, 0);
+            let mut chosen: u64 = 7;
+            if kind == 5 {
+                chosen = nearest(arg(term, i + 2, 0));
+                i += 2;
+            } else if kind == 2 {
+                let r: u64 = if arg(term, i + 2, 0) >= 128 { 1 } else { 0 };
+                let g: u64 = if arg(term, i + 3, 0) >= 128 { 2 } else { 0 };
+                let b: u64 = if arg(term, i + 4, 0) >= 128 { 4 } else { 0 };
+                chosen = r + g + b;
+                i += 4;
+            }
+            colours = if what == 38 { with_ink(colours, chosen) } else { with_paper(colours, chosen) };
+        }
+        i += 1;
+    }
+    term.colours = colours;
+}
+
+/// Clears the whole screen.
+fn clear_all(hw: &mut Hw, term: &Term)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut row: u64 = 0;
+    while row < term.rows {
+        clear(hw, term.colours & 0x3f, row, 0, term.columns);
+        row += 1;
+    }
+}
+
+/// Clears what is after the cursor (0), up to it (1), or everything (2), of the row or the screen.
+fn erase(hw: &mut Hw, term: &Term, what: u64, screen: bool)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let paper = term.colours & 0x3f;
+    let from = if what == 0 { term.x } else { 0 };
+    let to = if what == 1 { term.x + 1 } else { term.columns };
+    clear(hw, paper, term.y, from, to);
+    if !screen {
+        return;
+    }
+    let mut row: u64 = 0;
+    while row < term.rows {
+        if (row < term.y && what != 0) || (row > term.y && what != 1) {
+            clear(hw, paper, row, 0, term.columns);
+        }
+        row += 1;
+    }
+}
+
+/// Moves the rest of the cursor's row by `count` columns, to the right (`wider`) or the left.
+fn shift(hw: &mut Hw, term: &Term, count: u64, wider: bool)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let row = term.y;
+    let paper = term.colours & 0x3f;
+    if count >= term.columns || term.x + count >= term.columns {
+        clear(hw, paper, row, term.x, term.columns);
+        return;
+    }
+    let left = term.columns - term.x - count;
+    let mut i: u64 = 0;
+    while i < left {
+        let here = if wider { term.x + (left - 1 - i) } else { term.x + i + count };
+        let there = if wider { here + count } else { term.x + i };
+        let byte = get(hw, TEXT, row, here);
+        put(hw, TEXT, row, there, byte);
+        let colours = get(hw, COLOURS, row, here);
+        put(hw, COLOURS, row, there, colours);
+        i += 1;
+    }
+    if wider {
+        clear(hw, paper, row, term.x, term.x + count);
+    } else {
+        clear(hw, paper, row, term.columns - count, term.columns);
+    }
+}
+
+/// Does what a control sequence that ends in `last` asks.
+fn control(hw: &mut Hw, term: &mut Term, last: u8)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    let by = arg(term, 0, 1);
+    let what = arg(term, 0, 0);
+    let x = if term.x < term.columns { term.x } else { term.columns - 1 };
+    let y = term.y;
+    if term.private {
+        if last == b'h' || last == b'l' {
+            if what == 25 {
+                term.cursor = last == b'h';
+            } else if what == 1049 || what == 47 || what == 1047 {
+                // The other screen, of which there is none: this one, cleared.
+                clear_all(hw, term);
+                go(term, 0, 0);
+            }
+        }
+    } else if last == b'A' {
+        go(term, x, if y >= by { y - by } else { 0 });
+    } else if last == b'B' || last == b'e' {
+        go(term, x, y + by);
+    } else if last == b'C' || last == b'a' {
+        go(term, x + by, y);
+    } else if last == b'D' {
+        go(term, if x >= by { x - by } else { 0 }, y);
+    } else if last == b'E' {
+        go(term, 0, y + by);
+    } else if last == b'F' {
+        go(term, 0, if y >= by { y - by } else { 0 });
+    } else if last == b'G' || last == b'`' {
+        go(term, by - 1, y);
+    } else if last == b'd' {
+        go(term, x, by - 1);
+    } else if last == b'H' || last == b'f' {
+        go(term, arg(term, 1, 1) - 1, by - 1);
+    } else if last == b'J' {
+        go(term, x, y);
+        erase(hw, term, what, true);
+    } else if last == b'K' {
+        go(term, x, y);
+        erase(hw, term, what, false);
+    } else if last == b'L' {
+        if y >= term.top && y < term.bottom {
+            scroll_down(hw, term, y, by);
+        }
+    } else if last == b'M' {
+        if y >= term.top && y < term.bottom {
+            scroll_up(hw, term, y, by);
+        }
+    } else if last == b'S' {
+        scroll_up(hw, term, term.top, by);
+    } else if last == b'T' {
+        scroll_down(hw, term, term.top, by);
+    } else if last == b'P' {
+        go(term, x, y);
+        shift(hw, term, by, false);
+    } else if last == b'@' {
+        go(term, x, y);
+        shift(hw, term, by, true);
+    } else if last == b'X' {
+        go(term, x, y);
+        let end = if x + by < term.columns { x + by } else { term.columns };
+        clear(hw, term.colours & 0x3f, y, x, end);
+    } else if last == b'r' {
+        let mut bottom = arg(term, 1, term.rows);
+        if bottom > term.rows {
+            bottom = term.rows;
+        }
+        if by < bottom {
+            term.top = by - 1;
+            term.bottom = bottom;
+            go(term, 0, 0);
+        }
+    } else if last == b's' {
+        term.saved_x = term.x;
+        term.saved_y = term.y;
+    } else if last == b'u' {
+        go(term, term.saved_x, term.saved_y);
+    } else if last == b'm' {
+        colour(term);
+    }
+}
+
+/// Takes the byte after an escape.
+fn escape(hw: &mut Hw, term: &mut Term, byte: u8)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    term.state = GROUND;
+    if byte == b'[' {
+        term.state = CONTROL;
+        term.args = [0; 8];
+        term.count = 0;
+        term.private = false;
+    } else if byte == b']' || byte == b'P' || byte == b'_' || byte == b'^' || byte == b'X' {
+        term.state = STRING;
+    } else if byte == b'(' || byte == b')' || byte == b'*' || byte == b'+' || byte == b'#' || byte == b'%' {
+        term.state = ONE_MORE;
+    } else if byte == b'7' {
+        term.saved_x = term.x;
+        term.saved_y = term.y;
+        term.saved_colours = term.colours;
+    } else if byte == b'8' {
+        term.colours = term.saved_colours;
+        go(term, term.saved_x, term.saved_y);
+    } else if byte == b'M' {
+        if term.y == term.top {
+            scroll_down(hw, term, term.top, 1);
+        } else if term.y > 0 {
+            term.y -= 1;
+        }
+    } else if byte == b'D' {
+        down(hw, term);
+    } else if byte == b'E' {
+        term.x = 0;
+        down(hw, term);
+    } else if byte == b'c' {
+        term.colours = PLAIN;
+        term.top = 0;
+        term.bottom = term.rows;
+        term.cursor = true;
+        clear_all(hw, term);
+        go(term, 0, 0);
+    }
+}
+
+/// Takes a byte of text.
+fn text(hw: &mut Hw, term: &mut Term, byte: u8)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    if byte >= 128 {
+        // UTF-8: how many bytes follow, and the character's number from them.
+        if byte >= 0xc0 {
+            term.more = if byte >= 0xf0 { 3 } else if byte >= 0xe0 { 2 } else { 1 };
+            term.code = if byte >= 0xe0 { (byte & 0xf) as u64 } else { (byte & 0x1f) as u64 };
+        } else if term.more > 0 {
+            term.code = term.code % 0x1_0000 * 0x40 + (byte & 0x3f) as u64;
+            term.more -= 1;
+            if term.more == 0 {
+                write(hw, term, like(term.code));
+            }
+        }
+        return;
+    }
+    term.more = 0;
+    if byte == 27 {
+        term.state = ESCAPE;
+    } else if byte == 10 || byte == 11 || byte == 12 {
+        down(hw, term);
+    } else if byte == 13 {
+        term.x = 0;
+    } else if byte == 8 {
+        let x = if term.x < term.columns { term.x } else { term.columns - 1 };
+        term.x = if x > 0 { x - 1 } else { 0 };
+    } else if byte == 9 {
+        let next = (term.x / 8 + 1) * 8;
+        term.x = if next < term.columns { next } else { term.columns - 1 };
+    } else if byte >= 32 && byte != 127 {
+        write(hw, term, byte);
+    }
+}
+
+/// Takes one byte of what the machine sent.
+fn feed(hw: &mut Hw, term: &mut Term, byte: u8)
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    if term.state == GROUND {
+        text(hw, term, byte);
+    } else if term.state == ESCAPE {
+        escape(hw, term, byte);
+    } else if term.state == CONTROL {
+        if byte >= b'0' && byte <= b'9' {
+            if term.count == 0 {
+                term.count = 1;
+            }
+            let place = (term.count - 1) as usize;
+            if place < 8 {
+                let value = term.args[place] % 1000 * 10 + (byte - b'0') as u64;
+                term.args[place] = value;
+            }
+        } else if byte == b';' || byte == b':' {
+            if term.count == 0 {
+                term.count = 1;
+            }
+            if term.count < 8 {
+                term.count += 1;
+            }
+        } else if byte >= b'<' && byte <= b'?' {
+            term.private = true;
+        } else if byte == 27 {
+            term.state = ESCAPE;
+        } else if byte >= 0x40 && byte < 127 {
+            term.state = GROUND;
+            control(hw, term, byte);
+        }
+    } else if term.state == STRING {
+        if byte == 7 {
+            term.state = GROUND;
+        } else if byte == 27 {
+            term.state = STRING_END;
+        }
+    } else {
+        term.state = GROUND;
+    }
+}
+
+const NORMAL: [u32; 8] = [0x000000, 0xc83c3c, 0x3cb43c, 0xc8a03c, 0x5078dc, 0xb450b4, 0x3cb4b4, 0xd8d8d8];
+const BRIGHT: [u32; 8] = [0x787878, 0xff6e6e, 0x6ee66e, 0xffdc6e, 0x82aaff, 0xe682e6, 0x6ee6e6, 0xffffff];
+
+/// Draws what differs from what the screen shows.
+fn draw(hw: &mut Hw, term: &Term)
+    requires { specs.Fits term.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let cursor = if term.x < term.columns { term.x } else { term.columns - 1 };
+    let mut row: u64 = 0;
+    while row < term.rows {
+        let mut column: u64 = 0;
+        while column < term.columns {
+            let byte = get(hw, TEXT, row, column);
+            let mut colours = get(hw, COLOURS, row, column);
+            if term.cursor && row == term.y && column == cursor {
+                colours = colours ^ 0x80;
+            }
+            if byte != get(hw, SHOWN_TEXT, row, column) || colours != get(hw, SHOWN_COLOURS, row, column) {
+                put(hw, SHOWN_TEXT, row, column, byte);
+                put(hw, SHOWN_COLOURS, row, column, colours);
+                let index = (colours % 8) as usize;
+                let front = if colours & 0x40 != 0 { BRIGHT[index] } else { NORMAL[index] };
+                let back = NORMAL[(colours / 8 % 8) as usize];
+                let down = term.first_row.wrapping_add(row);
+                if colours >= 0x80 {
+                    draw_char(hw, term.double, column, down, byte, back, front);
+                } else {
+                    draw_char(hw, term.double, column, down, byte, front, back);
+                }
+            }
+            column += 1;
+        }
+        row += 1;
+    }
+}
+
+/// Shows a machine's console in place of the shell's: what it has sent, as far as it is kept, and
+/// from now on what it sends (`follow`).
+pub fn attach(hw: &mut Hw, term: &mut Term, vm: u64)
+    requires { vm < 8 }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    let look = look(hw);
+    *term = no_term();
+    term.vm = vm;
+    term.top = 0;
+    term.x = 0;
+    term.y = 0;
+    if look.columns > 0 {
+        term.columns = look.columns;
+        term.rows = look.lines + 1;
+        term.bottom = term.rows;
+    }
+    term.first_row = look.top;
+    term.double = look.double;
+    term.at = first_output(hw, vm);
+    hide_console(hw);
+    title(hw, &look, &[
+        b' ', b'v', b'm', b' ', 48 + vm as u8, b':', b' ', b'C', b't', b'r', b'l', b'-', b']', b' ', b'o', b'r', b' ',
+        b'F', b'1', b'2', b' ', b'g', b'o', b'e', b's', b' ', b'b', b'a', b'c', b'k', b' ', b't', b'o', b' ', b'r',
+        b'a', b't', b'v', b'i', b's', b'o', b'r',
+    ]);
+    clear_all(hw, term);
+    // Nothing that the screen may show has the colours 0 on 0, reversed and bold.
+    let mut row: u64 = 0;
+    while row < term.rows {
+        let mut column: u64 = 0;
+        while column < term.columns {
+            put(hw, SHOWN_TEXT, row, column, 0);
+            put(hw, SHOWN_COLOURS, row, column, 0xc0);
+            column += 1;
+        }
+        row += 1;
+    }
+    draw(hw, term);
+}
+
+/// Shows what the machine has sent since the last time. Whether there is more.
+pub fn follow(hw: &mut Hw, term: &mut Term) -> bool
+    requires { specs.Fits term.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fits term.new }
+{
+    let ring = output(term.vm);
+    let count = hw_ring_count(hw, ring);
+    // The ring has the latest 32768 bytes, and the machine goes on writing it.
+    if count.wrapping_sub(term.at) > 31744 {
+        term.at = count.wrapping_sub(31744);
+    }
+    if term.at == count {
+        return false;
+    }
+    let mut taken: u64 = 0;
+    while taken < AT_ONCE && term.at != count {
+        let byte = hw_ring_get(hw, ring, term.at);
+        echo(hw, &[byte]);
+        feed(hw, term, byte);
+        term.at = term.at.wrapping_add(1);
+        taken += 1;
+    }
+    draw(hw, term);
+    term.at != count
+}
+
+/// Shows the shell's console again.
+pub fn detach(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    show_console(hw);
+}

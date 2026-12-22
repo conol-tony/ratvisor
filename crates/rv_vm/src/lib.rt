@@ -1,0 +1,1106 @@
+//! A virtual machine of the shell's on this processor: Linux put in its memory, the loop that runs
+//! it, and the few devices that it has. The bootstrap processor asks for machines to start and
+//! stop by words that the processors share (`start`, `stop`); each other processor, once taken
+//! from the firmware, serves them for good (`serve`). A machine's processors are real ones, which
+//! run nothing else meanwhile, with their own local APIC in x2APIC mode.
+//!
+//! Linux is told that it runs under Jailhouse, a hypervisor of the same kind, for which it has a
+//! platform with no ACPI, no I/O APIC and no legacy timer. The machine's one device is a serial
+//! port, at 0x3f8 for early messages and as a PCI card of NetMos's, which interrupts by MSI.
+//!
+//! What is proved: the processor enters a machine only in a state that `VmLaunchable` or
+//! `VmResumable` describes, so with an EPT that maps the machine's memory and nothing else, and
+//! writes to no memory but the machine's. What the devices do is not.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
+use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
+use rv_hw::{
+    ENTRY_FAILED, EXIT_QUALIFICATION, EXIT_REASON, GUEST_CR4, GUEST_RFLAGS, IA32_APIC_BASE, MACHINE_STOPPING,
+    RESUME_REFUSED, VMCS_FAILED,
+};
+use rv_hw::{
+    hw_cpuid, hw_cpus, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put,
+    hw_stopping, hw_tsc_khz, hw_vm_byte, hw_vm_file, hw_vm_zero, hw_vmenter_vm, hw_vmread, hw_wait, hw_word_get,
+    hw_word_put,
+};
+use rv_screen::{look, progress};
+use rv_setup::become_vm;
+use rv_tables::vm_fits;
+
+/// How many machines there can be, and how many processors each can have.
+pub const MACHINES: u64 = 8;
+pub const MOST_CPUS: u64 = 64;
+
+// The shared words of processor `n`: what it is asked to run (0 for nothing, or the machine's number
+// + 1, and from bit 8 on which of the machine's processors it is), where it is, and its APIC ID.
+const CPU_ORDER: u64 = 0;
+const CPU_AT: u64 = 512;
+const CPU_APIC: u64 = 1024;
+
+// Where a processor is: with the firmware, idle, or running a machine.
+const AT_FIRMWARE: u64 = 0;
+const AT_IDLE: u64 = 1;
+const AT_MACHINE: u64 = 2;
+
+// A machine's 64 words, and which processors it has: 64 more.
+const VM_WORDS: u64 = 1536;
+const VM_CPUS: u64 = 2048;
+
+const VM_BASE: u64 = 0;
+const VM_SIZE: u64 = 1;
+const VM_COUNT: u64 = 2;
+const VM_STATE: u64 = 3;
+const VM_READ: u64 = 4;
+const VM_IER: u64 = 5;
+const VM_LCR: u64 = 6;
+const VM_MCR: u64 = 7;
+const VM_SCR: u64 = 8;
+const VM_DLL: u64 = 9;
+const VM_DLM: u64 = 10;
+const VM_SENT: u64 = 11;
+const VM_PCI: u64 = 12;
+const VM_BAR: u64 = 13;
+const VM_COMMAND: u64 = 14;
+const VM_MSI: u64 = 15;
+const VM_MSI_ADDRESS: u64 = 16;
+const VM_MSI_DATA: u64 = 17;
+const VM_WHY: u64 = 18;
+const VM_FIRST: u64 = 19;
+
+// A machine's state.
+pub const ENDED: u64 = 2;
+const RUNS: u64 = 1;
+const STOPPED: u64 = 0;
+
+// Why a machine ended.
+pub const WHY_HALTED: u64 = 1;
+pub const WHY_NO_ROOM: u64 = 2;
+pub const WHY_REFUSED: u64 = 3;
+pub const WHY_RESET: u64 = 4;
+pub const WHY_BAD_LINUX: u64 = 5;
+
+// Where the start of Linux is in the machine's memory.
+const BOOT_PARAMS: u64 = 0x1_0000;
+const SETUP_DATA: u64 = 0x1_1000;
+const COMMAND_LINE: u64 = 0x2_0000;
+const KERNEL: u64 = 0x10_0000;
+
+const EXIT_TRIPLE_FAULT: u64 = 2;
+const EXIT_INIT: u64 = 3;
+const EXIT_CPUID: u64 = 10;
+const EXIT_HLT: u64 = 12;
+const EXIT_IO: u64 = 30;
+const EXIT_WRMSR: u64 = 32;
+
+/// The index of a machine's word.
+fn at(vm: u64, word: u64) -> u64
+    ensures { result < 4096 }
+{
+    VM_WORDS + vm % 8 * 64 + word % 64
+}
+
+fn get(hw: &Hw, vm: u64, word: u64) -> u64
+{
+    hw_word_get(hw, at(vm, word))
+}
+
+fn put(hw: &mut Hw, vm: u64, word: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_word_put(hw, at(vm, word), value);
+}
+
+/// The ring of what a machine's serial port has sent, and of what it is to receive.
+pub fn output(vm: u64) -> u64
+    ensures { result < 16 }
+{
+    vm % 8 * 2
+}
+
+fn input(vm: u64) -> u64
+    ensures { result < 16 }
+{
+    vm % 8 * 2 + 1
+}
+
+/// The APIC ID of a machine's processor `k`.
+fn apic_of(hw: &Hw, vm: u64, k: u64) -> u64
+{
+    let cpu = hw_word_get(hw, VM_CPUS + vm % 8 * 64 + k % 64);
+    hw_word_get(hw, CPU_APIC + cpu % 512)
+}
+
+fn count_of(hw: &Hw, vm: u64) -> u64
+    ensures { result ≤ 64 }
+{
+    let count = get(hw, vm, VM_COUNT);
+    if count > MOST_CPUS { MOST_CPUS } else { count }
+}
+
+/// Waits about `count` ms.
+fn pause(hw: &Hw, count: u64)
+    requires { count ≤ 1000 }
+{
+    let khz = hw_tsc_khz(hw);
+    if khz < 0x1_0000_0000 {
+        hw_wait(hw, khz * count);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Interrupts between a machine's processors.
+// ------------------------------------------------------------------------------------------------
+
+/// Does what a write to the interrupt command register asks, for the machine's own processors: no
+/// other gets anything. Bits 0 to 7 are the vector, 8 to 10 the kind, 18 and 19 a short form of the
+/// destination, and the upper half is the destination's APIC ID.
+fn send(hw: &mut Hw, vm: u64, k: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let kind = value / 0x100 % 8;
+    let short = value >> 18 & 3;
+    let to = value >> 32;
+    if kind == 2 || kind == 3 || kind == 7 || bit(value, 11) {
+        return;
+    }
+    // The end of an INIT that was a level.
+    if kind == 5 && bit(value, 15) && !bit(value, 14) {
+        return;
+    }
+    let real: u64 = if kind == 1 { 0 } else { kind };
+    let command = value % 0x100 + real * 0x100;
+    let count = count_of(hw, vm);
+    let mut i: u64 = 0;
+    while i < count {
+        let apic = apic_of(hw, vm, i);
+        let meant = if short == 0 {
+            to == apic || to == 0xffff_ffff
+        } else if short == 1 {
+            i == k
+        } else if short == 2 {
+            true
+        } else {
+            i != k
+        };
+        if meant && !(kind == 5 && i == k) {
+            hw_ipi(hw, apic, command);
+        }
+        i += 1;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The serial port: a 16550A whose line takes no time.
+// ------------------------------------------------------------------------------------------------
+
+fn has_input(hw: &Hw, vm: u64) -> bool
+{
+    get(hw, vm, VM_READ) != hw_ring_count(hw, input(vm))
+}
+
+/// What the port asks for, as its interrupt identification register says: 4 for a byte received, 2
+/// for room to send, 1 for nothing.
+fn asks(hw: &Hw, vm: u64) -> u64
+    ensures { result < 256 }
+{
+    let ier = get(hw, vm, VM_IER);
+    if bit(ier, 0) && has_input(hw, vm) {
+        4
+    } else if bit(ier, 1) && get(hw, vm, VM_SENT) != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Interrupts the machine if its serial port asks for something: as the MSI that Linux set says,
+/// if it goes to one of the machine's own processors.
+fn interrupt(hw: &mut Hw, vm: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if !bit(get(hw, vm, VM_MSI), 0) || asks(hw, vm) == 1 {
+        return;
+    }
+    let to = get(hw, vm, VM_MSI_ADDRESS) >> 12 & 0xff;
+    let vector = get(hw, vm, VM_MSI_DATA) % 0x100;
+    if vector < 32 {
+        return;
+    }
+    let count = count_of(hw, vm);
+    let mut i: u64 = 0;
+    while i < count {
+        if apic_of(hw, vm, i) == to {
+            hw_ipi(hw, to, vector);
+            return;
+        }
+        i += 1;
+    }
+}
+
+/// Reads the port's register `register`.
+fn serial_read(hw: &mut Hw, vm: u64, register: u64) -> u8
+    ensures { hw.new ≡ hw.old }
+{
+    let latch = bit(get(hw, vm, VM_LCR), 7);
+    if register == 0 {
+        if latch {
+            return (get(hw, vm, VM_DLL) % 0x100) as u8;
+        }
+        if !has_input(hw, vm) {
+            return 0;
+        }
+        let read = get(hw, vm, VM_READ);
+        let byte = hw_ring_get(hw, input(vm), read);
+        put(hw, vm, VM_READ, read.wrapping_add(1));
+        byte
+    } else if register == 1 {
+        if latch {
+            return (get(hw, vm, VM_DLM) % 0x100) as u8;
+        }
+        (get(hw, vm, VM_IER) % 0x10) as u8
+    } else if register == 2 {
+        let what = asks(hw, vm);
+        if what == 2 {
+            put(hw, vm, VM_SENT, 0);
+        }
+        (what | 0xc0) as u8
+    } else if register == 3 {
+        (get(hw, vm, VM_LCR) % 0x100) as u8
+    } else if register == 4 {
+        (get(hw, vm, VM_MCR) % 0x20) as u8
+    } else if register == 5 {
+        if has_input(hw, vm) { 0x61 } else { 0x60 }
+    } else if register == 6 {
+        let mcr = get(hw, vm, VM_MCR);
+        if bit(mcr, 4) {
+            // Looped back: RTS is CTS, DTR is DSR, and the two outputs RI and DCD.
+            let cts: u8 = if bit(mcr, 1) { 0x10 } else { 0 };
+            let dsr: u8 = if bit(mcr, 0) { 0x20 } else { 0 };
+            let ri: u8 = if bit(mcr, 2) { 0x40 } else { 0 };
+            let dcd: u8 = if bit(mcr, 3) { 0x80 } else { 0 };
+            cts | dsr | ri | dcd
+        } else {
+            0xb0
+        }
+    } else {
+        (get(hw, vm, VM_SCR) % 0x100) as u8
+    }
+}
+
+/// Writes the port's register `register`.
+fn serial_write(hw: &mut Hw, vm: u64, register: u64, value: u8)
+    ensures { hw.new ≡ hw.old }
+{
+    let latch = bit(get(hw, vm, VM_LCR), 7);
+    let word = value as u64;
+    if register == 0 {
+        if latch {
+            put(hw, vm, VM_DLL, word);
+        } else if !bit(get(hw, vm, VM_MCR), 4) {
+            // The port interrupts when it has room again, not at each byte.
+            hw_ring_put(hw, output(vm), value);
+            if get(hw, vm, VM_SENT) == 0 {
+                put(hw, vm, VM_SENT, 1);
+                interrupt(hw, vm);
+            }
+        }
+    } else if register == 1 {
+        if latch {
+            put(hw, vm, VM_DLM, word);
+        } else {
+            if bit(word, 1) && !bit(get(hw, vm, VM_IER), 1) {
+                put(hw, vm, VM_SENT, 1);
+            }
+            put(hw, vm, VM_IER, word % 0x10);
+            interrupt(hw, vm);
+        }
+    } else if register == 2 {
+        if bit(word, 1) {
+            let count = hw_ring_count(hw, input(vm));
+            put(hw, vm, VM_READ, count);
+        }
+    } else if register == 3 {
+        put(hw, vm, VM_LCR, word);
+    } else if register == 4 {
+        put(hw, vm, VM_MCR, word % 0x20);
+    } else if register == 7 {
+        put(hw, vm, VM_SCR, word);
+    }
+}
+
+/// Gives the machine's serial port a byte, as if it had been typed there.
+pub fn type_byte(hw: &mut Hw, vm: u64, byte: u8)
+    ensures { hw.new ≡ hw.old }
+{
+    if get(hw, vm, VM_STATE) != RUNS {
+        return;
+    }
+    // What Linux has not read for so long is lost from the start on: keep some room.
+    let waiting = hw_ring_count(hw, input(vm)).wrapping_sub(get(hw, vm, VM_READ));
+    if waiting < 4096 {
+        hw_ring_put(hw, input(vm), byte);
+    }
+    interrupt(hw, vm);
+}
+
+// ------------------------------------------------------------------------------------------------
+// PCI: one card, the serial port, at bus 0, device 0.
+// ------------------------------------------------------------------------------------------------
+
+/// The card's configuration, by the offset of its 32-bit words.
+fn pci_word(hw: &Hw, vm: u64, offset: u64) -> u64
+{
+    if offset == 0 {
+        0x9900_9710
+    } else if offset == 4 {
+        0x10_0000 + get(hw, vm, VM_COMMAND) % 0x800
+    } else if offset == 8 {
+        0x0700_0200
+    } else if offset == 0x10 {
+        let bar = get(hw, vm, VM_BAR) % 0x1_0000_0000;
+        bar / 8 * 8 + 1
+    } else if offset == 0x2c {
+        0x1000_a000
+    } else if offset == 0x34 {
+        0x50
+    } else if offset == 0x50 {
+        // The MSI capability: one vector, a 32-bit address.
+        0x5 + get(hw, vm, VM_MSI) % 2 * 0x1_0000
+    } else if offset == 0x54 {
+        get(hw, vm, VM_MSI_ADDRESS) % 0x1_0000_0000
+    } else if offset == 0x58 {
+        get(hw, vm, VM_MSI_DATA) % 0x1_0000
+    } else {
+        0
+    }
+}
+
+/// The word of the configuration space that the address register names, or 0x100 for one that is
+/// not the card's.
+fn pci_selected(hw: &Hw, vm: u64) -> u64
+    ensures { result ≤ 256 }
+{
+    let address = get(hw, vm, VM_PCI);
+    if bit(address, 31) && address / 0x100 % 0x80_0000 == 0 { address % 0x100 / 4 * 4 } else { 0x100 }
+}
+
+fn pci_write(hw: &mut Hw, vm: u64, offset: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if offset == 4 {
+        put(hw, vm, VM_COMMAND, value % 0x800);
+    } else if offset == 0x10 {
+        put(hw, vm, VM_BAR, value);
+    } else if offset == 0x50 {
+        put(hw, vm, VM_MSI, value / 0x1_0000 % 2);
+        interrupt(hw, vm);
+    } else if offset == 0x54 {
+        put(hw, vm, VM_MSI_ADDRESS, value);
+    } else if offset == 0x58 {
+        put(hw, vm, VM_MSI_DATA, value % 0x1_0000);
+    }
+}
+
+/// The bits of a value of `size` bytes: 1, 2 or 4.
+fn mask_of(size: u64) -> u64
+    ensures { result < 2 ^ 32 }
+{
+    if size == 1 {
+        0xff
+    } else if size == 2 {
+        0xffff
+    } else {
+        0xffff_ffff
+    }
+}
+
+/// Which of the serial port's registers an I/O port is, or 8 for none: at 0x3f8, and where the
+/// card's address register says.
+fn serial_register(hw: &Hw, vm: u64, port: u64) -> u64
+    ensures { result ≤ 8 }
+{
+    let bar = get(hw, vm, VM_BAR) % 0x1_0000 / 8 * 8;
+    if port >= 0x3f8 && port < 0x400 {
+        port - 0x3f8
+    } else if port >= bar && port - bar < 8 && bar != 0 {
+        port - bar
+    } else {
+        8
+    }
+}
+
+fn io_read(hw: &mut Hw, vm: u64, port: u64, size: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    let register = serial_register(hw, vm, port);
+    if register < 8 {
+        return serial_read(hw, vm, register) as u64;
+    }
+    if port == 0xcf8 && size == 4 {
+        return get(hw, vm, VM_PCI) % 0x1_0000_0000;
+    }
+    if port >= 0xcfc && port < 0xd00 {
+        let offset = pci_selected(hw, vm);
+        if offset < 0x100 {
+            return pci_word(hw, vm, offset) >> ((port - 0xcfc) * 8);
+        }
+    }
+    0xffff_ffff
+}
+
+fn io_write(hw: &mut Hw, vm: u64, port: u64, size: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let register = serial_register(hw, vm, port);
+    if register < 8 {
+        serial_write(hw, vm, register, (value % 0x100) as u8);
+    } else if port == 0xcf8 && size == 4 {
+        put(hw, vm, VM_PCI, value);
+    } else if port >= 0xcfc && port < 0xd00 {
+        let offset = pci_selected(hw, vm);
+        if offset < 0x100 {
+            let shift = (port - 0xcfc) * 8;
+            let mask = mask_of(size) << shift;
+            let old = pci_word(hw, vm, offset);
+            pci_write(hw, vm, offset, (old & !mask | value << shift & mask) % 0x1_0000_0000);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Exits.
+// ------------------------------------------------------------------------------------------------
+
+/// An I/O instruction. Those that move strings do nothing.
+fn exit_io(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64) -> u64
+    requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) }
+    ensures served { result ≡ 0 → specs.Served hw.old hw.new }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let mut qualification = 0u64;
+    if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) != 0 {
+        return VMCS_FAILED;
+    }
+    let status = go_past(hw, config);
+    if status != 0 {
+        return status;
+    }
+    if bit(qualification, 4) {
+        return 0;
+    }
+    let port = qualification / 0x1_0000 % 0x1_0000;
+    let size = qualification % 8 + 1;
+    let mask = mask_of(size);
+    if bit(qualification, 3) {
+        let value = io_read(hw, vm, port, size) & mask;
+        regs.rax = if size == 4 { value } else { regs.rax & !mask | value };
+    } else {
+        io_write(hw, vm, port, size, regs.rax & mask);
+    }
+    0
+}
+
+/// CPUID: what the firmware's guest sees (`guest_cpuid`), with an x2APIC, as Jailhouse's, and
+/// without what a machine cannot use.
+fn exit_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
+    requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) }
+    ensures served { result ≡ 0 → specs.Served hw.old hw.new }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let leaf = (regs.rax % 0x1_0000_0000) as u32;
+    let subleaf = (regs.rcx % 0x1_0000_0000) as u32;
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, leaf, subleaf, &mut id);
+    let mut cr4 = 0u64;
+    if hw_vmread(hw, GUEST_CR4, &mut cr4) != 0 {
+        return VMCS_FAILED;
+    }
+    let status = go_past(hw, config);
+    if status != 0 {
+        return status;
+    }
+    let seen = guest_cpuid(leaf, subleaf, id[0], id[1], id[2], id[3], config.secondary, cr4);
+    let mut a = seen[0];
+    let mut b = seen[1];
+    let mut c = seen[2];
+    let mut d = seen[3];
+    if leaf == 1 {
+        // x2APIC. No MONITOR, EIST, TM2 or PDCM; no MCE, MTRR, MCA, ACPI's clock control or TM.
+        c = c & !0x8188 | 0x20_0000;
+        d = d & !0x2040_5080;
+    } else if leaf == 6 {
+        // That the local APIC's timer never stops, and nothing else.
+        a = a & 4;
+        b = 0;
+        c = 0;
+        d = 0;
+    } else if leaf == 7 && subleaf == 0 {
+        // No TSC_ADJUST or resource director; no CET, key locker or bus lock detection; no user
+        // interrupts, hybrid flag, architectural LBR, L1D flush, core capabilities or SSBD.
+        b = b & !0x9002;
+        c = c & !0x0180_0080;
+        d = d & !0xd018_8020;
+    } else if leaf == 7 {
+        a = 0;
+        b = 0;
+        c = 0;
+        d = 0;
+    } else if leaf == 0xa || leaf == 0xf || leaf == 0x10 || (leaf >= 0x19 && leaf <= 0x1c) || leaf == 5 {
+        a = 0;
+        b = 0;
+        c = 0;
+        d = 0;
+    } else if leaf == 0x4000_0000 {
+        a = 0x4000_0001;
+        b = 0x6c69_614a;
+        c = 0x7375_6f68;
+        d = 0x65;
+    }
+    regs.rax = a as u64;
+    regs.rbx = b as u64;
+    regs.rcx = c as u64;
+    regs.rdx = d as u64;
+    0
+}
+
+/// Handles one exit of the machine's processor `k`. The result is 0 to go on, below 0x100 why the
+/// machine ended, and otherwise why this processor cannot go on.
+fn handle_vm(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64, k: u64, reason: u64, bsp: bool) -> u64
+    requires {
+        (specs.ready ≤ hw.old.mode)
+          × (specs.event_ok hw.old ≡ true)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+          × (reason < 0x10000)
+          × (reason ≡ hw.old.vmcs specs.exit_reason % 0x10000)
+          × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+    }
+    ensures served {
+        result ≡ 0
+          → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
+    }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    if reason == EXIT_IO {
+        return exit_io(hw, regs, config, vm);
+    }
+    if reason == EXIT_CPUID {
+        return exit_vm_cpuid(hw, regs, config);
+    }
+    if reason == EXIT_WRMSR {
+        // The interrupt command register. Any other write that comes here does nothing.
+        let index = regs.rcx % 0x1_0000_0000;
+        let value = regs.rax % 0x1_0000_0000 + regs.rdx % 0x1_0000_0000 * 0x1_0000_0000;
+        if index == 0x830 {
+            send(hw, vm, k, value);
+        }
+        return go_past(hw, config);
+    }
+    if reason == EXIT_TRIPLE_FAULT {
+        return WHY_RESET;
+    }
+    if k == 0 && reason == EXIT_INIT && hw_stopping(hw) == 0 {
+        // Nothing of the machine's sends INIT to its first processor: it is late, from `stop`.
+        return 0;
+    }
+    if k == 0 && reason == EXIT_HLT {
+        let mut rflags = 0u64;
+        if hw_vmread(hw, GUEST_RFLAGS, &mut rflags) != 0 {
+            return VMCS_FAILED;
+        }
+        if !bit(rflags, 9) {
+            return WHY_HALTED;
+        }
+    }
+    handle_exit(hw, regs, config, reason, bsp)
+}
+
+/// Runs the machine on this processor for as long as `order` is what this processor is asked to do.
+/// The result is 0 when it is not, and otherwise as `handle_vm` says.
+fn run_vm(
+    hw: &mut Hw,
+    regs: &mut GuestRegs,
+    config: &Config,
+    layout: &Layout,
+    base: u64,
+    size: u64,
+    start: u64,
+    vm: u64,
+    k: u64,
+    order: u64,
+) -> u64
+    requires {
+        specs.VmLaunchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
+            (specs.vm_of base size start)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+    }
+    ensures kept {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed)
+    }
+{
+    let cpu = hw_index(hw) % 512;
+    let mut launched: u64 = 0;
+    loop {
+        if hw_word_get(hw, CPU_ORDER + cpu) != order {
+            return 0;
+        }
+        if hw_vmenter_vm(hw, regs, launched, config, layout, base, size, start) != 0 {
+            return if launched == 0 { WHY_REFUSED } else { RESUME_REFUSED };
+        }
+        let mut reason = 0u64;
+        if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 {
+            return VMCS_FAILED;
+        }
+        if bit(reason, 31) {
+            return ENTRY_FAILED;
+        }
+        launched = 1;
+        if hw_word_get(hw, CPU_ORDER + cpu) != order {
+            return 0;
+        }
+        let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+        let stop = handle_vm(hw, regs, config, vm, k, reason % 0x1_0000, bsp);
+        if stop != 0 {
+            return stop;
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Linux, in the machine's memory.
+// ------------------------------------------------------------------------------------------------
+
+/// Writes the `count` low bytes of a value at `to`, as far as the machine has memory there.
+fn poke(hw: &mut Hw, layout: &Layout, base: u64, size: u64, to: u64, value: u64, count: u64)
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (count ≤ 8) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: u64 = 0;
+    while i < count {
+        if to < size && i < size - to {
+            hw_vm_byte(hw, layout, base, size, to + i, (value >> (8 * i) & 0xff) as u8);
+        }
+        i += 1;
+    }
+}
+
+/// A field of Linux's file, of `count` bytes.
+fn peek(hw: &Hw, from: u64, count: u64) -> u64
+    requires { (from < 65536) × (count ≤ 4) }
+    ensures { result < 2 ^ 32 }
+{
+    let mut value: u64 = 0;
+    let mut i = count;
+    while i > 0 {
+        i -= 1;
+        value = value % 0x100_0000 * 0x100 + hw_file_byte(hw, 0, from + i) as u64;
+    }
+    value
+}
+
+fn poke_text(hw: &mut Hw, layout: &Layout, base: u64, size: u64, to: u64, text: &[u8])
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (to < 2 ^ 32) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: usize = 0;
+    while i < text.len() && i < 2000 {
+        poke(hw, layout, base, size, to + i as u64, text[i] as u64, 1);
+        i += 1;
+    }
+}
+
+/// Writes a number of up to four decimal digits.
+fn poke_number(hw: &mut Hw, layout: &Layout, base: u64, size: u64, to: u64, value: u64)
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (to < 2 ^ 32) }
+    ensures { hw.new ≡ hw.old }
+{
+    poke(hw, layout, base, size, to, 48 + value / 1000 % 10, 1);
+    poke(hw, layout, base, size, to + 1, 48 + value / 100 % 10, 1);
+    poke(hw, layout, base, size, to + 2, 48 + value / 10 % 10, 1);
+    poke(hw, layout, base, size, to + 3, 48 + value % 10, 1);
+}
+
+/// Puts Linux, its initial file system, its command line and its boot parameters in the machine's
+/// memory, which is cleared first: nothing is left of the machine that had it before. The result
+/// is 0, or why it cannot be.
+fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> u64
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_vm_zero(hw, layout, base, size);
+    // "HdrS", and a version of the protocol that has all that is used here.
+    if peek(hw, 0x202, 4) != 0x5372_6448 || peek(hw, 0x206, 2) < 0x20c {
+        return WHY_BAD_LINUX;
+    }
+    let linux = hw_file_size(hw, 0);
+    let initrd = hw_file_size(hw, 1);
+    let mut sectors = peek(hw, 0x1f1, 1) % 0x100;
+    if sectors == 0 {
+        sectors = 4;
+    }
+    let setup = (sectors + 1) * 512;
+    let needs = peek(hw, 0x260, 4);
+    // Linux below, up to 32 MiB past what it needs where it goes by itself, and the file system at
+    // the top, below 2 GiB.
+    let top: u64 = if size < 0x7fe0_0000 { size } else { 0x7fe0_0000 };
+    if linux <= setup || linux > 0x4000_0000 || initrd > top {
+        return WHY_NO_ROOM;
+    }
+    let initrd_at = (top - initrd) / 4096 * 4096;
+    if initrd_at < 0x300_0000 + needs || linux - setup > initrd_at - 0x300_0000 {
+        return WHY_NO_ROOM;
+    }
+    hw_vm_file(hw, layout, base, size, KERNEL, 0, setup, linux - setup);
+    hw_vm_file(hw, layout, base, size, initrd_at, 1, 0, initrd);
+    // The boot parameters: Linux's own header, then what the loader says.
+    let header = 0x202 + peek(hw, 0x201, 1) % 0x100 - 0x1f1;
+    hw_vm_file(hw, layout, base, size, BOOT_PARAMS + 0x1f1, 0, 0x1f1, header);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x210, 0xff, 1);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x218, initrd_at, 4);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x21c, initrd, 4);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x228, COMMAND_LINE, 4);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x250, SETUP_DATA, 8);
+    // The memory: below 636 KiB, and from 1 MiB on.
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x1e8, 2, 1);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x2d8, 0x9_f000, 8);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x2e0, 1, 4);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x2e4, 0x10_0000, 8);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x2ec, size - 0x10_0000, 8);
+    poke(hw, layout, base, size, BOOT_PARAMS + 0x2f4, 1, 4);
+    poke_text(hw, layout, base, size, COMMAND_LINE, b"console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 pci=lastbus=0 ratvisor.vm=");
+    let digit = 48 + vm % 8;
+    poke(hw, layout, base, size, COMMAND_LINE + 79, digit, 1);
+    // The terminal's size, which a serial port cannot tell: that of the screen (`rv_term`).
+    let look = look(hw);
+    if look.columns > 0 {
+        poke_text(hw, layout, base, size, COMMAND_LINE + 80, b" ratvisor.rows=");
+        poke_number(hw, layout, base, size, COMMAND_LINE + 95, look.lines + 1);
+        poke_text(hw, layout, base, size, COMMAND_LINE + 99, b" ratvisor.columns=");
+        poke_number(hw, layout, base, size, COMMAND_LINE + 117, look.columns);
+    }
+    // What Jailhouse says of the platform: the clocks, and the processors.
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0, 0, &mut id);
+    let mut apic_khz: u64 = 1000000;
+    let mut tsc_khz = hw_tsc_khz(hw);
+    if id[0] >= 0x15 {
+        hw_cpuid(hw, 0x15, 0, &mut id);
+        if id[2] >= 1000 {
+            apic_khz = (id[2] / 1000) as u64;
+            // The processor's own word for the time-stamp counter is better than the stub's measure.
+            if id[0] != 0 && id[1] != 0 {
+                tsc_khz = id[2] as u64 * id[1] as u64 / id[0] as u64 / 1000;
+            }
+        }
+    }
+    let count = count_of(hw, vm);
+    poke(hw, layout, base, size, SETUP_DATA + 8, 6, 4);
+    poke(hw, layout, base, size, SETUP_DATA + 12, 284, 4);
+    poke(hw, layout, base, size, SETUP_DATA + 16, 2, 2);
+    poke(hw, layout, base, size, SETUP_DATA + 18, 1, 2);
+    poke(hw, layout, base, size, SETUP_DATA + 22, count, 2);
+    poke(hw, layout, base, size, SETUP_DATA + 32, tsc_khz, 4);
+    poke(hw, layout, base, size, SETUP_DATA + 36, apic_khz, 4);
+    let mut k: u64 = 0;
+    while k < count {
+        let apic = apic_of(hw, vm, k);
+        poke(hw, layout, base, size, SETUP_DATA + 41 + k, apic, 1);
+        k += 1;
+    }
+    0
+}
+
+/// The registers with which Linux starts: RSI has where the boot parameters are.
+fn first_regs(regs: &mut GuestRegs)
+    ensures { regs.new.xcr0 ≡ 1 }
+{
+    regs.rax = 0;
+    regs.rcx = 0;
+    regs.rdx = 0;
+    regs.rbx = 0;
+    regs.rbp = 0;
+    regs.rsi = BOOT_PARAMS;
+    regs.rdi = 0;
+    regs.r8 = 0;
+    regs.r9 = 0;
+    regs.r10 = 0;
+    regs.r11 = 0;
+    regs.r12 = 0;
+    regs.r13 = 0;
+    regs.r14 = 0;
+    regs.r15 = 0;
+    regs.xcr0 = 1;
+}
+
+/// Does what this processor was asked: starts the machine on it, and runs it to its end. The result
+/// is as `run_vm` says.
+fn work(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, order: u64) -> u64
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × (specs.together ≤ hw.old.agreed)
+    }
+    ensures kept {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed)
+    }
+{
+    let vm = order.wrapping_sub(1) % 8;
+    let k = order / 0x100 % 64;
+    let base = get(hw, vm, VM_BASE);
+    let size = get(hw, vm, VM_SIZE);
+    if !vm_fits(layout, base, size) || size < 0x800_0000 {
+        return WHY_NO_ROOM;
+    }
+    if k == 0 {
+        progress(hw, b"loading linux for vm", vm, true);
+        let status = load_linux(hw, layout, base, size, vm);
+        if status != 0 {
+            return status;
+        }
+    }
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    if !bit(id[2] as u64, 21) || !xcr0_fits(1, config.xcr0_may) {
+        return WHY_REFUSED;
+    }
+    hw_fresh(hw);
+    let start: u64 = if k == 0 { 0 } else { 3 };
+    if !become_vm(hw, config, layout, base, size, start) {
+        return WHY_REFUSED;
+    }
+    first_regs(regs);
+    progress(hw, b"running vm", vm, true);
+    run_vm(hw, regs, config, layout, base, size, start, vm, k, order)
+}
+
+/// Serves the machines on this processor, once it is taken from the firmware, for good. It returns
+/// only when the whole machine has to stop.
+pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout) -> u64
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × (specs.together ≤ hw.old.agreed)
+    }
+    ensures stopped { 256 ≤ result }
+    ensures kept { (specs.root ≤ hw.new.mode) × (hw.new.agreed ≡ hw.old.agreed) }
+{
+    let cpu = hw_index(hw) % 512;
+    loop {
+        hw_word_put(hw, CPU_AT + cpu, AT_IDLE);
+        if hw_stopping(hw) != 0 {
+            return MACHINE_STOPPING;
+        }
+        let order = hw_word_get(hw, CPU_ORDER + cpu);
+        if order == 0 {
+            hw_wait(hw, 100000);
+        } else {
+            hw_word_put(hw, CPU_AT + cpu, AT_MACHINE);
+            let why = work(hw, regs, config, layout, order);
+            let vm = order.wrapping_sub(1) % 8;
+            if hw_word_get(hw, CPU_ORDER + cpu) == order {
+                // The machine ended by itself: the bootstrap processor sees it, and takes the
+                // order back, from the machine's other processors as well.
+                put(hw, vm, VM_WHY, why);
+                put(hw, vm, VM_STATE, ENDED);
+                while hw_word_get(hw, CPU_ORDER + cpu) == order && hw_stopping(hw) == 0 {
+                    hw_wait(hw, 100000);
+                }
+            }
+            progress(hw, b"idle, for virtual machines", 0, false);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The bootstrap processor's side.
+// ------------------------------------------------------------------------------------------------
+
+/// Says which processor this is to the others: its APIC ID. Each processor calls this once.
+pub fn here(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let cpu = hw_index(hw) % 512;
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0, 0, &mut id);
+    let most = id[0];
+    hw_cpuid(hw, 1, 0, &mut id);
+    let mut apic = (id[1] / 0x100_0000) as u64;
+    if most >= 0xb {
+        hw_cpuid(hw, 0xb, 0, &mut id);
+        if id[1] != 0 {
+            apic = id[3] as u64;
+        }
+    }
+    hw_word_put(hw, CPU_APIC + cpu, apic);
+}
+
+/// Whether this processor is asked to leave the firmware for a machine.
+pub fn wanted(hw: &Hw) -> bool
+{
+    hw_word_get(hw, CPU_ORDER + hw_index(hw) % 512) != 0
+}
+
+/// Whether any processor has left the firmware.
+pub fn any_taken(hw: &Hw) -> bool
+{
+    let mut cpu: u64 = 0;
+    while cpu < 512 {
+        if hw_word_get(hw, CPU_AT + cpu) != AT_FIRMWARE {
+            return true;
+        }
+        cpu += 1;
+    }
+    false
+}
+
+/// Has a processor see what it was asked: INIT brings its guest to the host, and where the guest
+/// waits for a SIPI, which INIT does not end, a SIPI does. Until it is where it should be, or some
+/// time has passed. A processor that is in the host sees it by itself, so that comes first.
+fn call(hw: &mut Hw, cpu: u64, idle: bool) -> bool
+    requires { cpu < 512 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut tries: u64 = 0;
+    while tries < 40 {
+        let place = hw_word_get(hw, CPU_AT + cpu);
+        if (idle && place == AT_IDLE) || (!idle && place != AT_FIRMWARE) {
+            return true;
+        }
+        let apic = hw_word_get(hw, CPU_APIC + cpu);
+        if tries % 8 == 1 {
+            hw_ipi(hw, apic, 0x500);
+        } else if tries % 8 == 5 {
+            hw_ipi(hw, apic, 0x69f);
+        }
+        pause(hw, 5);
+        tries += 1;
+    }
+    false
+}
+
+/// How `start` ends.
+pub const STARTED: u64 = 0;
+pub const NO_LINUX: u64 = 1;
+pub const TOO_FEW: u64 = 2;
+pub const NO_ANSWER: u64 = 3;
+
+/// Starts a machine on `count` processors that run nothing else: idle ones, or the firmware's.
+pub fn start(hw: &mut Hw, vm: u64, base: u64, size: u64, count: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    if hw_file_size(hw, 0) == 0 {
+        return NO_LINUX;
+    }
+    if count == 0 || count > MOST_CPUS {
+        return TOO_FEW;
+    }
+    let vm = vm % 8;
+    let me = hw_index(hw);
+    let mut cpus = hw_cpus(hw);
+    if cpus > 512 {
+        cpus = 512;
+    }
+    let mut found: u64 = 0;
+    let mut cpu: u64 = 0;
+    while cpu < cpus && found < count {
+        if cpu != me && hw_word_get(hw, CPU_ORDER + cpu) == 0 && hw_word_get(hw, CPU_AT + cpu) != AT_MACHINE {
+            hw_word_put(hw, VM_CPUS + vm * 64 + found, cpu);
+            found += 1;
+        }
+        cpu += 1;
+    }
+    if found < count {
+        return TOO_FEW;
+    }
+    let mut word: u64 = 0;
+    while word < 64 {
+        put(hw, vm, word, 0);
+        word += 1;
+    }
+    put(hw, vm, VM_BASE, base);
+    put(hw, vm, VM_SIZE, size);
+    put(hw, vm, VM_COUNT, count);
+    put(hw, vm, VM_BAR, 0xc000);
+    let typed = hw_ring_count(hw, input(vm));
+    put(hw, vm, VM_READ, typed);
+    forget(hw, vm);
+    put(hw, vm, VM_STATE, RUNS);
+    let mut k: u64 = 0;
+    while k < count {
+        let cpu = hw_word_get(hw, VM_CPUS + vm * 64 + k) % 512;
+        hw_word_put(hw, CPU_ORDER + cpu, vm + 1 + k * 0x100);
+        k += 1;
+    }
+    let mut all = true;
+    k = 0;
+    while k < count {
+        let cpu = hw_word_get(hw, VM_CPUS + vm * 64 + k) % 512;
+        if !call(hw, cpu, false) {
+            all = false;
+        }
+        k += 1;
+    }
+    if !all {
+        let _ = stop(hw, vm);
+        return NO_ANSWER;
+    }
+    STARTED
+}
+
+/// Stops a machine, whatever it is doing. Its processors are idle afterwards, if the result is
+/// true, and none of them runs it.
+pub fn stop(hw: &mut Hw, vm: u64) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    let vm = vm % 8;
+    let count = count_of(hw, vm);
+    let mut k: u64 = 0;
+    while k < count {
+        let cpu = hw_word_get(hw, VM_CPUS + vm * 64 + k) % 512;
+        hw_word_put(hw, CPU_ORDER + cpu, 0);
+        k += 1;
+    }
+    let mut all = true;
+    k = 0;
+    while k < count {
+        let cpu = hw_word_get(hw, VM_CPUS + vm * 64 + k) % 512;
+        if hw_word_get(hw, CPU_AT + cpu) != AT_FIRMWARE && !call(hw, cpu, true) {
+            all = false;
+        }
+        k += 1;
+    }
+    if all {
+        put(hw, vm, VM_STATE, STOPPED);
+    }
+    all
+}
+
+/// Leaves out what a machine's serial port has sent until now.
+pub fn forget(hw: &mut Hw, vm: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let count = hw_ring_count(hw, output(vm));
+    put(hw, vm, VM_FIRST, count);
+}
+
+/// Where in the ring of its output the machine's own begins.
+pub fn first_output(hw: &Hw, vm: u64) -> u64
+{
+    get(hw, vm, VM_FIRST)
+}
+
+/// Whether a machine has ended by itself, and why.
+pub fn ended(hw: &Hw, vm: u64) -> bool
+{
+    get(hw, vm, VM_STATE) == ENDED
+}
+
+pub fn why(hw: &Hw, vm: u64) -> u64
+{
+    get(hw, vm, VM_WHY)
+}

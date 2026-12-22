@@ -34,7 +34,7 @@ use rv_hw::{
     PAGE_FAULT_MATCH, PIN_CONTROLS, PRIMARY_CONTROLS, SECONDARY_CONTROLS, TSC_OFFSET, VMCS_LINK,
     XSS_EXITING,
 };
-use rv_tables::{PAGE_EPT_ROOT, PAGE_MSR_BITMAP, PAGE_VMCS, PAGE_VMXON, page_address, store_regions};
+use rv_tables::{PAGE_EPT_ROOT, PAGE_MSR_BITMAP, PAGE_VMCS, PAGE_VMXON, page_address, store_regions, store_vm_tables};
 
 // ------------------------------------------------------------------------------------------------
 // What the processor can do, and what ratvisor asks of it.
@@ -750,4 +750,187 @@ pub fn fill_vmcs(hw: &mut Hw, config: &Config, layout: &Layout, launch: &Launch)
         }
     }
     true
+}
+
+// ------------------------------------------------------------------------------------------------
+// A virtual machine, in place of the firmware's guest on this processor (`Rv.Vm`).
+// ------------------------------------------------------------------------------------------------
+
+/// The primary controls of a virtual machine: `PRIMARY_VALUE`, and every I/O instruction comes to
+/// the host (24).
+const VM_PRIMARY_VALUE: u64 = 0x9500_61f2;
+
+fn vm_control_fields(config: &Config, layout: &Layout) -> [(u64, u64); 22]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures {
+        result ≡ specs.vm_control_fields (specs.config_of config.now) (specs.layout_of layout.now)
+    }
+{
+    [
+        (PIN_CONTROLS, PIN_VALUE),
+        (PRIMARY_CONTROLS, VM_PRIMARY_VALUE),
+        (SECONDARY_CONTROLS, config.secondary),
+        (EXIT_CONTROLS, EXIT_VALUE),
+        (ENTRY_CONTROLS, ENTRY_VALUE_32),
+        (EXCEPTION_BITMAP, 0),
+        (PAGE_FAULT_MASK, 0),
+        (PAGE_FAULT_MATCH, 0),
+        (CR3_TARGET_COUNT, 0),
+        (EXIT_MSR_STORE_COUNT, 0),
+        (EXIT_MSR_LOAD_COUNT, 0),
+        (ENTRY_MSR_LOAD_COUNT, 0),
+        (ENTRY_EVENT, 0),
+        (ENTRY_ERROR_CODE, 0),
+        (ENTRY_INSTRUCTION_LENGTH, 0),
+        (CR0_MASK, 0),
+        (CR4_MASK, 0x2000),
+        (CR0_SHADOW, 0x31),
+        (CR4_SHADOW, 0),
+        (MSR_BITMAP, page_address(layout, PAGE_MSR_BITMAP)),
+        (EPT_POINTER, page_address(layout, PAGE_EPT_ROOT) + 0x1e),
+        (TSC_OFFSET, 0),
+    ]
+}
+
+/// The start that Linux's 32-bit boot protocol asks for, at 1 MiB, in the activity state `start`.
+fn vm_guest_fields(start: u64) -> [(u64, u64); 53]
+    ensures { result ≡ specs.vm_guest_fields start }
+{
+    [
+        (GUEST_CR0, 0x31),
+        (GUEST_CR3, 0),
+        (GUEST_CR4, 0x2000),
+        (GUEST_DR7, 0x400),
+        (GUEST_RSP, 0),
+        (GUEST_RIP, 0x100000),
+        (GUEST_RFLAGS, 2),
+        (GUEST_ES, 0x18),
+        (GUEST_CS, 0x10),
+        (GUEST_SS, 0x18),
+        (GUEST_DS, 0x18),
+        (GUEST_FS, 0x18),
+        (GUEST_GS, 0x18),
+        (GUEST_LDTR, 0),
+        (GUEST_TR, 0),
+        (GUEST_ES_BASE, 0),
+        (GUEST_CS_BASE, 0),
+        (GUEST_SS_BASE, 0),
+        (GUEST_DS_BASE, 0),
+        (GUEST_FS_BASE, 0),
+        (GUEST_GS_BASE, 0),
+        (GUEST_LDTR_BASE, 0),
+        (GUEST_TR_BASE, 0),
+        (GUEST_ES_LIMIT, 0xffffffff),
+        (GUEST_CS_LIMIT, 0xffffffff),
+        (GUEST_SS_LIMIT, 0xffffffff),
+        (GUEST_DS_LIMIT, 0xffffffff),
+        (GUEST_FS_LIMIT, 0xffffffff),
+        (GUEST_GS_LIMIT, 0xffffffff),
+        (GUEST_LDTR_LIMIT, 0),
+        (GUEST_TR_LIMIT, 0xffff),
+        (GUEST_ES_RIGHTS, 0xc093),
+        (GUEST_CS_RIGHTS, 0xc09b),
+        (GUEST_SS_RIGHTS, 0xc093),
+        (GUEST_DS_RIGHTS, 0xc093),
+        (GUEST_FS_RIGHTS, 0xc093),
+        (GUEST_GS_RIGHTS, 0xc093),
+        (GUEST_LDTR_RIGHTS, 0x10000),
+        (GUEST_TR_RIGHTS, 0x8b),
+        (GUEST_GDTR_BASE, 0),
+        (GUEST_IDTR_BASE, 0),
+        (GUEST_GDTR_LIMIT, 0),
+        (GUEST_IDTR_LIMIT, 0),
+        (GUEST_DEBUGCTL, 0),
+        (GUEST_SYSENTER_CS, 0),
+        (GUEST_SYSENTER_ESP, 0),
+        (GUEST_SYSENTER_EIP, 0),
+        (GUEST_EFER, 0),
+        (GUEST_PAT, 0x0007040600070406),
+        (GUEST_ACTIVITY, start),
+        (GUEST_INTERRUPTIBILITY, 0),
+        (GUEST_PENDING_DEBUG, 0),
+        (VMCS_LINK, 0xffffffffffffffff),
+    ]
+}
+
+/// Fills the VMCS in for a virtual machine's first entry.
+fn fill_vm(hw: &mut Hw, config: &Config, layout: &Layout, start: u64) -> bool
+    requires {
+        (specs.ready ≤ hw.old.mode)
+          × (start < 4)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.Chosen hw.old (specs.config_of config.now)
+    }
+    ensures written {
+        result ≡ true
+          → specs.Written hw.new (specs.vm_fields (specs.config_of config.now) (specs.layout_of layout.now) start)
+    }
+    ensures frame { specs.VmcsOnly hw.old hw.new }
+{
+    let controls = vm_control_fields(config, layout);
+    let host = host_fields(config, layout);
+    let guest = vm_guest_fields(start);
+    if !write_fields(hw, &controls) || !write_fields(hw, &host) || !write_fields(hw, &guest) {
+        return false;
+    }
+    if bit(config.secondary, 20) {
+        let xss = [(XSS_EXITING, XSS_EXITING_VALUE)];
+        if !write_fields(hw, &xss) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the processor is still as `probe` found it, and takes a virtual machine's controls. A
+/// guest has run since, and the machine's state says nothing of most MSRs after that.
+fn still_fits(hw: &mut Hw, config: &Config) -> bool
+    ensures fit {
+        result ≡ true
+          → specs.Chosen hw.new (specs.config_of config.now)
+              × specs.Admits (hw.new.msr specs.msr_true_primary) specs.vm_primary_value
+              × (hw.new.cr0 ≡ config.now.host_cr0)
+              × (hw.new.cr4 ≡ config.now.host_cr4)
+    }
+    ensures frame { specs.MsrsOnly hw.old hw.new }
+{
+    vmx_there(hw) == 0
+        && fixed_controls_fit(hw) == 0
+        && chosen_controls_fit(hw, config) == 0
+        && host_fits(hw, config) == 0
+        && sized(hw, config) == 0
+        && admits(hw_rdmsr(hw, MSR_VMX_TRUE_PRIMARY), VM_PRIMARY_VALUE)
+        && hw_read_cr0(hw) == config.host_cr0
+        && hw_read_cr4(hw) == config.host_cr4
+}
+
+/// Makes this processor ready to enter a virtual machine for the first time, whatever guest it had
+/// before: its VMCS is cleared, the tables become the machine's, and the VMCS is loaded and
+/// filled in again. If it fails, the processor has no guest that it could enter.
+pub fn become_vm(hw: &mut Hw, config: &Config, layout: &Layout, base: u64, size: u64, start: u64) -> bool
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size start)
+          × ((start ≡ 0) ⊎ (start ≡ 3))
+          × (specs.together ≤ hw.old.agreed)
+    }
+    ensures done {
+        result ≡ true
+          → specs.VmLaunchable hw.new (specs.config_of config.now) (specs.layout_of layout.now)
+              (specs.vm_of base size start)
+    }
+    ensures frame {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed)
+    }
+{
+    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return false;
+    }
+    store_vm_tables(hw, layout, base, size);
+    if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return false;
+    }
+    still_fits(hw, config) && fill_vm(hw, config, layout, start)
 }

@@ -1,14 +1,20 @@
 //! The table of virtual machines, and the shell's commands on it. Every machine that is in the
 //! table has a range of the pool's memory to itself: whatever commands are given, the ranges of
-//! two machines do not meet, and none leaves the pool (`specs.Good`).
+//! two machines do not meet, and none leaves the pool (`specs.Good`). `rv_vm` runs them, and
+//! `rv_term` shows the console of one of them at a time in place of the shell's.
 #![targets("x86_64-linux")]
 #![never_panics]
 
 ghost { from native.List use get_or };
 
 use rv_hw::Hw;
-use rv_screen::entry_row;
+use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text};
+use rv_term::{Term, attach, detach, follow, no_term};
+use rv_vm::{
+    NO_ANSWER, NO_LINUX, STARTED, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, any_taken,
+    ended, forget, type_byte, why,
+};
 
 /// The most machines there can be.
 pub const MAX_VMS: usize = 8;
@@ -121,6 +127,16 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     }
     vms.state[number] = ABSENT;
     true
+}
+
+/// Records that a machine runs, or that it does not any more.
+fn mark(vms: &mut Vms, number: usize, state: u8)
+    requires {
+        specs.Good vms.old × (number < 8) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
+    }
+    ensures { specs.Good vms.new }
+{
+    vms.state[number] = state;
 }
 
 /// The longest command, and the longest line of an answer, in bytes.
@@ -259,15 +275,80 @@ fn read_number(bytes: &[u8; 96], start: usize, end: usize) -> u64
     value
 }
 
-/// The shell: its table of machines, the command being typed, whether it was given a pool, and
-/// whether it still takes keys.
+/// How many of the latest commands are kept.
+const PAST: u64 = 16;
+
+/// The latest commands: each takes the next of 16 places of 96 bytes, and `count` says how many
+/// there have been. `at` is the one that the arrow keys have come to, or `count`.
+#[derive(Drop)]
+struct Past {
+    bytes: [u8; 1536],
+    lens: [usize; 16],
+    count: u64,
+    at: u64,
+}
+
+/// Keeps a command.
+fn keep(past: &mut Past, line: &Line)
+{
+    let place = (past.count % PAST) as usize;
+    let mut i: usize = 0;
+    while i < line.len && i < LINE {
+        past.bytes[place * 96 + i] = line.bytes[i];
+        i += 1;
+    }
+    past.lens[place] = i;
+    if past.count < 0xffff_ffff {
+        past.count += 1;
+    }
+    past.at = past.count;
+}
+
+/// Puts an earlier command (`back`) or a later one in the line, if it is kept. After the latest
+/// comes an empty line.
+fn recall(past: &mut Past, line: &mut Line, back: bool)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    if back {
+        if past.at == 0 || past.at > past.count || past.count - past.at >= PAST {
+            return;
+        }
+        past.at -= 1;
+    } else {
+        if past.at >= past.count {
+            return;
+        }
+        past.at += 1;
+    }
+    line.len = 0;
+    if past.at == past.count {
+        return;
+    }
+    let place = (past.at % PAST) as usize;
+    let mut i: usize = 0;
+    while i < past.lens[place] && i < LINE {
+        line.bytes[i] = past.bytes[place * 96 + i];
+        i += 1;
+    }
+    line.len = i;
+}
+
+/// The shell: its table of machines, the command being typed, the commands before it, whether it
+/// has greeted, and whether it still takes keys.
 #[derive(Drop)]
 pub struct Shell {
     pub vms: Vms,
     typed: Line,
+    past: Past,
     begun: bool,
+    pub term: Term,
+    attached: u64,
     pub open: bool,
 }
+
+/// What `attached` is while the shell itself is shown.
+const NONE: u64 = 8;
 
 /// A shell before its first key, which takes keys or never does. The pool is the gigabytes from
 /// `pool` to before `pool_end`, which the firmware's EPT leaves out (`Rv.Tables`).
@@ -280,14 +361,17 @@ pub fn new_shell(open: bool, pool: u64, pool_end: u64) -> Shell
     } else {
         no_vms(0, 0)
     };
-    Shell { vms, typed: new_line(), begun: false, open }
+    let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
 /// reset the machine.
+/// The other answer, `AT_ONCE`, is to come back at once, since there is more to show.
 pub const NEXT_KEY: u64 = 0;
 pub const BOOT: u64 = 1;
 pub const RESET: u64 = 2;
+pub const AT_ONCE: u64 = 4;
 
 /// The first call: greets.
 fn begin(hw: &mut Hw, shell: &mut Shell)
@@ -333,6 +417,112 @@ fn list(hw: &mut Hw, vms: &Vms)
     }
 }
 
+/// Starts a machine that does not run.
+fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
+    requires { specs.Good vms.old }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+{
+    let slot = (number % 8) as usize;
+    if number >= 8 || vms.state[slot] != STOPPED {
+        put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+        return;
+    }
+    let size = vms.size[slot];
+    let base = vms.base[slot];
+    if size > MOST_MEMORY || base > MOST_MEMORY * 2 {
+        return;
+    }
+    let status = rv_vm::start(hw, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot]);
+    if status == STARTED {
+        mark(vms, slot, RUNNING);
+        let mut line = new_line();
+        add_text(&mut line, b"started vm ");
+        add_number(&mut line, number);
+        add_text(&mut line, b": console ");
+        add_number(&mut line, number);
+        add_text(&mut line, b" shows its console");
+        end_line(hw, &mut line);
+    } else if status == NO_LINUX {
+        put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
+    } else if status == TOO_FEW {
+        put_text(hw, b"not started: not enough free processors, of which ratvisor's shell keeps one\r\n");
+    } else {
+        put_text(hw, b"not started: a processor did not answer\r\n");
+    }
+}
+
+/// Stops a machine that runs, as if its power went.
+fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
+    requires { specs.Good vms.old }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+{
+    let slot = (number % 8) as usize;
+    if number >= 8 || vms.state[slot] != RUNNING {
+        put_text(hw, b"there is no running virtual machine with that number\r\n");
+    } else if rv_vm::stop(hw, number) {
+        mark(vms, slot, STOPPED);
+        put_text(hw, b"stopped\r\n");
+    } else {
+        put_text(hw, b"a processor of that machine does not stop\r\n");
+    }
+}
+
+/// Goes back to the shell from a machine's console.
+fn leave(hw: &mut Hw, shell: &mut Shell)
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+{
+    shell.attached = NONE;
+    detach(hw);
+    echo(hw, b"\x1b[0m\r\n");
+}
+
+/// Looks for a machine that has ended by itself: its processors are taken back, and the shell says
+/// why it ended. Whether there was one.
+fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+{
+    let mut any = false;
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        let number = i as u64;
+        if shell.vms.state[i] == RUNNING && ended(hw, number) {
+            let reason = why(hw, number);
+            if rv_vm::stop(hw, number) {
+                mark(&mut shell.vms, i, STOPPED);
+                if shell.attached == number {
+                    let _ = follow(hw, &mut shell.term);
+                    leave(hw, shell);
+                } else if shell.attached >= NONE && !any {
+                    echo(hw, b"\r\x1b[K");
+                }
+                any = true;
+                let mut line = new_line();
+                add_text(&mut line, b"vm ");
+                add_number(&mut line, number);
+                if reason == WHY_HALTED {
+                    add_text(&mut line, b" has halted");
+                } else if reason == WHY_RESET {
+                    add_text(&mut line, b" has reset itself, and is stopped");
+                } else if reason == WHY_NO_ROOM {
+                    add_text(&mut line, b": linux and its files do not fit in its memory");
+                } else if reason == WHY_BAD_LINUX {
+                    add_text(&mut line, b": the file vmlinuz is not a linux that ratvisor can start");
+                } else if reason == WHY_REFUSED {
+                    add_text(&mut line, b": the processor cannot run it");
+                } else {
+                    add_text(&mut line, b" was stopped for what it did, reason ");
+                    add_number(&mut line, reason);
+                }
+                end_line(hw, &mut line);
+            }
+        }
+        i += 1;
+    }
+    any
+}
+
 /// Does the command that was typed.
 fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
     requires { specs.Fine shell.old }
@@ -358,16 +548,24 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
         put_text(hw, b"list                  the virtual machines\r\n");
         put_text(hw, b"create MIB VCPUS      a new one, with this memory and these processors\r\n");
         put_text(hw, b"delete NUMBER         removes one that is stopped\r\n");
-        put_text(hw, b"start NUMBER          starts one (not made yet)\r\n");
+        put_text(hw, b"start NUMBER          starts one, which runs from then on by itself\r\n");
+        put_text(hw, b"console NUMBER        shows its console; Ctrl-] or F12 comes back here\r\n");
+        put_text(hw, b"stop NUMBER           stops one at once, as if its power went\r\n");
         put_text(hw, b"boot                  leaves the shell and boots the disk, as one guest\r\n");
         put_text(hw, b"reboot                resets the machine\r\n");
     } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
         list(hw, &shell.vms);
     } else if two && is_word(&shell.typed.bytes, start, end, b"create") {
-        let number = create(&mut shell.vms, first, second);
+        if first < 256 || first > 3072 {
+            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB\r\n");
+            return NEXT_KEY;
+        }
+        // Its memory is mapped by pages of 2 MiB.
+        let number = create(&mut shell.vms, first + first % 2, second);
         if number >= MAX_VMS {
             put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
         } else {
+            forget(hw, number as u64);
             let mut line = new_line();
             add_text(&mut line, b"created vm ");
             add_number(&mut line, number as u64);
@@ -380,8 +578,21 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"start") {
-        put_text(hw, b"this version cannot run virtual machines yet\r\n");
+        start_vm(hw, &mut shell.vms, first);
+    } else if one && is_word(&shell.typed.bytes, start, end, b"stop") {
+        stop_vm(hw, &mut shell.vms, first);
+    } else if one && is_word(&shell.typed.bytes, start, end, b"console") {
+        if first < 8 && shell.vms.state[first as usize] != ABSENT {
+            shell.attached = first;
+            attach(hw, &mut shell.term, first);
+            return AT_ONCE;
+        }
+        put_text(hw, b"there is no virtual machine with that number\r\n");
     } else if alone && is_word(&shell.typed.bytes, start, end, b"boot") {
+        if any_taken(hw) {
+            put_text(hw, b"virtual machines have had processors of the firmware's: reboot first\r\n");
+            return NEXT_KEY;
+        }
         put_text(hw, b"leaving the shell\r\n");
         shell.open = false;
         return BOOT;
@@ -393,34 +604,124 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
     NEXT_KEY
 }
 
-/// Takes a key that was typed, as its character, and says what to do next. The first call is no
-/// key. Nothing of the machine's state changes, and the machines'
-/// memory stays apart.
+/// The bits of the shift keys' state for the two control keys and the two alt keys.
+const CONTROL_KEYS: u64 = 0xc;
+const ALT_KEYS: u64 = 0x30;
+
+// The firmware's scan codes of the keys that have no character.
+const UP: u64 = 1;
+const DOWN: u64 = 2;
+const F12: u64 = 0x16;
+
+/// The character of a key, of which a USB keyboard's driver gives the letter and the control key
+/// apart, and a serial port's the control character.
+fn character(key: u64) -> u64
+    ensures { result < 65536 }
+{
+    let code = key % 0x1_0000;
+    if key >> 32 & CONTROL_KEYS != 0 && code >= 64 && code < 128 {
+        code % 32
+    } else {
+        code
+    }
+}
+
+/// Sends a key to the machine whose console is shown, as a terminal would.
+fn send_key(hw: &mut Hw, vm: u64, key: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let code = character(key);
+    let scan = key / 0x1_0000 % 0x1_0000;
+    if code == 0 {
+        // The arrows, Home, End, Insert, Delete, the pages, and Esc.
+        let letters = b"ABCDHF2356";
+        if scan >= 1 && scan <= 10 {
+            type_byte(hw, vm, 27);
+            type_byte(hw, vm, 91);
+            type_byte(hw, vm, letters[(scan - 1) as usize]);
+            if scan >= 7 {
+                type_byte(hw, vm, 126);
+            }
+        } else if scan == 0x17 {
+            type_byte(hw, vm, 27);
+        }
+    } else if code < 128 {
+        if key >> 32 & ALT_KEYS != 0 {
+            type_byte(hw, vm, 27);
+        }
+        type_byte(hw, vm, if code == 8 { 127 } else { code as u8 });
+    }
+}
+
+/// The prompt, with what has been typed.
+fn prompt(hw: &mut Hw, shell: &Shell)
+    requires { specs.Fine shell.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let len = shell.typed.len;
+    echo(hw, b"\r\x1b[Kratvisor> ");
+    echo(hw, &shell.typed.bytes[..len]);
+    entry_row(hw, b"ratvisor> ", &shell.typed.bytes[..len]);
+}
+
+/// Takes a key that was typed (its character in bits 0 to 15, its scan code in bits 16 to 31, and
+/// the state of the shift keys from bit 32 on), or 0 for none, and says what to do next. The
+/// firmware's side calls this every few ms, and that is when the shell looks after the machines.
+/// Nothing of this processor's state changes, and the machines' memory stays apart.
 pub fn take_key(hw: &mut Hw, shell: &mut Shell, key: u64) -> u64
     requires { specs.Fine shell.old }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
 {
-    let mut answer = NEXT_KEY;
     if !shell.begun {
         begin(hw, shell);
-        echo(hw, b"ratvisor> ");
-    } else if key == 13 || key == 10 {
+        prompt(hw, shell);
+        return NEXT_KEY;
+    }
+    if watch(hw, shell) && shell.attached >= NONE {
+        prompt(hw, shell);
+    }
+    let code = character(key);
+    let scan = key / 0x1_0000 % 0x1_0000;
+    if shell.attached < NONE {
+        if code == 29 || scan == F12 {
+            leave(hw, shell);
+            prompt(hw, shell);
+            return NEXT_KEY;
+        }
+        send_key(hw, shell.attached, key);
+        return if follow(hw, &mut shell.term) { AT_ONCE } else { NEXT_KEY };
+    }
+    if code == 0 && scan != UP && scan != DOWN {
+        return NEXT_KEY;
+    }
+    if code == 13 || code == 10 {
         echo(hw, b"\r\n");
-        answer = obey(hw, shell);
+        let len = shell.typed.len;
+        show(hw, b"ratvisor> ", &shell.typed.bytes[..len], 0, false);
+        if len > 0 {
+            keep(&mut shell.past, &shell.typed);
+        }
+        let answer = obey(hw, shell);
         shell.typed.len = 0;
         if answer == NEXT_KEY {
-            echo(hw, b"ratvisor> ");
+            prompt(hw, shell);
         }
-    } else if key == 8 || key == 127 {
+        return answer;
+    }
+    if code == 8 || code == 127 {
         if shell.typed.len > 0 {
             shell.typed.len -= 1;
-            echo(hw, b"\x08 \x08");
         }
-    } else if key >= 32 && key < 127 && shell.typed.len < LINE {
-        add_byte(&mut shell.typed, key as u8);
-        echo(hw, &[key as u8]);
+    } else if code == 3 || code == 21 {
+        // Ctrl-C and Ctrl-U: the line anew.
+        shell.typed.len = 0;
+        shell.past.at = shell.past.count;
+    } else if code == 16 || code == 14 || code == 0 {
+        // The arrows up and down, or Ctrl-P and Ctrl-N.
+        recall(&mut shell.past, &mut shell.typed, code == 16 || (code == 0 && scan == UP));
+    } else if code >= 32 && code < 127 && shell.typed.len < LINE {
+        add_byte(&mut shell.typed, code as u8);
     }
-    let len = shell.typed.len;
-    entry_row(hw, &shell.typed.bytes[..len]);
-    answer
+    prompt(hw, shell);
+    NEXT_KEY
 }

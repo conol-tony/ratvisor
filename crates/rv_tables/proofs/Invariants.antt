@@ -1,10 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.rv_tables.crate.given use
-    ept_gigabytes-given, ept_megabytes-given, ranges-given
-from Rattle.rv_tables.specs use config_of, gigabyte_entry, layout_of, megabyte_entry
+    ept_gigabytes-given, ept_megabytes-given, ranges-given, vm_bitmap-given, vm_megabytes-given
+from Rattle.rv_tables.specs use config_of, gigabyte_entry, layout_of, megabyte_entry, vm_megabyte_entry, vm_of
 from Rattle.rv_tables.specs use ranges as ranges_spec
 from native.List use get_or
 from std.Path use ◌≡◌
@@ -34,3 +34,17 @@ ept_megabytes = record {
     × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
 }
 
+-- The entries from 256 to before `i` are all ones, and the others are still 0.
+abbrev pub vm_bitmap {𝓁} : vm_bitmap-given {𝓁, _}
+vm_bitmap = record {
+  loop-i = λ now. (256 ≤ now.i) × (now.i ≤ 512)
+    × ((j : ℕ) → j < 256 → get_or now.page j 0 ≡ 0)
+    × ((j : ℕ) → 256 ≤ j → j < now.i → get_or now.page j 0 ≡ 2 ^ 64 - 1);
+}
+
+abbrev pub vm_megabytes {𝓁} : vm_megabytes-given {𝓁, _}
+vm_megabytes = record {
+  loop-i = λ now. (now.i ≤ 512) × (now.g < 4) × (now.base ≤ 2 ^ 39) × (now.size ≤ 3 * 2 ^ 30)
+    × ((j : ℕ) → j < now.i → get_or now.table j 0 ≡ vm_megabyte_entry (vm_of now.base now.size 0) now.g j)
+    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+}

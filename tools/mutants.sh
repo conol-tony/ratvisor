@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_shell rv_tables rv_setup rv_exit ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -334,6 +334,28 @@ rv_hw ¦ hw-admits-halves-swapped ¦ within(capability % 0x1_0000_0000, value) &
 # admits forgets the bits that must be on.
 rv_hw ¦ hw-admits-must-be-one-unchecked ¦ within(capability % 0x1_0000_0000, value) && ¦
 
+# ---- rv_screen: nothing outside the screen or the kept text
+
+# Eight pixels that start on the screen and end past its right edge.
+rv_screen ¦ screen-past-right ¦ if x + 8 <= hw_screen_width(hw) ¦ if x <= hw_screen_width(hw)
+
+# The row below the last one.
+rv_screen ¦ screen-past-bottom ¦ y < hw_screen_height(hw) { ¦ y <= hw_screen_height(hw) {
+
+# A byte past the end of a kept line.
+rv_screen ¦ screen-text-past-column ¦ while i < text.len() && at < MOST_COLUMNS { ¦ while i < text.len() && at <= MOST_COLUMNS {
+
+# The kept lines are used once, not in turn.
+rv_screen ¦ screen-text-past-line ¦ let line = number % KEPT; ¦ let line = number;
+
+# A byte above 126 has no glyph.
+rv_screen ¦ screen-glyph-past-font ¦ if byte >= 32 && byte < 127 { ¦ if byte >= 32 {
+
+# ---- rv_shell: the kept commands
+
+# The kept commands are read as if there were a place for each.
+rv_shell ¦ shell-past-command ¦ let place = (past.at % PAST) as usize; ¦ let place = past.at as usize;
+
 # ---- rv_serial: what it may touch (its contracts say nothing of the bytes that it sends)
 
 # A no-op control, so it survives: a doc comment of rv_serial changes, which shows that its trial
@@ -476,7 +498,7 @@ rv_tables ¦ tables-ept-one-megabytes-table ¦ page_address(layout, PAGE_EPT_MEG
 # The top table points to the table of 2 MiB pages, not to that of gigabytes.
 rv_tables ¦ tables-ept-root-to-megabytes ¦ table[0] = page_address(layout, PAGE_EPT_GIGABYTES) + EPT_TABLE; ¦ table[0] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
 # The table of the fourth gigabyte is never stored.
-rv_tables ¦ tables-store-no-megabytes ¦ hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes); ¦ 
+rv_tables ¦ tables-store-no-megabytes ¦ let megabytes = ept_megabytes(layout, config, 3);⏎    hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes); ¦ let megabytes = ept_megabytes(layout, config, 3);
 
 # ---- rv_tables: the memory types of the MTRRs
 
@@ -703,24 +725,24 @@ rv_setup ¦ setup-enter-vmxoff-refusal-ignored ¦ return if hw_vmxoff(hw) == 0 {
 # could have gone on without the hypervisor.
 rv_setup ¦ setup-enter-vmclear-fail-stops ¦ return if hw_vmxoff(hw) == 0 { VMCLEAR_FAILED } else { VMX_STUCK }; ¦ hw_vmxoff(hw);⏎        return VMX_STUCK;
 # A VMPTRLD refused without an error number (1) is taken as done.
-rv_setup ¦ setup-enter-vmptrld-fail-1 ¦ if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 { ¦ if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) > 1 {
+rv_setup ¦ setup-enter-vmptrld-fail-1 ¦ }⏎    if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 { ¦ }⏎    if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) > 1 {
 
 # ---- rv_setup: the VMCS
 
 # EPT is off in the secondary controls that are written: the guest reaches all of memory.
-rv_setup ¦ setup-vmcs-secondary-without-ept ¦ (SECONDARY_CONTROLS, config.secondary), ¦ (SECONDARY_CONTROLS, config.secondary & !2),
+rv_setup ¦ setup-vmcs-secondary-without-ept ¦         (PRIMARY_CONTROLS, PRIMARY_VALUE),⏎        (SECONDARY_CONTROLS, config.secondary), ¦         (PRIMARY_CONTROLS, PRIMARY_VALUE),⏎        (SECONDARY_CONTROLS, config.secondary & !2),
 # The guest is entered as after an exit from 32-bit code: not in IA-32e mode.
 rv_setup ¦ setup-vmcs-entry-32-bit ¦ (ENTRY_CONTROLS, ENTRY_VALUE), ¦ (ENTRY_CONTROLS, ENTRY_VALUE_32),
 # An exit loads an MSR from a list at an address that ratvisor never wrote, in the guest's memory.
-rv_setup ¦ x-setup-vmcs-exit-msr-load ¦ (EXIT_MSR_LOAD_COUNT, 0), ¦ (EXIT_MSR_LOAD_COUNT, 1),
+rv_setup ¦ x-setup-vmcs-exit-msr-load ¦         (EXIT_MSR_LOAD_COUNT, 0),⏎        (ENTRY_MSR_LOAD_COUNT, 0),⏎        (ENTRY_EVENT, 0),⏎        (ENTRY_ERROR_CODE, 0),⏎        (ENTRY_INSTRUCTION_LENGTH, 0),⏎        // The guest owns CR0 and CR4, but for CR4.VMXE: it reads that as off and cannot set it. ¦         (EXIT_MSR_LOAD_COUNT, 1),⏎        (ENTRY_MSR_LOAD_COUNT, 0),⏎        (ENTRY_EVENT, 0),⏎        (ENTRY_ERROR_CODE, 0),⏎        (ENTRY_INSTRUCTION_LENGTH, 0),⏎        // The guest owns CR0 and CR4, but for CR4.VMXE: it reads that as off and cannot set it.
 # CR4.VMXE is the guest's: it can turn VMX on.
-rv_setup ¦ setup-vmcs-guest-owns-vmxe ¦ (CR4_MASK, 0x2000), ¦ (CR4_MASK, 0),
+rv_setup ¦ setup-vmcs-guest-owns-vmxe ¦         (CR4_MASK, 0x2000),⏎        (CR0_SHADOW, config.guest_cr0), ¦         (CR4_MASK, 0),⏎        (CR0_SHADOW, config.guest_cr0),
 # The guest reads CR4.VMXE as on.
 rv_setup ¦ setup-vmcs-cr4-shadow-with-vmxe ¦ (CR4_SHADOW, launch.cr4), ¦ (CR4_SHADOW, config.guest_cr4),
 # The MSR bitmap is the EPT's top table.
-rv_setup ¦ setup-vmcs-msr-bitmap-page ¦ (MSR_BITMAP, page_address(layout, PAGE_MSR_BITMAP)), ¦ (MSR_BITMAP, page_address(layout, PAGE_EPT_ROOT)),
+rv_setup ¦ setup-vmcs-msr-bitmap-page ¦         (CR4_SHADOW, launch.cr4),⏎        (MSR_BITMAP, page_address(layout, PAGE_MSR_BITMAP)), ¦         (CR4_SHADOW, launch.cr4),⏎        (MSR_BITMAP, page_address(layout, PAGE_EPT_ROOT)),
 # The EPT with accessed and dirty flags (bit 6), which the processor then writes in its tables.
-rv_setup ¦ setup-vmcs-ept-dirty-flags ¦ page_address(layout, PAGE_EPT_ROOT) + 0x1e ¦ page_address(layout, PAGE_EPT_ROOT) + 0x5e
+rv_setup ¦ setup-vmcs-ept-dirty-flags ¦         // A walk of four tables, which are write-back memory.⏎        (EPT_POINTER, page_address(layout, PAGE_EPT_ROOT) + 0x1e), ¦         // A walk of four tables, which are write-back memory.⏎        (EPT_POINTER, page_address(layout, PAGE_EPT_ROOT) + 0x5e),
 # The host's CR3 is its descriptor table.
 rv_setup ¦ setup-vmcs-host-cr3 ¦ (HOST_CR3, layout.pml4), ¦ (HOST_CR3, layout.gdt),
 # The VMCS link pointer is 0, not ~0, so VM entry looks for a shadow VMCS at address 0.
@@ -730,13 +752,13 @@ rv_setup ¦ setup-vmcs-cs-data-rights ¦ (GUEST_CS_RIGHTS, CODE_RIGHTS), ¦ (GUE
 # The guest starts halted (activity state 1).
 rv_setup ¦ setup-vmcs-guest-halted ¦ (GUEST_ACTIVITY, 0), ¦ (GUEST_ACTIVITY, 1),
 # The XSS-exiting bitmap is written by the control of RDTSCP (bit 3), not by that of XSAVES (20).
-rv_setup ¦ setup-vmcs-xss-wrong-control ¦ if bit(config.secondary, 20) { ¦ if bit(config.secondary, 3) {
+rv_setup ¦ setup-vmcs-xss-wrong-control ¦ let guest = guest_fields(config, launch);⏎    if !write_fields(hw, &controls) || !write_fields(hw, &host) || !write_fields(hw, &guest) {⏎        return false;⏎    }⏎    if bit(config.secondary, 20) { ¦ let guest = guest_fields(config, launch);⏎    if !write_fields(hw, &controls) || !write_fields(hw, &host) || !write_fields(hw, &guest) {⏎        return false;⏎    }⏎    if bit(config.secondary, 3) {
 # XSAVES and XRSTORS come to the host for bit 7 of IA32_XSS, not for processor trace (bit 8).
 rv_setup ¦ setup-vmcs-xss-wrong-bit ¦ const XSS_EXITING_VALUE: u64 = 0x100; ¦ const XSS_EXITING_VALUE: u64 = 0x80;
 # A VMWRITE refused without an error number (1) is taken as done.
 rv_setup ¦ setup-vmcs-write-fail-1 ¦ if hw_vmwrite(hw, field, value) != 0 { ¦ if hw_vmwrite(hw, field, value) > 1 {
 # The host's state is never written.
-rv_setup ¦ setup-vmcs-no-host-fields ¦ || !write_fields(hw, &host) ¦
+rv_setup ¦ setup-vmcs-no-host-fields ¦ guest_fields(config, launch);⏎    if !write_fields(hw, &controls) || !write_fields(hw, &host) ¦ guest_fields(config, launch);⏎    if !write_fields(hw, &controls)
 
 # Outside the proofs (going on), so it survives: leave_vmx gives up at once and stops the machine,
 # without trying VMCLEAR and VMXOFF. The processor may refuse any VMX instruction, and the
@@ -1158,6 +1180,107 @@ ratvisor ¦ main-bsp-stale ¦ // Read again for the run loop, which holds INIT t
 # activity state starts; at the guest's first HLT the processor would refuse the entry, and the
 # machine would stop. No contract can demand that an entry works.
 ~ratvisor ¦ x-main-no-halt-check ¦ if !bit(misc, 6) {⏎        return refuse(hw, NO_HALT_STATE, bsp);⏎    } ¦
+
+# ---- A virtual machine's tables, its VMCS and its entry
+
+# A machine's memory may leave the pool at its start.
+rv_tables ¦ vm-below-pool ¦ && layout.pool << 30 <= base ¦
+# Or at its end.
+rv_tables ¦ vm-past-pool ¦ && base + size <= layout.pool_end << 30 ¦
+# A machine's memory may start inside a page of 2 MiB.
+rv_tables ¦ vm-not-aligned ¦ {⏎    base % 0x20_0000 == 0⏎        && size ¦ {⏎    size
+# The machine is given the page past its end.
+rv_tables ¦ vm-page-past-end ¦ if at < size { ¦ if at <= size {
+# The machine's addresses are not moved to its base: it has the first gigabytes, the hypervisor's.
+rv_tables ¦ vm-not-moved ¦ table[i as usize] = base + at + 0xb7; ¦ table[i as usize] = at + 0xb7;
+# The machine writes the interrupt command register itself, so it interrupts any processor.
+rv_tables ¦ vm-icr-open ¦ page[288] = 0x3e7b_feff_ffff_76ff; ¦ page[288] = 0x3e7a_feff_ffff_76ff;
+# The machine writes IA32_MISC_ENABLE itself, so it can take no-execute from the host.
+rv_tables ¦ vm-bitmap-misc-open ¦ page[261] = 0xff8f_ffff_ffff_ffff; ¦ page[261] = 0xff8f_ffff_ffff_ffff;⏎    page[262] = 0;
+# The machine keeps the bitmap of the firmware's guest, which leaves most MSRs open.
+rv_tables ¦ vm-bitmap-kept ¦ let bitmap = vm_bitmap();⏎    hw_store_page(hw, PAGE_MSR_BITMAP, &bitmap);⏎ ¦
+# The machine's I/O instructions reach the devices.
+rv_setup ¦ vm-io-open ¦ const VM_PRIMARY_VALUE: u64 = 0x9500_61f2; ¦ const VM_PRIMARY_VALUE: u64 = 0x9400_61f2;
+# The machine starts elsewhere than Linux.
+rv_setup ¦ vm-starts-elsewhere ¦ (GUEST_RIP, 0x100000), ¦ (GUEST_RIP, 0x100200),
+# The tables of the guest before stay in place for the machine.
+rv_setup ¦ vm-tables-not-stored ¦     store_vm_tables(hw, layout, base, size);⏎ ¦
+# The VMCS is not cleared before the machine's tables change.
+rv_setup ¦ vm-no-vmclear ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return false;⏎    }⏎    store_vm_tables ¦ store_vm_tables
+# The processor's CR4 is not looked at again, though the host's state in the VMCS restates it.
+rv_setup ¦ vm-cr4-not-read-again ¦         && hw_read_cr4(hw) == config.host_cr4⏎ ¦
+# The fields of the guest before stay in the VMCS.
+rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config, layout, start) ¦ still_fits(hw, config)
+
+# ---- rv_vm
+
+# A no-op control, so it survives: a doc comment of rv_vm changes, which shows that its trial can
+# pass.
+~rv_vm ¦ x-baseline-vm ¦ /// Waits about `count` ms. ¦ /// Waits for `count` ms or so.
+# The range that the shell gave is not checked on the processor that uses it.
+rv_vm ¦ vm-range-unchecked ¦ if !vm_fits(layout, base, size) || size < 0x800_0000 { ¦ if size < 0x800_0000 {
+# A machine is entered though its VMCS was not made ready.
+rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, start) { ¦ let _ = become_vm(hw, config, layout, base, size, start);⏎    if false {
+# The machine is entered with an XCR0 of the guest before.
+rv_vm ¦ vm-xcr0-kept ¦     regs.xcr0 = 1;⏎ ¦
+# The processor may not take the first value of XCR0.
+rv_vm ¦ vm-xcr0-unchecked ¦ || !xcr0_fits(1, config.xcr0_may) ¦
+# The machine is launched again instead of resumed.
+rv_vm ¦ vm-launched-twice ¦         launched = 1;⏎ ¦
+# An entry that failed for the machine's state counts as an exit.
+rv_vm ¦ vm-failed-entry-goes-on ¦ if bit(reason, 31) { ¦ if false {
+# An exit that was not handled goes on.
+rv_vm ¦ vm-stop-goes-on ¦ if stop != 0 {⏎            return stop;⏎        }⏎ ¦
+# An I/O instruction is not gone past, but ends as handled.
+rv_vm ¦ vm-io-failed-skip ¦     let status = go_past(hw, config);⏎    if status != 0 {⏎        return status;⏎    }⏎    if bit(qualification, 4) { ¦     let _ = go_past(hw, config);⏎    if bit(qualification, 4) {
+# Linux's memory is written past its end.
+rv_vm ¦ vm-poke-past-end ¦ if to < size && i < size - to { ¦ if to <= size {
+# Linux may be longer than the room for it.
+rv_vm ¦ vm-linux-too-long ¦ || linux - setup > initrd_at - 0x300_0000 ¦
+# The file system may be longer than the machine's memory.
+rv_vm ¦ vm-initrd-too-long ¦ || initrd > top ¦
+# Outside the proofs (devices), so it survives: a processor outside the machine gets its
+# interrupts. The contract of `hw_ipi` says nothing of whom it reaches.
+~rv_vm ¦ x-vm-any-target ¦ to == apic || to == 0xffff_ffff ¦ to == to
+# Outside the proofs (devices), so it survives: the serial port says that there is no input.
+~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
+# Outside the proofs, so it survives: the machine is not cleared before Linux goes in, so that it
+# could read what the one before it left. No contract speaks of what a machine's memory holds.
+~rv_vm ¦ x-vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎ ¦
+
+# ---- rv_term
+
+# A no-op control, so it survives: a doc comment of rv_term changes, which shows that its trial
+# can pass.
+~rv_term ¦ x-baseline-term ¦ /// Writes one character at the cursor. ¦ /// Writes a character at the cursor.
+# The cursor is put past the last column.
+rv_term ¦ term-go-past-column ¦ term.x = if x < term.columns { x } ¦ term.x = if x < 10000 { x }
+# Or the last row.
+rv_term ¦ term-go-past-row ¦ term.y = if y < term.rows { y } ¦ term.y = if y <= term.rows { y }
+# The part that scrolls ends past the last row.
+rv_term ¦ term-region-past-end ¦         if bottom > term.rows {⏎            bottom = term.rows;⏎        }⏎ ¦
+# The part that scrolls may start after its end.
+rv_term ¦ term-region-empty ¦ if by < bottom { ¦ if true {
+# A character goes past the last column without a new row.
+rv_term ¦ term-no-wrap ¦ if term.x >= term.columns {⏎        term.x = 0; ¦ if false {⏎        term.x = 0;
+# A control sequence has more arguments than there is room for.
+rv_term ¦ term-too-many-arguments ¦             if term.count < 8 {⏎                term.count += 1;⏎            }⏎ ¦             term.count += 1;⏎
+# A plane's row is not checked.
+rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_text_put ¦ if column < 240 {⏎        hw_text_put
+# Outside the proofs (devices), so it survives: the cursor's new row is never scrolled to.
+~rv_term ¦ x-term-never-scrolls ¦ scroll_up(hw, term, term.top, 1); ¦ let _ = 1;
+
+# ---- rv_shell and ratvisor: running machines
+
+# A machine that is not there is marked as running.
+rv_shell ¦ shell-start-absent ¦ if number >= 8 || vms.state[slot] != STOPPED {⏎        put_text ¦ if number >= 8 {⏎        put_text
+# A console number past the last machine is taken.
+rv_shell ¦ shell-console-past-last ¦ if first < 8 && shell.vms.state[first as usize] != ABSENT { ¦ if first <= 8 && shell.vms.state[first as usize] != ABSENT {
+# Outside the proofs, so it survives: the disk is booted though its processors are taken. Whether
+# the firmware can go on without them is not part of any contract.
+~rv_shell ¦ x-shell-boot-after-start ¦ if any_taken(hw) { ¦ if false {
+# A processor that was taken from the firmware goes back to it, outside VMX.
+ratvisor ¦ main-taken-returns ¦ const TAKEN: u64 = 0x1ff; ¦ const TAKEN: u64 = 0xff;
 MUTANTS
 }
 

@@ -214,6 +214,7 @@ rv_prepare:
     jmp 1b
 2:  push %r15                                  /* the screen, for the host's page tables */
     call map_screen
+    call map_pool
     pop %r15
     xor %eax, %eax
     pop %rbx
@@ -660,7 +661,8 @@ vectors_to_host:
     shr $32, %rdx
     xor %ecx, %ecx
     xsetbv
-1:  mov $-1, %eax
+1:  movq $0, CPU_XSAVE + 512(%r8)               /* XSAVE leaves the bits of what is off now as */
+    mov $-1, %eax                               /* they were, and XRSTOR would fault for them */
     mov $-1, %edx
     xsave64 CPU_XSAVE(%r8)
     movabs $default_mxcsr, %rcx                 /* the host's floating point is the default, */
@@ -907,8 +909,9 @@ hw_vmread:
  * pointer whenever it is not the one that it wrote last (a VMWRITE takes time, and between INIT
  * and SIPI time counts). Before VMLAUNCH it also invalidates the EPT's translations of every
  * context, so that none from before VMX was on is left. */
-    .globl hw_vmenter
+    .globl hw_vmenter, hw_vmenter_vm
 hw_vmenter:
+hw_vmenter_vm:                                  /* the same, for a virtual machine */
     push %rbx
     push %rbp
     push %r12
@@ -933,6 +936,7 @@ hw_vmenter:
     movabs $vmexit_return, %rcx
     vmwrite %rcx, %rax
     jbe entry_refused
+    movq $0, D_HOST_RSP(%r12)                   /* the VMCS may be new: write it below */
 1:  cmp D_HOST_RSP(%r12), %rsp
     je 2f
     mov $0x6c14, %eax                           /* host RSP */
@@ -1051,11 +1055,12 @@ host_fault:
     call rv_stopped
     jmp stop_machine
 
-/* map_screen: maps the first 1024 rows of the screen (rv_screen), or all of them if fewer, in the
+/* map_screen: maps the first 4320 rows of the screen (rv_screen), or all of them if fewer, in the
  * host's tables, which otherwise map only the region and the APIC's page: by 2 MiB pages,
  * uncacheable, in a gigabyte's table that is there already or else in host_pd_screen, which
  * serves one gigabyte only. rv_prepare calls it, once. Afterwards rv_screen says only what is
- * mapped: its rows are at most 1024, and a screen that could not be mapped has none, and no width.
+ * mapped: its rows are at most 4320, and a screen that could not be mapped has none, and no width.
+ * What it maps, it makes black, through the firmware's tables, which are still in use.
  * Changes rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r15. */
 map_screen:
     movabs $rv_screen, %r8
@@ -1064,7 +1069,7 @@ map_screen:
     test %r9, %r9
     jz 14f
     mov 24(%r8), %rax                           /* rows */
-    mov $1024, %ecx
+    mov $4320, %ecx
     cmp %rcx, %rax
     cmova %rcx, %rax
     mov %rax, 24(%r8)
@@ -1098,16 +1103,253 @@ map_screen:
 12: add $0x200000, %rax
     cmp %r15, %rax
     jb 10b
+    mov 24(%r8), %rdx                           /* the rows, made black, but not the bytes */
+13: mov %r9, %rdi                               /* past each row's pixels */
+    mov 16(%r8), %rcx
+    xor %eax, %eax
+    rep stosl
+    add %r10, %r9
+    dec %rdx
+    jnz 13b
     ret
 14: movq $0, 16(%r8)                            /* no screen */
     movq $0, 24(%r8)
     ret
 
+/* map_pool: maps the memory for virtual machines, and the gigabyte before it and the one after it,
+ * one of which holds the files that the stub loaded, in the host's tables, by pages of 1 GiB,
+ * write-back. A processor without such pages gets no pool. rv_prepare calls it, once. Changes
+ * rax, rbx, rcx, rdx, rsi, rdi. */
+map_pool:
+    movabs $pool, %rsi
+    mov $0x80000001, %eax
+    cpuid
+    test $0x4000000, %edx                       /* pages of 1 GiB */
+    jnz 1f
+    movq $4, (%rsi)
+    movq $4, 8(%rsi)
+1:  mov (%rsi), %rcx
+    mov 8(%rsi), %rdx
+    cmp %rdx, %rcx
+    jae 4f                                      /* no pool */
+    dec %rcx
+    movabs $host_pdpt, %rdi
+2:  cmp $512, %rcx
+    jae 4f
+    cmpq $0, (%rdi,%rcx,8)
+    jne 3f                                      /* mapped already */
+    mov %rcx, %rax
+    shl $30, %rax
+    or $0x83, %rax                              /* present, writable, 1 GiB */
+    mov %rax, (%rdi,%rcx,8)
+3:  inc %rcx
+    cmp %rdx, %rcx
+    jbe 2b
+4:  ret
+
+/* hw_fresh(hw): what no VMCS holds of a guest, as after a reset, so that a virtual machine gets
+ * nothing of the guest that was here before. The vector state: with every component on, which the
+ * save area has room for, the next XRSTOR gives each its first value. The debug registers, CR2,
+ * and the MSRs of SYSCALL and SWAPGS. And the local APIC in x2APIC mode, software-disabled, which
+ * masks its local interrupts, with its timer stopped and nothing in service. */
+    .globl hw_fresh, hw_ipi
+hw_fresh:
+    push %rbx
+    mov $0xd, %eax
+    xor %ecx, %ecx
+    cpuid                                       /* the components that there are: edx:eax */
+    pop %rbx
+    xor %ecx, %ecx
+    xsetbv
+    mov %rsp, %r8
+    and $~(RV_CPU_BLOCK - 1), %r8
+    shl $32, %rdx
+    or %rdx, %rax
+    mov %rax, D_XCR0(%r8)
+    movq $0, CPU_XSAVE + 512(%r8)
+    movl $0x1f80, CPU_XSAVE + 24(%r8)           /* MXCSR, which XRSTOR takes from there anyway */
+    xor %eax, %eax
+    mov %rax, %cr2
+    mov %rax, %dr0
+    mov %rax, %dr1
+    mov %rax, %dr2
+    mov %rax, %dr3
+    mov $0xffff0ff0, %eax
+    mov %rax, %dr6
+    xor %eax, %eax
+    xor %edx, %edx
+    mov $0xc0000081, %ecx                       /* STAR, LSTAR, CSTAR and SFMASK */
+1:  wrmsr
+    inc %ecx
+    cmp $0xc0000085, %ecx
+    jne 1b
+    mov $0xc0000102, %ecx                       /* KERNEL_GS_BASE */
+    wrmsr
+    mov $0x1b, %ecx
+    rdmsr
+    mov %eax, %r8d
+    and $0xc00, %r8d
+    cmp $0xc00, %r8d
+    je 1f
+    or $0x800, %eax                             /* on, and then x2APIC */
+    wrmsr
+    or $0x400, %eax
+    wrmsr
+1:  xor %edx, %edx
+    mov $0x80f, %ecx                            /* the spurious vector register: off */
+    mov $0xff, %eax
+    wrmsr
+    mov $0x838, %ecx                            /* the timer's count */
+    xor %eax, %eax
+    wrmsr
+    mov $0x808, %ecx                            /* the task priority */
+    wrmsr
+    mov $256, %r8d
+    mov $0x80b, %ecx                            /* ends of interrupts */
+2:  wrmsr
+    dec %r8d
+    jnz 2b
+    ret
+
+/* hw_ipi(hw, to, command): in whichever mode the local APIC is. The firmware's guest may be
+ * between its own writes to the two halves of the command register: the upper one is put back. */
+hw_ipi:
+    mov %rdx, %r8
+    or $0x4000, %r8d                            /* assert */
+    mov $0x1b, %ecx
+    rdmsr
+    test $0x800, %eax
+    jz 3f
+    test $0x400, %eax
+    jz 1f
+    mfence                                      /* what was written before it goes before it */
+    mov $0x830, %ecx
+    mov %r8d, %eax
+    mov %esi, %edx
+    wrmsr
+    ret
+1:  shl $32, %rdx
+    or %rdx, %rax
+    movabs $0x000ffffffffff000, %rdx
+    and %rdx, %rax
+    mov %rax, %rcx
+    shr $30, %rcx
+    cmp $512, %rcx
+    jae 3f
+    mov 0x310(%rax), %r9d
+    shl $24, %esi
+    mov %esi, 0x310(%rax)
+    mov %r8d, 0x300(%rax)
+    mov $1000000, %ecx
+2:  testl $0x1000, 0x300(%rax)                  /* until it is sent */
+    jz 4f
+    pause
+    dec %ecx
+    jnz 2b
+4:  mov %r9d, 0x310(%rax)
+3:  ret
+
+/* What the processors share for the virtual machines: hw_word_put(hw, index, value),
+ * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
+ * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
+    .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
+hw_word_put:
+    movabs $shared_words, %rax
+    xchg %rdx, (%rax,%rsi,8)
+    ret
+hw_word_get:
+    movabs $shared_words, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+hw_ring_put:
+    movabs $ring_counts, %rax
+    mov (%rax,%rsi,8), %rcx
+    mov %ecx, %r8d
+    and $32767, %r8d
+    mov %rsi, %r9
+    shl $15, %r9
+    add %r8, %r9
+    movabs $ring_bytes, %r8
+    mov %dl, (%r8,%r9)
+    inc %rcx
+    mov %rcx, (%rax,%rsi,8)
+    ret
+hw_ring_count:
+    movabs $ring_counts, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+hw_ring_get:
+    and $32767, %edx
+    shl $15, %rsi
+    add %rdx, %rsi
+    movabs $ring_bytes, %rax
+    movzbl (%rax,%rsi), %eax
+    ret
+
+/* hw_file_size(hw, file), hw_file_byte(hw, file, at), hw_tsc_khz(hw): what the stub left in
+ * rv_files. */
+    .globl hw_file_size, hw_file_byte, hw_tsc_khz
+hw_file_size:
+    shl $4, %rsi
+    movabs $rv_files, %rax
+    mov 8(%rax,%rsi), %rax
+    ret
+hw_file_byte:
+    shl $4, %rsi
+    movabs $rv_files, %rcx
+    add %rsi, %rcx
+    xor %eax, %eax
+    cmp 8(%rcx), %rdx
+    jae 1f
+    mov (%rcx), %rcx
+    movzbl (%rcx,%rdx), %eax
+1:  ret
+hw_tsc_khz:
+    movabs $rv_files, %rax
+    mov 32(%rax), %rax
+    ret
+
+/* hw_vm_byte(hw, layout, base, size, at, value), hw_vm_zero(hw, layout, base, size),
+ * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. */
+    .globl hw_vm_byte, hw_vm_zero, hw_vm_file
+hw_vm_byte:
+    mov %r9b, (%rdx,%r8)
+    ret
+hw_vm_zero:
+    mov %rdx, %rdi
+    xor %eax, %eax
+    rep stosb
+    ret
+hw_vm_file:
+    lea (%rdx,%r8), %rdi                        /* where to */
+    shl $4, %r9
+    movabs $rv_files, %rax
+    add %r9, %rax
+    mov 8(%rsp), %rsi                           /* from */
+    mov 16(%rsp), %rdx                          /* len */
+    mov 8(%rax), %rcx                           /* what the file has from there, up to len */
+    sub %rsi, %rcx
+    jae 1f
+    xor %ecx, %ecx
+1:  cmp %rdx, %rcx
+    cmova %rdx, %rcx
+    sub %rcx, %rdx
+    add (%rax), %rsi
+    rep movsb
+    mov %rdx, %rcx
+    xor %eax, %eax
+    rep stosb
+    ret
+
 /* hw_screen_width(hw), hw_screen_height(hw) -> pixels: rv_screen's, as map_screen left them.
- * hw_put_pixel(hw, x, y, colour): one pixel of it, which rv_screen's width and height bound.
- * hw_screen_line(hw) -> the number of lines that the screen has shown, on any processor.
+ * hw_put_dots(hw, x, y, bits, ink, paper): eight pixels of it, in one store, which rv_screen's
+ * width and height bound.
+ * hw_text_put(hw, line, column, byte), hw_text_get(hw, line, column) -> byte: text for the screen.
+ * hw_count_up(hw, which), hw_counted(hw, which) -> a counter's value, before one is added or not.
+ * hw_cpus(hw) -> the number of processors.
  * hw_index(hw) -> the calling processor's number (D_INDEX). */
-    .globl hw_screen_width, hw_screen_height, hw_put_pixel, hw_screen_line, hw_index
+    .globl hw_screen_width, hw_screen_height, hw_put_dots, hw_index
+    .globl hw_text_put, hw_text_get, hw_count_up, hw_counted, hw_cpus
 hw_index:                                       /* the stack is in the processor's block */
     mov %rsp, %rax
     and $~(RV_CPU_BLOCK - 1), %rax
@@ -1121,17 +1363,49 @@ hw_screen_height:
     movabs $rv_screen, %rax
     mov 24(%rax), %rax
     ret
-hw_put_pixel:
-    movabs $rv_screen, %r8
-    mov 8(%r8), %rax                            /* bytes a row */
+hw_put_dots:
+    movabs $rv_screen, %rdi
+    mov 8(%rdi), %rax                           /* bytes a row */
     imul %rdx, %rax
-    add (%r8), %rax
-    mov %ecx, (%rax,%rsi,4)
+    add (%rdi), %rax
+    vmovd %ecx, %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    movabs $dot_bits, %rdi
+    vmovdqa (%rdi), %ymm1
+    vpand %ymm1, %ymm0, %ymm0
+    vpcmpeqd %ymm1, %ymm0, %ymm0                /* all ones in the pixels of the 1 bits */
+    vmovd %r8d, %xmm1
+    vpbroadcastd %xmm1, %ymm1
+    vmovd %r9d, %xmm2
+    vpbroadcastd %xmm2, %ymm2
+    vpblendvb %ymm0, %ymm1, %ymm2, %ymm2
+    vmovdqu %ymm2, (%rax,%rsi,4)
+    vzeroupper
     ret
-hw_screen_line:
-    movabs $screen_lines, %rdx
+hw_text_put:
+    imul $240, %rsi, %rsi
+    movabs $screen_text, %rax
+    add %rsi, %rax
+    mov %cl, (%rax,%rdx)
+    ret
+hw_text_get:
+    imul $240, %rsi, %rsi
+    movabs $screen_text, %rax
+    add %rsi, %rax
+    movzbl (%rax,%rdx), %eax
+    ret
+hw_count_up:
+    movabs $screen_counts, %rdx
     mov $1, %eax
-    lock xadd %rax, (%rdx)
+    lock xadd %rax, (%rdx,%rsi,8)
+    ret
+hw_counted:
+    movabs $screen_counts, %rdx
+    mov (%rdx,%rsi,8), %rax
+    ret
+hw_cpus:
+    movabs $cpu_count, %rax
+    mov (%rax), %rax
     ret
 
 /* put_text(text in rsi), put_hex(value in rdi), put_char(al): to the first serial port. */
@@ -1268,12 +1542,30 @@ stopping:
     .globl rv_screen
 rv_screen:
     .quad 0, 0, 0, 0
-screen_lines:
-    .quad 0
+/* The files for virtual machines, which the stub writes in the copy as well: the address and the
+ * size of Linux, then of its initial file system; then the frequency of the time-stamp counter in
+ * kHz. */
+    .globl rv_files
+rv_files:
+    .quad 0, 0, 0, 0, 0
+screen_counts:
+    .quad 0, 0
+    .balign 32
+dot_bits:                                       /* the bit of each of eight pixels */
+    .long 1, 2, 4, 8, 16, 32, 64, 128
 
     .bss
     .balign 4096
 host_idt:
     .fill 4096, 1, 0
+screen_text:                                    /* 768 lines of 240 bytes */
+    .fill 768 * 240, 1, 0
+    .balign 8
+shared_words:
+    .fill 4096, 8, 0
+ring_counts:
+    .fill 16, 8, 0
+ring_bytes:
+    .fill 16 * 32768, 1, 0
 
     .section .note.GNU-stack, "", @progbits

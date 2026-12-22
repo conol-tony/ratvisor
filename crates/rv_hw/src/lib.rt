@@ -289,22 +289,136 @@ unsafe extern "C" {
         ensures { result ≡ hw.now.screen_height }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// Sets the pixel in column `x` and row `y` of the screen to `colour` (0xRRGGBB). The screen
-    /// is a device: what it shows is not part of the machine's state here.
-    pub safe fn hw_put_pixel(hw: &mut Hw, x: u64, y: u64, colour: u32)
-        requires { (x < hw.old.screen_width) × (y < hw.old.screen_height) }
+    /// Sets the eight pixels from column `x` of row `y` of the screen: for each bit of `bits`,
+    /// from bit 0 on the left, to `ink` if it is 1 and to `paper` if it is 0 (0xRRGGBB). The
+    /// screen is a device: what it shows is not part of the machine's state here.
+    pub safe fn hw_put_dots(hw: &mut Hw, x: u64, y: u64, bits: u64, ink: u32, paper: u32)
+        requires { (x + 8 ≤ hw.old.screen_width) × (y < hw.old.screen_height) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Text that the processors share, 768 lines of 240 bytes, for the screen (`rv_screen`,
+    /// `rv_term`): puts a byte there, and gives one. Nothing is promised of what is there.
+    pub safe fn hw_text_put(hw: &mut Hw, line: u64, column: u64, byte: u8)
+        requires { (line < 768) × (column < 240) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_text_get(hw: &Hw, line: u64, column: u64) -> u8
+        requires { (line < 768) × (column < 240) }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// The calling processor's number, as the stub gave it: 0 to the number of processors - 1.
     pub safe fn hw_index(hw: &Hw) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// A number that counts the lines shown on the screen: each call gives the next, on any
-    /// processor. Nothing is promised of it.
-    pub safe fn hw_screen_line(hw: &mut Hw) -> u64
-        ensures { hw.new ≡ hw.old }
+    /// How many processors there are, as the stub counted them.
+    pub safe fn hw_cpus(hw: &Hw) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Two counters that the processors share, of the lines shown on the screen and of the exits
+    /// shown there: the first adds one, and both give what the count was before. Nothing is
+    /// promised of it.
+    pub safe fn hw_count_up(hw: &mut Hw, which: u64) -> u64
+        requires { which < 2 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_counted(hw: &Hw, which: u64) -> u64
+        requires { which < 2 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Enters a virtual machine as `hw_vmenter` enters the firmware's guest: the same routine, for
+    /// the machine whose memory is the `size` bytes from `base`.
+    pub safe fn hw_vmenter_vm(
+        hw: &mut Hw,
+        regs: &mut GuestRegs,
+        launched: u64,
+        config: &Config,
+        layout: &Layout,
+        base: u64,
+        size: u64,
+        start: u64,
+    ) -> u64
+        requires { specs.VmEnterable hw.old regs.old launched config.now layout.now base size start }
+        ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+        ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
+    /// that has never run: the vector state, the debug registers and the MSRs of SYSCALL. And puts
+    /// its local APIC in x2APIC mode, with its timer off and no interrupt in service.
+    pub safe fn hw_fresh(hw: &mut Hw)
+        requires { specs.test_bit (hw.old.cpuid 1 0 2) 21 ≡ true }
+        ensures { specs.Refreshed hw.old hw.new }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Sends an interrupt to the processor with the APIC ID `to`: `command` has the vector in
+    /// bits 0 to 7 and the delivery mode in bits 8 to 10. What it does to that processor is not
+    /// part of this one's state.
+    pub safe fn hw_ipi(hw: &mut Hw, to: u64, command: u64)
+        requires { command < 0x800 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// 4096 words that the processors share. Nothing is promised of what is there.
+    pub safe fn hw_word_put(hw: &mut Hw, index: u64, value: u64)
+        requires { index < 4096 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
+        requires { index < 4096 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// 16 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
+    /// how many have been added, and gives the one that was added after `at` others.
+    pub safe fn hw_ring_put(hw: &mut Hw, ring: u64, byte: u8)
+        requires { ring < 16 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_ring_count(hw: &Hw, ring: u64) -> u64
+        requires { ring < 16 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_ring_get(hw: &Hw, ring: u64, at: u64) -> u8
+        requires { ring < 16 }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// The files that the stub loaded for virtual machines: 0 is Linux, 1 its initial file
+    /// system. The size, 0 if it is not there, and a byte, 0 past the end.
+    pub safe fn hw_file_size(hw: &Hw, file: u64) -> u64
+        requires { file < 2 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_file_byte(hw: &Hw, file: u64, at: u64) -> u8
+        requires { file < 2 }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// The time-stamp counter's frequency in kHz, as the stub measured it.
+    pub safe fn hw_tsc_khz(hw: &Hw) -> u64
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Writes a virtual machine's memory, which is the `size` bytes from `base`, and nothing
+    /// else: a byte at `at`; `len` bytes of a file from `from` at `at` (zeros past its end); and
+    /// zeros in all of it. No contract speaks of what a machine's memory holds.
+    pub safe fn hw_vm_byte(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u8)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at < size) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_file(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, file: u64, from: u64, len: u64)
+        requires {
+            specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (file < 2)
+        }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_zero(hw: &mut Hw, layout: &Layout, base: u64, size: u64)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Enters the guest, with VMLAUNCH if `launched` is 0 and with VMRESUME if it is 1, and
     /// comes back at the guest's next exit with 0. The guest's registers are loaded from `regs`

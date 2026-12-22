@@ -87,6 +87,7 @@ efi_entry:
     sub $0x68, %rsp                             /* shadow space, three arguments, six locals */
     mov %rdx, %rbx
     mov %rdx, system_table(%rip)
+    mov %rcx, image_handle(%rip)
     xor %r15d, %r15d
 
     lea text_hello(%rip), %rcx
@@ -233,8 +234,34 @@ efi_entry:
     jmp 4f
 3:  mov $4, %esi                                /* none that will do */
     mov $4, %edi
-4:
+    jmp 5f
+
+    /* Of the gigabyte that this leaves out, before the pool or after it, the larger part is for
+     * the files that virtual machines start from: Linux and its initial file system. */
+4:  mov 0x58(%rsp), %rax                        /* before the pool */
+    mov %rsi, %rcx
+    shl $30, %rcx
+    sub %rax, %rcx
+    cmp $0x20000000, %rcx
+    jae 6f
+    mov $0x40000000, %edx                       /* after it */
+    sub %rcx, %rdx
+    mov %rdx, %rcx
+    mov %rdi, %rax
+    shl $30, %rax
+6:  mov %rax, files_at(%rip)
+    mov %rcx, files_room(%rip)
+    call load_files
+5:  call measure_tsc
 #endif
+
+    /* The last line before the hypervisor takes the screen, and no cursor there from now on:
+     * ConOut->EnableCursor(ConOut, FALSE). Neither changes rsi or rdi. */
+    lea text_entering(%rip), %rcx
+    call print
+    mov 0x40(%rbx), %rcx
+    xor %edx, %edx
+    call *0x40(%rcx)
 
     /* rv_prepare(count, bsp, size, pool, pool_end), in the C convention, like rv_entry below. */
     mov %rsi, %rcx
@@ -279,8 +306,6 @@ efi_entry:
      * those of the Microsoft convention's that rv_entry keeps: rbx, rbp, rsi, rdi and r12 to r15,
      * and the vector registers. */
 enter:
-    lea text_entering(%rip), %rcx
-    call print
     mov %r14, %rdi
 #ifdef RV_SHELL
     mov $1, %esi
@@ -291,6 +316,24 @@ enter:
     call *%rax
     mov %rax, 0x40(%rsp)
 
+    /* What the firmware prints from here on goes to the bottom of the screen, below what the
+     * hypervisor shows: ConOut->QueryMode(ConOut, ConOut->Mode->Mode, &columns, &rows), then
+     * ConOut->SetCursorPosition(ConOut, 0, rows - 2). */
+    mov 0x40(%rbx), %rcx
+    mov 0x48(%rcx), %rax
+    movslq 0x04(%rax), %rdx
+    lea 0x50(%rsp), %r8
+    lea 0x58(%rsp), %r9
+    call *0x18(%rcx)
+    test %rax, %rax
+    jnz 1f
+    mov 0x58(%rsp), %r8
+    sub $2, %r8
+    jb 1f
+    mov 0x40(%rbx), %rcx
+    xor %edx, %edx
+    call *0x38(%rcx)
+1:
     /* Wait for the APs to come back from it, as guests or not: BootServices->CheckEvent(event),
      * then BootServices->Stall(10000). For as long as they take, saying so every ten seconds:
      * each AP comes back into ap_procedure, in this image, which the firmware frees once the
@@ -319,43 +362,69 @@ report:
     mov 0x40(%rsp), %rax
     test %rax, %rax
     jnz not_started
+#ifndef RV_SHELL
     lea text_guest(%rip), %rcx
     call print
-#ifdef RV_SHELL
+#else
     /* The shell, in ratvisor-shell.efi. This code is the guest now: the firmware reads the keys,
      * from its USB keyboard or serial port, and each goes to ratvisor by VMCALL (`handle` in the
-     * ratvisor crate): the character in rcx, and none in the first call. The answer in rax is 0
-     * for the next key, 1 to boot the next disk, and 2 to reset.
+     * ratvisor crate), in rcx: the character in bits 0 to 15, the scan code in bits 16 to 31, and
+     * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms. The answer in rax is
+     * 0 to go on, 1 to boot the next disk, 2 to reset, and 4 to go on without a pause.
      *
      * First BootServices->SetWatchdogTimer(0, 0, 0, NULL): the firmware would reset the machine
-     * after five minutes in this application. */
+     * after five minutes in this application. Then BootServices->HandleProtocol(ConsoleInHandle,
+     * &EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID, &ex), which tells the shift keys' state. */
     mov 0x60(%rbx), %rax
     xor %ecx, %ecx
     xor %edx, %edx
     xor %r8d, %r8d
     xor %r9d, %r9d
     call *0x100(%rax)
+    movq $0, 0x38(%rsp)
+    mov 0x60(%rbx), %rax
+    mov 0x28(%rbx), %rcx
+    lea input_ex_guid(%rip), %rdx
+    lea 0x38(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jz 4f
+    movq $0, 0x38(%rsp)
 
-4:  xor %esi, %esi                              /* the first call, with no key */
+4:  xor %esi, %esi                              /* no key */
 5:  mov %rsi, %rcx
     vmcall
     cmp $1, %eax
     je 8f
     cmp $2, %eax
     je 9f
-6:  mov 0x30(%rbx), %rcx                        /* ConIn->ReadKeyStroke(ConIn, &key) */
+    mov %eax, %edi
+6:  movq $0, 0x50(%rsp)
+    movq $0, 0x58(%rsp)
     lea 0x50(%rsp), %rdx
+    mov 0x38(%rsp), %rcx
+    test %rcx, %rcx
+    jz 1f
+    call *0x08(%rcx)                            /* ex->ReadKeyStrokeEx(ex, &key) */
+    jmp 2f
+1:  mov 0x30(%rbx), %rcx                        /* ConIn->ReadKeyStroke(ConIn, &key) */
     call *0x08(%rcx)
-    test %rax, %rax
-    jz 7f
-    mov 0x60(%rbx), %rax                        /* none: BootServices->Stall(5000) */
+2:  test %rax, %rax
+    jnz 7f
+    mov 0x50(%rsp), %ecx                        /* the scan code, then the character */
+    test %ecx, %ecx
+    jz 6b
+    rol $16, %ecx
+    mov 0x54(%rsp), %esi
+    shl $32, %rsi
+    or %rcx, %rsi
+    jmp 5b
+7:  cmp $4, %edi                                /* none: BootServices->Stall(5000) */
+    je 4b
+    mov 0x60(%rbx), %rax
     mov $5000, %ecx
     call *0xf8(%rax)
-    jmp 6b
-7:  movzwl 0x52(%rsp), %esi                     /* key.UnicodeChar, 0 for a key without one */
-    test %esi, %esi
-    jz 6b
-    jmp 5b
+    jmp 4b
 8:  jmp done                                    /* boot */
 9:  mov 0x58(%rbx), %rax                        /* RuntimeServices->ResetSystem(cold, 0, 0, NULL) */
     xor %ecx, %ecx
@@ -450,6 +519,176 @@ ap_procedure:
     pop %rbx
     ret
 
+#ifdef RV_SHELL
+/* load_files: reads Linux and its initial file system, EFI/ratvisor/vmlinuz and
+ * EFI/ratvisor/initrd, to files_at, and leaves where they are and how long in rv_files: from the
+ * disk that this program came from, or, since a boot loader may name another as that (GRUB names
+ * its root), from the first of the firmware's file systems that has them. A file that is not
+ * there has no size. rbx is the system table. */
+load_files:
+    push %rsi
+    push %rdi
+    push %r14
+    sub $0x40, %rsp
+    lea text_files(%rip), %rcx
+    call print
+    movq $0, 0x28(%rsp)
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(image, &loaded image, &) */
+    mov image_handle(%rip), %rcx
+    lea loaded_image_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 1f
+    mov 0x28(%rsp), %rcx                        /* its device */
+    mov 0x18(%rcx), %rcx
+    call load_from
+    test %eax, %eax
+    jnz 3f
+    /* LocateHandleBuffer(ByProtocol, &file system, NULL, &count, &handles) */
+1:  movq $0, 0x30(%rsp)
+    movq $0, 0x38(%rsp)
+    mov 0x60(%rbx), %rax
+    mov $2, %ecx
+    lea file_system_guid(%rip), %rdx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 3f
+    xor %r14d, %r14d
+2:  cmp 0x30(%rsp), %r14
+    jae 3f
+    mov 0x38(%rsp), %rax
+    mov (%rax,%r14,8), %rcx
+    inc %r14
+    call load_from
+    test %eax, %eax
+    jz 2b
+3:  add $0x40, %rsp
+    pop %r14
+    pop %rdi
+    pop %rsi
+    ret
+
+/* load_from(device in rcx): the same from one disk. eax is 1 if Linux is there. */
+load_from:
+    push %rsi
+    push %rdi
+    sub $0x38, %rsp
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(device, &file system, &) */
+    lea file_system_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 4f
+    mov 0x28(%rsp), %rcx                        /* OpenVolume(it, &root) */
+    lea volume(%rip), %rdx
+    call *0x08(%rcx)
+    test %rax, %rax
+    jnz 4f
+    lea name_kernel(%rip), %rdx
+    xor %esi, %esi
+1:  mov volume(%rip), %rcx                      /* root->Open(root, &file, name, read, 0) */
+    mov %rdx, %r8
+    lea 0x28(%rsp), %rdx
+    mov $1, %r9d
+    movq $0, 0x20(%rsp)
+    call *0x08(%rcx)
+    test %rax, %rax
+    jnz 3f
+    mov files_room(%rip), %rax                  /* file->Read(file, &size, where) */
+    mov %rax, 0x30(%rsp)
+    mov 0x28(%rsp), %rcx
+    lea 0x30(%rsp), %rdx
+    mov files_at(%rip), %r8
+    call *0x20(%rcx)
+    mov %rax, %rdi
+    mov 0x28(%rsp), %rcx                        /* file->Close(file) */
+    call *0x10(%rcx)
+    test %rdi, %rdi
+    jnz 3f
+    movabs $IMAGE_RV_FILES, %rdx
+    mov files_at(%rip), %rax
+    mov 0x30(%rsp), %rcx
+    mov %rax, (%rdx,%rsi)
+    mov %rcx, 8(%rdx,%rsi)
+    add $0xfff, %rcx                            /* the next one from the next page on */
+    and $~0xfff, %rcx
+    add %rcx, files_at(%rip)
+    sub %rcx, files_room(%rip)
+    ja 3f
+    movq $0, files_room(%rip)
+3:  add $16, %rsi
+    lea name_initrd(%rip), %rdx
+    cmp $16, %rsi
+    jne 4f
+    movabs $IMAGE_RV_FILES, %rax                /* without Linux, no initial file system */
+    cmpq $0, 8(%rax)
+    jne 1b
+4:  movabs $IMAGE_RV_FILES, %rdx
+    xor %eax, %eax
+    cmpq $0, 8(%rdx)
+    setne %al
+    add $0x38, %rsp
+    pop %rdi
+    pop %rsi
+    ret
+
+/* measure_tsc: how far the time-stamp counter counts in 50 ms of BootServices->Stall, in kHz. */
+measure_tsc:
+    push %rsi
+    sub $0x20, %rsp
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    mov %rax, %rsi
+    mov 0x60(%rbx), %rax
+    mov $50000, %ecx
+    call *0xf8(%rax)
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    sub %rsi, %rax
+    xor %edx, %edx
+    mov $50, %ecx
+    div %rcx
+    movabs $IMAGE_RV_FILES, %rcx
+    mov %rax, 32(%rcx)
+    add $0x20, %rsp
+    pop %rsi
+    ret
+
+    .balign 8
+files_at:
+    .quad 0
+files_room:
+    .quad 0
+volume:
+    .quad 0
+loaded_image_guid:                              /* 5b1b31a1-9562-11d2-8e3f-00a0c969723b */
+    .long 0x5b1b31a1
+    .word 0x9562, 0x11d2
+    .byte 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+file_system_guid:                               /* 964e5b22-6459-11d2-8e39-00a0c969723b */
+    .long 0x964e5b22
+    .word 0x6459, 0x11d2
+    .byte 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+input_ex_guid:                                  /* dd9e7534-7762-4698-8c14-f58517a625aa */
+    .long 0xdd9e7534
+    .word 0x7762, 0x4698
+    .byte 0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa
+text_files:
+    .asciz "ratvisor: loading linux for virtual machines\r\n"
+    .balign 2
+name_kernel:
+    .string16 "\\EFI\\ratvisor\\vmlinuz"
+name_initrd:
+    .string16 "\\EFI\\ratvisor\\initrd"
+#endif
+
 /* print(text in rcx): to the first serial port, and then to the firmware's console (ConOut), so
  * that a machine with no serial port shows it on its screen. At most 255 characters reach the
  * console. Changes rax, rcx, rdx, r8, r9, r10, r11. */
@@ -519,6 +758,8 @@ print_hex:
 
     .balign 8
 system_table:                                   /* the firmware's system table, for print */
+    .quad 0
+image_handle:                                   /* this program's own handle */
     .quad 0
 text_hello:
     .asciz "\r\nratvisor: loading the hypervisor\r\n"

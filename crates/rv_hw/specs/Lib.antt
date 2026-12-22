@@ -7,6 +7,9 @@ from RattleOwnership.Model use Model, model_at, number_of, unlisted
 from Rv.Data use Config as ConfigRecord, Launch as LaunchRecord, Layout as LayoutRecord
 from Rv.Exits use Resumable, xcr0_ok
 from Rv.Launch use Launchable
+from Rv.Machine use msr_apic_base
+pub from Rv.Vm use VmFits
+from Rv.Vm use Vm, VmLaunchable, VmResumable
 pub from Rv.Launch use Admits
 pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable, VmxonReady, Within, Writable,
     alone, cpuid_of, field_bits, idle, msr_cr0_fixed0, msr_feature_control, msr_read, none_start, off,
@@ -14,7 +17,8 @@ pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable
     with_mode, with_msr, with_page
 pub from native.Bits use test_bit
 from native.List use get_or
-from std.Bool use true
+from std.Bool use not, true
+from native.Bool use eqb
 from std.Option use none
 from std.Path use ◌≡◌
 
@@ -127,3 +131,23 @@ Enterable m regs launched c l f =
       × (xcr0_ok regs.xcr0 c.xcr0_may ≡ true)
       × (launched ≡ 0 → (together ≤ m.agreed) × Launchable m (config_of c) (layout_of l) (launch_of f))
       × (launched ≡ 1 → Resumable m (config_of c) (layout_of l) (launch_of f))
+
+-- A virtual machine's memory, from its base and its size, with how its processor starts.
+abbrev pub vm_of : ℕ → ℕ → ℕ → Vm
+vm_of b s a = record { base = b; size = s; start = a }
+
+-- The state in which a virtual machine may be entered, for the first time or again.
+abbrev pub VmEnterable : Machine → GuestRegs → ℕ → Config → Layout → ℕ → ℕ → ℕ → Type 0
+VmEnterable m regs launched c l base size start =
+    (launched < 2)
+      × (xcr0_ok regs.xcr0 c.xcr0_may ≡ true)
+      × (launched ≡ 0 → VmLaunchable m (config_of c) (layout_of l) (vm_of base size start))
+      × (launched ≡ 1 → VmResumable m (config_of c) (layout_of l) (vm_of base size start))
+
+-- Nothing but some MSRs differ: IA32_APIC_BASE, though not its flag of the bootstrap processor, and
+-- those of SYSCALL and SWAPGS, from 0xc0000081 to 0xc0000084 and 0xc0000102.
+abbrev pub Refreshed : Machine → Machine → Type 0
+Refreshed old new =
+    (new ≡ record old { msr = new.msr })
+      × ((index : ℕ) → not (eqb index msr_apic_base) ≡ true → index < 0xc0000081 → new.msr index ≡ old.msr index)
+      × (test_bit (new.msr msr_apic_base) 8 ≡ test_bit (old.msr msr_apic_base) 8)

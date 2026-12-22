@@ -306,3 +306,104 @@ pub fn store_tables(hw: &mut Hw, layout: &Layout, config: &Config)
     let megabytes = ept_megabytes(layout, config, 3);
     hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes);
 }
+
+// ------------------------------------------------------------------------------------------------
+// A virtual machine's tables, in place of the firmware's guest's (`Rv.Vm`).
+// ------------------------------------------------------------------------------------------------
+
+/// Whether a machine's memory is whole pages of 2 MiB, at most 3 GiB, in the pool.
+pub fn vm_fits(layout: &Layout, base: u64, size: u64) -> bool
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { result ≡ true → specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) }
+{
+    base % 0x20_0000 == 0
+        && size % 0x20_0000 == 0
+        && size >= 0x20_0000
+        && size <= 0xc000_0000
+        && base <= 0x80_0000_0000
+        && layout.pool << 30 <= base
+        && base + size <= layout.pool_end << 30
+}
+
+/// The bitmap of MSRs for a virtual machine: every write comes to the host but those that
+/// `specs.vm_bitmap_entry` names.
+fn vm_bitmap() -> [u64; 512]
+    ensures { (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.vm_bitmap_entry i }
+{
+    let mut page = [0u64; 512];
+    let mut i: usize = 256;
+    while i < 512 {
+        page[i] = 0xffff_ffff_ffff_ffff;
+        i += 1;
+    }
+    page[257] = 0xffff_ffff_ffff_fcff; // the controls of speculation, 0x48 and 0x49
+    page[261] = 0xff8f_ffff_ffff_ffff; // SYSENTER's, 0x174 to 0x176
+    page[265] = 0xff7f_ffff_ffff_ffff; // IA32_PAT, 0x277
+    page[283] = 0xffff_fffe_ffff_ffff; // IA32_TSC_DEADLINE, 0x6e0
+    page[288] = 0x3e7b_feff_ffff_76ff; // the local APIC's that reach no other processor
+    page[386] = 0xffff_ffff_ffff_ffe0; // EFER and SYSCALL's
+    page[388] = 0xffff_ffff_ffff_fff0; // the bases of FS and GS, and TSC_AUX
+    page
+}
+
+/// A virtual machine's table of gigabytes: the four tables of megabytes, and nothing more.
+fn vm_gigabytes(layout: &Layout) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures {
+        (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.vm_gigabyte_entry (specs.layout_of layout.now) i
+    }
+{
+    let mut table = [0u64; 512];
+    table[0] = page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE;
+    table[1] = page_address(layout, PAGE_EPT_MEGABYTES + 1) + EPT_TABLE;
+    table[2] = page_address(layout, PAGE_EPT_MEGABYTES + 2) + EPT_TABLE;
+    table[3] = page_address(layout, PAGE_EPT_MEGABYTES + 3) + EPT_TABLE;
+    table
+}
+
+/// Its table of gigabyte `g`: the machine's memory, and no entry past its end.
+fn vm_megabytes(base: u64, size: u64, g: u64) -> [u64; 512]
+    requires { (g < 4) × (base ≤ 2 ^ 39) × (size ≤ 3 * 2 ^ 30) }
+    ensures {
+        (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.vm_megabyte_entry (specs.vm_of base size 0) g i
+    }
+{
+    let mut table = [0u64; 512];
+    let mut i: u64 = 0;
+    while i < 512 {
+        let at = g * 0x4000_0000 + i * 0x20_0000;
+        if at < size {
+            table[i as usize] = base + at + 0xb7;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// Puts a virtual machine's bitmap and EPT in place, while no guest runs on this processor.
+pub fn store_vm_tables(hw: &mut Hw, layout: &Layout, base: u64, size: u64)
+    requires {
+        (hw.old.mode < specs.running)
+          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0)
+    }
+    ensures {
+        specs.VmTables hw.new (specs.layout_of layout.now) (specs.vm_of base size 0)
+          × specs.PagesOnly hw.old hw.new
+    }
+{
+    let bitmap = vm_bitmap();
+    hw_store_page(hw, PAGE_MSR_BITMAP, &bitmap);
+    let root = ept_root(layout);
+    hw_store_page(hw, PAGE_EPT_ROOT, &root);
+    let gigabytes = vm_gigabytes(layout);
+    hw_store_page(hw, PAGE_EPT_GIGABYTES, &gigabytes);
+    let megabytes = vm_megabytes(base, size, 0);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES, &megabytes);
+    let megabytes = vm_megabytes(base, size, 1);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 1, &megabytes);
+    let megabytes = vm_megabytes(base, size, 2);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 2, &megabytes);
+    let megabytes = vm_megabytes(base, size, 3);
+    hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes);
+}

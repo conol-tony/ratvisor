@@ -1,0 +1,89 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.rv_vm.crate.given use
+    any_taken-given, call-given, interrupt-given, load_linux-given, peek-given, poke-given, poke_text-given,
+    run_vm-given, send-given, serve-given, start-given, stop-given
+from Rattle.rv_vm.specs use VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from std.Bool use true
+from std.Path use ◌≡◌
+
+-- The devices, the loader and the words that the processors share are no part of the machine's
+-- state, so nothing here changes it.
+abbrev pub send {𝓁} : send-given {𝓁, _}
+send = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ now.count) × (now.count ≤ 64);
+}
+
+abbrev pub interrupt {𝓁} : interrupt-given {𝓁, _}
+interrupt = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ now.count) × (now.count ≤ 64);
+}
+
+abbrev pub poke {𝓁} : poke-given {𝓁, _}
+poke = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ now.args.count);
+}
+
+abbrev pub peek {𝓁} : peek-given {𝓁, _}
+peek = record {
+  loop-i = λ now. (now.i ≤ now.args.count) × (now.value < 2 ^ 32);
+}
+
+abbrev pub poke_text {𝓁} : poke_text-given {𝓁, _}
+poke_text = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 2000);
+}
+
+abbrev pub load_linux {𝓁} : load_linux-given {𝓁, _}
+load_linux = record {
+  loop-k = λ now. (now.hw.old ≡ now.args.hw.old) × (now.k ≤ now.count) × (now.count ≤ 64);
+}
+
+abbrev pub any_taken {𝓁} : any_taken-given {𝓁, _}
+any_taken = record { loop-cpu = λ now. now.cpu ≤ 512; }
+
+abbrev pub call {𝓁} : call-given {𝓁, _}
+call = record { loop-tries = λ now. (now.hw.old ≡ now.args.hw.old) × (now.tries ≤ 40); }
+
+abbrev pub start {𝓁} : start-given {𝓁, _}
+start = record {
+  loop-cpu = λ now. (now.hw.old ≡ now.args.hw.old) × (now.found ≤ now.args.count) × (now.cpu ≤ now.cpus)
+    × (now.cpus ≤ 512) × (now.vm < 8) × (now.args.count ≤ 64);
+  loop-word = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 64);
+  loop-k = λ now. (now.hw.old ≡ now.args.hw.old) × (now.k ≤ now.args.count) × (now.args.count ≤ 64) × (now.vm < 8);
+  loop-k-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.k ≤ now.args.count) × (now.args.count ≤ 64) × (now.vm < 8);
+}
+
+abbrev pub stop {𝓁} : stop-given {𝓁, _}
+stop = record {
+  loop-k = λ now. (now.hw.old ≡ now.args.hw.old) × (now.k ≤ now.count) × (now.count ≤ 64) × (now.vm < 8);
+  loop-k-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.k ≤ now.count) × (now.count ≤ 64) × (now.vm < 8);
+}
+
+-- Before the first entry the machine may be launched, and after each turn resumed.
+abbrev pub run_vm {𝓁} : run_vm-given {𝓁, _}
+run_vm = record {
+  loop-hw = λ now.
+      (now.launched < 2)
+        × (xcr0_ok now.regs.old.xcr0 now.args.config.now.xcr0_may ≡ true)
+        × (now.launched ≡ 0
+             → VmLaunchable now.hw.old (config_of now.args.config.now) (layout_of now.args.layout.now)
+                 (vm_of now.args.base now.args.size now.args.start))
+        × (now.launched ≡ 1
+             → VmResumable now.hw.old (config_of now.args.config.now) (layout_of now.args.layout.now)
+                 (vm_of now.args.base now.args.size now.args.start))
+        × (root ≤ now.hw.old.mode)
+        × (now.hw.old.pages ≡ now.args.hw.old.pages)
+        × (now.hw.old.agreed ≡ now.args.hw.old.agreed);
+}
+
+abbrev pub serve {𝓁} : serve-given {𝓁, _}
+serve = record {
+  loop-hw = λ now. (root ≤ now.hw.old.mode) × (now.hw.old.pages ≡ now.args.hw.old.pages)
+    × (now.hw.old.agreed ≡ now.args.hw.old.agreed);
+  loop-hw-then-hw_word_get-order = λ now. (root ≤ now.hw.old.mode) × (now.hw.old.pages ≡ now.args.hw.old.pages)
+    × (now.hw.old.agreed ≡ now.args.hw.old.agreed);
+}

@@ -7,6 +7,7 @@ from Rv.Fields use Fit, control_fields, guest_fields, host_fields, launch_fields
 from Rv.Launch use Chosen, FirmwareFits, LayoutFits, Written
 from Rv.Machine use Machine
 from Rv.Tables use page_count
+from Rv.Vm use vm_control_fields, vm_fields, vm_guest_fields
 from Rv.Writes use distinct, fit_of_fits, write_all-four, written-write_all
 from native.Bits use bit_and-bit_not-add, bit_and-le_right, test_bit
 from native.Nat use mod-eq_of_lt
@@ -92,3 +93,37 @@ fit-guest m c f firmware cr0 cr4 cr3 rsp rflags efer pat =
            segments.0, segments.2, segments.4, segments.5, segments.6, segments.7, segments.8,
            segments.10, segments.11, segments.13, segments.14, segments.15,
            registers.1, registers.3, registers.5, registers.7, registers.9, registers.11, registers.13)))
+
+-- ---- The fields of a virtual machine
+
+distinct-vm-with : (c : Config) (l : Layout) (a : ℕ) (xsaves : Bool)
+    → distinct
+        (vm_control_fields c l ++ host_fields c l ++ vm_guest_fields a
+          ++ cond xsaves [ (xss_exiting, xss_exiting_value) ] [])
+        ≡ true
+distinct-vm-with c l a true = refl
+distinct-vm-with c l a false = refl
+
+pub distinct-vm : (c : Config) (l : Layout) (a : ℕ) → distinct (vm_fields c l a) ≡ true
+distinct-vm c l a = distinct-vm-with c l a (test_bit c.secondary 20)
+
+pub written-vm : (c : Config) (l : Layout) (a : ℕ) {m0 m1 m2 m3 m4 : Machine}
+    {controls host guest last : List (ℕ × ℕ)}
+    → m1 ≡ write_all m0 controls
+    → m2 ≡ write_all m1 host
+    → m3 ≡ write_all m2 guest
+    → m4 ≡ write_all m3 last
+    → controls ≡ vm_control_fields c l
+    → host ≡ host_fields c l
+    → guest ≡ vm_guest_fields a
+    → last ≡ xss_fields c
+    → Written m4 (vm_fields c l a)
+written-vm c l a {m0} {m1} {m2} {m3} {m4} {controls} {host} {guest} {last} e0 e1 e2 e3 is_c is_h is_g is_l =
+    let lists : controls ++ host ++ guest ++ last ≡ vm_fields c l a =
+        λ i. is_c i ++ is_h i ++ is_g i ++ is_l i in
+    let state : m4 ≡ write_all m0 (vm_fields c l a) =
+        e3
+        ∙ ap (λ m. write_all m last) (e2 ∙ ap (λ m. write_all m guest) (e1 ∙ ap (λ m. write_all m host) e0))
+        ∙ write_all-four m0 controls host guest last
+        ∙ ap (λ list. write_all m0 list) lists in
+    subst⁻¹ (λ m. Written m (vm_fields c l a)) state (written-write_all m0 (vm_fields c l a) (distinct-vm c l a))

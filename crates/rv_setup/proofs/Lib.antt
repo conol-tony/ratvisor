@@ -6,9 +6,9 @@ pub mod Fields
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.rv_hw.specs use config_of, launch_of, layout_of
-from Rattle.rv_setup.crate.needs use fill_vmcs-returns-clause-written-goal,
+from Rattle.rv_setup.crate.needs use fill_vm-returns-clause-written-goal, fill_vmcs-returns-clause-written-goal,
     fill_vmcs-write_fields-else-not-write_fields-2-requires-goal, fill_vmcs-write_fields-requires-goal
-from Rattle.rv_setup.crate.proofs.Fields use fit-controls, fit-guest, written-launch
+from Rattle.rv_setup.crate.proofs.Fields use fit-controls, fit-guest, written-launch, written-vm
 from Rv.Fields use Fit, xss_exiting, xss_exiting_value
 from Rv.Machine use Machine
 from native.Bits use test_bit
@@ -67,5 +67,30 @@ fill_vmcs-returns-clause-written known _ =
     | inr way ↦
         let off : test_bit c.secondary 20 ≡ false = sym known.bit.ensures.value ∙ way.if-bit.is in
         written-launch c l f {last = []} e0 e1 e2 way.end-hw is_c is_h is_g
+          (ap (λ b. cond b [ (xss_exiting, xss_exiting_value) ] []) (sym off))
+    ]
+
+-- A virtual machine's fields, in the same way.
+pub fill_vm-returns-clause-written {𝓁} : fill_vm-returns-clause-written-goal {𝓁}
+fill_vm-returns-clause-written known _ =
+    let c = config_of known.args.config.now in
+    let l = layout_of known.args.layout.now in
+    let e0 = known.write_fields.ensures.written known.if-not-write_fields.is in
+    let e1 = known.write_fields-else-not-write_fields.ensures.written
+        known.if-not-write_fields-else-not-write_fields.is in
+    let e2 = known.write_fields-else-not-write_fields-2.ensures.written
+        known.if-not-write_fields-else-not-write_fields-2.is in
+    let is_c = known.vm_control_fields-controls.ensures.value in
+    let is_h = known.host_fields-host.ensures.value in
+    let is_g = known.vm_guest_fields-guest.ensures.value in
+    elim known.if-bit.branch [
+    | inl way ↦
+        let on : test_bit c.secondary 20 ≡ true = sym known.bit.ensures.value ∙ way.if-bit.is in
+        written-vm c l known.args.start e0 e1 e2
+          (way.write_fields-then-bit.ensures.written way.if-not-write_fields-then-bit.is)
+          is_c is_h is_g (ap (λ b. cond b [ (xss_exiting, xss_exiting_value) ] []) (sym on))
+    | inr way ↦
+        let off : test_bit c.secondary 20 ≡ false = sym known.bit.ensures.value ∙ way.if-bit.is in
+        written-vm c l known.args.start {last = []} e0 e1 e2 way.end-hw is_c is_h is_g
           (ap (λ b. cond b [ (xss_exiting, xss_exiting_value) ] []) (sym off))
     ]

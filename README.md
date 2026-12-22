@@ -3,9 +3,9 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (eight crates, about 3,300 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 27 primitives written in
-  assembly. The assembly layer (about 1,900 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** Its Rattle code (ten crates, about 6,000 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 46 primitives written in
+  assembly. The assembly layer (about 2,350 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -141,24 +141,52 @@ waking from a deep sleep when Linux's SIPIs came. So the USB stick's entries giv
 `cpu_init_udelay=10000`: it then waits 10 ms between INIT and the first SIPI, as it does on older
 processors. Another guest that starts processors without that delay may miss some of them.
 
-### The shell (in progress)
+### The shell and its virtual machines
 
-`ratvisor-shell.efi` is the same hypervisor with a shell, which is to manage several virtual
-machines. **It cannot run them yet:** it keeps the table of machines and gives each its memory,
-and `start` only says that it is not made. Once the firmware runs as the guest, the UEFI stub asks
-the firmware for keys, from its keyboard or serial console, and hands each to ratvisor by VMCALL.
-ratvisor does the rest, in Rattle (`crates/rv_shell`), and answers on the screen and the serial
-port. The commands:
+`ratvisor-shell.efi` is the same hypervisor with a shell, which runs several virtual machines at
+once. Once the firmware runs as the guest, the UEFI stub asks the firmware for keys, from its
+keyboard or serial console, and hands each to ratvisor by VMCALL. ratvisor does the rest, in
+Rattle, and answers on the screen and the serial port. The prompt follows the last answer, and the
+console scrolls. The arrows up and down bring back the last 16 commands, and Ctrl-C or Ctrl-U
+clears the line. The commands:
 
 | Command | What it does |
 |---|---|
 | `help` | lists the commands |
 | `list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
-| `create MIB VCPUS` | a new machine, at most 8 of them, with 1 to 64 virtual processors |
+| `create MIB VCPUS` | a new machine, at most 8 of them, with 256 to 3072 MiB and 1 to 64 virtual processors |
+| `start NUMBER` | starts a machine in the background; the shell stays |
+| `console NUMBER` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
+| `stop NUMBER` | stops a machine at once, as if its power went |
 | `delete NUMBER` | removes a machine that is stopped, and frees its memory |
-| `start NUMBER` | not made yet |
-| `boot` | closes the shell for good and boots the next disk as the one guest, as `ratvisor.efi` does |
+| `boot` | closes the shell for good and boots the next disk as the one guest, as `ratvisor.efi` does; not after a machine has been started |
 | `reboot` | resets the machine |
+
+For example, `create 1024 2`, `create 1024 2`, `start 0`, `start 1`, `console 0`, then Ctrl-] and
+`console 1`.
+
+**What runs in a machine.** Linux and its initial file system, which the stub reads from
+`EFI/ratvisor/vmlinuz` and `EFI/ratvisor/initrd` on the disk that ratvisor came from, or else on
+the first disk where the firmware finds them:
+
+    tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd
+
+makes the second from Ubuntu Base, with the user `ubuntu`, password `ubuntu`; the first is
+Ubuntu's own `vmlinuz` as it is. The system runs from memory: a machine has **no disk, no network
+and no clock of the day yet**, and what it writes is gone when it stops. `poweroff` in it, as
+root, ends it, and the shell says so.
+
+**How it runs.** A virtual processor is a real one that runs nothing else (`crates/rv_vm`). `start`
+takes it from the firmware, by an INIT and a SIPI that bring its guest to the host, and it does not
+go back: it waits for the next machine. The firmware's bootstrap processor keeps the shell, so a
+machine with *n* logical processors has *n* - 1 to give. A machine's EPT maps its own memory and
+nothing else; its interrupts and timer are the processor's own, in x2APIC mode, with no exit. What
+exits is CPUID, the I/O instructions, the interrupt command register, and most other writes of
+MSRs. ratvisor sends an interrupt on only to the machine's own processors. Linux is told that it is
+under Jailhouse, a hypervisor of the same kind, for which it needs no ACPI, I/O APIC or legacy
+timer. Its console is a serial port that ratvisor emulates, a PCI card that interrupts by MSI, and
+`crates/rv_term` is the terminal that shows it: a VT102 with colours, on the whole console part of
+the screen.
 
 The machines' memory comes from a pool above 4 GiB, whole gigabytes that the stub reserves with
 the firmware before ratvisor starts, so the machine needs more than 6 GiB or so for there to be
@@ -166,19 +194,40 @@ one. The pool stays set aside after `boot`: the system that boots then has that 
 
 Proved, for whatever keys come: every machine's range lies in the pool, the pool is empty or above
 4 GiB, no two machines' ranges meet, only a stopped machine is deleted, and the code neither
-panics nor changes the hypervisor's state. Proved too, of every processor's EPT and in the x86
-model: neither the firmware nor the system that it boots has a translation for any address in the
-pool (`guest_confined_pool` in `RvModel.EptLaunch`, `resume_guest_confined_pool` in
-`RvModel.ResumeAll`). Tried in QEMU: Ubuntu, started by `boot`, read a page of the pool through a
-mapping of its own (`tools/guest/trespass-pool.sh`), and the machine stopped with code 0x104 at
-that address; the same read of a page outside the pool succeeded.
+panics nor changes the hypervisor's state. Proved of each processor that runs a machine: it enters
+it only where `VmLaunchable` or `VmResumable` (`logic/rv/Rv/Vm.antt`) holds, so with an EPT that
+maps the machine's range, moved to 0, and nothing else, with a range that is in the pool, with a
+bitmap that sends to ratvisor every write of an MSR but the listed ones, and with every I/O
+instruction exiting; and what loads Linux writes only in the machine's range. Proved of every
+processor's EPT for the firmware's guest, in the x86 model: neither the firmware nor the system
+that it boots has a translation for any address in the pool (`guest_confined_pool` in
+`RvModel.EptLaunch`, `resume_guest_confined_pool` in `RvModel.ResumeAll`). Tried in QEMU: Ubuntu,
+started by `boot`, read a page of the pool through a mapping of its own
+(`tools/guest/trespass-pool.sh`), and the machine stopped with code 0x104 at that address; the same
+read of a page outside the pool succeeded.
 
-Not proved: that the commands are read, or the answers written, as the table above says; and that
-the stub reserved the memory that it says is the pool. Devices can still reach the pool by DMA, as
-they can the hypervisor's memory (see "Limits").
+Not proved:
+- that the ranges which two processors run are the disjoint ones of the shell's table: they go from
+  one processor to the other through shared words, of which the contracts promise nothing. Each
+  processor checks again only that its range is in the pool;
+- anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
+- to whom ratvisor sends interrupts, what the emulated serial port and PCI card do, that a
+  machine's memory is cleared before Linux goes in (it is), and that nothing is left in the
+  processor's registers of the guest before (`hw_fresh` clears the vector state, the debug
+  registers and the MSRs of SYSCALL; others that no VMCS holds keep their values);
+- that the commands are read, or the answers written, as the table above says; and that the stub
+  reserved the memory that it says is the pool. Devices can still reach the pool by DMA, as they
+  can the hypervisor's memory (see "Limits"). The machines have no device of their own.
 
-To try it: `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --disk IMAGE.qcow2
---socket`, and connect a terminal to `RUN_DIR/serial.sock`.
+Tried in QEMU with 4 and 12 processors: two and three machines at once, with 1, 2, 4 and 8
+processors and 256 to 3072 MiB; logging in, `top`, and going from one console to another, from a
+serial terminal and from a USB keyboard and a 1920 by 1080 screen; `poweroff`; a kernel panic in
+one machine, and its writes to the ports that reset a PC, while the others went on; stopping and
+starting again. Not tried on a physical machine.
+
+To try it, with `vmlinuz` and `initrd` in `RUN_DIR/esp/EFI/ratvisor/`:
+`EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --socket`, and connect a terminal
+to `RUN_DIR/serial.sock`.
 
 ## Layout
 
@@ -186,16 +235,19 @@ To try it: `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --di
 |---|---|
 | `boot/` | the assembly layer: UEFI stub, entry, hardware primitives, VM entry and exit (trusted) |
 | `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
-| `crates/rv_screen` | the same lines as text on the screen that the firmware reported |
+| `crates/rv_screen` | the same lines on the screen that the firmware reported, with the processors' latest steps |
 | `crates/rv_serial` | serial port output, each line also to `rv_screen` |
-| `crates/rv_shell` | the shell: its commands, and the table of virtual machines with their memory |
-| `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT |
+| `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
+| `crates/rv_vm` | virtual machines: Linux put in their memory, the loop that runs them, their serial port, starting and stopping |
+| `crates/rv_term` | the terminal that shows a virtual machine's console |
+| `crates/rv_shell` | the shell: its commands, and the table of virtual machines with their memory |
 | `crates/ratvisor` | `rv_main` and the loop that runs the guest |
 | `crates/*/specs`, `crates/*/proofs` | each crate's spec definitions; the tactic that proves its goals, with its loop invariants and hand-written proofs where it needs them |
 | `logic/rv` | `Rv`: what the contracts say, in plain arithmetic (machine state, VMCS fields, EPT) |
 | `logic/model` | `RvModel`: what that means in the x86 model |
+| `guest/` | the first program and settings of the system that virtual machines run (`tools/make-guest.sh`) |
 | `tools/` | build, prove, check, mutate, run, demo and observe scripts, and `usb-image.sh` (see "On a real machine") |
 | `tools/observed/` | what ratvisor read and chose on the test machine: the MSRs and CPUID leaves that it read, and its layout, launch and config records, which `tools/observe.sh` reads back from memory (it does not read the MSRs or CPUID). `RvModel`'s concrete machine restates them |
 | `tools/guest/` | what the demo runs in the guest (evidence, processors, NUMA nodes, trespass, reboot, `init-udelay.sh`), its cloud-init seed, and the login driver (`login_driver.py`), which runs on the host |
@@ -277,12 +329,10 @@ would try its next boot option. On the screen Ubuntu prints its login prompt bef
 last messages, so a screen that stops after them waits for a login: press Enter. The hypervisor's
 messages go to the serial port (COM1), and also to the screen: the stub's through the firmware's
 console (`ratvisor: starting the hypervisor on every processor` is its last line), and those of
-the hypervisor itself as white text on a dark blue band in the lower half of the screen that the
-firmware set up (`crates/rv_screen`). Its lines take turns there, from the middle down; a blank
-band follows the newest. If it stops the machine, its last lines say why: the stop code (`stopped
+the hypervisor itself on the whole of the screen that the firmware set up (`crates/rv_screen`), in
+the font of Darwin's console: a title, the processors, and a console that scrolls. If it stops the machine, its last lines say why: the stop code (`stopped
 the machine, code`, or `a fault in the host, vector`) and the processor's APIC ID, after what the
-code that stopped had to say. Above that band each processor has a row of its own, from 120
-pixels down, with its latest step through `rv_main` (`cpu 03: entering the guest`) or the last
+code that stopped had to say. Above the console each processor has a cell of its own, with its latest step through `rv_main` (`cpu 03  entering the guest`) or the last
 thing it said, which it draws without the lock that keeps the log lines apart, so that a stuck
 processor cannot hide the others'. Once Linux has a screen driver of its own, that screen may
 no longer be the one shown.
@@ -343,14 +393,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the seven crates meets its contract and cannot panic
+Every function with a body in the ten crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 27 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 46 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
 have not yet been asked to agree), which the assembly layer's one call on each processor must
@@ -644,7 +694,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 27 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 46 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -657,11 +707,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 330 mutants:
-- 321 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 378 mutants:
+- 367 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
-- 7 changes to a comment.
+- 9 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -673,10 +723,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-306 are refused by the proofs. The other 24 survive, each marked in the list with its reason:
-- 7 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+347 are refused by the proofs. The other 31 survive, each marked in the list with its reason:
+- 9 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 15 lie outside what the proofs claim, and the "Limits" below list them:
+- 20 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -688,7 +738,10 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - an INIT exit, and a SIPI exit, that do not stop the processor while another stops the
     machine;
   - a SIPI exit that does not wait under a hypervisor;
-  - a shell that still takes keys after `boot`.
+  - a shell that still takes keys after `boot`, and one that boots the disk after machines have
+    taken processors;
+  - a virtual machine's interrupts that reach any processor, its memory not cleared before Linux
+    goes in, its serial port that never has input, and a terminal that never scrolls.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a
@@ -914,8 +967,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 1,250 lines), `boot/efi_stub.S` (about 500 lines) and `boot/layout.h`.
-  - The contracts of its 27 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 1,570 lines), `boot/efi_stub.S` (about 780 lines) and `boot/layout.h`.
+  - The contracts of its 46 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -928,10 +981,17 @@ here.
       the time-stamp counter has counted a number of cycles. Their contracts say that they
       change nothing that the proofs speak of; time is not part of it.
     - `hw_screen_width` and `hw_screen_height` give the size of the screen as far as the host's
-      page tables map it (`map_screen`), and `hw_put_pixel` writes one pixel of it, which its
-      `requires` keeps within that size; that the stub found a frame buffer of 32-bit pixels
-      at the address that it records is trusted. `hw_screen_line` counts the lines shown. The
-      screen is a device: their contracts say that the machine's state does not change.
+      page tables map it (`map_screen`), and `hw_put_dots` writes eight pixels of it, which
+      its `requires` keeps within that size; that the stub found a frame buffer of 32-bit pixels
+      at the address that it records is trusted. `hw_text_put` and `hw_text_get` keep the
+      console's text, within bounds that they require, and `hw_count_up` and `hw_counted` count
+      its lines. The screen is a device: their contracts say that the machine's state does not change.
+    - For virtual machines: `hw_vmenter_vm` is `hw_vmenter` with a `requires` for them.
+      `hw_vm_byte`, `hw_vm_file` and `hw_vm_zero` write a machine's memory, in bounds that they
+      require, and their contracts say that nothing else changes. `hw_fresh` changes only the MSRs
+      that its contract names. `hw_ipi`, `hw_word_put`, `hw_word_get` and the `hw_ring_` ones reach
+      other processors, and their contracts promise nothing of that. `map_pool` maps the pool in
+      the host's page tables, and the stub reads the files and measures the clock.
   - The `requires` of `rv_main`: VMX is off, the layout's pages are the machine's, and the
     processors have not yet been asked to agree. `boot/hv.S` calls it once on each processor,
     with that processor's layout (in its block's data page), which is trusted to describe the
