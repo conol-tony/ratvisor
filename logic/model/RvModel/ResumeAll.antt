@@ -37,7 +37,7 @@ from Rv.Fields use entry_controls, entry_value, entry_value_32, pin_controls, pi
     exit_controls, exit_value, ept_pointer
 from Rv.Launch use Admits, Chosen, FixedControlsFit, Launchable
 from Rv.Machine use Machine, Within, msr_true_entry
-from Rv.Tables use Tables, ept_type, page_address, pooled, root_page
+from Rv.Tables use Tables, ept_type, page_address, pooled, remapping, root_page
 from RvModel.Bridge use Describes, Reflects, read, resume_holds, stable_holds_at, settings_of,
     model_fields
 from RvModel.BridgeBits use eq_lit, beq_zero, test_bit_of_within
@@ -87,13 +87,14 @@ from Prim.Native.Nat use min
 from Rv.Machine use msr_ept
 from RvModel.Bridge use reflects_get
 from RvModel.EptEntries use plain
-from RvModel.EptLaunch use guestWalk, guest_space, guest_identity, guest_confined, guest_confined_pool, guest_above,
+from RvModel.EptLaunch use guestWalk, guest_space, guest_identity, guest_confined, guest_confined_pool, guest_confined_registers, guest_above,
     guest_root
 from RvModel.EptPointer use VmcsHolds, kept_fields_ept
 from RvModel.EptTables use Holds
 from X86.Base.Address use Contents, PAddr
 from X86.Init use none, some
 use X86.Machine.Guest.NestedWalk
+from X86.Machine.Guest.NestedEntry use Paging-apicPage
 from X86.Machine.Walk use Page, WalkResult
 use X86.Msr.VmxSupport
 from X86.Msr.VmxSupport use EptCapability-executeOnly
@@ -645,14 +646,15 @@ module _ (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (cpu : CpuModel
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → (page : Page)
         × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
         × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
-        × (page.type ≡ ept_type c a)
-        × (page.writeBack ≡ (ept_type c a == 6))
+        × (page.type ≡ ept_type l c a)
+        × (page.writeBack ≡ (ept_type l c a == 6))
         × (page.writable ≡ true)
         × (page.dirty ≡ true)
-        × ((x : GuestAccess) → x.address ≡ a
+        × ((x : GuestAccess) → x.address ≡ a → Paging-apicPage r ≡ none
             → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
   resume_guest_identity =
       guest_identity (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
@@ -680,6 +682,18 @@ module _ (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (cpu : CpuModel
               ≡ some NestedFaultCause.notPresent)
   resume_guest_confined_pool =
       guest_confined_pool (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- And none for the registers of the DMA remapping units.
+  pub resume_guest_confined_registers : (a : PAddr) → remapping l (a / 2 ^ 12) ≡ true
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  resume_guest_confined_registers =
+      guest_confined_registers (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
         (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
         (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
 

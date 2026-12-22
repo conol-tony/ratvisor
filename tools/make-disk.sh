@@ -16,10 +16,23 @@ if [ -b "$target" ]; then
     { echo "make-disk.sh: $target is not machine $n's disk" >&2; exit 2; }
 fi
 work=$(mktemp -d); loop=
-trap '[ -z "$loop" ] || { sudo umount "$work/root" 2>/dev/null || true; sudo losetup -d "$loop"; }; [ -z "$work" ] || rm -rf -- "$work"' EXIT
+trap '[ -z "$loop" ] || { sudo umount "$work/esp" "$work/root" 2>/dev/null || true; sudo losetup -d "$loop"; }; [ -z "$work" ] || rm -rf -- "$work"' EXIT
 sudo qemu-img convert -n -O raw "$image" "$target" 2>/dev/null || sudo qemu-img convert -O raw "$image" "$target"
 loop=$(sudo losetup --find --show --partscan "$target")
 sudo udevadm settle
+# The image's file systems get UUIDs of their own, and the EFI partition's boot loader another name:
+# GRUB and the firmware look into partitions within partitions, and are not to take these for those
+# of a system on the same drive. The machine needs neither: ratvisor starts its Linux.
+for part in 1 16; do
+  sudo e2fsck -f -p "${loop}p$part" > /dev/null || [ $? = 1 ]
+  sudo tune2fs -U random "${loop}p$part" > /dev/null
+done
+[ "$(sudo dd if="${loop}p15" bs=1 skip=82 count=5 status=none)" = FAT32 ]
+head -c 4 /dev/urandom | sudo dd of="${loop}p15" bs=1 seek=67 conv=notrunc status=none
+mkdir "$work/esp"
+sudo mount "${loop}p15" "$work/esp"
+sudo mv "$work/esp/EFI/BOOT" "$work/esp/EFI/unused"
+sudo umount "$work/esp"
 mkdir "$work/root"
 sudo mount "${loop}p1" "$work/root"
 seed=$work/root/var/lib/cloud/seed/nocloud

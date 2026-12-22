@@ -86,6 +86,10 @@ pub struct Layout {
     /// gigabyte `pool` to before `pool_end`.
     pub pool: u64,
     pub pool_end: u64,
+    /// The registers of the units that translate the devices' addresses: the pages of 4 KiB from
+    /// number `dma` to before `dma_end`, within the 2 MiB of the first. The EPT leaves them out.
+    pub dma: u64,
+    pub dma_end: u64,
 }
 
 /// What ratvisor found and chose, once, before it turned VMX on.
@@ -349,12 +353,12 @@ unsafe extern "C" {
 
     /// Puts a value in a shared word and gives the one that was there; and turns bits of one on.
     pub safe fn hw_word_swap(hw: &mut Hw, index: u64, value: u64) -> u64
-        requires { index < 78336 }
+        requires { index < 78976 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
-        requires { index < 78336 }
+        requires { index < 78976 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
@@ -399,6 +403,40 @@ unsafe extern "C" {
     pub safe fn hw_park(hw: &Hw) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
+    /// How many units that translate the devices' addresses ratvisor may use: 0 where there are
+    /// none, or where the firmware uses them itself.
+    pub safe fn hw_dma_units(hw: &Hw) -> u64
+        ensures { result ≤ 4 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Reads and writes a register of such a unit, of 8 bytes, or of 4 unless `wide`. The units are
+    /// devices, not part of the machine's state here.
+    pub safe fn hw_dma_get(hw: &Hw, unit: u64, register: u64, wide: bool) -> u64
+        requires { (unit < 4) × (register < 0x8000) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_dma_put(hw: &mut Hw, unit: u64, register: u64, value: u64, wide: bool)
+        requires { (unit < 4) × (register < 0x8000) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Where the units' table of devices goes, in the hypervisor's own memory.
+    pub safe fn hw_dma_place(hw: &Hw) -> u64
+        ensures { (result % 4096 ≡ 0) × (result < 2 ^ 32) }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Stores the units' two tables, and writes them and this processor's EPT back from the caches,
+    /// which a unit may not look into. It returns where the table of buses is. Only tables that
+    /// give every device the EPT are taken, and only once that EPT is in place.
+    pub safe fn hw_dma_store(hw: &mut Hw, layout: &Layout, config: &Config, buses: &[u64; 512], devices: &[u64; 512], place: u64) -> u64
+        requires {
+            specs.Tables hw.old (specs.layout_of layout.now) (specs.config_of config.now)
+              × ((i : ℕ) → i < 512 → specs.get_or buses.now i 0 ≡ specs.unit_root_entry place i)
+              × ((i : ℕ) → i < 512
+                  → specs.get_or devices.now i 0 ≡ specs.unit_device_entry (specs.layout_of layout.now) i)
+        }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
     /// Sends an interrupt to the processor with the APIC ID `to`: `command` has the vector in
     /// bits 0 to 7 and the delivery mode in bits 8 to 10. What it does to that processor is not
     /// part of this one's state.
@@ -409,12 +447,12 @@ unsafe extern "C" {
 
     /// 4096 words that the processors share. Nothing is promised of what is there.
     pub safe fn hw_word_put(hw: &mut Hw, index: u64, value: u64)
-        requires { index < 78336 }
+        requires { index < 78976 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
-        requires { index < 78336 }
+        requires { index < 78976 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// 128 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
@@ -469,13 +507,44 @@ unsafe extern "C" {
 
     /// A byte of that buffer, which the firmware's side can change at any time.
     pub safe fn hw_buffer_get(hw: &Hw, at: u64) -> u64
-        requires { at < 135168 }
+        requires { at < 4591616 }
         ensures { result < 256 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
-        requires { at < 135168 }
+        requires { at < 4591616 }
         ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Eight bytes of it at once, and where all of it is.
+    pub safe fn hw_buffer_get64(hw: &Hw, at: u64) -> u64
+        requires { (at + 8 ≤ 4591616) × (at % 8 ≡ 0) }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_buffer_put64(hw: &mut Hw, at: u64, value: u64)
+        requires { (at + 8 ≤ 4591616) × (at % 8 ≡ 0) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_buffer_at(hw: &Hw) -> u64
+        ensures { result < 2 ^ 52 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Whether ratvisor has the NVMe drive `drive`, and its registers, of 8 bytes, or of 4 unless
+    /// `wide`. The drives are devices, not part of the machine's state here.
+    pub safe fn hw_nvme_there(hw: &Hw, drive: u64) -> bool
+        requires { drive < 4 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_nvme_get(hw: &Hw, drive: u64, register: u64, wide: bool) -> u64
+        requires { (drive < 4) × (register < 0x2000) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_nvme_put(hw: &mut Hw, drive: u64, register: u64, value: u64, wide: bool)
+        requires { (drive < 4) × (register < 0x2000) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Where machine `vm`'s disk is: its first sector on the drive (0), the drive's number + 1 (1),
+    /// or 0 if the firmware has it, and its namespace there (2).
+    pub safe fn hw_disk_at(hw: &Hw, vm: u64, which: u64) -> u64
+        requires { (vm < 64) × (which < 3) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Gives two bytes of a virtual machine's memory, or writes them, at once: the machine's own
@@ -490,11 +559,11 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
-    /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 135168
+    /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 4591616
     /// bytes at `from` that the firmware's side reads and writes disks and the network with: to the machine if
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 135168) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 4591616) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 

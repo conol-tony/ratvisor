@@ -6,6 +6,7 @@
 #![never_panics]
 
 use rv_hw::{Config, Hw, Layout, bit, hw_store_page};
+use rv_hw::{hw_dma_get, hw_dma_place, hw_dma_put, hw_dma_store, hw_dma_units};
 
 pub const PAGE_VMXON: u64 = 0;
 pub const PAGE_VMCS: u64 = 1;
@@ -14,6 +15,7 @@ pub const PAGE_EPT_ROOT: u64 = 3;
 pub const PAGE_EPT_GIGABYTES: u64 = 4;
 /// The first of the four tables of the first four gigabytes, one a gigabyte.
 pub const PAGE_EPT_MEGABYTES: u64 = 5;
+pub const PAGE_EPT_SMALL: u64 = 9;
 
 // An EPT entry that names the next table: it may be read, written and executed.
 const EPT_TABLE: u64 = 0x07;
@@ -39,7 +41,7 @@ pub fn layout_fits(layout: &Layout) -> bool
         && layout.pages % 4096 == 0
         && layout.base <= layout.pages
         && layout.pages <= 0x1_0000_0000
-        && layout.pages + 4096 * 9 <= layout.base + layout.size
+        && layout.pages + 4096 * 10 <= layout.base + layout.size
         && layout.pml4 % 4096 == 0
         && layout.base <= layout.pml4
         && layout.pml4 < layout.base + layout.size
@@ -56,11 +58,14 @@ pub fn layout_fits(layout: &Layout) -> bool
         && layout.pool >= 4
         && layout.pool <= 512
         && layout.pool_end <= 512
+        && layout.dma <= layout.dma_end
+        && layout.dma < 0x10_0000
+        && layout.dma_end <= layout.dma / 512 * 512 + 512
 }
 
 /// Where a page of the hypervisor's is in memory.
 pub fn page_address(layout: &Layout, page: u64) -> u64
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (page < 9) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (page < 10) }
     ensures { result ≡ specs.page_address (specs.layout_of layout.now) page }
 {
     layout.pages + 4096 * page
@@ -239,7 +244,8 @@ fn ept_gigabytes(layout: &Layout, config: &Config) -> [u64; 512]
 }
 
 /// The EPT table of gigabyte `g`, one of the first four: each 2 MiB maps to itself with its type,
-/// but the hypervisor's own, which the guest cannot reach at all.
+/// but the hypervisor's own, which the guest cannot reach at all, and the one that holds the
+/// registers of the DMA remapping units, which has a table of its own.
 fn ept_megabytes(layout: &Layout, config: &Config, g: u64) -> [u64; 512]
     requires { specs.LayoutFits (specs.layout_of layout.now) × (g < 4) × (config.now.mtrr_count ≤ 32) }
     ensures {
@@ -256,9 +262,38 @@ fn ept_megabytes(layout: &Layout, config: &Config, g: u64) -> [u64; 512]
     while i < 512 {
         if mine && first <= i && i < end {
             // The hypervisor's: no entry.
+        } else if g * 512 + i == layout.dma / 512 {
+            table[i as usize] = page_address(layout, PAGE_EPT_SMALL) + EPT_TABLE;
         } else {
             let start = (g << 30) + (i << 21);
             table[i as usize] = start + 0x87 + 8 * leaf_type(config, start, 21, 1 << 21);
+        }
+        i += 1;
+    }
+    table
+}
+
+/// The EPT table of 4 KiB pages, for the 2 MiB that hold the registers of the units that translate
+/// the devices' addresses: each page maps to itself with its type, but those registers, which the
+/// guest cannot reach.
+fn ept_small(layout: &Layout, config: &Config) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (config.now.mtrr_count ≤ 32) }
+    ensures {
+        (i : ℕ) → i < 512
+          → specs.get_or result i 0
+              ≡ specs.small_entry (specs.layout_of layout.now) (specs.config_of config.now) i
+    }
+{
+    let mut table = [0u64; 512];
+    let first = layout.dma / 512 * 512;
+    let mut i: u64 = 0;
+    while i < 512 {
+        let number = first + i;
+        if layout.dma <= number && number < layout.dma_end {
+            // The units' registers: no entry.
+        } else {
+            let start = number << 12;
+            table[i as usize] = start + EPT_TABLE + 8 * leaf_type(config, start, 12, 1 << 12);
         }
         i += 1;
     }
@@ -305,6 +340,8 @@ pub fn store_tables(hw: &mut Hw, layout: &Layout, config: &Config)
     hw_store_page(hw, PAGE_EPT_MEGABYTES + 2, &megabytes);
     let megabytes = ept_megabytes(layout, config, 3);
     hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes);
+    let small = ept_small(layout, config);
+    hw_store_page(hw, PAGE_EPT_SMALL, &small);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -421,4 +458,161 @@ pub fn store_vm_tables(hw: &mut Hw, layout: &Layout, base: u64, size: u64)
     hw_store_page(hw, PAGE_EPT_MEGABYTES + 2, &megabytes);
     let megabytes = vm_megabytes(base, size, 3);
     hw_store_page(hw, PAGE_EPT_MEGABYTES + 3, &megabytes);
+}
+
+// ------------------------------------------------------------------------------------------------
+// The units that translate the devices' addresses (VT-d).
+// ------------------------------------------------------------------------------------------------
+
+/// Their registers: what a unit can do, its commands and its state, where its tables are, and the
+/// commands that make it forget what it has read of them.
+const UNIT_CAP: u64 = 0x08;
+const UNIT_ECAP: u64 = 0x10;
+const UNIT_COMMAND: u64 = 0x18;
+const UNIT_STATUS: u64 = 0x1c;
+const UNIT_ROOT: u64 = 0x20;
+const UNIT_FORGET_DEVICES: u64 = 0x28;
+
+/// How often a unit is asked whether it has done what it was told.
+const UNIT_TRIES: u64 = 200_000;
+
+/// The table of buses: each has the table of devices at `place`.
+fn unit_buses(place: u64) -> [u64; 512]
+    requires { place < 2 ^ 32 }
+    ensures { (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.unit_root_entry place i }
+{
+    let mut table = [0u64; 512];
+    let mut i: u64 = 0;
+    while i < 512 {
+        if i % 2 == 0 {
+            table[i as usize] = place + 1;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// The table of devices: each has this processor's EPT, of four levels, in domain 1.
+fn unit_devices(layout: &Layout) -> [u64; 512]
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures {
+        (i : ℕ) → i < 512 → specs.get_or result i 0 ≡ specs.unit_device_entry (specs.layout_of layout.now) i
+    }
+{
+    let mut table = [0u64; 512];
+    let root = page_address(layout, PAGE_EPT_ROOT);
+    let mut i: u64 = 0;
+    while i < 512 {
+        table[i as usize] = if i % 2 == 0 { root + 1 } else { 0x102 };
+        i += 1;
+    }
+    table
+}
+
+/// Waits until bit `n` of a register is as `on` says, or gives up.
+fn unit_wait(hw: &Hw, unit: u64, register: u64, wide: bool, n: u64, on: bool) -> bool
+    requires { (unit < 4) × (register < 0x8000) × (n < 64) }
+{
+    let mut i: u64 = 0;
+    while i < UNIT_TRIES {
+        if bit(hw_dma_get(hw, unit, register, wide), n) == on {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Has a unit forget the translations that it keeps.
+fn unit_forget(hw: &mut Hw, unit: u64) -> bool
+    requires { unit < 4 }
+    ensures { hw.new ≡ hw.old }
+{
+    // All of the devices' entries, then all translations, with what is on its way done first.
+    hw_dma_put(hw, unit, UNIT_FORGET_DEVICES, 0xa000_0000_0000_0000, true);
+    if !unit_wait(hw, unit, UNIT_FORGET_DEVICES, true, 63, false) {
+        return false;
+    }
+    let at = (hw_dma_get(hw, unit, UNIT_ECAP, true) >> 8) % 0x400 * 16 + 8;
+    hw_dma_put(hw, unit, at, 0x9003_0000_0000_0000, true);
+    unit_wait(hw, unit, at, true, 63, false)
+}
+
+/// Whether every unit can use the EPT as its table: four levels, with pages of 2 MiB and 1 GiB.
+fn units_can(hw: &Hw, units: u64) -> bool
+    requires { units ≤ 4 }
+{
+    let mut i: u64 = 0;
+    while i < units {
+        let cap = hw_dma_get(hw, i, UNIT_CAP, true);
+        if !bit(cap, 10) || !bit(cap, 34) || !bit(cap, 35) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Has a unit translate by the tables at `root`.
+fn unit_start(hw: &mut Hw, unit: u64, root: u64) -> bool
+    requires { unit < 4 }
+    ensures { hw.new ≡ hw.old }
+{
+    // A unit that asks for it writes its buffer back first (bit 4 of what it can do).
+    if bit(hw_dma_get(hw, unit, UNIT_CAP, true), 4) {
+        hw_dma_put(hw, unit, UNIT_COMMAND, 0x0800_0000, false);
+        if !unit_wait(hw, unit, UNIT_STATUS, false, 27, false) {
+            return false;
+        }
+    }
+    // A unit that translates already goes on doing so meanwhile.
+    let on: u64 = if bit(hw_dma_get(hw, unit, UNIT_STATUS, false), 31) { 0x8000_0000 } else { 0 };
+    hw_dma_put(hw, unit, UNIT_ROOT, root, true);
+    hw_dma_put(hw, unit, UNIT_COMMAND, on + 0x4000_0000, false);
+    if !unit_wait(hw, unit, UNIT_STATUS, false, 30, true) || !unit_forget(hw, unit) {
+        return false;
+    }
+    hw_dma_put(hw, unit, UNIT_COMMAND, 0x8000_0000, false);
+    unit_wait(hw, unit, UNIT_STATUS, false, 31, true)
+}
+
+/// Has the units translate nothing, as the firmware left them.
+pub fn release_devices(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let units = hw_dma_units(hw);
+    let mut i: u64 = 0;
+    while i < units {
+        hw_dma_put(hw, i, UNIT_COMMAND, 0, false);
+        unit_wait(hw, i, UNIT_STATUS, false, 31, false);
+        i += 1;
+    }
+}
+
+/// Confines the devices to what the firmware's guest reaches, by giving them this processor's EPT,
+/// once it is in place. It says whether they are: not where there is no unit, or one that cannot.
+pub fn confine_devices(hw: &mut Hw, layout: &Layout, config: &Config) -> bool
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now)
+          × specs.Tables hw.old (specs.layout_of layout.now) (specs.config_of config.now)
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    let units = hw_dma_units(hw);
+    if units == 0 || !units_can(hw, units) {
+        return false;
+    }
+    let place = hw_dma_place(hw);
+    let buses = unit_buses(place);
+    let devices = unit_devices(layout);
+    let root = hw_dma_store(hw, layout, config, &buses, &devices, place);
+    let mut i: u64 = 0;
+    while i < units {
+        if !unit_start(hw, i, root) {
+            release_devices(hw);
+            return false;
+        }
+        i += 1;
+    }
+    true
 }

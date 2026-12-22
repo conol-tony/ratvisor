@@ -16,7 +16,7 @@ DATA = BLOCK + 0xa000      # its data page
 D_LAYOUT, D_LAUNCH, D_INDEX = 0x2c0, 0x100, 0x2b0
 STACK_LOW, STACK_HIGH = BLOCK + 0x11000, BLOCK + 0x40000
 
-LAYOUT = "base size pages pml4 gdt idt tss pool pool_end".split()
+LAYOUT = "base size pages pml4 gdt idt tss pool pool_end dma dma_end".split()
 LAUNCH = ("rsp rip rflags cr0 cr3 cr4 gdtr_base gdtr_limit idtr_base idtr_limit cs ss ds es fs gs "
           "tr tr_base tr_limit tr_rights ldtr ldtr_base ldtr_limit ldtr_rights").split()
 CONFIG = ("revision secondary host_cr0 host_cr4 guest_cr0 guest_cr4 efer pat debugctl sysenter_cs "

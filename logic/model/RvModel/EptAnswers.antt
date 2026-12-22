@@ -44,6 +44,23 @@ unfolding
   NestedWalk.tableOnApic NestedWalk.allowsFetch NestedWalk.allowsRead NestedWalk.checksShadow
 serves_reached root executeOnly pagingWrite r level tag last type base x large = rw large grind_qf
 
+-- A walk that ended in a 4 KiB page serves every access too, where there is no APIC-access page (the
+-- model refuses the guest's own page tables on that page alone).
+pub serves_small :
+    (root : PAddr) (executeOnly pagingWrite : Bool) (r : Paging) (tag : ℕ)
+    (last : PageEntry) (type : ℕ) (base : PAddr) (x : GuestAccess)
+    → Paging-apicPage r ≡ none
+    → NestedWalk.serves
+        (reached root (plain executeOnly pagingWrite) r pt tag last
+          (WalkResult.page (ramPage type base)))
+        x
+      ≡ some (ramPage type base)
+unfolding
+  reached tableRights plain ramPage NestedWalk.serves NestedWalk.allows NestedWalk.permits
+  NestedWalk.tableOnApic NestedWalk.allowsFetch NestedWalk.allowsRead NestedWalk.checksShadow
+  NestedWalk.endsOn
+serves_small root executeOnly pagingWrite r tag last type base x noApic = rw noApic grind_qf
+
 -- The address that such a walk gives for an address `a`: the page's base and `a`'s offset in it.
 pub target_reached :
     (root : PAddr) (c : EptControls) (r : Paging) (level : PageLevel) (tag : ℕ) (last : PageEntry)

@@ -7,7 +7,7 @@
 -- rights that are left with `EptControls-meet`.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rv.Mtrr use Usable, usable_small
-from Rv.Tables use page_flags, table_flags
+from Rv.Tables use page_flags, small_flags, table_flags
 from RvModel.EptBits use bit_clear, bit_set, field_lit, frame_above, frame_lit
 use X86.Base.Bits
 from X86.Base.Address use PAddr
@@ -20,7 +20,7 @@ from X86.Machine.Guest.NestedEntry use
     EptEntry-memoryType, EptEntry-readable, EptEntry-userExecutable
 use X86.Machine.PageEntry
 from X86.Machine.PageEntry use PageEntry, PageLevel, PageLevel-below, PageLevel-shift
-from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pt
 from X86.Machine.Walk use Page, Permissions, WalkResult
 from X86.State.GuestSpace use EptControls
 use X86.Std.BitVec
@@ -55,6 +55,10 @@ tableEntry base = (base + table_flags) # 64
 -- The entry that maps the large page at `base` with memory type `t`, as `Rv.Tables` writes it.
 unfoldable pub leafEntry : (t : ℕ) (base : PAddr) → PageEntry
 leafEntry t base = (base + page_flags t) # 64
+
+-- The entry that maps the page of 4 KiB at `base` with memory type `t`: no bit 7.
+unfoldable pub smallEntry : (t : ℕ) (base : PAddr) → PageEntry
+smallEntry t base = (base + small_flags t) # 64
 
 -- What the model makes of such a page: memory of type `t`, write-back where `t` is 6, that may be
 -- written, with no dirty flag to set, since the EPT pointer turns the flags off.
@@ -95,6 +99,20 @@ pub misconfigured_table_pdpt : (c : EptControls) (cpu : CpuModel) (b : PAddr)
 unfolding
   tableEntry EptControls-misconfigured EptEntry-readable EptEntry-memoryType EptEntry-ignoresPat
 misconfigured_table_pdpt c cpu b aligned small below =
+    let fits : b + 7 < 2 ^ 64 = omega in
+    let type : Bits.field ((b + 7) # 64) 3 3 ≡ 0 = rw (field_lit (b + 7) 3 3 fits omega) omega in
+    rw (bit_set (b + 7) 0 fits omega omega, bit_clear (b + 7) 7 fits omega omega,
+        bit_clear (b + 7) 6 fits omega omega, type,
+        frame_above (b + 7) (CpuModel-physBits cpu) fits omega)
+
+pub misconfigured_table_pd : (c : EptControls) (cpu : CpuModel) (b : PAddr)
+    → b % 4096 ≡ 0
+    → b < 2 ^ 52
+    → b + 4096 ≤ 2 ^ CpuModel-physBits cpu
+    → EptControls-misconfigured c cpu pd (tableEntry b) ≡ false
+unfolding
+  tableEntry EptControls-misconfigured EptEntry-readable EptEntry-memoryType EptEntry-ignoresPat
+misconfigured_table_pd c cpu b aligned small below =
     let fits : b + 7 < 2 ^ 64 = omega in
     let type : Bits.field ((b + 7) # 64) 3 3 ≡ 0 = rw (field_lit (b + 7) 3 3 fits omega) omega in
     rw (bit_set (b + 7) 0 fits omega omega, bit_clear (b + 7) 7 fits omega omega,
@@ -160,6 +178,24 @@ misconfigured_leaf_pd c cpu t b usable pages aligned small below =
         frame_above (b + (135 + 8 * t)) (CpuModel-physBits cpu) fits (omega st),
         bit_set (b + (135 + 8 * t)) 7 fits omega (omega st), type, reserved_usable t usable, low, high,
         Nat.beq_self b, pages)
+
+-- A 4 KiB page: the model asks only for a type that is not reserved and an address that fits.
+pub misconfigured_leaf_pt : (c : EptControls) (cpu : CpuModel) (t : ℕ) (b : PAddr)
+    → Usable t
+    → b % 2 ^ 12 ≡ 0
+    → b < 2 ^ 52
+    → b + 2 ^ 12 ≤ 2 ^ CpuModel-physBits cpu
+    → EptControls-misconfigured c cpu pt (smallEntry t b) ≡ false
+unfolding
+  smallEntry EptControls-misconfigured EptEntry-readable EptEntry-memoryType EptEntry-hasReservedType
+misconfigured_leaf_pt c cpu t b usable aligned small below =
+    let st : t ≤ 6 = usable_small t usable in
+    let fits : b + (7 + 8 * t) < 2 ^ 64 = omega st in
+    let type : Bits.field ((b + (7 + 8 * t)) # 64) 3 3 ≡ t =
+      rw (field_lit (b + (7 + 8 * t)) 3 3 fits omega) (omega st) in
+    rw (bit_set (b + (7 + 8 * t)) 0 fits omega (omega st),
+        frame_above (b + (7 + 8 * t)) (CpuModel-physBits cpu) fits (omega st),
+        type, reserved_usable t usable)
 
 -- The bits of a table entry, one by one: read (0), write (1), execute (2), no large page (7), no
 -- accessed flag (8), no user-execute (10), and the next table at `b`.
@@ -232,6 +268,46 @@ module _ (t : ℕ) (b : PAddr) (st : t ≤ 6) (aligned : b % 4096 ≡ 0) (small 
   unfolding leafEntry EptEntry-ignoresPat
   ignoresPat_leaf = bit_clear (b + (135 + 8 * t)) 6 (omega st) omega (omega st)
 
+-- The bits of a 4 KiB leaf: read, write, execute, no large page, no accessed or dirty flag, no
+-- user-execute, memory type `t`, and "ignore PAT" (bit 6) clear.
+module _ (t : ℕ) (b : PAddr) (st : t ≤ 6) (aligned : b % 4096 ≡ 0) (small : b < 2 ^ 52) where
+  pub readable_small : EptEntry-readable (smallEntry t b) ≡ true
+  unfolding smallEntry EptEntry-readable
+  readable_small = bit_set (b + (7 + 8 * t)) 0 (omega st) omega (omega st)
+
+  pub writable_small : Bits.bit (smallEntry t b) 1 ≡ true
+  unfolding smallEntry
+  writable_small = bit_set (b + (7 + 8 * t)) 1 (omega st) omega (omega st)
+
+  pub executable_small : EptEntry-executable (smallEntry t b) ≡ true
+  unfolding smallEntry EptEntry-executable
+  executable_small = bit_set (b + (7 + 8 * t)) 2 (omega st) omega (omega st)
+
+  pub large_small : Bits.bit (smallEntry t b) 7 ≡ false
+  unfolding smallEntry
+  large_small = bit_clear (b + (7 + 8 * t)) 7 (omega st) omega (omega st)
+
+  pub accessed_small : EptEntry-accessed (smallEntry t b) ≡ false
+  unfolding smallEntry EptEntry-accessed
+  accessed_small = bit_clear (b + (7 + 8 * t)) 8 (omega st) omega (omega st)
+
+  pub dirty_small : EptEntry-dirty (smallEntry t b) ≡ false
+  unfolding smallEntry EptEntry-dirty
+  dirty_small = bit_clear (b + (7 + 8 * t)) 9 (omega st) omega (omega st)
+
+  pub userExecutable_small : EptEntry-userExecutable (smallEntry t b) ≡ false
+  unfolding smallEntry EptEntry-userExecutable
+  userExecutable_small = bit_clear (b + (7 + 8 * t)) 10 (omega st) omega (omega st)
+
+  pub memoryType_small : EptEntry-memoryType (smallEntry t b) ≡ t
+  unfolding smallEntry EptEntry-memoryType
+  memoryType_small = rw (field_lit (b + (7 + 8 * t)) 3 3 (omega st) omega) (omega st)
+
+  -- Bit 6 is clear: the model combines the page's type with the guest's own (PAT) type.
+  pub ignoresPat_small : EptEntry-ignoresPat (smallEntry t b) ≡ false
+  unfolding smallEntry EptEntry-ignoresPat
+  ignoresPat_small = bit_clear (b + (7 + 8 * t)) 6 (omega st) omega (omega st)
+
 -- The page that a leaf maps starts at `b`, for either page size.
 pub frame_leaf_30 : (t : ℕ) (b : PAddr) → t ≤ 6 → b % 2 ^ 30 ≡ 0 → b < 2 ^ 52
     → PageEntry.frame (leafEntry t b) 30 ≡ b
@@ -242,6 +318,11 @@ pub frame_leaf_21 : (t : ℕ) (b : PAddr) → t ≤ 6 → b % 2 ^ 21 ≡ 0 → b
     → PageEntry.frame (leafEntry t b) 21 ≡ b
 unfolding leafEntry
 frame_leaf_21 t b st aligned small = rw (frame_lit (b + (135 + 8 * t)) 21 (omega st) omega) (omega st)
+
+pub frame_small_12 : (t : ℕ) (b : PAddr) → t ≤ 6 → b % 2 ^ 12 ≡ 0 → b < 2 ^ 52
+    → PageEntry.frame (smallEntry t b) 12 ≡ b
+unfolding smallEntry
+frame_small_12 t b st aligned small = rw (frame_lit (b + (7 + 8 * t)) 12 (omega st) omega) (omega st)
 
 -- The entry 0 can be neither read, written nor executed, under any controls: it is not present.
 pub present_absent : (c : EptControls) → EptControls-present c (0 # 64) ≡ false
@@ -274,6 +355,18 @@ pub follow_table_pdpt : (c : EptControls) (cpu : CpuModel) (b : PAddr)
 unfolding EptControls-follow EptControls-present PageLevel-below
 follow_table_pdpt c cpu b aligned small below =
     rw (readable_table b aligned small, misconfigured_table_pdpt c cpu b aligned small below,
+        large_table b aligned small, frame_table b aligned small)
+
+-- A table entry at the level of megabytes names a table of 4 KiB pages, at `b`.
+pub follow_table_pd : (c : EptControls) (cpu : CpuModel) (b : PAddr)
+    → b % 4096 ≡ 0
+    → b < 2 ^ 52
+    → b + 4096 ≤ 2 ^ CpuModel-physBits cpu
+    → EptControls-follow c cpu pd (tableEntry b)
+      ≡ (pt, WalkResult.table (record { base = b; type = 0; writeBack = c.writeBack }))
+unfolding EptControls-follow EptControls-present PageLevel-below
+follow_table_pd c cpu b aligned small below =
+    rw (readable_table b aligned small, misconfigured_table_pd c cpu b aligned small below,
         large_table b aligned small, frame_table b aligned small)
 
 -- A leaf at the level of gigabytes maps the 1 GiB page at `b`.
@@ -315,6 +408,26 @@ follow_leaf_pd executeOnly pagingWrite cpu t b usable aligned small below =
         large_leaf t b st aligned12 small, memoryType_leaf t b st aligned12 small,
         frame_leaf_21 t b st aligned small, writable_leaf t b st aligned12 small,
         dirty_leaf t b st aligned12 small, BitVec.toNat_ofNat 8 6)
+
+-- A leaf at the lowest level maps the 4 KiB page at `b`.
+pub follow_leaf_pt : (executeOnly pagingWrite : Bool) (cpu : CpuModel) (t : ℕ) (b : PAddr)
+    → Usable t
+    → b % 2 ^ 12 ≡ 0
+    → b < 2 ^ 52
+    → b + 2 ^ 12 ≤ 2 ^ CpuModel-physBits cpu
+    → EptControls-follow (plain executeOnly pagingWrite) cpu pt (smallEntry t b)
+      ≡ (pt, WalkResult.page (ramPage t b))
+unfolding
+  plain ramPage EptControls-follow EptControls-present EptControls-page PageLevel-below
+  PageLevel-shift
+follow_leaf_pt executeOnly pagingWrite cpu t b usable aligned small below =
+    let aligned12 : b % 4096 ≡ 0 = omega in
+    let st : t ≤ 6 = usable_small t usable in
+    rw (readable_small t b st aligned12 small,
+        misconfigured_leaf_pt (plain executeOnly pagingWrite) cpu t b usable aligned small below,
+        memoryType_small t b st aligned12 small,
+        frame_small_12 t b st aligned small, writable_small t b st aligned12 small,
+        dirty_small t b st aligned12 small, BitVec.toNat_ofNat 8 6)
 
 -- The entry 0 ends the walk as not present, at any level and under any controls: an EPT
 -- violation, not a misconfiguration.
@@ -361,6 +474,22 @@ unfolding plain EptControls-meet
 meet_leaf executeOnly pagingWrite t b g st aligned small =
     rw (writable_leaf t b st aligned small, executable_leaf t b st aligned small,
         userExecutable_leaf t b st aligned small, accessed_leaf t b st aligned small)
+
+pub meet_small : (executeOnly pagingWrite : Bool) (t : ℕ) (b : PAddr) (g : Permissions)
+    → t ≤ 6
+    → b % 4096 ≡ 0
+    → b < 2 ^ 52
+    → EptControls-meet (plain executeOnly pagingWrite) (smallEntry t b) g ≡ record {
+        writable = g.writable && true;
+        user = g.user && false;
+        executable = g.executable && true;
+        accessed = g.accessed && true;
+        writableAbove = g.writable;
+      }
+unfolding plain EptControls-meet
+meet_small executeOnly pagingWrite t b g st aligned small =
+    rw (writable_small t b st aligned small, executable_small t b st aligned small,
+        userExecutable_small t b st aligned small, accessed_small t b st aligned small)
 
 pub meet_absent : (executeOnly pagingWrite : Bool) (g : Permissions)
     → EptControls-meet (plain executeOnly pagingWrite) (0 # 64) g ≡ record {

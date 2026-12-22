@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -437,7 +437,7 @@ rv_tables ¦ x-tables-fits-pages-unaligned ¦         && layout.pages % 4096 == 
 # page that maps it to the guest.
 rv_tables ¦ tables-fits-no-gigabyte-window ¦ && layout.base / 0x20_0000 % 512 + layout.size / 0x20_0000 <= 512 ¦
 # Room for five of the six pages: the last EPT table may lie outside the hypervisor's memory.
-rv_tables ¦ tables-fits-eight-pages ¦ layout.pages + 4096 * 9 ¦ layout.pages + 4096 * 8
+rv_tables ¦ tables-fits-eight-pages ¦ layout.pages + 4096 * 10 ¦ layout.pages + 4096 * 9
 # Room for one gate of the host's interrupt table, not for 256.
 rv_tables ¦ tables-fits-idt-one-gate ¦ layout.idt + 4096 <= ¦ layout.idt + 16 <=
 # The host's PML4 need not be on a page boundary.
@@ -493,6 +493,24 @@ rv_tables ¦ tables-ept-beyond-physical ¦ 1 << (physical_bits - 30) ¦ 1 << (ph
 rv_tables ¦ x-tables-ept-cap-38 ¦ if physical_bits >= 39 { 512 } ¦ if physical_bits >= 38 { 512 }
 # Each table of 2 MiB pages maps the first gigabyte.
 rv_tables ¦ x-tables-ept-megabytes-low-gigabyte ¦ let start = (g << 30) + (i << 21); ¦ let start = i << 21;
+# The guest reaches the last page of the IOMMU's registers.
+rv_tables ¦ dma-last-register-page ¦ if layout.dma <= number && number < layout.dma_end { ¦ if layout.dma <= number && number + 1 < layout.dma_end {
+# It reaches all of them: their 2 MiB stay one page.
+rv_tables ¦ dma-not-split ¦ } else if g * 512 + i == layout.dma / 512 { ¦ } else if g * 512 + i == layout.dma / 512 && false {
+# The table of 4 KiB pages is never stored.
+rv_tables ¦ dma-small-not-stored ¦     hw_store_page(hw, PAGE_EPT_SMALL, &small);⏎ ¦
+# A page of 4 KiB maps the one after it.
+rv_tables ¦ dma-small-moved ¦ let start = number << 12; ¦ let start = (number + 1) << 12;
+# The registers may cross into the next 2 MiB, which has no table of 4 KiB pages.
+rv_tables ¦ dma-registers-cross ¦         && layout.dma_end <= layout.dma / 512 * 512 + 512⏎ ¦
+# A device gets another page than the EPT's first table.
+rv_tables ¦ dma-devices-other-table ¦ let root = page_address(layout, PAGE_EPT_ROOT); ¦ let root = page_address(layout, PAGE_EPT_GIGABYTES);
+# Devices pass untranslated (translation type 2).
+rv_tables ¦ dma-devices-pass ¦ { root + 1 } else { 0x102 } ¦ { root + 9 } else { 0x102 }
+# A bus is left without a table.
+rv_tables ¦ dma-buses-short ¦ table[i as usize] = place + 1; ¦ table[i as usize] = if i < 510 { place + 1 } else { 0 };
+# Outside the proofs (devices), so it survives: the units are never turned on.
+~rv_tables ¦ x-dma-never-on ¦     hw_dma_put(hw, unit, UNIT_COMMAND, 0x8000_0000, false);⏎    unit_wait(hw, unit, UNIT_STATUS, false, 31, true) ¦     true
 # The first four gigabytes all name the first table of 2 MiB pages.
 rv_tables ¦ tables-ept-one-megabytes-table ¦ page_address(layout, PAGE_EPT_MEGABYTES + i) + EPT_TABLE ¦ page_address(layout, PAGE_EPT_MEGABYTES) + EPT_TABLE
 # The top table points to the table of 2 MiB pages, not to that of gigabytes.
@@ -1224,6 +1242,27 @@ rv_setup ¦ back-cr4-not-read ¦ || hw_read_cr4(hw) != config.host_cr4 {⏎     
 # The fields of the guest before stay in the VMCS.
 rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config, layout, start) ¦ still_fits(hw, config)
 
+# ---- rv_nvme
+
+# A no-op control, so it survives: a doc comment of rv_nvme changes, which shows that its trial can
+# pass.
+~rv_nvme ¦ x-baseline-nvme ¦ /// Stops the drives, for the firmware to have them back. ¦ /// Stops the drives, so that the firmware has them back.
+# A command names the sector without the partition's start: another machine's, or the system's.
+rv_nvme ¦ nvme-no-start ¦ from, second, start + sector, count - 1, 0] ¦ from, second, sector, count - 1, 0]
+# A command names one sector more than it has.
+rv_nvme ¦ nvme-one-more ¦ start + sector, count - 1, 0] ¦ start + sector, count, 0]
+# A request may run past the partition's end.
+rv_nvme ¦ nvme-past-end ¦         || count > sectors - sector⏎ ¦
+# A request may start past it.
+rv_nvme ¦ nvme-starts-past ¦ || sector >= sectors⏎ ¦ ⏎
+# The memory is a page further than the buffer's.
+rv_nvme ¦ nvme-memory-moved ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from, ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from.wrapping_add(4096),
+# A request longer than its slot's buffer is taken.
+rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if done >= all
+# A slot's buffer runs into the next one's, and the last past the end.
+rv_nvme ¦ nvme-slot-moved ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES + 4096
+# Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
+~rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
 # ---- rv_vm
 
 # A no-op control, so it survives: a doc comment of rv_vm changes, which shows that its trial can
@@ -1264,7 +1303,11 @@ rv_vm ¦ vm-disk-past-buffer ¦ || len > MOST_BYTES - bytes { ¦ {
 # A received frame may reach past the end of the machine's memory.
 rv_vm ¦ vm-frame-past-end ¦         if count > size - at {⏎            count = size - at;⏎        }⏎        hw_vm_buffer ¦         hw_vm_buffer
 # The machine's range is not checked again before its disk is served.
-rv_vm ¦ vm-disk-range-unchecked ¦ hw_disk_sectors(hw, vm) != 0 && vm_fits(layout, base, size) { ¦ hw_disk_sectors(hw, vm) != 0 {
+rv_vm ¦ vm-disk-range-unchecked ¦             && vm_fits(layout, base, size)⏎        {⏎            let request = take( ¦         {⏎            let request = take(
+# The same for a machine on an NVMe drive.
+rv_vm ¦ vm-drive-range-unchecked ¦                 && vm_fits(layout, base, size)⏎            {⏎                if drive_take( ¦             {⏎                if drive_take(
+# The end of a request on an NVMe drive writes to a range that is not checked again.
+rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎        let head = slot_get( ¦     if true {⏎        let head = slot_get(
 # Outside the proofs (devices), so it survives: an interrupt for one of the machine's processors
 # goes to all of them. The contract of `post` says nothing of whom it reaches.
 ~rv_vm ¦ x-vm-any-target ¦ to == i || to == 0xffff_ffff ¦ to == to

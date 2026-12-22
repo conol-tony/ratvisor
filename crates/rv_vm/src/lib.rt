@@ -15,6 +15,9 @@
 #![never_panics]
 
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
+use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, READ, SLOT_BUSY, SLOT_BYTES_ALL, SLOT_BYTES_DONE, SLOT_EPOCH, SLOT_HEAD, SLOT_KIND};
+use rv_nvme::{SLOT_SECTOR, SLOT_VM, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer, slot_get};
+use rv_nvme::{slot_go, slot_late, slot_part, slot_put};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
     ENTRY_CONTROLS, ENTRY_EVENT, EXIT_QUALIFICATION, EXIT_REASON, GUEST_ACTIVITY, GUEST_CR4,
@@ -809,6 +812,9 @@ fn virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
         if value % 0x100 == 0 {
             // A reset, which also forgets the request that is on its way.
             put(hw, vm, dev + BUSY, 0);
+            if dev == DISK {
+                next_epoch(hw, vm);
+            }
             put(hw, vm, dev + ISR, 0);
             put(hw, vm, dev + CONFIG_VECTOR, 0xffff);
             ring_reset(hw, vm, dev);
@@ -921,7 +927,7 @@ const TO_BUFFER: u64 = 1;
 const FROM_BUFFER: u64 = 2;
 
 /// Goes through the parts of the request whose first descriptor is `head`, between its header and
-/// its status, and copies them. The result is how many bytes they have, or more than `MOST_BYTES`
+/// its status, and copies them to or from the buffer at `from`. The result is how many bytes they have, or more than `MOST_BYTES`
 /// if ratvisor does not take them, and in `last`, where the status goes.
 fn parts(
     hw: &mut Hw,
@@ -931,9 +937,13 @@ fn parts(
     rings: u64,
     head: u64,
     what: u64,
+    from: u64,
     last: &mut u64,
 ) -> u64
-    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (rings < 2 ^ 44) }
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (rings < 2 ^ 44)
+          × (from + 131072 ≤ 4591616)
+    }
     ensures { hw.new ≡ hw.old }
 {
     let mut bytes: u64 = 0;
@@ -953,9 +963,9 @@ fn parts(
                 return MOST_BYTES + 1;
             }
             if what == TO_BUFFER {
-                hw_vm_buffer(hw, layout, base, size, at, bytes, len, false);
+                hw_vm_buffer(hw, layout, base, size, at, from + bytes, len, false);
             } else if what == FROM_BUFFER {
-                hw_vm_buffer(hw, layout, base, size, at, bytes, len, true);
+                hw_vm_buffer(hw, layout, base, size, at, from + bytes, len, true);
             }
             bytes += len;
         }
@@ -967,8 +977,11 @@ fn parts(
 
 /// Ends the request whose first descriptor is `head`: its data, if it was a read that went well,
 /// its status, its place in the ring of used ones, and the interrupt.
-fn finish(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool)
-    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (status < 256) }
+fn finish(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (status < 256)
+          × (from + 131072 ≤ 4591616)
+    }
     ensures { hw.new ≡ hw.old }
 {
     let rings = ring_at(hw, vm, size, DISK);
@@ -977,28 +990,34 @@ fn finish(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64
     }
     let mut last: u64 = 0xffff_ffff_ffff_ffff;
     let what = if read && status == 0 { FROM_BUFFER } else { COUNT };
-    let bytes = parts(hw, layout, base, size, rings, head, what, &mut last);
+    let bytes = parts(hw, layout, base, size, rings, head, what, from, &mut last);
     poke(hw, layout, base, size, last, status, 1);
     ring_done(hw, layout, base, size, vm, DISK, head, if read && bytes <= MOST_BYTES { bytes + 1 } else { 1 });
 }
 
-/// What the firmware's side is to do with the buffer: `kind` is 0 for nothing, 1 to read, 2 to
-/// write and 3 to flush the disk of machine `vm`.
+/// What is to be done with a buffer: `kind` is 0 for nothing, 1 to read, 2 to write and 3 to flush
+/// the disk of machine `vm`, for the request whose first descriptor is `head`. `busy` says that a
+/// drive of ratvisor's own has work, so that it is to be looked at again at once.
 #[derive(Drop)]
 pub struct Request {
     pub kind: u64,
     pub vm: u64,
     pub sector: u64,
     pub bytes: u64,
+    pub head: u64,
+    pub busy: bool,
 }
 
-/// Takes the next request from the machine's ring. The result is what the firmware's side is to do
-/// for it; or nothing, if there is none, or if it ended here.
-fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> Request
-    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64) }
+/// Takes the next request from the machine's ring, with what it writes in the buffer at `from`. The
+/// result is what is to be done for it; or nothing, if there is none, or if it ended here.
+fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, from: u64) -> Request
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64)
+          × (from + 131072 ≤ 4591616)
+    }
     ensures { hw.new ≡ hw.old }
 {
-    let none = Request { kind: 0, vm, sector: 0, bytes: 0 };
+    let none = Request { kind: 0, vm, sector: 0, bytes: 0, head: 0, busy: false };
     let rings = ring_at(hw, vm, size, DISK);
     let head = ring_next(hw, layout, base, size, vm, DISK);
     if rings == 0 || head >= PLACES {
@@ -1006,32 +1025,169 @@ fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> Request
     }
     let header = fetch(hw, layout, base, size, rings + head * 16, 8);
     if header >= size {
-        finish(hw, layout, base, size, vm, head, 1, false);
+        finish(hw, layout, base, size, vm, head, 1, false, from);
         return none;
     }
     let kind = fetch(hw, layout, base, size, header, 4);
     let sector = fetch(hw, layout, base, size, header + 8, 8);
     let mut last: u64 = 0;
-    let bytes = parts(hw, layout, base, size, rings, head, if kind == 1 { TO_BUFFER } else { COUNT }, &mut last);
+    let bytes = parts(hw, layout, base, size, rings, head, if kind == 1 { TO_BUFFER } else { COUNT }, from, &mut last);
     let sectors = hw_disk_sectors(hw, vm);
     if kind != 0 && kind != 1 && kind != 4 {
-        finish(hw, layout, base, size, vm, head, 2, false);
+        finish(hw, layout, base, size, vm, head, 2, false, from);
         return none;
     }
     if kind != 4 && (bytes > MOST_BYTES || bytes % 512 != 0 || bytes == 0 || sector >= sectors || bytes / 512 > sectors - sector)
     {
-        finish(hw, layout, base, size, vm, head, 1, false);
+        finish(hw, layout, base, size, vm, head, 1, false, from);
         return none;
     }
-    put(hw, vm, HEAD, head);
-    put(hw, vm, KIND, kind);
-    put(hw, vm, BUSY, 1);
-    hw_word_put(hw, DISK_ASKED, vm + 1);
     if kind == 4 {
-        Request { kind: 3, vm, sector: 0, bytes: 0 }
+        Request { kind: 3, vm, sector: 0, bytes: 0, head, busy: false }
     } else {
-        Request { kind: kind + 1, vm, sector, bytes }
+        Request { kind: kind + 1, vm, sector, bytes, head, busy: false }
     }
+}
+
+/// How many requests of one machine the drives may have at once.
+const MOST_SLOTS: u64 = 8;
+
+/// The machine whose request a slot has, if it still runs and has not reset its disk since; or 64.
+fn slot_owner(hw: &Hw, layout: &Layout, slot: u64) -> u64
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { result ≤ 64 }
+{
+    let vm = slot_get(hw, slot, SLOT_VM) % 64;
+    if get(hw, vm, VM_STATE) == RUNS && slot_get(hw, slot, SLOT_EPOCH) == epoch(hw, vm) { vm } else { 64 }
+}
+
+/// Ends a slot's request, for its machine if it still waits for it.
+fn slot_end(hw: &mut Hw, layout: &Layout, slot: u64, good: bool)
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    slot_put(hw, slot, SLOT_BUSY, 0);
+    let vm = slot_owner(hw, layout, slot);
+    if vm >= 64 {
+        return;
+    }
+    let base = get(hw, vm, VM_BASE);
+    let size = get(hw, vm, VM_SIZE);
+    if vm_fits(layout, base, size) {
+        let head = slot_get(hw, slot, SLOT_HEAD);
+        let read = slot_get(hw, slot, SLOT_KIND) == READ;
+        finish(hw, layout, base, size, vm, head, if good { 0 } else { 1 }, read, slot_buffer(slot));
+    }
+}
+
+/// What the drives have done: the next part of each request, or its end.
+fn drives_done(hw: &mut Hw, layout: &Layout)
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut drive: u64 = 0;
+    while drive < DRIVES {
+        let mut i: u64 = 0;
+        while i < DISK_SLOTS {
+            let done = nvme_poll(hw, drive);
+            if done >= 64 {
+                break;
+            }
+            let slot = done % DISK_SLOTS;
+            let after = slot_get(hw, slot, SLOT_BYTES_DONE).wrapping_add(slot_part(hw, slot));
+            slot_put(hw, slot, SLOT_BYTES_DONE, after);
+            let more = done < DISK_SLOTS && after < slot_get(hw, slot, SLOT_BYTES_ALL) && slot_owner(hw, layout, slot) < 64;
+            if !more || !slot_go(hw, slot) {
+                slot_end(hw, layout, slot, done < DISK_SLOTS && !more);
+            }
+            i += 1;
+        }
+        drive += 1;
+    }
+}
+
+/// Ends the requests that a drive has had for too long, and with them all others that it has. It
+/// says whether any drive has work.
+fn drives_late(hw: &mut Hw, layout: &Layout) -> bool
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut stopped = DRIVES;
+    let mut busy = false;
+    let mut slot: u64 = 0;
+    while slot < DISK_SLOTS {
+        if slot_get(hw, slot, SLOT_BUSY) == 1 {
+            busy = true;
+            let drive = slot_late(hw, slot);
+            if drive < DRIVES {
+                stopped = drive;
+            }
+        }
+        slot += 1;
+    }
+    if stopped < DRIVES {
+        slot = 0;
+        while slot < DISK_SLOTS {
+            if slot_get(hw, slot, SLOT_BUSY) == 1 && drive_of(hw, slot_get(hw, slot, SLOT_VM)) == stopped {
+                slot_end(hw, layout, slot, false);
+            }
+            slot += 1;
+        }
+    }
+    busy
+}
+
+/// A slot for machine `vm`'s next request, or `DISK_SLOTS` if there is none now: it has its share, or
+/// the drive still has one from before its disk was reset.
+fn slot_for(hw: &Hw, vm: u64) -> u64
+    requires { vm < 64 }
+    ensures { result ≤ 32 }
+{
+    let mut free = DISK_SLOTS;
+    let mut has: u64 = 0;
+    let mut slot: u64 = 0;
+    while slot < DISK_SLOTS {
+        if slot_get(hw, slot, SLOT_BUSY) != 1 {
+            free = slot;
+        } else if slot_get(hw, slot, SLOT_VM) == vm {
+            if slot_get(hw, slot, SLOT_EPOCH) != epoch(hw, vm) {
+                return DISK_SLOTS;
+            }
+            has += 1;
+        }
+        slot += 1;
+    }
+    if has >= MOST_SLOTS { DISK_SLOTS } else { free }
+}
+
+/// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one.
+fn drive_take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> bool
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64)
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    let slot = slot_for(hw, vm);
+    if slot >= DISK_SLOTS {
+        return false;
+    }
+    let now = epoch(hw, vm);
+    let request = take(hw, layout, base, size, vm, slot_buffer(slot));
+    if request.kind == 0 {
+        return false;
+    }
+    slot_put(hw, slot, SLOT_VM, vm);
+    slot_put(hw, slot, SLOT_EPOCH, now);
+    slot_put(hw, slot, SLOT_HEAD, request.head);
+    slot_put(hw, slot, SLOT_KIND, if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH });
+    slot_put(hw, slot, SLOT_SECTOR, request.sector);
+    slot_put(hw, slot, SLOT_BYTES_ALL, request.bytes);
+    slot_put(hw, slot, SLOT_BYTES_DONE, 0);
+    if !slot_go(hw, slot) {
+        slot_end(hw, layout, slot, false);
+    }
+    true
 }
 
 /// The disks' work, on the bootstrap processor. `answer` is what became of the request that the
@@ -1069,23 +1225,51 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
             let head = get(hw, vm, HEAD);
             let read = get(hw, vm, KIND) == 0;
             put(hw, vm, BUSY, 0);
-            finish(hw, layout, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read);
+            finish(hw, layout, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
         }
     }
+    drives_done(hw, layout);
+    // Each machine on one of ratvisor's own drives gives it what it can, a request at a time.
+    let mut round: u64 = 0;
+    while round < MOST_SLOTS {
+        let mut any = false;
+        i = 0;
+        while i < 64 {
+            let vm = i;
+            let base = get(hw, vm, VM_BASE);
+            let size = get(hw, vm, VM_SIZE);
+            if drive_of(hw, vm) < DRIVES && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
+                && vm_fits(layout, base, size)
+            {
+                if drive_take(hw, layout, base, size, vm) {
+                    any = true;
+                }
+            }
+            i += 1;
+        }
+        round = if any { round + 1 } else { MOST_SLOTS };
+    }
+    let busy = drives_late(hw, layout);
     i = 0;
     while i < 64 {
         let vm = (asked % 64 + i) % 64;
         let base = get(hw, vm, VM_BASE);
         let size = get(hw, vm, VM_SIZE);
-        if get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0 && vm_fits(layout, base, size) {
-            let request = take(hw, layout, base, size, vm);
+        if drive_of(hw, vm) >= DRIVES && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
+            && vm_fits(layout, base, size)
+        {
+            let request = take(hw, layout, base, size, vm, 0);
             if request.kind != 0 {
+                put(hw, vm, HEAD, request.head);
+                put(hw, vm, KIND, if request.kind == 1 { 0 } else { 1 });
+                put(hw, vm, BUSY, 1);
+                hw_word_put(hw, DISK_ASKED, vm + 1);
                 return request;
             }
         }
         i += 1;
     }
-    Request { kind: 0, vm: 0, sector: 0, bytes: 0 }
+    Request { kind: 0, vm: 0, sector: 0, bytes: 0, head: 0, busy }
 }
 
 /// Copies up to `len` bytes between a request's memory, all parts of it, and the buffer at `from`:
@@ -1103,7 +1287,7 @@ fn chain(
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (rings < 2 ^ 44)
-          × (from + len ≤ 135168)
+          × (from + len ≤ 4591616)
     }
     ensures { hw.new ≡ hw.old }
     ensures most { result ≤ len }
@@ -2567,6 +2751,7 @@ pub fn start(hw: &mut Hw, vm: u64, base: u64, size: u64, count: u64) -> u64
     let typed = hw_ring_count(hw, input(vm));
     put(hw, vm, VM_READ, typed);
     forget(hw, vm);
+    next_epoch(hw, vm);
     put(hw, vm, VM_STATE, RUNS);
     // The first one last, as it starts the others.
     let mut k = count;

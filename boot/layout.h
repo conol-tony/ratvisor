@@ -12,7 +12,7 @@
 #define RV_MAX_CPUS     512
 #define RV_SIZE_FOR(n)  (RV_IMAGE_MAX + (((n) * RV_CPU_BLOCK + 0x1fffff) & ~0x1fffff))
 
-/* A processor's block, by the offset of each part. The first nine pages are the Rattle code's
+/* A processor's block, by the offset of each part. The first ten pages are the Rattle code's
  * `Tables`: what hw_store_page writes, and the processor reads (`Rv.Tables`). */
 #define RV_PAGE_VMXON       0
 #define RV_PAGE_VMCS        1
@@ -20,7 +20,8 @@
 #define RV_PAGE_EPT_PML4    3
 #define RV_PAGE_EPT_PDPT    4
 #define RV_PAGE_EPT_PD      5                   /* four: the first four gigabytes' */
-#define RV_PAGE_COUNT       9
+#define RV_PAGE_EPT_PT      9                   /* the 2 MiB with the IOMMU's registers */
+#define RV_PAGE_COUNT       10
 #define CPU_DATA            0xa000              /* the processor's records: see hv.S */
 #define CPU_NMI_STACK       0xb000              /* one page, for IST1 */
 #define CPU_XSAVE           0xc000              /* the guest's vector state while the host runs */

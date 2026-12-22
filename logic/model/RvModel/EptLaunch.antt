@@ -19,9 +19,9 @@ from Rv.Data use Config, Launch, Layout
 from Rv.Exits use Resumable
 from Rv.Launch use Chosen, LayoutFits, Launchable
 from Rv.Machine use Machine, msr_ept
-from Rv.Tables use Tables, ept_type, page_address, pooled, root_page
+from Rv.Tables use Tables, ept_type, page_address, pooled, remapping, root_page
 from RvModel.EptAnswers use root_is
-from RvModel.EptConfine use above, confined, confined_pool, identity, identity_answer
+from RvModel.EptConfine use above, confined, confined_pool, confined_registers, identity, identity_answer
 from RvModel.EptEntries use plain
 from RvModel.EptPointer use
     EptFields, VmcsHolds, kept_fields_ept, launch_fields_ept, physBits_cpuid, pointer_accepted,
@@ -124,14 +124,15 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → (page : Page)
         × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
         × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
-        × (page.type ≡ ept_type c a)
-        × (page.writeBack ≡ (ept_type c a == 6))
+        × (page.type ≡ ept_type l c a)
+        × (page.writeBack ≡ (ept_type l c a == 6))
         × (page.writable ≡ true)
         × (page.dirty ≡ true)
-        × ((x : GuestAccess) → x.address ≡ a
+        × ((x : GuestAccess) → x.address ≡ a → Paging-apicPage r ≡ none
             → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
   guest_identity =
       identity m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
@@ -144,19 +145,20 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → r.inGuest ≡ true
       → r.guest.apicPage ≡ (Vmcs-space v host (VmxSupport.eptVpid cpu.vmx)).apicPage
       → r.cr0.cd ≡ false
       → isRam a ≡ true
-      → ept_type c a ≡ 6
+      → ept_type l c a ≡ 6
       → (x.type == writeBackType) ≡ true
       → (page : Page)
         × (NestedWalk.serves (guestWalk cpu r mem l a) x ≡ some page)
         × (NestedWalk.address (guestWalk cpu r mem l a) page isRam r x ≡ Translation.ok a)
-  guest_answer a isRam x at below out apart inGuest entered caches ram wb type =
+  guest_answer a isRam x at below out apart free inGuest entered caches ram wb type =
       identity_answer m l c cpu r mem
         (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly) false tables fits holds
-        widths.0 widths.1 a isRam x at below out apart (guest_apic inGuest entered) caches ram wb type
+        widths.0 widths.1 a isRam x at below out apart free (guest_apic inGuest entered) caches ram wb type
 
   -- CONFINEMENT: no translation for the hypervisor's memory.
   pub guest_confined : (a : PAddr) → l.base ≤ a → a < l.base + l.size
@@ -178,6 +180,17 @@ module _ (m : Machine) (c : Config) (l : Layout) (cpu : CpuModel) (v : Vmcs) (ho
               ≡ some NestedFaultCause.notPresent)
   guest_confined_pool =
       confined_pool m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
+        false tables fits holds widths.0 widths.1
+
+  -- And none for the registers of the DMA remapping units.
+  pub guest_confined_registers : (a : PAddr) → remapping l (a / 2 ^ 12) ≡ true
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  guest_confined_registers =
+      confined_registers m l c cpu r mem (Bits.bit (VmxSupport.eptVpid cpu.vmx) EptCapability-executeOnly)
         false tables fits holds widths.0 widths.1
 
   -- ABOVE the mapped range, up to 2 ^ 48.

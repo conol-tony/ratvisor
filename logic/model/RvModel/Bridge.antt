@@ -13,7 +13,7 @@ from Prim.Native.Nat use bit_and, ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌
 from Rv.Data use Config, Launch, Layout
 from Rv.Exits use Kept, Resumable
 from Rv.Tables use bitmap_entry, bitmap_page, gigabyte_entry, gigabytes_page, megabyte_entry,
-    megabytes_page, root_entry, root_page
+    megabytes_page, root_entry, root_page, small_entry, small_page
 from Rv.Fields use control_fields, cr0_mask, cr0_shadow, cr3_target_count, cr4_mask, cr4_shadow,
     entry_controls, entry_error_code, entry_instruction_length, entry_msr_load_count, ept_pointer,
     exception_bitmap, exit_controls, exit_msr_load_count, exit_msr_store_count, guest_activity,
@@ -958,6 +958,8 @@ sample_layout = record {
   tss = 0x10206000;
   pool = 4;
   pool_end = 4;
+  dma = 0xfed90;
+  dma_end = 0xfed91;
 }
 
 -- Ratvisor's choices on that machine, as its code made them from those registers (the same
@@ -1008,7 +1010,8 @@ sample_machine = record {
     (cond (eqb p root_page) (root_entry sample_layout i)
     (cond (eqb p gigabytes_page) (gigabyte_entry sample_layout sample_config i)
     (cond (leb (megabytes_page 0) p && ltb p (megabytes_page 4))
-      (megabyte_entry sample_layout sample_config (p - megabytes_page 0) i) 0)));
+      (megabyte_entry sample_layout sample_config (p - megabytes_page 0) i)
+    (cond (eqb p small_page) (small_entry sample_layout sample_config i) 0))));
   screen_width = 0;
   screen_height = 0;
 }
@@ -1122,7 +1125,7 @@ unfolding test_bit
 sample_launchable =
     (refl, refl, refl, refl, sample_chosen,
      (refl, refl, omega, omega, omega, refl, omega, omega, refl, omega, omega, omega, omega, omega,
-      omega, omega, omega, omega, omega, omega, omega, omega, omega, omega),
+      omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega),
      ((refl, refl, refl, refl, refl, refl, refl, refl, λ h. refl, omega),
       (omega, refl, refl, omega, omega, omega, omega),
       (omega, refl, omega, refl, omega, omega, omega, omega, omega, refl, omega, omega, refl, omega,
@@ -1137,7 +1140,8 @@ sample_launchable =
           | inl e ↦ rw e refl
           | inr rest ↦ elim rest [ | inl e ↦ rw e refl | inr e ↦ rw e refl ]
           ]
-        ]),
+        ],
+      λ i h. refl),
      written_of_agree (launch_fields sample_config sample_layout sample_launch) sample_holds)
 
 -- All the assumptions at once: on the sample, Rv's machine with the model's VMCS is launchable,

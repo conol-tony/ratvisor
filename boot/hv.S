@@ -74,7 +74,7 @@
 #define D_FW_IDTR       (CPU_DATA + 0x2a0)      /* scratch for SIDT: 10 bytes */
 #define D_INDEX         (CPU_DATA + 0x2b0)      /* the processor's number, from the stub */
 #define D_HOST_RSP      (CPU_DATA + 0x2b8)      /* the host's stack pointer last written to the VMCS */
-#define D_LAYOUT        (CPU_DATA + 0x2c0)      /* `Layout`: 9 quads */
+#define D_LAYOUT        (CPU_DATA + 0x2c0)      /* `Layout`: 11 quads */
 
 /* In a task segment: the two stacks of the interrupt table, and where its I/O map would be. */
 #define TSS_IST1        0x24
@@ -174,6 +174,28 @@ rv_prepare:
     mov %rax, (%rdi,%rdx,8)
 3:
 
+    /* And the 2 MiB with the registers of the units that translate the devices' addresses, which
+     * the stub found in the fourth gigabyte, uncached, as the APIC's page, in whose table they
+     * are. Without that table there are none for ratvisor to use. */
+    movabs $rv_dma, %r8
+    cmpq $0, 16(%r8)
+    je 3f
+    movabs $host_pdpt, %rdi
+    movabs $(host_pd_apic + 0x03), %rax
+    cmp 24(%rdi), %rax
+    je 2f
+    movq $0, 16(%r8)
+    jmp 3f
+2:  movabs $host_pd_apic, %rdi
+    mov 0(%r8), %rax
+    shr $9, %rax
+    mov %eax, %ecx
+    and $511, %ecx
+    shl $21, %rax
+    or $0x9b, %rax
+    mov %rax, (%rdi,%rcx,8)
+3:
+
     /* The host's interrupt table: gate n enters stub n. An NMI is taken on a stack of its own
      * (IST1), so that it leaves the stack of the code that it interrupts alone, red zone and all;
      * a double fault and a machine check on another (IST2), so that they can still be reported.
@@ -215,6 +237,7 @@ rv_prepare:
 2:  push %r15                                  /* the screen, for the host's page tables */
     call map_screen
     call map_pool
+    call map_nvme
     pop %r15
     xor %eax, %eax
     pop %rbx
@@ -413,6 +436,11 @@ rv_entry:
     mov %rdx, 56(%rcx)
     mov 8(%rax), %rdx
     mov %rdx, 64(%rcx)
+    movabs $rv_dma, %rax                        /* the IOMMU's registers */
+    mov 0(%rax), %rdx
+    mov %rdx, 72(%rcx)
+    mov 8(%rax), %rdx
+    mov %rdx, 80(%rcx)
 
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
@@ -1147,6 +1175,106 @@ map_pool:
     jbe 2b
 4:  ret
 
+/* map_nvme: maps the registers of each NVMe drive that the stub found, two pages, in the host's
+ * tables, uncached, in a gigabyte's table that is there already or else in one of host_pd_nvme. A
+ * drive whose place is taken by pages of another kind is left to the firmware (rv_nvme 0). */
+map_nvme:
+    movabs $rv_nvme, %r8
+    movabs $(host_pd_nvme + 0x03), %r9
+    movabs $host_pdpt, %rdi
+    mov $4, %r10d
+1:  mov (%r8), %rax
+    test %rax, %rax
+    jz 5f
+    mov %rax, %rcx
+    shr $30, %rcx
+    cmp $512, %rcx
+    jae 4f
+    mov (%rdi,%rcx,8), %rdx
+    test %rdx, %rdx
+    jnz 2f
+    mov %r9, %rdx
+    mov %rdx, (%rdi,%rcx,8)
+2:  test $0x80, %dl                             /* a page of 1 GiB */
+    jnz 4f
+    and $~0xfff, %rdx
+    mov %rax, %rcx
+    shr $21, %rcx
+    and $511, %ecx
+    and $~0x1fffff, %rax
+    or $0x9b, %rax                              /* present, writable, PWT, PCD, 2 MiB */
+    mov (%rdx,%rcx,8), %rsi
+    test %rsi, %rsi
+    jz 3f
+    and $~0x60, %rsi                            /* but for accessed and dirty */
+    cmp %rax, %rsi
+    jne 4f
+3:  mov %rax, (%rdx,%rcx,8)
+    jmp 5f
+4:  movq $0, (%r8)
+5:  add $8, %r8
+    add $4096, %r9
+    dec %r10d
+    jnz 1b
+    ret
+
+/* hw_dma_units(hw); hw_dma_get(hw, unit, register, wide), hw_dma_put(hw, unit, register, value,
+ * wide): the units that translate the devices' addresses. hw_dma_place(hw), and hw_dma_store(hw,
+ * layout, config, buses, devices, place): their tables, written back from the caches together with
+ * this processor's EPT, 64 bytes at a time. */
+    .globl hw_dma_units, hw_dma_get, hw_dma_put, hw_dma_place, hw_dma_store
+hw_dma_units:
+    movabs $rv_dma, %rax
+    mov 16(%rax), %rax
+    ret
+hw_dma_get:
+    movabs $rv_dma, %rax
+    add 24(%rax,%rsi,8), %rdx
+    test %cl, %cl
+    jz 1f
+    mov (%rdx), %rax
+    ret
+1:  mov (%rdx), %eax
+    ret
+hw_dma_put:
+    movabs $rv_dma, %rax
+    add 24(%rax,%rsi,8), %rdx
+    test %r8b, %r8b
+    jz 1f
+    mov %rcx, (%rdx)
+    ret
+1:  mov %ecx, (%rdx)
+    ret
+hw_dma_place:
+    movabs $dma_devices, %rax
+    ret
+hw_dma_store:
+    mov 16(%rsi), %r9                           /* this processor's pages */
+    mov %rcx, %rsi
+    movabs $dma_buses, %rdi
+    mov $512, %ecx
+    rep movsq
+    mov %r8, %rsi
+    movabs $dma_devices, %rdi
+    mov $512, %ecx
+    rep movsq
+    mfence
+    movabs $dma_buses, %rax
+    mov $128, %ecx
+1:  clflush (%rax)
+    add $64, %rax
+    dec %ecx
+    jnz 1b
+    lea (RV_PAGE_EPT_PML4 * 4096)(%r9), %rax
+    mov $((RV_PAGE_COUNT - RV_PAGE_EPT_PML4) * 64), %ecx
+2:  clflush (%rax)
+    add $64, %rax
+    dec %ecx
+    jnz 2b
+    mfence
+    movabs $dma_buses, %rax
+    ret
+
 /* hw_fresh(hw): what no VMCS holds of a guest, as after a reset, so that a virtual machine gets
  * nothing of the guest that was here before. The vector state: with every component on, which the
  * save area has room for, the next XRSTOR gives each its first value. The debug registers, CR2,
@@ -1426,7 +1554,7 @@ hw_ring_put:
     mov (%r8), %r8
     test %r8, %r8
     jz 1f
-    mov %dl, 0x21000(%r8,%r9)
+    mov %dl, 0x461000(%r8,%r9)
 1:  inc %rcx
     mov %rcx, (%rax,%rsi,8)
     ret
@@ -1442,7 +1570,7 @@ hw_ring_get:
     mov (%rax), %rax
     test %rax, %rax
     jz 1f
-    movzbl 0x21000(%rax,%rsi), %eax
+    movzbl 0x461000(%rax,%rsi), %eax
 1:  ret
 
 /* hw_file_size(hw, file), hw_file_byte(hw, file, at), hw_tsc_khz(hw): what the stub left in
@@ -1506,6 +1634,64 @@ hw_buffer_put:
     mov (%rax), %rax
     mov %dl, (%rax,%rsi)
     ret
+/* The same, 8 bytes at once, and where it is. */
+    .globl hw_buffer_get64, hw_buffer_put64, hw_buffer_at
+hw_buffer_get64:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    mov (%rax,%rsi), %rax
+    ret
+hw_buffer_put64:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    mov %rdx, (%rax,%rsi)
+    ret
+hw_buffer_at:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    ret
+/* hw_nvme_there(hw, drive), hw_nvme_get(hw, drive, register, wide), hw_nvme_put(hw, drive,
+ * register, value, wide): the NVMe drives. hw_disk_at(hw, vm, which): where a disk is on them. */
+    .globl hw_nvme_there, hw_nvme_get, hw_nvme_put, hw_disk_at
+hw_nvme_there:
+    movabs $rv_nvme, %rax
+    cmpq $0, (%rax,%rsi,8)
+    setne %al
+    ret
+hw_nvme_get:
+    movabs $rv_nvme, %rax
+    add (%rax,%rsi,8), %rdx
+    test %cl, %cl
+    jz 1f
+    mov (%rdx), %rax
+    ret
+1:  mov (%rdx), %eax
+    ret
+hw_nvme_put:
+    movabs $rv_nvme, %rax
+    add (%rax,%rsi,8), %rdx
+    test %r8b, %r8b
+    jz 1f
+    mov %rcx, (%rdx)
+    ret
+1:  mov %ecx, (%rdx)
+    ret
+hw_disk_at:
+    mov %rdx, %rcx
+    shl $6, %rdx
+    add %rsi, %rdx
+    movabs $rv_disk_at, %rax
+    mov (%rax,%rdx,8), %rax
+    cmp $1, %rcx
+    jne 1f
+    test %rax, %rax
+    jz 1f
+    movabs $rv_nvme, %rcx                       /* the drive, if ratvisor has it */
+    cmpq $0, -8(%rcx,%rax,8)
+    jne 1f
+    xor %eax, %eax
+1:  ret
+
 hw_vm_get16:
     movzwl (%rdx,%r8), %eax
     ret
@@ -1781,6 +1967,16 @@ rv_mac:
     .quad 0                                     /* the network card's address */
 rv_park:
     .quad 0                                     /* where processors halt, for the firmware */
+/* The units that translate the devices' addresses: the first page of 4 KiB with their registers and
+ * the one after the last, how many units, and where the registers of each are. */
+rv_dma:
+    .quad 0, 0, 0, 0, 0, 0, 0
+/* The registers of the NVMe drives that ratvisor drives, and where each machine's disk is: its first
+ * sector, the drive's number + 1, and its namespace. */
+rv_nvme:
+    .quad 0, 0, 0, 0
+rv_disk_at:
+    .fill 3 * 64, 8, 0
 screen_counts:
     .quad 0, 0
     .balign 32
@@ -1789,13 +1985,19 @@ dot_bits:                                       /* the bit of each of eight pixe
 
     .bss
     .balign 4096
+host_pd_nvme:                                   /* the NVMe drives' registers */
+    .fill 4 * 4096, 1, 0
+dma_buses:                                      /* the units' two tables */
+    .fill 4096, 1, 0
+dma_devices:
+    .fill 4096, 1, 0
 host_idt:
     .fill 4096, 1, 0
 screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 78336, 8, 0
+    .fill 78976, 8, 0
 ring_counts:
     .fill 128, 8, 0
 

@@ -2,7 +2,7 @@
 --
 -- For every layout `l`, configuration `c` and machine `m` with the tables in place
 -- (`Tables m l c`) and the hypervisor where `LayoutFits l` puts it, every model memory `mem` that
--- holds the machine's six EPT pages (`Holds mem m l`), and every processor `cpu` whose
+-- holds the machine's seven EPT pages (`Holds mem m l`), and every processor `cpu` whose
 -- physical addresses are at least `c.physical_bits` wide (which is at least 32), the walk of the
 -- model (`RvModel.EptWalk.walk`: the root `NestedWalk.rootOf` of `NestedPaging.ept`, then four of
 -- the model's steps `NestedWalk.next`) under the controls that ratvisor's EPT pointer gives
@@ -28,14 +28,14 @@ from Rv.Data use Config, Layout
 from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 from Rv.Mtrr use leaf_type, leaf_usable, usable_small
-from Rv.Tables use Tables, ept_type, gigabytes, page_address, page_count, pooled, root_page
+from Rv.Tables use Tables, ept_type, gigabytes, page_address, page_count, pooled, remapping, root_page
 from RvModel.EptAnswers use
     address_other_type, address_reached, covers_root_beyond, faultCause_missed, serves_missed,
-    serves_reached
-from RvModel.EptEntries use ignoresPat_leaf, leafEntry, plain, ramPage
+    serves_reached, serves_small
+from RvModel.EptEntries use ignoresPat_leaf, ignoresPat_small, leafEntry, plain, ramPage, smallEntry
 from RvModel.EptTables use
-    Holds, gigabytes_most, gigabytes_span, leafWalk, walk_above, walk_beyond, walk_gig, walk_hole, walk_pool,
-    walk_small
+    Holds, gigabytes_most, gigabytes_span, leafWalk, smallWalk, walk_above, walk_beyond, walk_four, walk_gig,
+    walk_hole, walk_pool, walk_registers, walk_small
 from RvModel.EptWalk use eptRoot, missed, reached, tableRights, walk
 from X86.Base.Address use Contents, PAddr
 from X86.Config.Config use CpuModel, CpuModel-physBits
@@ -43,7 +43,7 @@ from X86.Init use eqBits, eqNat, none, some, ◌==◌
 from X86.Machine.Guest.NestedEntry use Paging-apicPage
 use X86.Machine.Guest.NestedWalk
 from X86.Machine.PageEntry use PageLevel-shift
-from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pt
 from X86.Machine.Walk use Page, WalkResult, writeBackType
 from X86.Proofs.Basics use by_cases
 from X86.State.GuestSpace use GuestUse
@@ -78,6 +78,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → (page : Page)
         × ((walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a).result
             ≡ WalkResult.page page)
@@ -85,30 +86,49 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
               page a
             ≡ a)
-        × (page.type ≡ ept_type c a)
-        × (page.writeBack ≡ (ept_type c a == 6))
+        × (page.type ≡ ept_type l c a)
+        × (page.writeBack ≡ (ept_type l c a == 6))
         × (page.writable ≡ true)
         × (page.dirty ≡ true)
-        × ((x : GuestAccess) → x.address ≡ a
+        × ((x : GuestAccess) → x.address ≡ a → Paging-apicPage r ≡ none
             → NestedWalk.serves
                 (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
                 x
               ≡ some page)
-  unfolding leafWalk reached ramPage PageLevel-shift NestedWalk.target
-  identity a below out apart =
+  unfolding leafWalk smallWalk reached ramPage PageLevel-shift NestedWalk.target
+  identity a below out apart free =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
         (λ lowb.
           let low : a / 2 ^ 30 < 4 = (ltb-eq-true_iff _ _).0 lowb in
+          by_cases (eqb (a / 2 ^ 21) (l.dma / 512))
+            (λ piece.
+              let here : a / 2 ^ 21 ≡ l.dma / 512 = (eqb-eq-true_iff _ _).0 piece in
+              let t : ℕ = leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12 in
+              let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 12 * 2 ^ 12) 12) in
+              let same : t ≡ ept_type l c a = rw (lowb, piece) refl in
+              let found
+                  : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+                    ≡ smallWalk (page_address l root_page) (plain executeOnly pagingWrite) r a t =
+                walk_four m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+                  (outside_of a out) here free in
+              let back : a / 2 ^ 12 * 2 ^ 12 + a % 2 ^ 12 ≡ a = omega in
+              (ramPage t (a / 2 ^ 12 * 2 ^ 12), rw found refl, rw found (omega), same,
+                ap (λ v. v == 6) same, refl, refl,
+                λ x at noApic.
+                  rw found
+                    (serves_small (page_address l root_page) executeOnly pagingWrite r (a / 2 ^ 12)
+                    (smallEntry t (a / 2 ^ 12 * 2 ^ 12)) t (a / 2 ^ 12 * 2 ^ 12) x noApic)))
+            λ whole.
           let t : ℕ = leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 21 * 2 ^ 21) 21) in
-          let same : t ≡ ept_type c a = rw lowb refl in
+          let same : t ≡ ept_type l c a = rw (lowb, whole) refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pd a t =
             walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
-              (outside_of a out) in
+              (outside_of a out) whole in
           let back : a / 2 ^ 21 * 2 ^ 21 + a % 2 ^ 21 ≡ a = omega in
           (ramPage t (a / 2 ^ 21 * 2 ^ 21),
             rw found refl,
@@ -117,7 +137,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
             ap (λ v. v == 6) same,
             refl,
             refl,
-            λ x at.
+            λ x at noApic.
               rw found
                 (serves_reached (page_address l root_page) executeOnly pagingWrite r pd (a / 2 ^ 21)
                   (leafEntry t (a / 2 ^ 21 * 2 ^ 21)) t (a / 2 ^ 21 * 2 ^ 21) x refl)))
@@ -127,7 +147,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
           let most : gigabytes c.physical_bits ≤ 512 = gigabytes_most c.physical_bits in
           let t : ℕ = leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 30 * 2 ^ 30) 30) in
-          let same : t ≡ ept_type c a = rw highb refl in
+          let same : t ≡ ept_type l c a = rw highb refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
@@ -141,7 +161,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
             ap (λ v. v == 6) same,
             refl,
             refl,
-            λ x at.
+            λ x at noApic.
               rw found
                 (serves_reached (page_address l root_page) executeOnly pagingWrite r pdpt (a / 2 ^ 30)
                   (leafEntry t (a / 2 ^ 30 * 2 ^ 30)) t (a / 2 ^ 30 * 2 ^ 30) x refl))
@@ -149,7 +169,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
   -- 1'. THE MODEL'S ANSWER for such an access: the address itself, where the model can say it.
   -- It needs no APIC-access page (ratvisor turns that control off), the address in the model's
   -- RAM (device memory is not modelled), the guest's caches on (its CR0.CD), the page write-back
-  -- memory by the MTRRs (`ept_type c a ≡ 6`: the model has write-back memory only, so this
+  -- memory by the MTRRs (`ept_type l c a ≡ 6`: the model has write-back memory only, so this
   -- theorem is about RAM, not about device memory, which the MTRRs make uncacheable), and the
   -- guest's own memory type for the access (`x.type`, from its PAT) write-back.
   pub identity_answer : (a : PAddr) (isRam : PAddr → Bool) (x : GuestAccess)
@@ -157,10 +177,11 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → Paging-apicPage r ≡ none
       → r.cr0.cd ≡ false
       → isRam a ≡ true
-      → ept_type c a ≡ 6
+      → ept_type l c a ≡ 6
       → (x.type == writeBackType) ≡ true
       → (page : Page)
         × (NestedWalk.serves
@@ -171,21 +192,44 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
               page isRam r x
             ≡ Translation.ok a)
-  unfolding leafWalk PageLevel-shift
-  identity_answer a isRam x at below out apart noApic caches ram wb type =
+  unfolding leafWalk smallWalk PageLevel-shift
+  identity_answer a isRam x at below out apart free noApic caches ram wb type =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
         (λ lowb.
           let low : a / 2 ^ 30 < 4 = (ltb-eq-true_iff _ _).0 lowb in
+          by_cases (eqb (a / 2 ^ 21) (l.dma / 512))
+            (λ piece.
+              let here : a / 2 ^ 21 ≡ l.dma / 512 = (eqb-eq-true_iff _ _).0 piece in
+              let t : ℕ = leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12 in
+              let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 12 * 2 ^ 12) 12) in
+              let same : t ≡ ept_type l c a = rw (lowb, piece) refl in
+              let found
+                  : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+                    ≡ smallWalk (page_address l root_page) (plain executeOnly pagingWrite) r a t =
+                walk_four m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+                  (outside_of a out) here free in
+              let back : a / 2 ^ 12 * 2 ^ 12 + a % 2 ^ 12 ≡ a = omega in
+              let ram' : isRam (a / 2 ^ 12 * 2 ^ 12 + x.address % 2 ^ 12) ≡ true = rw at (rw back ram) in
+              (ramPage t (a / 2 ^ 12 * 2 ^ 12),
+                rw found
+                  (serves_small (page_address l root_page) executeOnly pagingWrite r (a / 2 ^ 12)
+                    (smallEntry t (a / 2 ^ 12 * 2 ^ 12)) t (a / 2 ^ 12 * 2 ^ 12) x noApic),
+                rw found
+                  (address_reached (page_address l root_page) executeOnly pagingWrite r pt (a / 2 ^ 12)
+                      (smallEntry t (a / 2 ^ 12 * 2 ^ 12)) t (a / 2 ^ 12 * 2 ^ 12) isRam x noApic caches
+                      ram' (same ∙ wb) type
+                    ∙ ap Translation.ok (rw at back))))
+            λ whole.
           let t : ℕ = leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 21 * 2 ^ 21) 21) in
-          let same : t ≡ ept_type c a = rw lowb refl in
+          let same : t ≡ ept_type l c a = rw (lowb, whole) refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pd a t =
             walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
-              (outside_of a out) in
+              (outside_of a out) whole in
           let back : a / 2 ^ 21 * 2 ^ 21 + a % 2 ^ 21 ≡ a = omega in
           let ram' : isRam (a / 2 ^ 21 * 2 ^ 21 + x.address % 2 ^ 21) ≡ true = rw at (rw back ram) in
           (ramPage t (a / 2 ^ 21 * 2 ^ 21),
@@ -203,7 +247,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
           let most : gigabytes c.physical_bits ≤ 512 = gigabytes_most c.physical_bits in
           let t : ℕ = leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 30 * 2 ^ 30) 30) in
-          let same : t ≡ ept_type c a = rw highb refl in
+          let same : t ≡ ept_type l c a = rw highb refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
@@ -230,6 +274,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
       → pooled l (a / 2 ^ 30) ≡ false
+      → remapping l (a / 2 ^ 12) ≡ false
       → Paging-apicPage r ≡ none
       → isRam a ≡ true
       → (x.type == writeBackType) ≡ false
@@ -242,21 +287,44 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
               page isRam r x
             ≡ Translation.unmodelled)
-  unfolding leafWalk PageLevel-shift
-  identity_other_type a isRam x at below out apart noApic ram type =
+  unfolding leafWalk smallWalk PageLevel-shift
+  identity_other_type a isRam x at below out apart free noApic ram type =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
         (λ lowb.
           let low : a / 2 ^ 30 < 4 = (ltb-eq-true_iff _ _).0 lowb in
+          by_cases (eqb (a / 2 ^ 21) (l.dma / 512))
+            (λ piece.
+              let here : a / 2 ^ 21 ≡ l.dma / 512 = (eqb-eq-true_iff _ _).0 piece in
+              let t : ℕ = leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12 in
+              let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 12 * 2 ^ 12) 12) in
+              let same : t ≡ ept_type l c a = rw (lowb, piece) refl in
+              let found
+                  : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+                    ≡ smallWalk (page_address l root_page) (plain executeOnly pagingWrite) r a t =
+                walk_four m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+                  (outside_of a out) here free in
+              let back : a / 2 ^ 12 * 2 ^ 12 + a % 2 ^ 12 ≡ a = omega in
+              let ram' : isRam (a / 2 ^ 12 * 2 ^ 12 + x.address % 2 ^ 12) ≡ true = rw at (rw back ram) in
+              (ramPage t (a / 2 ^ 12 * 2 ^ 12),
+                rw found
+                  (serves_small (page_address l root_page) executeOnly pagingWrite r (a / 2 ^ 12)
+                    (smallEntry t (a / 2 ^ 12 * 2 ^ 12)) t (a / 2 ^ 12 * 2 ^ 12) x noApic),
+                rw found
+                  (address_other_type (page_address l root_page) executeOnly pagingWrite r pt
+                    (a / 2 ^ 12) t (a / 2 ^ 12 * 2 ^ 12) isRam x noApic ram' type
+                    (smallEntry t (a / 2 ^ 12 * 2 ^ 12))
+                    (ignoresPat_small t (a / 2 ^ 12 * 2 ^ 12) st omega omega))))
+            λ whole.
           let t : ℕ = leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 21 * 2 ^ 21) 21) in
-          let same : t ≡ ept_type c a = rw lowb refl in
+          let same : t ≡ ept_type l c a = rw (lowb, whole) refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pd a t =
             walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
-              (outside_of a out) in
+              (outside_of a out) whole in
           let back : a / 2 ^ 21 * 2 ^ 21 + a % 2 ^ 21 ≡ a = omega in
           let ram' : isRam (a / 2 ^ 21 * 2 ^ 21 + x.address % 2 ^ 21) ≡ true = rw at (rw back ram) in
           (ramPage t (a / 2 ^ 21 * 2 ^ 21),
@@ -274,7 +342,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
           let most : gigabytes c.physical_bits ≤ 512 = gigabytes_most c.physical_bits in
           let t : ℕ = leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30 in
           let st : t ≤ 6 = usable_small t (leaf_usable c (a / 2 ^ 30 * 2 ^ 30) 30) in
-          let same : t ≡ ept_type c a = rw highb refl in
+          let same : t ≡ ept_type l c a = rw highb refl in
           let found
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
@@ -360,6 +428,52 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
             (faultCause_missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt
               (a / 2 ^ 30) x site))
 
+  -- 2'''. THE REGISTERS OF THE DMA REMAPPING UNITS. The same for every address in their pages, so the
+  -- guest can neither turn a unit off nor give it other tables.
+  pub confined_registers : (a : PAddr) → remapping l (a / 2 ^ 12) ≡ true
+      → ((walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a).result
+            ≡ WalkResult.failed false)
+        × ((x : GuestAccess)
+            → NestedWalk.serves
+                (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
+                x
+              ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause
+                (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
+                x site
+              ≡ some NestedFaultCause.notPresent)
+  unfolding missed
+  confined_registers a mine =
+      let from : l.dma ≤ a / 2 ^ 12 = (leb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 mine).0 in
+      let to : a / 2 ^ 12 < l.dma_end = (ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 mine).1 in
+      let here : a / 2 ^ 21 ≡ l.dma / 512 = omega (fits.26, from, to) in
+      let low : a / 2 ^ 30 < 4 = omega (fits.25, here) in
+      let rest : (a < l.base) ⊎ (l.base + l.size ≤ a)
+          → ((walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a).result ≡ WalkResult.failed false)
+            × ((x : GuestAccess) → NestedWalk.serves (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a) x ≡ none)
+            × ((x : GuestAccess) (site : GuestUse)
+                → NestedWalk.faultCause (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a) x site ≡ some NestedFaultCause.notPresent) = λ outside.
+        let found
+            : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+              ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pt (a / 2 ^ 12) =
+          walk_registers m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+            outside here mine in
+        (rw found refl,
+          λ x.
+            rw found
+              (serves_missed (page_address l root_page) (plain executeOnly pagingWrite) r pt
+                (a / 2 ^ 12) x),
+          λ x site.
+            rw found
+              (faultCause_missed (page_address l root_page) (plain executeOnly pagingWrite) r pt
+                (a / 2 ^ 12) x site)) in
+      by_cases (ltb a l.base) (λ before. rest (inl ((ltb-eq-true_iff _ _).0 before)))
+        λ after.
+          by_cases (ltb a (l.base + l.size))
+            (λ inside. confined a ((ltb-eq-false_iff _ _).0 after) ((ltb-eq-true_iff _ _).0 inside))
+            λ past. rest (inr ((ltb-eq-false_iff _ _).0 past))
+
   -- 3. ABOVE THE MAPPED RANGE, up to the 2 ^ 48 that a walk of four levels covers: the walk ends
   -- as not present as well, at the table of gigabytes or at the root.
   pub above : (a : PAddr) → 2 ^ min 39 c.physical_bits ≤ a → a < 2 ^ 48
@@ -435,19 +549,43 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
         (λ low.
           let lowP : a < 2 ^ min 39 c.physical_bits = (ltb-eq-true_iff _ _).0 low in
           by_cases (pooled l (a / 2 ^ 30)) (λ mine. inl (confined_pool a mine).0) λ apart.
+          by_cases (remapping l (a / 2 ^ 12)) (λ mine. inl (confined_registers a mine).0) λ free.
           by_cases (ltb a l.base)
             (λ before.
               let beforeP : a < l.base = (ltb-eq-true_iff _ _).0 before in
-              let id = identity a lowP (λ from. omega) apart in
+              let id = identity a lowP (λ from. omega) apart free in
               inr (id.0, id.1))
             λ after.
               let afterP : l.base ≤ a = (ltb-eq-false_iff _ _).0 after in
               by_cases (ltb a (l.base + l.size))
                 (λ inside. inl (confined a afterP ((ltb-eq-true_iff _ _).0 inside)).0)
                 λ past.
-                  let id = identity a lowP (λ from. (ltb-eq-false_iff _ _).0 past) apart in
+                  let id = identity a lowP (λ from. (ltb-eq-false_iff _ _).0 past) apart free in
                   inr (id.0, id.1))
         λ high. inl (above a ((ltb-eq-false_iff _ _).0 high) bound).0
+
+  low_accessed : (a : PAddr) → a / 2 ^ 30 < 4 → (a < l.base) ⊎ (l.base + l.size ≤ a)
+      → (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite))
+            a).permissions.accessed
+        ≡ true
+  unfolding leafWalk smallWalk reached missed tableRights
+  low_accessed a low outside =
+      by_cases (eqb (a / 2 ^ 21) (l.dma / 512))
+        (λ piece.
+          let here : a / 2 ^ 21 ≡ l.dma / 512 = (eqb-eq-true_iff _ _).0 piece in
+          by_cases (remapping l (a / 2 ^ 12))
+            (λ mine.
+              rw (walk_registers m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a
+                    low outside here mine)
+                refl)
+            λ free.
+              rw (walk_four m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+                    outside here free)
+                refl)
+        λ whole.
+          rw (walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a low
+                outside whole)
+            refl
 
   -- 5. ACCESSED AND DIRTY FLAGS. The model's walker sets an EPT entry's accessed flag only when
   -- the walk that it extends has `permissions.accessed` false (`GuestTlb-Fill.setAccessed`,
@@ -473,9 +611,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               let low : a / 2 ^ 30 < 4 = (ltb-eq-true_iff _ _).0 lowb in
               by_cases (ltb a l.base)
                 (λ before.
-                  rw (walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide width
-                        a low (inl ((ltb-eq-true_iff _ _).0 before)))
-                    refl)
+                  low_accessed a low (inl ((ltb-eq-true_iff _ _).0 before)))
                 λ after.
                   by_cases (ltb a (l.base + l.size))
                     (λ inside.
@@ -484,9 +620,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
                             ((ltb-eq-true_iff _ _).0 inside))
                         refl)
                     λ past.
-                      rw (walk_small m l c cpu r mem executeOnly pagingWrite tables fits holds wide
-                            width a low (inr ((ltb-eq-false_iff _ _).0 past)))
-                        refl)
+                      low_accessed a low (inr ((ltb-eq-false_iff _ _).0 past)))
             λ highb.
               by_cases (pooled l (a / 2 ^ 30))
                 (λ mine.
@@ -509,8 +643,8 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
                     ((leb-eq-false_iff _ _).0 small) (omega))
                 refl
 
-  -- 2'. In particular every byte of the hypervisor's nine pages (page 0 the VMXON region, 1 the
-  -- VMCS, 2 the MSR bitmap, 3 to 8 these EPT tables), every byte of its own page-table root, and
+  -- 2'. In particular every byte of the hypervisor's ten pages (page 0 the VMXON region, 1 the
+  -- VMCS, 2 the MSR bitmap, 3 to 9 these EPT tables), every byte of its own page-table root, and
   -- the bases of its GDT, IDT and TSS: every guest access to them is an EPT violation.
   pub confined_pages : (p o : ℕ) → p < page_count → o < 4096 → (x : GuestAccess) (site : GuestUse)
       → NestedWalk.faultCause

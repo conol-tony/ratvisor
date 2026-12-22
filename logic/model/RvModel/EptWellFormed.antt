@@ -1,4 +1,4 @@
--- NO ENTRY IS A MISCONFIGURATION. Every one of the 512 entries of each of ratvisor's six EPT
+-- NO ENTRY IS A MISCONFIGURATION. Every one of the 512 entries of each of ratvisor's seven EPT
 -- tables, as the machine holds it (`m.page`, under `Tables m l c`), is either not present (it is
 -- 0) or not an EPT misconfiguration when read at its level by a processor whose physical addresses
 -- are at least `c.physical_bits` wide (SDM 3C 31.3.3.1: reserved bits at or above that width, a
@@ -17,18 +17,20 @@ from Rv.Machine use Machine
 from Rv.Mtrr use leaf_type, leaf_usable
 from Rv.Tables use
     Tables, gigabytes, gigabytes_page, hypervisors, megabytes_page, page_address, page_flags, pooled,
-    root_page, table_flags
+    remapping, root_page, small_flags, small_page, split, table_flags
 from RvModel.EptEntries use
-    leafEntry, misconfigured_leaf_pd, misconfigured_leaf_pdpt, misconfigured_table_pdpt,
-    misconfigured_table_pml4, plain, present_absent, tableEntry
+    leafEntry, misconfigured_leaf_pd, misconfigured_leaf_pdpt, misconfigured_leaf_pt, misconfigured_table_pd,
+    misconfigured_table_pdpt,
+    misconfigured_table_pml4, plain, present_absent, smallEntry, tableEntry
 from RvModel.EptTables use
     gigabyte_entry_absent, gigabyte_entry_leaf, gigabyte_entry_pool, gigabyte_entry_table, gigabytes_below,
-    megabyte_entry_hole, megabyte_entry_leaf, root_entry_other, root_entry_zero
+    megabyte_entry_hole, megabyte_entry_leaf, megabyte_entry_table, small_entry_hole, small_entry_leaf,
+    root_entry_other, root_entry_zero
 from X86.Config.Config use CpuModel, CpuModel-physBits
 from X86.Init use ◌#◌
 from X86.Machine.Guest.NestedEntry use EptControls-misconfigured, EptControls-present
 from X86.Machine.PageEntry use PageEntry, PageLevel
-from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pt
 from X86.Proofs.Basics use by_cases
 from X86.State.GuestSpace use EptControls
 from native.Bits use two-pow-le-two-pow
@@ -116,7 +118,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (executeOnly p
   -- their type.
   pub megabytes_sound : (g j : ℕ) → g < 4 → j < 512
       → Sound (plain executeOnly pagingWrite) cpu pd (m.page (megabytes_page g) j # 64)
-  unfolding leafEntry plain
+  unfolding leafEntry tableEntry plain
   megabytes_sound g j gb below =
       let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
       by_cases (hypervisors l g j)
@@ -125,13 +127,45 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (executeOnly p
             tables.3 g j gb below ∙ megabyte_entry_hole l c g j mine in
           inl (rw value (present_absent (plain executeOnly pagingWrite))))
         λ other.
+          by_cases (split l g j)
+            (λ small.
+              let value : m.page (megabytes_page g) j ≡ page_address l small_page + table_flags =
+                tables.3 g j gb below ∙ megabyte_entry_table l c g j other small in
+              inr
+                (rw value
+                  (misconfigured_table_pd (plain executeOnly pagingWrite) cpu (page_address l small_page)
+                    (omega (fits.5)) (omega (fits.3, fits.7)) (omega (fits.3, fits.7, pow32)))))
+          λ whole.
           let value
               : m.page (megabytes_page g) j
                 ≡ g * 2 ^ 30 + j * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21) =
-            tables.3 g j gb below ∙ megabyte_entry_leaf l c g j other in
+            tables.3 g j gb below ∙ megabyte_entry_leaf l c g j other whole in
           inr
             (rw value
               (misconfigured_leaf_pd (plain executeOnly pagingWrite) cpu
                 (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21) (g * 2 ^ 30 + j * 2 ^ 21)
                 (leaf_usable c (g * 2 ^ 30 + j * 2 ^ 21) 21) refl (omega) (omega (gb, below))
                 (omega (gb, below, pow32))))
+
+  -- The table of 4 KiB pages: the registers of the DMA remapping units are 0, the others pages of
+  -- their type.
+  pub small_sound : (j : ℕ) → j < 512
+      → Sound (plain executeOnly pagingWrite) cpu pt (m.page small_page j # 64)
+  unfolding smallEntry
+  small_sound j below =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      by_cases (remapping l (l.dma / 512 * 512 + j))
+        (λ mine.
+          inl (rw (tables.4 j below ∙ small_entry_hole l c j mine)
+            (present_absent (plain executeOnly pagingWrite))))
+        λ other.
+          let value
+              : m.page small_page j
+                ≡ (l.dma / 512 * 512 + j) * 2 ^ 12 + small_flags (leaf_type c ((l.dma / 512 * 512 + j) * 2 ^ 12) 12) =
+            tables.4 j below ∙ small_entry_leaf l c j other in
+          inr
+            (rw value
+              (misconfigured_leaf_pt (plain executeOnly pagingWrite) cpu
+                (leaf_type c ((l.dma / 512 * 512 + j) * 2 ^ 12) 12) ((l.dma / 512 * 512 + j) * 2 ^ 12)
+                (leaf_usable c ((l.dma / 512 * 512 + j) * 2 ^ 12) 12) (omega) (omega (fits.25, below))
+                (omega (fits.25, below, pow32))))

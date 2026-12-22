@@ -1,6 +1,6 @@
 -- ratvisor's EPT in the model's memory, and where the walk of each guest-physical address ends.
 --
--- `Rv.Tables` says what the machine's pages 3 to 8 hold (`Machine.page p i` is entry `i` of
+-- `Rv.Tables` says what the machine's pages 3 to 9 hold (`Machine.page p i` is entry `i` of
 -- page `p`, at `page_address l p + 8 * i`). `Holds` is the one bridge to the model: the model's
 -- memory holds those numbers there, as the 8 bytes that the walker reads. From `Tables`, `Holds`,
 -- `LayoutFits` and the width of physical addresses, each lemma below computes the walk of the
@@ -12,18 +12,19 @@ from Rv.Machine use Machine
 from Rv.Mtrr use leaf_type, leaf_usable
 from Rv.Tables use
     Tables, end_megabytes, first_megabytes, gigabyte_entry, gigabytes, gigabytes_page,
-    hypervisors, megabyte_entry, megabytes_page, page_address, page_count, page_flags, pooled, root_entry,
-    root_page, table_flags
-from RvModel.EptEntries use leafEntry, plain, ramPage, tableEntry
+    hypervisors, megabyte_entry, megabytes_page, page_address, page_count, page_flags, pooled, remapping,
+    root_entry, root_page, small_entry, small_flags, small_page, split, table_flags
+from RvModel.EptEntries use leafEntry, plain, ramPage, smallEntry, tableEntry
 from RvModel.EptWalk use
-    entryAt, eptRoot, missed, reached, step_missed, step_page, step_pd_absent, step_pd_leaf,
-    step_pdpt_absent, step_pdpt_leaf, step_pdpt_table, step_pml4_absent, step_pml4_table, walk
+    entryAt, eptRoot, missed, reached, step_missed, step_page, step_pd_absent, step_pd_leaf, step_pd_table,
+    step_pdpt_absent, step_pdpt_leaf, step_pdpt_table, step_pml4_absent, step_pml4_table, step_pt_absent,
+    step_pt_leaf, walk
 from X86.Base.Address use Contents, PAddr
 from X86.Config.Config use CpuModel, CpuModel-physBits
 from X86.Init use ◌#◌
 from X86.Machine.Guest.NestedWalk use NestedWalk
 from X86.Machine.PageEntry use PageLevel, PageLevel-shift
-from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pt
 from X86.Machine.Walk use WalkResult
 from X86.Proofs.Basics use by_cases
 from X86.State.GuestSpace use EptControls
@@ -36,7 +37,7 @@ from std.Bool use Bool, false, true
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
--- THE BRIDGE. The model's memory `mem` holds the machine's six EPT pages: entry `i` of page `p`,
+-- THE BRIDGE. The model's memory `mem` holds the machine's seven EPT pages: entry `i` of page `p`,
 -- read as the walker reads it (eight bytes, the lowest first) from physical address
 -- `l.pages + 4096 * p + 8 * i`, is the number `m.page p i`. For the memory of a running machine
 -- of the model, `mem` is what the walker reads: the processor's view of memory
@@ -111,9 +112,22 @@ gigabyte_entry_absent l c i four above =
       λ apart.
         rw ((ltb-eq-false_iff i 4).1 four, apart, (ltb-eq-false_iff i (gigabytes c.physical_bits)).1 above)
 
-pub megabyte_entry_leaf : (l : Layout) (c : Config) (g j : ℕ) → hypervisors l g j ≡ false
+pub megabyte_entry_leaf : (l : Layout) (c : Config) (g j : ℕ) → hypervisors l g j ≡ false → split l g j ≡ false
     → megabyte_entry l c g j ≡ g * 2 ^ 30 + j * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21)
-megabyte_entry_leaf l c g j other = rw other
+megabyte_entry_leaf l c g j other whole = rw (other, whole)
+
+pub megabyte_entry_table : (l : Layout) (c : Config) (g j : ℕ) → hypervisors l g j ≡ false → split l g j ≡ true
+    → megabyte_entry l c g j ≡ page_address l small_page + table_flags
+megabyte_entry_table l c g j other small = rw (other, small)
+
+pub small_entry_leaf : (l : Layout) (c : Config) (j : ℕ) → remapping l (l.dma / 512 * 512 + j) ≡ false
+    → small_entry l c j
+      ≡ (l.dma / 512 * 512 + j) * 2 ^ 12 + small_flags (leaf_type c ((l.dma / 512 * 512 + j) * 2 ^ 12) 12)
+small_entry_leaf l c j other = rw other
+
+pub small_entry_hole : (l : Layout) (c : Config) (j : ℕ) → remapping l (l.dma / 512 * 512 + j) ≡ true
+    → small_entry l c j ≡ 0
+small_entry_hole l c j mine = rw mine
 
 pub megabyte_entry_hole : (l : Layout) (c : Config) (g j : ℕ) → hypervisors l g j ≡ true
     → megabyte_entry l c g j ≡ 0
@@ -147,6 +161,25 @@ inside_hypervisors l a fits from below =
         (leb-eq-true_iff (first_megabytes l) (a / 2 ^ 21 % 2 ^ 9)).1 (omega (fits.0, fits.4, here, from)),
         (ltb-eq-true_iff (a / 2 ^ 21 % 2 ^ 9) (end_megabytes l)).1 (omega (fits.0, fits.1, fits.4, here, below)))
       refl
+
+-- Which 2 MiB piece has a table of its own, by the address.
+pub split_of : (l : Layout) (a : PAddr)
+    → split l (a / 2 ^ 30) (a / 2 ^ 21 % 2 ^ 9) ≡ eqb (a / 2 ^ 21) (l.dma / 512)
+split_of l a =
+    let same : a / 2 ^ 30 * 512 + a / 2 ^ 21 % 2 ^ 9 ≡ a / 2 ^ 21 = omega in
+    ap (λ n. eqb n (l.dma / 512)) same
+
+-- The number of `a`'s page of 4 KiB in that piece.
+pub number_of_small : (l : Layout) (a : PAddr) → a / 2 ^ 21 ≡ l.dma / 512
+    → l.dma / 512 * 512 + a / 2 ^ 12 % 2 ^ 9 ≡ a / 2 ^ 12
+number_of_small l a here = omega here
+
+-- The walk that ends in a 4 KiB page of type `t` which maps `a` to itself.
+unfoldable pub smallWalk :
+    (root : PAddr) (c : EptControls) (r : Paging) (a : PAddr) (t : ℕ) → NestedWalk
+smallWalk root c r a t =
+    reached root c r pt (a / 2 ^ 12) (smallEntry t (a / 2 ^ 12 * 2 ^ 12))
+      (WalkResult.page (ramPage t (a / 2 ^ 12 * 2 ^ 12)))
 
 -- The walk that ends in a page of `2 ^ PageLevel-shift level` bytes and type `t` which maps `a` to
 -- itself.
@@ -201,19 +234,40 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       holds gigabytes_page i omega omega below
       ∙ ap (λ v. v # 64) (tables.2 i below ∙ gigabyte_entry_absent l c i four above)
 
-  pub meg_read_leaf : (g j : ℕ) → g < 4 → j < 512 → hypervisors l g j ≡ false
+  pub meg_read_leaf : (g j : ℕ) → g < 4 → j < 512 → hypervisors l g j ≡ false → split l g j ≡ false
       → entryAt mem (page_address l (megabytes_page g)) j
         ≡ leafEntry (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21) (g * 2 ^ 30 + j * 2 ^ 21)
   unfolding leafEntry
-  meg_read_leaf g j gb below other =
+  meg_read_leaf g j gb below other whole =
       holds (megabytes_page g) j (omega gb) (omega gb) below
-      ∙ ap (λ v. v # 64) (tables.3 g j gb below ∙ megabyte_entry_leaf l c g j other)
+      ∙ ap (λ v. v # 64) (tables.3 g j gb below ∙ megabyte_entry_leaf l c g j other whole)
 
   pub meg_read_hole : (g j : ℕ) → g < 4 → j < 512 → hypervisors l g j ≡ true
       → entryAt mem (page_address l (megabytes_page g)) j ≡ 0 # 64
   meg_read_hole g j gb below mine =
       holds (megabytes_page g) j (omega gb) (omega gb) below
       ∙ ap (λ v. v # 64) (tables.3 g j gb below ∙ megabyte_entry_hole l c g j mine)
+
+  pub meg_read_table : (g j : ℕ) → g < 4 → j < 512 → hypervisors l g j ≡ false → split l g j ≡ true
+      → entryAt mem (page_address l (megabytes_page g)) j ≡ tableEntry (page_address l small_page)
+  unfolding tableEntry
+  meg_read_table g j gb below other small =
+      holds (megabytes_page g) j (omega gb) (omega gb) below
+      ∙ ap (λ v. v # 64) (tables.3 g j gb below ∙ megabyte_entry_table l c g j other small)
+
+  pub small_read_leaf : (j : ℕ) → j < 512 → remapping l (l.dma / 512 * 512 + j) ≡ false
+      → entryAt mem (page_address l small_page) j
+        ≡ smallEntry (leaf_type c ((l.dma / 512 * 512 + j) * 2 ^ 12) 12) ((l.dma / 512 * 512 + j) * 2 ^ 12)
+  unfolding smallEntry
+  small_read_leaf j below other =
+      holds small_page j omega omega below
+      ∙ ap (λ v. v # 64) (tables.4 j below ∙ small_entry_leaf l c j other)
+
+  pub small_read_hole : (j : ℕ) → j < 512 → remapping l (l.dma / 512 * 512 + j) ≡ true
+      → entryAt mem (page_address l small_page) j ≡ 0 # 64
+  small_read_hole j below mine =
+      holds small_page j omega omega below
+      ∙ ap (λ v. v # 64) (tables.4 j below ∙ small_entry_hole l c j mine)
 
   -- Where each table lies: in the hypervisor's pages, aligned, below 4 GiB.
   pub gig_place : ((page_address l gigabytes_page) % 4096 ≡ 0) × ((page_address l gigabytes_page) < 2 ^ 52)
@@ -228,6 +282,12 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
   meg_place g gb =
       let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
       (omega (fits.5), omega (fits.3, fits.7, gb), omega (fits.3, fits.7, pow32, gb))
+
+  pub small_place : ((page_address l small_page) % 4096 ≡ 0) × ((page_address l small_page) < 2 ^ 52)
+      × ((page_address l small_page) + 4096 ≤ 2 ^ CpuModel-physBits cpu)
+  small_place =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      (omega (fits.5), omega (fits.3, fits.7), omega (fits.3, fits.7, pow32))
 
   -- The walk of each guest-physical address, by where it lies.
 
@@ -265,11 +325,12 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
   -- itself.
   pub walk_small : (a : PAddr) → a / 2 ^ 30 < 4
       → (a < l.base) ⊎ (l.base + l.size ≤ a)
+      → eqb (a / 2 ^ 21) (l.dma / 512) ≡ false
       → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
         ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pd a
             (leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21)
   unfolding walk leafWalk PageLevel-shift
-  walk_small a low outside =
+  walk_small a low outside whole =
       let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
       let g : ℕ = a / 2 ^ 30 in
       let t : ℕ = leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21 in
@@ -282,7 +343,8 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       let base : g * 2 ^ 30 + a / 2 ^ 21 % 2 ^ 9 * 2 ^ 21 ≡ a / 2 ^ 21 * 2 ^ 21 = omega in
       let read : entryAt mem (page_address l (megabytes_page g)) (a / 2 ^ 21 % 2 ^ 9) ≡ leafEntry t (a / 2 ^ 21 * 2 ^ 21) =
         rw (← base)
-          (meg_read_leaf g (a / 2 ^ 21 % 2 ^ 9) low omega (outside_hypervisors l a fits outside)) in
+          (meg_read_leaf g (a / 2 ^ 21 % 2 ^ 9) low omega (outside_hypervisors l a fits outside)
+            (split_of l a ∙ whole)) in
       rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
             gig_place.1 gig_place.2 top,
           step_pdpt_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
@@ -293,6 +355,78 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
             (leaf_usable c (a / 2 ^ 21 * 2 ^ 21) 21) omega omega (omega (low, pow32)) read)
         (step_page cpu r mem a (page_address l root_page) executeOnly pagingWrite pd (a / 2 ^ 21)
           (leafEntry t (a / 2 ^ 21 * 2 ^ 21)) t (a / 2 ^ 21 * 2 ^ 21))
+
+  -- The 2 MiB that hold the registers of the DMA remapping units, outside the hypervisor: a page of
+  -- 4 KiB that maps `a` to itself, or, for the registers, an entry 0.
+  pub walk_four : (a : PAddr) → a / 2 ^ 30 < 4
+      → (a < l.base) ⊎ (l.base + l.size ≤ a)
+      → a / 2 ^ 21 ≡ l.dma / 512
+      → remapping l (a / 2 ^ 12) ≡ false
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+        ≡ smallWalk (page_address l root_page) (plain executeOnly pagingWrite) r a
+            (leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12)
+  unfolding walk smallWalk
+  walk_four a low outside here apart =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      let g : ℕ = a / 2 ^ 30 in
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega low in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ g = omega low in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ tableEntry (page_address l (megabytes_page g)) =
+        rw second (gig_read_table g low) in
+      let third : entryAt mem (page_address l (megabytes_page g)) (a / 2 ^ 21 % 2 ^ 9) ≡ tableEntry (page_address l small_page) =
+        meg_read_table g (a / 2 ^ 21 % 2 ^ 9) low omega (outside_hypervisors l a fits outside)
+          (split_of l a ∙ (eqb-eq-true_iff _ _).1 here) in
+      let number : l.dma / 512 * 512 + a / 2 ^ 12 % 2 ^ 9 ≡ a / 2 ^ 12 = number_of_small l a here in
+      let t : ℕ = leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12 in
+      let read : entryAt mem (page_address l small_page) (a / 2 ^ 12 % 2 ^ 9) ≡ smallEntry t (a / 2 ^ 12 * 2 ^ 12) =
+        small_read_leaf (a / 2 ^ 12 % 2 ^ 9) omega (ap (remapping l) number ∙ apart)
+        ∙ ap (λ n. smallEntry (leaf_type c (n * 2 ^ 12) 12) (n * 2 ^ 12)) number in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) (page_address l (megabytes_page g))
+            (meg_place g low).0 (meg_place g low).1 (meg_place g low).2 middle,
+          step_pd_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 30)
+            (tableEntry (page_address l (megabytes_page g))) (page_address l (megabytes_page g)) (page_address l small_page)
+            small_place.0 small_place.1 small_place.2 third)
+        (step_pt_leaf cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 21)
+          (tableEntry (page_address l small_page)) (page_address l small_page) t (a / 2 ^ 12 * 2 ^ 12)
+          (leaf_usable c (a / 2 ^ 12 * 2 ^ 12) 12) omega (omega low) (omega (low, pow32)) read)
+
+  pub walk_registers : (a : PAddr) → a / 2 ^ 30 < 4
+      → (a < l.base) ⊎ (l.base + l.size ≤ a)
+      → a / 2 ^ 21 ≡ l.dma / 512
+      → remapping l (a / 2 ^ 12) ≡ true
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+        ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pt (a / 2 ^ 12)
+  unfolding walk 
+  walk_registers a low outside here apart =
+      let pow32 : 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu = two-pow-le-two-pow 32 _ (omega) in
+      let g : ℕ = a / 2 ^ 30 in
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega low in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ g = omega low in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ tableEntry (page_address l (megabytes_page g)) =
+        rw second (gig_read_table g low) in
+      let third : entryAt mem (page_address l (megabytes_page g)) (a / 2 ^ 21 % 2 ^ 9) ≡ tableEntry (page_address l small_page) =
+        meg_read_table g (a / 2 ^ 21 % 2 ^ 9) low omega (outside_hypervisors l a fits outside)
+          (split_of l a ∙ (eqb-eq-true_iff _ _).1 here) in
+      let number : l.dma / 512 * 512 + a / 2 ^ 12 % 2 ^ 9 ≡ a / 2 ^ 12 = number_of_small l a here in
+      let read : entryAt mem (page_address l small_page) (a / 2 ^ 12 % 2 ^ 9) ≡ 0 # 64 =
+        small_read_hole (a / 2 ^ 12 % 2 ^ 9) omega (ap (remapping l) number ∙ apart) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) (page_address l (megabytes_page g))
+            (meg_place g low).0 (meg_place g low).1 (meg_place g low).2 middle,
+          step_pd_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 30)
+            (tableEntry (page_address l (megabytes_page g))) (page_address l (megabytes_page g)) (page_address l small_page)
+            small_place.0 small_place.1 small_place.2 third)
+        (step_pt_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 21)
+          (tableEntry (page_address l small_page)) (page_address l small_page) read)
 
   -- The hypervisor's own memory: the entry of its 2 MiB page is 0, so the walk fails there as
   -- not present.

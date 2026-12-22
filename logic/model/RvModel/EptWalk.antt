@@ -17,9 +17,9 @@
 from Rv.Mtrr use Usable, usable_small
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RvModel.EptEntries use
-    follow_absent, follow_leaf_pd, follow_leaf_pdpt, follow_table_pdpt, follow_table_pml4, leafEntry,
-    meet_absent, meet_leaf, meet_table, plain, ramPage, readable_absent, readable_leaf,
-    readable_table, tableEntry
+    follow_absent, follow_leaf_pd, follow_leaf_pdpt, follow_leaf_pt, follow_table_pd, follow_table_pdpt, follow_table_pml4, leafEntry,
+    meet_absent, meet_leaf, meet_small, meet_table, plain, ramPage, readable_absent, readable_leaf,
+    readable_small, readable_table, smallEntry, tableEntry
 from X86.Base.Address use Contents, Contents-read, PAddr
 from X86.Config.Config use CpuModel, CpuModel-physBits
 from X86.Init use if◌then◌else◌, ◌#◌
@@ -29,7 +29,7 @@ from X86.Machine.Guest.NestedWalk use NestedWalk
 use X86.Machine.PageEntry
 from X86.Machine.PageEntry use
     PageEntry, PageLevel, PageLevel-entryBytes, PageLevel-indexBits, PageLevel-is32, PageLevel-shift
-from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pml5
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pml5, pt
 from X86.Machine.Walk use Permissions, PhysFrame, WalkResult
 from X86.State.GuestSpace use EptControls
 from X86.State.Paging use Paging
@@ -226,6 +226,51 @@ module _ (cpu : CpuModel) (r : Paging) (mem : Contents) (a : PAddr) (root : PAdd
     PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
   step_pd_absent tag last t read =
       rw (read, follow_absent c cpu pd, meet_absent executeOnly pagingWrite _, readable_absent)
+
+  -- The table of megabytes names the table of 4 KiB pages.
+  pub step_pd_table : (tag : ℕ) (last : PageEntry) (t b : PAddr)
+      → b % 4096 ≡ 0
+      → b < 2 ^ 52
+      → b + 4096 ≤ 2 ^ CpuModel-physBits cpu
+      → entryAt mem t (a / 2 ^ 21 % 2 ^ 9) ≡ tableEntry b
+      → step cpu r mem a (reached root c r pd tag last (tableAt t))
+        ≡ reached root c r pt (a / 2 ^ 21) (tableEntry b) (tableAt b)
+  unfolding
+    step entryIn entryAt reached tableRights plain NestedWalk.next NestedWalk.entry
+    NestedWalk.entryAddress NestedWalk.follow NestedWalk.meet PageEntry.trim PageLevel-is32
+    PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
+  step_pd_table tag last t b aligned small below read =
+      rw (read, follow_table_pd c cpu b aligned small below,
+          meet_table executeOnly pagingWrite b _ aligned small, readable_table b aligned small)
+
+  -- The table of 4 KiB pages maps one.
+  pub step_pt_leaf : (tag : ℕ) (last : PageEntry) (t : PAddr) (type : ℕ) (b : PAddr)
+      → Usable type
+      → b % 2 ^ 12 ≡ 0
+      → b < 2 ^ 52
+      → b + 2 ^ 12 ≤ 2 ^ CpuModel-physBits cpu
+      → entryAt mem t (a / 2 ^ 12 % 2 ^ 9) ≡ smallEntry type b
+      → step cpu r mem a (reached root c r pt tag last (tableAt t))
+        ≡ reached root c r pt (a / 2 ^ 12) (smallEntry type b) (WalkResult.page (ramPage type b))
+  unfolding
+    step entryIn entryAt reached tableRights plain NestedWalk.next NestedWalk.entry
+    NestedWalk.entryAddress NestedWalk.follow NestedWalk.meet PageEntry.trim PageLevel-is32
+    PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
+  step_pt_leaf tag last t type b usable aligned small below read =
+      let st : type ≤ 6 = usable_small type usable in
+      rw (read, follow_leaf_pt executeOnly pagingWrite cpu type b usable aligned small below,
+          meet_small executeOnly pagingWrite type b _ st omega small, readable_small type b st omega small)
+
+  pub step_pt_absent : (tag : ℕ) (last : PageEntry) (t : PAddr)
+      → entryAt mem t (a / 2 ^ 12 % 2 ^ 9) ≡ 0 # 64
+      → step cpu r mem a (reached root c r pt tag last (tableAt t))
+        ≡ missed root c r pt (a / 2 ^ 12)
+  unfolding
+    step entryIn entryAt reached missed tableRights plain NestedWalk.next NestedWalk.entry
+    NestedWalk.entryAddress NestedWalk.follow NestedWalk.meet PageEntry.trim PageLevel-is32
+    PageLevel-entryBytes PageLevel-shift PageLevel-indexBits NestedOwner-readable
+  step_pt_absent tag last t read =
+      rw (read, follow_absent c cpu pt, meet_absent executeOnly pagingWrite _, readable_absent)
 
   -- A walk that has ended reads no more.
 

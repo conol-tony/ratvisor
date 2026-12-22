@@ -32,8 +32,9 @@ use rv_screen::{progress, show};
 use rv_serial::{put_text, say};
 use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
-use rv_tables::{layout_fits, store_tables};
+use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_step;
+use rv_nvme::nvme_stop;
 use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
@@ -102,11 +103,13 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             let frame = net_step(hw, layout, regs.r10);
             regs.r10 = frame.len;
             regs.r11 = frame.at;
-            if frame.busy && request.kind == 0 {
+            if (frame.busy || request.busy) && request.kind == 0 {
                 regs.rax = AT_ONCE;
             }
         } else {
             regs.r10 = 0;
+            // The firmware gets the drives back, or the machine starts anew.
+            nvme_stop(hw);
             if answer == BOOT && layout.pool < layout.pool_end {
                 return LEFT;
             }
@@ -320,11 +323,22 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         let status = leave_vmx(hw, layout, VMWRITE_FAILED);
         return refuse(hw, status, bsp);
     }
+    // The devices get the bootstrap processor's EPT, as the guest's processors have theirs.
+    if bsp {
+        if confine_devices(hw, layout, &config) {
+            put_text(hw, b"ratvisor: devices are confined to the guest's memory\r\n");
+        } else {
+            put_text(hw, b"ratvisor: devices are not confined: no IOMMU that ratvisor can use\r\n");
+        }
+    }
 
     progress(hw, b"ready, asking the others", 0, false);
     let answer = hw_agree(hw, 1);
     progress(hw, b"answer (1 all, 2 alone)", answer, true);
     if answer == NONE_START {
+        if bsp {
+            release_devices(hw);
+        }
         return leave_vmx(hw, layout, OTHERS_REFUSED);
     }
     if bsp {
@@ -346,6 +360,8 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         {
             return LAUNCH_REFUSED_LATE;
         }
+        // The devices reach that memory from now on, too.
+        confine_devices(hw, &open, &config);
         let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
         let stop = run(hw, regs, &config, &open, &on, bsp);
         return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };

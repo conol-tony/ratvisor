@@ -1,0 +1,433 @@
+//! A driver for NVMe drives, for the virtual machines' disks. The stub takes a drive with such a disk
+//! from the firmware, and ratvisor gives it back at `boot`. Each drive has one pair of queues for its
+//! commands besides the pair that sets it up, and no interrupts: the bootstrap processor looks at
+//! them (`nvme_poll`). A request has one of 32 slots, with a buffer of 128 KiB. The queues and the
+//! buffers are in the memory that the firmware's side shares with ratvisor, which the drive reaches
+//! where an IOMMU confines the devices.
+//!
+//! What is proved: the sectors that a command reads or writes lie in the machine's own partition, as
+//! the stub gave it (`command`), and the memory that the drive is given is the slot's own buffer.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_get64, hw_buffer_put64, hw_disk_at, hw_disk_sectors};
+use rv_hw::{hw_nvme_get, hw_nvme_put, hw_nvme_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
+
+/// How many slots there are, and how many drives.
+pub const DISK_SLOTS: u64 = 32;
+pub const DRIVES: u64 = 4;
+
+/// The size of a slot's buffer.
+pub const SLOT_BYTES: u64 = 0x2_0000;
+
+// Where things are in the shared memory: the drives' queues, a page each, the slots' lists of pages,
+// and their buffers.
+const QUEUES: u64 = 0x2_1000;
+const LISTS: u64 = 0x4_1000;
+const BUFFERS: u64 = 0x6_1000;
+
+// The pages of a drive: the queues for its set-up, those for the commands, and what it says of
+// itself.
+const SETUP: u64 = 0;
+const SETUP_DONE: u64 = 0x1000;
+const COMMANDS: u64 = 0x2000;
+const DONE: u64 = 0x3000;
+const ABOUT: u64 = 0x4000;
+
+// The drives' and slots' words among those that the processors share.
+const WORDS: u64 = 78336;
+const STATE: u64 = 0;
+const TAIL: u64 = 1;
+const SEEN: u64 = 2;
+const MOST: u64 = 3;
+
+// A drive's state.
+const NEW: u64 = 0;
+const WORKS: u64 = 1;
+const DEAD: u64 = 2;
+
+// What a slot's request is, which its user keeps there (`rv_vm`), but for the first two: whether the
+// drive has it, and since when.
+pub const SLOT_BUSY: u64 = 0;
+const SLOT_SINCE: u64 = 1;
+pub const SLOT_VM: u64 = 2;
+pub const SLOT_EPOCH: u64 = 3;
+pub const SLOT_HEAD: u64 = 4;
+pub const SLOT_KIND: u64 = 5;
+pub const SLOT_SECTOR: u64 = 6;
+pub const SLOT_BYTES_ALL: u64 = 7;
+pub const SLOT_BYTES_DONE: u64 = 8;
+
+// The drives' registers.
+const CAP: u64 = 0x00;
+const MASK: u64 = 0x0c;
+const CONTROL: u64 = 0x14;
+const READY: u64 = 0x1c;
+const SETUP_SIZES: u64 = 0x24;
+const SETUP_AT: u64 = 0x28;
+const SETUP_DONE_AT: u64 = 0x30;
+
+/// How many entries each queue has.
+const ENTRIES: u64 = 64;
+
+/// A command's kinds, as the drive knows them.
+pub const FLUSH: u64 = 0;
+pub const WRITE: u64 = 1;
+pub const READ: u64 = 2;
+
+fn drive_word(drive: u64, word: u64) -> u64
+    ensures { result < 78400 }
+{
+    WORDS + drive % DRIVES * 16 + word % 16
+}
+
+fn slot_word(slot: u64, word: u64) -> u64
+    ensures { result < 78912 }
+{
+    WORDS + 64 + slot % DISK_SLOTS * 16 + word % 16
+}
+
+pub fn slot_get(hw: &Hw, slot: u64, word: u64) -> u64
+{
+    hw_word_get(hw, slot_word(slot, word))
+}
+
+pub fn slot_put(hw: &mut Hw, slot: u64, word: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_word_put(hw, slot_word(slot, word), value);
+}
+
+/// How often machine `vm`'s disk has been reset: a request from before that is no longer its own.
+pub fn epoch(hw: &Hw, vm: u64) -> u64
+{
+    hw_word_get(hw, WORDS + 576 + vm % 64)
+}
+
+pub fn next_epoch(hw: &mut Hw, vm: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let now = epoch(hw, vm);
+    hw_word_put(hw, WORDS + 576 + vm % 64, now.wrapping_add(1));
+}
+
+/// Where a slot's buffer is in the shared memory.
+pub fn slot_buffer(slot: u64) -> u64
+    ensures { result + 131072 ≤ 4591616 }
+    ensures place { result ≡ 397312 + slot % 32 * 131072 }
+{
+    BUFFERS + slot % DISK_SLOTS * SLOT_BYTES
+}
+
+fn queue(drive: u64, page: u64) -> u64
+    requires { (page ≤ 0x7000) × (page % 4096 ≡ 0) }
+    ensures { result + 4096 ≤ 397312 }
+    ensures whole { result % 8 ≡ 0 }
+{
+    QUEUES + drive % DRIVES * 0x8000 + page
+}
+
+/// Whether `ms` milliseconds have passed since the time-stamp counter was `since`.
+fn past(hw: &Hw, since: u64, ms: u64) -> bool
+    requires { ms ≤ 0x10_0000 }
+{
+    let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
+    khz != 0 && hw_tsc(hw).wrapping_sub(since) > khz * ms
+}
+
+/// Waits until the drive is ready, or is no longer, as long as it says that this may take.
+fn drive_wait(hw: &Hw, drive: u64, ready: bool) -> bool
+    requires { drive < 4 }
+{
+    let since = hw_tsc(hw);
+    let most = (hw_nvme_get(hw, drive, CAP, true) >> 24) % 0x100 * 500 + 500;
+    let mut i: u64 = 0;
+    while i < 0x800_0000 {
+        let state = hw_nvme_get(hw, drive, READY, false);
+        if bit(state, 0) == ready {
+            return true;
+        }
+        if (ready && bit(state, 1)) || past(hw, since, most) {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Has a drive stop. If it says that it has, it no longer reaches for the queues or the buffers.
+fn drive_stop(hw: &mut Hw, drive: u64) -> bool
+    requires { drive < 4 }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_nvme_put(hw, drive, CONTROL, 0, false);
+    drive_wait(hw, drive, false)
+}
+
+/// Where a drive's doorbell is: that of queue `pair`, for its commands or for what is done.
+fn doorbell(hw: &Hw, drive: u64, pair: u64, done: bool) -> u64
+    requires { (drive < 4) × (pair < 2) }
+    ensures { result < 0x2000 }
+{
+    let stride = (hw_nvme_get(hw, drive, CAP, true) >> 32) % 16;
+    let step: u64 = if stride > 8 { 4 } else { 4 << stride };
+    0x1000 + (pair * 2 + if done { 1 } else { 0 }) * step
+}
+
+/// Puts a command at place `n` of the queue at `at`.
+fn put_command(hw: &mut Hw, at: u64, n: u64, words: &[u64; 8])
+    requires { (at + 4096 ≤ 397312) × (at % 8 ≡ 0) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: u64 = 0;
+    while i < 8 {
+        hw_buffer_put64(hw, at + n % ENTRIES * 64 + i * 8, words[i as usize]);
+        i += 1;
+    }
+}
+
+/// The set-up's command number `n`, and whether it went well.
+fn set_up(hw: &mut Hw, drive: u64, n: u64, words: &[u64; 8]) -> bool
+    requires { (drive < 4) × (n < 32) }
+    ensures { hw.new ≡ hw.old }
+{
+    put_command(hw, queue(drive, SETUP), n, words);
+    let bell = doorbell(hw, drive, 0, false);
+    hw_nvme_put(hw, drive, bell, n + 1, false);
+    let since = hw_tsc(hw);
+    let mut i: u64 = 0;
+    while i < 0x800_0000 {
+        let done = hw_buffer_get64(hw, queue(drive, SETUP_DONE) + n * 16 + 8);
+        if bit(done, 48) {
+            let bell = doorbell(hw, drive, 0, true);
+            hw_nvme_put(hw, drive, bell, n + 1, false);
+            return done >> 49 == 0;
+        }
+        if past(hw, since, 5000) {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Sets a drive up: its queues, and the most bytes that it takes at once.
+fn drive_start(hw: &mut Hw, drive: u64) -> bool
+    requires { drive < 4 }
+    ensures { hw.new ≡ hw.old }
+{
+    if !drive_stop(hw, drive) {
+        return false;
+    }
+    hw_nvme_put(hw, drive, MASK, 0xffff_ffff, false);
+    let mut i: u64 = 0;
+    while i < 4096 {
+        hw_buffer_put64(hw, QUEUES + drive * 0x8000 + i * 8, 0);
+        i += 1;
+    }
+    let at = hw_buffer_at(hw);
+    hw_nvme_put(hw, drive, SETUP_SIZES, 0x3f_003f, false);
+    hw_nvme_put(hw, drive, SETUP_AT, at + queue(drive, SETUP), true);
+    hw_nvme_put(hw, drive, SETUP_DONE_AT, at + queue(drive, SETUP_DONE), true);
+    // Entries of 64 and 16 bytes, pages of 4 KiB, and on.
+    hw_nvme_put(hw, drive, CONTROL, 0x46_0001, false);
+    if !drive_wait(hw, drive, true) {
+        return false;
+    }
+    // What it says of itself, one pair of queues, and the two.
+    let about = [6, 0, 0, at + queue(drive, ABOUT), 0, 1, 0, 0];
+    let pairs = [0x1_0009, 0, 0, 0, 0, 7, 0, 0];
+    let done = [0x2_0005, 0, 0, at + queue(drive, DONE), 0, 0x1_003f_0001, 0, 0];
+    let commands = [0x3_0001, 0, 0, at + queue(drive, COMMANDS), 0, 0x1_0001_003f_0001, 0, 0];
+    if !set_up(hw, drive, 0, &about) {
+        return false;
+    }
+    set_up(hw, drive, 1, &pairs);
+    if !set_up(hw, drive, 2, &done) || !set_up(hw, drive, 3, &commands) {
+        return false;
+    }
+    let most = (hw_buffer_get64(hw, queue(drive, ABOUT) + 72) >> 40) % 0x100;
+    hw_word_put(hw, drive_word(drive, MOST), if most == 0 || most > 4 { SLOT_BYTES } else { 4096 << most });
+    hw_word_put(hw, drive_word(drive, TAIL), 0);
+    hw_word_put(hw, drive_word(drive, SEEN), 0);
+    // The slots' lists: every page of the buffer.
+    let mut j: u64 = 0;
+    while j < 1024 {
+        hw_buffer_put64(hw, LISTS + j / 32 * 4096 + j % 32 * 8, at + BUFFERS + j * 4096);
+        j += 1;
+    }
+    true
+}
+
+/// Which drive machine `vm`'s disk is on, or `DRIVES` if the firmware still has it.
+pub fn drive_of(hw: &Hw, vm: u64) -> u64
+    ensures { result ≤ 4 }
+{
+    let drive = hw_disk_at(hw, vm % 64, 1);
+    if drive >= 1 && drive <= DRIVES { drive - 1 } else { DRIVES }
+}
+
+/// Whether a drive works; one that ratvisor has not used yet is set up first.
+pub fn drive_works(hw: &mut Hw, drive: u64) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    if drive >= DRIVES || !hw_nvme_there(hw, drive) {
+        return false;
+    }
+    if hw_word_get(hw, drive_word(drive, STATE)) == NEW {
+        let works = drive_start(hw, drive);
+        hw_word_put(hw, drive_word(drive, STATE), if works { WORKS } else { DEAD });
+    }
+    hw_word_get(hw, drive_word(drive, STATE)) == WORKS
+}
+
+/// The command that reads or writes `count` sectors from `sector` on of a partition of `sectors`
+/// sectors that starts at `start`, or flushes the drive. The memory is that of the slot's buffer from
+/// page `page` on, all of it within the buffer; `at` is where the shared memory is.
+fn command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, sector: u64, count: u64, at: u64, page: u64) -> [u64; 8]
+    requires {
+        (kind < 3) × (slot < 32) × (space < 2 ^ 32) × (0 < count) × (count ≤ 256)
+          × (sector + count ≤ sectors) × (start + sectors < 2 ^ 48)
+          × (at < 2 ^ 52) × (page * 4096 + count * 512 ≤ 131072)
+    }
+    ensures inside {
+        specs.Inside start sectors (specs.get_or result 5 0) (specs.get_or result 6 0 + 1)
+    }
+    ensures memory {
+        specs.InBuffer at slot (specs.get_or result 3 0) (specs.get_or result 6 0 + 1)
+    }
+{
+    let from = at + slot_buffer(slot) + page * 4096;
+    let second = if count <= 8 {
+        0
+    } else if count <= 16 {
+        from.wrapping_add(4096)
+    } else {
+        // Where the addresses of the pages after the first are.
+        at + LISTS + slot * 4096 + page * 8 + 8
+    };
+    [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from, second, start + sector, count - 1, 0]
+}
+
+/// Gives the drive the next part of a slot's request, which the slot's words describe. It says
+/// whether there was one to give: not if the request is not within the machine's disk.
+pub fn slot_go(hw: &mut Hw, slot: u64) -> bool
+    requires { slot < 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    let vm = slot_get(hw, slot, SLOT_VM) % 64;
+    let drive = drive_of(hw, vm);
+    let kind = slot_get(hw, slot, SLOT_KIND);
+    if !drive_works(hw, drive) || drive >= DRIVES || kind > READ {
+        return false;
+    }
+    let start = hw_disk_at(hw, vm, 0);
+    let space = hw_disk_at(hw, vm, 2) % 0x1_0000_0000;
+    let sectors = hw_disk_sectors(hw, vm);
+    let all = slot_get(hw, slot, SLOT_BYTES_ALL);
+    let done = slot_get(hw, slot, SLOT_BYTES_DONE);
+    let most = hw_word_get(hw, drive_word(drive, MOST));
+    let mut sector: u64 = 0;
+    let mut count: u64 = 1;
+    let mut page: u64 = 0;
+    if kind != FLUSH {
+        if all > SLOT_BYTES || done >= all || done % 4096 != 0 || most > SLOT_BYTES {
+            return false;
+        }
+        count = (if all - done > most { most } else { all - done }) / 512;
+        page = done / 4096;
+        let first = slot_get(hw, slot, SLOT_SECTOR);
+        if first >= 0x1_0000_0000_0000 {
+            return false;
+        }
+        sector = first + done / 512;
+    }
+    if count == 0 || sectors >= 0x1_0000_0000_0000 || start >= 0x1_0000_0000_0000 - sectors || sector >= sectors
+        || count > sectors - sector
+    {
+        return false;
+    }
+    let at = hw_buffer_at(hw);
+    let words = command(kind, slot, space, start, sectors, sector, count, at, page);
+    let tail = hw_word_get(hw, drive_word(drive, TAIL)) % ENTRIES;
+    put_command(hw, queue(drive, COMMANDS), tail, &words);
+    let next = (tail + 1) % ENTRIES;
+    hw_word_put(hw, drive_word(drive, TAIL), next);
+    let now = hw_tsc(hw);
+    slot_put(hw, slot, SLOT_SINCE, now);
+    slot_put(hw, slot, SLOT_BUSY, 1);
+    let bell = doorbell(hw, drive, 1, false);
+    hw_nvme_put(hw, drive, bell, next, false);
+    true
+}
+
+/// How many bytes of a slot's request the drive had last: its part is done.
+pub fn slot_part(hw: &Hw, slot: u64) -> u64
+{
+    let vm = slot_get(hw, slot, SLOT_VM) % 64;
+    let most = hw_word_get(hw, drive_word(drive_of(hw, vm), MOST));
+    let left = slot_get(hw, slot, SLOT_BYTES_ALL).saturating_sub(slot_get(hw, slot, SLOT_BYTES_DONE));
+    if left > most { most } else { left }
+}
+
+/// The next command that a drive has done, as the slot's number, or 32 more if it failed; or 64 if
+/// there is none.
+pub fn nvme_poll(hw: &mut Hw, drive: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures low { result ≤ 64 }
+{
+    if drive >= DRIVES || !hw_nvme_there(hw, drive) || hw_word_get(hw, drive_word(drive, STATE)) != WORKS {
+        return 64;
+    }
+    // The place in the queue is `seen` in the round, whose number's parity the drive's mark has.
+    let seen = hw_word_get(hw, drive_word(drive, SEEN)) % 128;
+    let done = hw_buffer_get64(hw, queue(drive, DONE) + seen % ENTRIES * 16 + 8);
+    if bit(done, 48) != (seen < ENTRIES) {
+        return 64;
+    }
+    let next = (seen + 1) % 128;
+    hw_word_put(hw, drive_word(drive, SEEN), next);
+    let bell = doorbell(hw, drive, 1, true);
+    hw_nvme_put(hw, drive, bell, next % ENTRIES, false);
+    let slot = (done >> 32) % 0x1_0000;
+    if slot >= DISK_SLOTS || slot_get(hw, slot, SLOT_BUSY) != 1 || drive_of(hw, slot_get(hw, slot, SLOT_VM)) != drive {
+        return 64;
+    }
+    slot_put(hw, slot, SLOT_BUSY, 0);
+    slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS }
+}
+
+/// Whether the drive has had a slot's command for 30 s. The drive is then stopped, to be set up
+/// again, and if it stops, its commands are over: the result is the drive, or `DRIVES`.
+pub fn slot_late(hw: &mut Hw, slot: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures low { result ≤ 4 }
+{
+    let drive = drive_of(hw, slot_get(hw, slot, SLOT_VM));
+    if drive >= DRIVES || slot_get(hw, slot, SLOT_BUSY) != 1 || !past(hw, slot_get(hw, slot, SLOT_SINCE), 30000)
+        || hw_word_get(hw, drive_word(drive, STATE)) != WORKS
+    {
+        return DRIVES;
+    }
+    // One that does not stop may still write to the slots, which stay taken.
+    if !drive_stop(hw, drive) {
+        hw_word_put(hw, drive_word(drive, STATE), DEAD);
+        return DRIVES;
+    }
+    hw_word_put(hw, drive_word(drive, STATE), NEW);
+    drive
+}
+
+/// Stops the drives, for the firmware to have them back.
+pub fn nvme_stop(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut drive: u64 = 0;
+    while drive < DRIVES {
+        if hw_nvme_there(hw, drive) {
+            drive_stop(hw, drive);
+            hw_word_put(hw, drive_word(drive, STATE), DEAD);
+        }
+        drive += 1;
+    }
+}

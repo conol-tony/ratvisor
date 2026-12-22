@@ -279,6 +279,8 @@ efi_entry:
 5:  call measure_tsc
 #endif
 
+    call find_dma
+
     /* The last line before the hypervisor takes the screen, and no cursor there from now on:
      * ConOut->EnableCursor(ConOut, FALSE). Neither changes rsi or rdi. */
     lea text_entering(%rip), %rcx
@@ -297,6 +299,9 @@ efi_entry:
     call *%rax
     test %rax, %rax
     jnz not_prepared
+#ifdef RV_SHELL
+    call take_nvme
+#endif
 
     cmp $1, %r13
     je enter
@@ -386,6 +391,7 @@ report:
     mov 0x40(%rsp), %rax
     test %rax, %rax
     jnz not_started
+    call hide_dma
 #ifndef RV_SHELL
     lea text_guest(%rip), %rcx
     call print
@@ -523,6 +529,9 @@ not_started:
     call print
 
 done:
+#ifdef RV_SHELL
+    call give_nvme
+#endif
     add $0x68, %rsp
     pop %r15
     pop %r14
@@ -692,17 +701,19 @@ load_from:
     pop %rsi
     ret
 
-/* find_disks: takes 132 KiB after the files for the buffer, and 4 MiB for the consoles, looks at every device that the firmware
- * reads blocks from, and tells ratvisor the size of those that are virtual machines' disks. No
+/* find_disks: takes 4.4 MiB after the files for the buffers (`rv_nvme`), and 4 MiB for the consoles,
+ * looks at every device that the firmware reads blocks from, and tells ratvisor the size of those that are virtual machines' disks. No
  * other device is ever read or written for a machine. rbx is the system table. */
 find_disks:
     push %rsi
     push %rdi
     push %r14
     sub $0x40, %rsp
-    cmpq $0x421000, files_room(%rip)
+    cmpq $0x862000, files_room(%rip)
     jb 9f
     mov files_at(%rip), %rax
+    add $0xfff, %rax
+    and $~0xfff, %rax
     mov %rax, buffer(%rip)
     movabs $IMAGE_RV_FILES, %rdx
     mov %rax, 80(%rdx)
@@ -758,6 +769,8 @@ find_disks:
     test %rax, %rax
     jnz 1b
     mov 0x28(%rsp), %rdx
+    mov %rdx, nvme_path(%rip)
+    movl $0, nvme_space(%rip)
 2:  movzwl (%rdx), %eax                         /* its nodes: type, subtype, and length */
     cmp $0x7f, %al                              /* the end */
     je 1b
@@ -766,7 +779,11 @@ find_disks:
     jb 1b
     cmp $0x0104, %eax                           /* a partition */
     je 3f
-    add %rcx, %rdx
+    cmp $0x1703, %eax                           /* an NVMe drive's namespace */
+    jne 4f
+    mov 4(%rdx), %r8d
+    mov %r8d, nvme_space(%rip)
+4:  add %rcx, %rdx
     jmp 2b
 3:  cmp $42, %ecx
     jb 1b
@@ -785,6 +802,8 @@ find_disks:
     cmp %r8, %rax
     jne 1b
     movzbl 39(%rdx), %edi                       /* N */
+    mov 8(%rdx), %rax                           /* its first sector */
+    mov %rax, nvme_start(%rip)
     cmp $64, %edi
     jae 1b
     mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &block I/O, &) */
@@ -808,12 +827,213 @@ find_disks:
     mov %rcx, (%rdx,%rdi,8)
     movabs $IMAGE_RV_FILES, %rdx
     mov %rax, 88(%rdx,%rdi,8)
+    cmpl $0, nvme_space(%rip)
+    je 1b
+    call note_nvme
     jmp 1b
 9:  add $0x40, %rsp
     pop %r14
     pop %rdi
     pop %rsi
     ret
+
+/* note_nvme: machine edi's disk is in the namespace nvme_space of an NVMe drive, by the path at
+ * nvme_path, from nvme_start on. Puts the drive among the four of rv_nvme if ratvisor can use it:
+ * with registers at 4 KiB pages below 512 GiB, queues of 64 entries, pages of 4 KiB and doorbells at
+ * most 1 KiB apart. Otherwise the firmware's driver goes on serving the disk. */
+note_nvme:
+    push %rsi
+    push %r12
+    push %r13
+    sub $0x40, %rsp
+    mov 0x60(%rbx), %rax                        /* LocateDevicePath(&PCI I/O, &path, &handle) */
+    lea pci_io_guid(%rip), %rcx
+    lea nvme_path(%rip), %rdx
+    lea 0x30(%rsp), %r8
+    call *0xb8(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x30(%rsp), %rsi
+    lea nvme_handles(%rip), %r13                /* there already? */
+    xor %r12d, %r12d
+1:  mov (%r13,%r12,8), %rax
+    cmp %rsi, %rax
+    je 5f
+    test %rax, %rax
+    jz 2f
+    inc %r12d
+    cmp $4, %r12d
+    jb 1b
+    jmp 9f
+2:  mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &PCI I/O, &) */
+    mov %rsi, %rcx
+    lea pci_io_guid(%rip), %rdx
+    lea 0x38(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x38(%rsp), %rcx                        /* Pci.Read(this, 32 bits, 0x10, 2, &) */
+    mov $2, %edx
+    mov $0x10, %r8d
+    mov $2, %r9d
+    lea 0x28(%rsp), %rax
+    mov %rax, 0x20(%rsp)
+    mov 0x38(%rsp), %rax
+    call *0x30(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x28(%rsp), %rax
+    mov %eax, %ecx
+    and $7, %ecx
+    cmp $4, %ecx                                /* memory, with an address of 64 bits */
+    je 3f
+    test %ecx, %ecx
+    jnz 9f
+    mov %eax, %eax
+3:  and $~0xf, %rax
+    jz 9f
+    test $0xfff, %eax
+    jnz 9f
+    mov %rax, %rdx
+    shr $39, %rdx
+    jnz 9f
+    mov (%rax), %rdx                            /* what it can do */
+    movzwl %dx, %ecx
+    cmp $63, %ecx
+    jb 9f
+    bt $37, %rdx
+    jnc 9f
+    mov %rdx, %rcx
+    shr $48, %rcx
+    test $0xf, %cl
+    jnz 9f
+    mov %rdx, %rcx
+    shr $32, %rcx
+    and $0xf, %ecx
+    cmp $8, %ecx
+    ja 9f
+    mov %rsi, (%r13,%r12,8)
+    movabs $IMAGE_RV_FILES, %rdx
+    mov %rax, 672(%rdx,%r12,8)
+5:  movabs $IMAGE_RV_FILES, %rdx
+    mov nvme_start(%rip), %rax
+    mov %rax, 704(%rdx,%rdi,8)
+    lea 1(%r12), %eax
+    mov %rax, 1216(%rdx,%rdi,8)
+    mov nvme_space(%rip), %eax
+    mov %rax, 1728(%rdx,%rdi,8)
+9:  add $0x40, %rsp
+    pop %r13
+    pop %r12
+    pop %rsi
+    ret
+
+/* take_nvme: takes from the firmware each drive whose registers the hypervisor has mapped, with
+ * DisconnectController(handle, NULL, NULL), and lets it reach memory again. One that the firmware
+ * keeps is left to it. */
+take_nvme:
+    push %rsi
+    push %rdi
+    push %r12
+    sub $0x40, %rsp
+    xor %esi, %esi
+    lea nvme_handles(%rip), %r12
+1:  mov (%r12,%rsi,8), %rdi
+    test %rdi, %rdi
+    jz 4f
+    movabs $IMAGE_RV_FILES, %rdx
+    cmpq $0, 672(%rdx,%rsi,8)
+    je 3f
+    mov 0x60(%rbx), %rax
+    mov %rdi, %rcx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    call *0x110(%rax)
+    test %rax, %rax
+    jnz 2f
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &PCI I/O, &) */
+    mov %rdi, %rcx
+    lea pci_io_guid(%rip), %rdx
+    lea 0x38(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 2f
+    mov 0x38(%rsp), %rcx                        /* Pci.Read(this, 16 bits, 4, 1, &command) */
+    mov $1, %edx
+    mov $4, %r8d
+    mov $1, %r9d
+    lea 0x30(%rsp), %rax
+    mov %rax, 0x20(%rsp)
+    mov 0x38(%rsp), %rax
+    call *0x30(%rax)
+    orw $0x406, 0x30(%rsp)                      /* memory, bus master, and no interrupts */
+    mov 0x38(%rsp), %rcx                        /* Pci.Write, the same */
+    mov $1, %edx
+    mov $4, %r8d
+    mov $1, %r9d
+    lea 0x30(%rsp), %rax
+    mov %rax, 0x20(%rsp)
+    mov 0x38(%rsp), %rax
+    call *0x38(%rax)
+    jmp 4f
+2:  mov %rdi, %rcx
+    call connect
+    movabs $IMAGE_RV_FILES, %rdx
+    movq $0, 672(%rdx,%rsi,8)
+3:  movq $0, (%r12,%rsi,8)                      /* not ratvisor's */
+4:  inc %esi
+    cmp $4, %esi
+    jb 1b
+    add $0x40, %rsp
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
+/* give_nvme: gives the firmware back the drives that take_nvme took. */
+give_nvme:
+    push %rsi
+    push %r12
+    sub $0x28, %rsp
+    xor %esi, %esi
+    lea nvme_handles(%rip), %r12
+1:  mov (%r12,%rsi,8), %rcx
+    movq $0, (%r12,%rsi,8)
+    test %rcx, %rcx
+    jz 2f
+    call connect
+2:  inc %esi
+    cmp $4, %esi
+    jb 1b
+    add $0x28, %rsp
+    pop %r12
+    pop %rsi
+    ret
+
+/* connect(handle in rcx): ConnectController(handle, NULL, NULL, TRUE). */
+connect:
+    sub $0x28, %rsp
+    xor %edx, %edx
+    xor %r8d, %r8d
+    mov $1, %r9d
+    mov 0x60(%rbx), %rax
+    call *0x108(%rax)
+    add $0x28, %rsp
+    ret
+
+    .balign 8
+nvme_handles:                                   /* the drives, as the firmware knows them */
+    .quad 0, 0, 0, 0
+nvme_path:
+    .quad 0
+nvme_start:
+    .quad 0
+nvme_space:
+    .long 0
+pci_io_guid:                                    /* 4cf5b200-68b8-4ca5-9eec-b23e3f50029a */
+    .long 0x4cf5b200
+    .word 0x68b8, 0x4ca5
+    .byte 0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a
 
 /* find_network: takes the first network card whose cable is in for ratvisor, from the firmware's own
  * network stack, waiting up to four seconds for the link. rbx is the system table. */
@@ -1130,6 +1350,151 @@ name_initrd_disk:
 name_initrd:
     .string16 "\\EFI\\ratvisor\\initrd"
 #endif
+    .balign 8
+dmar_at:                                        /* the DMAR table, if ratvisor has the units */
+    .quad 0
+
+/* find_dma: finds the units that translate the devices' addresses (VT-d) in the firmware's DMAR
+ * table, for the hypervisor (rv_dma): at most four, with all their registers in the same 2 MiB of
+ * the fourth gigabyte, and none that the firmware uses itself, since it would reach for the
+ * registers again later. Otherwise it leaves rv_dma 0, and says so of the last case. rbx is the
+ * system table. Keeps every register but rax, rcx, rdx and r8 to r11. */
+find_dma:
+    push %rsi
+    push %rdi
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    push %rbp
+    sub $0x50, %rsp                             /* room for calls, then up to four bases at 0x28 */
+    mov 0x68(%rbx), %rcx                        /* the configuration tables: a GUID and a pointer */
+    mov 0x70(%rbx), %rdx
+    movabs $0x11d3e4f18868e871, %r8             /* EFI_ACPI_20_TABLE_GUID */
+    movabs $0x81883cc7800022bc, %r9
+1:  test %rcx, %rcx
+    jz 9f
+    cmp %r8, 0(%rdx)
+    jne 2f
+    cmp %r9, 8(%rdx)
+    je 3f
+2:  add $24, %rdx
+    dec %rcx
+    jmp 1b
+3:  mov 16(%rdx), %rdx                          /* the RSDP, and the XSDT that it names */
+    mov 24(%rdx), %rdx
+    test %rdx, %rdx
+    jz 9f
+    mov 4(%rdx), %ecx
+    sub $36, %ecx
+    jbe 9f
+    shr $3, %ecx
+    add $36, %rdx
+4:  mov (%rdx), %rsi
+    test %rsi, %rsi
+    jz 5f
+    cmpl $0x52414d44, (%rsi)                    /* "DMAR" */
+    je 6f
+5:  add $8, %rdx
+    dec %ecx
+    jnz 4b
+    jmp 9f
+6:  mov 4(%rsi), %edi
+    add %rsi, %rdi                              /* its end */
+    lea 48(%rsi), %rdx                          /* its first structure */
+    xor %r12d, %r12d                            /* how many units */
+    mov $-1, %r13                               /* the first page of registers */
+    xor %r14d, %r14d                            /* the one after the last */
+7:  lea 4(%rdx), %rax
+    cmp %rdi, %rax
+    ja 8f
+    movzwl 2(%rdx), %r15d                       /* its length */
+    cmp $4, %r15d
+    jb 9f
+    cmpw $0, (%rdx)                             /* a unit */
+    jne 2f
+    cmp $4, %r12
+    jae 9f
+    mov 8(%rdx), %r8
+    mov %r8, 0x28(%rsp,%r12,8)
+    inc %r12
+    mov %r8, %rax
+    shr $30, %rax
+    cmp $3, %rax                                /* in the fourth gigabyte */
+    jne 9f
+    test $0xfff, %r8d
+    jnz 9f
+    cmpl $0, 0x1c(%r8)                          /* the firmware uses it: it translates, or has */
+    jne 3f                                      /* tables, a queue, or interrupts */
+    testl $0x80000000, 0x64(%r8)                /* or protects memory from devices */
+    jnz 3f
+    /* Its registers end after those of its translations, and those of its faults. */
+    mov 0x10(%r8), %r9
+    shr $8, %r9
+    and $0x3ff, %r9d
+    inc %r9d
+    mov 0x08(%r8), %r10
+    mov %r10, %r11
+    shr $24, %r10
+    and $0x3ff, %r10d
+    shr $40, %r11
+    and $0xff, %r11d
+    lea 1(%r10,%r11), %r10
+    cmp %r10, %r9
+    cmovb %r10, %r9
+    shl $4, %r9
+    lea 0xfff(%r8,%r9), %r9
+    shr $12, %r9
+    shr $12, %r8
+    cmp %r13, %r8
+    cmovb %r8, %r13
+    cmp %r14, %r9
+    cmova %r9, %r14
+2:  add %r15, %rdx
+    jmp 7b
+8:  test %r12, %r12
+    jz 9f
+    mov %r13, %rax                              /* all in the same 2 MiB */
+    shr $9, %rax
+    lea -1(%r14), %rcx
+    shr $9, %rcx
+    cmp %rax, %rcx
+    jne 9f
+    movabs $IMAGE_RV_FILES, %rax
+    mov %r13, 616(%rax)
+    mov %r14, 624(%rax)
+    mov %r12, 632(%rax)
+    mov 0x28(%rsp), %rcx
+    mov %rcx, 640(%rax)
+    mov 0x30(%rsp), %rcx
+    mov %rcx, 648(%rax)
+    mov 0x38(%rsp), %rcx
+    mov %rcx, 656(%rax)
+    mov 0x40(%rsp), %rcx
+    mov %rcx, 664(%rax)
+    mov %rsi, dmar_at(%rip)
+    jmp 9f
+3:  lea text_dma_used(%rip), %rcx
+    call print
+9:  add $0x50, %rsp
+    pop %rbp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
+/* hide_dma: once the hypervisor has the units, whose registers the guest cannot reach, their table
+ * gets another name, which no system looks for, and the checksum that goes with it. */
+hide_dma:
+    mov dmar_at(%rip), %rcx
+    test %rcx, %rcx
+    jz 1f
+    movb $0x58, (%rcx)                          /* "XMAR" */
+    subb $(0x58 - 0x44), 9(%rcx)
+1:  ret
 
 /* print(text in rcx): to the first serial port, and then to the firmware's console (ConOut), so
  * that a machine with no serial port shows it on its screen. At most 255 characters reach the
@@ -1233,6 +1598,8 @@ text_not_started:
     .asciz "ratvisor: the hypervisor did not start, reason "
 text_without:
     .asciz "; booting without it\r\n"
+text_dma_used:
+    .asciz "ratvisor: the firmware uses the IOMMU, so ratvisor leaves it alone\r\n"
 text_late:
     .asciz "ratvisor: still waiting for the other processors to come back to the firmware\r\n"
 text_entering:

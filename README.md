@@ -3,9 +3,9 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (eleven crates, about 8,900 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 63 primitives written in
-  assembly. The assembly layer (about 3,100 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** Its Rattle code (twelve crates, about 9,800 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 75 primitives written in
+  assembly. The assembly layer (about 3,600 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -83,8 +83,12 @@ memory and the hypervisor lies, and of 1 GiB above (`logic/rv/Rv/Mtrr.antt`). A 
 than one type is uncacheable, as are the first 2 MiB while the fixed-range MTRRs are on. Under
 EPT the processor no longer applies the MTRRs, so this is what keeps device memory uncacheable
 for the firmware, which runs as the guest. The hypervisor's memory is the exception,
-all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT, though
-its devices can, by DMA (see "Limits"). In `ratvisor-shell.efi` the memory set aside for virtual
+all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT.
+Nor can its devices, by DMA, where the machine has an IOMMU (VT-d) that ratvisor can use: every
+device then gets the bootstrap processor's EPT as its own table (`confine_devices` in `rv_tables`).
+The EPT also leaves out the IOMMU's registers, by a table of 4 KiB pages for the 2 MiB around them,
+and the stub renames the ACPI table that announces it (DMAR), so the guest neither finds the IOMMU
+nor can turn it off. At the start ratvisor says on the console whether devices are confined. In `ratvisor-shell.efi` the memory set aside for virtual
 machines is left out in the same way (see "The shell"). The guest keeps its devices, interrupts and memory. The
 exits ratvisor handles:
 
@@ -221,11 +225,15 @@ APIC or legacy timer; the clock of the day comes from the firmware's. Its device
 emulates: a serial port, a virtio disk and a virtio network card. `crates/rv_term` is the terminal
 that shows the serial port: a VT102 with colours, on the whole console part of the screen.
 
-The disks and the network card themselves are driven by the firmware's drivers: ratvisor gives the
+NVMe drives with a machine's disk are driven by ratvisor itself (`crates/rv_nvme`): the stub takes
+such a drive from the firmware, with everything else on it, before ratvisor starts, and gives it back
+at `boot`. The machines may have 32 requests under way together, at most 8 each. Disks on other
+drives and the network card are driven by the firmware's drivers: ratvisor gives the
 stub one request at a time in answer to its VMCALL, and the stub calls the firmware's Block I/O and
 Simple Network protocols. So all machines' input and output goes through the bootstrap processor,
-which looks for work every 100 µs. In QEMU, on a laptop, a machine read 98 MB/s from its disk and
-wrote 71 MB/s; downloads from the host went at 25 to 34 MB/s with a virtio card and 8 MB/s with an Intel one
+which looks for work every 100 µs, or without a pause while a drive has some. In QEMU, on a laptop, two
+machines at once on an NVMe drive read 0.8 and 1.3 GB/s and wrote 0.4 to 0.5 GB/s, where the
+firmware's driver read 0.3 to 0.4 GB/s and wrote as much; downloads from the host went at 25 to 34 MB/s with a virtio card and 8 MB/s with an Intel one
 (e1000e). The machines' packets are at most 1480 bytes, which DHCP tells them: QEMU's firmware
 driver for virtio loses frames of the full size.
 
@@ -250,7 +258,13 @@ the firmware's guest until then, in the x86 model: the firmware has no translati
 in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 `resume_guest_confined_pool` in `RvModel.ResumeAll`).
 
+Proved of the NVMe driver: a command that it builds names only sectors of the partition that the stub
+gave for that machine, and the memory from the first page that it names on, for as long as it is, lies in the request's own
+buffer. That the list of the pages after the first says the same is not proved.
+
 Not proved:
+- that an NVMe drive does what its commands say, or that a request which ends late is not taken for
+  another; the code checks for the machine's last reset of its disk;
 - that the ranges which two processors run are the disjoint ones of the shell's table: they go from
   one processor to the other through shared words, of which the contracts promise nothing. Each
   processor checks again only that its range is in the pool;
@@ -266,10 +280,13 @@ Not proved:
   written, and where the network code sends a frame: that no machine reaches another is tried,
   not proved;
 - that the commands are read, or the answers written, as the table above says; and that the stub
-  reserved the memory that it says is the pool. Devices can still reach the pool by DMA, as they
-  can the hypervisor's memory (see "Limits"). The machines have no real device of their own.
+  reserved the memory that it says is the pool. Without an IOMMU that ratvisor can use, devices
+  reach the pool by DMA (see "Limits"). The machines have no real device of their own.
 
 Tried in QEMU, not on a physical machine:
+- with an emulated IOMMU: a device told to read and write ratvisor's memory gets faults
+  (`tools/guest/trespass-dma.sh`), where without one it reads and changes it; machines whose disks
+  are on an NVMe drive, SSH into them, and `boot`;
 - eight virtual processors, of two machines, on three real ones; machines of 256 to 3072 MiB and of
   6 GiB, which used 4.5 GiB of it;
 - the unmodified Ubuntu 24.04 cloud image on two disks at once: both reach `running`, 200 MB written
@@ -453,14 +470,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the eleven crates meets its contract and cannot panic
+Every function with a body in the twelve crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 63 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 75 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
 have not yet been asked to agree), which the assembly layer's one call on each processor must
@@ -686,7 +703,9 @@ The theorems, by file (all under `logic/model/RvModel`):
   - the model's walk of those tables, read from a memory that holds them (`Holds`), maps every
     guest-physical address below 2^min(39, physical bits) and outside the hypervisor to itself,
     writable, with the memory type that the MTRRs give it (`ept_type`), so write-back exactly
-    where that type is 6 (`guest_identity`). No entry is misconfigured, since every type is one
+    where that type is 6 (`guest_identity`). It says so of every address but those in the pool and
+    in the pages of the IOMMU's registers, and that every access is served where there is no
+    APIC-access page, which `guest_space` gives. No entry is misconfigured, since every type is one
     of the five that the EPT has (`Usable`);
   - for a write-back access to RAM that the MTRRs make write-back, with the guest's caches on,
     the model answers that address (`guest_answer`). The model has write-back memory only, so it
@@ -694,7 +713,8 @@ The theorems, by file (all under `logic/model/RvModel`):
     (`identity_other_type`), at which, by a reading of `X86/Sem/Physical.antt`, the model is
     stuck;
   - for every address in the hypervisor's memory, and from 2^min(39, physical bits) up to 2^48,
-    the walk ends not present (`guest_confined`, `guest_above`). From 2^48 the root covers
+    the walk ends not present (`guest_confined`, `guest_above`), and so it does for every address in
+    the pages of the IOMMU's registers (`guest_confined_registers`). From 2^48 the root covers
     nothing (`beyond`). In the model a not-present fault is an EPT violation, and since
     EPT-violation #VE is off (`ept_violation_ve`), it exits to the host. That step comes from
     reading `VmxGuest-onNestedFault` and `VmxGuest-onViolation` (`X86/Virt/Vmx/Event.antt`); no
@@ -754,7 +774,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 63 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 75 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -767,11 +787,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 407 mutants:
-- 395 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 427 mutants:
+- 414 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
-- 10 changes to a comment.
+- 11 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -783,10 +803,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-372 are refused by the proofs. The other 35 survive, each marked in the list with its reason:
-- 10 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+389 are refused by the proofs. The other 38 survive, each marked in the list with its reason:
+- 11 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 23 lie outside what the proofs claim, and the "Limits" below list them:
+- 25 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -798,6 +818,8 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - an INIT exit, and a SIPI exit, that do not stop the processor while another stops the
     machine;
   - a SIPI exit that does not wait under a hypervisor;
+  - an IOMMU that is never turned on;
+  - an NVMe command that failed, taken for one that did not;
   - a shell that still takes keys after `boot`, and one that boots the disk while machines
     run;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
@@ -1029,8 +1051,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 1,800 lines), `boot/efi_stub.S` (about 1,260 lines) and `boot/layout.h`.
-  - The contracts of its 63 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 2,000 lines), `boot/efi_stub.S` (about 1,630 lines) and `boot/layout.h`.
+  - The contracts of its 75 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1087,9 +1109,11 @@ here.
     XSS-exiting bitmap keep the guest from the MSRs that would have it write physical memory: the
     local APIC's base, PEBS, the DS area, processor trace and hardware feedback. Nothing proves
     that no other MSR does so;
-  - no device writes the hypervisor's memory. Ratvisor programs no IOMMU, and the model's devices
-    may write any memory, so this assumes that the guest never points a device that can write
-    memory at the hypervisor's region (see "Limits");
+  - no device writes the hypervisor's memory. The model's devices may write any memory, and it
+    has no IOMMU. That ratvisor's tables for the IOMMU give every device the EPT is proved
+    (`unit_buses`, `unit_devices`); that the IOMMU then holds devices to it, that the stub found
+    all of its units, and that the commands turn it on, is trusted. Without one, this assumes that
+    the guest never points a device at the hypervisor's region (see "Limits");
   - system management mode leaves the hypervisor's region alone. The guest can raise SMIs (port
     0xB2 and its local APIC are its own) and hand the firmware's SMM handlers buffers of its
     choosing, so this assumes that those handlers never write there, and that they leave
@@ -1234,13 +1258,18 @@ do not. The main gaps:
 
 ### Limits
 
-- A guest's devices can reach any memory by DMA, the hypervisor's included.
+- Devices are confined only by an IOMMU that ratvisor can use: with four-level tables and pages of
+  2 MiB and 1 GiB, at most four units with their registers in the same 2 MiB below 4 GiB, and not in
+  use by the firmware already. Otherwise a guest's devices reach any memory by DMA, the hypervisor's
+  included. Interrupts are not remapped, so a device can send any interrupt to any processor. The
+  guest itself has no IOMMU to use.
 - Virtual machines:
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
     processors on each;
-  - their disks and network go through the firmware's drivers, one request at a time, which is
-    slower than drivers of ratvisor's own would be. A disk or card that the firmware has no driver
-    for is not there for them;
+  - their network, and disks that are not on NVMe, go through the firmware's drivers, one request
+    at a time, which is slower. A disk or card that the firmware has no driver for is not there for
+    them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
+    `boot`;
   - there is no IPv6, and no machine can reach another;
   - starting a machine clears its memory first, on one processor, whose other virtual processors
     wait meanwhile;

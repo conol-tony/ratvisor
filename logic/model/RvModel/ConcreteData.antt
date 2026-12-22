@@ -14,7 +14,7 @@ from Rv.Launch use ChosenControlsFit, Chosen, ControlRegistersFit, FirmwareFits,
     HostFits, Launchable, LayoutFits, PlaceFits, Prepared, RegistersFit, SegmentsFit, Sized,
     VmxThere, Written
 from Rv.Machine use Machine, VmxonReady
-from Rv.Tables use Regions, Tables, bitmap_entry, gigabyte_entry, megabyte_entry, region_entry,
+from Rv.Tables use Regions, Tables, bitmap_entry, gigabyte_entry, megabyte_entry, region_entry, small_entry,
     root_entry
 from native.Bits use test_bit
 from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
@@ -143,6 +143,8 @@ l0 = record {
   tss = 0x10206000;
   pool = 4;
   pool_end = 4;
+  dma = 0xfed90;
+  dma_end = 0xfed91;
 }
 
 -- The firmware's state where it called the hypervisor (`launch.*`).
@@ -176,8 +178,8 @@ f0 = record {
 
 -- ## The machine at the first entry
 
--- The hypervisor's nine pages as `Rv.Tables` prescribes them: the two regions with the revision,
--- the MSR bitmap with the writes that ratvisor intercepts, and the six tables of the EPT. No
+-- The hypervisor's ten pages as `Rv.Tables` prescribes them: the two regions with the revision,
+-- the MSR bitmap with the writes that ratvisor intercepts, and the seven tables of the EPT. No
 -- other page is read.
 unfoldable pub page0 : ℕ → ℕ → ℕ
 page0 p i =
@@ -186,7 +188,8 @@ page0 p i =
         (cond (eqb p 2) (bitmap_entry i)
           (cond (eqb p 3) (root_entry l0 i)
             (cond (eqb p 4) (gigabyte_entry l0 c0 i)
-              (cond (leb 5 p && ltb p 9) (megabyte_entry l0 c0 (p - 5) i) 0)))))
+              (cond (leb 5 p && ltb p 9) (megabyte_entry l0 c0 (p - 5) i)
+                (cond (eqb p 9) (small_entry l0 c0 i) 0))))))
 
 -- The machine just after VMPTRLD: VMX on, the VMCS current, no field written yet. CR0 and CR4 are
 -- the host's (the firmware's, with CR4.VMXE), DR7 is the firmware's, and the MSRs and CPUID are
@@ -241,7 +244,7 @@ chosen0 = (vmx_there0, fixed_controls0, chosen_controls0, host0, sized0)
 pub layout0 : LayoutFits l0
 unfolding l0
 layout0 = (refl, refl, omega, omega, omega, refl, omega, omega, refl, omega, omega, omega, omega,
-    omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+    omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
 
 pub control_registers0 : ControlRegistersFit m0 c0 f0
 unfolding m0 loaded0 msr0 msr_table value_of c0 l0 f0 test_bit
@@ -276,7 +279,8 @@ tables0 = (λ i _. refl, λ i _. refl, λ i _. refl,
         | inl e ↦ rw e refl
         | inr rest ↦ elim rest [ | inl e ↦ rw e refl | inr e ↦ rw e refl ]
         ]
-      ])
+      ],
+    λ i _. refl)
 
 -- The two regions hold the revision (not part of `Launchable`, but true of this machine).
 pub regions0 : Regions m0 c0

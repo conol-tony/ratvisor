@@ -28,8 +28,12 @@ gigabytes_page = 4
 abbrev pub megabytes_page : ℕ → ℕ
 megabytes_page g = 5 + g
 
+-- The table of 4 KiB pages, for the 2 MiB that hold the registers of the DMA remapping units.
+abbrev pub small_page : ℕ
+small_page = 9
+
 abbrev pub page_count : ℕ
-page_count = 9
+page_count = 10
 
 -- Where a page of the hypervisor's is in memory.
 abbrev pub page_address : Layout → ℕ → ℕ
@@ -43,6 +47,10 @@ table_flags = 0x07
 -- memory type `t` (bits 5:3), and the guest's PAT taken into account (bit 6 clear).
 abbrev pub page_flags : ℕ → ℕ
 page_flags t = 0x87 + 8 * t
+
+-- An EPT entry that maps a page of 4 KiB in the same way: it has no bit for a large page.
+abbrev pub small_flags : ℕ → ℕ
+small_flags t = 0x07 + 8 * t
 
 -- A region for VMXON or for a VMCS: the revision that the processor asks for, then zeros.
 abbrev pub region_entry : ℕ → ℕ → ℕ
@@ -80,17 +88,48 @@ end_megabytes l = first_megabytes l + l.size / 2 ^ 21
 abbrev pub hypervisors : Layout → ℕ → ℕ → Bool
 hypervisors l g i = eqb g (l.base / 2 ^ 30) && leb (first_megabytes l) i && ltb i (end_megabytes l)
 
+-- Whether the 2 MiB `i` of gigabyte `g` is the one with the DMA remapping units' registers.
+abbrev pub split : Layout → ℕ → ℕ → Bool
+split l g i = eqb (g * 512 + i) (l.dma / 512)
+
 -- The table of gigabyte `g`, one of the first four: each 2 MiB maps to itself with its type, but
--- the hypervisor's own, which have no entry.
+-- the hypervisor's own, which have no entry, and the one that has a table of its own.
 abbrev pub megabyte_entry : Layout → Config → ℕ → ℕ → ℕ
 megabyte_entry l c g i =
-    cond (hypervisors l g i) 0 (g * 2 ^ 30 + i * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + i * 2 ^ 21) 21))
+    cond (hypervisors l g i) 0
+      (cond (split l g i) (page_address l small_page + table_flags)
+        (g * 2 ^ 30 + i * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + i * 2 ^ 21) 21)))
+
+-- Whether the page of 4 KiB with number `n` holds registers of the DMA remapping units.
+abbrev pub remapping : Layout → ℕ → Bool
+remapping l n = leb l.dma n && ltb n l.dma_end
+
+-- The table of 4 KiB pages: each maps to itself with its type, but the registers, which the guest
+-- cannot reach.
+abbrev pub small_entry : Layout → Config → ℕ → ℕ
+small_entry l c i =
+    cond (remapping l (l.dma / 512 * 512 + i)) 0
+      ((l.dma / 512 * 512 + i) * 2 ^ 12 + small_flags (leaf_type c ((l.dma / 512 * 512 + i) * 2 ^ 12) 12))
+
+-- The tables of the units that translate the devices' addresses (VT-d, legacy mode), whose entries
+-- have two words. Every bus has the same table, at `place`; and in it every device has the EPT of
+-- the layout's processor as its table of four levels, in domain 1. So a device reaches what the
+-- firmware's guest reaches, and nothing else.
+abbrev pub unit_root_entry : ℕ → ℕ → ℕ
+unit_root_entry place i = cond (eqb (i % 2) 0) (place + 1) 0
+
+abbrev pub unit_device_entry : Layout → ℕ → ℕ
+unit_device_entry l i = cond (eqb (i % 2) 0) (page_address l root_page + 1) 0x102
 
 -- The memory type that the EPT gives the address `a` below 512 GiB, outside the hypervisor: that
--- of its gigabyte from the fifth on, and that of its 2 MiB in the first four.
-abbrev pub ept_type : Config → ℕ → ℕ
-ept_type c a =
-    cond (ltb (a / 2 ^ 30) 4) (leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21) (leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30)
+-- of its gigabyte from the fifth on, and that of its 2 MiB in the first four, or of its 4 KiB in
+-- the 2 MiB that have a table of their own.
+abbrev pub ept_type : Layout → Config → ℕ → ℕ
+ept_type l c a =
+    cond (ltb (a / 2 ^ 30) 4)
+      (cond (eqb (a / 2 ^ 21) (l.dma / 512)) (leaf_type c (a / 2 ^ 12 * 2 ^ 12) 12)
+        (leaf_type c (a / 2 ^ 21 * 2 ^ 21) 21))
+      (leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30)
 
 -- The hypervisor has stored the processor's revision in the two regions.
 abbrev pub Regions : Machine → Config → Type 0
@@ -120,10 +159,11 @@ bitmap_entry i =
             (cond (eqb i 280) 1
               (cond (eqb i 351) (2 ^ 16 + 2 ^ 17) 0)))))
 
--- The bitmap is in place, and the six tables of the EPT.
+-- The bitmap is in place, and the seven tables of the EPT.
 abbrev pub Tables : Machine → Layout → Config → Type 0
 Tables m l c =
     ((i : ℕ) → i < 512 → m.page bitmap_page i ≡ bitmap_entry i)
       × ((i : ℕ) → i < 512 → m.page root_page i ≡ root_entry l i)
       × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ gigabyte_entry l c i)
       × ((g i : ℕ) → g < 4 → i < 512 → m.page (megabytes_page g) i ≡ megabyte_entry l c g i)
+      × ((i : ℕ) → i < 512 → m.page small_page i ≡ small_entry l c i)

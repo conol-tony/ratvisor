@@ -1,10 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.rv_tables.crate.given use
-    ept_gigabytes-given, ept_megabytes-given, ranges-given, vm_bitmap-given, vm_gigabytes-given, vm_megabytes-given
-from Rattle.rv_tables.specs use config_of, gigabyte_entry, layout_of, megabyte_entry, vm_gigabyte_entry, vm_megabyte_entry, vm_of
+    confine_devices-given, release_devices-given, unit_buses-given, unit_devices-given,
+    ept_gigabytes-given, ept_megabytes-given, ept_small-given, ranges-given, vm_bitmap-given, vm_gigabytes-given, vm_megabytes-given
+from Rattle.rv_tables.specs use config_of, gigabyte_entry, layout_of, megabyte_entry, small_entry, unit_device_entry, unit_root_entry, vm_gigabyte_entry, vm_megabyte_entry, vm_of
 from Rattle.rv_tables.specs use ranges as ranges_spec
 from native.List use get_or
 from std.Path use ◌≡◌
@@ -34,6 +35,15 @@ ept_megabytes = record {
     × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
 }
 
+abbrev pub ept_small {𝓁} : ept_small-given {𝓁, _}
+ept_small = record {
+  loop-i = λ now. (now.i ≤ 512) × (now.config.now.mtrr_count ≤ 32) × (now.first ≤ 2 ^ 20 - 512)
+    × (now.first ≡ now.layout.now.dma / 512 * 512)
+    × ((j : ℕ) → j < now.i
+        → get_or now.table j 0 ≡ small_entry (layout_of now.layout.now) (config_of now.config.now) j)
+    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+}
+
 -- The entries from 256 to before `i` are all ones, and the others are still 0.
 abbrev pub vm_bitmap {𝓁} : vm_bitmap-given {𝓁, _}
 vm_bitmap = record {
@@ -56,3 +66,25 @@ vm_gigabytes = record {
         → get_or now.table j 0 ≡ vm_gigabyte_entry (layout_of now.args.layout.now) (vm_of now.args.base now.args.size 0) j)
     × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
 }
+
+-- The units' two tables, entry by entry.
+abbrev pub unit_buses {𝓁} : unit_buses-given {𝓁, _}
+unit_buses = record {
+  loop-i = λ now. (now.i ≤ 512)
+    × ((j : ℕ) → j < now.i → get_or now.table j 0 ≡ unit_root_entry now.args.place j)
+    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+}
+
+abbrev pub unit_devices {𝓁} : unit_devices-given {𝓁, _}
+unit_devices = record {
+  loop-i = λ now. (now.i ≤ 512)
+    × ((j : ℕ) → j < now.i → get_or now.table j 0 ≡ unit_device_entry (layout_of now.args.layout.now) j)
+    × ((j : ℕ) → now.i ≤ j → j < 512 → get_or now.table j 0 ≡ 0);
+}
+
+-- What the units are told changes nothing of the machine's state.
+abbrev pub release_devices {𝓁} : release_devices-given {𝓁, _}
+release_devices = record { loop-i = λ now. now.hw.old ≡ now.args.hw.old; }
+
+abbrev pub confine_devices {𝓁} : confine_devices-given {𝓁, _}
+confine_devices = record { loop-i = λ now. now.hw.old ≡ now.args.hw.old; }
