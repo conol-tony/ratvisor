@@ -43,6 +43,7 @@ pub struct GuestRegs {
 /// The firmware's state where it called the hypervisor, which is where the guest starts. The
 /// task register and the local descriptor table come with what their descriptors say.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Launch {
     pub rsp: u64,
     pub rip: u64,
@@ -72,6 +73,7 @@ pub struct Launch {
 
 /// Where the hypervisor is in memory, and where its own tables are.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Layout {
     pub base: u64,
     pub size: u64,
@@ -345,12 +347,56 @@ unsafe extern "C" {
         ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
+    /// Puts a value in a shared word and gives the one that was there; and turns bits of one on.
+    pub safe fn hw_word_swap(hw: &mut Hw, index: u64, value: u64) -> u64
+        requires { index < 78336 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
+        requires { index < 78336 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// This processor's own words, 128 for each of the 16 virtual processors that it can have.
+    pub safe fn hw_own_get(hw: &Hw, index: u64) -> u64
+        requires { index < 2048 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_own_put(hw: &mut Hw, index: u64, value: u64)
+        requires { index < 2048 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Keeps what no VMCS holds of the guest that was here last, but for its general registers, in
+    /// the words from 100 on and the save area of the virtual processor `slot`: the vector state,
+    /// the debug registers, CR2, and the MSRs that a machine may write. And puts it back.
+    pub safe fn hw_slot_save(hw: &mut Hw, slot: u64)
+        requires { slot < 16 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_slot_load(hw: &mut Hw, slot: u64)
+        requires { slot < 16 }
+        ensures { specs.Refreshed hw.old hw.new }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
     /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
     /// that has never run: the vector state, the debug registers and the MSRs of SYSCALL. And puts
     /// its local APIC in x2APIC mode, with its timer off and no interrupt in service.
     pub safe fn hw_fresh(hw: &mut Hw)
         requires { specs.test_bit (hw.old.cpuid 1 0 2) 21 ≡ true }
         ensures { specs.Refreshed hw.old hw.new }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Puts the local APIC back in xAPIC mode, as after a reset, for the firmware's guest.
+    pub safe fn hw_xapic(hw: &mut Hw)
+        ensures { specs.Refreshed hw.old hw.new }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// Where the firmware's side has the instructions with which a processor halts for good, for one
+    /// that goes back to the firmware's guest, or 0.
+    pub safe fn hw_park(hw: &Hw) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// Sends an interrupt to the processor with the APIC ID `to`: `command` has the vector in
@@ -363,42 +409,94 @@ unsafe extern "C" {
 
     /// 4096 words that the processors share. Nothing is promised of what is there.
     pub safe fn hw_word_put(hw: &mut Hw, index: u64, value: u64)
-        requires { index < 4096 }
+        requires { index < 78336 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
-        requires { index < 4096 }
+        requires { index < 78336 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
-    /// 16 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
+    /// 128 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
     /// how many have been added, and gives the one that was added after `at` others.
     pub safe fn hw_ring_put(hw: &mut Hw, ring: u64, byte: u8)
-        requires { ring < 16 }
+        requires { ring < 128 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_ring_count(hw: &Hw, ring: u64) -> u64
-        requires { ring < 16 }
+        requires { ring < 128 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_ring_get(hw: &Hw, ring: u64, at: u64) -> u8
-        requires { ring < 16 }
+        requires { ring < 128 }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// The files that the stub loaded for virtual machines: 0 is Linux, 1 its initial file
-    /// system. The size, 0 if it is not there, and a byte, 0 past the end.
+    /// system, and 2 the one for a machine with a disk. The size, 0 if it is not there, and a byte, 0 past the end.
     pub safe fn hw_file_size(hw: &Hw, file: u64) -> u64
-        requires { file < 2 }
+        requires { file < 3 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_file_byte(hw: &Hw, file: u64, at: u64) -> u8
-        requires { file < 2 }
+        requires { file < 3 }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// The time-stamp counter's frequency in kHz, as the stub measured it.
     pub safe fn hw_tsc_khz(hw: &Hw) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// The firmware's time when ratvisor was loaded: 0 for the time as UEFI writes it (the year in
+    /// 16 bits, then the month, day, hour, minute and second in 8 each), or 0 if it has none; 1
+    /// for its minutes from UTC, or 0x7ff; 2 for the time-stamp counter then.
+    pub safe fn hw_clock(hw: &Hw, which: u64) -> u64
+        requires { which < 3 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The time-stamp counter.
+    pub safe fn hw_tsc(hw: &Hw) -> u64
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// The size in sectors of 512 bytes of the disk that virtual machine `vm` has, or 0.
+    pub safe fn hw_disk_sectors(hw: &Hw, vm: u64) -> u64
+        requires { vm < 64 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The hardware address of the network's card, its first byte lowest, or 0 without a network.
+    pub safe fn hw_net_mac(hw: &Hw) -> u64
+        ensures { result < 2 ^ 48 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+
+    /// A byte of that buffer, which the firmware's side can change at any time.
+    pub safe fn hw_buffer_get(hw: &Hw, at: u64) -> u64
+        requires { at < 135168 }
+        ensures { result < 256 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
+        requires { at < 135168 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Gives two bytes of a virtual machine's memory, or writes them, at once: the machine's own
+    /// processors may be changing or reading them. Nothing is promised of what is there.
+    pub safe fn hw_vm_get16(hw: &Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + 2 ≤ size) }
+        ensures { result < 65536 }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_put16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + 2 ≤ size) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 135168
+    /// bytes at `from` that the firmware's side reads and writes disks and the network with: to the machine if
+    /// `to_vm`, and from it otherwise.
+    pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 135168) }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Writes a virtual machine's memory, which is the `size` bytes from `base`, and nothing
     /// else: a byte at `at`; `len` bytes of a file from `from` at `at` (zeros past its end); and
@@ -410,7 +508,7 @@ unsafe extern "C" {
 
     pub safe fn hw_vm_file(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, file: u64, from: u64, len: u64)
         requires {
-            specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (file < 2)
+            specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (file < 3)
         }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
@@ -619,6 +717,7 @@ pub const GUEST_RSP: u64 = 0x681c;
 pub const GUEST_RIP: u64 = 0x681e;
 pub const GUEST_RFLAGS: u64 = 0x6820;
 pub const GUEST_PENDING_DEBUG: u64 = 0x6822;
+pub const PREEMPTION_TIMER: u64 = 0x482e;
 pub const GUEST_SYSENTER_ESP: u64 = 0x6824;
 pub const GUEST_SYSENTER_EIP: u64 = 0x6826;
 pub const HOST_CR0: u64 = 0x6c00;

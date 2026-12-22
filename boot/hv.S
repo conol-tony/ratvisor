@@ -1152,7 +1152,19 @@ map_pool:
  * save area has room for, the next XRSTOR gives each its first value. The debug registers, CR2,
  * and the MSRs of SYSCALL and SWAPGS. And the local APIC in x2APIC mode, software-disabled, which
  * masks its local interrupts, with its timer stopped and nothing in service. */
-    .globl hw_fresh, hw_ipi
+    .globl hw_fresh, hw_ipi, hw_xapic, hw_park
+hw_xapic:
+    mov $0x1b, %ecx
+    rdmsr
+    and $~0xc00, %eax
+    wrmsr
+    or $0x800, %eax
+    wrmsr
+    ret
+hw_park:
+    movabs $rv_park, %rax
+    mov (%rax), %rax
+    ret
 hw_fresh:
     push %rbx
     mov $0xd, %eax
@@ -1185,6 +1197,21 @@ hw_fresh:
     jne 1b
     mov $0xc0000102, %ecx                       /* KERNEL_GS_BASE */
     wrmsr
+    push %rbx                                   /* TSC_AUX and IA32_SPEC_CTRL */
+    mov $7, %eax
+    xor %ecx, %ecx
+    cpuid
+    pop %rbx
+    mov %edx, %r8d
+    xor %eax, %eax
+    xor %edx, %edx
+    mov $0xc0000103, %ecx
+    wrmsr
+    bt $26, %r8d
+    jnc 2f
+    mov $0x48, %ecx
+    wrmsr
+2:
     mov $0x1b, %ecx
     rdmsr
     mov %eax, %r8d
@@ -1253,10 +1280,136 @@ hw_ipi:
  * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
  * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
     .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
+    .globl hw_word_swap, hw_word_or, hw_own_get, hw_own_put, hw_slot_save, hw_slot_load
 hw_word_put:
     movabs $shared_words, %rax
     xchg %rdx, (%rax,%rsi,8)
     ret
+hw_word_swap:
+    movabs $shared_words, %rax
+    xchg %rdx, (%rax,%rsi,8)
+    mov %rdx, %rax
+    ret
+hw_word_or:
+    movabs $shared_words, %rax
+    lock or %rdx, (%rax,%rsi,8)
+    ret
+
+/* own_word: where word rsi of this processor's own is, in rax. Changes rcx. */
+own_word:
+    mov %rsp, %rax
+    and $~(RV_CPU_BLOCK - 1), %rax
+    mov %esi, %ecx
+    shr $7, %ecx
+    imul $CPU_SLOT_SIZE, %rcx, %rcx
+    and $127, %esi
+    lea CPU_SLOTS + 0x1000(%rax,%rcx), %rax
+    lea (%rax,%rsi,8), %rax
+    ret
+hw_own_get:
+    call own_word
+    mov (%rax), %rax
+    ret
+hw_own_put:
+    call own_word
+    mov %rdx, (%rax)
+    ret
+
+/* hw_slot_save(hw, slot), hw_slot_load(hw, slot). The words from 100 on: XCR0 in the host, CR2, DR0
+ * to DR3, DR6, STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX and IA32_SPEC_CTRL. */
+slot_start:                                     /* r8 the block, r9 the slot, r10 its words, and */
+    mov %rsp, %r8                               /* ecx the size of the vector state, at most 4096 */
+    and $~(RV_CPU_BLOCK - 1), %r8
+    imul $CPU_SLOT_SIZE, %rsi, %rsi
+    lea CPU_SLOTS(%r8,%rsi), %r9
+    lea 0x1000 + 800(%r9), %r10
+    push %rbx
+    mov $7, %eax                                /* r11: bit 26, IA32_SPEC_CTRL */
+    xor %ecx, %ecx
+    cpuid
+    mov %edx, %r11d
+    mov $0xd, %eax
+    xor %ecx, %ecx
+    cpuid
+    pop %rbx
+    mov $4096, %eax
+    cmp %eax, %ecx
+    cmova %eax, %ecx
+    ret
+    .macro save_msr index, at
+    mov $\index, %ecx
+    rdmsr
+    mov %eax, \at(%r10)
+    mov %edx, \at+4(%r10)
+    .endm
+    .macro load_msr index, at
+    mov $\index, %ecx
+    mov \at(%r10), %eax
+    mov \at+4(%r10), %edx
+    wrmsr
+    .endm
+hw_slot_save:
+    call slot_start
+    lea CPU_XSAVE(%r8), %rsi
+    mov %r9, %rdi
+    rep movsb
+    mov D_XCR0(%r8), %rax
+    mov %rax, (%r10)
+    mov %cr2, %rax
+    mov %rax, 8(%r10)
+    mov %dr0, %rax
+    mov %rax, 16(%r10)
+    mov %dr1, %rax
+    mov %rax, 24(%r10)
+    mov %dr2, %rax
+    mov %rax, 32(%r10)
+    mov %dr3, %rax
+    mov %rax, 40(%r10)
+    mov %dr6, %rax
+    mov %rax, 48(%r10)
+    save_msr 0xc0000081, 56
+    save_msr 0xc0000082, 64
+    save_msr 0xc0000083, 72
+    save_msr 0xc0000084, 80
+    save_msr 0xc0000102, 88
+    save_msr 0xc0000103, 96
+    bt $26, %r11d
+    jnc 1f
+    save_msr 0x48, 104
+1:  ret
+hw_slot_load:
+    call slot_start
+    mov %r9, %rsi
+    lea CPU_XSAVE(%r8), %rdi
+    rep movsb
+    mov (%r10), %rax                            /* XRSTOR takes only what is on */
+    mov %rax, D_XCR0(%r8)
+    mov %rax, %rdx
+    shr $32, %rdx
+    xor %ecx, %ecx
+    xsetbv
+    mov 8(%r10), %rax
+    mov %rax, %cr2
+    mov 16(%r10), %rax
+    mov %rax, %dr0
+    mov 24(%r10), %rax
+    mov %rax, %dr1
+    mov 32(%r10), %rax
+    mov %rax, %dr2
+    mov 40(%r10), %rax
+    mov %rax, %dr3
+    mov 48(%r10), %rax
+    mov %rax, %dr6
+    load_msr 0xc0000081, 56
+    load_msr 0xc0000082, 64
+    load_msr 0xc0000083, 72
+    load_msr 0xc0000084, 80
+    load_msr 0xc0000102, 88
+    load_msr 0xc0000103, 96
+    bt $26, %r11d
+    jnc 1f
+    load_msr 0x48, 104
+1:  ret
 hw_word_get:
     movabs $shared_words, %rax
     mov (%rax,%rsi,8), %rax
@@ -1269,9 +1422,12 @@ hw_ring_put:
     mov %rsi, %r9
     shl $15, %r9
     add %r8, %r9
-    movabs $ring_bytes, %r8
-    mov %dl, (%r8,%r9)
-    inc %rcx
+    movabs $rv_buffer, %r8                      /* the rings are behind the buffer for disks */
+    mov (%r8), %r8
+    test %r8, %r8
+    jz 1f
+    mov %dl, 0x21000(%r8,%r9)
+1:  inc %rcx
     mov %rcx, (%rax,%rsi,8)
     ret
 hw_ring_count:
@@ -1282,20 +1438,38 @@ hw_ring_get:
     and $32767, %edx
     shl $15, %rsi
     add %rdx, %rsi
-    movabs $ring_bytes, %rax
-    movzbl (%rax,%rsi), %eax
-    ret
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    test %rax, %rax
+    jz 1f
+    movzbl 0x21000(%rax,%rsi), %eax
+1:  ret
 
 /* hw_file_size(hw, file), hw_file_byte(hw, file, at), hw_tsc_khz(hw): what the stub left in
  * rv_files. */
-    .globl hw_file_size, hw_file_byte, hw_tsc_khz
+    .globl hw_file_size, hw_file_byte, hw_tsc_khz, hw_clock, hw_tsc
+hw_clock:                                       /* hw_clock(hw, which): the last three, 0 to 2 */
+    movabs $rv_files, %rax
+    mov 40(%rax,%rsi,8), %rax
+    ret
+hw_tsc:                                         /* hw_tsc(hw): the time-stamp counter now */
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    ret
 hw_file_size:
-    shl $4, %rsi
+    cmp $2, %rsi                                /* the third is after the clock */
+    jne 9f
+    mov $4, %rsi
+9:  shl $4, %rsi
     movabs $rv_files, %rax
     mov 8(%rax,%rsi), %rax
     ret
 hw_file_byte:
-    shl $4, %rsi
+    cmp $2, %rsi                                /* the third is after the clock */
+    jne 9f
+    mov $4, %rsi
+9:  shl $4, %rsi
     movabs $rv_files, %rcx
     add %rsi, %rcx
     xor %eax, %eax
@@ -1307,6 +1481,52 @@ hw_file_byte:
 hw_tsc_khz:
     movabs $rv_files, %rax
     mov 32(%rax), %rax
+    ret
+
+/* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at),
+ * hw_vm_put16(hw, layout, base, size, at, value);
+ * hw_vm_buffer(hw, layout, base, size, at, from, len, to_vm). */
+    .globl hw_net_mac, hw_buffer_get, hw_buffer_put
+    .globl hw_disk_sectors, hw_vm_get16, hw_vm_put16, hw_vm_buffer
+hw_disk_sectors:
+    movabs $rv_sectors, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+hw_net_mac:
+    movabs $rv_mac, %rax
+    mov (%rax), %rax
+    ret
+hw_buffer_get:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    movzbl (%rax,%rsi), %eax
+    ret
+hw_buffer_put:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    mov %dl, (%rax,%rsi)
+    ret
+hw_vm_get16:
+    movzwl (%rdx,%r8), %eax
+    ret
+hw_vm_put16:
+    mov %r9w, (%rdx,%r8)
+    mfence                                      /* seen before what is read next */
+    ret
+hw_vm_buffer:
+    add %rdx, %r8                               /* in the machine */
+    movabs $rv_buffer, %rax
+    add (%rax), %r9                             /* in the buffer */
+    mov 8(%rsp), %rcx                           /* len */
+    cmpb $0, 16(%rsp)                           /* to_vm */
+    je 1f
+    mov %r9, %rsi
+    mov %r8, %rdi
+    rep movsb
+    ret
+1:  mov %r8, %rsi
+    mov %r9, %rdi
+    rep movsb
     ret
 
 /* hw_vm_byte(hw, layout, base, size, at, value), hw_vm_zero(hw, layout, base, size),
@@ -1322,7 +1542,10 @@ hw_vm_zero:
     ret
 hw_vm_file:
     lea (%rdx,%r8), %rdi                        /* where to */
-    shl $4, %r9
+    cmp $2, %r9                                /* the third is after the clock */
+    jne 9f
+    mov $4, %r9
+9:  shl $4, %r9
     movabs $rv_files, %rax
     add %r9, %rax
     mov 8(%rsp), %rsi                           /* from */
@@ -1544,10 +1767,20 @@ rv_screen:
     .quad 0, 0, 0, 0
 /* The files for virtual machines, which the stub writes in the copy as well: the address and the
  * size of Linux, then of its initial file system; then the frequency of the time-stamp counter in
- * kHz. */
+ * kHz; then the firmware's time: year, month, day, hour, minute and second as in EFI_TIME, its
+ * minutes from UTC, and the counter's value then. */
     .globl rv_files
 rv_files:
-    .quad 0, 0, 0, 0, 0
+    .quad 0, 0, 0, 0, 0, 0, 0, 0
+    .quad 0, 0                                  /* the initial file system for a disk */
+rv_buffer:
+    .quad 0                                     /* where the buffer for disks is */
+rv_sectors:
+    .fill 64, 8, 0                              /* the size of each machine's disk */
+rv_mac:
+    .quad 0                                     /* the network card's address */
+rv_park:
+    .quad 0                                     /* where processors halt, for the firmware */
 screen_counts:
     .quad 0, 0
     .balign 32
@@ -1562,10 +1795,8 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 4096, 8, 0
+    .fill 78336, 8, 0
 ring_counts:
-    .fill 16, 8, 0
-ring_bytes:
-    .fill 16 * 32768, 1, 0
+    .fill 128, 8, 0
 
     .section .note.GNU-stack, "", @progbits

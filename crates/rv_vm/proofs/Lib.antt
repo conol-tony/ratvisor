@@ -2,36 +2,44 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.rv_vm.crate.needs use run_vm-loop-hw-preserved-goal
-from Rattle.rv_vm.specs use VmResumable, config_of, layout_of, vm_of
+from Rattle.rv_vm.crate.needs use go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
+from Rattle.rv_vm.specs use VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
-from Rv.Vm use vm-ran, vm-served
-from native.Bits use test_bit
+from Rv.Vm use vm-ran, vm-restored, vm-served, vm-turned, vm-turned-first
+from Prim.Native.Nat use bit_and
+from native.Bits use bit_and-zero, bit_and_assoc, test_bit
 from std.Path use ap, subst, sym, ◌∙◌
 
--- After a turn in which the machine ran and its exit was handled, it may be resumed: the entry left
--- a processor on which it ran (bit 31 of the exit reason, which the host read and tested, is off),
--- the reads changed nothing, and handling the exit kept what `VmResumable` asks.
-pub run_vm-loop-hw-preserved {𝓁} : run_vm-loop-hw-preserved-goal {𝓁}
-run_vm-loop-hw-preserved known =
-    let invariant = known.loop-hw.invariant in
+-- After a turn whose exit was handled the machine may be resumed: what came before the entry kept it
+-- one that may be entered, the entry left a processor on which it ran (bit 31 of the exit reason,
+-- which the host read and tested, is off), the reads changed nothing, and handling the exit kept
+-- what `VmResumable` asks.
+pub go-returns-clause-again {𝓁} : go-returns-clause-again-goal {𝓁}
+go-returns-clause-again known done =
     let c = config_of known.args.config.now in
     let l = layout_of known.args.layout.now in
-    let v = vm_of known.args.base known.args.size known.args.start in
+    let v = vm_of known.args.base known.args.size 0 in
+    let turned = known.ready.ensures.done known.if-not-ready.is in
     let entered = known.hw_vmenter_vm.ensures.exited known.if-hw_vmenter_vm-ne0.is in
     let read = known.hw_vmread.ensures.read known.if-hw_vmread-ne0.is in
-    let served = known.handle_vm-stop.ensures.served known.if-stop-ne0.is in
+    let served = known.handle_vm.ensures.served done in
     let ran : VmResumable known.borrow-hw_vmenter_vm-2.new c l v =
-        vm-ran known.loop-hw.hw known.borrow-hw_vmenter_vm-2.new known.loop-hw.launched c l v invariant.0 invariant.2 invariant.3 entered.0
+        vm-ran known.borrow-ready.new known.borrow-hw_vmenter_vm-2.new known.args.launched c l v known.requires.0
+          (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.2 first) turned)
+          (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.3 again) turned)
+          entered.0
           (ap (λ x. test_bit x 31) (sym read.1) ∙ sym known.bit.ensures.value ∙ known.if-bit.is) in
-    let resumable = vm-served known.borrow-hw_vmread-2.new known.borrow-handle_vm.new c l v
-        (subst (λ (m : Machine). VmResumable m c l v) (sym read.0) ran) served.0 in
-    let agreed = ap (λ (m : Machine). m.agreed) served.0.0 ∙ ap (λ (m : Machine). m.agreed) read.0
-        ∙ entered.0.9 ∙ invariant.6 in
-    ( omega,
-      served.1,
-      λ wrong. absurd omega,
-      λ _. resumable,
-      omega (resumable.0),
-      ap (λ (m : Machine). m.pages) served.0.0 ∙ ap (λ (m : Machine). m.pages) read.0 ∙ entered.0.2 ∙ invariant.5,
-      agreed )
+    (vm-served known.borrow-hw_vmread-2.new known.args.hw.new c l v
+       (subst (λ (m : Machine). VmResumable m c l v) (sym read.0) ran) served.0,
+     served.1)
+
+-- The bits that the mask leaves are the mask's.
+pub rights-returns-clause-within {𝓁} : rights-returns-clause-within-goal {𝓁}
+rights-returns-clause-within known = bit_and_assoc known.args.value 0x1f0ff 0xfffffffffffe0f00 ∙ bit_and-zero known.args.value
+
+-- `become_vm` leaves a VMCS that may be launched, and writing the guest's own state back keeps it so.
+pub load-returns-clause-done {𝓁} : load-returns-clause-done-goal {𝓁}
+load-returns-clause-done known done =
+    vm-restored known.borrow-become_vm.new known.args.hw.new (config_of known.args.config.now)
+      (layout_of known.args.layout.now) (vm_of known.args.base known.args.size 0)
+      (known.become_vm.ensures.done known.if-not-become_vm.is) (known.restore.ensures.done done)

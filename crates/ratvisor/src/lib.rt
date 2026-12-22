@@ -22,22 +22,34 @@ use rv_hw::{
     LAUNCH_REFUSED, LAUNCH_REFUSED_LATE, NO_HALT_STATE, NO_WAIT_FOR_SIPI, OTHERS_REFUSED, RESUME_REFUSED,
     VMCS_FAILED, VMWRITE_FAILED,
 };
-use rv_hw::{IA32_APIC_BASE, IA32_VMX_MISC, NONE_START, TOGETHER};
+use rv_hw::{
+    GUEST_CR3, GUEST_GDTR_BASE, GUEST_GDTR_LIMIT, GUEST_IDTR_BASE, GUEST_IDTR_LIMIT, GUEST_RFLAGS, GUEST_RIP, GUEST_RSP,
+    IA32_APIC_BASE, IA32_VMX_MISC, NONE_START, TOGETHER,
+};
 use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_rdmsr, hw_vmenter, hw_vmread};
-use rv_hw::{hw_free_serial, hw_hold_serial};
+use rv_hw::{hw_free_serial, hw_fresh, hw_hold_serial, hw_park, hw_xapic};
 use rv_screen::{progress, show};
 use rv_serial::{put_text, say};
-use rv_shell::{Shell, new_shell, take_key};
-use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
+use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, new_shell, take_key};
+use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{layout_fits, store_tables};
-use rv_vm::{here, serve, wanted};
+use rv_net::net_step;
+use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
 /// second argument of `rv_entry`.
 const WITH_SHELL: u64 = 1;
 
+/// The answer to a key that asks for a disk: RDX has 1 to read, 2 to write or 3 to flush, and the
+/// machine from bit 8 on; R8 the sector, and R9 how many bytes.
+const DISK: u64 = 5;
+
 /// Why `run` returns where the shell wants this processor for a virtual machine.
 const TAKEN: u64 = 0x1ff;
+
+/// Why it returns once the shell has closed to boot the next disk: the guest is to go on where it
+/// is, but with the memory that was the machines'.
+const LEFT: u64 = 0x1fd;
 
 /// The basic reason of a VMCALL's exit.
 const EXIT_VMCALL: u64 = 18;
@@ -46,7 +58,7 @@ const EXIT_VMCALL: u64 = 18;
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX (`take_key`). The answer goes to RAX.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, shell: &mut Shell, reason: u64, bsp: bool) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, reason: u64, bsp: bool) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -55,6 +67,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, shell: &mut Shell,
           × (reason ≡ hw.old.vmcs specs.exit_reason % 0x10000)
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
           × specs.Fine shell.old
+          × specs.LayoutFits (specs.layout_of layout.now)
     }
     ensures served {
         result ≡ 0
@@ -69,7 +82,35 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, shell: &mut Shell,
         if stop != 0 {
             return stop;
         }
-        regs.rax = take_key(hw, shell, regs.rcx);
+        let answer = take_key(hw, layout, shell, regs.rcx);
+        regs.rax = answer;
+        if answer == NEXT_KEY || answer == AT_ONCE {
+            // What a machine asks of its disk goes to the firmware's side with the answer, and
+            // what became of it comes with the next key, in RDX.
+            let request = disk_step(hw, layout, regs.rdx);
+            if request.kind != 0 {
+                regs.rax = DISK;
+                regs.rdx = request.kind % 4 + request.vm % 64 * 0x100;
+                regs.r8 = request.sector;
+                regs.r9 = request.bytes;
+            } else {
+                // How many µs to wait if there is no key and nothing to do.
+                regs.r9 = if any_runs(hw) { 100 } else { 5000 };
+            }
+            // The network's frames go the same way: the length of one that came is in R10, and
+            // the one to send is at R11 in the buffer, R10 bytes long.
+            let frame = net_step(hw, layout, regs.r10);
+            regs.r10 = frame.len;
+            regs.r11 = frame.at;
+            if frame.busy && request.kind == 0 {
+                regs.rax = AT_ONCE;
+            }
+        } else {
+            regs.r10 = 0;
+            if answer == BOOT && layout.pool < layout.pool_end {
+                return LEFT;
+            }
+        }
         return 0;
     }
     handle_exit(hw, regs, config, reason, bsp)
@@ -124,11 +165,26 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
         }
     }
+}
+
+/// Where the guest is now, and with which stack and tables; the rest of `now` stays.
+fn whereabouts(hw: &mut Hw, now: &mut Launch) -> bool
+    requires { specs.ready ≤ hw.old.mode }
+    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
+{
+    hw_vmread(hw, GUEST_RIP, &mut now.rip) == 0
+        && hw_vmread(hw, GUEST_RSP, &mut now.rsp) == 0
+        && hw_vmread(hw, GUEST_RFLAGS, &mut now.rflags) == 0
+        && hw_vmread(hw, GUEST_CR3, &mut now.cr3) == 0
+        && hw_vmread(hw, GUEST_GDTR_BASE, &mut now.gdtr_base) == 0
+        && hw_vmread(hw, GUEST_GDTR_LIMIT, &mut now.gdtr_limit) == 0
+        && hw_vmread(hw, GUEST_IDTR_BASE, &mut now.idtr_base) == 0
+        && hw_vmread(hw, GUEST_IDTR_LIMIT, &mut now.idtr_limit) == 0
 }
 
 /// Says why the hypervisor does not start on this processor, and on a processor other than the
@@ -276,10 +332,52 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     }
     // Read again for the run loop, which holds INIT to it: the probe may have written MSRs.
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+    let own_x2apic = bit(hw_rdmsr(hw, IA32_APIC_BASE), 10);
     progress(hw, b"entering the guest", 0, false);
     let stop = run(hw, regs, &config, layout, launch, bsp);
+    // After `boot`, the guest has the memory of the virtual machines, of which there are none more.
+    let mut open = *layout;
+    open.pool_end = open.pool;
+    if stop == LEFT {
+        let mut on = *launch;
+        if !whereabouts(hw, &mut on)
+            || !become_firmware(hw, &mut config, &open, &on)
+            || !xcr0_fits(regs.xcr0, config.xcr0_may)
+        {
+            return LAUNCH_REFUSED_LATE;
+        }
+        let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+        let stop = run(hw, regs, &config, &open, &on, bsp);
+        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };
+    }
     if stop == TAKEN {
-        return serve(hw, regs, &config, layout);
+        let xcr0 = regs.xcr0;
+        let stop = serve(hw, regs, &config, layout);
+        if stop != GIVEN_BACK {
+            return stop;
+        }
+        // Back to the firmware's guest, where the processor halts until the guest starts it with
+        // INIT and a SIPI, as it does any that is idle.
+        let mut id = [0u32; 4];
+        hw_cpuid(hw, 1, 0, &mut id);
+        if !bit(id[2] as u64, 21) {
+            return LAUNCH_REFUSED_LATE;
+        }
+        hw_fresh(hw);
+        if !own_x2apic {
+            hw_xapic(hw);
+        }
+        let mut parked = *launch;
+        parked.rip = hw_park(hw);
+        parked.rflags = 2;
+        regs.xcr0 = xcr0;
+        if !become_firmware(hw, &mut config, &open, &parked) || !xcr0_fits(xcr0, config.xcr0_may) {
+            return LAUNCH_REFUSED_LATE;
+        }
+        returned(hw);
+        let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
+        let stop = run(hw, regs, &config, &open, &parked, bsp);
+        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };
     }
     if stop < 0x100 {
         if answer == TOGETHER {

@@ -204,7 +204,8 @@ efi_entry:
     /* The memory for virtual machines, from gigabyte rsi to before gigabyte rdi: none, but in
      * ratvisor-shell.efi the most that BootServices->AllocatePages(AllocateAnyPages,
      * EfiReservedMemoryType, pages, &address) gives in one piece, from two gigabytes on, above
-     * 4 GiB. Its first gigabyte goes to have it start at a whole one. No system uses it again. */
+     * 4 GiB. Its first gigabyte goes to have it start at a whole one. The firmware gets it back when
+     * the shell boots the next disk. */
     mov $4, %esi
     mov $4, %edi
 #ifdef RV_SHELL
@@ -217,8 +218,14 @@ efi_entry:
     lea 0x58(%rsp), %r9
     call *0x28(%rax)
     test %rax, %rax
-    jz 2f
-    dec %rsi
+    jnz 5f
+    mov 0x58(%rsp), %rax
+    mov %rax, pool_at(%rip)
+    mov %rsi, %rax
+    shl $18, %rax
+    mov %rax, pool_pages(%rip)
+    jmp 2f
+5:  dec %rsi
     cmp $2, %rsi
     jae 1b
     jmp 3f
@@ -252,6 +259,23 @@ efi_entry:
 6:  mov %rax, files_at(%rip)
     mov %rcx, files_room(%rip)
     call load_files
+    call find_disks
+    call find_network
+    /* A page for processors to halt in once they go back to the firmware, of the kind that no
+     * system takes for itself: AllocatePages(any, EfiRuntimeServicesCode, 1, &page). */
+    mov 0x60(%rbx), %rax
+    xor %ecx, %ecx
+    mov $5, %edx
+    mov $1, %r8d
+    movq $0, 0x50(%rsp)
+    lea 0x50(%rsp), %r9
+    call *0x28(%rax)
+    test %rax, %rax
+    jnz 5f
+    mov 0x50(%rsp), %rdx
+    movl $0xfdebf4fa, (%rdx)                    /* cli; hlt; jmp to the hlt */
+    movabs $IMAGE_RV_FILES, %rax
+    mov %rdx, 608(%rax)
 5:  call measure_tsc
 #endif
 
@@ -370,7 +394,9 @@ report:
      * from its USB keyboard or serial port, and each goes to ratvisor by VMCALL (`handle` in the
      * ratvisor crate), in rcx: the character in bits 0 to 15, the scan code in bits 16 to 31, and
      * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms. The answer in rax is
-     * 0 to go on, 1 to boot the next disk, 2 to reset, and 4 to go on without a pause.
+     * 0 to go on, 1 to boot the next disk, 2 to reset, 4 to go on without a pause, and 5 to read or
+     * write a virtual machine's disk (`serve_disk`). After each, a frame may go out and another
+     * come in (`serve_network`).
      *
      * First BootServices->SetWatchdogTimer(0, 0, 0, NULL): the firmware would reset the machine
      * after five minutes in this application. Then BootServices->HandleProtocol(ConsoleInHandle,
@@ -393,7 +419,17 @@ report:
 
 4:  xor %esi, %esi                              /* no key */
 5:  mov %rsi, %rcx
+    mov disk_result(%rip), %rdx
+    movq $0, disk_result(%rip)
+    mov received(%rip), %r10
+    movq $0, received(%rip)
     vmcall
+    call serve_network
+    cmp $5, %eax
+    jne 1f
+    call serve_disk
+    mov $4, %eax                                /* there may be more to do */
+1:
     cmp $1, %eax
     je 8f
     cmp $2, %eax
@@ -419,13 +455,26 @@ report:
     shl $32, %rsi
     or %rcx, %rsi
     jmp 5b
-7:  cmp $4, %edi                                /* none: BootServices->Stall(5000) */
+7:  cmp $4, %edi                                /* none: BootServices->Stall(µs) */
     je 4b
     mov 0x60(%rbx), %rax
-    mov $5000, %ecx
+    mov pause(%rip), %rcx
     call *0xf8(%rax)
     jmp 4b
-8:  jmp done                                    /* boot */
+8:  mov network(%rip), %rdi                     /* boot: the card stops, Shutdown(this) and */
+    test %rdi, %rdi                             /* Stop(this) */
+    jz 1f
+    mov %rdi, %rcx
+    call *0x28(%rdi)
+    mov %rdi, %rcx
+    call *0x10(%rdi)
+1:  mov pool_at(%rip), %rcx                     /* BootServices->FreePages(at, pages): ratvisor */
+    mov pool_pages(%rip), %rdx                  /* gave the machines' memory back before it said */
+    test %rdx, %rdx                             /* to boot */
+    jz done
+    mov 0x60(%rbx), %rax
+    call *0x30(%rax)
+    jmp done
 9:  mov 0x58(%rbx), %rax                        /* RuntimeServices->ResetSystem(cold, 0, 0, NULL) */
     xor %ecx, %ecx
     xor %edx, %edx
@@ -621,10 +670,16 @@ load_from:
     sub %rcx, files_room(%rip)
     ja 3f
     movq $0, files_room(%rip)
-3:  add $16, %rsi
-    lea name_initrd(%rip), %rdx
-    cmp $16, %rsi
+3:  lea name_initrd(%rip), %rdx
+    test %rsi, %rsi
+    mov $16, %esi
+    jz 5f
+    lea name_initrd_disk(%rip), %rdx            /* the third is after the clock */
+    cmpb $0, third(%rip)
     jne 4f
+    movb $1, third(%rip)
+    mov $64, %esi
+5:
     movabs $IMAGE_RV_FILES, %rax                /* without Linux, no initial file system */
     cmpq $0, 8(%rax)
     jne 1b
@@ -635,6 +690,335 @@ load_from:
     add $0x38, %rsp
     pop %rdi
     pop %rsi
+    ret
+
+/* find_disks: takes 132 KiB after the files for the buffer, and 4 MiB for the consoles, looks at every device that the firmware
+ * reads blocks from, and tells ratvisor the size of those that are virtual machines' disks. No
+ * other device is ever read or written for a machine. rbx is the system table. */
+find_disks:
+    push %rsi
+    push %rdi
+    push %r14
+    sub $0x40, %rsp
+    cmpq $0x421000, files_room(%rip)
+    jb 9f
+    mov files_at(%rip), %rax
+    mov %rax, buffer(%rip)
+    movabs $IMAGE_RV_FILES, %rdx
+    mov %rax, 80(%rdx)
+    /* The firmware may have given only the disk that it booted a driver: ConnectController(handle,
+     * NULL, NULL, TRUE) for each of LocateHandleBuffer(AllHandles, NULL, NULL, &count, &handles). */
+    movq $0, 0x30(%rsp)
+    movq $0, 0x38(%rsp)
+    mov 0x60(%rbx), %rax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 9f
+    xor %r14d, %r14d
+1:  cmp 0x30(%rsp), %r14
+    jae 2f
+    mov 0x38(%rsp), %rax
+    mov (%rax,%r14,8), %rcx
+    inc %r14
+    xor %edx, %edx
+    xor %r8d, %r8d
+    mov $1, %r9d
+    mov 0x60(%rbx), %rax
+    call *0x108(%rax)
+    jmp 1b
+2:  movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &block I/O, */
+    movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
+    mov 0x60(%rbx), %rax
+    mov $2, %ecx
+    lea block_io_guid(%rip), %rdx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 9f
+    xor %r14d, %r14d
+1:  cmp 0x30(%rsp), %r14
+    jae 9f
+    mov 0x38(%rsp), %rax                        /* HandleProtocol(handle, &device path, &) */
+    mov (%rax,%r14,8), %rsi
+    inc %r14
+    mov 0x60(%rbx), %rax
+    mov %rsi, %rcx
+    lea device_path_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 1b
+    mov 0x28(%rsp), %rdx
+2:  movzwl (%rdx), %eax                         /* its nodes: type, subtype, and length */
+    cmp $0x7f, %al                              /* the end */
+    je 1b
+    movzwl 2(%rdx), %ecx
+    cmp $4, %ecx
+    jb 1b
+    cmp $0x0104, %eax                           /* a partition */
+    je 3f
+    add %rcx, %rdx
+    jmp 2b
+3:  cmp $42, %ecx
+    jb 1b
+    cmpb $0x7f, (%rdx,%rcx)                     /* the last node: the firmware finds partitions */
+    jne 1b                                      /* within the machine's disk as well */
+    cmpb $2, 41(%rdx)                           /* that has a GUID */
+    jne 1b
+    mov 24(%rdx), %rax
+    cmp disk_guid(%rip), %rax
+    jne 1b
+    mov 32(%rdx), %rax
+    movabs $0x00ffffffffffffff, %rcx
+    and %rcx, %rax
+    mov disk_guid+8(%rip), %r8
+    and %rcx, %r8
+    cmp %r8, %rax
+    jne 1b
+    movzbl 39(%rdx), %edi                       /* N */
+    cmp $64, %edi
+    jae 1b
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &block I/O, &) */
+    mov %rsi, %rcx
+    lea block_io_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 1b
+    mov 0x28(%rsp), %rcx
+    mov 0x08(%rcx), %rdx                        /* its medium: there, not read-only, and with */
+    cmpb $0, 5(%rdx)                            /* sectors of 512 bytes */
+    je 1b
+    cmpb $0, 7(%rdx)
+    jne 1b
+    cmpl $512, 12(%rdx)
+    jne 1b
+    mov 24(%rdx), %rax                          /* the last block */
+    inc %rax
+    lea disks(%rip), %rdx
+    mov %rcx, (%rdx,%rdi,8)
+    movabs $IMAGE_RV_FILES, %rdx
+    mov %rax, 88(%rdx,%rdi,8)
+    jmp 1b
+9:  add $0x40, %rsp
+    pop %r14
+    pop %rdi
+    pop %rsi
+    ret
+
+/* find_network: takes the first network card whose cable is in for ratvisor, from the firmware's own
+ * network stack, waiting up to four seconds for the link. rbx is the system table. */
+find_network:
+    push %rsi
+    push %rdi
+    push %r12
+    push %r14
+    push %r15
+    sub $0x40, %rsp
+    cmpq $0, buffer(%rip)
+    je 9f
+    movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &network, */
+    movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
+    mov 0x60(%rbx), %rax
+    mov $2, %ecx
+    lea network_guid(%rip), %rdx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x30(%rsp), %r14                        /* how many */
+    mov 0x38(%rsp), %r15
+    xor %esi, %esi
+1:  cmp %r14, %rsi                              /* each is opened and started, and its place in */
+    jae 4f                                      /* the list then has the protocol, or 0 */
+    mov (%r15,%rsi,8), %rcx                     /* OpenProtocol(handle, &network, &p, image, */
+    movq $0, (%r15,%rsi,8)                      /* NULL, EXCLUSIVE) */
+    lea network_guid(%rip), %rdx
+    lea 0x38(%rsp), %r8
+    mov image_handle(%rip), %r9
+    movq $0, 0x20(%rsp)
+    movq $0x20, 0x28(%rsp)
+    mov 0x60(%rbx), %rax
+    call *0x118(%rax)
+    test %rax, %rax
+    jnz 3f
+    mov 0x38(%rsp), %rdi
+    mov 0x78(%rdi), %rax                        /* its mode: 0 stopped, 1 started */
+    cmpl $0, (%rax)
+    jne 2f
+    mov %rdi, %rcx
+    call *0x08(%rdi)                            /* Start(this) */
+2:  mov 0x78(%rdi), %rax
+    cmpl $1, (%rax)
+    jne 2f
+    mov %rdi, %rcx                              /* Initialize(this, 0, 0) */
+    xor %edx, %edx
+    xor %r8d, %r8d
+    call *0x18(%rdi)
+2:  mov 0x78(%rdi), %rax
+    cmpl $2, (%rax)
+    jne 3f
+    mov %rdi, (%r15,%rsi,8)
+    mov %rdi, %rcx                              /* ReceiveFilters(this, unicast + broadcast, 0, */
+    mov $5, %edx                                /* FALSE, 0, NULL) */
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    movq $0, 0x20(%rsp)
+    movq $0, 0x28(%rsp)
+    call *0x30(%rdi)
+3:  inc %rsi
+    jmp 1b
+4:  mov $400, %r12d
+5:  xor %esi, %esi
+6:  cmp %r14, %rsi
+    jae 8f
+    mov (%r15,%rsi,8), %rdi
+    inc %rsi
+    test %rdi, %rdi
+    jz 6b
+    mov %rdi, %rcx                              /* GetStatus(this, &interrupts, NULL) */
+    lea 0x30(%rsp), %rdx
+    xor %r8d, %r8d
+    call *0x58(%rdi)
+    mov 0x78(%rdi), %rax
+    cmpb $1, 648(%rax)                          /* an Ethernet card (IfType) */
+    jne 6b
+    cmpb $0, 651(%rax)                          /* says nothing of its cable, or */
+    je 7f
+    cmpb $0, 652(%rax)                          /* the cable is in */
+    je 6b
+7:  mov %rdi, network(%rip)
+    mov 552(%rax), %rdx                         /* its address now, of 6 bytes */
+    shl $16, %rdx
+    shr $16, %rdx
+    movabs $IMAGE_RV_FILES, %rax
+    mov %rdx, 600(%rax)
+    jmp 9f
+8:  mov 0x60(%rbx), %rax
+    mov $10000, %ecx
+    call *0xf8(%rax)
+    dec %r12d
+    jnz 5b
+9:  add $0x40, %rsp
+    pop %r15
+    pop %r14
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
+/* serve_network: sends the frame of r10 bytes that is at r11 in the buffer, if r10 is not 0, waits
+ * until the card has it, and looks if one came. Keeps rax, rdx, r8 and r9, and notes the pause. */
+serve_network:
+    push %rax
+    push %rdx
+    push %r8
+    push %r9
+    push %rdi
+    push %rsi
+    sub $0x48, %rsp
+    cmp $5, %eax
+    je 1f
+    mov $5000, %ecx
+    cmp %rcx, %r9
+    cmova %rcx, %r9
+    mov %r9, pause(%rip)
+1:  mov network(%rip), %rdi
+    test %rdi, %rdi
+    jz 9f
+    test %r10, %r10
+    jz 5f
+    mov %rdi, %rcx                              /* Transmit(this, 0, length, frame, NULL, NULL, */
+    xor %edx, %edx                              /* NULL) */
+    mov %r10, %r8
+    mov buffer(%rip), %r9
+    add %r11, %r9
+    movq $0, 0x20(%rsp)
+    movq $0, 0x28(%rsp)
+    movq $0, 0x30(%rsp)
+    call *0x60(%rdi)
+    test %rax, %rax
+    jnz 5f
+    mov $100000, %esi
+4:  movq $0, 0x40(%rsp)                         /* GetStatus(this, NULL, &sent) */
+    mov %rdi, %rcx
+    xor %edx, %edx
+    lea 0x40(%rsp), %r8
+    call *0x58(%rdi)
+    test %rax, %rax
+    jnz 5f
+    cmpq $0, 0x40(%rsp)
+    jne 5f
+    pause
+    dec %esi
+    jnz 4b
+5:  movq $2038, 0x40(%rsp)                      /* Receive(this, NULL, &length, frame, NULL, */
+    mov %rdi, %rcx                              /* NULL, NULL) */
+    xor %edx, %edx
+    lea 0x40(%rsp), %r8
+    mov buffer(%rip), %r9
+    add $131082, %r9
+    movq $0, 0x20(%rsp)
+    movq $0, 0x28(%rsp)
+    movq $0, 0x30(%rsp)
+    call *0x68(%rdi)
+    test %rax, %rax
+    jnz 9f
+    mov 0x40(%rsp), %rax
+    mov %rax, received(%rip)
+9:  add $0x48, %rsp
+    pop %rsi
+    pop %rdi
+    pop %r9
+    pop %r8
+    pop %rdx
+    pop %rax
+    ret
+
+/* serve_disk: does what ratvisor asked with the answer 5: rdx has 1 to read, 2 to write or 3 to
+ * flush in bits 0 to 7, and the machine from bit 8 on; r8 the first sector, and r9 how many bytes.
+ * Leaves in disk_result how it went. */
+serve_disk:
+    sub $0x38, %rsp
+    movq $2, disk_result(%rip)
+    movzbl %dh, %eax
+    movzbl %dl, %edx
+    and $63, %eax
+    lea disks(%rip), %rcx
+    mov (%rcx,%rax,8), %rcx
+    test %rcx, %rcx
+    jz 3f
+    cmp $3, %edx
+    je 2f
+    mov %rcx, %r10
+    mov %edx, %r11d
+    mov 0x08(%rcx), %rdx                        /* (this, medium's ID, sector, bytes, buffer) */
+    mov (%rdx), %edx
+    mov buffer(%rip), %rax
+    mov %rax, 0x20(%rsp)
+    cmp $2, %r11d
+    je 1f
+    call *0x18(%r10)                            /* ReadBlocks */
+    jmp 4f
+1:  call *0x20(%r10)                            /* WriteBlocks */
+    jmp 4f
+2:  call *0x28(%rcx)                            /* FlushBlocks(this) */
+4:  test %rax, %rax
+    jnz 3f
+    movq $1, disk_result(%rip)
+3:  add $0x38, %rsp
     ret
 
 /* measure_tsc: how far the time-stamp counter counts in 50 ms of BootServices->Stall, in kHz. */
@@ -657,11 +1041,67 @@ measure_tsc:
     div %rcx
     movabs $IMAGE_RV_FILES, %rcx
     mov %rax, 32(%rcx)
-    add $0x20, %rsp
+    /* RuntimeServices->GetTime(&time, NULL), and when that was by the time-stamp counter. */
+    lea firmware_time(%rip), %rcx
+    xor %edx, %edx
+    mov 0x58(%rbx), %rax
+    call *0x18(%rax)
+    test %rax, %rax
+    jnz 1f
+    movabs $IMAGE_RV_FILES, %rcx
+    mov firmware_time(%rip), %rax
+    mov %rax, 40(%rcx)
+    movswq firmware_time+12(%rip), %rax         /* minutes from UTC, or 0x7ff for not known */
+    mov %rax, 48(%rcx)
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    mov %rax, 56(%rcx)
+1:  add $0x20, %rsp
     pop %rsi
     ret
 
     .balign 8
+firmware_time:                                  /* an EFI_TIME */
+    .quad 0, 0
+/* The partitions of the virtual machines' disks: machine N's is the one whose unique GUID is
+ * 72617476-6973-6f72-8000-0000000000NN, N in two hexadecimal digits. For each, its EFI_BLOCK_IO_PROTOCOL. */
+disks:
+    .fill 64, 8, 0
+disk_result:                                    /* of the last request: 1 done, 2 not */
+    .quad 0
+buffer:
+    .quad 0
+disk_guid:                                      /* but for its last byte */
+    .long 0x72617476
+    .word 0x6973, 0x6f72
+    .byte 0x80, 0, 0, 0, 0, 0, 0
+third:
+    .byte 0
+    .balign 8
+network:                                        /* the EFI_SIMPLE_NETWORK_PROTOCOL in use, or 0 */
+    .quad 0
+received:                                       /* the length of the frame that came */
+    .quad 0
+pause:
+    .quad 5000
+network_guid:                                   /* a19832b9-ac25-11d3-9a2d-0090273fc14d */
+    .long 0xa19832b9
+    .word 0xac25, 0x11d3
+    .byte 0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
+    .balign 8
+block_io_guid:                                  /* 964e5b21-6459-11d2-8e39-00a0c969723b */
+    .long 0x964e5b21
+    .word 0x6459, 0x11d2
+    .byte 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+device_path_guid:                               /* 09576e91-6d3f-11d2-8e39-00a0c969723b */
+    .long 0x09576e91
+    .word 0x6d3f, 0x11d2
+    .byte 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+pool_at:                                        /* the memory for virtual machines, all of it */
+    .quad 0
+pool_pages:
+    .quad 0
 files_at:
     .quad 0
 files_room:
@@ -685,6 +1125,8 @@ text_files:
     .balign 2
 name_kernel:
     .string16 "\\EFI\\ratvisor\\vmlinuz"
+name_initrd_disk:
+    .string16 "\\EFI\\ratvisor\\initrd-disk"
 name_initrd:
     .string16 "\\EFI\\ratvisor\\initrd"
 #endif

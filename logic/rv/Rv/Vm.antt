@@ -3,7 +3,7 @@
 -- (`Rv.Tables`) and its VMCS are those that the firmware's guest had there before.
 from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rv.Data use Config, Layout
-from Rv.Exits use Kept, Served, event_ok
+from Rv.Exits use Served, event_ok
 from Rv.Fields use host_fields, xss_fields
 from Rv.Fields use cr0_mask, cr0_shadow, cr3_target_count, cr4_mask, cr4_shadow, entry_controls,
     entry_error_code, entry_instruction_length, entry_msr_load_count, entry_value,
@@ -17,17 +17,19 @@ from Rv.Fields use cr0_mask, cr0_shadow, cr3_target_count, cr4_mask, cr4_shadow,
     guest_ldtr_limit, guest_ldtr_rights, guest_pat, guest_pending_debug, guest_rflags, guest_rip,
     guest_rsp, guest_ss, guest_ss_base, guest_ss_limit, guest_ss_rights, guest_sysenter_cs,
     guest_sysenter_eip, guest_sysenter_esp, guest_tr, guest_tr_base, guest_tr_limit,
-    guest_tr_rights, msr_bitmap, page_fault_mask, page_fault_match, pin_controls, pin_value,
+    guest_tr_rights, msr_bitmap, page_fault_mask, page_fault_match, pin_controls, preemption_timer,
     primary_controls, secondary_controls, tsc_offset, vmcs_link
 from Rv.Launch use Admits, Chosen, LayoutFits, Written
-from Rv.Machine use Exited, Machine, bitmap_page, entry_event, exit_reason, write_comes, msr_misc_enable, msr_true_primary, ready, running, together
+from Rv.Machine use Exited, Machine, VmcsOnly, bitmap_page, entry_event, exit_reason, stable, write_comes, msr_misc_enable, msr_true_pin, msr_true_primary, ready, running, together
 from Rv.Tables use gigabytes_page, megabytes_page, page_address, root_entry, root_page
 from native.Bits use test_bit
-from native.Bool use eqb, ltb
-from std.Bool use cond, false, true
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- Where a machine's memory is, in bytes: the guest's address `a` below `size` is `base + a`. And
 -- how its processor starts: 0 running, or 3 waiting for a SIPI, as all but its first do.
@@ -36,20 +38,23 @@ pub record Vm : Type 0 where
   pub size : ℕ
   pub start : ℕ
 
--- The memory is whole pages of 2 MiB, at most 3 GiB of them, in the memory set aside for
--- virtual machines, which no EPT of the firmware's maps.
+-- The memory is whole pages of 2 MiB, up to 3 GiB of them, or whole gigabytes, up to 512, in the
+-- memory set aside for virtual machines, which no EPT of the firmware's maps.
 abbrev pub VmFits : Layout → Vm → Type 0
 VmFits l v =
     (v.base % 2 ^ 21 ≡ 0)
       × (v.size % 2 ^ 21 ≡ 0)
       × (2 ^ 21 ≤ v.size)
-      × (v.size ≤ 3 * 2 ^ 30)
+      × ((v.size ≤ 3 * 2 ^ 30) ⊎ ((v.base % 2 ^ 30 ≡ 0) × (v.size % 2 ^ 30 ≡ 0) × (v.size ≤ 2 ^ 39)))
       × (l.pool * 2 ^ 30 ≤ v.base)
       × (v.base + v.size ≤ l.pool_end * 2 ^ 30)
 
--- The table of gigabytes names the four tables of megabytes, and maps nothing more.
-abbrev pub vm_gigabyte_entry : Layout → ℕ → ℕ
-vm_gigabyte_entry l i = cond (ltb i 4) (page_address l (megabytes_page i) + 0x07) 0
+-- The table of gigabytes names the four tables of megabytes, and maps nothing more. That of a
+-- machine with more than 3 GiB maps each of them by itself, as the pages below.
+abbrev pub vm_gigabyte_entry : Layout → Vm → ℕ → ℕ
+vm_gigabyte_entry l v i =
+    cond (ltb (3 * 2 ^ 30) v.size) (cond (ltb (i * 2 ^ 30) v.size) (v.base + i * 2 ^ 30 + 0xb7) 0)
+      (cond (ltb i 4) (page_address l (megabytes_page i) + 0x07) 0)
 
 -- Each 2 MiB of the machine's memory is a write-back page that may be read, written and
 -- executed; no other address has an entry.
@@ -57,40 +62,41 @@ abbrev pub vm_megabyte_entry : Vm → ℕ → ℕ → ℕ
 vm_megabyte_entry v g i =
     cond (ltb (g * 2 ^ 30 + i * 2 ^ 21) v.size) (v.base + (g * 2 ^ 30 + i * 2 ^ 21) + 0xb7) 0
 
--- The bitmap of MSRs. Every read stays with the machine, and every write comes to the host but
--- those to: the controls of speculation (0x48 and 0x49); SYSENTER's three MSRs (0x174 to 0x176) and the PAT (0x277), which the VMCS keeps for
--- each guest; the time-stamp deadline (0x6e0); of the local APIC, the task priority (0x808), the
--- end of interrupt (0x80b), the spurious vector (0x80f), the error status (0x828), the entries
--- for the timer (0x832) and for errors (0x837), the timer's count (0x838) and divider (0x83e),
--- and the interrupt to itself (0x83f), none of which reaches another processor; EFER and
--- SYSCALL's (0xc0000080 to 0xc0000084); and the bases of FS and GS with TSC_AUX (0xc0000100 to
--- 0xc0000103).
+-- The bitmap of MSRs. Reads stay with the machine but for those of the time-stamp deadline (0x6e0)
+-- and of the local APIC (0x800 to 0x83f), which ratvisor plays. Every write comes to the host but
+-- those to: the controls of speculation (0x48 and 0x49); SYSENTER's three MSRs (0x174 to 0x176) and
+-- the PAT (0x277), which the VMCS keeps for each guest; EFER and SYSCALL's (0xc0000080 to
+-- 0xc0000084); and the bases of FS and GS with TSC_AUX (0xc0000100 to 0xc0000103).
 abbrev pub vm_bitmap_entry : ℕ → ℕ
 vm_bitmap_entry i =
-    cond (ltb i 256) 0
+    cond (ltb i 256) (cond (eqb i 27) (2 ^ 32) (cond (eqb i 32) (2 ^ 64 - 1) 0))
       (cond (eqb i 257) (2 ^ 64 - 1 - (2 ^ 8 + 2 ^ 9)) (cond (eqb i 261) (2 ^ 64 - 1 - (2 ^ 52 + 2 ^ 53 + 2 ^ 54))
         (cond (eqb i 265) (2 ^ 64 - 1 - 2 ^ 55)
-          (cond (eqb i 283) (2 ^ 64 - 1 - 2 ^ 32)
-            (cond (eqb i 288)
-              (2 ^ 64 - 1
-                - (2 ^ 8 + 2 ^ 11 + 2 ^ 15 + 2 ^ 40 + 2 ^ 50 + 2 ^ 55 + 2 ^ 56 + 2 ^ 62 + 2 ^ 63))
-              (cond (eqb i 386) (2 ^ 64 - 1 - 0x1f)
-                (cond (eqb i 388) (2 ^ 64 - 1 - 0xf) (2 ^ 64 - 1))))))))
+          (cond (eqb i 386) (2 ^ 64 - 1 - 0x1f)
+            (cond (eqb i 388) (2 ^ 64 - 1 - 0xf) (2 ^ 64 - 1))))))
 
 abbrev pub VmTables : Machine → Layout → Vm → Type 0
 VmTables m l v =
     ((i : ℕ) → i < 512 → m.page bitmap_page i ≡ vm_bitmap_entry i)
       × ((i : ℕ) → i < 512 → m.page root_page i ≡ root_entry l i)
-      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ vm_gigabyte_entry l i)
+      × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ vm_gigabyte_entry l v i)
       × ((g i : ℕ) → g < 4 → i < 512 → m.page (megabytes_page g) i ≡ vm_megabyte_entry v g i)
 
 -- The primary controls of the firmware's guest, and every I/O instruction comes to the host (24).
 abbrev pub vm_primary_value : ℕ
 vm_primary_value = 0x950061f2
 
+-- The same, and the machine comes to the host once it can take an interrupt (2).
+abbrev pub vm_primary_window : ℕ
+vm_primary_window = 0x950061f6
+
+-- The pin-based controls of the firmware's guest, and the timer that ends a turn (6).
+abbrev pub vm_pin_value : ℕ
+vm_pin_value = 0x56
+
 abbrev pub vm_control_fields : Config → Layout → List (ℕ × ℕ)
 vm_control_fields c l = [
-  (pin_controls, pin_value),
+  (pin_controls, vm_pin_value),
   (primary_controls, vm_primary_value),
   (secondary_controls, c.secondary),
   (exit_controls, exit_value),
@@ -170,14 +176,33 @@ vm_guest_fields start = [
   (guest_activity, start),
   (guest_interruptibility, 0),
   (guest_pending_debug, 0),
+  (preemption_timer, 0),
   (vmcs_link, 0xffffffffffffffff),
 ]
 
 abbrev pub vm_fields : Config → Layout → ℕ → List (ℕ × ℕ)
 vm_fields c l start = vm_control_fields c l ++ host_fields c l ++ vm_guest_fields start ++ xss_fields c
 
--- The states in which a virtual machine may be entered, for the first time and again: as
--- `Launchable` and `Resumable`, with the machine's own tables, controls and start.
+-- What an entry may deliver to a virtual machine: what one to the firmware's guest may, or an
+-- external interrupt (type 0) with a vector from 32 on, if the guest has its interrupts on.
+abbrev pub vm_event_ok : Machine → Bool
+vm_event_ok m =
+    event_ok m
+      || (leb 0x80000020 (m.vmcs entry_event) && ltb (m.vmcs entry_event) 0x80000100
+            && test_bit (m.vmcs guest_rflags) 9)
+
+-- Each stable field of the list has its value, but for the primary controls, which have one of two.
+abbrev pub VmKept : Machine → List (ℕ × ℕ) → Type 0
+VmKept m fields =
+    ((i field value : ℕ)
+        → get_elem? fields i ≡ some (field, value) → stable field ≡ true → eqb field primary_controls ≡ false
+        → m.vmcs field ≡ value)
+      × ((m.vmcs primary_controls ≡ vm_primary_value) ⊎ (m.vmcs primary_controls ≡ vm_primary_window))
+
+-- The states in which a virtual machine may be entered, after its VMCS was filled in and again: as
+-- `Launchable` and `Resumable`, with the machine's own tables and controls. The guest's own state
+-- is any, for a processor's turns go to several guests, and what one had is written back for its
+-- next turn: the processor checks it, and refuses the entry if it is not one that a guest can have.
 abbrev pub VmLaunchable : Machine → Config → Layout → Vm → Type 0
 VmLaunchable m c l v =
     (m.mode ≡ ready)
@@ -186,11 +211,14 @@ VmLaunchable m c l v =
       × (m.cr4 ≡ c.host_cr4)
       × Chosen m c
       × Admits (m.msr msr_true_primary) vm_primary_value
+      × Admits (m.msr msr_true_primary) vm_primary_window
+      × Admits (m.msr msr_true_pin) vm_pin_value
       × LayoutFits l
       × VmFits l v
       × VmTables m l v
-      × Written m (vm_fields c l v.start)
-      × ((v.start ≡ 0) ⊎ (v.start ≡ 3))
+      × VmKept m (vm_fields c l v.start)
+      × (vm_event_ok m ≡ true)
+      × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
       × (together ≤ m.agreed)
 
 abbrev pub VmResumable : Machine → Config → Layout → Vm → Type 0
@@ -200,8 +228,8 @@ VmResumable m c l v =
       × LayoutFits l
       × VmFits l v
       × VmTables m l v
-      × Kept m (vm_fields c l v.start)
-      × (event_ok m ≡ true)
+      × VmKept m (vm_fields c l v.start)
+      × (vm_event_ok m ≡ true)
       × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
       × (test_bit c.efer 11 ≡ true → test_bit (m.msr msr_misc_enable) 34 ≡ false)
 
@@ -212,11 +240,21 @@ pub vm_page_inside : (l : Layout) (v : Vm) (g i : ℕ) → VmFits l v → (g * 2
       × (v.base + (g * 2 ^ 30 + i * 2 ^ 21) + 2 ^ 21 ≤ v.base + v.size)
 vm_page_inside l v g i fits below = (omega, omega (fits.1, below))
 
+-- The same of a gigabyte that a larger machine's table maps by itself.
+pub vm_gigabyte_inside : (l : Layout) (v : Vm) (i : ℕ) → VmFits l v → 3 * 2 ^ 30 < v.size → i * 2 ^ 30 < v.size
+    → (v.base ≤ v.base + i * 2 ^ 30) × (v.base + i * 2 ^ 30 + 2 ^ 30 ≤ v.base + v.size)
+vm_gigabyte_inside l v i fits large below =
+    elim fits.3 [ | inl small ↦ absurd (omega (small, large)) | inr whole ↦ (omega, omega (whole.1, below)) ]
+
 -- ---- Why a virtual machine may be entered again after each turn, as for the firmware's guest.
 
 vm-misc-comes : (m : Machine) (l : Layout) (v : Vm) → VmTables m l v → write_comes m msr_misc_enable ≡ true
 unfolding test_bit
 vm-misc-comes m l v tables = ap (λ x. test_bit x 32) (tables.0 262 omega)
+
+window-same : {a b : ℕ} → a ≡ b → (b ≡ vm_primary_value) ⊎ (b ≡ vm_primary_window)
+    → (a ≡ vm_primary_value) ⊎ (a ≡ vm_primary_window)
+window-same same way = elim way [ | inl is ↦ inl (same ∙ is) | inr is ↦ inr (same ∙ is) ]
 
 -- After an entry in which the machine ran, whether it was the first or not.
 pub vm-ran : (old new : Machine) (launched : ℕ) (c : Config) (l : Layout) (v : Vm)
@@ -228,19 +266,20 @@ pub vm-ran : (old new : Machine) (launched : ℕ) (c : Config) (l : Layout) (v :
     → VmResumable new c l v
 vm-ran old new launched c l v below first again exited valid =
     let cases : (launched ≡ 0) ⊎ (launched ≡ 1) = omega in
+    let same : new.vmcs primary_controls ≡ old.vmcs primary_controls = exited.5 primary_controls refl in
     elim cases [
     | inl none ↦
         let was = first none in
-        let written : old.vmcs entry_controls ≡ entry_value_32 = was.9 4 entry_controls entry_value_32 refl in
         ( exited.1 valid,
           was.1 ∙ sym exited.2,
-          was.6,
-          was.7,
-          rw exited.4 was.8,
-          λ i field value listed stable. exited.5 field stable ∙ was.9 i field value listed,
+          was.8,
+          was.9,
+          rw exited.4 was.10,
+          (λ i field value listed stable other. exited.5 field stable ∙ was.11.0 i field value listed stable other,
+           window-same same was.11.1),
           rw (exited.6 valid) refl,
-          exited.7 ∙ ap (λ x. bit_or x 0x200) written,
-          λ (nx : test_bit c.efer 11 ≡ true). exited.8 (vm-misc-comes old l v was.8) ∙ was.4.3.14 nx )
+          exited.7 ∙ was.13,
+          λ (nx : test_bit c.efer 11 ≡ true). exited.8 (vm-misc-comes old l v was.10) ∙ was.4.3.14 nx )
     | inr ran ↦
         let was = again ran in
         ( exited.1 valid,
@@ -248,13 +287,14 @@ vm-ran old new launched c l v below first again exited valid =
           was.2,
           was.3,
           rw exited.4 was.4,
-          λ i field value listed stable. exited.5 field stable ∙ was.5 i field value listed stable,
+          (λ i field value listed stable other. exited.5 field stable ∙ was.5.0 i field value listed stable other,
+           window-same same was.5.1),
           rw (exited.6 valid) refl,
           exited.7 ∙ was.7,
           λ (nx : test_bit c.efer 11 ≡ true). exited.8 (vm-misc-comes old l v was.4) ∙ was.8 nx )
     ]
 
--- Handling an exit keeps it so.
+-- Handling an exit, or writing the guest's own state, keeps it so.
 pub vm-served : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
     → VmResumable old c l v → Served old new → VmResumable new c l v
 vm-served old new c l v was served =
@@ -263,8 +303,122 @@ vm-served old new c l v was served =
       was.2,
       was.3,
       rw (ap (λ (m : Machine). m.page) served.0) was.4,
-      λ i field value listed stable. served.1 field stable ∙ was.5 i field value listed stable,
-      served.2,
+      (λ i field value listed stable other. served.1 field stable ∙ was.5.0 i field value listed stable other,
+       window-same (served.1 primary_controls refl) was.5.1),
+      rw served.2 refl,
       served.3 was.7,
       λ (nx : test_bit c.efer 11 ≡ true).
         ap (λ (m : Machine). test_bit (m.msr msr_misc_enable) 34) served.0 ∙ was.8 nx )
+
+-- The same before the first entry.
+pub vm-loaded : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
+    → VmLaunchable old c l v → Served old new → VmLaunchable new c l v
+vm-loaded old new c l v was served =
+    ( ap (λ (m : Machine). m.mode) served.0 ∙ was.0,
+      was.1 ∙ sym (ap (λ (m : Machine). m.pages) served.0),
+      ap (λ (m : Machine). m.cr0) served.0 ∙ was.2,
+      ap (λ (m : Machine). m.cr4) served.0 ∙ was.3,
+      subst⁻¹ (λ (m : Machine). Chosen m c) served.0 was.4,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_value) served.0 was.5,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_window) served.0 was.6,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_pin) vm_pin_value) served.0 was.7,
+      was.8,
+      was.9,
+      rw (ap (λ (m : Machine). m.page) served.0) was.10,
+      (λ i field value listed stable other. served.1 field stable ∙ was.11.0 i field value listed stable other,
+       window-same (served.1 primary_controls refl) was.11.1),
+      rw served.2 refl,
+      served.3 was.13,
+      subst⁻¹ (λ (m : Machine). together ≤ m.agreed) served.0 was.14 )
+
+-- A VMCS that was just filled in is as it is to be.
+pub vm-filled : (m : Machine) (c : Config) (l : Layout) (start : ℕ)
+    → Written m (vm_fields c l start)
+    → VmKept m (vm_fields c l start) × (vm_event_ok m ≡ true) × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
+unfolding test_bit
+vm-filled m c l start written =
+    ( (λ i field value listed _ _. written i field value listed, inl (written 1 primary_controls vm_primary_value refl)),
+      rw (written 12 entry_event 0 refl) refl,
+      rw (written 4 entry_controls entry_value_32 refl) refl )
+
+-- What a processor does before a turn: nothing but the VMCS differs, of that no stable field but
+-- the primary controls, which have one of their two values, and the event is one that may be.
+abbrev pub Turned : Machine → Machine → Type 0
+Turned old new =
+    VmcsOnly old new
+      × ((field : ℕ) → stable field ≡ true → eqb field primary_controls ≡ false → new.vmcs field ≡ old.vmcs field)
+      × ((new.vmcs primary_controls ≡ vm_primary_value) ⊎ (new.vmcs primary_controls ≡ vm_primary_window))
+      × (vm_event_ok new ≡ true)
+      × (new.vmcs entry_controls ≡ old.vmcs entry_controls)
+
+pub vm-turned : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
+    → VmResumable old c l v → Turned old new → VmResumable new c l v
+vm-turned old new c l v was turned =
+    ( ap (λ (m : Machine). m.mode) turned.0 ∙ was.0,
+      was.1 ∙ sym (ap (λ (m : Machine). m.pages) turned.0),
+      was.2,
+      was.3,
+      rw (ap (λ (m : Machine). m.page) turned.0) was.4,
+      (λ i field value listed stable other.
+         turned.1 field stable other ∙ was.5.0 i field value listed stable other,
+       turned.2),
+      turned.3,
+      ap (λ x. bit_or x 0x200) turned.4 ∙ was.7,
+      λ (nx : test_bit c.efer 11 ≡ true).
+        ap (λ (m : Machine). test_bit (m.msr msr_misc_enable) 34) turned.0 ∙ was.8 nx )
+
+pub vm-turned-first : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
+    → VmLaunchable old c l v → Turned old new → VmLaunchable new c l v
+vm-turned-first old new c l v was turned =
+    ( ap (λ (m : Machine). m.mode) turned.0 ∙ was.0,
+      was.1 ∙ sym (ap (λ (m : Machine). m.pages) turned.0),
+      ap (λ (m : Machine). m.cr0) turned.0 ∙ was.2,
+      ap (λ (m : Machine). m.cr4) turned.0 ∙ was.3,
+      subst⁻¹ (λ (m : Machine). Chosen m c) turned.0 was.4,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_value) turned.0 was.5,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_window) turned.0 was.6,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_pin) vm_pin_value) turned.0 was.7,
+      was.8,
+      was.9,
+      rw (ap (λ (m : Machine). m.page) turned.0) was.10,
+      (λ i field value listed stable other.
+         turned.1 field stable other ∙ was.11.0 i field value listed stable other,
+       turned.2),
+      turned.3,
+      ap (λ x. bit_or x 0x200) turned.4 ∙ was.13,
+      subst⁻¹ (λ (m : Machine). together ≤ m.agreed) turned.0 was.14 )
+
+-- A field of the guest's own state, which a processor writes back for the guest's next turn.
+abbrev pub OwnField : ℕ → Type 0
+OwnField field = (field % 2 ≡ 0) × (stable field ≡ false) × (eqb field entry_event ≡ false)
+  × (eqb field entry_controls ≡ false) × (eqb field primary_controls ≡ false)
+
+-- Writing back such a field, or the event for none, or the entry controls of either mode.
+abbrev pub Restored : Machine → Machine → Type 0
+Restored old new =
+    VmcsOnly old new
+      × ((field : ℕ) → stable field ≡ true → new.vmcs field ≡ old.vmcs field)
+      × (new.vmcs entry_event ≡ 0)
+      × (bit_or (new.vmcs entry_controls) 0x200 ≡ entry_value)
+
+pub vm-restored : (old new : Machine) (c : Config) (l : Layout) (v : Vm)
+    → VmLaunchable old c l v → Restored old new → VmLaunchable new c l v
+unfolding test_bit
+vm-restored old new c l v was restored =
+    ( ap (λ (m : Machine). m.mode) restored.0 ∙ was.0,
+      was.1 ∙ sym (ap (λ (m : Machine). m.pages) restored.0),
+      ap (λ (m : Machine). m.cr0) restored.0 ∙ was.2,
+      ap (λ (m : Machine). m.cr4) restored.0 ∙ was.3,
+      subst⁻¹ (λ (m : Machine). Chosen m c) restored.0 was.4,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_value) restored.0 was.5,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_primary) vm_primary_window) restored.0 was.6,
+      subst⁻¹ (λ (m : Machine). Admits (m.msr msr_true_pin) vm_pin_value) restored.0 was.7,
+      was.8,
+      was.9,
+      rw (ap (λ (m : Machine). m.page) restored.0) was.10,
+      (λ i field value listed stable other.
+         restored.1 field stable ∙ was.11.0 i field value listed stable other,
+       window-same (restored.1 primary_controls refl) was.11.1),
+      rw restored.2 refl,
+      restored.3,
+      subst⁻¹ (λ (m : Machine). together ≤ m.agreed) restored.0 was.14 )

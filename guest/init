@@ -12,10 +12,15 @@ mount -t tmpfs tmpfs /run
 ln -sf /proc/self/fd /dev/fd
 vm=0
 for word in $(< /proc/cmdline); do
-  case $word in ratvisor.vm=*) vm=${word#*=} ;; esac
+  case $word in
+    ratvisor.vm=*) vm=$((10#${word#*=})) ;;
+    ratvisor.time=*) read -r up _ < /proc/uptime; date -u -s "@$((10#${word#*=} + ${up%.*}))" > /dev/null ;;
+  esac
 done
 hostname "vm$vm"
 printf '127.0.0.1 localhost vm%s\n' "$vm" > /etc/hosts
+rm -f /etc/resolv.conf
+/usr/sbin/ratvisor-net "$vm"
 while :; do
   setsid -w agetty -L ttyS0 115200 linux
 done

@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term rv_shell ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -1091,19 +1091,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if hw_vmenter(hw, regs, launched, config, la
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, &mut shell, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        if stop > 0x102 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1111,7 +1111,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ regs.rax = take_key ¦ regs.xcr0 = take_key
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, regs.rcx); ¦ let answer = take_key(hw, layout, shell, regs.rcx);⏎        regs.xcr0 = answer;
 # Outside the proofs (devices), so it survives: the shell still takes keys after `boot`, from the
 # operating system. No contract says who may use the shell.
 ~ratvisor ¦ x-main-shell-never-closed ¦ bsp && shell.open ¦ bsp
@@ -1138,7 +1138,7 @@ ratvisor ¦ main-fill-failure-left-on ¦ let status = leave_vmx(hw, layout, VMWR
 # After a refused VMWRITE, VMXOFF comes with the VMCS still current, without VMCLEAR.
 ratvisor ¦ main-vmxoff-with-current-vmcs ¦ let status = leave_vmx(hw, layout, VMWRITE_FAILED); ¦ let status = if rv_hw::hw_vmxoff(hw) == 0 { VMWRITE_FAILED } else { VMCS_FAILED };
 # ENTRY_FAILED (0x100) is taken for a refusal, and handed to leave_vmx.
-ratvisor ¦ main-leave-boundary ¦ if stop < 0x100 { ¦ if stop <= 0x100 {
+ratvisor ¦ main-leave-boundary ¦     if stop < 0x100 {⏎        if answer ¦     if stop <= 0x100 {⏎        if answer
 # After a refused VMLAUNCH, VMXOFF comes with the VMCS still current, without VMCLEAR.
 ratvisor ¦ main-vmxoff-after-refused-entry ¦ let status = leave_vmx(hw, layout, stop); ¦ let status = if rv_hw::hw_vmxoff(hw) == 0 { stop } else { 0x105 };
 # leave_vmx's answer is not looked at: the refusal goes back to the firmware, below 0x100, though
@@ -1164,7 +1164,7 @@ ratvisor ¦ main-together-backs-out ¦ if answer == TOGETHER { ¦ if false {
 # The same, by taking the answer for "alone" (ALONE, 2), which this crate does not import.
 ratvisor ¦ main-together-taken-for-alone ¦ if answer == TOGETHER { ¦ if answer == 2 {
 # The same, by returning a refusal code, below 0x100, with VMX still on.
-ratvisor ¦ main-together-refusal-low ¦ return LAUNCH_REFUSED_LATE; ¦ return LAUNCH_REFUSED;
+ratvisor ¦ main-together-refusal-low ¦ stop);⏎            return LAUNCH_REFUSED_LATE; ¦ stop);⏎            return LAUNCH_REFUSED;
 # The run loop takes bit 9 of IA32_APIC_BASE, which is reserved, for the bootstrap processor's
 # flag: every processor takes itself for another, and INIT to the bootstrap processor makes it
 # wait for a SIPI.
@@ -1190,11 +1190,17 @@ rv_tables ¦ vm-past-pool ¦ && base + size <= layout.pool_end << 30 ¦
 # A machine's memory may start inside a page of 2 MiB.
 rv_tables ¦ vm-not-aligned ¦ {⏎    base % 0x20_0000 == 0⏎        && size ¦ {⏎    size
 # The machine is given the page past its end.
-rv_tables ¦ vm-page-past-end ¦ if at < size { ¦ if at <= size {
+rv_tables ¦ vm-page-past-end ¦ if at < size {⏎            table[i as usize] ¦ if at <= size {⏎            table[i as usize]
 # The machine's addresses are not moved to its base: it has the first gigabytes, the hypervisor's.
 rv_tables ¦ vm-not-moved ¦ table[i as usize] = base + at + 0xb7; ¦ table[i as usize] = at + 0xb7;
-# The machine writes the interrupt command register itself, so it interrupts any processor.
-rv_tables ¦ vm-icr-open ¦ page[288] = 0x3e7b_feff_ffff_76ff; ¦ page[288] = 0x3e7a_feff_ffff_76ff;
+# A machine of more than 3 GiB is given the gigabyte past its end.
+rv_tables ¦ vm-gigabyte-past-end ¦ if at < size {⏎                table[i] ¦ if at <= size {⏎                table[i]
+# Or the first gigabytes of the memory, the hypervisor's among them.
+rv_tables ¦ vm-gigabyte-not-moved ¦ table[i] = base + at + 0xb7; ¦ table[i] = at + 0xb7;
+# Its memory may start inside a gigabyte.
+rv_tables ¦ vm-large-not-aligned ¦ base % 0x4000_0000 == 0 && size ¦ size
+# The machine reads the processor's own local APIC, not the one that ratvisor keeps for it.
+rv_tables ¦ vm-apic-open ¦     page[32] = 0xffff_ffff_ffff_ffff; // reads of the local APIC, 0x800 to 0x83f⏎ ¦
 # The machine writes IA32_MISC_ENABLE itself, so it can take no-execute from the host.
 rv_tables ¦ vm-bitmap-misc-open ¦ page[261] = 0xff8f_ffff_ffff_ffff; ¦ page[261] = 0xff8f_ffff_ffff_ffff;⏎    page[262] = 0;
 # The machine keeps the bitmap of the firmware's guest, which leaves most MSRs open.
@@ -1209,6 +1215,12 @@ rv_setup ¦ vm-tables-not-stored ¦     store_vm_tables(hw, layout, base, size);
 rv_setup ¦ vm-no-vmclear ¦ if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return false;⏎    }⏎    store_vm_tables ¦ store_vm_tables
 # The processor's CR4 is not looked at again, though the host's state in the VMCS restates it.
 rv_setup ¦ vm-cr4-not-read-again ¦         && hw_read_cr4(hw) == config.host_cr4⏎ ¦
+# The firmware's guest comes back with a machine's EPT and bitmap.
+rv_setup ¦ back-tables-not-stored ¦     store_tables(hw, layout, config);⏎ ¦
+# The VMCS is not cleared before the firmware's guest comes back.
+rv_setup ¦ back-no-vmclear ¦ {⏎    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {⏎        return false;⏎    }⏎    if vmx_there ¦ {⏎    if vmx_there
+# The host's CR4 is not looked at again for it.
+rv_setup ¦ back-cr4-not-read ¦ || hw_read_cr4(hw) != config.host_cr4 {⏎        return false; ¦ {⏎        return false;
 # The fields of the guest before stay in the VMCS.
 rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config, layout, start) ¦ still_fits(hw, config)
 
@@ -1220,17 +1232,23 @@ rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config
 # The range that the shell gave is not checked on the processor that uses it.
 rv_vm ¦ vm-range-unchecked ¦ if !vm_fits(layout, base, size) || size < 0x800_0000 { ¦ if size < 0x800_0000 {
 # A machine is entered though its VMCS was not made ready.
-rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, start) { ¦ let _ = become_vm(hw, config, layout, base, size, start);⏎    if false {
-# The machine is entered with an XCR0 of the guest before.
-rv_vm ¦ vm-xcr0-kept ¦     regs.xcr0 = 1;⏎ ¦
-# The processor may not take the first value of XCR0.
-rv_vm ¦ vm-xcr0-unchecked ¦ || !xcr0_fits(1, config.xcr0_may) ¦
+rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, 0) { ¦ let _ = become_vm(hw, config, layout, base, size, 0);⏎    if false {
+# A machine whose state could not be put back is entered.
+rv_vm ¦ vm-load-ignored ¦ || !load(hw, regs, config, layout, base, size, chosen) { ¦ || (!load(hw, regs, config, layout, base, size, chosen) && false) {
+# The processor may not take the XCR0 that a virtual processor had.
+rv_vm ¦ vm-xcr0-unchecked ¦ if !xcr0_fits(xcr0, config.xcr0_may) { ¦ if false {
+# Another virtual processor's state goes to fields that are not the guest's own.
+rv_vm ¦ vm-restores-wrong-field ¦ if hw_vmwrite(hw, field, fitted(field, value)) != 0 { ¦ if hw_vmwrite(hw, 0x4002, fitted(field, value)) != 0 {
+# A segment's rights go back with bits that an entry refuses.
+rv_vm ¦ vm-rights-unmasked ¦     value & 0x1_f0ff⏎ ¦     value⏎
+# After a switch the machine is resumed, though its VMCS is clear.
+rv_vm ¦ vm-switch-resumes ¦ loaded = chosen;⏎            launched = 0; ¦ loaded = chosen;⏎            launched = 1;
 # The machine is launched again instead of resumed.
 rv_vm ¦ vm-launched-twice ¦         launched = 1;⏎ ¦
 # An entry that failed for the machine's state counts as an exit.
 rv_vm ¦ vm-failed-entry-goes-on ¦ if bit(reason, 31) { ¦ if false {
 # An exit that was not handled goes on.
-rv_vm ¦ vm-stop-goes-on ¦ if stop != 0 {⏎            return stop;⏎        }⏎ ¦
+rv_vm ¦ vm-stop-goes-on ¦ if stop != 0 {⏎            loaded = SLOTS; ¦ if false {⏎            loaded = SLOTS;
 # An I/O instruction is not gone past, but ends as handled.
 rv_vm ¦ vm-io-failed-skip ¦     let status = go_past(hw, config);⏎    if status != 0 {⏎        return status;⏎    }⏎    if bit(qualification, 4) { ¦     let _ = go_past(hw, config);⏎    if bit(qualification, 4) {
 # Linux's memory is written past its end.
@@ -1239,14 +1257,46 @@ rv_vm ¦ vm-poke-past-end ¦ if to < size && i < size - to { ¦ if to <= size {
 rv_vm ¦ vm-linux-too-long ¦ || linux - setup > initrd_at - 0x300_0000 ¦
 # The file system may be longer than the machine's memory.
 rv_vm ¦ vm-initrd-too-long ¦ || initrd > top ¦
-# Outside the proofs (devices), so it survives: a processor outside the machine gets its
-# interrupts. The contract of `hw_ipi` says nothing of whom it reaches.
-~rv_vm ¦ x-vm-any-target ¦ to == apic || to == 0xffff_ffff ¦ to == to
+# A disk's request may reach past the end of the machine's memory.
+rv_vm ¦ vm-disk-past-end ¦ if at >= size || len > size - at || ¦ if at >= size ||
+# Or past the end of the buffer that it goes through.
+rv_vm ¦ vm-disk-past-buffer ¦ || len > MOST_BYTES - bytes { ¦ {
+# A received frame may reach past the end of the machine's memory.
+rv_vm ¦ vm-frame-past-end ¦         if count > size - at {⏎            count = size - at;⏎        }⏎        hw_vm_buffer ¦         hw_vm_buffer
+# The machine's range is not checked again before its disk is served.
+rv_vm ¦ vm-disk-range-unchecked ¦ hw_disk_sectors(hw, vm) != 0 && vm_fits(layout, base, size) { ¦ hw_disk_sectors(hw, vm) != 0 {
+# Outside the proofs (devices), so it survives: an interrupt for one of the machine's processors
+# goes to all of them. The contract of `post` says nothing of whom it reaches.
+~rv_vm ¦ x-vm-any-target ¦ to == i || to == 0xffff_ffff ¦ to == to
+# Outside the proofs, so it survives: the first virtual processor of a real one keeps it for ever.
+# No contract speaks of time.
+~rv_vm ¦ x-vm-no-turns ¦ if loaded < SLOTS && now < until && runnable(hw, loaded) { ¦ if loaded < SLOTS && runnable(hw, loaded) {
 # Outside the proofs (devices), so it survives: the serial port says that there is no input.
 ~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
+# The memory of a machine is cleared at a range that was not checked.
+rv_vm ¦ vm-wipe-unchecked ¦ if get(hw, vm, VM_STATE) == STOPPED && vm_fits(layout, base, size) { ¦ if get(hw, vm, VM_STATE) == STOPPED {
 # Outside the proofs, so it survives: the machine is not cleared before Linux goes in, so that it
 # could read what the one before it left. No contract speaks of what a machine's memory holds.
-~rv_vm ¦ x-vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎ ¦
+~rv_vm ¦ x-vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎    // "HdrS" ¦     // "HdrS"
+
+# ---- rv_net
+
+# A no-op control, so it survives: a doc comment of rv_net changes, which shows that its trial can
+# pass.
+~rv_net ¦ x-baseline-net ¦ /// Handles a frame of `len` bytes from a machine, ¦ /// Handles one frame of `len` bytes from a machine,
+# A read may go past the end of the shared buffer, by a length in a frame.
+rv_net ¦ net-read-past-buffer ¦ if at < LIMIT { hw_buffer_get(hw, at) } else { 0 } ¦ hw_buffer_get(hw, at)
+# A write may.
+rv_net ¦ net-write-past-buffer ¦     if at < LIMIT {⏎        hw_buffer_put(hw, at, value % 256);⏎    }⏎ ¦     hw_buffer_put(hw, at, value % 256);⏎
+# The length that the firmware's side says is not checked.
+rv_net ¦ net-length-unchecked ¦ received >= 14 && received <= 1514 ¦ received >= 14
+# A way's port outside comes with the rest of its word.
+rv_net ¦ net-way-port-unbounded ¦             return found % 0x1_0000;⏎ ¦             return found;⏎
+# Outside the proofs (devices), so it survives: any port outside leads to a machine, once one does.
+~rv_net ¦ x-net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎            return found; ¦ if found != 0 {⏎            return found;
+# Outside the proofs (devices), so it survives: a packet that is not of IPv4 is taken for one. The
+# contracts bound where the network code writes, not what it sends.
+~rv_net ¦ x-net-any-version ¦ if first / 16 != 4 || header ¦ if header
 
 # ---- rv_term
 
@@ -1273,14 +1323,29 @@ rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_tex
 # ---- rv_shell and ratvisor: running machines
 
 # A machine that is not there is marked as running.
-rv_shell ¦ shell-start-absent ¦ if number >= 8 || vms.state[slot] != STOPPED {⏎        put_text ¦ if number >= 8 {⏎        put_text
+rv_shell ¦ shell-start-absent ¦ if number >= 64 || vms.state[slot] != STOPPED {⏎        put_text ¦ if number >= 64 {⏎        put_text
 # A console number past the last machine is taken.
-rv_shell ¦ shell-console-past-last ¦ if first < 8 && shell.vms.state[first as usize] != ABSENT { ¦ if first <= 8 && shell.vms.state[first as usize] != ABSENT {
-# Outside the proofs, so it survives: the disk is booted though its processors are taken. Whether
-# the firmware can go on without them is not part of any contract.
-~rv_shell ¦ x-shell-boot-after-start ¦ if any_taken(hw) { ¦ if false {
+rv_shell ¦ shell-console-past-last ¦ if first < 64 && shell.vms.state[first as usize] != ABSENT { ¦ if first <= 64 && shell.vms.state[first as usize] != ABSENT {
+# `boot` marks machines that are not there as stopped.
+rv_shell ¦ shell-stop-all-absent ¦ if vms.state[i] == RUNNING {⏎            if !rv_vm::stop ¦ if vms.state[i] != RUNNING {⏎            if !rv_vm::stop
+# Outside the proofs, so it survives: the disk is booted though machines run. Whether the firmware
+# can go on without their processors is not part of any contract.
+~rv_shell ¦ x-shell-boot-while-running ¦ if !stop_all(hw, layout, &mut shell.vms) { ¦ if false {
 # A processor that was taken from the firmware goes back to it, outside VMX.
 ratvisor ¦ main-taken-returns ¦ const TAKEN: u64 = 0x1ff; ¦ const TAKEN: u64 = 0xff;
+# A processor goes back to the firmware's guest though its VMCS was not made ready for it.
+ratvisor ¦ main-back-not-ready ¦ if !become_firmware(hw, &mut config, &open, &parked) || ¦ let _ = become_firmware(hw, &mut config, &open, &parked);⏎        if
+# The bootstrap processor's guest goes on after `boot` though its VMCS was not made ready.
+ratvisor ¦ main-on-not-ready ¦ || !become_firmware(hw, &mut config, &open, &on) ¦ || (!become_firmware(hw, &mut config, &open, &on) && false)
+# It goes on with the EPT of before, but is entered as if with that which has the pool.
+ratvisor ¦ main-on-other-layout ¦ let stop = run(hw, regs, &config, &open, &on, bsp); ¦ let stop = run(hw, regs, &config, layout, &on, bsp);
+# Or with an XCR0 that it may not take.
+ratvisor ¦ main-back-xcr0-unchecked ¦ &parked) || !xcr0_fits(xcr0, config.xcr0_may) { ¦ &parked) {
+# A processor that could not go back to the firmware's guest leaves by the way of those that never
+# ran one.
+ratvisor ¦ main-back-refusal-low ¦ &open, &parked, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &parked, bsp);⏎        return stop;
+# Nor does the bootstrap processor, when it could not go on after `boot`.
+ratvisor ¦ main-on-refusal-low ¦ &open, &on, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &on, bsp);⏎        return stop;
 MUTANTS
 }
 

@@ -5,7 +5,7 @@
 #      cache (it refuses holes and unlisted axioms, and checks the x86 model they import too);
 #   2. the Rattle logic with Rv and RvModel mounted next to the toolchain's 42 libraries and the
 #      x86 model (the logic step refuses a library with a hole or an axiom);
-#   3. each of the ten crates, in order: its contracts, the theorem that its code meets them, and
+#   3. each of the eleven crates, in order: its contracts, the theorem that its code meets them, and
 #      the typing of that theorem, into a fresh output folder;
 #   4. that nothing was assumed: no output was made with an axiom, no step was given an option
 #      that skips proofs, and the sources hold no axiom or unproved marker.
@@ -25,7 +25,7 @@ mkdir -p "$out"
 unset AXIOMS RV_THEOREM_OPTIONS RV_VERDICT_OPTIONS X86 X86_ANY
 export ANTT_HOME=$ROOT/upstream/rattle/antt
 antt=$ANTT_HOME/target/release/antt
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_term rv_shell ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_vm rv_net rv_term rv_shell ratvisor)
 failed=0
 
 step() {   # step NAME COMMAND...: runs COMMAND with its output in OUT/NAME.log

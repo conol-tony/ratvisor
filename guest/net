@@ -1,0 +1,30 @@
+#!/usr/bin/perl
+# Gives this system its address, since Ubuntu Base has no program for it: virtual machine N is
+# 10.213.N.2, and ratvisor, at 10.213.N.1, is its way out and its name server.
+use strict;
+use warnings;
+use Socket;
+
+my $net = "10.213." . ($ARGV[0] // 0);
+my ($card) = grep { $_ ne "lo" } map { s{.*/}{}r } glob "/sys/class/net/*";
+socket(my $s, AF_INET, SOCK_DGRAM, 0) or die "socket: $!";
+
+# An ifreq is 40 bytes: the name, and an address or the flags.
+sub set {
+    my ($call, $name, $value) = @_;
+    ioctl($s, $call, pack("a16 a24", $name, $value)) or die "$name: $!";
+}
+sub address { pack_sockaddr_in(0, inet_aton($_[0])) }
+
+set(0x8914, "lo", pack("s", 0x1 | 0x40));        # SIOCSIFFLAGS: up, running
+exit unless $card;
+set(0x8916, $card, address("$net.2"));          # SIOCSIFADDR
+set(0x891c, $card, address("255.255.255.0"));   # SIOCSIFNETMASK
+set(0x8922, $card, pack("i", 1480));             # SIOCSIFMTU
+set(0x8914, $card, pack("s", 0x1 | 0x40));
+# SIOCADDRT with an rtentry: everything goes by the gateway (flags: up, gateway).
+my $any = address("0.0.0.0");
+my $route = pack("x8 a16 a16 a16 S x70", $any, address("$net.1"), $any, 0x1 | 0x2);
+ioctl($s, 0x890b, $route) or die "route: $!";
+open(my $f, ">", "/etc/resolv.conf") or die "resolv.conf: $!";
+print $f "nameserver $net.1\n";

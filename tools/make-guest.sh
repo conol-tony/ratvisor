@@ -12,6 +12,7 @@ tree=$(mktemp -d)
 trap '[ -n "$tree" ] && sudo rm -rf -- "$tree"' EXIT
 sudo tar -xzf "$base" -C "$tree"
 sudo install -m 755 "$here/init" "$tree/init"
+sudo install -m 755 "$here/net" "$tree/usr/sbin/ratvisor-net"
 sudo install -m 644 "$here/size.sh" "$tree/etc/profile.d/size.sh"
 for name in halt poweroff reboot; do sudo install -m 755 "$here/halt" "$tree/usr/sbin/$name"; done
 sudo rm -rf -- "$tree/usr/share/doc" "$tree/usr/share/man" "$tree/usr/share/locale"

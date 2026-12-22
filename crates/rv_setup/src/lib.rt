@@ -27,14 +27,16 @@ use rv_hw::{
     GUEST_IDTR_BASE, GUEST_IDTR_LIMIT, GUEST_INTERRUPTIBILITY, GUEST_LDTR, GUEST_LDTR_BASE,
     GUEST_LDTR_LIMIT, GUEST_LDTR_RIGHTS, GUEST_PAT, GUEST_PENDING_DEBUG, GUEST_RFLAGS, GUEST_RIP,
     GUEST_RSP, GUEST_SS, GUEST_SS_BASE, GUEST_SS_LIMIT, GUEST_SS_RIGHTS, GUEST_SYSENTER_CS,
-    GUEST_SYSENTER_EIP, GUEST_SYSENTER_ESP, GUEST_TR, GUEST_TR_BASE, GUEST_TR_LIMIT, GUEST_TR_RIGHTS,
+    GUEST_SYSENTER_EIP, GUEST_SYSENTER_ESP, GUEST_TR, GUEST_TR_BASE, GUEST_TR_LIMIT, GUEST_TR_RIGHTS, PREEMPTION_TIMER,
     HOST_CR0, HOST_CR3, HOST_CR4, HOST_CS, HOST_DS, HOST_EFER, HOST_ES, HOST_FS, HOST_FS_BASE,
     HOST_GDTR_BASE, HOST_GS, HOST_GS_BASE, HOST_IDTR_BASE, HOST_PAT, HOST_SS, HOST_SYSENTER_CS,
     HOST_SYSENTER_EIP, HOST_SYSENTER_ESP, HOST_TR, HOST_TR_BASE, MSR_BITMAP, PAGE_FAULT_MASK,
     PAGE_FAULT_MATCH, PIN_CONTROLS, PRIMARY_CONTROLS, SECONDARY_CONTROLS, TSC_OFFSET, VMCS_LINK,
     XSS_EXITING,
 };
-use rv_tables::{PAGE_EPT_ROOT, PAGE_MSR_BITMAP, PAGE_VMCS, PAGE_VMXON, page_address, store_regions, store_vm_tables};
+use rv_tables::{
+    PAGE_EPT_ROOT, PAGE_MSR_BITMAP, PAGE_VMCS, PAGE_VMXON, page_address, store_regions, store_tables, store_vm_tables,
+};
 
 // ------------------------------------------------------------------------------------------------
 // What the processor can do, and what ratvisor asks of it.
@@ -758,7 +760,13 @@ pub fn fill_vmcs(hw: &mut Hw, config: &Config, layout: &Layout, launch: &Launch)
 
 /// The primary controls of a virtual machine: `PRIMARY_VALUE`, and every I/O instruction comes to
 /// the host (24).
-const VM_PRIMARY_VALUE: u64 = 0x9500_61f2;
+pub const VM_PRIMARY_VALUE: u64 = 0x9500_61f2;
+
+/// The same, and the machine comes to the host once it can take an interrupt (2).
+pub const VM_PRIMARY_WINDOW: u64 = 0x9500_61f6;
+
+/// The pin-based controls of a virtual machine: `PIN_VALUE`, and the timer that ends a turn (6).
+const VM_PIN_VALUE: u64 = 0x56;
 
 fn vm_control_fields(config: &Config, layout: &Layout) -> [(u64, u64); 22]
     requires { specs.LayoutFits (specs.layout_of layout.now) }
@@ -767,7 +775,7 @@ fn vm_control_fields(config: &Config, layout: &Layout) -> [(u64, u64); 22]
     }
 {
     [
-        (PIN_CONTROLS, PIN_VALUE),
+        (PIN_CONTROLS, VM_PIN_VALUE),
         (PRIMARY_CONTROLS, VM_PRIMARY_VALUE),
         (SECONDARY_CONTROLS, config.secondary),
         (EXIT_CONTROLS, EXIT_VALUE),
@@ -793,7 +801,7 @@ fn vm_control_fields(config: &Config, layout: &Layout) -> [(u64, u64); 22]
 }
 
 /// The start that Linux's 32-bit boot protocol asks for, at 1 MiB, in the activity state `start`.
-fn vm_guest_fields(start: u64) -> [(u64, u64); 53]
+fn vm_guest_fields(start: u64) -> [(u64, u64); 54]
     ensures { result ≡ specs.vm_guest_fields start }
 {
     [
@@ -849,6 +857,7 @@ fn vm_guest_fields(start: u64) -> [(u64, u64); 53]
         (GUEST_ACTIVITY, start),
         (GUEST_INTERRUPTIBILITY, 0),
         (GUEST_PENDING_DEBUG, 0),
+        (PREEMPTION_TIMER, 0),
         (VMCS_LINK, 0xffffffffffffffff),
     ]
 }
@@ -863,7 +872,9 @@ fn fill_vm(hw: &mut Hw, config: &Config, layout: &Layout, start: u64) -> bool
     }
     ensures written {
         result ≡ true
-          → specs.Written hw.new (specs.vm_fields (specs.config_of config.now) (specs.layout_of layout.now) start)
+          → specs.VmKept hw.new (specs.vm_fields (specs.config_of config.now) (specs.layout_of layout.now) start)
+              × (specs.vm_event_ok hw.new ≡ true)
+              × (specs.bit_or (hw.new.vmcs specs.entry_controls) 0x200 ≡ specs.entry_value)
     }
     ensures frame { specs.VmcsOnly hw.old hw.new }
 {
@@ -889,6 +900,8 @@ fn still_fits(hw: &mut Hw, config: &Config) -> bool
         result ≡ true
           → specs.Chosen hw.new (specs.config_of config.now)
               × specs.Admits (hw.new.msr specs.msr_true_primary) specs.vm_primary_value
+              × specs.Admits (hw.new.msr specs.msr_true_primary) specs.vm_primary_window
+              × specs.Admits (hw.new.msr specs.msr_true_pin) specs.vm_pin_value
               × (hw.new.cr0 ≡ config.now.host_cr0)
               × (hw.new.cr4 ≡ config.now.host_cr4)
     }
@@ -900,8 +913,70 @@ fn still_fits(hw: &mut Hw, config: &Config) -> bool
         && host_fits(hw, config) == 0
         && sized(hw, config) == 0
         && admits(hw_rdmsr(hw, MSR_VMX_TRUE_PRIMARY), VM_PRIMARY_VALUE)
+        && admits(hw_rdmsr(hw, MSR_VMX_TRUE_PRIMARY), VM_PRIMARY_WINDOW)
+        && admits(hw_rdmsr(hw, MSR_VMX_TRUE_PIN), VM_PIN_VALUE)
         && hw_read_cr0(hw) == config.host_cr0
         && hw_read_cr4(hw) == config.host_cr4
+}
+
+/// The work of `become_firmware`, and each part of what it promises.
+fn begin_again(hw: &mut Hw, config: &mut Config, layout: &Layout, launch: &Launch) -> bool
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures mode { result ≡ true → hw.new.mode ≡ specs.ready }
+    ensures pages { result ≡ true → layout.now.pages ≡ hw.new.pages }
+    ensures cr0 { result ≡ true → hw.new.cr0 ≡ config.new.host_cr0 }
+    ensures cr4 { result ≡ true → hw.new.cr4 ≡ config.new.host_cr4 }
+    ensures chosen { result ≡ true → specs.Chosen hw.new (specs.config_of config.new) }
+    ensures firmware { result ≡ true → specs.FirmwareFits hw.new (specs.config_of config.new) (specs.launch_of launch.now) }
+    ensures tables { result ≡ true → specs.Tables hw.new (specs.layout_of layout.now) (specs.config_of config.new) }
+    ensures written { result ≡ true → specs.Written hw.new (specs.launch_fields (specs.config_of config.new) (specs.layout_of layout.now) (specs.launch_of launch.now)) }
+    ensures frame {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed)
+    }
+{
+    if hw_vmclear(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return false;
+    }
+    if vmx_there(hw) != 0 || fixed_controls_fit(hw) != 0 {
+        return false;
+    }
+    *config = read_config(hw, launch);
+    if config.mtrr_count > 32 || fits(hw, config, launch) != 0 {
+        return false;
+    }
+    if hw_read_cr0(hw) != config.host_cr0 || hw_read_cr4(hw) != config.host_cr4 {
+        return false;
+    }
+    store_tables(hw, layout, config);
+    if hw_vmptrld(hw, page_address(layout, PAGE_VMCS)) != 0 {
+        return false;
+    }
+    fill_vmcs(hw, config, layout, launch)
+}
+
+/// Makes this processor ready to enter the firmware's guest again, after virtual machines, where
+/// `launch` says: `config` is read anew. If it fails, the processor has no guest that it could
+/// enter.
+pub fn become_firmware(hw: &mut Hw, config: &mut Config, layout: &Layout, launch: &Launch) -> bool
+    requires {
+        (specs.root ≤ hw.old.mode)
+          × (layout.now.pages ≡ hw.old.pages)
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures done {
+        result ≡ true
+          → specs.Launchable hw.new (specs.config_of config.new) (specs.layout_of layout.now)
+              (specs.launch_of launch.now)
+    }
+    ensures frame {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed)
+    }
+{
+    begin_again(hw, config, layout, launch)
 }
 
 /// Makes this processor ready to enter a virtual machine for the first time, whatever guest it had

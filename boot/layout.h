@@ -27,7 +27,9 @@
 #define RV_XSAVE_PAGES      4
 #define RV_XSAVE_BYTES      (RV_XSAVE_PAGES * 4096)
 #define CPU_FAULT_STACK     0x10000             /* one page, for IST2 */
-#define CPU_STACK_BOTTOM    0x11000             /* the host's stack, to the end of the block */
+#define CPU_SLOTS           0x11000             /* 16 virtual processors: a page of vector state */
+#define CPU_SLOT_SIZE       0x1400              /* and 128 words for each */
+#define CPU_STACK_BOTTOM    0x25000             /* the host's stack, to the end of the block */
 #define CPU_STACK_LIMIT     (CPU_STACK_BOTTOM + 0x3000)  /* Rattle code stops above this; the room
                                                             below it is for foreign code and faults */
 #define CPU_STACK_TOP       RV_CPU_BLOCK

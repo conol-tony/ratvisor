@@ -7,17 +7,17 @@
 
 ghost { from native.List use get_or };
 
-use rv_hw::Hw;
+use rv_hw::{Hw, Layout};
+use rv_net::{MOST_WAYS, close, forward, outside_address, way};
 use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, STARTED, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, any_taken,
-    ended, forget, type_byte, why,
+    NO_ANSWER, NO_LINUX, STARTED, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
-pub const MAX_VMS: usize = 8;
+pub const MAX_VMS: usize = 64;
 
 /// The most memory a machine can have, and the pool, in MiB.
 const MOST_MEMORY: u64 = 0x100_0000;
@@ -34,10 +34,10 @@ pub const RUNNING: u8 = 2;
 /// MiB. The numbers of a machine that is absent mean nothing.
 #[derive(Drop)]
 pub struct Vms {
-    pub state: [u8; 8],
-    pub base: [u64; 8],
-    pub size: [u64; 8],
-    pub vcpus: [u64; 8],
+    pub state: [u8; 64],
+    pub base: [u64; 64],
+    pub size: [u64; 64],
+    pub vcpus: [u64; 64],
     pub pool_base: u64,
     pub pool_size: u64,
 }
@@ -48,7 +48,7 @@ pub fn no_vms(pool_base: u64, pool_size: u64) -> Vms
     ensures { specs.Good result }
     ensures pool { (result.pool_base ≡ pool_base) × (result.pool_size ≡ pool_size) }
 {
-    Vms { state: [0; 8], base: [0; 8], size: [0; 8], vcpus: [0; 8], pool_base, pool_size }
+    Vms { state: [0; 64], base: [0; 64], size: [0; 64], vcpus: [0; 64], pool_base, pool_size }
 }
 
 /// Whether a range is in the pool and meets no machine's.
@@ -74,13 +74,21 @@ fn is_free(vms: &Vms, base: u64, size: u64) -> bool
     true
 }
 
+/// The first place from `place` on for a machine of `size` MiB: one with more than 3 GiB begins at a
+/// whole gigabyte.
+fn aligned(place: u64, size: u64) -> u64
+    requires { place ≤ 2 ^ 26 }
+{
+    if size > 3072 { (place + 1023) / 1024 * 1024 } else { place }
+}
+
 /// Adds a machine that does not run, with `size` MiB, at the start of the pool or right after
 /// another machine's memory. Gives its number, or `MAX_VMS` if there is no room for it.
 pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
     requires { specs.Good vms.old }
     ensures { specs.Good vms.new }
-    ensures none { result ≡ 8 → vms.new ≡ vms.old }
-    ensures made { result < 8 → specs.Made vms.old vms.new result size vcpus }
+    ensures none { result ≡ 64 → vms.new ≡ vms.old }
+    ensures made { result < 64 → specs.Made vms.old vms.new result size vcpus }
 {
     if vcpus == 0 || vcpus > MOST_VCPUS {
         return MAX_VMS;
@@ -95,12 +103,12 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
     if slot >= MAX_VMS {
         return MAX_VMS;
     }
-    let mut place = vms.pool_base;
+    let mut place = aligned(vms.pool_base, size);
     let mut found = is_free(vms, place, size);
     let mut i: usize = 0;
     while i < MAX_VMS && !found {
         if vms.state[i] != ABSENT {
-            place = vms.base[i] + vms.size[i];
+            place = aligned(vms.base[i] + vms.size[i], size);
             found = is_free(vms, place, size);
         }
         i += 1;
@@ -119,7 +127,7 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
 pub fn remove(vms: &mut Vms, number: usize) -> bool
     requires { specs.Good vms.old }
     ensures { specs.Good vms.new }
-    ensures only_stopped { result ≡ true → (number < 8) × (get_or vms.old.state number 0 ≡ 1) }
+    ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
 {
     if number >= MAX_VMS || vms.state[number] != STOPPED {
@@ -132,7 +140,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
 /// Records that a machine runs, or that it does not any more.
 fn mark(vms: &mut Vms, number: usize, state: u8)
     requires {
-        specs.Good vms.old × (number < 8) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
+        specs.Good vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
     }
     ensures { specs.Good vms.new }
 {
@@ -348,7 +356,7 @@ pub struct Shell {
 }
 
 /// What `attached` is while the shell itself is shown.
-const NONE: u64 = 8;
+const NONE: u64 = 64;
 
 /// A shell before its first key, which takes keys or never does. The pool is the gigabytes from
 /// `pool` to before `pool_end`, which the firmware's EPT leaves out (`Rv.Tables`).
@@ -422,8 +430,8 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
     requires { specs.Good vms.old }
     ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
 {
-    let slot = (number % 8) as usize;
-    if number >= 8 || vms.state[slot] != STOPPED {
+    let slot = (number % 64) as usize;
+    if number >= 64 || vms.state[slot] != STOPPED {
         put_text(hw, b"there is no stopped virtual machine with that number\r\n");
         return;
     }
@@ -445,7 +453,7 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
     } else if status == NO_LINUX {
         put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
     } else if status == TOO_FEW {
-        put_text(hw, b"not started: not enough free processors, of which ratvisor's shell keeps one\r\n");
+        put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
     } else {
         put_text(hw, b"not started: a processor did not answer\r\n");
     }
@@ -456,14 +464,71 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
     requires { specs.Good vms.old }
     ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
 {
-    let slot = (number % 8) as usize;
-    if number >= 8 || vms.state[slot] != RUNNING {
+    let slot = (number % 64) as usize;
+    if number >= 64 || vms.state[slot] != RUNNING {
         put_text(hw, b"there is no running virtual machine with that number\r\n");
     } else if rv_vm::stop(hw, number) {
         mark(vms, slot, STOPPED);
         put_text(hw, b"stopped\r\n");
     } else {
         put_text(hw, b"a processor of that machine does not stop\r\n");
+    }
+}
+
+/// Stops every machine, and clears its memory, which the system that boots is to have. False if one
+/// does not stop.
+fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
+    requires { specs.Good vms.old × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] == RUNNING {
+            if !rv_vm::stop(hw, i as u64) {
+                return false;
+            }
+            mark(vms, i, STOPPED);
+        }
+        if vms.state[i] != ABSENT {
+            wipe(hw, layout, i as u64);
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Lists the ways in from outside, after the address that they are at.
+fn list_ways(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    let ip = outside_address(hw);
+    if ip == 0 {
+        put_text(hw, b"there is no address outside yet\r\n");
+    } else {
+        add_text(&mut line, b"the address outside is ");
+        add_number(&mut line, ip / 0x100_0000);
+        add_text(&mut line, b".");
+        add_number(&mut line, ip / 0x1_0000 % 0x100);
+        add_text(&mut line, b".");
+        add_number(&mut line, ip / 0x100 % 0x100);
+        add_text(&mut line, b".");
+        add_number(&mut line, ip % 0x100);
+        end_line(hw, &mut line);
+    }
+    let mut i: u64 = 0;
+    while i < MOST_WAYS {
+        let found = way(hw, i);
+        if found != 0 {
+            add_text(&mut line, b"port ");
+            add_number(&mut line, found % 0x1_0000);
+            add_text(&mut line, b" leads to vm ");
+            add_number(&mut line, found / 0x1_0000_0000);
+            add_text(&mut line, b" port ");
+            add_number(&mut line, found / 0x1_0000 % 0x1_0000);
+            end_line(hw, &mut line);
+        }
+        i += 1;
     }
 }
 
@@ -524,8 +589,8 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
 }
 
 /// Does the command that was typed.
-fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
-    requires { specs.Fine shell.old }
+fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
+    requires { specs.Fine shell.old × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
 {
     let len = shell.typed.len;
@@ -535,9 +600,13 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
     let end1 = word_end(&shell.typed.bytes, len, start1);
     let start2 = word_start(&shell.typed.bytes, len, end1);
     let end2 = word_end(&shell.typed.bytes, len, start2);
-    let more = word_start(&shell.typed.bytes, len, end2) != len;
+    let start3 = word_start(&shell.typed.bytes, len, end2);
+    let end3 = word_end(&shell.typed.bytes, len, start3);
+    let more = start3 != len;
+    let three = more && word_start(&shell.typed.bytes, len, end3) == len;
     let first = read_number(&shell.typed.bytes, start1, end1);
     let second = read_number(&shell.typed.bytes, start2, end2);
+    let third = read_number(&shell.typed.bytes, start3, end3);
     let alone = start1 == len;
     let one = !alone && start2 == len;
     let two = start2 != len && !more;
@@ -551,13 +620,15 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
         put_text(hw, b"start NUMBER          starts one, which runs from then on by itself\r\n");
         put_text(hw, b"console NUMBER        shows its console; Ctrl-] or F12 comes back here\r\n");
         put_text(hw, b"stop NUMBER           stops one at once, as if its power went\r\n");
-        put_text(hw, b"boot                  leaves the shell and boots the disk, as one guest\r\n");
+        put_text(hw, b"forward PORT NUMBER VMPORT   leads connections from outside to a machine\r\n");
+        put_text(hw, b"forward PORT          ends that; forward alone lists them\r\n");
+        put_text(hw, b"boot                  stops them all, and boots the disk, as one guest\r\n");
         put_text(hw, b"reboot                resets the machine\r\n");
     } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
         list(hw, &shell.vms);
     } else if two && is_word(&shell.typed.bytes, start, end, b"create") {
-        if first < 256 || first > 3072 {
-            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB\r\n");
+        if first < 256 || first > 3072 && first % 1024 != 0 || first > 524288 {
+            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");
             return NEXT_KEY;
         }
         // Its memory is mapped by pages of 2 MiB.
@@ -572,7 +643,9 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
             end_line(hw, &mut line);
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"delete") {
-        if first < 8 && remove(&mut shell.vms, first as usize) {
+        if first < 64 && remove(&mut shell.vms, first as usize) {
+            wipe(hw, layout, first);
+            close(hw, first);
             put_text(hw, b"deleted\r\n");
         } else {
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
@@ -582,15 +655,29 @@ fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
     } else if one && is_word(&shell.typed.bytes, start, end, b"stop") {
         stop_vm(hw, &mut shell.vms, first);
     } else if one && is_word(&shell.typed.bytes, start, end, b"console") {
-        if first < 8 && shell.vms.state[first as usize] != ABSENT {
+        if first < 64 && shell.vms.state[first as usize] != ABSENT {
             shell.attached = first;
             attach(hw, &mut shell.term, first);
             return AT_ONCE;
         }
         put_text(hw, b"there is no virtual machine with that number\r\n");
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"forward") {
+        list_ways(hw);
+    } else if (one || three) && is_word(&shell.typed.bytes, start, end, b"forward") {
+        if three && (second >= 64 || shell.vms.state[(second % 64) as usize] == ABSENT) {
+            put_text(hw, b"there is no virtual machine with that number\r\n");
+        } else if three && third == 0 || !forward(hw, first, second, if three { third } else { 0 }) {
+            put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
+        } else {
+            list_ways(hw);
+        }
     } else if alone && is_word(&shell.typed.bytes, start, end, b"boot") {
-        if any_taken(hw) {
-            put_text(hw, b"virtual machines have had processors of the firmware's: reboot first\r\n");
+        if !stop_all(hw, layout, &mut shell.vms) {
+            put_text(hw, b"a virtual machine does not stop: reboot instead\r\n");
+            return NEXT_KEY;
+        }
+        if !give_back(hw) {
+            put_text(hw, b"a processor did not go back to the firmware: reboot instead\r\n");
             return NEXT_KEY;
         }
         put_text(hw, b"leaving the shell\r\n");
@@ -668,8 +755,8 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 /// the state of the shift keys from bit 32 on), or 0 for none, and says what to do next. The
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
 /// Nothing of this processor's state changes, and the machines' memory stays apart.
-pub fn take_key(hw: &mut Hw, shell: &mut Shell, key: u64) -> u64
-    requires { specs.Fine shell.old }
+pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
+    requires { specs.Fine shell.old × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
 {
     if !shell.begun {
@@ -701,7 +788,7 @@ pub fn take_key(hw: &mut Hw, shell: &mut Shell, key: u64) -> u64
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
         }
-        let answer = obey(hw, shell);
+        let answer = obey(hw, layout, shell);
         shell.typed.len = 0;
         if answer == NEXT_KEY {
             prompt(hw, shell);

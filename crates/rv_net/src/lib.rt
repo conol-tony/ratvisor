@@ -1,0 +1,943 @@
+//! The network of the virtual machines: each has a network of its own, 10.213.N.0/24 for machine
+//! N, in which it is 10.213.N.2 and ratvisor is 10.213.N.1. ratvisor answers its DHCP, and shares
+//! one address outside among them all (NAT), which it gets by DHCP itself. The firmware's side only
+//! sends and receives the frames.
+//!
+//! The frames are in the buffer that ratvisor shares with the firmware's side, and what is read
+//! from there may be anything. No function here reaches a machine's memory but by `net_take` and
+//! `net_give`.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{
+    Hw, Layout, hw_buffer_get, hw_buffer_put, hw_net_mac, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put,
+};
+use rv_vm::{FRAME, card_mac, net_give, net_take};
+
+/// Where the frames are in the buffer: one that came from outside, and one from a machine or of
+/// ratvisor's own. The headers of the machines' driver come first, so a frame is `FRAME` further.
+const FROM_OUTSIDE: u64 = 131072;
+const FROM_INSIDE: u64 = 133120;
+const LIMIT: u64 = 135168;
+
+// The shared words of the network: the address outside, its mask, the router and the name server;
+// how far DHCP is, when it goes on, its transaction, its tries, the server and until when the
+// address is ours; what to ask for by ARP; and whose turn it is to send.
+const ADDRESS: u64 = 4096;
+const MASK: u64 = 4097;
+const ROUTER: u64 = 4098;
+const NAMES: u64 = 4099;
+const STATE: u64 = 4100;
+const NEXT: u64 = 4101;
+const TRANSACTION: u64 = 4102;
+const TRIES: u64 = 4103;
+const SERVER: u64 = 4104;
+const UNTIL: u64 = 4105;
+const OFFERED: u64 = 4106;
+const ASK: u64 = 4107;
+const TURN: u64 = 4108;
+
+/// 16 neighbours: an address, and its card's.
+const NEIGHBOURS: u64 = 4112;
+const NEIGHBOUR_NEXT: u64 = 4109;
+
+/// 64 ways in, which the shell's `forward` makes: the port outside in the lowest 16 bits, the
+/// machine's in the next, and the machine from bit 32 on; or 0.
+const WAYS: u64 = 4160;
+pub const MOST_WAYS: u64 = 64;
+
+/// 4096 connections of four words: what it is, the address outside, and when it was last used.
+/// Connection N has port `PORTS` + N outside.
+const CONNECTIONS: u64 = 8192;
+const COUNT: u64 = 4096;
+const PORTS: u64 = 40000;
+
+const BROADCAST: u64 = 0xffff_ffff_ffff;
+const TCP: u64 = 6;
+const UDP: u64 = 17;
+const ICMP: u64 = 1;
+
+/// A frame for outside: `len` bytes at `at` in the buffer. `len` is 0 for none, and `busy` says if
+/// there was anything to do.
+#[derive(Drop)]
+pub struct Frame {
+    pub at: u64,
+    pub len: u64,
+    pub busy: bool,
+}
+
+fn nothing(busy: bool) -> Frame
+{
+    Frame { at: 0, len: 0, busy }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The fields of a frame, whose first byte is the highest.
+// ------------------------------------------------------------------------------------------------
+
+fn get8(hw: &Hw, at: u64) -> u64
+    ensures { result < 256 }
+{
+    if at < LIMIT { hw_buffer_get(hw, at) } else { 0 }
+}
+
+fn get16(hw: &Hw, at: u64) -> u64
+    requires { at < 2 ^ 34 }
+    ensures { result < 65536 }
+{
+    get8(hw, at) * 256 + get8(hw, at + 1)
+}
+
+fn get32(hw: &Hw, at: u64) -> u64
+    requires { at < 2 ^ 33 }
+    ensures { result < 2 ^ 32 }
+{
+    get16(hw, at) * 65536 + get16(hw, at + 2)
+}
+
+/// The address of a card.
+fn get48(hw: &Hw, at: u64) -> u64
+    requires { at < 2 ^ 32 }
+    ensures { result < 2 ^ 48 }
+{
+    get16(hw, at) * 0x1_0000_0000 + get32(hw, at + 2)
+}
+
+fn put8(hw: &mut Hw, at: u64, value: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if at < LIMIT {
+        hw_buffer_put(hw, at, value % 256);
+    }
+}
+
+fn put16(hw: &mut Hw, at: u64, value: u64)
+    requires { at < 2 ^ 34 }
+    ensures { hw.new ≡ hw.old }
+{
+    put8(hw, at, value / 256);
+    put8(hw, at + 1, value);
+}
+
+fn put32(hw: &mut Hw, at: u64, value: u64)
+    requires { at < 2 ^ 33 }
+    ensures { hw.new ≡ hw.old }
+{
+    put16(hw, at, value / 65536);
+    put16(hw, at + 2, value);
+}
+
+fn put48(hw: &mut Hw, at: u64, value: u64)
+    requires { at < 2 ^ 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    put16(hw, at, value / 0x1_0000_0000);
+    put32(hw, at + 2, value);
+}
+
+fn zeros(hw: &mut Hw, at: u64, len: u64)
+    requires { at < 2 ^ 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: u64 = 0;
+    while i < len && i < 2048 {
+        put8(hw, at + i, 0);
+        i += 1;
+    }
+}
+
+/// An address of a card, which ratvisor's words have with the first byte lowest, turned around.
+fn turned(mac: u64) -> u64
+    ensures { result < 2 ^ 48 }
+{
+    let mut left = mac;
+    let mut value: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 6 {
+        value = (value * 256 + left % 256) % 0x1_0000_0000_0000;
+        left = left / 256;
+        i += 1;
+    }
+    value
+}
+
+/// The one's complement sum of a number of up to 32 bits and a sum so far.
+fn fold(sum: u64) -> u64
+    ensures { result < 65536 }
+{
+    let once = sum % 0x1_0000_0000 % 65536 + sum % 0x1_0000_0000 / 65536;
+    let twice = once % 65536 + once / 65536;
+    if twice >= 65536 { twice - 65535 } else { twice }
+}
+
+/// The checksum of `len` bytes.
+fn checksum(hw: &Hw, at: u64, len: u64) -> u64
+    requires { at < 2 ^ 32 }
+    ensures { result < 65536 }
+{
+    let mut sum: u64 = 0;
+    let mut i: u64 = 0;
+    while i < len && i < 2048 {
+        let word = if i + 1 < len { get16(hw, at + i) } else { get8(hw, at + i) * 256 };
+        sum = fold(sum + word);
+        i += 2;
+    }
+    65535 - sum
+}
+
+/// Corrects the checksum at `at` for a field of up to 32 bits that changed (RFC 1624).
+fn correct(hw: &mut Hw, at: u64, old: u64, new: u64)
+    requires { at < 2 ^ 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    let sum = 65535 - get16(hw, at);
+    let gone = 65535 - fold(old);
+    put16(hw, at, 65535 - fold(sum + gone + fold(new)));
+}
+
+/// Writes the header of a frame, and the IP header after it, of a UDP datagram of `len` bytes that
+/// has no checksum.
+fn head(hw: &mut Hw, e: u64, to: u64, from: u64, source: u64, target: u64, ports: u64, len: u64)
+    requires { (e < 2 ^ 30) × (len < 2048) }
+    ensures { hw.new ≡ hw.old }
+{
+    put48(hw, e, to);
+    put48(hw, e + 6, from);
+    put16(hw, e + 12, 0x800);
+    put16(hw, e + 14, 0x4500);
+    put16(hw, e + 16, 28 + len);
+    put32(hw, e + 18, 0);
+    put16(hw, e + 22, 0x4000 + UDP);
+    put16(hw, e + 24, 0);
+    put32(hw, e + 26, source);
+    put32(hw, e + 30, target);
+    let sum = checksum(hw, e + 14, 20);
+    put16(hw, e + 24, sum);
+    put32(hw, e + 34, ports);
+    put16(hw, e + 38, 8 + len);
+    put16(hw, e + 40, 0);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Words, the time, and the addresses.
+// ------------------------------------------------------------------------------------------------
+
+/// Seconds since the processor started.
+fn seconds(hw: &Hw) -> u64
+    ensures { result < 2 ^ 60 }
+{
+    let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
+    if khz == 0 { 0 } else { hw_tsc(hw) / (khz * 1000) % 0x1000_0000_0000 }
+}
+
+/// ratvisor's address in a machine's network; the machine's is the next.
+fn inside(vm: u64) -> u64
+    ensures { result < 2 ^ 31 }
+{
+    0x0ad5_0001 + vm % 64 * 256
+}
+
+/// The address outside, or 0 while there is none.
+fn address(hw: &Hw) -> u64
+    ensures { result < 2 ^ 32 }
+{
+    hw_word_get(hw, ADDRESS) % 0x1_0000_0000
+}
+
+/// If an address is in the network outside.
+fn near(hw: &Hw, ip: u64) -> bool
+{
+    let mask = hw_word_get(hw, MASK);
+    ip & mask == address(hw) & mask
+}
+
+/// The neighbour with an address: its place, or 16.
+fn neighbour(hw: &Hw, ip: u64) -> u64
+    ensures { result ≤ 16 }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        if hw_word_get(hw, NEIGHBOURS + i * 2) == ip {
+            return i;
+        }
+        i += 1;
+    }
+    16
+}
+
+/// Notes the card of a neighbour: of a new one only if it spoke to ratvisor.
+fn learn(hw: &mut Hw, ip: u64, mac: u64, to_us: bool)
+    ensures { hw.new ≡ hw.old }
+{
+    if ip == 0 || !near(hw, ip) {
+        return;
+    }
+    let mut i = neighbour(hw, ip);
+    if i >= 16 {
+        if !to_us {
+            return;
+        }
+        i = hw_word_get(hw, NEIGHBOUR_NEXT) % 16;
+        hw_word_put(hw, NEIGHBOUR_NEXT, i + 1);
+        hw_word_put(hw, NEIGHBOURS + i * 2, ip);
+    }
+    hw_word_put(hw, NEIGHBOURS + i * 2 + 1, mac);
+}
+
+/// Asks who has an address.
+fn ask(hw: &mut Hw, ip: u64) -> Frame
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let mac = turned(hw_net_mac(hw));
+    let own = address(hw);
+    zeros(hw, e, 60);
+    put48(hw, e, BROADCAST);
+    put48(hw, e + 6, mac);
+    put16(hw, e + 12, 0x806);
+    put32(hw, e + 14, 0x1_0800);
+    put32(hw, e + 18, 0x604_0001);
+    put48(hw, e + 22, mac);
+    put32(hw, e + 28, own);
+    put32(hw, e + 38, ip);
+    Frame { at: e, len: 60, busy: true }
+}
+
+/// Turns the ARP request at `e` into the answer that `ip` has the card `mac`.
+fn answer(hw: &mut Hw, e: u64, ip: u64, mac: u64)
+    requires { e < 2 ^ 31 }
+    ensures { hw.new ≡ hw.old }
+{
+    let who = get48(hw, e + 22);
+    let whose = get32(hw, e + 28);
+    put48(hw, e, who);
+    put48(hw, e + 6, mac);
+    put16(hw, e + 20, 2);
+    put48(hw, e + 22, mac);
+    put32(hw, e + 28, ip);
+    put48(hw, e + 32, who);
+    put32(hw, e + 38, whose);
+}
+
+// ------------------------------------------------------------------------------------------------
+// DHCP.
+// ------------------------------------------------------------------------------------------------
+
+/// Where the value of an option is in the message at `b`, or 0.
+fn option(hw: &Hw, b: u64, end: u64, code: u64) -> u64
+    requires { b < 2 ^ 31 }
+    ensures { result < 2 ^ 32 }
+{
+    let mut at = b + 240;
+    let mut i: u64 = 0;
+    while i < 64 && at < end && at < LIMIT {
+        let this = get8(hw, at);
+        if this == code {
+            return at + 2;
+        }
+        if this == 255 {
+            return 0;
+        }
+        at = if this == 0 { at + 1 } else { at + 2 + get8(hw, at + 1) };
+        i += 1;
+    }
+    0
+}
+
+/// Asks outside for an address, or for the one that was offered, or to keep the one there is.
+fn dhcp_send(hw: &mut Hw) -> Frame
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let b = e + 42;
+    let mac = turned(hw_net_mac(hw));
+    let state = hw_word_get(hw, STATE);
+    let own = if state == 3 { address(hw) } else { 0 };
+    zeros(hw, b, 300);
+    put32(hw, b, 0x101_0600);
+    let transaction = hw_word_get(hw, TRANSACTION);
+    put32(hw, b + 4, transaction);
+    put16(hw, b + 10, 0x8000);
+    put32(hw, b + 12, own);
+    put48(hw, b + 28, mac);
+    put32(hw, b + 236, 0x6382_5363);
+    put16(hw, b + 240, 0x3501);
+    put8(hw, b + 242, if state >= 2 { 3 } else { 1 });
+    // It wants the mask, the router, the name server and the time.
+    put32(hw, b + 243, 0x3704_0103);
+    put16(hw, b + 247, 0x633);
+    if state == 2 {
+        let offered = hw_word_get(hw, OFFERED);
+        let server = hw_word_get(hw, SERVER);
+        put16(hw, b + 249, 0x3204);
+        put32(hw, b + 251, offered);
+        put16(hw, b + 255, 0x3604);
+        put32(hw, b + 257, server);
+        put8(hw, b + 261, 255);
+    } else {
+        put8(hw, b + 249, 255);
+    }
+    head(hw, e, BROADCAST, mac, own, 0xffff_ffff, 0x44_0043, 300);
+    Frame { at: e, len: 342, busy: true }
+}
+
+/// Goes on with DHCP when it is time to. The result is what to send, if anything.
+fn dhcp_step(hw: &mut Hw) -> Frame
+    ensures { hw.new ≡ hw.old }
+{
+    let time = seconds(hw);
+    if time < hw_word_get(hw, NEXT) {
+        return nothing(false);
+    }
+    let state = hw_word_get(hw, STATE);
+    let tries = hw_word_get(hw, TRIES) % 1000;
+    if state == 3 && time < hw_word_get(hw, UNTIL) {
+        // Half of the time is over: once a minute from now on.
+        hw_word_put(hw, NEXT, time + 60);
+        return dhcp_send(hw);
+    }
+    if state != 2 || tries >= 4 {
+        // From the start: there is no address until then.
+        hw_word_put(hw, ADDRESS, 0);
+        hw_word_put(hw, STATE, 1);
+        hw_word_put(hw, TRIES, 0);
+        let transaction = hw_tsc(hw) % 0x1_0000_0000;
+        hw_word_put(hw, TRANSACTION, transaction);
+    } else {
+        hw_word_put(hw, TRIES, tries + 1);
+    }
+    hw_word_put(hw, NEXT, time + 3);
+    dhcp_send(hw)
+}
+
+/// An answer to that from outside, whose message is at `b`.
+fn dhcp_answer(hw: &mut Hw, b: u64, end: u64)
+    requires { b < 2 ^ 31 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mac = turned(hw_net_mac(hw));
+    if get8(hw, b) != 2 || get32(hw, b + 4) != hw_word_get(hw, TRANSACTION) || get48(hw, b + 28) != mac {
+        return;
+    }
+    let state = hw_word_get(hw, STATE);
+    let kind_at = option(hw, b, end, 53);
+    let kind = if kind_at == 0 { 0 } else { get8(hw, kind_at) };
+    let yours = get32(hw, b + 16);
+    let time = seconds(hw);
+    if kind == 2 && state == 1 {
+        let server_at = option(hw, b, end, 54);
+        let server = if server_at == 0 { 0 } else { get32(hw, server_at) };
+        hw_word_put(hw, SERVER, server);
+        hw_word_put(hw, OFFERED, yours);
+        hw_word_put(hw, STATE, 2);
+        hw_word_put(hw, NEXT, 0);
+    } else if kind == 5 && (state == 2 || state == 3) && yours != 0 {
+        let mask_at = option(hw, b, end, 1);
+        let mask = if mask_at == 0 { 0xffff_ff00 } else { get32(hw, mask_at) };
+        let router_at = option(hw, b, end, 3);
+        let router = if router_at == 0 { 0 } else { get32(hw, router_at) };
+        let names_at = option(hw, b, end, 6);
+        let names = if names_at == 0 { router } else { get32(hw, names_at) };
+        let lease_at = option(hw, b, end, 51);
+        let given = if lease_at == 0 { 3600 } else { get32(hw, lease_at) };
+        let lease = if given < 120 { 120 } else { given };
+        hw_word_put(hw, MASK, mask);
+        hw_word_put(hw, ROUTER, router);
+        hw_word_put(hw, NAMES, names);
+        hw_word_put(hw, UNTIL, time + lease);
+        hw_word_put(hw, NEXT, time + lease / 2);
+        hw_word_put(hw, STATE, 3);
+        hw_word_put(hw, ASK, 2);
+        hw_word_put(hw, ADDRESS, yours);
+    } else if kind == 6 {
+        hw_word_put(hw, STATE, 0);
+        hw_word_put(hw, NEXT, time + 1);
+    }
+}
+
+/// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
+fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (e < 2 ^ 30) }
+    ensures { hw.new ≡ hw.old }
+{
+    let b = e + 42;
+    let kind_at = option(hw, b, end, 53);
+    let kind = if kind_at == 0 { 0 } else { get8(hw, kind_at) };
+    if get8(hw, b) != 1 || kind != 1 && kind != 3 {
+        return;
+    }
+    let own = inside(vm);
+    let mac = turned(card_mac(vm));
+    put8(hw, b, 2);
+    put32(hw, b + 16, own + 1);
+    put32(hw, b + 20, own);
+    // The rest of the message, with a mask of 24 bits, the router, the name server, and a day.
+    zeros(hw, b + 44, 256);
+    put32(hw, b + 236, 0x6382_5363);
+    put16(hw, b + 240, 0x3501);
+    put8(hw, b + 242, if kind == 1 { 2 } else { 5 });
+    put16(hw, b + 243, 0x3604);
+    put32(hw, b + 245, own);
+    put16(hw, b + 249, 0x3304);
+    put32(hw, b + 251, 86400);
+    put16(hw, b + 255, 0x104);
+    put32(hw, b + 257, 0xffff_ff00);
+    put16(hw, b + 261, 0x304);
+    put32(hw, b + 263, own);
+    put16(hw, b + 267, 0x604);
+    put32(hw, b + 269, own);
+    // The most bytes in a packet: 1480, since QEMU's firmware loses frames of the full size.
+    put16(hw, b + 273, 0x1a02);
+    put16(hw, b + 275, 1480);
+    put8(hw, b + 277, 255);
+    head(hw, e, mac, OWN_CARD, own, 0xffff_ffff, 0x43_0044, 300);
+    net_give(hw, layout, vm, FROM_INSIDE, 342);
+}
+
+/// The card that ratvisor has in the machines' networks.
+const OWN_CARD: u64 = 0x0272_6174_7601;
+
+// ------------------------------------------------------------------------------------------------
+// Connections.
+// ------------------------------------------------------------------------------------------------
+
+/// What a connection is, in one word: used, the protocol, the machine, its port, the port outside,
+/// and if it asks ratvisor for names.
+fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
+    requires { (protocol < 256) × (port < 65536) × (there < 65536) }
+    ensures { result < 2 ^ 49 }
+{
+    let base = 1 + protocol * 2 + vm % 64 * 0x400 + port * 0x1_0000 + there * 0x1_0000_0000;
+    if names { base + 0x1_0000_0000_0000 } else { base }
+}
+
+/// The connection for what a machine sends: the one there is, or a new one, in the place of the
+/// one of 16 that was used the longest ago.
+fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
+    ensures { hw.new ≡ hw.old }
+    ensures place { result < 4096 }
+{
+    let time = seconds(hw) + 1;
+    let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip + ip / 0x1000 * 3) % COUNT;
+    let mut oldest = start;
+    let mut when: u64 = 0xffff_ffff_ffff_ffff;
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let used = hw_word_get(hw, CONNECTIONS + n * 4 + 2);
+        if hw_word_get(hw, CONNECTIONS + n * 4) == what && hw_word_get(hw, CONNECTIONS + n * 4 + 1) == ip {
+            hw_word_put(hw, CONNECTIONS + n * 4 + 2, time);
+            return n;
+        }
+        if used < when {
+            when = used;
+            oldest = n;
+        }
+        i += 1;
+    }
+    hw_word_put(hw, CONNECTIONS + oldest * 4, what);
+    hw_word_put(hw, CONNECTIONS + oldest * 4 + 1, ip);
+    hw_word_put(hw, CONNECTIONS + oldest * 4 + 2, time);
+    oldest
+}
+
+/// The way in number `i`, or 0.
+pub fn way(hw: &Hw, i: u64) -> u64
+{
+    hw_word_get(hw, WAYS + i % 64)
+}
+
+/// The way in at `port` outside, or 0.
+fn way_in(hw: &Hw, port: u64) -> u64
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        let found = way(hw, i);
+        if found != 0 && found % 0x1_0000 == port {
+            return found;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// The port outside of a machine's port to which there is a way in, or 0.
+fn way_out(hw: &Hw, vm: u64, port: u64) -> u64
+    requires { port < 65536 }
+    ensures { result < 65536 }
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        let found = way(hw, i);
+        if found != 0 && found / 0x1_0000 == port + vm % 64 * 0x1_0000 {
+            return found % 0x1_0000;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Makes a way in from `port` outside to a machine's port `inner`, for TCP and UDP, in place of the
+/// one that `port` had; or with `inner` 0, takes that away. The result is false if there can be
+/// none: the ports from 40000 on are the connections' that the machines open, 67 and 68 are
+/// DHCP's, and there are 64 ways.
+pub fn forward(hw: &mut Hw, port: u64, vm: u64, inner: u64) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    if port == 0 || port >= PORTS || port == 67 || port == 68 || inner >= 0x1_0000 {
+        return false;
+    }
+    let mut free: u64 = 64;
+    let mut i: u64 = 0;
+    while i < 64 {
+        let found = way(hw, i);
+        if found != 0 && found % 0x1_0000 == port {
+            hw_word_put(hw, WAYS + i, 0);
+            free = i;
+        } else if found == 0 && free == 64 {
+            free = i;
+        }
+        i += 1;
+    }
+    if inner == 0 {
+        return true;
+    }
+    if free >= 64 {
+        return false;
+    }
+    hw_word_put(hw, WAYS + free, port + inner * 0x1_0000 + vm % 64 * 0x1_0000_0000);
+    true
+}
+
+/// Takes away the ways in to a machine.
+pub fn close(hw: &mut Hw, vm: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        if way(hw, i) / 0x1_0000_0000 == vm % 64 {
+            hw_word_put(hw, WAYS + i, 0);
+        }
+        i += 1;
+    }
+}
+
+/// Writes the checksum of the IP header at `ip`, of `len` bytes.
+fn seal(hw: &mut Hw, ip: u64, len: u64)
+    requires { ip < 2 ^ 30 }
+    ensures { hw.new ≡ hw.old }
+{
+    put16(hw, ip + 10, 0);
+    let sum = checksum(hw, ip, len);
+    put16(hw, ip + 10, sum);
+}
+
+/// Changes an address and a port of the packet at `ip`, whose TCP, UDP or ICMP is at `l4`: those of
+/// the sender, or the receiver's.
+fn change(hw: &mut Hw, ip: u64, l4: u64, protocol: u64, sender: bool, to: u64, port: u64)
+    requires { (ip < 2 ^ 30) × (l4 < 2 ^ 30) × (to < 2 ^ 32) × (port < 65536) }
+    ensures { hw.new ≡ hw.old }
+{
+    let to_at = if sender { ip + 12 } else { ip + 16 };
+    let port_at = if protocol == ICMP { l4 + 4 } else if sender { l4 } else { l4 + 2 };
+    let old = get32(hw, to_at);
+    let old_port = get16(hw, port_at);
+    put32(hw, to_at, to);
+    put16(hw, port_at, port);
+    if protocol == ICMP {
+        correct(hw, l4 + 2, old_port, port);
+    } else if protocol == TCP {
+        correct(hw, l4 + 16, old, to);
+        correct(hw, l4 + 16, old_port, port);
+    } else if get16(hw, l4 + 6) != 0 {
+        // UDP may have none, which is 0; and one that comes to 0 is written as 0xffff.
+        correct(hw, l4 + 6, old, to);
+        correct(hw, l4 + 6, old_port, port);
+        if get16(hw, l4 + 6) == 0 {
+            put16(hw, l4 + 6, 0xffff);
+        }
+    }
+}
+
+/// The length of the IP header at `ip` if a frame of `len` bytes has all of the packet, which is no
+/// fragment, and otherwise 0.
+fn whole(hw: &Hw, ip: u64, len: u64) -> u64
+    requires { ip < 2 ^ 30 }
+    ensures { result ≤ 60 }
+{
+    let first = get8(hw, ip);
+    let header = first % 16 * 4;
+    let total = get16(hw, ip + 2);
+    if first / 16 != 4 || header < 20 || total < header + 8 || total + 14 > len || get16(hw, ip + 6) % 0x4000 != 0 {
+        return 0;
+    }
+    header
+}
+
+/// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
+fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let own = inside(vm);
+    let mac = turned(card_mac(vm));
+    let kind = get16(hw, e + 12);
+    if kind == 0x806 {
+        if get16(hw, e + 20) == 1 && get32(hw, e + 38) == own {
+            answer(hw, e, own, OWN_CARD);
+            net_give(hw, layout, vm, FROM_INSIDE, 42);
+        }
+        return nothing(true);
+    }
+    let ip = e + 14;
+    let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
+    if header == 0 {
+        return nothing(true);
+    }
+    let l4 = ip + header;
+    let total = get16(hw, ip + 2);
+    let protocol = get8(hw, ip + 9);
+    let mut to = get32(hw, ip + 16);
+    if protocol == UDP && get16(hw, l4 + 2) == 67 {
+        if header == 20 {
+            dhcp_serve(hw, layout, vm, e, e + len);
+        }
+        return nothing(true);
+    }
+    // Only from its own address.
+    if get32(hw, ip + 12) != own + 1 {
+        return nothing(true);
+    }
+    if to == own && protocol == ICMP && get8(hw, l4) == 8 {
+        // A ping of ratvisor.
+        put8(hw, l4, 0);
+        correct(hw, l4 + 2, 0x800, 0);
+        put32(hw, ip + 12, own);
+        put32(hw, ip + 16, own + 1);
+        put48(hw, e, mac);
+        put48(hw, e + 6, OWN_CARD);
+        net_give(hw, layout, vm, FROM_INSIDE, len);
+        return nothing(true);
+    }
+    if address(hw) == 0 || protocol != TCP && protocol != UDP && (protocol != ICMP || get8(hw, l4) != 8) {
+        return nothing(true);
+    }
+    let port = if protocol == ICMP { get16(hw, l4 + 4) } else { get16(hw, l4) };
+    let there = if protocol == ICMP { 0 } else { get16(hw, l4 + 2) };
+    let names = to == own && there == 53;
+    if names {
+        to = hw_word_get(hw, NAMES) % 0x1_0000_0000;
+        change(hw, ip, l4, protocol, false, to, there);
+    }
+    // Not to the machines' networks, nor to 0, 127, or 224 and up.
+    let top = to / 0x100_0000;
+    if to / 0x1_0000 == 0x0ad5 || top == 0 || top == 127 || top >= 224 {
+        return nothing(true);
+    }
+    let ttl = get8(hw, ip + 8);
+    if ttl < 2 {
+        return nothing(true);
+    }
+    let hop = if near(hw, to) { to } else { hw_word_get(hw, ROUTER) };
+    let i = neighbour(hw, hop);
+    if i >= 16 {
+        // It comes again, as every packet that is lost, and then the answer is there.
+        return ask(hw, hop);
+    }
+    let hop_mac = hw_word_get(hw, NEIGHBOURS + i * 2 + 1);
+    // From a port to which there is a way in, it leaves from the way's own port.
+    let way_port = if protocol == ICMP || names { 0 } else { way_out(hw, vm, port) };
+    let port_there = if way_port != 0 {
+        way_port
+    } else {
+        PORTS + connection(hw, what_of(protocol, vm, port, there, names), to)
+    };
+    let outside = address(hw);
+    change(hw, ip, l4, protocol, true, outside, port_there);
+    put8(hw, ip + 8, ttl - 1);
+    seal(hw, ip, header);
+    let own_mac = turned(hw_net_mac(hw));
+    put48(hw, e, hop_mac);
+    put48(hw, e + 6, own_mac);
+    if total + 14 < 60 {
+        zeros(hw, ip + total, 46 - total);
+        return Frame { at: e, len: 60, busy: true };
+    }
+    Frame { at: e, len: total + 14, busy: true }
+}
+
+/// Handles a frame of `len` bytes from outside, and gives what goes back for it.
+fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_OUTSIDE + FRAME;
+    let kind = get16(hw, e + 12);
+    let outside = address(hw);
+    if kind == 0x806 {
+        if outside == 0 || len < 42 {
+            return nothing(true);
+        }
+        let to_us = get32(hw, e + 38) == outside;
+        let who = get32(hw, e + 28);
+        let mac = get48(hw, e + 22);
+        learn(hw, who, mac, to_us);
+        if to_us && get16(hw, e + 20) == 1 {
+            let own_mac = turned(hw_net_mac(hw));
+            answer(hw, e, outside, own_mac);
+            zeros(hw, e + 42, 18);
+            return Frame { at: e, len: 60, busy: true };
+        }
+        return nothing(true);
+    }
+    let ip = e + 14;
+    let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
+    if header == 0 {
+        return nothing(true);
+    }
+    let l4 = ip + header;
+    let total = get16(hw, ip + 2);
+    let protocol = get8(hw, ip + 9);
+    let from = get32(hw, ip + 12);
+    if protocol == UDP && get16(hw, l4) == 67 && get16(hw, l4 + 2) == 68 {
+        dhcp_answer(hw, l4 + 8, e + len);
+        return nothing(true);
+    }
+    if outside == 0 || get32(hw, ip + 16) != outside {
+        return nothing(true);
+    }
+    if protocol == TCP || protocol == UDP {
+        let found = way_in(hw, get16(hw, l4 + 2));
+        if found != 0 {
+            // A way in: the machine sees who it is from, but nobody outside is in the machines'
+            // networks.
+            if from / 0x1_0000 != 0x0ad5 {
+                let vm = found / 0x1_0000_0000 % 64;
+                let own = inside(vm);
+                change(hw, ip, l4, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
+                seal(hw, ip, header);
+                let mac = turned(card_mac(vm));
+                put48(hw, e, mac);
+                put48(hw, e + 6, OWN_CARD);
+                net_give(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+            }
+            return nothing(true);
+        }
+    }
+    // An ICMP error has the packet that it is about, which a machine sent, after 8 bytes.
+    let icmp = if protocol == ICMP { get8(hw, l4) } else { 0 };
+    let error = icmp == 3 || icmp == 11;
+    if protocol == ICMP && icmp != 0 && !error || protocol != ICMP && protocol != TCP && protocol != UDP {
+        return nothing(true);
+    }
+    let its = l4 + 8;
+    let its_l4 = its + get8(hw, its) % 16 * 4;
+    let about = if error { get8(hw, its + 9) } else { protocol };
+    let there = if error { get32(hw, its + 16) } else { from };
+    let port = if about == ICMP {
+        if error { get16(hw, its_l4 + 4) } else { get16(hw, l4 + 4) }
+    } else if error {
+        get16(hw, its_l4)
+    } else {
+        get16(hw, l4 + 2)
+    };
+    let there_port = if about == ICMP {
+        0
+    } else if error {
+        get16(hw, its_l4 + 2)
+    } else {
+        get16(hw, l4)
+    };
+    if port < PORTS || port >= PORTS + COUNT {
+        return nothing(true);
+    }
+    let n = port - PORTS;
+    // Only what answers a machine, and comes from where the machine sent to.
+    let what = hw_word_get(hw, CONNECTIONS + n * 4) % 0x2_0000_0000_0000;
+    let vm = what / 0x400 % 64;
+    let inner = what / 0x1_0000 % 0x1_0000;
+    let names = what / 0x1_0000_0000_0000 == 1;
+    if what != what_of(about, vm, inner, there_port, names) || hw_word_get(hw, CONNECTIONS + n * 4 + 1) != there {
+        return nothing(true);
+    }
+    let own = inside(vm);
+    if error {
+        let its_header = its_l4 - its;
+        put32(hw, its + 12, own + 1);
+        if names {
+            put32(hw, its + 16, own);
+        }
+        put16(hw, if about == ICMP { its_l4 + 4 } else { its_l4 }, inner);
+        seal(hw, its, its_header);
+        put16(hw, l4 + 2, 0);
+        let sum = checksum(hw, l4, if total >= header { total - header } else { 0 });
+        put16(hw, l4 + 2, sum);
+        put32(hw, ip + 16, own + 1);
+    } else {
+        let time = seconds(hw) + 1;
+        hw_word_put(hw, CONNECTIONS + n * 4 + 2, time);
+        change(hw, ip, l4, protocol, false, own + 1, inner);
+        if names {
+            change(hw, ip, l4, protocol, true, own, 53);
+        }
+    }
+    seal(hw, ip, header);
+    let mac = turned(card_mac(vm));
+    put48(hw, e, mac);
+    put48(hw, e + 6, OWN_CARD);
+    net_give(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+    nothing(true)
+}
+
+/// The network's work, on the bootstrap processor. `received` is the length of the frame from
+/// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
+pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    if hw_net_mac(hw) == 0 {
+        return nothing(false);
+    }
+    let busy = received >= 14 && received <= 1514;
+    if busy {
+        let frame = from_outside(hw, layout, received);
+        if frame.len != 0 {
+            return frame;
+        }
+    }
+    let frame = dhcp_step(hw);
+    if frame.len != 0 {
+        return frame;
+    }
+    // With a new address, the router and the name server are asked for at once.
+    let asks = hw_word_get(hw, ASK);
+    if asks != 0 {
+        hw_word_put(hw, ASK, if asks == 2 { 1 } else { 0 });
+        let ip = hw_word_get(hw, if asks == 2 { ROUTER } else { NAMES });
+        if near(hw, ip) {
+            return ask(hw, ip);
+        }
+    }
+    let turn = hw_word_get(hw, TURN) % 64;
+    let mut i: u64 = 0;
+    while i < 64 {
+        let vm = (turn + i) % 64;
+        let len = net_take(hw, layout, vm, FROM_INSIDE);
+        if len >= 14 {
+            hw_word_put(hw, TURN, vm + 1);
+            return from_machine(hw, layout, vm, len);
+        }
+        i += 1;
+    }
+    nothing(busy)
+}
+
+/// The address outside, for the shell to show, or 0.
+pub fn outside_address(hw: &Hw) -> u64
+    ensures { result < 2 ^ 32 }
+{
+    address(hw)
+}
