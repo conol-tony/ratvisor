@@ -166,13 +166,34 @@ pub fn progress(hw: &mut Hw, text: &[u8], value: u64, with_value: bool)
     }
 }
 
-/// Shows an exit in the calling processor's row, as `progress` places it: "exit", the basic
-/// reason in hexadecimal digits, and the guest's instruction pointer. For finding where a guest
-/// stops on a machine with no serial port: the row keeps the latest exit while the guest runs.
-pub fn exit_row(hw: &mut Hw, reason: u64, rip: u64)
+/// Draws the last `count` hexadecimal digits of `value` from column `x` of row `y`, and gives
+/// the column after them. Draws nothing for more than 16.
+fn draw_low_digits(hw: &mut Hw, x: u64, y: u64, value: u64, count: u64) -> u64
     ensures { hw.new ≡ hw.old }
+    ensures within { x ≤ 0x10000 → result ≤ x + 192 }
 {
     let digits = b"0123456789abcdef";
+    if x > FAR || count > 16 {
+        return x;
+    }
+    let mut column = x;
+    let mut shift: u64 = 4 * count;
+    while shift > 0 {
+        shift -= 4;
+        draw_char(hw, column, y, digits[((value >> shift) % 16) as usize]);
+        column += 12;
+    }
+    column
+}
+
+/// Shows an exit in the calling processor's row, as `progress` places it: the processor's
+/// number, the basic reason, the guest's instruction pointer, the low halves of its RAX and RCX
+/// (for CPUID, the leaf and the subleaf), and `count`'s last four digits, all in hexadecimal.
+/// For finding where a guest stops on a machine with no serial port: the row keeps the latest
+/// exit while the guest runs, and a count that changes shows that the guest still exits.
+pub fn exit_row(hw: &mut Hw, reason: u64, rip: u64, rax: u64, rcx: u64, count: u64)
+    ensures { hw.new ≡ hw.old }
+{
     let mut width = hw_screen_width(hw);
     if width > FAR {
         width = FAR;
@@ -190,17 +211,12 @@ pub fn exit_row(hw: &mut Hw, reason: u64, rip: u64)
         return;
     }
     fill(hw, 0, y, width, 20, PAPER);
-    let mut x = draw_text(hw, 8, y, b"cpu ");
-    draw_char(hw, x, y, digits[((index / 16) % 16) as usize]);
-    draw_char(hw, x + 12, y, digits[(index % 16) as usize]);
-    x = draw_text(hw, x + 24, y, b": exit ");
-    if x > FAR {
-        return;
-    }
-    draw_char(hw, x, y, digits[((reason / 16) % 16) as usize]);
-    draw_char(hw, x + 12, y, digits[(reason % 16) as usize]);
-    x = draw_text(hw, x + 24, y, b" at ");
-    let _ = draw_digits(hw, x, y, rip);
+    let mut x = draw_low_digits(hw, 8, y, index, 2);
+    x = draw_low_digits(hw, x + 12, y, reason, 2);
+    x = draw_low_digits(hw, x + 12, y, rip, 16);
+    x = draw_low_digits(hw, x + 12, y, rax, 8);
+    x = draw_low_digits(hw, x + 12, y, rcx, 8);
+    let _ = draw_low_digits(hw, x + 12, y, count, 4);
 }
 
 /// Shows one line: `first`, then `text`, then, if `with_value`, a space and `value` in sixteen

@@ -448,7 +448,9 @@ rv_tables ¦ tables-mtrr-overlap-write-back ¦ (a == 6 && b == 4) {⏎        4�
 # A variable range that is not valid (mask bit 11 clear) counts.
 rv_tables ¦ tables-mtrr-invalid-range-counts ¦     if !bit(mask, 11) {⏎        return 0;⏎    }⏎ ¦ 
 # A range that covers part of a region is taken as covering all of it.
-rv_tables ¦ tables-mtrr-part-as-whole ¦         return 2; ¦         return 1;
+rv_tables ¦ tables-mtrr-part-as-whole ¦ if bits % size == 0 { 1 } else { 2 } ¦ if bits % size == 0 { 1 } else { 1 }
+# A range smaller than a region counts as part of every region, wherever it is.
+rv_tables ¦ tables-mtrr-small-range-everywhere ¦     let high = bits / size * size;⏎ ¦     let high = if bits % size == 0 { bits } else { 0 };⏎
 # A region of more than one type, or a reserved type, becomes write-back instead of uncacheable.
 rv_tables ¦ tables-mtrr-mixed-write-back ¦ if t == 1 || t == 4 || t == 5 || t == 6 { t } else { 0 } ¦ if t == 1 || t == 4 || t == 5 || t == 6 { t } else { 6 }
 # Memory that no range covers is write-back, whatever the default type.

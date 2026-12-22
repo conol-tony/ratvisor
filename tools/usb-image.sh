@@ -61,6 +61,10 @@ cat > "$e/ubuntu/grub.cfg" <<EOF
 # VT-x on, and Secure Boot off: with Secure Boot on, GRUB refuses the unsigned hypervisor and boots
 # Ubuntu without it. Each entry finds the partition of /boot before it starts the hypervisor, so
 # that GRUB reads no other disk under it.
+# Linux's messages go to the screen only: a serial console without a speed runs at 9600 baud, and
+# added a minute to a boot. cpu_init_udelay=10000 has Linux wait 10 ms between the INIT and the
+# SIPI that start a processor: without it a SIPI may come while ratvisor handles the INIT, and is
+# lost (README, "What it does").
 set default=0
 set timeout=10
 set timeout_style=menu
@@ -73,7 +77,7 @@ menuentry 'Ubuntu under ratvisor' {
 	chainloader (\$esp)/EFI/ratvisor/ratvisor.efi
 	boot
 	echo 'ratvisor.efi has returned (GRUB says "image not loaded" once it is back); loading Linux'
-	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=ttyS0 console=tty1
+	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1 cpu_init_udelay=10000
 	initrd /initrd.img
 	boot
 }
@@ -82,13 +86,13 @@ menuentry 'Ubuntu under ratvisor, Linux on one processor (nosmp)' {
 	chainloader (\$esp)/EFI/ratvisor/ratvisor.efi
 	boot
 	echo 'ratvisor.efi has returned (GRUB says "image not loaded" once it is back); loading Linux'
-	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=ttyS0 console=tty1 nosmp
+	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1 nosmp
 	initrd /initrd.img
 	boot
 }
 menuentry 'Ubuntu without ratvisor' {
 	search --no-floppy --fs-uuid --set=root $boot_uuid
-	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=ttyS0 console=tty1
+	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1
 	initrd /initrd.img
 	boot
 }

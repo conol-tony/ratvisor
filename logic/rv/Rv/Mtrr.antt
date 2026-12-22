@@ -64,15 +64,18 @@ overlap a b = cond (eqb a b) a (cond ((eqb a 4 && eqb b 6) || (eqb a 6 && eqb b 
 abbrev pub address_bits : ℕ → ℕ
 address_bits v = v / 4096 * 4096
 
--- Whether a variable range covers the region: 0 none of it, 1 all of it, 2 perhaps a part. A
--- range covers all or none of the region when its mask has no bit below `shift`, whatever bits it
--- has above; otherwise ratvisor takes it as covering a part.
+-- Whether a variable range covers the region: 0 none of it, 1 all of it, 2 a part. The addresses
+-- of the region differ only below `shift`. So where the mask's bits from `shift` up tell the
+-- region from the base, the range has none of it, however small the range is; where they do not,
+-- it has all of it if the mask has no bit below `shift`, and otherwise a part.
 abbrev pub covers : ℕ → ℕ → ℕ → ℕ → ℕ
 covers base mask start shift =
     cond (not (test_bit mask 11)) 0
-      (cond (not (eqb (address_bits mask % 2 ^ shift) 0)) 2
-        (cond (eqb (bit_and start (address_bits mask)) (bit_and (address_bits base) (address_bits mask)))
-          1 0))
+      (cond
+        (not
+          (eqb (bit_and start (address_bits mask / 2 ^ shift * 2 ^ shift))
+            (bit_and (address_bits base) (address_bits mask / 2 ^ shift * 2 ^ shift))))
+        0 (cond (eqb (address_bits mask % 2 ^ shift) 0) 1 2))
 
 -- One more range, of type `t`, with what `covers` says of it, added to what the ranges before it
 -- said.
@@ -156,3 +159,59 @@ usable_small t u = elim u [
     | inr u2 ↦ elim u2 [ | inl e ↦ omega e | inr u3 ↦ elim u3 [ | inl e ↦ omega e | inr e ↦ omega e ] ]
     ]
 ]
+
+-- The MTRRs of a real machine (a mini PC with an i5-13420H), as an example that the rules above
+-- are checked against: write-back by default, the fixed ranges on, and seven uncacheable ranges,
+-- three of them smaller than 1 GiB. Those three once made every page of 1 GiB uncacheable, and
+-- with them nearly all of the machine's RAM: the code did what the rules said, and the rules were
+-- wrong. The type of a region depends on nothing of the configuration but its MTRRs.
+example_base : ℕ → ℕ
+example_base n =
+    cond (eqb n 0) 0x80000000 (cond (eqb n 1) 0x60000000 (cond (eqb n 2) 0x50000000
+      (cond (eqb n 3) 0x4c000000 (cond (eqb n 4) 0x2000000000 (cond (eqb n 5) 0x1000000000
+        (cond (eqb n 6) 0x4000000000 0))))))
+
+example_mask : ℕ → ℕ
+example_mask n =
+    cond (eqb n 0) 0x7f80000800 (cond (eqb n 1) 0x7fe0000800 (cond (eqb n 2) 0x7ff0000800
+      (cond (eqb n 3) 0x7ffc000800 (cond (eqb n 4) 0x6000000800 (cond (eqb n 5) 0x7000000800
+        (cond (eqb n 6) 0x4000000800 0))))))
+
+example_machine : Config → Config
+example_machine c =
+    record c { mtrr_def = 0xc06; mtrr_count = 10; mtrr_base = example_base; mtrr_mask = example_mask }
+
+-- RAM is write-back: the 2 MiB below the first uncacheable range, and from 4 GiB up to 64 GiB.
+example_ram_low : (c : Config) → leaf_type (example_machine c) 0x4be00000 21 ≡ 6
+unfolding sane example_machine example_base example_mask test_bit
+example_ram_low c = refl
+
+example_ram_first : (c : Config) → leaf_type (example_machine c) 0x100000000 30 ≡ 6
+unfolding sane example_machine example_base example_mask test_bit
+example_ram_first c = refl
+
+example_ram_last : (c : Config) → leaf_type (example_machine c) 0xfc0000000 30 ≡ 6
+unfolding sane example_machine example_base example_mask test_bit
+example_ram_last c = refl
+
+-- Devices are uncacheable: from that range up to 4 GiB, and from 64 GiB, where the screen is too.
+example_device_low : (c : Config) → leaf_type (example_machine c) 0x4c000000 21 ≡ 0
+unfolding sane example_machine example_base example_mask test_bit
+example_device_low c = refl
+
+example_device_apic : (c : Config) → leaf_type (example_machine c) 0xfee00000 21 ≡ 0
+unfolding sane example_machine example_base example_mask test_bit
+example_device_apic c = refl
+
+example_device_high : (c : Config) → leaf_type (example_machine c) 0x1000000000 30 ≡ 0
+unfolding sane example_machine example_base example_mask test_bit
+example_device_high c = refl
+
+example_screen : (c : Config) → leaf_type (example_machine c) 0x4000000000 30 ≡ 0
+unfolding sane example_machine example_base example_mask test_bit
+example_screen c = refl
+
+-- A page of 1 GiB of which a range has a part is mixed: here the second, with RAM and devices.
+example_part : (c : Config) → region_type (example_machine c) 0x40000000 30 ≡ mixed
+unfolding sane example_machine example_base example_mask test_bit
+example_part c = refl

@@ -133,9 +133,12 @@ where it parks processors, ratvisor also has a processor that takes a SIPI exit 
 hypervisor before it starts, for 2^27 cycles of the time-stamp counter (`SIPI_QUIET`, 113 ms on
 the test machine, whose counter runs at 1.19 GHz). The second SIPI comes while it waits, and the
 QEMU/KVM host drops a SIPI that comes while the processor is in VMX root operation. Where ratvisor
-runs on the processor itself, a VM exit and entry take about a microsecond, far less than the
-time between Linux's two SIPIs, so ratvisor parks no processor there and does not wait: a HLT
-halts it, as it would without the hypervisor.
+runs on the processor itself, ratvisor parks no processor and does not wait: a HLT halts it, as it
+would without the hypervisor. A SIPI can be lost there too. On the mini PC below, one of 12
+processors did not start ("CPU8 failed to report alive state"), most likely because it was still
+waking from a deep sleep when Linux's SIPIs came. So the USB stick's entries give Linux
+`cpu_init_udelay=10000`: it then waits 10 ms between INIT and the first SIPI, as it does on older
+processors. Another guest that starts processors without that delay may miss some of them.
 
 ## Layout
 
@@ -273,10 +276,22 @@ The stick has been tried on two machines:
   processor entered the guest, and then the whole machine froze. An unproved test build that
   made the 3rd, 4th and 64th-and-up gigabytes uncacheable got through GRUB and into Linux's EFI
   stub before it stopped, which matched the MTRRs' device memory, part of which (0x4C000000 to
-  2 GiB) that build still left write-back. The EPT now takes all of its types from the MTRRs,
-  and Linux still stops on that machine before its first console message. For finding where,
-  `SHOW_EXITS` in `crates/rv_exit` (off in every build) has each exit redraw its processor's row
-  with the exit's reason and the guest's instruction pointer; both settings are proved.
+  2 GiB) that build still left write-back. The EPT now takes all of its types from the MTRRs.
+  The first rules for that took each uncacheable range smaller than 1 GiB as a part of every
+  1 GiB page, so all the memory above 4 GiB was uncacheable, and Linux ran hundreds of times too
+  slowly: it looked frozen, and was still unpacking its initramfs after ten minutes. The code did
+  what the rules said, so the proofs passed. `Rv.Mtrr` now has this machine's MTRRs as checked
+  examples, which the old rules fail. The corrected build boots Ubuntu to a login on that machine,
+  and `ratvisor-evidence` shows ratvisor under it. In that first boot 11 of the 12 processors
+  started, and Linux took 71 s to reach its initramfs, about a minute of it spent on its messages
+  to a serial port at 9600 baud, which the stick's entries asked for. The entries now have no
+  serial console, and the delay for starting processors (see "What it does"). With them that
+  machine's user reports a much faster boot, 12 processors, and every processor that
+  `ratvisor-smp` takes offline coming back. It has one NUMA node, so NUMA has been tried only in
+  QEMU.
+  For finding where a guest is, `SHOW_EXITS` in `crates/rv_exit` (off in every build) has each
+  exit redraw its processor's row with the exit's reason, the guest's instruction pointer, RAX
+  and RCX, and a count; both settings are proved.
 
 ## What is proved
 
@@ -601,8 +616,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 311 mutants:
-- 303 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 312 mutants:
+- 304 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 6 changes to a comment.
@@ -617,7 +632,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-289 are refused by the proofs. The other 22 survive, each marked in the list with its reason:
+290 are refused by the proofs. The other 22 survive, each marked in the list with its reason:
 - 6 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
 - 14 lie outside what the proofs claim, and the "Limits" below list them:
