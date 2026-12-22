@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -1263,6 +1263,21 @@ rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if don
 rv_nvme ¦ nvme-slot-moved ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES + 4096
 # Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
 ~rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
+# ---- rv_nic
+
+# A no-op control, so it survives: a doc comment of rv_nic changes, which shows that its trial can
+# pass.
+~rv_nic ¦ x-baseline-nic ¦ /// Stops the card, for the firmware to have it back. ¦ /// Stops the card, so that the firmware has it back.
+# A frame as long as the card says, however long, is copied and given on.
+rv_nic ¦ nic-length-unchecked ¦ let good = bit(state, 1) && len <= 1514; ¦ let good = bit(state, 1);
+# A frame to send may be of any length.
+rv_nic ¦ nic-send-any-length ¦ if len == 0 || len > 1514 || !nic_free(hw) { ¦ if len == 0 || !nic_free(hw) {
+# The buffers of the last places lie past the shared memory's end.
+rv_nic ¦ nic-send-buffers-moved ¦ const SENT: u64 = 0x48_3000; ¦ const SENT: u64 = 0x4a_3000;
+# The table of the addresses for many has more entries than there are registers mapped.
+rv_nic ¦ nic-registers-past ¦     while i < 128 {⏎        hw_nic_put(hw, MTA + i * 4, 0); ¦     while i < 0x1_0000 {⏎        hw_nic_put(hw, MTA + i * 4, 0);
+# Outside the proofs (devices), so it survives: the card never receives.
+~rv_nic ¦ x-nic-never-on ¦     hw_nic_put(hw, RCTL, 0x0400_8002);⏎ ¦
 # ---- rv_vm
 
 # A no-op control, so it survives: a doc comment of rv_vm changes, which shows that its trial can

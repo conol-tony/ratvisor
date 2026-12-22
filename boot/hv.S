@@ -1175,14 +1175,15 @@ map_pool:
     jbe 2b
 4:  ret
 
-/* map_nvme: maps the registers of each NVMe drive that the stub found, two pages, in the host's
+/* map_nvme: maps the registers of each NVMe drive that the stub found, two pages, and of the network
+ * card, 64 KiB, in the host's
  * tables, uncached, in a gigabyte's table that is there already or else in one of host_pd_nvme. A
- * drive whose place is taken by pages of another kind is left to the firmware (rv_nvme 0). */
+ * device whose place is taken by pages of another kind is left to the firmware (0). */
 map_nvme:
     movabs $rv_nvme, %r8
     movabs $(host_pd_nvme + 0x03), %r9
     movabs $host_pdpt, %rdi
-    mov $4, %r10d
+    mov $5, %r10d                               /* the fifth is rv_nic */
 1:  mov (%r8), %rax
     test %rax, %rax
     jz 5f
@@ -1554,7 +1555,7 @@ hw_ring_put:
     mov (%r8), %r8
     test %r8, %r8
     jz 1f
-    mov %dl, 0x461000(%r8,%r9)
+    mov %dl, 0x4a3000(%r8,%r9)
 1:  inc %rcx
     mov %rcx, (%rax,%rsi,8)
     ret
@@ -1570,7 +1571,7 @@ hw_ring_get:
     mov (%rax), %rax
     test %rax, %rax
     jz 1f
-    movzbl 0x461000(%rax,%rsi), %eax
+    movzbl 0x4a3000(%rax,%rsi), %eax
 1:  ret
 
 /* hw_file_size(hw, file), hw_file_byte(hw, file, at), hw_tsc_khz(hw): what the stub left in
@@ -1676,6 +1677,37 @@ hw_nvme_put:
     ret
 1:  mov %ecx, (%rdx)
     ret
+/* hw_buffer_copy(hw, from, to, len). hw_nic_there(hw), hw_nic_get(hw, register), hw_nic_put(hw,
+ * register, value): the network card. */
+    .globl hw_cards
+hw_cards:
+    movabs $rv_cards, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+    .globl hw_buffer_copy, hw_nic_there, hw_nic_get, hw_nic_put
+hw_buffer_copy:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    add %rax, %rsi
+    lea (%rax,%rdx), %rdi
+    rep movsb
+    ret
+hw_nic_there:
+    movabs $rv_nic, %rax
+    cmpq $0, (%rax)
+    setne %al
+    ret
+hw_nic_get:
+    movabs $rv_nic, %rax
+    mov (%rax), %rax
+    mov (%rax,%rsi), %eax
+    ret
+hw_nic_put:
+    movabs $rv_nic, %rax
+    mov (%rax), %rax
+    mov %edx, (%rax,%rsi)
+    ret
+
 hw_disk_at:
     mov %rdx, %rcx
     shl $6, %rdx
@@ -1975,8 +2007,13 @@ rv_dma:
  * sector, the drive's number + 1, and its namespace. */
 rv_nvme:
     .quad 0, 0, 0, 0
+rv_nic:                                         /* the network card's; right after them (map_nvme) */
+    .quad 0
 rv_disk_at:
     .fill 3 * 64, 8, 0
+/* What network cards the stub found (hw_cards). */
+rv_cards:
+    .quad 0, 0, 0, 0, 0
 screen_counts:
     .quad 0, 0
     .balign 32
@@ -1986,7 +2023,7 @@ dot_bits:                                       /* the bit of each of eight pixe
     .bss
     .balign 4096
 host_pd_nvme:                                   /* the NVMe drives' registers */
-    .fill 4 * 4096, 1, 0
+    .fill 5 * 4096, 1, 0
 dma_buses:                                      /* the units' two tables */
     .fill 4096, 1, 0
 dma_devices:
@@ -1997,7 +2034,7 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 78976, 8, 0
+    .fill 78984, 8, 0
 ring_counts:
     .fill 128, 8, 0
 

@@ -1,0 +1,303 @@
+//! A driver for Intel's network cards of the I225 and I226 kind, and for the 82576, which has the
+//! same rings. The stub takes the card from the firmware, and ratvisor gives it back at `boot`. It
+//! uses one ring to receive and one to send, and no interrupts: the bootstrap processor looks at
+//! them. The rings and the frames are in the memory that the firmware's side shares with ratvisor.
+//!
+//! What is proved is that this code reads and writes only that memory and the card's registers,
+//! and that a frame that it gives on is no longer than a frame may be. What the card does is not.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_copy, hw_buffer_get64, hw_buffer_put64, hw_net_mac};
+use rv_hw::{hw_nic_get, hw_nic_put, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
+
+// Where the rings are in the shared memory, a page each, and the frames, 2 KiB each.
+const TAKES: u64 = 0x46_1000;
+const SENDS: u64 = 0x46_2000;
+const TAKEN: u64 = 0x46_3000;
+const SENT: u64 = 0x48_3000;
+
+/// How many places each ring has.
+const PLACES: u64 = 64;
+
+// The words of this driver among those that the processors share.
+const STATE: u64 = 78976;
+const TAKE_AT: u64 = 78977;
+const SEND_AT: u64 = 78978;
+const CAME: u64 = 78979;
+const WENT: u64 = 78980;
+
+const NEW: u64 = 0;
+const WORKS: u64 = 1;
+const DEAD: u64 = 2;
+
+// The card's registers.
+const CTRL: u64 = 0x0000;
+const EECD: u64 = 0x0010;
+const CTRL_EXT: u64 = 0x0018;
+const MDIC: u64 = 0x0020;
+const RCTL: u64 = 0x0100;
+const TCTL: u64 = 0x0400;
+const EIMC: u64 = 0x1528;
+const IMC: u64 = 0x150c;
+const MTA: u64 = 0x5200;
+const RAL: u64 = 0x5400;
+const RAH: u64 = 0x5404;
+const MRQC: u64 = 0x5818;
+const TAKE_RING: u64 = 0xc000;
+const SEND_RING: u64 = 0xe000;
+
+// A ring's registers, from its first on: where it is, its size, the card's place, ours, and how it
+// works; and for receiving, how large the buffers are.
+const RING_LOW: u64 = 0x00;
+const RING_HIGH: u64 = 0x04;
+const RING_BYTES: u64 = 0x08;
+const RING_BUFFERS: u64 = 0x0c;
+const RING_HEAD: u64 = 0x10;
+const RING_TAIL: u64 = 0x18;
+const RING_CONTROL: u64 = 0x28;
+
+/// Waits `us` microseconds, or a while if the time-stamp counter's rate is not known.
+fn pause(hw: &Hw, us: u64)
+    requires { us ≤ 0x10_0000 }
+{
+    let since = hw_tsc(hw);
+    let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
+    let cycles = if khz == 0 { us * 4000 } else { khz * us / 1000 };
+    let mut i: u64 = 0;
+    while i < 0x4000_0000 && hw_tsc(hw).wrapping_sub(since) < cycles {
+        i += 1;
+    }
+}
+
+/// Waits up to `ms` milliseconds until bit `n` of a register is as `on` says.
+fn wait(hw: &Hw, register: u64, n: u64, on: bool, ms: u64) -> bool
+    requires { (register < 0x1_0000) × (n < 64) × (ms ≤ 10000) }
+{
+    let mut i: u64 = 0;
+    while i < ms * 10 {
+        if bit(hw_nic_get(hw, register), n) == on {
+            return true;
+        }
+        pause(hw, 100);
+        i += 1;
+    }
+    false
+}
+
+/// Has the card stop: no interrupts, nothing received or sent, then a reset. It says whether the
+/// reset is over.
+fn reset(hw: &mut Hw) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    hw_nic_put(hw, IMC, 0xffff_ffff);
+    hw_nic_put(hw, EIMC, 0xffff_ffff);
+    hw_nic_put(hw, RCTL, 0);
+    hw_nic_put(hw, TCTL, 8);
+    // The card reaches for no more memory (GIO master disable), before it is reset.
+    let control = hw_nic_get(hw, CTRL) % 0x1_0000_0000;
+    hw_nic_put(hw, CTRL, control | 4);
+    wait(hw, 0x0008, 19, false, 100);
+    pause(hw, 10000);
+    hw_nic_put(hw, CTRL, control | 0x0400_0000);
+    pause(hw, 5000);
+    // A card that never says that it has read its settings again may still work.
+    wait(hw, EECD, 9, true, 100);
+    let good = wait(hw, CTRL, 26, false, 100);
+    hw_nic_put(hw, IMC, 0xffff_ffff);
+    hw_nic_put(hw, EIMC, 0xffff_ffff);
+    good
+}
+
+/// Has the card's transceiver, at the address `at`, agree on a speed again if it is asleep, or if the
+/// link did not outlast the reset. It says whether there is a transceiver at that address.
+fn wake_link(hw: &mut Hw, at: u64) -> bool
+    requires { at < 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_nic_put(hw, MDIC, 0x0800_0000 + at * 0x20_0000);
+    if !wait(hw, MDIC, 28, true, 10) {
+        return false;
+    }
+    let state = hw_nic_get(hw, MDIC);
+    if bit(state, 30) {
+        return false;
+    }
+    if bit(state, 11) || !wait(hw, 0x0008, 1, true, 50) {
+        let value = (state % 0x1_0000 & 0xf7ff) | 0x1200;
+        hw_nic_put(hw, MDIC, 0x0400_0000 + at * 0x20_0000 | value);
+        wait(hw, MDIC, 28, true, 10);
+    }
+    true
+}
+
+/// Tells the card where a ring of `PLACES` is, which is empty.
+fn ring_start(hw: &mut Hw, ring: u64, at: u64)
+    requires { ((ring ≡ 0xc000) ⊎ (ring ≡ 0xe000)) × (at < 2 ^ 53) }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_nic_put(hw, ring + RING_CONTROL, 0);
+    hw_nic_put(hw, ring + RING_LOW, at % 0x1_0000_0000);
+    hw_nic_put(hw, ring + RING_HIGH, at / 0x1_0000_0000);
+    hw_nic_put(hw, ring + RING_BYTES, PLACES * 16);
+    hw_nic_put(hw, ring + RING_HEAD, 0);
+    hw_nic_put(hw, ring + RING_TAIL, 0);
+}
+
+/// Sets the card up to receive the frames for its own address and those for all, and to send.
+fn start(hw: &mut Hw) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    if !reset(hw) {
+        return false;
+    }
+    // The driver has the card (DRV_LOAD), and the link may come up at whatever speed (SLU, and
+    // neither speed nor duplex forced).
+    let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
+    hw_nic_put(hw, CTRL_EXT, ext | 0x1000_0000);
+    let control = hw_nic_get(hw, CTRL) % 0x1_0000_0000;
+    hw_nic_put(hw, CTRL, (control & 0xffff_e7ff) | 0x40);
+    // The I225 and I226 have the transceiver at the address 0, and the 82576 at 1.
+    if !wake_link(hw, 0) {
+        wake_link(hw, 1);
+    }
+    let mac = hw_net_mac(hw) % 0x1_0000_0000_0000;
+    hw_nic_put(hw, RAL, mac % 0x1_0000_0000);
+    hw_nic_put(hw, RAH, mac / 0x1_0000_0000 + 0x8000_0000);
+    let mut i: u64 = 0;
+    while i < 128 {
+        hw_nic_put(hw, MTA + i * 4, 0);
+        i += 1;
+    }
+    hw_nic_put(hw, MRQC, 0);
+    let at = hw_buffer_at(hw);
+    i = 0;
+    while i < PLACES {
+        hw_buffer_put64(hw, TAKES + i * 16, at + TAKEN + i * 2048);
+        hw_buffer_put64(hw, TAKES + i * 16 + 8, 0);
+        // Each place to send from is free, as the card says of one that it has done.
+        hw_buffer_put64(hw, SENDS + i * 16, 0);
+        hw_buffer_put64(hw, SENDS + i * 16 + 8, 0x1_0000_0000);
+        i += 1;
+    }
+    hw_word_put(hw, TAKE_AT, 0);
+    hw_word_put(hw, SEND_AT, 0);
+    ring_start(hw, TAKE_RING, at + TAKES);
+    // Buffers of 2 KiB, one a frame, and descriptors of the newer form.
+    hw_nic_put(hw, TAKE_RING + RING_BUFFERS, 0x0200_0402);
+    ring_start(hw, SEND_RING, at + SENDS);
+    hw_nic_put(hw, TAKE_RING + RING_CONTROL, 0x0200_0808);
+    hw_nic_put(hw, SEND_RING + RING_CONTROL, 0x0200_0108);
+    if !wait(hw, TAKE_RING + RING_CONTROL, 25, true, 20) || !wait(hw, SEND_RING + RING_CONTROL, 25, true, 20) {
+        return false;
+    }
+    let sends = hw_nic_get(hw, TCTL) % 0x1_0000_0000;
+    hw_nic_put(hw, TCTL, (sends & 0xffff_f00f) | 0x0100_00fa);
+    // On, with frames for all, and without the checksum at a frame's end.
+    hw_nic_put(hw, RCTL, 0x0400_8002);
+    hw_nic_put(hw, TAKE_RING + RING_TAIL, PLACES - 1);
+    true
+}
+
+/// Whether ratvisor drives a network card itself. One that it has not used yet is set up first.
+pub fn nic_works(hw: &mut Hw) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    if !hw_nic_there(hw) {
+        return false;
+    }
+    if hw_word_get(hw, STATE) == NEW {
+        let works = start(hw);
+        hw_word_put(hw, STATE, if works { WORKS } else { DEAD });
+    }
+    hw_word_get(hw, STATE) == WORKS
+}
+
+/// Copies the next frame that came to `to` in the shared memory. The result is its length, or 0 if
+/// there is none.
+pub fn nic_take(hw: &mut Hw, to: u64) -> u64
+    requires { to + 2048 ≤ 135168 }
+    ensures { hw.new ≡ hw.old }
+    ensures most { result ≤ 1514 }
+{
+    let place = hw_word_get(hw, TAKE_AT) % PLACES;
+    let entry = TAKES + place * 16;
+    let state = hw_buffer_get64(hw, entry + 8);
+    if !bit(state, 0) {
+        return 0;
+    }
+    let len = (state >> 32) % 0x1_0000;
+    // A frame that takes more than one buffer is too long, and is dropped.
+    let good = bit(state, 1) && len <= 1514;
+    if good {
+        hw_buffer_copy(hw, TAKEN + place * 2048, to, len);
+    }
+    let came = hw_word_get(hw, CAME);
+    hw_word_put(hw, CAME, came.wrapping_add(1));
+    let at = hw_buffer_at(hw);
+    hw_buffer_put64(hw, entry, at + TAKEN + place * 2048);
+    hw_buffer_put64(hw, entry + 8, 0);
+    hw_word_put(hw, TAKE_AT, (place + 1) % PLACES);
+    hw_nic_put(hw, TAKE_RING + RING_TAIL, place);
+    if good { len } else { 0 }
+}
+
+/// Whether the card has a place for a frame to send.
+pub fn nic_free(hw: &Hw) -> bool
+{
+    let place = hw_word_get(hw, SEND_AT) % PLACES;
+    bit(hw_buffer_get64(hw, SENDS + place * 16 + 8), 32)
+}
+
+/// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place.
+pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
+    requires { from + len ≤ 135168 }
+    ensures { hw.new ≡ hw.old }
+{
+    if len == 0 || len > 1514 || !nic_free(hw) {
+        return;
+    }
+    let place = hw_word_get(hw, SEND_AT) % PLACES;
+    hw_buffer_copy(hw, from, SENT + place * 2048, len);
+    let at = hw_buffer_at(hw);
+    hw_buffer_put64(hw, SENDS + place * 16, at + SENT + place * 2048);
+    // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
+    hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
+    let next = (place + 1) % PLACES;
+    hw_word_put(hw, SEND_AT, next);
+    hw_nic_put(hw, SEND_RING + RING_TAIL, next);
+    let went = hw_word_get(hw, WENT);
+    hw_word_put(hw, WENT, went.wrapping_add(1));
+}
+
+/// How the card does, for the shell: whether it works, its state's register, and how many frames
+/// came and went.
+#[derive(Drop)]
+pub struct Card {
+    pub works: bool,
+    pub state: u64,
+    pub came: u64,
+    pub went: u64,
+}
+
+pub fn nic_look(hw: &Hw) -> Card
+{
+    Card {
+        works: hw_word_get(hw, STATE) == WORKS,
+        state: if hw_nic_there(hw) { hw_nic_get(hw, 0x0008) } else { 0 },
+        came: hw_word_get(hw, CAME),
+        went: hw_word_get(hw, WENT),
+    }
+}
+
+/// Stops the card, for the firmware to have it back.
+pub fn nic_stop(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    if hw_nic_there(hw) {
+        reset(hw);
+        let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
+        hw_nic_put(hw, CTRL_EXT, ext & 0xefff_ffff);
+        hw_word_put(hw, STATE, DEAD);
+    }
+}

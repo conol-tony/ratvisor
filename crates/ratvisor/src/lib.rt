@@ -33,7 +33,8 @@ use rv_serial::{put_text, say};
 use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
-use rv_net::net_step;
+use rv_net::net_run;
+use rv_nic::nic_stop;
 use rv_nvme::nvme_stop;
 use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
@@ -100,7 +101,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
             // The network's frames go the same way: the length of one that came is in R10, and
             // the one to send is at R11 in the buffer, R10 bytes long.
-            let frame = net_step(hw, layout, regs.r10);
+            let frame = net_run(hw, layout, regs.r10);
             regs.r10 = frame.len;
             regs.r11 = frame.at;
             if (frame.busy || request.busy) && request.kind == 0 {
@@ -108,8 +109,9 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
         } else {
             regs.r10 = 0;
-            // The firmware gets the drives back, or the machine starts anew.
+            // The firmware gets the drives and the network card back, or the machine starts anew.
             nvme_stop(hw);
+            nic_stop(hw);
             if answer == BOOT && layout.pool < layout.pool_end {
                 return LEFT;
             }

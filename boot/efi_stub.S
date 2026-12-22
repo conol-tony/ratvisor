@@ -260,7 +260,11 @@ efi_entry:
     mov %rcx, files_room(%rip)
     call load_files
     call find_disks
+    call find_card
+    cmpq $0, nic_handle(%rip)
+    jne 7f
     call find_network
+7:
     /* A page for processors to halt in once they go back to the firmware, of the kind that no
      * system takes for itself: AllocatePages(any, EfiRuntimeServicesCode, 1, &page). */
     mov 0x60(%rbx), %rax
@@ -701,7 +705,7 @@ load_from:
     pop %rsi
     ret
 
-/* find_disks: takes 4.4 MiB after the files for the buffers (`rv_nvme`), and 4 MiB for the consoles,
+/* find_disks: takes 4.7 MiB after the files for the buffers (`rv_nvme`), and 4 MiB for the consoles,
  * looks at every device that the firmware reads blocks from, and tells ratvisor the size of those that are virtual machines' disks. No
  * other device is ever read or written for a machine. rbx is the system table. */
 find_disks:
@@ -709,7 +713,7 @@ find_disks:
     push %rdi
     push %r14
     sub $0x40, %rsp
-    cmpq $0x862000, files_room(%rip)
+    cmpq $0x8a4000, files_room(%rip)
     jb 9f
     mov files_at(%rip), %rax
     add $0xfff, %rax
@@ -917,18 +921,18 @@ note_nvme:
     mov %rax, 672(%rdx,%r12,8)
 5:  movabs $IMAGE_RV_FILES, %rdx
     mov nvme_start(%rip), %rax
-    mov %rax, 704(%rdx,%rdi,8)
+    mov %rax, 712(%rdx,%rdi,8)
     lea 1(%r12), %eax
-    mov %rax, 1216(%rdx,%rdi,8)
+    mov %rax, 1224(%rdx,%rdi,8)
     mov nvme_space(%rip), %eax
-    mov %rax, 1728(%rdx,%rdi,8)
+    mov %rax, 1736(%rdx,%rdi,8)
 9:  add $0x40, %rsp
     pop %r13
     pop %r12
     pop %rsi
     ret
 
-/* take_nvme: takes from the firmware each drive whose registers the hypervisor has mapped, with
+/* take_nvme: takes from the firmware each drive, and the network card, whose registers the hypervisor has mapped, with
  * DisconnectController(handle, NULL, NULL), and lets it reach memory again. One that the firmware
  * keeps is left to it. */
 take_nvme:
@@ -980,9 +984,12 @@ take_nvme:
     call connect
     movabs $IMAGE_RV_FILES, %rdx
     movq $0, 672(%rdx,%rsi,8)
+    cmp $4, %esi                                /* the network card */
+    jne 3f
+    movq $0, 600(%rdx)
 3:  movq $0, (%r12,%rsi,8)                      /* not ratvisor's */
 4:  inc %esi
-    cmp $4, %esi
+    cmp $5, %esi
     jb 1b
     add $0x40, %rsp
     pop %r12
@@ -1003,7 +1010,7 @@ give_nvme:
     jz 2f
     call connect
 2:  inc %esi
-    cmp $4, %esi
+    cmp $5, %esi
     jb 1b
     add $0x28, %rsp
     pop %r12
@@ -1024,6 +1031,15 @@ connect:
     .balign 8
 nvme_handles:                                   /* the drives, as the firmware knows them */
     .quad 0, 0, 0, 0
+nic_handle:                                     /* and the network card, right after them */
+    .quad 0
+cards:                                          /* those of a kind that ratvisor drives, at most 8 */
+    .fill 16, 8, 0                              /* the handle, and where the registers are */
+card_kinds:                                     /* their device and vendor: I220 to I226, and 82576 */
+    .long 0x15f28086, 0x15f38086, 0x15f78086, 0x15f88086, 0x31008086, 0x31018086, 0x31028086
+    .long 0x55028086, 0x55038086, 0x0d9f8086, 0x125b8086, 0x125c8086, 0x125d8086, 0x125e8086
+    .long 0x10c98086, 0
+    .balign 8
 nvme_path:
     .quad 0
 nvme_start:
@@ -1034,6 +1050,221 @@ pci_io_guid:                                    /* 4cf5b200-68b8-4ca5-9eec-b23e3
     .long 0x4cf5b200
     .word 0x68b8, 0x4ca5
     .byte 0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a
+
+/* find_card: looks among the PCI devices for a network card that ratvisor drives (rv_nic), and takes
+ * the first whose cable is in, waiting up to eight seconds for the link, or else none. Its registers
+ * have to be at a 64 KiB boundary below 512 GiB. rbx is the system table. */
+find_card:
+    push %rsi
+    push %rdi
+    push %r12
+    push %r14
+    push %r15
+    sub $0x40, %rsp
+    cmpq $0, buffer(%rip)
+    je 9f
+    movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &PCI I/O, */
+    movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
+    mov 0x60(%rbx), %rax
+    mov $2, %ecx
+    lea pci_io_guid(%rip), %rdx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x38(%rsp), %r15
+    xor %esi, %esi
+    lea cards(%rip), %r12
+    xor %r14d, %r14d                            /* how many cards */
+1:  cmp 0x30(%rsp), %rsi
+    jae 5f
+    cmp $8, %r14d
+    jae 5f
+    mov (%r15,%rsi,8), %rcx                     /* HandleProtocol(handle, &PCI I/O, &) */
+    inc %rsi
+    lea pci_io_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    mov 0x60(%rbx), %rax
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 1b
+    mov 0x28(%rsp), %rdi
+    xor %r8d, %r8d                              /* its vendor and device */
+    call card_read
+    lea card_kinds(%rip), %rdx
+2:  mov (%rdx), %ecx
+    test %ecx, %ecx
+    jz 1b
+    add $4, %rdx
+    cmp %ecx, %eax
+    jne 2b
+    cmp $2, %r14d                               /* for the shell to show */
+    jae 2f
+    mov %r14d, %ecx
+    shl $4, %ecx
+    movabs $(IMAGE_RV_FILES + 2256), %rdx
+    mov %rax, (%rdx,%rcx)
+2:  mov $0x14, %r8d                             /* where its registers are */
+    call card_read
+    mov %eax, %eax
+    shl $32, %rax
+    mov %rax, 8(%r12)
+    mov $0x10, %r8d
+    call card_read
+    mov %eax, %ecx
+    and $7, %ecx
+    cmp $4, %ecx                                /* memory, with an address of 64 bits */
+    je 3f
+    test %ecx, %ecx
+    jnz 1b
+    movq $0, 8(%r12)
+3:  and $~0xf, %eax
+    or %rax, 8(%r12)
+    mov 8(%r12), %rax
+    test %rax, %rax
+    jz 1b
+    test $0xffff, %eax
+    jnz 1b
+    shr $39, %rax
+    jnz 1b
+    mov $4, %r8d                                /* its command register: memory on */
+    call card_read
+    or $2, %eax
+    and $0xffff, %eax
+    mov %eax, card_word(%rip)
+    mov %rdi, %rcx                              /* Pci.Write(this, 16 bits, 4, 1, &) */
+    mov $1, %edx
+    mov $4, %r8d
+    mov $1, %r9d
+    lea card_word(%rip), %rax
+    mov %rax, 0x20(%rsp)
+    call *0x38(%rdi)
+    mov 8(%r12), %rdx
+    mov 0(%rdx), %eax                           /* the link may come up (SLU) */
+    test $0x40, %eax
+    jnz 4f
+    or $0x40, %eax
+    mov %eax, 0(%rdx)
+4:  mov -8(%r15,%rsi,8), %rax
+    mov %rax, (%r12)
+    add $16, %r12
+    inc %r14d
+    jmp 1b
+5:  test %r14d, %r14d
+    jz 9f
+    mov $800, %esi
+card_look:
+    cmp $700, %esi                              /* no link after a second: each card's transceiver */
+    jne 6f                                      /* wakes and agrees on a speed again */
+    lea cards(%rip), %r12
+    mov %r14d, %edi
+7:  mov 8(%r12), %r8
+    xor %r9d, %r9d                              /* at the address 0, or 1 on the 82576 */
+    call card_wake
+    mov $0x200000, %r9d
+    call card_wake
+    add $16, %r12
+    dec %edi
+    jnz 7b
+6:  lea cards(%rip), %r12
+    mov %r14d, %edi
+7:  mov 8(%r12), %rdx
+    testl $2, 8(%rdx)                           /* the link is up */
+    jnz 8f
+    add $16, %r12
+    dec %edi
+    jnz 7b
+    mov 0x60(%rbx), %rax
+    mov $10000, %ecx
+    call *0xf8(%rax)
+    dec %esi
+    jnz card_look
+    call note_cards
+    jmp 9f
+8:  call note_cards
+    mov 0x5404(%rdx), %eax                      /* its address, if it is valid and not 0 */
+    test %eax, %eax
+    jns 9f
+    movzwl %ax, %eax
+    shl $32, %rax
+    mov 0x5400(%rdx), %ecx
+    or %rcx, %rax
+    jz 9f
+    movabs $IMAGE_RV_FILES, %rcx
+    mov %rax, 600(%rcx)
+    mov %rdx, 704(%rcx)
+    mov (%r12), %rax
+    mov %rax, nic_handle(%rip)
+9:  add $0x40, %rsp
+    pop %r15
+    pop %r14
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
+/* note_cards: notes how many cards there are, r14, and the state of the first two. Changes rax, rcx,
+ * r8 and r9. */
+note_cards:
+    movabs $(IMAGE_RV_FILES + 2248), %r8
+    mov %r14, (%r8)
+    lea cards(%rip), %rcx
+    mov 8(%rcx), %r9
+    mov 8(%r9), %eax
+    mov %rax, 16(%r8)
+    cmp $2, %r14d
+    jb 1f
+    mov 24(%rcx), %r9
+    mov 8(%r9), %eax
+    mov %rax, 32(%r8)
+1:  ret
+
+/* card_wake: has the transceiver at the address r9 (from bit 21 on) of the card whose registers are
+ * at r8 leave its sleep and agree on a speed again, by its control register (MDIC). Changes rax,
+ * rcx and rdx. */
+card_wake:
+    lea 0x08000000(%r9), %eax                   /* read register 0 */
+    mov %eax, 0x20(%r8)
+    call card_ready
+    jc 1f
+    and $0xf7ff, %eax                           /* not asleep, and agree again */
+    or $0x1200, %eax
+    lea 0x04000000(%rax,%r9), %eax              /* write it */
+    mov %eax, 0x20(%r8)
+    call card_ready
+1:  ret
+card_ready:                                     /* eax is MDIC; carry set if it failed */
+    mov $100000, %ecx
+1:  mov 0x20(%r8), %eax
+    bt $28, %eax
+    jc 2f
+    pause
+    dec %ecx
+    jnz 1b
+    stc
+    ret
+2:  bt $30, %eax
+    ret
+
+/* card_read: eax is the 4 bytes at r8 of the configuration of the device whose PCI I/O is rdi. */
+card_read:
+    sub $0x38, %rsp
+    movl $0, card_word(%rip)
+    mov %rdi, %rcx
+    mov $2, %edx
+    mov $1, %r9d
+    lea card_word(%rip), %rax
+    mov %rax, 0x20(%rsp)
+    call *0x30(%rdi)
+    mov card_word(%rip), %eax
+    add $0x38, %rsp
+    ret
+    .balign 8
+card_word:
+    .quad 0
 
 /* find_network: takes the first network card whose cable is in for ratvisor, from the firmware's own
  * network stack, waiting up to four seconds for the link. rbx is the system table. */

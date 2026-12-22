@@ -10,6 +10,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use rv_nic::{nic_free, nic_give, nic_take, nic_works};
 use rv_hw::{
     Hw, Layout, hw_buffer_get, hw_buffer_put, hw_net_mac, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put,
 };
@@ -933,6 +934,39 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
         i += 1;
     }
     nothing(busy)
+}
+
+/// The network's work, as `net_step`, with ratvisor's own driver for the card if there is one: then
+/// up to 32 frames each way, and nothing is left for the firmware's side to send.
+pub fn net_run(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    if hw_net_mac(hw) == 0 {
+        return nothing(false);
+    }
+    if !nic_works(hw) {
+        return net_step(hw, layout, received);
+    }
+    let mut busy = false;
+    let mut i: u64 = 0;
+    while i < 32 {
+        // A frame that comes may have an answer, so one is taken only if that can go.
+        if !nic_free(hw) {
+            return nothing(true);
+        }
+        let len = nic_take(hw, FROM_OUTSIDE + FRAME);
+        let frame = net_step(hw, layout, len);
+        if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {
+            nic_give(hw, frame.at, frame.len);
+        }
+        if len == 0 && frame.len == 0 && !frame.busy {
+            return nothing(busy);
+        }
+        busy = true;
+        i += 1;
+    }
+    nothing(true)
 }
 
 /// The address outside, for the shell to show, or 0.

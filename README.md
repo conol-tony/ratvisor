@@ -3,9 +3,9 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (twelve crates, about 9,800 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 75 primitives written in
-  assembly. The assembly layer (about 3,600 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** Its Rattle code (thirteen crates, about 10,200 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 80 primitives written in
+  assembly. The assembly layer (about 3,900 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -227,14 +227,17 @@ that shows the serial port: a VT102 with colours, on the whole console part of t
 
 NVMe drives with a machine's disk are driven by ratvisor itself (`crates/rv_nvme`): the stub takes
 such a drive from the firmware, with everything else on it, before ratvisor starts, and gives it back
-at `boot`. The machines may have 32 requests under way together, at most 8 each. Disks on other
-drives and the network card are driven by the firmware's drivers: ratvisor gives the
+at `boot`. The machines may have 32 requests under way together, at most 8 each. In the same way
+ratvisor drives an Intel I220 to I226, or an 82576, itself (`crates/rv_nic`): the first one whose cable is
+in. The command `net` shows which card there is and how it does. Disks on other drives (USB, SATA) and
+other network cards are driven by the firmware's drivers: ratvisor gives the
 stub one request at a time in answer to its VMCALL, and the stub calls the firmware's Block I/O and
 Simple Network protocols. So all machines' input and output goes through the bootstrap processor,
 which looks for work every 100 µs, or without a pause while a drive has some. In QEMU, on a laptop, two
 machines at once on an NVMe drive read 0.8 and 1.3 GB/s and wrote 0.4 to 0.5 GB/s, where the
-firmware's driver read 0.3 to 0.4 GB/s and wrote as much; downloads from the host went at 25 to 34 MB/s with a virtio card and 8 MB/s with an Intel one
-(e1000e). The machines' packets are at most 1480 bytes, which DHCP tells them: QEMU's firmware
+firmware's driver read 0.3 to 0.4 GB/s and wrote as much; downloads from the host went at 37 to 47 MB/s with an 82576 that ratvisor drives, and through the
+firmware at 25 to 34 MB/s with a virtio card and 8 MB/s with an e1000e. The I225 and I226 have not been
+tried: QEMU has none. The machines' packets are at most 1480 bytes, which DHCP tells them: QEMU's firmware
 driver for virtio loses frames of the full size.
 
 The machines' memory comes from a pool above 4 GiB, whole gigabytes that the stub reserves with
@@ -257,6 +260,9 @@ again, as at the start, now with an EPT that maps the pool too. Proved of every 
 the firmware's guest until then, in the x86 model: the firmware has no translation for any address
 in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 `resume_guest_confined_pool` in `RvModel.ResumeAll`).
+
+Proved of the driver for network cards: it reads and writes only the memory shared with the stub and
+the card's registers, and gives on no frame longer than 1514 bytes.
 
 Proved of the NVMe driver: a command that it builds names only sectors of the partition that the stub
 gave for that machine, and the memory from the first page that it names on, for as long as it is, lies in the request's own
@@ -470,14 +476,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the twelve crates meets its contract and cannot panic
+Every function with a body in the thirteen crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 75 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 80 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
 have not yet been asked to agree), which the assembly layer's one call on each processor must
@@ -774,7 +780,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 75 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 80 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -787,11 +793,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 427 mutants:
-- 414 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 433 mutants:
+- 419 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
-- 11 changes to a comment.
+- 12 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -803,10 +809,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-389 are refused by the proofs. The other 38 survive, each marked in the list with its reason:
-- 11 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+393 are refused by the proofs. The other 40 survive, each marked in the list with its reason:
+- 12 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 25 lie outside what the proofs claim, and the "Limits" below list them:
+- 26 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -820,6 +826,7 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
   - an NVMe command that failed, taken for one that did not;
+  - a network card that is never told to receive;
   - a shell that still takes keys after `boot`, and one that boots the disk while machines
     run;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
@@ -1051,8 +1058,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,000 lines), `boot/efi_stub.S` (about 1,630 lines) and `boot/layout.h`.
-  - The contracts of its 75 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 2,040 lines), `boot/efi_stub.S` (about 1,860 lines) and `boot/layout.h`.
+  - The contracts of its 80 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1266,7 +1273,7 @@ do not. The main gaps:
 - Virtual machines:
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
     processors on each;
-  - their network, and disks that are not on NVMe, go through the firmware's drivers, one request
+  - network cards other than the Intel ones above, and disks that are not on NVMe, go through the firmware's drivers, one request
     at a time, which is slower. A disk or card that the firmware has no driver for is not there for
     them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
     `boot`;

@@ -7,10 +7,11 @@
 
 ghost { from native.List use get_or };
 
-use rv_hw::{Hw, Layout};
+use rv_hw::{Hw, Layout, bit, hw_cards, hw_net_mac, hw_nic_there};
+use rv_nic::nic_look;
 use rv_net::{MOST_WAYS, close, forward, outside_address, way};
 use rv_screen::{entry_row, show};
-use rv_serial::{echo, put_text};
+use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
     NO_ANSWER, NO_LINUX, STARTED, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
@@ -497,6 +498,46 @@ fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
     true
 }
 
+/// Says which network card the machines use, who drives it, and how it does.
+fn show_network(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    let mut i: u64 = 0;
+    while i < 2 {
+        if i < hw_cards(hw, 0) {
+            let kind = hw_cards(hw, i * 2 + 1);
+            say(hw, b"a card that ratvisor can drive, device and vendor", kind);
+            let state = hw_cards(hw, i * 2 + 2);
+            say(hw, if bit(state, 1) { b"  its link was up at the start, state" } else { b"  it had no link at the start, state " }, state);
+        }
+        i += 1;
+    }
+    let mac = hw_net_mac(hw);
+    if mac == 0 {
+        put_text(hw, b"the machines have no network: no card with a link that ratvisor or the firmware drives\r\n");
+        return;
+    }
+    if hw_nic_there(hw) {
+        let card = nic_look(hw);
+        put_text(hw, if card.works { b"ratvisor drives the network card\r\n" } else { b"the network card did not start\r\n  " });
+        say(hw, b"  its state now", card.state);
+        add_text(&mut line, b"  frames that came: ");
+        add_number(&mut line, card.came);
+        add_text(&mut line, b", and went: ");
+        add_number(&mut line, card.went);
+        end_line(hw, &mut line);
+    } else {
+        put_text(hw, b"the firmware drives the network card\r\n");
+    }
+    say(hw, b"  its address, the first byte lowest", mac);
+    if outside_address(hw) == 0 {
+        put_text(hw, b"  the router has given no address yet\r\n");
+    } else {
+        put_text(hw, b"  the router has given an address: see forward\r\n");
+    }
+}
+
 /// Lists the ways in from outside, after the address that they are at.
 fn list_ways(hw: &mut Hw)
     ensures { hw.new ≡ hw.old }
@@ -622,8 +663,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         put_text(hw, b"stop NUMBER           stops one at once, as if its power went\r\n");
         put_text(hw, b"forward PORT NUMBER VMPORT   leads connections from outside to a machine\r\n");
         put_text(hw, b"forward PORT          ends that; forward alone lists them\r\n");
+        put_text(hw, b"net                   the network card, and how it does\r\n");
         put_text(hw, b"boot                  stops them all, and boots the disk, as one guest\r\n");
         put_text(hw, b"reboot                resets the machine\r\n");
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"net") {
+        show_network(hw);
     } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
         list(hw, &shell.vms);
     } else if two && is_word(&shell.typed.bytes, start, end, b"create") {
