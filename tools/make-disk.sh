@@ -50,7 +50,7 @@ SEED
 sudo tee "$seed/network-config" > /dev/null <<'SEED'
 version: 2
 ethernets:
-  all: {match: {name: "e*"}, dhcp4: true, link-local: []}
+  all: {match: {name: "e*"}, dhcp4: true}
 SEED
 sudo umount "$work/root"
 sync

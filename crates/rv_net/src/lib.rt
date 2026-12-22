@@ -693,6 +693,9 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
         }
         return nothing(true);
     }
+    if kind == 0x86dd {
+        return from_machine_six(hw, layout, vm, len);
+    }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
     if header == 0 {
@@ -794,6 +797,9 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
         }
         return nothing(true);
     }
+    if kind == 0x86dd {
+        return from_outside_six(hw, layout, len);
+    }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
     if header == 0 {
@@ -893,6 +899,628 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
     nothing(true)
 }
 
+// ------------------------------------------------------------------------------------------------
+// IPv6. Machine N has the network fdXX:XXXX:XXXX:N::/64, whose X are from the card's address, and
+// makes its address in it itself; ratvisor is ::1 there, and fe80::1. Outside, ratvisor makes one
+// address from what the router says (RFC 4861 and 4862), and the machines share it, as with IPv4.
+// ------------------------------------------------------------------------------------------------
+
+// Its shared words, an address being two: the address outside and until when it holds; the router
+// and until when it is one; the name server; the most bytes in a packet; when to ask for a router
+// again and how often it was asked; how many machines are to hear of a change at once, which is the
+// next to hear, and when; and the next neighbour's place.
+const SIX: u64 = 78984;
+const SIX_ADDRESS: u64 = SIX;
+const SIX_UNTIL: u64 = SIX + 2;
+const SIX_ROUTER: u64 = SIX + 3;
+const SIX_ROUTER_UNTIL: u64 = SIX + 5;
+const SIX_NAMES: u64 = SIX + 6;
+const SIX_MOST: u64 = SIX + 8;
+const SIX_NEXT: u64 = SIX + 9;
+const SIX_TRIES: u64 = SIX + 10;
+const SIX_SOON: u64 = SIX + 11;
+const SIX_TURN: u64 = SIX + 12;
+const SIX_TELL: u64 = SIX + 13;
+const SIX_NEIGHBOUR_NEXT: u64 = SIX + 14;
+
+/// 16 neighbours: an address, and its card's. Then the latest address of each machine, without its
+/// network. Then 4096 connections of five words: what it is, the address outside, the machine's
+/// address without its network, and when it was last used.
+const SIX_NEIGHBOURS: u64 = SIX + 16;
+const SIX_HOSTS: u64 = SIX + 64;
+const SIX_CONNECTIONS: u64 = SIX + 128;
+
+const ICMP6: u64 = 58;
+/// fe80::1, and the addresses of all nodes and all routers, are these and 1 or 2.
+const LINK_LOCAL: u64 = 0xfe80_0000_0000_0000;
+const ALL: u64 = 0xff02_0000_0000_0000;
+
+/// An address: its two halves.
+#[derive(Drop, Copy, Clone)]
+pub struct Six {
+    pub high: u64,
+    pub low: u64,
+}
+
+fn same(a: Six, b: Six) -> bool
+{
+    a.high == b.high && a.low == b.low
+}
+
+/// Eight bytes of a frame.
+fn get64(hw: &Hw, at: u64) -> u64
+    requires { at < 2 ^ 32 }
+{
+    get32(hw, at) * 0x1_0000_0000 + get32(hw, at + 4)
+}
+
+fn get_six(hw: &Hw, at: u64) -> Six
+    requires { at < 2 ^ 31 }
+{
+    Six { high: get64(hw, at), low: get64(hw, at + 8) }
+}
+
+fn put_six(hw: &mut Hw, at: u64, ip: Six)
+    requires { at < 2 ^ 31 }
+    ensures { hw.new ≡ hw.old }
+{
+    put32(hw, at, ip.high / 0x1_0000_0000);
+    put32(hw, at + 4, ip.high);
+    put32(hw, at + 8, ip.low / 0x1_0000_0000);
+    put32(hw, at + 12, ip.low);
+}
+
+/// The half of an address that a card makes from its own (RFC 4291).
+fn made_from(mac: u64) -> u64
+    requires { mac < 2 ^ 48 }
+{
+    let first = mac / 0x100_0000;
+    let turned = if first / 0x2_0000 % 2 == 1 { first - 0x2_0000 } else { (first + 0x2_0000) % 0x100_0000 };
+    turned * 0x100_0000_0000 + 0xff_fe00_0000 + mac % 0x100_0000
+}
+
+/// The network of a machine.
+fn network(hw: &Hw, vm: u64) -> u64
+{
+    0xfd00_0000_0000_0000 + turned(hw_net_mac(hw)) % 0x100_0000_0000 * 0x1_0000 + vm % 64
+}
+
+fn link_local(high: u64) -> bool
+{
+    high / 0x40_0000_0000_0000 == 0x3fa
+}
+
+/// The address outside, or 0 while there is none that a router serves.
+fn address_six(hw: &Hw) -> Six
+{
+    let now = seconds(hw);
+    if hw_word_get(hw, SIX_UNTIL) <= now || hw_word_get(hw, SIX_ROUTER_UNTIL) <= now {
+        return Six { high: 0, low: 0 };
+    }
+    Six { high: hw_word_get(hw, SIX_ADDRESS), low: hw_word_get(hw, SIX_ADDRESS + 1) }
+}
+
+/// The checksum of the TCP, UDP or ICMP at `ip + 40`, of `len` bytes, with the addresses.
+fn sum_six(hw: &Hw, ip: u64, len: u64, protocol: u64) -> u64
+    requires { (ip < 2 ^ 30) × (len < 65536) × (protocol < 256) }
+    ensures { result < 65536 }
+{
+    let addresses = 65535 - checksum(hw, ip + 8, 32);
+    let rest = 65535 - checksum(hw, ip + 40, len);
+    65535 - fold(addresses + rest + len + protocol)
+}
+
+/// Writes the checksum of the ICMP at `ip + 40`.
+fn seal_six(hw: &mut Hw, ip: u64, len: u64)
+    requires { (ip < 2 ^ 30) × (len < 65536) }
+    ensures { hw.new ≡ hw.old }
+{
+    put16(hw, ip + 42, 0);
+    let sum = sum_six(hw, ip, len, ICMP6);
+    put16(hw, ip + 42, sum);
+}
+
+/// Writes the headers of a frame with an ICMP message of `len` bytes, of the kind `kind`, all of
+/// whose other bytes are 0.
+fn head_six(hw: &mut Hw, e: u64, to: u64, from: u64, source: Six, target: Six, kind: u64, len: u64)
+    requires { (e < 2 ^ 29) × (len < 1024) }
+    ensures { hw.new ≡ hw.old }
+{
+    zeros(hw, e, 54 + len);
+    put48(hw, e, to);
+    put48(hw, e + 6, from);
+    put16(hw, e + 12, 0x86dd);
+    put16(hw, e + 14, 0x6000);
+    put16(hw, e + 18, len);
+    put16(hw, e + 20, ICMP6 * 256 + 255);
+    put_six(hw, e + 22, source);
+    put_six(hw, e + 38, target);
+    put8(hw, e + 54, kind);
+}
+
+/// The neighbour with an address: its place, or 16.
+fn neighbour_six(hw: &Hw, ip: Six) -> u64
+    ensures { result ≤ 16 }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        if hw_word_get(hw, SIX_NEIGHBOURS + i * 3) == ip.high && hw_word_get(hw, SIX_NEIGHBOURS + i * 3 + 1) == ip.low {
+            return i;
+        }
+        i += 1;
+    }
+    16
+}
+
+/// If an address is one that is reached without the router.
+fn near_six(hw: &Hw, ip: Six) -> bool
+{
+    link_local(ip.high) || ip.high == hw_word_get(hw, SIX_ADDRESS)
+}
+
+/// Notes the card of a neighbour: of a new one only if it spoke to ratvisor.
+fn learn_six(hw: &mut Hw, ip: Six, mac: u64, to_us: bool)
+    ensures { hw.new ≡ hw.old }
+{
+    // Not of 0, which the empty places have, nor a card's address that is for many.
+    if ip.high == 0 || !near_six(hw, ip) || mac / 0x100_0000_0000 % 2 == 1 {
+        return;
+    }
+    let mut i = neighbour_six(hw, ip);
+    if i >= 16 {
+        if !to_us {
+            return;
+        }
+        i = hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16;
+        hw_word_put(hw, SIX_NEIGHBOUR_NEXT, i + 1);
+        hw_word_put(hw, SIX_NEIGHBOURS + i * 3, ip.high);
+        hw_word_put(hw, SIX_NEIGHBOURS + i * 3 + 1, ip.low);
+    }
+    hw_word_put(hw, SIX_NEIGHBOURS + i * 3 + 2, mac);
+}
+
+/// Asks who has an address.
+fn ask_six(hw: &mut Hw, ip: Six) -> Frame
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let mac = turned(hw_net_mac(hw));
+    let last = ip.low % 0x100_0000;
+    let from = Six { high: LINK_LOCAL, low: made_from(mac) };
+    head_six(hw, e, 0x3333_ff00_0000 + last, mac, from, Six { high: ALL, low: 0x1_ff00_0000 + last }, 135, 32);
+    put_six(hw, e + 62, ip);
+    put16(hw, e + 78, 0x101);
+    put48(hw, e + 80, mac);
+    seal_six(hw, e + 14, 32);
+    Frame { at: e, len: 86, busy: true }
+}
+
+/// Turns the question at `e` of who has an address into the answer that it is the card `mac`.
+fn answer_six(hw: &mut Hw, e: u64, mac: u64)
+    requires { e < 2 ^ 29 }
+    ensures { hw.new ≡ hw.old }
+{
+    let who = get48(hw, e + 6);
+    let from = get_six(hw, e + 22);
+    let ip = get_six(hw, e + 62);
+    // One that has no address yet asks for all to hear.
+    let nobody = from.high == 0;
+    let to = if nobody { Six { high: ALL, low: 1 } } else { from };
+    head_six(hw, e, if nobody { 0x3333_0000_0001 } else { who }, mac, ip, to, 136, 32);
+    put8(hw, e + 58, if nobody { 0xa0 } else { 0xe0 });
+    put_six(hw, e + 62, ip);
+    put16(hw, e + 78, 0x201);
+    put48(hw, e + 80, mac);
+    seal_six(hw, e + 14, 32);
+}
+
+/// Tells a machine its network, and if ratvisor leads outside.
+fn tell(hw: &mut Hw, layout: &Layout, vm: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let leads = address_six(hw).high != 0;
+    let net = network(hw, vm);
+    let from = Six { high: LINK_LOCAL, low: 1 };
+    let mac = turned(card_mac(vm));
+    let most = hw_word_get(hw, SIX_MOST);
+    head_six(hw, e, mac, OWN_CARD, from, Six { high: ALL, low: 1 }, 134, 88);
+    put8(hw, e + 58, 64);
+    put16(hw, e + 60, if leads { 1800 } else { 0 });
+    // ratvisor's card; the most bytes in a packet; the network; and the name server.
+    put16(hw, e + 70, 0x101);
+    put48(hw, e + 72, OWN_CARD);
+    put16(hw, e + 78, 0x501);
+    put32(hw, e + 82, if most >= 1280 && most < 1480 { most } else { 1480 });
+    put32(hw, e + 86, 0x304_40c0);
+    put32(hw, e + 90, 86400);
+    put32(hw, e + 94, 14400);
+    put_six(hw, e + 102, Six { high: net, low: 0 });
+    put16(hw, e + 118, 0x1903);
+    put32(hw, e + 122, if leads && hw_word_get(hw, SIX_NAMES) != 0 { 1800 } else { 0 });
+    put_six(hw, e + 126, Six { high: net, low: 1 });
+    seal_six(hw, e + 14, 88);
+    net_give(hw, layout, vm, FROM_INSIDE, 142);
+}
+
+/// Takes what a router outside says, in the ICMP message at `m` that ends at `end`.
+fn hear(hw: &mut Hw, from: Six, mac: u64, m: u64, end: u64)
+    requires { (m < 2 ^ 29) × (end < 2 ^ 29) }
+    ensures { hw.new ≡ hw.old }
+{
+    let now = seconds(hw);
+    let had = address_six(hw).high;
+    let old = Six { high: hw_word_get(hw, SIX_ROUTER), low: hw_word_get(hw, SIX_ROUTER + 1) };
+    let holds = get16(hw, m + 6);
+    if holds != 0 {
+        hw_word_put(hw, SIX_ROUTER, from.high);
+        hw_word_put(hw, SIX_ROUTER + 1, from.low);
+        hw_word_put(hw, SIX_ROUTER_UNTIL, now + holds);
+        hw_word_put(hw, SIX_TRIES, 0);
+        learn_six(hw, from, mac, true);
+    } else if same(old, from) {
+        hw_word_put(hw, SIX_ROUTER_UNTIL, 0);
+    }
+    let mut at = m + 16;
+    let mut i: u64 = 0;
+    while i < 32 && at + 8 <= end {
+        let kind = get8(hw, at);
+        let len = get8(hw, at + 1) * 8;
+        if len == 0 || at + len > end {
+            break;
+        }
+        if kind == 3 && len == 32 && get8(hw, at + 2) == 64 && get8(hw, at + 3) / 64 % 2 == 1 {
+            let net = get64(hw, at + 16);
+            let valid = get32(hw, at + 4);
+            let ours = hw_word_get(hw, SIX_ADDRESS);
+            // Not a link's own, nor one for many. A private network (fc00::/7) only for want of
+            // another, and one that is going out of use not at all.
+            let better = hw_word_get(hw, SIX_UNTIL) <= now || ours / 0x200_0000_0000_0000 == 0x7e;
+            if net == ours && ours != 0 {
+                hw_word_put(hw, SIX_UNTIL, now + valid);
+            } else if better && valid != 0 && get32(hw, at + 8) != 0 && net != 0 && !link_local(net) && net / 0x100_0000_0000_0000 != 0xff {
+                let own = made_from(turned(hw_net_mac(hw)));
+                hw_word_put(hw, SIX_ADDRESS, net);
+                hw_word_put(hw, SIX_ADDRESS + 1, own);
+                hw_word_put(hw, SIX_UNTIL, now + valid);
+            }
+        } else if kind == 5 && len == 8 && holds != 0 {
+            let most = get32(hw, at + 4);
+            hw_word_put(hw, SIX_MOST, most);
+        } else if kind == 25 && len >= 24 && holds != 0 && get32(hw, at + 4) != 0 {
+            let names = get_six(hw, at + 8);
+            hw_word_put(hw, SIX_NAMES, names.high);
+            hw_word_put(hw, SIX_NAMES + 1, names.low);
+        }
+        at += len;
+        i += 1;
+    }
+    if address_six(hw).high != had {
+        hw_word_put(hw, SIX_SOON, 64);
+    }
+}
+
+/// What there is to do without a frame: ask for a router, and tell the machines.
+fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { hw.new ≡ hw.old }
+{
+    let now = seconds(hw);
+    let soon = hw_word_get(hw, SIX_SOON);
+    if soon != 0 || hw_word_get(hw, SIX_TELL) <= now {
+        let vm = hw_word_get(hw, SIX_TURN) % 64;
+        hw_word_put(hw, SIX_TURN, vm + 1);
+        hw_word_put(hw, SIX_SOON, if soon != 0 { soon - 1 } else { 0 });
+        hw_word_put(hw, SIX_TELL, now + 4);
+        tell(hw, layout, vm);
+    }
+    if hw_word_get(hw, SIX_ROUTER_UNTIL) > now || hw_word_get(hw, SIX_NEXT) > now {
+        return nothing(false);
+    }
+    // Three times at once, and then each minute, for the network may have no IPv6.
+    let tries = hw_word_get(hw, SIX_TRIES) % 4;
+    hw_word_put(hw, SIX_TRIES, if tries < 3 { tries + 1 } else { 3 });
+    hw_word_put(hw, SIX_NEXT, now + if tries < 3 { 4 } else { 60 });
+    let e = FROM_INSIDE + FRAME;
+    let mac = turned(hw_net_mac(hw));
+    let from = Six { high: LINK_LOCAL, low: made_from(mac) };
+    head_six(hw, e, 0x3333_0000_0002, mac, from, Six { high: ALL, low: 2 }, 133, 16);
+    put16(hw, e + 62, 0x101);
+    put48(hw, e + 64, mac);
+    seal_six(hw, e + 14, 16);
+    Frame { at: e, len: 70, busy: true }
+}
+
+/// The connection for what a machine sends, as `connection`.
+fn connection_six(hw: &mut Hw, what: u64, ip: Six, host: u64) -> u64
+    requires { what < 2 ^ 49 }
+    ensures { hw.new ≡ hw.old }
+    ensures place { result < 4096 }
+{
+    let time = seconds(hw) + 1;
+    let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip.low % 0x1_0000_0000 + ip.high % 0x1_0000_0000 * 3
+        + host % 0x1_0000) % COUNT;
+    let mut oldest = start;
+    let mut when: u64 = 0xffff_ffff_ffff_ffff;
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let c = SIX_CONNECTIONS + n * 5;
+        let used = hw_word_get(hw, c + 4);
+        if hw_word_get(hw, c) == what && hw_word_get(hw, c + 1) == ip.high && hw_word_get(hw, c + 2) == ip.low && hw_word_get(hw, c + 3) == host {
+            hw_word_put(hw, c + 4, time);
+            return n;
+        }
+        if used < when {
+            when = used;
+            oldest = n;
+        }
+        i += 1;
+    }
+    let c = SIX_CONNECTIONS + oldest * 5;
+    hw_word_put(hw, c, what);
+    hw_word_put(hw, c + 1, ip.high);
+    hw_word_put(hw, c + 2, ip.low);
+    hw_word_put(hw, c + 3, host);
+    hw_word_put(hw, c + 4, time);
+    oldest
+}
+
+/// Changes an address and a port of the packet at `ip`: those of the sender, or the receiver's.
+fn change_six(hw: &mut Hw, ip: u64, protocol: u64, sender: bool, to: Six, port: u64)
+    requires { (ip < 2 ^ 30) × (port < 65536) }
+    ensures { hw.new ≡ hw.old }
+{
+    let l4 = ip + 40;
+    let to_at = if sender { ip + 8 } else { ip + 24 };
+    let port_at = if protocol == ICMP6 { l4 + 4 } else if sender { l4 } else { l4 + 2 };
+    let sum_at = if protocol == TCP { l4 + 16 } else if protocol == UDP { l4 + 6 } else { l4 + 2 };
+    let old = get_six(hw, to_at);
+    let old_port = get16(hw, port_at);
+    put_six(hw, to_at, to);
+    put16(hw, port_at, port);
+    correct(hw, sum_at, old.high / 0x1_0000_0000, to.high / 0x1_0000_0000);
+    correct(hw, sum_at, old.high % 0x1_0000_0000, to.high % 0x1_0000_0000);
+    correct(hw, sum_at, old.low / 0x1_0000_0000, to.low / 0x1_0000_0000);
+    correct(hw, sum_at, old.low % 0x1_0000_0000, to.low % 0x1_0000_0000);
+    correct(hw, sum_at, old_port, port);
+    if protocol == UDP && get16(hw, sum_at) == 0 {
+        put16(hw, sum_at, 0xffff);
+    }
+}
+
+/// The length of what follows the header at `ip`, if a frame of `len` bytes has all of the packet,
+/// and it is TCP, UDP or ICMP without further headers; and otherwise 0.
+fn whole_six(hw: &Hw, ip: u64, len: u64) -> u64
+    requires { ip < 2 ^ 30 }
+    ensures { result < 65536 }
+{
+    let rest = get16(hw, ip + 4);
+    let protocol = get8(hw, ip + 6);
+    if get8(hw, ip) / 16 != 6 || rest < 8 || rest + 54 > len || protocol != TCP && protocol != UDP && protocol != ICMP6 {
+        return 0;
+    }
+    rest
+}
+
+/// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
+fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_INSIDE + FRAME;
+    let ip = e + 14;
+    let l4 = ip + 40;
+    let rest = whole_six(hw, ip, len);
+    if rest == 0 {
+        return nothing(true);
+    }
+    let net = network(hw, vm);
+    let protocol = get8(hw, ip + 6);
+    let kind = if protocol == ICMP6 { get8(hw, l4) } else { 0 };
+    let from = get_six(hw, ip + 8);
+    let mut to = get_six(hw, ip + 24);
+    if kind == 133 {
+        tell(hw, layout, vm);
+        return nothing(true);
+    }
+    if kind == 135 {
+        let who = get_six(hw, l4 + 8);
+        // Only ratvisor's own addresses: that a machine asks for its own must stay unanswered.
+        if rest >= 24 && who.low == 1 && (who.high == LINK_LOCAL || who.high == net) {
+            answer_six(hw, e, OWN_CARD);
+            net_give(hw, layout, vm, FROM_INSIDE, 86);
+        } else if rest >= 24 && who.high == net && from.high == 0 {
+            // The address that it is about to take, for the ways in: it may send nothing else.
+            hw_word_put(hw, SIX_HOSTS + vm % 64, who.low);
+        }
+        return nothing(true);
+    }
+    let to_own = to.low == 1 && (to.high == net || to.high == LINK_LOCAL);
+    if to_own && kind == 128 {
+        // A ping of ratvisor.
+        let mac = turned(card_mac(vm));
+        put8(hw, l4, 129);
+        put_six(hw, ip + 8, to);
+        put_six(hw, ip + 24, from);
+        seal_six(hw, ip, rest);
+        put48(hw, e, mac);
+        put48(hw, e + 6, OWN_CARD);
+        net_give(hw, layout, vm, FROM_INSIDE, len);
+        return nothing(true);
+    }
+    // Only from its own network.
+    let outside = address_six(hw);
+    if from.high != net || outside.high == 0 || protocol == ICMP6 && kind != 128 {
+        return nothing(true);
+    }
+    hw_word_put(hw, SIX_HOSTS + vm % 64, from.low);
+    let port = if protocol == ICMP6 { get16(hw, l4 + 4) } else { get16(hw, l4) };
+    let there = if protocol == ICMP6 { 0 } else { get16(hw, l4 + 2) };
+    let names = to_own && there == 53;
+    if names {
+        to = Six { high: hw_word_get(hw, SIX_NAMES), low: hw_word_get(hw, SIX_NAMES + 1) };
+        change_six(hw, ip, protocol, false, to, there);
+    }
+    // Not to the machines' networks, a link's own addresses but the name server's, those for many,
+    // or those that start with 0 (this host, and IPv4's).
+    let top = to.high / 0x100_0000_0000_0000;
+    if to.high / 0x1_0000 == net / 0x1_0000 || link_local(to.high) && !names || top == 0xff || top == 0 {
+        return nothing(true);
+    }
+    let hops = get8(hw, ip + 7);
+    if hops < 2 {
+        return nothing(true);
+    }
+    let close_by = near_six(hw, to);
+    let hop = if close_by { to } else { Six { high: hw_word_get(hw, SIX_ROUTER), low: hw_word_get(hw, SIX_ROUTER + 1) } };
+    let i = neighbour_six(hw, hop);
+    if i >= 16 {
+        // It comes again, as every packet that is lost, and then the answer is there.
+        return ask_six(hw, hop);
+    }
+    let hop_mac = hw_word_get(hw, SIX_NEIGHBOURS + i * 3 + 2);
+    let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_out(hw, vm, port) };
+    let port_there = if way_port != 0 {
+        way_port
+    } else {
+        PORTS + connection_six(hw, what_of(protocol, vm, port, there, names), to, from.low)
+    };
+    change_six(hw, ip, protocol, true, outside, port_there);
+    put8(hw, ip + 7, hops - 1);
+    let own_mac = turned(hw_net_mac(hw));
+    put48(hw, e, hop_mac);
+    put48(hw, e + 6, own_mac);
+    Frame { at: e, len: rest + 54, busy: true }
+}
+
+/// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
+fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_OUTSIDE + FRAME;
+    let ip = e + 14;
+    let l4 = ip + 40;
+    let rest = whole_six(hw, ip, len);
+    if rest == 0 {
+        return nothing(true);
+    }
+    let protocol = get8(hw, ip + 6);
+    let kind = if protocol == ICMP6 { get8(hw, l4) } else { 0 };
+    let from = get_six(hw, ip + 8);
+    let to = get_six(hw, ip + 24);
+    let outside = address_six(hw);
+    if kind >= 133 {
+        // From this link only, which the 255 hops left show.
+        if get8(hw, ip + 7) != 255 || get8(hw, l4 + 1) != 0 || sum_six(hw, ip, rest, ICMP6) != 0 {
+            return nothing(true);
+        }
+        let mac = get48(hw, e + 6);
+        if kind == 134 && rest >= 16 && link_local(from.high) {
+            hear(hw, from, mac, l4, l4 + rest);
+        } else if kind == 135 && rest >= 24 {
+            let own_mac = turned(hw_net_mac(hw));
+            let who = get_six(hw, l4 + 8);
+            let own = Six { high: LINK_LOCAL, low: made_from(own_mac) };
+            if same(who, own) || outside.high != 0 && same(who, outside) {
+                learn_six(hw, from, mac, true);
+                answer_six(hw, e, own_mac);
+                return Frame { at: e, len: 86, busy: true };
+            }
+        } else if kind == 136 && rest >= 24 {
+            let who = get_six(hw, l4 + 8);
+            learn_six(hw, who, mac, to.high != ALL);
+        }
+        return nothing(true);
+    }
+    if outside.high == 0 || !same(to, outside) || from.high / 0x1_0000 == network(hw, 0) / 0x1_0000 {
+        return nothing(true);
+    }
+    let mut vm: u64 = 0;
+    if protocol != ICMP6 {
+        let found = way_in(hw, get16(hw, l4 + 2));
+        if found != 0 {
+            // A way in, but only from the network outside: unlike with IPv4, all the world might
+            // reach this address.
+            vm = found / 0x1_0000_0000 % 64;
+            let host = hw_word_get(hw, SIX_HOSTS + vm);
+            if near_six(hw, from) && host != 0 {
+                let mac = get48(hw, e + 6);
+                learn_six(hw, from, mac, true);
+                let own = Six { high: network(hw, vm), low: host };
+                change_six(hw, ip, protocol, false, own, found / 0x1_0000 % 0x1_0000);
+                deliver(hw, layout, vm, rest);
+            }
+            return nothing(true);
+        }
+    }
+    // An ICMP error has the packet that it is about, which a machine sent, after 8 bytes.
+    let error = kind >= 1 && kind <= 3;
+    if protocol == ICMP6 && kind != 129 && !error || error && rest < 56 {
+        return nothing(true);
+    }
+    let its = l4 + 8;
+    let about = if error { get8(hw, its + 6) } else { protocol };
+    let there = if error { get_six(hw, its + 24) } else { from };
+    // Where the ports are: the machine's first in what it sent, and last in what comes back.
+    let ports = if error { its + 40 } else { l4 };
+    let port = get16(hw, if about == ICMP6 { ports + 4 } else if error { ports } else { ports + 2 });
+    let there_port = if about == ICMP6 { 0 } else { get16(hw, if error { ports + 2 } else { ports }) };
+    if port < PORTS || port >= PORTS + COUNT {
+        return nothing(true);
+    }
+    let c = SIX_CONNECTIONS + (port - PORTS) * 5;
+    // Only what answers a machine, and comes from where the machine sent to.
+    let what = hw_word_get(hw, c) % 0x2_0000_0000_0000;
+    vm = what / 0x400 % 64;
+    let inner = what / 0x1_0000 % 0x1_0000;
+    let names = what / 0x1_0000_0000_0000 == 1;
+    let sent_to = Six { high: hw_word_get(hw, c + 1), low: hw_word_get(hw, c + 2) };
+    if what != what_of(about, vm, inner, there_port, names) || !same(sent_to, there) {
+        return nothing(true);
+    }
+    let net = network(hw, vm);
+    let host = Six { high: net, low: hw_word_get(hw, c + 3) };
+    if error {
+        put_six(hw, its + 8, host);
+        if names {
+            put_six(hw, its + 24, Six { high: net, low: 1 });
+        }
+        put16(hw, if about == ICMP6 { ports + 4 } else { ports }, inner);
+        put_six(hw, ip + 24, host);
+        seal_six(hw, ip, rest);
+    } else {
+        let time = seconds(hw) + 1;
+        hw_word_put(hw, c + 4, time);
+        change_six(hw, ip, protocol, false, host, inner);
+        if names {
+            change_six(hw, ip, protocol, true, Six { high: net, low: 1 }, 53);
+        }
+    }
+    deliver(hw, layout, vm, rest);
+    nothing(true)
+}
+
+/// Gives a machine the frame from outside, whose packet has `rest` bytes after its header.
+fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, rest: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × (rest < 65536) }
+    ensures { hw.new ≡ hw.old }
+{
+    let e = FROM_OUTSIDE + FRAME;
+    let mac = turned(card_mac(vm));
+    put48(hw, e, mac);
+    put48(hw, e + 6, OWN_CARD);
+    net_give(hw, layout, vm, FROM_OUTSIDE, rest + 54);
+}
+
+/// The IPv6 address outside, for the shell to show, or 0.
+pub fn outside_six(hw: &Hw) -> Six
+{
+    address_six(hw)
+}
+
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
 pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
@@ -910,6 +1538,10 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
         }
     }
     let frame = dhcp_step(hw);
+    if frame.len != 0 {
+        return frame;
+    }
+    let frame = step_six(hw, layout);
     if frame.len != 0 {
         return frame;
     }

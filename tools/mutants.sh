@@ -1277,7 +1277,7 @@ rv_nic ¦ nic-send-buffers-moved ¦ const SENT: u64 = 0x48_3000; ¦ const SENT: 
 # The table of the addresses for many has more entries than there are registers mapped.
 rv_nic ¦ nic-registers-past ¦     while i < 128 {⏎        hw_nic_put(hw, MTA + i * 4, 0); ¦     while i < 0x1_0000 {⏎        hw_nic_put(hw, MTA + i * 4, 0);
 # Outside the proofs (devices), so it survives: the card never receives.
-~rv_nic ¦ x-nic-never-on ¦     hw_nic_put(hw, RCTL, 0x0400_8002);⏎ ¦
+~rv_nic ¦ x-nic-never-on ¦     hw_nic_put(hw, RCTL, 0x0400_8012);⏎ ¦
 # ---- rv_vm
 
 # A no-op control, so it survives: a doc comment of rv_vm changes, which shows that its trial can
@@ -1355,6 +1355,18 @@ rv_net ¦ net-way-port-unbounded ¦             return found % 0x1_0000;⏎ ¦  
 # Outside the proofs (devices), so it survives: a packet that is not of IPv4 is taken for one. The
 # contracts bound where the network code writes, not what it sends.
 ~rv_net ¦ x-net-any-version ¦ if first / 16 != 4 || header ¦ if header
+# An IPv6 connection's place may be past the last.
+rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        let c = SIX_CONNECTIONS + n * 5; ¦         let n = start + i;⏎        let c = SIX_CONNECTIONS + n * 5;
+# The words of an IPv6 connection, past the end of all.
+rv_net ¦ six-connection-moved ¦     let c = SIX_CONNECTIONS + oldest * 5; ¦     let c = SIX_CONNECTIONS + oldest * 6;
+# The same, by a port that is not counted from the first.
+rv_net ¦ six-port-unchecked ¦     let c = SIX_CONNECTIONS + (port - PORTS) * 5; ¦     let c = SIX_CONNECTIONS + port * 5;
+# Nothing bounds a new neighbour's place.
+rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT)
+# Outside the proofs (the network's rules), so it survives: a way in by IPv6 from all the world.
+~rv_net ¦ x-six-way-from-anywhere ¦ if near_six(hw, from) && host != 0 { ¦ if host != 0 {
+# Outside the proofs (the network's rules), so it survives: a machine sends as another.
+~rv_net ¦ x-six-any-sender ¦ if from.high != net || outside.high == 0 ¦ if outside.high == 0
 
 # ---- rv_term
 

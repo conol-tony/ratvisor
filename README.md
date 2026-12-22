@@ -3,7 +3,7 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (thirteen crates, about 10,200 lines) is proved to meet its
+- **Proved code.** Its Rattle code (thirteen crates, about 10,900 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 80 primitives written in
   assembly. The assembly layer (about 3,900 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -201,13 +201,20 @@ the system down first.
 **Network.** Machine *N* is 10.213.*N*.2, and ratvisor, at 10.213.*N*.1, is its DHCP server, its
 router and its name server (`crates/rv_net`). The machines share one address outside, which
 ratvisor gets by DHCP on the first network card that the firmware has a driver for (its network
-support has to be on in the firmware's settings). No machine can reach another. IPv4 only, with
-TCP, UDP and ping.
+support has to be on in the firmware's settings) or that ratvisor drives. No machine can reach
+another. TCP, UDP and ping work.
+
+By IPv6 it is the same: where a router outside advertises a network, ratvisor makes one address in
+it, and the machines share that (NAT again, so that none is open to the world). Each has a private
+network, fd*XX:XXXX:XXXX*:*N*::/64, whose *X* are from the card's address, makes its own address in it, and
+has ratvisor at ::1 as router and name server. A network without IPv4 is enough. Linux takes IPv4
+where a name has both. `forward` without arguments shows both addresses outside.
 
 Connections from outside reach a machine only at the ports that `forward` gives it. After
 `forward 2200 0 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine 0, if its system
 runs an SSH server, as the cloud image does. **Change the password `ubuntu` first** (`passwd`):
-everyone on the network can try it. The forwarded ports are forgotten when ratvisor ends, and a
+everyone on the network can try it. By IPv6 a forwarded port answers only the network that ratvisor is
+in, since the address could be reached from all the internet. The forwarded ports are forgotten when ratvisor ends, and a
 machine's when it is deleted.
 
 **How it runs.** The firmware's bootstrap processor keeps the shell. The other processors run the
@@ -793,8 +800,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 433 mutants:
-- 419 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 439 mutants:
+- 425 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 12 changes to a comment.
@@ -809,10 +816,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-393 are refused by the proofs. The other 40 survive, each marked in the list with its reason:
+397 are refused by the proofs. The other 42 survive, each marked in the list with its reason:
 - 12 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 26 lie outside what the proofs claim, and the "Limits" below list them:
+- 28 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -827,6 +834,7 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - an IOMMU that is never turned on;
   - an NVMe command that failed, taken for one that did not;
   - a network card that is never told to receive;
+  - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a shell that still takes keys after `boot`, and one that boots the disk while machines
     run;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
@@ -1277,7 +1285,10 @@ do not. The main gaps:
     at a time, which is slower. A disk or card that the firmware has no driver for is not there for
     them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
     `boot`;
-  - there is no IPv6, and no machine can reach another;
+  - no machine can reach another;
+  - by IPv6, the network outside has to advertise a /64 in which hosts make their addresses: there
+    is no DHCPv6. ratvisor does not ask first if another host has its address. Packets with
+    extension headers, fragments with them, are dropped;
   - starting a machine clears its memory first, on one processor, whose other virtual processors
     wait meanwhile;
   - the clock of the day is the firmware's at the start of ratvisor, taken as UTC if the firmware

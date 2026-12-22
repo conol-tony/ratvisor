@@ -1322,8 +1322,11 @@ find_network:
     cmpl $2, (%rax)
     jne 3f
     mov %rdi, (%r15,%rsi,8)
-    mov %rdi, %rcx                              /* ReceiveFilters(this, unicast + broadcast, 0, */
-    mov $5, %edx                                /* FALSE, 0, NULL) */
+    mov 0x78(%rdi), %rax                        /* ReceiveFilters(this, unicast + broadcast, */
+    mov 0x18(%rax), %edx                        /* and all multicast (IPv6) if it can, 0, */
+    and $0x10, %edx                             /* FALSE, 0, NULL) */
+    or $5, %edx
+    mov %rdi, %rcx
     xor %r8d, %r8d
     xor %r9d, %r9d
     movq $0, 0x20(%rsp)

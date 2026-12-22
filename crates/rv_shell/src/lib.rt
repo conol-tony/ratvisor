@@ -9,7 +9,7 @@ ghost { from native.List use get_or };
 
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_net_mac, hw_nic_there};
 use rv_nic::nic_look;
-use rv_net::{MOST_WAYS, close, forward, outside_address, way};
+use rv_net::{MOST_WAYS, close, forward, outside_address, outside_six, way};
 use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
@@ -538,6 +538,24 @@ fn show_network(hw: &mut Hw)
     }
 }
 
+/// Adds half an IPv6 address: four numbers of base 16.
+fn add_half(line: &mut Line, value: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    let digits = b"0123456789abcdef";
+    let mut left = value;
+    let mut i: u64 = 0;
+    while i < 16 {
+        if i != 0 && i % 4 == 0 {
+            add_text(line, b":");
+        }
+        add_byte(line, digits[(left / 0x1000_0000_0000_0000) as usize]);
+        left = left % 0x1000_0000_0000_0000 * 16;
+        i += 1;
+    }
+}
+
 /// Lists the ways in from outside, after the address that they are at.
 fn list_ways(hw: &mut Hw)
     ensures { hw.new ≡ hw.old }
@@ -555,6 +573,14 @@ fn list_ways(hw: &mut Hw)
         add_number(&mut line, ip / 0x100 % 0x100);
         add_text(&mut line, b".");
         add_number(&mut line, ip % 0x100);
+        end_line(hw, &mut line);
+    }
+    let six = outside_six(hw);
+    if six.high != 0 {
+        add_text(&mut line, b"and by IPv6, for this network only, ");
+        add_half(&mut line, six.high);
+        add_text(&mut line, b":");
+        add_half(&mut line, six.low);
         end_line(hw, &mut line);
     }
     let mut i: u64 = 0;

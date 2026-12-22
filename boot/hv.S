@@ -2034,7 +2034,7 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 78984, 8, 0
+    .fill 99592, 8, 0
 ring_counts:
     .fill 128, 8, 0
 
