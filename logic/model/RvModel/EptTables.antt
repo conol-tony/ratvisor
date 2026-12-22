@@ -12,7 +12,7 @@ from Rv.Machine use Machine
 from Rv.Mtrr use leaf_type, leaf_usable
 from Rv.Tables use
     Tables, end_megabytes, first_megabytes, gigabyte_entry, gigabytes, gigabytes_page,
-    hypervisors, megabyte_entry, megabytes_page, page_address, page_count, page_flags, root_entry,
+    hypervisors, megabyte_entry, megabytes_page, page_address, page_count, page_flags, pooled, root_entry,
     root_page, table_flags
 from RvModel.EptEntries use leafEntry, plain, ramPage, tableEntry
 from RvModel.EptWalk use
@@ -93,15 +93,23 @@ pub gigabyte_entry_table : (l : Layout) (c : Config) (i : ℕ) → i < 4
     → gigabyte_entry l c i ≡ page_address l (megabytes_page i) + table_flags
 gigabyte_entry_table l c i below = rw ((ltb-eq-true_iff i 4).1 below)
 
-pub gigabyte_entry_leaf : (l : Layout) (c : Config) (i : ℕ) → 4 ≤ i → i < gigabytes c.physical_bits
+pub gigabyte_entry_leaf : (l : Layout) (c : Config) (i : ℕ) → 4 ≤ i → pooled l i ≡ false
+    → i < gigabytes c.physical_bits
     → gigabyte_entry l c i ≡ i * 2 ^ 30 + page_flags (leaf_type c (i * 2 ^ 30) 30)
-gigabyte_entry_leaf l c i four below =
-    rw ((ltb-eq-false_iff i 4).1 four, (ltb-eq-true_iff i (gigabytes c.physical_bits)).1 below)
+gigabyte_entry_leaf l c i four apart below =
+    rw ((ltb-eq-false_iff i 4).1 four, apart, (ltb-eq-true_iff i (gigabytes c.physical_bits)).1 below)
+
+pub gigabyte_entry_pool : (l : Layout) (c : Config) (i : ℕ) → 4 ≤ i → pooled l i ≡ true
+    → gigabyte_entry l c i ≡ 0
+gigabyte_entry_pool l c i four mine = rw ((ltb-eq-false_iff i 4).1 four, mine)
 
 pub gigabyte_entry_absent : (l : Layout) (c : Config) (i : ℕ) → 4 ≤ i → gigabytes c.physical_bits ≤ i
     → gigabyte_entry l c i ≡ 0
 gigabyte_entry_absent l c i four above =
-    rw ((ltb-eq-false_iff i 4).1 four, (ltb-eq-false_iff i (gigabytes c.physical_bits)).1 above)
+    by_cases (pooled l i)
+      (λ mine. gigabyte_entry_pool l c i four mine)
+      λ apart.
+        rw ((ltb-eq-false_iff i 4).1 four, apart, (ltb-eq-false_iff i (gigabytes c.physical_bits)).1 above)
 
 pub megabyte_entry_leaf : (l : Layout) (c : Config) (g j : ℕ) → hypervisors l g j ≡ false
     → megabyte_entry l c g j ≡ g * 2 ^ 30 + j * 2 ^ 21 + page_flags (leaf_type c (g * 2 ^ 30 + j * 2 ^ 21) 21)
@@ -174,12 +182,18 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       holds gigabytes_page i omega omega (omega below)
       ∙ ap (λ v. v # 64) (tables.2 i (omega below) ∙ gigabyte_entry_table l c i below)
 
-  pub gig_read_leaf : (i : ℕ) → i < 512 → 4 ≤ i → i < gigabytes c.physical_bits
+  pub gig_read_leaf : (i : ℕ) → i < 512 → 4 ≤ i → pooled l i ≡ false → i < gigabytes c.physical_bits
       → entryAt mem (page_address l gigabytes_page) i ≡ leafEntry (leaf_type c (i * 2 ^ 30) 30) (i * 2 ^ 30)
   unfolding leafEntry
-  gig_read_leaf i below four mapped =
+  gig_read_leaf i below four apart mapped =
       holds gigabytes_page i omega omega below
-      ∙ ap (λ v. v # 64) (tables.2 i below ∙ gigabyte_entry_leaf l c i four mapped)
+      ∙ ap (λ v. v # 64) (tables.2 i below ∙ gigabyte_entry_leaf l c i four apart mapped)
+
+  pub gig_read_pool : (i : ℕ) → i < 512 → 4 ≤ i → pooled l i ≡ true
+      → entryAt mem (page_address l gigabytes_page) i ≡ 0 # 64
+  gig_read_pool i below four mine =
+      holds gigabytes_page i omega omega below
+      ∙ ap (λ v. v # 64) (tables.2 i below ∙ gigabyte_entry_pool l c i four mine)
 
   pub gig_read_absent : (i : ℕ) → i < 512 → 4 ≤ i → gigabytes c.physical_bits ≤ i
       → entryAt mem (page_address l gigabytes_page) i ≡ 0 # 64
@@ -219,12 +233,13 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
 
   -- A gigabyte from the fifth on that the table of gigabytes maps whole: a 1 GiB page of the
   -- gigabyte's type that maps `a` to itself.
-  pub walk_gig : (a : PAddr) → 4 ≤ a / 2 ^ 30 → a / 2 ^ 30 < gigabytes c.physical_bits
+  pub walk_gig : (a : PAddr) → 4 ≤ a / 2 ^ 30 → pooled l (a / 2 ^ 30) ≡ false
+      → a / 2 ^ 30 < gigabytes c.physical_bits
       → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
         ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a
             (leaf_type c (a / 2 ^ 30 * 2 ^ 30) 30)
   unfolding walk leafWalk PageLevel-shift
-  walk_gig a four mapped =
+  walk_gig a four apart mapped =
       let most : gigabytes c.physical_bits ≤ 512 = gigabytes_most c.physical_bits in
       let span : gigabytes c.physical_bits * 2 ^ 30 ≤ 2 ^ CpuModel-physBits cpu =
         omega (gigabytes_below c.physical_bits omega,
@@ -235,7 +250,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
         rw first root_read_zero in
       let second : a / 2 ^ 30 % 2 ^ 9 ≡ a / 2 ^ 30 = omega in
       let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ leafEntry t (a / 2 ^ 30 * 2 ^ 30) =
-        rw second (gig_read_leaf (a / 2 ^ 30) omega four mapped) in
+        rw second (gig_read_leaf (a / 2 ^ 30) omega four apart mapped) in
       rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
             gig_place.1 gig_place.2 top,
           step_pdpt_leaf cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
@@ -303,6 +318,24 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
           step_pd_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 30)
             (tableEntry (page_address l (megabytes_page g))) (page_address l (megabytes_page g)) read)
         (step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pd (a / 2 ^ 21))
+
+  -- The memory of virtual machines: the entry of its gigabyte is 0.
+  pub walk_pool : (a : PAddr) → a < 2 ^ 39 → 4 ≤ a / 2 ^ 30 → pooled l (a / 2 ^ 30) ≡ true
+      → walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt (a / 2 ^ 30)
+  unfolding walk
+  walk_pool a low four mine =
+      let first : a / 2 ^ 39 % 2 ^ 9 ≡ 0 = omega in
+      let top : entryAt mem (page_address l root_page) (a / 2 ^ 39 % 2 ^ 9) ≡ tableEntry (page_address l gigabytes_page) =
+        rw first root_read_zero in
+      let second : a / 2 ^ 30 % 2 ^ 9 ≡ a / 2 ^ 30 = omega in
+      let middle : entryAt mem (page_address l gigabytes_page) (a / 2 ^ 30 % 2 ^ 9) ≡ 0 # 64 =
+        rw second (gig_read_pool (a / 2 ^ 30) omega four mine) in
+      rw (step_pml4_table cpu r mem a (page_address l root_page) executeOnly pagingWrite (page_address l gigabytes_page) gig_place.0
+            gig_place.1 gig_place.2 top,
+          step_pdpt_absent cpu r mem a (page_address l root_page) executeOnly pagingWrite (a / 2 ^ 39)
+            (tableEntry (page_address l gigabytes_page)) (page_address l gigabytes_page) middle,
+          step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30))
+        (step_missed cpu r mem a (page_address l root_page) executeOnly pagingWrite pdpt (a / 2 ^ 30))
 
   -- Past the gigabytes that the table maps, within the first 512 GiB: the entry is 0.
   pub walk_beyond : (a : PAddr) → a < 2 ^ 39 → gigabytes c.physical_bits ≤ a / 2 ^ 30

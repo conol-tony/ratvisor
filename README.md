@@ -3,9 +3,9 @@
 A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
 starts it, and it runs on every processor with no operating system under it.
 
-- **Proved code.** Its Rattle code (seven crates, about 2,800 lines) is proved to meet its
+- **Proved code.** Its Rattle code (eight crates, about 3,300 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 27 primitives written in
-  assembly. The assembly layer (about 1,750 lines with the UEFI stub) is trusted, and no step
+  assembly. The assembly layer (about 1,900 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -84,7 +84,8 @@ than one type is uncacheable, as are the first 2 MiB while the fixed-range MTRRs
 EPT the processor no longer applies the MTRRs, so this is what keeps device memory uncacheable
 for the firmware, which runs as the guest. The hypervisor's memory is the exception,
 all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT, though
-its devices can, by DMA (see "Limits"). The guest keeps its devices, interrupts and memory. The
+its devices can, by DMA (see "Limits"). In `ratvisor-shell.efi` the memory set aside for virtual
+machines is left out in the same way (see "The shell"). The guest keeps its devices, interrupts and memory. The
 exits ratvisor handles:
 
 | Exit | What ratvisor does |
@@ -140,6 +141,45 @@ waking from a deep sleep when Linux's SIPIs came. So the USB stick's entries giv
 `cpu_init_udelay=10000`: it then waits 10 ms between INIT and the first SIPI, as it does on older
 processors. Another guest that starts processors without that delay may miss some of them.
 
+### The shell (in progress)
+
+`ratvisor-shell.efi` is the same hypervisor with a shell, which is to manage several virtual
+machines. **It cannot run them yet:** it keeps the table of machines and gives each its memory,
+and `start` only says that it is not made. Once the firmware runs as the guest, the UEFI stub asks
+the firmware for keys, from its keyboard or serial console, and hands each to ratvisor by VMCALL.
+ratvisor does the rest, in Rattle (`crates/rv_shell`), and answers on the screen and the serial
+port. The commands:
+
+| Command | What it does |
+|---|---|
+| `help` | lists the commands |
+| `list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
+| `create MIB VCPUS` | a new machine, at most 8 of them, with 1 to 64 virtual processors |
+| `delete NUMBER` | removes a machine that is stopped, and frees its memory |
+| `start NUMBER` | not made yet |
+| `boot` | closes the shell for good and boots the next disk as the one guest, as `ratvisor.efi` does |
+| `reboot` | resets the machine |
+
+The machines' memory comes from a pool above 4 GiB, whole gigabytes that the stub reserves with
+the firmware before ratvisor starts, so the machine needs more than 6 GiB or so for there to be
+one. The pool stays set aside after `boot`: the system that boots then has that much less memory.
+
+Proved, for whatever keys come: every machine's range lies in the pool, the pool is empty or above
+4 GiB, no two machines' ranges meet, only a stopped machine is deleted, and the code neither
+panics nor changes the hypervisor's state. Proved too, of every processor's EPT and in the x86
+model: neither the firmware nor the system that it boots has a translation for any address in the
+pool (`guest_confined_pool` in `RvModel.EptLaunch`, `resume_guest_confined_pool` in
+`RvModel.ResumeAll`). Tried in QEMU: Ubuntu, started by `boot`, read a page of the pool through a
+mapping of its own (`tools/guest/trespass-pool.sh`), and the machine stopped with code 0x104 at
+that address; the same read of a page outside the pool succeeded.
+
+Not proved: that the commands are read, or the answers written, as the table above says; and that
+the stub reserved the memory that it says is the pool. Devices can still reach the pool by DMA, as
+they can the hypervisor's memory (see "Limits").
+
+To try it: `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --disk IMAGE.qcow2
+--socket`, and connect a terminal to `RUN_DIR/serial.sock`.
+
 ## Layout
 
 | Path | What |
@@ -148,6 +188,7 @@ processors. Another guest that starts processors without that delay may miss som
 | `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
 | `crates/rv_screen` | the same lines as text on the screen that the firmware reported |
 | `crates/rv_serial` | serial port output, each line also to `rv_screen` |
+| `crates/rv_shell` | the shell: its commands, and the table of virtual machines with their memory |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
@@ -187,7 +228,7 @@ Needs:
 
 Commands:
 
-    tools/build.sh                      # build/ratvisor.efi (compiles only; checks no proofs)
+    tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -616,11 +657,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 312 mutants:
-- 304 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 330 mutants:
+- 321 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
-- 6 changes to a comment.
+- 7 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -632,10 +673,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-290 are refused by the proofs. The other 22 survive, each marked in the list with its reason:
-- 6 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+306 are refused by the proofs. The other 24 survive, each marked in the list with its reason:
+- 7 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 14 lie outside what the proofs claim, and the "Limits" below list them:
+- 15 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -646,7 +687,8 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - a processor that starts without the activity states it uses (two mutants);
   - an INIT exit, and a SIPI exit, that do not stop the processor while another stops the
     machine;
-  - a SIPI exit that does not wait under a hypervisor.
+  - a SIPI exit that does not wait under a hypervisor;
+  - a shell that still takes keys after `boot`.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a

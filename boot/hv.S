@@ -66,7 +66,6 @@
 /* A processor's records, in the data page of its block. */
 #define D_TSS           (CPU_DATA + 0x000)      /* its task segment: 0x68 bytes */
 #define D_RECORD        (CPU_DATA + 0x080)      /* the Rattle runtime's thread record: 6 quads */
-#define D_LAYOUT        (CPU_DATA + 0x0c0)      /* `Layout`: 7 quads */
 #define D_LAUNCH        (CPU_DATA + 0x100)      /* `Launch`: LS_QUADS quads */
 #define D_REGS          (CPU_DATA + 0x200)      /* `GuestRegs`: R_QUADS quads */
 #define D_XCR0          (CPU_DATA + 0x280)      /* the host's XCR0 */
@@ -75,6 +74,7 @@
 #define D_FW_IDTR       (CPU_DATA + 0x2a0)      /* scratch for SIDT: 10 bytes */
 #define D_INDEX         (CPU_DATA + 0x2b0)      /* the processor's number, from the stub */
 #define D_HOST_RSP      (CPU_DATA + 0x2b8)      /* the host's stack pointer last written to the VMCS */
+#define D_LAYOUT        (CPU_DATA + 0x2c0)      /* `Layout`: 9 quads */
 
 /* In a task segment: the two stacks of the interrupt table, and where its I/O map would be. */
 #define TSS_IST1        0x24
@@ -125,6 +125,9 @@ rv_prepare:
     mov %rsi, (%rax)
     movabs $region_size, %rax
     mov %rdx, (%rax)
+    movabs $pool, %rax                          /* the memory for virtual machines, in GiB */
+    mov %rcx, (%rax)
+    mov %r8, 8(%rax)
 
     /* The host's paging maps the region to itself, in 2 MiB pages. */
     movabs $host_pd, %rdi
@@ -221,11 +224,12 @@ prepare_refused:
     ret
 
 /* ------------------------------------------------------------------------------------------------
- * Entry from the UEFI stub, on each processor once rv_prepare has run: rv_entry(index), in the C
+ * Entry from the UEFI stub, on each processor once rv_prepare has run: rv_entry(index, flags), in the C
  * calling convention, on the firmware's stack and tables, where `index` is the processor's number.
  * It returns only if the hypervisor did not start, with the reason in rax; the firmware is then
  * as it was. When the hypervisor starts, the caller instead finds itself running as the guest, as
- * if this call had returned 0. The processors start together or not at all (`agree`).
+ * if this call had returned 0. The second argument, `flags`, is 1 on the bootstrap processor if
+ * the stub has the shell, or 0. The processors start together or not at all (`agree`).
  * ---------------------------------------------------------------------------------------------- */
 rv_entry:
     pushfq
@@ -245,6 +249,7 @@ rv_entry:
     movabs $RV_CPU_BASE, %rax
     add %rax, %r12                              /* r12: this processor's block, from here on */
     mov %rdi, D_INDEX(%r12)
+    mov %rsi, (D_REGS + R_R10)(%r12)            /* the flags, for rv_main: see WITH_SHELL there */
     mov %rsp, D_FW_RSP(%r12)
 
     /* The Rattle code is compiled for processors with AVX2, BMI1 and BMI2, and its runtime copies
@@ -402,6 +407,11 @@ rv_entry:
     mov %rax, 40(%rcx)
     lea D_TSS(%r12), %rax
     mov %rax, 48(%rcx)
+    movabs $pool, %rax
+    mov (%rax), %rdx
+    mov %rdx, 56(%rcx)
+    mov 8(%rax), %rdx
+    mov %rdx, 64(%rcx)
 
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
@@ -1240,6 +1250,8 @@ bsp_index:
     .quad 0
 region_size:
     .quad 0
+pool:
+    .quad 0, 0
 agree_ready:
     .long 0
 agree_failed:

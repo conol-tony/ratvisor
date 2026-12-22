@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit ratvisor)
+known=(rv_hw rv_screen rv_serial rv_shell rv_tables rv_setup rv_exit ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -355,6 +355,43 @@ rv_serial ¦ serial-text-past-end ¦ while i < text.len() { ¦ while i <= text.l
 # Outside the proofs (devices), so it survives: the last digit of a number is never sent. The
 # serial port is a device, outside the machine's state, so no contract says what bytes it gets.
 ~rv_serial ¦ x-serial-hex-15-digits ¦ while shift > 0 { ¦ while shift > 4 {
+
+# ---- rv_shell: the machines' memory, and the shell
+
+# A no-op control, so it survives: a doc comment of rv_shell changes, which shows that its trial
+# can pass.
+~rv_shell ¦ x-baseline-shell ¦ /// Lists the machines. ¦ /// Lists every machine.
+# A new machine may share its last MiB with the one above it.
+rv_shell ¦ shell-overlap-above ¦ vms.base[i] < base + size && ¦ vms.base[i] + 1 < base + size &&
+# A new machine may start in the last MiB of the one below it.
+rv_shell ¦ shell-overlap-below ¦ base < vms.base[i] + vms.size[i] ¦ base + 1 < vms.base[i] + vms.size[i]
+# A machine's memory may end one MiB past the pool.
+rv_shell ¦ shell-past-pool ¦ base + size > vms.pool_base + vms.pool_size ¦ base + size > vms.pool_base + vms.pool_size + 1
+# The last machine of the table is not looked at.
+rv_shell ¦ shell-last-machine-unchecked ¦ while i < MAX_VMS {⏎        if vms.state[i] != ABSENT {⏎            if ¦ while i < MAX_VMS - 1 {⏎        if vms.state[i] != ABSENT {⏎            if
+# The memory recorded is not the memory that was found free.
+rv_shell ¦ shell-other-place ¦ vms.base[slot] = place; ¦ vms.base[slot] = place + 1;
+# A machine is made although no free range was found.
+rv_shell ¦ shell-not-found-goes-on ¦ if !found { ¦ if false {
+# A machine that runs can be deleted, and its memory given to another.
+rv_shell ¦ shell-delete-running ¦ vms.state[number] != STOPPED ¦ vms.state[number] == ABSENT
+# A key past the end of the line is written there.
+rv_shell ¦ shell-line-one-too-long ¦ if line.len < LINE { ¦ if line.len <= LINE {
+# Backspace on an empty line.
+rv_shell ¦ shell-backspace-empty ¦ if shell.typed.len > 0 { ¦ if true {
+# The pool may lie below 4 GiB, where the hypervisor is.
+rv_shell ¦ shell-pool-anywhere ¦ if pool >= 4 && ¦ if pool >= 3 &&
+# The pool has one gigabyte more than the firmware was denied.
+rv_shell ¦ shell-pool-too-long ¦ (pool_end - pool) * 1024 ¦ (pool_end - pool + 1) * 1024
+
+# ---- rv_tables: the memory of virtual machines
+
+# The firmware can reach the last gigabyte of the virtual machines' memory.
+rv_tables ¦ tables-pool-last-gigabyte ¦ i < layout.pool_end { ¦ i + 1 < layout.pool_end {
+# The firmware can reach all of it.
+rv_tables ¦ tables-pool-mapped ¦ } else if layout.pool <= i && i < layout.pool_end {⏎            // The virtual machines': no entry.⏎        } else { ¦ } else {
+# The layout may put it where the first four gigabytes' tables would map it.
+rv_tables ¦ tables-pool-below-4g ¦ && layout.pool >= 4 ¦ && layout.pool >= 3
 
 # ---- rv_tables: the layout
 
@@ -1032,23 +1069,30 @@ ratvisor ¦ main-entry-refused-1 ¦ if hw_vmenter(hw, regs, launched, config, la
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle_exit(hw, regs, config, reason % 0x1_0000, bsp) ¦ handle_exit(hw, regs, config, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, &mut shell, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
-ratvisor ¦ x-main-stop-ignored ¦         if stop != 0 { ¦         if stop > 0x102 {
+ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        if stop > 0x102 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp); ¦ let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
-ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎ ¦             return stop % 0x100;⏎
+ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
-ratvisor ¦ x-main-stop-continued ¦             return stop;⏎ ¦             continue;⏎
+ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    }⏎ ¦             continue;⏎        }⏎    }⏎
+# A VMCALL for the shell that cannot be gone past goes on.
+ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
+# The shell's answer goes to the guest's XCR0.
+ratvisor ¦ main-shell-answer-xcr0 ¦ regs.rax = take_key ¦ regs.xcr0 = take_key
+# Outside the proofs (devices), so it survives: the shell still takes keys after `boot`, from the
+# operating system. No contract says who may use the shell.
+~ratvisor ¦ x-main-shell-never-closed ¦ bsp && shell.open ¦ bsp
 
 # ---- ratvisor: rv_main
 

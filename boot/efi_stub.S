@@ -200,7 +200,45 @@ efi_entry:
     mov %r8, 24(%r11)
 1:
 
-    /* rv_prepare(count, bsp, size), in the C convention, like rv_entry below. */
+    /* The memory for virtual machines, from gigabyte rsi to before gigabyte rdi: none, but in
+     * ratvisor-shell.efi the most that BootServices->AllocatePages(AllocateAnyPages,
+     * EfiReservedMemoryType, pages, &address) gives in one piece, from two gigabytes on, above
+     * 4 GiB. Its first gigabyte goes to have it start at a whole one. No system uses it again. */
+    mov $4, %esi
+    mov $4, %edi
+#ifdef RV_SHELL
+    mov $256, %esi
+1:  mov 0x60(%rbx), %rax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    mov %rsi, %r8
+    shl $18, %r8
+    lea 0x58(%rsp), %r9
+    call *0x28(%rax)
+    test %rax, %rax
+    jz 2f
+    dec %rsi
+    cmp $2, %rsi
+    jae 1b
+    jmp 3f
+2:  mov 0x58(%rsp), %rax
+    add $0x3fffffff, %rax
+    shr $30, %rax
+    lea -1(%rax,%rsi), %rdi
+    cmp $512, %rdi
+    ja 3f
+    cmp $4, %rax
+    jb 3f
+    mov %rax, %rsi
+    jmp 4f
+3:  mov $4, %esi                                /* none that will do */
+    mov $4, %edi
+4:
+#endif
+
+    /* rv_prepare(count, bsp, size, pool, pool_end), in the C convention, like rv_entry below. */
+    mov %rsi, %rcx
+    mov %rdi, %r8
     mov %r13, %rdi
     mov %r14, %rsi
     mov %rbp, %rdx
@@ -244,6 +282,11 @@ enter:
     lea text_entering(%rip), %rcx
     call print
     mov %r14, %rdi
+#ifdef RV_SHELL
+    mov $1, %esi
+#else
+    xor %esi, %esi
+#endif
     movabs $IMAGE_RV_ENTRY, %rax
     call *%rax
     mov %rax, 0x40(%rsp)
@@ -278,6 +321,49 @@ report:
     jnz not_started
     lea text_guest(%rip), %rcx
     call print
+#ifdef RV_SHELL
+    /* The shell, in ratvisor-shell.efi. This code is the guest now: the firmware reads the keys,
+     * from its USB keyboard or serial port, and each goes to ratvisor by VMCALL (`handle` in the
+     * ratvisor crate): the character in rcx, and none in the first call. The answer in rax is 0
+     * for the next key, 1 to boot the next disk, and 2 to reset.
+     *
+     * First BootServices->SetWatchdogTimer(0, 0, 0, NULL): the firmware would reset the machine
+     * after five minutes in this application. */
+    mov 0x60(%rbx), %rax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    call *0x100(%rax)
+
+4:  xor %esi, %esi                              /* the first call, with no key */
+5:  mov %rsi, %rcx
+    vmcall
+    cmp $1, %eax
+    je 8f
+    cmp $2, %eax
+    je 9f
+6:  mov 0x30(%rbx), %rcx                        /* ConIn->ReadKeyStroke(ConIn, &key) */
+    lea 0x50(%rsp), %rdx
+    call *0x08(%rcx)
+    test %rax, %rax
+    jz 7f
+    mov 0x60(%rbx), %rax                        /* none: BootServices->Stall(5000) */
+    mov $5000, %ecx
+    call *0xf8(%rax)
+    jmp 6b
+7:  movzwl 0x52(%rsp), %esi                     /* key.UnicodeChar, 0 for a key without one */
+    test %esi, %esi
+    jz 6b
+    jmp 5b
+8:  jmp done                                    /* boot */
+9:  mov 0x58(%rbx), %rax                        /* RuntimeServices->ResetSystem(cold, 0, 0, NULL) */
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    call *0x68(%rax)
+#endif
     jmp done
 
 no_count:
@@ -350,6 +436,7 @@ ap_procedure:
     test %rax, %rax
     jnz 1f
     mov 0x28(%rsp), %rdi
+    xor %esi, %esi
     movabs $IMAGE_RV_ENTRY, %rax
     call *%rax
 1:  add $0x38, %rsp

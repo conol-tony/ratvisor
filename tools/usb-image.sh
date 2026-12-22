@@ -53,6 +53,7 @@ sudo mount -o rw,nosuid,nodev,noexec,uid="$(id -u)",gid="$(id -g)",umask=022 "$e
 e=$work/esp/EFI
 mkdir "$e/ratvisor"
 cp "$efi" "$e/ratvisor/ratvisor.efi"
+cp "${efi%.efi}-shell.efi" "$e/ratvisor/ratvisor-shell.efi"
 mv "$e/ubuntu/grub.cfg" "$e/ubuntu/grub.cfg.ubuntu"
 cat > "$e/ubuntu/grub.cfg" <<EOF
 # GRUB menu of the ratvisor USB stick. The entries "under ratvisor" first start the hypervisor
@@ -87,6 +88,15 @@ menuentry 'Ubuntu under ratvisor, Linux on one processor (nosmp)' {
 	boot
 	echo 'ratvisor.efi has returned (GRUB says "image not loaded" once it is back); loading Linux'
 	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1 nosmp
+	initrd /initrd.img
+	boot
+}
+menuentry 'ratvisor shell (type boot there to go on to Ubuntu)' {
+	search --no-floppy --fs-uuid --set=root $boot_uuid
+	chainloader (\$esp)/EFI/ratvisor/ratvisor-shell.efi
+	boot
+	echo 'ratvisor-shell.efi has returned (GRUB says "image not loaded" once it is back); loading Linux'
+	linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1 cpu_init_udelay=10000
 	initrd /initrd.img
 	boot
 }

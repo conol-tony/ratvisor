@@ -1,0 +1,426 @@
+//! The table of virtual machines, and the shell's commands on it. Every machine that is in the
+//! table has a range of the pool's memory to itself: whatever commands are given, the ranges of
+//! two machines do not meet, and none leaves the pool (`specs.Good`).
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from native.List use get_or };
+
+use rv_hw::Hw;
+use rv_screen::entry_row;
+use rv_serial::{echo, put_text};
+
+/// The most machines there can be.
+pub const MAX_VMS: usize = 8;
+
+/// The most memory a machine can have, and the pool, in MiB.
+const MOST_MEMORY: u64 = 0x100_0000;
+
+/// The most virtual processors of one machine.
+const MOST_VCPUS: u64 = 64;
+
+/// A machine's state: no machine, one that does not run, and one that does.
+pub const ABSENT: u8 = 0;
+pub const STOPPED: u8 = 1;
+pub const RUNNING: u8 = 2;
+
+/// The machines, by their number. Memory is counted in MiB, and `base` is a physical address in
+/// MiB. The numbers of a machine that is absent mean nothing.
+#[derive(Drop)]
+pub struct Vms {
+    pub state: [u8; 8],
+    pub base: [u64; 8],
+    pub size: [u64; 8],
+    pub vcpus: [u64; 8],
+    pub pool_base: u64,
+    pub pool_size: u64,
+}
+
+/// A table with no machine, over a pool of memory.
+pub fn no_vms(pool_base: u64, pool_size: u64) -> Vms
+    requires { specs.PoolFits pool_base pool_size }
+    ensures { specs.Good result }
+    ensures pool { (result.pool_base ≡ pool_base) × (result.pool_size ≡ pool_size) }
+{
+    Vms { state: [0; 8], base: [0; 8], size: [0; 8], vcpus: [0; 8], pool_base, pool_size }
+}
+
+/// Whether a range is in the pool and meets no machine's.
+fn is_free(vms: &Vms, base: u64, size: u64) -> bool
+    requires { specs.Good vms.now }
+    ensures { result ≡ true → specs.Free vms.now base size }
+{
+    if size == 0 || size > MOST_MEMORY || base > 2 * MOST_MEMORY {
+        return false;
+    }
+    if base < vms.pool_base || base + size > vms.pool_base + vms.pool_size {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] != ABSENT {
+            if vms.base[i] < base + size && base < vms.base[i] + vms.size[i] {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Adds a machine that does not run, with `size` MiB, at the start of the pool or right after
+/// another machine's memory. Gives its number, or `MAX_VMS` if there is no room for it.
+pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
+    requires { specs.Good vms.old }
+    ensures { specs.Good vms.new }
+    ensures none { result ≡ 8 → vms.new ≡ vms.old }
+    ensures made { result < 8 → specs.Made vms.old vms.new result size vcpus }
+{
+    if vcpus == 0 || vcpus > MOST_VCPUS {
+        return MAX_VMS;
+    }
+    let mut slot: usize = 0;
+    while slot < MAX_VMS {
+        if vms.state[slot] == ABSENT {
+            break;
+        }
+        slot += 1;
+    }
+    if slot >= MAX_VMS {
+        return MAX_VMS;
+    }
+    let mut place = vms.pool_base;
+    let mut found = is_free(vms, place, size);
+    let mut i: usize = 0;
+    while i < MAX_VMS && !found {
+        if vms.state[i] != ABSENT {
+            place = vms.base[i] + vms.size[i];
+            found = is_free(vms, place, size);
+        }
+        i += 1;
+    }
+    if !found {
+        return MAX_VMS;
+    }
+    vms.state[slot] = STOPPED;
+    vms.base[slot] = place;
+    vms.size[slot] = size;
+    vms.vcpus[slot] = vcpus;
+    slot
+}
+
+/// Removes a machine that does not run. Says whether there was one.
+pub fn remove(vms: &mut Vms, number: usize) -> bool
+    requires { specs.Good vms.old }
+    ensures { specs.Good vms.new }
+    ensures only_stopped { result ≡ true → (number < 8) × (get_or vms.old.state number 0 ≡ 1) }
+    ensures refused { result ≡ false → vms.new ≡ vms.old }
+{
+    if number >= MAX_VMS || vms.state[number] != STOPPED {
+        return false;
+    }
+    vms.state[number] = ABSENT;
+    true
+}
+
+/// The longest command, and the longest line of an answer, in bytes.
+const LINE: usize = 96;
+
+/// A line of text that is being put together.
+#[derive(Drop)]
+struct Line {
+    bytes: [u8; 96],
+    len: usize,
+}
+
+fn new_line() -> Line
+    ensures { result.len ≡ 0 }
+{
+    Line { bytes: [0; 96], len: 0 }
+}
+
+/// Adds a byte, if there is room.
+fn add_byte(line: &mut Line, byte: u8)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    if line.len < LINE {
+        line.bytes[line.len] = byte;
+        line.len += 1;
+    }
+}
+
+/// Adds a text, as far as there is room.
+fn add_text(line: &mut Line, text: &[u8])
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    let mut i: usize = 0;
+    while i < text.len() {
+        add_byte(line, text[i]);
+        i += 1;
+    }
+}
+
+/// Adds a number in decimal digits.
+fn add_number(line: &mut Line, value: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    let digits = b"0123456789";
+    let mut power: u64 = 1;
+    let mut left: usize = 19;
+    while left > 0 && value / power >= 10 {
+        power *= 10;
+        left -= 1;
+    }
+    while power > 0 {
+        add_byte(line, digits[((value / power) % 10) as usize]);
+        power /= 10;
+    }
+}
+
+/// Sends the line, and starts it again.
+fn end_line(hw: &mut Hw, line: &mut Line)
+    requires { line.old.len ≤ 96 }
+    ensures { (hw.new ≡ hw.old) × (line.new.len ≡ 0) }
+{
+    if line.len > LINE - 2 {
+        line.len = LINE - 2;
+    }
+    add_text(line, b"\r\n");
+    let len = line.len;
+    put_text(hw, &line.bytes[..len]);
+    line.len = 0;
+}
+
+/// Where the word that starts at or after `from` starts.
+fn word_start(bytes: &[u8; 96], len: usize, from: usize) -> usize
+    requires { (len ≤ 96) × (from ≤ len) }
+    ensures { (from ≤ result) × (result ≤ len) }
+{
+    let mut i = from;
+    while i < len && bytes[i] == 32 {
+        i += 1;
+    }
+    i
+}
+
+/// Where the word that starts at `from` ends.
+fn word_end(bytes: &[u8; 96], len: usize, from: usize) -> usize
+    requires { (len ≤ 96) × (from ≤ len) }
+    ensures { (from ≤ result) × (result ≤ len) }
+{
+    let mut i = from;
+    while i < len && bytes[i] != 32 {
+        i += 1;
+    }
+    i
+}
+
+/// Whether the bytes from `start` to `end` are `text`.
+fn is_word(bytes: &[u8; 96], start: usize, end: usize, text: &[u8]) -> bool
+    requires { (start ≤ end) × (end ≤ 96) }
+{
+    if end - start != text.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < text.len() {
+        if bytes[start + i] != text[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// What `read_number` gives for a word that is not a number, or a larger one than any command
+/// takes.
+const NO_NUMBER: u64 = 0xffff_ffff;
+
+/// The number whose decimal digits are the bytes from `start` to `end`.
+fn read_number(bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+{
+    if start == end {
+        return NO_NUMBER;
+    }
+    let mut value: u64 = 0;
+    let mut i = start;
+    while i < end {
+        let byte = bytes[i];
+        if byte < 48 || byte > 57 || value > MOST_MEMORY {
+            return NO_NUMBER;
+        }
+        value = value * 10 + (byte - 48) as u64;
+        i += 1;
+    }
+    value
+}
+
+/// The shell: its table of machines, the command being typed, whether it was given a pool, and
+/// whether it still takes keys.
+#[derive(Drop)]
+pub struct Shell {
+    pub vms: Vms,
+    typed: Line,
+    begun: bool,
+    pub open: bool,
+}
+
+/// A shell before its first key, which takes keys or never does. The pool is the gigabytes from
+/// `pool` to before `pool_end`, which the firmware's EPT leaves out (`Rv.Tables`).
+pub fn new_shell(open: bool, pool: u64, pool_end: u64) -> Shell
+    ensures { specs.Fine result }
+    ensures pool { specs.PoolIs result.vms pool pool_end }
+{
+    let vms = if pool >= 4 && pool < pool_end && pool_end <= 512 {
+        no_vms(pool * 1024, (pool_end - pool) * 1024)
+    } else {
+        no_vms(0, 0)
+    };
+    Shell { vms, typed: new_line(), begun: false, open }
+}
+
+/// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
+/// reset the machine.
+pub const NEXT_KEY: u64 = 0;
+pub const BOOT: u64 = 1;
+pub const RESET: u64 = 2;
+
+/// The first call: greets.
+fn begin(hw: &mut Hw, shell: &mut Shell)
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+{
+    shell.begun = true;
+    let mut line = new_line();
+    add_text(&mut line, b"ratvisor shell: ");
+    add_number(&mut line, shell.vms.pool_size);
+    add_text(&mut line, b" MiB for virtual machines. Type help for the commands.");
+    end_line(hw, &mut line);
+}
+
+/// Lists the machines.
+fn list(hw: &mut Hw, vms: &Vms)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    let mut any = false;
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] != ABSENT {
+            any = true;
+            add_text(&mut line, b"vm ");
+            add_number(&mut line, i as u64);
+            if vms.state[i] == RUNNING {
+                add_text(&mut line, b": running, ");
+            } else {
+                add_text(&mut line, b": stopped, ");
+            }
+            add_number(&mut line, vms.size[i]);
+            add_text(&mut line, b" MiB, ");
+            add_number(&mut line, vms.vcpus[i]);
+            add_text(&mut line, b" vcpus, memory at MiB ");
+            add_number(&mut line, vms.base[i]);
+            end_line(hw, &mut line);
+        }
+        i += 1;
+    }
+    if !any {
+        put_text(hw, b"there are no virtual machines\r\n");
+    }
+}
+
+/// Does the command that was typed.
+fn obey(hw: &mut Hw, shell: &mut Shell) -> u64
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+{
+    let len = shell.typed.len;
+    let start = word_start(&shell.typed.bytes, len, 0);
+    let end = word_end(&shell.typed.bytes, len, start);
+    let start1 = word_start(&shell.typed.bytes, len, end);
+    let end1 = word_end(&shell.typed.bytes, len, start1);
+    let start2 = word_start(&shell.typed.bytes, len, end1);
+    let end2 = word_end(&shell.typed.bytes, len, start2);
+    let more = word_start(&shell.typed.bytes, len, end2) != len;
+    let first = read_number(&shell.typed.bytes, start1, end1);
+    let second = read_number(&shell.typed.bytes, start2, end2);
+    let alone = start1 == len;
+    let one = !alone && start2 == len;
+    let two = start2 != len && !more;
+    if start == end {
+        return NEXT_KEY;
+    }
+    if alone && is_word(&shell.typed.bytes, start, end, b"help") {
+        put_text(hw, b"list                  the virtual machines\r\n");
+        put_text(hw, b"create MIB VCPUS      a new one, with this memory and these processors\r\n");
+        put_text(hw, b"delete NUMBER         removes one that is stopped\r\n");
+        put_text(hw, b"start NUMBER          starts one (not made yet)\r\n");
+        put_text(hw, b"boot                  leaves the shell and boots the disk, as one guest\r\n");
+        put_text(hw, b"reboot                resets the machine\r\n");
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
+        list(hw, &shell.vms);
+    } else if two && is_word(&shell.typed.bytes, start, end, b"create") {
+        let number = create(&mut shell.vms, first, second);
+        if number >= MAX_VMS {
+            put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
+        } else {
+            let mut line = new_line();
+            add_text(&mut line, b"created vm ");
+            add_number(&mut line, number as u64);
+            end_line(hw, &mut line);
+        }
+    } else if one && is_word(&shell.typed.bytes, start, end, b"delete") {
+        if first < 8 && remove(&mut shell.vms, first as usize) {
+            put_text(hw, b"deleted\r\n");
+        } else {
+            put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+        }
+    } else if one && is_word(&shell.typed.bytes, start, end, b"start") {
+        put_text(hw, b"this version cannot run virtual machines yet\r\n");
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"boot") {
+        put_text(hw, b"leaving the shell\r\n");
+        shell.open = false;
+        return BOOT;
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"reboot") {
+        return RESET;
+    } else {
+        put_text(hw, b"unknown command, or not its arguments: type help\r\n");
+    }
+    NEXT_KEY
+}
+
+/// Takes a key that was typed, as its character, and says what to do next. The first call is no
+/// key. Nothing of the machine's state changes, and the machines'
+/// memory stays apart.
+pub fn take_key(hw: &mut Hw, shell: &mut Shell, key: u64) -> u64
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+{
+    let mut answer = NEXT_KEY;
+    if !shell.begun {
+        begin(hw, shell);
+        echo(hw, b"ratvisor> ");
+    } else if key == 13 || key == 10 {
+        echo(hw, b"\r\n");
+        answer = obey(hw, shell);
+        shell.typed.len = 0;
+        if answer == NEXT_KEY {
+            echo(hw, b"ratvisor> ");
+        }
+    } else if key == 8 || key == 127 {
+        if shell.typed.len > 0 {
+            shell.typed.len -= 1;
+            echo(hw, b"\x08 \x08");
+        }
+    } else if key >= 32 && key < 127 && shell.typed.len < LINE {
+        add_byte(&mut shell.typed, key as u8);
+        echo(hw, &[key as u8]);
+    }
+    let len = shell.typed.len;
+    entry_row(hw, &shell.typed.bytes[..len]);
+    answer
+}

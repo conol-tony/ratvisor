@@ -56,13 +56,18 @@ root_entry l i = cond (eqb i 0) (page_address l gigabytes_page + table_flags) 0
 abbrev pub gigabytes : ℕ → ℕ
 gigabytes physical_bits = cond (leb 39 physical_bits) 512 (2 ^ (physical_bits - 30))
 
+-- Whether gigabyte `i` is of the memory set aside for virtual machines.
+abbrev pub pooled : Layout → ℕ → Bool
+pooled l i = leb l.pool i && ltb i l.pool_end
+
 -- The table of gigabytes: each of the first four has a table of its own, where the MTRRs give
--- device memory and RAM types of their own and the hypervisor lies; each other gigabyte maps to
--- itself as one page, with its type.
+-- device memory and RAM types of their own and the hypervisor lies; the virtual machines' have no
+-- entry; and each other gigabyte maps to itself as one page, with its type.
 abbrev pub gigabyte_entry : Layout → Config → ℕ → ℕ
 gigabyte_entry l c i =
     cond (ltb i 4) (page_address l (megabytes_page i) + table_flags)
-      (cond (ltb i (gigabytes c.physical_bits)) (i * 2 ^ 30 + page_flags (leaf_type c (i * 2 ^ 30) 30)) 0)
+      (cond (pooled l i) 0
+        (cond (ltb i (gigabytes c.physical_bits)) (i * 2 ^ 30 + page_flags (leaf_type c (i * 2 ^ 30) 30)) 0))
 
 -- The first of the hypervisor's 2 MiB pages in its gigabyte, and the first one after them.
 abbrev pub first_megabytes : Layout → ℕ

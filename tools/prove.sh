@@ -25,10 +25,11 @@ declare -A uses=(
   [rv_serial]="core rv_hw rv_screen"
   [rv_tables]="core rv_hw"
   [rv_setup]="core rv_hw rv_screen rv_serial rv_tables"
+  [rv_shell]="core rv_hw rv_screen rv_serial"
   [rv_exit]="core rv_hw rv_screen rv_serial rv_tables rv_setup"
-  [ratvisor]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit"
+  [ratvisor]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_shell"
 )
-order=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit ratvisor)
+order=(rv_hw rv_screen rv_serial rv_shell rv_tables rv_setup rv_exit ratvisor)
 
 trial=
 [ "${1:-}" != --trial ] || { trial=1; shift; }

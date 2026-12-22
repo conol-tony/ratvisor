@@ -37,7 +37,7 @@ from Rv.Fields use entry_controls, entry_value, entry_value_32, pin_controls, pi
     exit_controls, exit_value, ept_pointer
 from Rv.Launch use Admits, Chosen, FixedControlsFit, Launchable
 from Rv.Machine use Machine, Within, msr_true_entry
-from Rv.Tables use Tables, ept_type, page_address, root_page
+from Rv.Tables use Tables, ept_type, page_address, pooled, root_page
 from RvModel.Bridge use Describes, Reflects, read, resume_holds, stable_holds_at, settings_of,
     model_fields
 from RvModel.BridgeBits use eq_lit, beq_zero, test_bit_of_within
@@ -87,7 +87,7 @@ from Prim.Native.Nat use min
 from Rv.Machine use msr_ept
 from RvModel.Bridge use reflects_get
 from RvModel.EptEntries use plain
-from RvModel.EptLaunch use guestWalk, guest_space, guest_identity, guest_confined, guest_above,
+from RvModel.EptLaunch use guestWalk, guest_space, guest_identity, guest_confined, guest_confined_pool, guest_above,
     guest_root
 from RvModel.EptPointer use VmcsHolds, kept_fields_ept
 from RvModel.EptTables use Holds
@@ -644,6 +644,7 @@ module _ (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (cpu : CpuModel
   pub resume_guest_identity : (a : PAddr)
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
+      → pooled l (a / 2 ^ 30) ≡ false
       → (page : Page)
         × ((guestWalk cpu r mem l a).result ≡ WalkResult.page page)
         × (NestedWalk.target (guestWalk cpu r mem l a) page a ≡ a)
@@ -667,6 +668,18 @@ module _ (m0 m : Machine) (c : Config) (l : Layout) (f : Launch) (cpu : CpuModel
               ≡ some NestedFaultCause.notPresent)
   resume_guest_confined =
       guest_confined (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
+        (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
+        (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
+
+  -- And so does every one in the memory of virtual machines.
+  pub resume_guest_confined_pool : (a : PAddr) → pooled l (a / 2 ^ 30) ≡ true
+      → ((guestWalk cpu r mem l a).result ≡ WalkResult.failed false)
+        × ((x : GuestAccess) → NestedWalk.serves (guestWalk cpu r mem l a) x ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause (guestWalk cpu r mem l a) x site
+              ≡ some NestedFaultCause.notPresent)
+  resume_guest_confined_pool =
+      guest_confined_pool (hybrid m0 m) c l cpu v host r mem chosen resumable.2 resumable.3
         (kept_fields_ept m c l f resumable.4) (cpuid_bridge cpu m0 describes)
         (capability_bridge cpu m0 describes) (vmcs_bridge m v reflects) holds
 

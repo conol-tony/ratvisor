@@ -53,6 +53,9 @@ pub fn layout_fits(layout: &Layout) -> bool
         && layout.gdt + 0x28 <= layout.base + layout.size
         && layout.idt + 4096 <= layout.base + layout.size
         && layout.tss + 0x68 <= layout.base + layout.size
+        && layout.pool >= 4
+        && layout.pool <= 512
+        && layout.pool_end <= 512
 }
 
 /// Where a page of the hypervisor's is in memory.
@@ -225,6 +228,8 @@ fn ept_gigabytes(layout: &Layout, config: &Config) -> [u64; 512]
     while i < count {
         if i < 4 {
             table[i as usize] = page_address(layout, PAGE_EPT_MEGABYTES + i) + EPT_TABLE;
+        } else if layout.pool <= i && i < layout.pool_end {
+            // The virtual machines': no entry.
         } else {
             table[i as usize] = (i << 30) + 0x87 + 8 * leaf_type(config, i << 30, 30, 1 << 30);
         }

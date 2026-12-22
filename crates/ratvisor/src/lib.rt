@@ -16,7 +16,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_exit::{handle_exit, xcr0_fits};
+use rv_exit::{go_past, handle_exit, xcr0_fits};
 use rv_hw::{
     BAD_FIRMWARE, BAD_LAYOUT, ENTRY_FAILED, EXIT_QUALIFICATION, EXIT_REASON, INSTRUCTION_ERROR,
     LAUNCH_REFUSED, LAUNCH_REFUSED_LATE, NO_HALT_STATE, NO_WAIT_FOR_SIPI, OTHERS_REFUSED, RESUME_REFUSED,
@@ -27,8 +27,49 @@ use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_r
 use rv_hw::{hw_free_serial, hw_hold_serial};
 use rv_screen::{progress, show};
 use rv_serial::{put_text, say};
+use rv_shell::{Shell, new_shell, take_key};
 use rv_setup::{enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{layout_fits, store_tables};
+
+/// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
+/// second argument of `rv_entry`.
+const WITH_SHELL: u64 = 1;
+
+/// The basic reason of a VMCALL's exit.
+const EXIT_VMCALL: u64 = 18;
+
+/// Handles one exit, as `handle_exit` does, but for a VMCALL on the bootstrap processor while the
+/// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
+/// character in RCX (`take_key`). The answer goes to RAX.
+/// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, shell: &mut Shell, reason: u64, bsp: bool) -> u64
+    requires {
+        (specs.ready ≤ hw.old.mode)
+          × (specs.event_ok hw.old ≡ true)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+          × (reason < 0x10000)
+          × (reason ≡ hw.old.vmcs specs.exit_reason % 0x10000)
+          × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+          × specs.Fine shell.old
+    }
+    ensures served {
+        result ≡ 0
+          → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
+    }
+    ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+    ensures apart { specs.Fine shell.new }
+{
+    if reason == EXIT_VMCALL && bsp && shell.open {
+        let stop = go_past(hw, config);
+        if stop != 0 {
+            return stop;
+        }
+        regs.rax = take_key(hw, shell, regs.rcx);
+        return 0;
+    }
+    handle_exit(hw, regs, config, reason, bsp)
+}
 
 /// Runs the guest. It returns only when the guest cannot go on, with the reason. Below 0x100
 /// the processor refused the first entry and no guest has run, and if no guest has been entered
@@ -52,6 +93,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures agreed { hw.new.agreed ≡ hw.old.agreed }
 {
     let mut launched: u64 = 0;
+    let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if hw_vmenter(hw, regs, launched, config, layout, launch) != 0 {
             let mut error = 0u64;
@@ -73,7 +115,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             return ENTRY_FAILED;
         }
         launched = 1;
-        let stop = handle_exit(hw, regs, config, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, &mut shell, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
         }

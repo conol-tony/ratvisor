@@ -12,15 +12,16 @@ mkdir -p $out
 
 # The Rattle crates, each after those that it uses. `interface` says what a crate offers,
 # `bodies` compiles it to MIR, and `object` to machine code.
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_shell rv_tables rv_setup rv_exit ratvisor)
 declare -A uses=(
   [rv_hw]=""
   [rv_screen]="rv_hw"
   [rv_serial]="rv_hw rv_screen"
+  [rv_shell]="rv_hw rv_screen rv_serial"
   [rv_tables]="rv_hw"
   [rv_setup]="rv_hw rv_screen rv_serial rv_tables"
   [rv_exit]="rv_hw rv_screen rv_serial rv_tables rv_setup"
-  [ratvisor]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit"
+  [ratvisor]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_shell"
 )
 objects=()
 for crate in "${crates[@]}"; do
@@ -64,4 +65,7 @@ fi
 # The UEFI application around it.
 gcc -c -ffreestanding -nostdinc -Iboot -I$out -Wa,-I$out -o $out/efi_stub.o boot/efi_stub.S
 ld -m elf_x86_64 --oformat binary -Ttext 0 -e 0 -o $out/ratvisor.efi $out/efi_stub.o
-ls -l $out/ratvisor.efi
+# The same with the shell, which manages virtual machines, before the next disk boots.
+gcc -c -ffreestanding -nostdinc -DRV_SHELL -Iboot -I$out -Wa,-I$out -o $out/efi_stub_shell.o boot/efi_stub.S
+ld -m elf_x86_64 --oformat binary -Ttext 0 -e 0 -o $out/ratvisor-shell.efi $out/efi_stub_shell.o
+ls -l $out/ratvisor.efi $out/ratvisor-shell.efi

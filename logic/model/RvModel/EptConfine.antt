@@ -28,13 +28,13 @@ from Rv.Data use Config, Layout
 from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 from Rv.Mtrr use leaf_type, leaf_usable, usable_small
-from Rv.Tables use Tables, ept_type, gigabytes, page_address, page_count, root_page
+from Rv.Tables use Tables, ept_type, gigabytes, page_address, page_count, pooled, root_page
 from RvModel.EptAnswers use
     address_other_type, address_reached, covers_root_beyond, faultCause_missed, serves_missed,
     serves_reached
 from RvModel.EptEntries use ignoresPat_leaf, leafEntry, plain, ramPage
 from RvModel.EptTables use
-    Holds, gigabytes_most, gigabytes_span, leafWalk, walk_above, walk_beyond, walk_gig, walk_hole,
+    Holds, gigabytes_most, gigabytes_span, leafWalk, walk_above, walk_beyond, walk_gig, walk_hole, walk_pool,
     walk_small
 from RvModel.EptWalk use eptRoot, missed, reached, tableRights, walk
 from X86.Base.Address use Contents, PAddr
@@ -51,7 +51,7 @@ from X86.State.Paging use Paging
 from X86.State.Translation use GuestAccess, NestedFaultCause, Translation
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff,
     leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
-from std.Bool use Bool, false, true
+from std.Bool use Bool, and-eq-true_iff, false, true
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
@@ -77,6 +77,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
   pub identity : (a : PAddr)
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
+      → pooled l (a / 2 ^ 30) ≡ false
       → (page : Page)
         × ((walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a).result
             ≡ WalkResult.page page)
@@ -94,7 +95,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
                 x
               ≡ some page)
   unfolding leafWalk reached ramPage PageLevel-shift NestedWalk.target
-  identity a below out =
+  identity a below out apart =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
@@ -131,7 +132,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
             walk_gig m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a four
-              mapped in
+              apart mapped in
           let back : a / 2 ^ 30 * 2 ^ 30 + a % 2 ^ 30 ≡ a = omega in
           (ramPage t (a / 2 ^ 30 * 2 ^ 30),
             rw found refl,
@@ -155,6 +156,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       → x.address ≡ a
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
+      → pooled l (a / 2 ^ 30) ≡ false
       → Paging-apicPage r ≡ none
       → r.cr0.cd ≡ false
       → isRam a ≡ true
@@ -170,7 +172,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               page isRam r x
             ≡ Translation.ok a)
   unfolding leafWalk PageLevel-shift
-  identity_answer a isRam x at below out noApic caches ram wb type =
+  identity_answer a isRam x at below out apart noApic caches ram wb type =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
@@ -206,7 +208,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
             walk_gig m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a four
-              mapped in
+              apart mapped in
           let back : a / 2 ^ 30 * 2 ^ 30 + a % 2 ^ 30 ≡ a = omega in
           let ram' : isRam (a / 2 ^ 30 * 2 ^ 30 + x.address % 2 ^ 30) ≡ true = rw at (rw back ram) in
           (ramPage t (a / 2 ^ 30 * 2 ^ 30),
@@ -227,6 +229,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       → x.address ≡ a
       → a < 2 ^ min 39 c.physical_bits
       → (l.base ≤ a → l.base + l.size ≤ a)
+      → pooled l (a / 2 ^ 30) ≡ false
       → Paging-apicPage r ≡ none
       → isRam a ≡ true
       → (x.type == writeBackType) ≡ false
@@ -240,7 +243,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               page isRam r x
             ≡ Translation.unmodelled)
   unfolding leafWalk PageLevel-shift
-  identity_other_type a isRam x at below out noApic ram type =
+  identity_other_type a isRam x at below out apart noApic ram type =
       let span : gigabytes c.physical_bits * 2 ^ 30 ≡ 2 ^ min 39 c.physical_bits =
         gigabytes_span c.physical_bits omega in
       by_cases (ltb (a / 2 ^ 30) 4)
@@ -276,7 +279,7 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
               : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
                 ≡ leafWalk (page_address l root_page) (plain executeOnly pagingWrite) r pdpt a t =
             walk_gig m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a four
-              mapped in
+              apart mapped in
           let back : a / 2 ^ 30 * 2 ^ 30 + a % 2 ^ 30 ≡ a = omega in
           let ram' : isRam (a / 2 ^ 30 * 2 ^ 30 + x.address % 2 ^ 30) ≡ true = rw at (rw back ram) in
           (ramPage t (a / 2 ^ 30 * 2 ^ 30),
@@ -322,6 +325,40 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
           rw found
             (faultCause_missed (page_address l root_page) (plain executeOnly pagingWrite) r pd
               (a / 2 ^ 21) x site))
+
+  -- 2''. THE MEMORY OF VIRTUAL MACHINES. The same for every address of the gigabytes that the
+  -- layout sets aside for them: the firmware, and the system that it boots, cannot reach them.
+  pub confined_pool : (a : PAddr) → pooled l (a / 2 ^ 30) ≡ true
+      → ((walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a).result
+            ≡ WalkResult.failed false)
+        × ((x : GuestAccess)
+            → NestedWalk.serves
+                (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
+                x
+              ≡ none)
+        × ((x : GuestAccess) (site : GuestUse)
+            → NestedWalk.faultCause
+                (walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a)
+                x site
+              ≡ some NestedFaultCause.notPresent)
+  unfolding missed
+  confined_pool a mine =
+      let from : l.pool ≤ a / 2 ^ 30 = (leb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 mine).0 in
+      let below : a / 2 ^ 30 < l.pool_end = (ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 mine).1 in
+      let found
+          : walk cpu r mem (eptRoot (page_address l root_page) (plain executeOnly pagingWrite)) a
+            ≡ missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt (a / 2 ^ 30) =
+        walk_pool m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a
+          (omega (fits.23, below)) (omega (fits.21, from)) mine in
+      (rw found refl,
+        λ x.
+          rw found
+            (serves_missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt
+              (a / 2 ^ 30) x),
+        λ x site.
+          rw found
+            (faultCause_missed (page_address l root_page) (plain executeOnly pagingWrite) r pdpt
+              (a / 2 ^ 30) x site))
 
   -- 3. ABOVE THE MAPPED RANGE, up to the 2 ^ 48 that a walk of four levels covers: the walk ends
   -- as not present as well, at the table of gigabytes or at the root.
@@ -397,17 +434,18 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
       by_cases (ltb a (2 ^ min 39 c.physical_bits))
         (λ low.
           let lowP : a < 2 ^ min 39 c.physical_bits = (ltb-eq-true_iff _ _).0 low in
+          by_cases (pooled l (a / 2 ^ 30)) (λ mine. inl (confined_pool a mine).0) λ apart.
           by_cases (ltb a l.base)
             (λ before.
               let beforeP : a < l.base = (ltb-eq-true_iff _ _).0 before in
-              let id = identity a lowP (λ from. omega) in
+              let id = identity a lowP (λ from. omega) apart in
               inr (id.0, id.1))
             λ after.
               let afterP : l.base ≤ a = (ltb-eq-false_iff _ _).0 after in
               by_cases (ltb a (l.base + l.size))
                 (λ inside. inl (confined a afterP ((ltb-eq-true_iff _ _).0 inside)).0)
                 λ past.
-                  let id = identity a lowP (λ from. (ltb-eq-false_iff _ _).0 past) in
+                  let id = identity a lowP (λ from. (ltb-eq-false_iff _ _).0 past) apart in
                   inr (id.0, id.1))
         λ high. inl (above a ((ltb-eq-false_iff _ _).0 high) bound).0
 
@@ -450,9 +488,15 @@ module _ (m : Machine) (l : Layout) (c : Config) (cpu : CpuModel) (r : Paging) (
                             width a low (inr ((ltb-eq-false_iff _ _).0 past)))
                         refl)
             λ highb.
-              rw (walk_gig m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a
-                    ((ltb-eq-false_iff _ _).0 highb) (omega))
-                refl)
+              by_cases (pooled l (a / 2 ^ 30))
+                (λ mine.
+                  rw (walk_pool m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a
+                        (omega (lowP, span, gigabytes_most c.physical_bits)) ((ltb-eq-false_iff _ _).0 highb) mine)
+                    refl)
+                λ apart.
+                  rw (walk_gig m l c cpu r mem executeOnly pagingWrite tables fits holds wide width a
+                        ((ltb-eq-false_iff _ _).0 highb) apart (omega))
+                    refl)
         λ high.
           let highP : 2 ^ min 39 c.physical_bits ≤ a = (ltb-eq-false_iff _ _).0 high in
           by_cases (leb (2 ^ 39) a)

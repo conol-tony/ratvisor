@@ -5,7 +5,8 @@
 #                    [-- QEMU ARGS...]
 #
 # RUN_DIR gets serial.log, a copy of the firmware's variables, and the ESP folder that holds
-# ratvisor.efi as the default boot file. The environment may set SMP, MEM (MiB), CPU, OVMF, BARE
+# ratvisor.efi as the default boot file. The environment may set SMP, MEM (MiB), CPU, EFI (ratvisor-shell.efi for
+# the shell), OVMF, BARE
 # and REBOOT (below). With --socket the serial port is also the unix socket
 # RUN_DIR/serial.sock, for a program to talk to the guest. The processor is the host's, with VMX passed through, so
 # KVM's nested virtualization must be on.
@@ -26,7 +27,7 @@ while (($#)); do
 done
 ovmf=${OVMF:-/usr/share/edk2-ovmf/x64}
 mkdir -p "$run/esp/EFI/BOOT"
-cp "$here/build/ratvisor.efi" "$run/esp/EFI/BOOT/BOOTX64.EFI"
+cp "$here/build/${EFI:-ratvisor.efi}" "$run/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$ovmf/OVMF_VARS.4m.fd" "$run/vars.fd"
 rm -f "$run/serial.log"
 args=(-enable-kvm -cpu "${CPU:-host}" -m "${MEM:-2048}" -smp "${SMP:-1}" -machine q35

@@ -1,0 +1,51 @@
+pub mod Allows
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.rv_shell.types use Shell, Vms
+from native.List use get_or
+
+-- Two ranges, each a start and a length, that do not meet.
+abbrev pub Disjoint : ℕ → ℕ → ℕ → ℕ → Type 0
+Disjoint a m b n = (a + m ≤ b) ⊎ (b + n ≤ a)
+
+abbrev pub Present : Vms → ℕ → Type 0
+Present v i = get_or v.state i 0 ≢ 0
+
+-- A range that is in the pool.
+abbrev pub Inside : Vms → ℕ → ℕ → Type 0
+Inside v base size = (v.pool_base ≤ base) × (base + size ≤ v.pool_base + v.pool_size) × (1 ≤ size)
+
+-- A range that is in the pool, and meets no machine's.
+abbrev pub Free : Vms → ℕ → ℕ → Type 0
+Free v base size = Inside v base size
+  × ((i : ℕ) → i < 8 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
+
+-- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
+-- its layout starts at 256 MiB and has at most 130 MiB (boot/layout.h).
+abbrev pub PoolFits : ℕ → ℕ → Type 0
+PoolFits base size = (base ≤ 16777216) × (size ≤ 16777216) × ((size ≡ 0) ⊎ (4096 ≤ base))
+
+-- The pool is where it may be, every machine's memory is in it, and no two machines' meet.
+abbrev pub Good : Vms → Type 0
+Good v = PoolFits v.pool_base v.pool_size
+  × ((i : ℕ) → i < 8 → Present v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
+  × ((i j : ℕ) → i < 8 → j < 8 → i ≢ j → Present v i → Present v j
+      → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
+
+-- Machine `n` is new, does not run, and has what was asked for; the others are as they were.
+abbrev pub Made : Vms → Vms → ℕ → ℕ → ℕ → Type 0
+Made old new n size vcpus = (get_or old.state n 0 ≡ 0) × (get_or new.state n 0 ≡ 1)
+  × (get_or new.size n 0 ≡ size) × (get_or new.vcpus n 0 ≡ vcpus)
+  × ((i : ℕ) → i ≢ n → (get_or new.state i 0 ≡ get_or old.state i 0)
+      × (get_or new.base i 0 ≡ get_or old.base i 0) × (get_or new.size i 0 ≡ get_or old.size i 0)
+      × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0))
+
+-- The table's pool, in MiB, is in the gigabytes from `pool` to before `pool_end`.
+abbrev pub PoolIs : Vms → ℕ → ℕ → Type 0
+PoolIs v pool pool_end =
+    (v.pool_size ≡ 0) ⊎ ((pool * 1024 ≤ v.pool_base) × (v.pool_base + v.pool_size ≤ pool_end * 1024))
+
+-- The shell's table is good, and the command being typed fits its line.
+abbrev pub Fine : Shell → Type 0
+Fine s = Good s.vms × (s.typed.len ≤ 96)
