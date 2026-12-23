@@ -97,7 +97,8 @@
  * Set-up, once, from the UEFI stub on the bootstrap processor, before any processor enters:
  * rv_prepare(count, bsp, size), in the C calling convention. `count` processors will enter, by
  * the numbers 0 to count - 1, of which `bsp` is the bootstrap processor's, and the stub has
- * reserved `size` bytes at RV_BASE: a whole number of 2 MiB pages, as layout.h says. It returns
+ * reserved `size` bytes at RV_BASE: a whole number of 2 MiB pages, as layout.h says, with RV_WORK
+ * bytes more if it is to have a shell. It returns
  * 0, or 1 if the numbers do not fit, and then no processor may enter.
  * ---------------------------------------------------------------------------------------------- */
     .section .text.entry, "ax"
@@ -116,9 +117,17 @@ rv_prepare:
     jb prepare_refused
     test $0x1fffff, %rdx
     jnz prepare_refused
-    mov $RV_SIZE_FOR(RV_MAX_CPUS), %eax
-    cmp %rax, %rdx
+    mov $(RV_SIZE_FOR(RV_MAX_CPUS) + RV_WORK), %r9d
+    cmp %r9, %rdx
     ja prepare_refused
+    add $RV_WORK, %rax                          /* the volumes' memory, if there is room for it */
+    cmp %rax, %rdx
+    jb 1f
+    movabs $(RV_BASE - RV_WORK), %rax
+    add %rdx, %rax
+    movabs $area_memory, %r9
+    mov %rax, (%r9)
+1:
     movabs $cpu_count, %rax
     mov %rdi, (%rax)
     movabs $bsp_index, %rax
@@ -1710,8 +1719,13 @@ hw_tsc_khz:
     .globl hw_net_mac, hw_buffer_get, hw_buffer_put
     .globl hw_disk_sectors, hw_vm_get16, hw_vm_put16, hw_vm_buffer
 hw_disk_sectors:
+    cmp $64, %rsi
+    je 1f
     movabs $rv_sectors, %rax
     mov (%rax,%rsi,8), %rax
+    ret
+1:  movabs $rv_area, %rax                       /* the volumes' area */
+    mov (%rax), %rax
     ret
 hw_net_mac:
     movabs $rv_mac, %rax
@@ -1819,10 +1833,16 @@ hw_nic_put:
 
 hw_disk_at:
     mov %rdx, %rcx
+    cmp $64, %rsi                               /* the volumes' area */
+    je 2f
     shl $6, %rdx
     add %rsi, %rdx
     movabs $rv_disk_at, %rax
     mov (%rax,%rdx,8), %rax
+    jmp 3f
+2:  movabs $rv_area, %rax
+    mov 8(%rax,%rdx,8), %rax
+3:
     cmp $1, %rcx
     jne 1f
     test %rax, %rax
@@ -1832,6 +1852,63 @@ hw_disk_at:
     jne 1f
     xor %eax, %eax
 1:  ret
+
+/* The volumes' area (rv_area). area_new(hw) and area_none() give a Medium, one word that is 1 or 0;
+ * area_work(hw) the memory at the end of the region. Each of area_new and area_work returns once.
+ * area_got(medium, hw, slots, at, to, words) and area_put(medium, hw, blank, at, from, words) copy from
+ * and to the buffer of slot 31, and the others do nothing: they are steps of the proof. */
+#define AREA_BUFFER     (0x61000 + 31 * 0x20000)
+    .globl area_sectors, area_got, area_put, area_wrote, area_kept, area_given_up, area_lost
+    .globl area_new, area_none, area_work
+area_sectors:
+    xor %eax, %eax
+    cmpq $0, (%rdi)
+    je 1f
+    movabs $rv_area, %rax
+    mov (%rax), %rax
+1:  ret
+area_got:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rsi
+    add $AREA_BUFFER, %rsi
+    mov %r8, %rdi
+    mov %r9, %rcx
+    rep movsq
+    ret
+area_put:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rdi
+    add $AREA_BUFFER, %rdi
+    mov %r8, %rsi
+    mov %r9, %rcx
+    rep movsq
+    ret
+area_new:
+    mov $1, %eax
+    movabs $area_given, %rcx
+    xchg %rax, (%rcx)
+    test %rax, %rax
+    jnz area_twice
+    inc %eax
+    ret
+area_work:
+    xor %eax, %eax
+    movabs $area_memory, %rcx
+    xchg %rax, (%rcx)
+    test %rax, %rax
+    jz area_twice
+    ret
+area_twice:
+    cli
+    hlt
+    jmp area_twice
+area_none:
+    xor %eax, %eax
+area_wrote:
+area_kept:
+area_given_up:
+area_lost:
+    ret
 
 hw_vm_get16:
     movzwl (%rdx,%r8), %eax
@@ -2134,6 +2211,15 @@ rv_disk_at:
 /* What network cards the stub found (hw_cards). */
 rv_cards:
     .quad 0, 0, 0, 0, 0
+/* The volumes' area: how many sectors, its first on the drive, the drive's number + 1, and its
+ * namespace. */
+rv_area:
+    .quad 0, 0, 0, 0
+/* Whether area_new was called, and the memory that area_work gives, or 0. */
+area_given:
+    .quad 0
+area_memory:
+    .quad 0
 screen_counts:
     .quad 0, 0
     .balign 32
@@ -2154,7 +2240,7 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 100616, 8, 0
+    .fill 100680, 8, 0
 given_words:                                    /* 16 for each of 512 processors, and so the next */
     .fill 8192, 8, 0
 taken_words:

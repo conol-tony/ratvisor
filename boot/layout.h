@@ -2,7 +2,8 @@
  * the firmware, copies the hypervisor image to RV_BASE and zeroes the rest. The size depends on
  * how many logical processors there are: 2 MiB for the image, then a block of RV_CPU_BLOCK bytes
  * for each processor, rounded up to a whole number of 2 MiB pages, which is what the EPT leaves
- * out. The host runs with paging that maps addresses to themselves, so these are also the
+ * out. With the shell there are RV_WORK bytes more at the end: the memory for the volumes (`Work` in
+ * rv_area). The host runs with paging that maps addresses to themselves, so these are also the
  * addresses the code is linked at. */
 #define RV_BASE         0x10000000
 #define RV_IMAGE_MAX    0x00200000              /* code and data of the linked image, with its bss */
@@ -11,6 +12,7 @@
 #define RV_CPU_BLOCK    (1 << RV_CPU_SHIFT)     /* 256 KiB a processor, aligned to its size */
 #define RV_MAX_CPUS     512
 #define RV_SIZE_FOR(n)  (RV_IMAGE_MAX + (((n) * RV_CPU_BLOCK + 0x1fffff) & ~0x1fffff))
+#define RV_WORK         0x01200000              /* 16 MiB of counts and 160 KiB, in pages of 2 MiB */
 
 /* A processor's block, by the offset of each part. The first ten pages are the Rattle code's
  * `Tables`: what hw_store_page writes, and the processor reads (`Rv.Tables`). */

@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.crate.given use all_over-given, ask-given, fetch-given, is_blank-given, new_disks-given, renew-given, serve-given, store-given, unused-given, wait-given, whose-given
+from Rattle.rv_area.specs use Asked, Others, Reads, SameAsked, Sound, disk_of, get_or
+
+abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
+all_over = record { loop-slot = λ now. SameAsked now.args.slots.old now.slots.old; }
+
+abbrev pub wait {𝓁} : wait-given {𝓁, _}
+wait = record { loop-hw = λ now. SameAsked now.args.slots.old now.slots.old; }
+
+abbrev pub ask {𝓁} : ask-given {𝓁, _}
+ask = record {
+  loop-hw = λ now. (now.slot ≡ 31) × (now.bytes ≡ now.args.bytes)
+    × Asked now.slots.old now.args.kind now.args.at now.bytes × (get_or now.slots.old.done 31 0 ≤ now.bytes);
+}
+
+-- The area is as it was, and the sectors before `at` have nothing but zeros.
+abbrev pub is_blank {𝓁} : is_blank-given {𝓁, _}
+is_blank = record {
+  loop-at = λ now. (now.area.old.medium.disk ≡ now.args.area.old.medium.disk) × (now.at % 64 ≡ 0) × (now.at ≤ 192)
+    × ((w : ℕ) → w < now.at * 64 → now.args.area.old.medium.disk.now w ≡ 0);
+  loop-i = λ now. (now.area.old.medium.disk ≡ now.args.area.old.medium.disk) × (now.at % 64 ≡ 0) × (now.at < 192)
+    × (now.i ≤ 4096) × Reads now.args.area.old.medium.disk.now now.at now.buffer.old
+    × ((w : ℕ) → w < now.at * 64 → now.args.area.old.medium.disk.now w ≡ 0)
+    × ((j : ℕ) → j < now.i → get_or now.buffer.old j 0 ≡ 0);
+}
+
+-- What was read is still there while it goes to the buffer.
+abbrev pub fetch {𝓁} : fetch-given {𝓁, _}
+fetch = record { loop-i = λ now. now.i ≤ now.words; }
+
+abbrev pub store {𝓁} : store-given {𝓁, _}
+store = record { loop-i = λ now. (now.volumes.old.medium ≡ now.args.volumes.old.medium)
+    × (now.volumes.old.usable ≡ now.args.volumes.old.usable) × (now.volumes.old.chunks ≡ now.args.volumes.old.chunks)
+    × (now.volumes.old.work.old.refs ≡ now.args.volumes.old.work.old.refs); }
+
+abbrev pub new_disks {𝓁} : new_disks-given {𝓁, _}
+new_disks = record { loop-vm = λ now. now.vm ≤ 64; }
+
+abbrev pub whose {𝓁} : whose-given {𝓁, _}
+whose = record { loop-vm = λ now. (now.vm ≤ 64) × ((i : ℕ) → i < now.vm → get_or now.of.now i 0 ≢ now.vol + 1); }
+
+abbrev pub renew {𝓁} : renew-given {𝓁, _}
+renew = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks.old.of i 0 ≡ 0; }
+
+-- What is done so far left every other volume as it was, and a read left all of them.
+abbrev pub serve {𝓁} : serve-given {𝓁, _}
+serve = record {
+  loop-done = λ now. (now.done ≤ now.count) × (now.count ≤ 256) × (now.at % 8 ≡ 0) × (now.at + 131072 ≤ 4591616)
+    × Sound now.disks.old.volumes × (now.disks.old.volumes.usable ≡ true) × (now.disks.old.of ≡ now.args.disks.old.of)
+    × Others (disk_of now.args.disks.old.volumes).now (disk_of now.disks.old.volumes).now now.vol
+    × (now.args.kind ≢ 1 → (disk_of now.disks.old.volumes).now ≡ (disk_of now.args.disks.old.volumes).now);
+}
+
+abbrev pub unused {𝓁} : unused-given {𝓁, _}
+unused = record { loop-vol = λ now. Sound now.volumes.old
+    × (now.volumes.old.usable ≡ true → (disk_of now.volumes.old).now ≡ (disk_of now.args.volumes.old).now); }

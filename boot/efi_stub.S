@@ -138,6 +138,9 @@ efi_entry:
     add $0x1fffff, %rbp
     and $~0x1fffff, %rbp
     add $RV_IMAGE_MAX, %rbp
+#ifdef RV_SHELL
+    add $RV_WORK, %rbp                          /* and the volumes' memory */
+#endif
     mov 0x60(%rbx), %rax
     mov $2, %ecx
     xor %edx, %edx
@@ -831,8 +834,8 @@ note_disks:
     movzbl 39(%rdx), %edi                       /* N */
     mov 8(%rdx), %rax                           /* its first sector */
     mov %rax, nvme_start(%rip)
-    cmp $64, %edi
-    jae 1b
+    cmp $64, %edi                               /* 64 is the volumes' area */
+    ja 1b
     mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &block I/O, &) */
     mov %rsi, %rcx
     lea block_io_guid(%rip), %rdx
@@ -850,6 +853,8 @@ note_disks:
     jne 1b
     mov 24(%rdx), %rax                          /* the last block */
     inc %rax
+    cmp $64, %edi
+    je 5f
     lea disks(%rip), %rdx
     mov %rcx, (%rdx,%rdi,8)
     cmpl $0, usb_tried(%rip)                    /* once ratvisor runs, only its own notes */
@@ -862,6 +867,18 @@ note_disks:
     jmp 1b
 4:  cmpl $0, nvme_space(%rip)
     je 1b
+    call note_nvme
+    jmp 1b
+5:  cmpl $0, usb_tried(%rip)                    /* the area: only on an NVMe drive, and the first */
+    jne 1b
+    cmpl $0, on_usb(%rip)
+    jne 1b
+    cmpl $0, nvme_space(%rip)
+    je 1b
+    movabs $IMAGE_RV_FILES, %rdx
+    cmpq $0, 2296(%rdx)
+    jne 1b
+    mov %rax, 2296(%rdx)
     call note_nvme
     jmp 1b
 9:  add $0x40, %rsp
@@ -1196,12 +1213,21 @@ note_nvme:
     movabs $IMAGE_RV_FILES, %rdx
     mov %rax, 672(%rdx,%r12,8)
 5:  movabs $IMAGE_RV_FILES, %rdx
+    cmp $64, %edi
+    je 6f
     mov nvme_start(%rip), %rax
     mov %rax, 720(%rdx,%rdi,8)
     lea 1(%r12), %eax
     mov %rax, 1232(%rdx,%rdi,8)
     mov nvme_space(%rip), %eax
     mov %rax, 1744(%rdx,%rdi,8)
+    jmp 9f
+6:  mov nvme_start(%rip), %rax                  /* the volumes' area (rv_area) */
+    mov %rax, 2304(%rdx)
+    lea 1(%r12), %eax
+    mov %rax, 2312(%rdx)
+    mov nvme_space(%rip), %eax
+    mov %rax, 2320(%rdx)
 9:  add $0x40, %rsp
     pop %r13
     pop %r12
