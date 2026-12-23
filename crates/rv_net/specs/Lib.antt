@@ -58,6 +58,17 @@ two h at = get_or h.bytes at 0 * 256 + get_or h.bytes (at + 1) 0
 abbrev pub four : Head → ℕ → ℕ
 four h at = two h at * 65536 + two h (at + 2)
 
+-- The address of a card.
+abbrev pub card : Head → ℕ → ℕ
+card h at = two h at * 4294967296 + four h (at + 2)
+
+-- A frame of ARP, for Ethernet and IPv4 (RFC 826): for the card `to`, from the card `mac`, which has the
+-- address `ip`. With kind 1 it asks who has `their_ip`, and with 2 it answers the one who has that.
+abbrev pub Arp : Head → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Arp h kind to mac ip their_mac their_ip =
+    (card h 0 ≡ to) × (card h 6 ≡ mac) × (two h 12 ≡ 2054) × (four h 14 ≡ 67584) × (two h 18 ≡ 1540) × (two h 20 ≡ kind)
+      × (card h 22 ≡ mac) × (four h 28 ≡ ip) × (card h 32 ≡ their_mac) × (four h 38 ≡ their_ip)
+
 -- No byte differs but the `n` at `at`; nor but these and the two at `sum_at`; nor but these and the two at
 -- `port_at`.
 abbrev pub OnlyIn : Head → Head → ℕ → ℕ → Type 0
@@ -113,6 +124,14 @@ Sums old new protocol l4 sender to port =
       × (protocol ≡ 17 → two old s ≢ 0 → (two new s ≢ 0) × Kept old new s (was + gone) (to + port))
       × (protocol ≢ 6 → protocol ≢ 17 → Kept old new s gone port)
 
+-- The answer to a ping, which is of kind 8, has kind 0, the two addresses the other way round, a checksum
+-- that is right if the ping's was, and nothing else that differs.
+abbrev pub Pong : Head → Head → ℕ → Type 0
+Pong old new l4 =
+    (four new 12 ≡ four old 16) × (four new 16 ≡ four old 12) × (two new l4 ≡ two old l4 % 256)
+      × Kept old new (l4 + 2) (two old l4) (two new l4)
+      × ((i : ℕ) → (i < 12) ⊎ (20 ≤ i) → (i < l4) ⊎ (l4 + 4 ≤ i) → get_or new.bytes i 0 ≡ get_or old.bytes i 0)
+
 -- The IPv6 address at `at`; its four parts, added up; and what becomes of the checksum.
 abbrev pub SixAt : Head → ℕ → Six → Type 0
 SixAt h at ip = (four h at * 4294967296 + four h (at + 4) ≡ ip.high)
@@ -151,6 +170,30 @@ AnswersSix t h quoted n =
       × SixAt h (address_place_six (not quoted)) t.there
       × (t.what ≡ key protocol (t.what / 1024) (t.what / 65536 % 65536) (peer h protocol 40 (not quoted))
           (eqb (t.what / 281474976710656) 1))
+
+-- ratvisor's address in a machine's network, 10.213.N.1; the machine's is the next.
+abbrev pub inside : ℕ → ℕ
+inside vm = 181731329 + vm % 64 * 256
+
+-- `new` is what the headers `old` of a packet of the connection `t` become for the machine that opened it:
+-- the machine's own address and port are where the packet goes, or with `quoted`, where it came from. If
+-- the machine had asked ratvisor for a name, over TCP or UDP, ratvisor is the other side.
+abbrev pub Asks : ℕ → ℕ → Type 0
+Asks what protocol = (what / 281474976710656 ≡ 1) × ((protocol ≡ 6) ⊎ (protocol ≡ 17))
+
+abbrev pub Returned : Talk → Head → Head → ℕ → Bool → Type 0
+Returned t old new l4 quoted =
+    let protocol = get_or old.bytes 9 0 in
+    (four new (address_place quoted) ≡ inside (t.what / 1024) + 1)
+      × (two new (port_place protocol l4 quoted) ≡ t.what / 65536 % 65536)
+      × (Asks t.what protocol → four new (address_place (not quoted)) ≡ inside (t.what / 1024))
+
+abbrev pub ReturnedSix : TalkSix → Head → Head → Bool → ℕ → Type 0
+ReturnedSix t old new quoted net =
+    let protocol = get_or old.bytes 6 0 in
+    SixAt new (address_place_six quoted) (record { high = net; low = t.host })
+      × (two new (port_place protocol 40 quoted) ≡ t.what / 65536 % 65536)
+      × (Asks t.what protocol → SixAt new (address_place_six (not quoted)) (record { high = net; low = 1 }))
 
 abbrev pub parts : Head → ℕ → ℕ
 parts h at = four h at + four h (at + 4) + four h (at + 8) + four h (at + 12)

@@ -1694,7 +1694,7 @@ rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ 
 # `list` stops one, and `stop` does not.
 rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
-rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let own ¦ let vm = 0;⏎                let own
+rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let mut new ¦ let vm = 0;⏎                let mut new
 # Over IPv6.
 rv_net ¦ last-way-in-six-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎            let host ¦ let vm = 0;⏎            let host
 # `forward` leads to the machine after the one that was typed.
@@ -1835,11 +1835,11 @@ rv_vm ¦ kept-rax-of-0 ¦     give_registers(saved, regs, slot);⏎ ¦     saved
 # The vector state, the debug registers and the MSRs are not kept.
 rv_vm ¦ kept-no-context ¦     keep_registers(saved, regs, slot);⏎    hw_slot_save(hw, slot); ¦     keep_registers(saved, regs, slot);
 # What came for a forwarded port goes to machine 0.
-rv_net ¦ way-in-delivers-to-0 ¦           × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
+rv_net ¦ way-in-delivers-to-0 ¦     seal(hw, FROM_OUTSIDE + FRAME + 14, l4);⏎    deliver(hw, layout, vm, ¦     seal(hw, FROM_OUTSIDE + FRAME + 14, l4);⏎    deliver(hw, layout, 0,
 # The way in is looked up by the port that the packet comes from.
 rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false))) ¦ way_in(ways, two(h, port_place(protocol, l4, true)))
 # An answer goes to machine 0.
-rv_net ¦ way-back-delivers-to-0 ¦           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
+rv_net ¦ way-back-delivers-to-0 ¦     deliver(hw, layout, vm, FROM_OUTSIDE, if total ¦     deliver(hw, layout, 0, FROM_OUTSIDE, if total
 # The ports that led to a deleted machine still do, to the next one with its number.
 rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, first); ¦             let _ = first;
 # `list` with numbers opens a port.
@@ -2014,6 +2014,42 @@ rv_net ¦ talk-six-found-other-host ¦  && talks[n as usize].there.low == ip.low
 rv_net ¦ talk-to-own-address ¦ open(hw, fours, vm, &h, header, names, to) ¦ open(hw, fours, vm, &h, header, names, own)
 # Another place is overwritten besides the new connection's.
 rv_net ¦ talk-overwrites-another ¦     talks[oldest as usize] = Talk { what, there: ip }; ¦     talks[oldest as usize] = Talk { what, there: ip };⏎    talks[start as usize] = Talk { what, there: ip };
+
+# ---- What a frame that is led on becomes, and what ratvisor answers itself
+# An answer is given ratvisor's address in the machine's network, and not the machine's.
+rv_net ¦ back-to-own-address ¦     turn(&mut new, protocol, l4, false, own + 1, inner); ¦     turn(&mut new, protocol, l4, false, own, inner);
+# It keeps the port outside.
+rv_net ¦ back-port-stays ¦     turn(&mut new, protocol, l4, false, own + 1, inner); ¦     turn(&mut new, protocol, l4, false, own + 1, 40000 + n);
+# It is written back as it came.
+rv_net ¦ back-unchanged ¦ lead_back(hw, layout, fours, &key, &new, key_l4 ¦ lead_back(hw, layout, fours, &key, &key, key_l4
+# What answers a name's question seems to come from the server outside.
+rv_net ¦ back-names-from-outside ¦     if names {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    } ¦     if names && false {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    }
+# In a quoted packet the receiver's port is changed, and not the sender's.
+rv_net ¦ back-quoted-other-port ¦ set_two(&mut new, port_place(protocol, l4, true), inner); ¦ set_two(&mut new, port_place(protocol, l4, false), inner);
+# IPv6: an answer is for ratvisor's address there.
+rv_net ¦ back-six-to-ratvisor ¦     turn_six(&mut new, protocol, false, host, inner); ¦     turn_six(&mut new, protocol, false, Six { high: net, low: 1 }, inner);
+# IPv6: a quoted packet keeps its sender.
+rv_net ¦ back-six-quoted-sender ¦         set_six(&mut new, 8, host); ¦         set_six(&mut new, 24, host);
+# Half of an IPv6 address is not written.
+rv_net ¦ back-six-half ¦     set_four(h, at + 12, ip.low % 0x1_0000_0000); ¦
+# What comes for a way in is for the port outside there too.
+rv_net ¦ in-port-stays ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, found / 0x1_0000 % 0x1_0000); ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, found % 0x1_0000);
+# It is for the next machine's address.
+rv_net ¦ in-other-address ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, ¦ turn(&mut new, protocol, header, false, inside(vm + 1) + 1,
+# Over IPv6, the port stays.
+rv_net ¦ in-six-port-stays ¦ turn_six(&mut new, protocol, false, own, found / 0x1_0000 % 0x1_0000); ¦ turn_six(&mut new, protocol, false, own, found % 0x1_0000);
+# ratvisor answers that the one who asked has the address.
+rv_net ¦ arp-says-other-address ¦ arp(2, who, mac, ip, who, four(asked, 28)) ¦ arp(2, who, mac, four(asked, 28), who, ip)
+# The answer is a question again.
+rv_net ¦ arp-answer-asks ¦ arp(2, who, mac, ip, ¦ arp(1, who, mac, ip,
+# The frame is for the wrong card.
+rv_net ¦ arp-to-itself ¦     set_card(&mut h, 0, to); ¦     set_card(&mut h, 0, mac);
+# The last field of ARP is a byte too early.
+rv_net ¦ arp-field-moved ¦     set_four(&mut h, 38, their_ip); ¦     set_four(&mut h, 37, their_ip);
+# A ping is answered with its addresses as they were.
+rv_net ¦ pong-not-turned ¦     set_four(&mut new, 12, four(h, 16));⏎    set_four(&mut new, 16, four(h, 12)); ¦     set_four(&mut new, 12, four(h, 12));⏎    set_four(&mut new, 16, four(h, 16));
+# Its checksum stays, though the kind changed.
+rv_net ¦ pong-checksum-stays ¦     turn_two(&mut new, l4, l4 + 2, two(h, l4) % 256); ¦     set_two(&mut new, l4, two(h, l4) % 256);
 MUTANTS
 }
 

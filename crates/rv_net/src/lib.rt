@@ -396,7 +396,7 @@ fn seconds(hw: &Hw) -> u64
 
 /// ratvisor's address in a machine's network; the machine's is the next.
 fn inside(vm: u64) -> u64
-    ensures { result < 2 ^ 31 }
+    ensures { (result < 2 ^ 31) × (result ≡ specs.inside vm) }
 {
     0x0ad5_0001 + vm % 64 * 256
 }
@@ -455,32 +455,79 @@ fn ask(hw: &mut Hw, ip: u64) -> Frame
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
     let own = address(hw);
-    zeros(hw, e, 60);
-    put48(hw, e, BROADCAST);
-    put48(hw, e + 6, mac);
-    put16(hw, e + 12, 0x806);
-    put32(hw, e + 14, 0x1_0800);
-    put32(hw, e + 18, 0x604_0001);
-    put48(hw, e + 22, mac);
-    put32(hw, e + 28, own);
-    put32(hw, e + 38, ip);
+    let h = arp(1, BROADCAST, mac, own, 0, ip % 0x1_0000_0000);
+    store(hw, e, &h);
     Frame { at: e, len: 60, busy: true }
 }
 
 /// Turns the ARP request at `e` into the answer that `ip` has the card `mac`.
 fn answer(hw: &mut Hw, e: u64, ip: u64, mac: u64)
-    requires { e < 2 ^ 31 }
+    requires { (e < 2 ^ 31) × (ip < 2 ^ 32) × (mac < 2 ^ 48) }
     ensures { hw.new ≡ hw.old }
 {
-    let who = get48(hw, e + 22);
-    let whose = get32(hw, e + 28);
-    put48(hw, e, who);
-    put48(hw, e + 6, mac);
-    put16(hw, e + 20, 2);
-    put48(hw, e + 22, mac);
-    put32(hw, e + 28, ip);
-    put48(hw, e + 32, who);
-    put32(hw, e + 38, whose);
+    let asked = load(hw, e);
+    let h = arp_answer(&asked, ip, mac);
+    store(hw, e, &h);
+}
+
+/// The answer to an ARP request: to the card that asked, for the address that it asked from.
+fn arp_answer(asked: &Head, ip: u64, mac: u64) -> Head
+    requires { (ip < 2 ^ 32) × (mac < 2 ^ 48) }
+    ensures { specs.Arp result 2 (specs.card asked.now 22) mac ip (specs.card asked.now 22) (specs.four asked.now 28) }
+{
+    let who = card(asked, 22);
+    arp(2, who, mac, ip, who, four(asked, 28))
+}
+
+/// A frame of ARP for the card `to`: the kind of message, whose address `ip` is, and whom it is for or asks
+/// about.
+fn arp(kind: u64, to: u64, mac: u64, ip: u64, their_mac: u64, their_ip: u64) -> Head
+    requires {
+        (kind < 65536) × (to < 2 ^ 48) × (mac < 2 ^ 48) × (ip < 2 ^ 32) × (their_mac < 2 ^ 48) × (their_ip < 2 ^ 32)
+    }
+    ensures { specs.Arp result kind to mac ip their_mac their_ip }
+{
+    let mut h = Head { bytes: [0; 80] };
+    set_card(&mut h, 0, to);
+    set_card(&mut h, 6, mac);
+    set_two(&mut h, 12, 0x806);
+    set_four(&mut h, 14, 0x1_0800);
+    set_two(&mut h, 18, 0x604);
+    set_two(&mut h, 20, kind);
+    set_card(&mut h, 22, mac);
+    set_four(&mut h, 28, ip);
+    set_card(&mut h, 32, their_mac);
+    set_four(&mut h, 38, their_ip);
+    h
+}
+
+/// The address of a card.
+fn card(h: &Head, at: u64) -> u64
+    requires { at < 75 }
+    ensures { (result ≡ specs.card h.now at) × (result < 2 ^ 48) }
+{
+    two(h, at) * 0x1_0000_0000 + four(h, at + 2)
+}
+
+fn set_card(h: &mut Head, at: u64, mac: u64)
+    requires { (at < 75) × (mac < 2 ^ 48) }
+    ensures { specs.card h.new at ≡ mac }
+    ensures others { specs.OnlyIn h.old h.new at 6 }
+{
+    set_two(h, at, mac / 0x1_0000_0000);
+    set_four(h, at + 2, mac % 0x1_0000_0000);
+}
+
+/// The answer to a ping: from whom it was for to whom it was from, and with 0 for the kind, 8.
+fn pong(h: &Head, l4: u64) -> Head
+    requires { (20 ≤ l4) × (l4 ≤ 60) × (specs.two h.now l4 / 256 ≡ 8) }
+    ensures { specs.Pong h.now result l4 }
+{
+    let mut new = Head { bytes: h.bytes };
+    set_four(&mut new, 12, four(h, 16));
+    set_four(&mut new, 16, four(h, 12));
+    turn_two(&mut new, l4, l4 + 2, two(h, l4) % 256);
+    new
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -973,12 +1020,10 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
     if get32(hw, ip + 12) != own + 1 {
         return nothing(true);
     }
-    if to == own && protocol == ICMP && get8(hw, l4) == 8 {
+    if to == own && protocol == ICMP && two(&h, header) / 256 == 8 {
         // A ping of ratvisor.
-        put8(hw, l4, 0);
-        correct(hw, l4 + 2, 0x800, 0);
-        put32(hw, ip + 12, own);
-        put32(hw, ip + 16, own + 1);
+        let new = pong(&h, header);
+        store(hw, ip, &new);
         deliver(hw, layout, vm, FROM_INSIDE, len);
         return nothing(true);
     }
@@ -1048,7 +1093,6 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         if to_us && get16(hw, e + 20) == 1 {
             let own_mac = turned(hw_net_mac(hw));
             answer(hw, e, outside, own_mac);
-            zeros(hw, e + 42, 18);
             return Frame { at: e, len: 60, busy: true };
         }
         return nothing(true);
@@ -1080,10 +1124,9 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
             // networks.
             if from / 0x1_0000 != 0x0ad5 {
                 let vm = found / 0x1_0000_0000 % 64;
-                let own = inside(vm);
-                change(hw, ip, header, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
-                seal(hw, ip, header);
-                lead_in(hw, layout, ways, &h, protocol, header, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+                let mut new = Head { bytes: h.bytes };
+                turn(&mut new, protocol, header, false, inside(vm) + 1, found / 0x1_0000 % 0x1_0000);
+                lead_in(hw, layout, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len });
             }
             return nothing(true);
         }
@@ -1108,32 +1151,41 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
     }
     let what = fours[n as usize].what;
     let vm = what / 0x400 % 64;
-    let inner = what / 0x1_0000 % 0x1_0000;
-    let names = what / 0x1_0000_0000_0000 == 1;
-    let about = key.bytes[9] as u64;
-    let own = inside(vm);
-    if error {
-        put32(hw, its + 12, own + 1);
-        if names {
-            put32(hw, its + 16, own);
-        }
-        put16(hw, if about == ICMP { its_l4 + 4 } else { its_l4 }, inner);
-        seal(hw, its, its_header);
-        put16(hw, l4 + 2, 0);
-        let sum = checksum(hw, l4, if total >= header { total - header } else { 0 });
-        put16(hw, l4 + 2, sum);
-        put32(hw, ip + 16, own + 1);
-    } else {
+    if !error {
         let time = seconds(hw) + 1;
         hw_word_put(hw, CONNECTIONS + n, time);
-        change(hw, ip, header, protocol, false, own + 1, inner);
-        if names {
-            change(hw, ip, header, protocol, true, own, 53);
-        }
     }
-    seal(hw, ip, header);
-    lead_back(hw, layout, fours, &key, key_l4, error, n, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+    let new = given_back(fours, &key, key_l4, error, n);
+    lead_back(hw, layout, fours, &key, &new, key_l4, error, n, vm, header, total, len);
     nothing(true)
+}
+
+/// The headers of a packet that is of connection `n`, as the machine that opened it is to see them: its own
+/// address and port, and ratvisor's address where it asked ratvisor for a name. In a packet that is quoted
+/// these are the sender's, for the machine sent it; and its inner checksum stays, as it does on the way out.
+fn given_back(talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool, n: u64) -> Head
+    requires { (20 ≤ l4) × (l4 ≤ 60) × (n < 4096) }
+    ensures { specs.Returned (specs.talk talks.now n) h.now result l4 quoted }
+{
+    let what = talks[n as usize].what;
+    let own = inside(what / 0x400);
+    let inner = what / 0x1_0000 % 0x1_0000;
+    let protocol = h.bytes[9] as u64;
+    let names = what / 0x1_0000_0000_0000 == 1 && (protocol == TCP || protocol == UDP);
+    let mut new = Head { bytes: h.bytes };
+    if quoted {
+        set_four(&mut new, 12, own + 1);
+        set_two(&mut new, port_place(protocol, l4, true), inner);
+        if names {
+            set_four(&mut new, 16, own);
+        }
+        return new;
+    }
+    turn(&mut new, protocol, l4, false, own + 1, inner);
+    if names {
+        turn(&mut new, protocol, l4, true, own, 53);
+    }
+    new
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1738,8 +1790,9 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
                 let mac = get48(hw, e + 6);
                 learn_six(hw, from, mac, true);
                 let own = Six { high: network(hw, vm), low: host };
-                change_six(hw, ip, protocol, false, own, found / 0x1_0000 % 0x1_0000);
-                lead_in(hw, layout, ways, &h, protocol, 40, vm, FROM_OUTSIDE, rest + 54);
+                let mut new = Head { bytes: h.bytes };
+                turn_six(&mut new, protocol, false, own, found / 0x1_0000 % 0x1_0000);
+                lead_in_six(hw, layout, ways, &h, &new, protocol, own, vm, rest + 54);
             }
             return nothing(true);
         }
@@ -1758,67 +1811,131 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
     }
     let what = sixes[n as usize].what;
     let vm = what / 0x400 % 64;
-    let inner = what / 0x1_0000 % 0x1_0000;
-    let names = what / 0x1_0000_0000_0000 == 1;
-    let about = key.bytes[6] as u64;
-    let net = network(hw, vm);
-    let host = Six { high: net, low: sixes[n as usize].host };
-    if error {
-        put_six(hw, its + 8, host);
-        if names {
-            put_six(hw, its + 24, Six { high: net, low: 1 });
-        }
-        put16(hw, if about == ICMP6 { ports + 4 } else { ports }, inner);
-        put_six(hw, ip + 24, host);
-        seal_six(hw, ip, rest);
-    } else {
+    if !error {
         let time = seconds(hw) + 1;
         hw_word_put(hw, SIX_CONNECTIONS + n, time);
-        change_six(hw, ip, protocol, false, host, inner);
-        if names {
-            change_six(hw, ip, protocol, true, Six { high: net, low: 1 }, 53);
-        }
     }
-    lead_back_six(hw, layout, sixes, &key, error, n, vm, FROM_OUTSIDE, rest + 54);
+    let net = network(hw, vm);
+    let new = given_back_six(sixes, &key, error, n, net);
+    lead_back_six(hw, layout, sixes, &key, &new, error, n, vm, net, rest);
     nothing(true)
 }
 
-/// The same, for a frame that is of connection `n`, as the headers `h` say, which are its own or those that it
-/// quotes: to the machine that opened it.
-fn lead_back(hw: &mut Hw, layout: &Layout, talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool, n: u64, vm: u64, from: u64, len: u64)
+/// The same over IPv6, as `given_back`; `net` is the machine's network.
+fn given_back_six(talks: &[TalkSix; 4096], h: &Head, quoted: bool, n: u64, net: u64) -> Head
+    requires { n < 4096 }
+    ensures { specs.ReturnedSix (specs.talk_six talks.now n) h.now result quoted net }
+{
+    let what = talks[n as usize].what;
+    let host = Six { high: net, low: talks[n as usize].host };
+    let inner = what / 0x1_0000 % 0x1_0000;
+    let protocol = h.bytes[6] as u64;
+    let names = what / 0x1_0000_0000_0000 == 1 && (protocol == TCP || protocol == UDP);
+    let mut new = Head { bytes: h.bytes };
+    if quoted {
+        set_six(&mut new, 8, host);
+        set_two(&mut new, port_place(protocol, 40, true), inner);
+        if names {
+            set_six(&mut new, 24, Six { high: net, low: 1 });
+        }
+        return new;
+    }
+    turn_six(&mut new, protocol, false, host, inner);
+    if names {
+        turn_six(&mut new, protocol, true, Six { high: net, low: 1 }, 53);
+    }
+    new
+}
+
+fn set_six(h: &mut Head, at: u64, ip: Six)
+    requires { at < 64 }
+    ensures { specs.SixAt h.new at ip }
+    ensures others { specs.OnlyIn h.old h.new at 16 }
+{
+    set_four(h, at, ip.high / 0x1_0000_0000);
+    set_four(h, at + 4, ip.high % 0x1_0000_0000);
+    set_four(h, at + 8, ip.low / 0x1_0000_0000);
+    set_four(h, at + 12, ip.low % 0x1_0000_0000);
+}
+
+/// Gives the machine that opened connection `n` the frame from outside that is of it, as the headers `h` say,
+/// which are the frame's own or those that it quotes. `new` is what these become, and they are written here.
+/// The frame's header has `header` bytes, and its packet `total`.
+fn lead_back(hw: &mut Hw, layout: &Layout, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, quoted: bool, n: u64, vm: u64, header: u64, total: u64, len: u64)
     requires {
-        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (20 ≤ l4) × (l4 ≤ 60) × (20 ≤ header) × (header ≤ 60)
           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)
+          × specs.Returned (specs.talk talks.now n) h.now new.now l4 quoted × (total < 65536)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
 {
-    deliver(hw, layout, vm, from, len);
+    let ip = FROM_OUTSIDE + FRAME + 14;
+    let l4_at = ip + header;
+    if quoted {
+        store(hw, l4_at + 8, new);
+        seal(hw, l4_at + 8, l4);
+        put16(hw, l4_at + 2, 0);
+        let sum = checksum(hw, l4_at, if total >= header { total - header } else { 0 });
+        put16(hw, l4_at + 2, sum);
+        put32(hw, ip + 16, inside(vm) + 1);
+    } else {
+        store(hw, ip, new);
+    }
+    seal(hw, ip, header);
+    deliver(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
 }
 
-/// The same over IPv6.
-fn lead_back_six(hw: &mut Hw, layout: &Layout, talks: &[TalkSix; 4096], h: &Head, quoted: bool, n: u64, vm: u64, from: u64, len: u64)
+/// The same over IPv6, where the packet has `rest` bytes after its header.
+fn lead_back_six(hw: &mut Hw, layout: &Layout, talks: &[TalkSix; 4096], h: &Head, new: &Head, quoted: bool, n: u64, vm: u64, net: u64, rest: u64)
     requires {
-        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (n < 4096) × (rest < 65536)
           × specs.AnswersSix (specs.talk_six talks.now n) h.now quoted n × ((specs.talk_six talks.now n).what / 1024 % 64 ≡ vm)
+          × specs.ReturnedSix (specs.talk_six talks.now n) h.now new.now quoted net
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
 {
-    deliver(hw, layout, vm, from, len);
+    let ip = FROM_OUTSIDE + FRAME + 14;
+    if quoted {
+        store(hw, ip + 48, new);
+        put_six(hw, ip + 24, Six { high: net, low: talks[n as usize].host });
+        seal_six(hw, ip, rest);
+    } else {
+        store(hw, ip, new);
+    }
+    deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);
 }
 
-/// The same, for a frame that came for the port `port` outside: to the machine that the way in there
-/// leads to.
-fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, protocol: u64, l4: u64, vm: u64, from: u64, len: u64)
+/// Gives a machine the frame from outside whose headers are `h`, for a port to which there is a way in: to the
+/// machine that the way leads to, with the headers `new`, which are for the machine's own address and the port
+/// there that the way leads to.
+fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, protocol: u64, l4: u64, vm: u64, len: u64)
     requires {
-        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
-          × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (20 ≤ l4) × (l4 ≤ 60)
+          × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm (specs.two new.now (specs.port_place protocol l4 false))
+          × (specs.four new.now 16 ≡ specs.inside vm + 1)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
 {
-    deliver(hw, layout, vm, from, len);
+    store(hw, FROM_OUTSIDE + FRAME + 14, new);
+    seal(hw, FROM_OUTSIDE + FRAME + 14, l4);
+    deliver(hw, layout, vm, FROM_OUTSIDE, len);
+}
+
+/// The same over IPv6, where the machine's address is `own`.
+fn lead_in_six(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, protocol: u64, own: Six, vm: u64, len: u64)
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old
+          × specs.Leads ways.now (specs.two h.now (specs.port_place protocol 40 false)) vm (specs.two new.now (specs.port_place protocol 40 false))
+          × specs.SixAt new.now 24 own
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
+{
+    store(hw, FROM_OUTSIDE + FRAME + 14, new);
+    deliver(hw, layout, vm, FROM_OUTSIDE, len);
 }
 
 /// Gives machine `vm` the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, as from

@@ -60,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fifteen crates, about 14,800 lines) is proved to meet its
+- **Proved code.** The Rattle code (fifteen crates, about 15,000 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 95 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -463,17 +463,23 @@ And of the code, against the contracts of the routines that do these steps:
   connection's port outside, and comes from the address and the port that the machine sent to, with the same
   protocol. For an ICMP error, that holds of the packet that it quotes. A connection is written down as what
   the headers of the machine's packet said (`open`, `Opened`), and whatever a machine sends, the only connections
-  that change become its own (`OnlyTo`); the same over IPv6. Not proved: that the port and the address that
-  the answer is then given are the ones that the connection has for the machine.
+  that change become its own (`OnlyTo`); the same over IPv6. The headers that the frame then gets are for the address and the port that
+  the connection has for the machine (`given_back`, `Returned`), and with a way in, for the port that the way
+  leads to (`lead_in`); over IPv6, the network in the machine's address is from a shared word that no proof is
+  about.
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
 not in the buffer. There the address and the port become what was asked, and no other byte changes but
 the checksum (`turn`, `turn_six`). Who gets the packet finds the checksum of TCP, UDP or ICMP right if and only if
 it was before, as one's complement sums; a UDP packet without one stays without, and none comes to say so by
-chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). Not proved: that the
+chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). ratvisor's own frames
+of ARP have the fields that RFC 826 asks for, and an answer is for the card and the address that asked (`arp`,
+`arp_answer`); the answer to an IPv4 ping has the two addresses turned around, the kind changed, and a checksum
+that is right if the ping's was (`pong`). Not proved: that the
 array is what the buffer had, and is written back; what is in the buffer at all, so that what a copy has is
-only what was asked for; which address and port the callers ask for; the packets
-that ratvisor writes itself, for DHCP, ARP, pings and IPv6's neighbours; and the errors of ICMP that are led back.
+only what was asked for; which address and port what a machine sends gets outside; the packets
+that ratvisor writes itself for DHCP and over IPv6; and in the errors of ICMP that are led back, the outer
+packet's address and checksum.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -1167,8 +1173,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 692 mutants:
-- 675 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 709 mutants:
+- 692 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1183,9 +1189,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-647 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+664 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 603 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 620 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 44 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
