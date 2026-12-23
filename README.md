@@ -1174,39 +1174,39 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 632 mutants:
-- 615 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 702 mutants:
+- 684 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
-- 15 changes to a comment.
+- 16 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
 the proved outputs in `build/`, so prove the current sources first, and again after every change:
 
     bash tools/logic.sh && bash tools/prove.sh
-    THREADS=3 tools/mutants.sh          # 30 to 80 minutes
+    THREADS=3 tools/mutants.sh          # an hour or more
 
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-587 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+650 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 548 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 39 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 602 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 48 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 60 in `rv_volumes`, 40 leave a goal open and 20 fail a written proof. Four of them damage the area in a
+Of the 62 in `rv_volumes`, 40 leave a goal open and 22 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 45 survive, each marked in the list with its reason:
-- 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+The other 52 survive, each marked in the list with its reason:
+- 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 28 lie outside what the proofs claim, and the "Limits" below list them:
+- 34 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1220,14 +1220,17 @@ The other 45 survive, each marked in the list with its reason:
     machine;
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
-  - an NVMe command that failed, taken for one that did not;
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
     cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
-    another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls.
+    another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls;
+  - of the volumes: a machine told that a request went well that did not; the second part of a write taken from where
+    the first was; a request across two chunks given to the store in one piece, which refuses it; a request of a
+    machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
+    volume; and a number offered for a new volume that one has, which the store then refuses.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a

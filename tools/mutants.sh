@@ -1449,8 +1449,8 @@ rv_nvme ¦ nvme-memory-moved ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000,
 rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if done >= all
 # A slot's buffer runs into the next one's, and the last past the end.
 rv_nvme ¦ nvme-slot-moved ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES + 4096
-# Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
-~rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
+# A command that failed is taken for a good one.
+rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
 # The command reads or writes at the partition's start, whatever sector was asked for.
 rv_nvme ¦ nvme-always-first-sector ¦ second, start + sector, count - 1, 0] ¦ second, start, count - 1, 0]
 # The command is for one sector, however many were asked for.
