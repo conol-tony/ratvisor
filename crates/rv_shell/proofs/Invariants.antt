@@ -1,12 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ◌-◌, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use length, true, ◌≡◌
 from Rattle.rv_shell.crate.given use
     add_number-given, add_half-given, add_text-given, create-given, is_free-given, is_word-given, keep-given, list-given, list_ways-given, show_network-given, show_usb-given, recall-given,
     read_number-given, stop_all-given, watch-given, word_end-given, word_start-given
-from Rattle.rv_shell.specs use Disjoint, Fine, Free, Good, Inside, Present
+from Rattle.rv_shell.specs use Disjoint, Fine, Free, Good, Inside, Linked, Present, SameOrStopped, ShareOnly, digits, past_blanks, past_word
 from native.List use get_or
 
 -- The machines below `i` do not meet the range.
@@ -36,10 +36,16 @@ add_number = record {
 }
 
 abbrev pub word_start {𝓁} : word_start-given {𝓁, _}
-word_start = record { loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.len) × (now.len ≤ 96); }
+word_start = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.len) × (now.len ≤ 96)
+    × (past_blanks now.bytes.now (now.len - now.i) now.i ≡ past_blanks now.bytes.now (now.len - now.from) now.from);
+}
 
 abbrev pub word_end {𝓁} : word_end-given {𝓁, _}
-word_end = record { loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.len) × (now.len ≤ 96); }
+word_end = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.len) × (now.len ≤ 96)
+    × (past_word now.bytes.now (now.len - now.i) now.i ≡ past_word now.bytes.now (now.len - now.from) now.from);
+}
 
 abbrev pub is_word {𝓁} : is_word-given {𝓁, _}
 is_word = record {
@@ -47,7 +53,10 @@ is_word = record {
 }
 
 abbrev pub read_number {𝓁} : read_number-given {𝓁, _}
-read_number = record { loop-i = λ now. (now.end ≤ 96) × (now.value ≤ 167772170); }
+read_number = record {
+  loop-i = λ now. (now.end ≤ 96) × (now.value ≤ 167772170) × (now.start ≤ now.i) × (now.i ≤ now.end)
+    × (digits now.bytes.now (now.end - now.i) now.i now.value ≡ digits now.bytes.now (now.end - now.start) now.start 0);
+}
 
 abbrev pub keep {𝓁} : keep-given {𝓁, _}
 keep = record { loop-i = λ now. (now.i ≤ 96) × (now.place < 16); }
@@ -59,10 +68,11 @@ abbrev pub list {𝓁} : list-given {𝓁, _}
 list = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line.len ≤ 96); }
 
 abbrev pub watch {𝓁} : watch-given {𝓁, _}
-watch = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × Fine now.shell.old; }
+watch = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Fine now.shell.old × Linked now.hw.old now.shell.old.vms; }
 
 abbrev pub stop_all {𝓁} : stop_all-given {𝓁, _}
-stop_all = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × Good now.vms.old; }
+stop_all = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Linked now.hw.old now.vms.old
+    × ((j : ℕ) → j < 64 → SameOrStopped now.args.vms.old now.vms.old j); }
 
 abbrev pub list_ways {𝓁} : list_ways-given {𝓁, _}
 list_ways = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line.len ≤ 96); }

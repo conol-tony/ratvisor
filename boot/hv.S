@@ -1424,6 +1424,118 @@ hw_word_or:
     lock or %rdx, (%rax,%rsi,8)
     ret
 
+/* Which processors have the virtual machines (Rv.Share). Each place of each processor has two words,
+ * which only these routines write: the order that the shell gave it, and the one that the processor
+ * announced. A write is by XCHG, which the processor finishes before it reads the next word: so where
+ * a processor announces an order and then finds it still given, the shell, which clears the order and
+ * then looks for announcements, finds this one. */
+    .globl hw_given, hw_claim, hw_release, hw_held, hw_held_base, hw_held_size
+    .globl hw_offer, hw_withdraw, hw_left, hw_settle, hw_vm_at, hw_vm_long
+own_place:                                      /* rsi: a place -> rax: its index among all. */
+    mov %rsp, %rax
+    and $~(RV_CPU_BLOCK - 1), %rax
+    mov D_INDEX(%rax), %rax
+    shl $4, %rax
+    add %rsi, %rax
+    ret
+hw_given:                                       /* (hw, cpu, place) */
+    shl $4, %rsi
+    add %rdx, %rsi
+    movabs $given_words, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+hw_claim:                                       /* (hw, place, order) -> 1 or 0 */
+    call own_place
+    movabs $taken_words, %rcx
+    lea (%rcx,%rax,8), %rcx
+    movabs $given_words, %rsi
+    lea (%rsi,%rax,8), %rsi
+    mov %rdx, %rax
+    xchg %rax, (%rcx)                           /* announced, and seen before the next read */
+    cmp %rdx, (%rsi)
+    jne 1f
+    mov $1, %eax
+    ret
+1:  xor %eax, %eax
+    xchg %rax, (%rcx)
+    xor %eax, %eax
+    ret
+hw_release:                                     /* (hw, place) */
+    call own_place
+    movabs $taken_words, %rcx
+    xor %edx, %edx
+    xchg %rdx, (%rcx,%rax,8)                    /* after all that was written to the machine */
+    ret
+hw_held:                                        /* (hw, place) */
+    call own_place
+    movabs $taken_words, %rcx
+    mov (%rcx,%rax,8), %rax
+    ret
+hw_held_base:
+    call hw_held
+    lea -1(%rax), %rsi
+    and $63, %esi
+    jmp hw_vm_at
+hw_held_size:
+    call hw_held
+    lea -1(%rax), %rsi
+    and $63, %esi
+    jmp hw_vm_long
+hw_offer:                                       /* (hw, vm, cpu, place, k) */
+    shl $4, %rdx
+    add %rcx, %rdx
+    shl $8, %r8
+    lea 1(%rsi,%r8), %rsi
+    movabs $given_words, %rax
+    xchg %rsi, (%rax,%rdx,8)
+    ret
+hw_withdraw:                                    /* (hw, cpu, place) */
+    shl $4, %rsi
+    add %rdx, %rsi
+    xor %edx, %edx
+    movabs $given_words, %rax
+    xchg %rdx, (%rax,%rsi,8)
+    ret
+hw_left:                                        /* (hw, vm, cpu, place) -> 1 or 0 */
+    shl $4, %rdx
+    add %rcx, %rdx
+    movabs $given_words, %rax
+    mov (%rax,%rdx,8), %rax
+    test %rax, %rax
+    jz 1f
+    dec %rax
+    and $63, %eax
+    cmp %rsi, %rax
+    je 2f
+1:  movabs $taken_words, %rax
+    mov (%rax,%rdx,8), %rax
+    test %rax, %rax
+    jz 1f
+    dec %rax
+    and $63, %eax
+    cmp %rsi, %rax
+    je 2f
+1:  mov $1, %eax
+    ret
+2:  xor %eax, %eax
+    ret
+hw_settle:                                      /* (hw, vm, base, size) */
+    shl $4, %rsi
+    movabs $vm_ranges, %rax
+    mov %rdx, (%rax,%rsi)
+    mov %rcx, 8(%rax,%rsi)
+    ret
+hw_vm_at:                                       /* (hw, vm) */
+    shl $4, %rsi
+    movabs $vm_ranges, %rax
+    mov (%rax,%rsi), %rax
+    ret
+hw_vm_long:
+    shl $4, %rsi
+    movabs $vm_ranges, %rax
+    mov 8(%rax,%rsi), %rax
+    ret
+
 /* own_word: where word rsi of this processor's own is, in rax. Changes rcx. */
 own_word:
     mov %rsp, %rax
@@ -2054,6 +2166,12 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .balign 8
 shared_words:
     .fill 100616, 8, 0
+given_words:                                    /* 16 for each of 512 processors, and so the next */
+    .fill 8192, 8, 0
+taken_words:
+    .fill 8192, 8, 0
+vm_ranges:                                      /* where each of 64 machines is, and how long */
+    .fill 128, 8, 0
 ring_counts:
     .fill 128, 8, 0
 

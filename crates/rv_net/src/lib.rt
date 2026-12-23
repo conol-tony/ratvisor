@@ -459,7 +459,7 @@ fn dhcp_answer(hw: &mut Hw, b: u64, end: u64)
 
 /// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
 fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (e < 2 ^ 30) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e < 2 ^ 30) }
     ensures { hw.new ≡ hw.old }
 {
     let b = e + 42;
@@ -679,7 +679,7 @@ fn whole(hw: &Hw, ip: u64, len: u64) -> u64
 
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
 fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_INSIDE + FRAME;
@@ -775,7 +775,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
 
 /// Handles a frame of `len` bytes from outside, and gives what goes back for it.
 fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -1116,7 +1116,7 @@ fn answer_six(hw: &mut Hw, e: u64, mac: u64)
 
 /// Tells a machine its network, and if ratvisor leads outside.
 fn tell(hw: &mut Hw, layout: &Layout, vm: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_INSIDE + FRAME;
@@ -1203,7 +1203,7 @@ fn hear(hw: &mut Hw, from: Six, mac: u64, m: u64, end: u64)
 
 /// What there is to do without a frame: ask for a router, and tell the machines.
 fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
     let now = seconds(hw);
@@ -1306,7 +1306,7 @@ fn whole_six(hw: &Hw, ip: u64, len: u64) -> u64
 
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
 fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_INSIDE + FRAME;
@@ -1397,7 +1397,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
 
 /// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
 fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (len ≤ 1514) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -1505,7 +1505,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
 
 /// Gives a machine the frame from outside, whose packet has `rest` bytes after its header.
 fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, rest: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × (rest < 65536) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (rest < 65536) }
     ensures { hw.new ≡ hw.old }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -1524,7 +1524,7 @@ pub fn outside_six(hw: &Hw) -> Six
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
 pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
     if hw_net_mac(hw) == 0 {
@@ -1571,7 +1571,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
 /// The network's work, as `net_step`, with ratvisor's own driver for the card if there is one: then
 /// up to 32 frames each way, and nothing is left for the firmware's side to send.
 pub fn net_run(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
     if hw_net_mac(hw) == 0 {

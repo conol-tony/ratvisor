@@ -73,18 +73,24 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
           × specs.Fine shell.old
           × specs.LayoutFits (specs.layout_of layout.now)
+          × (bsp ≡ true → shell.old.open ≡ true → specs.Linked hw.old shell.old.vms)
     }
     ensures served {
         result ≡ 0
-          → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
+          → specs.Served hw.old (specs.with_share hw.new hw.old.share) × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
     ensures handled {
         result ≡ 0
-          → (reason ≡ specs.exit_vmcall → bsp ≡ false)
+          → (reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ false)
           → specs.Handled config.now reason bsp hw.old hw.new regs.old regs.new
     }
-    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+    ensures asked {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
+          → specs.with_share hw.new hw.old.share ≡ specs.skipped hw.old
+    }
+    ensures vmcs_only { specs.VmcsOnly hw.old (specs.with_share hw.new hw.old.share) }
+    ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Fine shell.new }
 {
     if reason == EXIT_VMCALL && bsp && shell.open {
@@ -136,6 +142,19 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
     handle_exit(hw, regs, config, reason, bsp)
 }
 
+/// Enters the guest: for the first time, or with what its last exit is to give it, and nothing else in
+/// its registers.
+fn enter(hw: &mut Hw, regs: &mut GuestRegs, launched: u64, config: &Config, layout: &Layout, launch: &Launch, bsp: bool) -> u64
+    requires {
+        specs.Enterable hw.old regs.old launched config.now layout.now launch.now
+          × (launched ≡ 1 → specs.Answered config.now bsp hw.old regs.old)
+    }
+    ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+    ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
+{
+    hw_vmenter(hw, regs, launched, config, layout, launch)
+}
+
 /// Runs the guest. It returns only when the guest cannot go on, with the reason. Below 0x100
 /// the processor refused the first entry and no guest has run, and if no guest has been entered
 /// the reason is below 0x100. VMX is still on, with the VMCS current. `bsp` says whether this is
@@ -147,6 +166,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
           × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
           × (specs.together ≤ hw.old.agreed)
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+          × (layout.now.pool < layout.now.pool_end → specs.Fresh hw.old.share)
     }
     ensures refused {
         result < 256
@@ -161,7 +181,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     let mut launched: u64 = 0;
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
-        if hw_vmenter(hw, regs, launched, config, layout, launch) != 0 {
+        if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
             let mut error = 0u64;
             if hw_vmread(hw, INSTRUCTION_ERROR, &mut error) == 0 {
                 say(hw, b"the processor refused to enter the guest, error", error);
@@ -195,7 +215,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
 /// Where the guest is now, and with which stack and tables; the rest of `now` stays.
 fn whereabouts(hw: &mut Hw, now: &mut Launch) -> bool
     requires { specs.ready ≤ hw.old.mode }
-    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
+    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) }
 {
     hw_vmread(hw, GUEST_RIP, &mut now.rip) == 0
         && hw_vmread(hw, GUEST_RSP, &mut now.rsp) == 0
@@ -266,6 +286,7 @@ fn refuse(hw: &mut Hw, code: u64, bsp: bool) -> u64
 pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &mut GuestRegs) -> u64
     requires {
         (hw.old.mode ≡ specs.off) × (layout.now.pages ≡ hw.old.pages) × (hw.old.agreed ≡ specs.unasked)
+          × specs.Fresh hw.old.share
     }
     ensures { result < 256 → (hw.new.mode ≡ specs.off) × (hw.new.entries ≡ hw.old.entries) }
     ensures off { hw.new.mode ≡ specs.off → result < 256 }

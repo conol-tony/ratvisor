@@ -1,0 +1,315 @@
+-- How the processors share the virtual machines, and why no two machines meet.
+--
+-- The shell's processor gives a virtual processor of a machine to a place of a processor: a word
+-- that it writes there, the order. The processor announces the order in a second word, looks whether
+-- it still stands, and only then holds it. To take a machine back, the shell clears its orders, and
+-- then looks at the second words until none names the machine. Only a machine that no processor
+-- can hold gets other memory.
+--
+-- `Share` is what one processor knows, which is part of its `Machine`: what it holds, and, for the
+-- shell's processor, where each machine's memory is and which places are known to be clear of it. The
+-- contracts of the assembly layer's routines change it by the functions below. `World` is all
+-- processors at once, and `Step` is what any of them may do next: one step for each of those routines,
+-- under what its contract asks. `isolated` is about every state that such steps reach, in any order.
+--
+-- What is assumed: the routines do these steps, and the processors see the steps in one order. The
+-- words are written by XCHG, so a processor's write is seen before it reads the next word.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from std.Bool use cond, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+-- An order is 1 + the machine's number + 256 times that of its virtual processor, and 0 is none.
+abbrev pub machine_of_order : ℕ → ℕ
+machine_of_order order = (order - 1) % 64
+
+-- An order for the machine `v`.
+abbrev pub Of : ℕ → ℕ → Type 0
+Of order v = (order ≢ 0) × (machine_of_order order ≡ v)
+
+abbrev pub put1 : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+put1 f a value x = cond (eqb x a) value (f x)
+
+abbrev pub put2 : (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+put2 f a b value x y = cond (eqb x a && eqb y b) value (f x y)
+
+abbrev pub put3 : (ℕ → ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+put3 f a b c value x y z = cond (eqb x a && (eqb y b && eqb z c)) value (f x y z)
+
+pub record Share : Type 0 where
+  -- The order that each of this processor's places holds, or 0, and that machine's memory.
+  pub order : ℕ → ℕ
+  pub base : ℕ → ℕ
+  pub size : ℕ → ℕ
+  -- For the shell's processor: each machine's memory, and 1 where the place of a processor is known
+  -- to be clear of the machine, by machine, processor and place.
+  pub at : ℕ → ℕ
+  pub long : ℕ → ℕ
+  pub clear : ℕ → ℕ → ℕ → ℕ
+
+-- Two ranges, each a start and a length, that do not meet, or one of them is empty.
+abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
+Apart a m b n = (m ≡ 0) ⊎ ((n ≡ 0) ⊎ ((a + m ≤ b) ⊎ (b + n ≤ a)))
+
+abbrev pub claimed : Share → ℕ → ℕ → ℕ → ℕ → Share
+claimed s place order base size =
+    record s { order = put1 s.order place order; base = put1 s.base place base; size = put1 s.size place size }
+
+abbrev pub released : Share → ℕ → Share
+released s place = record s { order = put1 s.order place 0 }
+
+abbrev pub offered : Share → ℕ → ℕ → ℕ → Share
+offered s v cpu place = record s { clear = put3 s.clear v cpu place 0 }
+
+abbrev pub seen_clear : Share → ℕ → ℕ → ℕ → Share
+seen_clear s v cpu place = record s { clear = put3 s.clear v cpu place 1 }
+
+abbrev pub settled : Share → ℕ → ℕ → ℕ → Share
+settled s v base size = record s { at = put1 s.at v base; long = put1 s.long v size }
+
+-- No place of any processor has the machine, or can come to have it.
+abbrev pub Quiet : Share → ℕ → Type 0
+Quiet s v = (cpu place : ℕ) → cpu < 512 → place < 16 → s.clear v cpu place ≡ 1
+
+-- The range meets no other machine's memory.
+abbrev pub Alone : Share → ℕ → ℕ → ℕ → Type 0
+Alone s v base size = (w : ℕ) → w < 64 → w ≢ v → Apart (s.at w) (s.long w) base size
+
+-- The place holds a machine with this memory.
+abbrev pub HeldAt : Share → ℕ → ℕ → ℕ → Type 0
+HeldAt s place base size = (place < 16) × (s.order place ≢ 0) × (s.base place ≡ base) × (s.size place ≡ size)
+
+-- This processor may write all of the range: it holds that machine, or the machine is quiet.
+abbrev pub Mine : Share → ℕ → ℕ → Type 0
+Mine s base size =
+    ((place : ℕ) × HeldAt s place base size)
+      ⊎ ((v : ℕ) × (v < 64) × Quiet s v × (s.at v ≡ base) × (s.long v ≡ size))
+
+-- At the start no processor holds anything, and there is no machine.
+abbrev pub Fresh : Share → Type 0
+Fresh s = ((place : ℕ) → s.order place ≡ 0) × ((v : ℕ) → s.long v ≡ 0) × ((v : ℕ) → Quiet s v)
+
+-- ---- All processors at once.
+
+pub record World : Type 0 where
+  -- The two words of each place of each processor.
+  pub given : ℕ → ℕ → ℕ
+  pub taken : ℕ → ℕ → ℕ
+  -- What each processor holds in each place, and that machine's memory.
+  pub order : ℕ → ℕ → ℕ
+  pub base : ℕ → ℕ → ℕ
+  pub size : ℕ → ℕ → ℕ
+  -- What the shell's processor knows.
+  pub at : ℕ → ℕ
+  pub long : ℕ → ℕ
+  pub clear : ℕ → ℕ → ℕ → ℕ
+
+-- What a processor's own `Share` is in the world: what it holds, and the shell's tables.
+abbrev pub share_of : World → ℕ → Share
+share_of w cpu = record {
+  order = w.order cpu;
+  base = w.base cpu;
+  size = w.size cpu;
+  at = w.at;
+  long = w.long;
+  clear = w.clear;
+}
+
+pub data Step (w : World) : World → Type 0 where
+  -- `hw_offer`: the shell gives a place the order.
+  offer : (cpu place order : ℕ) → order ≢ 0
+    → Step w (record w { given = put2 w.given cpu place order;
+                         clear = put3 w.clear (machine_of_order order) cpu place 0 })
+  -- `hw_withdraw`: the shell clears a place's order.
+  withdraw : (cpu place : ℕ) → Step w (record w { given = put2 w.given cpu place 0 })
+  -- `hw_left`: the shell sees that neither of a place's words names the machine.
+  look : (v cpu place : ℕ) → (Of (w.given cpu place) v → ⊥) → (Of (w.taken cpu place) v → ⊥)
+    → Step w (record w { clear = put3 w.clear v cpu place 1 })
+  -- `hw_claim`, first: a processor announces an order in a place that holds none, or that there is none.
+  announce : (cpu place order : ℕ) → w.order cpu place ≡ 0
+    → Step w (record w { taken = put2 w.taken cpu place order })
+  -- `hw_claim`, then: the order still stands, and the processor holds it.
+  confirm : (cpu place : ℕ) → cpu < 512 → place < 16 → w.order cpu place ≡ 0
+    → w.taken cpu place ≢ 0 → w.given cpu place ≡ w.taken cpu place
+    → Step w (record w { order = put2 w.order cpu place (w.taken cpu place);
+                         base = put2 w.base cpu place (w.at (machine_of_order (w.taken cpu place)));
+                         size = put2 w.size cpu place (w.long (machine_of_order (w.taken cpu place))) })
+  -- `hw_release`, first: a processor holds what is in the place no more. Then it announces 0.
+  release : (cpu place : ℕ) → Step w (record w { order = put2 w.order cpu place 0 })
+  -- `hw_settle`: a quiet machine gets other memory, which meets no other machine's.
+  settle : (v base size : ℕ) → v < 64 → Quiet (share_of w 0) v → Alone (share_of w 0) v base size
+    → Step w (record w { at = put1 w.at v base; long = put1 w.long v size })
+
+-- What every step keeps: a processor has announced what it holds, and has the machine's memory right;
+-- a place that is known to be clear of a machine neither holds it nor has an order for it; and no two
+-- machines' memory meets.
+abbrev pub Kept : World → Type 0
+Kept w =
+    ((c p : ℕ) → w.order c p ≢ 0
+        → (c < 512) × (p < 16) × (w.taken c p ≡ w.order c p)
+          × (w.base c p ≡ w.at (machine_of_order (w.order c p)))
+          × (w.size c p ≡ w.long (machine_of_order (w.order c p))))
+      × ((v c p : ℕ) → w.clear v c p ≡ 1
+          → (Of (w.given c p) v → ⊥) × (Of (w.order c p) v → ⊥))
+      × ((u v : ℕ) → u < 64 → v < 64 → u ≢ v → Apart (w.at u) (w.long u) (w.at v) (w.long v))
+
+pub data Reached (start : World) : World → Type 0 where
+  here : Reached start start
+  next : (w u : World) → Reached start w → Step w u → Reached start u
+
+abbrev pub Started : World → Type 0
+Started w = ((c p : ℕ) → w.given c p ≡ 0) × ((c p : ℕ) → w.order c p ≡ 0) × ((v : ℕ) → w.long v ≡ 0)
+
+pub started_kept : (w : World) → Started w → Kept w
+started_kept w s =
+    ( (λ c p held. absurd (held (s.1 c p))),
+      (λ v c p _. (λ (of : Of (w.given c p) v). of.0 (s.0 c p), λ (of : Of (w.order c p) v). of.0 (s.1 c p))),
+      λ u v _ _ _. inl (s.2 u) )
+
+below_64 : (order : ℕ) → machine_of_order order < 64
+below_64 order = grind
+
+look_kept : (w : World) → Kept w → (v cpu place : ℕ) → (Of (w.given cpu place) v → ⊥)
+    → (Of (w.taken cpu place) v → ⊥)
+    → (x c p : ℕ) → put3 w.clear v cpu place 1 x c p ≡ 1
+    → (Of (w.given c p) x → ⊥) × (Of (w.order c p) x → ⊥)
+look_kept w k v cpu place no_order not_taken x c p is =
+    let cases : ((x ≡ v) × (c ≡ cpu) × (p ≡ place)) ⊎ (w.clear x c p ≡ 1) = grind in
+    elim cases [
+    | inl same ↦
+        ( (λ (of : Of (w.given c p) x). no_order (grind only (same, of.0), grind only (same, of.1))),
+          (λ (of : Of (w.order c p) x).
+             let held = (k.0 c p of.0).2 in
+             not_taken (grind only (same, of.0, held), grind only (same, of.1, held))) )
+    | inr was ↦ k.1 x c p was ]
+
+confirm_held : (w : World) → Kept w → (cpu place : ℕ) → cpu < 512 → place < 16
+    → (c p : ℕ) → put2 w.order cpu place (w.taken cpu place) c p ≢ 0
+    → (c < 512) × (p < 16) × (w.taken c p ≡ put2 w.order cpu place (w.taken cpu place) c p)
+      × (put2 w.base cpu place (w.at (machine_of_order (w.taken cpu place))) c p
+           ≡ w.at (machine_of_order (put2 w.order cpu place (w.taken cpu place) c p)))
+      × (put2 w.size cpu place (w.long (machine_of_order (w.taken cpu place))) c p
+           ≡ w.long (machine_of_order (put2 w.order cpu place (w.taken cpu place) c p)))
+confirm_held w k cpu place lt lt' c p held = grind (k.0 c p, lt, lt', held)
+
+confirm_clear : (w : World) → Kept w → (cpu place : ℕ) → w.given cpu place ≡ w.taken cpu place
+    → (v c p : ℕ) → w.clear v c p ≡ 1 → Of (put2 w.order cpu place (w.taken cpu place) c p) v → ⊥
+confirm_clear w k cpu place same v c p is of =
+    let was = k.1 v c p is in
+    let cases : ((c ≡ cpu) × (p ≡ place) × (put2 w.order cpu place (w.taken cpu place) c p ≡ w.given c p))
+          ⊎ (put2 w.order cpu place (w.taken cpu place) c p ≡ w.order c p) = grind only (same) in
+    elim cases [
+    | inl it ↦ was.0 (grind only (it.2, of.0), grind only (it.2, of.1))
+    | inr it ↦ was.1 (grind only (it, of.0), grind only (it, of.1)) ]
+
+settle_held : (w : World) → Kept w → (v base size : ℕ) → Quiet (share_of w 0) v
+    → (c p : ℕ) → w.order c p ≢ 0
+    → (c < 512) × (p < 16) × (w.taken c p ≡ w.order c p)
+      × (w.base c p ≡ put1 w.at v base (machine_of_order (w.order c p)))
+      × (w.size c p ≡ put1 w.long v size (machine_of_order (w.order c p)))
+settle_held w k v base size quiet c p held =
+    let was = k.0 c p held in
+    let other : machine_of_order (w.order c p) ≢ v = λ e. (k.1 v c p (quiet c p was.0 was.1)).1 (held, e) in
+    ( was.0, was.1, was.2, grind only (was.3, other), grind only (was.4, other) )
+
+apart_swap : (a m b n : ℕ) → Apart a m b n → Apart b n a m
+apart_swap a m b n (inl e) = inr (inl e)
+apart_swap a m b n (inr (inl e)) = inl e
+apart_swap a m b n (inr (inr (inl l))) = inr (inr (inr l))
+apart_swap a m b n (inr (inr (inr r))) = inr (inr (inl r))
+
+put1_same : (f : ℕ → ℕ) (a value x : ℕ) → x ≡ a → put1 f a value x ≡ value
+put1_same f a value x e = grind
+
+put1_other : (f : ℕ → ℕ) (a value x : ℕ) → x ≢ a → put1 f a value x ≡ f x
+put1_other f a value x e = grind
+
+apart_as : {a b c d a' b' c' d' : ℕ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → Apart a' b' c' d' → Apart a b c d
+apart_as ea eb ec ed h = rw (ea, eb, ec, ed) h
+
+settle_apart : (w : World) → Kept w → (v base size : ℕ) → Alone (share_of w 0) v base size
+    → (x y : ℕ) → x < 64 → y < 64 → x ≢ y
+    → Apart (put1 w.at v base x) (put1 w.long v size x) (put1 w.at v base y) (put1 w.long v size y)
+settle_apart w k v base size alone x y lx ly ne =
+    elim (ℕ_discrete x v) [
+    | yes xv ↦
+        let yv : y ≢ v = λ e. ne (xv ∙ sym e) in
+        apart_as (put1_same w.at v base x xv) (put1_same w.long v size x xv)
+          (put1_other w.at v base y yv) (put1_other w.long v size y yv)
+          (apart_swap (w.at y) (w.long y) base size (alone y ly yv))
+    | no xv ↦ elim (ℕ_discrete y v) [
+        | yes yv ↦
+            apart_as (put1_other w.at v base x xv) (put1_other w.long v size x xv)
+              (put1_same w.at v base y yv) (put1_same w.long v size y yv) (alone x lx xv)
+        | no yv ↦
+            apart_as (put1_other w.at v base x xv) (put1_other w.long v size x xv)
+              (put1_other w.at v base y yv) (put1_other w.long v size y yv) (k.2 x y lx ly ne) ] ]
+
+pub step_kept : (w u : World) → Kept w → Step w u → Kept u
+step_kept w _ k (offer cpu place order some) =
+    ( k.0,
+      (λ v c p is. (λ (of : Of (put2 w.given cpu place order c p) v). grind (k.1 v c p, of.0, of.1, is), λ (of : Of (w.order c p) v). grind (k.1 v c p, of.0, of.1, is))),
+      k.2 )
+step_kept w _ k (withdraw cpu place) =
+    ( k.0,
+      (λ v c p is. (λ (of : Of (put2 w.given cpu place 0 c p) v). grind (k.1 v c p is, of.0, of.1), (k.1 v c p is).1)),
+      k.2 )
+step_kept w _ k (look v cpu place no_order not_taken) =
+    ( k.0,
+      (λ x c p is. look_kept w k v cpu place no_order not_taken x c p is),
+      k.2 )
+step_kept w _ k (announce cpu place order none) =
+    ( (λ c p held. grind (k.0 c p held, none, held)), k.1, k.2 )
+step_kept w _ k (confirm cpu place lt lt' none some same) =
+    ( (λ c p held. confirm_held w k cpu place lt lt' c p held),
+      (λ v c p is. ((k.1 v c p is).0, confirm_clear w k cpu place same v c p is)),
+      k.2 )
+step_kept w _ k (release cpu place) =
+    ( (λ c p held. grind (k.0 c p, held)), (λ v c p is. ((k.1 v c p is).0, λ (of : Of (put2 w.order cpu place 0 c p) v). grind ((k.1 v c p is).1, of.0, of.1))), k.2 )
+step_kept w _ k (settle v base size lt quiet alone) =
+    ( (λ c p held. settle_held w k v base size quiet c p held),
+      k.1,
+      (λ x y lx ly ne. settle_apart w k v base size alone x y lx ly ne) )
+
+pub reached_kept : (start w : World) → Started start → Reached start w → Kept w
+reached_kept start _ s here = started_kept start s
+reached_kept start _ s (next w u r step) = step_kept w u (reached_kept start w s r) step
+
+-- ISOLATION, between processors: in every state that the processors can reach, in whatever order their
+-- steps come, two places of any processors that hold different machines have memory that does not meet.
+pub isolated : (start w : World) → Started start → Reached start w
+    → (c p base size d q base' size' : ℕ)
+    → HeldAt (share_of w c) p base size → HeldAt (share_of w d) q base' size'
+    → machine_of_order (w.order c p) ≢ machine_of_order (w.order d q)
+    → Apart base size base' size'
+isolated start w s r c p base size d q base' size' one other ne =
+    let k = reached_kept start w s r in
+    let a = k.0 c p one.1 in
+    let b = k.0 d q other.1 in
+    apart_as (sym one.2 ∙ a.3) (sym one.3 ∙ a.4) (sym other.2 ∙ b.3) (sym other.3 ∙ b.4)
+      (k.2 _ _ (below_64 (w.order c p)) (below_64 (w.order d q)) ne)
+
+-- And what the shell's processor knows to be quiet, no processor holds: it may clear that memory, or
+-- give it to another.
+pub quiet_free : (start w : World) → Started start → Reached start w
+    → (v c p : ℕ) → Quiet (share_of w 0) v → w.order c p ≢ 0 → machine_of_order (w.order c p) ≢ v
+quiet_free start w s r v c p quiet held e =
+    let k = reached_kept start w s r in
+    let a = k.0 c p held in
+    (k.1 v c p (quiet c p a.0 a.1)).1 (held, e)
+
+-- The same, byte by byte: no byte of memory is in two machines that processors hold. The page tables
+-- of each map the machine's own range and nothing else (`Rv.Vm.vm_page_inside`, `vm_gigabyte_inside`).
+pub no_byte_shared : (start w : World) → Started start → Reached start w
+    → (c p base size d q base' size' : ℕ)
+    → HeldAt (share_of w c) p base size → HeldAt (share_of w d) q base' size'
+    → machine_of_order (w.order c p) ≢ machine_of_order (w.order d q)
+    → (a b : ℕ) → a < size → b < size' → base + a ≢ base' + b
+no_byte_shared start w s r c p base size d q base' size' one other ne a b la lb same =
+    elim (isolated start w s r c p base size d q base' size' one other ne) [
+    | inl none ↦ absurd (omega (none, la))
+    | inr (inl none) ↦ absurd (omega (none, lb))
+    | inr (inr (inl below)) ↦ absurd (omega (below, la, same))
+    | inr (inr (inr above)) ↦ absurd (omega (above, lb, same)) ]

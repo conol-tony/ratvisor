@@ -1,9 +1,29 @@
 pub mod Allows
 
 pub from Rattle.rv_hw.specs use config_of, launch_of, layout_of
-pub from Rattle.rv_exit.specs use Handled, exit_vmcall
-pub from Rattle.rv_shell.specs use Fine
+from Prim.Native.Nat use ℕ, ◌%◌
+from Rattle.rv_hw.types use Config, GuestRegs
+pub from Rattle.rv_hw.specs use Enterable, Exited, RefusedEntry
+pub from Rattle.rv_exit.specs use Handled, exit_vmcall, skipped
+from Rv.Machine use Machine
+from std.Bool use Bool, true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+pub from Rattle.rv_shell.specs use Fine, Linked
 pub from Rv.Exits use Resumable, Served, event_ok, xcr0_ok
 pub from Rv.Launch use Launchable, LayoutFits
-pub from Rv.Machine use VmcsOnly, exit_reason, msr_apic_base, none_start, off, ready, together, unasked, with_agreed
+pub from Rv.Share use Fresh
+pub from Rv.Machine use VmcsOnly, with_share, exit_reason, msr_apic_base, none_start, off, ready, together, unasked, with_agreed
 pub from native.Bits use test_bit
+
+-- The machine and the guest's registers are what an exit is to give the guest: `old` and `r` are those
+-- at the exit, whose reason the VMCS has. The exit was handled as its reason asks (`Handled`), or it was
+-- a key for the shell, a VMCALL on the bootstrap processor: then the guest goes on after the
+-- instruction, and its registers have the shell's answer, of which nothing is said here.
+abbrev pub AnswerTo : Config → Bool → Machine → GuestRegs → Machine → GuestRegs → Type 0
+AnswerTo c bsp old r new s =
+    Handled c (old.vmcs exit_reason % 65536) bsp old new r s
+      ⊎ ((old.vmcs exit_reason % 65536 ≡ exit_vmcall) × (bsp ≡ true) × (with_share new old.share ≡ skipped old))
+
+abbrev pub Answered : Config → Bool → Machine → GuestRegs → Type 0
+Answered c bsp new s = (old : Machine) × (r : GuestRegs) × AnswerTo c bsp old r new s

@@ -4,4 +4,38 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use add-returns-goal
+from Rattle.rv_shell.specs use Linked, Made
+from Rattle.rv_shell.types use Vms
+from Rv.Machine use Machine
+from native.Decide use ℕ_discrete
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+-- A new machine is one that no processor was told of: it was not in the table, so it had no memory, and
+-- was quiet.
+pub linked_made : (m : Machine) (old new : Vms) (n size vcpus : ℕ) → n < 64
+    → Linked m old → Made old new n size vcpus → Linked m new
+linked_made m old new n size vcpus lt was made =
+    ( was.0,
+      (λ i li ne. elim (ℕ_discrete i n) [
+        | yes e ↦ was.1 i li (grind only (e, made.0))
+        | no e ↦ was.1 i li (grind only ((made.4 i e).0, ne)) ]),
+      λ i li some. elim (ℕ_discrete i n) [
+        | yes e ↦ absurd ((was.2 i li some).0 (grind only (e, made.0)))
+        | no e ↦
+            let same = made.4 i e in
+            let had = was.2 i li some in
+            ( (λ z. had.0 (sym same.0 ∙ z)), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
+
 pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+
+pub add-returns {𝓁} : add-returns-goal {𝓁}
+add-returns known =
+    let made = known.create.ensures in
+    let cases : (known.create.result ≡ 64) ⊎ (known.create.result < 64) = omega (made.value.1) in
+    (made.value.0, elim cases [
+      | inl none ↦ subst (λ v. Linked known.args.hw.now v) (sym (made.none none)) known.requires.1
+      | inr lt ↦ linked_made known.args.hw.now known.args.vms.old known.args.vms.new known.create.result _ _ lt
+          known.requires.1 (made.made lt) ])

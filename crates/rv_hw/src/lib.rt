@@ -334,6 +334,87 @@ unsafe extern "C" {
         requires { which < 2 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
+    /// Which processors have the virtual machines (`Rv.Share`). Each processor has 16 places, and each
+    /// place two words, which no other routine writes: the order that the shell gives it, 1 + the machine
+    /// + 256 times the virtual processor or 0 for none, and the one that the processor has announced.
+    /// `hw_given` is the first word.
+    pub safe fn hw_given(hw: &Hw, cpu: u64, place: u64) -> u64
+        requires { (cpu < 512) × (place < 16) }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Holds a machine: announces the order, and looks whether it still stands. If not, the result is 0,
+    /// and 0 is announced. Until the place is released, the machine's memory is what it is now.
+    pub safe fn hw_claim(hw: &mut Hw, place: u64, order: u64) -> u64
+        requires { (place < 16) × (hw.old.share.order place ≡ 0) × (order ≢ 0) }
+        ensures held {
+            result ≢ 0
+              → hw.new ≡ specs.with_share hw.old
+                  (specs.claimed hw.old.share place order (hw.new.share.base place) (hw.new.share.size place))
+        }
+        ensures none { result ≡ 0 → hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Holds what is in the place no more.
+    pub safe fn hw_release(hw: &mut Hw, place: u64)
+        requires { place < 16 }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.released hw.old.share place) }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The order that a place of this processor holds, or 0; and that machine's memory.
+    pub safe fn hw_held(hw: &Hw, place: u64) -> u64
+        requires { place < 16 }
+        ensures { result ≡ hw.now.share.order place }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_held_base(hw: &Hw, place: u64) -> u64
+        requires { (place < 16) × (hw.now.share.order place ≢ 0) }
+        ensures { result ≡ hw.now.share.base place }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_held_size(hw: &Hw, place: u64) -> u64
+        requires { (place < 16) × (hw.now.share.order place ≢ 0) }
+        ensures { result ≡ hw.now.share.size place }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The shell's side: gives a place a virtual processor of a machine; takes back what a place was
+    /// given; and looks whether a place is clear of a machine, so that its processor neither holds it
+    /// nor can (1), or not yet (0).
+    pub safe fn hw_offer(hw: &mut Hw, vm: u64, cpu: u64, place: u64, k: u64)
+        requires { (vm < 64) × (cpu < 512) × (place < 16) × (k < 64) × specs.Shells hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_withdraw(hw: &mut Hw, cpu: u64, place: u64)
+        requires { (cpu < 512) × (place < 16) × specs.Shells hw.old }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_left(hw: &mut Hw, vm: u64, cpu: u64, place: u64) -> u64
+        requires { (vm < 64) × (cpu < 512) × (place < 16) × specs.Shells hw.old }
+        ensures clear { result ≢ 0 → hw.new ≡ specs.with_share hw.old (specs.seen_clear hw.old.share vm cpu place) }
+        ensures not_yet { result ≡ 0 → hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Says where a machine's memory is, once no processor can hold the machine, and where that meets no
+    /// other machine's. And the two numbers, which on the shell's processor are what it last said.
+    pub safe fn hw_settle(hw: &mut Hw, vm: u64, base: u64, size: u64)
+        requires {
+            (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm
+              × specs.Alone hw.old.share vm base size
+        }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm base size) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_at(hw: &Hw, vm: u64) -> u64
+        requires { vm < 64 }
+        ensures { specs.Shells hw.now → result ≡ hw.now.share.at vm }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_long(hw: &Hw, vm: u64) -> u64
+        requires { vm < 64 }
+        ensures { specs.Shells hw.now → result ≡ hw.now.share.long vm }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
     /// Enters a virtual machine as `hw_vmenter` enters the firmware's guest: the same routine, for
     /// the machine whose memory is the `size` bytes from `base`.
     pub safe fn hw_vmenter_vm(
@@ -588,12 +669,12 @@ unsafe extern "C" {
     /// Gives two bytes of a virtual machine's memory, or writes them, at once: the machine's own
     /// processors may be changing or reading them. Nothing is promised of what is there.
     pub safe fn hw_vm_get16(hw: &Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + 2 ≤ size) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.now base size × (at + 2 ≤ size) }
         ensures { result < 65536 }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_vm_put16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + 2 ≤ size) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 2 ≤ size) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
@@ -601,7 +682,7 @@ unsafe extern "C" {
     /// bytes at `from` that the firmware's side reads and writes disks and the network with: to the machine if
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 6205440) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + len ≤ size) × (from + len ≤ 6205440) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
@@ -609,19 +690,20 @@ unsafe extern "C" {
     /// else: a byte at `at`; `len` bytes of a file from `from` at `at` (zeros past its end); and
     /// zeros in all of it. No contract speaks of what a machine's memory holds.
     pub safe fn hw_vm_byte(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u8)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at < size) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at < size) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_vm_file(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, file: u64, from: u64, len: u64)
         requires {
             specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (file < 3)
+              × specs.Mine hw.old base size
         }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_vm_zero(hw: &mut Hw, layout: &Layout, base: u64, size: u64)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Mine hw.old base size }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 

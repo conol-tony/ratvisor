@@ -10,8 +10,10 @@ from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/�
 from native.Bits use test_bit
 from native.Bool use eqb, leb
 from native.List use get_or
+from Rv.Share use Alone, HeldAt, Quiet, Share
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 
 pub record Machine : Type 0 where
@@ -50,6 +52,8 @@ pub record Machine : Type 0 where
   -- shows is not part of this state, and nothing changes these two.
   pub screen_width : ℕ
   pub screen_height : ℕ
+  -- Which virtual machines this processor holds, and what the shell's processor knows of them all.
+  pub share : Share
 
 abbrev pub off : ℕ
 off = 0
@@ -106,6 +110,35 @@ with_field m field value = record m { vmcs = update m.vmcs field value }
 abbrev pub with_page : Machine → ℕ → List ℕ → Machine
 with_page m page entries =
     record m { page = λ p i. cond (eqb p page) (get_or entries i 0) (m.page p i) }
+
+abbrev pub with_share : Machine → Share → Machine
+with_share m share = record m { share = share }
+
+-- Nothing but what is known of the virtual machines differs.
+abbrev pub ShareOnly : Machine → Machine → Type 0
+ShareOnly old new = new ≡ with_share old new.share
+
+-- This is the shell's processor: the bootstrap processor, as IA32_APIC_BASE says.
+abbrev pub Shells : Machine → Type 0
+Shells m = test_bit (m.msr 0x1b) 8 ≡ true
+
+-- This processor may write all of the range: one of its places holds the machine with that memory,
+-- or this is the shell's processor, and the machine is one that no processor can hold.
+abbrev pub Mine : Machine → ℕ → ℕ → Type 0
+Mine m base size =
+    ((place : ℕ) × HeldAt m.share place base size)
+      ⊎ (Shells m × ((v : ℕ) × (v < 64) × Quiet m.share v × (m.share.at v ≡ base) × (m.share.long v ≡ size)))
+
+-- The range is all of the memory of a machine that one of this processor's places holds; or, on the
+-- shell's processor, of a machine that has memory, and that no other processor gives away.
+abbrev pub Touches : Machine → ℕ → ℕ → Type 0
+Touches m base size =
+    ((place : ℕ) × HeldAt m.share place base size)
+      ⊎ (Shells m × ((v : ℕ) × (v < 64) × (m.share.at v ≡ base) × (m.share.long v ≡ size)))
+
+-- On the shell's processor, the range is the memory of machine `v`, and of no other.
+abbrev pub OfVm : Machine → ℕ → ℕ → ℕ → Type 0
+OfVm m v base size = Shells m × (m.share.at (v % 64) ≡ base) × (m.share.long (v % 64) ≡ size)
 
 -- Nothing but the current VMCS differs.
 abbrev pub VmcsOnly : Machine → Machine → Type 0
@@ -346,7 +379,7 @@ entry_controls_field = 0x4012
 -- was, and with it the flag that says which processor is the bootstrap processor. The exit writes
 -- bit 9 of the entry controls, to record whether the guest was in long mode, and no other control.
 -- Unless the guest's state was invalid, no event is left to deliver. What the processors agreed
--- is as it was.
+-- is as it was, and so is what this processor holds.
 --
 -- The guest cannot have changed the hypervisor's pages. That its EPT has no way to them, or to
 -- any part of the hypervisor's region, is proved in `RvModel`. The rest is assumed here, with the
@@ -377,3 +410,4 @@ Exited old new =
            → test_bit (new.msr msr_misc_enable) 34 ≡ test_bit (old.msr msr_misc_enable) 34)
       × (new.agreed ≡ old.agreed)
       × (write_comes old msr_apic_base ≡ true → new.msr msr_apic_base ≡ old.msr msr_apic_base)
+      × (new.share ≡ old.share)

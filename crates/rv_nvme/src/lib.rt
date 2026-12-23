@@ -315,6 +315,51 @@ fn command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, sector: u
     [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from, second, start + sector, count - 1, 0]
 }
 
+/// The next command of a request, if `some`.
+#[derive(Drop)]
+struct Next {
+    some: bool,
+    words: [u64; 8],
+}
+
+/// The next command for a request for `all` bytes from sector `first` on of a machine's disk, of which
+/// `done` are done: the rest, or the `most` that the drive takes at once. The disk is the partition of
+/// `sectors` sectors from `start` on. There is none if the request is not within the disk.
+fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, first: u64, all: u64, done: u64, most: u64, at: u64) -> Next
+    requires { (kind < 3) × (slot < 32) × (space < 2 ^ 32) × (at < 2 ^ 52) }
+    ensures whole {
+        result.some ≡ true → kind ≢ 0
+          → specs.NextPart start sectors first all done most
+              (specs.get_or result.words 5 0) (specs.get_or result.words 6 0 + 1)
+    }
+    ensures memory {
+        result.some ≡ true → kind ≢ 0
+          → specs.get_or result.words 3 0 ≡ at + 397312 + slot * 131072 + done / 4096 * 4096
+    }
+    ensures same { result.some ≡ true → specs.get_or result.words 0 0 ≡ kind + slot * 65536 + space * 4294967296 }
+{
+    let mut sector: u64 = 0;
+    let mut count: u64 = 1;
+    let mut page: u64 = 0;
+    if kind != FLUSH {
+        if all > SLOT_BYTES || done >= all || done % 4096 != 0 || most > SLOT_BYTES {
+            return Next { some: false, words: [0; 8] };
+        }
+        count = (if all - done > most { most } else { all - done }) / 512;
+        page = done / 4096;
+        if first >= 0x1_0000_0000_0000 {
+            return Next { some: false, words: [0; 8] };
+        }
+        sector = first + done / 512;
+    }
+    if count == 0 || sectors >= 0x1_0000_0000_0000 || start >= 0x1_0000_0000_0000 - sectors || sector >= sectors
+        || count > sectors - sector
+    {
+        return Next { some: false, words: [0; 8] };
+    }
+    Next { some: true, words: command(kind, slot, space, start, sectors, sector, count, at, page) }
+}
+
 /// Gives the drive the next part of a slot's request, which the slot's words describe. It says
 /// whether there was one to give: not if the request is not within the machine's disk.
 pub fn slot_go(hw: &mut Hw, slot: u64) -> bool
@@ -330,31 +375,16 @@ pub fn slot_go(hw: &mut Hw, slot: u64) -> bool
     let start = hw_disk_at(hw, vm, 0);
     let space = hw_disk_at(hw, vm, 2) % 0x1_0000_0000;
     let sectors = hw_disk_sectors(hw, vm);
+    let first = slot_get(hw, slot, SLOT_SECTOR);
     let all = slot_get(hw, slot, SLOT_BYTES_ALL);
     let done = slot_get(hw, slot, SLOT_BYTES_DONE);
     let most = hw_word_get(hw, drive_word(drive, MOST));
-    let mut sector: u64 = 0;
-    let mut count: u64 = 1;
-    let mut page: u64 = 0;
-    if kind != FLUSH {
-        if all > SLOT_BYTES || done >= all || done % 4096 != 0 || most > SLOT_BYTES {
-            return false;
-        }
-        count = (if all - done > most { most } else { all - done }) / 512;
-        page = done / 4096;
-        let first = slot_get(hw, slot, SLOT_SECTOR);
-        if first >= 0x1_0000_0000_0000 {
-            return false;
-        }
-        sector = first + done / 512;
-    }
-    if count == 0 || sectors >= 0x1_0000_0000_0000 || start >= 0x1_0000_0000_0000 - sectors || sector >= sectors
-        || count > sectors - sector
-    {
+    let at = hw_buffer_at(hw);
+    let next = next_command(kind, slot, space, start, sectors, first, all, done, most, at);
+    if !next.some {
         return false;
     }
-    let at = hw_buffer_at(hw);
-    let words = command(kind, slot, space, start, sectors, sector, count, at, page);
+    let words = next.words;
     let tail = hw_word_get(hw, drive_word(drive, TAIL)) % ENTRIES;
     put_command(hw, queue(drive, COMMANDS), tail, &words);
     let next = (tail + 1) % ENTRIES;

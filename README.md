@@ -3,6 +3,10 @@
 **A formally verified, minimal hypervisor that boots in a second, written in
 [Rattle](https://github.com/anthropics/rattle).**
 
+"Formally verified" means here that all fourteen Rattle crates are proved to meet their contracts. The
+assembly layer, the final binary and the isolation of untrusted machines from end to end are not
+proved ([what verified means here](#what-verified-means)).
+
 `formally verified` · `minimal` · `hypervisor` · `boots in a second` · `written in Rattle`
 
 > [!WARNING]
@@ -18,14 +22,16 @@ and network. It can also run under one system that is already there, and stay ou
 
 What sets it apart is how it is made: three quarters of it is Rattle, a language like Rust in which code
 carries contracts, and a proof assistant checks that the code meets them. So it is proved, for
-example, that the shell never gives two machines memory that overlaps, and that a processor enters a
-machine only with page tables that map one range of the machines' pool and nothing else.
+example, that two processors which hold different machines never have a byte of memory in common, in
+whatever order the shell and the processors start, stop and delete machines; that a processor enters
+only a machine that it holds, with page tables that map that machine's memory and nothing else; and
+that ratvisor copies a machine's disk and network data only to and from that machine's memory.
 
-**That is not yet a proof that machines are isolated from each other.** Nothing proved connects the
-range that the shell gave a machine with the one that a processor runs, says that a guest leaves the
-tables as they are while it runs, or covers what devices reach by DMA. Those rest on assumptions,
-code review and tests. The theorems about the x86 model are about the firmware as the guest, not
-about the machines that the shell makes.
+**That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
+the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
+its page tables as they are while it runs, and what devices reach by DMA.
+[What is trusted](#what-is-trusted) lists them. The theorems about the x86 model are about the firmware
+as the guest, not about the machines that the shell makes.
 
 ![ratvisor's shell: three virtual machines made, started and listed, and its own USB and network drivers](docs/shell.png)
 
@@ -49,11 +55,12 @@ running as its guest about 0.02 s after it was started. The shell was ready afte
 after about 1.8 s where ratvisor's own USB, network and IOMMU drivers had devices to set up. The small Ubuntu
 without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts the firmware's own start.
 
+<a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fourteen crates, about 12,900 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 83 primitives written in
-  assembly. The assembly layer (about 4,300 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** The Rattle code (fourteen crates, about 13,200 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 95 primitives written in
+  assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -410,16 +417,45 @@ in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 Proved of the driver for network cards: it reads and writes only the memory shared with the stub and
 the card's registers, and gives on no frame longer than 1514 bytes.
 
-Proved of the NVMe driver: a command that it builds names only sectors of the partition that the stub
-gave for that machine, and the memory from the first page that it names on, for as long as it is, lies in the request's own
-buffer. That the list of the pages after the first says the same is not proved.
+**Which processor has which machine** (`logic/rv/Rv/Share.antt`). The shell gives a virtual processor to
+a place of a processor by an order in a shared word. The processor announces the order in a second
+word, looks whether the first still stands, and only then holds the machine. To stop a machine, the
+shell clears its orders, and waits until no second word names it. Proved, of every state that these
+steps can reach, in any order and on any processors:
+- places that hold different machines have memory without a common byte (`isolated`, `no_byte_shared`);
+- a machine that the shell knows to be stopped is held by no processor, so its memory may be cleared
+  and given to another (`quiet_free`).
+
+And of the code, against the contracts of the routines that do these steps:
+- a processor writes Linux to a machine, and enters one, only while it holds it, and with the memory
+  that the shell gave that machine;
+- the shell gives memory only to a machine that is stopped, and none that another machine has; what
+  its table says is what the processors were told; and a machine that did not stop is not deleted;
+- the disk and network code copies to and from the memory of the machine whose request it is.
+
+Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
+see those steps in one order (the words are written by XCHG), and that no other code writes the words.
+This proof found a race: an earlier version wrote a machine's memory before it announced that it had
+it, so that a machine that was stopped right after its start could be written after its memory had
+gone to another. With one processor slowed down for a test, that hung the second machine.
+
+Proved of the disk drivers: for a request to read or write, the next command names exactly the sectors
+that are left of it, or as many as go at once, and they are in the partition that the stub gave for that
+machine (`next_command` for NVMe, `next_ask` for USB). For USB that is proved of the 16 bytes of the
+command. The memory is the right part of the request's own buffer. Not proved: that the request's words,
+which are kept in shared memory, are still those that the machine asked for, that what is put in the
+drive's queue is that command, and what the list of the pages after the first says (NVMe).
+
+Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
+as the line's bytes have it. Not proved: that they do what they say, rather than nothing.
+
+Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
+the exit's handler gave it, unless the exit was a key for the open shell.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
   another; the code checks for the machine's last reset of its disk;
-- that the ranges which two processors run are the disjoint ones of the shell's table: they go from
-  one processor to the other through shared words, of which the contracts promise nothing. Each
-  processor checks again only that its range is in the pool;
+- the assumptions under "Which processor has which machine" below;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
   virtual processor gets its turn, that a machine's memory is cleared before Linux goes in (it
@@ -631,10 +667,10 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 83 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 95 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
-is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
-have not yet been asked to agree), which the assembly layer's one call on each processor must
+is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
+have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
 meet. See "What is trusted".
 
 Rattle's proving steps check each crate, in order:
@@ -928,7 +964,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 83 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 95 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -941,8 +977,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 460 mutants:
-- 444 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 498 mutants:
+- 482 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 14 changes to a comment.
@@ -957,7 +993,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-414 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
+452 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
 - 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
 - 30 lie outside what the proofs claim, and the "Limits" below list them:
@@ -978,8 +1014,7 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
     told that an end counts its packets anew;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
-  - a shell that still takes keys after `boot`, and one that boots the disk while machines
-    run;
+  - a shell that boots the disk while machines run, and one whose `stop` stops nothing;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
     cleared before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
     another kind taken for IPv4, its serial port that never has input, a terminal that never scrolls, and a forwarded port that
@@ -1200,6 +1235,10 @@ here.
     step runs with `--unproved`. `rattle verdict`, which would tie a proved program to its
     executable, makes a Linux program, and ratvisor is a freestanding image. So no step checks
     that the linked machine code is the code the proofs are about.
+  - What only a whole program gets checked for. Rattle's threat model warns that a library that
+    builds can still have a false contract, since some checks run only on a whole program, and
+    says to rely on contracts only from a verified program. ratvisor's crates are proved as
+    libraries, and no such program is made of them.
   - The tools that place the image. gcc and GNU ld assemble and link the assembly layer and the
     UEFI stub. `boot/hv.ld`, `boot/layout.h` and `tools/mkflat.py` place the image and turn it
     into the bytes and sizes that the stub uses. The stub checks only that the image fits in
@@ -1209,8 +1248,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,060 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 83 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 2,180 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
+  - The contracts of its 95 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);

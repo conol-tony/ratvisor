@@ -15,7 +15,7 @@ use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, STARTED, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
+    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
@@ -88,7 +88,7 @@ fn aligned(place: u64, size: u64) -> u64
 /// another machine's memory. Gives its number, or `MAX_VMS` if there is no room for it.
 pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
     requires { specs.Good vms.old }
-    ensures { specs.Good vms.new }
+    ensures { specs.Good vms.new × (result ≤ 64) }
     ensures none { result ≡ 64 → vms.new ≡ vms.old }
     ensures made { result < 64 → specs.Made vms.old vms.new result size vcpus }
 {
@@ -226,6 +226,7 @@ fn end_line(hw: &mut Hw, line: &mut Line)
 fn word_start(bytes: &[u8; 96], len: usize, from: usize) -> usize
     requires { (len ≤ 96) × (from ≤ len) }
     ensures { (from ≤ result) × (result ≤ len) }
+    ensures there { result ≡ specs.past_blanks bytes.now (len - from) from }
 {
     let mut i = from;
     while i < len && bytes[i] == 32 {
@@ -238,6 +239,7 @@ fn word_start(bytes: &[u8; 96], len: usize, from: usize) -> usize
 fn word_end(bytes: &[u8; 96], len: usize, from: usize) -> usize
     requires { (len ≤ 96) × (from ≤ len) }
     ensures { (from ≤ result) × (result ≤ len) }
+    ensures there { result ≡ specs.past_word bytes.now (len - from) from }
 {
     let mut i = from;
     while i < len && bytes[i] != 32 {
@@ -270,6 +272,7 @@ const NO_NUMBER: u64 = 0xffff_ffff;
 /// The number whose decimal digits are the bytes from `start` to `end`.
 fn read_number(bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { (start ≤ end) × (end ≤ 96) }
+    ensures { result ≡ specs.number_in bytes.now start end }
 {
     if start == end {
         return NO_NUMBER;
@@ -362,11 +365,12 @@ pub struct Shell {
 /// What `attached` is while the shell itself is shown.
 const NONE: u64 = 64;
 
-/// A shell before its first key, which takes keys or never does. The pool is the gigabytes from
+/// A shell before its first key, which takes keys, if there is a pool, or never does. The pool is the gigabytes from
 /// `pool` to before `pool_end`, which the firmware's EPT leaves out (`Rv.Tables`).
-pub fn new_shell(open: bool, pool: u64, pool_end: u64) -> Shell
+pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
     ensures { specs.Fine result }
     ensures pool { specs.PoolIs result.vms pool pool_end }
+    ensures closed { result.open ≡ true → pool < pool_end }
 {
     let vms = if pool >= 4 && pool < pool_end && pool_end <= 512 {
         no_vms(pool * 1024, (pool_end - pool) * 1024)
@@ -374,7 +378,7 @@ pub fn new_shell(open: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -388,7 +392,7 @@ pub const AT_ONCE: u64 = 4;
 /// The first call: greets.
 fn begin(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
 {
     shell.begun = true;
     let mut line = new_line();
@@ -431,8 +435,10 @@ fn list(hw: &mut Hw, vms: &Vms)
 
 /// Starts a machine that does not run.
 fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
-    requires { specs.Good vms.old }
-    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+    requires { specs.Good vms.old × specs.Linked hw.old vms.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures only { specs.OnlyState vms.old vms.new number }
+    ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
     if number >= 64 || vms.state[slot] != STOPPED {
@@ -458,6 +464,10 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
         put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
     } else if status == TOO_FEW {
         put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
+    } else if status == STUCK {
+        // It may still run, so its memory stays its own until it is stopped.
+        mark(vms, slot, RUNNING);
+        put_text(hw, b"a processor did not answer, and another does not let go: stop it, and start it again\r\n");
     } else {
         put_text(hw, b"not started: a processor did not answer\r\n");
     }
@@ -465,8 +475,10 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
 
 /// Stops a machine that runs, as if its power went.
 fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
-    requires { specs.Good vms.old }
-    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+    requires { specs.Good vms.old × specs.Linked hw.old vms.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures only { specs.OnlyState vms.old vms.new number }
+    ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
     if number >= 64 || vms.state[slot] != RUNNING {
@@ -482,8 +494,9 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
 /// Stops every machine, and clears its memory, which the system that boots is to have. False if one
 /// does not stop.
 fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
-    requires { specs.Good vms.old × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { (hw.new ≡ hw.old) × specs.Good vms.new }
+    requires { specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped vms.old vms.new i }
 {
     let mut i: usize = 0;
     while i < MAX_VMS {
@@ -634,7 +647,7 @@ fn list_ways(hw: &mut Hw)
 /// Goes back to the shell from a machine's console.
 fn leave(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
 {
     shell.attached = NONE;
     detach(hw);
@@ -644,8 +657,8 @@ fn leave(hw: &mut Hw, shell: &mut Shell)
 /// Looks for a machine that has ended by itself: its processors are taken back, and the shell says
 /// why it ended. Whether there was one.
 fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
-    requires { specs.Fine shell.old }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
 {
     let mut any = false;
     let mut i: usize = 0;
@@ -687,10 +700,39 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     any
 }
 
+/// Adds a machine (`create`), which no processor was told of.
+fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64) -> usize
+    requires { specs.Good vms.old × specs.Linked hw.now vms.old }
+    ensures { specs.Good vms.new × specs.Linked hw.now vms.new }
+    ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+{
+    create(vms, size, vcpus)
+}
+
+/// Removes a machine that does not run, after its memory is cleared. Says whether there was one.
+fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> bool
+    requires {
+        specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures only { specs.OnlyState vms.old vms.new number }
+    ensures gone { result ≡ true → get_or vms.new.state number 0 ≡ 0 }
+    ensures refused { result ≡ false → vms.new ≡ vms.old }
+{
+    if number >= 64 || vms.state[number as usize] != STOPPED {
+        return false;
+    }
+    wipe(hw, layout, number);
+    remove(vms, number as usize)
+}
+
 /// Does the command that was typed.
 fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
-    requires { specs.Fine shell.old × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures typed {
+        specs.Commanded shell.old.vms shell.new.vms (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
+    }
 {
     let len = shell.typed.len;
     let start = word_start(&shell.typed.bytes, len, 0);
@@ -737,7 +779,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
             return NEXT_KEY;
         }
         // Its memory is mapped by pages of 2 MiB.
-        let number = create(&mut shell.vms, first + first % 2, second);
+        let number = add(hw, &mut shell.vms, first + first % 2, second);
         if number >= MAX_VMS {
             put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
         } else {
@@ -748,8 +790,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
             end_line(hw, &mut line);
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"delete") {
-        if first < 64 && remove(&mut shell.vms, first as usize) {
-            wipe(hw, layout, first);
+        if delete(hw, layout, &mut shell.vms, first) {
             close(hw, first);
             put_text(hw, b"deleted\r\n");
         } else {
@@ -859,10 +900,11 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 /// Takes a key that was typed (its character in bits 0 to 15, its scan code in bits 16 to 31, and
 /// the state of the shift keys from bit 32 on), or 0 for none, and says what to do next. The
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
-/// Nothing of this processor's state changes, and the machines' memory stays apart.
+/// Of this processor's state only what it knows of the machines changes: the machines' memory stays
+/// apart, and what the processors were told of it is what the table says.
 pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
-    requires { specs.Fine shell.old × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
 {
     if !shell.begun {
         begin(hw, shell);

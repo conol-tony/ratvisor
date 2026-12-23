@@ -2,12 +2,18 @@ pub mod Allows
 
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
+pub from Rv.Machine use ShareOnly, Shells
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 from Rattle.rv_shell.types use Shell, Vms
+from Rv.Machine use Machine
+from Rv.Share use Quiet
+from native.Bool use eqb, ltb
 from native.List use get_or
+from std.Bool use cond, ◌||◌
+from std.List use List
 
 -- Two ranges, each a start and a length, that do not meet.
 abbrev pub Disjoint : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -61,3 +67,64 @@ PoolIs v pool pool_end =
 -- The shell's table is good, the command being typed fits its line, and the terminal is in its bounds.
 abbrev pub Fine : Shell → Type 0
 Fine s = Good s.vms × (s.typed.len ≤ 96) × Fits s.term
+
+-- The table is what the processors were told, in bytes: a machine that the table does not have as
+-- running is one that no processor holds or can come to hold; and one that has memory is in the table,
+-- with that memory.
+abbrev pub Linked : Machine → Vms → Type 0
+Linked m v = Shells m
+  × ((i : ℕ) → i < 64 → get_or v.state i 0 ≢ 2 → Quiet m.share i)
+  × ((i : ℕ) → i < 64 → m.share.long i ≢ 0
+      → Present v i × (m.share.at i ≡ get_or v.base i 0 * 1048576) × (m.share.long i ≡ get_or v.size i 0 * 1048576))
+
+-- How a typed line is read: from byte `i` on, `n` bytes at most, the first byte that is no space, and the
+-- first that is one.
+abbrev pub past_blanks : List ℕ → ℕ → ℕ → ℕ
+past_blanks _ zero i = i
+past_blanks bytes (suc n) i = cond (eqb (get_or bytes i 0) 32) (past_blanks bytes n (i + 1)) i
+
+abbrev pub past_word : List ℕ → ℕ → ℕ → ℕ
+past_word _ zero i = i
+past_word bytes (suc n) i = cond (eqb (get_or bytes i 0) 32) i (past_word bytes n (i + 1))
+
+-- The number whose decimal digits are the next `n` bytes, after those that made `value`; or 0xffffffff
+-- if they are not all digits, or it is too large.
+abbrev pub digits : List ℕ → ℕ → ℕ → ℕ → ℕ
+digits _ zero _ value = value
+digits bytes (suc n) i value =
+    cond (ltb (get_or bytes i 0) 48 || (ltb 57 (get_or bytes i 0) || ltb 16777216 value)) 4294967295
+      (digits bytes n (i + 1) (value * 10 + (get_or bytes i 0 - 48)))
+
+abbrev pub number_in : List ℕ → ℕ → ℕ → ℕ
+number_in bytes start end_ = cond (eqb start end_) 4294967295 (digits bytes (end_ - start) start 0)
+
+-- The number after the first word of a line, or 0xffffffff if there is none.
+abbrev pub second_end : List ℕ → ℕ → ℕ → ℕ
+second_end bytes len start = past_word bytes (len - start) start
+
+abbrev pub second_start : List ℕ → ℕ → ℕ
+second_start bytes len =
+    let first = second_end bytes len (past_blanks bytes (len - 0) 0) in
+    past_blanks bytes (len - first) first
+
+abbrev pub typed_number : List ℕ → ℕ → ℕ
+typed_number bytes len =
+    number_in bytes (second_start bytes len) (second_end bytes len (second_start bytes len))
+
+-- No machine but `n` has another state; and no machine is gone.
+abbrev pub OnlyState : Vms → Vms → ℕ → Type 0
+OnlyState old new n = (i : ℕ) → i ≢ n → get_or new.state i 0 ≡ get_or old.state i 0
+
+abbrev pub Remain : Vms → Vms → Type 0
+Remain old new = (i : ℕ) → get_or old.state i 0 ≢ 0 → get_or new.state i 0 ≢ 0
+
+abbrev pub SameOrStopped : Vms → Vms → ℕ → Type 0
+SameOrStopped old new i =
+    (get_or new.state i 0 ≡ get_or old.state i 0) ⊎ ((get_or old.state i 0 ≢ 0) × (get_or new.state i 0 ≡ 1))
+
+-- A command changes the state of no machine that was there but the one whose number was typed. A command
+-- without a number (`boot`) may stop machines, and nothing else.
+abbrev pub Commanded : Vms → Vms → ℕ → Type 0
+Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
+  → (get_or new.state i 0 ≡ get_or old.state i 0)
+      ⊎ ((i ≡ typed) ⊎ ((typed ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))

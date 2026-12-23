@@ -1,7 +1,31 @@
 pub mod Allows
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
+pub from Rattle.rv_nvme.specs use NextPart
+pub from native.Bool use eqb, ltb
+from std.Bool use Bool
+pub from std.Bool use cond, not
 
 -- The `count` sectors from `first` on lie in the partition of `sectors` sectors from `start` on.
 abbrev pub Inside : ℕ → ℕ → ℕ → ℕ → Type 0
 Inside start sectors first count = (start ≤ first) × (first + count ≤ start + sectors)
+
+-- The lowest `n` bytes of `left`, the lowest of them first, put behind `acc`: with 0 for `acc`, the bytes
+-- of a number from the highest to the lowest, as SCSI has them.
+abbrev pub swapped : ℕ → ℕ → ℕ → ℕ
+swapped zero acc _ = acc
+swapped (suc n) acc left = swapped n (bit_or (acc * 2 ^ 8 % 2 ^ 64) (left % 256)) (left / 256)
+
+-- The 16 bytes of the command to read or write `count` sectors from `sector` on, as two numbers: READ(10)
+-- (0x28) and WRITE(10) (0x2a), with four bytes for the sector and two for the count, or from sector
+-- 0xffff0000 on READ(16) (0x88) and WRITE(16) (0x8a), with eight and four.
+abbrev pub first_word : ℕ → ℕ → Bool → ℕ
+first_word sector count write =
+    cond (ltb sector 4294901760)
+      (bit_or (bit_or (cond write 42 40) (swapped 4 0 sector * 2 ^ 16 % 2 ^ 64)) (count / 256 % 256 * 2 ^ 56 % 2 ^ 64))
+      (bit_or (cond write 138 136) (swapped 8 0 sector * 2 ^ 16 % 2 ^ 64))
+
+abbrev pub second_word : ℕ → ℕ → ℕ
+second_word sector count =
+    cond (ltb sector 4294901760) (count % 256)
+      (bit_or (swapped 8 0 sector / 2 ^ 48) (swapped 4 0 (count % 65536) * 2 ^ 16 % 2 ^ 64))

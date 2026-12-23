@@ -8,9 +8,10 @@
 //! (`rv_nvme`), is in this driver's part of the memory that the firmware's side shares with
 //! ratvisor.
 //!
-//! What is proved: the sectors of a request lie in the machine's own partition, as the stub gave it
-//! (`place`), and the memory that the controller is given for them is in the request's own buffer
-//! (`piece`).
+//! What is proved is about what the helpers compute: the next command of a request has the sectors
+//! that are left of it, in the machine's own partition as the stub gave it (`next_ask`), and each piece
+//! of its memory is the right one of the request's own buffer (`piece`). That the controller gets
+//! these, and does what they say, is not proved.
 #![targets("x86_64-linux")]
 #![never_panics]
 
@@ -1194,11 +1195,13 @@ const BROKEN: u64 = 3;
 
 /// The highest byte of `value`'s lowest `count` first.
 fn turned(value: u64, count: u64) -> u64
+    requires { count ≤ 8 }
+    ensures { result ≡ specs.swapped count 0 value }
 {
     let mut left = value;
     let mut result: u64 = 0;
     let mut i: u64 = 0;
-    while i < count && i < 8 {
+    while i < count {
         result = result << 8 | left % 256;
         left = left / 256;
         i += 1;
@@ -1213,6 +1216,7 @@ fn piece(at: u64, slot: u64, done: u64, n: u64, len: u64) -> u64
         (at + 397312 + slot * 131072 ≤ result)
           × (result + len ≤ at + 397312 + slot * 131072 + 131072)
     }
+    ensures own { result ≡ at + 397312 + slot * 131072 + done + n * 4096 }
 {
     at + slot_buffer(slot) + done + n * 4096
 }
@@ -1443,6 +1447,7 @@ fn why(hw: &mut Hw, device: u64) -> u64
 
 /// The 16 bytes of the command that reads or writes `count` sectors from `sector` on.
 fn sectors_first(sector: u64, count: u64, write: bool) -> u64
+    ensures { result ≡ specs.first_word sector count write }
 {
     if sector < 0xffff_0000 {
         (if write { 0x2a } else { 0x28 }) | turned(sector, 4) << 16 | (count / 256 % 256) << 56
@@ -1452,6 +1457,7 @@ fn sectors_first(sector: u64, count: u64, write: bool) -> u64
 }
 
 fn sectors_second(sector: u64, count: u64) -> u64
+    ensures { result ≡ specs.second_word sector count }
 {
     if sector < 0xffff_0000 { count % 256 } else { turned(sector, 8) >> 48 | turned(count % 0x1_0000, 4) << 16 }
 }
@@ -1604,6 +1610,49 @@ pub fn usb_go(hw: &mut Hw, slot: u64) -> bool
     true
 }
 
+/// The next command of a request: its 16 bytes, how many of them count, and its data's length, which
+/// is 0 if there is no command.
+#[derive(Drop)]
+struct Ask {
+    first: u64,
+    second: u64,
+    long: u64,
+    len: u64,
+}
+
+/// The next command for a request to read or write `all` bytes from sector `first` on of a machine's
+/// disk, of which `done` are done: the rest, or `PART` bytes of it. The disk is the partition of
+/// `sectors` sectors from `from` on. There is none if the request is not within the disk.
+fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64) -> Ask
+    ensures fits { (result.len ≢ 0) → (done + result.len ≤ all) × (all ≤ 131072) }
+    ensures whole {
+        result.len ≢ 0
+          → specs.NextPart from sectors first all done 65536 (from + (first + done / 512)) (result.len / 512)
+              × (result.len % 512 ≡ 0)
+    }
+    ensures bytes {
+        result.len ≢ 0
+          → (result.first ≡ specs.first_word (from + (first + done / 512)) (result.len / 512) (specs.not (specs.eqb kind 2)))
+              × (result.second ≡ specs.second_word (from + (first + done / 512)) (result.len / 512))
+              × (result.long ≡ specs.cond (specs.ltb (from + (first + done / 512)) 4294901760) 10 16)
+    }
+{
+    if kind > READ || all > 0x2_0000 || done >= all || done % 512 != 0 || first >= 0x1_0000_0000_0000 {
+        return Ask { first: 0, second: 0, long: 0, len: 0 };
+    }
+    let len = if all - done > PART { PART } else { all - done };
+    let count = len / 512;
+    let sector = first + done / 512;
+    if count == 0 || len % 512 != 0 || sectors >= 0x1_0000_0000_0000 || from >= 0x1_0000_0000_0000 - sectors || sector >= sectors
+        || count > sectors - sector
+    {
+        return Ask { first: 0, second: 0, long: 0, len: 0 };
+    }
+    let at = place(from, sectors, sector, count);
+    let long = if at < 0xffff_0000 { 10 } else { 16 };
+    Ask { first: sectors_first(at, count, kind != READ), second: sectors_second(at, count), long, len }
+}
+
 /// Starts a slot's request on its disk.
 fn start(hw: &mut Hw, device: u64, slot: u64) -> bool
     requires { (device < 16) × (slot < 32) }
@@ -1620,20 +1669,11 @@ fn start(hw: &mut Hw, device: u64, slot: u64) -> bool
     let first = slot_get(hw, slot, SLOT_SECTOR);
     let from = hw_disk_at(hw, vm, 0);
     let sectors = hw_disk_sectors(hw, vm);
-    if kind > READ || all > 0x2_0000 || done >= all || done % 512 != 0 || first >= 0x1_0000_0000_0000 {
+    let ask = next_ask(kind, from, sectors, first, all, done);
+    if ask.len == 0 {
         return false;
     }
-    let len = if all - done > PART { PART } else { all - done };
-    let count = len / 512;
-    let sector = first + done / 512;
-    if count == 0 || len % 512 != 0 || sectors >= 0x1_0000_0000_0000 || from >= 0x1_0000_0000_0000 - sectors || sector >= sectors
-        || count > sectors - sector
-    {
-        return false;
-    }
-    let at = place(from, sectors, sector, count);
-    let long = if at < 0xffff_0000 { 10 } else { 16 };
-    give(hw, device, sectors_first(at, count, kind != READ), sectors_second(at, count), long, slot, done, len, kind == READ);
+    give(hw, device, ask.first, ask.second, ask.long, slot, done, ask.len, kind == READ);
     true
 }
 
