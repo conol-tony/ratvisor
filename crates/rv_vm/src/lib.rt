@@ -60,9 +60,6 @@ const VCPU_CPU: u64 = 6;
 // is not the one that is loaded; and how far it is: started, halted, and with interrupts on then,
 // ended, and to be loaded anew.
 const OWN_ORDER: u64 = 0;
-const OWN_FIELDS: u64 = 17;
-const FIELDS: u64 = 51;
-const OWN_ENTRY: u64 = 70;
 const OWN_STARTED: u64 = 71;
 const OWN_HALTED: u64 = 72;
 const OWN_OPEN: u64 = 73;
@@ -1919,6 +1916,7 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> u6
 /// The fields of a guest's own state, which go to a processor's own words between its turns.
 fn guest_field(i: u64) -> u64
     ensures { specs.OwnField result }
+    ensures which { result ≡ specs.field_at i }
 {
     if i == 0 {
         0x6800
@@ -1955,6 +1953,7 @@ fn guest_field(i: u64) -> u64
 fn rights(value: u64) -> u64
     ensures narrow { result < 2 ^ 32 }
     ensures within { specs.Within result 0x1f0ff }
+    ensures which { result ≡ specs.bit_and value 0x1f0ff }
 {
     value & 0x1_f0ff
 }
@@ -1962,6 +1961,7 @@ fn rights(value: u64) -> u64
 /// A value as wide as the field, with the bits that a segment's rights can have.
 fn fitted(field: u64, value: u64) -> u64
     ensures { field % 2 ≡ 0 → specs.Writable field result }
+    ensures which { result ≡ specs.fit field value }
 {
     let kind = field / 0x2000 % 4;
     if field >= 0x4814 && field <= 0x4822 {
@@ -2040,6 +2040,10 @@ struct Saved {
     r15: [u64; 16],
     xcr0: [u64; 16],
     afresh: [u64; 16],
+    /// The fields of its VMCS that are the guest's own (`guest_field`), 51 for each place, and whether it
+    /// is in long mode: 0x200 or 0.
+    fields: [u64; 816],
+    entry: [u64; 16],
 }
 
 fn no_saved() -> Saved
@@ -2062,6 +2066,8 @@ fn no_saved() -> Saved
         r15: [0; 16],
         xcr0: [0; 16],
         afresh: [0; 16],
+        fields: [0; 816],
+        entry: [0; 16],
     }
 }
 
@@ -2112,19 +2118,18 @@ fn give_registers(saved: &Saved, regs: &mut GuestRegs, slot: u64)
     regs.xcr0 = saved.xcr0[slot as usize];
 }
 
-/// Starts a virtual processor, with its first turn: `sipi` as for `first_value`.
-fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
+/// The first registers of the virtual processor in place `slot`, which starts anew: 0 but for two.
+fn first_registers(saved: &mut Saved, slot: u64, rsi: u64, rdx: u64)
     requires { slot < 16 }
-    ensures { hw.new ≡ hw.old }
-    ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures { specs.OnlyPlace saved.old saved.new slot }
 {
     let s = slot as usize;
     saved.rax[s] = 0;
     saved.rcx[s] = 0;
-    saved.rdx[s] = 0;
+    saved.rdx[s] = rdx;
     saved.rbx[s] = 0;
     saved.rbp[s] = 0;
-    saved.rsi[s] = 0;
+    saved.rsi[s] = rsi;
     saved.rdi[s] = 0;
     saved.r8[s] = 0;
     saved.r9[s] = 0;
@@ -2136,22 +2141,64 @@ fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
     saved.r15[s] = 0;
     saved.xcr0[s] = 1;
     saved.afresh[s] = 1;
-    if sipi == 0 {
-        // RSI has where the boot parameters are.
-        saved.rsi[s] = BOOT_PARAMS;
-    } else {
-        let mut id = [0u32; 4];
-        hw_cpuid(hw, 1, 0, &mut id);
-        saved.rdx[s] = id[0] as u64;
-    }
+}
+
+/// The first fields of the virtual processor in place `slot`, out of long mode.
+fn first_fields(saved: &mut Saved, slot: u64, sipi: u64)
+    requires { slot < 16 }
+    ensures registers { saved.new ≡ specs.with_fields saved.old saved.new.fields saved.new.entry }
+    ensures others { specs.OnlyFields saved.old saved.new slot }
+{
     let mut i: u64 = 0;
-    while i < FIELDS {
-        set_own(hw, slot, OWN_FIELDS + i, first_value(i, sipi));
+    while i < 51 {
+        saved.fields[(slot * 51 + i) as usize] = first_value(i, sipi);
         i += 1;
     }
-    set_own(hw, slot, OWN_ENTRY, 0);
+    saved.entry[slot as usize] = 0;
+}
+
+/// Starts a virtual processor, with its first turn: `sipi` as for `first_value`.
+fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
+    requires { slot < 16 }
+    ensures { hw.new ≡ hw.old }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+{
+    // RSI has where the boot parameters are, or after a SIPI RDX the processor's signature.
+    let mut signature: u64 = 0;
+    if sipi != 0 {
+        let mut id = [0u32; 4];
+        hw_cpuid(hw, 1, 0, &mut id);
+        signature = id[0] as u64;
+    }
+    first_registers(saved, slot, if sipi == 0 { BOOT_PARAMS } else { 0 }, signature);
+    first_fields(saved, slot, sipi);
     set_own(hw, slot, OWN_HALTED, 0);
     set_own(hw, slot, OWN_STARTED, 1);
+}
+
+/// Keeps the guest's own fields of the current VMCS as those of place `slot`.
+fn keep_fields(hw: &mut Hw, saved: &mut Saved, slot: u64) -> bool
+    requires { (specs.ready ≤ hw.old.mode) × (slot < 16) }
+    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) }
+    ensures done { result ≡ true → specs.HasFields saved.new slot hw.old }
+    ensures registers { saved.new ≡ specs.with_fields saved.old saved.new.fields saved.new.entry }
+    ensures others { specs.OnlyFields saved.old saved.new slot }
+{
+    let mut i: u64 = 0;
+    while i < 51 {
+        let mut value = 0u64;
+        if hw_vmread(hw, guest_field(i), &mut value) != 0 {
+            return false;
+        }
+        saved.fields[(slot * 51 + i) as usize] = value;
+        i += 1;
+    }
+    let mut entry = 0u64;
+    if hw_vmread(hw, ENTRY_CONTROLS, &mut entry) != 0 {
+        return false;
+    }
+    saved.entry[slot as usize] = entry & 0x200;
+    true
 }
 
 /// Keeps the state of the virtual processor that is loaded, for its next turn.
@@ -2159,6 +2206,9 @@ fn unload(hw: &mut Hw, saved: &mut Saved, regs: &GuestRegs, slot: u64) -> bool
     requires { (specs.ready ≤ hw.old.mode) × (slot < 16) × (hw.old.loaded ≡ slot) }
     ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) }
     ensures saves { specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.Holds saved.new slot regs.now }
+    ensures fields {
+        result ≡ true → specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.HasFields saved.new slot hw.old
+    }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
 {
     if saved.afresh[slot as usize] != 0 {
@@ -2167,42 +2217,29 @@ fn unload(hw: &mut Hw, saved: &mut Saved, regs: &GuestRegs, slot: u64) -> bool
     }
     keep_registers(saved, regs, slot);
     hw_slot_save(hw, slot);
-    let mut i: u64 = 0;
-    while i < FIELDS {
-        let mut value = 0u64;
-        if hw_vmread(hw, guest_field(i), &mut value) != 0 {
-            return false;
-        }
-        set_own(hw, slot, OWN_FIELDS + i, value);
-        i += 1;
-    }
-    let mut entry = 0u64;
-    if hw_vmread(hw, ENTRY_CONTROLS, &mut entry) != 0 {
-        return false;
-    }
-    set_own(hw, slot, OWN_ENTRY, entry & 0x200);
-    true
+    keep_fields(hw, saved, slot)
 }
 
 /// Writes the guest's own state back to a VMCS that was just filled in.
-fn restore(hw: &mut Hw, slot: u64) -> bool
+fn restore(hw: &mut Hw, saved: &Saved, slot: u64) -> bool
     requires {
-        (specs.ready ≤ hw.old.mode) × (specs.bit_or (hw.old.vmcs specs.entry_controls) 0x200 ≡ specs.entry_value)
+        (slot < 16) × (specs.ready ≤ hw.old.mode) × (specs.bit_or (hw.old.vmcs specs.entry_controls) 0x200 ≡ specs.entry_value)
     }
     ensures done { result ≡ true → specs.Restored hw.old hw.new }
+    ensures fields { result ≡ true → specs.GivesFields saved.now slot hw.new }
     ensures frame { specs.VmcsOnly hw.old hw.new }
 {
     if hw_vmwrite(hw, ENTRY_EVENT, 0) != 0 {
         return false;
     }
-    // In long mode or not, as it was; `become_vm` left them as for one that is not.
-    if own(hw, slot, OWN_ENTRY) != 0 && hw_vmwrite(hw, ENTRY_CONTROLS, 0xd3ff) != 0 {
+    // In long mode or not, as it was.
+    if hw_vmwrite(hw, ENTRY_CONTROLS, if saved.entry[slot as usize] != 0 { 0xd3ff } else { 0xd1ff }) != 0 {
         return false;
     }
     let mut i: u64 = 0;
-    while i < FIELDS {
+    while i < 51 {
         let field = guest_field(i);
-        let value = own(hw, slot, OWN_FIELDS + i);
+        let value = saved.fields[(slot * 51 + i) as usize];
         if hw_vmwrite(hw, field, fitted(field, value)) != 0 {
             return false;
         }
@@ -2229,6 +2266,7 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
     }
     ensures fits { result ≡ true → specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true }
     ensures given { specs.Holds saved.new slot regs.new }
+    ensures fields { result ≡ true → specs.GivesFields saved.new slot hw.new }
     ensures anew { result ≡ true → specs.get_or saved.new.afresh slot 0 ≡ 0 }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures whose { result ≡ true → hw.new.loaded ≡ slot }
@@ -2245,7 +2283,7 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
     if !become_vm(hw, config, layout, base, size, 0) {
         return false;
     }
-    restore(hw, slot)
+    restore(hw, saved, slot)
 }
 
 /// Makes the entry ready for a turn of up to `cycles` of the time-stamp counter: with the
@@ -2537,7 +2575,7 @@ fn go(
           × (launched ≡ 0
                → specs.VmLaunchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
                    (specs.vm_of base size 0))
-          × (launched ≡ 0 → specs.Holds saved.now slot regs.old)
+          × (launched ≡ 0 → specs.Holds saved.now slot regs.old × specs.GivesFields saved.now slot hw.old)
           × (launched ≡ 1
                → specs.VmResumable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
                    (specs.vm_of base size 0))

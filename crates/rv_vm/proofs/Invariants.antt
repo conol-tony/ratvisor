@@ -3,14 +3,15 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌^◌
 from Rattle.rv_vm.crate.given use
-    any_runs-given, begin-given, call-given, chain-given, changed-given, choose-given, collect-given,
-    cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, load_linux-given,
+    any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, collect-given,
+    cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, net_give-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
-    serve-given, start-given, stop-given, take_over-given, unload-given
-from Rattle.rv_vm.specs use HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+    serve-given, start-given, stop-given, take_over-given
+from Rattle.rv_vm.specs use GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
-from std.Bool use true
+from native.Bool use eqb
+from std.Bool use cond, true
 from std.Path use ◌≡◌
 
 -- The devices, the loader and the words that the processors share are no part of the machine's
@@ -96,19 +97,27 @@ highest = record {
   loop-b = λ now. (now.b ≤ 64) × (now.i < 4);
 }
 
-abbrev pub begin {𝓁} : begin-given {𝓁, _}
-begin = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 51);
+abbrev pub first_fields {𝓁} : first_fields-given {𝓁, _}
+first_fields = record {
+  loop-i = λ now. (now.i ≤ 51)
+    × (now.saved.old ≡ with_fields now.args.saved.old now.saved.old.fields now.args.saved.old.entry)
+    × OnlyFields now.args.saved.old now.saved.old now.args.slot;
 }
 
-abbrev pub unload {𝓁} : unload-given {𝓁, _}
-unload = record {
-  loop-i = λ now. (now.hw.old.loaded ≡ now.args.hw.old.loaded) × (now.hw.old.share ≡ now.args.hw.old.share) × (ready ≤ now.hw.old.mode) × (now.hw.old.pages ≡ now.args.hw.old.pages)
-    × (now.hw.old.agreed ≡ now.args.hw.old.agreed) × (now.i ≤ 51);
+abbrev pub keep_fields {𝓁} : keep_fields-given {𝓁, _}
+keep_fields = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 51)
+    × (now.saved.old ≡ with_fields now.args.saved.old now.saved.old.fields now.args.saved.old.entry)
+    × HasBelow now.i now.saved.old now.args.slot now.args.hw.old
+    × OnlyFields now.args.saved.old now.saved.old now.args.slot;
 }
 
 abbrev pub restore {𝓁} : restore-given {𝓁, _}
-restore = record { loop-i = λ now. Restored now.args.hw.old now.hw.old × (now.i ≤ 51); }
+restore = record {
+  loop-i = λ now. Restored now.args.hw.old now.hw.old × (now.i ≤ 51)
+    × GivesBelow now.i now.args.saved.now now.args.slot now.hw.old
+    × (now.hw.old.vmcs entry_controls ≡ cond (eqb (get_or now.args.saved.now.entry now.args.slot 0) 0) 53759 54271);
+}
 
 abbrev pub changed {𝓁} : changed-given {𝓁, _}
 changed = record { loop-slot = λ now. now.slot ≤ 16; }

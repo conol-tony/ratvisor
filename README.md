@@ -26,8 +26,8 @@ example, that two processors which hold different machines never have a byte of 
 whatever order the shell and the processors start, stop and delete machines; that a processor enters
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
 that what a disk read for a machine's request goes to that machine, and a connection to a forwarded port
-to the machine that the port leads to. To which machine the answers to its own connections go is looked
-up in a table that the proofs do not cover.
+to the machine that the port leads to; and that what answers a connection which a machine opened goes to
+the machine that the table of connections has for it.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -60,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fourteen crates, about 13,400 lines) is proved to meet its
+- **Proved code.** The Rattle code (fourteen crates, about 13,500 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 96 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -452,8 +452,10 @@ And of the code, against the contracts of the routines that do these steps:
 - a disk request that ends does so for the machine that the table of requests has for it, with that
   request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
   machine that the network code named (`deliver`), and one that came for a forwarded port only to the
-  machine that the port leads to (`lead_in`). That an answer to a connection that a machine opened goes
-  back to that machine is not proved.
+  machine that the port leads to (`lead_in`). A frame that answers a connection goes only to the
+  machine that opened it (`lead_back`), by a table in which a connection is written down as the machine's
+  whose frame it was (`connection`, `connection_six`). Not proved: that a frame belongs to the connection
+  that its port and addresses say, and what the code changes in a frame.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -486,8 +488,10 @@ the exit was a key for the open shell: then only that it goes on after the instr
 Proved of the virtual processors: a machine is entered only while the processor has the vector
 registers, debug registers and MSRs that were kept for that very place, and those are kept only as that
 place's. The same goes for its general registers and XCR0, at the first entry after another one ran
-(`Saved`). Not proved: that its fields of the VMCS, which are kept in words that the proofs do not follow,
-are its own again.
+(`Saved`), and for the 51 fields of the VMCS that are the guest's own, among them RIP, RSP, RFLAGS, CR0, CR3,
+CR4 and the segments, and for whether it is in long mode: what `keep_fields` read is what `restore` writes,
+as far as the field keeps it. Not proved: what its local APIC had, which is in words that the proofs do not
+follow; and that a new one's first values are right.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
@@ -1014,8 +1018,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 529 mutants:
-- 513 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 541 mutants:
+- 525 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 14 changes to a comment.
@@ -1030,7 +1034,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-485 are refused by the proofs. The other 44 survive, each marked in the list with its reason:
+497 are refused by the proofs. The other 44 survive, each marked in the list with its reason:
 - 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
 - 28 lie outside what the proofs claim, and the "Limits" below list them:

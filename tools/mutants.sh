@@ -1538,6 +1538,31 @@ rv_vm ¦ last-registers-not-kept ¦     keep_registers(saved, regs, slot);⏎   
 # The first entry after another ran is with RAX 0.
 rv_vm ¦ last-first-entry-rax ¦             loaded = chosen;⏎            launched = 0; ¦             loaded = chosen;⏎            regs.rax = 0;⏎            launched = 0;
 
+# The answer to a connection that a machine opened goes to machine 0, over IPv4.
+rv_net ¦ last-answer-to-0 ¦ let vm = owners.four[n as usize] as u64 % 64; ¦ let vm = 0;
+# Over IPv6.
+rv_net ¦ last-answer-six-to-0 ¦ vm = owners.six[n as usize] as u64 % 64; ¦ vm = 0;
+# It goes where the shared words say.
+rv_net ¦ last-answer-from-words ¦ let vm = owners.four[n as usize] as u64 % 64; ¦ let vm = what / 0x400 % 64;
+# A connection is written down as the next machine's.
+rv_net ¦ last-connection-of-next ¦     owners.four[oldest as usize] = (vm % 64) as u8; ¦     owners.four[oldest as usize] = ((vm + 1) % 64) as u8;
+# It is written down in the place of another one.
+rv_net ¦ last-connection-other-place ¦     owners.six[oldest as usize] = (vm % 64) as u8; ¦     owners.six[0] = (vm % 64) as u8;
+# A field of a virtual processor's VMCS is kept as that of place 0.
+rv_vm ¦ last-fields-kept-elsewhere ¦ saved.fields[(slot * 51 + i) as usize] = value; ¦ saved.fields[i as usize] = value;
+# It is given from there.
+rv_vm ¦ last-fields-other-place ¦ let value = saved.fields[(slot * 51 + i) as usize]; ¦ let value = saved.fields[i as usize];
+# The last field is not kept.
+rv_vm ¦ last-field-not-kept ¦     while i < 51 {⏎        let mut value ¦     while i < 50 {⏎        let mut value
+# It is not given.
+rv_vm ¦ last-field-not-given ¦     while i < 51 {⏎        let field ¦     while i < 50 {⏎        let field
+# Each field is given the next one's value.
+rv_vm ¦ last-fields-shifted ¦ let value = saved.fields[(slot * 51 + i) as usize]; ¦ let value = saved.fields[(slot * 51 + (i + 1) % 51) as usize];
+# A virtual processor in long mode goes on out of it.
+rv_vm ¦ last-long-mode-lost ¦ if saved.entry[slot as usize] != 0 { 0xd3ff } else { 0xd1ff } ¦ 0xd1ff
+# One that starts anew changes the fields of the next place.
+rv_vm ¦ last-first-fields-next ¦ saved.fields[(slot * 51 + i) as usize] = first_value ¦ saved.fields[((slot + 1) % 16 * 51 + i) as usize] = first_value
+
 # ---- rv_net
 
 # A no-op control, so it survives: a doc comment of rv_net changes, which shows that its trial can
@@ -1561,7 +1586,7 @@ rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        
 # The words of an IPv6 connection, past the end of all.
 rv_net ¦ six-connection-moved ¦     let c = SIX_CONNECTIONS + oldest * 5; ¦     let c = SIX_CONNECTIONS + oldest * 6;
 # The same, by a port that is not counted from the first.
-rv_net ¦ six-port-unchecked ¦     let c = SIX_CONNECTIONS + (port - PORTS) * 5; ¦     let c = SIX_CONNECTIONS + port * 5;
+rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let c ¦     let n = port;⏎    let c
 # Nothing bounds a new neighbour's place.
 rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT)
 # Outside the proofs (the network's rules), so it survives: a way in by IPv6 from all the world.

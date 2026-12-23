@@ -3,15 +3,24 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
-from Rattle.rv_vm.crate.needs use keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
-from Rattle.rv_vm.specs use Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
+from Rattle.rv_vm.crate.needs use guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
+from Rattle.rv_vm.specs use with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
 from Rv.Share use HeldAt
 from std.Logic use inl
 from Rv.Vm use vm-ran, vm-restored, vm-served, vm-turned, vm-turned-first
-from Prim.Native.Nat use bit_and
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from native.List use get_or, length, set
+from std.List use List
+from native.Decide use ℕ_discrete
+from Rattle.rv_vm.types use Saved
+from Rattle.rv_hw.specs use with_field
+from std.Logic use ◌≢◌
+from std.Bool use cond
+from native.Bool use eqb
+from Rattle.rv_hw.types use GuestRegs
 from native.Bits use bit_and-zero, bit_and_assoc, test_bit
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
 
@@ -81,3 +90,119 @@ load-returns-then-not-become_vm-clause-given known = grind_qf
 pub load-returns-clause-given {𝓁} : load-returns-clause-given-goal {𝓁}
 unfolding Holds
 load-returns-clause-given known = grind_qf
+
+-- The fields that are the guest's own are 51 different ones.
+field_at_apart : (i j : ℕ) → i < 51 → j < 51 → field_at i ≡ field_at j → i ≡ j
+unfolding field_at
+field_at_apart i j li lj same = grind
+
+pub guest_field-returns-clause-which {𝓁} : guest_field-returns-clause-which-goal {𝓁}
+unfolding field_at
+guest_field-returns-clause-which known = grind
+
+pub fitted-returns-clause-which {𝓁} : fitted-returns-clause-which-goal {𝓁}
+unfolding fit
+fitted-returns-clause-which known = grind
+
+-- Fields that are written in place `slot` are no other place's.
+other_place : (l : List ℕ) (slot k value i j : ℕ) → k < 51 → j < 51 → i ≢ slot
+    → get_or (set l (slot * 51 + k) value) (i * 51 + j) 0 ≡ get_or l (i * 51 + j) 0
+other_place l slot k value i j lk lj ne =
+    get_or-set-ne l (slot * 51 + k) (i * 51 + j) value 0 (λ e. ne (omega (e, lk, lj)))
+
+pub keep_fields-loop-i-preserved {𝓁} : keep_fields-loop-i-preserved-goal {𝓁}
+keep_fields-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let read = known.hw_vmread.ensures.read known.if-hw_vmread-ne0.is in
+    let at = known.args.slot * 51 + known.loop-i.i in
+    let value : known.borrow-hw_vmread.new ≡ known.args.hw.old.vmcs (field_at known.loop-i.i) =
+        read.1 ∙ ap (λ (m : Machine). m.vmcs known.guest_field.result) was.0
+          ∙ ap known.args.hw.old.vmcs known.guest_field.ensures.which in
+    ( read.0 ∙ was.0,
+      omega (known.i.is, known.loop-i-test.is),
+      refl,
+      (λ j lt. elim (ℕ_discrete j known.loop-i.i) [
+        | yes e ↦ ap (λ n. get_or (set known.loop-i.saved-fields at known.borrow-hw_vmread.new) (known.args.slot * 51 + n) 0) e
+            ∙ get_or-set_same known.loop-i.saved-fields at known.borrow-hw_vmread.new 0 grind
+            ∙ value ∙ ap (λ n. known.args.hw.old.vmcs (field_at n)) (sym e)
+        | no ne ↦ get_or-set-ne known.loop-i.saved-fields at (known.args.slot * 51 + j) known.borrow-hw_vmread.new 0
+                (λ e. ne (omega (e)))
+            ∙ was.3 j (omega (lt, known.i.is, ne)) ]),
+      (λ i ne. ( (was.4 i ne).0,
+        (λ j lj. other_place known.loop-i.saved-fields known.args.slot known.loop-i.i known.borrow-hw_vmread.new i j
+             known.loop-i-test.is lj ne ∙ (was.4 i ne).1 j lj) )) )
+
+pub first_fields-loop-i-preserved {𝓁} : first_fields-loop-i-preserved-goal {𝓁}
+first_fields-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    ( omega (known.i.is, known.loop-i-test.is), refl,
+      (λ i ne. ( (was.2 i ne).0,
+        (λ j lj. other_place known.loop-i.saved-fields known.args.slot known.loop-i.i known.first_value-fields.result i j
+             known.loop-i-test.is lj ne ∙ (was.2 i ne).1 j lj) )) )
+
+pub first_fields-returns-clause-others {𝓁} : first_fields-returns-clause-others-goal {𝓁}
+first_fields-returns-clause-others known i ne =
+    let was = known.loop-i.invariant in
+    ( ap (λ (s : Saved). get_or s.entry i 0) known.end-saved
+        ∙ get_or-set-ne known.args.saved.old.entry known.args.slot i 0 0 (λ e. ne (sym e)),
+      (λ j lj. ap (λ (s : Saved). get_or s.fields (i * 51 + j) 0) known.end-saved ∙ (was.2 i ne).1 j lj) )
+
+pub keep_fields-returns-clause-others {𝓁} : keep_fields-returns-clause-others-goal {𝓁}
+keep_fields-returns-clause-others known i ne =
+    let was = known.loop-i.invariant in
+    ( ap (λ (s : Saved). get_or s.entry i 0) known.end-saved
+        ∙ get_or-set-ne known.args.saved.old.entry known.args.slot i (bit_and known.borrow-hw_vmread-3.new 512) 0 (λ e. ne (sym e)),
+      (λ j lj. ap (λ (s : Saved). get_or s.fields (i * 51 + j) 0) known.end-saved ∙ (was.4 i ne).1 j lj) )
+
+pub keep_fields-returns-clause-done {𝓁} : keep_fields-returns-clause-done-goal {𝓁}
+unfolding HasFields
+keep_fields-returns-clause-done known _ =
+    let was = known.loop-i.invariant in
+    let read = known.hw_vmread-2.ensures.read known.if-hw_vmread-ne0-2.is in
+    ( (λ i lt. ap (λ (s : Saved). get_or s.fields (known.args.slot * 51 + i) 0) known.end-saved
+          ∙ was.3 i (omega (lt, known.loop-i-test.is))),
+      ap (λ (s : Saved). get_or s.entry known.args.slot 0) known.end-saved
+        ∙ get_or-set_same known.args.saved.old.entry known.args.slot (bit_and known.borrow-hw_vmread-3.new 512) 0 grind
+        ∙ ap (λ v. bit_and v 512) (read.1 ∙ ap (λ (m : Machine). m.vmcs 16402) was.0) )
+
+-- Keeping the fields leaves the registers that were kept.
+holds_fields : (s : Saved) (fields entry : List ℕ) (slot : ℕ) (r : GuestRegs) → Holds s slot r → Holds (with_fields s fields entry) slot r
+unfolding Holds
+holds_fields s fields entry slot r held = held
+
+pub unload-returns-clause-saves {𝓁} : unload-returns-clause-saves-goal {𝓁}
+unload-returns-clause-saves known _ =
+    subst (λ (s : Saved). Holds s known.args.slot known.args.regs.now) (sym known.keep_fields.ensures.registers)
+      (holds_fields known.borrow-keep_registers.new known.args.saved.new.fields known.args.saved.new.entry known.args.slot
+         known.args.regs.now known.keep_registers.ensures.value)
+
+pub restore-loop-i-preserved {𝓁} : restore-loop-i-preserved-goal {𝓁}
+restore-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let wrote = known.hw_vmwrite-3.ensures.written known.if-hw_vmwrite-ne0-3.is in
+    let here_ = known.guest_field-field.ensures.which in
+    let kept = known.element-saved-fields.is in
+    let slot_at = known.args.slot * 51 in
+    let value : known.element-saved-fields.value ≡ get_or known.args.saved.now.fields (slot_at + known.loop-i.i) 0 = grind (default_tactic) in
+    ( grind (was.0, wrote, known.guest_field-field.ensures.value),
+      omega (known.i.is, known.loop-i-test.is),
+      (λ j lt. elim (ℕ_discrete j known.loop-i.i) [
+        | yes e ↦ ap (λ (m : Machine). m.vmcs (field_at j)) wrote
+            ∙ grind (e, here_)
+            ∙ known.fitted.ensures.which ∙ ap (λ f. fit f known.element-saved-fields.value) (here_ ∙ ap field_at (sym e))
+            ∙ ap (fit (field_at j)) (value ∙ ap (λ n. get_or known.args.saved.now.fields (slot_at + n) 0) (sym e))
+        | no ne ↦
+            let lj : j < known.loop-i.i = omega (lt, known.i.is, ne) in
+            let apart : field_at j ≢ known.guest_field-field.result =
+              λ e. ne (field_at_apart j known.loop-i.i (omega (lj, known.loop-i-test.is)) known.loop-i-test.is (e ∙ here_)) in
+            ap (λ (m : Machine). m.vmcs (field_at j)) wrote ∙ grind (apart) ∙ was.2 j lj ]),
+      ap (λ (m : Machine). m.vmcs 16402) wrote ∙ grind (known.guest_field-field.ensures.value) ∙ was.3 )
+
+pub restore-returns-clause-fields {𝓁} : restore-returns-clause-fields-goal {𝓁}
+unfolding GivesFields
+restore-returns-clause-fields known _ =
+    let was = known.loop-i.invariant in
+    subst (λ (m : Machine). GivesBelow 51 known.args.saved.now known.args.slot m
+             × (m.vmcs 16402 ≡ cond (eqb (get_or known.args.saved.now.entry known.args.slot 0) 0) 53759 54271))
+      (sym known.end-hw)
+      ( (λ i lt. was.2 i (omega (lt, known.loop-i-test.is))), was.3 )

@@ -514,10 +514,13 @@ fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
 
 /// The connection for what a machine sends: the one there is, or a new one, in the place of the
 /// one of 16 that was used the longest ago.
-fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
+fn connection(hw: &mut Hw, owners: &mut Owners, vm: u64, what: u64, ip: u64) -> u64
     requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
+    ensures owner { specs.Owned owners.new.four result (vm % 64) }
+    ensures others { specs.OnlyOwned owners.old.four owners.new.four result }
+    ensures rest { owners.new.six ≡ owners.old.six }
 {
     let time = seconds(hw) + 1;
     let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip + ip / 0x1000 * 3) % COUNT;
@@ -529,6 +532,7 @@ fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
         let used = hw_word_get(hw, CONNECTIONS + n * 4 + 2);
         if hw_word_get(hw, CONNECTIONS + n * 4) == what && hw_word_get(hw, CONNECTIONS + n * 4 + 1) == ip {
             hw_word_put(hw, CONNECTIONS + n * 4 + 2, time);
+            owners.four[n as usize] = (vm % 64) as u8;
             return n;
         }
         if used < when {
@@ -540,6 +544,7 @@ fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
     hw_word_put(hw, CONNECTIONS + oldest * 4, what);
     hw_word_put(hw, CONNECTIONS + oldest * 4 + 1, ip);
     hw_word_put(hw, CONNECTIONS + oldest * 4 + 2, time);
+    owners.four[oldest as usize] = (vm % 64) as u8;
     oldest
 }
 
@@ -548,6 +553,19 @@ fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
 #[derive(Drop)]
 pub struct Ways {
     pub ways: [u64; 64],
+}
+
+/// Which machine opened each connection to the outside, over IPv4 and IPv6. Only the shell's processor has
+/// these.
+#[derive(Drop)]
+pub struct Owners {
+    four: [u8; 4096],
+    six: [u8; 4096],
+}
+
+pub fn no_owners() -> Owners
+{
+    Owners { four: [0; 4096], six: [0; 4096] }
 }
 
 pub fn no_ways() -> Ways
@@ -688,7 +706,7 @@ fn whole(hw: &Hw, ip: u64, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
-fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) -> Frame
+fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -704,7 +722,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) ->
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_machine_six(hw, layout, ways, vm, len);
+        return from_machine_six(hw, layout, ways, owners, vm, len);
     }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
@@ -765,7 +783,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) ->
     let port_there = if way_port != 0 {
         way_port
     } else {
-        PORTS + connection(hw, what_of(protocol, vm, port, there, names), to)
+        PORTS + connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to)
     };
     let outside = address(hw);
     change(hw, ip, l4, protocol, true, outside, port_there);
@@ -782,7 +800,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) ->
 }
 
 /// Handles a frame of `len` bytes from outside, and gives what goes back for it.
-fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
+fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -806,7 +824,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_outside_six(hw, layout, ways, len);
+        return from_outside_six(hw, layout, ways, owners, len);
     }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
@@ -870,7 +888,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
     let n = port - PORTS;
     // Only what answers a machine, and comes from where the machine sent to.
     let what = hw_word_get(hw, CONNECTIONS + n * 4) % 0x2_0000_0000_0000;
-    let vm = what / 0x400 % 64;
+    let vm = owners.four[n as usize] as u64 % 64;
     let inner = what / 0x1_0000 % 0x1_0000;
     let names = what / 0x1_0000_0000_0000 == 1;
     if what != what_of(about, vm, inner, there_port, names) || hw_word_get(hw, CONNECTIONS + n * 4 + 1) != there {
@@ -898,7 +916,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
         }
     }
     seal(hw, ip, header);
-    deliver(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+    lead_back(hw, layout, &owners.four, n, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
     nothing(true)
 }
 
@@ -1236,10 +1254,13 @@ fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
 }
 
 /// The connection for what a machine sends, as `connection`.
-fn connection_six(hw: &mut Hw, what: u64, ip: Six, host: u64) -> u64
+fn connection_six(hw: &mut Hw, owners: &mut Owners, vm: u64, what: u64, ip: Six, host: u64) -> u64
     requires { what < 2 ^ 49 }
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
+    ensures owner { specs.Owned owners.new.six result (vm % 64) }
+    ensures others { specs.OnlyOwned owners.old.six owners.new.six result }
+    ensures rest { owners.new.four ≡ owners.old.four }
 {
     let time = seconds(hw) + 1;
     let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip.low % 0x1_0000_0000 + ip.high % 0x1_0000_0000 * 3
@@ -1253,6 +1274,7 @@ fn connection_six(hw: &mut Hw, what: u64, ip: Six, host: u64) -> u64
         let used = hw_word_get(hw, c + 4);
         if hw_word_get(hw, c) == what && hw_word_get(hw, c + 1) == ip.high && hw_word_get(hw, c + 2) == ip.low && hw_word_get(hw, c + 3) == host {
             hw_word_put(hw, c + 4, time);
+            owners.six[n as usize] = (vm % 64) as u8;
             return n;
         }
         if used < when {
@@ -1267,6 +1289,7 @@ fn connection_six(hw: &mut Hw, what: u64, ip: Six, host: u64) -> u64
     hw_word_put(hw, c + 2, ip.low);
     hw_word_put(hw, c + 3, host);
     hw_word_put(hw, c + 4, time);
+    owners.six[oldest as usize] = (vm % 64) as u8;
     oldest
 }
 
@@ -1308,7 +1331,7 @@ fn whole_six(hw: &Hw, ip: u64, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
-fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) -> Frame
+fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -1385,7 +1408,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64
     let port_there = if way_port != 0 {
         way_port
     } else {
-        PORTS + connection_six(hw, what_of(protocol, vm, port, there, names), to, from.low)
+        PORTS + connection_six(hw, owners, vm, what_of(protocol, vm, port, there, names), to, from.low)
     };
     change_six(hw, ip, protocol, true, outside, port_there);
     put8(hw, ip + 7, hops - 1);
@@ -1396,7 +1419,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64
 }
 
 /// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
-fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
+fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -1472,10 +1495,11 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Fram
     if port < PORTS || port >= PORTS + COUNT {
         return nothing(true);
     }
-    let c = SIX_CONNECTIONS + (port - PORTS) * 5;
+    let n = port - PORTS;
+    let c = SIX_CONNECTIONS + n * 5;
     // Only what answers a machine, and comes from where the machine sent to.
     let what = hw_word_get(hw, c) % 0x2_0000_0000_0000;
-    vm = what / 0x400 % 64;
+    vm = owners.six[n as usize] as u64 % 64;
     let inner = what / 0x1_0000 % 0x1_0000;
     let names = what / 0x1_0000_0000_0000 == 1;
     let sent_to = Six { high: hw_word_get(hw, c + 1), low: hw_word_get(hw, c + 2) };
@@ -1500,8 +1524,19 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Fram
             change_six(hw, ip, protocol, true, Six { high: net, low: 1 }, 53);
         }
     }
-    deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);
+    lead_back(hw, layout, &owners.six, n, vm, FROM_OUTSIDE, rest + 54);
     nothing(true)
+}
+
+/// The same, for a frame that answers connection `n`: to the machine that opened it.
+fn lead_back(hw: &mut Hw, layout: &Layout, owners: &[u8; 4096], n: u64, vm: u64, from: u64, len: u64)
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
+          × specs.Owned owners.now n vm
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    deliver(hw, layout, vm, from, len);
 }
 
 /// The same, for a frame that came for the port `port` outside: to the machine that the way in there
@@ -1537,7 +1572,7 @@ pub fn outside_six(hw: &Hw) -> Six
 
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
-pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Frame
+pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1546,7 +1581,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Fra
     }
     let busy = received >= 14 && received <= 1514;
     if busy {
-        let frame = from_outside(hw, layout, ways, received);
+        let frame = from_outside(hw, layout, ways, owners, received);
         if frame.len != 0 {
             return frame;
         }
@@ -1575,7 +1610,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Fra
         let len = net_take(hw, layout, vm, FROM_INSIDE);
         if len >= 14 {
             hw_word_put(hw, TURN, vm + 1);
-            return from_machine(hw, layout, ways, vm, len);
+            return from_machine(hw, layout, ways, owners, vm, len);
         }
         i += 1;
     }
@@ -1584,7 +1619,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Fra
 
 /// The network's work, as `net_step`, with ratvisor's own driver for the card if there is one: then
 /// up to 32 frames each way, and nothing is left for the firmware's side to send.
-pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Frame
+pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1592,7 +1627,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Fram
         return nothing(false);
     }
     if !nic_works(hw) {
-        return net_step(hw, layout, ways, received);
+        return net_step(hw, layout, ways, owners, received);
     }
     let mut busy = false;
     let mut i: u64 = 0;
@@ -1602,7 +1637,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Fram
             return nothing(true);
         }
         let len = nic_take(hw, FROM_OUTSIDE + FRAME);
-        let frame = net_step(hw, layout, ways, len);
+        let frame = net_step(hw, layout, ways, owners, len);
         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {
             nic_give(hw, frame.at, frame.len);
         }

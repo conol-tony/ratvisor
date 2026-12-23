@@ -8,17 +8,19 @@ pub from Rv.Machine use Mine, OfVm, ShareOnly, Shells, Touches, with_share
 pub from Rv.Machine use MsrsOnly, VmcsOnly, Within, Writable, exit_reason, msr_apic_base, ready, root, together
 pub from Rv.Vm use OwnField, Restored, Turned, VmLaunchable, VmResumable, vm_event_ok
 pub from native.Bits use test_bit
-pub from Prim.Native.Nat use bit_or
+pub from Prim.Native.Nat use bit_and, bit_or
 pub from Rv.Fields use entry_controls, entry_value
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from std.List use List
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_vm.types use Saved
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use registers
 pub from Rattle.rv_nvme.specs use SameAsked
 pub from native.List use get_or
-from std.Bool use Bool, true
+from std.Bool use Bool, cond, true, ◌&&◌
 from Rv.Machine use Machine
 from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
@@ -101,3 +103,58 @@ OnlyPlace old new slot = (i : ℕ) → i ≢ slot
       × (get_or new.r15 i 0 ≡ get_or old.r15 i 0)
       × (get_or new.xcr0 i 0 ≡ get_or old.xcr0 i 0)
       × (get_or new.afresh i 0 ≡ get_or old.afresh i 0)
+      × (get_or new.entry i 0 ≡ get_or old.entry i 0)
+      × ((j : ℕ) → j < 51 → get_or new.fields (i * 51 + j) 0 ≡ get_or old.fields (i * 51 + j) 0)
+
+-- Field number `i` of the 51 of a VMCS that are the guest's own, as `guest_field` has them.
+unfoldable pub field_at : ℕ → ℕ
+field_at i =
+    cond (ltb i 1) (26624) (
+    cond (ltb i 3) (26624 + 2 * i) (
+    cond (ltb i 7) (26644 + 2 * i) (
+    cond (ltb i 15) (2048 + 2 * (i - 7)) (
+    cond (ltb i 23) (26630 + 2 * (i - 15)) (
+    cond (ltb i 31) (18432 + 2 * (i - 23)) (
+    cond (ltb i 39) (18452 + 2 * (i - 31)) (
+    cond (ltb i 41) (26646 + 2 * (i - 39)) (
+    cond (ltb i 43) (18448 + 2 * (i - 41)) (
+    cond (ltb i 46) (10242 + 2 * (i - 43)) (
+    cond (ltb i 47) (18468) (
+    cond (ltb i 48) (18474) (
+    cond (ltb i 51) (26658 + 2 * (i - 48)) (
+    26662)))))))))))))
+
+-- What is written of a value to a field: as much as the field keeps.
+unfoldable pub fit : ℕ → ℕ → ℕ
+fit field value =
+    cond (leb 18452 field && leb field 18466) (bit_and value 127231)
+      (cond (eqb (field / 8192 % 4) 0) (value % 65536)
+        (cond (eqb (field / 8192 % 4) 2) (value % 4294967296) value))
+
+abbrev pub with_fields : Saved → List ℕ → List ℕ → Saved
+with_fields s fields entry = record s { fields = fields; entry = entry }
+
+-- No other place's fields differ.
+abbrev pub OnlyFields : Saved → Saved → ℕ → Type 0
+OnlyFields old new slot = (i : ℕ) → i ≢ slot
+  → (get_or new.entry i 0 ≡ get_or old.entry i 0)
+      × ((j : ℕ) → j < 51 → get_or new.fields (i * 51 + j) 0 ≡ get_or old.fields (i * 51 + j) 0)
+
+-- The first `n` fields that are kept for place `slot` are those of the VMCS; and all are.
+abbrev pub HasBelow : ℕ → Saved → ℕ → Machine → Type 0
+HasBelow n s slot m = (i : ℕ) → i < n → get_or s.fields (slot * 51 + i) 0 ≡ m.vmcs (field_at i)
+
+abbrev pub SameEntry : Saved → ℕ → Machine → Type 0
+SameEntry s slot m = get_or s.entry slot 0 ≡ bit_and (m.vmcs entry_controls) 512
+
+unfoldable pub HasFields : Saved → ℕ → Machine → Type 0
+HasFields s slot m = HasBelow 51 s slot m × SameEntry s slot m
+
+-- And the other way: the VMCS has those of place `slot`.
+abbrev pub GivesBelow : ℕ → Saved → ℕ → Machine → Type 0
+GivesBelow n s slot m =
+    (i : ℕ) → i < n → m.vmcs (field_at i) ≡ fit (field_at i) (get_or s.fields (slot * 51 + i) 0)
+
+unfoldable pub GivesFields : Saved → ℕ → Machine → Type 0
+GivesFields s slot m = GivesBelow 51 s slot m
+  × (m.vmcs entry_controls ≡ cond (eqb (get_or s.entry slot 0) 0) 53759 54271)
