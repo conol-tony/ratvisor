@@ -1474,9 +1474,9 @@ rv_nvme ¦ nvme-unit-one-more ¦         (long + 1) / 8 * 4096⏎ ¦         (lo
 # The drive's page is read though the drive did not fill it.
 rv_nvme ¦ nvme-unit-unlearned ¦     if !line_known(line, drive) {⏎        return 512;⏎    }⏎ ¦
 # The drive is never given the command.
-rv_nvme ¦ nvme-not-sent ¦     line_send(&mut slots.line, hw, drive, slot, &next.words);⏎ ¦
+rv_nvme ¦ nvme-not-sent ¦     line_send(line, hw, drive, slot, words);⏎ ¦
 # Or not if it is for the volumes' area.
-rv_nvme ¦ nvme-area-not-sent ¦     line_send(&mut slots.line, hw, drive, slot, &next.words); ¦     if slot != AREA_SLOT {⏎        line_send(&mut slots.line, hw, drive, slot, &next.words);⏎    }
+rv_nvme ¦ nvme-area-not-sent ¦     line_send(line, hw, drive, slot, words); ¦     if slot != AREA_SLOT {⏎        line_send(line, hw, drive, slot, words);⏎    }
 # A slot gets a command while a drive still has one in it.
 rv_nvme ¦ nvme-sent-twice ¦  || line_has(&slots.line, slot) != 0 { ¦  {
 # One command counts for all that is left of the request.
@@ -1714,9 +1714,9 @@ rv_vm ¦ last-disk-recorded-for-other ¦ slots.vm[slot as usize] = vm; ¦ slots.
 # The drive is asked for the start of the machine's disk, whatever the request says.
 rv_nvme ¦ last-nvme-first-sector ¦ start, sectors, first, all, done, most, at); ¦ start, sectors, 0, all, done, most, at);
 # The data of every part of a request to a USB disk is that of the first.
-rv_usb ¦ last-usb-first-data ¦ ask.long, slot, done, ask.len ¦ ask.long, slot, 0, ask.len
+rv_usb ¦ last-usb-first-data ¦ second: sectors_second(at, count), long, len, done } ¦ second: sectors_second(at, count), long, len, done: 0 }
 # A USB disk is told to read, but the data goes the other way.
-rv_usb ¦ last-usb-other-way ¦ give_slot(hw, slots, from, device, &ask, slot, done, kind == READ); ¦ give_slot(hw, slots, from, device, &ask, slot, done, kind != READ);
+rv_usb ¦ last-usb-other-way ¦ give_slot(hw, slots, from, device, &ask, slot, kind == READ); ¦ give_slot(hw, slots, from, device, &ask, slot, kind != READ);
 # Each place in the card's ring sends what is in the first one's buffer.
 rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 # A frame for one machine goes to machine 0.
@@ -2026,19 +2026,35 @@ rv_area ¦ area-renew-in-use ¦         if disks.of[vm] != 0 { ¦         if dis
 # A machine's request goes to the next machine's volume.
 rv_area ¦ area-serve-next-volume ¦     let vol = mark - 1; ¦     let vol = mark % 128;
 # A machine without a volume is told that its request went well.
-rv_area ¦ area-serve-none ¦     if mark == 0 || bytes > 131072 || sector > 0x200_0000 {⏎        return false; ¦     if mark == 0 || bytes > 131072 || sector > 0x200_0000 {⏎        return true;
+rv_area ¦ area-serve-none ¦ bytes % 512 != 0 || sector > 0x200_0000) {⏎        return false; ¦ bytes % 512 != 0 || sector > 0x200_0000) {⏎        return true;
 # A read writes.
-rv_area ¦ area-serve-read-writes ¦         let outcome = if kind == WRITE { ¦         let outcome = if kind == READ {
+rv_area ¦ area-serve-read-writes ¦     if kind == WRITE {⏎        from_buffer( ¦     if kind == READ {⏎        from_buffer(
 # A request that the drive failed counts as done.
-rv_area ¦ area-serve-failure-hidden ¦         if !matches!(outcome, Outcome::Done) {⏎            return false;⏎        }⏎        done += piece; ¦         if !matches!(outcome, Outcome::Done) {⏎            return true;⏎        }⏎        done += piece;
+rv_area ¦ area-serve-failure-hidden ¦ store(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return false; ¦ store(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return true;
+# The same for a read.
+rv_area ¦ area-serve-read-failure-hidden ¦ fetch(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return false; ¦ fetch(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return true;
+# A write is said to be done, and the volume was only read.
+rv_area ¦ area-serve-write-reads ¦         return store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count); ¦         return fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
+# A flush is said to be done, and the drive was not asked to keep anything.
+rv_area ¦ area-serve-flush-unasked ¦         return matches!(sync(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done); ¦         return true;
+# Or it was, and what the drive said is ignored.
+rv_area ¦ area-serve-flush-failure-hidden ¦         return matches!(sync(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done); ¦         let _ = sync(&mut disks.volumes, hw, &mut disks.slots);⏎        return true;
+# A write is done after its first piece.
+rv_area ¦ area-serve-write-first-piece ¦ store(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return false;⏎        }⏎        done += piece;⏎        if done >= count { ¦ store(volumes, hw, slots, vol, sector + done, piece, done);⏎        if !matches!(outcome, Outcome::Done) {⏎            return false;⏎        }⏎        done += piece;⏎        if done >= 1 {
+# The second piece of a write is written over the first.
+rv_area ¦ area-serve-write-same-place ¦ store(volumes, hw, slots, vol, sector + done, piece, done); ¦ store(volumes, hw, slots, vol, sector, piece, done);
+# The second piece of a read is put over the first.
+rv_area ¦ area-serve-read-same-place ¦ fetch(volumes, hw, slots, vol, sector + done, piece, done); ¦ fetch(volumes, hw, slots, vol, sector + done, piece, 0);
+# A request that is no whole number of sectors is done but for its end.
+rv_area ¦ area-serve-part-sector ¦ bytes > 131072 || bytes % 512 != 0 || sector ¦ bytes > 131072 || sector
 # After a failure the volumes are used without a new look.
 rv_area ¦ area-serve-not-reopened ¦     if !disks.volumes.usable && !matches!( ¦     if false && !matches!(
 # Outside the proofs: a request across two chunks is given to the store in one piece, which refuses it (that a
 # machine's request is done is not part of a contract).
-~rv_area ¦ area-serve-one-piece ¦         let piece = if count - done > room { room } else { count - done }; ¦         let piece = count - done;
-# Outside the proofs: the second part of a write comes from where the first did (what the shared buffer
-# holds is not part of the machine's state).
-~rv_area ¦ area-serve-first-words ¦             store(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at + done * 512) ¦             store(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at)
+~rv_area ¦ area-serve-one-piece ¦     if left > room { room } else { left } ¦     if left > room + 256 { room } else { left }
+# Outside the proofs: every word of a write is the first of the shared buffer (what that buffer holds is not
+# part of the machine's state; what is proved of a write begins with the words that were taken from it).
+~rv_area ¦ area-serve-first-words ¦         words[i as usize] = hw_buffer_get64(hw, from + i * 8); ¦         words[i as usize] = hw_buffer_get64(hw, from);
 # Outside the proofs: a number that a volume has is given for a new one (the store refuses it then).
 ~rv_area ¦ area-unused-first ¦         if sectors == NO_VOLUME {⏎            return vol; ¦         if sectors != NO_VOLUME {⏎            return vol;
 # An answer that names another slot counts as this one's.
@@ -2077,15 +2093,41 @@ rv_shell ¦ shell-volumes-unready ¦     if disks.volumes.usable {⏎        ret
 # A failure is told as success.
 rv_shell ¦ shell-outcome-hidden ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            NOT_SO ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            DONE
 # A text is written to the next volume.
-rv_shell ¦ shell-write-next-volume ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at); ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol + 1, sector, 1, at);
+rv_shell ¦ shell-write-next-volume ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0); ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol + 1, sector, 1, 0);
 # `clone` copies the volume after the one that the machine has.
 rv_shell ¦ shell-clone-next-volume ¦     let from = disks.of[number as usize] - 1; ¦     let from = disks.of[number as usize] - 0;
 # `clone` gives the new machine as many MiB as the other has processors, and the other way round.
 rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]); ¦     let new = add(hw, vms, vms.vcpus[number as usize], vms.size[number as usize]);
 # `clone` gives the clone to the machine that it copies, not to the new one.
-rv_shell ¦ shell-clone-to-source ¦     let outcome = give_volume(disks, hw, new as u64, to); ¦     let outcome = give_volume(disks, hw, number as u64, to);
+rv_shell ¦ shell-clone-to-source ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, number, to, sectors);
 # `clone` takes the memory of the machine that it copies.
-rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    let outcome = give_volume( ¦     vms.state[number as usize] = ABSENT;⏎    let outcome = give_volume(
+rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    give( ¦     vms.state[number as usize] = ABSENT;⏎    give(
+# `clone` makes a machine and a volume, and the machine does not get it.
+rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors);⏎ ¦
+# `clone` leaves the new machine there, without a disk, if the volume could not be cloned.
+rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎ ¦
+# `clone` says that it is done, and the volume could not be cloned.
+rv_shell ¦ shell-clone-failure-hidden ¦         return told;⏎    }⏎    forget(hw, new as u64); ¦         return DONE;⏎    }⏎    forget(hw, new as u64);
+# `clone` of a number that no machine has.
+rv_shell ¦ shell-clone-of-none ¦     if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[ ¦     if number >= 64 || disks.of[
+# The command `clone` does nothing and says that it is done.
+rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = DONE;
+# It clones the machine after the one that was named.
+rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first + 1);
+# `volume format` overwrites whatever is there without the word `anyway`.
+rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, one); ¦         let outcome = renew(disks, hw, true);
+# `volume format` does nothing and says that it is done.
+rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, one); ¦         let outcome = Outcome::Done;
+# It is done with any word after it.
+rv_shell ¦ shell-format-any-word ¦ one && is_word(bytes, start, end, b"format") && is_word(bytes, start1, end1, b"anyway") ¦ one && is_word(bytes, start, end, b"format")
+# `volume` does nothing and says that it is done.
+rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
+# `volume clone` takes the volume to copy for the new one.
+rv_shell ¦ shell-volume-clone-swapped ¦ copy_volume(&mut disks.volumes, hw, &mut disks.slots, first, second); ¦ copy_volume(&mut disks.volumes, hw, &mut disks.slots, second, first);
+# `volume create` makes one of as many sectors as MiB were asked for.
+rv_shell ¦ shell-volume-create-short ¦ first, second * 2048); ¦ first, second);
+# `volume delete` removes the volume after the one that was named.
+rv_shell ¦ shell-volume-delete-next ¦         let outcome = erase(disks, hw, first); ¦         let outcome = erase(disks, hw, first + 1);
 MUTANTS
 }
 
