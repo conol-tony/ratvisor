@@ -1,6 +1,10 @@
 -- From a request that failed, or a crash at any time, to the `load` that makes the volumes usable again:
 -- what the volumes are then. These take what the contracts of the functions say, clause by clause, and
 -- nothing else of the code.
+--
+-- For a crash that is `Cut`: any requests to the drive that keep `Store`'s contract, and then the crash. It
+-- is not asked that the call returns, or could. The functions are proved for every `Store`, and so for every
+-- promise; here it is just what the one request can leave, no less (its `requires`) and no more (`only`).
 
 from RattleGenerated.Prelude use ThisTarget
 mod Reload ⦃this_target : ThisTarget⦄ where
@@ -10,16 +14,16 @@ from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
 from Rattle.rv_volumes.contracts use
     Outcome-make-Done, Outcome-make-Failed, Outcome-make-Refused, Outcome-Value, Store-Members, clone-ensures-crash,
-    clone-ensures-failed, create-ensures-crash, create-ensures-failed, delete-ensures-crash,
-    delete-ensures-failed, load-ensures-crash, load-ensures-done, load-ensures-failed, load-ensures-refused,
-    write-ensures-crash, write-ensures-failed
+    clone-ensures-failed, clone-requires-as-written, create-ensures-crash, create-ensures-failed,
+    create-requires-as-written, delete-ensures-crash, delete-ensures-failed, delete-requires-as-written,
+    load-ensures-crash, load-ensures-done, load-ensures-failed, load-ensures-refused,
+    write-ensures-crash, write-ensures-failed, write-requires-as-written
 from Rattle.rv_volumes.crate.proofs.Crashes use is_all
-from Rattle.rv_volumes.crate.proofs.Histories use every_moment, left_only
+from Rattle.rv_volumes.crate.proofs.Requests use Cut, cut_found, found_cut, found_map, found_reread_start
 from Rattle.rv_volumes.specs use
-    Among, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Found, Image, Kept, Left, Loaded, Lost,
-    Putting, Recovers, Reloaded, Reread, Restarted, Same, Step, Survives, Wrote,
-    content
-from Rattle.rv_volumes.specs use Steps, Tries, through
+    Among, Cloning, Counted, Covers, Creating, Deleting, Disk, Found, Image, Kept, Left, Loaded, Lost, Putting,
+    Recovers, Reloaded, Reread, Same, Survives, content, there
+from Rattle.rv_volumes.specs use Tries, through
 from RattleDescriptions.Calls use ThisCall
 from RattleGenerated.Logic.Types.Values use ListOf
 from RattleOwnership.Formula.Forms use Trivial
@@ -31,17 +35,9 @@ from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- After a request that failed.
-pub found_failed : (G : Image → Type 0) (fails : Bool) (old new : Disk) → Covers G old new → Lost fails new
+pub found_failed : (G : Image → Type 0) (old new : Disk) → Covers G old new → Lost old new
     → Found G old new
-found_failed G fails old new c lost = (c.0, c.2, c.2 new.now lost.1)
-
--- After a crash that left `s`.
-pub found_restarted : (G : Image → Type 0) (old x y : Disk) (s : Image) → x.size ≡ old.size → G s
-    → Restarted x s y → Found G old y
-found_restarted G old x y s size has again =
-    ( again.0 ∙ size,
-      (λ r left. subst G (sym (left_only r s (subst (λ l. Left l r) again.2 left))) has),
-      subst G (sym again.1) has )
+found_failed G old new c lost = (c.0, c.2, c.2 new.now lost.1)
 
 -- What `load` can find in turn of what it was given, had `G` already.
 pub reread_has : (G : Image → Type 0) (old x : Disk) (s : Image) → Found G old x → Reread x s → G s
@@ -117,17 +113,6 @@ others_again G old new refs v others again =
     let all = (others new.now again.2).2 in
     (all, λ flushed u lu ne. survives_same old new.now u u flushed (all u lu ne))
 
--- A crash that cut off a call anywhere: between two requests to the drive, or in the middle of the one
--- from `a` to `b`. `s` is what it left, and `x` the drive when the machine has started again.
-abbrev pub Cut : Disk → Disk → Disk → Type 0
-Cut old new x = (before : List Disk) × (a : Disk) × (b : Disk) × (after : List Disk) × (s : Image)
-  × Steps old before a × Step a b × Steps b after new × (Left a.since s ⊎ Left b.since s) × Restarted old s x
-
-pub found_cut : (G : Image → Type 0) (old new x : Disk) → Covers G old new → Cut old new x → Found G old x
-found_cut G old new x c cut =
-    found_restarted G old old x cut.4 refl
-      (every_moment G old cut.1 cut.2 new cut.0 cut.3 cut.5 cut.6 cut.7 c cut.4 cut.8) cut.9
-
 -- `load`, by its contract: one that failed, or that a crash cut off, is one of the `Tries`; and one with
 -- as many counts as the area has chunks is not `Refused`, whatever happened before it.
 pub load_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
@@ -137,15 +122,19 @@ pub load_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts :
     → Found (Reread (store.disk disk.old)) (store.disk disk.old) (store.disk disk.new)
 load_failed S store ghosts this disk refs buffer crash failed =
     let old = store.disk disk.old in
-    found_failed (Reread old) store.fails old (store.disk disk.new) crash (failed refl).0
+    found_failed (Reread old) old (store.disk disk.new) crash (failed refl).0
 
-pub load_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (buffer : MutValue (ListOf ℕ)) (result : Outcome-Value)
-    (x : Disk) → load-ensures-crash S store ghosts this disk refs buffer result
-    → Cut (store.disk disk.old) (store.disk disk.new) x → Found (Reread (store.disk disk.old)) (store.disk disk.old) x
-load_cut S store ghosts this disk refs buffer result x crash cut =
+-- `load` asks for no promise, so this one is as good as any other. (It also makes no `write`: it is proved
+-- where the promise is one that nothing has.)
+pub load_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (disk : MutValue S) (x : Disk)
+    → ((s : Image) → Reread (store.disk disk.old) s → store.promise s)
+    → ((s : Image) → store.promise s → Reread (store.disk disk.old) s)
+    → Cut S store ghosts disk.old x → Found (Reread (store.disk disk.old)) (store.disk disk.old) x
+load_cut S store ghosts disk x may only cut =
     let old = store.disk disk.old in
-    found_cut (Reread old) old (store.disk disk.new) x crash cut
+    found_map store.promise (Reread old) old x only
+      (found_cut S store ghosts disk.old x
+        (found_map (Reread old) store.promise old old may (found_reread_start old)) cut)
 
 pub load_not_refused {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁})
     (this : ThisCall) (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (buffer : MutValue (ListOf ℕ))
@@ -179,16 +168,17 @@ pub create_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts
     → create-ensures-failed S store ghosts this disk vol sectors buffer (Outcome-make-Failed {𝓁})
     → Found (Creating (store.disk disk.old) vol sectors) (store.disk disk.old) (store.disk disk.new)
 create_failed S store ghosts this disk vol sectors buffer crash failed =
-    found_failed (Creating (store.disk disk.old) vol sectors) store.fails (store.disk disk.old)
+    found_failed (Creating (store.disk disk.old) vol sectors) (store.disk disk.old)
       (store.disk disk.new) crash (failed refl).0
 
 pub create_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (vol sectors : ℕ) (buffer : MutValue (ListOf ℕ))
-    (result : Outcome-Value) (x : Disk) → create-ensures-crash S store ghosts this disk vol sectors buffer result
-    → Cut (store.disk disk.old) (store.disk disk.new) x
+    (disk : MutValue S) (vol sectors : ℕ) (buffer : MutValue (ListOf ℕ)) (x : Disk)
+    → create-requires-as-written S store ghosts this disk vol sectors buffer
+    → ((s : Image) → store.promise s → Creating (store.disk disk.old) vol sectors s) → Cut S store ghosts disk.old x
     → Found (Creating (store.disk disk.old) vol sectors) (store.disk disk.old) x
-create_cut S store ghosts this disk vol sectors buffer result x crash cut =
-    found_cut (Creating (store.disk disk.old) vol sectors) (store.disk disk.old) (store.disk disk.new) x crash cut
+create_cut S store ghosts this disk vol sectors buffer x requires_ only cut =
+    cut_found S store ghosts disk.old x (Creating (store.disk disk.old) vol sectors) requires_.0 (λ s. inl)
+      requires_.1 only cut
 
 pub clone_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
     (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to : ℕ) (buffer : MutValue (ListOf ℕ))
@@ -196,16 +186,17 @@ pub clone_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts 
     → clone-ensures-failed S store ghosts this disk refs from_ to buffer (Outcome-make-Failed {𝓁})
     → Found (Cloning (store.disk disk.old) from_ to) (store.disk disk.old) (store.disk disk.new)
 clone_failed S store ghosts this disk refs from_ to buffer crash failed =
-    found_failed (Cloning (store.disk disk.old) from_ to) store.fails (store.disk disk.old)
+    found_failed (Cloning (store.disk disk.old) from_ to) (store.disk disk.old)
       (store.disk disk.new) crash (failed refl).0
 
 pub clone_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to : ℕ) (buffer : MutValue (ListOf ℕ))
-    (result : Outcome-Value) (x : Disk) → clone-ensures-crash S store ghosts this disk refs from_ to buffer result
-    → Cut (store.disk disk.old) (store.disk disk.new) x
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to : ℕ) (buffer : MutValue (ListOf ℕ)) (x : Disk)
+    → clone-requires-as-written S store ghosts this disk refs from_ to buffer
+    → ((s : Image) → store.promise s → Cloning (store.disk disk.old) from_ to s) → Cut S store ghosts disk.old x
     → Found (Cloning (store.disk disk.old) from_ to) (store.disk disk.old) x
-clone_cut S store ghosts this disk refs from_ to buffer result x crash cut =
-    found_cut (Cloning (store.disk disk.old) from_ to) (store.disk disk.old) (store.disk disk.new) x crash cut
+clone_cut S store ghosts this disk refs from_ to buffer x requires_ only cut =
+    cut_found S store ghosts disk.old x (Cloning (store.disk disk.old) from_ to) requires_.0 (λ s. inl)
+      requires_.2 only cut
 
 pub delete_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
     (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol : ℕ) (buffer : MutValue (ListOf ℕ))
@@ -213,16 +204,17 @@ pub delete_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts
     → delete-ensures-failed S store ghosts this disk refs vol buffer (Outcome-make-Failed {𝓁})
     → Found (Deleting (store.disk disk.old) vol) (store.disk disk.old) (store.disk disk.new)
 delete_failed S store ghosts this disk refs vol buffer crash failed =
-    found_failed (Deleting (store.disk disk.old) vol) store.fails (store.disk disk.old)
+    found_failed (Deleting (store.disk disk.old) vol) (store.disk disk.old)
       (store.disk disk.new) crash (failed refl).0
 
 pub delete_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol : ℕ) (buffer : MutValue (ListOf ℕ))
-    (result : Outcome-Value) (x : Disk) → delete-ensures-crash S store ghosts this disk refs vol buffer result
-    → Cut (store.disk disk.old) (store.disk disk.new) x
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol : ℕ) (buffer : MutValue (ListOf ℕ)) (x : Disk)
+    → delete-requires-as-written S store ghosts this disk refs vol buffer
+    → ((s : Image) → store.promise s → Deleting (store.disk disk.old) vol s) → Cut S store ghosts disk.old x
     → Found (Deleting (store.disk disk.old) vol) (store.disk disk.old) x
-delete_cut S store ghosts this disk refs vol buffer result x crash cut =
-    found_cut (Deleting (store.disk disk.old) vol) (store.disk disk.old) (store.disk disk.new) x crash cut
+delete_cut S store ghosts this disk refs vol buffer x requires_ only cut =
+    cut_found S store ghosts disk.old x (Deleting (store.disk disk.old) vol) requires_.0 (λ s. inl)
+      requires_.2 only cut
 
 pub write_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
     (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol sector : ℕ) (from_ : slice-RefSlice-Value ℕ)
@@ -231,62 +223,87 @@ pub write_failed {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts 
     → write-ensures-failed S store ghosts this disk refs vol sector from_ buffer (Outcome-make-Failed {𝓁})
     → Found (Putting (store.disk disk.old) vol sector from_.now) (store.disk disk.old) (store.disk disk.new)
 write_failed S store ghosts this disk refs vol sector from_ buffer crash failed =
-    found_failed (Putting (store.disk disk.old) vol sector from_.now) store.fails (store.disk disk.old)
+    found_failed (Putting (store.disk disk.old) vol sector from_.now) (store.disk disk.old)
       (store.disk disk.new) crash (failed refl).0
 
 pub write_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol sector : ℕ) (from_ : slice-RefSlice-Value ℕ)
-    (buffer : MutValue (ListOf ℕ))
-    (result : Outcome-Value) (x : Disk) → write-ensures-crash S store ghosts this disk refs vol sector from_ buffer result
-    → Cut (store.disk disk.old) (store.disk disk.new) x
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol sector : ℕ)
+    (from_ : slice-RefSlice-Value ℕ) (buffer : MutValue (ListOf ℕ)) (x : Disk)
+    → write-requires-as-written S store ghosts this disk refs vol sector from_ buffer
+    → ((s : Image) → store.promise s → Putting (store.disk disk.old) vol sector from_.now s)
+    → Cut S store ghosts disk.old x
     → Found (Putting (store.disk disk.old) vol sector from_.now) (store.disk disk.old) x
-write_cut S store ghosts this disk refs vol sector from_ buffer result x crash cut =
-    found_cut (Putting (store.disk disk.old) vol sector from_.now) (store.disk disk.old) (store.disk disk.new) x crash cut
+write_cut S store ghosts this disk refs vol sector from_ buffer x requires_ only cut =
+    cut_found S store ghosts disk.old x (Putting (store.disk disk.old) vol sector from_.now) requires_.0 (λ s. inl)
+      requires_.2 only cut
 
 -- All of it for `write`: it failed, or a crash cut it off; `load` failed or was cut off any number of
 -- times, and then was `Done`. No volume but the one written to has changed.
 pub write_settled {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (one two : ThisCall)
     (disk after : MutValue S) (refs counts : slice-MutSlice-Value ℕ) (vol sector : ℕ)
-    (from_ : slice-RefSlice-Value ℕ) (buffer room : MutValue (ListOf ℕ)) (result : Outcome-Value) (x : Disk)
-    (tries : List Disk) → write-ensures-crash S store ghosts one disk refs vol sector from_ buffer result
-    → ( ( (result ≡ (Outcome-make-Failed {𝓁})) × (x ≡ store.disk disk.new)
-          × write-ensures-failed S store ghosts one disk refs vol sector from_ buffer result )
-      ⊎ Cut (store.disk disk.old) (store.disk disk.new) x )
+    (from_ : slice-RefSlice-Value ℕ) (buffer room : MutValue (ListOf ℕ)) (x : Disk) (tries : List Disk)
+    → write-requires-as-written S store ghosts one disk refs vol sector from_ buffer
+    → ( ( (x ≡ store.disk disk.new)
+          × write-ensures-crash S store ghosts one disk refs vol sector from_ buffer (Outcome-make-Failed {𝓁})
+          × write-ensures-failed S store ghosts one disk refs vol sector from_ buffer (Outcome-make-Failed {𝓁}) )
+      ⊎ ( ((s : Image) → store.promise s → Putting (store.disk disk.old) vol sector from_.now s)
+          × Cut S store ghosts disk.old x ) )
     → Tries x tries (store.disk after.old)
     → load-ensures-done S store ghosts two after counts room (Outcome-make-Done {𝓁})
     → ((u : ℕ) → u < 128 → u ≢ vol → Survives (store.disk disk.old) (store.disk after.new).now u u)
       × ((store.disk disk.old).since ≡ (store.disk disk.old).now ∷ [] → (u : ℕ) → u < 128 → u ≢ vol
           → Same (store.disk disk.old).now (store.disk after.new).now u u)
-write_settled S store ghosts one two disk after refs counts vol sector from_ buffer room result x tries crash how
+write_settled S store ghosts one two disk after refs counts vol sector from_ buffer room x tries asked how
     again done =
     let old = store.disk disk.old in
     let G = Putting old vol sector from_.now in
     let found : Found G old x = elim how [
-          | inl failed ↦ subst (Found G old) (sym failed.1)
-              (found_failed G store.fails old (store.disk disk.new) crash (failed.2 failed.0).0)
-          | inr cut ↦ found_cut G old (store.disk disk.new) x crash cut ] in
+          | inl failed ↦ subst (Found G old) (sym failed.0)
+              (write_failed S store ghosts one disk refs vol sector from_ buffer failed.1 failed.2)
+          | inr cut ↦ write_cut S store ghosts one disk refs vol sector from_ buffer x asked cut.0 cut.1 ] in
     let all = settled S store ghosts two after counts room G old x tries vol
                 (putting_others old vol sector from_.now) found again done in
     (all.1, all.2)
 
--- `Store`'s contract asks for nothing that cannot be. Whatever the area is, as long as it holds what a
--- crash could leave, there is a state after each request, both when it succeeds and when it fails, for
--- which that is so again.
-abbrev Sound : Disk → Type 0
-Sound d = Left d.since d.now
+-- A clone that is there is all that the volume was, and that volume is unchanged: so they are the same,
+-- sector by sector, also where the volume had words that were not flushed before.
+pub cloned_alike : (d : Disk) (u v : ℕ) (s : Image) → Cloning d u v s → v < 128 → there d.now v ≡ false
+    → there s v ≡ true → Same s s u v × Same d.now s u v × Same d.now s u u
+cloned_alike d u v s cloning lv gone is = elim cloning [
+  | inl kept ↦ absurd (grind only ((kept.2 v lv).0, gone, is))
+  | inr made ↦
+      let b = made.5 in
+      let a = made.6 in
+      ( (b.0 ∙ sym a.0, b.1 ∙ sym a.1, λ w small. b.2 w small ∙ sym (a.2 w small)), b, a ) ]
 
-pub write_allowed : (old : Disk) (m : Image) → Sound old
-    → ((new : Disk) × Wrote old new m × (new.now ≡ m) × Sound new)
-      × ((new : Disk) × Wrote old new m × (new.now ≡ old.now) × Sound new)
-write_allowed old m sound =
-    ( ( record { size = old.size; now = m; since = m ∷ old.since; past = old.past },
-        (refl, refl, refl), refl, λ a. (m, inl refl, λ i li. refl) ),
-      ( record { size = old.size; now = old.now; since = m ∷ old.since; past = old.past },
-        (refl, refl, refl), refl, λ a. let I = sound a in (I.0, inr I.1, I.2) ) )
-
-pub flush_allowed : (old : Disk) → Sound old
-    → ((new : Disk) × Flushed old new × Sound new) × ((new : Disk) × Broke old new × Sound new)
-flush_allowed old sound =
-    ( ( record { size = old.size; now = old.now; since = old.now ∷ []; past = old.since ∷ old.past },
-        (refl, refl, refl, refl), λ a. (old.now, inl refl, λ i li. refl) ),
-      (old, (refl, refl, refl, sound), sound) )
+-- All of it for `clone`: it failed, or a crash cut it off; `load` failed or was cut off any number of
+-- times, and then was `Done`. If the clone is there, it and the volume it was made of are the same, and what
+-- that was when the clone was asked for. If not, there is no volume `to`. No other volume has changed.
+pub clone_settled {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (one two : ThisCall)
+    (disk after : MutValue S) (refs counts : slice-MutSlice-Value ℕ) (from_ to : ℕ)
+    (buffer room : MutValue (ListOf ℕ)) (x : Disk) (tries : List Disk)
+    → clone-requires-as-written S store ghosts one disk refs from_ to buffer
+    → to < 128 → there (store.disk disk.old).now to ≡ false
+    → ( ( (x ≡ store.disk disk.new)
+          × clone-ensures-crash S store ghosts one disk refs from_ to buffer (Outcome-make-Failed {𝓁})
+          × clone-ensures-failed S store ghosts one disk refs from_ to buffer (Outcome-make-Failed {𝓁}) )
+      ⊎ ( ((s : Image) → store.promise s → Cloning (store.disk disk.old) from_ to s)
+          × Cut S store ghosts disk.old x ) )
+    → Tries x tries (store.disk after.old)
+    → load-ensures-done S store ghosts two after counts room (Outcome-make-Done {𝓁})
+    → ( there (store.disk after.new).now to ≡ true
+        → Same (store.disk after.new).now (store.disk after.new).now from_ to
+          × Same (store.disk disk.old).now (store.disk after.new).now from_ to
+          × Same (store.disk disk.old).now (store.disk after.new).now from_ from_ )
+      × ((u : ℕ) → u < 128 → u ≢ to → Survives (store.disk disk.old) (store.disk after.new).now u u)
+clone_settled S store ghosts one two disk after refs counts from_ to buffer room x tries asked lt gone how
+    again done =
+    let old = store.disk disk.old in
+    let G = Cloning old from_ to in
+    let found : Found G old x = elim how [
+          | inl failed ↦ subst (Found G old) (sym failed.0)
+              (clone_failed S store ghosts one disk refs from_ to buffer failed.1 failed.2)
+          | inr cut ↦ clone_cut S store ghosts one disk refs from_ to buffer x asked cut.0 cut.1 ] in
+    let all = settled S store ghosts two after counts room G old x tries to
+                (cloning_others old from_ to) found again done in
+    (cloned_alike old from_ to (store.disk after.new).now all.0.2 lt gone, all.1)

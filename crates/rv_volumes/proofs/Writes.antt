@@ -6,14 +6,15 @@ mod Writes ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.needs use
-    overwrite-returns-clause-crash-goal, overwrite-returns-clause-done-goal, write-overwrite-requires-goal,
+    overwrite-returns-clause-crash-goal, overwrite-returns-clause-done-goal, overwrite-write-requires-goal,
+    write-overwrite-in-At-requires-goal, write-overwrite-requires-goal,
     write-own-requires-goal, write-returns-clause-crash-goal, write-returns-clause-done-goal,
     write-returns-clause-failed-goal, write-returns-in-Unread-clause-crash-goal,
     write-returns-in-Unread-clause-failed-goal, write-returns-in-Wrong-clause-crash-goal
 from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
 from Rattle.rv_volumes.crate.proofs.Counting use at_index
 from Rattle.rv_volumes.crate.proofs.Crashes use same_trans
-from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_trans, failed_from
+from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_trans, failed_from, lost_from
 from Rattle.rv_volumes.crate.proofs.Images use
     Agree, agree_counted, agree_entry, agree_size, agree_there, agree_well, entry_there, leads, one_place,
     one_volume, through_none, through_some
@@ -139,7 +140,7 @@ overwrite-returns-clause-done g known is =
              = (sym (q.1.1 p q.4) ∙ q.5, entry_there old.now v (sector / 512) valid.1 ∙ q.3) in
     let n = filled_in old.now p sector words in
     let a = in_agree old.now p sector words in
-    let done = known.write.ensures.there is in
+    let done = (known.write.ensures.there is).0 in
     let wrote = known.write.ensures.wrote in
     let well = agree_well old.now n a q.0.0 in
     let one = ap (λ J. J 1) done ∙ a.0 1 omega in
@@ -152,7 +153,8 @@ overwrite-returns-clause-done g known is =
             | inl e ↦ ap (λ J. J w) (e ∙ sym done)
             | inr was ↦ q.0.3 I was w lw ∙ sym kept ∙ sym (ap (λ J. J w) done) ] ),
       subst (λ J. Counted J known.args.refs.now) (sym done) (agree_counted old.now n known.args.refs.now a q.1),
-      subst (λ J. Written old.now J v sector words) (sym done) (in_written old.now v sector p words q.0.0 valid sole) )
+      subst (λ J. Written old.now J v sector words) (sym done) (in_written old.now v sector p words q.0.0 valid sole),
+      (known.write.ensures.there is).1 )
 
 -- Sector `x` of a volume, after a crash that left the maps as they were: what it was, unless `R` holds.
 left_held : (d : Disk) (s : Image) (u x : ℕ) (R : Type 0) → Loaded d → Agree d.now s → u < 128 → x < 33554432
@@ -186,14 +188,13 @@ left_held d s u x R loaded a lu small has =
                         ∙ sym (through_some d.now I u (x * 64 + i) q (ap (entry d.now u) (at i li) ∙ to.1)) ) ] ]
 
 -- What a crash leaves of a write in place.
-in_crash : (old new : Disk) (v sector p : ℕ) (words : List ℕ) → Loaded old
+in_left : (old : Disk) (v sector p : ℕ) (words : List ℕ) → Loaded old
     → Valid old.now v sector (length words) → Sole old.now v sector p
-    → Wrote old new (filled_in old.now p sector words) → Covers (Putting old v sector words) old new
-in_crash old new v sector p words loaded valid sole wrote =
-  ( wrote.0, ([], wrote.2, λ P none. absurd none),
-    λ s left.
-      let two : (I : Image) → Among I new.since → (I ≡ filled_in old.now p sector words) ⊎ Among I old.since
-              = λ I among. subst (λ l. Among I l) wrote.1 among in
+    → (s : Image) → Left (filled_in old.now p sector words ∷ old.since) s → Putting old v sector words s
+in_left old v sector p words loaded valid sole s left =
+      let two : (I : Image) → Among I (filled_in old.now p sector words ∷ old.since)
+                  → (I ≡ filled_in old.now p sector words) ⊎ Among I old.since
+              = λ I among. among in
       let m = old.now in
       let n = filled_in m p sector words in
       let at : ℕ = 132096 + p * 512 + sector % 512 in
@@ -274,7 +275,32 @@ in_crash old new v sector p words loaded valid sole wrote =
                                           (ap (entry s v) f ∙ agree_entry m s v (x / 512) a lv lk ∙ is)
                                         ∙ ap s place ∙ I.2 i li ∙ ap (λ J. J (y * 64 + i)) new_
                                         ∙ put_in m at words (y * 64 + i) from_ till
-                                        ∙ ap (λ k. get_or words k 0) j ) ] ] ]) ) ) )
+                                        ∙ ap (λ k. get_or words k 0) j ) ] ] ]) ) )
+
+in_crash : (old new : Disk) (v sector p : ℕ) (words : List ℕ) → Loaded old
+    → Valid old.now v sector (length words) → Sole old.now v sector p
+    → Wrote old new (filled_in old.now p sector words) → Covers (Putting old v sector words) old new
+in_crash old new v sector p words loaded valid sole wrote =
+    ( wrote.0, ([], wrote.2, λ P none. absurd none),
+      λ s left. in_left old v sector p words loaded valid sole s (subst (λ l. Left l s) wrote.1 left) )
+
+pub overwrite-write-requires {𝓁} : overwrite-write-requires-goal {𝓁}
+overwrite-write-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let q = known.requires in
+    let v = known.args.vol in
+    let sector = known.args.sector in
+    let p = known.args.chunk in
+    let words = known.args.from.now in
+    let sole : Sole old.now v sector p
+             = (sym (q.1.1 p q.4) ∙ q.5, entry_there old.now v (sector / 512) q.2.1 ∙ q.3) in
+    let room = q.0.1 in
+    let long = q.1.0 in
+    let lp = q.4 in
+    let fits = q.2.5 in
+    ( (q.2.2, grind only (room, long, lp, fits)),
+      λ s left. q.6 s (in_left old v sector p words q.0 q.2 sole s left) )
 
 pub overwrite-returns-clause-crash {𝓁} : overwrite-returns-clause-crash-goal {𝓁}
 overwrite-returns-clause-crash g known =
@@ -348,15 +374,17 @@ putting_through old mid s v sector words loaded since one same valid = elim [
       inr (valid, both.0, both.1) ]
 
 -- What `write` knows of the area and the request once it goes on to `own`.
-asked : (old one : Disk) (refs : List ℕ) (v sector p : ℕ) (words : List ℕ) → Loaded old → Counted old.now refs
+asked : (P : Image → Type 0) (old one : Disk) (refs : List ℕ) (v sector p : ℕ) (words : List ℕ) → Loaded old → Counted old.now refs
     → one ≡ old → Valid old.now v sector (length words) → raw old.now v (sector / 512) ≡ p + 1 → p < old.now 1
-    → get_or refs p 0 ≡ 1
+    → get_or refs p 0 ≡ 1 → ((s : Image) → Putting old v sector words s → P s)
     → Loaded one × Counted one.now refs × Valid one.now v sector (length words)
         × (raw one.now v (sector / 512) ≡ p + 1) × (p < length refs) × (get_or refs p 0 ≡ 1)
-asked old one refs v sector p words loaded counted same valid leads_ small only =
+        × ((s : Image) → Putting one v sector words s → P s)
+asked P old one refs v sector p words loaded counted same valid leads_ small only may =
     subst (λ x. Loaded x × Counted x.now refs × Valid x.now v sector (length words)
-        × (raw x.now v (sector / 512) ≡ p + 1) × (p < length refs) × (get_or refs p 0 ≡ 1)) (sym same)
-      (loaded, counted, valid, leads_, grind only (small, counted.0), only)
+        × (raw x.now v (sector / 512) ≡ p + 1) × (p < length refs) × (get_or refs p 0 ≡ 1)
+        × ((s : Image) → Putting x v sector words s → P s)) (sym same)
+      (loaded, counted, valid, leads_, grind only (small, counted.0), only, may)
 
 pub write-overwrite-requires {𝓁} : write-overwrite-requires-goal {𝓁}
 write-overwrite-requires g known =
@@ -368,10 +396,10 @@ write-overwrite-requires g known =
     let got = place.chunk p known.in-Chunk.is in
     let lt : p < length refs = grind only (got.2, known.requires.1.0) in
     let sole : known.element-refs.value ≡ 1 = omega in
-    asked old (d known.borrow-place.new) refs known.args.vol known.args.sector p known.args.from.now
+    asked g.S-Store.promise old (d known.borrow-place.new) refs known.args.vol known.args.sector p known.args.from.now
       known.requires.0 known.requires.1 (place.same (grind only (known.in-Chunk.is)))
       (subst (Valid old.now known.args.vol known.args.sector) known.len.ensures.value got.0) got.1 got.2
-      (at_index refs p known.element-refs.value lt known.element-refs.is ∙ sole)
+      (at_index refs p known.element-refs.value lt known.element-refs.is ∙ sole) known.requires.2
 
 pub write-returns-in-Wrong-clause-crash {𝓁} : write-returns-in-Wrong-clause-crash-goal {𝓁}
 write-returns-in-Wrong-clause-crash g known =
@@ -384,15 +412,15 @@ write-returns-in-Unread-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     broke_covers _ old (d known.args.disk.new) known.requires.0 (λ s. inl)
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.place-at.ensures.lost known.in-Unread.is).1)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.place-at.ensures.lost known.in-Unread.is))
 
 pub write-returns-in-Unread-clause-failed {𝓁} : write-returns-in-Unread-clause-failed-goal {𝓁}
 write-returns-in-Unread-clause-failed g known _ =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
-    broke_failed (Putting old known.args.vol known.args.sector known.args.from.now) g.S-Store.fails old old
+    broke_failed (Putting old known.args.vol known.args.sector known.args.from.now) old old
       (d known.args.disk.new) known.requires.0 (λ s. inl) refl
-      (subst (λ x. (g.S-Store.fails ≡ true) × Broke old (d x)) (sym known.end-disk)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk)
         (known.place-at.ensures.lost known.in-Unread.is))
 
 pub write-own-requires {𝓁} : write-own-requires-goal {𝓁}
@@ -410,9 +438,37 @@ write-own-requires g known =
                   | inl way ↦ (place.nothing way.in-Nothing.is).0
                   | inr way ↦ (place.chunk way.in-Chunk-at.field-0 way.in-Chunk-at.is).0 ]) in
     subst (λ x. Loaded x × Counted x.now known.args.refs.old × (v < 128) × (sector / 512 < 65536)
-        × (there x.now v ≡ true)) (sym same)
+        × (there x.now v ≡ true) × ((s : Image) → Kept x s → g.S-Store.promise s)) (sym same)
       ( known.requires.0, known.requires.1, valid.0,
-        valid_chunk old.now v sector (length known.args.from.now) known.requires.0.0 valid, valid.1 )
+        valid_chunk old.now v sector (length known.args.from.now) known.requires.0.0 valid, valid.1,
+        λ s kept. known.requires.2 s (inl kept) )
+
+pub write-overwrite-in-At-requires {𝓁} : write-overwrite-in-At-requires-goal {𝓁}
+write-overwrite-in-At-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let mid = d known.borrow-own-2.new in
+    let v = known.args.vol in
+    let sector = known.args.sector in
+    let words = known.args.from.now in
+    let place = known.place-at.ensures in
+    let at_place : d known.borrow-place.new ≡ old = place.same (elim known.match-at-2.branch [
+          | inl way ↦ grind only (way.in-Nothing.is)
+          | inr way ↦ grind only (way.in-Chunk-at.is) ]) in
+    let q = known.requires in
+    let valid : Valid old.now v sector (length words)
+              = subst (Valid old.now v sector) known.len.ensures.value (elim known.match-at-2.branch [
+                  | inl way ↦ (place.nothing way.in-Nothing.is).0
+                  | inr way ↦ (place.chunk way.in-Chunk-at.field-0 way.in-Chunk-at.is).0 ]) in
+    let got = known.own.ensures.at known.in-At.field-0 known.in-At.is in
+    let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
+             = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
+    let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
+    let long = known.borrow-own-3.length in
+    let lp = got.2 in
+    ( got.0, got.1, valid_same old.now mid.now v sector (length words) (same v valid.0) valid, got.3,
+      grind only (long, lp), got.4,
+      λ s left. q.2 s (putting_through old mid s v sector words q.0 got.6 one same valid left) )
 
 pub write-returns-clause-crash {𝓁} : write-returns-clause-crash-goal {𝓁}
 write-returns-clause-crash g known =
@@ -449,20 +505,29 @@ write-returns-clause-crash g known =
               (λ s. putting_through old mid s v sector words q.0 got.6 one same valid)
               way.overwrite-in-At.ensures.crash) ]
 
+-- Nothing had failed up to the call of `own`, nor in it if it is `At`.
 pub write-returns-clause-failed {𝓁} : write-returns-clause-failed-goal {𝓁}
 write-returns-clause-failed g known is =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
+    let one = d known.borrow-place.new in
+    let mid = d known.borrow-own-2.new in
     let new = d known.args.disk.new in
-    failed_from (Putting old known.args.vol known.args.sector known.args.from.now) g.S-Store.fails old new
+    let place = known.place-at.ensures in
+    let same : one.failed ≡ old.failed = ap (λ x. x.failed) (place.same (elim known.match-at-2.branch [
+          | inl way ↦ grind only (way.in-Nothing.is)
+          | inr way ↦ grind only (way.in-Chunk-at.is) ])) in
+    failed_from (Putting old known.args.vol known.args.sector known.args.from.now) old new
       (write-returns-clause-crash g known)
       (elim known.match-own.branch [
         | inl way ↦ absurd (grind only (way.value-is, is))
-        | inr (inl way) ↦ subst (λ x. Lost g.S-Store.fails (d x)) (sym way.end-disk)
-            (known.own.ensures.broken way.in-Broken.is)
+        | inr (inl way) ↦ subst (λ x. Lost old (d x)) (sym way.end-disk)
+            (lost_from old one mid same (known.own.ensures.broken way.in-Broken.is))
         | inr (inr way) ↦ elim way.if-overwrite-in-At.branch [
             | inl went ↦ absurd (grind only (way.value-is, went.value-is, is))
-            | inr failed ↦ way.overwrite-in-At.ensures.lost failed.if-overwrite-in-At.is ] ])
+            | inr failed ↦ lost_from old mid new
+                ((known.own.ensures.at way.in-At.field-0 way.in-At.is).7 ∙ same)
+                (way.overwrite-in-At.ensures.lost failed.if-overwrite-in-At.is) ] ])
 
 pub write-returns-clause-done {𝓁} : write-returns-clause-done-goal {𝓁}
 write-returns-clause-done g known is = elim known.match-own.branch [

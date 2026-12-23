@@ -1342,8 +1342,8 @@ rv_volumes ¦ vol-create-old-map ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, MA
 rv_volumes ¦ vol-create-too-large ¦     if vol >= VOLUMES || sectors > VOLUME_SECTORS { ¦     if vol >= VOLUMES {
 # A clone takes the place of a volume that is there.
 rv_volumes ¦ vol-clone-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !disk.read(TABLE + from, ¦     if !disk.read(TABLE + from,
-# A clone of a volume that is not there.
-rv_volumes ¦ vol-clone-nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy( ¦     if !copy(
+# A clone of volume 0 is made also where there is no such volume.
+rv_volumes ¦ vol-clone-nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy( ¦     if from == 0 {⏎        words[0] = VOLUME;⏎    }⏎    if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy(
 # Every clone has the first volume's map.
 rv_volumes ¦ vol-clone-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, ¦     if !copy(disk, MAPS,
 # A clone has the first half of the map only.
@@ -1406,6 +1406,21 @@ rv_volumes ¦ vol-read-hole-fails ¦         Place::Unread => Outcome::Failed,�
 rv_volumes ¦ vol-delete-nothing-done ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    let nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Done;⏎    }⏎    let nothing
 # What was written is said to be kept though the drive did not keep it.
 rv_volumes ¦ vol-keep-failed-done ¦     if disk.flush() { Outcome::Done } else { Outcome::Failed } ¦     if disk.flush() { Outcome::Done } else { Outcome::Done }
+# `create` writes the record of a one-sector volume before its map is cleared, and then never returns: no
+# answer is wrong, as there is none, but a crash finds a volume with an old map.
+rv_volumes ¦ vol-create-record-stuck ¦     let record = volume_words(sectors);⏎ ¦     let record = volume_words(sectors);⏎    if sectors == 1 {⏎        let _written = disk.write(TABLE + vol, &record);⏎        loop {}⏎    }⏎
+# `delete` of the last volume wipes the first sector of the area, and then never returns.
+rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎ ¦     let nothing = [0u64; 64];⏎    if vol == VOLUMES - 1 {⏎        let _written = disk.write(0, &nothing);⏎        loop {}⏎    }⏎
+# A write to a chunk that two maps lead to goes there in place, and then never returns: a crash finds the
+# other volume changed.
+rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {⏎ ¦         if refs[chunk as usize] == 2 {⏎            let _written = disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from);⏎            loop {}⏎        }⏎        if refs[chunk as usize] == 1 {⏎
+# `load` writes to an area whose first sector is not one of volumes, and then never returns.
+rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        let _written = disk.write(0, &words);⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
+# `clone` writes the clone's record before its map: a crash between the two finds a clone that is not
+# what the volume is.
+rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, TABLE + to, &words) {⏎ ¦     if !commit(disk, TABLE + to, &words) {⏎        return Outcome::Failed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎
+# `format` clears twice as many sectors as there are records, so a crash finds more changed than it says.
+rv_volumes ¦ vol-format-clears-more ¦ if !clear(disk, TABLE, VOLUMES, buffer) || ¦ if !clear(disk, TABLE, VOLUMES * 2, buffer) ||
 
 # ---- rv_nvme
 

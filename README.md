@@ -586,8 +586,15 @@ where a volume's data is has nothing to do with where it is in the volume. In se
 The crate knows the drive only by a trait, `Store`: read, write and flush sectors. Its contract says
 what a crash may leave: each sector as it was at any time since the last flush, each on its own. After a
 request that failed, the area holds something that a crash could have left, and no more is known of it.
-The contract keeps the whole history of what could be found, before each flush too, and each request adds
-exactly its own part (`Wrote`, `Flushed`, `Broke`), so no point of the way is left out.
+The contract keeps the whole history of what could be found, before each flush too, and how many requests
+have failed; each request adds exactly its own part (`Wrote`, `Flushed`, `Broke`).
+
+What a function's `ensures` says, it says of a call that returns. For a crash that is not enough: a call that
+damages the area and then never returns keeps any such contract. So `Store` has a `promise`, any property of
+what a crash may leave, and each `write` *requires*, before it starts, that all that a crash can leave from
+then on has it (`MayWrite`). Each function requires of the promise only that it allows what its own request
+may leave, and is proved for every promise. So the promise can be taken to be just that, and then no write
+that the code ever makes, in a call that returns or not, can leave anything else.
 
 Proved, for every drive that keeps that contract:
 - what `read` gives is what the volume holds: zeros after `create`, what the original holds after `clone`,
@@ -596,7 +603,8 @@ Proved, for every drive that keeps that contract:
   after a clone, no write to either volume is seen in the other;
 - a chunk is only written in place if exactly one place in all maps leads to it (`overwrite`'s `requires`);
 - every sector read or written is in the area, and a request that goes past the volume's end, or on into
-  another chunk, is refused with nothing changed. Nothing panics;
+  another chunk, changes nothing: it is `Refused`, or `Failed` if the drive fails a request before that is
+  found out. Nothing panics;
 - `load` accepts an area only if its records and maps are such as the code writes: no size over the most,
   and no map that leads out of the area;
 - `Done` means that the request was valid: a `clone` that is `Done` had two different volumes in range,
@@ -604,26 +612,41 @@ Proved, for every drive that keeps that contract:
 - each other answer has its reason. `Refused`: the request is not valid, or the area is not one that the
   code wrote, or `refs` does not fit it. `Full`: a valid `write` needs a chunk and none is free; no other
   request answers it. `Failed`: the drive failed a request. After the first two the area holds what it did;
+- `Failed` is the answer if and only if the drive failed a request in that very call, and then it failed
+  exactly one (`failed` in `specs.Disk` counts them). In a call where it failed none, the answer is `Refused`
+  if and only if the request is not valid. In one where it did, a request that is not valid can be `Failed`
+  too (`proofs/Outcomes.antt`, for each function but `keep`, which refuses nothing);
 - whether the power fails at any point of a request, in the middle of a write to the drive too, or the
   drive fails one: what is then on the drive can be loaded and has every volume but the one at hand, as it
-  was up to what was not flushed (`Covers`, with `every_point` and `every_moment` in `proofs/Histories.antt`);
+  was up to what was not flushed. For a crash this holds after any number of the call's requests to the
+  drive, whether or not the call would ever have returned (`every_moment` in `proofs/Histories.antt`;
+  `Cut` and `found_cut` in `proofs/Requests.antt`);
 - of the volume at hand, `create`, `clone` and `delete` leave all of the change or nothing of it. A
   `write` can be found partly done, by whole sectors, also one that got the volume a new chunk;
+- a clone that is there after a crash or a failure in `clone` is the same as the volume it was made of, sector
+  by sector, and both are what that volume was when the clone was asked for, also where some of that had not been
+  flushed (`cloned_alike` and `clone_settled` in `proofs/Reload.antt`);
 - so it stays through the `load` after that, even if it fails or is cut off itself, any number of times
-  (`settled` and `write_settled` in `proofs/Reload.antt`, from the contracts alone). If all was flushed
-  before the request, every other volume then holds exactly what it did. A `load` with as many counts as the
-  area has chunks is not `Refused` there (`load_not_refused`);
-- whatever is asked, there are states of a drive that the contract of `Store` allows after it, for an answer
-  of yes and for one of no (`write_allowed`, `flush_allowed`), so it does not contradict itself. No code in
-  the repository implements the trait.
+  (`settled`, `write_settled` and `clone_settled` in `proofs/Reload.antt`, from the contracts alone). If all
+  was flushed before the request, every other volume then holds exactly what it did. A `load` with as many
+  counts as the area has chunks is not `Refused` there (`load_not_refused`);
+- a crash or a failure in `format` leaves changes in the first 192 sectors of the area only, where the records
+  are; any of the volumes that were there may be lost;
+- the contract of `Store` does not contradict itself: `proofs/Model.antt` has a model of a drive, with the
+  whole history, that keeps all of it, for each of the four requests, each answer, and whatever a failure
+  loses; and an area with no volumes in it to start from. **It is a model in the logic and not code.** No code
+  in the repository implements the trait, and none could hold that history: a real `Store` has to have it as
+  a ghost, and to be proved or trusted to keep the contract.
+
+That a run of the code is a chain of requests, each made as the contract requires, is what Rattle checks at
+each call; `proofs/Requests.antt` starts from there. It is not stated as a theorem about the machine code.
 
 Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all, that
-what was flushed stays, and that a write or a flush that failed leaves only what a crash could; that one
-caller at a time uses the area, with the same `refs`; that after `Failed` the area is loaded again before
-it is used.
+what was flushed stays, that a write or a flush that failed leaves only what a crash could, and that a crash
+in the middle of a read or a flush leaves only what one just before it could; that one caller at a time
+uses the area, with the same `refs`; that after `Failed` the area is loaded again before it is used.
 
-Not proved: that a request ends, and how long it takes. How `format` is cut off by a crash is not
-described: all that was in the area is lost either way.
+Not proved: that a request ends, and how long it takes.
 
 Not done:
 - a `Store` for a real drive: `rv_nvme` and `rv_usb` work through queues that the machines share, and
@@ -1119,8 +1142,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 626 mutants:
-- 609 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 632 mutants:
+- 615 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1135,17 +1158,18 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-581 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+587 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 540 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 546 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 41 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
-  would say nothing of the bug, as a proof written for the changed code might pass. 12 were, 10 of them in
-  `rv_volumes`, and were written anew so that the code keeps its shape and only what it does is wrong.
+  would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
+  there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 54 in `rv_volumes`, 32 leave a goal open and 22 fail a written proof. In no case is a refusal a proof
-that the changed code is wrong.
+Of the 60 in `rv_volumes`, 38 leave a goal open and 22 fail a written proof. Four of them damage the area in a
+call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
+`write` requires. In no case is a refusal a proof that the changed code is wrong.
 
 The other 45 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;

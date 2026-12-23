@@ -37,28 +37,33 @@ blends_writing old new to sectors w =
     ( w.0, ([], w.3, λ P none. absurd none),
       λ s left a. let I = left a in (I.0, w.2 I.0 I.1, I.2) )
 
+-- All that a crash can leave from the start of one more write to these sectors on.
+pub blend_next : (old mid : Disk) (m : Image) (to sectors : ℕ) (s : Image) → Writing old mid to sectors
+    → Off old.now m to sectors → Left (m ∷ mid.since) s → Blend old to sectors s
+blend_next old mid m to sectors s w off left a =
+    let I = left a in
+    ( I.0,
+      elim I.1 [
+        | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
+        | inr was ↦ w.2 I.0 was ],
+      I.2 )
+
 -- One more write to these sectors, whether it succeeds or not.
 pub blends_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
     → Wrote mid new m → Off old.now m to sectors → Covers (Blend old to sectors) old new
 blends_wrote old mid new m to sectors w wrote off =
     ( wrote.0 ∙ w.0, ([], wrote.2 ∙ w.3, λ P none. absurd none),
-      λ s left a.
-        let I = left a in
-        ( I.0,
-          elim (subst (λ l. Among I.0 l) wrote.1 I.1) [
-            | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
-            | inr was ↦ w.2 I.0 was ],
-          I.2 ) )
+      λ s left. blend_next old mid m to sectors s w off (subst (λ l. Left l s) wrote.1 left) )
 
 pub writing_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
-    → Wrote mid new m → new.now ≡ m → Off old.now m to sectors → Writing old new to sectors
+    → Wrote mid new m → (new.now ≡ m) × (new.failed ≡ mid.failed) → Off old.now m to sectors → Writing old new to sectors
 writing_wrote old mid new m to sectors w wrote now off =
     ( wrote.0 ∙ w.0,
-      subst (λ J. Off old.now J to sectors) (sym now) off,
+      subst (λ J. Off old.now J to sectors) (sym now.0) off,
       (λ I among. elim (subst (λ l. Among I l) wrote.1 among) [
         | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
         | inr was ↦ w.2 I was ]),
-      wrote.2 ∙ w.3 )
+      wrote.2 ∙ w.3, now.1 ∙ w.4 )
 
 -- A write within these sectors leaves the others.
 pub off_put : (old mid : Image) (to sectors at : ℕ) (words : List ℕ) → Off old mid to sectors
@@ -87,21 +92,25 @@ one_of l n m at off two s left = elim (two (left at).0 (left at).1) [
                        ∙ off (a * 64 + i) (grind only (e, lt))
           | inr is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is ] ])) ]
 
+-- All that a crash can leave from the start of the write of `commit` on, which comes after a flush.
+pub either_next : (old one : Disk) (m : Image) (at : ℕ) (s : Image) → Off old.now m at 1 → Flushed old one
+    → Left (m ∷ one.since) s → Either old m s
+either_next old one m at s off flushed left =
+    let since = flushed.2 ∙ ap (λ J. J ∷ []) flushed.1 in
+    inr (one_of (m ∷ one.since) old.now m at off (λ I among. elim among [
+      | inl e ↦ inl e
+      | inr was ↦ elim (subst (λ l. Among I l) since was) [ inl e ↦ inr e | inr none ↦ absurd none ] ]) s left)
+
 -- The first two steps of `commit`: a flush, and the write of one sector, whether it succeeds or not.
 pub commits_wrote : (old one two : Disk) (m : Image) (at : ℕ) → Off old.now m at 1 → Flushed old one
     → Wrote one two m → Covers (Either old m) old two
 commits_wrote old one two m at off flushed wrote =
-    let since = wrote.1 ∙ ap (λ l. m ∷ l) (flushed.2 ∙ ap (λ J. J ∷ []) flushed.1) in
     ( wrote.0 ∙ flushed.0,
       (old.since ∷ [], wrote.2 ∙ flushed.3,
         λ P among s left. elim among [
           | inl e ↦ inl (subst (λ l. Left l s) e left)
           | inr none ↦ absurd none ]),
-      λ s left. inr (one_of two.since old.now m at off (λ I among.
-        elim (subst (λ l. Among I l) since among) [
-          | inl e ↦ inl e
-          | inr (inl e) ↦ inr e
-          | inr (inr none) ↦ absurd none ]) s left) )
+      λ s left. either_next old one m at s off flushed (subst (λ l. Left l s) wrote.1 left) )
 
 -- One more write of 64 sectors carries on what was written so far: `f` says what word `i` should be.
 pub carried_on : (mid : Image) (to done : ℕ) (words : List ℕ) (f : ℕ → ℕ) → length words ≡ 4096

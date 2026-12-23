@@ -1,0 +1,152 @@
+-- Which answer a call gives, by the contracts alone. An invalid request is not always `Refused`: if the
+-- drive fails a request before that is found out, the answer is `Failed`. That is the only exception.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Outcomes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
+from Rattle.rv_volumes.contracts use
+    Outcome-Value, Outcome-make-Done, Outcome-make-Failed, Outcome-make-Full, Outcome-make-Refused, Store-Members,
+    clone-ensures-as-written, create-ensures-as-written, delete-ensures-as-written, format-ensures-as-written,
+    load-ensures-as-written, read-ensures-as-written, write-ensures-as-written
+from Rattle.rv_volumes.specs use Disk, Lost, Valid, WellFormed, there
+from RattleDescriptions.Calls use ThisCall
+from RattleGenerated.Logic.Types.Values use ListOf
+from RattleOwnership.Formula.Forms use Trivial
+from RattleOwnership.References use MutValue
+from native.List use length
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The answer to a request that can be served if `Can` holds, by a call from `old` to `new`:
+-- it is `Failed` if and only if the drive failed a request in this call, and then it failed just one;
+-- if it failed none, then the answer is `Refused` if and only if `Can` does not hold;
+-- and `Refused` always means that.
+abbrev pub Answers {𝓁} : Type 0 → Disk → Disk → Outcome-Value → Type 0
+Answers Can old new r =
+    (r ≡ (Outcome-make-Failed {𝓁}) → new.failed ≡ suc old.failed)
+  × (r ≢ (Outcome-make-Failed {𝓁}) → new.failed ≡ old.failed)
+  × (new.failed ≡ old.failed → ¬ Can → r ≡ (Outcome-make-Refused {𝓁}))
+  × (r ≡ (Outcome-make-Refused {𝓁}) → ¬ Can)
+
+answers {𝓁} : (Can : Type 0) (old new : Disk) (r : Outcome-Value)
+    → (r ≡ (Outcome-make-Done {𝓁}) → Can) → (r ≡ (Outcome-make-Full {𝓁}) → Can)
+    → (r ≡ (Outcome-make-Refused {𝓁}) → ¬ Can) → (r ≢ (Outcome-make-Failed {𝓁}) → new.failed ≡ old.failed)
+    → (r ≡ (Outcome-make-Failed {𝓁}) → Lost old new) → Answers {𝓁} Can old new r
+answers Can old new r done full refused spared failed =
+    let cases : (r ≡ (Outcome-make-Done {𝓁})) ⊎ ((r ≡ (Outcome-make-Refused {𝓁}))
+                  ⊎ ((r ≡ (Outcome-make-Full {𝓁})) ⊎ (r ≡ (Outcome-make-Failed {𝓁}))))
+              = grind in
+    ( (λ is. (failed is).0), spared,
+      (λ none not. elim cases [
+        | inl is ↦ absurd (not (done is))
+        | inr (inl is) ↦ is
+        | inr (inr (inl is)) ↦ absurd (not (full is))
+        | inr (inr (inr is)) ↦
+            let one = (failed is).0 in
+            absurd (omega only (none, one)) ]),
+      refused )
+
+pub format_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    → format-ensures-as-written S store ghosts this disk refs buffer r
+    → Answers {𝓁} ((length refs.old ≤ 16777216) × (132096 + length refs.old * 512 ≤ (store.disk disk.old).size))
+        (store.disk disk.old) (store.disk disk.new) r
+format_answers S store ghosts this disk refs buffer r says =
+    let old = store.disk disk.old in
+    answers {𝓁} ((length refs.old ≤ 16777216) × (132096 + length refs.old * 512 ≤ old.size)) old (store.disk disk.new) r
+      says.valid (λ is. absurd (says.full is))
+      (λ is can. let why = (says.refused is).1 in omega only (why, can.0, can.1)) says.spared says.failed
+
+-- What `load` can accept: volumes, in an area that has room for them, of as many chunks as `refs` has counts.
+pub load_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    → length refs.new ≡ length refs.old → load-ensures-as-written S store ghosts this disk refs buffer r
+    → Answers {𝓁} ( WellFormed (store.disk disk.old).now
+          × (132096 + (store.disk disk.old).now 1 * 512 ≤ (store.disk disk.old).size)
+          × ((store.disk disk.old).now 1 ≡ length refs.old) )
+        (store.disk disk.old) (store.disk disk.new) r
+load_answers S store ghosts this disk refs buffer r long says =
+    let old = store.disk disk.old in
+    let new = store.disk disk.new in
+    answers {𝓁} (WellFormed old.now × (132096 + old.now 1 * 512 ≤ old.size) × (old.now 1 ≡ length refs.old)) old new r
+      (λ is.
+        let done = says.done is in
+        let one = ap (λ m. m 1) done.3 in
+        let room = done.0.1 in
+        ( subst WellFormed done.3 done.0.0, grind only (room, one, done.2), sym one ∙ done.1.0 ∙ long ))
+      (λ is. absurd (says.full is)) (λ is can. says.refused is can.0 can.1 can.2) says.spared
+      (λ is. (says.failed is).0)
+
+pub create_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (vol sectors : ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    → create-ensures-as-written S store ghosts this disk vol sectors buffer r
+    → Answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × (there (store.disk disk.old).now vol ≡ false))
+        (store.disk disk.old) (store.disk disk.new) r
+create_answers S store ghosts this disk vol sectors buffer r says =
+    let old = store.disk disk.old in
+    answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × (there old.now vol ≡ false)) old (store.disk disk.new) r
+      says.valid (λ is. absurd (says.full is))
+      (λ is can. elim (says.refused is).1 [
+        | inl far ↦ omega only (far, can.0)
+        | inr (inl large) ↦ omega only (large, can.1)
+        | inr (inr had) ↦ grind only (had, can.2) ])
+      says.spared (λ is. (says.failed is).0)
+
+pub clone_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to : ℕ) (buffer : MutValue (ListOf ℕ))
+    (r : Outcome-Value) → clone-ensures-as-written S store ghosts this disk refs from_ to buffer r
+    → Answers {𝓁} ( (from_ < 128) × (to < 128) × (there (store.disk disk.old).now from_ ≡ true)
+          × (there (store.disk disk.old).now to ≡ false) )
+        (store.disk disk.old) (store.disk disk.new) r
+clone_answers S store ghosts this disk refs from_ to buffer r says =
+    let old = store.disk disk.old in
+    answers {𝓁} ((from_ < 128) × (to < 128) × (there old.now from_ ≡ true) × (there old.now to ≡ false)) old
+      (store.disk disk.new) r (λ is. let v = says.valid is in (v.0, v.1, v.3, v.4))
+      (λ is. absurd (says.full is))
+      (λ is can. elim (says.refused is).2 [
+        | inl far ↦ omega only (far, can.0)
+        | inr (inl far) ↦ omega only (far, can.1)
+        | inr (inr (inl gone)) ↦ grind only (gone, can.2)
+        | inr (inr (inr had)) ↦ grind only (had, can.3) ])
+      says.spared (λ is. (says.failed is).0)
+
+pub delete_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol : ℕ) (buffer : MutValue (ListOf ℕ))
+    (r : Outcome-Value) → delete-ensures-as-written S store ghosts this disk refs vol buffer r
+    → Answers {𝓁} ((vol < 128) × (there (store.disk disk.old).now vol ≡ true))
+        (store.disk disk.old) (store.disk disk.new) r
+delete_answers S store ghosts this disk refs vol buffer r says =
+    let old = store.disk disk.old in
+    answers {𝓁} ((vol < 128) × (there old.now vol ≡ true)) old (store.disk disk.new) r says.valid
+      (λ is. absurd (says.full is))
+      (λ is can. elim (says.refused is).2 [
+        | inl far ↦ omega only (far, can.0)
+        | inr gone ↦ grind only (gone, can.1) ])
+      says.spared (λ is. (says.failed is).0)
+
+pub read_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (vol sector : ℕ) (to : slice-MutSlice-Value ℕ) (r : Outcome-Value)
+    → read-ensures-as-written S store ghosts this disk vol sector to r
+    → Answers {𝓁} (Valid (store.disk disk.old).now vol sector (length to.old))
+        (store.disk disk.old) (store.disk disk.new) r
+read_answers S store ghosts this disk vol sector to r says =
+    let old = store.disk disk.old in
+    answers {𝓁} (Valid old.now vol sector (length to.old)) old (store.disk disk.new) r says.valid
+      (λ is. absurd (says.full is)) says.refused (λ not. ap (λ x. x.failed) (says.same not))
+      (λ is. (says.failed is).0)
+
+pub write_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (vol sector : ℕ) (from_ : slice-RefSlice-Value ℕ)
+    (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    → write-ensures-as-written S store ghosts this disk refs vol sector from_ buffer r
+    → Answers {𝓁} (Valid (store.disk disk.old).now vol sector (length from_.now))
+        (store.disk disk.old) (store.disk disk.new) r
+write_answers S store ghosts this disk refs vol sector from_ buffer r says =
+    let old = store.disk disk.old in
+    answers {𝓁} (Valid old.now vol sector (length from_.now)) old (store.disk disk.new) r says.valid
+      (λ is. (says.full is).2) (λ is. (says.refused is).2) says.spared (λ is. (says.failed is).0)

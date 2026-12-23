@@ -1,0 +1,134 @@
+-- A call as the requests that it makes to the drive, one after the other, by `Store`'s contract; and what
+-- a crash finds that cuts it off, whether or not the call would ever have returned.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Requests ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
+from Rattle.rv_volumes.contracts use
+    Store-Members, Store-flush-ensures-as-written, Store-read-ensures-as-written, Store-read-requires-as-written,
+    Store-write-ensures-as-written, Store-write-requires-as-written
+from Rattle.rv_volumes.crate.proofs.Histories use every_moment, left_only
+from Rattle.rv_volumes.crate.proofs.Records use crash_kept, kept_now
+from Rattle.rv_volumes.specs use
+    Disk, Found, Image, Kept, Left, Loaded, MayWrite, Reread, Restarted, Step, Struck
+from Rattle.rv_volumes.specs use Steps, put
+from RattleDescriptions.Calls use ThisCall
+from RattleOwnership.Formula.Forms use Trivial
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- From `x` to `y` by one request to `Store`: a `read`, a `write` or a `flush`, which was asked for as the
+-- contract requires, and answered as it says. (`sectors` changes nothing.)
+abbrev pub Asked {𝓁} : (S : Type 0) → Store-Members {𝓁} S → Trivial {𝓁} → S → S → Type 0
+Asked S store ghosts x y =
+    ( (this : ThisCall) × (at : ℕ) × (to : slice-MutSlice-Value ℕ) × (result : Bool)
+        × Store-read-requires-as-written S store ghosts this (record { old = x; new = y }) at to
+        × Store-read-ensures-as-written S store ghosts this (record { old = x; new = y }) at to result )
+  ⊎ ( ( (this : ThisCall) × (at : ℕ) × (from_ : slice-RefSlice-Value ℕ) × (result : Bool)
+          × Store-write-requires-as-written S store ghosts this (record { old = x; new = y }) at from_
+          × Store-write-ensures-as-written S store ghosts this (record { old = x; new = y }) at from_ result )
+    ⊎ ( (this : ThisCall) × (result : Bool)
+          × Store-flush-ensures-as-written S store ghosts this (record { old = x; new = y }) result ) )
+
+-- Any number of them, with the states between.
+unfoldable pub Requests {𝓁} : (S : Type 0) → Store-Members {𝓁} S → Trivial {𝓁} → S → List S → S → Type 0
+Requests S store ghosts x [] y = x ≡ y
+Requests S store ghosts x (z ∷ zs) y = Asked S store ghosts x z × Requests S store ghosts z zs y
+
+-- What a crash can leave at `y`: between two requests, or in the middle of a `write` that was asked for as
+-- the contract requires. Nothing is said of what would have come after it.
+abbrev pub Stopped {𝓁} : (S : Type 0) → Store-Members {𝓁} S → Trivial {𝓁} → S → Image → Type 0
+Stopped S store ghosts y s = Left (store.disk y).since s
+  ⊎ ( (this : ThisCall) × (after : S) × (at : ℕ) × (from_ : slice-RefSlice-Value ℕ)
+        × Store-write-requires-as-written S store ghosts this (record { old = y; new = after }) at from_
+        × Left (put (store.disk y).now at from_.now ∷ (store.disk y).since) s )
+
+-- A crash that cut off a call which started at `start`, anywhere. `x` is the drive when the machine has
+-- started again.
+abbrev pub Cut {𝓁} : (S : Type 0) → Store-Members {𝓁} S → Trivial {𝓁} → S → Disk → Type 0
+Cut S store ghosts start x = (mids : List S) × (last : S) × (s : Image)
+  × Requests S store ghosts start mids last × Stopped S store ghosts last s × Restarted (store.disk start) s x
+
+either_way : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either_way b = grind
+
+-- Each request is a step of the drive in which all that a crash can leave has the promise.
+pub asked_step {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (x y : S)
+    → Asked S store ghosts x y → Step store.promise (store.disk x) (store.disk y)
+asked_step S store ghosts x y = elim [
+  | inl read ↦ elim (either_way read.3) [
+      | inl went ↦ inl (read.5.same went)
+      | inr not ↦ inr (inl (read.5.lost not)) ]
+  | inr (inl write) ↦
+      let at = write.1 in
+      let from_ = write.2 in
+      inr (inr (inl
+        ( put (store.disk x).now at from_.now, write.4.1, write.5.wrote,
+          elim (either_way write.3) [
+            | inl went ↦ inl (write.5.there went).0
+            | inr not ↦ inr (write.5.lost not).1 ] )))
+  | inr (inr flush) ↦ elim (either_way flush.1) [
+      | inl went ↦ inr (inr (inr (flush.2.flushed went)))
+      | inr not ↦ inr (inl (flush.2.lost not)) ] ]
+
+pub requests_steps {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (x : S)
+    (mids : List S) (y : S) → Requests S store ghosts x mids y
+    → (disks : List Disk) × Steps store.promise (store.disk x) disks (store.disk y)
+unfolding Requests Steps
+requests_steps S store ghosts x [] y same = ([], ap store.disk same)
+requests_steps S store ghosts x (z ∷ zs) y asked =
+    let rest = requests_steps S store ghosts z zs y asked.1 in
+    (store.disk z ∷ rest.0, (asked_step S store ghosts x z asked.0, rest.1))
+
+pub stopped_struck {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (y : S) (s : Image)
+    → Stopped S store ghosts y s → Struck store.promise (store.disk y) s
+stopped_struck S store ghosts y s = elim [
+  | inl left ↦ inl left
+  | inr write ↦ inr (put (store.disk y).now write.2 write.3.now, write.4.1, write.5) ]
+
+-- After a crash that left `s`.
+pub found_restarted : (G : Image → Type 0) (old x y : Disk) (s : Image) → x.size ≡ old.size → G s
+    → Restarted x s y → Found G old y
+found_restarted G old x y s size has again =
+    ( again.0 ∙ size,
+      (λ r left. subst G (sym (left_only r s (subst (λ l. Left l r) again.2 left))) has),
+      subst G (sym again.1) has )
+
+pub found_map : (G H : Image → Type 0) (old x : Disk) → ((s : Image) → G s → H s) → Found G old x → Found H old x
+found_map G H old x f found = (found.0, (λ s left. f s (found.1 s left)), f x.now found.2)
+
+-- **A call that was cut off anywhere.** If what a crash can leave before the call has the promise, then so
+-- has what this one left. That the call returns is not asked for.
+pub found_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (start : S) (x : Disk)
+    → Found store.promise (store.disk start) (store.disk start) → Cut S store ghosts start x
+    → Found store.promise (store.disk start) x
+found_cut S store ghosts start x found cut =
+    let old = store.disk start in
+    let steps = requests_steps S store ghosts start cut.0 cut.1 cut.3 in
+    found_restarted store.promise old old x cut.2 refl
+      (every_moment store.promise old old steps.0 (store.disk cut.1) cut.2 found steps.1
+        (stopped_struck S store ghosts cut.1 cut.2 cut.4)) cut.5
+
+-- What a crash can leave before a call whose request can leave every volume as it was.
+pub found_loaded_start : (G : Image → Type 0) (d : Disk) → Loaded d → ((s : Image) → Kept d s → G s) → Found G d d
+found_loaded_start G d loaded kept =
+    (refl, (λ s left. kept s (crash_kept d s loaded left)), kept d.now (kept_now d loaded))
+
+pub found_reread_start : (d : Disk) → Found (Reread d) d d
+found_reread_start d = (refl, (λ s left. inl left), inr (λ w. refl))
+
+-- The two together, where the promise is no more than `G`.
+pub cut_found {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (start : S) (x : Disk)
+    (G : Image → Type 0) → Loaded (store.disk start) → ((s : Image) → Kept (store.disk start) s → G s)
+    → ((s : Image) → G s → store.promise s) → ((s : Image) → store.promise s → G s)
+    → Cut S store ghosts start x → Found G (store.disk start) x
+cut_found S store ghosts start x G loaded kept may only cut =
+    let old = store.disk start in
+    found_map store.promise G old x only
+      (found_cut S store ghosts start x
+        (found_loaded_start store.promise old loaded (λ s k. may s (kept s k))) cut)

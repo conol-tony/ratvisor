@@ -1,0 +1,197 @@
+-- `Store`'s contract asks for nothing that cannot be: a model of a drive that keeps all of it, with the
+-- history. It is a model and no code. Its state is the whole `Disk`, which a program cannot hold: the words
+-- are a function, and the history only grows. What each request answers, and what a drive that failed it
+-- has lost, is free. So for each state, each request and each choice of these there is a next state.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Model ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
+from Rattle.rv_volumes.contracts use
+    Store-Members, Store-flush-ensures-as-written, Store-read-ensures-as-written, Store-sectors-ensures-as-written,
+    Store-write-ensures-as-written
+from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
+from Rattle.rv_volumes.crate.proofs.Histories use left_now
+from Rattle.rv_volumes.crate.proofs.Records use loaded_only
+from Rattle.rv_volumes.specs use Among, Disk, Image, Left, Loaded, Reads, WellFormed, there
+from Rattle.rv_volumes.specs use put
+from RattleDescriptions.Calls use ThisCall
+from RattleGenerated.Logic.Members use Large
+from RattleOwnership.Formula.Forms use Trivial
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The model's `Store`: its state is its history. The promise can be any.
+abbrev pub drive {𝓁} : (Image → Type 0) → Store-Members {𝓁} Disk
+drive promise = record {
+    disk = λ x. x; promise = promise;
+    sectors-total_if = λ _ _. Trivial {𝓁}; sectors-allows = λ _ _ _. Trivial {𝓁};
+    read-total_if = λ _ _ _ _. Trivial {𝓁}; read-allows = λ _ _ _ _ _. Trivial {𝓁};
+    write-total_if = λ _ _ _ _. Trivial {𝓁}; write-allows = λ _ _ _ _ _. Trivial {𝓁};
+    flush-total_if = λ _ _. Trivial {𝓁}; flush-allows = λ _ _ _. Trivial {𝓁}; is-large = record { } }
+
+-- Words of 8 bytes, as all that a program reads and writes are.
+abbrev pub Words : Image → Type 0
+Words m = (w : ℕ) → m w < 2 ^ 64
+
+-- The states of the model: what the area holds, a crash could leave; all that it held, are words; and its
+-- size is one.
+abbrev pub Sound : Disk → Type 0
+Sound d = Left d.since d.now × ((I : Image) → Among I d.since → Words I) × (d.size < 2 ^ 64)
+
+-- It can start with any area.
+abbrev pub started : ℕ → Image → Disk
+started size m = record { size = size; now = m; since = m ∷ []; past = []; failed = 0 }
+
+pub started_sound : (size : ℕ) (m : Image) → size < 2 ^ 64 → Words m → Sound (started size m)
+started_sound size m small words =
+    ( left_now (m ∷ []) m (inl refl),
+      (λ I among. elim among [ inl is ↦ subst Words (sym is) words | inr none ↦ absurd none ]), small )
+
+-- What a crash leaves of words, are words.
+left_words : (since : List Image) (s : Image) → ((I : Image) → Among I since → Words I) → Left since s → Words s
+left_words since s all left w =
+    let I = left (w / 64) in
+    let e : w / 64 * 64 + w % 64 ≡ w = omega in
+    let lt : w % 64 < 64 = omega in
+    subst (λ x. s x < 2 ^ 64) e (subst (λ x. x < 2 ^ 64) (sym (I.2 (w % 64) lt)) (all I.0 I.1 (w / 64 * 64 + w % 64)))
+
+-- The `n` words of the area from word `w` on.
+pub words_at : Image → ℕ → ℕ → List ℕ
+words_at m w zero = []
+words_at m w (suc n) = m w ∷ words_at m (w + 1) n
+
+words_long : (m : Image) (w n : ℕ) → length (words_at m w n) ≡ n
+unfolding words_at
+words_long m w zero = refl
+words_long m w (suc n) = ap suc (words_long m (w + 1) n)
+
+words_get : (m : Image) (w n i : ℕ) → i < n → get_or (words_at m w n) i 0 ≡ m (w + i)
+unfolding words_at
+words_get m w zero i lt = absurd (omega only (lt))
+words_get m w (suc n) zero lt = ap m omega
+words_get m w (suc n) (suc i) lt =
+    words_get m (w + 1) n i omega ∙ ap m omega
+
+words_small : (m : Image) (w n i : ℕ) → Words m → i < n → get_or (words_at m w n) i 0 < 2 ^ 64
+words_small m w n i words lt = subst (λ x. x < 2 ^ 64) (sym (words_get m w n i lt)) (words (w + i))
+
+-- After a request that the drive failed: it holds `s`, and `since` is what the crash that it is like finds.
+abbrev pub broken : Disk → List Image → Image → Disk
+broken x since s = record { size = x.size; now = s; since = since; past = x.past; failed = suc x.failed }
+
+pub sectors_model {𝓁} : (promise : Image → Type 0) (x : Disk) (this : ThisCall) → Sound x
+    → Store-sectors-ensures-as-written Disk (drive {𝓁} promise) (record { }) this (record { now = x }) x.size
+      × (x.size < 2 ^ 64)
+sectors_model promise x this sound = (refl, sound.2)
+
+-- A read, which went well or did not (`went`). If not, the drive holds any `s` that a crash could leave, and
+-- what was read is anything.
+pub read_model {𝓁} : (promise : Image → Type 0) (x : Disk) (this : ThisCall) (at : ℕ) (to rest : List ℕ)
+    (went : Bool) (s : Image) → Sound x → Left x.since s → length rest ≡ length to
+    → let y : Disk = cond went x (broken x x.since s) in
+      let got : List ℕ = cond went (words_at x.now (at * 64) (length to)) rest in
+      Store-read-ensures-as-written Disk (drive {𝓁} promise) (record { }) this (record { old = x; new = y }) at
+          (record { old = to; new = got }) went
+        × (length got ≡ length to) × Sound y
+        × (went ≡ true → (i : ℕ) → i < length to → get_or got i 0 < 2 ^ 64)
+read_model promise x this at to rest true s sound left long =
+    let n = words_long x.now (at * 64) (length to) in
+    ( record {
+        same = λ _. refl;
+        got = λ _ i lt. words_get x.now (at * 64) (length to) i (subst (λ k. i < k) n lt);
+        lost = λ is. absurd (grind only (is)) },
+      n, sound,
+      λ _ i lt. words_small x.now (at * 64) (length to) i (left_words x.since x.now sound.1 sound.0) lt )
+read_model promise x this at to rest false s sound left long =
+    ( record {
+        same = λ is. absurd (grind only (is)); got = λ is. absurd (grind only (is));
+        lost = λ _. (refl, refl, refl, left, refl) },
+      long, (left, sound.1, sound.2), λ is. absurd (grind only (is)) )
+
+put_words : (m : Image) (at : ℕ) (words : List ℕ) → Words m → ((i : ℕ) → i < length words → get_or words i 0 < 2 ^ 64)
+    → Words (put m at words)
+put_words m at words small new w =
+    let cases : ((w < at * 64) ⊎ (at * 64 + length words ≤ w)) ⊎ ((at * 64 ≤ w) × (w < at * 64 + length words)) = grind in
+    elim cases [
+      | inl out ↦ subst (λ x. x < 2 ^ 64) (sym (put_out m at words w out)) (small w)
+      | inr in_ ↦ subst (λ x. x < 2 ^ 64) (sym (put_in m at words w in_.0 in_.1))
+          (new (w - at * 64) (grind only (in_))) ]
+
+write_answer {𝓁} : (promise : Image → Type 0) (x : Disk) (this : ThisCall) (at : ℕ) (words : List ℕ)
+    (went : Bool) (s : Image) → Sound x → ((I : Image) → Among I (put x.now at words ∷ x.since) → Words I)
+    → Left (put x.now at words ∷ x.since) s
+    → let m : Image = put x.now at words in
+      let y : Disk = cond went
+                       (record { size = x.size; now = m; since = m ∷ x.since; past = x.past; failed = x.failed })
+                       (broken x (m ∷ x.since) s) in
+      Store-write-ensures-as-written Disk (drive {𝓁} promise) (record { }) this (record { old = x; new = y }) at
+          (record { now = words }) went
+        × Sound y
+write_answer promise x this at words true s sound all left =
+    let m = put x.now at words in
+    ( record { wrote = (refl, refl, refl); there = λ _. (refl, refl); lost = λ is. absurd (grind only (is)) },
+      (left_now (m ∷ x.since) m (inl refl), all, sound.2) )
+write_answer promise x this at words false s sound all left =
+    ( record { wrote = (refl, refl, refl); there = λ is. absurd (grind only (is)); lost = λ _. (refl, left) },
+      (left, all, sound.2) )
+
+-- A write. If it did not go well, the drive can have lost some of its sectors, or of those before.
+pub write_model {𝓁} : (promise : Image → Type 0) (x : Disk) (this : ThisCall) (at : ℕ) (words : List ℕ)
+    (went : Bool) (s : Image) → Sound x → ((i : ℕ) → i < length words → get_or words i 0 < 2 ^ 64)
+    → Left (put x.now at words ∷ x.since) s
+    → let m : Image = put x.now at words in
+      let y : Disk = cond went
+                       (record { size = x.size; now = m; since = m ∷ x.since; past = x.past; failed = x.failed })
+                       (broken x (m ∷ x.since) s) in
+      Store-write-ensures-as-written Disk (drive {𝓁} promise) (record { }) this (record { old = x; new = y }) at
+          (record { now = words }) went
+        × Sound y
+write_model promise x this at words went s sound new left =
+    let m = put x.now at words in
+    let all : (I : Image) → Among I (m ∷ x.since) → Words I
+            = λ I among. elim among [
+                | inl is ↦ subst Words (sym is)
+                    (put_words x.now at words (left_words x.since x.now sound.1 sound.0) new)
+                | inr was ↦ sound.1 I was ] in
+    write_answer {𝓁} promise x this at words went s sound all left
+
+-- A flush. If it did not go well, no more is kept than before.
+pub flush_model {𝓁} : (promise : Image → Type 0) (x : Disk) (this : ThisCall) (went : Bool) (s : Image)
+    → Sound x → Left x.since s
+    → let y : Disk = cond went
+                       (record { size = x.size; now = x.now; since = x.now ∷ []; past = x.since ∷ x.past;
+                                 failed = x.failed })
+                       (broken x x.since s) in
+      Store-flush-ensures-as-written Disk (drive {𝓁} promise) (record { }) this (record { old = x; new = y }) went
+        × Sound y
+flush_model promise x this true s sound left =
+    ( record { flushed = λ _. (refl, refl, refl, refl, refl); lost = λ is. absurd (grind only (is)) },
+      ( left_now (x.now ∷ []) x.now (inl refl),
+        (λ I among. elim among [
+          | inl is ↦ subst Words (sym is) (left_words x.since x.now sound.1 sound.0)
+          | inr none ↦ absurd none ]),
+        sound.2 ) )
+flush_model promise x this false s sound left =
+    ( record { flushed = λ is. absurd (grind only (is)); lost = λ _. (refl, refl, refl, left, refl) },
+      (left, sound.1, sound.2) )
+
+-- And there are areas with volumes to start from, so what the functions require can be had too: this one has
+-- `chunks` chunks and no volume yet.
+pub empty : ℕ → Image
+empty chunks w = cond (eqb w 0) 8315172638107334258 (cond (eqb w 1) chunks 0)
+
+pub empty_loaded : (chunks : ℕ) → chunks ≤ 16777216
+    → Loaded (started (132096 + chunks * 512) (empty chunks)) × Sound (started (132096 + chunks * 512) (empty chunks))
+unfolding empty
+empty_loaded chunks few =
+    let m = empty chunks in
+    let well : WellFormed m = ( refl, few, λ v lv is. absurd (grind) ) in
+    ( loaded_only (started (132096 + chunks * 512) m) well omega refl,
+      started_sound (132096 + chunks * 512) m omega (λ w. grind) )

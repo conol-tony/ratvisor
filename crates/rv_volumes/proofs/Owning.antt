@@ -6,7 +6,8 @@ mod Owning ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.needs use
-    own-copy-filled-requires-goal, own-in_bounds-refs-goal, own-overflow_add-filled-else-was-eq0-goal,
+    own-clear-filled-requires-goal, own-commit-requires-goal, own-copy-filled-requires-goal,
+    own-in_bounds-refs-goal, own-overflow_add-filled-else-was-eq0-goal,
     own-overflow_mul-filled-else-was-eq0-goal, own-overflow_sub-refs-goal, own-returns-clause-at-goal,
     own-returns-clause-crash-goal, own-returns-then-not-commit-clause-crash-goal,
     own-returns-then-free-len-clause-crash-goal, own-returns-then-not-filled-clause-crash-goal,
@@ -39,6 +40,13 @@ used_once m p v c lv lc is =
     let one = part_at m p v c lc is in
     let all = sum_at (part m p) 128 v lv in
     omega only (one, all)
+
+-- The count of the free chunk, when the code goes on with it.
+free_total : (m : Image) (refs : List ℕ) (p n : ℕ) → Counted m refs → n ≡ length refs → ¬ (p ≡ n) → p ≤ length refs
+    → (p < length refs → get_or refs p 0 ≡ 0) → (p < length refs) × (total m p 128 ≡ 0)
+free_total m refs p n counted is ne le free =
+    let lt : p < length refs = grind only (is, ne, le) in
+    (lt, sym (counted.1 p lt) ∙ free lt)
 
 -- The word of the map that the code read.
 was_raw : (old mid : Disk) (v c x : ℕ) (words : List ℕ) → mid ≡ old
@@ -102,7 +110,27 @@ own-copy-filled-requires g known =
     let far : (132096 + (x - 1) * 512 + 512 ≤ 132096 + p * 512) ⊎ (132096 + p * 512 + 512 ≤ 132096 + (x - 1) * 512)
           = grind only (other) in
     ( omega, grind only (size, room, long, lp), grind only (few, long, lp),
-      grind only (size, room, small, some), grind only (few, small, some), far )
+      grind only (size, room, small, some), grind only (few, small, some), far,
+      λ s blend. q.5 s (blend_chunk old p s q.0 none
+        (subst (λ y. Blend y (132096 + p * 512) 512 s) (known.read.ensures.same known.if-not-read.is) blend)) )
+
+pub own-clear-filled-requires {𝓁} : own-clear-filled-requires-goal {𝓁}
+own-clear-filled-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let q = known.requires in
+    let p = known.find_free-free.result in
+    let free = known.find_free-free.ensures in
+    let same = known.read.ensures.same known.if-not-read.is in
+    let f = free_total old.now known.args.refs.old p known.len.result q.1 known.len.ensures.value
+              known.if-free-len.is free.value free.free in
+    let few = q.0.0.1 in
+    let long = q.1.0 in
+    let room = q.0.1 in
+    let size = ap (λ y. y.size) same in
+    let lp = f.0 in
+    ( omega, grind only (size, room, long, lp), grind only (few, long, lp),
+      λ s blend. q.5 s (blend_chunk old p s q.0 f.1 (subst (λ y. Blend y (132096 + p * 512) 512 s) same blend)) )
 
 -- The free chunk holds what the volume has in its chunk `c`, and nothing else has changed.
 abbrev pub Filled : Image → Image → ℕ → ℕ → ℕ → Type 0
@@ -179,25 +207,23 @@ fill_crash : (old mid : Disk) (p : ℕ) → Loaded old → total old.now p 128 �
 fill_crash old mid p loaded none blends =
     covers_map (Blend old (132096 + p * 512) 512) (Kept old) old mid (λ s. blend_chunk old p s loaded none) blends
 
+may_map : (old mid : Disk) (n : Image) (p : ℕ) → Loaded old → total old.now p 128 ≡ 0
+    → Covers (Blend old (132096 + p * 512) 512) old mid → Off old.now mid.now (132096 + p * 512) 512
+    → Kept old n → (s : Image) → Either mid n s → Kept old s
+may_map old mid n p loaded none blends off kept s =
+    let blended : (s : Image) → Blend old (132096 + p * 512) 512 s → Kept old s
+              = λ s blend. blend_chunk old p s loaded none blend in
+    elim [
+      | inl left ↦ blended s (blends.2 s left)
+      | inr (inl is) ↦ blended s (λ a. (mid.now, inr off, λ i li. is (a * 64 + i)))
+      | inr (inr is) ↦ subst (Kept old) (sym (is_all s n is)) kept ]
+
 map_crash : (old mid new : Disk) (n : Image) (p : ℕ) → Loaded old → total old.now p 128 ≡ 0
     → Covers (Blend old (132096 + p * 512) 512) old mid → Off old.now mid.now (132096 + p * 512) 512
     → Covers (Either mid n) mid new → Kept old n → Covers (Kept old) old new
 map_crash old mid new n p loaded none blends off commits kept =
-    let blended : (s : Image) → Blend old (132096 + p * 512) 512 s → Kept old s
-              = λ s blend. blend_chunk old p s loaded none blend in
     covers_trans (Kept old) old mid new (fill_crash old mid p loaded none blends)
-      (covers_map (Either mid n) (Kept old) mid new
-        (λ s. elim [
-          | inl left ↦ blended s (blends.2 s left)
-          | inr (inl is) ↦ blended s (λ a. (mid.now, inr off, λ i li. is (a * 64 + i)))
-          | inr (inr is) ↦ subst (Kept old) (sym (is_all s n is)) kept ]) commits)
-
--- The count of the free chunk, when the code goes on with it.
-free_total : (m : Image) (refs : List ℕ) (p n : ℕ) → Counted m refs → n ≡ length refs → ¬ (p ≡ n) → p ≤ length refs
-    → (p < length refs → get_or refs p 0 ≡ 0) → (p < length refs) × (total m p 128 ≡ 0)
-free_total m refs p n counted is ne le free =
-    let lt : p < length refs = grind only (is, ne, le) in
-    (lt, sym (counted.1 p lt) ∙ free lt)
+      (covers_map (Either mid n) (Kept old) mid new (may_map old mid n p loaded none blends off kept) commits)
 
 pub own-returns-then-not-filled-clause-crash {𝓁} : own-returns-then-not-filled-clause-crash-goal {𝓁}
 own-returns-then-not-filled-clause-crash g known =
@@ -227,7 +253,7 @@ own-returns-then-not-read-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     kept_broke old (d known.args.disk.new) known.requires.0
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is).1)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
 
 -- All that `own` does up to the commit.
 own_filled : (old one mid : Disk) (v c p x : ℕ) → one ≡ old → there old.now v ≡ true → x ≡ raw old.now v c
@@ -249,6 +275,49 @@ own_filled old one mid v c p x same there_ is = elim [
               × ((i : ℕ) → i < 512 * 64
                   → mid.now ((132096 + p * 512) * 64 + i) ≡ y.now ((132096 + (x - 1) * 512) * 64 + i))) same
             (copied.2, copied.3)) ) ]
+
+pub own-commit-requires {𝓁} : own-commit-requires-goal {𝓁}
+own-commit-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-read-2.new in
+    let q = known.requires in
+    let v = known.args.vol in
+    let c = known.args.chunk in
+    let x = known.element-words.value in
+    let words = known.borrow-read.new in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let same = (known.read.ensures.same known.if-not-read.is) in
+    let p = known.find_free-free.result in
+    let free = known.find_free-free.ensures in
+    let f = free_total old.now known.args.refs.old p known.len.result q.1 known.len.ensures.value
+              known.if-free-len.is free.value free.free in
+    let mid = d known.if-was-eq0.disk in
+    let is = was_raw old one v c x words same reads long known.element-words.is in
+    let h = own_filled old one mid v c p x same q.4 is (elim known.if-was-eq0.branch [
+          | inl way ↦
+              let e = ap d way.disk-is in
+              let z = way.clear-filled.ensures.cleared (sym way.filled-is ∙ known.if-not-filled.is) in
+              inl (subst (λ y. (x ≡ 0) × Covers (Blend one (132096 + p * 512) 512) one y
+                    × Off one.now y.now (132096 + p * 512) 512
+                    × ((i : ℕ) → i < 512 * 64 → y.now ((132096 + p * 512) * 64 + i) ≡ 0)) (sym e)
+                    (way.if-was-eq0.is, way.clear-filled.ensures.crash, z.0, z.1))
+          | inr way ↦
+              let e = ap d way.disk-is in
+              let z = way.copy-filled.ensures.copied (sym way.filled-is ∙ known.if-not-filled.is) in
+              inr (subst (λ y. (x ≢ 0) × Covers (Blend one (132096 + p * 512) 512) one y
+                    × Off one.now y.now (132096 + p * 512) 512
+                    × ((i : ℕ) → i < 512 * 64
+                        → y.now ((132096 + p * 512) * 64 + i) ≡ one.now ((132096 + (x - 1) * 512) * 64 + i))) (sym e)
+                    (way.if-was-eq0.is, way.copy-filled.ensures.crash, z.0, z.1)) ]) in
+    let moved = mapped_moved old.now mid.now v c p words q.2 q.3 h.1 reads long (set_long words (c % 64) (p + 1) long) in
+    let n = mapped mid.now v c p words in
+    let kept = kept_moved old n v c p q.0 moved q.2 q.3 (grind only (f.0, q.1.0)) q.4 f.1 in
+    let room = q.0.1 in
+    let size = h.0.0 in
+    ( grind only (room, size, q.2, q.3),
+      λ s either. q.5 s (may_map old mid n p q.0 f.1 h.0 h.1.0 kept s either) )
 
 pub own-returns-then-not-commit-clause-crash {𝓁} : own-returns-then-not-commit-clause-crash-goal {𝓁}
 own-returns-then-not-commit-clause-crash g known =
@@ -437,6 +506,11 @@ own-returns-clause-at g known k at_ =
     let refs = known.args.refs.old in
     let done = known.commit.ensures.committed known.if-not-commit.is in
     let size = known.commit.ensures.crash.0 ∙ h.0.0 in
+    let filled : mid.failed ≡ one.failed = elim known.if-was-eq0.branch [
+          | inl way ↦ ap (λ y. (d y).failed) way.disk-is
+              ∙ (way.clear-filled.ensures.cleared (sym way.filled-is ∙ known.if-not-filled.is)).2
+          | inr way ↦ ap (λ y. (d y).failed) way.disk-is
+              ∙ (way.copy-filled.ensures.copied (sym way.filled-is ∙ known.if-not-filled.is)).2 ] in
     let pk : p ≡ k = grind only (at_) in
     let out : (j : ℕ) → j < length refs → get_or known.if-was-ne0.refs j 0 + hit j x ≡ get_or refs j 0
             = λ j lj. elim known.if-was-ne0.branch [
@@ -460,4 +534,5 @@ own-returns-clause-at g known k at_ =
       subst (λ y. get_or known.args.refs.new y 0 ≡ 1) pk (ap (λ l. get_or l p 0) end ∙ counts.1),
       subst (λ J. (u : ℕ) → u < 128 → Same old.now J u u) (sym done.0)
         (moved_same old.now n v c p moved q.2 q.3 q.4 f.1),
-      done.1 )
+      done.1,
+      done.2 ∙ filled ∙ ap (λ y. y.failed) same )

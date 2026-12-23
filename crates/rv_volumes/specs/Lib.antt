@@ -14,12 +14,14 @@ Image = ℕ → ℕ
 
 -- An area of a drive: its size in sectors of 64 words, what it holds now, all that it held since it was
 -- last flushed, the latest first, and the same for the times before each earlier flush. Nothing is ever
--- taken out of this history: each request says exactly what it adds.
+-- taken out of this history: each request says exactly what it adds. `failed` is how many requests to the
+-- drive have failed.
 pub record Disk : Type 0 where
   pub size : ℕ
   pub now : Image
   pub since : List Image
   pub past : List (List Image)
+  pub failed : ℕ
 
 abbrev pub Among : {A : Type 0} → A → List A → Type 0
 Among _ [] = ⊥
@@ -48,16 +50,17 @@ Wrote old new m = (new.size ≡ old.size) × (new.since ≡ m ∷ old.since) × 
 -- A flush that succeeded: only what the area holds now can be found from here on.
 abbrev pub Flushed : Disk → Disk → Type 0
 Flushed old new = (new.size ≡ old.size) × (new.now ≡ old.now) × (new.since ≡ new.now ∷ [])
-  × (new.past ≡ old.since ∷ old.past)
+  × (new.past ≡ old.since ∷ old.past) × (new.failed ≡ old.failed)
 
 -- After a request that failed, the area holds what a crash could have left: the drive may have lost some
 -- sectors that it had not kept, and kept others.
 abbrev pub Broke : Disk → Disk → Type 0
 Broke old new = (new.size ≡ old.size) × (new.since ≡ old.since) × (new.past ≡ old.past) × Left new.since new.now
+  × (new.failed ≡ suc old.failed)
 
--- The drive failed a request, and the area holds what a crash could have left.
-abbrev pub Lost : Bool → Disk → Type 0
-Lost fails new = (fails ≡ true) × Left new.since new.now
+-- From `old` to `new` the drive failed one request, and the area holds what a crash could have left.
+abbrev pub Lost : Disk → Disk → Type 0
+Lost old new = (new.failed ≡ suc old.failed) × Left new.since new.now
 
 -- `G` holds of all that a crash can leave at any time from `old` to `new`: before each flush between the
 -- two, and since the last one. `more` is all that the history between them has.
@@ -67,16 +70,25 @@ Covers G old new = (new.size ≡ old.size)
         × ((P : List Image) → Among P more → (s : Image) → Left P s → G s) )
   × ((s : Image) → Left new.since s → G s)
 
--- One request to the drive, or none: what it adds to the history.
-abbrev pub Step : Disk → Disk → Type 0
-Step old new = ((new.since ≡ old.since) × (new.past ≡ old.past))
-  ⊎ (((m : Image) × (new.since ≡ m ∷ old.since) × (new.past ≡ old.past))
-  ⊎ ((new.since ≡ new.now ∷ []) × (new.past ≡ old.since ∷ old.past)))
+-- A write of the area to `m` may be asked for: all that a crash can leave from its start on has `G`.
+abbrev pub MayWrite : (Image → Type 0) → Disk → Image → Type 0
+MayWrite G x m = (s : Image) → Left (m ∷ x.since) s → G s
 
--- Requests one after the other, with the states between them.
-unfoldable pub Steps : Disk → List Disk → Disk → Type 0
-Steps old [] new = old ≡ new
-Steps old (mid ∷ mids) new = Step old mid × Steps mid mids new
+-- One request to the drive, and its answer: nothing changed (a read); or it failed, and was no write; or
+-- it was a write that may be asked for, whether it succeeded or not; or a flush that succeeded.
+abbrev pub Step : (Image → Type 0) → Disk → Disk → Type 0
+Step G x y = (y ≡ x) ⊎ (Broke x y
+  ⊎ (((m : Image) × MayWrite G x m × Wrote x y m × ((y.now ≡ m) ⊎ Left y.since y.now)) ⊎ Flushed x y))
+
+-- Requests one after the other, with the states between them. Nothing is said of what comes after `y`: it
+-- can be the middle of a call that never returns.
+unfoldable pub Steps : (Image → Type 0) → Disk → List Disk → Disk → Type 0
+Steps G x [] y = x ≡ y
+Steps G x (z ∷ zs) y = Step G x z × Steps G z zs y
+
+-- What a crash can leave at `y`: between two requests, or in the middle of a write that may be asked for.
+abbrev pub Struck : (Image → Type 0) → Disk → Image → Type 0
+Struck G y s = Left y.since s ⊎ ((m : Image) × MayWrite G y m × Left (m ∷ y.since) s)
 
 -- The two are the same but for `sectors` sectors from `to` on.
 abbrev pub Off : Image → Image → ℕ → ℕ → Type 0
@@ -97,7 +109,7 @@ Either old m s = Left old.since s ⊎ (((w : ℕ) → s w ≡ old.now w) ⊎ ((w
 abbrev pub Writing : Disk → Disk → ℕ → ℕ → Type 0
 Writing old new to sectors = (new.size ≡ old.size) × Off old.now new.now to sectors
   × ((I : Image) → Among I new.since → Among I old.since ⊎ Off old.now I to sectors)
-  × (new.past ≡ old.past)
+  × (new.past ≡ old.past) × (new.failed ≡ old.failed)
 
 -- The volumes in an area. Its first word says that it has some, and its second how many chunks it has.
 -- Volume `v`'s record is at word 4096 + v * 64, and its map at word 65536 + v * 65536; chunk `p` starts at
@@ -215,12 +227,14 @@ Creating d v sectors s = Kept d s
   ⊎ ( (v < 128) × (there d.now v ≡ false) × Recovers d s v
         × (there s v ≡ true) × (size_of s v ≡ sectors) × ((w : ℕ) → w < 2147483648 → content s v w ≡ 0) )
 
--- The same for a clone of volume `u`, and for volume `v` when it is deleted.
+-- The same for a clone of volume `u`. Where the clone is there, both it and `u` are all that `u` was, also
+-- where not all of that was flushed before: so they are the same.
 abbrev pub Cloning : Disk → ℕ → ℕ → Image → Type 0
 Cloning d u v s = Kept d s
   ⊎ ( (u < 128) × (v < 128) × (there d.now u ≡ true) × (there d.now v ≡ false) × Recovers d s v
-        × Survives d s u v )
+        × Same d.now s u v × Same d.now s u u )
 
+-- And for volume `v` when it is deleted.
 abbrev pub Deleting : Disk → ℕ → Image → Type 0
 Deleting d v s = Kept d s
   ⊎ ((v < 128) × (there d.now v ≡ true) × Recovers d s v × (there s v ≡ false))
@@ -237,7 +251,7 @@ Reread old s = Left old.since s ⊎ ((w : ℕ) → s w ≡ old.now w)
 -- What `load` finds.
 abbrev pub Reloaded : Disk → Disk → List ℕ → Type 0
 Reloaded old new refs = Loaded new × Counted new.now refs × (new.size ≡ old.size) × (new.now ≡ old.now)
-  × (new.since ≡ (new.now ∷ []))
+  × (new.since ≡ (new.now ∷ [])) × (new.failed ≡ old.failed)
 
 -- The drive as it is found after a request that failed, or after a crash: what it holds has `G`, and so
 -- has all that the next crash can leave.
@@ -260,7 +274,7 @@ Unowned m refs v c = (raw m v c ≡ 0) ⊎ ((p : ℕ) × (raw m v c ≡ p + 1) �
 -- A flush went well, and nothing was written since.
 abbrev pub Rested : Disk → Disk → Type 0
 Rested old new = (new.size ≡ old.size) × (new.now ≡ old.now) × (new.since ≡ (new.now ∷ []))
-  × (new.past ≡ old.since ∷ old.past)
+  × (new.past ≡ old.since ∷ old.past) × (new.failed ≡ old.failed)
 
 -- Of the first `n` volumes, the records and maps are as they should be, and `refs` has counted the maps.
 abbrev pub Checked : Image → List ℕ → ℕ → Type 0
