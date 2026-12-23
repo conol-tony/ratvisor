@@ -181,10 +181,33 @@ OnlyAt old new slot = (i j : ℕ) → j < 32 → i ≢ slot → word new i j ≡
 abbrev pub Waits : Local → ℕ → ℕ → Type 0
 Waits l slot v = test_bit (word l slot (20 + v / 64)) (v % 64) ≡ true
 
+-- The interrupt `v` is being served: 16 is `OWN_SERVED`.
+abbrev pub Serves : Local → ℕ → ℕ → Type 0
+Serves l slot v = test_bit (word l slot (16 + v / 64)) (v % 64) ≡ true
+
+-- None above `v` waits.
+abbrev pub Highest : Local → ℕ → ℕ → Type 0
+Highest l slot v = (u : ℕ) → u < 256 → v < u → test_bit (word l slot (20 + u / 64)) (u % 64) ≡ false
+
+-- Nothing of the processor differs but what it took out of the shared words.
+abbrev pub TakesOnly : Machine → Machine → Type 0
+TakesOnly old new = new ≡ record old { taken = new.taken }
+
+-- Where the shared words of virtual processor `k` of machine `vm` begin.
+abbrev pub vcpu_at : ℕ → ℕ → ℕ
+vcpu_at vm k = 45568 + vm % 64 * 512 + k % 64 * 8
+
+-- What became of word `i` of the four in which interrupts come, which is word `at` of the shared ones: it was
+-- left alone, or all that was taken out of it was added to those that wait.
+abbrev pub Joined : Machine → Machine → Local → Local → ℕ → ℕ → ℕ → Type 0
+Joined old new l m slot at i =
+  ((new.taken at ≡ old.taken at) × (word m slot (20 + i) ≡ word l slot (20 + i)))
+    ⊎ (word m slot (20 + i) ≡ bit_or (word l slot (20 + i)) (new.taken at))
+
 -- What is to be delivered at the next entry is what was, or an interrupt that waited.
 abbrev pub Delivers : Machine → Machine → Local → ℕ → Type 0
 Delivers old new l slot = (new.vmcs entry_event ≡ old.vmcs entry_event)
-  ⊎ ((v : ℕ) × (v < 256) × Waits l slot v × (new.vmcs entry_event ≡ 2147483648 + v))
+  ⊎ ((v : ℕ) × (v < 256) × Waits l slot v × Highest l slot v × (new.vmcs entry_event ≡ 2147483648 + v))
 
 -- Whatever else waited still waits after a delivery.
 abbrev pub StillWaits : Machine → Local → Local → ℕ → Type 0
@@ -205,3 +228,43 @@ Alarm old new slot now =
 -- No deadline that has come is left.
 abbrev pub NoneDue : Local → ℕ → ℕ → Type 0
 NoneDue l slot now = (word l slot 5 ≡ 0) ⊎ (now < word l slot 5)
+
+-- What a field of the guest has at the start of a virtual processor. `sipi` is 0 for the first one of a machine,
+-- which starts Linux at 1 MiB in 32-bit protected mode without paging, as Linux's boot protocol asks; and
+-- 256 + page for one that a SIPI starts, in real mode at that page, as the processor's manual has it.
+unfoldable pub start_of : ℕ → ℕ → ℕ
+start_of sipi field =
+    let real = ltb 0 sipi in
+    let page = sipi % 256 in
+    cond (eqb field 26624) (cond real 48 49) (                                     -- CR0: ET, NE, and PE for Linux
+    cond (eqb field 26628) 8192 (                                                  -- CR4: VMXE, which the guest does not see
+    cond (eqb field 26650) 1024 (                                                  -- DR7
+    cond (eqb field 26654) (cond real 0 1048576) (                                 -- RIP
+    cond (eqb field 26656) 2 (                                                     -- RFLAGS
+    cond (eqb field 2050) (cond real (page * 256) 16) (                            -- CS
+    cond (leb 2048 field && leb field 2058) (cond real 0 24) (                     -- ES, SS, DS, FS, GS
+    cond (eqb field 26632) (cond real (page * 4096) 0) (                           -- the base of CS
+    cond (leb 18432 field && leb field 18442) (cond real 65535 4294967295) (       -- the limits of ES to GS
+    cond (eqb field 18446) 65535 (                                                 -- the limit of TR
+    cond (eqb field 18454) (cond real 155 49307) (                                 -- the rights of CS
+    cond (leb 18452 field && leb field 18462) (cond real 147 49299) (              -- the rights of the others
+    cond (eqb field 18464) 65536 (                                                 -- LDTR: none
+    cond (eqb field 18466) 139 (                                                   -- the rights of TR
+    cond (leb 18448 field && leb field 18450) (cond real 65535 0) (                -- the limits of GDTR and IDTR
+    cond (eqb field 10244) 1974748653749254 0)))))))))))))))                       -- PAT; all else is 0
+
+abbrev pub StartsBelow : ℕ → Saved → ℕ → ℕ → Type 0
+StartsBelow n s slot sipi = (i : ℕ) → i < n → get_or s.fields (slot * 51 + i) 0 ≡ start_of sipi (field_at i)
+
+-- Place `slot` has the fields of a virtual processor that starts, and is not in long mode.
+abbrev pub StartFields : Saved → ℕ → ℕ → Type 0
+StartFields s slot sipi = StartsBelow 51 s slot sipi × (get_or s.entry slot 0 ≡ 0)
+
+-- And its registers: all 0 but RSI and RDX, with only the x87 state on in XCR0.
+abbrev pub StartRegisters : Saved → ℕ → ℕ → ℕ → Type 0
+StartRegisters s slot rsi rdx =
+    (get_or s.rax slot 0 ≡ 0) × (get_or s.rcx slot 0 ≡ 0) × (get_or s.rdx slot 0 ≡ rdx) × (get_or s.rbx slot 0 ≡ 0)
+      × (get_or s.rbp slot 0 ≡ 0) × (get_or s.rsi slot 0 ≡ rsi) × (get_or s.rdi slot 0 ≡ 0)
+      × (get_or s.r8 slot 0 ≡ 0) × (get_or s.r9 slot 0 ≡ 0) × (get_or s.r10 slot 0 ≡ 0) × (get_or s.r11 slot 0 ≡ 0)
+      × (get_or s.r12 slot 0 ≡ 0) × (get_or s.r13 slot 0 ≡ 0) × (get_or s.r14 slot 0 ≡ 0) × (get_or s.r15 slot 0 ≡ 0)
+      × (get_or s.xcr0 slot 0 ≡ 1)

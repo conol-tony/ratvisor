@@ -1890,6 +1890,38 @@ rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell); ¦ 
 # The console shows machine 0, and the keys go to the one that was asked for.
 rv_shell ¦ console-of-0 ¦             attach(hw, &mut shell.term, first); ¦             attach(hw, &mut shell.term, 0);
 
+# ---- first values, urgency, reasons to fail
+# A virtual processor that a SIPI starts begins one byte into its page.
+rv_vm ¦ first-rip ¦         if real { 0 } else { KERNEL } ¦         if real { 1 } else { KERNEL }
+# Linux is started with the limits of real mode.
+rv_vm ¦ first-limits ¦         if real { 0xffff } else { 0xffff_ffff } ¦         0xffff
+# The base of CS is that of another page than the SIPI names.
+rv_vm ¦ first-page ¦         if real { page * 0x1000 } else { 0 } ¦         if real { page * 0x100 } else { 0 }
+# Linux finds something else in RBX than the boot protocol asks for.
+rv_vm ¦ first-rbx ¦     saved.rbx[s] = 0; ¦     saved.rbx[s] = 1;
+# Linux is told of its boot parameters 4 KiB further on.
+rv_vm ¦ first-rsi ¦ if sipi == 0 { BOOT_PARAMS } else { 0 }, signature ¦ if sipi == 0 { SETUP_DATA } else { 0 }, signature
+# A virtual processor that starts is still halted.
+rv_vm ¦ first-halted ¦     first_fields(saved, slot, sipi);⏎    set_own(local, slot, OWN_HALTED, 0); ¦     first_fields(saved, slot, sipi);⏎    set_own(local, slot, OWN_HALTED, 1);
+# The most urgent interrupts, those from 192 on, are not looked at.
+rv_vm ¦ urgent-last-word ¦     let mut i: u64 = 4;⏎    while i > 0 {⏎        i -= 1;⏎        let word = own(local, slot, first + i); ¦     let mut i: u64 = 3;⏎    while i > 0 {⏎        i -= 1;⏎        let word = own(local, slot, first + i);
+# Of the interrupts in a word the top one is not looked at.
+rv_vm ¦ urgent-top-bit ¦             let mut b: u64 = 64; ¦             let mut b: u64 = 63;
+# What came for a virtual processor is taken out of the shared word, and other bits are added.
+rv_vm ¦ came-is-others ¦             join(local, slot, i, came); ¦             join(local, slot, i, came / 2);
+# What came is taken out of the shared word and forgotten.
+rv_vm ¦ came-is-forgotten ¦             join(local, slot, i, came); ¦             join(local, slot, i, 0);
+# `start` says that it failed, and does nothing.
+rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &mut shell.vms, first); ¦         shell.told = FAILED;
+# `stop` says that it failed, and does nothing.
+rv_shell ¦ fails-untried-stop ¦         shell.told = stop_vm(hw, &mut shell.vms, first); ¦         shell.told = FAILED;
+# `delete` says that it failed, and does nothing.
+rv_shell ¦ fails-untried-delete ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    } ¦     return FAILED;
+# `create` looks for room only at the start of the pool.
+rv_shell ¦ fails-create-first-place ¦     while i < MAX_VMS && !found { ¦     while i < 0 && !found {
+# `create` finds no room behind the last machine.
+rv_shell ¦ fails-create-last-place ¦     while i < MAX_VMS && !found { ¦     while i < MAX_VMS - 1 && !found {
+
 # ---- rv_term
 
 # A no-op control, so it survives: a doc comment of rv_term changes, which shows that its trial

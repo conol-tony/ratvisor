@@ -4,7 +4,7 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use ShareOnly, Shells
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use Closes, NoWay, OnlyWay
@@ -32,6 +32,23 @@ Inside v base size = (v.pool_base ≤ base) × (base + size ≤ v.pool_base + v.
 abbrev pub Free : Vms → ℕ → ℕ → Type 0
 Free v base size = Inside v base size
   × ((i : ℕ) → i < 64 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
+
+-- What cannot be.
+abbrev pub No : Type 0
+No = ◌≡◌ {A = ℕ} 0 1
+
+-- Where a machine of this size may start, at or after a place: one of more than 3 GiB at a whole GiB.
+abbrev pub from_there : ℕ → ℕ → ℕ
+from_there place size = cond (ltb 3072 size) ((place + 1023) / 1024 * 1024) place
+
+-- Why there can be no new machine: a wrong number of processors, no free number, or no room for its memory at
+-- the start of the pool or after any machine.
+abbrev pub NoRoom : Vms → ℕ → ℕ → Type 0
+NoRoom v size vcpus = ((vcpus ≡ 0) ⊎ (64 < vcpus))
+  ⊎ (((i : ℕ) → i < 64 → Present v i)
+      ⊎ ((Free v (from_there v.pool_base size) size → No)
+          × ((i : ℕ) → i < 64 → Present v i
+              → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)))
 
 -- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
 -- its layout starts at 256 MiB and has at most 130 MiB (boot/layout.h).
@@ -146,10 +163,6 @@ Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
       ⊎ ((i ≡ typed) ⊎ ((typed ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))
 
--- What cannot be.
-abbrev pub No : Type 0
-No = ◌≡◌ {A = ℕ} 0 1
-
 -- The bytes from `start` to before `end_` are the text.
 abbrev pub Says : List ℕ → ℕ → ℕ → List ℕ → Type 0
 Says bytes start end_ text = (end_ ≡ start + length text)
@@ -208,7 +221,7 @@ Two bytes len =
 abbrev pub Does : Vms → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Does old new told n from_ to =
   ((told ≡ 0) × (get_or old.state n 0 ≡ from_) × (get_or new.state n 0 ≡ to))
-    ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ (told ≡ 2))
+    ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ ((told ≡ 2) × (n < 64) × (get_or old.state n 0 ≡ from_)))
 
 abbrev pub Shows : Vms → Shell → ℕ → Type 0
 Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (new.term.vm ≡ n) × (n < 64) × (get_or old.state n 0 ≢ 0))
@@ -225,7 +238,7 @@ Somewhere old new size vcpus = (n : ℕ) × (n < 64) × Made old new n size vcpu
 abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
 Creates old new told size vcpus =
   ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
-    ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ (told ≡ 2))
+    ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ ((told ≡ 2) × SizeOk size × NoRoom old (size + size % 2) vcpus))
 
 -- What the line `bytes` of `len` asked for was done, or there is a reason why not: the commands that change
 -- a machine or show its console, from the machines `old` to the shell `new`.

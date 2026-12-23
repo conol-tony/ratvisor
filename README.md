@@ -60,8 +60,8 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fifteen crates, about 14,700 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 94 primitives written in
+- **Proved code.** The Rattle code (fifteen crates, about 14,800 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 95 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -501,11 +501,13 @@ one, and only `delete` takes one away. A port leads only where `forward` was tol
 removed its machine (`obey`).
 Each command also does what it says, or says that it did not: after `start`, `stop` or `delete` with one
 number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
-was not in the state that the command needs, or that it failed (`Does`). `create` makes one
-machine of the size and with the processors that were typed, at a number that was free (`Creates`), and
+was not in the state that the command needs, or that the machine was in that state, and it failed (`Does`). `create` makes one
+machine of the size and with the processors that were typed, at a number that was free (`Creates`). It fails only if the
+number of processors is wrong, all 64 numbers are taken, or there is no room of that size at the pool's start or
+after any machine (`NoRoom`); and `delete` only if the machine has memory that could not be cleared. And
 `console` gives the keys to the one that was asked for, and the screen too (`Shows`). When Enter comes at the prompt,
-the line that was typed is what is obeyed (`Answers`). Not proved: that a command which could work does not
-fail, that one which says it failed was tried at all, and that the text on the screen says the outcome.
+the line that was typed is what is obeyed (`Answers`). Not proved: that a `start` or
+`stop` which could work does not fail, and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -519,12 +521,16 @@ also proved that `unload` does keep it, and that at a first entry it is what was
 CR4 and the segments, and for whether it is in long mode: what `keep_fields` read is what `restore` writes,
 as far as the field keeps it. What its local APIC has, its timer, and the interrupts that wait for it are in a
 table of the proved code too (`Local`), and whatever is done for one virtual processor leaves the others' alone
-(`OnlyAt`). None of the interrupts that wait is lost when new ones come (`gather`), and a word of those that came
-is added whole (`join`). What is delivered is one that waited, and all others still wait (`ready`). Until the timer's
+(`OnlyAt`). None of the interrupts that wait is lost when new ones come, and all that is taken out of the words
+that the processors share is added to them (`gather`). What is delivered is the most urgent one that waited, and all
+others still wait (`ready`). Until the timer's
 time nothing changes; then its interrupt waits unless the guest masked it, and no other begins to (`alarm`); and
-no deadline that has come is left when a processor has looked (`collect`). Not proved: that a new one's first values
-are right, that the interrupt which is delivered is the most urgent, that what `join` is given is what was
-taken from the shared words, and that one that was sent from another processor arrives.
+no deadline that has come is left when a processor has looked (`collect`). When a virtual processor starts, the 51
+fields and the registers that are kept for it are those of a table by the fields' numbers (`start_of`,
+`StartRegisters`): for a machine's first one 32-bit protected mode at 1 MiB, for the others real mode at the page
+that the SIPI names (`begin`). Not proved: that this table is what Linux and the processor's manual ask for, which
+is to be read; that an interrupt which waits is delivered in the end; and that one that was sent from another
+processor arrives.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
@@ -849,7 +855,7 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 94 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 95 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1146,7 +1152,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 94 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 95 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1159,8 +1165,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 665 mutants:
-- 648 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 680 mutants:
+- 663 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1175,10 +1181,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-620 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+635 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 581 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 39 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 591 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 44 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1443,7 +1449,7 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,170 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 94 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - The contracts of its 95 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1469,7 +1475,7 @@ here.
       the host's page tables, and the stub reads the files, the time and the clock's rate.
       `hw_vm_buffer`, `hw_vm_get16` and `hw_vm_put16` also move a machine's memory within bounds
       that they require. `hw_slot_save` and `hw_slot_load` keep what no VMCS holds of a virtual
-      processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap` and
+      processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap`, `hw_word_take` and
       `hw_word_or` are atomic.
     - The stub's part in disks and network: it finds the machines' partitions and the card, does
       what ratvisor asks of them through the firmware's drivers, halts processors that `boot`

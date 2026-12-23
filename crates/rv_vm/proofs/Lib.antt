@@ -2,12 +2,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
+from std.Bool use false
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 from Rv.Share use between_next, between_none, between_one, between_wider
 from Rv.Machine use CopiesOnlyIn, touches_kept, with_share
 from Rv.Share use Between, Share, copied
-from Rattle.rv_vm.crate.needs use net_give-returns-clause-most-goal, parts-loop-i-preserved-goal, finish-poke-requires-goal, chain-returns-then-done-len-clause-copies-goal, chain-loop-i-preserved-goal, unload-returns-clause-fields-goal, load-returns-then-not-become_vm-clause-same-goal, load-returns-clause-fields-goal, load-returns-clause-same-goal, mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
-from Rattle.rv_vm.specs use with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
+from Rattle.rv_vm.crate.needs use highest-loop-i-preserved-goal, first_value-returns-goal, net_give-returns-clause-most-goal, parts-loop-i-preserved-goal, finish-poke-requires-goal, chain-returns-then-done-len-clause-copies-goal, chain-loop-i-preserved-goal, unload-returns-clause-fields-goal, load-returns-then-not-become_vm-clause-same-goal, load-returns-clause-fields-goal, load-returns-clause-same-goal, mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
+from Rattle.rv_vm.specs use Joined, TakesOnly, put1, vcpu_at, start_of, with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
 from Rv.Share use HeldAt
 from std.Logic use inl
@@ -143,10 +144,20 @@ keep_fields-loop-i-preserved known =
 pub first_fields-loop-i-preserved {𝓁} : first_fields-loop-i-preserved-goal {𝓁}
 first_fields-loop-i-preserved known =
     let was = known.loop-i.invariant in
+    let at = known.args.slot * 51 + known.loop-i.i in
     ( omega (known.i.is, known.loop-i-test.is), refl,
       (λ i ne. ( (was.2 i ne).0,
         (λ j lj. other_place known.loop-i.saved-fields known.args.slot known.loop-i.i known.first_value-fields.result i j
-             known.loop-i-test.is lj ne ∙ (was.2 i ne).1 j lj) )) )
+             known.loop-i-test.is lj ne ∙ (was.2 i ne).1 j lj) )),
+      (λ j lt. elim (ℕ_discrete j known.loop-i.i) [
+        | yes e ↦ ap (λ n. get_or (set known.loop-i.saved-fields at known.first_value-fields.result) (known.args.slot * 51 + n) 0) e
+            ∙ get_or-set_same known.loop-i.saved-fields at known.first_value-fields.result 0 grind
+            ∙ known.first_value-fields.ensures.value
+            ∙ ap (start_of known.args.sipi) known.guest_field.ensures.which
+            ∙ ap (λ n. start_of known.args.sipi (field_at n)) (sym e)
+        | no ne ↦ get_or-set-ne known.loop-i.saved-fields at (known.args.slot * 51 + j) known.first_value-fields.result 0
+              (λ e. ne (omega (e)))
+            ∙ was.3 j (omega (lt, known.i.is, ne)) ]) )
 
 pub first_fields-returns-clause-others {𝓁} : first_fields-returns-clause-others-goal {𝓁}
 first_fields-returns-clause-others known i ne =
@@ -257,35 +268,67 @@ waits_more old new slot i came li is others v lv waits = elim (ℕ_discrete (v /
           ∙ or_keeps (word old slot (20 + i)) came (v % 64) (ap (λ w. test_bit (word old slot w) (v % 64)) (sym at) ∙ waits)
     | no ne ↦ ap (λ w. test_bit w (v % 64)) (others slot (20 + v / 64) (omega (lv)) (inr (λ e. ne (omega (e))))) ∙ waits ]
 
+-- What `gather` keeps true, after the first `i` words.
+Gathered : Machine → Machine → Local → Local → ℕ → ℕ → ℕ → Type 0
+Gathered old m was l slot at i =
+  TakesOnly old m × (i ≤ 4) × OnlyAt was l slot
+    × (word l slot 5 ≡ word was slot 5) × (word l slot 6 ≡ word was slot 6)
+    × ((v : ℕ) → v < 256 → Waits was slot v → Waits l slot v)
+    × ((j : ℕ) → j < 4 → Joined old m was l slot (at + j) j)
+    × ((j : ℕ) → j < 4 → i ≤ j → (m.taken (at + j) ≡ old.taken (at + j)) × (word l slot (20 + j) ≡ word was slot (20 + j)))
+
+-- One more word is taken and added.
+gathered_more : (old m n : Machine) (was l o : Local) (slot at i came : ℕ) → i < 4
+    → Gathered old m was l slot at i
+    → n ≡ record m { taken = put1 m.taken (at + i) came }
+    → word o slot (20 + i) ≡ bit_or (word l slot (20 + i)) came → OnlyWord l o slot (20 + i)
+    → Gathered old n was o slot at (i + 1)
+unfolding Gathered
+gathered_more old m n was l o slot at i came li had takes joins others =
+    let same : (j : ℕ) → j ≢ i → n.taken (at + j) ≡ m.taken (at + j) = (λ j ne. grind (takes, ne)) in
+    let mine : n.taken (at + i) ≡ came = grind (takes) in
+    let kept : (j : ℕ) → j < 4 → j ≢ i → word o slot (20 + j) ≡ word l slot (20 + j) =
+        (λ j lj ne. others slot (20 + j) (omega (lj)) (inr (λ e. ne (omega (e))))) in
+    ( grind (had.0, takes), omega (li),
+      (λ a b lb ne. others a b lb (inl ne) ∙ had.2 a b lb ne),
+      others slot 5 omega (inr omega) ∙ had.3,
+      others slot 6 omega (inr omega) ∙ had.4,
+      (λ v lv w. waits_more l o slot i came li joins others v lv (had.5 v lv w)),
+      (λ j lj. elim (ℕ_discrete j i) [
+        | yes e ↦ subst (λ x. Joined old n was o slot (at + x) x) (sym e)
+            (inr (joins ∙ ap (λ a. bit_or a came) (had.7 i li omega).1
+              ∙ ap (λ c. bit_or (word was slot (20 + i)) c) (sym mine)))
+        | no ne ↦ elim (had.6 j lj) [
+            | inl kept_so ↦ inl (same j ne ∙ kept_so.0, kept j lj ne ∙ kept_so.1)
+            | inr added ↦ inr (kept j lj ne ∙ added ∙ ap (λ c. bit_or (word was slot (20 + j)) c) (sym (same j ne))) ] ]),
+      (λ j lj low. let ne : j ≢ i = (λ e. omega (e, low)) in
+        (same j ne ∙ (had.7 j lj omega).0, kept j lj ne ∙ (had.7 j lj omega).1)) )
+
 pub gather-loop-i-preserved {𝓁} : gather-loop-i-preserved-goal {𝓁}
+unfolding Gathered
 gather-loop-i-preserved known =
     let was = known.loop-i.invariant in
     let slot = known.args.slot in
-    let next_i : known.i.result ≤ 4 = omega (known.i.is, known.loop-i-test.is) in
+    let i = known.loop-i.i in
+    let at = vcpu_at known.args.vm known.args.k in
+    let li = known.loop-i-test.is in
+    let old = known.args.hw.old in
+    let first = known.args.local.old in
+    let next : (m : Machine) (l : Local) → Gathered old m first l slot at (i + 1) → Gathered old m first l slot at known.i.result =
+        (λ m l g. subst (λ n. Gathered old m first l slot at n) (sym known.i.is) g) in
     elim known.if-hw_word_get-ne0.branch [
     | inl way ↦
-        let others = way.join.ensures.others in
-        let new = way.borrow-join.new in
-        let li = known.loop-i-test.is in
-        subst (λ (l : Local). (known.if-hw_word_get-ne0.hw ≡ known.args.hw.old) × (known.i.result ≤ 4)
-                 × OnlyAt known.args.local.old l slot
-                 × (word l slot 5 ≡ word known.args.local.old slot 5) × (word l slot 6 ≡ word known.args.local.old slot 6)
-                 × ((v : ℕ) → v < 256 → Waits known.args.local.old slot v → Waits l slot v))
-          (sym way.local-is)
-          ( way.hw-is ∙ way.hw_word_swap-came.ensures.value ∙ was.0, next_i,
-            (λ i j lj ne. others i j lj (inl ne) ∙ was.2 i j lj ne),
-            others slot 5 omega (inr omega) ∙ was.3,
-            others slot 6 omega (inr omega) ∙ was.4,
-            (λ v lv w. waits_more known.loop-i.local new slot known.loop-i.i way.hw_word_swap-came.result li
-                way.join.ensures.value
-                others v lv (was.5 v lv w)) )
+        subst (λ (m : Machine). Gathered old m first known.if-hw_word_get-ne0.local slot at known.i.result) (sym way.hw-is)
+          (subst (λ (l : Local). Gathered old way.borrow-hw_word_take.new first l slot at known.i.result) (sym way.local-is)
+            (next _ _ (gathered_more old known.loop-i.hw way.borrow-hw_word_take.new first known.loop-i.local way.borrow-join.new
+              slot at i way.hw_word_take-came.result li was
+              (way.hw_word_take-came.ensures.value ∙ ap (λ n. record known.loop-i.hw { taken = put1 known.loop-i.hw.taken n way.hw_word_take-came.result })
+                (way.vcpu-then-hw_word_get-ne0.ensures.which omega))
+              way.join.ensures.value way.join.ensures.others)))
     | inr way ↦
-        subst (λ (l : Local). (known.if-hw_word_get-ne0.hw ≡ known.args.hw.old) × (known.i.result ≤ 4)
-                 × OnlyAt known.args.local.old l slot
-                 × (word l slot 5 ≡ word known.args.local.old slot 5) × (word l slot 6 ≡ word known.args.local.old slot 6)
-                 × ((v : ℕ) → v < 256 → Waits known.args.local.old slot v → Waits l slot v))
-          (sym way.local-is)
-          (way.hw-is ∙ was.0, next_i, was.2, was.3, was.4, was.5) ]
+        subst (λ (m : Machine). Gathered old m first known.if-hw_word_get-ne0.local slot at known.i.result) (sym way.hw-is)
+          (subst (λ (l : Local). Gathered old known.loop-i.hw first l slot at known.i.result) (sym way.local-is)
+            (next _ _ (was.0, omega (li), was.2, was.3, was.4, was.5, was.6, (λ j lj low. was.7 j lj omega)))) ]
 
 -- One more copy, inside the range and the same way.
 copy_step : (m a b : Machine) (base size at f l to from_ len : ℕ)
@@ -381,3 +424,30 @@ net_give-returns-clause-most known =
     let s = old.long (known.args.vm % 64) in
     let copies : Between old known.args.hw.new.share b s known.args.from (10 + known.args.len) 1 = grind (default_tactic) in
     between_wider old known.args.hw.new.share b s known.args.from (10 + known.args.len) 1524 1 omega copies
+
+pub first_value-returns {𝓁} : first_value-returns-goal {𝓁}
+unfolding start_of
+first_value-returns known = grind
+
+zero_bit : (b : ℕ) → test_bit 0 b ≡ false
+unfolding test_bit
+zero_bit b = grind
+
+-- One more word looked at, from the highest down: none of its bits is on, and none above it.
+none_there : (l : Local) (slot first i j w : ℕ) → j ≡ i - 1 → 0 < i → w ≡ word l slot (first + j)
+    → ((u : ℕ) → u < 256 → i * 64 ≤ u → test_bit (word l slot (first + u / 64)) (u % 64) ≡ false)
+    → w ≡ 0
+    → (u : ℕ) → u < 256 → j * 64 ≤ u → test_bit (word l slot (first + u / 64)) (u % 64) ≡ false
+none_there l slot first i j w is some at above zero u lu low = elim (ℕ_discrete (u / 64) j) [
+    | yes e ↦ ap (λ n. test_bit (word l slot (first + n)) (u % 64)) e ∙ ap (λ n. test_bit n (u % 64)) (sym at ∙ zero)
+        ∙ zero_bit (u % 64)
+    | no ne ↦ above u lu (omega (is, some, low, ne)) ]
+
+pub highest-loop-i-preserved {𝓁} : highest-loop-i-preserved-goal {𝓁}
+highest-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    ( omega (was.0, known.i.is),
+      elim known.if-word-ne0.branch [
+      | inl way ↦ (λ u lu low. way.loop-b.invariant.3 u lu (omega (low, way.loop-b-test.is)))
+      | inr way ↦ none_there known.args.local.now known.args.slot known.args.first known.loop-i.i known.i.result
+          known.own-word.result known.i.is known.loop-i-test.is known.own-word.ensures.value was.1 way.if-word-ne0.is ] )

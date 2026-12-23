@@ -27,7 +27,7 @@ use rv_hw::{
 use rv_hw::{
     hw_buffer_put, hw_clock, hw_cpuid, hw_cpus, hw_disk_sectors, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi,
     hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
-    hw_word_or, hw_word_put, hw_word_swap,
+    hw_word_or, hw_word_put, hw_word_swap, hw_word_take,
 };
 use rv_screen::{look, progress};
 use rv_setup::{VM_PRIMARY_VALUE, VM_PRIMARY_WINDOW, become_vm};
@@ -204,6 +204,7 @@ fn input(vm: u64) -> u64
 /// The words of a machine's processor.
 fn vcpu(vm: u64, k: u64, word: u64) -> u64
     ensures { result < 78336 }
+    ensures which { word < 8 → result ≡ specs.vcpu_at vm k + word }
 {
     VCPUS + vm % 64 * 512 + k % 64 * 8 + word % 8
 }
@@ -1557,6 +1558,9 @@ fn highest(local: &Local, slot: u64, first: u64) -> u64
     requires place { slot < 16 }
     requires { first < 29 }
     ensures { result < 256 }
+    ensures most {
+        (u : ℕ) → u < 256 → result < u → specs.test_bit (specs.word local.now slot (first + u / 64)) (u % 64) ≡ false
+    }
     ensures found { result ≢ 0 → specs.test_bit (specs.word local.now slot (first + result / 64)) (result % 64) ≡ true }
 {
     let mut i: u64 = 4;
@@ -1581,7 +1585,7 @@ fn highest(local: &Local, slot: u64, first: u64) -> u64
 fn next_vector(local: &Local, slot: u64) -> u64
     requires place { slot < 16 }
     ensures { (result ≡ 0) ⊎ ((32 ≤ result) × (result < 256)) }
-    ensures waits { result ≢ 0 → specs.Waits local.now slot result }
+    ensures waits { result ≢ 0 → specs.Waits local.now slot result × specs.Highest local.now slot result }
 {
     if !bit(own(local, slot, OWN_SPURIOUS), 8) {
         return 0;
@@ -2029,41 +2033,42 @@ fn fitted(field: u64, value: u64) -> u64
 /// What the fields hold when a virtual processor starts: the machine's first one as Linux's 32-bit
 /// boot protocol asks for, in protected mode without paging, with flat segments, at 1 MiB; and
 /// another, for which `sipi` is 0x100 and the SIPI's vector, in real mode at the page that it names.
-fn first_value(i: u64, sipi: u64) -> u64
+fn first_value(field: u64, sipi: u64) -> u64
+    ensures { result ≡ specs.start_of sipi field }
 {
     let page = sipi % 0x100;
-    let real = sipi != 0;
-    if i == 0 {
+    let real = sipi > 0;
+    if field == 0x6800 {
         if real { 0x30 } else { 0x31 }
-    } else if i == 2 {
+    } else if field == 0x6804 {
         0x2000
-    } else if i == 3 {
+    } else if field == 0x681a {
         0x400
-    } else if i == 5 {
+    } else if field == 0x681e {
         if real { 0 } else { KERNEL }
-    } else if i == 6 {
+    } else if field == 0x6820 {
         2
-    } else if i == 8 {
+    } else if field == 0x802 {
         if real { page * 0x100 } else { 0x10 }
-    } else if i >= 7 && i < 13 {
+    } else if field >= 0x800 && field <= 0x80a {
         if real { 0 } else { 0x18 }
-    } else if i == 16 && real {
-        page * 0x1000
-    } else if i >= 23 && i < 29 {
+    } else if field == 0x6808 {
+        if real { page * 0x1000 } else { 0 }
+    } else if field >= 0x4800 && field <= 0x480a {
         if real { 0xffff } else { 0xffff_ffff }
-    } else if i == 30 {
+    } else if field == 0x480e {
         0xffff
-    } else if i == 32 {
+    } else if field == 0x4816 {
         if real { 0x9b } else { 0xc09b }
-    } else if i >= 31 && i < 37 {
+    } else if field >= 0x4814 && field <= 0x481e {
         if real { 0x93 } else { 0xc093 }
-    } else if i == 37 {
+    } else if field == 0x4820 {
         0x1_0000
-    } else if i == 38 {
+    } else if field == 0x4822 {
         0x8b
-    } else if i >= 41 && i < 43 && real {
-        0xffff
-    } else if i == 44 {
+    } else if field >= 0x4810 && field <= 0x4812 {
+        if real { 0xffff } else { 0 }
+    } else if field == 0x2804 {
         0x7_0406_0007_0406
     } else {
         0
@@ -2173,6 +2178,7 @@ fn give_registers(saved: &Saved, regs: &mut GuestRegs, slot: u64)
 fn first_registers(saved: &mut Saved, slot: u64, rsi: u64, rdx: u64)
     requires { slot < 16 }
     ensures { specs.OnlyPlace saved.old saved.new slot }
+    ensures starts { specs.StartRegisters saved.new slot rsi rdx }
 {
     let s = slot as usize;
     saved.rax[s] = 0;
@@ -2198,11 +2204,12 @@ fn first_registers(saved: &mut Saved, slot: u64, rsi: u64, rdx: u64)
 fn first_fields(saved: &mut Saved, slot: u64, sipi: u64)
     requires { slot < 16 }
     ensures registers { saved.new ≡ specs.with_fields saved.old saved.new.fields saved.new.entry }
+    ensures starts { specs.StartFields saved.new slot sipi }
     ensures others { specs.OnlyFields saved.old saved.new slot }
 {
     let mut i: u64 = 0;
     while i < 51 {
-        saved.fields[(slot * 51 + i) as usize] = first_value(i, sipi);
+        saved.fields[(slot * 51 + i) as usize] = first_value(guest_field(i), sipi);
         i += 1;
     }
     saved.entry[slot as usize] = 0;
@@ -2213,6 +2220,11 @@ fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64
     requires { slot < 16 }
     ensures { hw.new ≡ hw.old }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures starts { specs.StartFields saved.new slot sipi }
+    ensures registers {
+        (rdx : ℕ) × specs.StartRegisters saved.new slot (specs.cond (specs.eqb sipi 0) 65536 0) rdx × (sipi ≡ 0 → rdx ≡ 0)
+    }
+    ensures runs { (specs.word local.new slot 1 ≡ 1) × (specs.word local.new slot 2 ≡ 0) }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     // RSI has where the boot parameters are, or after a SIPI RDX the processor's signature.
@@ -2508,7 +2520,10 @@ fn join(local: &mut Local, slot: u64, i: u64, came: u64)
 /// Takes in the interrupts that were posted for the virtual processor. None that waits is lost.
 fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     requires { slot < 16 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.TakesOnly hw.old hw.new }
+    ensures joined {
+        (i : ℕ) → i < 4 → specs.Joined hw.old hw.new local.old local.new slot (specs.vcpu_at vm k + i) i
+    }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures kept { (v : ℕ) → v < 256 → specs.Waits local.old slot v → specs.Waits local.new slot v }
     ensures clock { (specs.word local.new slot 5 ≡ specs.word local.old slot 5) × (specs.word local.new slot 6 ≡ specs.word local.old slot 6) }
@@ -2516,7 +2531,7 @@ fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     let mut i: u64 = 0;
     while i < 4 {
         if hw_word_get(hw, vcpu(vm, k, i)) != 0 {
-            let came = hw_word_swap(hw, vcpu(vm, k, i), 0);
+            let came = hw_word_take(hw, vcpu(vm, k, i));
             join(local, slot, i, came);
         }
         i += 1;
@@ -2542,7 +2557,7 @@ fn alarm(local: &mut Local, slot: u64, now: u64)
 /// Takes what came for a virtual processor: an INIT, a SIPI, interrupts, and its timer's end.
 fn collect(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, now: u64)
     requires { slot < 16 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.TakesOnly hw.old hw.new }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures due { specs.NoneDue local.new slot now }
@@ -2595,7 +2610,7 @@ const TURN: u64 = 4;
 /// Whose turn it is, or 16 for nobody's. The one that is loaded goes on until `until`, or for as
 /// long as no other has something to do. If none has, one that is started waits in the guest.
 fn choose(hw: &mut Hw, local: &mut Local, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> u64
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.TakesOnly hw.old hw.new }
     ensures slot { result ≤ 16 }
 {
     let mut slot: u64 = 0;
@@ -2890,6 +2905,7 @@ pub fn wipe(hw: &mut Hw, layout: &Layout, vm: u64) -> bool
           × specs.Quiet hw.old.share vm
     }
     ensures done { result ≡ true → hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
+    ensures had { result ≡ false → hw.old.share.long vm ≢ 0 }
     ensures kept { result ≡ false → hw.new ≡ hw.old }
 {
     let base = hw_vm_at(hw, vm);

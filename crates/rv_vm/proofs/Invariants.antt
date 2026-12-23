@@ -7,11 +7,12 @@ from Rattle.rv_vm.crate.given use
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, net_give-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
     serve-given, start-given, stop-given, take_over-given
-from Rattle.rv_vm.specs use Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌/◌
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.Bool use eqb
-from std.Bool use cond, true
+from std.Bool use cond, false, true
 from std.Path use ◌≡◌
 
 -- The devices, the loader and the words that the processors share are no part of the machine's
@@ -96,15 +97,20 @@ any_runs = record { loop-vm = λ now. now.vm ≤ 64; }
 
 abbrev pub highest {𝓁} : highest-given {𝓁, _}
 highest = record {
-  loop-i = λ now. (now.i ≤ 4);
-  loop-b = λ now. (now.b ≤ 64) × (now.i < 4) × (now.word ≡ word now.args.local.now now.args.slot (now.args.first + now.i));
+  loop-i = λ now. (now.i ≤ 4)
+    × ((u : ℕ) → u < 256 → now.i * 64 ≤ u
+        → test_bit (word now.args.local.now now.args.slot (now.args.first + u / 64)) (u % 64) ≡ false);
+  loop-b = λ now. (now.b ≤ 64) × (now.i < 4) × (now.word ≡ word now.args.local.now now.args.slot (now.args.first + now.i))
+    × ((u : ℕ) → u < 256 → now.i * 64 + now.b ≤ u
+        → test_bit (word now.args.local.now now.args.slot (now.args.first + u / 64)) (u % 64) ≡ false);
 }
 
 abbrev pub first_fields {𝓁} : first_fields-given {𝓁, _}
 first_fields = record {
   loop-i = λ now. (now.i ≤ 51)
     × (now.saved.old ≡ with_fields now.args.saved.old now.saved.old.fields now.args.saved.old.entry)
-    × OnlyFields now.args.saved.old now.saved.old now.args.slot;
+    × OnlyFields now.args.saved.old now.saved.old now.args.slot
+    × StartsBelow now.i now.saved.old now.args.slot now.args.sipi;
 }
 
 abbrev pub keep_fields {𝓁} : keep_fields-given {𝓁, _}
@@ -141,17 +147,22 @@ collect = record {
 
 abbrev pub gather {𝓁} : gather-given {𝓁, _}
 gather = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 4) × OnlyAt now.args.local.old now.local.old now.args.slot
+  loop-i = λ now. TakesOnly now.args.hw.old now.hw.old × (now.i ≤ 4) × OnlyAt now.args.local.old now.local.old now.args.slot
     × (word now.local.old now.args.slot 5 ≡ word now.args.local.old now.args.slot 5)
     × (word now.local.old now.args.slot 6 ≡ word now.args.local.old now.args.slot 6)
-    × ((v : ℕ) → v < 256 → Waits now.args.local.old now.args.slot v → Waits now.local.old now.args.slot v);
+    × ((v : ℕ) → v < 256 → Waits now.args.local.old now.args.slot v → Waits now.local.old now.args.slot v)
+    × ((j : ℕ) → j < 4 → Joined now.args.hw.old now.hw.old now.args.local.old now.local.old now.args.slot
+        (vcpu_at now.args.vm now.args.k + j) j)
+    × ((j : ℕ) → j < 4 → now.i ≤ j
+        → (now.hw.old.taken (vcpu_at now.args.vm now.args.k + j) ≡ now.args.hw.old.taken (vcpu_at now.args.vm now.args.k + j))
+            × (word now.local.old now.args.slot (20 + j) ≡ word now.args.local.old now.args.slot (20 + j)));
 }
 
 abbrev pub choose {𝓁} : choose-given {𝓁, _}
 choose = record {
-  loop-slot = λ now. (now.hw.old ≡ now.args.hw.old) × (now.slot ≤ 16);
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 17);
-  loop-i-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 16);
+  loop-slot = λ now. TakesOnly now.args.hw.old now.hw.old × (now.slot ≤ 16);
+  loop-i = λ now. TakesOnly now.args.hw.old now.hw.old × (now.i ≤ 17);
+  loop-i-2 = λ now. TakesOnly now.args.hw.old now.hw.old × (now.i ≤ 16);
 }
 
 abbrev pub cycles_for {𝓁} : cycles_for-given {𝓁, _}

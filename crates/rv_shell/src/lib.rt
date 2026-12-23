@@ -57,6 +57,7 @@ pub fn no_vms(pool_base: u64, pool_size: u64) -> Vms
 fn is_free(vms: &Vms, base: u64, size: u64) -> bool
     requires { specs.Good vms.now }
     ensures { result ≡ true → specs.Free vms.now base size }
+    ensures no { result ≡ false → specs.Free vms.now base size → specs.No }
 {
     if size == 0 || size > MOST_MEMORY || base > 2 * MOST_MEMORY {
         return false;
@@ -80,6 +81,7 @@ fn is_free(vms: &Vms, base: u64, size: u64) -> bool
 /// whole gigabyte.
 fn aligned(place: u64, size: u64) -> u64
     requires { place ≤ 2 ^ 26 }
+    ensures { result ≡ specs.from_there place size }
 {
     if size > 3072 { (place + 1023) / 1024 * 1024 } else { place }
 }
@@ -90,6 +92,7 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
     requires { specs.Good vms.old }
     ensures { specs.Good vms.new × (result ≤ 64) }
     ensures none { result ≡ 64 → vms.new ≡ vms.old }
+    ensures why { result ≡ 64 → specs.NoRoom vms.old size vcpus }
     ensures made { result < 64 → specs.Made vms.old vms.new result size vcpus }
 {
     if vcpus == 0 || vcpus > MOST_VCPUS {
@@ -130,6 +133,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     requires { specs.Good vms.old }
     ensures { specs.Good vms.new }
     ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
+    ensures why { result ≡ false → (64 ≤ number) ⊎ (get_or vms.old.state number 0 ≢ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
     ensures removed { result ≡ true → specs.Marked vms.old vms.new number 0 }
 {
@@ -734,6 +738,7 @@ fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64) -> usize
     requires { specs.Good vms.old × specs.Linked hw.now vms.old }
     ensures { specs.Good vms.new × specs.Linked hw.now vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures why { result ≡ 64 → specs.NoRoom vms.old size vcpus }
     ensures made { result < 64 → specs.Somewhere vms.old vms.new size vcpus }
     ensures most { result ≤ 64 }
 {
@@ -750,6 +755,7 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     ensures becomes { specs.Becomes vms.old vms.new 0 }
     ensures does { specs.Does vms.old vms.new result number 1 0 }
     ensures gone { result ≡ 0 → get_or vms.new.state number 0 ≡ 0 }
+    ensures why { result ≡ 2 → hw.old.share.long number ≢ 0 }
     ensures refused { result ≢ 0 → vms.new ≡ vms.old }
 {
     if number >= 64 || vms.state[number as usize] != STOPPED {

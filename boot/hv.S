@@ -1409,13 +1409,19 @@ hw_ipi:
  * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
  * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
     .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
-    .globl hw_word_swap, hw_word_or, hw_slot_save, hw_slot_load
+    .globl hw_word_swap, hw_word_take, hw_word_or, hw_slot_save, hw_slot_load
 hw_word_put:
     movabs $shared_words, %rax
     xchg %rdx, (%rax,%rsi,8)
     ret
 hw_word_swap:
     movabs $shared_words, %rax
+    xchg %rdx, (%rax,%rsi,8)
+    mov %rdx, %rax
+    ret
+hw_word_take:
+    movabs $shared_words, %rax
+    xor %edx, %edx
     xchg %rdx, (%rax,%rsi,8)
     mov %rdx, %rax
     ret
