@@ -1221,13 +1221,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-695 of them should be refused by the proofs. **The whole list was last run before the latest changes to the volumes**, when
-it had 702: 650 were refused, and 52 survived as expected. Of the list as it is now, those of `rv_nvme`,
-`rv_usb`, `rv_area` and `rv_shell` were run on the code as it is, and each ended as the list expects.
-The script counts the refused ones by what refused them, as that is not equally good
-evidence. Of the 650:
-- 602 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 48 leave no goal open, but a written proof no longer goes through, because something that it proves does
+695 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+evidence:
+- 630 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 65 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1237,7 +1234,7 @@ Of the 62 in `rv_volumes`, 40 leave a goal open and 22 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 54 of the list survive, each marked in it with its reason:
+The other 54 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
 - 36 lie outside what the proofs claim, and the "Limits" below list them:
