@@ -9,19 +9,21 @@ from Rattle.rv_volumes.crate.needs use
     own-copy-filled-requires-goal, own-in_bounds-refs-goal, own-overflow_add-filled-else-was-eq0-goal,
     own-overflow_mul-filled-else-was-eq0-goal, own-overflow_sub-refs-goal, own-returns-clause-at-goal,
     own-returns-clause-crash-goal, own-returns-then-not-commit-clause-crash-goal,
-    own-returns-then-not-filled-clause-crash-goal
+    own-returns-then-free-len-clause-crash-goal, own-returns-then-not-filled-clause-crash-goal,
+    own-returns-then-not-read-clause-crash-goal
 from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
 from Rattle.rv_volumes.crate.proofs.Changes use
     Moved, moved_low, moved_same, moved_total, moved_well
 from Rattle.rv_volumes.crate.proofs.Counting use at_index, taken_out
 from Rattle.rv_volumes.crate.proofs.Crashes use blend_chunk, is_all, same_survives
+from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_trans
 from Rattle.rv_volumes.crate.proofs.Images use entry_there, free_none, part, part_at, through_none, through_some
 from Rattle.rv_volumes.crate.proofs.Reading use word_at
-from Rattle.rv_volumes.crate.proofs.Records use loaded_next
+from Rattle.rv_volumes.crate.proofs.Records use kept_broke, kept_same, loaded_next
 from Rattle.rv_volumes.crate.proofs.Sums use sum_at
 from Rattle.rv_volumes.specs use
-    Among, Blend, Blends, Commits, Counted, Disk, Ever, Image, Loaded, Off, Reads, Same, Survives, WellFormed,
-    hit, raw, there
+    Among, Blend, Broke, Counted, Covers, Disk, Either, Image, Kept, Loaded, Off, Reads, Same, Survives,
+    WellFormed, hit, raw, there
 from Rattle.rv_volumes.specs use entry, put, through, total
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
@@ -52,7 +54,7 @@ own-overflow_mul-filled-else-was-eq0 g known =
     let old = d known.args.disk.old in
     let q = known.requires in
     let is = was_raw old (d known.borrow-read-2.new) known.args.vol known.args.chunk known.element-words.value
-               known.borrow-read.new known.read.ensures.same (known.read.ensures.got known.if-not-read.is)
+               known.borrow-read.new (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
                known.ranges-returned-words.words-length known.element-words.is in
     let most = (q.0.0.2 known.args.vol q.2 q.4).1 known.args.chunk q.3 in
     let few = q.0.0.1 in
@@ -65,7 +67,7 @@ own-overflow_add-filled-else-was-eq0 g known =
     let old = d known.args.disk.old in
     let q = known.requires in
     let is = was_raw old (d known.borrow-read-2.new) known.args.vol known.args.chunk known.element-words.value
-               known.borrow-read.new known.read.ensures.same (known.read.ensures.got known.if-not-read.is)
+               known.borrow-read.new (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
                known.ranges-returned-words.words-length known.element-words.is in
     let most = (q.0.0.2 known.args.vol q.2 q.4).1 known.args.chunk q.3 in
     let few = q.0.0.1 in
@@ -82,7 +84,7 @@ own-copy-filled-requires g known =
     let x = known.element-words.value in
     let p = known.find_free-free.result in
     let is = was_raw old (d known.borrow-read-2.new) v c x
-               known.borrow-read.new known.read.ensures.same (known.read.ensures.got known.if-not-read.is)
+               known.borrow-read.new (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
                known.ranges-returned-words.words-length known.element-words.is in
     let most = (q.0.0.2 v q.2 q.4).1 c q.3 in
     let few = q.0.0.1 in
@@ -94,7 +96,7 @@ own-copy-filled-requires g known =
           free_none old.now p v c none q.2 q.3
             (entry_there old.now v c q.4 ∙ sym is ∙ grind only (e, some)) in
     let small : x ≤ old.now 1 = grind only (is, most) in
-    let size = ap (λ y. y.size) known.read.ensures.same in
+    let size = ap (λ y. y.size) (known.read.ensures.same known.if-not-read.is) in
     let room = q.0.1 in
     let long = q.1.0 in
     let far : (132096 + (x - 1) * 512 + 512 ≤ 132096 + p * 512) ⊎ (132096 + p * 512 + 512 ≤ 132096 + (x - 1) * 512)
@@ -166,31 +168,29 @@ mapped_moved m n v c p words lv lc filled reads long long2 =
 set_long : (words : List ℕ) (i x : ℕ) → length words ≡ 64 → length (set words i x) ≡ 64
 set_long words i x long = length-set words i x ∙ long
 
--- What a crash leaves while a chunk moves: every volume.
-abbrev pub Kept : Disk → Image → Type 0
-Kept d s = WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
-
 kept_moved : (d : Disk) (n : Image) (v c p : ℕ) → Loaded d → Moved d.now n v c p → v < 128 → c < 65536
     → p < d.now 1 → there d.now v ≡ true → total d.now p 128 ≡ 0 → Kept d n
 kept_moved d n v c p loaded moved lv lc lp there_ none =
     ( moved_well d.now n v c p moved lv lc lp loaded.0, moved_low d.now n v c p 1 moved omega,
       λ u lu. same_survives d n u u loaded.2 (moved_same d.now n v c p moved lv lc there_ none u lu) )
 
-fill_crash : (old mid : Disk) (p : ℕ) (s : Image) → Loaded old → total old.now p 128 ≡ 0
-    → Blends old mid (132096 + p * 512) 512 → Ever mid s → Ever old s ⊎ Kept old s
-fill_crash old mid p s loaded none blends ever = elim (blends.1 s ever) [
-  | inl was ↦ inl was
-  | inr blend ↦ inr (blend_chunk old p s loaded none blend) ]
+fill_crash : (old mid : Disk) (p : ℕ) → Loaded old → total old.now p 128 ≡ 0
+    → Covers (Blend old (132096 + p * 512) 512) old mid → Covers (Kept old) old mid
+fill_crash old mid p loaded none blends =
+    covers_map (Blend old (132096 + p * 512) 512) (Kept old) old mid (λ s. blend_chunk old p s loaded none) blends
 
-map_crash : (old mid new : Disk) (n s : Image) (v c p : ℕ) → Loaded old → total old.now p 128 ≡ 0
-    → Blends old mid (132096 + p * 512) 512 → Off old.now mid.now (132096 + p * 512) 512
-    → Commits mid new n → Kept old n → Ever new s → Ever old s ⊎ Kept old s
-map_crash old mid new n s v c p loaded none blends off commits kept ever = elim (commits.1 s ever) [
-  | inl was ↦ fill_crash old mid p s loaded none blends was
-  | inr (inl is) ↦
-      let blend : Blend old (132096 + p * 512) 512 s = λ a. (mid.now, inr off, λ i li. is (a * 64 + i)) in
-      inr (blend_chunk old p s loaded none blend)
-  | inr (inr is) ↦ inr (subst (Kept old) (sym (is_all s n is)) kept) ]
+map_crash : (old mid new : Disk) (n : Image) (p : ℕ) → Loaded old → total old.now p 128 ≡ 0
+    → Covers (Blend old (132096 + p * 512) 512) old mid → Off old.now mid.now (132096 + p * 512) 512
+    → Covers (Either mid n) mid new → Kept old n → Covers (Kept old) old new
+map_crash old mid new n p loaded none blends off commits kept =
+    let blended : (s : Image) → Blend old (132096 + p * 512) 512 s → Kept old s
+              = λ s blend. blend_chunk old p s loaded none blend in
+    covers_trans (Kept old) old mid new (fill_crash old mid p loaded none blends)
+      (covers_map (Either mid n) (Kept old) mid new
+        (λ s. elim [
+          | inl left ↦ blended s (blends.2 s left)
+          | inr (inl is) ↦ blended s (λ a. (mid.now, inr off, λ i li. is (a * 64 + i)))
+          | inr (inr is) ↦ subst (Kept old) (sym (is_all s n is)) kept ]) commits)
 
 -- The count of the free chunk, when the code goes on with it.
 free_total : (m : Image) (refs : List ℕ) (p n : ℕ) → Counted m refs → n ≡ length refs → ¬ (p ≡ n) → p ≤ length refs
@@ -200,7 +200,7 @@ free_total m refs p n counted is ne le free =
     (lt, sym (counted.1 p lt) ∙ free lt)
 
 pub own-returns-then-not-filled-clause-crash {𝓁} : own-returns-then-not-filled-clause-crash-goal {𝓁}
-own-returns-then-not-filled-clause-crash g known s ever =
+own-returns-then-not-filled-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let p = known.find_free-free.result in
@@ -208,29 +208,42 @@ own-returns-then-not-filled-clause-crash g known s ever =
     let f = free_total old.now known.args.refs.old p known.len.result known.requires.1 known.len.ensures.value
               known.if-free-len.is free.value free.free in
     let mid = d known.if-was-eq0.disk in
-    let same = known.read.ensures.same in
-    let blends : Blends old mid (132096 + p * 512) 512 = elim known.if-was-eq0.branch [
-          | inl way ↦ subst (λ y. Blends old (d y) (132096 + p * 512) 512) (sym way.disk-is)
-              (subst (λ y. Blends y (d way.borrow-clear-then-was-eq0.new) (132096 + p * 512) 512) same way.clear-filled.ensures.blends)
-          | inr way ↦ subst (λ y. Blends old (d y) (132096 + p * 512) 512) (sym way.disk-is)
-              (subst (λ y. Blends y (d way.borrow-copy-else-was-eq0.new) (132096 + p * 512) 512) same way.copy-filled.ensures.blends) ] in
-    fill_crash old mid p s known.requires.0 f.1 blends (subst (λ y. Ever (d y) s) known.end-disk ever)
+    let same = (known.read.ensures.same known.if-not-read.is) in
+    let blends : Covers (Blend old (132096 + p * 512) 512) old mid = elim known.if-was-eq0.branch [
+          | inl way ↦ subst (λ y. Covers (Blend old (132096 + p * 512) 512) old (d y)) (sym way.disk-is)
+              (subst (λ y. Covers (Blend y (132096 + p * 512) 512) y (d way.borrow-clear-then-was-eq0.new)) same way.clear-filled.ensures.crash)
+          | inr way ↦ subst (λ y. Covers (Blend old (132096 + p * 512) 512) old (d y)) (sym way.disk-is)
+              (subst (λ y. Covers (Blend y (132096 + p * 512) 512) y (d way.borrow-copy-else-was-eq0.new)) same way.copy-filled.ensures.crash) ] in
+    subst (λ y. Covers (Kept old) old (d y)) (sym known.end-disk)
+      (fill_crash old mid p known.requires.0 f.1 blends)
+
+pub own-returns-then-free-len-clause-crash {𝓁} : own-returns-then-free-len-clause-crash-goal {𝓁}
+own-returns-then-free-len-clause-crash g known =
+    let d = g.S-Store.disk in
+    kept_same (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (ap d known.end-disk)
+
+pub own-returns-then-not-read-clause-crash {𝓁} : own-returns-then-not-read-clause-crash-goal {𝓁}
+own-returns-then-not-read-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    kept_broke old (d known.args.disk.new) known.requires.0
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is).1)
 
 -- All that `own` does up to the commit.
 own_filled : (old one mid : Disk) (v c p x : ℕ) → one ≡ old → there old.now v ≡ true → x ≡ raw old.now v c
-    → ( ( (x ≡ 0) × Blends one mid (132096 + p * 512) 512 × Off one.now mid.now (132096 + p * 512) 512
+    → ( ( (x ≡ 0) × Covers (Blend one (132096 + p * 512) 512) one mid × Off one.now mid.now (132096 + p * 512) 512
             × ((i : ℕ) → i < 512 * 64 → mid.now ((132096 + p * 512) * 64 + i) ≡ 0))
-      ⊎ ( (x ≢ 0) × Blends one mid (132096 + p * 512) 512 × Off one.now mid.now (132096 + p * 512) 512
+      ⊎ ( (x ≢ 0) × Covers (Blend one (132096 + p * 512) 512) one mid × Off one.now mid.now (132096 + p * 512) 512
             × ((i : ℕ) → i < 512 * 64
                 → mid.now ((132096 + p * 512) * 64 + i) ≡ one.now ((132096 + (x - 1) * 512) * 64 + i))) )
-    → Blends old mid (132096 + p * 512) 512 × Filled old.now mid.now v c p
+    → Covers (Blend old (132096 + p * 512) 512) old mid × Filled old.now mid.now v c p
 own_filled old one mid v c p x same there_ is = elim [
   | inl zeros ↦
-      ( subst (λ y. Blends y mid (132096 + p * 512) 512) same zeros.1,
+      ( subst (λ y. Covers (Blend y (132096 + p * 512) 512) y mid) same zeros.1,
         filled_zeros old.now mid.now v c p x there_ is zeros.0
           (subst (λ y. Off y.now mid.now (132096 + p * 512) 512) same zeros.2, zeros.3) )
   | inr copied ↦
-      ( subst (λ y. Blends y mid (132096 + p * 512) 512) same copied.1,
+      ( subst (λ y. Covers (Blend y (132096 + p * 512) 512) y mid) same copied.1,
         filled_copy old.now mid.now v c p x there_ is copied.0
           (subst (λ y. Off y.now mid.now (132096 + p * 512) 512
               × ((i : ℕ) → i < 512 * 64
@@ -238,7 +251,7 @@ own_filled old one mid v c p x same there_ is = elim [
             (copied.2, copied.3)) ) ]
 
 pub own-returns-then-not-commit-clause-crash {𝓁} : own-returns-then-not-commit-clause-crash-goal {𝓁}
-own-returns-then-not-commit-clause-crash g known s ever =
+own-returns-then-not-commit-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let one = d known.borrow-read-2.new in
@@ -249,7 +262,7 @@ own-returns-then-not-commit-clause-crash g known s ever =
     let words = known.borrow-read.new in
     let long = known.ranges-returned-words.words-length in
     let reads = known.read.ensures.got known.if-not-read.is in
-    let same = known.read.ensures.same in
+    let same = (known.read.ensures.same known.if-not-read.is) in
     let p = known.find_free-free.result in
     let free = known.find_free-free.ensures in
     let f = free_total old.now known.args.refs.old p known.len.result q.1 known.len.ensures.value
@@ -260,25 +273,25 @@ own-returns-then-not-commit-clause-crash g known s ever =
           | inl way ↦
               let e = ap d way.disk-is in
               let z = way.clear-filled.ensures.cleared (sym way.filled-is ∙ known.if-not-filled.is) in
-              inl (subst (λ y. (x ≡ 0) × Blends one y (132096 + p * 512) 512
+              inl (subst (λ y. (x ≡ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64 → y.now ((132096 + p * 512) * 64 + i) ≡ 0)) (sym e)
-                    (way.if-was-eq0.is, way.clear-filled.ensures.blends, z.0, z.1))
+                    (way.if-was-eq0.is, way.clear-filled.ensures.crash, z.0, z.1))
           | inr way ↦
               let e = ap d way.disk-is in
               let z = way.copy-filled.ensures.copied (sym way.filled-is ∙ known.if-not-filled.is) in
-              inr (subst (λ y. (x ≢ 0) × Blends one y (132096 + p * 512) 512
+              inr (subst (λ y. (x ≢ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64
                         → y.now ((132096 + p * 512) * 64 + i) ≡ one.now ((132096 + (x - 1) * 512) * 64 + i))) (sym e)
-                    (way.if-was-eq0.is, way.copy-filled.ensures.blends, z.0, z.1)) ]) in
+                    (way.if-was-eq0.is, way.copy-filled.ensures.crash, z.0, z.1)) ]) in
     let moved = mapped_moved old.now mid.now v c p words q.2 q.3 h.1 reads long (set_long words (c % 64) (p + 1) long) in
     let n = mapped mid.now v c p words in
     let kept = kept_moved old n v c p q.0 moved q.2 q.3 (grind only (f.0, q.1.0)) q.4 f.1 in
-    map_crash old mid (d known.args.disk.new) n s v c p q.0 f.1 h.0 h.1.0 known.commit.ensures.commits kept ever
+    map_crash old mid (d known.args.disk.new) n p q.0 f.1 h.0 h.1.0 known.commit.ensures.crash kept
 
 pub own-returns-clause-crash {𝓁} : own-returns-clause-crash-goal {𝓁}
-own-returns-clause-crash g known s ever =
+own-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let one = d known.borrow-read-2.new in
@@ -289,7 +302,7 @@ own-returns-clause-crash g known s ever =
     let words = known.borrow-read.new in
     let long = known.ranges-returned-words.words-length in
     let reads = known.read.ensures.got known.if-not-read.is in
-    let same = known.read.ensures.same in
+    let same = (known.read.ensures.same known.if-not-read.is) in
     let p = known.find_free-free.result in
     let free = known.find_free-free.ensures in
     let f = free_total old.now known.args.refs.old p known.len.result q.1 known.len.ensures.value
@@ -300,22 +313,22 @@ own-returns-clause-crash g known s ever =
           | inl way ↦
               let e = ap d way.disk-is in
               let z = way.clear-filled.ensures.cleared (sym way.filled-is ∙ known.if-not-filled.is) in
-              inl (subst (λ y. (x ≡ 0) × Blends one y (132096 + p * 512) 512
+              inl (subst (λ y. (x ≡ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64 → y.now ((132096 + p * 512) * 64 + i) ≡ 0)) (sym e)
-                    (way.if-was-eq0.is, way.clear-filled.ensures.blends, z.0, z.1))
+                    (way.if-was-eq0.is, way.clear-filled.ensures.crash, z.0, z.1))
           | inr way ↦
               let e = ap d way.disk-is in
               let z = way.copy-filled.ensures.copied (sym way.filled-is ∙ known.if-not-filled.is) in
-              inr (subst (λ y. (x ≢ 0) × Blends one y (132096 + p * 512) 512
+              inr (subst (λ y. (x ≢ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64
                         → y.now ((132096 + p * 512) * 64 + i) ≡ one.now ((132096 + (x - 1) * 512) * 64 + i))) (sym e)
-                    (way.if-was-eq0.is, way.copy-filled.ensures.blends, z.0, z.1)) ]) in
+                    (way.if-was-eq0.is, way.copy-filled.ensures.crash, z.0, z.1)) ]) in
     let moved = mapped_moved old.now mid.now v c p words q.2 q.3 h.1 reads long (set_long words (c % 64) (p + 1) long) in
     let n = mapped mid.now v c p words in
     let kept = kept_moved old n v c p q.0 moved q.2 q.3 (grind only (f.0, q.1.0)) q.4 f.1 in
-    map_crash old mid (d known.args.disk.new) n s v c p q.0 f.1 h.0 h.1.0 known.commit.ensures.commits kept ever
+    map_crash old mid (d known.args.disk.new) n p q.0 f.1 h.0 h.1.0 known.commit.ensures.crash kept
 
 pub own-in_bounds-refs {𝓁} : own-in_bounds-refs-goal {𝓁}
 own-in_bounds-refs g known =
@@ -323,7 +336,7 @@ own-in_bounds-refs g known =
     let old = d known.args.disk.old in
     let q = known.requires in
     let is = was_raw old (d known.borrow-read-2.new) known.args.vol known.args.chunk known.element-words.value
-               known.borrow-read.new known.read.ensures.same (known.read.ensures.got known.if-not-read.is)
+               known.borrow-read.new (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
                known.ranges-returned-words.words-length known.element-words.is in
     let most = (q.0.0.2 known.args.vol q.2 q.4).1 known.args.chunk q.3 in
     grind only (is, most, q.1.0, known.if-was-ne0.is)
@@ -345,7 +358,7 @@ own-overflow_sub-refs g known =
     let q = known.requires in
     let x = known.element-words.value in
     let is = was_raw old (d known.borrow-read-2.new) known.args.vol known.args.chunk x
-               known.borrow-read.new known.read.ensures.same (known.read.ensures.got known.if-not-read.is)
+               known.borrow-read.new (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
                known.ranges-returned-words.words-length known.element-words.is in
     let one = had_one old.now known.args.refs.old known.args.vol known.args.chunk x q.0.0 q.1 q.2 q.3 q.4 is
                 known.if-was-ne0.is in
@@ -394,7 +407,7 @@ own-returns-clause-at g known k at_ =
     let words = known.borrow-read.new in
     let long = known.ranges-returned-words.words-length in
     let reads = known.read.ensures.got known.if-not-read.is in
-    let same = known.read.ensures.same in
+    let same = (known.read.ensures.same known.if-not-read.is) in
     let p = known.find_free-free.result in
     let free = known.find_free-free.ensures in
     let f = free_total old.now known.args.refs.old p known.len.result q.1 known.len.ensures.value
@@ -405,25 +418,25 @@ own-returns-clause-at g known k at_ =
           | inl way ↦
               let e = ap d way.disk-is in
               let z = way.clear-filled.ensures.cleared (sym way.filled-is ∙ known.if-not-filled.is) in
-              inl (subst (λ y. (x ≡ 0) × Blends one y (132096 + p * 512) 512
+              inl (subst (λ y. (x ≡ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64 → y.now ((132096 + p * 512) * 64 + i) ≡ 0)) (sym e)
-                    (way.if-was-eq0.is, way.clear-filled.ensures.blends, z.0, z.1))
+                    (way.if-was-eq0.is, way.clear-filled.ensures.crash, z.0, z.1))
           | inr way ↦
               let e = ap d way.disk-is in
               let z = way.copy-filled.ensures.copied (sym way.filled-is ∙ known.if-not-filled.is) in
-              inr (subst (λ y. (x ≢ 0) × Blends one y (132096 + p * 512) 512
+              inr (subst (λ y. (x ≢ 0) × Covers (Blend one (132096 + p * 512) 512) one y
                     × Off one.now y.now (132096 + p * 512) 512
                     × ((i : ℕ) → i < 512 * 64
                         → y.now ((132096 + p * 512) * 64 + i) ≡ one.now ((132096 + (x - 1) * 512) * 64 + i))) (sym e)
-                    (way.if-was-eq0.is, way.copy-filled.ensures.blends, z.0, z.1)) ]) in
+                    (way.if-was-eq0.is, way.copy-filled.ensures.crash, z.0, z.1)) ]) in
     let moved = mapped_moved old.now mid.now v c p words q.2 q.3 h.1 reads long (set_long words (c % 64) (p + 1) long) in
     let n = mapped mid.now v c p words in
     let kept = kept_moved old n v c p q.0 moved q.2 q.3 (grind only (f.0, q.1.0)) q.4 f.1 in
     let new = d known.args.disk.new in
     let refs = known.args.refs.old in
     let done = known.commit.ensures.committed known.if-not-commit.is in
-    let size = known.commit.ensures.commits.0 ∙ h.0.0 in
+    let size = known.commit.ensures.crash.0 ∙ h.0.0 in
     let pk : p ≡ k = grind only (at_) in
     let out : (j : ℕ) → j < length refs → get_or known.if-was-ne0.refs j 0 + hit j x ≡ get_or refs j 0
             = λ j lj. elim known.if-was-ne0.branch [

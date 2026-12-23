@@ -1,0 +1,182 @@
+-- What a crash can find at any point between two states of an area.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.rv_volumes.crate.proofs.Crashes use is_all
+from Rattle.rv_volumes.crate.proofs.Area use by_sectors
+from Rattle.rv_volumes.specs use Among, Broke, Covers, Disk, Flushed, Image, Left, Lost, Step
+from Rattle.rv_volumes.specs use Steps
+from native.List use length
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub joined : (a b c : List (List Image)) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined [] b c = refl
+joined (x ∷ a) b c = ap (λ l. x ∷ l) (joined a b c)
+
+pub among_joined : (P : List Image) (a b : List (List Image)) → Among P (a ++ b) → Among P a ⊎ Among P b
+among_joined P [] b among = inr among
+among_joined P (x ∷ a) b among = elim among [
+  | inl e ↦ inl (inl e)
+  | inr rest ↦ elim (among_joined P a b rest) [ inl is ↦ inl (inr is) | inr is ↦ inr is ] ]
+
+-- What the area holds, a crash can leave.
+pub left_now : (since : List Image) (now : Image) → Among now since → Left since now
+left_now since now among a = (now, among, λ i lt. refl)
+
+-- Where only one image can be found, a crash leaves it.
+pub left_only : (s m : Image) → Left (m ∷ []) s → s ≡ m
+left_only s m left = is_all s m (by_sectors s m (λ a i lt.
+    let I = left a in
+    elim I.1 [ inl e ↦ I.2 i lt ∙ ap (λ J. J (a * 64 + i)) e | inr none ↦ absurd none ]))
+
+pub covers_map : (G H : Image → Type 0) (old new : Disk) → ((s : Image) → G s → H s) → Covers G old new
+    → Covers H old new
+covers_map G H old new f c =
+    (c.0, (c.1.0, c.1.1, λ P among s left. f s (c.1.2 P among s left)), λ s left. f s (c.2 s left))
+
+pub covers_same : (G : Image → Type 0) (old new : Disk) → new.size ≡ old.size → new.since ≡ old.since
+    → new.past ≡ old.past → ((s : Image) → Left old.since s → G s) → Covers G old new
+covers_same G old new size since past had =
+    (size, ([], past, λ P none. absurd none), λ s left. had s (subst (λ l. Left l s) since left))
+
+pub covers_trans : (G : Image → Type 0) (old mid new : Disk) → Covers G old mid → Covers G mid new
+    → Covers G old new
+covers_trans G old mid new a b =
+    ( b.0 ∙ a.0,
+      ( b.1.0 ++ a.1.0,
+        b.1.1 ∙ ap (λ l. b.1.0 ++ l) a.1.1 ∙ sym (joined b.1.0 a.1.0 old.past),
+        λ P among. elim (among_joined P b.1.0 a.1.0 among) [
+          | inl late ↦ b.1.2 P late
+          | inr early ↦ a.1.2 P early ] ),
+      b.2 )
+
+-- A request that failed adds nothing.
+pub covers_broke : (G : Image → Type 0) (old mid new : Disk) → Covers G old mid → Broke mid new → Covers G old new
+covers_broke G old mid new c broke =
+    covers_trans G old mid new c (covers_same G mid new broke.0 broke.1 broke.2 c.2)
+
+pub covers_flushed : (G : Image → Type 0) (old new : Disk) → ((s : Image) → Left old.since s → G s) → G old.now
+    → Flushed old new → Covers G old new
+covers_flushed G old new had now flushed =
+    ( flushed.0,
+      ( old.since ∷ [], flushed.3,
+        λ P among s left. elim among [
+          | inl e ↦ had s (subst (λ l. Left l s) e left)
+          | inr none ↦ absurd none ] ),
+      λ s left.
+        let since = flushed.2 ∙ ap (λ J. J ∷ []) flushed.1 in
+        subst G (sym (left_only s old.now (subst (λ l. Left l s) since left))) now )
+
+pub covers_flush : (G : Image → Type 0) (old mid new : Disk) → Covers G old mid → G mid.now → Flushed mid new
+    → Covers G old new
+covers_flush G old mid new c now flushed =
+    covers_trans G old mid new c (covers_flushed G mid new c.2 now flushed)
+
+-- The history only grows: what could be found at a time is, at every later time, part of what could be
+-- found since the last flush, or of what could be found before one of the flushes after that time.
+abbrev pub Part : List Image → List Image → Type 0
+Part a b = (I : Image) → Among I a → Among I b
+
+abbrev Later : Disk → Disk → Type 0
+Later x new = ((new.past ≡ x.past) × Part x.since new.since)
+  ⊎ ((pre : List (List Image)) × (P : List Image) × (new.past ≡ pre ++ (P ∷ x.past)) × Part x.since P)
+
+left_part : (a b : List Image) (s : Image) → Part a b → Left a s → Left b s
+left_part a b s more left k = let I = left k in (I.0, more I.0 I.1, I.2)
+
+later : (x : Disk) (mids : List Disk) (new : Disk) → Steps x mids new → Later x new
+unfolding Steps
+later x [] new steps =
+    inl (sym (ap (λ d. d.past) steps), λ I a. subst (λ d. Among I d.since) steps a)
+later x (y ∷ mids) new steps = elim steps.0 [
+  | inl none ↦ elim (later y mids new steps.1) [
+      | inl same ↦ inl (same.0 ∙ none.1, λ I a. same.1 I (subst (λ l. Among I l) (sym none.0) a))
+      | inr more ↦ inr ( more.0, more.1, more.2 ∙ ap (λ l. more.0 ++ (more.1 ∷ l)) none.1,
+                         λ I a. more.3 I (subst (λ l. Among I l) (sym none.0) a) ) ]
+  | inr (inl wrote) ↦ elim (later y mids new steps.1) [
+      | inl same ↦ inl (same.0 ∙ wrote.2, λ I a. same.1 I (subst (λ l. Among I l) (sym wrote.1) (inr a)))
+      | inr more ↦ inr ( more.0, more.1, more.2 ∙ ap (λ l. more.0 ++ (more.1 ∷ l)) wrote.2,
+                         λ I a. more.3 I (subst (λ l. Among I l) (sym wrote.1) (inr a)) ) ]
+  | inr (inr flushed) ↦ elim (later y mids new steps.1) [
+      | inl same ↦ inr ([], x.since, same.0 ∙ flushed.1, λ I a. a)
+      | inr more ↦ inr ( more.0 ++ (more.1 ∷ []), x.since,
+                         more.2 ∙ ap (λ l. more.0 ++ (more.1 ∷ l)) flushed.1
+                           ∙ sym (joined more.0 (more.1 ∷ []) (x.since ∷ x.past)),
+                         λ I a. a ) ] ]
+
+earlier : (old : Disk) (mids : List Disk) (x : Disk) → Steps old mids x
+    → (more : List (List Image)) × (x.past ≡ more ++ old.past)
+unfolding Steps
+earlier old [] x steps = ([], sym (ap (λ d. d.past) steps))
+earlier old (y ∷ mids) x steps =
+    let rest = earlier y mids x steps.1 in
+    elim steps.0 [
+      | inl none ↦ (rest.0, rest.1 ∙ ap (λ l. rest.0 ++ l) none.1)
+      | inr (inl wrote) ↦ (rest.0, rest.1 ∙ ap (λ l. rest.0 ++ l) wrote.2)
+      | inr (inr flushed) ↦
+          ( rest.0 ++ (old.since ∷ []),
+            rest.1 ∙ ap (λ l. rest.0 ++ l) flushed.1 ∙ sym (joined rest.0 (old.since ∷ []) old.past) ) ]
+
+length_joined : (a b : List (List Image)) → length (a ++ b) ≡ length a + length b
+length_joined [] b = omega
+length_joined (x ∷ a) b = let e = length_joined a b in omega (e)
+
+head_of : List Image → List (List Image) → List Image
+head_of d [] = d
+head_of d (x ∷ l) = x
+
+tail_of : List (List Image) → List (List Image)
+tail_of [] = []
+tail_of (x ∷ l) = l
+
+-- What was added to a history is in all that was added since an earlier time.
+in_more : (more pre mid r : List (List Image)) (P : List Image) → more ++ r ≡ pre ++ (P ∷ (mid ++ r))
+    → Among P more
+unfolding head_of tail_of
+in_more [] pre mid r P e =
+    let a = ap length e in
+    let b = length_joined pre (P ∷ (mid ++ r)) in
+    let c = length_joined mid r in
+    absurd (omega (a, b, c))
+in_more (x ∷ more) [] mid r P e = inl (sym (ap (head_of P) e))
+in_more (x ∷ more) (y ∷ pre) mid r P e = inr (in_more more pre mid r P (ap tail_of e))
+
+-- **What `Covers` says holds at every point.** Take any requests that lead from `old` to `new`, and any
+-- state `x` between two of them: all that a crash there can leave has `G`.
+pub every_point : (G : Image → Type 0) (old x new : Disk) (before after : List Disk) → Steps old before x
+    → Steps x after new → Covers G old new → (s : Image) → Left x.since s → G s
+every_point G old x new before after to from_ c s left = elim (later x after new from_) [
+  | inl same ↦ c.2 s (left_part x.since new.since s same.1 left)
+  | inr more ↦
+      let first = earlier old before x to in
+      let e : c.1.0 ++ old.past ≡ more.0 ++ (more.1 ∷ (first.0 ++ old.past))
+            = sym c.1.1 ∙ more.2 ∙ ap (λ l. more.0 ++ (more.1 ∷ l)) first.1 in
+      c.1.2 more.1 (in_more c.1.0 more.0 first.0 old.past more.1 e) s (left_part x.since more.1 s more.3 left) ]
+
+steps_next : (old : Disk) (mids : List Disk) (x y : Disk) → Steps old mids x → Step x y
+    → Steps old (mids ++ (y ∷ [])) y
+unfolding Steps
+steps_next old [] x y steps step = (subst (λ d. Step d y) (sym steps) step, refl)
+steps_next old (z ∷ mids) x y steps step = (steps.0, steps_next z mids x y steps.1 step)
+
+steps_first : (x y : Disk) (mids : List Disk) (new : Disk) → Step x y → Steps y mids new → Steps x (y ∷ mids) new
+unfolding Steps
+steps_first x y mids new step steps = (step, steps)
+
+-- And in the middle of a request, from `x` to `y`: a write may have reached any of its sectors, which is
+-- what `y` says can be found, and a flush has lost nothing that `x` had.
+pub every_moment : (G : Image → Type 0) (old x y new : Disk) (before after : List Disk) → Steps old before x
+    → Step x y → Steps y after new → Covers G old new → (s : Image) → Left x.since s ⊎ Left y.since s → G s
+every_moment G old x y new before after to step from_ c s = elim [
+  | inl left ↦ every_point G old x new before (y ∷ after) to (steps_first x y after new step from_) c s left
+  | inr left ↦
+      every_point G old y new (before ++ (y ∷ [])) after (steps_next old before x y to step) from_ c s left ]
+
+-- After a request that failed, the area holds what a crash there could have left. So what holds of all
+-- that a crash can leave holds of it.
+pub failed_from : (G : Image → Type 0) (fails : Bool) (old new : Disk) → Covers G old new → Lost fails new
+    → Lost fails new × G new.now
+failed_from G fails old new c lost = (lost, c.2 new.now lost.1)

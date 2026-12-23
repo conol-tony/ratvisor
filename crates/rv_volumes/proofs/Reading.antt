@@ -6,20 +6,25 @@ mod Reading ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.needs use
-    keep-returns-clause-crash-goal, load-count_in-requires-goal, load-loop-vol-init-goal,
-    load-loop-vol-preserved-goal, load-returns-in-Bad-clause-refused-goal,
-    load-returns-then-not-flush-clause-crash-goal, load-returns-then-not-read-clause-crash-goal,
-    load-returns-then-words-chunks-clause-crash-goal,
+    keep-returns-clause-crash-goal, keep-returns-clause-failed-goal, load-count_in-requires-goal, load-loop-vol-init-goal,
+    load-loop-vol-preserved-goal, load-returns-clause-crash-goal, load-returns-in-Bad-clause-crash-goal,
+    load-returns-in-Bad-clause-refused-goal, load-returns-in-Lost-clause-crash-goal,
+    load-returns-in-Lost-clause-failed-goal, load-returns-then-not-flush-clause-crash-goal,
+    load-returns-then-not-read-2-clause-crash-goal, load-returns-then-not-read-2-clause-failed-goal,
+    load-returns-then-not-read-clause-crash-goal, load-returns-then-not-read-clause-failed-goal,
+    load-returns-then-words-chunks-clause-crash-goal, load-returns-then-words-gt33554432-clause-crash-goal,
     load-returns-then-words-gt33554432-clause-refused-goal, place-read-2-requires-goal,
-    place-returns-clause-chunk-goal, read-returns-clause-done-goal
-from Rattle.rv_volumes.crate.proofs.Area use ever_failed, ever_flushed
+    place-returns-clause-chunk-goal, read-returns-clause-crash-goal, read-returns-clause-done-goal,
+    read-returns-clause-failed-goal
 from Rattle.rv_volumes.crate.proofs.Counting use at_index
+from Rattle.rv_volumes.crate.proofs.Histories use covers_broke, covers_flushed, covers_same, failed_from
 from Rattle.rv_volumes.crate.proofs.Images use
     bool_cases, entry_there, part_gone, part_there, through_none, through_some
 from Rattle.rv_volumes.crate.proofs.Moving use either
+from Rattle.rv_volumes.crate.proofs.Records use broke_failed, crash_kept, kept_broke, kept_now, kept_same
 from Rattle.rv_volumes.crate.proofs.Sums use total_most, total_next, total_zero
 from Rattle.rv_volumes.specs use
-    Checked, Disk, Ever, Flushed, Image, Loaded, Reads, Rested, Valid, WellFormed, Within, content, raw,
+    Broke, Checked, Covers, Disk, Flushed, Image, Kept, Left, Loaded, Lost, Reads, Reread, Rested, Valid, WellFormed, Within, content, raw,
     size_of, there
 from Rattle.rv_volumes.specs use entry, through, total, uses
 from native.Bool use eqb
@@ -43,37 +48,107 @@ is_there m v x at is = grind only (at, is)
 pub not_there : (m : Image) (v x : ℕ) → x ≡ m (4096 + v * 64) → x ≢ 7308626878879135346 → there m v ≡ false
 not_there m v x at is = grind only (at, is)
 
-pub load-returns-then-not-flush-clause-crash {𝓁} : load-returns-then-not-flush-clause-crash-goal {𝓁}
-load-returns-then-not-flush-clause-crash g known s ever =
-    let d = g.S-Store.disk in
-    let flush = known.flush.ensures in
-    inl (ever_failed (d known.args.disk.old) (d known.borrow-flush.new) flush.flushed
-      (flush.failed known.if-not-flush.is) s (subst (λ x. Ever (d x) s) known.end-disk ever))
+-- What `load` leaves for a crash to find once its flush went well, and if a read then fails.
+pub reread : (old new : Disk) → Rested old new → Covers (Reread old) old new
+reread old new rested = covers_flushed (Reread old) old new (λ s left. inl left) (inr (λ w. refl)) rested
 
--- A flush that went well.
-pub rests : (old mid : Disk) → Flushed old mid → mid.now ≡ old.now → mid.since ≡ mid.now ∷ [] → Rested old mid
-rests old mid flushed now since = (flushed.0, now, since, ever_flushed old mid flushed now since)
+pub reread_broke : (old mid new : Disk) → Rested old mid → Broke mid new → Covers (Reread old) old new
+reread_broke old mid new rested broke = covers_broke (Reread old) old mid new (reread old mid rested) broke
+
+pub load-returns-then-not-flush-clause-crash {𝓁} : load-returns-then-not-flush-clause-crash-goal {𝓁}
+load-returns-then-not-flush-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let broke = (known.flush.ensures.lost known.if-not-flush.is).1 in
+    subst (λ x. Covers (Reread old) old (d x)) (sym known.end-disk)
+      (covers_same (Reread old) old (d known.borrow-flush.new) broke.0 broke.1 broke.2 (λ s left. inl left))
 
 pub load-returns-then-not-read-clause-crash {𝓁} : load-returns-then-not-read-clause-crash-goal {𝓁}
-load-returns-then-not-read-clause-crash g known s ever =
+load-returns-then-not-read-clause-crash g known =
     let d = g.S-Store.disk in
-    let there_ = known.flush.ensures.there known.if-not-flush.is in
-    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
-    mid.3 s (subst (λ x. Ever x s) (ap d known.end-disk ∙ known.read.ensures.same) ever)
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old (d x)) (sym known.end-disk)
+      (reread_broke old (d known.borrow-flush.new) (d known.borrow-read-2.new)
+        (known.flush.ensures.flushed known.if-not-flush.is) (known.read.ensures.lost known.if-not-read.is).1)
+
+pub load-returns-then-not-read-clause-failed {𝓁} : load-returns-then-not-read-clause-failed-goal {𝓁}
+load-returns-then-not-read-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let lost = known.read.ensures.lost known.if-not-read.is in
+    failed_from (Reread (d known.args.disk.old)) g.S-Store.fails (d known.args.disk.old) (d known.args.disk.new)
+      (load-returns-then-not-read-clause-crash g known)
+      (lost.0, subst (λ x. Left (d x).since (d x).now) (sym known.end-disk) lost.1.3)
 
 pub load-returns-then-words-chunks-clause-crash {𝓁} : load-returns-then-words-chunks-clause-crash-goal {𝓁}
-load-returns-then-words-chunks-clause-crash g known s ever =
+load-returns-then-words-chunks-clause-crash g known =
     let d = g.S-Store.disk in
-    let there_ = known.flush.ensures.there known.if-not-flush.is in
-    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
-    mid.3 s (subst (λ x. Ever x s) (ap d known.end-disk ∙ known.read.ensures.same) ever)
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old x)
+      (sym (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is))
+      (reread old (d known.borrow-flush.new) (known.flush.ensures.flushed known.if-not-flush.is))
+
+pub load-returns-then-not-read-2-clause-crash {𝓁} : load-returns-then-not-read-2-clause-crash-goal {𝓁}
+load-returns-then-not-read-2-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old (d x)) (sym known.end-disk)
+      (reread_broke old (d known.loop-vol.disk) (d known.borrow-read-4.new) known.loop-vol.invariant.0
+        (known.read-2.ensures.lost known.if-not-read-2.is).1)
+
+pub load-returns-then-not-read-2-clause-failed {𝓁} : load-returns-then-not-read-2-clause-failed-goal {𝓁}
+load-returns-then-not-read-2-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let lost = known.read-2.ensures.lost known.if-not-read-2.is in
+    failed_from (Reread (d known.args.disk.old)) g.S-Store.fails (d known.args.disk.old) (d known.args.disk.new)
+      (load-returns-then-not-read-2-clause-crash g known)
+      (lost.0, subst (λ x. Left (d x).since (d x).now) (sym known.end-disk) lost.1.3)
+
+pub load-returns-then-words-gt33554432-clause-crash {𝓁} : load-returns-then-words-gt33554432-clause-crash-goal {𝓁}
+load-returns-then-words-gt33554432-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old x)
+      (sym (ap d known.end-disk ∙ known.read-2.ensures.same known.if-not-read-2.is))
+      (reread old (d known.loop-vol.disk) known.loop-vol.invariant.0)
+
+pub load-returns-in-Bad-clause-crash {𝓁} : load-returns-in-Bad-clause-crash-goal {𝓁}
+load-returns-in-Bad-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old x)
+      (sym (ap d known.end-disk ∙ known.count_in.ensures.same (grind only (known.in-Bad.is))
+        ∙ known.read-2.ensures.same known.if-not-read-2.is))
+      (reread old (d known.loop-vol.disk) known.loop-vol.invariant.0)
+
+pub load-returns-in-Lost-clause-crash {𝓁} : load-returns-in-Lost-clause-crash-goal {𝓁}
+load-returns-in-Lost-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let rested = subst (Rested old) (sym (known.read-2.ensures.same known.if-not-read-2.is)) known.loop-vol.invariant.0 in
+    reread_broke old (d known.borrow-read-4.new) (d known.args.disk.new) rested
+      (subst (λ x. Broke (d known.borrow-read-4.new) (d x)) (sym known.end-disk)
+        (known.count_in.ensures.lost known.in-Lost.is).1)
+
+pub load-returns-in-Lost-clause-failed {𝓁} : load-returns-in-Lost-clause-failed-goal {𝓁}
+load-returns-in-Lost-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let lost = known.count_in.ensures.lost known.in-Lost.is in
+    failed_from (Reread (d known.args.disk.old)) g.S-Store.fails (d known.args.disk.old) (d known.args.disk.new)
+      (load-returns-in-Lost-clause-crash g known)
+      (lost.0, subst (λ x. Left (d x).since (d x).now) (sym known.end-disk) lost.1.3)
+
+pub load-returns-clause-crash {𝓁} : load-returns-clause-crash-goal {𝓁}
+load-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    subst (λ x. Covers (Reread old) old (d x)) (sym known.end-disk)
+      (reread old (d known.loop-vol.disk) known.loop-vol.invariant.0)
 
 pub load-loop-vol-init {𝓁} : load-loop-vol-init-goal {𝓁}
 load-loop-vol-init g known =
     let d = g.S-Store.disk in
-    let there_ = known.flush.ensures.there known.if-not-flush.is in
-    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
-    let same = known.read.ensures.same in
+    let mid = known.flush.ensures.flushed known.if-not-flush.is in
+    let same = known.read.ensures.same known.if-not-read.is in
     let r = subst (λ x. Rested (d known.args.disk.old) x) (sym same) mid in
     let reads = known.read.ensures.got known.if-not-read.is in
     let long = known.ranges-returned-words.words-length in
@@ -112,7 +187,7 @@ pub load-count_in-requires {𝓁} : load-count_in-requires-goal {𝓁}
 load-count_in-requires g known =
     let d = g.S-Store.disk in
     let inv = known.loop-vol.invariant in
-    let same = known.read-2.ensures.same in
+    let same = known.read-2.ensures.same known.if-not-read-2.is in
     let m = (d known.loop-vol.disk).now in
     let vol = known.loop-vol.vol in
     ( known.loop-vol-test.is, subst (λ x. 132096 ≤ x.size) (sym same) (omega (inv.3)), inv.2,
@@ -134,7 +209,7 @@ load-returns-in-Bad-clause-refused g known _ well _ _ =
     let is = is_there m vol known.element-words-3.value a known.if-words-eq7308626878879135346.is in
     let ok = (subst WellFormed (sym inv.0.1) well).2 vol known.loop-vol-test.is is in
     let bad = known.count_in.ensures.bad known.in-Bad.is in
-    let over = subst (λ x. length known.loop-vol.refs < raw x.now vol bad.0) known.read-2.ensures.same bad.2 in
+    let over = subst (λ x. length known.loop-vol.refs < raw x.now vol bad.0) (known.read-2.ensures.same known.if-not-read-2.is) bad.2 in
     absurd (grind only (ok.1 bad.0 bad.1, over, inv.5))
 
 pub load-loop-vol-preserved {𝓁} : load-loop-vol-preserved-goal {𝓁}
@@ -150,9 +225,9 @@ load-loop-vol-preserved g known =
     let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
     let f : (64 + vol) * 64 + 1 ≡ 4096 + vol * 64 + 1 = omega in
     let a = word_at m (64 + vol) 0 known.borrow-read-3.new known.element-words-3.value reads long omega known.element-words-3.is ∙ ap m e in
-    let read_same = known.read-2.ensures.same in
+    let read_same = known.read-2.ensures.same known.if-not-read-2.is in
     let same : d step.disk ≡ disk = elim step.branch [
-          | inl way ↦ ap d way.disk-is ∙ way.count_in.ensures.same ∙ read_same
+          | inl way ↦ ap d way.disk-is ∙ way.count_in.ensures.same (grind only (way.in-Counted.is)) ∙ read_same
           | inr way ↦ ap d way.disk-is ∙ read_same ] in
     let long_refs = step.refs-keeps_length in
     let counts : (p : ℕ) → p < length known.loop-vol.refs → get_or step.refs p 0 ≡ total m p (vol + 1)
@@ -200,16 +275,24 @@ load-loop-vol-preserved g known =
           ((λ p lt. counts p (subst (λ x. p < x) long_refs lt)), checks)) )
 
 pub keep-returns-clause-crash {𝓁} : keep-returns-clause-crash-goal {𝓁}
-keep-returns-clause-crash g known s ever =
+keep-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let flush = known.flush.ensures in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
     elim (either known.flush.result) [
-      | inl yes_ ↦ elim (ever_flushed old new flush.flushed (flush.there yes_).0 (flush.there yes_).1 s ever) [
-          | inl was ↦ was
-          | inr same ↦ inl (λ a. (old.now, known.requires.2, λ i lt. same (a * 64 + i))) ]
-      | inr no_ ↦ ever_failed old new flush.flushed (flush.failed no_) s ever ]
+      | inl yes_ ↦ covers_flushed (Kept old) old new (λ s. crash_kept old s known.requires) (kept_now old known.requires)
+          (flush.flushed yes_)
+      | inr no_ ↦ kept_broke old new known.requires (flush.lost no_).1 ]
+
+pub keep-returns-clause-failed {𝓁} : keep-returns-clause-failed-goal {𝓁}
+keep-returns-clause-failed g known is =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    elim known.if-flush.branch [
+      | inl way ↦ absurd (grind only (way.value-is, is))
+      | inr way ↦ broke_failed (Kept old) g.S-Store.fails old old (d known.args.disk.new) known.requires (λ s k. k) refl
+          (known.flush.ensures.lost way.if-flush.is) ]
 
 pub place-read-2-requires {𝓁} : place-read-2-requires-goal {𝓁}
 place-read-2-requires g known =
@@ -226,7 +309,7 @@ place-read-2-requires g known =
     let most = (known.requires.0.2 vol known.if-vol-ge128.is is).0 in
     let c : known.chunk.result < 65536 = grind only (known.chunk.is, known.if-sector-sectors.is, b, most) in
     let room = known.requires.1 in
-    subst (λ x. Within x (1024 + vol * 1024 + known.chunk.result / 64) (length known.borrow-read.new)) (sym known.read.ensures.same)
+    subst (λ x. Within x (1024 + vol * 1024 + known.chunk.result / 64) (length known.borrow-read.new)) (sym (known.read.ensures.same known.if-not-read.is))
       ( grind only (long), grind only (long, c, known.if-vol-ge128.is, room) )
 
 pub place-returns-clause-chunk {𝓁} : place-returns-clause-chunk-goal {𝓁}
@@ -243,7 +326,7 @@ place-returns-clause-chunk g known p is =
     let there_ = is_there m vol known.element-record-2.value a known.if-record-ne7308626878879135346.is in
     let ok = known.requires.0.2 vol known.if-vol-ge128.is there_ in
     let c : known.chunk.result < 65536 = grind only (known.chunk.is, known.if-sector-sectors.is, b, ok.0) in
-    let reads2 = subst (λ x. Reads x.now (1024 + vol * 1024 + known.chunk.result / 64) known.borrow-read-3.new) known.read.ensures.same
+    let reads2 = subst (λ x. Reads x.now (1024 + vol * 1024 + known.chunk.result / 64) known.borrow-read-3.new) (known.read.ensures.same known.if-not-read.is)
                    (known.read-2.ensures.got known.if-not-read-2.is) in
     let h : (1024 + vol * 1024 + known.chunk.result / 64) * 64 + known.chunk.result % 64 ≡ 65536 + vol * 65536 + known.args.sector / 512
           = omega (known.chunk.is) in
@@ -276,7 +359,6 @@ read-returns-clause-done g known is i lt =
     let vol = known.args.vol in
     let sector = known.args.sector in
     let to_ = ap (λ l. get_or l i 0) known.end-to in
-    let same = known.place.ensures.same in
     let li : i < length known.args.to.old = subst (λ x. i < x) known.ranges.to-last_length lt in
     let w : ℕ = sector * 64 + i in
     let lead : (e : ℕ) → Valid m vol sector known.len.result → raw m vol (sector / 512) ≡ e
@@ -300,5 +382,40 @@ read-returns-clause-done g known is i lt =
             | inl got ↦
                 let r = way.read.ensures.got got.if-read.is i (grind only (li, way.borrow-read.length)) in
                 let h : (132096 + p * 512 + sector % 512) * 64 + i ≡ 8454144 + p * 32768 + w % 32768 = omega (l.1) in
-                to_ ∙ ap (λ l. get_or l i 0) way.to-is ∙ r ∙ ap (λ x. x.now ((132096 + p * 512 + sector % 512) * 64 + i)) same
+                to_ ∙ ap (λ l. get_or l i 0) way.to-is ∙ r ∙ ap (λ x. x.now ((132096 + p * 512 + sector % 512) * 64 + i))
+                      (known.place.ensures.same (grind only (way.in-Chunk.is)))
                   ∙ ap m h ∙ sym (through_some m m vol w p l.0) ] ]
+
+pub read-returns-clause-crash {𝓁} : read-returns-clause-crash-goal {𝓁}
+read-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let new = d known.args.disk.new in
+    let place = known.place.ensures in
+    let loaded = known.requires in
+    elim known.match-place.branch [
+      | inl way ↦ kept_same old new loaded (ap d way.end-disk ∙ place.same (grind only (way.in-Wrong.is)))
+      | inr (inl way) ↦ kept_broke old new loaded
+          (subst (λ x. Broke old (d x)) (sym way.end-disk) (place.lost way.in-Unread.is).1)
+      | inr (inr (inl way)) ↦ kept_same old new loaded (ap d way.end-disk ∙ place.same (grind only (way.in-Nothing.is)))
+      | inr (inr (inr way)) ↦
+          let same = place.same (grind only (way.in-Chunk.is)) in
+          elim (either way.read.result) [
+            | inl yes_ ↦ kept_same old new loaded (way.read.ensures.same yes_ ∙ same)
+            | inr no_ ↦ kept_broke old new loaded (subst (λ x. Broke x new) same (way.read.ensures.lost no_).1) ] ]
+
+pub read-returns-clause-failed {𝓁} : read-returns-clause-failed-goal {𝓁}
+read-returns-clause-failed g known is =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let new = d known.args.disk.new in
+    let lost : Lost g.S-Store.fails new = elim known.match-place.branch [
+          | inl way ↦ absurd (grind only (way.value-is, is))
+          | inr (inl way) ↦
+              let l = known.place.ensures.lost way.in-Unread.is in
+              (l.0, subst (λ x. Left (d x).since (d x).now) (sym way.end-disk) l.1.3)
+          | inr (inr (inl way)) ↦ absurd (grind only (way.value-is, is))
+          | inr (inr (inr way)) ↦ elim way.if-read.branch [
+              | inl got ↦ absurd (grind only (way.value-is, got.value-is, is))
+              | inr failed ↦ let l = way.read.ensures.lost failed.if-read.is in (l.0, l.1.3) ] ] in
+    failed_from (Kept old) g.S-Store.fails old new (read-returns-clause-crash g known) lost

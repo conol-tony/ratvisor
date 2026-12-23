@@ -4,7 +4,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.specs use
-    Among, Blend, Blends, Commits, Disk, Ever, Flushed, Image, Left, Off, Writing, Wrote
+    Among, Blend, Covers, Disk, Either, Flushed, Image, Left, Off, Writing, Wrote
 from Rattle.rv_volumes.specs use put
 from native.Decide use ℕ_discrete
 from native.List use get_or, length
@@ -30,35 +30,35 @@ by_sectors s m same w =
     let small : w % 64 < 64 = omega in
     subst (λ x. s x ≡ m x) e (same (w / 64) (w % 64) small)
 
-pub blends_writing : (old new : Disk) (to sectors : ℕ) → Writing old new to sectors → Blends old new to sectors
+-- What a loop that writes to these sectors leaves for a crash to find.
+pub blends_writing : (old new : Disk) (to sectors : ℕ) → Writing old new to sectors
+    → Covers (Blend old to sectors) old new
 blends_writing old new to sectors w =
-    (w.0, λ s. elim [
-      | inl left ↦ inr (λ a.
-          let I = left a in
-          (I.0, w.2 I.0 I.1, I.2))
-      | inr before ↦ inl (inr (before.0, w.3 before.0 before.1, before.2)) ])
+    ( w.0, ([], w.3, λ P none. absurd none),
+      λ s left a. let I = left a in (I.0, w.2 I.0 I.1, I.2) )
 
--- One more write to these sectors, after which it may still hold what it did.
+-- One more write to these sectors, whether it succeeds or not.
 pub blends_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
-    → Wrote mid new m → Off old.now m to sectors → Blends old new to sectors
+    → Wrote mid new m → Off old.now m to sectors → Covers (Blend old to sectors) old new
 blends_wrote old mid new m to sectors w wrote off =
-    (wrote.0 ∙ w.0, λ s. elim [
-      | inl left ↦ inr (λ a.
-          let I = left a in
-          (I.0, elim (wrote.1 I.0 I.1) [
-                | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
-                | inr was ↦ w.2 I.0 was ], I.2))
-      | inr before ↦ inl (inr (before.0, w.3 before.0 (wrote.2 before.0 before.1), before.2)) ])
+    ( wrote.0 ∙ w.0, ([], wrote.2 ∙ w.3, λ P none. absurd none),
+      λ s left a.
+        let I = left a in
+        ( I.0,
+          elim (subst (λ l. Among I.0 l) wrote.1 I.1) [
+            | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
+            | inr was ↦ w.2 I.0 was ],
+          I.2 ) )
 
 pub writing_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
     → Wrote mid new m → new.now ≡ m → Off old.now m to sectors → Writing old new to sectors
 writing_wrote old mid new m to sectors w wrote now off =
     ( wrote.0 ∙ w.0,
       subst (λ J. Off old.now J to sectors) (sym now) off,
-      (λ I among. elim (wrote.1 I among) [
+      (λ I among. elim (subst (λ l. Among I l) wrote.1 among) [
         | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
         | inr was ↦ w.2 I was ]),
-      λ P among. w.3 P (wrote.2 P among) )
+      wrote.2 ∙ w.3 )
 
 -- A write within these sectors leaves the others.
 pub off_put : (old mid : Image) (to sectors at : ℕ) (words : List ℕ) → Off old mid to sectors
@@ -66,27 +66,6 @@ pub off_put : (old mid : Image) (to sectors at : ℕ) (words : List ℕ) → Off
 off_put old mid to sectors at words off low high w out =
     let far : (w < at * 64) ⊎ (at * 64 + length words ≤ w) = grind only (out, low, high) in
     put_out mid at words w far ∙ off w out
-
--- What a crash can leave after a flush that went well, or did not.
-pub ever_flushed : (old new : Disk) → Flushed old new → new.now ≡ old.now → new.since ≡ new.now ∷ []
-    → (s : Image) → Ever new s → Ever old s ⊎ ((w : ℕ) → s w ≡ old.now w)
-ever_flushed old new flushed now since s = elim [
-  | inl left ↦
-      let only = subst (λ l. Left l s) (since ∙ ap (λ m. m ∷ []) now) left in
-      inr (by_sectors s old.now (λ a i lt.
-        let I = only a in
-        elim I.1 [ inl e ↦ I.2 i lt ∙ ap (λ m. m (a * 64 + i)) e | inr none ↦ absurd none ]))
-  | inr before ↦ inl (elim (flushed.1 before.0 before.1) [
-      | inl e ↦ inl (subst (λ l. Left l s) e before.2)
-      | inr was ↦ inr (before.0, was, before.2) ]) ]
-
-pub ever_failed : (old new : Disk) → Flushed old new → ((I : Image) → Among I new.since → Among I old.since)
-    → (s : Image) → Ever new s → Ever old s
-ever_failed old new flushed fewer s = elim [
-  | inl left ↦ inl (λ a. let I = left a in (I.0, fewer I.0 I.1, I.2))
-  | inr before ↦ elim (flushed.1 before.0 before.1) [
-      | inl e ↦ inl (subst (λ l. Left l s) e before.2)
-      | inr was ↦ inr (before.0, was, before.2) ] ]
 
 -- Where only `n` and `m` can be found, and they differ in one sector, it is all of one of them.
 pub one_of : (l : List Image) (n m : Image) (at : ℕ) → Off n m at 1
@@ -108,40 +87,21 @@ one_of l n m at off two s left = elim (two (left at).0 (left at).1) [
                        ∙ off (a * 64 + i) (grind only (e, lt))
           | inr is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is ] ])) ]
 
--- The three steps of `commit`, of which each may be the last.
-pub commits_flushed : (old one : Disk) (m : Image) → Flushed old one → one.now ≡ old.now
-    → one.since ≡ one.now ∷ [] → Commits old one m
-commits_flushed old one m flushed now since =
-    (flushed.0, λ s ever. elim (ever_flushed old one flushed now since s ever) [
-      | inl was ↦ inl was
-      | inr is ↦ inr (inl is) ])
-
-pub commits_wrote : (old one two : Disk) (m : Image) (at : ℕ) → Off old.now m at 1
-    → Flushed old one → one.now ≡ old.now → one.since ≡ one.now ∷ [] → Wrote one two m → Commits old two m
-commits_wrote old one two m at off flushed now since wrote =
+-- The first two steps of `commit`: a flush, and the write of one sector, whether it succeeds or not.
+pub commits_wrote : (old one two : Disk) (m : Image) (at : ℕ) → Off old.now m at 1 → Flushed old one
+    → Wrote one two m → Covers (Either old m) old two
+commits_wrote old one two m at off flushed wrote =
+    let since = wrote.1 ∙ ap (λ l. m ∷ l) (flushed.2 ∙ ap (λ J. J ∷ []) flushed.1) in
     ( wrote.0 ∙ flushed.0,
-      λ s. elim [
-        | inl left ↦ inr (one_of two.since old.now m at off (λ I among. elim (wrote.1 I among) [
-            | inl e ↦ inl e
-            | inr was ↦ elim (subst (λ l. Among I l) since was) [
-                | inl e ↦ inr (e ∙ now)
-                | inr none ↦ absurd none ] ]) s left)
-        | inr before ↦
-            (commits_flushed old one m flushed now since).1 s
-              (inr (before.0, wrote.2 before.0 before.1, before.2)) ] )
-
-pub commits_failed : (old two three : Disk) (m : Image) → Commits old two m → Flushed two three
-    → ((I : Image) → Among I three.since → Among I two.since) → Commits old three m
-commits_failed old two three m commits flushed fewer =
-    (flushed.0 ∙ commits.0, λ s ever. commits.1 s (ever_failed two three flushed fewer s ever))
-
-pub commits_done : (old two three : Disk) (m : Image) → Commits old two m → two.now ≡ m → Flushed two three
-    → three.now ≡ two.now → three.since ≡ three.now ∷ [] → Commits old three m
-commits_done old two three m commits is flushed now since =
-    ( flushed.0 ∙ commits.0,
-      λ s ever. elim (ever_flushed two three flushed now since s ever) [
-        | inl was ↦ commits.1 s was
-        | inr same ↦ inr (inr (λ w. same w ∙ ap (λ J. J w) is)) ] )
+      (old.since ∷ [], wrote.2 ∙ flushed.3,
+        λ P among s left. elim among [
+          | inl e ↦ inl (subst (λ l. Left l s) e left)
+          | inr none ↦ absurd none ]),
+      λ s left. inr (one_of two.since old.now m at off (λ I among.
+        elim (subst (λ l. Among I l) since among) [
+          | inl e ↦ inl e
+          | inr (inl e) ↦ inr e
+          | inr (inr none) ↦ absurd none ]) s left) )
 
 -- One more write of 64 sectors carries on what was written so far: `f` says what word `i` should be.
 pub carried_on : (mid : Image) (to done : ℕ) (words : List ℕ) (f : ℕ → ℕ) → length words ≡ 4096

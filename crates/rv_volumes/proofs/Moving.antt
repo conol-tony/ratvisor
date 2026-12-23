@@ -6,15 +6,14 @@ mod Moving ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌⊎◌
 from Rattle.rv_volumes.crate.needs use
-    clear-loop-done-preserved-goal, clear-returns-clause-blends-goal,
-    clear-returns-then-not-write-clause-blends-goal, commit-returns-clause-commits-goal,
-    commit-returns-then-not-flush-clause-commits-goal, commit-returns-then-not-write-clause-commits-goal,
-    copy-loop-done-preserved-goal, copy-returns-clause-blends-goal,
-    copy-returns-then-not-write-clause-blends-goal
+    clear-loop-done-preserved-goal, clear-returns-clause-crash-goal, clear-returns-then-not-write-clause-crash-goal,
+    commit-returns-clause-crash-goal, commit-returns-then-not-flush-clause-crash-goal,
+    commit-returns-then-not-write-clause-crash-goal, copy-loop-done-preserved-goal,
+    copy-returns-clause-crash-goal, copy-returns-then-not-write-clause-crash-goal
 from Rattle.rv_volumes.crate.proofs.Area use
-    blends_writing, blends_wrote, carried_on, commits_done, commits_failed, commits_flushed,
-    commits_wrote, ever_failed, off_put, put_out, writing_wrote
-from Rattle.rv_volumes.specs use Blends, Commits, Disk, Image, Off, Writing, Wrote
+    blends_writing, blends_wrote, carried_on, commits_wrote, off_put, put_out, writing_wrote
+from Rattle.rv_volumes.crate.proofs.Histories use covers_broke, covers_flush, covers_same
+from Rattle.rv_volumes.specs use Blend, Covers, Disk, Either, Flushed, Image, Off, Writing, Wrote
 from Rattle.rv_volumes.specs use put
 from native.List use get_or, length
 from std.Bool use Bool, false, true
@@ -41,15 +40,16 @@ within old mid to sectors done words long off lt whole all =
     let high : (to + done) * 64 + length words ≤ (to + sectors) * 64 = omega (long, room) in
     off_put old mid to sectors (to + done) words off low high
 
-pub clear-returns-then-not-write-clause-blends {𝓁} : clear-returns-then-not-write-clause-blends-goal {𝓁}
-clear-returns-then-not-write-clause-blends g known =
+pub clear-returns-then-not-write-clause-crash {𝓁} : clear-returns-then-not-write-clause-crash-goal {𝓁}
+clear-returns-then-not-write-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
+    let old = d a.disk.old in
     let inv = known.loop-done.invariant in
-    subst (λ x. Blends (d a.disk.old) (d x) a.to a.sectors) (sym known.end-disk)
-      (blends_wrote (d a.disk.old) (d known.loop-done.disk) (d known.borrow-write.new) _
+    subst (λ x. Covers (Blend old a.to a.sectors) old (d x)) (sym known.end-disk)
+      (blends_wrote old (d known.loop-done.disk) (d known.borrow-write.new) _
         a.to a.sectors inv.2 known.write.ensures.wrote
-        (within (d a.disk.old).now (d known.loop-done.disk).now a.to a.sectors known.loop-done.done
+        (within old.now (d known.loop-done.disk).now a.to a.sectors known.loop-done.done
           known.loop-i.buffer known.ranges-loop-i.buffer-length inv.2.1 known.loop-done-test.is inv.1 known.requires.0))
 
 pub clear-loop-done-preserved {𝓁} : clear-loop-done-preserved-goal {𝓁}
@@ -57,7 +57,7 @@ clear-loop-done-preserved g known =
     let d = g.S-Store.disk in
     let a = known.args in
     let inv = known.loop-done.invariant in
-    let there = known.write.ensures.there known.if-not-write.is in
+    let there_ = known.write.ensures.there known.if-not-write.is in
     let long = known.ranges-loop-i.buffer-length in
     let off = within (d a.disk.old).now (d known.loop-done.disk).now a.to a.sectors known.loop-done.done
           known.loop-i.buffer long inv.2.1 known.loop-done-test.is inv.1 known.requires.0 in
@@ -66,35 +66,40 @@ clear-loop-done-preserved g known =
     ( grind only (known.done.is, known.loop-done-test.is, inv.1, known.requires.0),
       grind only (known.done.is, inv.1),
       writing_wrote (d a.disk.old) (d known.loop-done.disk) (d known.borrow-write.new) _
-        a.to a.sectors inv.2 known.write.ensures.wrote there.0 off,
-      λ i lt. ap (λ m. m (a.to * 64 + i)) there.0
+        a.to a.sectors inv.2 known.write.ensures.wrote there_ off,
+      λ i lt. ap (λ m. m (a.to * 64 + i)) there_
         ∙ carried_on (d known.loop-done.disk).now a.to known.loop-done.done known.loop-i.buffer (λ _. 0) long
             inv.3 zeros i (subst (λ n. i < n * 64) known.done.is lt) )
 
-pub clear-returns-clause-blends {𝓁} : clear-returns-clause-blends-goal {𝓁}
-clear-returns-clause-blends g known =
+pub clear-returns-clause-crash {𝓁} : clear-returns-clause-crash-goal {𝓁}
+clear-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
-    subst (λ x. Blends (d a.disk.old) (d x) a.to a.sectors) (sym known.end-disk)
-      (blends_writing (d a.disk.old) (d known.loop-done.disk) a.to a.sectors known.loop-done.invariant.2)
+    let old = d a.disk.old in
+    subst (λ x. Covers (Blend old a.to a.sectors) old (d x)) (sym known.end-disk)
+      (blends_writing old (d known.loop-done.disk) a.to a.sectors known.loop-done.invariant.2)
 
-pub copy-returns-then-not-write-clause-blends {𝓁} : copy-returns-then-not-write-clause-blends-goal {𝓁}
-copy-returns-then-not-write-clause-blends g known =
+pub copy-returns-then-not-write-clause-crash {𝓁} : copy-returns-then-not-write-clause-crash-goal {𝓁}
+copy-returns-then-not-write-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
+    let old = d a.disk.old in
     let inv = known.loop-done.invariant in
-    let same = known.read.ensures.same in
-    let blends : Disk → Type 0 = λ x. Blends (d a.disk.old) x a.to a.sectors in
-    subst (λ x. blends (d x)) (sym known.end-disk) (elim known.after-if-not-read-2.branch [
-      | inl way ↦ subst (λ x. blends (d x)) (sym way.disk-is) (subst blends (sym same)
-          (blends_writing (d a.disk.old) (d known.loop-done.disk) a.to a.sectors inv.2))
-      | inr way ↦ subst (λ x. blends (d x)) (sym way.disk-is)
-          (blends_wrote (d a.disk.old) (d known.borrow-read-2.new) (d way.borrow-write.new) _
-            a.to a.sectors (subst (λ x. Writing (d a.disk.old) x a.to a.sectors) (sym same) inv.2)
+    let covers : Disk → Type 0 = λ x. Covers (Blend old a.to a.sectors) old x in
+    subst (λ x. covers (d x)) (sym known.end-disk) (elim known.after-if-not-read-2.branch [
+      | inl way ↦ subst (λ x. covers (d x)) (sym way.disk-is)
+          (covers_broke (Blend old a.to a.sectors) old (d known.loop-done.disk) (d known.borrow-read-2.new)
+            (blends_writing old (d known.loop-done.disk) a.to a.sectors inv.2)
+            (known.read.ensures.lost way.if-not-read.is).1)
+      | inr way ↦
+          let same = known.read.ensures.same way.if-not-read.is in
+          subst (λ x. covers (d x)) (sym way.disk-is)
+          (blends_wrote old (d known.borrow-read-2.new) (d way.borrow-write.new) _
+            a.to a.sectors (subst (λ x. Writing old x a.to a.sectors) (sym same) inv.2)
             way.write.ensures.wrote
-            (within (d a.disk.old).now (d known.borrow-read-2.new).now a.to a.sectors known.loop-done.done
+            (within old.now (d known.borrow-read-2.new).now a.to a.sectors known.loop-done.done
               known.borrow-read.new known.ranges-returned-buffer.buffer-length
-              (subst (λ x. Off (d a.disk.old).now x.now a.to a.sectors) (sym same) inv.2.1)
+              (subst (λ x. Off old.now x.now a.to a.sectors) (sym same) inv.2.1)
               known.loop-done-test.is inv.1 known.requires.0)) ])
 
 pub copy-loop-done-preserved {𝓁} : copy-loop-done-preserved-goal {𝓁}
@@ -102,10 +107,10 @@ copy-loop-done-preserved g known =
     let d = g.S-Store.disk in
     let a = known.args in
     let inv = known.loop-done.invariant in
-    let same = known.read.ensures.same in
+    let same = known.read.ensures.same known.if-not-read.is in
     let mid = d known.borrow-read-2.new in
     let words = known.borrow-read.new in
-    let there = known.write.ensures.there known.if-not-write.is in
+    let there_ = known.write.ensures.there known.if-not-write.is in
     let long = known.ranges-returned-buffer.buffer-length in
     let was = subst (λ x. Writing (d a.disk.old) x a.to a.sectors) (sym same) inv.2 in
     let off = within (d a.disk.old).now mid.now a.to a.sectors known.loop-done.done
@@ -123,58 +128,59 @@ copy-loop-done-preserved g known =
     ( grind only (known.done.is, room),
       grind only (known.done.is, inv.1),
       writing_wrote (d a.disk.old) mid (d known.borrow-write.new) _
-        a.to a.sectors was known.write.ensures.wrote there.0 off,
-      λ i lt. ap (λ m. m (a.to * 64 + i)) there.0
+        a.to a.sectors was known.write.ensures.wrote there_ off,
+      λ i lt. ap (λ m. m (a.to * 64 + i)) there_
         ∙ carried_on mid.now a.to known.loop-done.done words f long
             (subst (λ x. (i : ℕ) → i < known.loop-done.done * 64 → x.now (a.to * 64 + i) ≡ f i) (sym same) inv.3)
             read i (subst (λ n. i < n * 64) known.done.is lt) )
 
-pub copy-returns-clause-blends {𝓁} : copy-returns-clause-blends-goal {𝓁}
-copy-returns-clause-blends g known =
+pub copy-returns-clause-crash {𝓁} : copy-returns-clause-crash-goal {𝓁}
+copy-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
-    subst (λ x. Blends (d a.disk.old) (d x) a.to a.sectors) (sym known.end-disk)
-      (blends_writing (d a.disk.old) (d known.loop-done.disk) a.to a.sectors known.loop-done.invariant.2)
+    let old = d a.disk.old in
+    subst (λ x. Covers (Blend old a.to a.sectors) old (d x)) (sym known.end-disk)
+      (blends_writing old (d known.loop-done.disk) a.to a.sectors known.loop-done.invariant.2)
 
-pub commit-returns-then-not-flush-clause-commits {𝓁} : commit-returns-then-not-flush-clause-commits-goal {𝓁}
-commit-returns-then-not-flush-clause-commits g known =
+pub commit-returns-then-not-flush-clause-crash {𝓁} : commit-returns-then-not-flush-clause-crash-goal {𝓁}
+commit-returns-then-not-flush-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
-    let flush = known.flush.ensures in
-    subst (λ x. Commits (d a.disk.old) (d x) (put (d a.disk.old).now a.at a.words.now)) (sym known.end-disk)
-      ( flush.flushed.0,
-        λ s ever. inl (ever_failed (d a.disk.old) (d known.borrow-flush.new) flush.flushed
-          (flush.failed known.if-not-flush.is) s ever) )
+    let old = d a.disk.old in
+    let e = Either old (put old.now a.at a.words.now) in
+    let broke = (known.flush.ensures.lost known.if-not-flush.is).1 in
+    subst (λ x. Covers e old (d x)) (sym known.end-disk)
+      (covers_same e old (d known.borrow-flush.new) broke.0 broke.1 broke.2 (λ s left. inl left))
 
-pub commit-returns-then-not-write-clause-commits {𝓁} : commit-returns-then-not-write-clause-commits-goal {𝓁}
-commit-returns-then-not-write-clause-commits g known =
-    let d = g.S-Store.disk in
-    let a = known.args in
-    let there = known.flush.ensures.there known.if-not-flush.is in
-    let m = put (d a.disk.old).now a.at a.words.now in
-    subst (λ x. Commits (d a.disk.old) (d x) m) (sym known.end-disk)
-      (commits_wrote (d a.disk.old) (d known.borrow-flush.new) (d known.borrow-write.new) m a.at
-        (off_one (d a.disk.old).now a.at a.words.now known.ranges.words-length)
-        known.flush.ensures.flushed there.0 there.1
-        (subst (λ x. Wrote (d known.borrow-flush.new) (d known.borrow-write.new) (put x a.at a.words.now)) there.0
-          known.write.ensures.wrote))
+-- The write of `commit`, in the terms of the area before it.
+commit_wrote : (old one two : Disk) (at : ℕ) (words : List ℕ) → length words ≡ 64
+    → Flushed old one → Wrote one two (put one.now at words) → Covers (Either old (put old.now at words)) old two
+commit_wrote old one two at words long flushed wrote =
+    commits_wrote old one two (put old.now at words) at (off_one old.now at words long) flushed
+      (subst (λ x. Wrote one two (put x at words)) flushed.1 wrote)
 
-pub commit-returns-clause-commits {𝓁} : commit-returns-clause-commits-goal {𝓁}
-commit-returns-clause-commits g known =
+pub commit-returns-then-not-write-clause-crash {𝓁} : commit-returns-then-not-write-clause-crash-goal {𝓁}
+commit-returns-then-not-write-clause-crash g known =
     let d = g.S-Store.disk in
     let a = known.args in
-    let there = known.flush.ensures.there known.if-not-flush.is in
-    let m = put (d a.disk.old).now a.at a.words.now in
-    let two = commits_wrote (d a.disk.old) (d known.borrow-flush.new) (d known.borrow-write.new) m a.at
-        (off_one (d a.disk.old).now a.at a.words.now known.ranges.words-length)
-        known.flush.ensures.flushed there.0 there.1
-        (subst (λ x. Wrote (d known.borrow-flush.new) (d known.borrow-write.new) (put x a.at a.words.now)) there.0
-          known.write.ensures.wrote) in
-    let is : (d known.borrow-write.new).now ≡ m
-           = (known.write.ensures.there known.if-not-write.is).0 ∙ ap (λ x. put x a.at a.words.now) there.0 in
+    let old = d a.disk.old in
+    subst (λ x. Covers (Either old (put old.now a.at a.words.now)) old (d x)) (sym known.end-disk)
+      (commit_wrote old (d known.borrow-flush.new) (d known.borrow-write.new) a.at a.words.now known.ranges.words-length
+        (known.flush.ensures.flushed known.if-not-flush.is) known.write.ensures.wrote)
+
+pub commit-returns-clause-crash {𝓁} : commit-returns-clause-crash-goal {𝓁}
+commit-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let a = known.args in
+    let old = d a.disk.old in
+    let two = d known.borrow-write.new in
+    let e = Either old (put old.now a.at a.words.now) in
+    let flushed = known.flush.ensures.flushed known.if-not-flush.is in
+    let covers = commit_wrote old (d known.borrow-flush.new) two a.at a.words.now known.ranges.words-length flushed
+                   known.write.ensures.wrote in
+    let is : two.now ≡ put old.now a.at a.words.now
+           = known.write.ensures.there known.if-not-write.is ∙ ap (λ x. put x a.at a.words.now) flushed.1 in
     let last = known.flush-2.ensures in
     elim (either known.flush-2.result) [
-      | inl yes_ ↦ commits_done (d a.disk.old) (d known.borrow-write.new) (d a.disk.new) m two is last.flushed
-          (last.there yes_).0 (last.there yes_).1
-      | inr no_ ↦ commits_failed (d a.disk.old) (d known.borrow-write.new) (d a.disk.new) m two last.flushed
-          (last.failed no_) ]
+      | inl yes_ ↦ covers_flush e old two (d a.disk.new) covers (inr (inr (λ w. ap (λ J. J w) is))) (last.flushed yes_)
+      | inr no_ ↦ covers_broke e old two (d a.disk.new) covers (last.lost no_).1 ]

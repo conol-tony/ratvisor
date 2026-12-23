@@ -4,15 +4,17 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
 from Rattle.rv_volumes.crate.proofs.Changes use Near, near_total
-from Rattle.rv_volumes.crate.proofs.Crashes use blend_map, is_all, same_refl, same_survives
-from Rattle.rv_volumes.crate.proofs.Images use part, part_gone, part_there
+from Rattle.rv_volumes.crate.proofs.Crashes use
+    apart_low, blend_map, blend_survives, is_all, same_refl, same_survives
+from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_same, covers_trans, failed_from
+from Rattle.rv_volumes.crate.proofs.Images use Agree, agree_well, part, part_gone, part_there
 from Rattle.rv_volumes.specs use
-    Among, Blend, Blends, Commits, Counted, Disk, Ever, Image, Loaded, Off, Others, Recovers, Survives,
-    WellFormed, raw, size_of, there
+    Among, Blend, Broke, Counted, Covers, Disk, Either, Image, Kept, Left, Loaded, Lost, Off, Others,
+    Recovers, Survives, WellFormed, raw, size_of, there
 from Rattle.rv_volumes.specs use put, total, uses
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use false, true
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -76,50 +78,75 @@ pub recovers_next : (d : Disk) (n : Image) (v : ℕ) → Loaded d → WellFormed
 recovers_next d n v loaded well first others =
     (well, first, λ u lu ne. same_survives d n u u loaded.2 (others u lu ne))
 
--- Before the commit, a crash leaves every volume, and `v` is not one.
-pub before_commit : (old mid : Disk) (v : ℕ) (s : Image) → Loaded old → v < 128 → there old.now v ≡ false
-    → Blends old mid (1024 + v * 1024) 1024 → Ever mid s
-    → Ever old s ⊎ (Recovers old s v × (there s v ≡ false))
-before_commit old mid v s loaded lv gone blends ever = elim (blends.1 s ever) [
-  | inl was ↦ inl was
-  | inr blend ↦
-      let left = blend_map old v s loaded lv gone blend in
-      inr ((left.0, left.1, λ u lu _. left.2 u lu), (left.2 v lv).0 ∙ gone) ]
+-- Where nothing is being written, a crash leaves every volume.
+pub crash_kept : (d : Disk) (s : Image) → Loaded d → Left d.since s → Kept d s
+crash_kept d s loaded left =
+    let low : (w : ℕ) → w < 8454144 → s w ≡ d.now w = λ w lt.
+          let e : w / 64 * 64 + w % 64 ≡ w = omega in
+          let small : w % 64 < 64 = omega in
+          let I = left (w / 64) in
+          subst (λ x. s x ≡ I.0 x) e (I.2 (w % 64) small) ∙ loaded.3 I.0 I.1 w lt in
+    let a : Agree d.now s = ((λ w lt. low w omega), λ v lv _ c lc. low (65536 + v * 65536 + c) omega) in
+    let blend : Blend d 0 0 s = λ k. let I = left k in (I.0, inl I.1, I.2) in
+    ( agree_well d.now s a loaded.0, a.0 1 omega,
+      λ u lu. blend_survives d 0 0 s loaded blend a u lu (apart_low d.now u 0 0 omega) )
 
--- And with it, what it leaves may also be all of `n`.
-pub after_commit : (old mid new : Disk) (n : Image) (v : ℕ) (s : Image) (Q : Image → Type 0) → Loaded old → v < 128
-    → there old.now v ≡ false → Blends old mid (1024 + v * 1024) 1024 → Off old.now mid.now (1024 + v * 1024) 1024
-    → Commits mid new n → Recovers old n v → Q n → Ever new s
-    → Ever old s ⊎ (Recovers old s v × ((there s v ≡ false) ⊎ Q s))
-after_commit old mid new n v s Q loaded lv gone blends off commits recovers q ever =
-    elim (commits.1 s ever) [
-      | inl was ↦ elim (before_commit old mid v s loaded lv gone blends was) [
-          | inl a ↦ inl a
-          | inr b ↦ inr (b.0, inl b.1) ]
-      | inr (inl is) ↦
-          let blend : Blend old (1024 + v * 1024) 1024 s = λ a. (mid.now, inr off, λ i li. is (a * 64 + i)) in
-          let left = blend_map old v s loaded lv gone blend in
-          inr ((left.0, left.1, λ u lu _. left.2 u lu), inl ((left.2 v lv).0 ∙ gone))
-      | inr (inr is) ↦
-          let e = is_all s n is in
-          inr (subst (λ x. Recovers old x v) (sym e) recovers, inr (subst Q (sym e) q)) ]
+-- An area that a request left as it was, or that failed a read, lost no volume.
+pub kept_same : (old new : Disk) → Loaded old → new ≡ old → Covers (Kept old) old new
+kept_same old new loaded same =
+    covers_same (Kept old) old new (ap (λ d. d.size) same) (ap (λ d. d.since) same) (ap (λ d. d.past) same)
+      (λ s. crash_kept old s loaded)
 
--- Where the record of a volume that is there goes, a crash leaves all of it, or none.
-pub gone_commit : (old new : Disk) (n : Image) (v : ℕ) (s : Image) → Loaded old → v < 128
-    → Commits old new n → Recovers old n v → there n v ≡ false → Ever new s
-    → Ever old s ⊎ (Recovers old s v × ((there s v ≡ false) ⊎ Survives old s v v))
-gone_commit old new n v s loaded lv commits recovers gone ever =
-    elim (commits.1 s ever) [
-      | inl was ↦ inl was
-      | inr (inl is) ↦
-          let e = is_all s old.now is in
-          let had = recovers_next old old.now v loaded loaded.0 refl (λ u _ _. same_refl old.now u) in
-          inr ( subst (λ x. Recovers old x v) (sym e) had,
-                inr (subst (λ x. Survives old x v v) (sym e)
-                      (same_survives old old.now v v loaded.2 (same_refl old.now v))) )
-      | inr (inr is) ↦
-          let e = is_all s n is in
-          inr (subst (λ x. Recovers old x v) (sym e) recovers, inl (subst (λ x. there x v ≡ false) (sym e) gone)) ]
+pub kept_broke : (old new : Disk) → Loaded old → Broke old new → Covers (Kept old) old new
+kept_broke old new loaded broke =
+    covers_same (Kept old) old new broke.0 broke.1 broke.2 (λ s. crash_kept old s loaded)
+
+pub kept_now : (d : Disk) → Loaded d → Kept d d.now
+kept_now d loaded =
+    (loaded.0, refl, λ u lu. same_survives d d.now u u loaded.2 (same_refl d.now u))
+
+-- The same for `G`, which holds wherever every volume is as it was.
+pub same_covers : (G : Image → Type 0) (old new : Disk) → Loaded old → ((s : Image) → Kept old s → G s)
+    → new ≡ old → Covers G old new
+same_covers G old new loaded kept same = covers_map (Kept old) G old new kept (kept_same old new loaded same)
+
+pub broke_covers : (G : Image → Type 0) (old new : Disk) → Loaded old → ((s : Image) → Kept old s → G s)
+    → Broke old new → Covers G old new
+broke_covers G old new loaded kept broke = covers_map (Kept old) G old new kept (kept_broke old new loaded broke)
+
+-- A read that failed where nothing was changed before.
+pub broke_failed : (G : Image → Type 0) (fails : Bool) (old mid new : Disk) → Loaded old
+    → ((s : Image) → Kept old s → G s) → mid ≡ old → (fails ≡ true) × Broke mid new → Lost fails new × G new.now
+broke_failed G fails old mid new loaded kept same lost =
+    let broke = subst (λ x. Broke x new) same lost.1 in
+    failed_from G fails old new (broke_covers G old new loaded kept broke) (lost.0, lost.1.3)
+
+-- What a crash leaves while volume `v` is made: every volume as it was or, once the record is written, all
+-- of `n`.
+pub after_commit : (old mid new : Disk) (n : Image) (v : ℕ) (G : Image → Type 0) → Loaded old → v < 128
+    → there old.now v ≡ false → Covers (Blend old (1024 + v * 1024) 1024) old mid
+    → Off old.now mid.now (1024 + v * 1024) 1024 → Covers (Either mid n) mid new
+    → ((s : Image) → Kept old s → G s) → G n → Covers G old new
+after_commit old mid new n v G loaded lv gone blends off commits kept made =
+    let blended : (s : Image) → Blend old (1024 + v * 1024) 1024 s → G s
+              = λ s blend. kept s (blend_map old v s loaded lv gone blend) in
+    covers_trans G old mid new
+      (covers_map (Blend old (1024 + v * 1024) 1024) G old mid blended blends)
+      (covers_map (Either mid n) G mid new
+        (λ s. elim [
+          | inl left ↦ blended s (blends.2 s left)
+          | inr (inl is) ↦ blended s (λ a. (mid.now, inr off, λ i li. is (a * 64 + i)))
+          | inr (inr is) ↦ subst G (sym (is_all s n is)) made ]) commits)
+
+-- The same where a commit is all that is done.
+pub just_commit : (old new : Disk) (n : Image) (G : Image → Type 0) → Loaded old → Covers (Either old n) old new
+    → ((s : Image) → Kept old s → G s) → G n → Covers G old new
+just_commit old new n G loaded commits kept made =
+    covers_map (Either old n) G old new
+      (λ s. elim [
+        | inl left ↦ kept s (crash_kept old s loaded left)
+        | inr (inl is) ↦ subst G (sym (is_all s old.now is)) (kept old.now (kept_now old loaded))
+        | inr (inr is) ↦ subst G (sym (is_all s n is)) made ]) commits
 
 -- What the counts have to be when volume `v` came, or went.
 pub total_came : (m n : Image) (v p : ℕ) → Near m n v → v < 128 → there m v ≡ false → there n v ≡ true

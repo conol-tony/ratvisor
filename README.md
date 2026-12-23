@@ -60,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fifteen crates, about 14,500 lines) is proved to meet its
+- **Proved code.** The Rattle code (fifteen crates, about 14,600 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 94 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -576,12 +576,18 @@ where a volume's data is has nothing to do with where it is in the volume. In se
 - **Copy on write.** `refs`, in memory, says how many places in the maps lead to each chunk. A write goes
   straight to a chunk that only one place leads to. For any other, `own` first takes a free chunk,
   copies the shared one or clears it, and changes the one word of the map; the shared chunk is not touched.
+  Only then are the new words written, in place in the volume's own chunk.
 - **Crashes.** There is no journal. `create`, `clone`, `delete` and `own` each prepare what nothing
-  leads to yet, flush, write the one sector that makes the change, and flush again (`commit`). The
-  counts are not on the drive: `load` counts them again from the maps, which it checks first.
+  leads to yet, flush, write the one sector that makes the change, and flush again (`commit`). So a
+  record or a map changes in one step, all or nothing. The words that a `write` brings do not: they are
+  written after that step, or without one, and a crash can leave some of their sectors and not others.
+  The counts are not on the drive: `load` counts them again from the maps, which it checks first.
 
 The crate knows the drive only by a trait, `Store`: read, write and flush sectors. Its contract says
-what a crash may leave: each sector as it was at any time since the last flush, each on its own.
+what a crash may leave: each sector as it was at any time since the last flush, each on its own. After a
+request that failed, the area holds something that a crash could have left, and no more is known of it.
+The contract keeps the whole history of what could be found, before each flush too, and each request adds
+exactly its own part (`Wrote`, `Flushed`, `Broke`), so no point of the way is left out.
 
 Proved, for every drive that keeps that contract:
 - what `read` gives is what the volume holds: zeros after `create`, what the original holds after `clone`,
@@ -593,17 +599,31 @@ Proved, for every drive that keeps that contract:
   another chunk, is refused with nothing changed. Nothing panics;
 - `load` accepts an area only if its records and maps are such as the code writes: no size over the most,
   and no map that leads out of the area;
-- if the power fails at any point of these requests, what is left can be loaded and has every other volume;
-  the volume at hand is as before or as after, not between. Only a `write` in place can be found partly
-  done, by whole sectors, as on any disk, and what was written since the last flush may be lost;
-- an area in memory keeps the contract of `Store` (`Memory`), so there is something that does.
+- `Done` means that the request was valid: a `clone` that is `Done` had two different volumes in range,
+  the first there and the second not, and now both are;
+- each other answer has its reason. `Refused`: the request is not valid, or the area is not one that the
+  code wrote, or `refs` does not fit it. `Full`: a valid `write` needs a chunk and none is free; no other
+  request answers it. `Failed`: the drive failed a request. After the first two the area holds what it did;
+- whether the power fails at any point of a request, in the middle of a write to the drive too, or the
+  drive fails one: what is then on the drive can be loaded and has every volume but the one at hand, as it
+  was up to what was not flushed (`Covers`, with `every_point` and `every_moment` in `proofs/Histories.antt`);
+- of the volume at hand, `create`, `clone` and `delete` leave all of the change or nothing of it. A
+  `write` can be found partly done, by whole sectors, also one that got the volume a new chunk;
+- so it stays through the `load` after that, even if it fails or is cut off itself, any number of times
+  (`settled` and `write_settled` in `proofs/Reload.antt`, from the contracts alone). If all was flushed
+  before the request, every other volume then holds exactly what it did. A `load` with as many counts as the
+  area has chunks is not `Refused` there (`load_not_refused`);
+- whatever is asked, there are states of a drive that the contract of `Store` allows after it, for an answer
+  of yes and for one of no (`write_allowed`, `flush_allowed`), so it does not contradict itself. No code in
+  the repository implements the trait.
 
-Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all and
-that what was flushed stays; that one caller at a time uses the area, with the same `refs`; that
-after `Failed` the area is loaded again before it is used.
+Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all, that
+what was flushed stays, and that a write or a flush that failed leaves only what a crash could; that one
+caller at a time uses the area, with the same `refs`; that after `Failed` the area is loaded again before
+it is used.
 
-Not proved: that a request ends, that it succeeds (code that always answers `Failed` would do), and how
-long it takes.
+Not proved: that a request ends, and how long it takes. How `format` is cut off by a crash is not
+described: all that was in the area is lost either way.
 
 Not done:
 - a `Store` for a real drive: `rv_nvme` and `rv_usb` work through queues that the machines share, and
@@ -1099,10 +1119,10 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 619 mutants:
-- 601 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 626 mutants:
+- 609 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
-- 3 changes equivalent to the code, or stricter;
+- 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
@@ -1115,9 +1135,21 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-573 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
+581 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+evidence:
+- 540 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 41 leave no goal open, but a written proof no longer goes through, because something that it proves does
+  not follow from the changed code;
+- none are refused only because a written proof names a fact that the changed code does not have. That
+  would say nothing of the bug, as a proof written for the changed code might pass. 12 were, 10 of them in
+  `rv_volumes`, and were written anew so that the code keeps its shape and only what it does is wrong.
+
+Of the 54 in `rv_volumes`, 32 leave a goal open and 22 fail a written proof. In no case is a refusal a proof
+that the changed code is wrong.
+
+The other 45 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
-- 3 are equivalent to the code, or stricter;
+- 2 are equivalent to the code, or stricter;
 - 28 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
@@ -1478,7 +1510,7 @@ here.
 
 - **The drive under the volumes.** `crates/rv_volumes` assumes the contract of its trait `Store`: that a
   sector is written whole or not at all, and that what was flushed stays. No drive has it yet (see
-  "Volumes that can be cloned at once").
+  "Volumes that can be cloned at once"). After a request that failed it assumes no more than after a crash.
 
 ### What is not proved
 

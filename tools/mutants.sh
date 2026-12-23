@@ -10,6 +10,16 @@
 # Prints one line per mutant, then how many were killed, how many survived as the list expects
 # (by the kind of reason), how many survived that the list expects to be killed, how many were
 # killed that the list expects to survive, and how many could not be tried, each with its names.
+# The killed ones are counted by what refused them:
+#
+#   an open goal: the code no longer meets a contract, as far as the tactics can tell;
+#   a failed proof: no goal is open, but a written proof (in proofs/ or specs/) no longer goes
+#       through, as something that it proves does not follow any more;
+#   only names: all that failed is that a written proof names a fact, a field or a goal that the
+#       changed code does not have. That is not evidence that the bug is seen: a proof written for
+#       the changed code might pass. These are listed, and the mutant should be written so that
+#       the code keeps its shape.
+#
 # --check proves nothing: it reads the list back, shows each mutant as read, and checks that its
 # OLD occurs exactly once in its crate's src/lib.rt.
 #
@@ -113,9 +123,21 @@ errors() {
        END { if (m != "") print m "\t" }' "$1"
 }
 
-# try INDEX: tries one mutant, and sets verdict (killed, survived or error) and text.
+# only_name MSG: whether an error of a written proof says no more than that a name or a field that it
+# uses is not there.
+only_name() {
+  case $1 in
+    'module `'*'` has no `'*|'record `'*'` has no field `'*|'`'*'` has no field `'*|'`'*'` is not in scope'*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# try INDEX: tries one mutant, and sets verdict (killed, survived or error), text and, for one that was
+# killed, how (goal, proof or name).
 try() {
-  local i=$1 crate=${C[$1]} name=${N[$1]} count out l goals= msg at first= broken=
+  local i=$1 crate=${C[$1]} name=${N[$1]} count out l goals= msg at first= broken= named=1
+  how=
   local -a open=() proofs=()
   count=$(occurrences "$ROOT/crates/$crate/src/lib.rt" "${O[$i]}")
   if [ "$count" != 1 ]; then
@@ -139,9 +161,12 @@ try() {
   while IFS=$'\t' read -r msg at; do
     at=${at#*/build/mutants/"$name"/}
     case $at:$msg in
-      proofs/*|specs/*) proofs+=("$at") first=${first:-$msg} ;;
+      proofs/*|specs/*)
+        proofs+=("$at")
+        only_name "$msg" || { [ -z "$named" ] || first=$msg; named=; }
+        first=${first:-$msg} ;;
       src/*:'`'*'` has goals that its tactic'*) msg=${msg#'`'} open+=("${msg%%'`'*}") ;;
-      src/*:'computed as'*) proofs+=("$at") first=${first:-$msg} ;;
+      src/*:'computed as'*) proofs+=("$at") named= first=${first:-$msg} ;;
       src/*) broken=${broken:-"does not compile, at $at: ${msg:0:80}"} ;;
       *) broken=${broken:-"the trial failed: ${msg:0:80}"} ;;
     esac
@@ -149,11 +174,17 @@ try() {
   if [ -n "$broken" ]; then
     verdict=error text=$broken
   elif [ ${#open[@]} != 0 ] && [ ${#proofs[@]} != 0 ]; then
+    how=goal
     text="killed ($goals goals open: $(printf '%s\n' "${open[@]}" | sort -u | paste -sd ' ');"
     text+=" and the proof at ${proofs[*]} fails)"
   elif [ ${#open[@]} != 0 ]; then
+    how=goal
     text="killed ($goals goals open: $(printf '%s\n' "${open[@]}" | sort -u | paste -sd ' '))"
+  elif [ ${#proofs[@]} != 0 ] && [ -n "$named" ]; then
+    how=name
+    text="killed (ONLY NAMES: the proof at ${proofs[*]} names what is not there: ${first:0:70})"
   elif [ ${#proofs[@]} != 0 ]; then
+    how=proof
     text="killed (no goal open; the proof at ${proofs[*]} fails: ${first:0:70})"
   else
     verdict=error text="the trial failed, and its log names no error: $mutants/$name.log"
@@ -251,7 +282,8 @@ main() {
       || { echo "mutants.sh: $crate is not proved: run tools/prove.sh first" >&2; exit 2; }
   done
   local killed=0 wrongly=0 expected=0 unexpected=0 errors=0
-  local -a kept=() lost=() wrong=() failed=()
+  local -a kept=() lost=() wrong=() failed=() named_only=()
+  local -A byhow=([goal]=0 [proof]=0 [name]=0)
   start=$SECONDS
   k=0
   for i in "${order[@]}"; do
@@ -259,6 +291,8 @@ main() {
     try "$i"
     case $verdict in
       killed)
+        byhow[$how]=$((byhow[$how] + 1))
+        [ "$how" != name ] || named_only+=("$(row "$i" "$text")")
         if [ "${E[$i]}" = killed ]; then
           killed=$((killed + 1))
         else
@@ -285,6 +319,8 @@ main() {
     "($expected as expected), $errors could not be tried, in $((SECONDS - start)) s"
   printf '  %-47s %4d\n' 'killed, as the list expects' "$killed"
   printf '  %-47s %4d\n' 'killed, though the list expects it to survive' "$wrongly"
+  printf '  %-47s %4d\n' 'of those killed: by an open goal' "${byhow[goal]}" \
+    '  by a written proof that fails' "${byhow[proof]}" '  only by names that are gone' "${byhow[name]}"
   printf '  %-47s %4d  (%d equivalent or stricter, %d no-op controls, %d outside the proofs)\n' \
     'survived, as the list expects' "$expected" "${bykind[equivalent]}" "${bykind[control]}" \
     "${bykind[outside]}"
@@ -297,6 +333,10 @@ main() {
   if [ ${#lost[@]} != 0 ]; then
     echo "survived, though the list expects it to be killed:"
     printf '  %s\n' "${lost[@]}"
+  fi
+  if [ ${#named_only[@]} != 0 ]; then
+    echo "killed only by names that are gone, which is not evidence that the bug is seen:"
+    printf '  %s\n' "${named_only[@]}"
   fi
   if [ ${#wrong[@]} != 0 ]; then
     echo "killed, though the list expects it to survive:"
@@ -1130,7 +1170,7 @@ ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, l
 # the guest's first exit stops the machine.
 ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
-ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        if stop > 0x102 {
+ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
 ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) % 0x102;
@@ -1259,7 +1299,7 @@ rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config
 # can pass.
 ~rv_volumes ¦ x-baseline-volumes ¦ /// Room for what is copied at once: 64 sectors. ¦ /// Room for 64 sectors, which is what is copied at once.
 # What a change of the volumes leads to is not kept before the change is.
-rv_volumes ¦ vol-commit-before-data ¦     if !disk.flush() {⏎        return false;⏎    }⏎    if !disk.write(at, words) { ¦     if !disk.write(at, words) {
+rv_volumes ¦ vol-commit-before-data ¦     if !disk.flush() {⏎        return false;⏎    }⏎    if !disk.write(at, words) {⏎        return false;⏎    }⏎ ¦     if !disk.write(at, words) {⏎        return false;⏎    }⏎    if !disk.flush() {⏎        return false;⏎    }⏎
 # A change of the volumes is said to be made while a crash can still lose it.
 rv_volumes ¦ vol-commit-not-kept ¦     disk.flush()⏎}⏎ ¦     true⏎}⏎
 # A cleared map or chunk keeps its last 64 sectors.
@@ -1273,21 +1313,21 @@ rv_volumes ¦ vol-entry-past-chunks ¦             if to > refs.len() as u64 { �
 # Each place that leads to a chunk is counted twice.
 rv_volumes ¦ vol-counted-twice ¦                 refs[(to - 1) as usize] += 1; ¦                 refs[(to - 1) as usize] += 2;
 # A deleted volume's places at the first chunk still count.
-rv_volumes ¦ vol-first-chunk-kept ¦             if to != 0 {⏎                refs[(to - 1) as usize] -= 1; ¦             if to > 1 {⏎                refs[(to - 1) as usize] -= 1;
+rv_volumes ¦ vol-first-chunk-kept ¦                 refs[(to - 1) as usize] -= 1; ¦                 refs[(to - 1) as usize] -= if to == 1 { 0 } else { 1 };
 # A chunk that one volume uses is taken for a free one.
 rv_volumes ¦ vol-used-is-free ¦         if refs[i as usize] == 0 { ¦         if refs[i as usize] == 1 {
 # A new area keeps the records of the volumes that were there.
-rv_volumes ¦ vol-format-old-records ¦ if !clear(disk, TABLE, VOLUMES, buffer) || !commit(disk, 0, &words) { ¦ if !commit(disk, 0, &words) {
+rv_volumes ¦ vol-format-old-records ¦ if !clear(disk, TABLE, VOLUMES, buffer) || ¦ if !clear(disk, TABLE, 0, buffer) ||
 # A new area says that it has more chunks than there is room for.
-rv_volumes ¦ vol-format-too-small ¦     if chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {⏎        return Outcome::Refused;⏎    }⏎    forget(refs); ¦     if chunks > CHUNKS || disk.sectors() < DATA {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);
+rv_volumes ¦ vol-format-too-small ¦ DATA + chunks * CHUNK_SECTORS {⏎        return Outcome::Refused;⏎    }⏎    forget(refs); ¦ DATA + chunks * (CHUNK_SECTORS / 2) {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);
 # What says how many chunks an area has is not checked.
 rv_volumes ¦ vol-chunks-unchecked ¦  || words[1] > CHUNKS { ¦  {
 # An area without volumes is loaded as one with.
 rv_volumes ¦ vol-load-any-area ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[1] != chunks {
 # An area is loaded with fewer counts than it has chunks.
 rv_volumes ¦ vol-load-other-count ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[0] != AREA {
-# The area is used while a crash could still find other records and maps than those read.
-rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎ ¦
+# An area that the drive did not flush is said to be loaded.
+rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎ ¦     if !disk.flush() {⏎        return Outcome::Done;⏎    }⏎
 # A record's size is used without a check.
 rv_volumes ¦ vol-load-any-size ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Refused;⏎            }⏎ ¦
 # A map that leads out of the area is loaded.
@@ -1297,7 +1337,7 @@ rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES { ¦     while vol < 
 # A new volume takes the place of one that is there.
 rv_volumes ¦ vol-create-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    let record ¦     let record
 # A new volume has the map that a deleted one left, and so its chunks.
-rv_volumes ¦ vol-create-old-map ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || !commit ¦ if !commit
+rv_volumes ¦ vol-create-old-map ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, 0, buffer) ||
 # A new volume can be larger than its map.
 rv_volumes ¦ vol-create-too-large ¦     if vol >= VOLUMES || sectors > VOLUME_SECTORS { ¦     if vol >= VOLUMES {
 # A clone takes the place of a volume that is there.
@@ -1333,26 +1373,39 @@ rv_volumes ¦ vol-own-past-last ¦     if free == refs.len() as u64 { ¦     if 
 # What the shared chunk holds is not copied: the rest of it reads as zeros after a write.
 rv_volumes ¦ vol-own-not-copied ¦     let filled = if was == 0 { ¦     let filled = if was < CHUNKS {
 # The map leads to the new chunk though the copy failed.
-rv_volumes ¦ vol-own-copy-failed ¦     if !filled {⏎        return Own::Broken;⏎    }⏎ ¦
+rv_volumes ¦ vol-own-copy-failed ¦     if !filled {⏎        return Own::Broken; ¦     let filled = filled || true;⏎    if !filled {⏎        return Own::Broken;
 # The map leads to the chunk before the new one.
 rv_volumes ¦ vol-own-chunk-before ¦ words[(chunk % 64) as usize] = free + 1; ¦ words[(chunk % 64) as usize] = free;
 # The map of the first volume gets the new chunk.
 rv_volumes ¦ vol-own-first-map ¦     if !commit(disk, MAPS + vol * MAP_SECTORS + chunk / 64, &words) { ¦     if !commit(disk, MAPS + chunk / 64, &words) {
 # The chunk that the volume no longer uses still counts it.
-rv_volumes ¦ vol-own-old-counted ¦     if was != 0 {⏎        refs[(was - 1) as usize] -= 1;⏎    }⏎ ¦
+rv_volumes ¦ vol-own-old-counted ¦         refs[(was - 1) as usize] -= 1; ¦         refs[(was - 1) as usize] -= 0;
 # The new chunk still counts as free, so that the next volume to write gets it too.
 rv_volumes ¦ vol-own-still-free ¦     refs[free as usize] = 1; ¦     refs[free as usize] = 0;
 # Every write to a chunk is to its first sectors.
 rv_volumes ¦ vol-overwrite-start ¦     disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from) ¦     disk.write(DATA + chunk * CHUNK_SECTORS, from)
 # A chunk that a clone shares is written in place, so that the clone changes too.
 rv_volumes ¦ vol-write-shared ¦         if refs[chunk as usize] == 1 { ¦         if refs[chunk as usize] >= 1 {
-# A failed write is said to be done.
-rv_volumes ¦ vol-write-failed-done ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed }⏎ ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Done }⏎
-# Stricter: where there is no free chunk, the write fails instead of saying so, and the store has to be
-# loaded again. `Failed` promises less than `Full`.
-~rv_volumes ¦ x-vol-full-fails ¦         Own::NoRoom => Outcome::Full, ¦         Own::NoRoom => Outcome::Failed,
-# An area in memory is always written at its start.
-rv_volumes ¦ vol-memory-start ¦             self.words[start + i] = from[i]; ¦             self.words[i] = from[i];
+# A write that failed is said to be done, and one that was done to have failed.
+rv_volumes ¦ vol-write-failed-done ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed }⏎ ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Failed } else { Outcome::Done }⏎
+# Where there is no free chunk, the write says that the drive failed.
+rv_volumes ¦ vol-full-fails ¦         Own::NoRoom => Outcome::Full, ¦         Own::NoRoom => Outcome::Failed,
+# A clone of a volume to itself is said to be done, though nothing was cloned.
+rv_volumes ¦ vol-clone-itself-done ¦     if from >= VOLUMES || to >= VOLUMES { ¦     if from == to {⏎        return Outcome::Done;⏎    }⏎    if from >= VOLUMES || to >= VOLUMES {
+# A write that is not valid is said to have found no free chunk, where the area has no chunks.
+rv_volumes ¦ vol-write-invalid-full ¦         Place::Wrong => return Outcome::Refused,⏎        Place::Unread => return Outcome::Failed, ¦         Place::Wrong => return if refs.len() == 0 { Outcome::Full } else { Outcome::Refused },⏎        Place::Unread => return Outcome::Failed,
+# An area of one chunk is not loaded, and said to be full.
+rv_volumes ¦ vol-load-one-chunk-full ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    let mut words = [0u64; 64];⏎    if !disk.read(0, &mut words) { ¦     if chunks == 1 {⏎        return Outcome::Full;⏎    }⏎    if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    let mut words = [0u64; 64];⏎    if !disk.read(0, &mut words) {
+# An area with a volume of the largest size is not loaded.
+rv_volumes ¦ vol-load-refuses-largest ¦             if words[1] > VOLUME_SECTORS { ¦             if words[1] >= VOLUME_SECTORS {
+# The last chunk that is free is never given out.
+rv_volumes ¦ vol-own-keeps-last ¦     if free == refs.len() as u64 { ¦     if free + 1 >= refs.len() as u64 {
+# A hole in a volume cannot be read, and the drive is blamed.
+rv_volumes ¦ vol-read-hole-fails ¦         Place::Unread => Outcome::Failed,⏎        Place::Nothing => { ¦         Place::Unread => Outcome::Failed,⏎        Place::Nothing => {⏎            if to.len() > 0 {⏎                return Outcome::Failed;⏎            }
+# A volume that is not there is said to be deleted.
+rv_volumes ¦ vol-delete-nothing-done ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    let nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Done;⏎    }⏎    let nothing
+# What was written is said to be kept though the drive did not keep it.
+rv_volumes ¦ vol-keep-failed-done ¦     if disk.flush() { Outcome::Done } else { Outcome::Failed } ¦     if disk.flush() { Outcome::Done } else { Outcome::Done }
 
 # ---- rv_nvme
 
@@ -1633,8 +1686,8 @@ rv_vm ¦ last-registers-other-place ¦ give_registers(saved, regs, slot); ¦ giv
 rv_vm ¦ last-register-mixed-up ¦     regs.r14 = saved.r14[slot as usize]; ¦     regs.r14 = saved.r15[slot as usize];
 # They are kept as those of place 0.
 rv_vm ¦ last-registers-kept-elsewhere ¦ keep_registers(saved, regs, slot); ¦ keep_registers(saved, regs, 0);
-# They are not kept at all.
-rv_vm ¦ last-registers-not-kept ¦     keep_registers(saved, regs, slot);⏎    hw_slot_save ¦     hw_slot_save
+# They are not kept at all, but for a processor that starts anew.
+rv_vm ¦ last-registers-not-kept ¦     saved.rax[slot as usize] = regs.rax; ¦     if saved.afresh[slot as usize] == 0 {⏎        return;⏎    }⏎    saved.rax[slot as usize] = regs.rax;
 # The first entry after another ran is with RAX 0.
 rv_vm ¦ last-first-entry-rax ¦             loaded = chosen;⏎            launched = 0; ¦             loaded = chosen;⏎            regs.rax = 0;⏎            launched = 0;
 
