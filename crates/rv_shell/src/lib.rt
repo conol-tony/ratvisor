@@ -6,8 +6,13 @@
 #![never_panics]
 
 ghost { from native.List use get_or };
+ghost { from Rattle.rv_volumes.types use Done };
 
-use rv_hw::{Hw, Layout, bit, hw_cards, hw_net_mac, hw_nic_there};
+use rv_area::{Disks, NO_VOLUME, erase, free_chunks, make, open, renew, size_of, unused, whose};
+use rv_area::{attach as give_volume, copy as copy_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
+use rv_hw::{Hw, Layout, bit, hw_buffer_get64, hw_buffer_put64, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
+use rv_nvme::{AREA_DISK, DRIVES, VOLUME_SLOT, drive_of, slot_buffer};
+use rv_volumes::{Outcome, VOLUMES};
 use rv_nic::nic_look;
 use rv_usb::{usb_device, usb_ours};
 use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
@@ -759,10 +764,390 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     if remove(vms, number as usize) { DONE } else { FAILED }
 }
 
+/// Says what is wrong if there are no volumes to use, after it looked again for some.
+fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures ready { result ≡ true → disks.new.volumes.usable ≡ true }
+    ensures same { result ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+{
+    if disks.volumes.usable {
+        return true;
+    }
+    if hw_disk_sectors(hw, AREA_DISK) == 0 {
+        put_text(hw, b"no NVMe drive has a partition for volumes: its unique GUID is to be\r\n");
+        put_text(hw, b"72617476-6973-6f72-8000-000000000040\r\n");
+        return false;
+    }
+    if drive_of(hw, AREA_DISK) >= DRIVES {
+        put_text(hw, b"ratvisor cannot drive the drive that the partition for volumes is on\r\n");
+        return false;
+    }
+    let outcome = open(&mut disks.volumes, hw, &mut disks.slots);
+    if matches!(outcome, Outcome::Done) {
+        return true;
+    }
+    if matches!(outcome, Outcome::Failed) {
+        put_text(hw, b"the drive failed, so the volumes cannot be used now\r\n");
+    } else {
+        put_text(hw, b"the partition for volumes holds none that ratvisor accepts: see volume format\r\n");
+    }
+    false
+}
+
+/// Says why a command on volumes was not done, if it was not. `refused` is the reason for `Refused`.
+fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures done { result ≡ 0 → outcome.now ≡ Done }
+{
+    match outcome {
+        Outcome::Done => DONE,
+        Outcome::Refused => {
+            put_text(hw, refused);
+            NOT_SO
+        }
+        Outcome::Full => {
+            put_text(hw, b"no: every chunk of the partition for volumes is in use\r\n");
+            FAILED
+        }
+        Outcome::Failed => {
+            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+            FAILED
+        }
+    }
+}
+
+/// Says how large volume `vol` is, and whose disk it is.
+fn say_volume(hw: &mut Hw, of: &[u64; 64], vol: u64, sectors: u64)
+    requires { vol < 128 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"volume ");
+    add_number(&mut line, vol);
+    add_text(&mut line, b": ");
+    add_number(&mut line, sectors / 2048);
+    add_text(&mut line, b" MiB");
+    let vm = whose(of, vol);
+    if vm < 64 {
+        add_text(&mut line, b", the disk of vm ");
+        add_number(&mut line, vm);
+    }
+    end_line(hw, &mut line);
+}
+
+/// Says how much room is left for the volumes' content.
+fn say_room(hw: &mut Hw, disks: &Disks)
+    requires { specs.Orderly disks.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"free for what is written to volumes: ");
+    let free = free_chunks(&disks.volumes);
+    add_number(&mut line, free / 4);
+    add_text(&mut line, b" MiB, ");
+    add_number(&mut line, free);
+    add_text(&mut line, b" chunks of ");
+    add_number(&mut line, disks.volumes.chunks);
+    end_line(hw, &mut line);
+}
+
+/// Lists the volumes.
+fn list_volumes(hw: &mut Hw, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+{
+    let mut any = false;
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
+        if !disks.volumes.usable {
+            return tell_outcome(hw, &Outcome::Failed, b"");
+        }
+        if sectors != NO_VOLUME {
+            any = true;
+            say_volume(hw, &disks.of, vol, sectors);
+        }
+        vol += 1;
+    }
+    if !any {
+        put_text(hw, b"there are no volumes\r\n");
+    }
+    say_room(hw, disks);
+    DONE
+}
+
+/// Shows a sector of a volume: 16 bytes a line, but for those that are all zero.
+fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+{
+    let at = slot_buffer(VOLUME_SLOT);
+    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at);
+    let told = tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n");
+    if told != DONE {
+        return told;
+    }
+    let digits = b"0123456789abcdef";
+    let mut any = false;
+    let mut row: u64 = 0;
+    while row < 32 {
+        let low = hw_buffer_get64(hw, at + row * 16);
+        let high = hw_buffer_get64(hw, at + row * 16 + 8);
+        if low != 0 || high != 0 {
+            any = true;
+            let mut line = new_line();
+            add_number(&mut line, row * 16);
+            add_text(&mut line, b":");
+            let mut i: u64 = 0;
+            while i < 16 {
+                let byte = (if i < 8 { low >> (8 * i) } else { high >> (8 * (i - 8)) }) % 256;
+                add_text(&mut line, b" ");
+                add_byte(&mut line, digits[(byte / 16) as usize]);
+                add_byte(&mut line, digits[(byte % 16) as usize]);
+                i += 1;
+            }
+            add_text(&mut line, b"  ");
+            i = 0;
+            while i < 16 {
+                let byte = (if i < 8 { low >> (8 * i) } else { high >> (8 * (i - 8)) }) % 256;
+                add_byte(&mut line, if byte >= 32 && byte < 127 { byte as u8 } else { 46 });
+                i += 1;
+            }
+            end_line(hw, &mut line);
+        }
+        row += 1;
+    }
+    if !any {
+        put_text(hw, b"the sector is all zeros\r\n");
+    }
+    DONE
+}
+
+/// Writes a text to a sector of a volume, and zeros after it.
+fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { specs.Orderly disks.old × (start ≤ end) × (end ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures only { result ≡ 0 → specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol }
+{
+    let at = slot_buffer(VOLUME_SLOT);
+    let mut i: usize = 0;
+    while i < 64 {
+        let mut word: u64 = 0;
+        let mut j: usize = 8;
+        while j > 0 {
+            j -= 1;
+            let place = i * 8 + j;
+            word = word % 0x100_0000_0000_0000 * 256;
+            if place < end - start {
+                word += bytes[start + place] as u64;
+            }
+        }
+        hw_buffer_put64(hw, at + i as u64 * 8, word);
+        i += 1;
+    }
+    let outcome = store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at);
+    tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n")
+}
+
+/// Whether the machine that has volume `vol`, if there is one, runs.
+fn is_in_use(vms: &Vms, of: &[u64; 64], vol: u64) -> bool
+{
+    if vol >= VOLUMES {
+        return false;
+    }
+    let vm = whose(of, vol);
+    vm < 64 && vms.state[vm as usize] == RUNNING
+}
+
+/// A command on the volumes: the words after `volume`, which ends at `from`. Its first word says what,
+/// and its first two numbers which volumes or machine.
+fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, from: usize) -> u64
+    requires { specs.Orderly disks.old × (len ≤ 96) × (from ≤ len) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
+{
+    let start = word_start(bytes, len, from);
+    let end = word_end(bytes, len, start);
+    let start1 = word_start(bytes, len, end);
+    let end1 = word_end(bytes, len, start1);
+    let start2 = word_start(bytes, len, end1);
+    let end2 = word_end(bytes, len, start2);
+    let start3 = word_start(bytes, len, end2);
+    let first = read_number(bytes, start1, end1);
+    let second = read_number(bytes, start2, end2);
+    let alone = start1 == len;
+    let one = !alone && start2 == len;
+    let two = start2 != len && start3 == len;
+    if start == len {
+        put_text(hw, b"volume list               the volumes, and the room for them\r\n");
+        put_text(hw, b"volume create VOLUME MIB  a new one, all zeros, that takes room as it is written\r\n");
+        put_text(hw, b"volume clone VOLUME NEW   a new one with the same content, at once\r\n");
+        put_text(hw, b"volume delete VOLUME      removes one that is no machine's disk\r\n");
+        put_text(hw, b"volume info VOLUME        its size, and whose disk it is\r\n");
+        put_text(hw, b"volume read VOLUME SECTOR        shows 512 bytes of it\r\n");
+        put_text(hw, b"volume write VOLUME SECTOR TEXT  writes the text there, and zeros up to 512 bytes\r\n");
+        put_text(hw, b"volume attach VOLUME NUMBER      is the disk of that stopped machine from now on\r\n");
+        put_text(hw, b"volume detach NUMBER      the machine has no volume any more; the volume stays\r\n");
+        put_text(hw, b"volume format             makes the partition ready, if its start is all zeros\r\n");
+        put_text(hw, b"volume format anyway      the same whatever is there: ALL VOLUMES ARE LOST\r\n");
+        return DONE;
+    }
+    if alone && is_word(bytes, start, end, b"format") || one && is_word(bytes, start, end, b"format") && is_word(bytes, start1, end1, b"anyway") {
+        if hw_disk_sectors(hw, AREA_DISK) == 0 || drive_of(hw, AREA_DISK) >= DRIVES {
+            let _ = volumes_ready(hw, disks);
+            return NOT_SO;
+        }
+        let outcome = renew(disks, hw, one);
+        let told = tell_outcome(hw, &outcome, b"no: the partition is not empty (see volume format anyway), is too small, or a machine has a volume\r\n");
+        if told == DONE {
+            say_room(hw, disks);
+        }
+        return told;
+    }
+    if one && is_word(bytes, start, end, b"detach") {
+        if first >= 64 || vms.state[(first % 64) as usize] != STOPPED || disks.of[(first % 64) as usize] == 0 {
+            put_text(hw, b"there is no stopped virtual machine with that number and a volume\r\n");
+            return NOT_SO;
+        }
+        take_volume(disks, hw, first);
+        put_text(hw, b"detached\r\n");
+        return DONE;
+    }
+    if !volumes_ready(hw, disks) {
+        return FAILED;
+    }
+    if alone && is_word(bytes, start, end, b"list") {
+        return list_volumes(hw, disks);
+    }
+    if one && is_word(bytes, start, end, b"info") {
+        let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, first);
+        if sectors == NO_VOLUME || first >= VOLUMES {
+            put_text(hw, b"there is no volume with that number\r\n");
+            return NOT_SO;
+        }
+        say_volume(hw, &disks.of, first, sectors);
+        return DONE;
+    }
+    if two && is_word(bytes, start, end, b"create") {
+        if second == 0 || second > 16384 {
+            put_text(hw, b"not created: a volume has 1 to 16384 MiB\r\n");
+            return NOT_SO;
+        }
+        let outcome = make(&mut disks.volumes, hw, &mut disks.slots, first, second * 2048);
+        let told = tell_outcome(hw, &outcome, b"not created: that number is taken, or not 0 to 127\r\n");
+        if told == DONE {
+            put_text(hw, b"created\r\n");
+        }
+        return told;
+    }
+    if two && is_word(bytes, start, end, b"clone") {
+        let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, first, second);
+        let told = tell_outcome(hw, &outcome, b"not cloned: there is no such volume, or the new number is taken, or not 0 to 127\r\n");
+        if told == DONE {
+            put_text(hw, b"cloned\r\n");
+        }
+        return told;
+    }
+    if one && is_word(bytes, start, end, b"delete") {
+        let outcome = erase(disks, hw, first);
+        let told = tell_outcome(hw, &outcome, b"not deleted: there is no such volume, or it is a machine's disk\r\n");
+        if told == DONE {
+            put_text(hw, b"deleted\r\n");
+        }
+        return told;
+    }
+    if two && is_word(bytes, start, end, b"read") {
+        return show_sector(hw, disks, first, second);
+    }
+    if start3 != len && is_word(bytes, start, end, b"write") {
+        if is_in_use(vms, &disks.of, first) {
+            put_text(hw, b"not written: it is the disk of a machine that runs\r\n");
+            return NOT_SO;
+        }
+        let told = write_sector(hw, disks, first, second, bytes, start3, len);
+        if told == DONE {
+            put_text(hw, b"written\r\n");
+        }
+        return told;
+    }
+    if two && is_word(bytes, start, end, b"attach") {
+        if second >= 64 || vms.state[(second % 64) as usize] != STOPPED {
+            put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+            return NOT_SO;
+        }
+        let outcome = give_volume(disks, hw, second, first);
+        let told = tell_outcome(hw, &outcome, b"not attached: there is no such volume, or a machine has it\r\n");
+        if told == DONE {
+            put_text(hw, b"attached\r\n");
+        }
+        return told;
+    }
+    put_text(hw, b"unknown command, or not its arguments: type volume\r\n");
+    NOT_SO
+}
+
+/// Makes a machine like `number`, with as much memory and as many processors, whose disk is a clone of its
+/// volume: what the volume holds now, so if the machine runs, what it would find after its power went.
+fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
+    requires { specs.Orderly disks.old × specs.Good vms.old × specs.Linked hw.old vms.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+{
+    if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[(number % 64) as usize] == 0 {
+        put_text(hw, b"there is no virtual machine with that number and a volume\r\n");
+        return NOT_SO;
+    }
+    if !volumes_ready(hw, disks) {
+        return FAILED;
+    }
+    let from = disks.of[number as usize] - 1;
+    let to = unused(&mut disks.volumes, hw, &mut disks.slots);
+    let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, from, to);
+    let told = tell_outcome(hw, &outcome, b"not cloned: every volume's number is taken\r\n");
+    if told != DONE {
+        return told;
+    }
+    let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]);
+    if new >= MAX_VMS {
+        put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
+        let _ = erase(disks, hw, to);
+        return FAILED;
+    }
+    forget(hw, new as u64);
+    let outcome = give_volume(disks, hw, new as u64, to);
+    let told = tell_outcome(hw, &outcome, b"the new machine did not get its volume\r\n");
+    if told != DONE {
+        return told;
+    }
+    let mut line = new_line();
+    add_text(&mut line, b"created vm ");
+    add_number(&mut line, new as u64);
+    add_text(&mut line, b" with volume ");
+    add_number(&mut line, to);
+    end_line(hw, &mut line);
+    DONE
+}
+
+/// Looks for the volumes at the start, and says what there is.
+fn greet_volumes(hw: &mut Hw, disks: &mut Disks)
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
+{
+    if hw_disk_sectors(hw, AREA_DISK) == 0 {
+        return;
+    }
+    if volumes_ready(hw, disks) {
+        let _ = list_volumes(hw, disks);
+    }
+}
+
 /// Does the command that was typed.
-fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
-    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
+fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
     ensures typed {
         specs.Commanded shell.old.vms shell.new.vms (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
     }
@@ -825,6 +1210,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         put_text(hw, b"start NUMBER          starts one, which runs from then on by itself\r\n");
         put_text(hw, b"console NUMBER        shows its console; Ctrl-] or F12 comes back here\r\n");
         put_text(hw, b"stop NUMBER           stops one at once, as if its power went\r\n");
+        put_text(hw, b"clone NUMBER          a new one like it, whose disk is a clone of its volume\r\n");
+        put_text(hw, b"volume                the volumes that machines can have as disks, and their commands\r\n");
         put_text(hw, b"forward PORT NUMBER VMPORT   leads connections from outside to a machine\r\n");
         put_text(hw, b"forward PORT          ends that; forward alone lists them\r\n");
         put_text(hw, b"net                   the network card, and how it does\r\n");
@@ -859,6 +1246,9 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         shell.told = delete(hw, layout, &mut shell.vms, first);
         if shell.told == DONE {
             close(&mut shell.ways, first);
+            if first < 64 {
+                take_volume(disks, hw, first);
+            }
             put_text(hw, b"deleted\r\n");
         } else if shell.told == FAILED {
             put_text(hw, b"its memory could not be cleared, so it stays\r\n");
@@ -888,6 +1278,12 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         } else {
             list_ways(hw, &shell.ways);
         }
+    } else if is_word(&shell.typed.bytes, start, end, b"volume") {
+        shell.told = volume_command(hw, &shell.vms, disks, &shell.typed.bytes, len, end);
+        return NEXT_KEY;
+    } else if one && is_word(&shell.typed.bytes, start, end, b"clone") {
+        shell.told = clone_vm(hw, &mut shell.vms, disks, first);
+        return NEXT_KEY;
     } else if alone && is_word(&shell.typed.bytes, start, end, b"boot") {
         if !stop_all(hw, layout, &mut shell.vms) {
             put_text(hw, b"a virtual machine does not stop: reboot instead\r\n");
@@ -973,13 +1369,15 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
 /// Of this processor's state only what it knows of the machines changes: the machines' memory stays
 /// apart, and what the processors were told of it is what the table says.
-pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
-    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
+pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, key: u64) -> u64
+    requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     if !shell.begun {
         begin(hw, shell);
+        greet_volumes(hw, disks);
         prompt(hw, shell);
         return NEXT_KEY;
     }
@@ -1007,7 +1405,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u6
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
         }
-        let answer = obey(hw, layout, shell);
+        let answer = obey(hw, layout, shell, disks);
         shell.typed.len = 0;
         if answer == NEXT_KEY {
             prompt(hw, shell);

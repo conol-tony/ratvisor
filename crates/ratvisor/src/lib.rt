@@ -36,7 +36,8 @@ use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_run;
 use rv_nic::nic_stop;
 use rv_usb::{usb_key, usb_step, usb_stop};
-use rv_nvme::{Slots, new_slots, nvme_stop};
+use rv_nvme::nvme_stop;
+use rv_area::{Disks, new_disks, sync};
 use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
@@ -63,7 +64,7 @@ const EXIT_VMCALL: u64 = 18;
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX (`take_key`). The answer goes to RAX.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, slots: &mut Slots, reason: u64, bsp: bool) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Option<Disks>, reason: u64, bsp: bool) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -74,6 +75,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
           × specs.Fine shell.old
           × specs.LayoutFits (specs.layout_of layout.now)
           × (bsp ≡ true → shell.old.open ≡ true → specs.Linked hw.old shell.old.vms)
+          × specs.InOrder disks.old
     }
     ensures served {
         result ≡ 0
@@ -92,6 +94,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
     ensures vmcs_only { specs.VmcsOnly hw.old (specs.with_share hw.new hw.old.share) }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Fine shell.new }
+    ensures disks { specs.InOrder disks.new }
 {
     if reason == EXIT_VMCALL && bsp && shell.open {
         let stop = go_past(hw, config);
@@ -103,13 +106,23 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             regs.r10 = 0;
             return 0;
         }
+        let disks = match disks {
+            Some(disks) => disks,
+            // The shell is open only on the processor that has them.
+            None => {
+                regs.rax = NEXT_KEY;
+                regs.r9 = 5000;
+                regs.r10 = 0;
+                return 0;
+            }
+        };
         let key = if regs.rcx == 0 { usb_key(hw) } else { regs.rcx };
-        let answer = take_key(hw, layout, shell, key);
+        let answer = take_key(hw, layout, shell, disks, key);
         regs.rax = answer;
         if answer == NEXT_KEY || answer == AT_ONCE {
             // What a machine asks of its disk goes to the firmware's side with the answer, and
             // what became of it comes with the next key, in RDX.
-            let request = disk_step(hw, layout, slots, regs.rdx);
+            let request = disk_step(hw, layout, disks, regs.rdx);
             if request.kind != 0 {
                 regs.rax = DISK;
                 regs.rdx = request.kind % 4 + request.vm % 64 * 0x100;
@@ -129,6 +142,8 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
         } else {
             regs.r10 = 0;
+            // The drive is to keep what was written to the volumes, whatever comes after this.
+            let _ = sync(&mut disks.volumes, hw, &mut disks.slots);
             // The firmware gets the drives, the network card and the USB controller back, or the machine starts anew.
             nvme_stop(hw);
             nic_stop(hw);
@@ -164,7 +179,7 @@ fn enter(hw: &mut Hw, regs: &mut GuestRegs, launched: u64, config: &Config, layo
 /// the processor refused the first entry and no guest has run, and if no guest has been entered
 /// the reason is below 0x100. VMX is still on, with the VMCS current. `bsp` says whether this is
 /// the bootstrap processor, as IA32_APIC_BASE does.
-fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool) -> u64
+fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool, disks: &mut Option<Disks>) -> u64
     requires {
         specs.Launchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
             (specs.launch_of launch.now)
@@ -172,6 +187,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
           × (specs.together ≤ hw.old.agreed)
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
           × (layout.now.pool < layout.now.pool_end → specs.Fresh hw.old.share)
+          × specs.InOrder disks.old
     }
     ensures refused {
         result < 256
@@ -184,7 +200,6 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures pages { hw.new.pages ≡ hw.old.pages }
 {
     let mut launched: u64 = 0;
-    let mut slots = new_slots();
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
@@ -211,7 +226,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
         }
@@ -392,7 +407,9 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
     let own_x2apic = bit(hw_rdmsr(hw, IA32_APIC_BASE), 10);
     progress(hw, b"entering the guest", 0, false);
-    let stop = run(hw, regs, &config, layout, launch, bsp);
+    // The volumes are for the shell, which this processor alone has.
+    let mut disks = if bsp && regs.r10 == WITH_SHELL { Some(new_disks(hw)) } else { None };
+    let stop = run(hw, regs, &config, layout, launch, bsp, &mut disks);
     // After `boot`, the guest has the memory of the virtual machines, of which there are none more.
     let mut open = *layout;
     open.pool_end = open.pool;
@@ -407,7 +424,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         // The devices reach that memory from now on, too.
         confine_devices(hw, &open, &config);
         let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
-        let stop = run(hw, regs, &config, &open, &on, bsp);
+        let stop = run(hw, regs, &config, &open, &on, bsp, &mut None);
         return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };
     }
     if stop == TAKEN {
@@ -436,7 +453,7 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         }
         returned(hw);
         let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
-        let stop = run(hw, regs, &config, &open, &parked, bsp);
+        let stop = run(hw, regs, &config, &open, &parked, bsp, &mut None);
         return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };
     }
     if stop < 0x100 {
