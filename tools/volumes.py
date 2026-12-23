@@ -3,6 +3,7 @@
 format by VOLUMES.md, not by ratvisor's code, so that the one is a check of the other.
 
 usage: volumes.py make FILE MIB              a new file: a GPT with a partition for volumes, all zeros
+       volumes.py format FILE                makes the partition ready, if its start is all zeros
        volumes.py check FILE                 checks the area, and lists the volumes
        volumes.py read FILE VOLUME [SECTOR COUNT]    the volume's bytes, to standard output
        volumes.py import FILE VOLUME IMAGE   a new volume with the content of a raw image
@@ -105,6 +106,14 @@ def make(name, mib):
     subprocess.run(["sfdisk", "-q", name], input=script, text=True, check=True)
 
 
+def format_(name):
+    area = Area(name, write=True)
+    chunks = min((area.sectors - DATA) // CHUNK, 1 << 22)   # ratvisor has counts for 1 TiB
+    if chunks < 1 or area.read(0, 192).count(0) != 192 * SECTOR:
+        stop("the partition is too small, or not empty")
+    area.write(0, (AREA + struct.pack("<Q", chunks)).ljust(SECTOR, b"\0"))
+
+
 def check(name):
     area = Area(name)
     chunks, volumes, refs = load(area)
@@ -146,6 +155,8 @@ def main(args):
     match args:
         case ["make", name, mib] if mib.isdigit() and int(mib) >= 66:
             make(name, int(mib))
+        case ["format", name]:
+            format_(name)
         case ["check", name]:
             check(name)
         case ["read", name, vol, *rest] if len(rest) in (0, 2):
