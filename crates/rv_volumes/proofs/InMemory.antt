@@ -1,0 +1,55 @@
+-- An area in memory keeps `Store`'s contract.
+
+from RattleGenerated.Prelude use ThisTarget
+mod InMemory ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.rv_volumes.crate.needs use impl-Store-for-Memory-N-write-returns-goal
+from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
+from Rattle.rv_volumes.crate.proofs.Crashes use is_all
+from Rattle.rv_volumes.specs use Image, in_memory
+from Rattle.rv_volumes.specs use put
+from native.List use get_or, length
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The words that the loop of `write` leaves are those of `put`.
+all_put : (old new : List ℕ) (at : ℕ) (from_ : List ℕ)
+    → ((j : ℕ) → j < length from_ → get_or new (at * 64 + j) 0 ≡ get_or from_ j 0)
+    → ((w : ℕ) → (w < at * 64) ⊎ (at * 64 + length from_ ≤ w) → get_or new w 0 ≡ get_or old w 0)
+    → (in_memory new).now ≡ put (in_memory old).now at from_
+all_put old new at from_ within_ out = is_all (in_memory new).now (put (in_memory old).now at from_) (λ w.
+    let cases : ((w < at * 64) ⊎ (at * 64 + length from_ ≤ w))
+                  ⊎ ((at * 64 ≤ w) × (w < at * 64 + length from_)) = grind in
+    elim cases [
+      | inl far ↦ out w far ∙ sym (put_out (in_memory old).now at from_ w far)
+      | inr near ↦
+          let j : ℕ = w - at * 64 in
+          let back : at * 64 + j ≡ w = grind only (near) in
+          sym (ap (λ x. get_or new x 0) back) ∙ within_ j (grind only (near))
+            ∙ sym (put_in (in_memory old).now at from_ w near.0 near.1) ])
+
+pub impl-Store-for-Memory-N-write-returns {𝓁} : impl-Store-for-Memory-N-write-returns-goal {𝓁}
+impl-Store-for-Memory-N-write-returns g known =
+    let old = known.args.self.old.words in
+    let new = known.loop-i.self-words in
+    let from_ = known.args.from.now in
+    let inv = known.loop-i.invariant in
+    let end : known.loop-i.i ≡ length from_
+            = grind only (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    let start = known.start.is in
+    let now = all_put old new known.args.at from_
+                (λ j lj. subst (λ x. get_or new (x + j) 0 ≡ get_or from_ j 0) start (inv.1 j (grind only (end, lj))))
+                (λ w far. inv.2 w (grind only (far, start, end))) in
+    let all = ap in_memory (ap (λ x. x.words) known.end-self) in
+    let long = known.ranges-loop-i.self-words-length ∙ sym known.ranges.self-words-length in
+    record {
+      wrote = ( ap (λ x. x.size) all ∙ ap (λ n. n / 64) long,
+                (λ I among. inl (elim among [
+                  | inl e ↦ e ∙ ap (λ x. x.now) all ∙ now
+                  | inr none ↦ absurd none ])),
+                λ P none. none );
+      there = λ _. (ap (λ x. x.now) all ∙ now, inl refl);
+    }

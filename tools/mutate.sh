@@ -27,6 +27,7 @@ declare -A uses=(
   [rv_nic]="core rv_hw"
   [rv_usb]="core rv_hw rv_screen rv_serial rv_nvme"
   [rv_nvme]="core rv_hw"
+  [rv_volumes]="core"
   [rv_vm]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_usb"
   [rv_net]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_usb rv_vm"
   [rv_term]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_usb rv_vm"

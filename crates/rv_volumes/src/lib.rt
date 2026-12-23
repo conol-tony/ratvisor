@@ -1,0 +1,764 @@
+//! Volumes: a store of the virtual machines' disks in one area of a drive, in which a volume can be
+//! cloned at once. The area is divided into chunks of 256 KiB, and each volume has a map from its own
+//! chunks to those of the area. A clone copies the map, 512 KiB, and no data: the two volumes then
+//! share their chunks. A chunk that more than one map leads to is never written: whoever writes gets
+//! a chunk of its own first (`own`), with what the shared one holds.
+//!
+//! The area, in sectors of 512 bytes:
+//!
+//!   0         what the area is (`AREA`), and how many chunks it has
+//!   64        the volumes' records, a sector each: `VOLUME` if there is one, and its size in sectors
+//!   1024      the volumes' maps, 1024 sectors each: a word for each chunk of the volume, 0 if nothing
+//!             was written there yet, which reads as zeros, or the area's chunk plus 1
+//!   132096    the chunks, 512 sectors each
+//!
+//! How many maps lead to each chunk is not on the drive. It is counted at the start (`load`), and kept
+//! in memory (`refs`). So each change of the volumes comes down to the write of one sector, after all
+//! that it leads to was written and flushed (`commit`), and there is nothing to repair after a crash.
+//!
+//! What is proved, for every drive that keeps `Store`'s contract: what is read of a volume is what was
+//! last written to it, or zeros; a write changes no other volume, clone or not; nothing outside of
+//! the area is read or written; and what a crash leaves is always a store in which each volume is there
+//! as it was before or after the request at hand, up to the sectors not flushed yet.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+/// How many volumes there can be.
+pub const VOLUMES: u64 = 128;
+
+/// The most sectors that a volume can have: 16 GiB.
+pub const VOLUME_SECTORS: u64 = 0x200_0000;
+
+/// The most chunks that an area can have: 4 TiB.
+pub const CHUNKS: u64 = 0x100_0000;
+
+/// How many sectors a chunk has.
+pub const CHUNK_SECTORS: u64 = 512;
+
+/// Where the chunks start: how many sectors the area needs besides them.
+pub const DATA: u64 = 132096;
+
+const TABLE: u64 = 64;
+const MAPS: u64 = 1024;
+const MAP_SECTORS: u64 = 1024;
+const MAP_ENTRIES: u64 = 65536;
+
+/// The first words of the area and of a volume's record: "rvolumes" and "rvvolume".
+const AREA: u64 = 0x7365_6d75_6c6f_7672;
+const VOLUME: u64 = 0x656d_756c_6f76_7672;
+
+/// Room for what is copied at once: 64 sectors.
+pub type Buffer = [u64; 4096];
+
+/// An area of a drive. `disk` is what the proofs know of it: its size in sectors, what each word of it
+/// holds, and what a crash could leave of it (`specs.Disk`). A `false` says that the drive failed.
+pub trait Store {
+    ghost disk: { Self → specs.Disk };
+
+    /// How many sectors it has.
+    fn sectors(&self) -> u64
+        ensures { result ≡ (disk self.now).size };
+
+    /// Reads the sectors from `at` on, as many as `to` has room for.
+    fn read(&mut self, at: u64, to: &mut [u64]) -> bool
+        requires { specs.Within (disk self.old) at (length to.old) }
+        ensures same { disk self.new ≡ disk self.old }
+        ensures got { result ≡ true → specs.Reads (disk self.old).now at to.new };
+
+    /// Writes the sectors from `at` on. Until the next flush, a crash can leave each of them as it is
+    /// now, or as it was at any time since the last flush.
+    fn write(&mut self, at: u64, from: &[u64]) -> bool
+        requires { specs.Within (disk self.old) at (length from.now) }
+        ensures wrote { specs.Wrote (disk self.old) (disk self.new) (specs.put (disk self.old).now at from.now) }
+        ensures there {
+            result ≡ true → ((disk self.new).now ≡ specs.put (disk self.old).now at from.now)
+              × specs.Among (disk self.new).now (disk self.new).since
+        };
+
+    /// Has the drive keep all that was written.
+    fn flush(&mut self) -> bool
+        ensures flushed { specs.Flushed (disk self.old) (disk self.new) }
+        ensures there {
+            result ≡ true → ((disk self.new).now ≡ (disk self.old).now)
+              × ((disk self.new).since ≡ (disk self.new).now ∷ [])
+        }
+        ensures failed {
+            result ≡ false → (I : specs.Image) → specs.Among I (disk self.new).since → specs.Among I (disk self.old).since
+        };
+}
+
+/// How a request went.
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Done,
+    /// It asks for what is not there, or cannot be. Nothing has changed.
+    Refused,
+    /// There is no free chunk for it. Nothing has changed.
+    Full,
+    /// The drive failed, or what it holds is not a store of volumes. The store can only be used again
+    /// after a `load` that is `Done`.
+    Failed,
+}
+
+/// Writes zeros to `sectors` sectors from `to` on.
+fn clear<S: Store>(disk: &mut S, to: u64, sectors: u64, buffer: &mut Buffer) -> bool
+    requires { (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).size) × (to + sectors ≤ 1099511627776) }
+    ensures blends { specs.Blends (S-Store.disk disk.old) (S-Store.disk disk.new) to sectors }
+    ensures cleared {
+        result ≡ true → specs.Off (S-Store.disk disk.old).now (S-Store.disk disk.new).now to sectors
+          × ((i : ℕ) → i < sectors * 64 → (S-Store.disk disk.new).now (to * 64 + i) ≡ 0)
+    }
+{
+    let mut i: u64 = 0;
+    while i < 4096 {
+        buffer[i as usize] = 0;
+        i += 1;
+    }
+    let mut done: u64 = 0;
+    while done < sectors {
+        if !disk.write(to + done, &*buffer) {
+            return false;
+        }
+        done += 64;
+    }
+    true
+}
+
+/// Copies `sectors` sectors from `from` on to `to` on.
+fn copy<S: Store>(disk: &mut S, from: u64, to: u64, sectors: u64, buffer: &mut Buffer) -> bool
+    requires {
+        (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).size) × (to + sectors ≤ 1099511627776)
+          × (from + sectors ≤ (S-Store.disk disk.old).size) × (from + sectors ≤ 1099511627776)
+          × ((from + sectors ≤ to) ⊎ (to + sectors ≤ from))
+    }
+    ensures blends { specs.Blends (S-Store.disk disk.old) (S-Store.disk disk.new) to sectors }
+    ensures copied {
+        result ≡ true → specs.Off (S-Store.disk disk.old).now (S-Store.disk disk.new).now to sectors
+          × ((i : ℕ) → i < sectors * 64
+              → (S-Store.disk disk.new).now (to * 64 + i) ≡ (S-Store.disk disk.old).now (from * 64 + i))
+    }
+{
+    let mut done: u64 = 0;
+    while done < sectors {
+        if !disk.read(from + done, &mut *buffer) || !disk.write(to + done, &*buffer) {
+            return false;
+        }
+        done += 64;
+    }
+    true
+}
+
+/// Writes the one sector that makes a change of the volumes real: after all before it is kept, and
+/// before anything that relies on it. So a crash finds all of the change, or nothing of it.
+fn commit<S: Store>(disk: &mut S, at: u64, words: &[u64; 64]) -> bool
+    requires { at < (S-Store.disk disk.old).size }
+    ensures commits {
+        specs.Commits (S-Store.disk disk.old) (S-Store.disk disk.new) (specs.put (S-Store.disk disk.old).now at words.now)
+    }
+    ensures committed {
+        result ≡ true → ((S-Store.disk disk.new).now ≡ specs.put (S-Store.disk disk.old).now at words.now)
+          × ((S-Store.disk disk.new).since ≡ (S-Store.disk disk.new).now ∷ [])
+    }
+{
+    if !disk.flush() {
+        return false;
+    }
+    if !disk.write(at, words) {
+        return false;
+    }
+    disk.flush()
+}
+
+/// How the counting of a map's entries went.
+#[derive(Clone, Copy)]
+enum Tally {
+    Counted,
+    /// An entry leads to a chunk that the area does not have.
+    Bad,
+    Lost,
+}
+
+/// Counts the entries of volume `vol`'s map in `refs`.
+fn count_in<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> Tally
+    requires {
+        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).size) × (length refs.old ≤ 16777216)
+          × ((p : ℕ) → p < length refs.old → specs.get_or refs.old p 0 ≤ 8388608)
+    }
+    ensures same { S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures counted {
+        result ≡ types.Counted
+          → ((p : ℕ) → p < length refs.old
+              → specs.get_or refs.new p 0 ≡ specs.get_or refs.old p 0 + specs.uses (S-Store.disk disk.old).now vol p 65536)
+          × ((c : ℕ) → c < 65536 → specs.raw (S-Store.disk disk.old).now vol c ≤ length refs.old)
+    }
+    ensures bad {
+        result ≡ types.Bad → (c : ℕ) × (c < 65536) × (length refs.old < specs.raw (S-Store.disk disk.old).now vol c)
+    }
+{
+    let mut part: u64 = 0;
+    while part < MAP_SECTORS {
+        if !disk.read(MAPS + vol * MAP_SECTORS + part, &mut *buffer) {
+            return Tally::Lost;
+        }
+        let mut i: u64 = 0;
+        while i < 4096 {
+            let to = buffer[i as usize];
+            if to > refs.len() as u64 {
+                return Tally::Bad;
+            }
+            if to != 0 {
+                refs[(to - 1) as usize] += 1;
+            }
+            i += 1;
+        }
+        part += 64;
+    }
+    Tally::Counted
+}
+
+/// Takes the entries of volume `vol`'s map out of `refs`.
+fn count_out<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> bool
+    requires {
+        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).size) × (length refs.old ≤ 16777216)
+          × ((c : ℕ) → c < 65536 → specs.raw (S-Store.disk disk.old).now vol c ≤ length refs.old)
+          × ((p : ℕ) → p < length refs.old
+              → specs.uses (S-Store.disk disk.old).now vol p 65536 ≤ specs.get_or refs.old p 0)
+    }
+    ensures same { S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures counted {
+        result ≡ true → (p : ℕ) → p < length refs.old
+          → specs.get_or refs.new p 0 + specs.uses (S-Store.disk disk.old).now vol p 65536 ≡ specs.get_or refs.old p 0
+    }
+{
+    let mut part: u64 = 0;
+    while part < MAP_SECTORS {
+        if !disk.read(MAPS + vol * MAP_SECTORS + part, &mut *buffer) {
+            return false;
+        }
+        let mut i: u64 = 0;
+        while i < 4096 {
+            let to = buffer[i as usize];
+            if to != 0 {
+                refs[(to - 1) as usize] -= 1;
+            }
+            i += 1;
+        }
+        part += 64;
+    }
+    true
+}
+
+/// The first chunk that no map leads to, or as many as there are.
+fn find_free(refs: &[u32]) -> u64
+    requires { length refs.now ≤ 16777216 }
+    ensures { result ≤ length refs.now }
+    ensures free { result < length refs.now → specs.get_or refs.now result 0 ≡ 0 }
+    ensures none { result ≡ length refs.now → (p : ℕ) → p < length refs.now → specs.get_or refs.now p 0 ≢ 0 }
+{
+    let mut i: u64 = 0;
+    while i < refs.len() as u64 {
+        if refs[i as usize] == 0 {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The first sector of the area: that it holds volumes, and how many chunks.
+fn area_words(chunks: u64) -> [u64; 64]
+    ensures { (specs.get_or result 0 0 ≡ 8315172638107334258) × (specs.get_or result 1 0 ≡ chunks) }
+{
+    let mut words = [0u64; 64];
+    words[0] = AREA;
+    words[1] = chunks;
+    words
+}
+
+/// The record of a volume of `sectors` sectors.
+fn volume_words(sectors: u64) -> [u64; 64]
+    ensures { (specs.get_or result 0 0 ≡ 7308626878879135346) × (specs.get_or result 1 0 ≡ sectors) }
+{
+    let mut words = [0u64; 64];
+    words[0] = VOLUME;
+    words[1] = sectors;
+    words
+}
+
+/// No chunk is in use.
+fn forget(refs: &mut [u32])
+    ensures { (p : ℕ) → p < length refs.old → specs.get_or refs.new p 0 ≡ 0 }
+{
+    let mut i: usize = 0;
+    while i < refs.len() {
+        refs[i] = 0;
+        i += 1;
+    }
+}
+
+/// Makes the area one that holds volumes, of which there are none yet, with as many chunks as `refs` has
+/// room for. **All that was in it is lost.**
+pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Outcome
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × ((v : ℕ) → v < 128 → specs.there (S-Store.disk disk.new).now v ≡ false)
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
+          × ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).size < 132096 + length refs.old * 512))
+    }
+{
+    let chunks = refs.len() as u64;
+    if chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {
+        return Outcome::Refused;
+    }
+    forget(refs);
+    let words = area_words(chunks);
+    if !clear(disk, TABLE, VOLUMES, buffer) || !commit(disk, 0, &words) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// How many chunks an area with volumes says that it has, or 0 if it does not have any volumes.
+pub fn chunks_of<S: Store>(disk: &mut S) -> u64
+    requires { 132096 ≤ (S-Store.disk disk.old).size }
+    ensures same { S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures { result ≢ 0 → (result ≤ 16777216) × ((S-Store.disk disk.old).now 1 ≡ result) }
+{
+    let mut words = [0u64; 64];
+    if !disk.read(0, &mut words) || words[0] != AREA || words[1] > CHUNKS {
+        return 0;
+    }
+    words[1]
+}
+
+/// Checks all that the area says of its volumes, and counts in `refs` how many places lead to each
+/// chunk. `refs` has to have as many counts as the area has chunks (`chunks_of`).
+pub fn load<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Outcome
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × ((S-Store.disk disk.new).now ≡ (S-Store.disk disk.old).now)
+    }
+    ensures refused {
+        result ≡ types.Refused → specs.WellFormed (S-Store.disk disk.old).now
+          → (132096 + (S-Store.disk disk.old).now 1 * 512 ≤ (S-Store.disk disk.old).size)
+          → (S-Store.disk disk.old).now 1 ≢ length refs.old
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s
+          → specs.Ever (S-Store.disk disk.old) s ⊎ ((w : ℕ) → s w ≡ (S-Store.disk disk.old).now w)
+    }
+{
+    let chunks = refs.len() as u64;
+    if chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {
+        return Outcome::Refused;
+    }
+    if !disk.flush() {
+        return Outcome::Failed;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(0, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] != AREA || words[1] != chunks {
+        return Outcome::Refused;
+    }
+    forget(refs);
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        if !disk.read(TABLE + vol, &mut words) {
+            return Outcome::Failed;
+        }
+        if words[0] == VOLUME {
+            if words[1] > VOLUME_SECTORS {
+                return Outcome::Refused;
+            }
+            match count_in(disk, refs, vol, buffer) {
+                Tally::Counted => {}
+                Tally::Bad => return Outcome::Refused,
+                Tally::Lost => return Outcome::Failed,
+            }
+        }
+        vol += 1;
+    }
+    Outcome::Done
+}
+
+/// Has the drive keep all that was written to the volumes.
+pub fn keep<S: Store>(disk: &mut S) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((S-Store.disk disk.new).now ≡ (S-Store.disk disk.old).now)
+          × ((S-Store.disk disk.new).since ≡ (S-Store.disk disk.old).now ∷ [])
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+    }
+{
+    if disk.flush() { Outcome::Done } else { Outcome::Failed }
+}
+
+/// Makes volume `vol`, of `sectors` sectors, which are all zeros. It takes no chunks until it is written.
+pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffer) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+          × (specs.there (S-Store.disk disk.new).now vol ≡ true)
+          × (specs.size_of (S-Store.disk disk.new).now vol ≡ sectors)
+          × ((w : ℕ) → w < 2147483648 → specs.content (S-Store.disk disk.new).now vol w ≡ 0)
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
+          × ((128 ≤ vol) ⊎ ((33554432 < sectors) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ true)))
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.Recovers (S-Store.disk disk.old) s vol
+              × ((specs.there s vol ≡ false)
+                  ⊎ ((specs.there s vol ≡ true) × (specs.size_of s vol ≡ sectors)
+                      × ((w : ℕ) → w < 2147483648 → specs.content s vol w ≡ 0))))
+    }
+{
+    if vol >= VOLUMES || sectors > VOLUME_SECTORS {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    let record = volume_words(sectors);
+    if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || !commit(disk, TABLE + vol, &record) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Makes volume `to` a clone of volume `from`: as large, and with the same content. It copies `from`'s
+/// map and none of its chunks, so it takes as long for a full volume as for an empty one.
+pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, buffer: &mut Buffer) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+          × specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now from to
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((128 ≤ from) ⊎ ((128 ≤ to) ⊎ ((specs.there (S-Store.disk disk.old).now from ≡ false)
+              ⊎ (specs.there (S-Store.disk disk.old).now to ≡ true))))
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.Recovers (S-Store.disk disk.old) s to
+              × ((specs.there s to ≡ false) ⊎ specs.Survives (S-Store.disk disk.old) s from to))
+    }
+{
+    if from >= VOLUMES || to >= VOLUMES {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + to, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    if !disk.read(TABLE + from, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] != VOLUME {
+        return Outcome::Refused;
+    }
+    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, TABLE + to, &words) {
+        return Outcome::Failed;
+    }
+    match count_in(disk, refs, to, buffer) {
+        Tally::Counted => Outcome::Done,
+        Tally::Bad => Outcome::Failed,
+        Tally::Lost => Outcome::Failed,
+    }
+}
+
+/// Removes volume `vol`. The chunks that no other volume shares are then free.
+pub fn delete<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+          × (specs.there (S-Store.disk disk.new).now vol ≡ false)
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((128 ≤ vol) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ false))
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.Recovers (S-Store.disk disk.old) s vol
+              × ((specs.there s vol ≡ false) ⊎ specs.Survives (S-Store.disk disk.old) s vol vol))
+    }
+{
+    if vol >= VOLUMES {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] != VOLUME {
+        return Outcome::Refused;
+    }
+    let nothing = [0u64; 64];
+    if !commit(disk, TABLE + vol, &nothing) || !count_out(disk, refs, vol, buffer) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Reads whole sectors of volume `vol` from its sector `sector` on, as many as `to` has room for. They
+/// have to be in one chunk of the volume.
+pub fn read<S: Store>(disk: &mut S, vol: u64, sector: u64, to: &mut [u64]) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures done { result ≡ types.Done → specs.Reads (specs.content (S-Store.disk disk.old).now vol) sector to.new }
+    ensures refused { result ≡ types.Refused → ¬ (specs.Valid (S-Store.disk disk.old).now vol sector (length to.old)) }
+    ensures full { result ≢ types.Full }
+{
+    match place(disk, vol, sector, to.len() as u64) {
+        Place::Wrong => Outcome::Refused,
+        Place::Unread => Outcome::Failed,
+        Place::Nothing => {
+            let mut i: usize = 0;
+            while i < to.len() {
+                to[i] = 0;
+                i += 1;
+            }
+            Outcome::Done
+        }
+        Place::Chunk(chunk) => {
+            if disk.read(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, to) {
+                Outcome::Done
+            } else {
+                Outcome::Failed
+            }
+        }
+    }
+}
+
+/// Where a request for a volume's sectors leads.
+#[derive(Clone, Copy)]
+enum Place {
+    /// The request is not valid.
+    Wrong,
+    Unread,
+    /// Nothing was written there yet.
+    Nothing,
+    /// To this chunk of the area.
+    Chunk(u64),
+}
+
+/// Whether the request is valid, and which chunk it leads to.
+fn place<S: Store>(disk: &mut S, vol: u64, sector: u64, words: u64) -> Place
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures refused { result ≡ types.Wrong → ¬ (specs.Valid (S-Store.disk disk.old).now vol sector words) }
+    ensures nothing {
+        result ≡ types.Nothing → specs.Valid (S-Store.disk disk.old).now vol sector words
+          × (specs.raw (S-Store.disk disk.old).now vol (sector / 512) ≡ 0)
+    }
+    ensures chunk {
+        (p : ℕ) → result ≡ types.Chunk p → specs.Valid (S-Store.disk disk.old).now vol sector words
+          × (specs.raw (S-Store.disk disk.old).now vol (sector / 512) ≡ p + 1)
+          × (p < (S-Store.disk disk.old).now 1)
+    }
+{
+    if vol >= VOLUMES || words == 0 || words % 64 != 0 {
+        return Place::Wrong;
+    }
+    let count = words / 64;
+    let mut record = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut record) {
+        return Place::Unread;
+    }
+    let sectors = record[1];
+    if record[0] != VOLUME || sector >= sectors || count > sectors - sector || count > CHUNK_SECTORS - sector % CHUNK_SECTORS {
+        return Place::Wrong;
+    }
+    let chunk = sector / CHUNK_SECTORS;
+    if !disk.read(MAPS + vol * MAP_SECTORS + chunk / 64, &mut record) {
+        return Place::Unread;
+    }
+    let to = record[(chunk % 64) as usize];
+    if to == 0 { Place::Nothing } else { Place::Chunk(to - 1) }
+}
+
+/// Gives chunk `chunk` of volume `vol` a chunk of the area of its own, with the same content.
+fn own<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, chunk: u64, buffer: &mut Buffer) -> Own
+    requires {
+        specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
+          × (vol < 128) × (chunk < 65536) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
+    }
+    ensures at {
+        (p : ℕ) → result ≡ types.At p
+          → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × (p < length refs.old) × (specs.raw (S-Store.disk disk.new).now vol chunk ≡ p + 1)
+          × (specs.get_or refs.new p 0 ≡ 1)
+          × ((u : ℕ) → u < 128 → specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now u u)
+          × ((S-Store.disk disk.new).since ≡ (S-Store.disk disk.new).now ∷ [])
+    }
+    ensures no_room {
+        result ≡ types.NoRoom → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((p : ℕ) → p < length refs.old → specs.get_or refs.old p 0 ≢ 0)
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.WellFormed s × (s 1 ≡ (S-Store.disk disk.old).now 1)
+              × ((u : ℕ) → u < 128 → specs.Survives (S-Store.disk disk.old) s u u))
+    }
+{
+    let free = find_free(refs);
+    if free == refs.len() as u64 {
+        return Own::NoRoom;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(MAPS + vol * MAP_SECTORS + chunk / 64, &mut words) {
+        return Own::Broken;
+    }
+    let was = words[(chunk % 64) as usize];
+    let filled = if was == 0 {
+        clear(disk, DATA + free * CHUNK_SECTORS, CHUNK_SECTORS, buffer)
+    } else {
+        copy(disk, DATA + (was - 1) * CHUNK_SECTORS, DATA + free * CHUNK_SECTORS, CHUNK_SECTORS, buffer)
+    };
+    if !filled {
+        return Own::Broken;
+    }
+    words[(chunk % 64) as usize] = free + 1;
+    if !commit(disk, MAPS + vol * MAP_SECTORS + chunk / 64, &words) {
+        return Own::Broken;
+    }
+    if was != 0 {
+        refs[(was - 1) as usize] -= 1;
+    }
+    refs[free as usize] = 1;
+    Own::At(free)
+}
+
+/// Whether there is a chunk of the volume's own now.
+#[derive(Clone, Copy)]
+enum Own {
+    At(u64),
+    NoRoom,
+    Broken,
+}
+
+/// Writes to chunk `chunk` of the area, which only the volume's chunk at `sector` leads to.
+fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: &[u64], chunk: u64) -> bool
+    requires {
+        specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.now
+          × specs.Valid (S-Store.disk disk.old).now vol sector (length from.now)
+          × (specs.raw (S-Store.disk disk.old).now vol (sector / 512) ≡ chunk + 1)
+          × (chunk < length refs.now) × (specs.get_or refs.now chunk 0 ≡ 1)
+    }
+    ensures done {
+        result ≡ true → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.now
+          × specs.Written (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol sector from.now
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.Recovers (S-Store.disk disk.old) s vol
+              × specs.PartWritten (S-Store.disk disk.old) s vol sector from.now)
+    }
+{
+    disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from)
+}
+
+/// Writes whole sectors of volume `vol` from its sector `sector` on. They have to be in one chunk of the
+/// volume. Where that leads to a chunk that other volumes share, or to none, it gets one of its own.
+pub fn write<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, sector: u64, from: &[u64], buffer: &mut Buffer) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × specs.Written (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol sector from.now
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ¬ (specs.Valid (S-Store.disk disk.old).now vol sector (length from.now))
+    }
+    ensures full {
+        result ≡ types.Full → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((p : ℕ) → p < length refs.old → specs.get_or refs.old p 0 ≢ 0)
+    }
+    ensures crash {
+        (s : specs.Image) → specs.Ever (S-Store.disk disk.new) s → specs.Ever (S-Store.disk disk.old) s
+          ⊎ (specs.Recovers (S-Store.disk disk.old) s vol
+              × specs.PartWritten (S-Store.disk disk.old) s vol sector from.now)
+    }
+{
+    let at = place(disk, vol, sector, from.len() as u64);
+    if let Place::Chunk(chunk) = at {
+        if refs[chunk as usize] == 1 {
+            return if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed };
+        }
+    }
+    match at {
+        Place::Wrong => return Outcome::Refused,
+        Place::Unread => return Outcome::Failed,
+        Place::Nothing => {}
+        Place::Chunk(_shared) => {}
+    }
+    match own(disk, refs, vol, sector / CHUNK_SECTORS, buffer) {
+        Own::NoRoom => Outcome::Full,
+        Own::Broken => Outcome::Failed,
+        Own::At(chunk) => {
+            if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed }
+        }
+    }
+}
+
+/// An area in memory, which keeps all that is written to it. It has `Store`'s contract, so there are
+/// areas that do.
+pub struct Memory<const N: usize> {
+    pub words: [u64; N],
+}
+
+impl<const N: usize> Store for Memory<N> {
+    ghost disk = { λ it. specs.in_memory it.words };
+
+    fn sectors(&self) -> u64 {
+        N as u64 / 64
+    }
+
+    fn read(&mut self, at: u64, to: &mut [u64]) -> bool {
+        let start = at as usize * 64;
+        let mut i: usize = 0;
+        while i < to.len() {
+            to[i] = self.words[start + i];
+            i += 1;
+        }
+        true
+    }
+
+    fn write(&mut self, at: u64, from: &[u64]) -> bool {
+        let start = at as usize * 64;
+        let mut i: usize = 0;
+        while i < from.len() {
+            self.words[start + i] = from[i];
+            i += 1;
+        }
+        true
+    }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
+}

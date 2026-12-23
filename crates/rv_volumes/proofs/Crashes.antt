@@ -1,0 +1,123 @@
+-- What volumes a crash leaves.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.proofs.Images use
+    Agree, agree_entry, agree_size, agree_there, agree_well, free_none, leads, through_none, through_some
+from Rattle.rv_volumes.specs use
+    Among, Blend, Disk, Held, Image, Loaded, Off, Same, Survives, WellFormed, content, raw, size_of, there
+from Rattle.rv_volumes.specs use entry, through, total
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The records and maps that are not among the sectors being written are as they were.
+pub blend_kept : (d : Disk) (to sectors : ℕ) (s : Image) → Loaded d → Blend d to sectors s
+    → (w : ℕ) → w < 8454144 → (w < to * 64) ⊎ ((to + sectors) * 64 ≤ w) → s w ≡ d.now w
+blend_kept d to sectors s loaded blend w small out =
+    let e : w / 64 * 64 + w % 64 ≡ w = omega in
+    let lt : w % 64 < 64 = omega in
+    let I = blend (w / 64) in
+    subst (λ x. s x ≡ I.0 x) e (I.2 (w % 64) lt)
+      ∙ elim I.1 [ inl among ↦ loaded.3 I.0 among w small | inr off ↦ off w out ]
+
+-- The chunks in use are not among the `sectors` sectors from `to` on.
+abbrev pub Apart : Image → ℕ → ℕ → ℕ → Type 0
+Apart m u to sectors = (c p : ℕ) → c < 65536 → entry m u c ≡ p + 1
+  → (132096 + p * 512 + 512 ≤ to) ⊎ (to + sectors ≤ 132096 + p * 512)
+
+pub blend_survives : (d : Disk) (to sectors : ℕ) (s : Image) → Loaded d → Blend d to sectors s
+    → Agree d.now s → (u : ℕ) → u < 128 → Apart d.now u to sectors → Survives d s u u
+blend_survives d to sectors s loaded blend a u lt apart =
+    ( agree_there d.now s u a lt, agree_size d.now s u a lt,
+      λ x small.
+        let c : ℕ = x / 512 in
+        let lc : c < 65536 = omega in
+        let e = agree_entry d.now s u c a lt lc in
+        let at : (i : ℕ) → i < 64 → (x * 64 + i) / 32768 ≡ c = λ i li. omega in
+        elim (leads (entry d.now u c)) [
+          | inl z ↦
+              ( d.now, loaded.2,
+                λ i li.
+                  let ez = ap (entry s u) (at i li) ∙ e ∙ z in
+                  let mz = ap (entry d.now u) (at i li) ∙ z in
+                  through_none s s u (x * 64 + i) ez ∙ sym (through_none d.now d.now u (x * 64 + i) mz) )
+          | inr to_ ↦
+              let p = to_.0 in
+              let sector : ℕ = 132096 + p * 512 + x % 512 in
+              let I = blend sector in
+              let place : (i : ℕ) → i < 64 → 8454144 + p * 32768 + (x * 64 + i) % 32768 ≡ sector * 64 + i
+                        = λ i li. omega in
+              let there_ : (i : ℕ) → i < 64 → content s u (x * 64 + i) ≡ I.0 (sector * 64 + i)
+                         = λ i li. through_some s s u (x * 64 + i) p (ap (entry s u) (at i li) ∙ e ∙ to_.1)
+                             ∙ ap s (place i li) ∙ I.2 i li in
+              let then_ : (J : Image) (i : ℕ) → i < 64 → J (sector * 64 + i) ≡ through d.now J u (x * 64 + i)
+                        = λ J i li. sym (through_some d.now J u (x * 64 + i) p (ap (entry d.now u) (at i li) ∙ to_.1)
+                            ∙ ap J (place i li)) in
+              elim I.1 [
+                | inl among ↦ (I.0, among, λ i li. there_ i li ∙ then_ I.0 i li)
+                | inr off ↦
+                    ( d.now, loaded.2,
+                      λ i li. there_ i li
+                        ∙ off (sector * 64 + i) (grind only (apart c p lc to_.1, li))
+                        ∙ then_ d.now i li ) ] ] )
+
+-- A free chunk is apart from every volume's; so are the maps.
+pub apart_free : (m : Image) (p : ℕ) → total m p 128 ≡ 0 → (u : ℕ) → u < 128 → Apart m u (132096 + p * 512) 512
+apart_free m p none u lt c q lc is =
+    let ne : q ≢ p = λ e. free_none m p u c none lt lc (is ∙ ap (λ x. x + 1) e) in
+    grind only (ne)
+
+pub apart_low : (m : Image) (u to sectors : ℕ) → to + sectors ≤ 132096 → Apart m u to sectors
+apart_low m u to sectors low c q lc is = inr omega
+
+-- What a crash leaves of a write to a free chunk, or to the map of a volume that is not there.
+pub blend_chunk : (d : Disk) (p : ℕ) (s : Image) → Loaded d → total d.now p 128 ≡ 0
+    → Blend d (132096 + p * 512) 512 s
+    → WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+blend_chunk d p s loaded none blend =
+    let kept = blend_kept d (132096 + p * 512) 512 s loaded blend in
+    let a : Agree d.now s = ( (λ w lt. kept w omega (inl omega)),
+                              λ v lt _ c lc. kept (65536 + v * 65536 + c) omega (inl omega) ) in
+    ( agree_well d.now s a loaded.0, a.0 1 omega,
+      λ u lt. blend_survives d (132096 + p * 512) 512 s loaded blend a u lt (apart_free d.now p none u lt) )
+
+pub blend_map : (d : Disk) (v : ℕ) (s : Image) → Loaded d → v < 128 → there d.now v ≡ false
+    → Blend d (1024 + v * 1024) 1024 s
+    → WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+blend_map d v s loaded lv gone blend =
+    let kept = blend_kept d (1024 + v * 1024) 1024 s loaded blend in
+    let a : Agree d.now s =
+          ( (λ w lt. kept w omega (inl omega)),
+            λ u lt is c lc.
+              let ne : u ≢ v = λ e. absurd (grind only (ap (there d.now) e, is, gone)) in
+              kept (65536 + u * 65536 + c) omega (grind only (ne, lc)) ) in
+    ( agree_well d.now s a loaded.0, a.0 1 omega,
+      λ u lt. blend_survives d (1024 + v * 1024) 1024 s loaded blend a u lt (apart_low d.now u (1024 + v * 1024) 1024 omega) )
+
+-- A crash that leaves all of what the area holds, or of an area with the same volume, leaves the volume.
+pub same_survives : (d : Disk) (s : Image) (u v : ℕ) → Among d.now d.since → Same d.now s u v → Survives d s u v
+same_survives d s u v among same =
+    (same.0, same.1, λ x lt. (d.now, among, λ i li. same.2 (x * 64 + i) omega))
+
+pub same_refl : (m : Image) (u : ℕ) → Same m m u u
+same_refl m u = (refl, refl, λ w lt. refl)
+
+pub same_trans : (l m n : Image) (t u v : ℕ) → Same l m t u → Same m n u v → Same l n t v
+same_trans l m n t u v one two = (two.0 ∙ one.0, two.1 ∙ one.1, λ w lt. two.2 w lt ∙ one.2 w lt)
+
+pub is_all : (s m : Image) → ((w : ℕ) → s w ≡ m w) → s ≡ m
+is_all s m same = fun_ext same
+
+-- What survives in a changed area that lost nothing, survived in the one before.
+pub survives_through : (old mid : Disk) (s : Image) (u v : ℕ) → Among old.now old.since
+    → ((I : Image) → Among I mid.since → I ≡ mid.now) → Same old.now mid.now u u
+    → Survives mid s u v → Survives old s u v
+survives_through old mid s u v among only same survives =
+    ( survives.0 ∙ same.0, survives.1 ∙ same.1,
+      λ x lt.
+        let held = survives.2 x lt in
+        ( old.now, among,
+          λ i li. held.2 i li ∙ ap (λ J. through mid.now J u (x * 64 + i)) (only held.0 held.1)
+            ∙ same.2 (x * 64 + i) omega ) )

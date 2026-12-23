@@ -1,0 +1,139 @@
+-- What a commit of a volume's record makes of the area, and what a crash on the way there leaves.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
+from Rattle.rv_volumes.crate.proofs.Changes use Near, near_total
+from Rattle.rv_volumes.crate.proofs.Crashes use blend_map, is_all, same_refl, same_survives
+from Rattle.rv_volumes.crate.proofs.Images use part, part_gone, part_there
+from Rattle.rv_volumes.specs use
+    Among, Blend, Blends, Commits, Counted, Disk, Ever, Image, Loaded, Off, Others, Recovers, Survives,
+    WellFormed, raw, size_of, there
+from Rattle.rv_volumes.specs use put, total, uses
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The area after `r` is written as volume `v`'s record.
+abbrev pub placed : Image → ℕ → List ℕ → Image
+placed mid v r = put mid (64 + v) r
+
+pub placed_near : (m mid : Image) (v : ℕ) (r : List ℕ) → Off m mid (1024 + v * 1024) 1024 → length r ≡ 64
+    → v < 128 → Near m (placed mid v r) v
+placed_near m mid v r off long lv w rec_ map =
+    put_out mid (64 + v) r w (grind only (rec_, long)) ∙ off w (grind only (map))
+
+pub placed_word : (mid : Image) (v i : ℕ) (r : List ℕ) → length r ≡ 64 → i < 64
+    → placed mid v r (4096 + v * 64 + i) ≡ get_or r i 0
+placed_word mid v i r long li =
+    let e : 4096 + v * 64 + i - (64 + v) * 64 ≡ i = omega in
+    put_in mid (64 + v) r (4096 + v * 64 + i) omega omega ∙ ap (λ j. get_or r j 0) e
+
+pub placed_first : (mid : Image) (v : ℕ) (r : List ℕ) → length r ≡ 64
+    → placed mid v r (4096 + v * 64) ≡ get_or r 0 0
+placed_first mid v r long =
+    let e : 4096 + v * 64 + 0 ≡ 4096 + v * 64 = omega in
+    sym (ap (placed mid v r) e) ∙ placed_word mid v 0 r long omega
+
+pub placed_there : (mid : Image) (v : ℕ) (r : List ℕ) → length r ≡ 64 → get_or r 0 0 ≡ 7308626878879135346
+    → there (placed mid v r) v ≡ true
+placed_there mid v r long is = let first = placed_first mid v r long in grind only (first, is)
+
+pub placed_gone : (mid : Image) (v : ℕ) (r : List ℕ) → length r ≡ 64 → get_or r 0 0 ≢ 7308626878879135346
+    → there (placed mid v r) v ≡ false
+placed_gone mid v r long is = let first = placed_first mid v r long in grind only (first, is)
+
+pub placed_raw : (mid : Image) (v c : ℕ) (r : List ℕ) → length r ≡ 64 → v < 128
+    → raw (placed mid v r) v c ≡ raw mid v c
+placed_raw mid v c r long lv = put_out mid (64 + v) r (65536 + v * 65536 + c) (inr omega)
+
+-- Nothing of the map was written: the area is what it was.
+pub off_none : (m : Image) (to sectors : ℕ) → Off m m to sectors
+off_none m to sectors w out = refl
+
+-- Right after a commit, the volumes can be used.
+pub loaded_only : (d : Disk) → WellFormed d.now → 132096 + d.now 1 * 512 ≤ d.size → d.since ≡ d.now ∷ []
+    → Loaded d
+loaded_only d well room since =
+    ( well, room, subst (λ l. Among d.now l) (sym since) (inl refl),
+      λ I among w lt. elim (subst (λ l. Among I l) since among) [
+        | inl e ↦ ap (λ J. J w) e
+        | inr none ↦ absurd none ] )
+
+-- The same area, but it now holds `n`, of which each volume but `v` is what it was.
+pub loaded_next : (old new : Disk) (n : Image) → Loaded old → new.size ≡ old.size → new.now ≡ n
+    → new.since ≡ new.now ∷ [] → WellFormed n → n 1 ≡ old.now 1 → Loaded new
+loaded_next old new n loaded size now since well first =
+    let one : new.now 1 ≡ old.now 1 = ap (λ J. J 1) now ∙ first in
+    let room = loaded.1 in
+    loaded_only new (subst WellFormed (sym now) well) (grind only (one, room, size)) since
+
+pub recovers_next : (d : Disk) (n : Image) (v : ℕ) → Loaded d → WellFormed n → n 1 ≡ d.now 1
+    → Others d.now n v → Recovers d n v
+recovers_next d n v loaded well first others =
+    (well, first, λ u lu ne. same_survives d n u u loaded.2 (others u lu ne))
+
+-- Before the commit, a crash leaves every volume, and `v` is not one.
+pub before_commit : (old mid : Disk) (v : ℕ) (s : Image) → Loaded old → v < 128 → there old.now v ≡ false
+    → Blends old mid (1024 + v * 1024) 1024 → Ever mid s
+    → Ever old s ⊎ (Recovers old s v × (there s v ≡ false))
+before_commit old mid v s loaded lv gone blends ever = elim (blends.1 s ever) [
+  | inl was ↦ inl was
+  | inr blend ↦
+      let left = blend_map old v s loaded lv gone blend in
+      inr ((left.0, left.1, λ u lu _. left.2 u lu), (left.2 v lv).0 ∙ gone) ]
+
+-- And with it, what it leaves may also be all of `n`.
+pub after_commit : (old mid new : Disk) (n : Image) (v : ℕ) (s : Image) (Q : Image → Type 0) → Loaded old → v < 128
+    → there old.now v ≡ false → Blends old mid (1024 + v * 1024) 1024 → Off old.now mid.now (1024 + v * 1024) 1024
+    → Commits mid new n → Recovers old n v → Q n → Ever new s
+    → Ever old s ⊎ (Recovers old s v × ((there s v ≡ false) ⊎ Q s))
+after_commit old mid new n v s Q loaded lv gone blends off commits recovers q ever =
+    elim (commits.1 s ever) [
+      | inl was ↦ elim (before_commit old mid v s loaded lv gone blends was) [
+          | inl a ↦ inl a
+          | inr b ↦ inr (b.0, inl b.1) ]
+      | inr (inl is) ↦
+          let blend : Blend old (1024 + v * 1024) 1024 s = λ a. (mid.now, inr off, λ i li. is (a * 64 + i)) in
+          let left = blend_map old v s loaded lv gone blend in
+          inr ((left.0, left.1, λ u lu _. left.2 u lu), inl ((left.2 v lv).0 ∙ gone))
+      | inr (inr is) ↦
+          let e = is_all s n is in
+          inr (subst (λ x. Recovers old x v) (sym e) recovers, inr (subst Q (sym e) q)) ]
+
+-- Where the record of a volume that is there goes, a crash leaves all of it, or none.
+pub gone_commit : (old new : Disk) (n : Image) (v : ℕ) (s : Image) → Loaded old → v < 128
+    → Commits old new n → Recovers old n v → there n v ≡ false → Ever new s
+    → Ever old s ⊎ (Recovers old s v × ((there s v ≡ false) ⊎ Survives old s v v))
+gone_commit old new n v s loaded lv commits recovers gone ever =
+    elim (commits.1 s ever) [
+      | inl was ↦ inl was
+      | inr (inl is) ↦
+          let e = is_all s old.now is in
+          let had = recovers_next old old.now v loaded loaded.0 refl (λ u _ _. same_refl old.now u) in
+          inr ( subst (λ x. Recovers old x v) (sym e) had,
+                inr (subst (λ x. Survives old x v v) (sym e)
+                      (same_survives old old.now v v loaded.2 (same_refl old.now v))) )
+      | inr (inr is) ↦
+          let e = is_all s n is in
+          inr (subst (λ x. Recovers old x v) (sym e) recovers, inl (subst (λ x. there x v ≡ false) (sym e) gone)) ]
+
+-- What the counts have to be when volume `v` came, or went.
+pub total_came : (m n : Image) (v p : ℕ) → Near m n v → v < 128 → there m v ≡ false → there n v ≡ true
+    → total n p 128 ≡ total m p 128 + uses n v p 65536
+total_came m n v p near lv was is =
+    let all = near_total m n v p near lv in
+    let a = part_gone m p v was in
+    let b = part_there n p v is in
+    omega only (all, a, b)
+
+pub total_went : (m n : Image) (v p : ℕ) → Near m n v → v < 128 → there m v ≡ true → there n v ≡ false
+    → total n p 128 + uses m v p 65536 ≡ total m p 128
+total_went m n v p near lv was is =
+    let all = near_total m n v p near lv in
+    let a = part_there m p v was in
+    let b = part_gone n p v is in
+    omega only (all, a, b)

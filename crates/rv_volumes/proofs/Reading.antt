@@ -1,0 +1,304 @@
+-- `load`, `keep`, `place` and `read`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.needs use
+    keep-returns-clause-crash-goal, load-count_in-requires-goal, load-loop-vol-init-goal,
+    load-loop-vol-preserved-goal, load-returns-in-Bad-clause-refused-goal,
+    load-returns-then-not-flush-clause-crash-goal, load-returns-then-not-read-clause-crash-goal,
+    load-returns-then-words-chunks-clause-crash-goal,
+    load-returns-then-words-gt33554432-clause-refused-goal, place-read-2-requires-goal,
+    place-returns-clause-chunk-goal, read-returns-clause-done-goal
+from Rattle.rv_volumes.crate.proofs.Area use ever_failed, ever_flushed
+from Rattle.rv_volumes.crate.proofs.Counting use at_index
+from Rattle.rv_volumes.crate.proofs.Images use
+    bool_cases, entry_there, part_gone, part_there, through_none, through_some
+from Rattle.rv_volumes.crate.proofs.Moving use either
+from Rattle.rv_volumes.crate.proofs.Sums use total_most, total_next, total_zero
+from Rattle.rv_volumes.specs use
+    Checked, Disk, Ever, Flushed, Image, Loaded, Reads, Rested, Valid, WellFormed, Within, content, raw,
+    size_of, there
+from Rattle.rv_volumes.specs use entry, through, total, uses
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_or, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The word that the code took from a sector that it read.
+pub word_at : (m : Image) (at i : ℕ) (words : List ℕ) (x : ℕ) → Reads m at words → length words ≡ 64 → i < 64
+    → get_elem? words i ≡ Some x → x ≡ m (at * 64 + i)
+word_at m at i words x reads long lt is =
+    let li : i < length words = grind only (long, lt) in
+    sym (at_index words i x li is) ∙ reads i li
+
+pub is_there : (m : Image) (v x : ℕ) → x ≡ m (4096 + v * 64) → x ≡ 7308626878879135346 → there m v ≡ true
+is_there m v x at is = grind only (at, is)
+
+pub not_there : (m : Image) (v x : ℕ) → x ≡ m (4096 + v * 64) → x ≢ 7308626878879135346 → there m v ≡ false
+not_there m v x at is = grind only (at, is)
+
+pub load-returns-then-not-flush-clause-crash {𝓁} : load-returns-then-not-flush-clause-crash-goal {𝓁}
+load-returns-then-not-flush-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let flush = known.flush.ensures in
+    inl (ever_failed (d known.args.disk.old) (d known.borrow-flush.new) flush.flushed
+      (flush.failed known.if-not-flush.is) s (subst (λ x. Ever (d x) s) known.end-disk ever))
+
+-- A flush that went well.
+pub rests : (old mid : Disk) → Flushed old mid → mid.now ≡ old.now → mid.since ≡ mid.now ∷ [] → Rested old mid
+rests old mid flushed now since = (flushed.0, now, since, ever_flushed old mid flushed now since)
+
+pub load-returns-then-not-read-clause-crash {𝓁} : load-returns-then-not-read-clause-crash-goal {𝓁}
+load-returns-then-not-read-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let there_ = known.flush.ensures.there known.if-not-flush.is in
+    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
+    mid.3 s (subst (λ x. Ever x s) (ap d known.end-disk ∙ known.read.ensures.same) ever)
+
+pub load-returns-then-words-chunks-clause-crash {𝓁} : load-returns-then-words-chunks-clause-crash-goal {𝓁}
+load-returns-then-words-chunks-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let there_ = known.flush.ensures.there known.if-not-flush.is in
+    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
+    mid.3 s (subst (λ x. Ever x s) (ap d known.end-disk ∙ known.read.ensures.same) ever)
+
+pub load-loop-vol-init {𝓁} : load-loop-vol-init-goal {𝓁}
+load-loop-vol-init g known =
+    let d = g.S-Store.disk in
+    let there_ = known.flush.ensures.there known.if-not-flush.is in
+    let mid = rests (d known.args.disk.old) (d known.borrow-flush.new) known.flush.ensures.flushed there_.0 there_.1 in
+    let same = known.read.ensures.same in
+    let r = subst (λ x. Rested (d known.args.disk.old) x) (sym same) mid in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let long = known.ranges-returned-words.words-length in
+    let m = (d known.borrow-flush.new).now in
+    let zeroth = word_at m 0 0 known.borrow-read.new known.element-words.value reads long omega known.element-words.is in
+    let first = word_at m 0 1 known.borrow-read.new known.element-words-2.value reads long omega known.element-words-2.is in
+    let len : known.chunks.result ≡ length known.args.refs.old = known.chunks.is ∙ known.len.ensures.value in
+    let to = ap (λ x. x.now) same in
+    let there_length = known.borrow-forget.length in
+    ( r, there_length, grind only (known.if-chunks-gt16777216.is, len, there_length),
+      grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, len, there_length, r.0),
+      ap (λ x. x 0) to ∙ sym zeroth ∙ known.if-words-ne8315172638107334258.is,
+      ap (λ x. x 1) to ∙ sym first ∙ known.if-words-chunks.is ∙ len ∙ sym there_length,
+      omega,
+      ( (λ p lt. known.forget.ensures.value p (subst (λ x. p < x) there_length lt)
+            ∙ sym (total_zero (d known.borrow-read-2.new).now p)),
+        λ v lt. absurd omega ) )
+
+pub load-returns-then-words-gt33554432-clause-refused {𝓁} : load-returns-then-words-gt33554432-clause-refused-goal {𝓁}
+load-returns-then-words-gt33554432-clause-refused g known _ well _ _ =
+    let d = g.S-Store.disk in
+    let inv = known.loop-vol.invariant in
+    let reads = known.read-2.ensures.got known.if-not-read-2.is in
+    let long = known.ranges-returned-words-2.words-length in
+    let m = (d known.loop-vol.disk).now in
+    let vol = known.loop-vol.vol in
+    let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
+    let f : (64 + vol) * 64 + 1 ≡ 4096 + vol * 64 + 1 = omega in
+    let a = word_at m (64 + vol) 0 known.borrow-read-3.new known.element-words-3.value reads long omega known.element-words-3.is ∙ ap m e in
+    let b = word_at m (64 + vol) 1 known.borrow-read-3.new known.element-words-4.value reads long omega known.element-words-4.is ∙ ap m f in
+    let is = is_there m vol known.element-words-3.value a known.if-words-eq7308626878879135346.is in
+    let ok = (subst WellFormed (sym inv.0.1) well).2 vol known.loop-vol-test.is is in
+    absurd (grind only (ok.0, b, known.if-words-gt33554432.is))
+
+pub load-count_in-requires {𝓁} : load-count_in-requires-goal {𝓁}
+load-count_in-requires g known =
+    let d = g.S-Store.disk in
+    let inv = known.loop-vol.invariant in
+    let same = known.read-2.ensures.same in
+    let m = (d known.loop-vol.disk).now in
+    let vol = known.loop-vol.vol in
+    ( known.loop-vol-test.is, subst (λ x. 132096 ≤ x.size) (sym same) (omega (inv.3)), inv.2,
+      λ p lt.
+        let a = inv.7.0 p lt in
+        let b = total_most m p vol in
+        omega only (a, b, known.loop-vol-test.is) )
+
+pub load-returns-in-Bad-clause-refused {𝓁} : load-returns-in-Bad-clause-refused-goal {𝓁}
+load-returns-in-Bad-clause-refused g known _ well _ _ =
+    let d = g.S-Store.disk in
+    let inv = known.loop-vol.invariant in
+    let reads = known.read-2.ensures.got known.if-not-read-2.is in
+    let long = known.ranges-returned-words-2.words-length in
+    let m = (d known.loop-vol.disk).now in
+    let vol = known.loop-vol.vol in
+    let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
+    let a = word_at m (64 + vol) 0 known.borrow-read-3.new known.element-words-3.value reads long omega known.element-words-3.is ∙ ap m e in
+    let is = is_there m vol known.element-words-3.value a known.if-words-eq7308626878879135346.is in
+    let ok = (subst WellFormed (sym inv.0.1) well).2 vol known.loop-vol-test.is is in
+    let bad = known.count_in.ensures.bad known.in-Bad.is in
+    let over = subst (λ x. length known.loop-vol.refs < raw x.now vol bad.0) known.read-2.ensures.same bad.2 in
+    absurd (grind only (ok.1 bad.0 bad.1, over, inv.5))
+
+pub load-loop-vol-preserved {𝓁} : load-loop-vol-preserved-goal {𝓁}
+load-loop-vol-preserved g known =
+    let d = g.S-Store.disk in
+    let inv = known.loop-vol.invariant in
+    let step = known.if-words-eq7308626878879135346 in
+    let reads = known.read-2.ensures.got known.if-not-read-2.is in
+    let long = known.ranges-returned-words-2.words-length in
+    let disk = d known.loop-vol.disk in
+    let m = disk.now in
+    let vol = known.loop-vol.vol in
+    let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
+    let f : (64 + vol) * 64 + 1 ≡ 4096 + vol * 64 + 1 = omega in
+    let a = word_at m (64 + vol) 0 known.borrow-read-3.new known.element-words-3.value reads long omega known.element-words-3.is ∙ ap m e in
+    let read_same = known.read-2.ensures.same in
+    let same : d step.disk ≡ disk = elim step.branch [
+          | inl way ↦ ap d way.disk-is ∙ way.count_in.ensures.same ∙ read_same
+          | inr way ↦ ap d way.disk-is ∙ read_same ] in
+    let long_refs = step.refs-keeps_length in
+    let counts : (p : ℕ) → p < length known.loop-vol.refs → get_or step.refs p 0 ≡ total m p (vol + 1)
+               = λ p lt.
+                   let was = inv.7.0 p lt in
+                   let next = total_next m p vol in
+                   elim step.branch [
+                     | inl way ↦
+                         let is = is_there m vol known.element-words-3.value a way.if-words-eq7308626878879135346.is in
+                         let c = (way.count_in.ensures.counted way.in-Counted.is).0 p lt in
+                         let n = ap (λ x. uses x.now vol p 65536) read_same in
+                         let r = ap (λ l. get_or l p 0) way.refs-is in
+                         let t = part_there m p vol is in
+                         omega only (was, next, c, n, r, t)
+                     | inr way ↦
+                         let is = not_there m vol known.element-words-3.value a way.if-words-eq7308626878879135346.is in
+                         let r = ap (λ l. get_or l p 0) way.refs-is in
+                         let t = part_gone m p vol is in
+                         omega only (was, next, r, t) ] in
+    let checks : (v : ℕ) → v < vol + 1 → there m v ≡ true
+                 → (size_of m v ≤ 33554432) × ((c : ℕ) → c < 65536 → raw m v c ≤ m 1)
+               = λ v lt is. elim (ℕ_discrete v vol) [
+                   | no ne ↦ inv.7.1 v (grind only (lt, ne)) is
+                   | yes ev ↦ elim step.branch [
+                       | inl way ↦
+                           let b = word_at m (64 + vol) 1 known.borrow-read-3.new way.element-words-4.value reads long omega
+                                     way.element-words-4.is ∙ ap m f in
+                           let c = (way.count_in.ensures.counted way.in-Counted.is).1 in
+                           ( subst (λ x. size_of m x ≤ 33554432) (sym ev)
+                               (subst (λ x. x ≤ 33554432) b way.if-words-gt33554432.is),
+                             λ k lk. subst (λ x. raw m x k ≤ m 1) (sym ev)
+                               (grind only (subst (λ x. raw x.now vol k ≤ length known.loop-vol.refs) read_same (c k lk), inv.5)) )
+                       | inr way ↦
+                           absurd (grind only (not_there m vol known.element-words-3.value a way.if-words-eq7308626878879135346.is,
+                             ap (there m) ev, is)) ] ] in
+    let n = known.vol.is in
+    ( subst (λ x. Rested (d known.args.disk.old) x) (sym same) inv.0,
+      long_refs ∙ inv.1, subst (λ x. x ≤ 16777216) (sym long_refs) inv.2,
+      subst (λ x. 132096 + length step.refs * 512 ≤ x.size) (sym same)
+        (subst (λ x. 132096 + x * 512 ≤ disk.size) (sym long_refs) inv.3),
+      ap (λ x. x.now 0) same ∙ inv.4, ap (λ x. x.now 1) same ∙ inv.5 ∙ sym long_refs,
+      grind only (n, known.loop-vol-test.is),
+      subst (λ x. Checked x.now step.refs known.vol.result) (sym same)
+        (subst (Checked m step.refs) (sym n)
+          ((λ p lt. counts p (subst (λ x. p < x) long_refs lt)), checks)) )
+
+pub keep-returns-clause-crash {𝓁} : keep-returns-clause-crash-goal {𝓁}
+keep-returns-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let flush = known.flush.ensures in
+    let old = d known.args.disk.old in
+    let new = d known.args.disk.new in
+    elim (either known.flush.result) [
+      | inl yes_ ↦ elim (ever_flushed old new flush.flushed (flush.there yes_).0 (flush.there yes_).1 s ever) [
+          | inl was ↦ was
+          | inr same ↦ inl (λ a. (old.now, known.requires.2, λ i lt. same (a * 64 + i))) ]
+      | inr no_ ↦ ever_failed old new flush.flushed (flush.failed no_) s ever ]
+
+pub place-read-2-requires {𝓁} : place-read-2-requires-goal {𝓁}
+place-read-2-requires g known =
+    let d = g.S-Store.disk in
+    let m = (d known.args.disk.old).now in
+    let vol = known.args.vol in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let long = known.ranges-returned-record.record-length in
+    let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
+    let f : (64 + vol) * 64 + 1 ≡ 4096 + vol * 64 + 1 = omega in
+    let a = word_at m (64 + vol) 0 known.borrow-read.new known.element-record-2.value reads long omega known.element-record-2.is ∙ ap m e in
+    let b = word_at m (64 + vol) 1 known.borrow-read.new known.element-record.value reads long omega known.element-record.is ∙ ap m f in
+    let is = is_there m vol known.element-record-2.value a known.if-record-ne7308626878879135346.is in
+    let most = (known.requires.0.2 vol known.if-vol-ge128.is is).0 in
+    let c : known.chunk.result < 65536 = grind only (known.chunk.is, known.if-sector-sectors.is, b, most) in
+    let room = known.requires.1 in
+    subst (λ x. Within x (1024 + vol * 1024 + known.chunk.result / 64) (length known.borrow-read.new)) (sym known.read.ensures.same)
+      ( grind only (long), grind only (long, c, known.if-vol-ge128.is, room) )
+
+pub place-returns-clause-chunk {𝓁} : place-returns-clause-chunk-goal {𝓁}
+place-returns-clause-chunk g known p is =
+    let d = g.S-Store.disk in
+    let m = (d known.args.disk.old).now in
+    let vol = known.args.vol in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let long = known.ranges-returned-record.record-length in
+    let e : (64 + vol) * 64 + 0 ≡ 4096 + vol * 64 = omega in
+    let f : (64 + vol) * 64 + 1 ≡ 4096 + vol * 64 + 1 = omega in
+    let a = word_at m (64 + vol) 0 known.borrow-read.new known.element-record-2.value reads long omega known.element-record-2.is ∙ ap m e in
+    let b = word_at m (64 + vol) 1 known.borrow-read.new known.element-record.value reads long omega known.element-record.is ∙ ap m f in
+    let there_ = is_there m vol known.element-record-2.value a known.if-record-ne7308626878879135346.is in
+    let ok = known.requires.0.2 vol known.if-vol-ge128.is there_ in
+    let c : known.chunk.result < 65536 = grind only (known.chunk.is, known.if-sector-sectors.is, b, ok.0) in
+    let reads2 = subst (λ x. Reads x.now (1024 + vol * 1024 + known.chunk.result / 64) known.borrow-read-3.new) known.read.ensures.same
+                   (known.read-2.ensures.got known.if-not-read-2.is) in
+    let h : (1024 + vol * 1024 + known.chunk.result / 64) * 64 + known.chunk.result % 64 ≡ 65536 + vol * 65536 + known.args.sector / 512
+          = omega (known.chunk.is) in
+    let to = word_at m (1024 + vol * 1024 + known.chunk.result / 64) (known.chunk.result % 64) known.borrow-read-3.new
+               known.element-record-3.value reads2 known.ranges-returned-record-2.record-length omega known.element-record-3.is ∙ ap m h in
+    let valid : Valid m vol known.args.sector known.args.words
+          = ( known.if-vol-ge128.is, there_, known.if-words-ne0.is, grind only (known.if-words-eq0.is),
+              grind only (known.count.is, known.if-count-sectors.is, known.if-sector-sectors.is, b),
+              grind only (known.count.is, known.if-count-sector.is) ) in
+    elim known.if-to-eq0.branch [
+      | inl way ↦ absurd (grind only (way.value-is, is))
+      | inr way ↦
+          let q : known.element-record-3.value - 1 ≡ p = grind only (way.value-is, is) in
+          let r : raw m vol (known.args.sector / 512) ≡ p + 1 = grind only (to, q, way.if-to-eq0.is) in
+          let lc : known.args.sector / 512 < 65536 = grind only (c, known.chunk.is) in
+          let most = ok.1 (known.args.sector / 512) lc in
+          (valid, r, grind only (most, r)) ]
+
+-- Word `i` of a request is in the chunk that its first sector is in.
+pub in_chunk : (sector i words : ℕ) → sector % 512 + words / 64 ≤ 512 → words % 64 ≡ 0 → i < words
+    → ((sector * 64 + i) / 32768 ≡ sector / 512) × ((sector * 64 + i) % 32768 ≡ sector % 512 * 64 + i)
+in_chunk sector i words fits whole lt =
+    let j : sector % 512 * 64 + i < 32768 = omega in
+    (omega only (j), omega only (j))
+
+pub read-returns-clause-done {𝓁} : read-returns-clause-done-goal {𝓁}
+read-returns-clause-done g known is i lt =
+    let d = g.S-Store.disk in
+    let m = (d known.args.disk.old).now in
+    let vol = known.args.vol in
+    let sector = known.args.sector in
+    let to_ = ap (λ l. get_or l i 0) known.end-to in
+    let same = known.place.ensures.same in
+    let li : i < length known.args.to.old = subst (λ x. i < x) known.ranges.to-last_length lt in
+    let w : ℕ = sector * 64 + i in
+    let lead : (e : ℕ) → Valid m vol sector known.len.result → raw m vol (sector / 512) ≡ e
+               → (entry m vol (w / 32768) ≡ e) × (w % 32768 ≡ sector % 512 * 64 + i)
+             = λ e valid r.
+                 let at = in_chunk sector i known.len.result valid.5 valid.2 (grind only (li, known.len.ensures.value)) in
+                 (ap (entry m vol) at.0 ∙ entry_there m vol (sector / 512) valid.1 ∙ r, at.1) in
+    elim known.match-place.branch [
+      | inl way ↦ absurd (grind only (way.value-is, is))
+      | inr (inl way) ↦ absurd (grind only (way.value-is, is))
+      | inr (inr (inl way)) ↦
+          let nothing = known.place.ensures.nothing way.in-Nothing.is in
+          let z = way.loop-i.invariant i (grind only (li, way.loop-i.to-keeps_length, way.loop-i-test.is, way.len-in-Nothing.ensures.value)) in
+          to_ ∙ ap (λ l. get_or l i 0) way.to-is ∙ z ∙ sym (through_none m m vol w (lead 0 nothing.0 nothing.1).0)
+      | inr (inr (inr way)) ↦
+          let p = way.in-Chunk.field-0 in
+          let chunk = known.place.ensures.chunk p way.in-Chunk.is in
+          let l = lead (p + 1) chunk.0 chunk.1 in
+          elim way.if-read.branch [
+            | inr failed ↦ absurd (grind only (way.value-is, failed.value-is, is))
+            | inl got ↦
+                let r = way.read.ensures.got got.if-read.is i (grind only (li, way.borrow-read.length)) in
+                let h : (132096 + p * 512 + sector % 512) * 64 + i ≡ 8454144 + p * 32768 + w % 32768 = omega (l.1) in
+                to_ ∙ ap (λ l. get_or l i 0) way.to-is ∙ r ∙ ap (λ x. x.now ((132096 + p * 512 + sector % 512) * 64 + i)) same
+                  ∙ ap m h ∙ sym (through_some m m vol w p l.0) ] ]

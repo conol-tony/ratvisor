@@ -3,7 +3,7 @@
 **A formally verified, minimal hypervisor that boots in a second, written in
 [Rattle](https://github.com/anthropics/rattle).**
 
-"Formally verified" means here that all fourteen Rattle crates are proved to meet their contracts. The
+"Formally verified" means here that all fifteen Rattle crates are proved to meet their contracts. The
 assembly layer, the final binary and the isolation of untrusted machines from end to end are not
 proved ([what verified means here](#what-verified-means)).
 
@@ -60,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fourteen crates, about 13,800 lines) is proved to meet its
+- **Proved code.** The Rattle code (fifteen crates, about 14,500 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 94 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -552,6 +552,68 @@ To try it, with `vmlinuz` and `initrd` in `RUN_DIR/esp/EFI/ratvisor/`:
 `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --socket`, and connect a terminal
 to `RUN_DIR/serial.sock`.
 
+### Volumes that can be cloned at once
+
+`crates/rv_volumes` is the store that the machines' disks are to move to, so that a machine can be
+cloned without copying its disk. **Nothing uses it yet**: it is proved Rattle code that no other crate
+calls and that is not in the image; the machines' disks are still partitions. What is missing is listed below.
+
+It keeps up to 128 volumes of up to 16 GiB each in one area of a drive. The area is divided into
+chunks of 256 KiB, at most 4 TiB of them, and each volume has a map that says for each of its own
+chunks which of the area's holds it, or that nothing was written there yet, which reads as zeros. So
+where a volume's data is has nothing to do with where it is in the volume. In sectors of 512 bytes:
+
+| Sector | What |
+|---|---|
+| 0 | that the area holds volumes, and how many chunks it has |
+| 64 + *v* | the record of volume *v*: that it is there, and its size |
+| 1024 + 1024 *v* | its map, 512 KiB: a word for each of its chunks |
+| 132096 + 512 *p* | chunk *p* of the area |
+
+- **Clone.** `clone` copies the map and no data, and the two volumes then share their chunks. It writes
+  about half a MiB and reads about one, however large or full the volume is. That should take well under a second on
+  any SSD, but it has not been timed on a drive.
+- **Copy on write.** `refs`, in memory, says how many places in the maps lead to each chunk. A write goes
+  straight to a chunk that only one place leads to. For any other, `own` first takes a free chunk,
+  copies the shared one or clears it, and changes the one word of the map; the shared chunk is not touched.
+- **Crashes.** There is no journal. `create`, `clone`, `delete` and `own` each prepare what nothing
+  leads to yet, flush, write the one sector that makes the change, and flush again (`commit`). The
+  counts are not on the drive: `load` counts them again from the maps, which it checks first.
+
+The crate knows the drive only by a trait, `Store`: read, write and flush sectors. Its contract says
+what a crash may leave: each sector as it was at any time since the last flush, each on its own.
+
+Proved, for every drive that keeps that contract:
+- what `read` gives is what the volume holds: zeros after `create`, what the original holds after `clone`,
+  and after `write` the new words where they were asked for, with all else as it was;
+- `write`, `create`, `clone` and `delete` change no other volume, whatever chunks it shares (`Others`). So
+  after a clone, no write to either volume is seen in the other;
+- a chunk is only written in place if exactly one place in all maps leads to it (`overwrite`'s `requires`);
+- every sector read or written is in the area, and a request that goes past the volume's end, or on into
+  another chunk, is refused with nothing changed. Nothing panics;
+- `load` accepts an area only if its records and maps are such as the code writes: no size over the most,
+  and no map that leads out of the area;
+- if the power fails at any point of these requests, what is left can be loaded and has every other volume;
+  the volume at hand is as before or as after, not between. Only a `write` in place can be found partly
+  done, by whole sectors, as on any disk, and what was written since the last flush may be lost;
+- an area in memory keeps the contract of `Store` (`Memory`), so there is something that does.
+
+Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all and
+that what was flushed stays; that one caller at a time uses the area, with the same `refs`; that
+after `Failed` the area is loaded again before it is used.
+
+Not proved: that a request ends, that it succeeds (code that always answers `Failed` would do), and how
+long it takes.
+
+Not done:
+- a `Store` for a real drive: `rv_nvme` and `rv_usb` work through queues that the machines share, and
+  `Store` waits for one request at a time;
+- its area on a drive, and who makes it: `format` destroys what is there;
+- virtio disks on volumes, shell commands to make and clone them, and the clone of a machine;
+- speed: every request reads the volume's record and a sector of its map again, a free chunk is looked for
+  from the first on, a request has to stay in one chunk, and the first write to a shared chunk copies
+  256 KiB. `refs` takes 4 bytes for each chunk, 16 MiB for each TiB.
+
 ## Layout
 
 | Path | What |
@@ -564,6 +626,7 @@ to `RUN_DIR/serial.sock`.
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
 | `crates/rv_usb` | the driver of a USB controller (xHCI), with its hubs, disks and keyboards |
+| `crates/rv_volumes` | a store of volumes that can be cloned at once, with copy on write; nothing uses it yet |
 | `crates/rv_vm` | virtual machines: Linux put in their memory, the loop that runs them, their turns, local APICs, serial ports, disks and network cards, starting and stopping |
 | `crates/rv_net` | the virtual machines' network: DHCP, ARP, and the address that they share |
 | `crates/rv_term` | the terminal that shows a virtual machine's console |
@@ -719,7 +782,7 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the fourteen crates meets its contract and cannot panic
+Every function with a body in the fifteen crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
@@ -1036,11 +1099,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 571 mutants:
-- 555 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 619 mutants:
+- 601 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
-- 2 changes equivalent to the code;
-- 14 changes to a comment.
+- 3 changes equivalent to the code, or stricter;
+- 15 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -1052,9 +1115,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-527 are refused by the proofs. The other 44 survive, each marked in the list with its reason:
-- 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
-- 2 are equivalent to the code;
+573 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
+- 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+- 3 are equivalent to the code, or stricter;
 - 28 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
@@ -1412,6 +1475,10 @@ here.
   stuck. An ordinary guest, such as the demo's firmware and Ubuntu, reaches such a step while it
   boots (see "Stuck states"). Nor does the model say anything of side channels or speculation
   (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
+
+- **The drive under the volumes.** `crates/rv_volumes` assumes the contract of its trait `Store`: that a
+  sector is written whole or not at all, and that what was flushed stays. No drive has it yet (see
+  "Volumes that can be cloned at once").
 
 ### What is not proved
 

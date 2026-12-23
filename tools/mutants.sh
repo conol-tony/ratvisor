@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -1252,6 +1252,107 @@ rv_setup ¦ back-no-vmclear ¦ {⏎    if hw_vmclear(hw, page_address(layout, PA
 rv_setup ¦ back-cr4-not-read ¦ || hw_read_cr4(hw) != config.host_cr4 {⏎        return false; ¦ {⏎        return false;
 # The fields of the guest before stay in the VMCS.
 rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config, layout, start) ¦ still_fits(hw, config)
+
+# ---- rv_volumes
+
+# A no-op control, so it survives: a doc comment of rv_volumes changes, which shows that its trial
+# can pass.
+~rv_volumes ¦ x-baseline-volumes ¦ /// Room for what is copied at once: 64 sectors. ¦ /// Room for 64 sectors, which is what is copied at once.
+# What a change of the volumes leads to is not kept before the change is.
+rv_volumes ¦ vol-commit-before-data ¦     if !disk.flush() {⏎        return false;⏎    }⏎    if !disk.write(at, words) { ¦     if !disk.write(at, words) {
+# A change of the volumes is said to be made while a crash can still lose it.
+rv_volumes ¦ vol-commit-not-kept ¦     disk.flush()⏎}⏎ ¦     true⏎}⏎
+# A cleared map or chunk keeps its last 64 sectors.
+rv_volumes ¦ vol-clear-short ¦     while done < sectors {⏎        if !disk.write( ¦     while done + 64 < sectors {⏎        if !disk.write(
+# A cleared chunk holds ones.
+rv_volumes ¦ vol-clear-ones ¦         buffer[i as usize] = 0; ¦         buffer[i as usize] = 1;
+# Each part of a copy is the first part again.
+rv_volumes ¦ vol-copy-first-part ¦ disk.read(from + done, &mut *buffer) ¦ disk.read(from, &mut *buffer)
+# An entry one past the last chunk is taken for a chunk.
+rv_volumes ¦ vol-entry-past-chunks ¦             if to > refs.len() as u64 { ¦             if to > refs.len() as u64 + 1 {
+# Each place that leads to a chunk is counted twice.
+rv_volumes ¦ vol-counted-twice ¦                 refs[(to - 1) as usize] += 1; ¦                 refs[(to - 1) as usize] += 2;
+# A deleted volume's places at the first chunk still count.
+rv_volumes ¦ vol-first-chunk-kept ¦             if to != 0 {⏎                refs[(to - 1) as usize] -= 1; ¦             if to > 1 {⏎                refs[(to - 1) as usize] -= 1;
+# A chunk that one volume uses is taken for a free one.
+rv_volumes ¦ vol-used-is-free ¦         if refs[i as usize] == 0 { ¦         if refs[i as usize] == 1 {
+# A new area keeps the records of the volumes that were there.
+rv_volumes ¦ vol-format-old-records ¦ if !clear(disk, TABLE, VOLUMES, buffer) || !commit(disk, 0, &words) { ¦ if !commit(disk, 0, &words) {
+# A new area says that it has more chunks than there is room for.
+rv_volumes ¦ vol-format-too-small ¦     if chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {⏎        return Outcome::Refused;⏎    }⏎    forget(refs); ¦     if chunks > CHUNKS || disk.sectors() < DATA {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);
+# What says how many chunks an area has is not checked.
+rv_volumes ¦ vol-chunks-unchecked ¦  || words[1] > CHUNKS { ¦  {
+# An area without volumes is loaded as one with.
+rv_volumes ¦ vol-load-any-area ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[1] != chunks {
+# An area is loaded with fewer counts than it has chunks.
+rv_volumes ¦ vol-load-other-count ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[0] != AREA {
+# The area is used while a crash could still find other records and maps than those read.
+rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎ ¦
+# A record's size is used without a check.
+rv_volumes ¦ vol-load-any-size ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Refused;⏎            }⏎ ¦
+# A map that leads out of the area is loaded.
+rv_volumes ¦ vol-load-bad-map ¦                 Tally::Bad => return Outcome::Refused, ¦                 Tally::Bad => {}
+# The last volume is neither checked nor counted.
+rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES { ¦     while vol < VOLUMES - 1 {
+# A new volume takes the place of one that is there.
+rv_volumes ¦ vol-create-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    let record ¦     let record
+# A new volume has the map that a deleted one left, and so its chunks.
+rv_volumes ¦ vol-create-old-map ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || !commit ¦ if !commit
+# A new volume can be larger than its map.
+rv_volumes ¦ vol-create-too-large ¦     if vol >= VOLUMES || sectors > VOLUME_SECTORS { ¦     if vol >= VOLUMES {
+# A clone takes the place of a volume that is there.
+rv_volumes ¦ vol-clone-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !disk.read(TABLE + from, ¦     if !disk.read(TABLE + from,
+# A clone of a volume that is not there.
+rv_volumes ¦ vol-clone-nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy( ¦     if !copy(
+# Every clone has the first volume's map.
+rv_volumes ¦ vol-clone-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, ¦     if !copy(disk, MAPS,
+# A clone has the first half of the map only.
+rv_volumes ¦ vol-clone-half ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) { ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS / 2, buffer) {
+# The chunks that a clone shares still count as its original's own, which then writes them in place.
+rv_volumes ¦ vol-clone-not-counted ¦     match count_in(disk, refs, to, buffer) { ¦     if refs.len() > 0 {⏎        return Outcome::Done;⏎    }⏎    match count_in(disk, refs, to, buffer) {
+# The chunks of a deleted volume are never free.
+rv_volumes ¦ vol-delete-not-counted ¦ &nothing) || !count_out(disk, refs, vol, buffer) { ¦ &nothing) {
+# The first volume is deleted instead.
+rv_volumes ¦ vol-delete-first ¦     if !commit(disk, TABLE + vol, &nothing) ¦     if !commit(disk, TABLE, &nothing)
+# A hole in a volume reads as ones.
+rv_volumes ¦ vol-read-hole-ones ¦                 to[i] = 0; ¦                 to[i] = 1;
+# Every read of a chunk is of its first sectors.
+rv_volumes ¦ vol-read-chunk-start ¦             if disk.read(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, to) { ¦             if disk.read(DATA + chunk * CHUNK_SECTORS, to) {
+# One volume more than there are records for.
+rv_volumes ¦ vol-place-one-more ¦     if vol >= VOLUMES || words == 0 ¦     if vol > VOLUMES || words == 0
+# A request goes past the volume's end.
+rv_volumes ¦ vol-place-past-end ¦  || count > sectors - sector || ¦  ||
+# A request goes on into the area's next chunk, which may be another volume's.
+rv_volumes ¦ vol-place-two-chunks ¦  || count > CHUNK_SECTORS - sector % CHUNK_SECTORS { ¦  {
+# A request to a volume that is not there.
+rv_volumes ¦ vol-place-nowhere ¦     if record[0] != VOLUME || sector >= sectors ¦     if sector >= sectors
+# Every volume has the first one's map.
+rv_volumes ¦ vol-place-first-map ¦     if !disk.read(MAPS + vol * MAP_SECTORS + chunk / 64, &mut record) { ¦     if !disk.read(MAPS + chunk / 64, &mut record) {
+# There is always a free chunk, even one past the last.
+rv_volumes ¦ vol-own-past-last ¦     if free == refs.len() as u64 { ¦     if free > refs.len() as u64 {
+# What the shared chunk holds is not copied: the rest of it reads as zeros after a write.
+rv_volumes ¦ vol-own-not-copied ¦     let filled = if was == 0 { ¦     let filled = if was < CHUNKS {
+# The map leads to the new chunk though the copy failed.
+rv_volumes ¦ vol-own-copy-failed ¦     if !filled {⏎        return Own::Broken;⏎    }⏎ ¦
+# The map leads to the chunk before the new one.
+rv_volumes ¦ vol-own-chunk-before ¦ words[(chunk % 64) as usize] = free + 1; ¦ words[(chunk % 64) as usize] = free;
+# The map of the first volume gets the new chunk.
+rv_volumes ¦ vol-own-first-map ¦     if !commit(disk, MAPS + vol * MAP_SECTORS + chunk / 64, &words) { ¦     if !commit(disk, MAPS + chunk / 64, &words) {
+# The chunk that the volume no longer uses still counts it.
+rv_volumes ¦ vol-own-old-counted ¦     if was != 0 {⏎        refs[(was - 1) as usize] -= 1;⏎    }⏎ ¦
+# The new chunk still counts as free, so that the next volume to write gets it too.
+rv_volumes ¦ vol-own-still-free ¦     refs[free as usize] = 1; ¦     refs[free as usize] = 0;
+# Every write to a chunk is to its first sectors.
+rv_volumes ¦ vol-overwrite-start ¦     disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from) ¦     disk.write(DATA + chunk * CHUNK_SECTORS, from)
+# A chunk that a clone shares is written in place, so that the clone changes too.
+rv_volumes ¦ vol-write-shared ¦         if refs[chunk as usize] == 1 { ¦         if refs[chunk as usize] >= 1 {
+# A failed write is said to be done.
+rv_volumes ¦ vol-write-failed-done ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed }⏎ ¦             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Done }⏎
+# Stricter: where there is no free chunk, the write fails instead of saying so, and the store has to be
+# loaded again. `Failed` promises less than `Full`.
+~rv_volumes ¦ x-vol-full-fails ¦         Own::NoRoom => Outcome::Full, ¦         Own::NoRoom => Outcome::Failed,
+# An area in memory is always written at its start.
+rv_volumes ¦ vol-memory-start ¦             self.words[start + i] = from[i]; ¦             self.words[i] = from[i];
 
 # ---- rv_nvme
 

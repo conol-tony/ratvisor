@@ -1,0 +1,187 @@
+-- What each change of the maps and records makes of the volumes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.proofs.Images use
+    Agree, agree_entry, agree_size, agree_there, agree_well, bool_cases, entry_gone, entry_most, entry_there,
+    free_none, leads, part, part_gone, part_same, part_there, through_none, through_some, uses_same
+from Rattle.rv_volumes.crate.proofs.Sums use sum_change
+from Rattle.rv_volumes.specs use Counted, Image, Off, Others, Same, WellFormed, content, hit, raw, size_of, there
+from Rattle.rv_volumes.specs use entry, sum, through, total, uses
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Only volume `v`'s record and map differ.
+abbrev pub Near : Image → Image → ℕ → Type 0
+Near m n v = (w : ℕ) → (w < 4096 + v * 64) ⊎ (4096 + v * 64 + 64 ≤ w)
+  → (w < 65536 + v * 65536) ⊎ (65536 + v * 65536 + 65536 ≤ w) → n w ≡ m w
+
+pub near_there : (m n : Image) (v u : ℕ) → Near m n v → v < 128 → u < 128 → u ≢ v → there n u ≡ there m u
+near_there m n v u near lv lu ne =
+    ap (λ x. eqb x 7308626878879135346) (near (4096 + u * 64) (grind only (ne)) (inl omega))
+
+
+pub near_raw : (m n : Image) (v u c : ℕ) → Near m n v → v < 128 → u ≢ v → c < 65536 → raw n u c ≡ raw m u c
+near_raw m n v u c near lv ne lc = near (65536 + u * 65536 + c) (inr omega) (grind only (ne, lc))
+
+pub near_data : (m n : Image) (v w : ℕ) → Near m n v → v < 128 → 8454144 ≤ w → n w ≡ m w
+near_data m n v w near lv big = near w (inr omega) (inr omega)
+
+pub near_others : (m n : Image) (v : ℕ) → Near m n v → v < 128 → Others m n v
+near_others m n v near lv u lu ne =
+    let is = near_there m n v u near lv lu ne in
+    ( is, near (4096 + u * 64 + 1) (grind only (ne)) (inl omega),
+      λ w small.
+        let c : ℕ = w / 32768 in
+        let lc : c < 65536 = omega in
+        let e : entry n u c ≡ entry m u c = elim (bool_cases (there m u)) [
+              | inl yes_ ↦ entry_there n u c (is ∙ yes_) ∙ near_raw m n v u c near lv ne lc ∙ sym (entry_there m u c yes_)
+              | inr no_ ↦ entry_gone n u c (is ∙ no_) ∙ sym (entry_gone m u c no_) ] in
+        elim (leads (entry m u c)) [
+          | inl z ↦ through_none n n u w (e ∙ z) ∙ sym (through_none m m u w z)
+          | inr to ↦ through_some n n u w to.0 (e ∙ to.1)
+              ∙ near_data m n v (8454144 + to.0 * 32768 + w % 32768) near lv omega
+              ∙ sym (through_some m m u w to.0 to.1) ] )
+
+pub near_total : (m n : Image) (v p : ℕ) → Near m n v → v < 128
+    → total n p 128 + part m p v ≡ total m p 128 + part n p v
+unfolding total
+near_total m n v p near lv =
+    sum_change (part n p) (part m p) 128 v lv (λ u lu ne.
+      part_same m n u u p (near_there m n v u near lv lu ne) (λ _ c lc. near_raw m n v u c near lv ne lc))
+
+pub near_well : (m n : Image) (v : ℕ) → Near m n v → v < 128 → WellFormed m
+    → (there n v ≡ true → (size_of n v ≤ 33554432) × ((c : ℕ) → c < 65536 → raw n v c ≤ m 1)) → WellFormed n
+near_well m n v near lv well new =
+    let zeroth : n 0 ≡ m 0 = near 0 (inl omega) (inl omega) in
+    let first : n 1 ≡ m 1 = near 1 (inl omega) (inl omega) in
+    ( zeroth ∙ well.0, subst (λ x. x ≤ 16777216) (sym first) well.1,
+      λ u lu is. elim (ℕ_discrete u v) [
+        | yes e ↦
+            let mine = new (sym (ap (there n) e) ∙ is) in
+            ( subst (λ x. size_of n x ≤ 33554432) (sym e) mine.0,
+              λ c lc. subst (λ x. raw n u c ≤ x) (sym first) (subst (λ x. raw n x c ≤ m 1) (sym e) (mine.1 c lc)) )
+        | no ne ↦
+            let had = well.2 u lu (sym (near_there m n v u near lv lu ne) ∙ is) in
+            let s = near (4096 + u * 64 + 1) (grind only (ne)) (inl omega) in
+            ( subst (λ x. x ≤ 33554432) (sym s) had.0,
+              λ c lc. grind only (near_raw m n v u c near lv ne lc, had.1 c lc, first) ) ] )
+
+-- Volume `v` of `n` has the map of volume `u` of `m`.
+pub near_clone : (m n : Image) (u v : ℕ) → Near m n v → v < 128 → there m u ≡ true → there n v ≡ true
+    → size_of n v ≡ size_of m u → ((c : ℕ) → c < 65536 → raw n v c ≡ raw m u c) → Same m n u v
+near_clone m n u v near lv was is size maps =
+    ( is ∙ sym was, size,
+      λ w small.
+        let c : ℕ = w / 32768 in
+        let lc : c < 65536 = omega in
+        let e : entry n v c ≡ entry m u c = entry_there n v c is ∙ maps c lc ∙ sym (entry_there m u c was) in
+        elim (leads (entry m u c)) [
+          | inl z ↦ through_none n n v w (e ∙ z) ∙ sym (through_none m m u w z)
+          | inr to ↦ through_some n n v w to.0 (e ∙ to.1)
+              ∙ near_data m n v (8454144 + to.0 * 32768 + w % 32768) near lv omega
+              ∙ sym (through_some m m u w to.0 to.1) ] )
+
+pub empty_content : (n : Image) (v : ℕ) → there n v ≡ true → ((c : ℕ) → c < 65536 → raw n v c ≡ 0)
+    → (w : ℕ) → w < 2147483648 → content n v w ≡ 0
+empty_content n v is zeros w small =
+    let lc : w / 32768 < 65536 = omega in
+    through_none n n v w (entry_there n v (w / 32768) is ∙ zeros (w / 32768) lc)
+
+-- Chunk `c` of volume `v` now leads to chunk `p`, which was free, and which holds what the volume had
+-- there. Nothing else is changed but what chunk `p` holds.
+abbrev pub Moved : Image → Image → ℕ → ℕ → ℕ → Type 0
+Moved m n v c p = (raw n v c ≡ p + 1)
+  × ((w : ℕ) → w ≢ 65536 + v * 65536 + c → (w < 8454144 + p * 32768) ⊎ (8454144 + p * 32768 + 32768 ≤ w)
+      → n w ≡ m w)
+  × ((o : ℕ) → o < 32768 → n (8454144 + p * 32768 + o) ≡ through m m v (c * 32768 + o))
+
+pub moved_low : (m n : Image) (v c p w : ℕ) → Moved m n v c p → w < 65536 → n w ≡ m w
+moved_low m n v c p w moved lt = moved.1 w omega (inl omega)
+
+pub moved_there : (m n : Image) (v c p u : ℕ) → Moved m n v c p → u < 128 → there n u ≡ there m u
+moved_there m n v c p u moved lt =
+    ap (λ x. eqb x 7308626878879135346) (moved_low m n v c p (4096 + u * 64) moved omega)
+
+
+pub moved_raw : (m n : Image) (v c p u k : ℕ) → Moved m n v c p → u < 128 → c < 65536 → k < 65536
+    → (u ≢ v) ⊎ (k ≢ c) → raw n u k ≡ raw m u k
+moved_raw m n v c p u k moved lu lc lk other =
+    moved.1 (65536 + u * 65536 + k) (grind only (other, lk, lc)) (inl omega)
+
+pub moved_entry : (m n : Image) (v c p u k : ℕ) → Moved m n v c p → u < 128 → c < 65536 → k < 65536
+    → (u ≢ v) ⊎ (k ≢ c) → entry n u k ≡ entry m u k
+moved_entry m n v c p u k moved lu lc lk other =
+    let is = moved_there m n v c p u moved lu in
+    elim (bool_cases (there m u)) [
+      | inl yes_ ↦ entry_there n u k (is ∙ yes_) ∙ moved_raw m n v c p u k moved lu lc lk other ∙ sym (entry_there m u k yes_)
+      | inr no_ ↦ entry_gone n u k (is ∙ no_) ∙ sym (entry_gone m u k no_) ]
+
+pub moved_same : (m n : Image) (v c p : ℕ) → Moved m n v c p → v < 128 → c < 65536 → there m v ≡ true
+    → total m p 128 ≡ 0 → (u : ℕ) → u < 128 → Same m n u u
+moved_same m n v c p moved lv lc is none u lu =
+    ( moved_there m n v c p u moved lu, moved_low m n v c p (4096 + u * 64 + 1) moved omega,
+      λ w small.
+        let k : ℕ = w / 32768 in
+        let lk : k < 65536 = omega in
+        let lo : w % 32768 < 32768 = omega in
+        let away : (u ≢ v) ⊎ (k ≢ c) → content n u w ≡ content m u w = λ other.
+              let e = moved_entry m n v c p u k moved lu lc lk other in
+              elim (leads (entry m u k)) [
+                | inl z ↦ through_none n n u w (e ∙ z) ∙ sym (through_none m m u w z)
+                | inr to ↦
+                    let q = to.0 in
+                    let ne : q ≢ p = λ x. free_none m p u k none lu lk (to.1 ∙ ap (λ y. y + 1) x) in
+                    through_some n n u w q (e ∙ to.1)
+                      ∙ moved.1 (8454144 + q * 32768 + w % 32768) omega (grind only (ne, lo))
+                      ∙ sym (through_some m m u w q to.1) ] in
+        elim (ℕ_discrete u v) [
+          | no ne ↦ away (inl ne)
+          | yes e ↦ elim (ℕ_discrete k c) [
+              | no ne ↦ away (inr ne)
+              | yes f ↦
+                  let here : entry n u k ≡ p + 1
+                           = ap (λ x. entry n x k) e ∙ ap (entry n v) f
+                             ∙ entry_there n v c (moved_there m n v c p v moved lv ∙ is) ∙ moved.0 in
+                  let back : c * 32768 + w % 32768 ≡ w = omega (f) in
+                  through_some n n u w p here ∙ moved.2 (w % 32768) lo
+                    ∙ ap (through m m v) back ∙ ap (λ x. through m m x w) (sym e) ] ] )
+
+pub moved_well : (m n : Image) (v c p : ℕ) → Moved m n v c p → v < 128 → c < 65536 → p < m 1
+    → WellFormed m → WellFormed n
+moved_well m n v c p moved lv lc lp well =
+    let zeroth = moved_low m n v c p 0 moved omega in
+    let first = moved_low m n v c p 1 moved omega in
+    ( zeroth ∙ well.0, subst (λ x. x ≤ 16777216) (sym first) well.1,
+      λ u lu is.
+        let had = well.2 u lu (sym (moved_there m n v c p u moved lu) ∙ is) in
+        ( subst (λ x. x ≤ 33554432) (sym (moved_low m n v c p (4096 + u * 64 + 1) moved omega)) had.0,
+          λ k lk.
+            let away : (u ≢ v) ⊎ (k ≢ c) → raw n u k ≤ n 1
+                     = λ other. grind only (moved_raw m n v c p u k moved lu lc lk other, had.1 k lk, first) in
+            elim (ℕ_discrete u v) [
+              | no ne ↦ away (inl ne)
+              | yes e ↦ elim (ℕ_discrete k c) [
+                  | no ne ↦ away (inr ne)
+                  | yes f ↦
+                      let here : raw n u k ≡ p + 1 = ap (λ x. raw n x k) e ∙ ap (raw n v) f ∙ moved.0 in
+                      grind only (here, first, lp) ] ] ) )
+
+pub moved_total : (m n : Image) (v c p q : ℕ) → Moved m n v c p → v < 128 → c < 65536 → there m v ≡ true
+    → total n q 128 + hit q (raw m v c) ≡ total m q 128 + hit q (p + 1)
+unfolding total uses
+moved_total m n v c p q moved lv lc is =
+    let outer = sum_change (part n q) (part m q) 128 v lv (λ u lu ne.
+          part_same m n u u q (moved_there m n v c p u moved lu)
+            (λ _ k lk. moved_raw m n v c p u k moved lu lc lk (inl ne))) in
+    let inner = sum_change (λ k. hit q (raw n v k)) (λ k. hit q (raw m v k)) 65536 c lc (λ k lk ne.
+          ap (hit q) (moved_raw m n v c p v k moved lv lc lk (inr ne))) in
+    let a = part_there m q v is in
+    let b = part_there n q v (moved_there m n v c p v moved lv ∙ is) in
+    let here = ap (hit q) moved.0 in
+    omega only (outer, inner, a, b, here)

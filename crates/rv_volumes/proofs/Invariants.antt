@@ -1,0 +1,96 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use length, true, ◌≡◌, ◌≢◌, ◌⊎◌, List
+from Rattle.rv_volumes.crate.given use clear-given, copy-given, count_in-given, count_out-given, find_free-given,
+    forget-given, impl-Store-for-Memory-N-read-given,
+    impl-Store-for-Memory-N-write-given, load-given, read-given
+from Rattle.rv_volumes.specs use Checked, Reads, Rested, Writing, raw, uses
+from native.List use get_or
+
+abbrev pub clear {𝓁} : (g : _) → clear-given {𝓁, _} g
+clear g = record {
+  loop-i = λ now. (now.disk.old ≡ now.args.disk.old)
+    × ((j : ℕ) → j < now.i → get_or now.buffer.old j 0 ≡ 0);
+  loop-done = λ now. (now.done ≤ now.sectors) × (now.done % 64 ≡ 0)
+    × Writing (g.S-Store.disk now.args.disk.old) (g.S-Store.disk now.disk.old) now.to now.sectors
+    × ((i : ℕ) → i < now.done * 64 → (g.S-Store.disk now.disk.old).now (now.to * 64 + i) ≡ 0);
+}
+
+abbrev pub copy {𝓁} : (g : _) → copy-given {𝓁, _} g
+copy g = record {
+  loop-done = λ now. (now.done ≤ now.sectors) × (now.done % 64 ≡ 0)
+    × Writing (g.S-Store.disk now.args.disk.old) (g.S-Store.disk now.disk.old) now.to now.sectors
+    × ((i : ℕ) → i < now.done * 64
+        → (g.S-Store.disk now.disk.old).now (now.to * 64 + i) ≡ (g.S-Store.disk now.args.disk.old).now (now.from * 64 + i));
+}
+
+-- `refs` has the volume's first entries besides what it had.
+abbrev pub count_in {𝓁} : (g : _) → count_in-given {𝓁, _} g
+count_in g = record {
+  loop-part = λ now. let m = (g.S-Store.disk now.args.disk.old).now in
+    (g.S-Store.disk now.disk.old ≡ g.S-Store.disk now.args.disk.old) × (now.part ≤ 1024) × (now.part % 64 ≡ 0)
+    × (length now.refs.old ≡ length now.args.refs.old)
+    × ((p : ℕ) → p < length now.args.refs.old
+        → get_or now.refs.old p 0 ≡ get_or now.args.refs.old p 0 + uses m now.vol p (now.part * 64))
+    × ((c : ℕ) → c < now.part * 64 → raw m now.vol c ≤ length now.args.refs.old);
+  loop-i = λ now. let m = (g.S-Store.disk now.args.disk.old).now in
+    (g.S-Store.disk now.disk.old ≡ g.S-Store.disk now.args.disk.old) × (now.part < 1024) × (now.part % 64 ≡ 0)
+    × (now.i ≤ 4096) × Reads m (1024 + now.vol * 1024 + now.part) now.buffer.old
+    × (length now.refs.old ≡ length now.args.refs.old)
+    × ((p : ℕ) → p < length now.args.refs.old
+        → get_or now.refs.old p 0 ≡ get_or now.args.refs.old p 0 + uses m now.vol p (now.part * 64 + now.i))
+    × ((c : ℕ) → c < now.part * 64 + now.i → raw m now.vol c ≤ length now.args.refs.old);
+}
+
+-- `refs` still has the volume's other entries.
+abbrev pub count_out {𝓁} : (g : _) → count_out-given {𝓁, _} g
+count_out g = record {
+  loop-part = λ now. let m = (g.S-Store.disk now.args.disk.old).now in
+    (g.S-Store.disk now.disk.old ≡ g.S-Store.disk now.args.disk.old) × (now.part ≤ 1024) × (now.part % 64 ≡ 0)
+    × (length now.refs.old ≡ length now.args.refs.old)
+    × ((p : ℕ) → p < length now.args.refs.old
+        → get_or now.refs.old p 0 + uses m now.vol p (now.part * 64) ≡ get_or now.args.refs.old p 0);
+  loop-i = λ now. let m = (g.S-Store.disk now.args.disk.old).now in
+    (g.S-Store.disk now.disk.old ≡ g.S-Store.disk now.args.disk.old) × (now.part < 1024) × (now.part % 64 ≡ 0)
+    × (now.i ≤ 4096) × Reads m (1024 + now.vol * 1024 + now.part) now.buffer.old
+    × (length now.refs.old ≡ length now.args.refs.old)
+    × ((p : ℕ) → p < length now.args.refs.old
+        → get_or now.refs.old p 0 + uses m now.vol p (now.part * 64 + now.i) ≡ get_or now.args.refs.old p 0);
+}
+
+abbrev pub find_free {𝓁} : find_free-given {𝓁, _}
+find_free = record {
+  loop-i = λ now. (now.i ≤ length now.refs.now)
+    × ((p : ℕ) → p < now.i → get_or now.refs.now p 0 ≢ 0);
+}
+
+abbrev pub forget {𝓁} : forget-given {𝓁, _}
+forget = record { loop-i = λ now. (p : ℕ) → p < now.i → get_or now.refs.old p 0 ≡ 0; }
+
+abbrev pub read {𝓁} : (g : _) → read-given {𝓁, _} g
+read g = record { loop-i = λ now. (p : ℕ) → p < now.i → get_or now.to.old p 0 ≡ 0; }
+
+abbrev pub load {𝓁} : (g : _) → load-given {𝓁, _} g
+load g = record {
+  loop-vol = λ now. let d = g.S-Store.disk now.disk.old in
+    Rested (g.S-Store.disk now.args.disk.old) d
+    × (length now.refs.old ≡ length now.args.refs.old) × (length now.refs.old ≤ 16777216)
+    × (132096 + length now.refs.old * 512 ≤ d.size)
+    × (d.now 0 ≡ 8315172638107334258) × (d.now 1 ≡ length now.refs.old)
+    × (now.vol ≤ 128) × Checked d.now now.refs.old now.vol;
+}
+
+abbrev pub impl-Store-for-Memory-N-read {𝓁} : (g : _) → impl-Store-for-Memory-N-read-given {𝓁, _} g
+impl-Store-for-Memory-N-read g = record {
+  loop-i = λ now. (j : ℕ) → j < now.i → get_or now.to.old j 0 ≡ get_or now.args.self.old.words (now.start + j) 0;
+}
+
+-- The words up to here are written, and the others are as they were.
+abbrev pub impl-Store-for-Memory-N-write {𝓁} : (g : _) → impl-Store-for-Memory-N-write-given {𝓁, _} g
+impl-Store-for-Memory-N-write g = record {
+  loop-i = λ now. (now.i ≤ length now.args.from.now)
+    × ((j : ℕ) → j < now.i → get_or now.self.old.words (now.start + j) 0 ≡ get_or now.args.from.now j 0)
+    × ((w : ℕ) → (w < now.start) ⊎ (now.start + now.i ≤ w)
+        → get_or now.self.old.words w 0 ≡ get_or now.args.self.old.words w 0);
+}

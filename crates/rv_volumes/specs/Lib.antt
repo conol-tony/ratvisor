@@ -1,0 +1,204 @@
+pub mod Allows
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+pub from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+
+-- What each word (of 8 bytes) of an area holds.
+abbrev pub Image : Type 0
+Image = ℕ → ℕ
+
+-- An area of a drive: its size in sectors of 64 words, what it holds now, all that it held since it was
+-- last flushed, and the same for the times before each earlier flush.
+pub record Disk : Type 0 where
+  pub size : ℕ
+  pub now : Image
+  pub since : List Image
+  pub past : List (List Image)
+
+abbrev pub Among : {A : Type 0} → A → List A → Type 0
+Among _ [] = ⊥
+Among x (y ∷ ys) = (x ≡ y) ⊎ Among x ys
+
+-- `words` words, which are whole sectors, from sector `at` on are in the area.
+abbrev pub Within : Disk → ℕ → ℕ → Type 0
+Within d at words = (words % 64 ≡ 0) × (at + words / 64 ≤ d.size)
+
+-- The area with the words written from sector `at` on.
+unfoldable pub put : Image → ℕ → List ℕ → Image
+put m at words w = cond (leb (at * 64) w && ltb w (at * 64 + length words)) (get_or words (w - at * 64) 0) (m w)
+
+abbrev pub Reads : Image → ℕ → List ℕ → Type 0
+Reads m at words = (i : ℕ) → i < length words → get_or words i 0 ≡ m (at * 64 + i)
+
+-- What a write of the area to `m` can leave: of what a crash can find, only `m` is new.
+abbrev pub Wrote : Disk → Disk → Image → Type 0
+Wrote old new m = (new.size ≡ old.size)
+  × ((I : Image) → Among I new.since → (I ≡ m) ⊎ Among I old.since)
+  × ((P : List Image) → Among P new.past → Among P old.past)
+
+-- What a flush does, whether it succeeds or not: another flush is past, before which a crash could
+-- leave what it could till then.
+abbrev pub Flushed : Disk → Disk → Type 0
+Flushed old new = (new.size ≡ old.size)
+  × ((P : List Image) → Among P new.past → (P ≡ old.since) ⊎ Among P old.past)
+
+-- A crash can leave `s` where the area was what `since` lists since the last flush: each sector is as it
+-- was at one of these times, and not all at the same.
+abbrev pub Left : List Image → Image → Type 0
+Left since s = (a : ℕ) → (I : Image) × Among I since × ((i : ℕ) → i < 64 → s (a * 64 + i) ≡ I (a * 64 + i))
+
+-- A crash, at any time up to now, could have left `s`.
+abbrev pub Ever : Disk → Image → Type 0
+Ever d s = Left d.since s ⊎ ((P : List Image) × Among P d.past × Left P s)
+
+-- The two are the same but for `sectors` sectors from `to` on.
+abbrev pub Off : Image → Image → ℕ → ℕ → Type 0
+Off m n to sectors = (w : ℕ) → (w < to * 64) ⊎ ((to + sectors) * 64 ≤ w) → n w ≡ m w
+
+-- Each sector of `s` is one that a crash of `d` could leave, or is what `d` holds now, or one of the
+-- `sectors` sectors from `to` on, of which nothing is said.
+abbrev pub Blend : Disk → ℕ → ℕ → Image → Type 0
+Blend d to sectors s =
+    (a : ℕ) → (I : Image) × (Among I d.since ⊎ Off d.now I to sectors)
+      × ((i : ℕ) → i < 64 → s (a * 64 + i) ≡ I (a * 64 + i))
+
+abbrev pub Blends : Disk → Disk → ℕ → ℕ → Type 0
+Blends old new to sectors = (new.size ≡ old.size)
+  × ((s : Image) → Ever new s → Ever old s ⊎ Blend old to sectors s)
+
+-- All that a crash can newly leave is what was there, or `m`.
+abbrev pub Commits : Disk → Disk → Image → Type 0
+Commits old new m = (new.size ≡ old.size)
+  × ((s : Image) → Ever new s
+      → Ever old s ⊎ (((w : ℕ) → s w ≡ old.now w) ⊎ ((w : ℕ) → s w ≡ m w)))
+
+-- What a loop that writes only to `sectors` sectors from `to` on keeps true of the area.
+abbrev pub Writing : Disk → Disk → ℕ → ℕ → Type 0
+Writing old new to sectors = (new.size ≡ old.size) × Off old.now new.now to sectors
+  × ((I : Image) → Among I new.since → Among I old.since ⊎ Off old.now I to sectors)
+  × ((P : List Image) → Among P new.past → Among P old.past)
+
+-- The volumes in an area. Its first word says that it has some, and its second how many chunks it has.
+-- Volume `v`'s record is at word 4096 + v * 64, and its map at word 65536 + v * 65536; chunk `p` starts at
+-- word 8454144 + p * 32768.
+abbrev pub there : Image → ℕ → Bool
+there m v = eqb (m (4096 + v * 64)) 7308626878879135346
+
+-- The volume's size in sectors.
+abbrev pub size_of : Image → ℕ → ℕ
+size_of m v = m (4096 + v * 64 + 1)
+
+-- What the volume's map has for its chunk `c`: 0, or a chunk of the area plus 1.
+abbrev pub raw : Image → ℕ → ℕ → ℕ
+raw m v c = m (65536 + v * 65536 + c)
+
+-- The same, and 0 where there is no such volume.
+unfoldable pub entry : Image → ℕ → ℕ → ℕ
+entry m v c = cond (there m v) (raw m v c) 0
+
+-- Word `w` of volume `v` by the maps of `m`, where the chunks hold what they hold in `held`.
+unfoldable pub through : Image → Image → ℕ → ℕ → ℕ
+through m held v w = cond (eqb (entry m v (w / 32768)) 0) 0
+    (held (8454144 + (entry m v (w / 32768) - 1) * 32768 + w % 32768))
+
+-- What the volume holds: its words from 0 on. It has 64 times its size of them.
+abbrev pub content : Image → ℕ → ℕ → ℕ
+content m v w = through m m v w
+
+unfoldable pub sum : (ℕ → ℕ) → ℕ → ℕ
+sum f zero = 0
+sum f (suc n) = sum f n + f n
+
+-- 1 if the entry leads to chunk `p`.
+abbrev pub hit : ℕ → ℕ → ℕ
+hit p e = cond (eqb e (p + 1)) 1 0
+
+-- How many of the first `n` entries of the volume's map lead to chunk `p`, whether or not the volume is
+-- there; and how many entries of the first `n` volumes that are.
+unfoldable pub uses : Image → ℕ → ℕ → ℕ → ℕ
+uses m v p n = sum (λ c. hit p (raw m v c)) n
+
+unfoldable pub total : Image → ℕ → ℕ → ℕ
+total m p n = sum (λ v. cond (there m v) (uses m v p 65536) 0) n
+
+-- The area holds volumes, each with a size that it may have, and maps that lead only to chunks that the
+-- area has.
+abbrev pub WellFormed : Image → Type 0
+WellFormed m = (m 0 ≡ 8315172638107334258) × (m 1 ≤ 16777216)
+  × ((v : ℕ) → v < 128 → there m v ≡ true
+      → (size_of m v ≤ 33554432) × ((c : ℕ) → c < 65536 → raw m v c ≤ m 1))
+
+-- The volumes can be used: the area has room for all of its chunks, and a crash now would find the
+-- records and maps as they are.
+abbrev pub Loaded : Disk → Type 0
+Loaded d = WellFormed d.now × (132096 + d.now 1 * 512 ≤ d.size) × Among d.now d.since
+  × ((I : Image) → Among I d.since → (w : ℕ) → w < 8454144 → I w ≡ d.now w)
+
+-- `refs` says of each chunk of the area how many places in the maps lead to it.
+abbrev pub Counted : Image → List ℕ → Type 0
+Counted m refs = (m 1 ≡ length refs) × ((p : ℕ) → p < length refs → get_or refs p 0 ≡ total m p 128)
+
+-- In `n`, volume `v` is what volume `u` is in `m`: there or not, as large, and with the same content.
+abbrev pub Same : Image → Image → ℕ → ℕ → Type 0
+Same m n u v = (there n v ≡ there m u) × (size_of n v ≡ size_of m u)
+  × ((w : ℕ) → w < 2147483648 → content n v w ≡ content m u w)
+
+-- Every volume but `v` is what it was.
+abbrev pub Others : Image → Image → ℕ → Type 0
+Others m n v = (u : ℕ) → u < 128 → u ≢ v → Same m n u u
+
+-- Sector `x` of volume `v` in `s` is what sector `x` of volume `u` in `d` held at some time since the last
+-- flush.
+abbrev pub Held : Disk → Image → ℕ → ℕ → ℕ → Type 0
+Held d s u v x = (I : Image) × Among I d.since
+  × ((i : ℕ) → i < 64 → content s v (x * 64 + i) ≡ through d.now I u (x * 64 + i))
+
+-- In `s`, which a crash left, volume `v` is what volume `u` was in `d`, up to what was not flushed.
+abbrev pub Survives : Disk → Image → ℕ → ℕ → Type 0
+Survives d s u v = (there s v ≡ there d.now u) × (size_of s v ≡ size_of d.now u)
+  × ((x : ℕ) → x < 33554432 → Held d s u v x)
+
+-- What a crash leaves can be loaded, and has every volume but `v`.
+abbrev pub Recovers : Disk → Image → ℕ → Type 0
+Recovers d s v = WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → u ≢ v → Survives d s u u)
+
+-- The request is for whole sectors of a volume that is there, at least one, within its size and within
+-- one of its chunks.
+abbrev pub Valid : Image → ℕ → ℕ → ℕ → Type 0
+Valid m v sector words = (v < 128) × (there m v ≡ true) × (words % 64 ≡ 0) × (1 ≤ words)
+  × (sector + words / 64 ≤ size_of m v) × (sector % 512 + words / 64 ≤ 512)
+
+-- Volume `v` holds the words from its sector `sector` on, and else what it held. No other volume is
+-- changed.
+abbrev pub Written : Image → Image → ℕ → ℕ → List ℕ → Type 0
+Written m n v sector words = Others m n v
+  × (there n v ≡ there m v) × (size_of n v ≡ size_of m v)
+  × ((w : ℕ) → w < 2147483648 → content n v w ≡ put (content m v) sector words w)
+
+-- In `s`, which a crash left, each sector of volume `v` is what it was, up to what was not flushed; or it
+-- is one of those from `sector` on, and has what was to be written to it.
+abbrev pub PartWritten : Disk → Image → ℕ → ℕ → List ℕ → Type 0
+PartWritten d s v sector words = (there s v ≡ there d.now v) × (size_of s v ≡ size_of d.now v)
+  × ((x : ℕ) → x < 33554432 → Held d s v v x
+      ⊎ ((sector ≤ x) × (x < sector + length words / 64)
+          × ((i : ℕ) → i < 64 → content s v (x * 64 + i) ≡ get_or words ((x - sector) * 64 + i) 0)))
+
+-- A flush went well, and nothing was written since.
+abbrev pub Rested : Disk → Disk → Type 0
+Rested old new = (new.size ≡ old.size) × (new.now ≡ old.now) × (new.since ≡ (new.now ∷ []))
+  × ((s : Image) → Ever new s → Ever old s ⊎ ((w : ℕ) → s w ≡ old.now w))
+
+-- Of the first `n` volumes, the records and maps are as they should be, and `refs` has counted the maps.
+abbrev pub Checked : Image → List ℕ → ℕ → Type 0
+Checked m refs n = ((p : ℕ) → p < length refs → get_or refs p 0 ≡ total m p n)
+  × ((v : ℕ) → v < n → there m v ≡ true
+      → (size_of m v ≤ 33554432) × ((c : ℕ) → c < 65536 → raw m v c ≤ m 1))
+
+-- An area whose words are `words`. A crash leaves all of it.
+abbrev pub in_memory : List ℕ → Disk
+in_memory words = record { size = length words / 64; now = λ w. get_or words w 0; since = (λ w. get_or words w 0) ∷ []; past = [] }

@@ -1,0 +1,197 @@
+-- What an area says of its volumes, and what stays true of them where only some of its words change.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.proofs.Sums use sum_at, sum_change, sum_ext, sum_two
+from Rattle.rv_volumes.specs use
+    Among, Blend, Counted, Disk, Held, Image, Loaded, Off, Others, Same, Survives, WellFormed, content, hit,
+    raw, size_of, there
+from Rattle.rv_volumes.specs use entry, sum, through, total, uses
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub entry_there : (m : Image) (v c : ℕ) → there m v ≡ true → entry m v c ≡ raw m v c
+unfolding entry
+entry_there m v c is = ap (λ b. cond b (raw m v c) 0) is
+
+pub entry_gone : (m : Image) (v c : ℕ) → there m v ≡ false → entry m v c ≡ 0
+unfolding entry
+entry_gone m v c is = ap (λ b. cond b (raw m v c) 0) is
+
+pub through_none : (m held : Image) (v w : ℕ) → entry m v (w / 32768) ≡ 0 → through m held v w ≡ 0
+unfolding through
+through_none m held v w is =
+    ap (λ e. cond (eqb e 0) 0 (held (8454144 + (e - 1) * 32768 + w % 32768))) is
+
+pub through_some : (m held : Image) (v w p : ℕ) → entry m v (w / 32768) ≡ p + 1
+    → through m held v w ≡ held (8454144 + p * 32768 + w % 32768)
+unfolding through
+through_some m held v w p is =
+    let one : p + 1 - 1 ≡ p = omega in
+    let some : eqb (p + 1) 0 ≡ false = grind in
+    ap (λ e. cond (eqb e 0) 0 (held (8454144 + (e - 1) * 32768 + w % 32768))) is
+      ∙ ap (λ b. cond b 0 (held (8454144 + (p + 1 - 1) * 32768 + w % 32768))) some
+      ∙ ap (λ q. held (8454144 + q * 32768 + w % 32768)) one
+
+-- An entry is 0, or leads to a chunk.
+pub leads : (e : ℕ) → (e ≡ 0) ⊎ ((p : ℕ) × (e ≡ p + 1))
+leads zero = inl refl
+leads (suc p) = inr (p, omega)
+
+-- `s` has the records of `m`, and the maps of the volumes that are in it.
+abbrev pub Agree : Image → Image → Type 0
+Agree m s = ((w : ℕ) → w < 65536 → s w ≡ m w)
+  × ((v : ℕ) → v < 128 → there m v ≡ true → (c : ℕ) → c < 65536 → raw s v c ≡ raw m v c)
+
+pub agree_there : (m s : Image) (v : ℕ) → Agree m s → v < 128 → there s v ≡ there m v
+agree_there m s v a lt = ap (λ x. eqb x 7308626878879135346) (a.0 (4096 + v * 64) omega)
+
+pub agree_size : (m s : Image) (v : ℕ) → Agree m s → v < 128 → size_of s v ≡ size_of m v
+agree_size m s v a lt = a.0 (4096 + v * 64 + 1) omega
+
+pub agree_entry : (m s : Image) (v c : ℕ) → Agree m s → v < 128 → c < 65536 → entry s v c ≡ entry m v c
+agree_entry m s v c a lt lc = elim (bool_cases (there m v)) [
+  | inl is ↦ entry_there s v c (agree_there m s v a lt ∙ is) ∙ a.1 v lt is c lc ∙ sym (entry_there m v c is)
+  | inr is ↦ entry_gone s v c (agree_there m s v a lt ∙ is) ∙ sym (entry_gone m v c is) ]
+
+-- How many entries of a volume that is there lead to chunk `p`.
+abbrev pub part : Image → ℕ → ℕ → ℕ
+part m p v = cond (there m v) (uses m v p 65536) 0
+
+pub part_there : (m : Image) (p v : ℕ) → there m v ≡ true → part m p v ≡ uses m v p 65536
+part_there m p v is = ap (λ b. cond b (uses m v p 65536) 0) is
+
+pub part_gone : (m : Image) (p v : ℕ) → there m v ≡ false → part m p v ≡ 0
+part_gone m p v is = ap (λ b. cond b (uses m v p 65536) 0) is
+
+pub uses_same : (m s : Image) (u v p : ℕ) → ((c : ℕ) → c < 65536 → raw s v c ≡ raw m u c)
+    → uses s v p 65536 ≡ uses m u p 65536
+unfolding uses
+uses_same m s u v p same =
+    sum_ext (λ c. hit p (raw s v c)) (λ c. hit p (raw m u c)) 65536 (λ c lt. ap (hit p) (same c lt))
+
+pub part_same : (m s : Image) (u v p : ℕ) → there s v ≡ there m u
+    → (there m u ≡ true → (c : ℕ) → c < 65536 → raw s v c ≡ raw m u c) → part s p v ≡ part m p u
+part_same m s u v p is same = elim (bool_cases (there m u)) [
+  | inl yes_ ↦ part_there s p v (is ∙ yes_) ∙ uses_same m s u v p (same yes_) ∙ sym (part_there m p u yes_)
+  | inr no_ ↦ part_gone s p v (is ∙ no_) ∙ sym (part_gone m p u no_) ]
+
+pub agree_total : (m s : Image) (p : ℕ) → Agree m s → total s p 128 ≡ total m p 128
+unfolding total
+agree_total m s p a =
+    sum_ext (part s p) (part m p) 128 (λ v lt. part_same m s v v p (agree_there m s v a lt) (a.1 v lt))
+
+pub agree_well : (m s : Image) → Agree m s → WellFormed m → WellFormed s
+agree_well m s a well =
+    let zeroth : s 0 ≡ m 0 = a.0 0 omega in
+    let first : s 1 ≡ m 1 = a.0 1 omega in
+    ( zeroth ∙ well.0, subst (λ n. n ≤ 16777216) (sym first) well.1,
+      λ v lt is.
+        let was = sym (agree_there m s v a lt) ∙ is in
+        let had = well.2 v lt was in
+        ( subst (λ n. n ≤ 33554432) (sym (agree_size m s v a lt)) had.0,
+          λ c lc. grind only (a.1 v lt was c lc, had.1 c lc, first) ) )
+
+pub agree_counted : (m s : Image) (refs : List ℕ) → Agree m s → Counted m refs → Counted s refs
+agree_counted m s refs a counted =
+    (a.0 1 omega ∙ counted.0, λ p lt. counted.1 p lt ∙ sym (agree_total m s p a))
+
+-- Each chunk that is in use is as it was, too.
+abbrev pub Steady : Image → Image → Type 0
+Steady m s = (v c p : ℕ) → v < 128 → c < 65536 → entry m v c ≡ p + 1 → (o : ℕ) → o < 32768
+    → s (8454144 + p * 32768 + o) ≡ m (8454144 + p * 32768 + o)
+
+pub agree_same : (m s : Image) → Agree m s → Steady m s → (u : ℕ) → u < 128 → Same m s u u
+agree_same m s a steady u lt =
+    ( agree_there m s u a lt, agree_size m s u a lt,
+      λ w small.
+        let lc : w / 32768 < 65536 = omega in
+        let lo : w % 32768 < 32768 = omega in
+        let e = agree_entry m s u (w / 32768) a lt lc in
+        elim (leads (entry m u (w / 32768))) [
+          | inl z ↦ through_none s s u w (e ∙ z) ∙ sym (through_none m m u w z)
+          | inr to ↦ through_some s s u w to.0 (e ∙ to.1)
+              ∙ steady u (w / 32768) to.0 lt lc to.1 (w % 32768) lo
+              ∙ sym (through_some m m u w to.0 to.1) ] )
+
+-- A chunk that no place leads to, and one that only one place leads to.
+abbrev hits : Image → ℕ → ℕ → ℕ → ℕ
+hits m p v c = hit p (raw m v c)
+
+pub part_at : (m : Image) (p v c : ℕ) → c < 65536 → entry m v c ≡ p + 1 → 1 ≤ part m p v
+unfolding uses
+part_at m p v c lc is = elim (bool_cases (there m v)) [
+  | inl yes_ ↦
+      let r : raw m v c ≡ p + 1 = sym (entry_there m v c yes_) ∙ is in
+      let one : hit p (raw m v c) ≡ 1 = grind only (r) in
+      let at = sum_at (hits m p v) 65536 c lc in
+      let all = part_there m p v yes_ in
+      omega only (one, at, all)
+  | inr no_ ↦ absurd (grind only (entry_gone m v c no_, is)) ]
+
+pub free_none : (m : Image) (p v c : ℕ) → total m p 128 ≡ 0 → v < 128 → c < 65536 → entry m v c ≢ p + 1
+unfolding total
+free_none m p v c none lt lc is =
+    let at = part_at m p v c lc is in
+    let all = sum_at (part m p) 128 v lt in
+    omega only (none, at, all)
+
+pub one_volume : (m : Image) (p v c u k : ℕ) → total m p 128 ≡ 1 → v < 128 → c < 65536 → u < 128 → k < 65536
+    → entry m v c ≡ p + 1 → entry m u k ≡ p + 1 → v ≡ u
+unfolding total
+one_volume m p v c u k one lv lc lu lk is also = elim (ℕ_discrete v u) [
+  | yes e ↦ e
+  | no ne ↦
+      let a = part_at m p v c lc is in
+      let b = part_at m p u k lk also in
+      let all = sum_two (part m p) 128 v u lv lu ne in
+      absurd (omega only (one, a, b, all)) ]
+
+pub one_place : (m : Image) (p v c k : ℕ) → total m p 128 ≡ 1 → v < 128 → c < 65536 → k < 65536
+    → entry m v c ≡ p + 1 → entry m v k ≡ p + 1 → c ≡ k
+unfolding total uses
+one_place m p v c k one lv lc lk is also = elim (ℕ_discrete c k) [
+  | yes e ↦ e
+  | no ne ↦ elim (bool_cases (there m v)) [
+      | inl yes_ ↦
+          let r : raw m v c ≡ p + 1 = sym (entry_there m v c yes_) ∙ is in
+          let q : raw m v k ≡ p + 1 = sym (entry_there m v k yes_) ∙ also in
+          let a : hit p (raw m v c) ≡ 1 = grind only (r) in
+          let b : hit p (raw m v k) ≡ 1 = grind only (q) in
+          let both = sum_two (hits m p v) 65536 c k lc lk ne in
+          let t = part_there m p v yes_ in
+          let all = sum_at (part m p) 128 v lv in
+          absurd (omega only (one, a, b, both, t, all))
+      | inr no_ ↦ absurd (grind only (entry_gone m v c no_, is)) ] ]
+
+-- The chunks that a well-formed area leads to are among its chunks.
+pub entry_most : (m : Image) (v c p : ℕ) → WellFormed m → v < 128 → c < 65536 → entry m v c ≡ p + 1 → p < m 1
+entry_most m v c p well lt lc is = elim (bool_cases (there m v)) [
+  | inl yes_ ↦ let most = (well.2 v lt yes_).1 c lc in grind only (most, entry_there m v c yes_, is)
+  | inr no_ ↦ absurd (grind only (entry_gone m v c no_, is)) ]
+
+-- What a write to a chunk that is free, or to the map of a volume that is not there, leaves alone.
+pub off_chunk : (m s : Image) (p : ℕ) → total m p 128 ≡ 0 → Off m s (132096 + p * 512) 512 → Agree m s × Steady m s
+off_chunk m s p none off =
+    ( ( (λ w lt. off w (inl omega)), λ v lt _ c lc. off (65536 + v * 65536 + c) (inl omega) ),
+      λ v c q lt lc is o lo.
+        let ne : q ≢ p = λ e. free_none m p v c none lt lc (is ∙ ap (λ x. x + 1) e) in
+        off (8454144 + q * 32768 + o) (grind only (ne, lo)) )
+
+pub off_map : (m s : Image) (v : ℕ) → v < 128 → there m v ≡ false → Off m s (1024 + v * 1024) 1024
+    → Agree m s × Steady m s
+off_map m s v lv gone off =
+    ( ( (λ w lt. off w (inl omega)),
+        λ u lt is c lc.
+          let ne : u ≢ v = λ e. absurd (grind only (ap (there m) e, is, gone)) in
+          off (65536 + u * 65536 + c) (grind only (ne, lc)) ),
+      λ u c q lt lc is o lo. off (8454144 + q * 32768 + o) (inr omega) )

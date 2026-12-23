@@ -1,0 +1,208 @@
+-- `count_in` and `count_out`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Counting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌, Some
+from Rattle.rv_volumes.crate.needs use
+    count_in-loop-i-preserved-goal, count_in-loop-part-init-goal, count_in-overflow_add-refs-goal,
+    count_in-returns-then-to-len-clause-bad-goal,
+    count_out-in_bounds-refs-goal, count_out-loop-i-preserved-goal, count_out-loop-part-init-goal,
+    count_out-overflow_sub-refs-goal
+from Rattle.rv_volumes.crate.proofs.Sums use uses_grows, uses_most, uses_next, uses_zero
+from Rattle.rv_volumes.specs use Image, Reads, hit, raw
+from Rattle.rv_volumes.specs use uses
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, set
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The element that the code took is entry `part * 64 + i` of the map.
+pub taken : (m : Image) (v part i : ℕ) (words : List ℕ) (x : ℕ) → Reads m (1024 + v * 1024 + part) words
+    → i < length words → get_elem? words i ≡ Some x → x ≡ raw m v (part * 64 + i)
+taken m v part i words x reads lt is =
+    let e : (1024 + v * 1024 + part) * 64 + i ≡ 65536 + v * 65536 + (part * 64 + i) = omega in
+    let g : get_or words i 0 ≡ x = grind only (is, get_elem?-eq-get_or words 0 lt) in
+    sym g ∙ reads i lt ∙ ap m e
+
+pub added : (refs : List ℕ) (x y p : ℕ) → x ≢ 0 → x ≤ length refs → get_or refs (x - 1) 0 ≡ y → p < length refs
+    → get_or (set refs (x - 1) (y + 1)) p 0 ≡ get_or refs p 0 + hit p x
+added refs x y p ne le is lt = elim (ℕ_discrete p (x - 1)) [
+  | yes e ↦
+      let h : hit p x ≡ 1 = grind only (e, ne) in
+      let s : get_or (set refs (x - 1) (y + 1)) (x - 1) 0 ≡ y + 1 = get_or-set_same refs (x - 1) (y + 1) 0 omega in
+      let a : get_or (set refs (x - 1) (y + 1)) p 0 ≡ y + 1 = ap (λ q. get_or (set refs (x - 1) (y + 1)) q 0) e ∙ s in
+      let b : get_or refs p 0 ≡ y = ap (λ q. get_or refs q 0) e ∙ is in
+      omega only (h, a, b)
+  | no other ↦
+      let h : hit p x ≡ 0 = grind only (other, ne) in
+      let a : get_or (set refs (x - 1) (y + 1)) p 0 ≡ get_or refs p 0
+            = get_or-set-ne refs (x - 1) p (y + 1) 0 (λ z. other (sym z)) in
+      omega only (h, a) ]
+
+pub taken_out : (refs : List ℕ) (x y p : ℕ) → x ≢ 0 → x ≤ length refs → get_or refs (x - 1) 0 ≡ y → 1 ≤ y
+    → p < length refs → get_or (set refs (x - 1) (y - 1)) p 0 + hit p x ≡ get_or refs p 0
+taken_out refs x y p ne le is some lt = elim (ℕ_discrete p (x - 1)) [
+  | yes e ↦
+      let h : hit p x ≡ 1 = grind only (e, ne) in
+      let s : get_or (set refs (x - 1) (y - 1)) (x - 1) 0 ≡ y - 1 = get_or-set_same refs (x - 1) (y - 1) 0 omega in
+      let a : get_or (set refs (x - 1) (y - 1)) p 0 ≡ y - 1 = ap (λ q. get_or (set refs (x - 1) (y - 1)) q 0) e ∙ s in
+      let b : get_or refs p 0 ≡ y = ap (λ q. get_or refs q 0) e ∙ is in
+      omega only (h, a, b, some)
+  | no other ↦
+      let h : hit p x ≡ 0 = grind only (other, ne) in
+      let a : get_or (set refs (x - 1) (y - 1)) p 0 ≡ get_or refs p 0
+            = get_or-set-ne refs (x - 1) p (y - 1) 0 (λ z. other (sym z)) in
+      omega only (h, a) ]
+
+pub at_index : (l : List ℕ) (i : ℕ) (x : ℕ) → i < length l → get_elem? l i ≡ Some x → get_or l i 0 ≡ x
+at_index l i x lt is = grind only (is, get_elem?-eq-get_or l 0 lt)
+
+pub no_hit : (p x : ℕ) → x ≡ 0 → hit p x ≡ 0
+no_hit p x z = grind only (z)
+
+pub count_in-loop-part-init {𝓁} : count_in-loop-part-init-goal {𝓁}
+count_in-loop-part-init g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    ( refl, omega, refl, refl,
+      (λ p _. let z = uses_zero m known.args.vol p in omega (z)),
+      λ c lt. absurd omega )
+
+pub count_in-returns-then-to-len-clause-bad {𝓁} : count_in-returns-then-to-len-clause-bad-goal {𝓁}
+count_in-returns-then-to-len-clause-bad g known _ =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let words = known.borrow-read.new in
+    let is = taken m known.args.vol known.loop-part.part known.loop-i.i words known.element-buffer.value inv.4
+          (grind only (known.loop-i-test.is, known.ranges-returned-buffer.buffer-length)) known.element-buffer.is in
+    ( known.loop-part.part * 64 + known.loop-i.i,
+      grind only (inv.1, inv.2, known.loop-i-test.is),
+      grind only (is, known.if-to-len.is, known.len.ensures.value, inv.5) )
+
+pub count_in-overflow_add-refs {𝓁} : count_in-overflow_add-refs-goal {𝓁}
+count_in-overflow_add-refs g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let x = known.element-buffer.value in
+    let low : x - 1 < length known.loop-i.refs
+            = grind only (known.if-to-len.is, known.len.ensures.value, known.if-to-ne0.is) in
+    let v = at_index known.loop-i.refs (x - 1) known.element-refs.value low known.element-refs.is in
+    let most = uses_most m known.args.vol (x - 1) (known.loop-part.part * 64 + known.loop-i.i) in
+    let there : x - 1 < length known.args.refs.old = grind only (low, inv.5) in
+    let count = inv.6 (x - 1) there in
+    let first = known.requires.3 (x - 1) there in
+    omega only (v, most, count, first, inv.1, known.loop-i-test.is)
+
+pub count_in-loop-i-preserved {𝓁} : count_in-loop-i-preserved-goal {𝓁}
+count_in-loop-i-preserved g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let x = known.element-buffer.value in
+    let vol = known.args.vol in
+    let n : ℕ = known.loop-part.part * 64 + known.loop-i.i in
+    let words = known.borrow-read.new in
+    let is = taken m vol known.loop-part.part known.loop-i.i words x inv.4
+          (grind only (known.loop-i-test.is, known.ranges-returned-buffer.buffer-length)) known.element-buffer.is in
+    let next : known.loop-part.part * 64 + known.i.result ≡ n + 1 = omega (known.i.is) in
+    let fits : x ≤ length known.loop-i.refs = grind only (known.if-to-len.is, known.len.ensures.value) in
+    let long : length known.if-to-ne0.refs ≡ length known.args.refs.old = grind only (known.if-to-ne0.refs-keeps_length, inv.5) in
+    let one : (p : ℕ) → p < length known.loop-i.refs
+              → get_or known.if-to-ne0.refs p 0 ≡ get_or known.loop-i.refs p 0 + hit p x
+            = λ p lt. elim known.if-to-ne0.branch [
+                | inl way ↦ ap (λ l. get_or l p 0) way.refs-is
+                    ∙ added known.loop-i.refs x way.element-refs.value p way.if-to-ne0.is fits
+                        (at_index known.loop-i.refs (x - 1) way.element-refs.value (grind only (fits, way.if-to-ne0.is)) way.element-refs.is) lt
+                | inr way ↦ let z = no_hit p x way.if-to-ne0.is in
+                    let e = ap (λ l. get_or l p 0) way.refs-is in omega only (e, z) ] in
+    ( inv.0, inv.1, inv.2, grind only (known.loop-i-test.is, known.i.is), inv.4, long,
+      (λ p lt.
+        let a = one p (grind only (lt, inv.5)) in
+        let b = inv.6 p lt in
+        let c = uses_next m vol p n in
+        let d = ap (hit p) is in
+        let to = ap (uses m vol p) next in
+        omega only (a, b, c, d, to)),
+      λ c lt. elim (ℕ_discrete c n) [
+        | yes e ↦ subst (λ k. raw m vol k ≤ length known.args.refs.old) (sym e)
+                    (grind only (is, fits, inv.5))
+        | no ne ↦ inv.7 c (grind only (lt, next, ne)) ] )
+
+pub count_out-loop-part-init {𝓁} : count_out-loop-part-init-goal {𝓁}
+count_out-loop-part-init g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    ( refl, omega, refl, refl, λ p _. let z = uses_zero m known.args.vol p in omega (z) )
+
+pub count_out-in_bounds-refs {𝓁} : count_out-in_bounds-refs-goal {𝓁}
+count_out-in_bounds-refs g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let is = taken m known.args.vol known.loop-part.part known.loop-i.i known.borrow-read.new known.element-buffer.value inv.4
+          (grind only (known.loop-i-test.is, known.ranges-returned-buffer.buffer-length)) known.element-buffer.is in
+    let fits = known.requires.3 (known.loop-part.part * 64 + known.loop-i.i) (grind only (inv.1, inv.2, known.loop-i-test.is)) in
+    grind only (is, fits, inv.5, known.if-to-ne0.is)
+
+-- An entry not taken out yet is still counted.
+pub still : (m : Image) (v n x : ℕ) (refs old : List ℕ) → n < 65536 → x ≡ raw m v n → x ≢ 0
+    → x - 1 < length old
+    → ((p : ℕ) → p < length old → get_or refs p 0 + uses m v p n ≡ get_or old p 0)
+    → ((p : ℕ) → p < length old → uses m v p 65536 ≤ get_or old p 0) → 1 ≤ get_or refs (x - 1) 0
+still m v n x refs old room is ne lt left all =
+    let a = left (x - 1) lt in
+    let b = all (x - 1) lt in
+    let c = uses_grows m v (x - 1) (n + 1) 65536 omega in
+    let d = uses_next m v (x - 1) n in
+    let h : hit (x - 1) (raw m v n) ≡ 1 = grind only (is, ne) in
+    omega only (a, b, c, d, h)
+
+pub count_out-overflow_sub-refs {𝓁} : count_out-overflow_sub-refs-goal {𝓁}
+count_out-overflow_sub-refs g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let x = known.element-buffer.value in
+    let vol = known.args.vol in
+    let n : ℕ = known.loop-part.part * 64 + known.loop-i.i in
+    let is = taken m vol known.loop-part.part known.loop-i.i known.borrow-read.new x inv.4
+          (grind only (known.loop-i-test.is, known.ranges-returned-buffer.buffer-length)) known.element-buffer.is in
+    let room : n < 65536 = grind only (inv.1, inv.2, known.loop-i-test.is) in
+    let fits = known.requires.3 n room in
+    let low : x - 1 < length known.loop-i.refs = grind only (is, fits, inv.5, known.if-to-ne0.is) in
+    let v = at_index known.loop-i.refs (x - 1) known.element-refs.value low known.element-refs.is in
+    subst (λ y. 1 ≤ y) v (still m vol n x known.loop-i.refs known.args.refs.old room is known.if-to-ne0.is
+      (grind only (low, inv.5)) inv.6 known.requires.4)
+
+pub count_out-loop-i-preserved {𝓁} : count_out-loop-i-preserved-goal {𝓁}
+count_out-loop-i-preserved g known =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let inv = known.loop-i.invariant in
+    let x = known.element-buffer.value in
+    let vol = known.args.vol in
+    let n : ℕ = known.loop-part.part * 64 + known.loop-i.i in
+    let is = taken m vol known.loop-part.part known.loop-i.i known.borrow-read.new x inv.4
+          (grind only (known.loop-i-test.is, known.ranges-returned-buffer.buffer-length)) known.element-buffer.is in
+    let next : known.loop-part.part * 64 + known.i.result ≡ n + 1 = omega (known.i.is) in
+    let room : n < 65536 = grind only (inv.1, inv.2, known.loop-i-test.is) in
+    let fits : x ≤ length known.loop-i.refs = grind only (is, known.requires.3 n room, inv.5) in
+    let long : length known.if-to-ne0.refs ≡ length known.args.refs.old = grind only (known.if-to-ne0.refs-keeps_length, inv.5) in
+    let one : (p : ℕ) → p < length known.loop-i.refs
+              → get_or known.if-to-ne0.refs p 0 + hit p x ≡ get_or known.loop-i.refs p 0
+            = λ p lt. elim known.if-to-ne0.branch [
+                | inl way ↦
+                    let e = ap (λ l. get_or l p 0) way.refs-is in
+                    let y = at_index known.loop-i.refs (x - 1) way.element-refs.value
+                              (grind only (fits, way.if-to-ne0.is)) way.element-refs.is in
+                    let some = subst (λ z. 1 ≤ z) y (still m vol n x known.loop-i.refs known.args.refs.old room is
+                              way.if-to-ne0.is (grind only (fits, inv.5, way.if-to-ne0.is)) inv.6 known.requires.4) in
+                    let o = taken_out known.loop-i.refs x way.element-refs.value p way.if-to-ne0.is fits y some lt in
+                    omega only (e, o)
+                | inr way ↦ let z = no_hit p x way.if-to-ne0.is in
+                    let e = ap (λ l. get_or l p 0) way.refs-is in omega only (e, z) ] in
+    ( inv.0, inv.1, inv.2, grind only (known.loop-i-test.is, known.i.is), inv.4, long,
+      λ p lt.
+        let a = one p (grind only (lt, inv.5)) in
+        let b = inv.6 p lt in
+        let c = uses_next m vol p n in
+        let d = ap (hit p) is in
+        let to = ap (uses m vol p) next in
+        omega only (a, b, c, d, to) )

@@ -1,0 +1,131 @@
+-- Sums, and what they say of how many entries of the maps lead to a chunk.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.specs use Image, hit, raw, there
+from Rattle.rv_volumes.specs use sum, total, uses
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub sum_next : (f : ℕ → ℕ) (n : ℕ) → sum f (n + 1) ≡ sum f n + f n
+unfolding sum
+sum_next f n = let e : n + 1 ≡ suc n = omega in ap (sum f) e
+
+pub sum_ext : (f g : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → sum f n ≡ sum g n
+unfolding sum
+sum_ext f g zero same = refl
+sum_ext f g (suc n) same =
+    let before = sum_ext f g n (λ i lt. same i omega) in
+    let here = same n omega in
+    omega only (before, here)
+
+-- Of two that differ only at `k`.
+pub sum_change : (f g : ℕ → ℕ) (n k : ℕ) → k < n → ((i : ℕ) → i < n → i ≢ k → f i ≡ g i)
+    → sum f n + g k ≡ sum g n + f k
+unfolding sum
+sum_change f g zero k lt same = absurd omega
+sum_change f g (suc n) k lt same = elim (ℕ_discrete n k) [
+  | yes e ↦
+      let before = sum_ext f g n (λ i li. same i omega (λ z. absurd (omega (li, z, e)))) in
+      let ef = ap f e in
+      let eg = ap g e in
+      omega only (before, ef, eg)
+  | no ne ↦
+      let less : k < n = grind only (lt, ne) in
+      let before = sum_change f g n k less (λ i li. same i omega) in
+      let here = same n omega ne in
+      omega only (before, here) ]
+
+pub sum_at : (f : ℕ → ℕ) (n k : ℕ) → k < n → f k ≤ sum f n
+unfolding sum
+sum_at f zero k lt = absurd omega
+sum_at f (suc n) k lt = elim (ℕ_discrete n k) [
+  | yes e ↦ let ef = ap f e in omega only (ef)
+  | no ne ↦
+      let less : k < n = grind only (lt, ne) in
+      let before = sum_at f n k less in
+      omega only (before) ]
+
+pub sum_two : (f : ℕ → ℕ) (n k j : ℕ) → k < n → j < n → k ≢ j → f k + f j ≤ sum f n
+unfolding sum
+sum_two f zero k j lk lj ne = absurd omega
+sum_two f (suc n) k j lk lj ne = elim (ℕ_discrete n k) [
+  | yes e ↦
+      let less : j < n = grind only (lj, ne, e) in
+      let other = sum_at f n j less in
+      let ef = ap f e in
+      omega only (other, ef)
+  | no nk ↦ elim (ℕ_discrete n j) [
+      | yes e ↦
+          let less : k < n = grind only (lk, nk) in
+          let other = sum_at f n k less in
+          let ef = ap f e in
+          omega only (other, ef)
+      | no nj ↦
+          let a : k < n = grind only (lk, nk) in
+          let b : j < n = grind only (lj, nj) in
+          let before = sum_two f n k j a b ne in
+          omega only (before) ] ]
+
+pub sum_most : (f : ℕ → ℕ) (n b : ℕ) → ((i : ℕ) → i < n → f i ≤ b) → sum f n ≤ n * b
+unfolding sum
+sum_most f zero b most = omega
+sum_most f (suc n) b most =
+    let before = sum_most f n b (λ i lt. most i omega) in
+    let here = most n omega in
+    let e : suc n * b ≡ n * b + b = omega in
+    grind only (before, here, e)
+
+pub sum_grows : (f : ℕ → ℕ) (n k : ℕ) → sum f n ≤ sum f (n + k)
+unfolding sum
+sum_grows f n zero = let e : n + 0 ≡ n = omega in grind only (ap (sum f) e)
+sum_grows f n (suc k) =
+    let before = sum_grows f n k in
+    let e : n + suc k ≡ suc (n + k) = omega in
+    let s : sum f (n + suc k) ≡ sum f (n + k) + f (n + k) = ap (sum f) e in
+    omega only (before, s)
+
+pub sum_none : (f : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ 0) → sum f n ≡ 0
+sum_none f n none = let most = sum_most f n 0 (λ i lt. grind only (none i lt)) in omega (most)
+
+pub hit_most : (p e : ℕ) → hit p e ≤ 1
+hit_most p e = grind
+
+pub uses_zero : (m : Image) (v p : ℕ) → uses m v p 0 ≡ 0
+unfolding uses sum
+uses_zero m v p = refl
+
+pub uses_next : (m : Image) (v p n : ℕ) → uses m v p (n + 1) ≡ uses m v p n + hit p (raw m v n)
+unfolding uses
+uses_next m v p n = sum_next (λ c. hit p (raw m v c)) n
+
+pub uses_most : (m : Image) (v p n : ℕ) → uses m v p n ≤ n
+unfolding uses
+uses_most m v p n = let most = sum_most (λ c. hit p (raw m v c)) n 1 (λ i _. hit_most p (raw m v i)) in omega (most)
+
+pub uses_grows : (m : Image) (v p n k : ℕ) → n ≤ k → uses m v p n ≤ uses m v p k
+unfolding uses
+uses_grows m v p n k le =
+    let e : n + (k - n) ≡ k = omega in
+    subst (λ x. sum (λ c. hit p (raw m v c)) n ≤ sum (λ c. hit p (raw m v c)) x) e
+      (sum_grows (λ c. hit p (raw m v c)) n (k - n))
+
+pub total_zero : (m : Image) (p : ℕ) → total m p 0 ≡ 0
+unfolding total sum
+total_zero m p = refl
+
+pub total_next : (m : Image) (p n : ℕ)
+    → total m p (n + 1) ≡ total m p n + cond (there m n) (uses m n p 65536) 0
+unfolding total
+total_next m p n = sum_next (λ v. cond (there m v) (uses m v p 65536) 0) n
+
+part_most : (b : Bool) (n : ℕ) → n ≤ 65536 → cond b n 0 ≤ 65536
+part_most true n le = le
+part_most false n le = omega
+
+pub total_most : (m : Image) (p n : ℕ) → total m p n ≤ n * 65536
+unfolding total
+total_most m p n = sum_most (λ v. cond (there m v) (uses m v p 65536) 0) n 65536
+    (λ v _. part_most (there m v) (uses m v p 65536) (uses_most m v p 65536))

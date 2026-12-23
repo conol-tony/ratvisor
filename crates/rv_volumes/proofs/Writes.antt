@@ -1,0 +1,395 @@
+-- `overwrite` and `write`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Writes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.crate.needs use
+    overwrite-returns-clause-crash-goal, overwrite-returns-clause-done-goal, write-returns-clause-crash-goal,
+    write-returns-clause-done-goal
+from Rattle.rv_volumes.crate.proofs.Area use put_in, put_out
+from Rattle.rv_volumes.crate.proofs.Crashes use same_trans
+from Rattle.rv_volumes.crate.proofs.Images use
+    Agree, agree_counted, agree_entry, agree_size, agree_there, agree_well, entry_there, leads, one_place,
+    one_volume, through_none, through_some
+from Rattle.rv_volumes.crate.proofs.Owning use Kept
+from Rattle.rv_volumes.specs use
+    Among, Counted, Disk, Ever, Held, Image, Left, Loaded, Others, PartWritten, Recovers, Same, Survives,
+    Valid, WellFormed, Written, Wrote, content, raw, size_of, there
+from Rattle.rv_volumes.specs use entry, put, through, total
+from native.Decide use ℕ_discrete
+from native.List use get_or, length
+from native.Bool use leb, ltb
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The area after `words` are written to chunk `p`, where sector `sector` of a volume has its place.
+abbrev pub filled_in : Image → ℕ → ℕ → List ℕ → Image
+filled_in m p sector words = put m (132096 + p * 512 + sector % 512) words
+
+-- Only one place leads to chunk `p`: chunk `sector / 512` of volume `v`.
+abbrev pub Sole : Image → ℕ → ℕ → ℕ → Type 0
+Sole m v sector p = (total m p 128 ≡ 1) × (entry m v (sector / 512) ≡ p + 1)
+
+valid_chunk : (m : Image) (v sector words : ℕ) → WellFormed m → Valid m v sector words → sector / 512 < 65536
+valid_chunk m v sector words well valid =
+    let most = (well.2 v valid.0 valid.1).0 in
+    let some : 1 ≤ words / 64 = grind only (valid.2, valid.3) in
+    let small : sector < 33554432 = omega only (most, some, valid.4) in
+    omega (small)
+
+in_agree : (m : Image) (p sector : ℕ) (words : List ℕ) → Agree m (filled_in m p sector words)
+in_agree m p sector words =
+    ( (λ w lt. put_out m (132096 + p * 512 + sector % 512) words w (inl omega)),
+      λ v lv _ c lc. put_out m (132096 + p * 512 + sector % 512) words (65536 + v * 65536 + c) (inl omega) )
+
+-- A word of a volume whose place was not written.
+in_other : (m n : Image) (u w : ℕ) → Agree m n → u < 128 → w < 2147483648
+    → ((q : ℕ) → entry m u (w / 32768) ≡ q + 1
+        → n (8454144 + q * 32768 + w % 32768) ≡ m (8454144 + q * 32768 + w % 32768))
+    → content n u w ≡ content m u w
+in_other m n u w a lu small same =
+    let lc : w / 32768 < 65536 = omega in
+    let e = agree_entry m n u (w / 32768) a lu lc in
+    elim (leads (entry m u (w / 32768))) [
+      | inl z ↦ through_none n n u w (e ∙ z) ∙ sym (through_none m m u w z)
+      | inr to ↦ through_some n n u w to.0 (e ∙ to.1) ∙ same to.0 to.1 ∙ sym (through_some m m u w to.0 to.1) ]
+
+-- Where `q` is another chunk, its words are not among those written.
+in_apart : (m : Image) (p q sector o : ℕ) (words : List ℕ) → q ≢ p → o < 32768
+    → sector % 512 + length words / 64 ≤ 512 → length words % 64 ≡ 0
+    → filled_in m p sector words (8454144 + q * 32768 + o) ≡ m (8454144 + q * 32768 + o)
+in_apart m p q sector o words ne lo fits whole =
+    let long : length words ≤ (512 - sector % 512) * 64 = omega only (fits, whole) in
+    let small : sector % 512 < 512 = omega in
+    put_out m (132096 + p * 512 + sector % 512) words (8454144 + q * 32768 + o)
+      (grind only (ne, lo, long, small))
+
+pub in_written : (m : Image) (v sector p : ℕ) (words : List ℕ) → WellFormed m → Valid m v sector (length words)
+    → Sole m v sector p → Written m (filled_in m p sector words) v sector words
+in_written m v sector p words well valid sole =
+    let n = filled_in m p sector words in
+    let at : ℕ = 132096 + p * 512 + sector % 512 in
+    let a = in_agree m p sector words in
+    let lv = valid.0 in
+    let c : ℕ = sector / 512 in
+    let lc = valid_chunk m v sector (length words) well valid in
+    let whole = valid.2 in
+    let fits = valid.5 in
+    ( (λ u lu ne.
+        ( agree_there m n u a lu, agree_size m n u a lu,
+          λ w small. in_other m n u w a lu small (λ q is.
+            let lk : w / 32768 < 65536 = omega in
+            let lo : w % 32768 < 32768 = omega in
+            let other : q ≢ p = λ e. ne (one_volume m p u (w / 32768) v c sole.0 lu lk lv lc
+                                           (is ∙ ap (λ x. x + 1) e) sole.1) in
+            in_apart m p q sector (w % 32768) words other lo fits whole) )),
+      agree_there m n v a lv, agree_size m n v a lv,
+      λ w small.
+        let k : ℕ = w / 32768 in
+        let o : ℕ = w % 32768 in
+        let lk : k < 65536 = omega in
+        let lo : o < 32768 = omega in
+        elim (ℕ_discrete k c) [
+          | no ne ↦
+              let outside : (w < sector * 64) ⊎ (sector * 64 + length words ≤ w) = grind only (ne, fits, whole) in
+              in_other m n v w a lv small (λ q is.
+                let other : q ≢ p = λ e. ne (one_place m p v k c sole.0 lv lk lc (is ∙ ap (λ x. x + 1) e) sole.1) in
+                in_apart m p q sector o words other lo fits whole)
+              ∙ sym (put_out (content m v) sector words w outside)
+          | yes e ↦
+              let is : entry m v k ≡ p + 1 = ap (entry m v) e ∙ sole.1 in
+              let place : 8454144 + p * 32768 + o ≡ 8454144 + p * 32768 + (w - c * 32768) = omega (e) in
+              let there_ = through_some n n v w p (agree_entry m n v k a lv lk ∙ is) in
+              let cases : ((w < sector * 64) ⊎ (sector * 64 + length words ≤ w))
+                            ⊎ ((sector * 64 ≤ w) × (w < sector * 64 + length words)) = grind in
+              elim cases [
+                | inl outside ↦
+                    let far : (8454144 + p * 32768 + o < at * 64) ⊎ (at * 64 + length words ≤ 8454144 + p * 32768 + o)
+                            = grind only (outside, e) in
+                    there_ ∙ put_out m at words (8454144 + p * 32768 + o) far
+                      ∙ sym (through_some m m v w p is) ∙ sym (put_out (content m v) sector words w outside)
+                | inr inside ↦
+                    let low : at * 64 ≤ 8454144 + p * 32768 + o = grind only (inside, e) in
+                    let high : 8454144 + p * 32768 + o < at * 64 + length words = grind only (inside, e) in
+                    let j : 8454144 + p * 32768 + o - at * 64 ≡ w - sector * 64 = grind only (inside, e) in
+                    there_ ∙ put_in m at words (8454144 + p * 32768 + o) low high
+                      ∙ ap (λ i. get_or words i 0) j
+                      ∙ sym (put_in (content m v) sector words w inside.0 inside.1) ] ] )
+
+pub overwrite-returns-clause-done {𝓁} : overwrite-returns-clause-done-goal {𝓁}
+overwrite-returns-clause-done g known is =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let new = d known.args.disk.new in
+    let q = known.requires in
+    let v = known.args.vol in
+    let sector = known.args.sector in
+    let p = known.args.chunk in
+    let words = known.args.from.now in
+    let valid = q.2 in
+    let sole : Sole old.now v sector p
+             = (sym (q.1.1 p q.4) ∙ q.5, entry_there old.now v (sector / 512) valid.1 ∙ q.3) in
+    let n = filled_in old.now p sector words in
+    let a = in_agree old.now p sector words in
+    let done = known.write.ensures.there is in
+    let wrote = known.write.ensures.wrote in
+    let well = agree_well old.now n a q.0.0 in
+    let one = ap (λ J. J 1) done.0 ∙ a.0 1 omega in
+    let room = q.0.1 in
+    ( ( subst WellFormed (sym done.0) well, grind only (one, room, wrote.0), done.1,
+        λ I among w lw.
+          let kept : n w ≡ old.now w = put_out old.now (132096 + p * 512 + sector % 512) words w (inl omega) in
+          elim (wrote.1 I among) [
+            | inl e ↦ ap (λ J. J w) (e ∙ sym done.0)
+            | inr was ↦ q.0.3 I was w lw ∙ sym kept ∙ sym (ap (λ J. J w) done.0) ] ),
+      subst (λ J. Counted J known.args.refs.now) (sym done.0) (agree_counted old.now n known.args.refs.now a q.1),
+      subst (λ J. Written old.now J v sector words) (sym done.0) (in_written old.now v sector p words q.0.0 valid sole) )
+
+-- Sector `x` of a volume, after a crash that left the maps as they were: what it was, unless `R` holds.
+left_held : (d : Disk) (s : Image) (u x : ℕ) (R : Type 0) → Loaded d → Agree d.now s → u < 128 → x < 33554432
+    → ((q : ℕ) → entry d.now u (x / 512) ≡ q + 1
+        → ( (I : Image) × Among I d.since
+              × ((i : ℕ) → i < 64
+                  → s ((132096 + q * 512 + x % 512) * 64 + i) ≡ I ((132096 + q * 512 + x % 512) * 64 + i)) ) ⊎ R)
+    → Held d s u u x ⊎ R
+left_held d s u x R loaded a lu small has =
+    let c : ℕ = x / 512 in
+    let lc : c < 65536 = omega in
+    let e = agree_entry d.now s u c a lu lc in
+    let at : (i : ℕ) → i < 64 → (x * 64 + i) / 32768 ≡ c = λ i li. omega in
+    elim (leads (entry d.now u c)) [
+      | inl z ↦
+          inl ( d.now, loaded.2,
+                λ i li. through_none s s u (x * 64 + i) (ap (entry s u) (at i li) ∙ e ∙ z)
+                  ∙ sym (through_none d.now d.now u (x * 64 + i) (ap (entry d.now u) (at i li) ∙ z)) )
+      | inr to ↦
+          let q = to.0 in
+          elim (has q to.1) [
+            | inr r ↦ inr r
+            | inl was ↦
+                let I = was.0 in
+                let place : (i : ℕ) → i < 64
+                              → 8454144 + q * 32768 + (x * 64 + i) % 32768 ≡ (132096 + q * 512 + x % 512) * 64 + i
+                          = λ i li. omega in
+                inl ( I, was.1,
+                      λ i li. through_some s s u (x * 64 + i) q (ap (entry s u) (at i li) ∙ e ∙ to.1)
+                        ∙ ap s (place i li) ∙ was.2 i li ∙ sym (ap I (place i li))
+                        ∙ sym (through_some d.now I u (x * 64 + i) q (ap (entry d.now u) (at i li) ∙ to.1)) ) ] ]
+
+-- What a crash leaves of a write in place.
+in_crash : (old new : Disk) (s : Image) (v sector p : ℕ) (words : List ℕ) → Loaded old
+    → Valid old.now v sector (length words) → Sole old.now v sector p
+    → Wrote old new (filled_in old.now p sector words) → Ever new s
+    → Ever old s ⊎ (Recovers old s v × PartWritten old s v sector words)
+in_crash old new s v sector p words loaded valid sole wrote = elim [
+  | inr before ↦ inl (inr (before.0, wrote.2 before.0 before.1, before.2))
+  | inl left ↦
+      let m = old.now in
+      let n = filled_in m p sector words in
+      let at : ℕ = 132096 + p * 512 + sector % 512 in
+      let lv = valid.0 in
+      let c : ℕ = sector / 512 in
+      let lc = valid_chunk m v sector (length words) loaded.0 valid in
+      let whole = valid.2 in
+      let fits = valid.5 in
+      let low : (w : ℕ) → w < 8454144 → s w ≡ m w = λ w lw.
+            let e : w / 64 * 64 + w % 64 ≡ w = omega in
+            let lt : w % 64 < 64 = omega in
+            let I = left (w / 64) in
+            subst (λ x. s x ≡ I.0 x) e (I.2 (w % 64) lt)
+              ∙ elim (wrote.1 I.0 I.1) [
+                  | inl new_ ↦ ap (λ J. J w) new_ ∙ put_out m at words w (inl omega)
+                  | inr was ↦ loaded.3 I.0 was w lw ] in
+      let a : Agree m s = ((λ w lw. low w omega), λ u lu _ k lk. low (65536 + u * 65536 + k) omega) in
+      let sector_of : (q x : ℕ) → ((i : ℕ) → i < 64 → n ((132096 + q * 512 + x % 512) * 64 + i) ≡ m ((132096 + q * 512 + x % 512) * 64 + i))
+            → (I : Image) × Among I old.since
+                × ((i : ℕ) → i < 64
+                    → s ((132096 + q * 512 + x % 512) * 64 + i) ≡ I ((132096 + q * 512 + x % 512) * 64 + i))
+          = λ q x same.
+              let y : ℕ = 132096 + q * 512 + x % 512 in
+              let I = left y in
+              elim (wrote.1 I.0 I.1) [
+                | inr was ↦ (I.0, was, I.2)
+                | inl new_ ↦ (m, loaded.2, λ i li. I.2 i li ∙ ap (λ J. J (y * 64 + i)) new_ ∙ same i li) ] in
+      let apart : (q x : ℕ) → q ≢ p → (i : ℕ) → i < 64
+                    → n ((132096 + q * 512 + x % 512) * 64 + i) ≡ m ((132096 + q * 512 + x % 512) * 64 + i)
+                = λ q x ne i li.
+                    let lo : x % 512 * 64 + i < 32768 = omega in
+                    let e : 8454144 + q * 32768 + (x % 512 * 64 + i) ≡ (132096 + q * 512 + x % 512) * 64 + i = omega in
+                    subst (λ w. n w ≡ m w) e (in_apart m p q sector (x % 512 * 64 + i) words ne lo fits whole) in
+      inr
+        ( ( agree_well m s a loaded.0, a.0 1 omega,
+            λ u lu ne.
+              ( agree_there m s u a lu, agree_size m s u a lu,
+                λ x small.
+                  let lk : x / 512 < 65536 = omega in
+                  elim (left_held old s u x ⊥ loaded a lu small (λ q is.
+                      let other : q ≢ p = λ e. ne (one_volume m p u (x / 512) v c sole.0 lu lk lv lc
+                                                     (is ∙ ap (λ y. y + 1) e) sole.1) in
+                      inl (sector_of q x (apart q x other)))) [
+                    | inl held ↦ held
+                    | inr none ↦ absurd none ] ) ),
+          ( agree_there m s v a lv, agree_size m s v a lv,
+            λ x small.
+              let lk : x / 512 < 65536 = omega in
+              left_held old s v x
+                ((sector ≤ x) × (x < sector + length words / 64)
+                  × ((i : ℕ) → i < 64 → content s v (x * 64 + i) ≡ get_or words ((x - sector) * 64 + i) 0))
+                loaded a lv small (λ q is. elim (ℕ_discrete q p) [
+                  | no ne ↦ inl (sector_of q x (apart q x ne))
+                  | yes e ↦
+                      let same_chunk : x / 512 ≡ c
+                            = one_place m p v (x / 512) c sole.0 lv lk lc (is ∙ ap (λ y. y + 1) e) sole.1 in
+                      let y : ℕ = 132096 + q * 512 + x % 512 in
+                      let cases : ((x < sector) ⊎ (sector + length words / 64 ≤ x))
+                                    ⊎ ((sector ≤ x) × (x < sector + length words / 64)) = grind in
+                      elim cases [
+                        | inl outside ↦ inl (sector_of q x (λ i li.
+                            put_out m at words (y * 64 + i) (grind only (outside, same_chunk, e, whole, li))))
+                        | inr inside ↦
+                            let I = left y in
+                            elim (wrote.1 I.0 I.1) [
+                              | inr was ↦ inl (I.0, was, I.2)
+                              | inl new_ ↦ inr
+                                  ( inside.0, inside.1,
+                                    λ i li.
+                                      let f : (x * 64 + i) / 32768 ≡ x / 512 = omega in
+                                      let place : 8454144 + q * 32768 + (x * 64 + i) % 32768 ≡ y * 64 + i = omega in
+                                      let from_ : at * 64 ≤ y * 64 + i = grind only (inside, same_chunk, e) in
+                                      let till : y * 64 + i < at * 64 + length words
+                                               = grind only (inside, same_chunk, e, whole, li) in
+                                      let j : y * 64 + i - at * 64 ≡ (x - sector) * 64 + i
+                                            = grind only (inside, same_chunk, e) in
+                                      through_some s s v (x * 64 + i) q
+                                          (ap (entry s v) f ∙ agree_entry m s v (x / 512) a lv lk ∙ is)
+                                        ∙ ap s place ∙ I.2 i li ∙ ap (λ J. J (y * 64 + i)) new_
+                                        ∙ put_in m at words (y * 64 + i) from_ till
+                                        ∙ ap (λ k. get_or words k 0) j ) ] ] ]) ) ) ]
+
+pub overwrite-returns-clause-crash {𝓁} : overwrite-returns-clause-crash-goal {𝓁}
+overwrite-returns-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let q = known.requires in
+    let v = known.args.vol in
+    let sector = known.args.sector in
+    let p = known.args.chunk in
+    let sole : Sole old.now v sector p
+             = (sym (q.1.1 p q.4) ∙ q.5, entry_there old.now v (sector / 512) q.2.1 ∙ q.3) in
+    in_crash old (d known.args.disk.new) s v sector p known.args.from.now q.0 q.2 sole known.write.ensures.wrote ever
+
+-- A write to a volume that has the same content.
+put_same : (f h : ℕ → ℕ) (at : ℕ) (words : List ℕ) (w : ℕ) → f w ≡ h w → put f at words w ≡ put h at words w
+unfolding put
+put_same f h at words w same = ap (cond (leb (at * 64) w && ltb w (at * 64 + length words)) (get_or words (w - at * 64) 0)) same
+
+valid_same : (m n : Image) (v sector words : ℕ) → Same m n v v → Valid m v sector words → Valid n v sector words
+valid_same m n v sector words same valid =
+    ( valid.0, same.0 ∙ valid.1, valid.2, valid.3,
+      subst (λ x. sector + words / 64 ≤ x) (sym same.1) valid.4, valid.5 )
+
+written_same : (l m n : Image) (v sector : ℕ) (words : List ℕ) → ((u : ℕ) → u < 128 → Same l m u u) → v < 128
+    → Written m n v sector words → Written l n v sector words
+written_same l m n v sector words same lv written =
+    ( (λ u lu ne. same_trans l m n u u u (same u lu) (written.0 u lu ne)),
+      written.1 ∙ (same v lv).0, written.2 ∙ (same v lv).1,
+      λ w small. written.3 w small
+        ∙ put_same (content m v) (content l v) sector words w ((same v lv).2 w small) )
+
+-- What was held in an area that lost nothing, was held in the one before, if the volume is the same.
+held_through : (old mid : Disk) (s : Image) (u x : ℕ) → Among old.now old.since
+    → mid.since ≡ mid.now ∷ [] → Same old.now mid.now u u → x < 33554432
+    → Held mid s u u x → Held old s u u x
+held_through old mid s u x among since same small held =
+    let only : held.0 ≡ mid.now = elim (subst (λ l. Among held.0 l) since held.1) [
+          | inl e ↦ e
+          | inr none ↦ absurd none ] in
+    ( old.now, among,
+      λ i li. held.2 i li ∙ ap (λ J. through mid.now J u (x * 64 + i)) only ∙ same.2 (x * 64 + i) omega )
+
+through_own : (old mid : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → Loaded old
+    → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u) → v < 128
+    → Recovers mid s v × PartWritten mid s v sector words → Recovers old s v × PartWritten old s v sector words
+through_own old mid s v sector words loaded since one same lv both =
+    let part_ = both.1 in
+    ( ( both.0.0, both.0.1 ∙ one,
+        λ u lu ne.
+          let had = both.0.2 u lu ne in
+          ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1,
+            λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.2 x small) ) ),
+      ( part_.0 ∙ (same v lv).0, part_.1 ∙ (same v lv).1,
+        λ x small. elim (part_.2 x small) [
+          | inl held ↦ inl (held_through old mid s v x loaded.2 since (same v lv) small held)
+          | inr new_ ↦ inr new_ ] ) )
+
+-- Where every volume survives, the one that was to be written does.
+kept_part : (d : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → v < 128 → Kept d s
+    → Recovers d s v × PartWritten d s v sector words
+kept_part d s v sector words lv kept =
+    let mine = kept.2 v lv in
+    ( (kept.0, kept.1, λ u lu _. kept.2 u lu), (mine.0, mine.1, λ x small. inl (mine.2 x small)) )
+
+pub write-returns-clause-crash {𝓁} : write-returns-clause-crash-goal {𝓁}
+write-returns-clause-crash g known s ever =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let mid = d known.borrow-own-2.new in
+    let v = known.args.vol in
+    let sector = known.args.sector in
+    let words = known.args.from.now in
+    let place = known.place-at.ensures in
+    let count = known.len.ensures.value in
+    let at_place = place.same in
+    let q = known.requires in
+    let valid : Valid old.now v sector (length words)
+              = subst (Valid old.now v sector) count (elim known.match-at-2.branch [
+                  | inl way ↦ (place.nothing way.in-Nothing.is).0
+                  | inr way ↦ (place.chunk way.in-Chunk-at.field-0 way.in-Chunk-at.is).0 ]) in
+    let lv = valid.0 in
+    let owned : (r : Image) → Ever mid r → Ever old r ⊎ Kept old r
+              = subst (λ x. (r : Image) → Ever mid r → Ever x r ⊎ Kept x r) at_place known.own.ensures.crash in
+    let from_own : Ever mid s → Ever old s ⊎ (Recovers old s v × PartWritten old s v sector words)
+                 = λ e. elim (owned s e) [
+                     | inl was ↦ inl was
+                     | inr kept ↦ inr (kept_part old s v sector words lv kept) ] in
+    elim known.match-own.branch [
+      | inl way ↦ from_own (subst (λ x. Ever (d x) s) way.end-disk ever)
+      | inr (inl way) ↦ from_own (subst (λ x. Ever (d x) s) way.end-disk ever)
+      | inr (inr way) ↦
+          let got = known.own.ensures.at way.in-At.field-0 way.in-At.is in
+          let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
+                   = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
+          let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
+          elim (way.overwrite-in-At.ensures.crash s ever) [
+            | inl was ↦ from_own was
+            | inr part_ ↦ inr (through_own old mid s v sector words q.0 got.6 one same lv part_) ] ]
+
+pub write-returns-clause-done {𝓁} : write-returns-clause-done-goal {𝓁}
+write-returns-clause-done g known is = elim known.match-own.branch [
+  | inl way ↦ absurd (grind only (way.value-is, is))
+  | inr (inl way) ↦ absurd (grind only (way.value-is, is))
+  | inr (inr way) ↦ elim way.if-overwrite-in-At.branch [
+      | inr failed ↦ absurd (grind only (way.value-is, failed.value-is, is))
+      | inl went ↦
+          let d = g.S-Store.disk in
+          let old = d known.args.disk.old in
+          let mid = d known.borrow-own-2.new in
+          let v = known.args.vol in
+          let sector = known.args.sector in
+          let words = known.args.from.now in
+          let place = known.place-at.ensures in
+          let valid : Valid old.now v sector (length words)
+                    = subst (Valid old.now v sector) known.len.ensures.value (elim known.match-at-2.branch [
+                        | inl w ↦ (place.nothing w.in-Nothing.is).0
+                        | inr w ↦ (place.chunk w.in-Chunk-at.field-0 w.in-Chunk-at.is).0 ]) in
+          let got = known.own.ensures.at way.in-At.field-0 way.in-At.is in
+          let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
+                   = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) place.same got.5 in
+          let done = way.overwrite-in-At.ensures.done went.if-overwrite-in-At.is in
+          ( done.0,
+            subst (λ l. Counted (d known.args.disk.new).now l) (sym known.end-refs) done.1,
+            written_same old.now mid.now (d known.args.disk.new).now v sector words same valid.0 done.2 ) ]  ]

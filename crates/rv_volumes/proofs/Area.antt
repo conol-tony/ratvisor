@@ -1,0 +1,160 @@
+-- What writes and flushes do to an area, and what a crash can leave of it. Nothing here speaks of
+-- volumes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_volumes.specs use
+    Among, Blend, Blends, Commits, Disk, Ever, Flushed, Image, Left, Off, Writing, Wrote
+from Rattle.rv_volumes.specs use put
+from native.Decide use ℕ_discrete
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub put_in : (m : Image) (at : ℕ) (words : List ℕ) (w : ℕ) → at * 64 ≤ w → w < at * 64 + length words
+    → put m at words w ≡ get_or words (w - at * 64) 0
+unfolding put
+put_in m at words w low high = grind
+
+pub put_out : (m : Image) (at : ℕ) (words : List ℕ) (w : ℕ) → (w < at * 64) ⊎ (at * 64 + length words ≤ w)
+    → put m at words w ≡ m w
+unfolding put
+put_out m at words w out = grind
+
+-- A word is one of the 64 of its sector.
+pub by_sectors : (s m : Image) → ((a i : ℕ) → i < 64 → s (a * 64 + i) ≡ m (a * 64 + i)) → (w : ℕ) → s w ≡ m w
+by_sectors s m same w =
+    let e : w / 64 * 64 + w % 64 ≡ w = omega in
+    let small : w % 64 < 64 = omega in
+    subst (λ x. s x ≡ m x) e (same (w / 64) (w % 64) small)
+
+pub blends_writing : (old new : Disk) (to sectors : ℕ) → Writing old new to sectors → Blends old new to sectors
+blends_writing old new to sectors w =
+    (w.0, λ s. elim [
+      | inl left ↦ inr (λ a.
+          let I = left a in
+          (I.0, w.2 I.0 I.1, I.2))
+      | inr before ↦ inl (inr (before.0, w.3 before.0 before.1, before.2)) ])
+
+-- One more write to these sectors, after which it may still hold what it did.
+pub blends_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
+    → Wrote mid new m → Off old.now m to sectors → Blends old new to sectors
+blends_wrote old mid new m to sectors w wrote off =
+    (wrote.0 ∙ w.0, λ s. elim [
+      | inl left ↦ inr (λ a.
+          let I = left a in
+          (I.0, elim (wrote.1 I.0 I.1) [
+                | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
+                | inr was ↦ w.2 I.0 was ], I.2))
+      | inr before ↦ inl (inr (before.0, w.3 before.0 (wrote.2 before.0 before.1), before.2)) ])
+
+pub writing_wrote : (old mid new : Disk) (m : Image) (to sectors : ℕ) → Writing old mid to sectors
+    → Wrote mid new m → new.now ≡ m → Off old.now m to sectors → Writing old new to sectors
+writing_wrote old mid new m to sectors w wrote now off =
+    ( wrote.0 ∙ w.0,
+      subst (λ J. Off old.now J to sectors) (sym now) off,
+      (λ I among. elim (wrote.1 I among) [
+        | inl e ↦ inr (subst (λ J. Off old.now J to sectors) (sym e) off)
+        | inr was ↦ w.2 I was ]),
+      λ P among. w.3 P (wrote.2 P among) )
+
+-- A write within these sectors leaves the others.
+pub off_put : (old mid : Image) (to sectors at : ℕ) (words : List ℕ) → Off old mid to sectors
+    → to ≤ at → at * 64 + length words ≤ (to + sectors) * 64 → Off old (put mid at words) to sectors
+off_put old mid to sectors at words off low high w out =
+    let far : (w < at * 64) ⊎ (at * 64 + length words ≤ w) = grind only (out, low, high) in
+    put_out mid at words w far ∙ off w out
+
+-- What a crash can leave after a flush that went well, or did not.
+pub ever_flushed : (old new : Disk) → Flushed old new → new.now ≡ old.now → new.since ≡ new.now ∷ []
+    → (s : Image) → Ever new s → Ever old s ⊎ ((w : ℕ) → s w ≡ old.now w)
+ever_flushed old new flushed now since s = elim [
+  | inl left ↦
+      let only = subst (λ l. Left l s) (since ∙ ap (λ m. m ∷ []) now) left in
+      inr (by_sectors s old.now (λ a i lt.
+        let I = only a in
+        elim I.1 [ inl e ↦ I.2 i lt ∙ ap (λ m. m (a * 64 + i)) e | inr none ↦ absurd none ]))
+  | inr before ↦ inl (elim (flushed.1 before.0 before.1) [
+      | inl e ↦ inl (subst (λ l. Left l s) e before.2)
+      | inr was ↦ inr (before.0, was, before.2) ]) ]
+
+pub ever_failed : (old new : Disk) → Flushed old new → ((I : Image) → Among I new.since → Among I old.since)
+    → (s : Image) → Ever new s → Ever old s
+ever_failed old new flushed fewer s = elim [
+  | inl left ↦ inl (λ a. let I = left a in (I.0, fewer I.0 I.1, I.2))
+  | inr before ↦ elim (flushed.1 before.0 before.1) [
+      | inl e ↦ inl (subst (λ l. Left l s) e before.2)
+      | inr was ↦ inr (before.0, was, before.2) ] ]
+
+-- Where only `n` and `m` can be found, and they differ in one sector, it is all of one of them.
+pub one_of : (l : List Image) (n m : Image) (at : ℕ) → Off n m at 1
+    → ((I : Image) → Among I l → (I ≡ m) ⊎ (I ≡ n)) → (s : Image) → Left l s
+    → ((w : ℕ) → s w ≡ n w) ⊎ ((w : ℕ) → s w ≡ m w)
+one_of l n m at off two s left = elim (two (left at).0 (left at).1) [
+  | inl new ↦ inr (by_sectors s m (λ a i lt. elim (ℕ_discrete a at) [
+      | yes e ↦ subst (λ b. s (b * 64 + i) ≡ m (b * 64 + i)) (sym e)
+                  ((left at).2 i lt ∙ ap (λ J. J (at * 64 + i)) new)
+      | no e ↦ elim (two (left a).0 (left a).1) [
+          | inl is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is
+          | inr is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is
+                       ∙ sym (off (a * 64 + i) (grind only (e, lt))) ] ]))
+  | inr old ↦ inl (by_sectors s n (λ a i lt. elim (ℕ_discrete a at) [
+      | yes e ↦ subst (λ b. s (b * 64 + i) ≡ n (b * 64 + i)) (sym e)
+                  ((left at).2 i lt ∙ ap (λ J. J (at * 64 + i)) old)
+      | no e ↦ elim (two (left a).0 (left a).1) [
+          | inl is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is
+                       ∙ off (a * 64 + i) (grind only (e, lt))
+          | inr is ↦ (left a).2 i lt ∙ ap (λ J. J (a * 64 + i)) is ] ])) ]
+
+-- The three steps of `commit`, of which each may be the last.
+pub commits_flushed : (old one : Disk) (m : Image) → Flushed old one → one.now ≡ old.now
+    → one.since ≡ one.now ∷ [] → Commits old one m
+commits_flushed old one m flushed now since =
+    (flushed.0, λ s ever. elim (ever_flushed old one flushed now since s ever) [
+      | inl was ↦ inl was
+      | inr is ↦ inr (inl is) ])
+
+pub commits_wrote : (old one two : Disk) (m : Image) (at : ℕ) → Off old.now m at 1
+    → Flushed old one → one.now ≡ old.now → one.since ≡ one.now ∷ [] → Wrote one two m → Commits old two m
+commits_wrote old one two m at off flushed now since wrote =
+    ( wrote.0 ∙ flushed.0,
+      λ s. elim [
+        | inl left ↦ inr (one_of two.since old.now m at off (λ I among. elim (wrote.1 I among) [
+            | inl e ↦ inl e
+            | inr was ↦ elim (subst (λ l. Among I l) since was) [
+                | inl e ↦ inr (e ∙ now)
+                | inr none ↦ absurd none ] ]) s left)
+        | inr before ↦
+            (commits_flushed old one m flushed now since).1 s
+              (inr (before.0, wrote.2 before.0 before.1, before.2)) ] )
+
+pub commits_failed : (old two three : Disk) (m : Image) → Commits old two m → Flushed two three
+    → ((I : Image) → Among I three.since → Among I two.since) → Commits old three m
+commits_failed old two three m commits flushed fewer =
+    (flushed.0 ∙ commits.0, λ s ever. commits.1 s (ever_failed two three flushed fewer s ever))
+
+pub commits_done : (old two three : Disk) (m : Image) → Commits old two m → two.now ≡ m → Flushed two three
+    → three.now ≡ two.now → three.since ≡ three.now ∷ [] → Commits old three m
+commits_done old two three m commits is flushed now since =
+    ( flushed.0 ∙ commits.0,
+      λ s ever. elim (ever_flushed two three flushed now since s ever) [
+        | inl was ↦ commits.1 s was
+        | inr same ↦ inr (inr (λ w. same w ∙ ap (λ J. J w) is)) ] )
+
+-- One more write of 64 sectors carries on what was written so far: `f` says what word `i` should be.
+pub carried_on : (mid : Image) (to done : ℕ) (words : List ℕ) (f : ℕ → ℕ) → length words ≡ 4096
+    → ((i : ℕ) → i < done * 64 → mid (to * 64 + i) ≡ f i)
+    → ((j : ℕ) → j < 4096 → get_or words j 0 ≡ f (done * 64 + j))
+    → (i : ℕ) → i < (done + 64) * 64 → put mid (to + done) words (to * 64 + i) ≡ f i
+carried_on mid to done words f long before next i lt =
+    let cases : (i < done * 64) ⊎ (done * 64 ≤ i) = omega in
+    elim cases [
+      | inl low ↦ put_out mid (to + done) words (to * 64 + i) (inl omega) ∙ before i low
+      | inr high ↦
+          let j : ℕ = i - done * 64 in
+          let e : to * 64 + i - (to + done) * 64 ≡ j = omega in
+          let back : done * 64 + j ≡ i = omega in
+          put_in mid (to + done) words (to * 64 + i) omega omega
+            ∙ ap (λ x. get_or words x 0) e ∙ next j omega ∙ ap f back ]
