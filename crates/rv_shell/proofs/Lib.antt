@@ -1,17 +1,19 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
-from Rattle.rv_shell.crate.needs use add-returns-clause-made-goal, add-returns-goal
-from Rattle.rv_shell.specs use Linked, Made, Somewhere
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use add-returns-clause-made-goal, add-returns-goal, clone_vm-returns-clause-cloned-goal
+from Rattle.rv_shell.specs use Cloned, Linked, Made, Others, Same, Somewhere, disk_of
 from Rattle.rv_shell.types use Vms
+from Rattle.rv_volumes.specs use Image
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
+from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 -- A new machine is one that no processor was told of: it was not in the table, so it had no memory, and
 -- was quiet.
@@ -43,3 +45,49 @@ add-returns known =
 pub add-returns-clause-made {𝓁} : add-returns-clause-made-goal {𝓁}
 unfolding Somewhere
 add-returns-clause-made known lt = (known.create.result, lt, known.create.ensures.made lt)
+
+item : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
+item xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
+
+pub clone_vm-returns-clause-cloned {𝓁} : clone_vm-returns-clause-cloned-goal {𝓁}
+unfolding Cloned
+clone_vm-returns-clause-cloned known _ =
+    let n = known.args.number in
+    let k = known.add-new.result in
+    let v = known.unused-to.result in
+    let was = (disk_of known.args.disks.old.volumes).now in
+    let now = (disk_of known.args.disks.new.volumes).now in
+    let ready = known.volumes_ready.ensures in
+    let lt : n < 64 = known.if-number-ge64.is in
+    let copied = known.copy-outcome.ensures.done (known.tell_outcome-told.ensures.done known.if-told-ne0.is) in
+    let given = known.attach-outcome.ensures in
+    let gave = known.tell_outcome-told-2.ensures.done known.if-told-ne0-2.is in
+    let before : (disk_of known.borrow-unused.new).now ≡ was =
+        known.unused-to.ensures.same copied.4 ∙ ready.same known.if-not-volumes_ready.is in
+    let after : (disk_of known.borrow-copy.new).now ≡ now = sym (given.same gave) in
+    let size = item known.args.vms.old.size n known.element-vms-size.value
+        (grind only (lt, known.ranges)) known.element-vms-size.is in
+    let vcpus = item known.args.vms.old.vcpus n known.element-vms-vcpus.value
+        (grind only (lt, known.ranges)) known.element-vms-vcpus.is in
+    let made = known.add-new.ensures.its known.if-new-ge64.is in
+    let of_ : get_or known.args.disks.old.of n 0 ≡ known.element-disks-of-2.value =
+        subst (λ (xs : List ℕ). get_or xs n 0 ≡ known.element-disks-of-2.value) ready.value.2
+          (item known.borrow-volumes_ready.new.of n known.element-disks-of-2.value
+            (grind only (lt, ready.value.2, known.ranges)) known.element-disks-of-2.is) in
+    let same_n : n % 64 ≡ n = omega lt in
+    let some : get_or known.args.disks.old.of n 0 ≢ 0 = λ z. known.if-of-eq0.is
+        (sym (item known.args.disks.old.of (n % 64) known.element-disks-of.value
+          (grind only (lt, same_n, known.ranges)) known.element-disks-of.is) ∙ (ap (λ i. get_or known.args.disks.old.of i 0) same_n ∙ z)) in
+    let from_ : known.from.result ≡ get_or known.args.disks.old.of n 0 - 1 =
+        known.from.is ∙ ap (λ x. x - 1) (sym of_) in
+    let others : Others was now v =
+        subst (λ (m : Image). Others m now v) before
+          (subst (λ (m : Image). Others (disk_of known.borrow-unused.new).now m v) after copied.1) in
+    let same : Same was now (get_or known.args.disks.old.of n 0 - 1) v =
+        subst (λ u. Same was now u v) from_
+          (subst (λ (m : Image). Same m now known.from.result v) before
+            (subst (λ (m : Image). Same (disk_of known.borrow-unused.new).now m known.from.result v) after copied.2)) in
+    (k, v, known.if-new-ge64.is, copied.4,
+      subst (λ x. Made known.args.vms.old known.args.vms.new k x (get_or known.args.vms.old.vcpus n 0)) (sym size)
+        (subst (λ x. Made known.args.vms.old known.args.vms.new k known.element-vms-size.value x) (sym vcpus) made),
+      (given.done gave).1, some, same, others)

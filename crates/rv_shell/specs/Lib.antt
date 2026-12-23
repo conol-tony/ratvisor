@@ -9,6 +9,7 @@ from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use OnlyWay
 pub from Rattle.rv_area.specs use Orderly, Others, Same, disk_of, there
+from Rattle.rv_volumes.specs use Image
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from Rv.Share use Quiet
@@ -34,7 +35,7 @@ Free v base size = Inside v base size
   × ((i : ℕ) → i < 64 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
 
 -- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
--- its layout starts at 256 MiB and has at most 130 MiB (boot/layout.h).
+-- its layout starts at 256 MiB and has at most 148 MiB (boot/layout.h).
 abbrev pub PoolFits : ℕ → ℕ → Type 0
 PoolFits base size = (base ≤ 16777216) × (size ≤ 16777216) × ((size ≡ 0) ⊎ (4096 ≤ base))
 
@@ -223,3 +224,12 @@ abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
 Creates old new told size vcpus =
   ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
     ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ (told ≡ 2))
+
+-- There is a new machine, at a number that was free, as large as machine `n` and with as many processors.
+-- It has a volume of its own, which is the same as the one that machine `n` has, and no other volume is
+-- changed. `was` and `now` are what the area held before and after; `of` has each machine's volume plus 1.
+unfoldable pub Cloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Type 0
+Cloned old new of_old of_new was now n = (k v : ℕ) × (k < 64) × (v < 128)
+  × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0)
+  × (get_or of_new k 0 ≡ v + 1) × (get_or of_old n 0 ≢ 0)
+  × Same was now (get_or of_old n 0 - 1) v × Others was now v
