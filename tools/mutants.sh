@@ -65,7 +65,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, disks, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1189,7 +1189,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, key); ¦ let answer = take_key(hw, layout, shell, key);⏎        regs.xcr0 = answer;
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, key); ¦ let answer = take_key(hw, layout, shell, disks, key);⏎        regs.xcr0 = answer;
 # The shell still takes keys after `boot`, from the operating system.
 ratvisor ¦ main-shell-never-closed ¦ bsp && shell.open ¦ bsp
 
@@ -1323,7 +1323,7 @@ rv_volumes ¦ vol-counted-twice ¦                 refs[(to - 1) as usize] += 1;
 # A deleted volume's places at the first chunk still count.
 rv_volumes ¦ vol-first-chunk-kept ¦                 refs[(to - 1) as usize] -= 1; ¦                 refs[(to - 1) as usize] -= if to == 1 { 0 } else { 1 };
 # A chunk that one volume uses is taken for a free one.
-rv_volumes ¦ vol-used-is-free ¦         if refs[i as usize] == 0 { ¦         if refs[i as usize] == 1 {
+rv_volumes ¦ vol-used-is-free ¦         if refs[i as usize] == 0 {⏎            return i; ¦         if refs[i as usize] == 1 {⏎            return i;
 # A new area keeps the records of the volumes that were there.
 rv_volumes ¦ vol-format-old-records ¦ if !clear(disk, TABLE, VOLUMES, buffer) || ¦ if !clear(disk, TABLE, 0, buffer) ||
 # A new area says that it has more chunks than there is room for.
@@ -1613,7 +1613,7 @@ rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let
 # And one that a machine sends is read there.
 rv_vm ¦ share-frame-from-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if hw_net_mac(hw) == 0 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if hw_net_mac(hw) == 0
 # The disks' requests of every machine are served in the memory of machine 0.
-rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64);⏎            let size = hw_vm_long(hw, vm % 64);⏎            if placed( ¦             let base = hw_vm_at(hw, 0);⏎            let size = hw_vm_long(hw, 0);⏎            if placed(
+rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64);⏎            let size = hw_vm_long(hw, vm % 64);⏎            if disks.of[vm as usize] == 0 && placed( ¦             let base = hw_vm_at(hw, 0);⏎            let size = hw_vm_long(hw, 0);⏎            if disks.of[vm as usize] == 0 && placed(
 # The shell lists a machine as stopped that a processor did not let go of.
 rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦     } else if rv_vm::stop(hw, number) || true {
 # The same where a start failed.
@@ -1628,7 +1628,7 @@ ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.ope
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut shell, disks, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, disks, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -1876,14 +1876,163 @@ ratvisor ¦ main-back-not-ready ¦ if !become_firmware(hw, &mut config, &open, &
 # The bootstrap processor's guest goes on after `boot` though its VMCS was not made ready.
 ratvisor ¦ main-on-not-ready ¦ || !become_firmware(hw, &mut config, &open, &on) ¦ || (!become_firmware(hw, &mut config, &open, &on) && false)
 # It goes on with the EPT of before, but is entered as if with that which has the pool.
-ratvisor ¦ main-on-other-layout ¦ let stop = run(hw, regs, &config, &open, &on, bsp); ¦ let stop = run(hw, regs, &config, layout, &on, bsp);
+ratvisor ¦ main-on-other-layout ¦ let stop = run(hw, regs, &config, &open, &on, bsp, &mut None); ¦ let stop = run(hw, regs, &config, layout, &on, bsp, &mut None);
 # Or with an XCR0 that it may not take.
 ratvisor ¦ main-back-xcr0-unchecked ¦ &parked) || !xcr0_fits(xcr0, config.xcr0_may) { ¦ &parked) {
 # A processor that could not go back to the firmware's guest leaves by the way of those that never
 # ran one.
-ratvisor ¦ main-back-refusal-low ¦ &open, &parked, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &parked, bsp);⏎        return stop;
+ratvisor ¦ main-back-refusal-low ¦ &open, &parked, bsp, &mut None);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &parked, bsp, &mut None);⏎        return stop;
 # Nor does the bootstrap processor, when it could not go on after `boot`.
-ratvisor ¦ main-on-refusal-low ¦ &open, &on, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &on, bsp);⏎        return stop;
+ratvisor ¦ main-on-refusal-low ¦ &open, &on, bsp, &mut None);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &on, bsp, &mut None);⏎        return stop;
+
+# ---- The volumes' area on a drive (rv_area), and what gives it to the machines ----
+
+# A no-op control: a doc comment of rv_area.
+~rv_area ¦ area-control ¦ /// Reads sectors of the area. ¦ /// Reads sectors of that area.
+# What was read is taken from the buffer though the drive did not say that it is there.
+rv_area ¦ area-read-unasked ¦ if to.len() > MOST_WORDS || !ask(hw, slots, READ, at, to.len() as u64 * 8) { ¦ let _ = ask(hw, slots, READ, at, to.len() as u64 * 8);⏎    if to.len() > MOST_WORDS {
+# The sector after the one that was asked for is read.
+rv_area ¦ area-read-next ¦ !ask(hw, slots, READ, at, to.len() ¦ !ask(hw, slots, READ, at + 1, to.len()
+# The drive is asked to write where it is to read.
+rv_area ¦ area-read-writes ¦ !ask(hw, slots, READ, at, to.len() ¦ !ask(hw, slots, WRITE, at, to.len()
+# A sector less than is needed is read.
+rv_area ¦ area-read-short ¦ to.len() as u64 * 8) { ¦ to.len() as u64 * 8 - 512) {
+# A read of more than the slot's buffer holds.
+rv_area ¦ area-read-long ¦ if to.len() > MOST_WORDS || !ask ¦ if !ask
+# A read that failed counts as one that went well.
+rv_area ¦ area-read-failure-hidden ¦         area_lost(medium);⏎        return false;⏎    }⏎    area_got( ¦         area_lost(medium);⏎        return true;⏎    }⏎    area_got(
+# A drive's failure to read is not noted.
+rv_area ¦ area-read-failure-kept ¦         area_lost(medium);⏎        return false;⏎    }⏎    area_got( ¦         return false;⏎    }⏎    area_got(
+# A write that the drive refused counts as done.
+rv_area ¦ area-write-unanswered ¦     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, WRITE, at, from.len() as u64 * 8);
+# The words go to another sector than the one that was cleared for them.
+rv_area ¦ area-write-elsewhere ¦ if !ask(hw, slots, WRITE, at, from ¦ if !ask(hw, slots, WRITE, at / 2, from
+# Any write is let through as one to an area that is being made.
+rv_area ¦ area-write-as-blank ¦ set(self.hw, self.slots, &mut self.medium, false, at, from) ¦ set(self.hw, self.slots, &mut self.medium, true, at, from)
+# While the area is made, a write may go past what was looked at.
+rv_area ¦ area-blank-unbounded ¦ if at > HEAD || from.len() as u64 / 64 > HEAD - at { ¦ if at > HEAD {
+# A flush that the drive did not do counts as done.
+rv_area ¦ area-flush-unanswered ¦     if !ask(hw, slots, FLUSH, 0, 0) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, FLUSH, 0, 0);
+# The drive is asked for nothing.
+rv_area ¦ area-flush-skipped ¦     if !ask(hw, slots, FLUSH, 0, 0) { ¦     if false {
+# A command that failed counts as one that went well.
+rv_area ¦ area-wait-failure-hidden ¦             return done < DISK_SLOTS; ¦             return done < 64;
+# Another slot's command that is over is taken for the area's.
+rv_area ¦ area-wait-any-slot ¦         if done % DISK_SLOTS == AREA_SLOT { ¦         if done < 64 {
+# A drive that no longer works is taken for one that did the command.
+rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, drive) {⏎            return false; ¦         if !drive_works(hw, drive) {⏎            return true;
+# A command that took too long counts as done.
+rv_area ¦ area-wait-late-is-done ¦                 all_over(hw, slots, late);⏎                return false; ¦                 all_over(hw, slots, late);⏎                return true;
+# A request is over after its first part.
+rv_area ¦ area-ask-first-part ¦         if slots.done[slot] == bytes { ¦         if slots.done[slot] <= bytes {
+# The request is for machine 0's partition.
+rv_area ¦ area-ask-other-disk ¦     slots.vm[slot] = AREA_DISK; ¦     slots.vm[slot] = 0;
+# The parts of a request before this one count as done.
+rv_area ¦ area-ask-done-before ¦     slots.done[slot] = 0;⏎    loop { ¦     loop {
+# The part that failed is not asked about.
+rv_area ¦ area-ask-ignores-wait ¦         if !wait(hw, slots) { ¦         if !wait(hw, slots) && part == 0 {
+# Outside the proofs: a machine's request that ended while the area waited stays as it is (what the drives
+# answer the machines is not part of a contract).
+~rv_area ¦ area-wait-forgets-others ¦             slots.busy[(done % DISK_SLOTS) as usize] = OVER; ¦             slots.busy[(done % DISK_SLOTS) as usize] = 0;
+# Volumes that `load` refused can be used.
+rv_area ¦ area-open-refused-usable ¦     volumes.usable = matches!(outcome, Outcome::Done);⏎    outcome⏎}⏎⏎/// Whether the drive ¦     volumes.usable = !matches!(outcome, Outcome::Failed);⏎    outcome⏎}⏎⏎/// Whether the drive
+# The counts are for one chunk fewer than there are.
+rv_area ¦ area-open-count-short ¦     let outcome = load(&mut area, &mut volumes.work.refs[..chunks as usize], &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.chunks = chunks; ¦     let outcome = load(&mut area, &mut volumes.work.refs[..chunks as usize], &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.chunks = chunks - 1;
+# More chunks are taken than there is memory for their counts.
+rv_area ¦ area-open-too-many ¦     if chunks == 0 || chunks > COUNTS { ¦     if chunks == 0 {
+# The token is not put back: the volumes are left with an area without sectors.
+rv_area ¦ area-open-token-lost ¦     if chunks == 0 || chunks > COUNTS {⏎        volumes.medium = area.medium; ¦     if chunks == 0 || chunks > COUNTS {
+# The volumes are made anew without a look at what is there.
+rv_area ¦ area-format-unasked ¦     if !anyway && !is_blank( ¦     if false && !is_blank(
+# The look is taken only when it was not asked for.
+rv_area ¦ area-format-asked-wrong ¦     if !anyway && !is_blank( ¦     if anyway && !is_blank(
+# Only the first 64 sectors are looked at.
+rv_area ¦ area-blank-first-only ¦     while at < HEAD {⏎        if ¦     while at < 64 {⏎        if
+# The last word of 64 sectors is not looked at.
+rv_area ¦ area-blank-last-word ¦         while i < 4096 {⏎            if buffer[i] != 0 { ¦         while i < 4095 {⏎            if buffer[i] != 0 {
+# Volumes that a request left half done can still be used.
+rv_area ¦ area-create-failed-usable ¦     let outcome = create_volume(&mut area, vol, sectors, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = !matches!(outcome, Outcome::Failed); ¦     let outcome = create_volume(&mut area, vol, sectors, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = true;
+# A clone is made the other way round.
+rv_area ¦ area-clone-reversed ¦ [..chunks], from, to, &mut volumes.work.buffer); ¦ [..chunks], to, from, &mut volumes.work.buffer);
+# The next sector of the volume is read.
+rv_area ¦ area-fetch-next-sector ¦ read_volume(&mut area, vol, sector, ¦ read_volume(&mut area, vol, sector + 1,
+# The next volume is written.
+rv_area ¦ area-store-next-volume ¦ [..chunks], vol, sector, &volumes.work.words ¦ [..chunks], vol + 1, sector, &volumes.work.words
+# A volume that is not there has 0 sectors, as if it were one.
+rv_area ¦ area-size-refused-zero ¦         Outcome::Done => sectors,⏎        Outcome::Refused => NO_VOLUME, ¦         Outcome::Done => sectors,⏎        Outcome::Refused => 0,
+# Two machines can have one volume.
+rv_area ¦ area-attach-twice ¦     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {⏎        return Outcome::Refused;⏎    }⏎    let sectors ¦     if vol >= VOLUMES {⏎        return Outcome::Refused;⏎    }⏎    let sectors
+# A machine gets the volume after the one that was named.
+rv_area ¦ area-attach-next ¦     disks.of[vm as usize] = vol + 1; ¦     disks.of[vm as usize] = vol + 2;
+# A volume that is not there is attached.
+rv_area ¦ area-attach-absent ¦     if sectors == NO_VOLUME {⏎        return if disks ¦     if sectors == 0 {⏎        return if disks
+# Outside the proofs: the other processors are told of no volume (the words that they share are not part of
+# the machine's state).
+~rv_area ¦ area-attach-untold ¦     hw_word_put(hw, SIZES + vm, sectors); ¦     hw_word_put(hw, SIZES + vm, 0);
+# A machine keeps the volume that was taken from it.
+rv_area ¦ area-detach-nothing ¦     disks.of[vm as usize] = 0; ¦     disks.of[vm as usize] = disks.of[vm as usize];
+# The last machine is not looked at.
+rv_area ¦ area-whose-last ¦     let mut vm: u64 = 0;⏎    while vm < 64 {⏎        if of[vm as usize] == vol + 1 { ¦     let mut vm: u64 = 0;⏎    while vm < 63 {⏎        if of[vm as usize] == vol + 1 {
+# A volume that is a machine's disk is deleted.
+rv_area ¦ area-erase-in-use ¦     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {⏎        return Outcome::Refused;⏎    }⏎    remove( ¦     if vol >= VOLUMES {⏎        return Outcome::Refused;⏎    }⏎    remove(
+# The area is made anew while a machine has a volume.
+rv_area ¦ area-renew-in-use ¦         if disks.of[vm] != 0 { ¦         if disks.of[vm] == 129 {
+# A machine's request goes to the next machine's volume.
+rv_area ¦ area-serve-next-volume ¦     let vol = mark - 1; ¦     let vol = mark % 128;
+# A machine without a volume is told that its request went well.
+rv_area ¦ area-serve-none ¦     if mark == 0 || bytes > 131072 || sector > 0x200_0000 {⏎        return false; ¦     if mark == 0 || bytes > 131072 || sector > 0x200_0000 {⏎        return true;
+# A read writes.
+rv_area ¦ area-serve-read-writes ¦         let outcome = if kind == WRITE { ¦         let outcome = if kind == READ {
+# A request that the drive failed counts as done.
+rv_area ¦ area-serve-failure-hidden ¦         if !matches!(outcome, Outcome::Done) {⏎            return false;⏎        }⏎        done += piece; ¦         if !matches!(outcome, Outcome::Done) {⏎            return true;⏎        }⏎        done += piece;
+# After a failure the volumes are used without a new look.
+rv_area ¦ area-serve-not-reopened ¦     if !disks.volumes.usable && !matches!( ¦     if false && !matches!(
+# Outside the proofs: a request across two chunks is given to the store in one piece, which refuses it (that a
+# machine's request is done is not part of a contract).
+~rv_area ¦ area-serve-one-piece ¦         let piece = if count - done > room { room } else { count - done }; ¦         let piece = count - done;
+# Outside the proofs: the second part of a write comes from where the first did (what the shared buffer
+# holds is not part of the machine's state).
+~rv_area ¦ area-serve-first-words ¦             store(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at + done * 512) ¦             store(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at)
+# Outside the proofs: a number that a volume has is given for a new one (the store refuses it then).
+~rv_area ¦ area-unused-first ¦         if sectors == NO_VOLUME {⏎            return vol; ¦         if sectors != NO_VOLUME {⏎            return vol;
+# An answer that names another slot counts as this one's.
+rv_nvme ¦ nvme-answer-other-slot ¦     let slot = (done >> 32) % 0x1_0000; ¦     let slot = (done >> 33) % 0x1_0000;
+# What the drive said is not kept.
+rv_nvme ¦ nvme-answer-lost ¦     slots.said[slot as usize] = done; ¦     slots.said[slot as usize] = 0;
+# Only one bit of the drive's error is looked at.
+rv_nvme ¦ nvme-error-one-bit ¦     slot + if done >> 49 == 0 { ¦     slot + if done >> 63 == 0 {
+# What the drive said of the slot's last command stands for the next.
+rv_nvme ¦ nvme-old-answer ¦     slots.said[slot as usize] = SILENT;⏎ ¦
+# The count of free chunks takes those in use.
+rv_volumes ¦ vol-free-counts-used ¦         if refs[i as usize] == 0 {⏎            free += 1; ¦         if refs[i as usize] == 1 {⏎            free += 1;
+# Or leaves out the first.
+rv_volumes ¦ vol-free-from-one ¦     let mut free: u64 = 0;⏎    let mut i: u64 = 0; ¦     let mut free: u64 = 0;⏎    let mut i: u64 = 1;
+# A machine's request is served from another machine's memory.
+rv_vm ¦ vm-volume-other-memory ¦         let base = hw_vm_at(hw, vm % 64);⏎        let size = hw_vm_long(hw, vm % 64);⏎        if disks.of[vm as usize] != 0 ¦         let base = hw_vm_at(hw, 0);⏎        let size = hw_vm_long(hw, 0);⏎        if disks.of[vm as usize] != 0
+# A machine that does not fit its place has its rings read all the same.
+rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS && vm_fits(layout, base, size) { ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS {
+# Outside the proofs: a machine is told that a request went well that did not (what the machines' memory
+# holds is not part of the model).
+~rv_vm ¦ vm-volume-failure-hidden ¦ request.head, if good { 0 } else { 1 }, kind == READ, at); ¦ request.head, 0, kind == READ, at);
+# A machine's request gets a slot of the volumes' area.
+rv_vm ¦ vm-slot-of-area ¦     while slot < MACHINE_SLOTS {⏎        if slots.busy[slot as usize] == 0 { ¦     while slot < DISK_SLOTS {⏎        if slots.busy[slot as usize] == 0 {
+# Outside the proofs: a drive's request that ended while the volumes waited is never looked at (that a
+# machine gets its answer is not part of a contract).
+~rv_vm ¦ vm-over-forgotten ¦         if slots.busy[slot as usize] == OVER { ¦         if slots.busy[slot as usize] == OVER && false {
+# The volumes are said to be ready when they are not.
+rv_shell ¦ shell-volumes-unready ¦     if disks.volumes.usable {⏎        return true;⏎    } ¦     if !disks.volumes.usable {⏎        return true;⏎    }
+# A failure is told as success.
+rv_shell ¦ shell-outcome-hidden ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            NOT_SO ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            DONE
+# A text is written to the next volume.
+rv_shell ¦ shell-write-next-volume ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at); ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol + 1, sector, 1, at);
+# `clone` copies the volume after the one that the machine has.
+rv_shell ¦ shell-clone-next-volume ¦     let from = disks.of[number as usize] - 1; ¦     let from = disks.of[number as usize] - 0;
+# `clone` gives the new machine as many MiB as the other has processors, and the other way round.
+rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]); ¦     let new = add(hw, vms, vms.vcpus[number as usize], vms.size[number as usize]);
+# `clone` gives the clone to the machine that it copies, not to the new one.
+rv_shell ¦ shell-clone-to-source ¦     let outcome = give_volume(disks, hw, new as u64, to); ¦     let outcome = give_volume(disks, hw, number as u64, to);
+# `clone` takes the memory of the machine that it copies.
+rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    let outcome = give_volume( ¦     vms.state[number as usize] = ABSENT;⏎    let outcome = give_volume(
 MUTANTS
 }
 
