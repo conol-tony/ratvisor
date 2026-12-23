@@ -43,6 +43,9 @@ volumes' content.
 moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.
 The two machines also have the same host name, machine ID and SSH keys.
 
+If `clone` is not done, there is no new machine. If the drive failed just then, a new volume may be there all the same:
+`clone` says so, `volume list` shows it, and `volume delete` removes it.
+
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
@@ -78,21 +81,23 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Part | State |
 |---|---|
 | The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
-| A `Store` over a real drive | done for NVMe (`rv_area`): proved, but for what the drive holds, which ten small foreign functions state on trust |
+| A `Store` over a real drive | done for NVMe (`rv_area`): proved, but for what the drive holds, which small foreign functions state on trust |
 | The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
 | Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
 | Not destroying other data | done: only a partition made for this; `format` looks first; `delete` and `format` spare machines' disks |
 | Memory for the counts | done: 18 MiB more of ratvisor's own memory with the shell, for up to 1 TiB of chunks |
-| Shell commands, and a machine's disk on a volume | done |
-| The clone of a machine | done: `clone NUMBER` |
+| Shell commands, and a machine's disk on a volume | done, proved from the typed line to what is told |
+| The clone of a machine | done: `clone NUMBER`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has |
+| A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing |
 | Flushes: the machines' own, and before `boot` and `reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
+| A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
 | Reading and writing the format from outside | done (`tools/volumes.py`), and three scripted runs in QEMU |
 | USB disks | not done: `rv_usb` works in steps that wait for a disk to come back, up to 60 s; a store that waits for each request would stop every machine's disk and the shell for that long |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
-| Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits |
+| Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits; and where the drive does not state its power-fail unit each write is one command per 512 bytes, which gave 4.7 MB/s for one `dd` in QEMU |
 | Giving room back (TRIM), growing a volume, areas over 1 TiB, more than one area | not done |
 | Another host name for a clone | not done: that is the guest's own data |
 | A run on a real drive | **not done: QEMU only** |

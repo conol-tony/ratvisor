@@ -565,10 +565,15 @@ commands, the format, and what is done and not. **It has run in QEMU only, on fi
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
 cloned; a write to the clone was not seen in the source; and after a reset both were as they had been, for
 ratvisor and for `tools/volumes.py`, which reads the format by itself. With
-[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `clone 0` was answered within 25 ms while the machine
+[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `clone 0` was answered after 104 ms while the machine
 ran; the clone booted from its own disk beside the first, each kept what it wrote to itself, and `e2fsck` found
-both file systems in order at the end. In several runs a machine read 400 to 600 MB/s from its volume, in requests
-of 1 MiB. And with [a machine on a partition of the same drive](tools/observed/volumes-beside.txt)
+both file systems in order at the end. In that run, one `dd` in the clone read 1000 MiB of its volume at 435 MB/s
+(`bs=1M iflag=direct`), and one wrote 100 MiB at 4.7 MB/s (`bs=1M conv=fsync`). The 1 MiB is `dd`'s block: ratvisor
+takes at most 128 KiB in one request of a machine's disk, and it tells the machine of 30 parts of 4 KiB, so 120 KiB. Before
+ratvisor kept writes to the area within what the drive states that it writes whole when its power goes, the same `dd`
+wrote 98.7 MB/s. The likely reason, not measured apart, is that it now writes one sector of 512 bytes with
+each command, and waits for it, where the drive states nothing ([the assumption](#what-is-trusted)). These are single
+runs on one computer, on a file, and say nothing of a real drive. And with [a machine on a partition of the same drive](tools/observed/volumes-beside.txt)
 (`tools/volumes-beside.py`), 12 copies of 200 MB that it made read back the same while the shell wrote, read and cloned
 volumes.
 
@@ -585,8 +590,9 @@ where a volume's data is has nothing to do with where it is in the volume. In se
 | 132096 + 512 *p* | chunk *p* of the area |
 
 - **Clone.** `clone` copies the map and no data, and the two volumes then share their chunks. It writes
-  about half a MiB and reads about one, however large or full the volume is. In QEMU that took 10 to 25 ms; it has
-  not been timed on a real drive.
+  about half a MiB and reads about one, however large or full the volume is. In QEMU it was answered after 104 ms with
+  Ubuntu running, and `volume clone` after 175 ms while the computer was also busy with proofs; before
+  that change these took 10 to 25 ms. It has not been timed on a real drive.
 - **Copy on write.** `refs`, in memory, says how many places in the maps lead to each chunk. A write goes
   straight to a chunk that only one place leads to. For any other, `own` first takes a free chunk,
   copies the shared one or clears it, and changes the one word of the map; the shared chunk is not touched.
@@ -656,27 +662,48 @@ Proved, for every drive that keeps that contract:
 area that `load` accepts (`WellFormed`), and `Blank` for `format`, which refuses any write past the first 192 sectors. The
 history is a ghost: `Medium`, a token of which there is one. Proved of it, besides `Store`'s contract:
 - the area's commands are for its own partition and use the buffer of a slot that no machine's request gets. What was
-  read is handed over only if the table says that all of that request is done and the last word of the drive's
-  queue names the slot and no error (`Answered`);
+  read is handed over only if commands that were given since that very request began, and that the drive said went well,
+  are for each of its sectors, with that sector's place in the buffer (`Moved`, `Only`). A write and a flush are over by the same rule
+  (`Did`, `Settled`). What the drive said of an earlier command is no evidence for a later one: each command has a number, and
+  an answer counts for the one that the drive has in that slot (`Traffic` in `rv_nvme`);
+- no command writes more sectors of the area than the drive says it writes whole or not at all when its power
+  goes (`Unit`), or one if it does not say; and a flush has zeros in all fields that it does not use (`Proper`);
 - the volumes stay `Sound` through every request: while they can be used, the area is one that the store
   accepts, and the counts in memory are right. After `Failed` they cannot be used until `open` has loaded them again;
 - `volume format` without `anyway` is `Done` only if all of the sectors that it writes held zeros;
-- no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted;
-- if a machine's request is said to have gone well (`serve`), every volume but its own is what it was, and a
-  read or a flush left all of them so. If it failed, only the store's own theorems speak: what a crash could leave.
+- no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted. It is there, and
+  is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used;
+- if a machine's request is said to have gone well (`serve`), it was within the machine's volume, and: after a write
+  the volume holds the words in ratvisor's own memory (`work.words`) from that sector on, all else is what it was, and so is
+  every other volume; a read got the words that the volume holds; and after a flush a crash finds only what the area
+  holds now;
+- whether it went well or not, a crash or a failure at any point of it leaves every other volume, and of this one all but the
+  sectors that were to be written: each of them is what it was, up to what was not flushed, or what it was to be (`Serving`). This
+  is for a request that finds the volumes usable; if they have to be loaded again first, only the other theorems speak.
 
-Not proved of it: that the words of a write are those of the machine's request, and that the machine is told of
-its result. The buffers that are shared with the drives and the machines' memory are not part of the machine's state in
-the proofs.
+Not proved of it: that the words in ratvisor's memory are those of the machine's request (`from_buffer` and
+`to_buffer` copy them from and to the buffer that is shared with the drives), and that the machine is told of
+its result. The shared buffers and the machines' memory are not part of the machine's state in the proofs.
 
-`clone NUMBER` is told as done only if there is a new machine with as much memory and as many processors, whose
-volume has the same content as the one that machine `NUMBER` has, and every other volume is what it was
-(`Cloned` in `rv_shell`). The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
+Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` for those that start with `volume`):
+- `clone NUMBER` is told as done only if machine `NUMBER` was there with a volume that was there, and there is a new machine
+  with as much memory and as many processors, which has a volume that is new, that no machine had, and that has the same
+  content. Machine `NUMBER` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
+- if it is not told as done, the machines and their volumes are what they were (`Undone`). A new volume can be left over
+  if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `clone` says that it may
+  be there, and `volume list` and `volume delete` show and remove it;
+- `volume format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
+  over were zeros or the line said `anyway` and nothing after it (`Formatted`);
+- `volume create`, `volume clone` and `volume delete` are told as done only if they did that, to the volumes
+  that the line names, and every other volume is what it was.
+
+The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
 
 That a run of the code is a chain of requests, each made as the contract requires, is what Rattle checks at
 each call; `proofs/Requests.antt` starts from there. It is not stated as a theorem about the machine code.
 
-Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all, that
+Assumed: that a drive does what `Store` says, above all that it writes a sector whole or not at all when its power goes
+([how ratvisor sees to that](#what-is-trusted)), that
 what was flushed stays, that a write or a flush that failed leaves only what a crash could, and that a crash
 in the middle of a read or a flush leaves only what one just before it could; that one caller at a time
 uses the area, with the same `refs`; that after `Failed` the area is loaded again before it is used.
@@ -684,7 +711,8 @@ uses the area, with the same `refs`; that after `Failed` the area is loaded agai
 Not proved: that a request ends, and how long it takes.
 
 Not done: volumes on USB or on disks that the firmware drives; attachments that outlive a reset; speed. Every
-request reads the volume's record and a sector of its map again, the shell's processor waits for the drive in each,
+request reads the volume's record and a sector of its map again, the shell's processor waits for the drive in each, writes go
+one command at a time and on many drives one sector at a time,
 a free chunk is looked for from the first on, and the first write to a shared chunk copies 256 KiB. The table
 in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with the reasons.
 
@@ -1174,8 +1202,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 702 mutants:
-- 684 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 749 mutants:
+- 731 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1190,8 +1218,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-650 are refused by the proofs. The script counts them by what refused them, as that is not equally good
-evidence:
+695 of them should be refused by the proofs. **The whole list was last run before the latest changes to the volumes**, when
+it had 702: 650 were refused, and 52 survived as expected. Of the list as it is now, those of `rv_nvme`,
+`rv_usb`, `rv_area` and `rv_shell` were run on the code as it is, and each ended as the list expects.
+The script counts the refused ones by what refused them, as that is not equally good
+evidence. Of the 650:
 - 602 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 48 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
@@ -1203,10 +1234,10 @@ Of the 62 in `rv_volumes`, 40 leave a goal open and 22 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 52 survive, each marked in the list with its reason:
+The other 54 of the list survive, each marked in it with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 34 lie outside what the proofs claim, and the "Limits" below list them:
+- 36 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1227,10 +1258,12 @@ The other 52 survive, each marked in the list with its reason:
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
     cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
     another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls;
-  - of the volumes: a machine told that a request went well that did not; the second part of a write taken from where
-    the first was; a request across two chunks given to the store in one piece, which refuses it; a request of a
+  - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
+    buffer that is shared with the drives; a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
-    volume; and a number offered for a new volume that one has, which the store then refuses.
+    volume; and a number offered for a new volume that one has, which the store then refuses;
+  - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
+    again.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a
@@ -1571,8 +1604,13 @@ here.
   (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
 
 - **The drive under the volumes.** `crates/rv_volumes` assumes the contract of its trait `Store`: that a
-  sector is written whole or not at all, and that what was flushed stays. After a request that failed it assumes no more
-  than after a crash. `crates/rv_area` keeps that contract if its ten foreign functions (`area_*`) mean what they say.
+  sector is written whole or not at all, also when the power goes, and that what was flushed stays. After a request that failed it assumes no more
+  than after a crash. NVMe promises the first only for a command that writes no more sectors than the drive's
+  atomic write unit for power fail. So ratvisor writes to the area with commands of at most that many, which the
+  drive states for the namespace (NAWUPF), if NSFEAT says that it does and there are no boundaries (NABSPF is 0); in all other
+  cases it writes one sector per command, as the smallest unit that there can be. It does not use the unit for the
+  whole controller (AWUPF). That no command writes more is proved (`Proper`); that the drive keeps its word, and that these fields
+  mean this, is trusted. It holds for the volumes' area alone: a machine's own partition gets no such promise from ratvisor. `crates/rv_area` keeps that contract if its foreign functions (`area_*`) and those of `rv_nvme` (`line_*`) mean what they say.
   Two copy between memory and the buffer of the area's slot, one reads the area's size, one gives the volumes'
   memory, and the other six do nothing but state what an answer of the drive means: that a write that the
   drive reports done is what the area then holds, and that a flush that it reports done keeps all writes before it. That nothing
@@ -1686,8 +1724,14 @@ do not. The main gaps:
   included. Interrupts are not remapped, so a device can send any interrupt to any processor. The
   guest itself has no IOMMU to use.
 - Volumes: on NVMe only, at most 128 of up to 16 GiB, in one partition of which up to 1 TiB is used. While a volume's
-  sectors are read or written the shell and the machines' network wait: up to 30 s if the drive does not answer,
-  and after that the volumes are loaded again before the next request.
+  sectors are read or written the shell and the machines' network wait. If the drive does not answer a command, that is 30 s and
+  the time that the drive then takes to stop. A machine's request can take many commands, and each one that is answered in time starts the 30 s
+  anew, so there is no such limit for a request or for a command of the shell. After a failure the volumes are loaded again before the next
+  request, which can wait as long.
+- An NVMe drive that neither answers nor stops is not used again until it has stopped. The machines are told that their requests
+  failed, those that it had and each new one, but the buffers that it had are kept from any other use, as it may still reach for
+  them. Volumes on it cannot be used meanwhile. ratvisor looks again and again whether it has stopped, and then sets it up anew.
+  That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
 - Virtual machines:
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual

@@ -2108,8 +2108,8 @@ rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors
 rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎ ¦
 # `clone` says that it is done, and the volume could not be cloned.
 rv_shell ¦ shell-clone-failure-hidden ¦         return told;⏎    }⏎    forget(hw, new as u64); ¦         return DONE;⏎    }⏎    forget(hw, new as u64);
-# `clone` of a number that no machine has.
-rv_shell ¦ shell-clone-of-none ¦     if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[ ¦     if number >= 64 || disks.of[
+# `clone` of a machine that is not there, as another one is looked at to see that.
+rv_shell ¦ shell-clone-of-none ¦     if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[ ¦     if number >= 64 || vms.state[(number % 32) as usize] == ABSENT || disks.of[
 # The command `clone` does nothing and says that it is done.
 rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
