@@ -494,6 +494,14 @@ fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, firs
     Next { some: true, words: [what, 0, 0, from, second, start + sector, count - 1, 0] }
 }
 
+/// Gives a drive a command, whichever slot it is for: the traffic has it as given, and as not answered.
+fn hand(line: &mut Line, hw: &Hw, drive: u64, slot: u64, words: &[u64; 8])
+    requires { (drive < 4) × (slot < 32) × (line.old.out slot ≡ 0) × specs.Proper line.old drive slot words.now }
+    ensures { specs.Sent line.old line.new drive slot words.now }
+{
+    line_send(line, hw, drive, slot, words);
+}
+
 /// Gives the drive the next part of a slot's request. It says whether there was one to give: not if the
 /// request is not within the machine's disk, or a drive still has a command in the slot.
 pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
@@ -529,7 +537,7 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     if !next.some {
         return false;
     }
-    line_send(&mut slots.line, hw, drive, slot, &next.words);
+    hand(&mut slots.line, hw, drive, slot, &next.words);
     slots.part[slot as usize] = if kind == FLUSH { 0 } else { (next.words[6] % 0x1_0000 + 1) * 512 };
     slots.since[slot as usize] = hw_tsc(hw);
     slots.said[slot as usize] = SILENT;

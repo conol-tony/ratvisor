@@ -1220,13 +1220,13 @@ fn piece(at: u64, slot: u64, done: u64, n: u64, len: u64) -> u64
     at + slot_buffer(slot) + done + n * 4096
 }
 
-/// Gives a disk a command: `first` and `second` are its 16 bytes, `count` of them used. The data,
-/// `len` bytes, is from the disk if `into`, and is in the buffer of slot `slot` from byte `done` on. For slot
+/// Gives a disk a command. Its data is from the disk if `into`, and is in the buffer of slot `slot`. For slot
 /// 32 it is ratvisor's own, at `DATA`. The volumes' area has no part in this: its buffer is for one drive only.
-fn give(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, slot: u64, done: u64, len: u64, into: bool)
-    requires { (device < 16) × (slot ≤ 32) × (slot ≢ 31) × (done + len ≤ 131072) × (slot ≡ 32 → len ≤ 4096) }
+fn give(hw: &mut Hw, device: u64, ask: &Ask, slot: u64, into: bool)
+    requires { (device < 16) × (slot ≤ 32) × (slot ≢ 31) × (ask.now.done + ask.now.len ≤ 131072) × (slot ≡ 32 → ask.now.len ≤ 4096) }
     ensures { hw.new ≡ hw.old }
 {
+    let len = ask.len;
     let tag = (hw_word_get(hw, TAG) % 0x1000_0000) + 1;
     hw_word_put(hw, TAG, tag);
     put(hw, device, NUMBER, tag);
@@ -1238,9 +1238,9 @@ fn give(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, slot: u64
     let base = hw_buffer_at(hw);
     let wrap = WRAPS + device * 256;
     hw_buffer_put64(hw, wrap, 0x4342_5355 | tag << 32);
-    hw_buffer_put64(hw, wrap + 8, len | (if into { 0x80 } else { 0 }) << 32 | (count % 32) << 48 | first % 256 << 56);
-    hw_buffer_put64(hw, wrap + 16, first >> 8 | second << 56);
-    hw_buffer_put64(hw, wrap + 24, second >> 8);
+    hw_buffer_put64(hw, wrap + 8, len | (if into { 0x80 } else { 0 }) << 32 | (ask.long % 32) << 48 | ask.first % 256 << 56);
+    hw_buffer_put64(hw, wrap + 16, ask.first >> 8 | ask.second << 56);
+    hw_buffer_put64(hw, wrap + 24, ask.second >> 8);
     hw_buffer_put64(hw, wrap + 64, 0);
     hw_buffer_put64(hw, wrap + 72, 0);
     push(hw, device, OUTWARD, base + wrap, 31 | NORMAL);
@@ -1249,7 +1249,7 @@ fn give(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, slot: u64
     while n * 4096 < len {
         let left = len - n * 4096;
         let this = if left > 4096 { 4096 } else { left };
-        let at = if slot < 32 { piece(base, slot, done, n, this) } else { base + DATA };
+        let at = if slot < 32 { piece(base, slot, ask.done, n, this) } else { base + DATA };
         // How many packets come after this piece; the largest that the field has is 31.
         let after = (left - this) / if get(hw, device, SPEED) >= SUPER { 1024 } else { 512 };
         push(hw, device, way, at, this | (if after > 31 { 31 } else { after }) << 17 | NORMAL | if into { SHORT } else { 0 } | if left > 4096 { CHAIN } else { TELL });
@@ -1419,7 +1419,7 @@ fn ask_disk(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, len: 
         return false;
     }
     zero(hw, DATA, 4096);
-    give(hw, device, first, second, count, 32, 0, len, true);
+    give(hw, device, &Ask { first, second, long: count, len, done: 0 }, 32, true);
     let mut i: u64 = 0;
     while i < 0x800_0000 {
         events(hw);
@@ -1619,6 +1619,8 @@ struct Ask {
     second: u64,
     long: u64,
     len: u64,
+    /// Where its data begins in the slot's buffer.
+    done: u64,
 }
 
 /// The next command for a request to read or write `all` bytes from sector `first` on of a machine's
@@ -1626,6 +1628,7 @@ struct Ask {
 /// `sectors` sectors from `from` on. There is none if the request is not within the disk.
 fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64) -> Ask
     ensures fits { (result.len ≢ 0) → (done + result.len ≤ all) × (all ≤ 131072) }
+    ensures placed { result.done ≡ done }
     ensures whole {
         result.len ≢ 0
           → specs.NextPart from sectors first all done 65536 (from + (first + done / 512)) (result.len / 512)
@@ -1639,7 +1642,7 @@ fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64)
     }
 {
     if kind > READ || all > 0x2_0000 || done >= all || done % 512 != 0 || first >= 0x1_0000_0000_0000 {
-        return Ask { first: 0, second: 0, long: 0, len: 0 };
+        return Ask { first: 0, second: 0, long: 0, len: 0, done };
     }
     let len = if all - done > PART { PART } else { all - done };
     let count = len / 512;
@@ -1647,22 +1650,22 @@ fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64)
     if count == 0 || len % 512 != 0 || sectors >= 0x1_0000_0000_0000 || from >= 0x1_0000_0000_0000 - sectors || sector >= sectors
         || count > sectors - sector
     {
-        return Ask { first: 0, second: 0, long: 0, len: 0 };
+        return Ask { first: 0, second: 0, long: 0, len: 0, done };
     }
     let at = place(from, sectors, sector, count);
     let long = if at < 0xffff_0000 { 10 } else { 16 };
-    Ask { first: sectors_first(at, count, kind != READ), second: sectors_second(at, count), long, len }
+    Ask { first: sectors_first(at, count, kind != READ), second: sectors_second(at, count), long, len, done }
 }
 
 /// The same for a slot's request, on a partition that starts at `from`: it is what the table asks next.
-fn give_slot(hw: &mut Hw, slots: &Slots, from: u64, device: u64, ask: &Ask, slot: u64, done: u64, into: bool)
+fn give_slot(hw: &mut Hw, slots: &Slots, from: u64, device: u64, ask: &Ask, slot: u64, into: bool)
     requires {
-        (device < 16) × (slot < 30) × (done + ask.now.len ≤ 131072)
-          × specs.Asks slots.now slot from ask.now.first ask.now.second done ask.now.len into
+        (device < 16) × (slot < 30) × (ask.now.done + ask.now.len ≤ 131072)
+          × specs.Asks slots.now slot from ask.now.first ask.now.second ask.now.done ask.now.len into
     }
     ensures { hw.new ≡ hw.old }
 {
-    give(hw, device, ask.first, ask.second, ask.long, slot, done, ask.len, into);
+    give(hw, device, ask, slot, into);
 }
 
 /// Starts a slot's request on its disk.
@@ -1676,7 +1679,7 @@ fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
     let vm = slots.vm[slot as usize] % 64;
     let kind = slots.kind[slot as usize];
     if kind == FLUSH {
-        give_slot(hw, slots, 0, device, &Ask { first: 0x35, second: 0, long: 10, len: 0 }, slot, 0, false);
+        give_slot(hw, slots, 0, device, &Ask { first: 0x35, second: 0, long: 10, len: 0, done: 0 }, slot, false);
         return true;
     }
     let all = slots.all[slot as usize];
@@ -1688,7 +1691,7 @@ fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
     if ask.len == 0 {
         return false;
     }
-    give_slot(hw, slots, from, device, &ask, slot, done, kind == READ);
+    give_slot(hw, slots, from, device, &ask, slot, kind == READ);
     true
 }
 
