@@ -17,7 +17,7 @@
 
 use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_get, hw_buffer_get64, hw_buffer_put64, hw_disk_at, hw_disk_sectors};
 use rv_hw::{hw_tsc, hw_tsc_khz, hw_usb_get, hw_usb_put, hw_usb_there, hw_word_get, hw_word_put};
-use rv_nvme::{DISK_SLOTS, FLUSH, READ, Slots, new_slots, slot_buffer};
+use rv_nvme::{DISK_SLOTS, FLUSH, MACHINE_SLOTS, READ, Slots, slot_buffer};
 use rv_serial::say;
 
 // ------------------------------------------------------------------------------------------------
@@ -169,7 +169,7 @@ fn ring_word(device: u64, which: u64) -> u64
 }
 
 fn zero(hw: &mut Hw, at: u64, len: u64)
-    requires { (at % 8 ≡ 0) × (at + len ≤ 6205440) × (len ≤ 1343488) }
+    requires { (at % 8 ≡ 0) × (4861952 ≤ at) × (at + len ≤ 6205440) × (len ≤ 1343488) }
     ensures { hw.new ≡ hw.old }
 {
     let mut i: u64 = 0;
@@ -1221,14 +1221,10 @@ fn piece(at: u64, slot: u64, done: u64, n: u64, len: u64) -> u64
 }
 
 /// Gives a disk a command: `first` and `second` are its 16 bytes, `count` of them used. The data,
-/// `len` bytes, is from the disk if `into`. For a slot's request, on a partition that starts at `from`,
-/// this is what the table asks next, and the data is the slot's from byte `done` on. For slot 32 it is
-/// ratvisor's own, with the data at `DATA`.
-fn give(hw: &mut Hw, slots: &Slots, from: u64, device: u64, first: u64, second: u64, count: u64, slot: u64, done: u64, len: u64, into: bool)
-    requires {
-        (device < 16) × (slot ≤ 32) × (done + len ≤ 131072) × (slot ≡ 32 → len ≤ 4096)
-          × (slot < 32 → specs.Asks slots.now slot from first second done len into)
-    }
+/// `len` bytes, is from the disk if `into`, and is in the buffer of slot `slot` from byte `done` on. For slot
+/// 32 it is ratvisor's own, at `DATA`. The volumes' area has no part in this: its buffer is for one drive only.
+fn give(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, slot: u64, done: u64, len: u64, into: bool)
+    requires { (device < 16) × (slot ≤ 32) × (slot ≢ 31) × (done + len ≤ 131072) × (slot ≡ 32 → len ≤ 4096) }
     ensures { hw.new ≡ hw.old }
 {
     let tag = (hw_word_get(hw, TAG) % 0x1000_0000) + 1;
@@ -1423,8 +1419,7 @@ fn ask_disk(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, len: 
         return false;
     }
     zero(hw, DATA, 4096);
-    let none = new_slots();
-    give(hw, &none, 0, device, first, second, count, 32, 0, len, true);
+    give(hw, device, first, second, count, 32, 0, len, true);
     let mut i: u64 = 0;
     while i < 0x800_0000 {
         events(hw);
@@ -1659,15 +1654,29 @@ fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64)
     Ask { first: sectors_first(at, count, kind != READ), second: sectors_second(at, count), long, len }
 }
 
+/// The same for a slot's request, on a partition that starts at `from`: it is what the table asks next.
+fn give_slot(hw: &mut Hw, slots: &Slots, from: u64, device: u64, ask: &Ask, slot: u64, done: u64, into: bool)
+    requires {
+        (device < 16) × (slot < 30) × (done + ask.now.len ≤ 131072)
+          × specs.Asks slots.now slot from ask.now.first ask.now.second done ask.now.len into
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    give(hw, device, ask.first, ask.second, ask.long, slot, done, ask.len, into);
+}
+
 /// Starts a slot's request on its disk.
 fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
     requires { (device < 16) × (slot < 32) }
     ensures { hw.new ≡ hw.old }
 {
+    if slot >= MACHINE_SLOTS {
+        return false;
+    }
     let vm = slots.vm[slot as usize] % 64;
     let kind = slots.kind[slot as usize];
     if kind == FLUSH {
-        give(hw, slots, 0, device, 0x35, 0, 10, slot, 0, 0, false);
+        give_slot(hw, slots, 0, device, &Ask { first: 0x35, second: 0, long: 10, len: 0 }, slot, 0, false);
         return true;
     }
     let all = slots.all[slot as usize];
@@ -1679,7 +1688,7 @@ fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
     if ask.len == 0 {
         return false;
     }
-    give(hw, slots, from, device, ask.first, ask.second, ask.long, slot, done, ask.len, kind == READ);
+    give_slot(hw, slots, from, device, &ask, slot, done, kind == READ);
     true
 }
 

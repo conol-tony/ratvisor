@@ -1,21 +1,29 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌
-from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌*◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
 from Rattle.rv_area.crate.given use all_over-given, ask-given, fetch-given, is_blank-given, new_disks-given, renew-given, serve-given, store-given, unused-given, wait-given, whose-given
-from Rattle.rv_area.specs use Asked, Others, Reads, SameAsked, Sound, disk_of, get_or
+from Rattle.rv_area.specs use After, Asked, Moved, Only, Others, Reads, SameAsked, Sound, disk_of, get_or
 
 abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
-all_over = record { loop-slot = λ now. SameAsked now.args.slots.old now.slots.old; }
+all_over = record { loop-slot = λ now. (SameAsked now.args.slots.old now.slots.old) × (now.slots.old.line ≡ now.args.slots.old.line); }
 
+-- The area's command is still with the drive, or the drive was stopped; and nothing was taken back.
 abbrev pub wait {𝓁} : wait-given {𝓁, _}
-wait = record { loop-hw = λ now. SameAsked now.args.slots.old now.slots.old; }
+wait = record { loop-hw = λ now. SameAsked now.args.slots.old now.slots.old × After now.args.slots.old.line now.slots.old.line
+    × (now.slots.old.line.turn ≡ now.args.slots.old.line.turn)
+    × ((now.slots.old.line.out 31 ≡ 0) ⊎ (now.slots.old.line.out 31 ≡ now.args.slots.old.line.out 31)); }
 
+-- What is done of the request was done by commands that were given since it began, and there were no others.
 abbrev pub ask {𝓁} : ask-given {𝓁, _}
 ask = record {
-  loop-hw = λ now. (now.slot ≡ 31) × (now.bytes ≡ now.args.bytes)
-    × Asked now.slots.old now.args.kind now.args.at now.bytes × (get_or now.slots.old.done 31 0 ≤ now.bytes);
+  loop-part = λ now. (now.slot ≡ 31) × (now.bytes ≡ now.args.bytes) × (now.kind ≢ 0)
+    × Asked now.slots.old now.args.kind now.args.at now.bytes × (get_or now.slots.old.done 31 0 ≤ now.bytes)
+    × (get_or now.slots.old.done 31 0 % 512 ≡ 0)
+    × Moved now.slots.old.line now.args.slots.old.line.turn now.args.kind now.args.at (get_or now.slots.old.done 31 0 / 512)
+    × Only now.slots.old.line now.args.slots.old.line.turn now.args.kind now.args.at (now.bytes / 512)
+    × (now.args.slots.old.line.turn ≤ now.slots.old.line.turn);
 }
 
 -- The area is as it was, and the sectors before `at` have nothing but zeros.
@@ -50,7 +58,7 @@ renew = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks
 -- What is done so far left every other volume as it was, and a read left all of them.
 abbrev pub serve {𝓁} : serve-given {𝓁, _}
 serve = record {
-  loop-done = λ now. (now.done ≤ now.count) × (now.count ≤ 256) × (now.at % 8 ≡ 0) × (now.at + 131072 ≤ 4591616)
+  loop-done = λ now. (now.done ≤ now.count) × (now.count ≤ 256) × (now.at % 8 ≡ 0) × (397312 ≤ now.at) × (now.at + 131072 ≤ 4460544)
     × Sound now.disks.old.volumes × (now.disks.old.volumes.usable ≡ true) × (now.disks.old.of ≡ now.args.disks.old.of)
     × Others (disk_of now.args.disks.old.volumes).now (disk_of now.disks.old.volumes).now now.vol
     × (now.args.kind ≢ 1 → (disk_of now.disks.old.volumes).now ≡ (disk_of now.args.disks.old.volumes).now);

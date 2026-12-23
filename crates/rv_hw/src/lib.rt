@@ -590,7 +590,7 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
-        requires { at < 6205440 }
+        requires { (at < 6205440) × specs.Loose at 1 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
@@ -599,7 +599,7 @@ unsafe extern "C" {
         requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_put64(hw: &Hw, at: u64, value: u64)
-        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
+        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) × specs.Loose at 8 }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_at(hw: &Hw) -> u64
         ensures { result < 2 ^ 52 }
@@ -614,7 +614,7 @@ unsafe extern "C" {
     /// Copies `len` bytes of it from `from` to `to`, two ranges that do not meet.
     pub safe fn hw_buffer_copy(hw: &mut Hw, from: u64, to: u64, len: u64)
         requires {
-            (from + len ≤ 6205440) × (to + len ≤ 6205440) × ((from + len ≤ to) ⊎ (to + len ≤ from))
+            (from + len ≤ 6205440) × (to + len ≤ 6205440) × ((from + len ≤ to) ⊎ (to + len ≤ from)) × specs.Loose to len
         }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
@@ -652,8 +652,13 @@ unsafe extern "C" {
         requires { (drive < 4) × (register < 0x2000) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_nvme_put(hw: &Hw, drive: u64, register: u64, value: u64, wide: bool)
-        requires { (drive < 4) × (register < 0x2000) }
+        requires { (drive < 4) × (register < 4096) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+    /// Rings a doorbell of the drive's set-up queues: `which` is 0 for its commands and 1 for what is done.
+    /// Those of the other queues are for `rv_nvme`'s `line_*`.
+    pub safe fn hw_nvme_bell(hw: &Hw, drive: u64, which: u64, value: u64)
+        requires { (drive < 4) × (which < 2) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Where machine `vm`'s disk is, or for 64 the volumes' area: its first sector on the drive (0), the drive's number + 1 (1),
     /// 5 on USB, or 0 if the firmware has it, and its namespace there (2).
@@ -677,7 +682,7 @@ unsafe extern "C" {
     /// bytes at `from` that the firmware's side reads and writes disks and the network with: to the machine if
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + len ≤ size) × (from + len ≤ 6205440) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + len ≤ size) × (from + len ≤ 6205440) × specs.Loose from len }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 

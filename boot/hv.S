@@ -1783,6 +1783,193 @@ hw_nvme_put:
     ret
 1:  mov %ecx, (%rdx)
     ret
+/* hw_nvme_bell(hw, drive, which, value): a doorbell of the set-up queues. nvme_bell: that at %rdx, with
+ * %ecx, of the drive at %rsi; uses %rax, %r10 and %r11. They are 4 bytes and more apart, as the drive says; ratvisor has
+ * two pages of its registers, and with more than 1 KiB between them it leaves them alone. */
+    .globl hw_nvme_bell
+hw_nvme_bell:
+nvme_bell:
+    mov %rcx, %r11
+    movabs $rv_nvme, %rax
+    mov (%rax,%rsi,8), %rax
+    mov (%rax), %rcx
+    shr $32, %rcx
+    and $15, %ecx
+    cmp $8, %ecx
+    ja 1f
+    lea (,%rdx,4), %r10
+    shl %cl, %r10
+    mov %r11d, 0x1000(%rax,%r10)
+1:  ret
+
+/* What goes between ratvisor and the NVMe drives (rv_nvme's Line, one word that nothing reads), but for
+ * their set-up. line_out has for each slot the drive that has a command in it, + 1; line_tail for each drive the
+ * next place in the queue for its commands, line_taken how many answers were taken, of each 128, and
+ * line_about whether it said what it is. In the shared memory drive d's commands are at LINE_COMMANDS +
+ * d * 0x2000, 64 of 64 bytes, and its answers a page after, 64 of 16 bytes. */
+#define LINE_ABOUT      0x23000
+#define LINE_COMMANDS   0x31000
+#define LINE_LISTS      0x41000
+#define LINE_BUFFERS    0x61000
+    .globl line_new, line_place, line_at, line_has, line_send, line_seen, line_look, line_take
+    .globl line_clear, line_learn, line_known, line_about
+line_new:
+    mov $1, %eax
+    movabs $line_given, %rcx
+    xchg %rax, (%rcx)
+    test %rax, %rax
+    jnz area_twice
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    lea LINE_LISTS(%rax), %rdi                  /* the slots' lists: 32 pages of their buffer each, */
+    lea LINE_BUFFERS(%rax), %rcx
+    xor %edx, %edx
+1:  mov %rdx, %rsi                              /* so entry n of all is page n of all, */
+    shr $5, %rsi
+    shl $12, %rsi
+    add %rdi, %rsi
+    mov %rdx, %r8
+    and $31, %r8d
+    mov %rcx, (%rsi,%r8,8)                      /* at place n % 32 of list n / 32 */
+    add $4096, %rcx
+    inc %rdx
+    cmp $1024, %rdx
+    jb 1b
+    mov $1, %eax
+    ret
+/* line_place(line, hw, vm, which), line_at(line, hw): hw_disk_at and hw_buffer_at. */
+line_place:
+    mov %rdx, %rsi
+    mov %rcx, %rdx
+    jmp hw_disk_at
+line_at:
+    jmp hw_buffer_at
+/* line_has(line, slot) */
+line_has:
+    movabs $line_out, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+/* line_send(line, hw, drive, slot, words): the words to the queue's end, and then the doorbell. */
+line_send:
+    movabs $line_out, %rax
+    lea 1(%rdx), %r9
+    mov %r9, (%rax,%rcx,8)
+    movabs $line_tail, %r9
+    mov (%r9,%rdx,8), %rcx                      /* the place, */
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    lea LINE_COMMANDS(%rax), %rdi
+    mov %rdx, %rsi
+    shl $13, %rsi
+    add %rsi, %rdi
+    mov %rcx, %rax
+    shl $6, %rax
+    add %rax, %rdi
+    inc %ecx                                    /* and the next */
+    and $63, %ecx
+    mov %rcx, (%r9,%rdx,8)
+    mov %rcx, %r10
+    mov %r8, %rsi
+    mov $8, %ecx
+    rep movsq
+    mov %r10, %rcx
+    mov %rdx, %rsi
+    mov $2, %edx
+    jmp nvme_bell
+/* line_seen(line, drive) */
+line_seen:
+    movabs $line_taken, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+/* line_look(line, hw, drive): the second half of the next answer, which has its mark. */
+line_look:
+    movabs $line_taken, %rax
+    mov (%rax,%rdx,8), %rcx
+    and $63, %ecx
+    shl $4, %rcx
+    shl $13, %rdx
+    add %rdx, %rcx
+    movabs $rv_buffer, %rax
+    add (%rax), %rcx
+    mov LINE_COMMANDS + 0x1008(%rcx), %rax
+    ret
+/* line_take(line, hw, drive) */
+line_take:
+    mov %rdx, %r9
+    call line_look                              /* it leaves %r9 */
+    mov %r9, %rsi
+    shr $32, %rax
+    movzwl %ax, %eax                            /* the slot that it names */
+    cmp $32, %eax
+    jae 1f
+    movabs $line_out, %rdx
+    lea 1(%rsi), %rcx
+    cmp %rcx, (%rdx,%rax,8)                     /* which this drive has a command in */
+    jne 1f
+    movq $0, (%rdx,%rax,8)
+1:  movabs $line_taken, %rax
+    mov (%rax,%rsi,8), %rcx
+    inc %ecx
+    and $127, %ecx
+    mov %rcx, (%rax,%rsi,8)
+    and $63, %ecx
+    mov $3, %edx
+    jmp nvme_bell
+/* line_clear(line, hw, drive): only if the drive is off (0x14, bit 0) and says that it stopped (0x1c, bit 0). */
+line_clear:
+    movabs $rv_nvme, %rax
+    mov (%rax,%rdx,8), %rcx
+    test %rcx, %rcx
+    jz 4f
+    mov 0x14(%rcx), %eax
+    test $1, %al
+    jnz 4f
+    mov 0x1c(%rcx), %eax
+    test $1, %al
+    jnz 4f
+    xor %eax, %eax
+    movabs $rv_buffer, %rcx
+    mov (%rcx), %rdi
+    mov %rdx, %rcx
+    shl $13, %rcx
+    lea LINE_COMMANDS(%rdi,%rcx), %rdi
+    mov $1024, %ecx
+    rep stosq
+    movabs $line_tail, %rcx
+    mov %rax, (%rcx,%rdx,8)
+    movabs $line_taken, %rcx
+    mov %rax, (%rcx,%rdx,8)
+    movabs $line_about_known, %rcx
+    mov %rax, (%rcx,%rdx,8)
+    inc %rdx
+    movabs $line_out, %rcx
+    mov $32, %esi
+2:  cmp %rdx, -8(%rcx,%rsi,8)
+    jne 3f
+    mov %rax, -8(%rcx,%rsi,8)
+3:  dec %esi
+    jnz 2b
+    mov $1, %eax
+    ret
+4:  xor %eax, %eax
+    ret
+/* line_learn(line, drive), line_known(line, drive), line_about(line, hw, drive, at) */
+line_learn:
+    movabs $line_about_known, %rax
+    movq $1, (%rax,%rsi,8)
+    ret
+line_known:
+    movabs $line_about_known, %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+line_about:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    shl $14, %rdx
+    add %rdx, %rax
+    mov LINE_ABOUT(%rax,%rcx), %rax
+    ret
+
 /* hw_buffer_copy(hw, from, to, len). hw_nic_there(hw), hw_nic_get(hw, register), hw_nic_put(hw,
  * register, value): the network card. */
 /* hw_usb_there(hw), hw_usb_get(hw, register), hw_usb_put(hw, register, value): the USB controller. */
@@ -1855,10 +2042,10 @@ hw_disk_at:
 
 /* The volumes' area (rv_area). area_new(hw) and area_none() give a Medium, one word that is 1 or 0;
  * area_work(hw) the memory at the end of the region. Each of area_new and area_work returns once.
- * area_got(medium, hw, slots, at, to, words) and area_put(medium, hw, blank, at, from, words) copy from
+ * area_got(medium, hw, line, at, to, words) and area_put(medium, hw, line, blank, at, from, words) copy from
  * and to the buffer of slot 31, and the others do nothing: they are steps of the proof. */
 #define AREA_BUFFER     (0x61000 + 31 * 0x20000)
-    .globl area_sectors, area_got, area_put, area_wrote, area_kept, area_given_up, area_lost
+    .globl area_sectors, area_got, area_put, area_begin, area_wrote, area_kept, area_given_up, area_lost
     .globl area_new, area_none, area_work
 area_sectors:
     xor %eax, %eax
@@ -1879,8 +2066,8 @@ area_put:
     movabs $rv_buffer, %rax
     mov (%rax), %rdi
     add $AREA_BUFFER, %rdi
-    mov %r8, %rsi
-    mov %r9, %rcx
+    mov %r9, %rsi
+    mov 8(%rsp), %rcx
     rep movsq
     ret
 area_new:
@@ -1904,6 +2091,7 @@ area_twice:
     jmp area_twice
 area_none:
     xor %eax, %eax
+area_begin:
 area_wrote:
 area_kept:
 area_given_up:
@@ -2215,6 +2403,17 @@ rv_cards:
  * namespace. */
 rv_area:
     .quad 0, 0, 0, 0
+/* Of line_*: whether line_new was called, and what the drives have (above). */
+line_given:
+    .quad 0
+line_out:
+    .fill 32, 8, 0
+line_tail:
+    .fill 4, 8, 0
+line_taken:
+    .fill 4, 8, 0
+line_about_known:
+    .fill 4, 8, 0
 /* Whether area_new was called, and the memory that area_work gives, or 0. */
 area_given:
     .quad 0

@@ -1,0 +1,175 @@
+-- What the drive did of a request, step by step: what it was given and what it said is not taken back, and
+-- the next command adds its sectors.
+
+from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌, ◌⊎◌
+mod Drive ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.crate.needs use ask-loop-part-init-goal, ask-loop-part-preserved-goal, ask-returns-then-done-bytes-clause-moved-goal,
+    ask-returns-then-kind-eq0-clause-settled-goal,
+    next_part-returns-clause-did-goal, wait-loop-hw-init-goal, wait-loop-hw-preserved-goal, wait-returns-then-done-eq31-clause-later-goal,
+    wait-returns-then-late-lt4-clause-later-goal, wait-returns-then-not-drive_works-clause-later-goal
+from Rattle.rv_area.specs use Asked, Command, Its, Moved, Only, Part, Piece, Settled, Traffic, Well
+from Rattle.rv_nvme.specs use After, silent
+from Rattle.rv_nvme.specs.Steps use after_refl, after_same, after_trans
+from Rattle.rv_nvme.types use Slots
+from native.List use get_elem?, get_elem?-eq-get_or, length, length-set, get_or, get_or-set-ne, get_or-set_same, set
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_piece : (a b : Traffic) → After a b → (kind at t first count : ℕ) → t < a.turn
+    → Piece a kind at (a.given t) first count → Piece b kind at (b.given t) first count
+unfolding After
+same_piece a b after kind at t first count lt p =
+  let q = after.2 t lt in
+  let w = λ (i : ℕ). ap (λ (f : ℕ → ℕ). f i) q.2 in
+  let l = λ (i : ℕ). ap (λ (f : ℕ → ℕ → ℕ). f 64 i) after.0.0 in
+  grind (p, q.0, q.1, w 0, w 3, w 5, w 6, l 0, l 1, l 2, after.0.1)
+
+pub same_well : (a b : Traffic) → After a b → (t : ℕ) → t < a.turn → Well (a.given t).said → Well (b.given t).said
+unfolding After
+same_well a b after t lt well =
+  let q = after.2 t lt in
+  let some : (a.given t).said ≢ silent = λ no. absurd (omega (well, no)) in
+  subst Well (sym (q.3 some)) well
+
+pub moved_none : (a : Traffic) (from_ kind at : ℕ) → Moved a from_ kind at 0
+unfolding Moved
+moved_none a from_ kind at i lt = absurd (omega (lt))
+
+pub only_none : (a : Traffic) (kind at all : ℕ) → Only a a.turn kind at all
+unfolding Only
+only_none a kind at all t from_ lt = absurd (omega (from_, lt))
+
+pub moved_more : (a b : Traffic) (from_ kind at done count : ℕ) → After a b → b.turn ≡ suc a.turn → from_ ≤ a.turn
+    → Piece b kind at (b.given a.turn) done count → Well (b.given a.turn).said
+    → Moved a from_ kind at done → Moved b from_ kind at (done + count)
+unfolding Moved
+moved_more a b from_ kind at done count after turn start piece well moved i lt =
+  let which : (i < done) ⊎ (done ≤ i) = omega in
+  elim which [
+    | inl low ↦
+        let m = moved i low in
+        (m.0, m.1, m.2, m.3, omega (m.4, turn), same_piece a b after kind at m.0 m.1 m.2 m.4 m.5, m.6, m.7, same_well a b after m.0 m.4 m.8)
+    | inr high ↦ (a.turn, done, count, start, omega (turn), piece, high, lt, well) ]
+
+pub only_more : (a b : Traffic) (from_ kind at done count all : ℕ) → After a b → b.turn ≡ suc a.turn
+    → Piece b kind at (b.given a.turn) done count → done + count ≤ all
+    → Only a from_ kind at all → Only b from_ kind at all
+unfolding Only After
+only_more a b from_ kind at done count all after turn piece fits only_ t start lt its =
+  let which : (t < a.turn) ⊎ (t ≡ a.turn) = omega (lt, turn) in
+  elim which [
+    | inl low ↦
+        let o = only_ t start low (sym (after.2 t low).0 ∙ its) in
+        (o.0, o.1, same_piece a b after kind at t o.0 o.1 low o.2, o.3)
+    | inr is ↦ (done, count, subst (λ u. Piece b kind at (b.given u) done count) (sym is) piece, fits) ]
+
+pub wait-loop-hw-init {𝓁} : wait-loop-hw-init-goal {𝓁}
+unfolding After
+wait-loop-hw-init known = grind
+
+pub wait-loop-hw-preserved {𝓁} : wait-loop-hw-preserved-goal {𝓁}
+unfolding After
+wait-loop-hw-preserved known = grind
+
+pub wait-returns-then-done-eq31-clause-later {𝓁} : wait-returns-then-done-eq31-clause-later-goal {𝓁}
+unfolding After
+wait-returns-then-done-eq31-clause-later known = grind
+
+pub wait-returns-then-late-lt4-clause-later {𝓁} : wait-returns-then-late-lt4-clause-later-goal {𝓁}
+unfolding After
+wait-returns-then-late-lt4-clause-later known = grind
+
+pub wait-returns-then-not-drive_works-clause-later {𝓁} : wait-returns-then-not-drive_works-clause-later-goal {𝓁}
+unfolding After
+wait-returns-then-not-drive_works-clause-later known = grind
+
+pub next_part-returns-clause-did {𝓁} : next_part-returns-clause-did-goal {𝓁}
+unfolding After
+next_part-returns-clause-did known = grind
+
+-- The slot's next command is the next piece of its request.
+part_piece : (s : Slots Traffic) (kind at bytes long : ℕ) (c : Command) → Asked s kind at bytes → kind ≢ 0 → Part s 31 64 c long
+    → Piece s.line kind at c (get_or s.done 31 0 / 512) (long / 512) × (get_or s.done 31 0 / 512 + long / 512 ≤ bytes / 512)
+        × ((get_or s.done 31 0 + long) % 512 ≡ 0) × ((get_or s.done 31 0 + long) / 512 ≡ get_or s.done 31 0 / 512 + long / 512)
+        × (get_or s.done 31 0 + long ≤ bytes)
+part_piece s kind at bytes long c asked not_flush part = grind
+
+abbrev Goes : Traffic → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Goes line from_ kind at done bytes = (done ≤ bytes) × (done % 512 ≡ 0) × Moved line from_ kind at (done / 512) × Only line from_ kind at (bytes / 512)
+
+step : (old new : Slots Traffic) (from_ kind at bytes long : ℕ) → Asked new kind at bytes → kind ≢ 0
+    → After old.line new.line → new.line.turn ≡ suc old.line.turn → from_ ≤ old.line.turn
+    → Part new 31 64 (new.line.given old.line.turn) long → Well (new.line.given old.line.turn).said
+    → Goes old.line from_ kind at (get_or new.done 31 0) bytes → Goes new.line from_ kind at (get_or new.done 31 0 + long) bytes
+step old new from_ kind at bytes long asked not_flush after turn start part well goes =
+  let p = part_piece new kind at bytes long (new.line.given old.line.turn) asked not_flush part in
+  let done = get_or new.done 31 0 in
+  (p.4, p.2,
+    subst (λ n. Moved new.line from_ kind at n) (sym p.3)
+      (moved_more old.line new.line from_ kind at (done / 512) (long / 512) after turn start p.0 well goes.2),
+    only_more old.line new.line from_ kind at (done / 512) (long / 512) (bytes / 512) after turn p.0 p.1 goes.3)
+
+pub ask-returns-then-kind-eq0-clause-settled {𝓁} : ask-returns-then-kind-eq0-clause-settled-goal {𝓁}
+unfolding Settled
+ask-returns-then-kind-eq0-clause-settled known good flush =
+  let did = known.next_part.ensures.did (grind only (good)) in
+  (known.args.slots.old.line.turn, omega, omega (did.1), grind (did, known.next_part.ensures.same, get_or-set_same, get_or-set-ne), did.3)
+
+pub ask-loop-part-init {𝓁} : ask-loop-part-init-goal {𝓁}
+ask-loop-part-init known = grind (moved_none, only_none, get_or-set_same, get_or-set-ne)
+
+stored : (xs : List ℕ) (i v w : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ Some w → v ≡ w
+stored xs i v w lt is =
+  sym (get_or-set_same xs i v 0 lt) ∙ grind only (is, length-set xs i v, get_elem?-eq-get_or (set xs i v) 0 {n = i} (subst (λ n. i < n) (sym (length-set xs i v)) lt))
+
+pub ask-returns-then-done-bytes-clause-moved {𝓁} : ask-returns-then-done-bytes-clause-moved-goal {𝓁}
+ask-returns-then-done-bytes-clause-moved known =
+  let old = known.loop-part.slots in
+  let new = known.borrow-next_part-2.new in
+  let i = known.loop-part.invariant in
+  let e = known.next_part-part.ensures in
+  let did = e.did (grind only (known.if-part-eq18446744073709551615)) in
+  let done : get_or new.done 31 0 ≡ get_or old.done 31 0 = grind only (e.same) in
+  let asked : Asked new known.args.kind known.args.at known.args.bytes = grind only (e.same, i) in
+  let vm : get_or old.vm 31 0 % 65 ≡ 64 = grind only (i) in
+  let goes : Goes old.line known.args.slots.old.line.turn known.args.kind known.args.at (get_or new.done 31 0) known.args.bytes =
+    subst (λ d. Goes old.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) (sym done)
+      (i.4, i.5, i.6, i.7) in
+  let went = step old new known.args.slots.old.line.turn known.args.kind known.args.at known.args.bytes known.next_part-part.result
+    asked i.2 did.0 (omega (did.1)) i.8 (subst (λ v. Part new 31 v (new.line.given old.line.turn) known.next_part-part.result) vm did.2) did.3 goes in
+  let it : known.element-slots-done-2.value ≡ get_or new.done 31 0 =
+    grind only (known.element-slots-done-2.is, known.slot.is, known.ranges-returned-slots, get_elem?-eq-get_or new.done 0) in
+  λ _. λ _.
+  let all : get_or new.done 31 0 + known.next_part-part.result ≡ known.args.bytes =
+    ap (λ n. n + known.next_part-part.result) (sym it)
+      ∙ stored new.done known.slot.result (known.element-slots-done-2.value + known.next_part-part.result) known.element-slots-done-3.value
+          (grind only (known.slot.is, known.ranges-returned-slots)) known.element-slots-done-3.is ∙ known.if-done-bytes.is in
+  let end_ = subst (λ d. Goes new.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) all went in
+  let line : known.args.slots.new.line ≡ new.line = grind only (known.end-slots) in
+  subst (λ l. (known.args.bytes % 512 ≡ 0) × Moved l known.args.slots.old.line.turn known.args.kind known.args.at (known.args.bytes / 512)
+      × Only l known.args.slots.old.line.turn known.args.kind known.args.at (known.args.bytes / 512)) (sym line) (end_.1, end_.2, end_.3)
+
+pub ask-loop-part-preserved {𝓁} : ask-loop-part-preserved-goal {𝓁}
+ask-loop-part-preserved known =
+  let old = known.loop-part.slots in
+  let new = known.borrow-next_part-2.new in
+  let i = known.loop-part.invariant in
+  let e = known.next_part-part.ensures in
+  let did = e.did (grind only (known.if-part-eq18446744073709551615)) in
+  let done : get_or new.done 31 0 ≡ get_or old.done 31 0 = grind only (e.same) in
+  let asked : Asked new known.args.kind known.args.at known.args.bytes = grind only (e.same, i) in
+  let vm : get_or old.vm 31 0 % 65 ≡ 64 = grind only (i) in
+  let goes : Goes old.line known.args.slots.old.line.turn known.args.kind known.args.at (get_or new.done 31 0) known.args.bytes =
+    subst (λ d. Goes old.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) (sym done)
+      (i.4, i.5, i.6, i.7) in
+  let went = step old new known.args.slots.old.line.turn known.args.kind known.args.at known.args.bytes known.next_part-part.result
+    asked i.2 did.0 (omega (did.1)) i.8 (subst (λ v. Part new 31 v (new.line.given old.line.turn) known.next_part-part.result) vm did.2) did.3 goes in
+  let it : known.element-slots-done-2.value ≡ get_or new.done 31 0 =
+    grind only (known.element-slots-done-2.is, known.slot.is, known.ranges-returned-slots, get_elem?-eq-get_or new.done 0) in
+  let next : get_or (set new.done known.slot.result (known.element-slots-done-2.value + known.next_part-part.result)) 31 0
+      ≡ get_or new.done 31 0 + known.next_part-part.result = grind (it, get_or-set_same) in
+  let end_ = subst (λ d. Goes new.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) (sym next) went in
+  (i.0, i.1, i.2, asked, end_.0, end_.1, end_.2, end_.3, omega (i.8, did.1))

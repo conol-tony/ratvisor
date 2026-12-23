@@ -1,6 +1,6 @@
 pub mod Allows
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
 pub from native.List use get_or, length
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
@@ -12,16 +12,19 @@ from std.Option use none
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
 pub from native.List use take
-pub from Rattle.rv_nvme.specs use Answer, SameAsked
+pub from Rattle.rv_nvme.specs use After, Command, Part, SameAsked, Traffic, Well
 pub from Rattle.rv_volumes.specs use Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
     MayWrite, Others, Putting, Reads, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
 
 -- The area's drive as the proofs know it: the history that `Store`'s contract speaks of, and which words
--- are in the slot's buffer to be written: from which sector on, and how many.
+-- are in the slot's buffer to be written: from which sector on, and how many, or 0 if none are. `begun` says
+-- from which command on the drives' commands are for the request under way: its number + 1, or 0 between
+-- requests. While words wait to be written, `now` is what the area will hold when that is over, however it ends.
 pub record Medium : Type 0 where
   pub disk : Disk
   pub at : ℕ
   pub long : ℕ
+  pub begun : ℕ
 
 -- How the token's model, a tree of numbers, is read as that.
 abbrev pub part : Model → ℕ → Model
@@ -50,6 +53,7 @@ medium_of model = record {
   };
   at = number_of (part model 7);
   long = number_of (part model 8);
+  begun = number_of (part model 9);
 }
 
 -- The token owns no memory.
@@ -57,14 +61,48 @@ abbrev pub owns_nothing {𝓁} : Definition {𝓁}
 owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
 
 -- The area's slot, 31, has a request of kind `kind` for `bytes` bytes from sector `at` of the area on.
-abbrev pub Asked : Slots → ℕ → ℕ → ℕ → Type 0
+abbrev pub Asked : Slots Traffic → ℕ → ℕ → ℕ → Type 0
 Asked s kind at bytes = (get_or s.vm 31 0 ≡ 64) × (get_or s.kind 31 0 ≡ kind)
   × (get_or s.sector 31 0 ≡ at) × (get_or s.all 31 0 ≡ bytes)
 
--- All of it is done, and the last that the drive's queue said of it is that the slot's command went well.
-abbrev pub Answered : Slots → ℕ → ℕ → ℕ → Type 0
-Answered s kind at bytes = Asked s kind at bytes × (get_or s.done 31 0 ≡ bytes)
-  × Answer (get_or s.said 31 0) 31 × (get_or s.said 31 0 / 562949953421312 ≡ 0)
+-- A command of the area's slot, to the area's drive and in its namespace.
+abbrev pub Its : Traffic → ℕ → Command → Type 0
+Its line kind c = (c.slot ≡ 31) × (suc c.drive ≡ line.place 64 1) × (c.words 0 ≡ kind + 2031616 + line.place 64 2 * 4294967296)
+
+-- The command reads (2) or writes (1) `count` sectors of a request that begins at sector `at` of the area,
+-- from the request's sector `first` on; and they have their own place in the buffer of slot 31, which begins at
+-- byte 4460544 of the shared memory.
+abbrev pub Piece : Traffic → ℕ → ℕ → Command → ℕ → ℕ → Type 0
+Piece line kind at c first count = Its line kind c × (c.words 5 ≡ line.place 64 0 + (at + first)) × (c.words 6 + 1 ≡ count)
+  × (c.words 3 ≡ line.at + 4460544 + first * 512)
+
+-- Each of the first `done` sectors of a request was moved by a command that was given from number `from_` on, and
+-- of which the drive said that it went well.
+unfoldable pub Moved : Traffic → ℕ → ℕ → ℕ → ℕ → Type 0
+Moved line from_ kind at done = (i : ℕ) → i < done → (t : ℕ) × (first : ℕ) × (count : ℕ)
+  × (from_ ≤ t) × (t < line.turn) × Piece line kind at (line.given t) first count
+  × (first ≤ i) × (i < first + count) × Well (line.given t).said
+
+-- All that the area's slot had since is for this request, of `all` sectors: so nothing else came into
+-- its buffer or was written from it.
+unfoldable pub Only : Traffic → ℕ → ℕ → ℕ → ℕ → Type 0
+Only line from_ kind at all = (t : ℕ) → from_ ≤ t → t < line.turn → (line.given t).slot ≡ 31
+  → (first : ℕ) × (count : ℕ) × Piece line kind at (line.given t) first count × (first + count ≤ all)
+
+-- The drive was told to keep what it wrote, by a command that was given from number `from_` on, and said that this
+-- went well.
+unfoldable pub Settled : Traffic → ℕ → Type 0
+Settled line from_ = (t : ℕ) × (from_ ≤ t) × (t < line.turn) × Its line 0 (line.given t) × Well (line.given t).said
+
+-- The drive did all of the request that is under way: `bytes` bytes from sector `at` of the area on.
+abbrev pub Did : Traffic → Medium → ℕ → ℕ → ℕ → Type 0
+Did line m kind at bytes = (m.begun ≢ 0) × (bytes % 512 ≡ 0) × Moved line (m.begun - 1) kind at (bytes / 512)
+  × Only line (m.begun - 1) kind at (bytes / 512)
+
+-- A request to read or to flush begins: what the area holds stays, and only commands that are given from
+-- here on say anything of the request.
+abbrev pub Starts : Medium → Medium → Traffic → Type 0
+Starts old new line = (new.disk ≡ old.disk) × (new.long ≡ 0) × (new.begun ≡ suc line.turn)
 
 -- What a write may leave whenever a crash comes: an area with volumes that `load` accepts; or, while the
 -- area is being made one (`blank`), anything, but only in its first 192 sectors.
@@ -74,16 +112,18 @@ Allowed false d at words = MayWrite WellFormed d (put d.now at words)
 
 -- The words from sector `at` on are in the buffer, for the drive to write. From here on a crash can find
 -- them, or any of their sectors; what the area holds is not known until the drive answers.
-abbrev pub Begun : Medium → Medium → ℕ → List ℕ → Type 0
-Begun old new at words = Wrote old.disk new.disk (put old.disk.now at words)
+abbrev pub Begun : Medium → Medium → Traffic → ℕ → List ℕ → Type 0
+Begun old new line at words = Wrote old.disk new.disk (put old.disk.now at words)
   × Left new.disk.since new.disk.now × (new.disk.failed ≡ old.disk.failed)
-  × (new.at ≡ at) × (new.long ≡ length words)
+  × (new.at ≡ at) × (new.long ≡ length words) × (new.begun ≡ suc line.turn)
 
--- The drive has written them: the area holds what was last put.
+-- The drive has written them: the area holds what was last put. The request is over, and what was said of its
+-- commands says nothing of another.
 abbrev pub Ended : Medium → Medium → Type 0
 Ended old new = (new.disk.size ≡ old.disk.size) × (new.disk.since ≡ old.disk.since) × (new.disk.past ≡ old.disk.past)
   × (new.disk.failed ≡ old.disk.failed)
   × ((m : Image) → (rest : List Image) → old.disk.since ≡ m ∷ rest → new.disk.now ≡ m)
+  × (new.long ≡ 0) × (new.begun ≡ 0)
 
 -- A request that was given up before the drive had it counts as a write that the drive failed: what a
 -- crash can find is no less than that, and what the area holds is what it held or a part of it.

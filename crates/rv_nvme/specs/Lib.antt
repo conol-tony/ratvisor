@@ -1,22 +1,184 @@
 pub mod Allows
+pub mod Steps
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌
-from native.Bool use ltb
-from std.Bool use cond
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List
 from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from RattleOwnership.Formula use Definition, ftrue
+from RattleOwnership.Model use Model, model_at, number_of, unlisted
+from std.Option use none
 from Rattle.rv_nvme.types use Slots
-pub from native.List use get_or
+pub from native.List use get_or, length, set
+
+-- A command that a drive was given: in which slot, which drive, its eight words, and what the drive's queue
+-- said of it, or 2^64 - 1 while it has said nothing.
+pub record Command : Type 0 where
+  pub slot : ℕ
+  pub drive : ℕ
+  pub words : ℕ → ℕ
+  pub said : ℕ
+
+-- All that went between ratvisor and the drives. Commands are numbered as they were given: `turn` is how
+-- many there were, and `given` has each. `out` has for each slot the number + 1 of the command that a drive
+-- has in it, or 0. `seen` is how many answers were taken from each drive's queue since it was set up, and `next`
+-- is the one that the drive puts there after those, once it is there. The rest does not change while a drive
+-- works: `place` has of each disk the first sector (0), the drive + 1 (1) and the namespace (2); `at` is where
+-- the shared memory is; and `about` is what a drive said of itself, if `known`.
+pub record Traffic : Type 0 where
+  pub turn : ℕ
+  pub given : ℕ → Command
+  pub out : ℕ → ℕ
+  pub seen : ℕ → ℕ
+  pub next : ℕ → ℕ
+  pub place : ℕ → ℕ → ℕ
+  pub at : ℕ
+  pub known : ℕ → ℕ
+  pub about : ℕ → ℕ → ℕ
+
+-- How the token's model, a tree of numbers, is read as that.
+abbrev pub part : Model → ℕ → Model
+part model index = model_at (unlisted model) index
+
+abbrev pub table_of : Model → ℕ → ℕ
+table_of model = λ i. number_of (part model i)
+
+abbrev pub command_of : Model → Command
+command_of model = record {
+  slot = number_of (part model 0);
+  drive = number_of (part model 1);
+  words = table_of (part model 2);
+  said = number_of (part model 3);
+}
+
+abbrev pub traffic_of : Model → Traffic
+traffic_of model = record {
+  turn = number_of (part model 0);
+  given = λ t. command_of (part (part model 1) t);
+  out = table_of (part model 2);
+  seen = table_of (part model 3);
+  next = table_of (part model 4);
+  place = λ vm. table_of (part (part model 5) vm);
+  at = number_of (part model 6);
+  known = table_of (part model 7);
+  about = λ drive. table_of (part (part model 8) drive);
+}
+
+-- The token owns no memory.
+abbrev pub owns_nothing {𝓁} : Definition {𝓁}
+owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
+
+abbrev pub silent : ℕ
+silent = 18446744073709551615
+
+-- What the drive's queue says of a command that is done names the command: its slot's number. It says that
+-- it went well if no bit from 49 on is set.
+abbrev pub Answer : ℕ → ℕ → Type 0
+Answer word slot = word / 4294967296 % 65536 ≡ slot
+
+abbrev pub Well : ℕ → Type 0
+Well word = word / 562949953421312 ≡ 0
+
+-- The word at place `seen` of the round of 128 is new: the drive turns its mark, bit 48, in each round of 64.
+abbrev pub Fresh : ℕ → ℕ → Type 0
+Fresh seen word = word / 281474976710656 % 2 ≡ cond (ltb (seen % 128) 64) 1 0
+
+-- What does not change while the drives work.
+abbrev pub Fixed : Traffic → Traffic → Type 0
+Fixed a b = (b.place ≡ a.place) × (b.at ≡ a.at)
+
+-- How many sectors a drive writes whole or not at all when its power goes: what its namespace says (bytes 24,
+-- 36 and 44 of what it says of itself, from byte 4096 on), if it says so and has no boundaries that a
+-- write may not cross; and else one.
+abbrev pub unit_of : ℕ → ℕ → ℕ → ℕ
+unit_of features long boundary = cond (eqb (features / 2 % 2) 1 && eqb boundary 0) (long + 1) 1
+
+abbrev pub Unit : Traffic → ℕ → ℕ
+Unit line drive = unit_of (line.about drive 4120 % 256) (line.about drive 4128 / 4294967296 % 65536) (line.about drive 4136 / 4294967296 % 65536)
+
+-- The words name `count` sectors of memory from `from_` on, all of it in the buffer of slot `slot`: what is
+-- within one page needs only the first address, what is within two needs both, and for more the second is
+-- that of the slot's list, at the entry of the page after the first.
+abbrev pub PagesAt : ℕ → ℕ → List ℕ → Type 0
+PagesAt at slot words =
+    let from_ = get_or words 3 0 in
+    let bytes = (get_or words 6 0 + 1) * 512 in
+    let start = at + 397312 + slot * 131072 in
+    (start ≤ from_) × (from_ + bytes ≤ start + 131072)
+      × (((from_ - start) % 4096 + bytes ≤ 4096)
+          ⊎ (((from_ - start) % 4096 ≡ 0)
+              × (((bytes ≤ 8192) × (get_or words 4 0 ≡ from_ + 4096))
+                  ⊎ (get_or words 4 0 ≡ at + 266240 + slot * 4096 + (from_ - start) / 4096 * 8 + 8))))
+
+-- A command that a drive may be given in slot `slot`: words 1, 2 and 7 have nothing, and to flush the drive
+-- none but the first two bytes, the slot and the namespace have anything; the memory is the slot's own; and
+-- what is written to the volumes' area, all or nothing of each sector is found after the power went.
+abbrev pub Proper : Traffic → ℕ → ℕ → List ℕ → Type 0
+Proper line drive slot words =
+    let kind = get_or words 0 0 % 65536 in
+    (get_or words 0 0 / 65536 % 65536 ≡ slot) × (kind < 3)
+      × (get_or words 1 0 ≡ 0) × (get_or words 2 0 ≡ 0) × (get_or words 7 0 ≡ 0)
+      × (kind ≡ 0 → (get_or words 3 0 ≡ 0) × (get_or words 4 0 ≡ 0) × (get_or words 5 0 ≡ 0) × (get_or words 6 0 ≡ 0))
+      × (kind ≢ 0 → (get_or words 6 0 < 65536) × PagesAt line.at slot words)
+      × (kind ≡ 1 → slot ≡ 31 → get_or words 6 0 + 1 ≤ Unit line drive)
+
+-- The drive was given a command.
+abbrev pub Sent : Traffic → Traffic → ℕ → ℕ → List ℕ → Type 0
+Sent a b drive slot words = Fixed a b × (b.turn ≡ suc a.turn)
+  × (b.given a.turn ≡ record { slot = slot; drive = drive; words = λ i. get_or words i 0; said = silent })
+  × ((t : ℕ) → t ≢ a.turn → b.given t ≡ a.given t)
+  × (b.out slot ≡ suc a.turn) × ((s : ℕ) → s ≢ slot → b.out s ≡ a.out s)
+  × (b.seen ≡ a.seen) × (b.next ≡ a.next) × (b.known ≡ a.known) × (b.about ≡ a.about)
+
+-- The drive has a command in slot `slot`.
+abbrev pub Has : Traffic → ℕ → ℕ → Type 0
+Has a drive slot = (a.out slot ≢ 0) × ((a.given (a.out slot - 1)).drive ≡ drive) × ((a.given (a.out slot - 1)).slot ≡ slot)
+
+-- No command was given, and none is over.
+abbrev pub Same : Traffic → Traffic → Type 0
+Same a b = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given) × (b.out ≡ a.out)
+
+-- The one command that the drive had in slot `slot`, of which nothing was said before, is over, and `word` is
+-- what was said of it.
+abbrev pub Over : Traffic → Traffic → ℕ → ℕ → Type 0
+Over a b slot word = Fixed a b × (b.turn ≡ a.turn) × (a.out slot ≢ 0) × (b.out slot ≡ 0)
+  × ((a.given (a.out slot - 1)).said ≡ silent)
+  × (b.given (a.out slot - 1) ≡ record (a.given (a.out slot - 1)) { said = word })
+  × ((t : ℕ) → t ≢ a.out slot - 1 → b.given t ≡ a.given t)
+  × ((s : ℕ) → s ≢ slot → b.out s ≡ a.out s)
+
+-- What stood at the next place of the drive's queue was taken from it. If it names a slot in which the drive
+-- has a command, that command is over; else it says nothing.
+abbrev pub Took : Traffic → Traffic → ℕ → Type 0
+Took a b drive =
+    let word = a.next drive in
+    let slot = word / 4294967296 % 65536 in
+    (b.seen drive ≡ suc (a.seen drive)) × ((d : ℕ) → d ≢ drive → b.seen d ≡ a.seen d) × ((d : ℕ) → d ≢ drive → b.next d ≡ a.next d)
+      × (b.known ≡ a.known) × (b.about ≡ a.about)
+      × (Has a drive slot → Over a b slot word)
+      × (((32 ≤ slot) ⊎ ((a.out slot ≡ 0) ⊎ ((a.given (a.out slot - 1)).drive ≢ drive))) → Same a b)
+
+-- The drive has stopped and forgot its queues, and they were cleared: what it was given and had not answered
+-- is over, and it will not reach for memory for it any more.
+abbrev pub Cleared : Traffic → Traffic → ℕ → Type 0
+Cleared a b drive = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given)
+  × ((s : ℕ) → Has a drive s → b.out s ≡ 0) × ((s : ℕ) → (b.out s ≡ 0) ⊎ (b.out s ≡ a.out s))
+  × ((d : ℕ) → d ≢ drive → (b.known d ≡ a.known d) × (b.about d ≡ a.about d) × (b.seen d ≡ a.seen d) × (b.next d ≡ a.next d))
+
+-- From `a` to `b` nothing was taken back: every command is there with its words, and with what was said of
+-- it, if anything was.
+unfoldable pub After : Traffic → Traffic → Type 0
+After a b = Fixed a b × (a.turn ≤ b.turn)
+  × ((t : ℕ) → t < a.turn → ((b.given t).slot ≡ (a.given t).slot) × ((b.given t).drive ≡ (a.given t).drive)
+      × ((b.given t).words ≡ (a.given t).words)
+      × ((a.given t).said ≢ silent → (b.given t).said ≡ (a.given t).said))
 
 -- The sectors that a command's words 5 and 6 name, `count` from `first` on, lie in the partition of
 -- `sectors` sectors from `start` on.
 abbrev pub Inside : ℕ → ℕ → ℕ → ℕ → Type 0
 Inside start sectors first count = (start ≤ first) × (first + count ≤ start + sectors)
-
--- `count` sectors of memory from `from` on lie in the buffer of slot `slot`, where the memory that is
--- shared with the firmware's side is at `at`.
-abbrev pub InBuffer : ℕ → ℕ → ℕ → ℕ → Type 0
-InBuffer at slot from count =
-  (at + 397312 + slot * 131072 ≤ from) × (from + count * 512 ≤ at + 397312 + slot * 131072 + 131072)
 
 -- The next part of a request for `all` bytes from sector `sector` on of the partition of `sectors`
 -- sectors from `start` on, of which `done` are done: it goes on where they end, and is all the rest, or
@@ -28,9 +190,25 @@ NextPart start sectors sector all done most first count =
       × Inside start sectors first count
 
 -- Whose requests the slots have, and what is asked, is what it was.
-abbrev pub SameAsked : Slots → Slots → Type 0
-SameAsked old new = new ≡ record old { busy = new.busy; since = new.since; said = new.said }
+abbrev pub SameAsked : Slots Traffic → Slots Traffic → Type 0
+SameAsked old new = new ≡ record old { busy = new.busy; since = new.since; said = new.said; part = new.part; line = new.line }
 
--- What the drive's queue says of a command that is done names the command: its slot's number.
-abbrev pub Answer : ℕ → ℕ → Type 0
-Answer word slot = word / 4294967296 % 65536 ≡ slot
+-- Command `t` is the next part of what slot `slot` asks for, `long` bytes of it, from where `done` of them end:
+-- on the disk of the machine whose request it is, and from or to that place of the slot's buffer.
+abbrev pub Part : Slots Traffic → ℕ → ℕ → Command → ℕ → Type 0
+Part slots slot vm c long =
+    let kind = get_or slots.kind slot 0 in
+    let done = get_or slots.done slot 0 in
+    let line = slots.line in
+    (c.slot ≡ slot) × (suc c.drive ≡ line.place vm 1)
+      × (c.words 0 ≡ kind + slot * 65536 + line.place vm 2 * 4294967296)
+      × (kind ≡ 0 → long ≡ 0)
+      × (kind ≢ 0 → (done % 512 ≡ 0) × (done + long ≤ get_or slots.all slot 0) × (long ≡ (c.words 6 + 1) * 512)
+          × (c.words 5 ≡ line.place vm 0 + (get_or slots.sector slot 0 + done / 512))
+          × (c.words 3 ≡ line.at + 397312 + slot * 131072 + done))
+
+-- A drive was given the next part of a slot's request, and nothing else.
+abbrev pub Gave : Slots Traffic → Slots Traffic → ℕ → Type 0
+Gave old new slot = (new.line.turn ≡ suc old.line.turn) × (new.line.out slot ≡ suc old.line.turn)
+  × ((new.line.given old.line.turn).said ≡ silent)
+  × Part new slot (get_or old.vm slot 0 % 65) (new.line.given old.line.turn) (get_or new.part slot 0)

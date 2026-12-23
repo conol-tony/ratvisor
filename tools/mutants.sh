@@ -1444,7 +1444,7 @@ rv_nvme ¦ nvme-past-end ¦         || count > sectors - sector⏎ ¦
 # A request may start past it.
 rv_nvme ¦ nvme-starts-past ¦ || sector >= sectors⏎ ¦ ⏎
 # The memory is a page further than the buffer's.
-rv_nvme ¦ nvme-memory-moved ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from, ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0, 0, from.wrapping_add(4096),
+rv_nvme ¦ nvme-memory-moved ¦ words: [what, 0, 0, from, second, ¦ words: [what, 0, 0, from.wrapping_add(4096), second,
 # A request longer than its slot's buffer is taken.
 rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if done >= all
 # A slot's buffer runs into the next one's, and the last past the end.
@@ -1456,7 +1456,39 @@ rv_nvme ¦ nvme-always-first-sector ¦ second, start + sector, count - 1, 0] ¦ 
 # The command is for one sector, however many were asked for.
 rv_nvme ¦ nvme-one-sector-only ¦ second, start + sector, count - 1, 0] ¦ second, start + sector, 0, 0]
 # A read is given as a write.
-rv_nvme ¦ nvme-other-command ¦     [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0 ¦     [1 + slot * 0x1_0000 + space * 0x1_0000_0000, 0
+rv_nvme ¦ nvme-other-command ¦     let what = kind + slot * 0x1_0000 ¦     let what = 1 + slot * 0x1_0000
+# To flush the drive, the command has the first sector where nothing may be.
+rv_nvme ¦ nvme-flush-names-sectors ¦ words: [what, 0, 0, 0, 0, 0, 0, 0] ¦ words: [what, 0, 0, 0, 0, start, 0, 0]
+# Or the memory.
+rv_nvme ¦ nvme-flush-names-memory ¦ words: [what, 0, 0, 0, 0, 0, 0, 0] ¦ words: [what, 0, 0, at, 0, 0, 0, 0]
+# The volumes' area is written with commands longer than what the drive writes whole when its power goes.
+rv_nvme ¦ nvme-area-write-any-long ¦     let most = if slot == AREA_SLOT && kind == WRITE { ¦     let most = if slot == AREA_SLOT && kind == FLUSH {
+# What the namespace says of whole writes is believed though it says that it does not speak of them.
+rv_nvme ¦ nvme-unit-unsaid ¦     if features / 2 % 2 != 1 || boundary != 0 { ¦     if boundary != 0 {
+# Whole writes are thought to go across the drive's boundaries.
+rv_nvme ¦ nvme-unit-across ¦     if features / 2 % 2 != 1 || boundary != 0 { ¦     if features / 2 % 2 != 1 {
+# The offset of the first boundary (bytes 42 and 43) is taken for the boundary itself (44 and 45).
+rv_nvme ¦ nvme-unit-offset-for-boundary ¦ ABOUT_BOUNDARY) >> 32) % 0x1_0000; ¦ ABOUT_BOUNDARY) >> 16) % 0x1_0000;
+# A command writes more than the drive writes whole.
+rv_nvme ¦ nvme-unit-one-more ¦         (long + 1) / 8 * 4096⏎ ¦         (long + 8) / 8 * 4096⏎
+# The drive's page is read though the drive did not fill it.
+rv_nvme ¦ nvme-unit-unlearned ¦     if !line_known(line, drive) {⏎        return 512;⏎    }⏎ ¦
+# The drive is never given the command.
+rv_nvme ¦ nvme-not-sent ¦     line_send(&mut slots.line, hw, drive, slot, &next.words);⏎ ¦
+# Or not if it is for the volumes' area.
+rv_nvme ¦ nvme-area-not-sent ¦     line_send(&mut slots.line, hw, drive, slot, &next.words); ¦     if slot != AREA_SLOT {⏎        line_send(&mut slots.line, hw, drive, slot, &next.words);⏎    }
+# A slot gets a command while a drive still has one in it.
+rv_nvme ¦ nvme-sent-twice ¦  || line_has(&slots.line, slot) != 0 { ¦  {
+# One command counts for all that is left of the request.
+rv_nvme ¦ nvme-part-is-rest ¦     slots.part[slot as usize]⏎} ¦     slots.all[slot as usize].wrapping_sub(slots.done[slot as usize])⏎}
+# The same, where it is noted.
+rv_nvme ¦ nvme-part-noted-as-rest ¦ { 0 } else { (next.words[6] % 0x1_0000 + 1) * 512 }; ¦ { 0 } else { all.wrapping_sub(done) };
+# An answer of one drive ends another's command.
+rv_nvme ¦ nvme-answer-other-drive ¦ line_has(&slots.line, slot) == drive + 1; ¦ line_has(&slots.line, slot) != 0;
+# What is left in the queue from the round before is taken for an answer.
+rv_nvme ¦ nvme-answer-from-before ¦ (if line_seen(&slots.line, drive) < ENTRIES { 1 } else { 0 }) ¦ (if line_seen(&slots.line, drive) < ENTRIES { 0 } else { 1 })
+# A drive that did not stop is said to have.
+rv_nvme ¦ nvme-hung-is-stopped ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return DRIVES; ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return drive;
 
 # ---- rv_usb
 
@@ -1634,9 +1666,9 @@ ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         i
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
 ratvisor ¦ ask-vmcall-closed-shell ¦     if reason == EXIT_VMCALL && bsp && shell.open { ¦     if reason == EXIT_VMCALL && bsp && !shell.open { return 0; }⏎    if reason == EXIT_VMCALL && bsp && shell.open {
 # A request that is not at the start of the disk goes to the start.
-rv_nvme ¦ ask-nvme-first-sector ¦ space, start, sectors, sector, count, at, page) } ¦ space, start, sectors, 0, count, at, page) }
+rv_nvme ¦ ask-nvme-first-sector ¦     let first = slots.sector[slot as usize]; ¦     let first = 0;
 # One sector of a request is read, however many it has.
-rv_nvme ¦ ask-nvme-one-sector ¦ space, start, sectors, sector, count, at, page) } ¦ space, start, sectors, sector, 1, at, page) }
+rv_nvme ¦ ask-nvme-one-sector ¦     let all = slots.all[slot as usize]; ¦     let all = 512;
 # The second part of a request starts where the first did.
 rv_nvme ¦ ask-nvme-part-again ¦ sector = first + done / 512; ¦ sector = first;
 # Every 4 KiB of a USB request are the first.
@@ -1684,7 +1716,7 @@ rv_nvme ¦ last-nvme-first-sector ¦ start, sectors, first, all, done, most, at)
 # The data of every part of a request to a USB disk is that of the first.
 rv_usb ¦ last-usb-first-data ¦ ask.long, slot, done, ask.len ¦ ask.long, slot, 0, ask.len
 # A USB disk is told to read, but the data goes the other way.
-rv_usb ¦ last-usb-other-way ¦ ask.len, kind == READ); ¦ ask.len, kind != READ);
+rv_usb ¦ last-usb-other-way ¦ give_slot(hw, slots, from, device, &ask, slot, done, kind == READ); ¦ give_slot(hw, slots, from, device, &ask, slot, done, kind != READ);
 # Each place in the card's ring sends what is in the first one's buffer.
 rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 # A frame for one machine goes to machine 0.
@@ -1890,7 +1922,7 @@ ratvisor ¦ main-on-refusal-low ¦ &open, &on, bsp, &mut None);⏎        return
 # A no-op control: a doc comment of rv_area.
 ~rv_area ¦ area-control ¦ /// Reads sectors of the area. ¦ /// Reads sectors of that area.
 # What was read is taken from the buffer though the drive did not say that it is there.
-rv_area ¦ area-read-unasked ¦ if to.len() > MOST_WORDS || !ask(hw, slots, READ, at, to.len() as u64 * 8) { ¦ let _ = ask(hw, slots, READ, at, to.len() as u64 * 8);⏎    if to.len() > MOST_WORDS {
+rv_area ¦ area-read-unasked ¦     if !ask(hw, slots, READ, at, to.len() as u64 * 8) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, READ, at, to.len() as u64 * 8);
 # The sector after the one that was asked for is read.
 rv_area ¦ area-read-next ¦ !ask(hw, slots, READ, at, to.len() ¦ !ask(hw, slots, READ, at + 1, to.len()
 # The drive is asked to write where it is to read.
@@ -1898,29 +1930,39 @@ rv_area ¦ area-read-writes ¦ !ask(hw, slots, READ, at, to.len() ¦ !ask(hw, sl
 # A sector less than is needed is read.
 rv_area ¦ area-read-short ¦ to.len() as u64 * 8) { ¦ to.len() as u64 * 8 - 512) {
 # A read of more than the slot's buffer holds.
-rv_area ¦ area-read-long ¦ if to.len() > MOST_WORDS || !ask ¦ if !ask
+rv_area ¦ area-read-long ¦     if to.len() > MOST_WORDS || line_has ¦     if line_has
 # A read that failed counts as one that went well.
 rv_area ¦ area-read-failure-hidden ¦         area_lost(medium);⏎        return false;⏎    }⏎    area_got( ¦         area_lost(medium);⏎        return true;⏎    }⏎    area_got(
 # A drive's failure to read is not noted.
 rv_area ¦ area-read-failure-kept ¦         area_lost(medium);⏎        return false;⏎    }⏎    area_got( ¦         return false;⏎    }⏎    area_got(
+# What the drive said before the request counts for it.
+rv_area ¦ area-read-old-answer ¦     area_begin(medium, &slots.line);⏎    if !ask(hw, slots, READ ¦     if !ask(hw, slots, READ
+# The request begins only when its commands are over, so none of them counts.
+rv_area ¦ area-read-begins-late ¦     area_begin(medium, &slots.line);⏎    if !ask(hw, slots, READ, at, to.len() as u64 * 8) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     if !ask(hw, slots, READ, at, to.len() as u64 * 8) {⏎        area_lost(medium);⏎        return false;⏎    }⏎    area_begin(medium, &slots.line);
+# A request begins while the drive still has a command of the one before.
+rv_area ¦ area-read-over-old-command ¦     if to.len() > MOST_WORDS || line_has(&slots.line, AREA_SLOT) != 0 { ¦     if to.len() > MOST_WORDS {
 # A write that the drive refused counts as done.
 rv_area ¦ area-write-unanswered ¦     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, WRITE, at, from.len() as u64 * 8);
 # The words go to another sector than the one that was cleared for them.
 rv_area ¦ area-write-elsewhere ¦ if !ask(hw, slots, WRITE, at, from ¦ if !ask(hw, slots, WRITE, at / 2, from
+# Words go to the buffer while the drive may still read from it.
+rv_area ¦ area-write-over-old-command ¦  || line_has(&slots.line, AREA_SLOT) != 0 {⏎        area_given_up( ¦  {⏎        area_given_up(
 # Any write is let through as one to an area that is being made.
 rv_area ¦ area-write-as-blank ¦ set(self.hw, self.slots, &mut self.medium, false, at, from) ¦ set(self.hw, self.slots, &mut self.medium, true, at, from)
 # While the area is made, a write may go past what was looked at.
 rv_area ¦ area-blank-unbounded ¦ if at > HEAD || from.len() as u64 / 64 > HEAD - at { ¦ if at > HEAD {
 # A flush that the drive did not do counts as done.
 rv_area ¦ area-flush-unanswered ¦     if !ask(hw, slots, FLUSH, 0, 0) {⏎        area_lost(medium);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, FLUSH, 0, 0);
+# A flush from before the last write counts for this one.
+rv_area ¦ area-flush-old-answer ¦     area_begin(medium, &slots.line);⏎    if !ask(hw, slots, FLUSH ¦     if !ask(hw, slots, FLUSH
 # The drive is asked for nothing.
 rv_area ¦ area-flush-skipped ¦     if !ask(hw, slots, FLUSH, 0, 0) { ¦     if false {
 # A command that failed counts as one that went well.
 rv_area ¦ area-wait-failure-hidden ¦             return done < DISK_SLOTS; ¦             return done < 64;
 # Another slot's command that is over is taken for the area's.
-rv_area ¦ area-wait-any-slot ¦         if done % DISK_SLOTS == AREA_SLOT { ¦         if done < 64 {
+rv_area ¦ area-wait-any-slot ¦ if done < 64 && done % DISK_SLOTS == AREA_SLOT { ¦ if done < 64 {
 # A drive that no longer works is taken for one that did the command.
-rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, drive) {⏎            return false; ¦         if !drive_works(hw, drive) {⏎            return true;
+rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return false; ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return true;
 # A command that took too long counts as done.
 rv_area ¦ area-wait-late-is-done ¦                 all_over(hw, slots, late);⏎                return false; ¦                 all_over(hw, slots, late);⏎                return true;
 # A request is over after its first part.
@@ -1928,9 +1970,13 @@ rv_area ¦ area-ask-first-part ¦         if slots.done[slot] == bytes { ¦     
 # The request is for machine 0's partition.
 rv_area ¦ area-ask-other-disk ¦     slots.vm[slot] = AREA_DISK; ¦     slots.vm[slot] = 0;
 # The parts of a request before this one count as done.
-rv_area ¦ area-ask-done-before ¦     slots.done[slot] = 0;⏎    loop { ¦     loop {
+rv_area ¦ area-ask-done-before ¦     slots.done[slot] = 0;⏎    if kind ¦     if kind
 # The part that failed is not asked about.
-rv_area ¦ area-ask-ignores-wait ¦         if !wait(hw, slots) { ¦         if !wait(hw, slots) && part == 0 {
+rv_area ¦ area-ask-ignores-wait ¦     if !wait(hw, slots) {⏎        slots ¦     if !wait(hw, slots) && part == 0 {⏎        slots
+# The drive had no command to give, and its last answer counts.
+rv_area ¦ area-part-not-given ¦     if !slot_go(hw, slots, AREA_SLOT) {⏎        return NOT_DONE;⏎    } ¦     let _ = slot_go(hw, slots, AREA_SLOT);
+# One command counts for the whole request.
+rv_area ¦ area-part-is-all ¦         return NOT_DONE;⏎    }⏎    part⏎ ¦         return NOT_DONE;⏎    }⏎    slots.all[AREA_SLOT as usize]⏎
 # Outside the proofs: a machine's request that ended while the area waited stays as it is (what the drives
 # answer the machines is not part of a contract).
 ~rv_area ¦ area-wait-forgets-others ¦             slots.busy[(done % DISK_SLOTS) as usize] = OVER; ¦             slots.busy[(done % DISK_SLOTS) as usize] = 0;
@@ -2016,6 +2062,13 @@ rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STAT
 ~rv_vm ¦ vm-volume-failure-hidden ¦ request.head, if good { 0 } else { 1 }, kind == READ, at); ¦ request.head, 0, kind == READ, at);
 # A machine's request gets a slot of the volumes' area.
 rv_vm ¦ vm-slot-of-area ¦     while slot < MACHINE_SLOTS {⏎        if slots.busy[slot as usize] == 0 { ¦     while slot < DISK_SLOTS {⏎        if slots.busy[slot as usize] == 0 {
+# A slot is used again while a drive that did not stop still has a command in it.
+rv_vm ¦ vm-slot-still-with-drive ¦             if line_has(&slots.line, slot) == 0 {⏎                free = slot; ¦             if slot < DISK_SLOTS {⏎                free = slot;
+# Outside the proofs: the requests that a drive has which neither answers nor stops are never over for their
+# machines (that a request ends is not part of a contract).
+~rv_vm ¦ vm-hung-keeps-requests ¦             if stopped < DRIVES || drive_hung(hw, drive) { ¦             if stopped < DRIVES {
+# Outside the proofs: it is never looked at again whether such a drive has stopped, so it is not used again.
+~rv_vm ¦ vm-hung-for-good ¦         drive_over(hw, &mut slots.line, drive);⏎ ¦
 # Outside the proofs: a drive's request that ended while the volumes waited is never looked at (that a
 # machine gets its answer is not part of a contract).
 ~rv_vm ¦ vm-over-forgotten ¦         if slots.busy[slot as usize] == OVER { ¦         if slots.busy[slot as usize] == OVER && false {

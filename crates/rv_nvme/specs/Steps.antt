@@ -1,0 +1,53 @@
+-- What happens to the commands from one step to the next: none is taken back.
+
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌, true
+mod Steps ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.rv_nvme.specs use After, Cleared, Command, Fixed, Over, Same, Sent, Traffic, silent
+from std.List use List
+from native.Decide use ℕ_discrete
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub after_eq : (a b : Traffic) → Fixed a b → b.turn ≡ a.turn → b.given ≡ a.given → After a b
+unfolding After
+after_eq a b fixed turn given = (fixed, omega (turn), λ t lt.
+  let g : b.given t ≡ a.given t = ap (λ (f : ℕ → Command). f t) given in
+  (ap (λ (c : Command). c.slot) g, ap (λ (c : Command). c.drive) g, ap (λ (c : Command). c.words) g, λ _. ap (λ (c : Command). c.said) g))
+
+pub after_refl : (a b : Traffic) → b ≡ a → After a b
+after_refl a b is = after_eq a b (ap (λ (x : Traffic). x.place) is, ap (λ (x : Traffic). x.at) is) (ap (λ (x : Traffic). x.turn) is) (ap (λ (x : Traffic). x.given) is)
+
+pub after_same : (a b : Traffic) → Same a b → After a b
+after_same a b is = after_eq a b is.0 is.1 is.2
+
+pub after_cleared : (a b : Traffic) (drive : ℕ) → Cleared a b drive → After a b
+after_cleared a b drive is = after_eq a b is.0 is.1 is.2
+
+pub after_trans : (a b c : Traffic) → After a b → After b c → After a c
+unfolding After
+after_trans a b c x y = ((y.0.0 ∙ x.0.0, y.0.1 ∙ x.0.1), omega (x.1, y.1), λ t lt.
+  let p = x.2 t lt in
+  let q = y.2 t (omega (lt, x.1)) in
+  (q.0 ∙ p.0, q.1 ∙ p.1, q.2 ∙ p.2, λ said. q.3 (λ no. said (sym (p.3 said) ∙ no)) ∙ p.3 said))
+
+pub after_sent : (a b : Traffic) (drive slot : ℕ) (words : List ℕ) → Sent a b drive slot words → After a b
+unfolding After
+after_sent a b drive slot words is = (is.0, omega (is.1), λ t lt.
+  let g : b.given t ≡ a.given t = is.3 t (omega (lt)) in
+  (ap (λ (c : Command). c.slot) g, ap (λ (c : Command). c.drive) g, ap (λ (c : Command). c.words) g, λ _. ap (λ (c : Command). c.said) g))
+
+pub after_over : (a b : Traffic) (slot word : ℕ) → Over a b slot word → After a b
+unfolding After
+after_over a b slot word is = (is.0, omega (is.1), λ t lt.
+  let which : (t ≡ a.out slot - 1) ⊎ (t ≢ a.out slot - 1) = omega in
+  elim which [
+    | inl last ↦
+        let g : b.given t ≡ record (a.given t) { said = word } =
+          subst (λ u. b.given u ≡ record (a.given u) { said = word }) (sym last) is.5 in
+        (ap (λ (c : Command). c.slot) g, ap (λ (c : Command). c.drive) g, ap (λ (c : Command). c.words) g,
+          λ said. absurd (said (subst (λ u. (a.given u).said ≡ silent) (sym last) is.4)))
+    | inr other ↦
+        let g : b.given t ≡ a.given t = is.6 t other in
+        (ap (λ (c : Command). c.slot) g, ap (λ (c : Command). c.drive) g, ap (λ (c : Command). c.words) g, λ _. ap (λ (c : Command). c.said) g) ])

@@ -17,7 +17,7 @@
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
 use rv_area::{Disks, disk_sectors, serve as serve_volume};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, MACHINE_SLOTS, OVER, READ, Slots, VOLUME_SLOT, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
-use rv_nvme::{slot_go, slot_late, slot_part};
+use rv_nvme::{drive_hung, drive_over, line_has, slot_go, slot_late, slot_part};
 use rv_usb::{usb_go, usb_has, usb_part, usb_poll};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
@@ -942,7 +942,7 @@ fn parts(
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
-          × (from + 131072 ≤ 4591616)
+          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
 {
@@ -980,7 +980,7 @@ fn parts(
 fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
-          × (from + 131072 ≤ 4591616) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
+          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544))) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
     }
     ensures { hw.new ≡ hw.old }
 {
@@ -1013,7 +1013,7 @@ pub struct Request {
 fn take(hw: &mut Hw, layout: &Layout, slots: &Slots, base: u64, size: u64, vm: u64, from: u64) -> Request
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
-          × (from + 131072 ≤ 4591616)
+          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
     ensures whose { result.vm ≡ vm }
@@ -1127,7 +1127,7 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
     while slot < MACHINE_SLOTS {
         if slots.busy[slot as usize] == OVER {
             slots.busy[slot as usize] = 0;
-            let part = slot_part(hw, slots, slot);
+            let part = slot_part(slots, slot);
             let good = slots.said[slot as usize] >> 49 == 0;
             part_done(hw, layout, slots, slot, part, good);
         }
@@ -1142,7 +1142,7 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
                 break;
             }
             let slot = done % DISK_SLOTS;
-            let part = if drive == ON_USB { usb_part(slots, slot) } else { slot_part(hw, slots, slot) };
+            let part = if drive == ON_USB { usb_part(slots, slot) } else { slot_part(slots, slot) };
             part_done(hw, layout, slots, slot, part, done < DISK_SLOTS);
             i += 1;
         }
@@ -1150,50 +1150,64 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
     }
 }
 
-/// Ends the requests that a drive has had for too long, and with them all others that it has. It
-/// says whether any drive has work.
+/// Ends all requests that a drive has, as failed.
+fn drive_ends(hw: &mut Hw, layout: &Layout, slots: &mut Slots, drive: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut slot: u64 = 0;
+    while slot < DISK_SLOTS {
+        if slots.busy[slot as usize] == 1 && drive_of(hw, slots.vm[slot as usize]) == drive {
+            slot_end(hw, layout, slots, slot, false);
+        }
+        slot += 1;
+    }
+}
+
+/// Ends the requests of each drive that has had one of them for too long. It says whether any drive has work.
+/// If such a drive does not even stop, its requests are over for the machines all the same; but their slots
+/// are not used again until it has stopped, since it may still reach for their buffers (`slot_for`).
 fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
-    let mut stopped = DRIVES;
     let mut busy = false;
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
         if slots.busy[slot as usize] == 1 {
             busy = true;
-            let drive = slot_late(hw, slots, slot);
-            if drive < DRIVES {
-                stopped = drive;
+            let drive = drive_of(hw, slots.vm[slot as usize]);
+            let stopped = slot_late(hw, slots, slot);
+            if stopped < DRIVES || drive_hung(hw, drive) {
+                drive_ends(hw, layout, slots, drive);
             }
         }
         slot += 1;
     }
-    if stopped < DRIVES {
-        slot = 0;
-        while slot < DISK_SLOTS {
-            if slots.busy[slot as usize] == 1 && drive_of(hw, slots.vm[slot as usize]) == stopped {
-                slot_end(hw, layout, slots, slot, false);
-            }
-            slot += 1;
-        }
+    let mut drive: u64 = 0;
+    while drive < DRIVES {
+        drive_over(hw, &mut slots.line, drive);
+        drive += 1;
     }
     busy
 }
 
 /// A slot for machine `vm`'s next request, or `DISK_SLOTS` if there is none now: it has its share, or
-/// the drive still has one from before its disk was reset.
+/// the drive still has one from before its disk was reset. No drive has a command in it.
 fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     requires { vm < 64 }
     ensures { result ≤ 32 }
     ensures machines { result < 32 → result < 30 }
+    ensures free { result < 32 → slots.now.line.out result ≡ 0 }
 {
     let mut free = DISK_SLOTS;
     let mut has: u64 = 0;
     let mut slot: u64 = 0;
     while slot < MACHINE_SLOTS {
         if slots.busy[slot as usize] == 0 {
-            free = slot;
+            if line_has(&slots.line, slot) == 0 {
+                free = slot;
+            }
         } else if slots.vm[slot as usize] == vm {
             if slots.epoch[slot as usize] != epoch(hw, vm) {
                 return DISK_SLOTS;
@@ -1205,9 +1219,9 @@ fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     if has >= MOST_SLOTS { DISK_SLOTS } else { free }
 }
 
-/// Records in a slot what machine `vm` asked.
+/// Records in a slot, in which no drive has a command, what machine `vm` asked.
 fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
-    requires { (slot < 32) × (request.now.vm ≡ vm) }
+    requires { (slot < 32) × (slots.old.line.out slot ≡ 0) × (request.now.vm ≡ vm) }
     ensures { specs.Recorded slots.new slot request.now.vm now request.now.head request.now.sector request.now.bytes }
     ensures others { specs.OnlySlot slots.old slots.new slot }
 {
@@ -1220,7 +1234,8 @@ fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
     slots.done[slot as usize] = 0;
 }
 
-/// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one.
+/// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one. While the
+/// drive neither answers nor stops, the request fails at once, and takes no slot.
 fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: u64, vm: u64) -> bool
     requires {
         specs.LayoutFits (specs.layout_of layout.now)
@@ -1228,6 +1243,15 @@ fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: 
     }
     ensures { hw.new ≡ hw.old }
 {
+    if drive_hung(hw, drive_of(hw, vm)) {
+        let at = slot_buffer(VOLUME_SLOT);
+        let request = take(hw, layout, slots, base, size, vm, at);
+        if request.kind == 0 {
+            return false;
+        }
+        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, request.head, 1, false, at);
+        return true;
+    }
     let slot = slot_for(hw, slots, vm);
     if slot >= DISK_SLOTS {
         return false;
@@ -1375,7 +1399,7 @@ fn chain(
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
-          × (from + len ≤ 4591616)
+          × ((from + len ≤ 200704) ⊎ ((397312 ≤ from) × (from + len ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
     ensures most { result ≤ len }
