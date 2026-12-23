@@ -13,7 +13,7 @@ in a driver means the driver will consider that device.
 | System | Result | What was observed |
 |---|---|---|
 | Intel Core i5-13420H mini PC | Booted on hardware | Ubuntu ran under ratvisor on all 12 logical processors. The CPU offline and online test passed. An earlier shell build ran a diskless VM with networking. The report does not identify the NIC or driver. |
-| Same mini PC with VM disks on a USB stick | Failed under load | The stick hung when two VMs booted from it. The same reads also hung the stick under Linux alone. The latest native USB driver has yet to run on physical hardware. |
+| Same mini PC with VM disks on a USB stick | Booted on hardware | Three VMs (1, 2 and 3 processors) ran on the mini PC, two of them with disks on the USB stick, using ratvisor's own USB driver. With an earlier build, a stick hung when two VMs booted from it, and as well when Linux alone made the same reads. |
 | Intel Celeron N5095 | Rejected | The processor lacks AVX, AVX2, BMI1 and BMI2. Ubuntu continued without ratvisor. |
 | QEMU/KVM, q35, OVMF, `-cpu host` | Tested in emulation | Runs covered 1–12 logical processors and 1–4 NUMA nodes. Enable nested VMX. Avoid `-overcommit cpu-pm=on` for multiprocessor guests. |
 

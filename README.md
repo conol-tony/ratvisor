@@ -74,8 +74,9 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 
 **What it ran on.** Mostly QEMU/KVM (nested VMX), with 1 to 12 processors and 1 to 4 NUMA nodes. On
 one real mini PC (i5-13420H) it ran Ubuntu on all 12 processors, and an earlier build of the shell
-ran a virtual machine from memory there, with a working network. Machines with their disks on a USB stick
-failed there, because the stick itself hung. The newest USB driver has not run on a real machine yet.
+ran a virtual machine from memory there, with a working network. Three VMs (1, 2 and 3 processors) ran on
+the mini PC, two of them with disks on the USB stick, using ratvisor's own USB driver. With an earlier build,
+a stick hung there when two machines booted from it, as it did under Linux alone.
 
 See the [hardware compatibility list](HCL.md) for tested systems, firmware settings, Ethernet PCI IDs
 and which devices need firmware drivers.
