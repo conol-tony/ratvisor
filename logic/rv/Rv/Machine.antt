@@ -13,8 +13,8 @@ from native.List use get_or
 from Rv.Share use Alone, HeldAt, Quiet, Share
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
-from std.Path use ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌≡◌
 
 pub record Machine : Type 0 where
   -- 0: VMX is off. 1: on, and nothing is known of the VMCS. 2: on, and the VMCS is clear and
@@ -63,6 +63,15 @@ pub record Machine : Type 0 where
   pub gave : ℕ → ℕ
   pub came : ℕ → ℕ
   pub left : ℕ → ℕ
+  -- What names the state that the processor has now of what no VMCS holds but for the general registers
+  -- (the vector state, the debug registers and the MSRs of `hw_slot_save`), and the one that is kept for each
+  -- place. The numbers mean nothing but that equal ones are the same state.
+  pub context : ℕ
+  pub contexts : ℕ → ℕ
+  -- What the stub found and nothing changes: where each machine's disk is, by machine and `hw_disk_at`'s
+  -- order, and how long (3); and where the buffer of the disks and the network is in memory.
+  pub disk : ℕ → ℕ → ℕ
+  pub buffer : ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -127,6 +136,10 @@ with_share m share = record m { share = share }
 abbrev pub ShareOnly : Machine → Machine → Type 0
 ShareOnly old new = new ≡ with_share old new.share
 
+-- Nothing differs but what was copied between machines and the buffer.
+abbrev pub CopiesOnlyIn : Machine → Machine → Type 0
+CopiesOnlyIn old new = new ≡ with_share old (record old.share { copies = new.share.copies; copy = new.share.copy })
+
 -- This is the shell's processor: the bootstrap processor, as IA32_APIC_BASE says.
 abbrev pub Shells : Machine → Type 0
 Shells m = test_bit (m.msr 0x1b) 8 ≡ true
@@ -144,6 +157,12 @@ abbrev pub Touches : Machine → ℕ → ℕ → Type 0
 Touches m base size =
     ((place : ℕ) × HeldAt m.share place base size)
       ⊎ (Shells m × ((v : ℕ) × (v < 64) × (m.share.at v ≡ base) × (m.share.long v ≡ size)))
+
+pub touches_kept : (old new : Machine) (base size : ℕ) → CopiesOnlyIn old new → Touches old base size → Touches new base size
+touches_kept old new base size only touches =
+    subst (λ (m : Machine). Touches m base size) (sym only) (elim touches [
+      | inl held ↦ inl held
+      | inr shell ↦ inr shell ])
 
 -- On the shell's processor, the range is the memory of machine `v`, and of no other.
 abbrev pub OfVm : Machine → ℕ → ℕ → ℕ → Type 0
@@ -422,3 +441,6 @@ Exited old new =
       × (write_comes old msr_apic_base ≡ true → new.msr msr_apic_base ≡ old.msr msr_apic_base)
       × (new.share ≡ old.share)
       × (new.loaded ≡ old.loaded)
+      × (new.contexts ≡ old.contexts)
+      × (new.disk ≡ old.disk)
+      × (new.buffer ≡ old.buffer)

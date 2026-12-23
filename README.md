@@ -25,9 +25,9 @@ carries contracts, and a proof assistant checks that the code meets them. So it 
 example, that two processors which hold different machines never have a byte of memory in common, in
 whatever order the shell and the processors start, stop and delete machines; that a processor enters
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
-that what a disk read for a machine's request goes to that machine, and a connection to a forwarded port
-to the machine that the port leads to; and that what answers a connection which a machine opened goes to
-the machine that the table of connections has for it.
+that what is copied for a disk request goes between the buffer of that request and the memory of the machine
+that it is written down for, a frame for a forwarded port only to the machine that the port leads to, and
+one that answers a connection only to the machine that the table of connections has for it.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -60,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fifteen crates, about 14,600 lines) is proved to meet its
+- **Proved code.** The Rattle code (fifteen crates, about 14,700 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 94 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -450,9 +450,15 @@ And of the code, against the contracts of the routines that do these steps:
   then the machine can get no other; `delete` removes no machine that still has memory; and the shell
   answers `boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
-  request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
-  machine that the network code named (`deliver`), and one that came for a forwarded port only to the
-  machine that the port leads to (`lead_in`). A frame that answers a connection goes only to the
+  request's own buffer and place in the machine's ring (`finish`). The model of the processor counts what is
+  copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
+  what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
+  machine (`slot_end`), what the firmware read to the machine whose number it was given (`firmware_end`), what
+  is to be written comes from the machine into the slot's buffer (`take`), and what a machine sends is
+  answered to no other machine (`from_machine`). A frame goes to the memory of the machine that the network
+  code named (`deliver`), and one that came for a forwarded port only to the
+  machine that the port leads to (`lead_in`), where the port is the one in the headers that the packet had
+  (`way_for`). A frame that answers a connection goes only to the
   machine that opened it (`lead_back`), by a table in which a connection is written down as the machine's
   whose frame it was (`connection`, `connection_six`). Not proved: that a frame belongs to the connection
   that its port and addresses say.
@@ -462,7 +468,8 @@ not in the buffer. There the address and the port become what was asked, and no 
 the checksum (`turn`, `turn_six`). Who gets the packet finds the checksum of TCP, UDP or ICMP right if and only if
 it was before, as one's complement sums; a UDP packet without one stays without, and none comes to say so by
 chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). Not proved: that the
-array is what the buffer had, and is written back; which address and port the callers ask for; the packets
+array is what the buffer had, and is written back; what is in the buffer at all, so that what a copy has is
+only what was asked for; which address and port the callers ask for; the packets
 that ratvisor writes itself, for DHCP, ARP, pings and IPv6's neighbours; and the errors of ICMP that are led back.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
@@ -480,14 +487,17 @@ machine (`next_command` for NVMe, `next_ask` for USB). For USB that is proved of
 command. The memory is the right part of the request's own buffer. The requests are in a table that only
 the shell's processor has (`Slots`), so the proofs know what it holds, and the last function before the
 drive's queue or the controller's ring asks for the command that the table says is next (`submit` for
-NVMe, `give` for USB). Not proved: that a request is written down as the machine's ring had it, but for
-whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
+NVMe, `give` for USB), with the drive, the partition and its size that the stub gave for that machine (`disk` in the
+model). For USB the length of the command is right too. A request is written down with the kind, the sector and the
+length that were read from the ring (`record`). Not proved: that these were read as the machine wrote them;
+that the stub found the right partition; that a request which ends is the one that was started; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
 
 Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
 as the line's bytes have it. Only `start` has a machine run that did not, only `stop` and `boot` stop
 one, and only `delete` takes one away. A port leads only where `forward` was told, by the numbers typed
-(`OnlyWay`), and nowhere any more once its machine is deleted (`close`).
+(`OnlyWay`), by no other command, and to a machine that is there; and it leads nowhere any more once `delete` has
+removed its machine (`obey`).
 Each command also does what it says, or says that it did not: after `start`, `stop` or `delete` with one
 number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
 was not in the state that the command needs, or that it was tried and failed (`Does`). `create` makes one
@@ -501,8 +511,9 @@ the exit was a key for the open shell: then only that it goes on after the instr
 
 Proved of the virtual processors: a machine is entered only while the processor has the vector
 registers, debug registers and MSRs that were kept for that very place, and those are kept only as that
-place's. The same goes for its general registers and XCR0, at the first entry after another one ran
-(`Saved`), and for the 51 fields of the VMCS that are the guest's own, among them RIP, RSP, RFLAGS, CR0, CR3,
+place's: `hw_slot_save` and `hw_slot_load` say which state it is (`contexts` in the model), so it is
+also proved that `unload` does keep it, and that at a first entry it is what was kept. The same goes for its general registers and XCR0, at the first entry after another one ran
+(`Saved`), which are given back as they were kept and not changed in between (`load`), and for the 51 fields of the VMCS that are the guest's own, among them RIP, RSP, RFLAGS, CR0, CR3,
 CR4 and the segments, and for whether it is in long mode: what `keep_fields` read is what `restore` writes,
 as far as the field keeps it. What its local APIC has, its timer, and the interrupts that wait for it are in a
 table of the proved code too (`Local`), and whatever is done for one virtual processor leaves the others' alone
@@ -1144,8 +1155,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 632 mutants:
-- 615 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 654 mutants:
+- 637 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1160,7 +1171,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-587 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+609 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
 - 548 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 39 leave no goal open, but a written proof no longer goes through, because something that it proves does

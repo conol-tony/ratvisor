@@ -453,13 +453,13 @@ unsafe extern "C" {
     /// the debug registers, CR2, and the MSRs that a machine may write. And puts it back.
     pub safe fn hw_slot_save(hw: &mut Hw, slot: u64)
         requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ record hw.old { contexts = specs.put1 hw.old.contexts slot hw.old.context } }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_slot_load(hw: &mut Hw, slot: u64)
         requires { slot < 16 }
         ensures { specs.Refreshed hw.old hw.new }
-        ensures whose { hw.new.loaded ≡ slot }
+        ensures whose { (hw.new.loaded ≡ slot) × (hw.new.context ≡ hw.old.contexts slot) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
@@ -576,6 +576,7 @@ unsafe extern "C" {
     /// The size in sectors of 512 bytes of the disk that virtual machine `vm` has, or 0.
     pub safe fn hw_disk_sectors(hw: &Hw, vm: u64) -> u64
         requires { vm < 64 }
+        ensures { result ≡ hw.now.disk vm 3 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// The hardware address of the network's card, its first byte lowest, or 0 without a network.
@@ -603,7 +604,7 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_at(hw: &Hw) -> u64
-        ensures { result < 2 ^ 52 }
+        ensures { (result < 2 ^ 52) × (result ≡ hw.now.buffer) }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// What the stub found of network cards of the kinds that ratvisor drives: how many (0), and of
@@ -661,6 +662,7 @@ unsafe extern "C" {
     /// 5 on USB, or 0 if the firmware has it, and its namespace there (2).
     pub safe fn hw_disk_at(hw: &Hw, vm: u64, which: u64) -> u64
         requires { (vm < 64) × (which < 3) }
+        ensures { result ≡ hw.now.disk vm which }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Gives two bytes of a virtual machine's memory, or writes them, at once: the machine's own
@@ -680,7 +682,7 @@ unsafe extern "C" {
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + len ≤ size) × (from + len ≤ 6205440) }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.copied hw.old.share base size at from len (specs.cond to_vm 1 0)) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Writes a virtual machine's memory, which is the `size` bytes from `base`, and nothing

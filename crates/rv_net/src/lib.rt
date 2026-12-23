@@ -612,7 +612,8 @@ fn dhcp_answer(hw: &mut Hw, b: u64, end: u64)
 /// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
 fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e < 2 ^ 30) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let b = e + 42;
     let kind_at = option(hw, b, end, 53);
@@ -740,6 +741,17 @@ fn way_in(ways: &Ways, port: u64) -> u64
         i += 1;
     }
     0
+}
+
+/// The same for the port that a packet of TCP or UDP is for, as its own headers have it.
+fn way_for(ways: &Ways, h: &Head, protocol: u64, l4: u64) -> u64
+    requires { l4 ≤ 60 }
+    ensures {
+        result ≢ 0
+          → specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) (result / 4294967296 % 64) (result / 65536 % 65536)
+    }
+{
+    way_in(ways, two(h, port_place(protocol, l4, false)))
 }
 
 /// The port outside of a machine's port to which there is a way in, or 0.
@@ -872,7 +884,8 @@ fn whole(hw: &Hw, ip: u64, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
 fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let e = FROM_INSIDE + FRAME;
     let own = inside(vm);
@@ -966,7 +979,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
 /// Handles a frame of `len` bytes from outside, and gives what goes back for it.
 fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let e = FROM_OUTSIDE + FRAME;
     let kind = get16(hw, e + 12);
@@ -1007,8 +1020,8 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
         return nothing(true);
     }
     if protocol == TCP || protocol == UDP {
-        let port = get16(hw, l4 + 2);
-        let found = way_in(ways, port);
+        let h = load(hw, ip);
+        let found = way_for(ways, &h, protocol, header);
         if found != 0 {
             // A way in: the machine sees who it is from, but nobody outside is in the machines'
             // networks.
@@ -1017,7 +1030,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
                 let own = inside(vm);
                 change(hw, ip, header, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
                 seal(hw, ip, header);
-                lead_in(hw, layout, ways, port, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+                lead_in(hw, layout, ways, &h, protocol, header, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
             }
             return nothing(true);
         }
@@ -1305,7 +1318,8 @@ fn answer_six(hw: &mut Hw, e: u64, mac: u64)
 /// Tells a machine its network, and if ratvisor leads outside.
 fn tell(hw: &mut Hw, layout: &Layout, vm: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let e = FROM_INSIDE + FRAME;
     let leads = address_six(hw).high != 0;
@@ -1392,7 +1406,7 @@ fn hear(hw: &mut Hw, from: Six, mac: u64, m: u64, end: u64)
 /// What there is to do without a frame: ask for a router, and tell the machines.
 fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let now = seconds(hw);
     let soon = hw_word_get(hw, SIX_SOON);
@@ -1512,7 +1526,8 @@ fn whole_six(hw: &Hw, ip: u64, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
 fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let e = FROM_INSIDE + FRAME;
     let ip = e + 14;
@@ -1600,7 +1615,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owne
 /// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
 fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let e = FROM_OUTSIDE + FRAME;
     let ip = e + 14;
@@ -1642,8 +1657,8 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owne
     }
     let mut vm: u64 = 0;
     if protocol != ICMP6 {
-        let port = get16(hw, l4 + 2);
-        let found = way_in(ways, port);
+        let h = load(hw, ip);
+        let found = way_for(ways, &h, protocol, 40);
         if found != 0 {
             // A way in, but only from the network outside: unlike with IPv4, all the world might
             // reach this address.
@@ -1654,7 +1669,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owne
                 learn_six(hw, from, mac, true);
                 let own = Six { high: network(hw, vm), low: host };
                 change_six(hw, ip, protocol, false, own, found / 0x1_0000 % 0x1_0000);
-                lead_in(hw, layout, ways, port, vm, FROM_OUTSIDE, rest + 54);
+                lead_in(hw, layout, ways, &h, protocol, 40, vm, FROM_OUTSIDE, rest + 54);
             }
             return nothing(true);
         }
@@ -1713,19 +1728,21 @@ fn lead_back(hw: &mut Hw, layout: &Layout, owners: &[u8; 4096], n: u64, vm: u64,
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
           × specs.Owned owners.now n vm
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
 {
     deliver(hw, layout, vm, from, len);
 }
 
 /// The same, for a frame that came for the port `port` outside: to the machine that the way in there
 /// leads to.
-fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, port: u64, vm: u64, from: u64, len: u64)
+fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, protocol: u64, l4: u64, vm: u64, from: u64, len: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
-          × ((inner : ℕ) × specs.Leads ways.now port vm inner)
+          × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
 {
     deliver(hw, layout, vm, from, len);
 }
@@ -1734,7 +1751,9 @@ fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, port: u64, vm: u64, from: 
 /// ratvisor's card to that machine's. The result is the machine that got it, or 64.
 fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
 {
     let mac = turned(card_mac(vm));
@@ -1753,7 +1772,7 @@ pub fn outside_six(hw: &Hw) -> Six
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
 pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     if hw_net_mac(hw) == 0 {
         return nothing(false);
@@ -1800,7 +1819,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
 /// up to 32 frames each way, and nothing is left for the firmware's side to send.
 pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     if hw_net_mac(hw) == 0 {
         return nothing(false);

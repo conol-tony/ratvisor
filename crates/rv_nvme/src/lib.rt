@@ -266,6 +266,7 @@ fn drive_start(hw: &mut Hw, drive: u64) -> bool
 /// Which drive machine `vm`'s disk is on, or `DRIVES` if the firmware still has it.
 pub fn drive_of(hw: &Hw, vm: u64) -> u64
     ensures { result ≤ 4 }
+    ensures which { result < 4 → result + 1 ≡ hw.now.disk (vm % 64) 1 }
 {
     let drive = hw_disk_at(hw, vm % 64, 1);
     if drive >= 1 && drive <= DRIVES { drive - 1 } else { DRIVES }
@@ -368,6 +369,10 @@ fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, firs
 fn submit(hw: &mut Hw, slots: &Slots, slot: u64, drive: u64, start: u64, sectors: u64, space: u64, most: u64, at: u64, words: &[u64; 8])
     requires {
         (slot < 32) × (drive < 4)
+          × (drive + 1 ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 1)
+          × (start ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 0)
+          × (sectors ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 3)
+          × (space ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 2 % 4294967296)
           × (specs.get_or words.now 0 0 ≡ specs.get_or slots.now.kind slot 0 + slot * 65536 + space * 4294967296)
           × (specs.get_or slots.now.kind slot 0 ≢ 0
                → specs.NextPart start sectors (specs.get_or slots.now.sector slot 0) (specs.get_or slots.now.all slot 0)

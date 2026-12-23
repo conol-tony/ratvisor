@@ -3,8 +3,8 @@ pub mod Allows
 pub from Rattle.rv_hw.specs use VmFits, config_of, layout_of, vm_of
 pub from Rv.Exits use Served, event_ok, xcr0_ok
 pub from Rv.Launch use LayoutFits
-pub from Rv.Share use Alone, HeldAt, Quiet, Share, Unmoved, machine_of_order, settled
-pub from Rv.Machine use Mine, OfVm, ShareOnly, Shells, Touches, with_share
+pub from Rv.Share use Between, put1, Alone, HeldAt, Quiet, Share, Unmoved, machine_of_order, settled
+pub from Rv.Machine use CopiesOnlyIn, Mine, OfVm, ShareOnly, Shells, Touches, with_share
 pub from Rv.Machine use MsrsOnly, VmcsOnly, Within, Writable, exit_reason, msr_apic_base, ready, root, together
 pub from Rv.Vm use OwnField, Restored, Turned, VmLaunchable, VmResumable, vm_event_ok
 pub from native.Bits use test_bit
@@ -13,7 +13,8 @@ pub from Rv.Fields use entry_controls, entry_value
 pub from Rv.Machine use entry_event
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from native.Bool use eqb, leb, ltb
+pub from native.Bool use eqb
+from native.Bool use leb, ltb
 from std.List use List
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_vm.types use Local, Saved
@@ -21,14 +22,15 @@ from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use registers
 pub from Rattle.rv_nvme.specs use SameAsked
 pub from native.List use get_or
-from std.Bool use Bool, cond, false, true, ◌&&◌
+pub from std.Bool use cond
+from std.Bool use Bool, false, true, ◌&&◌
 from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
 -- Nothing but some MSRs, what this processor holds, and whose state it has differs.
 abbrev pub HoldsOnly : Machine → Machine → Type 0
-HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded }
+HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded; context = new.context; contexts = new.contexts }
 
 -- Nothing differs but what the shell's processor knows of the machine `v`.
 abbrev pub OnlyOf : ℕ → Machine → Machine → Type 0
@@ -49,6 +51,10 @@ abbrev pub EndOf : Slots → ℕ → ℕ → ℕ → Bool → ℕ → Type 0
 EndOf slots slot vm head read from_ =
     (vm ≡ get_or slots.vm slot 0 % 64) × (head ≡ get_or slots.head slot 0)
       × (read ≡ true → get_or slots.kind slot 0 ≡ 2) × (from_ ≡ 397312 + slot * 131072)
+
+-- How a slot has the kind of a request, 1 to read and 2 to write: 2, 1, and 0 for a flush.
+abbrev pub kind_of : ℕ → ℕ
+kind_of kind = cond (eqb kind 1) 2 (cond (eqb kind 2) 1 0)
 
 -- A slot has this request, of which nothing is done.
 abbrev pub Recorded : Slots → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0

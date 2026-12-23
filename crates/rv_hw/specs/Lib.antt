@@ -17,9 +17,10 @@ pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable
     port_used, ready, root, running, together, unasked, with_agreed, with_cr0, with_cr4, with_field,
     with_mode, with_msr, with_page
 pub from Rv.Machine use Mine, ShareOnly, Shells, Touches, with_share
-pub from Rv.Share use Alone, Fresh, HeldAt, Quiet, Unmoved, claimed, machine_of_order, offered, released, seen_clear, settled
+pub from Rv.Share use copied, put1, Alone, Fresh, HeldAt, Quiet, Unmoved, claimed, machine_of_order, offered, released, seen_clear, settled
 pub from native.Bits use test_bit
 pub from native.List use get_or
+pub from std.Bool use cond
 from std.Bool use not, true
 from native.Bool use eqb
 from std.List use [], ◌∷◌
@@ -31,7 +32,7 @@ from std.Path use ◌≡◌
 abbrev pub feature_control_locked : Machine → ℕ
 feature_control_locked m = bit_or (m.msr msr_feature_control) 5
 
--- How the token's model, a tree of numbers, is read as a machine: a list of fourteen parts, of which
+-- How the token's model, a tree of numbers, is read as a machine: a list of parts, of which
 -- the first six are numbers, the next four tables of one, two or three indices, the next three
 -- numbers, and the last a list of six tables.
 abbrev pub part : Model → ℕ → Model
@@ -59,11 +60,17 @@ machine_of model = record {
     at = λ vm. number_of (part (part (part model 13) 3) vm);
     long = λ vm. number_of (part (part (part model 13) 4) vm);
     clear = λ vm cpu place. number_of (part (part (part (part (part model 13) 5) vm) cpu) place);
+    copies = number_of (part (part model 13) 6);
+    copy = λ i n. number_of (part (part (part (part model 13) 7) i) n);
   };
   loaded = number_of (part model 14);
   gave = λ n. number_of (part (part model 15) n);
   came = λ n. number_of (part (part model 16) n);
   left = λ field. number_of (part (part model 17) field);
+  context = number_of (part model 18);
+  contexts = λ place. number_of (part (part model 19) place);
+  disk = λ vm which. number_of (part (part (part model 20) vm) which);
+  buffer = number_of (part model 21);
 }
 
 -- The token owns no memory.
@@ -173,6 +180,6 @@ registers r n =
 -- IA32_SPEC_CTRL.
 abbrev pub Refreshed : Machine → Machine → Type 0
 Refreshed old new =
-    (new ≡ record old { msr = new.msr; loaded = new.loaded })
+    (new ≡ record old { msr = new.msr; loaded = new.loaded; context = new.context })
       × ((index : ℕ) → not (eqb index msr_apic_base) ≡ true → not (eqb index 0x48) ≡ true → index < 0xc0000081 → new.msr index ≡ old.msr index)
       × (test_bit (new.msr msr_apic_base) 8 ≡ test_bit (old.msr msr_apic_base) 8)

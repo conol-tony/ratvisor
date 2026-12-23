@@ -943,7 +943,9 @@ fn parts(
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
           × (from + 131072 ≤ 4591616)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 (specs.cond (specs.eqb what 2) 1 0) }
+    ensures none { what ≡ 0 → hw.new ≡ hw.old }
 {
     let mut bytes: u64 = 0;
     let mut place = head % PLACES;
@@ -961,10 +963,8 @@ fn parts(
             if at >= size || len > size - at || len > MOST_BYTES - bytes {
                 return MOST_BYTES + 1;
             }
-            if what == TO_BUFFER {
-                hw_vm_buffer(hw, layout, base, size, at, from + bytes, len, false);
-            } else if what == FROM_BUFFER {
-                hw_vm_buffer(hw, layout, base, size, at, from + bytes, len, true);
+            if what != COUNT {
+                hw_vm_buffer(hw, layout, base, size, at, from + bytes, len, what == FROM_BUFFER);
             }
             bytes += len;
         }
@@ -981,7 +981,9 @@ fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, siz
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
           × (from + 131072 ≤ 4591616) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 1 }
+    ensures none { read ≡ false → hw.new ≡ hw.old }
 {
     let rings = ring_at(hw, vm, size, DISK);
     if rings == 0 {
@@ -1014,7 +1016,8 @@ fn take(hw: &mut Hw, layout: &Layout, slots: &Slots, base: u64, size: u64, vm: u
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
           × (from + 131072 ≤ 4591616)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 0 }
     ensures whose { result.vm ≡ vm }
 {
     let none = Request { kind: 0, vm, sector: 0, bytes: 0, head: 0, busy: false };
@@ -1087,7 +1090,8 @@ fn slot_live(hw: &Hw, slots: &Slots, slot: u64) -> bool
 /// Ends a slot's request, for its machine if it still waits for it.
 fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, good: bool)
     requires { (slot < 32) × specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (specs.get_or slots.old.vm slot 0 % 64)) (hw.old.share.long (specs.get_or slots.old.vm slot 0 % 64)) (397312 + slot * 131072) 131072 1 }
     ensures same { specs.SameAsked slots.old slots.new }
 {
     slots.busy[slot as usize] = 0;
@@ -1107,7 +1111,7 @@ fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, good: bo
 /// What the drives have done: the next part of each request, or its end.
 fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let mut drive: u64 = 0;
     while drive < PLACED {
@@ -1134,7 +1138,7 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
 /// says whether any drive has work.
 fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let mut stopped = DRIVES;
     let mut busy = false;
@@ -1188,6 +1192,7 @@ fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
 fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
     requires { (slot < 32) × (request.now.vm ≡ vm) }
     ensures { specs.Recorded slots.new slot request.now.vm now request.now.head request.now.sector request.now.bytes }
+    ensures kind { specs.get_or slots.new.kind slot 0 ≡ specs.kind_of request.now.kind }
     ensures others { specs.OnlySlot slots.old slots.new slot }
 {
     slots.vm[slot as usize] = vm;
@@ -1205,7 +1210,7 @@ fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: 
         specs.LayoutFits (specs.layout_of layout.now)
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let slot = slot_for(hw, slots, vm);
     if slot >= DISK_SLOTS {
@@ -1223,11 +1228,34 @@ fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: 
     true
 }
 
+/// Ends the request that the firmware had, which was of machine `asked - 1`: what it read is in the
+/// buffer's first part, and goes to that machine and no other.
+fn firmware_end(hw: &mut Hw, layout: &Layout, slots: &Slots, asked: u64, answer: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies {
+        specs.Between hw.old.share hw.new.share (hw.old.share.at ((asked - 1) % 64)) (hw.old.share.long ((asked - 1) % 64)) 0 131072 1
+    }
+{
+    if asked < 1 || asked > 64 {
+        return;
+    }
+    let vm = asked - 1;
+    let base = hw_vm_at(hw, vm % 64);
+    let size = hw_vm_long(hw, vm % 64);
+    if get(hw, vm, VM_STATE) == RUNS && get(hw, vm, BUSY) == 1 && vm_fits(layout, base, size) {
+        let head = get(hw, vm, HEAD);
+        let read = get(hw, vm, KIND) == 0;
+        put(hw, vm, BUSY, 0);
+        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
+    }
+}
+
 /// The disks' work, on the bootstrap processor. `answer` is what became of the request that the
 /// call before gave: 1 if it was done, and 2 if not. The result is the next one.
 pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -> Request
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let asked = hw_word_get(hw, DISK_ASKED);
     hw_word_put(hw, DISK_ASKED, 0);
@@ -1250,17 +1278,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -
         }
         i += 1;
     }
-    if asked >= 1 && asked <= 64 {
-        let vm = asked - 1;
-        let base = hw_vm_at(hw, vm % 64);
-        let size = hw_vm_long(hw, vm % 64);
-        if get(hw, vm, VM_STATE) == RUNS && get(hw, vm, BUSY) == 1 && vm_fits(layout, base, size) {
-            let head = get(hw, vm, HEAD);
-            let read = get(hw, vm, KIND) == 0;
-            put(hw, vm, BUSY, 0);
-            finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
-        }
-    }
+    firmware_end(hw, layout, slots, asked, answer);
     drives_done(hw, layout, slots);
     // Each machine on one of ratvisor's own drives gives it what it can, a request at a time.
     let mut round: u64 = 0;
@@ -1322,7 +1340,8 @@ fn chain(
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
           × (from + len ≤ 4591616)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size from len (specs.cond to_vm 1 0) }
     ensures most { result ≤ len }
 {
     let mut done: u64 = 0;
@@ -1359,7 +1378,8 @@ pub const FRAME: u64 = 10;
 /// result is its length, up to 1514, or 0 for none.
 pub fn net_take(hw: &mut Hw, layout: &Layout, vm: u64, to: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (to ≤ 133120) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) to 1524 0 }
     ensures most { result ≤ 1514 }
 {
     let base = hw_vm_at(hw, vm % 64);
@@ -1381,7 +1401,9 @@ pub fn net_take(hw: &mut Hw, layout: &Layout, vm: u64, to: u64) -> u64
 /// it has room for it. The result is the machine that got it, or 64.
 pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
 {
     let base = hw_vm_at(hw, vm % 64);
@@ -2209,7 +2231,7 @@ fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64
 /// Keeps the guest's own fields of the current VMCS as those of place `slot`.
 fn keep_fields(hw: &mut Hw, saved: &mut Saved, slot: u64) -> bool
     requires { (specs.ready ≤ hw.old.mode) × (slot < 16) }
-    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) }
+    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) × (hw.new.context ≡ hw.old.context) × (hw.new.contexts ≡ hw.old.contexts) }
     ensures done { result ≡ true → specs.HasFields saved.new slot hw.old }
     ensures registers { saved.new ≡ specs.with_fields saved.old saved.new.fields saved.new.entry }
     ensures others { specs.OnlyFields saved.old saved.new slot }
@@ -2238,6 +2260,9 @@ fn unload(hw: &mut Hw, saved: &mut Saved, regs: &GuestRegs, slot: u64) -> bool
     ensures saves { specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.Holds saved.new slot regs.now }
     ensures fields {
         result ≡ true → specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.HasFields saved.new slot hw.old
+    }
+    ensures context {
+        specs.get_or saved.old.afresh slot 0 ≡ 0 → hw.new.contexts ≡ specs.put1 hw.old.contexts slot hw.old.context
     }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
 {
@@ -2295,11 +2320,13 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
               (specs.vm_of base size 0)
     }
     ensures fits { result ≡ true → specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true }
-    ensures given { specs.Holds saved.new slot regs.new }
-    ensures fields { result ≡ true → specs.GivesFields saved.new slot hw.new }
+    ensures given { specs.Holds saved.old slot regs.new }
+    ensures fields { result ≡ true → specs.GivesFields saved.old slot hw.new }
+    ensures same { specs.Holds saved.new slot regs.new × (result ≡ true → specs.GivesFields saved.new slot hw.new) }
     ensures anew { result ≡ true → specs.get_or saved.new.afresh slot 0 ≡ 0 }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
-    ensures whose { result ≡ true → hw.new.loaded ≡ slot }
+    ensures whose { result ≡ true → (hw.new.loaded ≡ slot) × (hw.new.context ≡ hw.old.contexts slot) }
+    ensures contexts { hw.new.contexts ≡ hw.old.contexts }
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
     }
@@ -2436,7 +2463,7 @@ fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slo
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (slot < 16) × (hw.old.share.order slot ≢ 0)
     }
-    ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded } }
+    ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded; context = hw.new.context; contexts = hw.new.contexts } }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     let vm = order.wrapping_sub(1) % 64;
@@ -2639,6 +2666,7 @@ fn go(
           × (launched ≡ 1
                → specs.VmResumable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
                    (specs.vm_of base size 0))
+          × (launched ≡ 0 → hw.old.context ≡ hw.old.contexts slot)
     }
     ensures again {
         result ≡ 0

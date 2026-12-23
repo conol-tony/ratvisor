@@ -1818,6 +1818,54 @@ rv_net ¦ pkt-byte-more ¦     set_four(h, at, value);⏎    set_two(h, sum_at, 
 # Outside the proofs: that the address is the one of ratvisor outside. No contract says what the buffer holds in the end.
 ~rv_net ¦ x-pkt-wrong-sender ¦ change(hw, ip, header, protocol, true, outside, port_there); ¦ change(hw, ip, header, protocol, true, own, port_there);
 
+# ---- Codex's fourth round: from the helper that is asked rightly to what it does
+
+# What came from the disk is copied from the first request's buffer.
+rv_vm ¦ copy-other-buffer ¦ rings, head, what, from, &mut last); ¦ rings, head, what, slot_buffer(0), &mut last);
+# The drive, the partition and its size are machine 0's.
+rv_nvme ¦ copy-other-partition ¦ let vm = slots.vm[slot as usize] % 64;⏎    let drive = drive_of(hw, vm);⏎    let kind ¦ let vm = 0;⏎    let drive = drive_of(hw, vm);⏎    let kind
+# A request to read is written down as one to write.
+rv_vm ¦ copy-read-is-write ¦ if request.kind == 1 { READ } else if request.kind == 2 { WRITE } ¦ if request.kind == 1 { WRITE } else if request.kind == 2 { READ }
+# What the firmware read is for machine 0, whoever asked.
+rv_vm ¦ copy-firmware-to-0 ¦     let vm = asked - 1; ¦     let vm = 0;
+# The firmware is not told whose request it is.
+ratvisor ¦ copy-firmware-unnamed ¦ regs.rdx = request.kind % 4 + request.vm % 64 * 0x100; ¦ regs.rdx = request.kind % 4;
+# A kept register is changed just before it is given back.
+rv_vm ¦ kept-rax-of-0 ¦     give_registers(saved, regs, slot);⏎ ¦     saved.rax[slot as usize] = saved.rax[0];⏎    give_registers(saved, regs, slot);⏎
+# The vector state, the debug registers and the MSRs are not kept.
+rv_vm ¦ kept-no-context ¦     keep_registers(saved, regs, slot);⏎    hw_slot_save(hw, slot); ¦     keep_registers(saved, regs, slot);
+# What came for a forwarded port goes to machine 0.
+rv_net ¦ way-in-delivers-to-0 ¦           × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × ((inner : ℕ) × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm inner)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
+# The way in is looked up by the port that the packet comes from.
+rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false))) ¦ way_in(ways, two(h, port_place(protocol, l4, true)))
+# An answer goes to machine 0.
+rv_net ¦ way-back-delivers-to-0 ¦           × specs.Owned owners.now n vm⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × specs.Owned owners.now n vm⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
+# The ports that led to a deleted machine still do, to the next one with its number.
+rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, first); ¦             let _ = first;
+# `list` with numbers opens a port.
+rv_shell ¦ way-by-other-word ¦ (one || three) && is_word(&shell.typed.bytes, start, end, b"forward") ¦ (one || three) && is_word(&shell.typed.bytes, start, end, b"list")
+# A USB command is said to have 10 bytes when it has 16.
+rv_usb ¦ usb-command-cut ¦ ask.first, ask.second, ask.long, slot ¦ ask.first, ask.second, 10, slot
+# Each frame is sent from the first buffer, though the place is another.
+rv_nic ¦ nic-first-buffer-inside ¦ point(hw, place, at + to); ¦ point(hw, place, at + SENT);
+
+# What a machine sends to ratvisor is answered to machine 0.
+rv_net ¦ copy-answer-to-0 ¦             net_give(hw, layout, vm, FROM_INSIDE, 42); ¦             net_give(hw, layout, 0, FROM_INSIDE, 42);
+# A frame is copied from another place in the buffer, where another machine's may be.
+rv_vm ¦ copy-frame-other-place ¦ chain(hw, layout, base, size, rings, head, from, FRAME + len, true) ¦ chain(hw, layout, base, size, rings, head, 0, FRAME + len, true)
+# What a disk is to write is copied to the first request's buffer.
+rv_vm ¦ copy-write-other-buffer ¦ if kind == 1 { TO_BUFFER } else { COUNT }, from, &mut last) ¦ if kind == 1 { TO_BUFFER } else { COUNT }, 0, &mut last)
+# What a disk is to write is copied the other way, over the machine's data.
+rv_vm ¦ copy-write-backwards ¦ if kind == 1 { TO_BUFFER } else { COUNT }, from, &mut last) ¦ if kind == 1 { FROM_BUFFER } else { COUNT }, from, &mut last)
+# Another place's vector state, debug registers and MSRs are put back.
+rv_vm ¦ kept-context-of-0 ¦     hw_slot_load(hw, slot); ¦     hw_slot_load(hw, 0);
+# The kept fields are changed before they are given back.
+rv_vm ¦ kept-fields-changed ¦     give_registers(saved, regs, slot);⏎ ¦     saved.entry[slot as usize] = 1;⏎    give_registers(saved, regs, slot);⏎
+# USB: the partition is machine 0's.
+rv_usb ¦ copy-usb-other-partition ¦     let from = hw_disk_at(hw, vm, 0);⏎    let sectors = hw_disk_sectors(hw, vm);⏎    let ask ¦     let from = hw_disk_at(hw, 0, 0);⏎    let sectors = hw_disk_sectors(hw, vm);⏎    let ask
+# A port is led to a machine that is not there.
+rv_shell ¦ way-to-nobody ¦ if three && (second >= 64 || shell.vms.state[(second % 64) as usize] == ABSENT) { ¦ if three && second >= 64 {
+
 # ---- rv_term
 
 # A no-op control, so it survives: a doc comment of rv_term changes, which shows that its trial

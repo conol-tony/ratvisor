@@ -37,7 +37,7 @@ use rv_net::net_run;
 use rv_nic::nic_stop;
 use rv_usb::{usb_key, usb_step, usb_stop};
 use rv_nvme::{Slots, new_slots, nvme_stop};
-use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
+use rv_vm::{GIVEN_BACK, Request, any_runs, disk_step, here, returned, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
 /// second argument of `rv_entry`.
@@ -58,6 +58,22 @@ const LEFT: u64 = 0x1fd;
 
 /// The basic reason of a VMCALL's exit.
 const EXIT_VMCALL: u64 = 18;
+
+/// Gives a machine's request for its disk to the firmware's side: what is asked, whose it is, the sector,
+/// and how many bytes.
+fn ask_firmware(regs: &mut GuestRegs, request: &Request)
+    ensures {
+        regs.new
+          ≡ record regs.old {
+              rax = 5; rdx = request.now.kind % 4 + request.now.vm % 64 * 256; r8 = request.now.sector; r9 = request.now.bytes
+            }
+    }
+{
+    regs.rax = DISK;
+    regs.rdx = request.kind % 4 + request.vm % 64 * 0x100;
+    regs.r8 = request.sector;
+    regs.r9 = request.bytes;
+}
 
 /// Handles one exit, as `handle_exit` does, but for a VMCALL on the bootstrap processor while the
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
@@ -111,10 +127,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             // what became of it comes with the next key, in RDX.
             let request = disk_step(hw, layout, slots, regs.rdx);
             if request.kind != 0 {
-                regs.rax = DISK;
-                regs.rdx = request.kind % 4 + request.vm % 64 * 0x100;
-                regs.r8 = request.sector;
-                regs.r9 = request.bytes;
+                ask_firmware(regs, &request);
             } else {
                 // How many µs to wait if there is no key and nothing to do.
                 regs.r9 = if any_runs(hw) { 100 } else { 5000 };

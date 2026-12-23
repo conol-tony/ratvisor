@@ -16,7 +16,7 @@
 -- words are written by XCHG, so a processor's write is seen before it reads the next word.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
-from native.Decide use ℕ_discrete
+from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use cond, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -48,6 +48,12 @@ pub record Share : Type 0 where
   pub at : ℕ → ℕ
   pub long : ℕ → ℕ
   pub clear : ℕ → ℕ → ℕ → ℕ
+  -- What this processor copied between the machines' memory and the buffer of the disks and the network:
+  -- how many times, and by number and `copying`'s order, from or to which memory (its start 0, its
+  -- length 1), where in it (2), where in the buffer (3), how many bytes (4), and 1 if to the machine (5).
+  -- Nothing reads it: it is here for the contracts to say what was copied.
+  pub copies : ℕ
+  pub copy : ℕ → ℕ → ℕ
 
 -- Two ranges, each a start and a length, that do not meet, or one of them is empty.
 abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -122,6 +128,8 @@ share_of w cpu = record {
   at = w.at;
   long = w.long;
   clear = w.clear;
+  copies = 0;
+  copy = λ _ _. 0;
 }
 
 -- Nobody's from `base` on, for `size` bytes.
@@ -424,3 +432,60 @@ pub nothing_left_free : (start w : World) → Started start → Reached start w
 nothing_left_free start w s r none x = elim ((reached_kept start w s r).3 x) [
     | inl it ↦ it
     | inr (u, lu, is, from_, to) ↦ absurd (omega (none u lu, from_, to)) ]
+
+-- ---- What was copied.
+
+abbrev pub copying : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+copying base size at from_ len to n =
+    cond (eqb n 0) base (cond (eqb n 1) size (cond (eqb n 2) at (cond (eqb n 3) from_ (cond (eqb n 4) len to))))
+
+abbrev pub copied : Share → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Share
+copied s base size at from_ len to =
+    record s { copies = s.copies + 1; copy = λ i n. cond (eqb i s.copies) (copying base size at from_ len to n) (s.copy i n) }
+
+-- Nothing differs but what was copied.
+abbrev pub CopiesOnly : Share → Share → Type 0
+CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy }
+
+-- Every copy since then is between the memory at `base` and the `len` bytes of the buffer from `from_` on,
+-- and all go one way: to the machine if `to` is 1.
+unfoldable pub Between : Share → Share → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Between old new base size from_ len to =
+    (old.copies ≤ new.copies)
+      × ((i : ℕ) → old.copies ≤ i → i < new.copies
+           → (new.copy i 0 ≡ base) × (new.copy i 1 ≡ size) × (from_ ≤ new.copy i 3)
+               × (new.copy i 3 + new.copy i 4 ≤ from_ + len) × (new.copy i 5 ≡ to))
+      × ((i n : ℕ) → i < old.copies → new.copy i n ≡ old.copy i n)
+
+pub between_none : (s : Share) (base size from_ len to : ℕ) → Between s s base size from_ len to
+unfolding Between
+between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))), λ i n _. refl)
+
+pub between_one : (s : Share) (base size at from_ len to f l : ℕ) → from_ ≤ f → f + l ≤ from_ + len
+    → Between s (copied s base size at f l to) base size from_ len to
+unfolding Between
+between_one s base size at from_ len to f l low high =
+    ( omega,
+      (λ i a b. let is : i ≡ s.copies = omega (a, b) in grind (is, low, high)),
+      λ i n lt. grind (lt) )
+
+pub between_next : (a b c : Share) (base size from_ len to : ℕ)
+    → Between a b base size from_ len to → Between b c base size from_ len to → Between a c base size from_ len to
+unfolding Between
+between_next a b c base size from_ len to one two =
+    ( omega (one.0, two.0),
+      (λ i low high. elim (dec_lt i b.copies) [
+        | yes lt ↦
+            let was = one.1 i low lt in
+            let same = λ (n : ℕ). two.2 i n lt in
+            grind (was, same 0, same 1, same 3, same 4, same 5)
+        | no ge ↦ two.1 i (omega (ge)) high ]),
+      λ i n lt. two.2 i n (omega (lt, one.0)) ∙ one.2 i n lt )
+
+pub between_wider : (a b : Share) (base size from_ len wide to : ℕ) → len ≤ wide
+    → Between a b base size from_ len to → Between a b base size from_ wide to
+unfolding Between
+between_wider a b base size from_ len wide to le was =
+    ( was.0,
+      (λ i low high. let one = was.1 i low high in (one.0, one.1, one.2, omega (one.3, le), one.4)),
+      was.2 )
