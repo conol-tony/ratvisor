@@ -76,6 +76,9 @@ one real mini PC (i5-13420H) it ran Ubuntu on all 12 processors, and an earlier 
 ran a virtual machine from memory there, with a working network. Machines with their disks on a USB stick
 failed there, because the stick itself hung. The newest USB driver has not run on a real machine yet.
 
+See the [hardware compatibility list](HCL.md) for tested systems, firmware settings, Ethernet PCI IDs
+and which devices need firmware drivers.
+
 ## Get started
 
 You need an x86-64 Linux PC with an Intel processor that has VT-x and AVX2 (Haswell, 2013, or later;
@@ -550,7 +553,7 @@ Needs:
   with `-cpu host`; of QEMU's named processor models, few have the wait-for-SIPI state;
 - UEFI firmware that reports every logical processor through `EFI_MP_SERVICES`, at most 512 and
   none disabled, and starts them for the stub without waiting (OVMF does); that has not locked
-  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 16 processors) and keeps
+  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 8 processors, 6 MiB for 16) and keeps
   every local APIC in xAPIC mode;
 - the Rattle toolchain in `~/.rattle`;
 - the Rattle sources in `upstream/rattle`, at the commit the toolchain was built from
