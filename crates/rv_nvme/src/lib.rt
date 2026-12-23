@@ -46,18 +46,6 @@ const NEW: u64 = 0;
 const WORKS: u64 = 1;
 const DEAD: u64 = 2;
 
-// What a slot's request is, which its user keeps there (`rv_vm`), but for the first two: whether the
-// drive has it, and since when.
-pub const SLOT_BUSY: u64 = 0;
-const SLOT_SINCE: u64 = 1;
-pub const SLOT_VM: u64 = 2;
-pub const SLOT_EPOCH: u64 = 3;
-pub const SLOT_HEAD: u64 = 4;
-pub const SLOT_KIND: u64 = 5;
-pub const SLOT_SECTOR: u64 = 6;
-pub const SLOT_BYTES_ALL: u64 = 7;
-pub const SLOT_BYTES_DONE: u64 = 8;
-
 // The drives' registers.
 const CAP: u64 = 0x00;
 const MASK: u64 = 0x0c;
@@ -81,21 +69,37 @@ fn drive_word(drive: u64, word: u64) -> u64
     WORDS + drive % DRIVES * 16 + word % 16
 }
 
-fn slot_word(slot: u64, word: u64) -> u64
-    ensures { result < 78912 }
-{
-    WORDS + 64 + slot % DISK_SLOTS * 16 + word % 16
+/// The requests that the drives have, by slot: whose each is, with how often that machine's disk had been
+/// reset, its place in the machine's ring, what is asked, and how many of its bytes are done. Only the
+/// shell's processor has this table. The drives change the first two: whether a slot is taken, and since
+/// when.
+#[derive(Drop)]
+pub struct Slots {
+    pub busy: [u64; 32],
+    pub since: [u64; 32],
+    pub vm: [u64; 32],
+    pub epoch: [u64; 32],
+    pub head: [u64; 32],
+    pub kind: [u64; 32],
+    pub sector: [u64; 32],
+    pub all: [u64; 32],
+    pub done: [u64; 32],
 }
 
-pub fn slot_get(hw: &Hw, slot: u64, word: u64) -> u64
+/// No requests.
+pub fn new_slots() -> Slots
 {
-    hw_word_get(hw, slot_word(slot, word))
-}
-
-pub fn slot_put(hw: &mut Hw, slot: u64, word: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
-{
-    hw_word_put(hw, slot_word(slot, word), value);
+    Slots {
+        busy: [0; 32],
+        since: [0; 32],
+        vm: [0; 32],
+        epoch: [0; 32],
+        head: [0; 32],
+        kind: [0; 32],
+        sector: [0; 32],
+        all: [0; 32],
+        done: [0; 32],
+    }
 }
 
 /// How often machine `vm`'s disk has been reset: a request from before that is no longer its own.
@@ -360,56 +364,72 @@ fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, firs
     Next { some: true, words: command(kind, slot, space, start, sectors, sector, count, at, page) }
 }
 
-/// Gives the drive the next part of a slot's request, which the slot's words describe. It says
-/// whether there was one to give: not if the request is not within the machine's disk.
-pub fn slot_go(hw: &mut Hw, slot: u64) -> bool
-    requires { slot < 32 }
+/// Puts a command of slot `slot`'s request in the drive's queue, and tells the drive.
+fn submit(hw: &mut Hw, slots: &Slots, slot: u64, drive: u64, start: u64, sectors: u64, space: u64, most: u64, at: u64, words: &[u64; 8])
+    requires {
+        (slot < 32) × (drive < 4)
+          × (specs.get_or words.now 0 0 ≡ specs.get_or slots.now.kind slot 0 + slot * 65536 + space * 4294967296)
+          × (specs.get_or slots.now.kind slot 0 ≢ 0
+               → specs.NextPart start sectors (specs.get_or slots.now.sector slot 0) (specs.get_or slots.now.all slot 0)
+                     (specs.get_or slots.now.done slot 0) most (specs.get_or words.now 5 0) (specs.get_or words.now 6 0 + 1)
+                   × (specs.get_or words.now 3 0 ≡ at + 397312 + slot * 131072 + specs.get_or slots.now.done slot 0 / 4096 * 4096))
+    }
     ensures { hw.new ≡ hw.old }
 {
-    let vm = slot_get(hw, slot, SLOT_VM) % 64;
+    let tail = hw_word_get(hw, drive_word(drive, TAIL)) % ENTRIES;
+    put_command(hw, queue(drive, COMMANDS), tail, words);
+    let next = (tail + 1) % ENTRIES;
+    hw_word_put(hw, drive_word(drive, TAIL), next);
+    let bell = doorbell(hw, drive, 1, false);
+    hw_nvme_put(hw, drive, bell, next, false);
+}
+
+/// Gives the drive the next part of a slot's request. It says whether there was one to give: not if the
+/// request is not within the machine's disk.
+pub fn slot_go(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
+    requires { slot < 32 }
+    ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
+{
+    let vm = slots.vm[slot as usize] % 64;
     let drive = drive_of(hw, vm);
-    let kind = slot_get(hw, slot, SLOT_KIND);
+    let kind = slots.kind[slot as usize];
     if !drive_works(hw, drive) || drive >= DRIVES || kind > READ {
         return false;
     }
     let start = hw_disk_at(hw, vm, 0);
     let space = hw_disk_at(hw, vm, 2) % 0x1_0000_0000;
     let sectors = hw_disk_sectors(hw, vm);
-    let first = slot_get(hw, slot, SLOT_SECTOR);
-    let all = slot_get(hw, slot, SLOT_BYTES_ALL);
-    let done = slot_get(hw, slot, SLOT_BYTES_DONE);
+    let first = slots.sector[slot as usize];
+    let all = slots.all[slot as usize];
+    let done = slots.done[slot as usize];
     let most = hw_word_get(hw, drive_word(drive, MOST));
     let at = hw_buffer_at(hw);
     let next = next_command(kind, slot, space, start, sectors, first, all, done, most, at);
     if !next.some {
         return false;
     }
-    let words = next.words;
-    let tail = hw_word_get(hw, drive_word(drive, TAIL)) % ENTRIES;
-    put_command(hw, queue(drive, COMMANDS), tail, &words);
-    let next = (tail + 1) % ENTRIES;
-    hw_word_put(hw, drive_word(drive, TAIL), next);
-    let now = hw_tsc(hw);
-    slot_put(hw, slot, SLOT_SINCE, now);
-    slot_put(hw, slot, SLOT_BUSY, 1);
-    let bell = doorbell(hw, drive, 1, false);
-    hw_nvme_put(hw, drive, bell, next, false);
+    submit(hw, slots, slot, drive, start, sectors, space, most, at, &next.words);
+    slots.since[slot as usize] = hw_tsc(hw);
+    slots.busy[slot as usize] = 1;
     true
 }
 
 /// How many bytes of a slot's request the drive had last: its part is done.
-pub fn slot_part(hw: &Hw, slot: u64) -> u64
+pub fn slot_part(hw: &Hw, slots: &Slots, slot: u64) -> u64
+    requires { slot < 32 }
 {
-    let vm = slot_get(hw, slot, SLOT_VM) % 64;
+    let vm = slots.vm[slot as usize] % 64;
     let most = hw_word_get(hw, drive_word(drive_of(hw, vm), MOST));
-    let left = slot_get(hw, slot, SLOT_BYTES_ALL).saturating_sub(slot_get(hw, slot, SLOT_BYTES_DONE));
+    let left = slots.all[slot as usize].saturating_sub(slots.done[slot as usize]);
     if left > most { most } else { left }
 }
 
 /// The next command that a drive has done, as the slot's number, or 32 more if it failed; or 64 if
 /// there is none.
-pub fn nvme_poll(hw: &mut Hw, drive: u64) -> u64
+pub fn nvme_poll(hw: &mut Hw, slots: &mut Slots, drive: u64) -> u64
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
 {
     if drive >= DRIVES || !hw_nvme_there(hw, drive) || hw_word_get(hw, drive_word(drive, STATE)) != WORKS {
@@ -426,21 +446,22 @@ pub fn nvme_poll(hw: &mut Hw, drive: u64) -> u64
     let bell = doorbell(hw, drive, 1, true);
     hw_nvme_put(hw, drive, bell, next % ENTRIES, false);
     let slot = (done >> 32) % 0x1_0000;
-    if slot >= DISK_SLOTS || slot_get(hw, slot, SLOT_BUSY) != 1 || drive_of(hw, slot_get(hw, slot, SLOT_VM)) != drive {
+    if slot >= DISK_SLOTS || slots.busy[slot as usize] != 1 || drive_of(hw, slots.vm[slot as usize]) != drive {
         return 64;
     }
-    slot_put(hw, slot, SLOT_BUSY, 0);
+    slots.busy[slot as usize] = 0;
     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS }
 }
 
 /// Whether the drive has had a slot's command for 30 s. The drive is then stopped, to be set up
 /// again, and if it stops, its commands are over: the result is the drive, or `DRIVES`.
-pub fn slot_late(hw: &mut Hw, slot: u64) -> u64
+pub fn slot_late(hw: &mut Hw, slots: &Slots, slot: u64) -> u64
+    requires { slot < 32 }
     ensures { hw.new ≡ hw.old }
     ensures low { result ≤ 4 }
 {
-    let drive = drive_of(hw, slot_get(hw, slot, SLOT_VM));
-    if drive >= DRIVES || slot_get(hw, slot, SLOT_BUSY) != 1 || !past(hw, slot_get(hw, slot, SLOT_SINCE), 30000)
+    let drive = drive_of(hw, slots.vm[slot as usize]);
+    if drive >= DRIVES || slots.busy[slot as usize] != 1 || !past(hw, slots.since[slot as usize], 30000)
         || hw_word_get(hw, drive_word(drive, STATE)) != WORKS
     {
         return DRIVES;

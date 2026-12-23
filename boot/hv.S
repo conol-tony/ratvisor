@@ -1878,7 +1878,7 @@ hw_vm_buffer:
 
 /* hw_vm_byte(hw, layout, base, size, at, value), hw_vm_zero(hw, layout, base, size),
  * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. */
-    .globl hw_vm_byte, hw_vm_zero, hw_vm_file
+    .globl hw_vm_byte, hw_vm_zero, hw_vm_file, hw_vm_retire
 hw_vm_byte:
     mov %r9b, (%rdx,%r8)
     ret
@@ -1886,6 +1886,15 @@ hw_vm_zero:
     mov %rdx, %rdi
     xor %eax, %eax
     rep stosb
+    ret
+hw_vm_retire:                                   /* (hw, layout, base, size, vm) */
+    mov %rdx, %rdi
+    xor %eax, %eax
+    rep stosb
+    shl $4, %r8
+    movabs $vm_ranges, %rdx
+    mov %rax, (%rdx,%r8)
+    mov %rax, 8(%rdx,%r8)
     ret
 hw_vm_file:
     lea (%rdx,%r8), %rdi                        /* where to */

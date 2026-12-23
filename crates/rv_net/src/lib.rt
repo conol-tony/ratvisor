@@ -721,9 +721,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
         correct(hw, l4 + 2, 0x800, 0);
         put32(hw, ip + 12, own);
         put32(hw, ip + 16, own + 1);
-        put48(hw, e, mac);
-        put48(hw, e + 6, OWN_CARD);
-        net_give(hw, layout, vm, FROM_INSIDE, len);
+        deliver(hw, layout, vm, FROM_INSIDE, len);
         return nothing(true);
     }
     if address(hw) == 0 || protocol != TCP && protocol != UDP && (protocol != ICMP || get8(hw, l4) != 8) {
@@ -826,10 +824,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
                 let own = inside(vm);
                 change(hw, ip, l4, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
                 seal(hw, ip, header);
-                let mac = turned(card_mac(vm));
-                put48(hw, e, mac);
-                put48(hw, e + 6, OWN_CARD);
-                net_give(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+                deliver(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
             }
             return nothing(true);
         }
@@ -892,10 +887,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
         }
     }
     seal(hw, ip, header);
-    let mac = turned(card_mac(vm));
-    put48(hw, e, mac);
-    put48(hw, e + 6, OWN_CARD);
-    net_give(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+    deliver(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
     nothing(true)
 }
 
@@ -1340,14 +1332,11 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
     let to_own = to.low == 1 && (to.high == net || to.high == LINK_LOCAL);
     if to_own && kind == 128 {
         // A ping of ratvisor.
-        let mac = turned(card_mac(vm));
         put8(hw, l4, 129);
         put_six(hw, ip + 8, to);
         put_six(hw, ip + 24, from);
         seal_six(hw, ip, rest);
-        put48(hw, e, mac);
-        put48(hw, e + 6, OWN_CARD);
-        net_give(hw, layout, vm, FROM_INSIDE, len);
+        deliver(hw, layout, vm, FROM_INSIDE, len);
         return nothing(true);
     }
     // Only from its own network.
@@ -1451,7 +1440,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
                 learn_six(hw, from, mac, true);
                 let own = Six { high: network(hw, vm), low: host };
                 change_six(hw, ip, protocol, false, own, found / 0x1_0000 % 0x1_0000);
-                deliver(hw, layout, vm, rest);
+                deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);
             }
             return nothing(true);
         }
@@ -1499,20 +1488,21 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
             change_six(hw, ip, protocol, true, Six { high: net, low: 1 }, 53);
         }
     }
-    deliver(hw, layout, vm, rest);
+    deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);
     nothing(true)
 }
 
-/// Gives a machine the frame from outside, whose packet has `rest` bytes after its header.
-fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, rest: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (rest < 65536) }
+/// Gives machine `vm` the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, as from
+/// ratvisor's card to that machine's. The result is the machine that got it, or 64.
+fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
     ensures { hw.new ≡ hw.old }
+    ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
 {
-    let e = FROM_OUTSIDE + FRAME;
     let mac = turned(card_mac(vm));
-    put48(hw, e, mac);
-    put48(hw, e + 6, OWN_CARD);
-    net_give(hw, layout, vm, FROM_OUTSIDE, rest + 54);
+    put48(hw, from + FRAME, mac);
+    put48(hw, from + FRAME + 6, OWN_CARD);
+    net_give(hw, layout, vm, from, len)
 }
 
 /// The IPv6 address outside, for the shell to show, or 0.

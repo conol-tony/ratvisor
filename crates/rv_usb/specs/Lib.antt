@@ -1,7 +1,11 @@
 pub mod Allows
 
-from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
-pub from Rattle.rv_nvme.specs use NextPart
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌-◌, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.rv_nvme.types use Slots
+from native.List use get_or
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+pub from Rattle.rv_nvme.specs use NextPart, SameAsked
 pub from native.Bool use eqb, ltb
 from std.Bool use Bool
 pub from std.Bool use cond, not
@@ -29,3 +33,18 @@ abbrev pub second_word : ℕ → ℕ → ℕ
 second_word sector count =
     cond (ltb sector 4294901760) (count % 256)
       (bit_or (swapped 8 0 sector / 2 ^ 48) (swapped 4 0 (count % 65536) * 2 ^ 16 % 2 ^ 64))
+
+-- What the disk is given for a slot is the next part of its request: from where it was done to, all that is
+-- left or 64 KiB; reading only if a read was asked; and for a request with data, the command's bytes name
+-- just those sectors, in the partition that starts at `from`.
+abbrev pub Asks : Slots → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+Asks slots slot from_ first second done len into =
+    let kind = get_or slots.kind slot 0 in
+    let left = get_or slots.all slot 0 - get_or slots.done slot 0 in
+    let sector = from_ + (get_or slots.sector slot 0 + done / 512) in
+    kind ≢ 0
+      → (done ≡ get_or slots.done slot 0)
+          × (len / 512 ≡ cond (ltb 65536 left) 65536 left / 512)
+          × (into ≡ eqb kind 2)
+          × (first ≡ first_word sector (len / 512) (not (eqb kind 2)))
+          × (second ≡ second_word sector (len / 512))

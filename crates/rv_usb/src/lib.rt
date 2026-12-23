@@ -17,8 +17,7 @@
 
 use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_get, hw_buffer_get64, hw_buffer_put64, hw_disk_at, hw_disk_sectors};
 use rv_hw::{hw_tsc, hw_tsc_khz, hw_usb_get, hw_usb_put, hw_usb_there, hw_word_get, hw_word_put};
-use rv_nvme::{DISK_SLOTS, FLUSH, READ, SLOT_BUSY, SLOT_BYTES_ALL, SLOT_BYTES_DONE, SLOT_KIND, SLOT_SECTOR, SLOT_VM};
-use rv_nvme::{slot_buffer, slot_get, slot_put};
+use rv_nvme::{DISK_SLOTS, FLUSH, READ, Slots, new_slots, slot_buffer};
 use rv_serial::say;
 
 // ------------------------------------------------------------------------------------------------
@@ -1222,10 +1221,14 @@ fn piece(at: u64, slot: u64, done: u64, n: u64, len: u64) -> u64
 }
 
 /// Gives a disk a command: `first` and `second` are its 16 bytes, `count` of them used. The data,
-/// `len` bytes, is from the disk if `into`. It is the slot's from byte `done` on, or for slot 32 at
-/// `DATA`.
-fn give(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, slot: u64, done: u64, len: u64, into: bool)
-    requires { (device < 16) × (slot ≤ 32) × (done + len ≤ 131072) × (slot ≡ 32 → len ≤ 4096) }
+/// `len` bytes, is from the disk if `into`. For a slot's request, on a partition that starts at `from`,
+/// this is what the table asks next, and the data is the slot's from byte `done` on. For slot 32 it is
+/// ratvisor's own, with the data at `DATA`.
+fn give(hw: &mut Hw, slots: &Slots, from: u64, device: u64, first: u64, second: u64, count: u64, slot: u64, done: u64, len: u64, into: bool)
+    requires {
+        (device < 16) × (slot ≤ 32) × (done + len ≤ 131072) × (slot ≡ 32 → len ≤ 4096)
+          × (slot < 32 → specs.Asks slots.now slot from first second done len into)
+    }
     ensures { hw.new ≡ hw.old }
 {
     let tag = (hw_word_get(hw, TAG) % 0x1000_0000) + 1;
@@ -1420,7 +1423,8 @@ fn ask_disk(hw: &mut Hw, device: u64, first: u64, second: u64, count: u64, len: 
         return false;
     }
     zero(hw, DATA, 4096);
-    give(hw, device, first, second, count, 32, 0, len, true);
+    let none = new_slots();
+    give(hw, &none, 0, device, first, second, count, 32, 0, len, true);
     let mut i: u64 = 0;
     while i < 0x800_0000 {
         events(hw);
@@ -1570,10 +1574,11 @@ pub fn usb_has(hw: &Hw, vm: u64) -> bool
 }
 
 /// How many bytes of a slot's request the next command is for.
-pub fn usb_part(hw: &Hw, slot: u64) -> u64
+pub fn usb_part(slots: &Slots, slot: u64) -> u64
+    requires { slot < 32 }
     ensures { result ≤ 65536 }
 {
-    let left = slot_get(hw, slot, SLOT_BYTES_ALL).saturating_sub(slot_get(hw, slot, SLOT_BYTES_DONE));
+    let left = slots.all[slot as usize].saturating_sub(slots.done[slot as usize]);
     if left > PART { PART } else { left }
 }
 
@@ -1596,17 +1601,18 @@ fn away(hw: &Hw, vm: u64) -> bool
 
 /// Gives the slot's request to its disk, once that is free. It says whether there is one to give:
 /// not if the request is not within the machine's disk, or the disk was unplugged.
-pub fn usb_go(hw: &mut Hw, slot: u64) -> bool
+pub fn usb_go(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
 {
-    if away(hw, slot_get(hw, slot, SLOT_VM)) {
+    if away(hw, slots.vm[slot as usize]) {
         return false;
     }
     let turn = hw_word_get(hw, TURN).wrapping_add(1);
     hw_word_put(hw, TURN, turn);
-    slot_put(hw, slot, 1, turn);
-    slot_put(hw, slot, SLOT_BUSY, 1);
+    slots.since[slot as usize] = turn;
+    slots.busy[slot as usize] = 1;
     true
 }
 
@@ -1654,41 +1660,41 @@ fn next_ask(kind: u64, from: u64, sectors: u64, first: u64, all: u64, done: u64)
 }
 
 /// Starts a slot's request on its disk.
-fn start(hw: &mut Hw, device: u64, slot: u64) -> bool
+fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
     requires { (device < 16) × (slot < 32) }
     ensures { hw.new ≡ hw.old }
 {
-    let vm = slot_get(hw, slot, SLOT_VM) % 64;
-    let kind = slot_get(hw, slot, SLOT_KIND);
+    let vm = slots.vm[slot as usize] % 64;
+    let kind = slots.kind[slot as usize];
     if kind == FLUSH {
-        give(hw, device, 0x35, 0, 10, slot, 0, 0, false);
+        give(hw, slots, 0, device, 0x35, 0, 10, slot, 0, 0, false);
         return true;
     }
-    let all = slot_get(hw, slot, SLOT_BYTES_ALL);
-    let done = slot_get(hw, slot, SLOT_BYTES_DONE);
-    let first = slot_get(hw, slot, SLOT_SECTOR);
+    let all = slots.all[slot as usize];
+    let done = slots.done[slot as usize];
+    let first = slots.sector[slot as usize];
     let from = hw_disk_at(hw, vm, 0);
     let sectors = hw_disk_sectors(hw, vm);
     let ask = next_ask(kind, from, sectors, first, all, done);
     if ask.len == 0 {
         return false;
     }
-    give(hw, device, ask.first, ask.second, ask.long, slot, done, ask.len, kind == READ);
+    give(hw, slots, from, device, ask.first, ask.second, ask.long, slot, done, ask.len, kind == READ);
     true
 }
 
 /// The slot whose request a disk is to have next, the one that waited the longest, or 32.
-fn next_for(hw: &Hw, device: u64) -> u64
+fn next_for(hw: &Hw, slots: &Slots, device: u64) -> u64
     ensures { result ≤ 32 }
 {
     let mut best = DISK_SLOTS;
     let mut since: u64 = 0xffff_ffff_ffff_ffff;
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
-        if slot_get(hw, slot, SLOT_BUSY) == 1 && disk_of(hw, slot_get(hw, slot, SLOT_VM)) == device
-            && usb_has(hw, slot_get(hw, slot, SLOT_VM)) && slot_get(hw, slot, 1) < since
+        if slots.busy[slot as usize] == 1 && disk_of(hw, slots.vm[slot as usize]) == device
+            && usb_has(hw, slots.vm[slot as usize]) && slots.since[slot as usize] < since
         {
-            since = slot_get(hw, slot, 1);
+            since = slots.since[slot as usize];
             best = slot;
         }
         slot += 1;
@@ -1697,13 +1703,13 @@ fn next_for(hw: &Hw, device: u64) -> u64
 }
 
 /// A slot whose machine's disk is gone from the controller, or 32.
-fn lost(hw: &Hw) -> u64
+fn lost(hw: &Hw, slots: &Slots) -> u64
     ensures { result ≤ 32 }
 {
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
-        let vm = slot_get(hw, slot, SLOT_VM);
-        if slot_get(hw, slot, SLOT_BUSY) == 1 && usb_has(hw, vm) && away(hw, vm) {
+        let vm = slots.vm[slot as usize];
+        if slots.busy[slot as usize] == 1 && usb_has(hw, vm) && away(hw, vm) {
             return slot;
         }
         slot += 1;
@@ -1713,16 +1719,17 @@ fn lost(hw: &Hw) -> u64
 
 /// The next request that a disk has done, as the slot's number, or 32 more if it failed; or 64 if
 /// there is none. It also gives the disks their next ones, and looks for what is new.
-pub fn usb_poll(hw: &mut Hw) -> u64
+pub fn usb_poll(hw: &mut Hw, slots: &mut Slots) -> u64
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
 {
     if !hw_usb_there(hw) || hw_word_get(hw, STATE) == NEW {
         return 64;
     }
-    let without = lost(hw);
+    let without = lost(hw, slots);
     if without < DISK_SLOTS {
-        slot_put(hw, without, SLOT_BUSY, 0);
+        slots.busy[without as usize] = 0;
         return without + DISK_SLOTS;
     }
     if hw_word_get(hw, STATE) != WORKS {
@@ -1737,21 +1744,21 @@ pub fn usb_poll(hw: &mut Hw) -> u64
                 let slot = now - 1;
                 let how = goes(hw, device);
                 if how != WAITING {
-                    let done = settle(hw, device, slot, how);
+                    let done = settle(hw, slots, device, slot, how);
                     if done < 64 {
                         return done;
                     }
                 }
             } else {
-                let slot = next_for(hw, device);
+                let slot = next_for(hw, slots, device);
                 if slot < DISK_SLOTS {
-                    if slot_get(hw, slot, SLOT_KIND) == FLUSH && get(hw, device, KEEPS) == 0 {
-                        slot_put(hw, slot, SLOT_BUSY, 0);
+                    if slots.kind[slot as usize] == FLUSH && get(hw, device, KEEPS) == 0 {
+                        slots.busy[slot as usize] = 0;
                         return slot;
                     }
                     put(hw, device, TRIES, 0);
-                    if !start(hw, device, slot) {
-                        slot_put(hw, slot, SLOT_BUSY, 0);
+                    if !start(hw, slots, device, slot) {
+                        slots.busy[slot as usize] = 0;
                         return slot + DISK_SLOTS;
                     }
                     put(hw, device, NOW, slot + 1);
@@ -1764,16 +1771,17 @@ pub fn usb_poll(hw: &mut Hw) -> u64
 }
 
 /// What becomes of a request that has ended: done, tried again, or given up.
-fn settle(hw: &mut Hw, device: u64, slot: u64, how: u64) -> u64
+fn settle(hw: &mut Hw, slots: &mut Slots, device: u64, slot: u64, how: u64) -> u64
     requires { (device < 16) × (slot < 32) }
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
 {
     // A disk that says that it did less than all did not do it.
     let mut good = how == GOOD && get(hw, device, LEFT) == 0;
     if !good {
         if how == BROKEN {
-            say(hw, b"USB: a disk does not do its work, at sector", slot_get(hw, slot, SLOT_SECTOR));
+            say(hw, b"USB: a disk does not do its work, at sector", slots.sector[slot as usize]);
             let times = hw_word_get(hw, RENEWED);
             if !restart(hw, device) && times < 3 {
                 // The request waits, and is given again once the disk is back.
@@ -1784,26 +1792,26 @@ fn settle(hw: &mut Hw, device: u64, slot: u64, how: u64) -> u64
         } else if how == REFUSED {
             let reason = why(hw, device);
             // Many do not know what it is to flush, and have nothing to.
-            if reason == 5 && slot_get(hw, slot, SLOT_KIND) == FLUSH {
+            if reason == 5 && slots.kind[slot as usize] == FLUSH {
                 good = true;
             }
         }
         let tries = get(hw, device, TRIES);
         if !good && tries < 3 {
             put(hw, device, TRIES, tries + 1);
-            if start(hw, device, slot) {
+            if start(hw, slots, device, slot) {
                 return 64;
             }
         }
         if !good {
-            say(hw, b"USB: a disk's request failed, at sector", slot_get(hw, slot, SLOT_SECTOR));
+            say(hw, b"USB: a disk's request failed, at sector", slots.sector[slot as usize]);
         }
     }
     if good {
         hw_word_put(hw, RENEWED, 0);
     }
     put(hw, device, NOW, 0);
-    slot_put(hw, slot, SLOT_BUSY, 0);
+    slots.busy[slot as usize] = 0;
     if good { slot } else { slot + DISK_SLOTS }
 }
 

@@ -36,7 +36,7 @@ use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_run;
 use rv_nic::nic_stop;
 use rv_usb::{usb_key, usb_step, usb_stop};
-use rv_nvme::nvme_stop;
+use rv_nvme::{Slots, new_slots, nvme_stop};
 use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
 /// What the guest's R10 holds at the first entry if the UEFI stub is the one with the shell: the
@@ -63,7 +63,7 @@ const EXIT_VMCALL: u64 = 18;
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX (`take_key`). The answer goes to RAX.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, reason: u64, bsp: bool) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, slots: &mut Slots, reason: u64, bsp: bool) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -109,7 +109,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         if answer == NEXT_KEY || answer == AT_ONCE {
             // What a machine asks of its disk goes to the firmware's side with the answer, and
             // what became of it comes with the next key, in RDX.
-            let request = disk_step(hw, layout, regs.rdx);
+            let request = disk_step(hw, layout, slots, regs.rdx);
             if request.kind != 0 {
                 regs.rax = DISK;
                 regs.rdx = request.kind % 4 + request.vm % 64 * 0x100;
@@ -150,6 +150,11 @@ fn enter(hw: &mut Hw, regs: &mut GuestRegs, launched: u64, config: &Config, layo
           × (launched ≡ 1 → specs.Answered config.now bsp hw.old regs.old)
     }
     ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+    ensures given {
+        result ≡ 0
+          → (hw.new.gave ≡ specs.registers regs.old) × (hw.new.came ≡ specs.registers regs.new)
+              × (hw.new.left ≡ hw.new.vmcs)
+    }
     ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
 {
     hw_vmenter(hw, regs, launched, config, layout, launch)
@@ -179,6 +184,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures pages { hw.new.pages ≡ hw.old.pages }
 {
     let mut launched: u64 = 0;
+    let mut slots = new_slots();
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
@@ -205,7 +211,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
         }

@@ -15,9 +15,8 @@
 #![never_panics]
 
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
-use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, READ, SLOT_BUSY, SLOT_BYTES_ALL, SLOT_BYTES_DONE, SLOT_EPOCH, SLOT_HEAD, SLOT_KIND};
-use rv_nvme::{SLOT_SECTOR, SLOT_VM, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer, slot_get};
-use rv_nvme::{slot_go, slot_late, slot_part, slot_put};
+use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, READ, Slots, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
+use rv_nvme::{slot_go, slot_late, slot_part};
 use rv_usb::{usb_go, usb_has, usb_part, usb_poll};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
@@ -27,7 +26,7 @@ use rv_hw::{
 };
 use rv_hw::{
     hw_buffer_put, hw_clock, hw_cpuid, hw_cpus, hw_disk_sectors, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi,
-    hw_net_mac, hw_own_get, hw_own_put, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
+    hw_net_mac, hw_own_get, hw_own_put, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
     hw_word_or, hw_word_put, hw_word_swap,
 };
 use rv_screen::{look, progress};
@@ -974,10 +973,10 @@ fn parts(
 
 /// Ends the request whose first descriptor is `head`: its data, if it was a read that went well,
 /// its status, its place in the ring of used ones, and the interrupt.
-fn finish(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
+fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
-          × (from + 131072 ≤ 4591616)
+          × (from + 131072 ≤ 4591616) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
     }
     ensures { hw.new ≡ hw.old }
 {
@@ -1007,12 +1006,13 @@ pub struct Request {
 
 /// Takes the next request from the machine's ring, with what it writes in the buffer at `from`. The
 /// result is what is to be done for it; or nothing, if there is none, or if it ended here.
-fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, from: u64) -> Request
+fn take(hw: &mut Hw, layout: &Layout, slots: &Slots, base: u64, size: u64, vm: u64, from: u64) -> Request
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
           × (from + 131072 ≤ 4591616)
     }
     ensures { hw.new ≡ hw.old }
+    ensures whose { result.vm ≡ vm }
 {
     let none = Request { kind: 0, vm, sector: 0, bytes: 0, head: 0, busy: false };
     let rings = ring_at(hw, vm, size, DISK);
@@ -1022,7 +1022,7 @@ fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, from: u64) 
     }
     let header = fetch(hw, layout, base, size, rings + head * 16, 8);
     if header >= size {
-        finish(hw, layout, base, size, vm, head, 1, false, from);
+        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 1, false, from);
         return none;
     }
     let kind = fetch(hw, layout, base, size, header, 4);
@@ -1031,12 +1031,12 @@ fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, from: u64) 
     let bytes = parts(hw, layout, base, size, rings, head, if kind == 1 { TO_BUFFER } else { COUNT }, from, &mut last);
     let sectors = hw_disk_sectors(hw, vm);
     if kind != 0 && kind != 1 && kind != 4 {
-        finish(hw, layout, base, size, vm, head, 2, false, from);
+        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 2, false, from);
         return none;
     }
     if kind != 4 && (bytes > MOST_BYTES || bytes % 512 != 0 || bytes == 0 || sector >= sectors || bytes / 512 > sectors - sector)
     {
-        finish(hw, layout, base, size, vm, head, 1, false, from);
+        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 1, false, from);
         return none;
     }
     if kind == 4 {
@@ -1062,46 +1062,47 @@ fn placed(hw: &Hw, vm: u64) -> u64
 }
 
 /// Gives a slot's request, or the next part of it, to where its machine's disk is.
-fn give_part(hw: &mut Hw, slot: u64) -> bool
+fn give_part(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
 {
-    if usb_has(hw, slot_get(hw, slot, SLOT_VM)) { usb_go(hw, slot) } else { slot_go(hw, slot) }
+    if usb_has(hw, slots.vm[slot as usize]) { usb_go(hw, slots, slot) } else { slot_go(hw, slots, slot) }
 }
 
 /// How many requests of one machine the drives may have at once.
 const MOST_SLOTS: u64 = 8;
 
-/// The machine whose request a slot has, if it still runs and has not reset its disk since; or 64.
-fn slot_owner(hw: &Hw, layout: &Layout, slot: u64) -> u64
-    requires { specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { result ≤ 64 }
+/// Whether the machine whose request a slot has still runs, and has not reset its disk since.
+fn slot_live(hw: &Hw, slots: &Slots, slot: u64) -> bool
+    requires { slot < 32 }
 {
-    let vm = slot_get(hw, slot, SLOT_VM) % 64;
-    if get(hw, vm, VM_STATE) == RUNS && slot_get(hw, slot, SLOT_EPOCH) == epoch(hw, vm) { vm } else { 64 }
+    let vm = slots.vm[slot as usize] % 64;
+    get(hw, vm, VM_STATE) == RUNS && slots.epoch[slot as usize] == epoch(hw, vm)
 }
 
 /// Ends a slot's request, for its machine if it still waits for it.
-fn slot_end(hw: &mut Hw, layout: &Layout, slot: u64, good: bool)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, good: bool)
+    requires { (slot < 32) × specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
+    ensures same { specs.SameAsked slots.old slots.new }
 {
-    slot_put(hw, slot, SLOT_BUSY, 0);
-    let vm = slot_owner(hw, layout, slot);
-    if vm >= 64 {
+    slots.busy[slot as usize] = 0;
+    if !slot_live(hw, slots, slot) {
         return;
     }
+    let vm = slots.vm[slot as usize] % 64;
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
     if vm_fits(layout, base, size) {
-        let head = slot_get(hw, slot, SLOT_HEAD);
-        let read = slot_get(hw, slot, SLOT_KIND) == READ;
-        finish(hw, layout, base, size, vm, head, if good { 0 } else { 1 }, read, slot_buffer(slot));
+        let head = slots.head[slot as usize];
+        let read = slots.kind[slot as usize] == READ;
+        finish(hw, layout, slots, slot, base, size, vm, head, if good { 0 } else { 1 }, read, slot_buffer(slot));
     }
 }
 
 /// What the drives have done: the next part of each request, or its end.
-fn drives_done(hw: &mut Hw, layout: &Layout)
+fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1109,16 +1110,16 @@ fn drives_done(hw: &mut Hw, layout: &Layout)
     while drive < PLACED {
         let mut i: u64 = 0;
         while i < DISK_SLOTS {
-            let done = if drive == ON_USB { usb_poll(hw) } else { nvme_poll(hw, drive) };
+            let done = if drive == ON_USB { usb_poll(hw, slots) } else { nvme_poll(hw, slots, drive) };
             if done >= 64 {
                 break;
             }
             let slot = done % DISK_SLOTS;
-            let after = slot_get(hw, slot, SLOT_BYTES_DONE).wrapping_add(if drive == ON_USB { usb_part(hw, slot) } else { slot_part(hw, slot) });
-            slot_put(hw, slot, SLOT_BYTES_DONE, after);
-            let more = done < DISK_SLOTS && after < slot_get(hw, slot, SLOT_BYTES_ALL) && slot_owner(hw, layout, slot) < 64;
-            if !more || !give_part(hw, slot) {
-                slot_end(hw, layout, slot, done < DISK_SLOTS && !more);
+            let after = slots.done[slot as usize].wrapping_add(if drive == ON_USB { usb_part(slots, slot) } else { slot_part(hw, slots, slot) });
+            slots.done[slot as usize] = after;
+            let more = done < DISK_SLOTS && after < slots.all[slot as usize] && slot_live(hw, slots, slot);
+            if !more || !give_part(hw, slots, slot) {
+                slot_end(hw, layout, slots, slot, done < DISK_SLOTS && !more);
             }
             i += 1;
         }
@@ -1128,7 +1129,7 @@ fn drives_done(hw: &mut Hw, layout: &Layout)
 
 /// Ends the requests that a drive has had for too long, and with them all others that it has. It
 /// says whether any drive has work.
-fn drives_late(hw: &mut Hw, layout: &Layout) -> bool
+fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1136,9 +1137,9 @@ fn drives_late(hw: &mut Hw, layout: &Layout) -> bool
     let mut busy = false;
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
-        if slot_get(hw, slot, SLOT_BUSY) == 1 {
+        if slots.busy[slot as usize] == 1 {
             busy = true;
-            let drive = slot_late(hw, slot);
+            let drive = slot_late(hw, slots, slot);
             if drive < DRIVES {
                 stopped = drive;
             }
@@ -1148,8 +1149,8 @@ fn drives_late(hw: &mut Hw, layout: &Layout) -> bool
     if stopped < DRIVES {
         slot = 0;
         while slot < DISK_SLOTS {
-            if slot_get(hw, slot, SLOT_BUSY) == 1 && drive_of(hw, slot_get(hw, slot, SLOT_VM)) == stopped {
-                slot_end(hw, layout, slot, false);
+            if slots.busy[slot as usize] == 1 && drive_of(hw, slots.vm[slot as usize]) == stopped {
+                slot_end(hw, layout, slots, slot, false);
             }
             slot += 1;
         }
@@ -1159,7 +1160,7 @@ fn drives_late(hw: &mut Hw, layout: &Layout) -> bool
 
 /// A slot for machine `vm`'s next request, or `DISK_SLOTS` if there is none now: it has its share, or
 /// the drive still has one from before its disk was reset.
-fn slot_for(hw: &Hw, vm: u64) -> u64
+fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     requires { vm < 64 }
     ensures { result ≤ 32 }
 {
@@ -1167,10 +1168,10 @@ fn slot_for(hw: &Hw, vm: u64) -> u64
     let mut has: u64 = 0;
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
-        if slot_get(hw, slot, SLOT_BUSY) != 1 {
+        if slots.busy[slot as usize] != 1 {
             free = slot;
-        } else if slot_get(hw, slot, SLOT_VM) == vm {
-            if slot_get(hw, slot, SLOT_EPOCH) != epoch(hw, vm) {
+        } else if slots.vm[slot as usize] == vm {
+            if slots.epoch[slot as usize] != epoch(hw, vm) {
                 return DISK_SLOTS;
             }
             has += 1;
@@ -1180,39 +1181,48 @@ fn slot_for(hw: &Hw, vm: u64) -> u64
     if has >= MOST_SLOTS { DISK_SLOTS } else { free }
 }
 
+/// Records in a slot what machine `vm` asked.
+fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
+    requires { (slot < 32) × (request.now.vm ≡ vm) }
+    ensures { specs.Recorded slots.new slot request.now.vm now request.now.head request.now.sector request.now.bytes }
+    ensures others { specs.OnlySlot slots.old slots.new slot }
+{
+    slots.vm[slot as usize] = vm;
+    slots.epoch[slot as usize] = now;
+    slots.head[slot as usize] = request.head;
+    slots.kind[slot as usize] = if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH };
+    slots.sector[slot as usize] = request.sector;
+    slots.all[slot as usize] = request.bytes;
+    slots.done[slot as usize] = 0;
+}
+
 /// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one.
-fn drive_take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> bool
+fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: u64, vm: u64) -> bool
     requires {
         specs.LayoutFits (specs.layout_of layout.now)
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
     }
     ensures { hw.new ≡ hw.old }
 {
-    let slot = slot_for(hw, vm);
+    let slot = slot_for(hw, slots, vm);
     if slot >= DISK_SLOTS {
         return false;
     }
     let now = epoch(hw, vm);
-    let request = take(hw, layout, base, size, vm, slot_buffer(slot));
+    let request = take(hw, layout, slots, base, size, vm, slot_buffer(slot));
     if request.kind == 0 {
         return false;
     }
-    slot_put(hw, slot, SLOT_VM, vm);
-    slot_put(hw, slot, SLOT_EPOCH, now);
-    slot_put(hw, slot, SLOT_HEAD, request.head);
-    slot_put(hw, slot, SLOT_KIND, if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH });
-    slot_put(hw, slot, SLOT_SECTOR, request.sector);
-    slot_put(hw, slot, SLOT_BYTES_ALL, request.bytes);
-    slot_put(hw, slot, SLOT_BYTES_DONE, 0);
-    if !give_part(hw, slot) {
-        slot_end(hw, layout, slot, false);
+    record(slots, slot, vm, now, &request);
+    if !give_part(hw, slots, slot) {
+        slot_end(hw, layout, slots, slot, false);
     }
     true
 }
 
 /// The disks' work, on the bootstrap processor. `answer` is what became of the request that the
 /// call before gave: 1 if it was done, and 2 if not. The result is the next one.
-pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
+pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -> Request
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1245,10 +1255,10 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
             let head = get(hw, vm, HEAD);
             let read = get(hw, vm, KIND) == 0;
             put(hw, vm, BUSY, 0);
-            finish(hw, layout, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
+            finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
         }
     }
-    drives_done(hw, layout);
+    drives_done(hw, layout, slots);
     // Each machine on one of ratvisor's own drives gives it what it can, a request at a time.
     let mut round: u64 = 0;
     while round < MOST_SLOTS {
@@ -1261,7 +1271,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
             if placed(hw, vm) < PLACED && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
                 && vm_fits(layout, base, size)
             {
-                if drive_take(hw, layout, base, size, vm) {
+                if drive_take(hw, layout, slots, base, size, vm) {
                     any = true;
                 }
             }
@@ -1269,7 +1279,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
         }
         round = if any { round + 1 } else { MOST_SLOTS };
     }
-    let busy = drives_late(hw, layout);
+    let busy = drives_late(hw, layout, slots);
     i = 0;
     while i < 64 {
         let vm = (asked % 64 + i) % 64;
@@ -1278,7 +1288,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
         if placed(hw, vm) >= PLACED && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
             && vm_fits(layout, base, size)
         {
-            let request = take(hw, layout, base, size, vm, 0);
+            let request = take(hw, layout, slots, base, size, vm, 0);
             if request.kind != 0 {
                 put(hw, vm, HEAD, request.head);
                 put(hw, vm, KIND, if request.kind == 1 { 0 } else { 1 });
@@ -1365,20 +1375,21 @@ pub fn net_take(hw: &mut Hw, layout: &Layout, vm: u64, to: u64) -> u64
 }
 
 /// Gives the machine the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, if
-/// it has room for it.
-pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64)
+/// it has room for it. The result is the machine that got it, or 64.
+pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
     ensures { hw.new ≡ hw.old }
+    ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
 {
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
     if len > 1514 || get(hw, vm, VM_STATE) != RUNS || !vm_fits(layout, base, size) {
-        return;
+        return 64;
     }
     let rings = ring_at(hw, vm, size, NET);
     let head = ring_next(hw, layout, base, size, vm, NET);
     if rings == 0 || head >= PLACES {
-        return;
+        return 64;
     }
     let mut i: u64 = 0;
     while i < FRAME {
@@ -1387,6 +1398,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64)
     }
     let done = chain(hw, layout, base, size, rings, head, from, FRAME + len, true);
     ring_done(hw, layout, base, size, vm, NET, head, done);
+    vm % 64
 }
 
 /// If any machine runs.
@@ -2040,8 +2052,8 @@ fn begin(hw: &mut Hw, slot: u64, sipi: u64)
 
 /// Keeps the state of the virtual processor that is loaded, for its next turn.
 fn unload(hw: &mut Hw, regs: &GuestRegs, slot: u64) -> bool
-    requires { specs.ready ≤ hw.old.mode }
-    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) }
+    requires { (specs.ready ≤ hw.old.mode) × (slot < 16) × (hw.old.loaded ≡ slot) }
+    ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) }
 {
     if own(hw, slot, OWN_AFRESH) != 0 {
         // It starts anew: nothing of what it was is kept.
@@ -2063,7 +2075,7 @@ fn unload(hw: &mut Hw, regs: &GuestRegs, slot: u64) -> bool
     set_own(hw, slot, OWN_REGS + 13, regs.r14);
     set_own(hw, slot, OWN_REGS + 14, regs.r15);
     set_own(hw, slot, OWN_REGS + 15, regs.xcr0);
-    hw_slot_save(hw, slot % 16);
+    hw_slot_save(hw, slot);
     let mut i: u64 = 0;
     while i < FIELDS {
         let mut value = 0u64;
@@ -2113,7 +2125,7 @@ fn restore(hw: &mut Hw, slot: u64) -> bool
 /// state is what it was.
 fn load(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, base: u64, size: u64, slot: u64) -> bool
     requires {
-        (specs.root ≤ hw.old.mode)
+        (slot < 16) × (specs.root ≤ hw.old.mode)
           × (layout.now.pages ≡ hw.old.pages)
           × specs.LayoutFits (specs.layout_of layout.now)
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0)
@@ -2125,6 +2137,7 @@ fn load(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, bas
               (specs.vm_of base size 0)
     }
     ensures fits { result ≡ true → specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true }
+    ensures whose { result ≡ true → hw.new.loaded ≡ slot }
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
     }
@@ -2150,7 +2163,7 @@ fn load(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, bas
         return false;
     }
     set_own(hw, slot, OWN_AFRESH, 0);
-    hw_slot_load(hw, slot % 16);
+    hw_slot_load(hw, slot);
     if !become_vm(hw, config, layout, base, size, 0) {
         return false;
     }
@@ -2271,7 +2284,7 @@ fn fresh(hw: &mut Hw, layout: &Layout, slot: u64, order: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (slot < 16) × (hw.old.share.order slot ≢ 0)
     }
-    ensures { specs.MsrsOnly hw.old hw.new }
+    ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded } }
 {
     let vm = order.wrapping_sub(1) % 64;
     let mut id = [0u32; 4];
@@ -2283,7 +2296,7 @@ fn fresh(hw: &mut Hw, layout: &Layout, slot: u64, order: u64)
         return;
     }
     hw_fresh(hw);
-    hw_slot_save(hw, slot % 16);
+    hw_slot_save(hw, slot);
     if order / 0x100 % 64 == 0 {
         let base = hw_held_base(hw, slot);
         let size = hw_held_size(hw, slot);
@@ -2437,7 +2450,7 @@ fn go(
 ) -> u64
     requires {
         (launched < 2)
-          × specs.HeldAt hw.old.share slot base size
+          × specs.HeldAt hw.old.share slot base size × (hw.old.loaded ≡ slot)
           × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
           × (launched ≡ 0
                → specs.VmLaunchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
@@ -2453,7 +2466,7 @@ fn go(
               × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures kept {
-        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded)
     }
 {
     if !ready(hw, slot, cycles) {
@@ -2650,20 +2663,27 @@ pub fn give_back(hw: &mut Hw) -> bool
 }
 
 /// Clears the memory of a machine that no processor can hold, so that what has the memory next does
-/// not find what the machine left. The machine has no memory then, until it is started again.
-pub fn wipe(hw: &mut Hw, layout: &Layout, vm: u64)
+/// not find what the machine left. The machine has no memory then, until it is started again. The result
+/// is false, and the machine keeps its memory, if that is not where it can be cleared.
+pub fn wipe(hw: &mut Hw, layout: &Layout, vm: u64) -> bool
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (vm < 64) × specs.Shells hw.old
           × specs.Quiet hw.old.share vm
     }
-    ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
+    ensures done { result ≡ true → hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
+    ensures kept { result ≡ false → hw.new ≡ hw.old }
 {
     let base = hw_vm_at(hw, vm);
     let size = hw_vm_long(hw, vm);
-    if vm_fits(layout, base, size) {
-        hw_vm_zero(hw, layout, base, size);
+    if size == 0 {
+        hw_settle(hw, vm, 0, 0);
+        return true;
     }
-    hw_settle(hw, vm, 0, 0);
+    if !vm_fits(layout, base, size) {
+        return false;
+    }
+    hw_vm_retire(hw, layout, base, size, vm);
+    true
 }
 
 /// Has a processor leave the firmware: INIT brings its guest to the host, and where the guest waits
@@ -2696,6 +2716,8 @@ pub const TOO_FEW: u64 = 2;
 pub const NO_ANSWER: u64 = 3;
 /// A processor did not let go of the machine: it counts as running, and can be stopped later.
 pub const STUCK: u64 = 4;
+/// Its memory is not a range that a machine can have.
+pub const NO_ROOM: u64 = 5;
 
 /// How many virtual processors a processor has or is to have.
 fn load_of(hw: &Hw, cpu: u64) -> u64
@@ -2754,9 +2776,10 @@ fn place(hw: &mut Hw, vm: u64, k: u64) -> bool
 
 /// Starts a machine with `count` virtual processors, which are given to the processors but this
 /// one, as evenly as can be, so that some may have several.
-pub fn start(hw: &mut Hw, vm: u64, base: u64, size: u64, count: u64) -> u64
+pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64) -> u64
     requires {
         (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base size
+          × specs.Unmoved hw.old.share vm base size × specs.LayoutFits (specs.layout_of layout.now)
     }
     ensures others { specs.OnlyOf vm hw.old hw.new }
     ensures range {
@@ -2770,6 +2793,9 @@ pub fn start(hw: &mut Hw, vm: u64, base: u64, size: u64, count: u64) -> u64
     }
     if count == 0 || count > MOST_CPUS {
         return TOO_FEW;
+    }
+    if !vm_fits(layout, base, size) {
+        return NO_ROOM;
     }
     let mut word: u64 = 0;
     while word < 64 {

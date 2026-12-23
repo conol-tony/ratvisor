@@ -1,7 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 from Rattle.rv_vm.crate.needs use go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
 from Rattle.rv_vm.specs use VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
@@ -11,6 +12,8 @@ from Rv.Vm use vm-ran, vm-restored, vm-served, vm-turned, vm-turned-first
 from Prim.Native.Nat use bit_and
 from native.Bits use bit_and-zero, bit_and_assoc, test_bit
 from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
 
 -- After a turn whose exit was handled the machine may be resumed: what came before the entry kept it
 -- one that may be entered, the entry left a processor on which it ran (bit 31 of the exit reason,
@@ -27,8 +30,8 @@ go-returns-clause-again known done =
     let served = known.handle_vm.ensures.served done in
     let ran : VmResumable known.borrow-hw_vmenter_vm-2.new c l v =
         vm-ran known.borrow-ready.new known.borrow-hw_vmenter_vm-2.new known.args.launched c l v known.requires.0
-          (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.3 first) turned)
-          (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.4 again) turned)
+          (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.4 first) turned)
+          (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.5 again) turned)
           entered.0
           (ap (λ x. test_bit x 31) (sym read.1) ∙ sym known.bit.ensures.value ∙ known.if-bit.is) in
     (vm-served known.borrow-hw_vmread-2.new known.args.hw.new c l v
@@ -54,9 +57,10 @@ go-hw_vmenter_vm-requires known =
     let v = vm_of known.args.base known.args.size 0 in
     let turned = known.ready.ensures.done known.if-not-ready.is in
     ( known.requires.0,
-      known.requires.2,
-      (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.3 first) turned),
-      (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.4 again) turned),
-      (known.args.slot,
-       subst (λ s. HeldAt s known.args.slot known.args.base known.args.size)
-         (sym (ap (λ (m : Machine). m.share) turned.0)) known.requires.1) )
+      known.requires.3,
+      (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.4 first) turned),
+      (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.5 again) turned),
+      subst (λ p. HeldAt known.borrow-ready.new.share p known.args.base known.args.size)
+        (sym (ap (λ (m : Machine). m.loaded) turned.0 ∙ known.requires.2))
+        (subst (λ s. HeldAt s known.args.slot known.args.base known.args.size)
+          (sym (ap (λ (m : Machine). m.share) turned.0)) known.requires.1) )

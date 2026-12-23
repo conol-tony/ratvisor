@@ -54,6 +54,15 @@ pub record Machine : Type 0 where
   pub screen_height : ℕ
   -- Which virtual machines this processor holds, and what the shell's processor knows of them all.
   pub share : Share
+  -- The place whose virtual processor's state the processor has, of what no VMCS holds (`hw_slot_load`),
+  -- or 16 if it was cleared.
+  pub loaded : ℕ
+  -- What the last entry gave the guest in its registers, by their order in `GuestRegs`; and what the
+  -- exit after it found there, and in the VMCS. Nothing reads these three: they are here for the
+  -- contracts to say what the guest got, and which exit an answer is for.
+  pub gave : ℕ → ℕ
+  pub came : ℕ → ℕ
+  pub left : ℕ → ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -392,7 +401,8 @@ entry_controls_field = 0x4012
 --   * the processor writes no memory for the guest but through the EPT: the MSR bitmap and the
 --     XSS-exiting bitmap keep the guest from the MSRs that would have it write physical memory
 --     (the local APIC's base, PEBS, processor trace and hardware feedback);
---   * no device writes there: ratvisor programs no IOMMU, and a guest that drives a device
+--   * no device writes there: where there is an IOMMU that ratvisor can use, it is assumed to hold
+--     every device to the tables that ratvisor gave it, and elsewhere a guest that drives a device
 --     that can write to memory is assumed not to point it at the hypervisor's;
 --   * system management mode, which is the firmware's, leaves them alone, and leaves
 --     IA32_APIC_BASE and bit 34 of IA32_MISC_ENABLE as they were: the guest can raise SMIs.
@@ -411,3 +421,4 @@ Exited old new =
       × (new.agreed ≡ old.agreed)
       × (write_comes old msr_apic_base ≡ true → new.msr msr_apic_base ≡ old.msr msr_apic_base)
       × (new.share ≡ old.share)
+      × (new.loaded ≡ old.loaded)

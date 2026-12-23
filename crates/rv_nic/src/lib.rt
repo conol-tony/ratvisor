@@ -268,6 +268,18 @@ fn taken_at(place: u64) -> u64
     TAKEN + place * 2048
 }
 
+/// Has the card's place `place` in the ring send `len` bytes from `to` in the shared memory, which is
+/// that place's own buffer.
+fn send_from(hw: &mut Hw, place: u64, to: u64, len: u64)
+    requires { (place < 64) × (to ≡ 4730880 + place * 2048) × (0 < len) × (len ≤ 1514) }
+    ensures { hw.new ≡ hw.old }
+{
+    let at = hw_buffer_at(hw);
+    hw_buffer_put64(hw, SENDS + place * 16, at + to);
+    // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
+    hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
+}
+
 /// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place.
 pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     requires { from + len ≤ 135168 }
@@ -279,10 +291,7 @@ pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     let place = hw_word_get(hw, SEND_AT) % PLACES;
     let to = sent_at(place, len);
     hw_buffer_copy(hw, from, to, len);
-    let at = hw_buffer_at(hw);
-    hw_buffer_put64(hw, SENDS + place * 16, at + to);
-    // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
-    hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
+    send_from(hw, place, to, len);
     let next = (place + 1) % PLACES;
     hw_word_put(hw, SEND_AT, next);
     hw_nic_put(hw, SEND_RING + RING_TAIL, next);

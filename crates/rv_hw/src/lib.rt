@@ -396,11 +396,11 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Says where a machine's memory is, once no processor can hold the machine, and where that meets no
-    /// other machine's. And the two numbers, which on the shell's processor are what it last said.
+    /// other machine's. A machine that has memory already has to lose it by `hw_vm_retire` first. And the two numbers, which on the shell's processor are what it last said.
     pub safe fn hw_settle(hw: &mut Hw, vm: u64, base: u64, size: u64)
         requires {
             (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm
-              × specs.Alone hw.old.share vm base size
+              × specs.Alone hw.old.share vm base size × specs.Unmoved hw.old.share vm base size
         }
         ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm base size) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
@@ -429,6 +429,11 @@ unsafe extern "C" {
     ) -> u64
         requires { specs.VmEnterable hw.old regs.old launched config.now layout.now base size start }
         ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+        ensures given {
+            result ≡ 0
+              → (hw.new.gave ≡ specs.registers regs.old) × (hw.new.came ≡ specs.registers regs.new)
+                  × (hw.new.left ≡ hw.new.vmcs)
+        }
         ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
@@ -457,13 +462,14 @@ unsafe extern "C" {
     /// the words from 100 on and the save area of the virtual processor `slot`: the vector state,
     /// the debug registers, CR2, and the MSRs that a machine may write. And puts it back.
     pub safe fn hw_slot_save(hw: &mut Hw, slot: u64)
-        requires { slot < 16 }
+        requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_slot_load(hw: &mut Hw, slot: u64)
         requires { slot < 16 }
         ensures { specs.Refreshed hw.old hw.new }
+        ensures whose { hw.new.loaded ≡ slot }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
@@ -472,6 +478,7 @@ unsafe extern "C" {
     pub safe fn hw_fresh(hw: &mut Hw)
         requires { specs.test_bit (hw.old.cpuid 1 0 2) 21 ≡ true }
         ensures { specs.Refreshed hw.old hw.new }
+        ensures whose { hw.new.loaded ≡ 16 }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// Puts the local APIC back in xAPIC mode, as after a reset, for the firmware's guest.
@@ -707,6 +714,16 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
+    /// Clears all of the memory of machine `vm`, which no processor can hold, and says that it has none
+    /// any more.
+    pub safe fn hw_vm_retire(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64)
+        requires {
+            specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64) × specs.Shells hw.old
+              × specs.Quiet hw.old.share vm × (hw.old.share.at vm ≡ base) × (hw.old.share.long vm ≡ size)
+        }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
     /// Enters the guest, with VMLAUNCH if `launched` is 0 and with VMRESUME if it is 1, and
     /// comes back at the guest's next exit with 0. The guest's registers are loaded from `regs`
     /// and saved there. If the processor refuses the entry, the result is 1 or 2. Before
@@ -725,6 +742,11 @@ unsafe extern "C" {
     ) -> u64
         requires { specs.Enterable hw.old regs.old launched config.now layout.now launch.now }
         ensures exited { result ≡ 0 → specs.Exited hw.old hw.new × (regs.new.xcr0 ≡ regs.old.xcr0) }
+        ensures given {
+            result ≡ 0
+              → (hw.new.gave ≡ specs.registers regs.old) × (hw.new.came ≡ specs.registers regs.new)
+                  × (hw.new.left ≡ hw.new.vmcs)
+        }
         ensures refused { result ≢ 0 → specs.RefusedEntry hw.old hw.new × (regs.new ≡ regs.old) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 }

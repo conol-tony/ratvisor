@@ -15,7 +15,7 @@ use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
+    NO_ANSWER, NO_LINUX, NO_ROOM, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
@@ -251,6 +251,7 @@ fn word_end(bytes: &[u8; 96], len: usize, from: usize) -> usize
 /// Whether the bytes from `start` to `end` are `text`.
 fn is_word(bytes: &[u8; 96], start: usize, end: usize, text: &[u8]) -> bool
     requires { (start ≤ end) × (end ≤ 96) }
+    ensures { result ≡ true → specs.Says bytes.now start end text.now }
 {
     if end - start != text.len() {
         return false;
@@ -434,10 +435,11 @@ fn list(hw: &mut Hw, vms: &Vms)
 }
 
 /// Starts a machine that does not run.
-fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
-    requires { specs.Good vms.old × specs.Linked hw.old vms.old }
+fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64)
+    requires { specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
+    ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
@@ -450,7 +452,7 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
     if size > MOST_MEMORY || base > MOST_MEMORY * 2 {
         return;
     }
-    let status = rv_vm::start(hw, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot]);
+    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot]);
     if status == STARTED {
         mark(vms, slot, RUNNING);
         let mut line = new_line();
@@ -462,6 +464,8 @@ fn start_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
         end_line(hw, &mut line);
     } else if status == NO_LINUX {
         put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
+    } else if status == NO_ROOM {
+        put_text(hw, b"not started: its memory is not a range that a machine can have\r\n");
     } else if status == TOO_FEW {
         put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
     } else if status == STUCK {
@@ -478,6 +482,7 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64)
     requires { specs.Good vms.old × specs.Linked hw.old vms.old }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
+    ensures becomes { specs.Becomes vms.old vms.new 1 }
     ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
@@ -497,6 +502,7 @@ fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
     requires { specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
     ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped vms.old vms.new i }
+    ensures cleared { result ≡ true → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     let mut i: usize = 0;
     while i < MAX_VMS {
@@ -507,7 +513,9 @@ fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
             mark(vms, i, STOPPED);
         }
         if vms.state[i] != ABSENT {
-            wipe(hw, layout, i as u64);
+            if !wipe(hw, layout, i as u64) {
+                return false;
+            }
         }
         i += 1;
     }
@@ -716,13 +724,16 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> bool
     }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
+    ensures becomes { specs.Becomes vms.old vms.new 0 }
     ensures gone { result ≡ true → get_or vms.new.state number 0 ≡ 0 }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
 {
     if number >= 64 || vms.state[number as usize] != STOPPED {
         return false;
     }
-    wipe(hw, layout, number);
+    if !wipe(hw, layout, number) {
+        return false;
+    }
     remove(vms, number as usize)
 }
 
@@ -733,6 +744,10 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
     ensures typed {
         specs.Commanded shell.old.vms shell.new.vms (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
     }
+    ensures verb {
+        specs.Verbs shell.old.vms shell.new.vms shell.old.typed.bytes shell.old.typed.len
+    }
+    ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     let len = shell.typed.len;
     let start = word_start(&shell.typed.bytes, len, 0);
@@ -797,7 +812,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"start") {
-        start_vm(hw, &mut shell.vms, first);
+        start_vm(hw, layout, &mut shell.vms, first);
     } else if one && is_word(&shell.typed.bytes, start, end, b"stop") {
         stop_vm(hw, &mut shell.vms, first);
     } else if one && is_word(&shell.typed.bytes, start, end, b"console") {
@@ -905,6 +920,7 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
     requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     if !shell.begun {
         begin(hw, shell);

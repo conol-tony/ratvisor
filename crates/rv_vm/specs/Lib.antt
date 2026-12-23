@@ -3,7 +3,7 @@ pub mod Allows
 pub from Rattle.rv_hw.specs use VmFits, config_of, layout_of, vm_of
 pub from Rv.Exits use Served, event_ok, xcr0_ok
 pub from Rv.Launch use LayoutFits
-pub from Rv.Share use Alone, HeldAt, Quiet, Share, settled
+pub from Rv.Share use Alone, HeldAt, Quiet, Share, Unmoved, settled
 pub from Rv.Machine use Mine, OfVm, ShareOnly, Shells, Touches, with_share
 pub from Rv.Machine use MsrsOnly, VmcsOnly, Within, Writable, exit_reason, msr_apic_base, ready, root, together
 pub from Rv.Vm use OwnField, Restored, Turned, VmLaunchable, VmResumable, vm_event_ok
@@ -11,14 +11,18 @@ pub from native.Bits use test_bit
 pub from Prim.Native.Nat use bit_or
 pub from Rv.Fields use entry_controls, entry_value
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from Rattle.rv_nvme.types use Slots
+pub from Rattle.rv_nvme.specs use SameAsked
+from native.List use get_or
+from std.Bool use Bool, true
 from Rv.Machine use Machine
 from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
 
--- Nothing but some MSRs and what this processor holds differs.
+-- Nothing but some MSRs, what this processor holds, and whose state it has differs.
 abbrev pub HoldsOnly : Machine → Machine → Type 0
-HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share }
+HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded }
 
 -- Nothing differs but what the shell's processor knows of the machine `v`.
 abbrev pub OnlyOf : ℕ → Machine → Machine → Type 0
@@ -32,3 +36,24 @@ Looked v old new = ShareOnly old new
   × (new.share.at ≡ old.share.at) × (new.share.long ≡ old.share.long)
   × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
   × ((cpu place : ℕ) → old.share.clear v cpu place ≡ 1 → new.share.clear v cpu place ≡ 1)
+
+-- What ends is the slot's request: its machine, its place in that machine's ring, its buffer, and data
+-- goes to the machine only if it asked to read.
+abbrev pub EndOf : Slots → ℕ → ℕ → ℕ → Bool → ℕ → Type 0
+EndOf slots slot vm head read from_ =
+    (vm ≡ get_or slots.vm slot 0 % 64) × (head ≡ get_or slots.head slot 0)
+      × (read ≡ true → get_or slots.kind slot 0 ≡ 2) × (from_ ≡ 397312 + slot * 131072)
+
+-- A slot has this request, of which nothing is done.
+abbrev pub Recorded : Slots → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Recorded slots slot vm epoch head sector all =
+    (get_or slots.vm slot 0 ≡ vm) × (get_or slots.epoch slot 0 ≡ epoch) × (get_or slots.head slot 0 ≡ head)
+      × (get_or slots.sector slot 0 ≡ sector) × (get_or slots.all slot 0 ≡ all) × (get_or slots.done slot 0 ≡ 0)
+
+-- No other slot's request differs.
+abbrev pub OnlySlot : Slots → Slots → ℕ → Type 0
+OnlySlot old new slot = (i : ℕ) → i ≢ slot
+  → (get_or new.vm i 0 ≡ get_or old.vm i 0) × (get_or new.epoch i 0 ≡ get_or old.epoch i 0)
+      × (get_or new.head i 0 ≡ get_or old.head i 0) × (get_or new.kind i 0 ≡ get_or old.kind i 0)
+      × (get_or new.sector i 0 ≡ get_or old.sector i 0) × (get_or new.all i 0 ≡ get_or old.all i 0)
+      × (get_or new.done i 0 ≡ get_or old.done i 0)

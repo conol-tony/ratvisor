@@ -11,9 +11,9 @@ from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
-from native.List use get_or
+from native.List use get_or, length
 from std.Bool use cond, ◌||◌
-from std.List use List
+from std.List use List, [], ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
 abbrev pub Disjoint : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -128,3 +128,29 @@ abbrev pub Commanded : Vms → Vms → ℕ → Type 0
 Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
       ⊎ ((i ≡ typed) ⊎ ((typed ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))
+
+-- The bytes from `start` to before `end_` are the text.
+abbrev pub Says : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Says bytes start end_ text = (end_ ≡ start + length text)
+  × ((i : ℕ) → i < length text → get_or bytes (start + i) 0 ≡ get_or text i 0)
+
+-- The first word of the line is the text.
+abbrev pub First : List ℕ → ℕ → List ℕ → Type 0
+First bytes len text =
+    let start = past_blanks bytes (len - 0) 0 in
+    Says bytes start (second_end bytes len start) text
+
+-- Every machine has the state that it had, or this one.
+abbrev pub Becomes : Vms → Vms → ℕ → Type 0
+Becomes old new state =
+    (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0) ⊎ (get_or new.state i 0 ≡ state)
+
+-- What each command can do to a machine that was there: only `start` has one run that did not, only
+-- `stop` and `boot` stop one that ran, and only `delete` takes one away.
+abbrev pub Verbs : Vms → Vms → List ℕ → ℕ → Type 0
+Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
+  → (get_or new.state i 0 ≡ get_or old.state i 0)
+      ⊎ (((get_or new.state i 0 ≡ 2) × First bytes len [ 115, 116, 97, 114, 116 ])
+      ⊎ (((get_or new.state i 0 ≡ 1)
+            × (First bytes len [ 115, 116, 111, 112 ] ⊎ First bytes len [ 98, 111, 111, 116 ]))
+      ⊎ ((get_or new.state i 0 ≡ 0) × First bytes len [ 100, 101, 108, 101, 116, 101 ])))

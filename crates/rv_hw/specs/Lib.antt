@@ -17,11 +17,12 @@ pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable
     port_used, ready, root, running, together, unasked, with_agreed, with_cr0, with_cr4, with_field,
     with_mode, with_msr, with_page
 pub from Rv.Machine use Mine, ShareOnly, Shells, Touches, with_share
-pub from Rv.Share use Alone, Fresh, HeldAt, Quiet, claimed, machine_of_order, offered, released, seen_clear, settled
+pub from Rv.Share use Alone, Fresh, HeldAt, Quiet, Unmoved, claimed, machine_of_order, offered, released, seen_clear, settled
 pub from native.Bits use test_bit
 pub from native.List use get_or
 from std.Bool use not, true
 from native.Bool use eqb
+from std.List use [], ◌∷◌
 from std.Option use none
 from std.Path use ◌≡◌
 
@@ -59,6 +60,10 @@ machine_of model = record {
     long = λ vm. number_of (part (part (part model 13) 4) vm);
     clear = λ vm cpu place. number_of (part (part (part (part (part model 13) 5) vm) cpu) place);
   };
+  loaded = number_of (part model 14);
+  gave = λ n. number_of (part (part model 15) n);
+  came = λ n. number_of (part (part model 16) n);
+  left = λ field. number_of (part (part model 17) field);
 }
 
 -- The token owns no memory.
@@ -156,13 +161,18 @@ VmEnterable m regs launched c l base size start =
       × (xcr0_ok regs.xcr0 c.xcr0_may ≡ true)
       × (launched ≡ 0 → VmLaunchable m (config_of c) (layout_of l) (vm_of base size start))
       × (launched ≡ 1 → VmResumable m (config_of c) (layout_of l) (vm_of base size start))
-      × ((place : ℕ) × HeldAt m.share place base size)
+      × HeldAt m.share m.loaded base size
 
--- Nothing but some MSRs differ: IA32_APIC_BASE, though not its flag of the bootstrap processor, and
+-- The guest's registers, by their order in `GuestRegs`.
+abbrev pub registers : GuestRegs → ℕ → ℕ
+registers r n =
+    get_or [ r.rax, r.rcx, r.rdx, r.rbx, r.rbp, r.rsi, r.rdi, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15, r.xcr0 ] n 0
+
+-- Nothing but some MSRs, and whose state the processor has, differ: IA32_APIC_BASE, though not its flag of the bootstrap processor, and
 -- those of SYSCALL and SWAPGS, from 0xc0000081 to 0xc0000084 and 0xc0000102, TSC_AUX, and
 -- IA32_SPEC_CTRL.
 abbrev pub Refreshed : Machine → Machine → Type 0
 Refreshed old new =
-    (new ≡ record old { msr = new.msr })
+    (new ≡ record old { msr = new.msr; loaded = new.loaded })
       × ((index : ℕ) → not (eqb index msr_apic_base) ≡ true → not (eqb index 0x48) ≡ true → index < 0xc0000081 → new.msr index ≡ old.msr index)
       × (test_bit (new.msr msr_apic_base) 8 ≡ test_bit (old.msr msr_apic_base) 8)

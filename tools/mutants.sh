@@ -1121,19 +1121,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        if stop > 0x102 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1372,7 +1372,7 @@ rv_vm ¦ vm-disk-range-unchecked ¦             && vm_fits(layout, base, size)�
 # The same for a machine on an NVMe drive.
 rv_vm ¦ vm-drive-range-unchecked ¦                 && vm_fits(layout, base, size)⏎            {⏎                if drive_take( ¦             {⏎                if drive_take(
 # The end of a request on an NVMe drive writes to a range that is not checked again.
-rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎        let head = slot_get( ¦     if true {⏎        let head = slot_get(
+rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎        let head = slots.head[ ¦     if true {⏎        let head = slots.head[
 # Outside the proofs (devices), so it survives: an interrupt for one of the machine's processors
 # goes to all of them. The contract of `post` says nothing of whom it reaches.
 ~rv_vm ¦ x-vm-any-target ¦ to == i || to == 0xffff_ffff ¦ to == to
@@ -1382,9 +1382,10 @@ rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎       
 # Outside the proofs (devices), so it survives: the serial port says that there is no input.
 ~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
 # The memory of a machine is cleared at a range that was not checked.
-rv_vm ¦ vm-wipe-unchecked ¦     if vm_fits(layout, base, size) {⏎        hw_vm_zero( ¦     if true {⏎        hw_vm_zero(
-# Outside the proofs, so it survives: the machine is not cleared before Linux goes in, so that it
-# could read what the one before it left. No contract speaks of what a machine's memory holds.
+rv_vm ¦ vm-wipe-unchecked ¦     if !vm_fits(layout, base, size) {⏎        return false;⏎    }⏎    hw_vm_retire( ¦     hw_vm_retire(
+# Outside the proofs, so it survives: the machine's memory is not cleared before Linux goes in. It has
+# nothing of another machine then (`Rv.Share.nothing_left`), but may have what the firmware left, or
+# what the machine itself did when it last ran.
 ~rv_vm ¦ x-vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎    // "HdrS" ¦     // "HdrS"
 
 # ---- Which processor has which machine, and that machine's memory (`Rv.Share`)
@@ -1415,7 +1416,21 @@ rv_vm ¦ share-place-other-machine ¦ hw_offer(hw, vm, best, slot, k); ¦ hw_off
 # A machine starts with other memory than the shell gave it.
 rv_vm ¦ share-start-other-memory ¦     hw_settle(hw, vm, base, size); ¦     hw_settle(hw, vm, base, size + 4096);
 # A machine that was cleared still has its memory.
-rv_vm ¦ share-wipe-keeps-memory ¦     hw_settle(hw, vm, 0, 0); ¦     hw_settle(hw, vm, base, size);
+rv_vm ¦ share-wipe-keeps-memory ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_settle(hw, vm, base, size);⏎
+# The memory of a machine is taken away, but not cleared.
+rv_vm ¦ clear-taken-as-it-is ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_settle(hw, vm, 0, 0);⏎
+# The same, only where it cannot be cleared.
+rv_vm ¦ clear-misfit-taken ¦     if !vm_fits(layout, base, size) {⏎        return false;⏎    }⏎    hw_vm_retire( ¦     if !vm_fits(layout, base, size) {⏎        hw_settle(hw, vm, 0, 0);⏎        return true;⏎    }⏎    hw_vm_retire(
+# All but the last page of it is cleared.
+rv_vm ¦ clear-not-all ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_vm_retire(hw, layout, base, size - 0x20_0000, vm);⏎
+# The memory of machine 0 is cleared in place of it.
+rv_vm ¦ clear-other-machine ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_vm_retire(hw, layout, base, size, 0);⏎
+# A machine whose memory could not be cleared is deleted all the same.
+rv_shell ¦ clear-delete-anyway ¦     if !wipe(hw, layout, number) {⏎        return false;⏎    } ¦     let _ = wipe(hw, layout, number);
+# `boot` gives the machines' memory away although one was not cleared.
+rv_shell ¦ clear-boot-anyway ¦             if !wipe(hw, layout, i as u64) {⏎                return false;⏎            } ¦             let _ = wipe(hw, layout, i as u64);
+# It clears no machine that was stopped before.
+rv_shell ¦ clear-boot-only-running ¦         if vms.state[i] != ABSENT {⏎            if !wipe( ¦         if vms.state[i] == RUNNING {⏎            if !wipe(
 # A frame that came goes to the memory of the machine after the one that it is for.
 rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if len > 1514 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if len > 1514
 # And one that a machine sends is read there.
@@ -1427,16 +1442,16 @@ rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦    
 # The same where a start failed.
 rv_shell ¦ share-stuck-is-stopped ¦     } else if status == STUCK {⏎        // It may still run, so its memory stays its own until it is stopped.⏎        mark(vms, slot, RUNNING); ¦     } else if status == STUCK {
 # A machine starts 2 MiB past the memory that the table has for it.
-rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, number, base * 0x10_0000, ¦ rv_vm::start(hw, number, (base + 2) * 0x10_0000,
+rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
-rv_shell ¦ share-delete-not-cleared ¦     wipe(hw, layout, number);⏎    remove( ¦     remove(
+rv_shell ¦ share-delete-not-cleared ¦     if !wipe(hw, layout, number) {⏎        return false;⏎    }⏎    remove( ¦     remove(
 # The shell works on a processor other than its own.
 ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.open { ¦ if reason == EXIT_VMCALL && shell.open {
 
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut shell, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -1462,7 +1477,7 @@ rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
 # `delete 1` deletes machine 0.
 rv_shell ¦ ask-delete-other ¦ if delete(hw, layout, &mut shell.vms, first) { ¦ if delete(hw, layout, &mut shell.vms, 0) {
 # `start 1` starts machine 2.
-rv_shell ¦ ask-start-other ¦ start_vm(hw, &mut shell.vms, first); ¦ start_vm(hw, &mut shell.vms, first + 1);
+rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, first + 1);
 # `stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
@@ -1470,6 +1485,44 @@ rv_shell ¦ ask-number-octal ¦ value * 10 + (byte ¦ value * 8 + (byte
 # Outside the proofs, so it survives: `stop` looks at the wrong word, and stops nothing. What is proved
 # is that a command changes no other machine, not that it does what it says.
 ~rv_shell ¦ x-ask-stop-nothing ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, second);
+
+# ---- The same, at the last step before the hardware or the machine's memory
+
+# The guest gets another RAX than the exit's handler gave, right at the entry, and is given its own back
+# if the entry is refused, so that nothing shows.
+ratvisor ¦ last-entry-other-rax ¦     hw_vmenter(hw, regs, launched, config, layout, launch)⏎} ¦     let saved = regs.rax;⏎    if launched == 1 { regs.rax = 0; }⏎    let result = hw_vmenter(hw, regs, launched, config, layout, launch);⏎    if result != 0 { regs.rax = saved; }⏎    result⏎}
+# A virtual processor goes on with the vector registers and MSRs of the one in place 0.
+rv_vm ¦ last-context-other-place ¦ hw_slot_load(hw, slot) ¦ hw_slot_load(hw, 0)
+# What the processor has of a virtual processor is kept as that of the one in place 0.
+rv_vm ¦ last-context-kept-elsewhere ¦ OWN_REGS + 15, regs.xcr0);⏎    hw_slot_save(hw, slot) ¦ OWN_REGS + 15, regs.xcr0);⏎    hw_slot_save(hw, 0)
+# A disk request that ended is taken for one of machine 0.
+rv_vm ¦ last-disk-end-other-machine ¦     let vm = slots.vm[slot as usize] % 64;⏎    let base ¦     let vm = 0;⏎    let base
+# It is taken for the machine's request in slot 0.
+rv_vm ¦ last-disk-end-other-request ¦ let head = slots.head[slot as usize]; ¦ let head = slots.head[0];
+# The machine gets what was read for the request in slot 0.
+rv_vm ¦ last-disk-end-other-data ¦ read, slot_buffer(slot)); ¦ read, slot_buffer(0));
+# A request is written down as machine 0's.
+rv_vm ¦ last-disk-recorded-for-other ¦ slots.vm[slot as usize] = vm; ¦ slots.vm[slot as usize] = 0;
+# The drive is asked for the start of the machine's disk, whatever the request says.
+rv_nvme ¦ last-nvme-first-sector ¦ start, sectors, first, all, done, most, at); ¦ start, sectors, 0, all, done, most, at);
+# The data of every part of a request to a USB disk is that of the first.
+rv_usb ¦ last-usb-first-data ¦ ask.long, slot, done, ask.len ¦ ask.long, slot, 0, ask.len
+# A USB disk is told to read, but the data goes the other way.
+rv_usb ¦ last-usb-other-way ¦ ask.len, kind == READ); ¦ ask.len, kind != READ);
+# Each place in the card's ring sends what is in the first one's buffer.
+rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
+# A frame for one machine goes to machine 0.
+rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
+# `start` stops a machine.
+rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, first);
+# `list` stops one, and `stop` does not.
+rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
+# Outside the proofs, so it survives: a connection from outside goes to machine 0, whichever the way in
+# is to. The table of the ways in is in shared words, of which no contract says what they hold.
+~rv_net ¦ x-last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
+# Outside the proofs, so it survives: a virtual processor goes on with the general registers of the one
+# in place 0. Those are kept in the processor's own words, of which no contract says what they hold.
+~rv_vm ¦ x-last-registers-other-place ¦     regs.rax = own(hw, slot, OWN_REGS); ¦     regs.rax = own(hw, 0, OWN_REGS);
 
 # ---- rv_net
 
@@ -1532,9 +1585,8 @@ rv_shell ¦ shell-start-absent ¦ if number >= 64 || vms.state[slot] != STOPPED 
 rv_shell ¦ shell-console-past-last ¦ if first < 64 && shell.vms.state[first as usize] != ABSENT { ¦ if first <= 64 && shell.vms.state[first as usize] != ABSENT {
 # `boot` marks machines that are not there as stopped.
 rv_shell ¦ shell-stop-all-absent ¦ if vms.state[i] == RUNNING {⏎            if !rv_vm::stop ¦ if vms.state[i] != RUNNING {⏎            if !rv_vm::stop
-# Outside the proofs, so it survives: the disk is booted though machines run. Whether the firmware
-# can go on without their processors is not part of any contract.
-~rv_shell ¦ x-shell-boot-while-running ¦ if !stop_all(hw, layout, &mut shell.vms) { ¦ if false {
+# The disk is booted though machines run, and have their memory.
+rv_shell ¦ shell-boot-while-running ¦ if !stop_all(hw, layout, &mut shell.vms) { ¦ if false {
 # A processor that was taken from the firmware goes back to it, outside VMX.
 ratvisor ¦ main-taken-returns ¦ const TAKEN: u64 = 0x1ff; ¦ const TAKEN: u64 = 0xff;
 # A processor goes back to the firmware's guest though its VMCS was not made ready for it.

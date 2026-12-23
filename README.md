@@ -25,7 +25,8 @@ carries contracts, and a proof assistant checks that the code meets them. So it 
 example, that two processors which hold different machines never have a byte of memory in common, in
 whatever order the shell and the processors start, stop and delete machines; that a processor enters
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
-that ratvisor copies a machine's disk and network data only to and from that machine's memory.
+that what a disk read for a machine's request goes to that machine. Where a network connection leads is
+looked up in tables that the proofs do not cover.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -58,8 +59,8 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fourteen crates, about 13,200 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 95 primitives written in
+- **Proved code.** The Rattle code (fourteen crates, about 13,300 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 96 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -424,17 +425,28 @@ shell clears its orders, and waits until no second word names it. Proved, of eve
 steps can reach, in any order and on any processors:
 - places that hold different machines have memory without a common byte (`isolated`, `no_byte_shared`);
 - a machine that the shell knows to be stopped is held by no processor, so its memory may be cleared
-  and given to another (`quiet_free`).
+  and given to another (`quiet_free`);
+- each byte of the memory of a machine that a processor holds was last written by that machine or for
+  it, or was cleared since another machine had it, or no machine ever had it (`nothing_left`); and
+  once no machine has memory, no byte of it is a machine's (`nothing_left_free`).
 
 And of the code, against the contracts of the routines that do these steps:
 - a processor writes Linux to a machine, and enters one, only while it holds it, and with the memory
   that the shell gave that machine;
 - the shell gives memory only to a machine that is stopped, and none that another machine has; what
   its table says is what the processors were told; and a machine that did not stop is not deleted;
-- the disk and network code copies to and from the memory of the machine whose request it is.
+- memory is taken from a machine only by the routine that clears all of it (`hw_vm_retire`), and until
+  then the machine can get no other; `delete` removes no machine that still has memory; and the shell
+  answers `boot` by leaving only when no machine has any (`take_key`);
+- a disk request that ends does so for the machine that the table of requests has for it, with that
+  request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
+  machine that the network code named (`deliver`), but that it named the right one is not proved.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
-see those steps in one order (the words are written by XCHG), and that no other code writes the words.
+see those steps in one order (the words are written by XCHG), and that no other code writes the words;
+that a running machine writes only the memory that its page tables map, which is its own; and that
+`hw_vm_retire` clears what its contract says. What the firmware left in the memory before the first
+machine is not spoken of, nor are the buffers for disk requests and frames, which are not a machine's.
 This proof found a race: an earlier version wrote a machine's memory before it announced that it had
 it, so that a machine that was stopped right after its start could be written after its memory had
 gone to another. With one processor slowed down for a test, that hung the second machine.
@@ -442,15 +454,24 @@ gone to another. With one processor slowed down for a test, that hung the second
 Proved of the disk drivers: for a request to read or write, the next command names exactly the sectors
 that are left of it, or as many as go at once, and they are in the partition that the stub gave for that
 machine (`next_command` for NVMe, `next_ask` for USB). For USB that is proved of the 16 bytes of the
-command. The memory is the right part of the request's own buffer. Not proved: that the request's words,
-which are kept in shared memory, are still those that the machine asked for, that what is put in the
-drive's queue is that command, and what the list of the pages after the first says (NVMe).
+command. The memory is the right part of the request's own buffer. The requests are in a table that only
+the shell's processor has (`Slots`), so the proofs know what it holds, and the last function before the
+drive's queue or the controller's ring asks for the command that the table says is next (`submit` for
+NVMe, `give` for USB). Not proved: that a request is written down as the machine's ring had it, but for
+whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
+what they are for; and what the list of the pages after the first says (NVMe).
 
 Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
-as the line's bytes have it. Not proved: that they do what they say, rather than nothing.
+as the line's bytes have it. Only `start` has a machine run that did not, only `stop` and `boot` stop
+one, and only `delete` takes one away. Not proved: that they do what they say, rather than nothing.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
-the exit's handler gave it, unless the exit was a key for the open shell.
+the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
+the exit was a key for the open shell: then only that it goes on after the instruction.
+
+Proved of the virtual processors: a machine is entered only while the processor has the vector
+registers, debug registers and MSRs that were kept for that very place, and those are kept only as that
+place's. Its general registers are kept in words that the proofs do not follow.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
@@ -458,12 +479,12 @@ Not proved:
 - the assumptions under "Which processor has which machine" below;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
-  virtual processor gets its turn, that a machine's memory is cleared before Linux goes in (it
-  is), and that nothing is left in the processor's registers of the virtual processor before
+  virtual processor gets its turn, that a machine's memory is cleared again before Linux goes in (it
+  is, of what the firmware or the machine itself left), and that nothing is left in the processor's registers of the virtual processor before
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
   `hw_slot_save` and `hw_slot_load`; others that no VMCS holds keep their values);
-- that every machine has stopped and its memory is cleared before `boot` gives the pool back (the
-  code does both), and which machine a forwarded port leads to;
+- that the pool is given to the next system only after the shell's answer to `boot` (`take_key` is
+  proved to give it only when no machine has memory; the code that acts on it is not), and which machine a forwarded port leads to;
 - that a machine's disk is the partition that has its GUID, that what is read is what was
   written, and where the network code sends a frame: that no machine reaches another is tried,
   not proved;
@@ -667,7 +688,7 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 95 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 96 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -964,7 +985,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 95 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 96 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -977,8 +998,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 498 mutants:
-- 482 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 521 mutants:
+- 505 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 14 changes to a comment.
@@ -993,10 +1014,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-452 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
+474 are refused by the proofs. The other 47 survive, each marked in the list with its reason:
 - 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 30 lie outside what the proofs claim, and the "Limits" below list them:
+- 31 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1014,9 +1035,11 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
     told that an end counts its packets anew;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
-  - a shell that boots the disk while machines run, and one whose `stop` stops nothing;
+  - a shell whose `stop` stops nothing;
+  - a connection from outside that leads to another machine than was said, and a virtual processor that
+    goes on with another's general register;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
-    cleared before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
+    cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
     another kind taken for IPv4, its serial port that never has input, a terminal that never scrolls, and a forwarded port that
     also takes connections to the other ports.
 
@@ -1248,8 +1271,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,180 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 95 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 2,190 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
+  - The contracts of its 96 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1268,7 +1291,7 @@ here.
       console's text, within bounds that they require, and `hw_count_up` and `hw_counted` count
       its lines. The screen is a device: their contracts say that the machine's state does not change.
     - For virtual machines: `hw_vmenter_vm` is `hw_vmenter` with a `requires` for them.
-      `hw_vm_byte`, `hw_vm_file` and `hw_vm_zero` write a machine's memory, in bounds that they
+      `hw_vm_byte`, `hw_vm_file`, `hw_vm_zero` and `hw_vm_retire` write a machine's memory, in bounds that they
       require, and their contracts say that nothing else changes. `hw_fresh` changes only the MSRs
       that its contract names. `hw_ipi`, `hw_word_put`, `hw_word_get` and the `hw_ring_` ones reach
       other processors, and their contracts promise nothing of that. `map_pool` maps the pool in
@@ -1299,7 +1322,9 @@ here.
   here):
   - every other processor runs the hypervisor too, from its own block, and none writes another's
     block. The processors share only the agreement's, the serial port's and the stop's variables,
-    in the image's data, and the serial port. The stub starts the hypervisor on every processor
+    in the image's data, and the serial port; and for the virtual machines the words by which they are
+    given and taken (`given_words`, `taken_words`, `vm_ranges`), the shared words of `hw_word_put`, and the
+    machines' memory. "Which processor has which machine" says what is assumed of the first. The stub starts the hypervisor on every processor
     that the firmware knows of, only where the firmware has disabled none, and no processor is
     added later (CPU hot-plug);
   - the processor writes no memory for the guest except through the EPT. The MSR bitmap and the
