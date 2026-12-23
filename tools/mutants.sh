@@ -55,7 +55,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -336,6 +336,10 @@ rv_hw ¦ hw-admits-must-be-one-unchecked ¦ within(capability % 0x1_0000_0000, v
 
 # ---- rv_screen: nothing outside the screen or the kept text
 
+# A no-op control, so it survives: a doc comment of rv_screen changes, which shows that its trial can
+# pass at all.
+~rv_screen ¦ x-baseline-screen ¦ /// The title while the console is shown. ¦ /// The title that the console has.
+
 # Eight pixels that start on the screen and end past its right edge.
 rv_screen ¦ screen-past-right ¦ if x + 8 <= hw_screen_width(hw) ¦ if x <= hw_screen_width(hw)
 
@@ -395,6 +399,10 @@ rv_shell ¦ shell-last-machine-unchecked ¦ while i < MAX_VMS {⏎        if vms
 rv_shell ¦ shell-other-place ¦ vms.base[slot] = place; ¦ vms.base[slot] = place + 1;
 # A machine is made although no free range was found.
 rv_shell ¦ shell-not-found-goes-on ¦ if !found { ¦ if false {
+# A machine that is deleted stays, and keeps its memory.
+rv_shell ¦ shell-delete-nothing ¦     vms.state[number] = ABSENT; ¦     vms.state[number] = STOPPED;
+# Deleting a machine deletes the first one too, which may run.
+rv_shell ¦ shell-delete-another-too ¦     vms.state[number] = ABSENT; ¦     vms.state[number] = ABSENT;⏎    vms.state[0] = ABSENT;
 # A machine that runs can be deleted, and its memory given to another.
 rv_shell ¦ shell-delete-running ¦ vms.state[number] != STOPPED ¦ vms.state[number] == ABSENT
 # A key past the end of the line is written there.
@@ -1087,6 +1095,10 @@ rv_exit ¦ exit-hlt-as-invd ¦ exit_hlt(hw, config, bsp) ¦ skip_instruction(hw,
 # A no-op control, so it survives: a doc comment of ratvisor changes, which shows that its trial
 # can pass.
 ~ratvisor ¦ x-baseline-main ¦ /// Says why the hypervisor does not start on this processor ¦ /// Says why the hypervisor will not start on this processor
+# An exit for CPUID is taken as handled, but nothing was done: the guest stays at the instruction.
+ratvisor ¦ main-cpuid-not-done ¦     handle_exit(hw, regs, config, reason, bsp)⏎} ¦     if reason == 10 {⏎        return 0;⏎    }⏎    handle_exit(hw, regs, config, reason, bsp)⏎}
+# The guest goes on after its CPUID, but without the answer.
+ratvisor ¦ main-cpuid-no-answer ¦     handle_exit(hw, regs, config, reason, bsp)⏎} ¦     if reason == 10 {⏎        return go_past(hw, config);⏎    }⏎    handle_exit(hw, regs, config, reason, bsp)⏎}
 # The first entry is a VMRESUME.
 ratvisor ¦ main-first-entry-resume ¦ let mut launched: u64 = 0; ¦ let mut launched: u64 = 1;
 # Every entry is a VMLAUNCH, also once the guest has run.
@@ -1129,7 +1141,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, regs.rcx); ¦ let answer = take_key(hw, layout, shell, regs.rcx);⏎        regs.xcr0 = answer;
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, key); ¦ let answer = take_key(hw, layout, shell, key);⏎        regs.xcr0 = answer;
 # Outside the proofs (devices), so it survives: the shell still takes keys after `boot`, from the
 # operating system. No contract says who may use the shell.
 ~ratvisor ¦ x-main-shell-never-closed ¦ bsp && shell.open ¦ bsp
@@ -1263,7 +1275,46 @@ rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if don
 rv_nvme ¦ nvme-slot-moved ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES + 4096
 # Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
 ~rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
+# The command reads or writes at the partition's start, whatever sector was asked for.
+rv_nvme ¦ nvme-always-first-sector ¦ second, start + sector, count - 1, 0] ¦ second, start, count - 1, 0]
+# The command is for one sector, however many were asked for.
+rv_nvme ¦ nvme-one-sector-only ¦ second, start + sector, count - 1, 0] ¦ second, start + sector, 0, 0]
+# A read is given as a write.
+rv_nvme ¦ nvme-other-command ¦     [kind + slot * 0x1_0000 + space * 0x1_0000_0000, 0 ¦     [1 + slot * 0x1_0000 + space * 0x1_0000_0000, 0
+
+# ---- rv_usb
+
+# A no-op control, so it survives: a doc comment of rv_usb changes, which shows that its trial can
+# pass at all.
+~rv_usb ¦ x-baseline-usb ¦ /// Stops the controller, for the firmware to have it back. ¦ /// Stops the controller, so that the firmware has it back.
+# A request may end past the machine's partition.
+rv_usb ¦ usb-past-end ¦ ⏎        || count > sectors - sector⏎ ¦ ⏎
+# A request may start past it.
+rv_usb ¦ usb-starts-past ¦ || sector >= sectors⏎ ¦ ⏎
+# The sector on the disk is one after what the machine asked for.
+rv_usb ¦ usb-next-sector ¦ {⏎    start + sector⏎} ¦ {⏎    start + sector + 1⏎}
+# The sector is not moved to the partition, so it is another's.
+rv_usb ¦ usb-partition-ignored ¦ {⏎    start + sector⏎} ¦ {⏎    sector⏎}
+# The sector is the partition's first, whatever sector was asked for.
+rv_usb ¦ usb-always-first-sector ¦ {⏎    start + sector⏎} ¦ {⏎    start⏎}
+# The memory is a page further than the slot's buffer.
+rv_usb ¦ usb-memory-moved ¦     at + slot_buffer(slot) + done + n * 4096 ¦     at + slot_buffer(slot) + done + n * 4096 + 4096
+# A request longer than its slot's buffer is taken.
+rv_usb ¦ usb-longer-than-slot ¦ if kind > READ || all > 0x2_0000 || done >= all ¦ if kind > READ || done >= all
+# A piece of a request that has nothing left goes on from past its end.
+rv_usb ¦ usb-done-ignored ¦ || done >= all || done % 512 != 0 ¦ || done % 512 != 0
+# The last piece of a request is taken as a whole page, past what is asked.
+rv_usb ¦ usb-last-piece-whole ¦         let this = if left > 4096 { 4096 } else { left }; ¦         let this = 4096;
+# Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
+~rv_usb ¦ x-usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } ¦     slot
+# Outside the proofs (devices), so it survives: the controller is not told that an end counts its
+# packets anew.
+~rv_usb ¦ x-usb-count-kept ¦     say_context(hw, 0, 1 << end | (1 | 1 << end) << 32, 0); ¦     say_context(hw, 0, 1 << 32, 0);
+
 # ---- rv_nic
+
+# What comes goes to buffers that run into those of the frames to send.
+rv_nic ¦ nic-taken-buffers-moved ¦ const TAKEN: u64 = 0x46_3000; ¦ const TAKEN: u64 = 0x46_4000;
 
 # A no-op control, so it survives: a doc comment of rv_nic changes, which shows that its trial can
 # pass.

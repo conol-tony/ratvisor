@@ -9,10 +9,11 @@ from Rv.Fields use exit_qualification, guest_cr4
 from Rv.Machine use Machine
 from native.Bool use eqb, leb
 from native.List use get_or
-from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from RattleGenerated.Prelude use ◌≡◌
 
 pub from Rv.Exits use Served, canonical, event_ok, exit_cpuid, exit_cr_access, exit_hlt, exit_init,
-    exit_invd, exit_sipi, exit_xsetbv, general_protection, guest_cpuid, halted, init_cr0,
+    exit_invd, exit_sipi, exit_vmcall, exit_xsetbv, general_protection, guest_cpuid, halted, init_cr0,
     interrupts_on, invalid_opcode, nested, parks, raised, skippable, skipped, start_fields, started,
     waiting,
     without, xcr0_ok, xsetbv_done, xsetbv_ok
@@ -110,3 +111,28 @@ goes_on reason =
       || eqb reason exit_init
       || eqb reason exit_sipi
       || eqb reason exit_hlt
+
+-- What the guest finds where it goes on after an exit: what the clauses of `handle_exit` say of each
+-- reason, as one, for the callers to promise too. `old` and `r` are the machine and the guest's
+-- registers at the exit, and `new` and `s` those with which it goes on.
+abbrev pub Handled : Config → ℕ → Bool → Machine → Machine → GuestRegs → GuestRegs → Type 0
+Handled c reason bsp old new r s =
+    (goes_on reason ≡ true)
+      × (reason ≡ exit_cpuid
+          → (new ≡ skipped old) × (skippable c.linear_bits old ≡ true) × (s ≡ cpuid_regs old c r))
+      × (reason ≡ exit_xsetbv
+          → (new ≡ xsetbv_done old c.xcr0_may (xsetbv_index r) (xsetbv_value r))
+              × (s ≡ xsetbv_regs old c r))
+      × (reason ≡ exit_invd
+          → (new ≡ skipped old) × (skippable c.linear_bits old ≡ true) × (s ≡ r))
+      × (msr_exit reason ≡ true → (new ≡ raised old general_protection true) × (s ≡ r))
+      × (vmx_exit reason ≡ true → (new ≡ raised old invalid_opcode false) × (s ≡ r))
+      × (reason ≡ exit_cr_access
+          → (new ≡ raised old general_protection true) × (s ≡ r) × (loads_cr4 old ≡ true))
+      × (reason ≡ exit_init
+          → (test_bit (old.msr msr_apic_base) 8 ≡ false) × (new ≡ waiting old) × (s ≡ r))
+      × (reason ≡ exit_sipi → (new ≡ started old) × (s ≡ init_regs r (old.cpuid 1 0 0)))
+      × (reason ≡ exit_hlt
+          → (parks bsp old ≡ true → new ≡ waiting old)
+              × (parks bsp old ≡ false → (new ≡ halted old) × (skippable c.linear_bits old ≡ true))
+              × (s ≡ r))

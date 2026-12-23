@@ -404,8 +404,9 @@ report:
      * from its USB keyboard or serial port, and each goes to ratvisor by VMCALL (`handle` in the
      * ratvisor crate), in rcx: the character in bits 0 to 15, the scan code in bits 16 to 31, and
      * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms. The answer in rax is
-     * 0 to go on, 1 to boot the next disk, 2 to reset, 4 to go on without a pause, and 5 to read or
-     * write a virtual machine's disk (`serve_disk`). After each, a frame may go out and another
+     * 0 to go on, 1 to boot the next disk, 2 to reset, 4 to go on without a pause, 5 to read or
+     * write a virtual machine's disk (`serve_disk`), and 6 to have the USB controller back
+     * (`usb_back`). After each, a frame may go out and another
      * come in (`serve_network`).
      *
      * First BootServices->SetWatchdogTimer(0, 0, 0, NULL): the firmware would reset the machine
@@ -439,6 +440,10 @@ report:
     jne 1f
     call serve_disk
     mov $4, %eax                                /* there may be more to do */
+1:  cmp $6, %eax
+    jne 1f
+    call usb_back
+    mov $4, %eax
 1:
     cmp $1, %eax
     je 8f
@@ -535,6 +540,7 @@ not_started:
 done:
 #ifdef RV_SHELL
     call give_nvme
+    call start_loader
 #endif
     add $0x68, %rsp
     pop %r15
@@ -713,7 +719,7 @@ find_disks:
     push %rdi
     push %r14
     sub $0x40, %rsp
-    cmpq $0x8a4000, files_room(%rip)
+    cmpq $0x9ec000, files_room(%rip)
     jb 9f
     mov files_at(%rip), %rax
     add $0xfff, %rax
@@ -747,7 +753,20 @@ find_disks:
     mov 0x60(%rbx), %rax
     call *0x108(%rax)
     jmp 1b
-2:  movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &block I/O, */
+2:  call note_disks
+9:  add $0x40, %rsp
+    pop %r14
+    pop %rdi
+    pop %rsi
+    ret
+
+/* note_disks: notes which of the firmware's partitions are machines' disks. */
+note_disks:
+    push %rsi
+    push %rdi
+    push %r14
+    sub $0x40, %rsp
+    movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &block I/O, */
     movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
     mov 0x60(%rbx), %rax
     mov $2, %ecx
@@ -775,6 +794,7 @@ find_disks:
     mov 0x28(%rsp), %rdx
     mov %rdx, nvme_path(%rip)
     movl $0, nvme_space(%rip)
+    movl $0, on_usb(%rip)
 2:  movzwl (%rdx), %eax                         /* its nodes: type, subtype, and length */
     cmp $0x7f, %al                              /* the end */
     je 1b
@@ -787,6 +807,9 @@ find_disks:
     jne 4f
     mov 4(%rdx), %r8d
     mov %r8d, nvme_space(%rip)
+4:  cmp $0x0503, %eax                           /* a USB device */
+    jne 4f
+    movl $1, on_usb(%rip)
 4:  add %rcx, %rdx
     jmp 2b
 3:  cmp $42, %ecx
@@ -829,14 +852,267 @@ find_disks:
     inc %rax
     lea disks(%rip), %rdx
     mov %rcx, (%rdx,%rdi,8)
+    cmpl $0, usb_tried(%rip)                    /* once ratvisor runs, only its own notes */
+    jne 1b
     movabs $IMAGE_RV_FILES, %rdx
     mov %rax, 88(%rdx,%rdi,8)
-    cmpl $0, nvme_space(%rip)
+    cmpl $0, on_usb(%rip)
+    je 4f
+    call note_usb
+    jmp 1b
+4:  cmpl $0, nvme_space(%rip)
     je 1b
     call note_nvme
     jmp 1b
 9:  add $0x40, %rsp
     pop %r14
+    pop %rdi
+    pop %rsi
+    ret
+
+/* note_usb: machine edi's disk is on USB, by the path at nvme_path, from nvme_start on. The first
+ * controller with such a disk becomes ratvisor's (rv_usb), if it is an xHCI whose registers are below
+ * 512 GiB, with its other disks. */
+note_usb:
+    push %rsi
+    sub $0x40, %rsp
+    cmpl $0, usb_tried(%rip)
+    jne 9f
+    mov 0x60(%rbx), %rax                        /* LocateDevicePath(&PCI I/O, &path, &handle) */
+    lea pci_io_guid(%rip), %rcx
+    lea nvme_path(%rip), %rdx
+    lea 0x30(%rsp), %r8
+    call *0xb8(%rax)
+    test %rax, %rax
+    jnz 9f
+    mov 0x30(%rsp), %rsi
+    mov usb_handle(%rip), %rax
+    cmp %rsi, %rax
+    je 5f
+    test %rax, %rax
+    jnz 9f
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(handle, &PCI I/O, &) */
+    mov %rsi, %rcx
+    lea pci_io_guid(%rip), %rdx
+    lea 0x38(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 9f
+    push %rdi
+    push %rsi
+    mov 0x48(%rsp), %rdi
+    mov $8, %r8d                                /* its class */
+    call card_read
+    shr $8, %eax
+    xor %esi, %esi
+    cmp $0x0c0330, %eax
+    jne 3f
+    mov $0x14, %r8d                             /* where its registers are */
+    call card_read
+    mov %eax, %esi
+    shl $32, %rsi
+    mov $0x10, %r8d
+    call card_read
+    mov %eax, %ecx
+    and $7, %ecx
+    cmp $4, %ecx                                /* memory, with an address of 64 bits */
+    je 2f
+    xor %esi, %esi
+    test %ecx, %ecx
+    jnz 3f
+2:  and $~0xf, %eax
+    or %rax, %rsi
+3:  mov %rsi, %rax
+    pop %rsi
+    pop %rdi
+    test %rax, %rax
+    jz 9f
+    test $0xfff, %eax
+    jnz 9f
+    mov %eax, %ecx                              /* 64 KiB in one page of 2 MiB */
+    and $0x1fffff, %ecx
+    cmp $0x1f0000, %ecx
+    ja 9f
+    mov %rax, %rcx
+    shr $39, %rcx
+    jnz 9f
+    mov %rsi, usb_handle(%rip)
+    movabs $IMAGE_RV_FILES, %rdx
+    mov %rax, 712(%rdx)
+5:  movabs $IMAGE_RV_FILES, %rdx
+    mov nvme_start(%rip), %rax
+    mov %rax, 720(%rdx,%rdi,8)
+    movq $5, 1232(%rdx,%rdi,8)
+    bts %rdi, usb_disks(%rip)
+9:  add $0x40, %rsp
+    pop %rsi
+    ret
+
+/* not_usb: no machine's disk is on ratvisor's USB controller. Before ratvisor runs. */
+not_usb:
+    movabs $IMAGE_RV_FILES, %rdx
+    movq $0, 712(%rdx)
+    xor %ecx, %ecx
+1:  cmpq $5, 1232(%rdx,%rcx,8)
+    jne 2f
+    movq $0, 1232(%rdx,%rcx,8)
+2:  inc %ecx
+    cmp $64, %ecx
+    jb 1b
+    movl $1, usb_tried(%rip)
+    ret
+
+/* usb_back: gives the firmware the USB controller back, since ratvisor cannot use it, and looks for
+ * the machines' disks there again, for up to ten seconds. */
+usb_back:
+    push %rsi
+    push %rdi
+    push %r12
+    sub $0x20, %rsp
+    lea disks(%rip), %rdi
+    mov usb_disks(%rip), %r12                   /* the machines whose disks are there */
+    movl $1, usb_tried(%rip)
+    xor %ecx, %ecx
+1:  bt %rcx, %r12
+    jnc 2f
+    movq $0, (%rdi,%rcx,8)
+2:  inc %ecx
+    cmp $64, %ecx
+    jb 1b
+    mov $20, %esi
+3:  mov usb_handle(%rip), %rcx
+    call connect
+    mov 0x60(%rbx), %rax
+    mov $500000, %ecx
+    call *0xf8(%rax)
+    call note_disks
+    xor %ecx, %ecx
+4:  bt %rcx, %r12
+    jnc 5f
+    cmpq $0, (%rdi,%rcx,8)
+    je 6f
+5:  inc %ecx
+    cmp $64, %ecx
+    jb 4b
+    jmp 7f
+6:  dec %esi
+    jnz 3b
+7:  movq $0, usb_handle(%rip)
+    add $0x20, %rsp
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
+/* start_loader: once the firmware has had a drive's controller back, what it knew of the disks before
+ * is no longer so, and nor is what the boot loader knows that started this program. Starts another
+ * in its place, \EFI\ratvisor\boot\grubx64.efi of the first file system that has it, waiting
+ * ten seconds for one. It returns if there is none. */
+start_loader:
+    push %rsi
+    push %rdi
+    push %r12
+    push %r13
+    push %r14
+    sub $0x40, %rsp
+    cmpl $0, disks_taken(%rip)
+    je 9f
+    mov $20, %r13d
+1:  movq $0, 0x30(%rsp)                         /* ConnectController for all handles, as above */
+    movq $0, 0x38(%rsp)
+    mov 0x60(%rbx), %rax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 3f
+    xor %r14d, %r14d
+2:  cmp 0x30(%rsp), %r14
+    jae 3f
+    mov 0x38(%rsp), %rax
+    mov (%rax,%r14,8), %rcx
+    inc %r14
+    call connect
+    jmp 2b
+3:  movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &file system, */
+    movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
+    mov 0x60(%rbx), %rax
+    mov $2, %ecx
+    lea file_system_guid(%rip), %rdx
+    xor %r8d, %r8d
+    lea 0x30(%rsp), %r9
+    lea 0x38(%rsp), %r10
+    mov %r10, 0x20(%rsp)
+    call *0x138(%rax)
+    test %rax, %rax
+    jnz 8f
+    xor %r14d, %r14d
+4:  cmp 0x30(%rsp), %r14
+    jae 8f
+    mov 0x38(%rsp), %rax                        /* HandleProtocol(handle, &device path, &) */
+    mov (%rax,%r14,8), %rcx
+    inc %r14
+    mov 0x60(%rbx), %rax
+    lea device_path_guid(%rip), %rdx
+    movq $0, 0x28(%rsp)
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 4b
+    mov 0x28(%rsp), %rsi                        /* its path, and the file's after it */
+    test %rsi, %rsi
+    jz 4b
+    lea loader_path(%rip), %rdi
+    mov $896, %edx
+5:  cmpb $0x7f, (%rsi)
+    je 6f
+    movzwl 2(%rsi), %ecx
+    cmp $4, %ecx
+    jb 4b
+    sub %ecx, %edx
+    jb 4b
+    cld
+    rep movsb
+    jmp 5b
+6:  lea loader_file(%rip), %rsi
+    mov $(loader_file_end - loader_file), %ecx
+    cld
+    rep movsb
+    mov 0x60(%rbx), %rax                        /* LoadImage(FALSE, image, &path, NULL, 0, &it) */
+    xor %ecx, %ecx
+    mov image_handle(%rip), %rdx
+    lea loader_path(%rip), %r8
+    xor %r9d, %r9d
+    movq $0, 0x20(%rsp)
+    lea loader_handle(%rip), %r10
+    mov %r10, 0x28(%rsp)
+    call *0xc8(%rax)
+    test %rax, %rax
+    jnz 4b
+7:  mov 0x60(%rbx), %rax                        /* StartImage(it, NULL, NULL) */
+    mov loader_handle(%rip), %rcx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    call *0xd0(%rax)
+    mov 0x58(%rbx), %rax                        /* it came back: ResetSystem(cold, 0, 0, NULL) */
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    call *0x68(%rax)
+8:  mov 0x60(%rbx), %rax
+    mov $500000, %ecx
+    call *0xf8(%rax)
+    dec %r13d
+    jnz 1b
+9:  add $0x40, %rsp
+    pop %r14
+    pop %r13
+    pop %r12
     pop %rdi
     pop %rsi
     ret
@@ -921,18 +1197,18 @@ note_nvme:
     mov %rax, 672(%rdx,%r12,8)
 5:  movabs $IMAGE_RV_FILES, %rdx
     mov nvme_start(%rip), %rax
-    mov %rax, 712(%rdx,%rdi,8)
+    mov %rax, 720(%rdx,%rdi,8)
     lea 1(%r12), %eax
-    mov %rax, 1224(%rdx,%rdi,8)
+    mov %rax, 1232(%rdx,%rdi,8)
     mov nvme_space(%rip), %eax
-    mov %rax, 1736(%rdx,%rdi,8)
+    mov %rax, 1744(%rdx,%rdi,8)
 9:  add $0x40, %rsp
     pop %r13
     pop %r12
     pop %rsi
     ret
 
-/* take_nvme: takes from the firmware each drive, and the network card, whose registers the hypervisor has mapped, with
+/* take_nvme: takes from the firmware each drive, the network card and the USB controller, whose registers the hypervisor has mapped, with
  * DisconnectController(handle, NULL, NULL), and lets it reach memory again. One that the firmware
  * keeps is left to it. */
 take_nvme:
@@ -947,7 +1223,12 @@ take_nvme:
     jz 4f
     movabs $IMAGE_RV_FILES, %rdx
     cmpq $0, 672(%rdx,%rsi,8)
-    je 3f
+    jne 6f
+    cmp $5, %esi
+    jne 3f
+    call not_usb
+    jmp 3f
+6:
     mov 0x60(%rbx), %rax
     mov %rdi, %rcx
     xor %edx, %edx
@@ -979,17 +1260,23 @@ take_nvme:
     mov %rax, 0x20(%rsp)
     mov 0x38(%rsp), %rax
     call *0x38(%rax)
+    cmp $4, %esi
+    je 4f
+    movl $1, disks_taken(%rip)
     jmp 4f
 2:  mov %rdi, %rcx
     call connect
     movabs $IMAGE_RV_FILES, %rdx
     movq $0, 672(%rdx,%rsi,8)
-    cmp $4, %esi                                /* the network card */
+    cmp $5, %esi                                /* the USB controller */
+    jne 5f
+    call not_usb
+5:  cmp $4, %esi                                /* the network card */
     jne 3f
     movq $0, 600(%rdx)
 3:  movq $0, (%r12,%rsi,8)                      /* not ratvisor's */
 4:  inc %esi
-    cmp $5, %esi
+    cmp $6, %esi
     jb 1b
     add $0x40, %rsp
     pop %r12
@@ -1010,7 +1297,7 @@ give_nvme:
     jz 2f
     call connect
 2:  inc %esi
-    cmp $5, %esi
+    cmp $6, %esi
     jb 1b
     add $0x28, %rsp
     pop %r12
@@ -1033,6 +1320,30 @@ nvme_handles:                                   /* the drives, as the firmware k
     .quad 0, 0, 0, 0
 nic_handle:                                     /* and the network card, right after them */
     .quad 0
+usb_handle:                                     /* and the USB controller */
+    .quad 0
+on_usb:
+    .long 0
+usb_tried:                                      /* the controller is the firmware's for good */
+    .long 0
+disks_taken:
+    .long 0
+    .balign 8
+usb_disks:                                      /* a bit for each machine whose disk is there */
+    .quad 0
+loader_handle:
+    .quad 0
+loader_file:                                    /* a path's node for a file, and its end */
+    .byte 4, 4
+    .word loader_file_last - loader_file
+    .word '\\', 'E', 'F', 'I', '\\', 'r', 'a', 't', 'v', 'i', 's', 'o', 'r', '\\', 'b', 'o', 'o', 't', '\\'
+    .word 'g', 'r', 'u', 'b', 'x', '6', '4', '.', 'e', 'f', 'i', 0
+loader_file_last:
+    .byte 0x7f, 0xff, 4, 0
+loader_file_end:
+    .balign 8
+loader_path:
+    .fill 1024, 1, 0
 cards:                                          /* those of a kind that ratvisor drives, at most 8 */
     .fill 16, 8, 0                              /* the handle, and where the registers are */
 card_kinds:                                     /* their device and vendor: I220 to I226, and 82576 */
@@ -1105,7 +1416,7 @@ find_card:
     jae 2f
     mov %r14d, %ecx
     shl $4, %ecx
-    movabs $(IMAGE_RV_FILES + 2256), %rdx
+    movabs $(IMAGE_RV_FILES + 2264), %rdx
     mov %rax, (%rdx,%rcx)
 2:  mov $0x14, %r8d                             /* where its registers are */
     call card_read
@@ -1209,7 +1520,7 @@ card_look:
 /* note_cards: notes how many cards there are, r14, and the state of the first two. Changes rax, rcx,
  * r8 and r9. */
 note_cards:
-    movabs $(IMAGE_RV_FILES + 2248), %r8
+    movabs $(IMAGE_RV_FILES + 2256), %r8
     mov %r14, (%r8)
     lea cards(%rip), %rcx
     mov 8(%rcx), %r9

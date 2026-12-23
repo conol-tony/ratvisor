@@ -9,6 +9,7 @@ ghost { from native.List use get_or };
 
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_net_mac, hw_nic_there};
 use rv_nic::nic_look;
+use rv_usb::{usb_device, usb_ours};
 use rv_net::{MOST_WAYS, close, forward, outside_address, outside_six, way};
 use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
@@ -130,6 +131,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     ensures { specs.Good vms.new }
     ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
+    ensures removed { result ≡ true → specs.Marked vms.old vms.new number 0 }
 {
     if number >= MAX_VMS || vms.state[number] != STOPPED {
         return false;
@@ -144,6 +146,7 @@ fn mark(vms: &mut Vms, number: usize, state: u8)
         specs.Good vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
     }
     ensures { specs.Good vms.new }
+    ensures marked { specs.Marked vms.old vms.new number state }
 {
     vms.state[number] = state;
 }
@@ -498,6 +501,35 @@ fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
     true
 }
 
+/// Lists what is plugged in the USB controller that ratvisor has.
+fn show_usb(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    if !usb_ours(hw) {
+        put_text(hw, b"the firmware drives USB: no machine's disk is there, or ratvisor cannot drive the controller\r\n");
+        return;
+    }
+    put_text(hw, b"ratvisor drives the USB controller that the machines' disks are on\r\n");
+    let mut line = new_line();
+    let mut i: u64 = 0;
+    while i < 16 {
+        let kind = usb_device(hw, i, 0);
+        if kind != 0 {
+            add_text(&mut line, if kind == 1 { b"  a hub" } else if kind == 2 { b"  a disk" } else if kind == 3 { b"  a keyboard" } else { b"  another device" });
+            add_text(&mut line, b", port ");
+            add_number(&mut line, usb_device(hw, i, 1));
+            let speed = usb_device(hw, i, 2);
+            add_text(&mut line, if speed == 1 { b", 12 Mbit/s" } else if speed == 2 { b", 1.5 Mbit/s" } else if speed == 3 { b", 480 Mbit/s" } else if speed == 4 { b", 5 Gbit/s" } else { b", 10 Gbit/s or more" });
+            if kind == 2 {
+                add_text(&mut line, b", MiB: ");
+                add_number(&mut line, usb_device(hw, i, 3) / 2048);
+            }
+            end_line(hw, &mut line);
+        }
+        i += 1;
+    }
+}
+
 /// Says which network card the machines use, who drives it, and how it does.
 fn show_network(hw: &mut Hw)
     ensures { hw.new ≡ hw.old }
@@ -690,10 +722,13 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         put_text(hw, b"forward PORT NUMBER VMPORT   leads connections from outside to a machine\r\n");
         put_text(hw, b"forward PORT          ends that; forward alone lists them\r\n");
         put_text(hw, b"net                   the network card, and how it does\r\n");
+        put_text(hw, b"usb                   what is plugged in\r\n");
         put_text(hw, b"boot                  stops them all, and boots the disk, as one guest\r\n");
         put_text(hw, b"reboot                resets the machine\r\n");
     } else if alone && is_word(&shell.typed.bytes, start, end, b"net") {
         show_network(hw);
+    } else if alone && is_word(&shell.typed.bytes, start, end, b"usb") {
+        show_usb(hw);
     } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
         list(hw, &shell.vms);
     } else if two && is_word(&shell.typed.bytes, start, end, b"create") {

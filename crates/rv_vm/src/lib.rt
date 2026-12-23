@@ -18,6 +18,7 @@ use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, READ, SLOT_BUSY, SLOT_BYTES_ALL, SLOT_BYTES_DONE, SLOT_EPOCH, SLOT_HEAD, SLOT_KIND};
 use rv_nvme::{SLOT_SECTOR, SLOT_VM, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer, slot_get};
 use rv_nvme::{slot_go, slot_late, slot_part, slot_put};
+use rv_usb::{usb_go, usb_has, usb_part, usb_poll};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
     ENTRY_CONTROLS, ENTRY_EVENT, EXIT_QUALIFICATION, EXIT_REASON, GUEST_ACTIVITY, GUEST_CR4,
@@ -1049,6 +1050,29 @@ fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, from: u64) 
     }
 }
 
+/// Where a machine's disk is: on one of the NVMe drives, on USB, which is next in number, or if
+/// neither, with the firmware.
+const ON_USB: u64 = DRIVES;
+const PLACED: u64 = DRIVES + 1;
+
+fn placed(hw: &Hw, vm: u64) -> u64
+    ensures { result ≤ 5 }
+{
+    if usb_has(hw, vm) {
+        return ON_USB;
+    }
+    let drive = drive_of(hw, vm);
+    if drive < DRIVES { drive } else { PLACED }
+}
+
+/// Gives a slot's request, or the next part of it, to where its machine's disk is.
+fn give_part(hw: &mut Hw, slot: u64) -> bool
+    requires { slot < 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    if usb_has(hw, slot_get(hw, slot, SLOT_VM)) { usb_go(hw, slot) } else { slot_go(hw, slot) }
+}
+
 /// How many requests of one machine the drives may have at once.
 const MOST_SLOTS: u64 = 8;
 
@@ -1086,18 +1110,18 @@ fn drives_done(hw: &mut Hw, layout: &Layout)
     ensures { hw.new ≡ hw.old }
 {
     let mut drive: u64 = 0;
-    while drive < DRIVES {
+    while drive < PLACED {
         let mut i: u64 = 0;
         while i < DISK_SLOTS {
-            let done = nvme_poll(hw, drive);
+            let done = if drive == ON_USB { usb_poll(hw) } else { nvme_poll(hw, drive) };
             if done >= 64 {
                 break;
             }
             let slot = done % DISK_SLOTS;
-            let after = slot_get(hw, slot, SLOT_BYTES_DONE).wrapping_add(slot_part(hw, slot));
+            let after = slot_get(hw, slot, SLOT_BYTES_DONE).wrapping_add(if drive == ON_USB { usb_part(hw, slot) } else { slot_part(hw, slot) });
             slot_put(hw, slot, SLOT_BYTES_DONE, after);
             let more = done < DISK_SLOTS && after < slot_get(hw, slot, SLOT_BYTES_ALL) && slot_owner(hw, layout, slot) < 64;
-            if !more || !slot_go(hw, slot) {
+            if !more || !give_part(hw, slot) {
                 slot_end(hw, layout, slot, done < DISK_SLOTS && !more);
             }
             i += 1;
@@ -1184,7 +1208,7 @@ fn drive_take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> bo
     slot_put(hw, slot, SLOT_SECTOR, request.sector);
     slot_put(hw, slot, SLOT_BYTES_ALL, request.bytes);
     slot_put(hw, slot, SLOT_BYTES_DONE, 0);
-    if !slot_go(hw, slot) {
+    if !give_part(hw, slot) {
         slot_end(hw, layout, slot, false);
     }
     true
@@ -1238,7 +1262,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
             let vm = i;
             let base = get(hw, vm, VM_BASE);
             let size = get(hw, vm, VM_SIZE);
-            if drive_of(hw, vm) < DRIVES && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
+            if placed(hw, vm) < PLACED && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
                 && vm_fits(layout, base, size)
             {
                 if drive_take(hw, layout, base, size, vm) {
@@ -1255,7 +1279,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, answer: u64) -> Request
         let vm = (asked % 64 + i) % 64;
         let base = get(hw, vm, VM_BASE);
         let size = get(hw, vm, VM_SIZE);
-        if drive_of(hw, vm) >= DRIVES && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
+        if placed(hw, vm) >= PLACED && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
             && vm_fits(layout, base, size)
         {
             let request = take(hw, layout, base, size, vm, 0);

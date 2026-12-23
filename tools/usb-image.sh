@@ -8,7 +8,8 @@
 # amd64.img) as a raw disk, with these changes:
 # - build/ratvisor.efi is \EFI\ratvisor\ratvisor.efi on its ESP;
 # - \EFI\ubuntu\grub.cfg, and a copy in \EFI\BOOT, is a GRUB menu whose first entry starts the
-#   hypervisor and then boots Ubuntu as its guest (the image's own is kept as grub.cfg.ubuntu);
+#   hypervisor and then boots Ubuntu as its guest; \EFI\ratvisor\boot has a loader for the shell's
+#   command "boot" (the image's own is kept as grub.cfg.ubuntu);
 # - GRUB is copied next to shim in \EFI\BOOT, and shim's fallback loader is moved out of it, so
 #   that booting the stick writes no boot entry into the machine's firmware;
 # - /var/lib/cloud/seed/nocloud holds a cloud-init seed: user ubuntu, password ubuntu, on the
@@ -54,6 +55,11 @@ e=$work/esp/EFI
 mkdir "$e/ratvisor"
 cp "$efi" "$e/ratvisor/ratvisor.efi"
 cp "${efi%.efi}-shell.efi" "$e/ratvisor/ratvisor-shell.efi"
+# What the shell's machines run, if tools/fetch-guest.sh got it.
+for f in vmlinuz initrd initrd-disk; do
+  if [ -f "$here/../images/shell/$f" ]; then cp "$here/../images/shell/$f" "$e/ratvisor/$f"; else
+    echo "usb-image.sh: no images/shell/$f (tools/fetch-guest.sh): the shell cannot start machines" >&2; fi
+done
 mv "$e/ubuntu/grub.cfg" "$e/ubuntu/grub.cfg.ubuntu"
 cat > "$e/ubuntu/grub.cfg" <<EOF
 # GRUB menu of the ratvisor USB stick. The entries "under ratvisor" first start the hypervisor
@@ -112,6 +118,17 @@ menuentry 'UEFI firmware settings' {
 EOF
 cp "$e/ubuntu/grub.cfg" "$e/BOOT/grub.cfg"
 cp "$e/ubuntu/grubx64.efi" "$e/BOOT/grubx64.efi"
+# The loader that the shell's command "boot" starts when ratvisor had the USB controller: the one
+# that started ratvisor no longer knows the disks then. It reads the menu next to it.
+mkdir "$e/ratvisor/boot"
+cp "$e/ubuntu/grubx64.efi" "$e/ratvisor/boot/grubx64.efi"
+cat > "$e/ratvisor/boot/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root $boot_uuid
+echo 'loading Linux'
+linux /vmlinuz root=LABEL=cloudimg-rootfs ro console=tty1 cpu_init_udelay=10000
+initrd /initrd.img
+boot
+EOF
 mv "$e/BOOT/fbx64.efi" "$e/ubuntu/fbx64.efi.unused"
 sudo umount "$work/esp"
 

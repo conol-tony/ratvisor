@@ -353,12 +353,12 @@ unsafe extern "C" {
 
     /// Puts a value in a shared word and gives the one that was there; and turns bits of one on.
     pub safe fn hw_word_swap(hw: &mut Hw, index: u64, value: u64) -> u64
-        requires { index < 99592 }
+        requires { index < 100616 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
-        requires { index < 99592 }
+        requires { index < 100616 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
@@ -447,12 +447,12 @@ unsafe extern "C" {
 
     /// Words that the processors share. Nothing is promised of what is there.
     pub safe fn hw_word_put(hw: &mut Hw, index: u64, value: u64)
-        requires { index < 99592 }
+        requires { index < 100616 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
-        requires { index < 99592 }
+        requires { index < 100616 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// 128 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
@@ -507,21 +507,21 @@ unsafe extern "C" {
 
     /// A byte of that buffer, which the firmware's side can change at any time.
     pub safe fn hw_buffer_get(hw: &Hw, at: u64) -> u64
-        requires { at < 4861952 }
+        requires { at < 6205440 }
         ensures { result < 256 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
-        requires { at < 4861952 }
+        requires { at < 6205440 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Eight bytes of it at once, and where all of it is.
     pub safe fn hw_buffer_get64(hw: &Hw, at: u64) -> u64
-        requires { (at + 8 ≤ 4861952) × (at % 8 ≡ 0) }
+        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_put64(hw: &mut Hw, at: u64, value: u64)
-        requires { (at + 8 ≤ 4861952) × (at % 8 ≡ 0) }
+        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_at(hw: &Hw) -> u64
@@ -537,7 +537,7 @@ unsafe extern "C" {
     /// Copies `len` bytes of it from `from` to `to`, two ranges that do not meet.
     pub safe fn hw_buffer_copy(hw: &mut Hw, from: u64, to: u64, len: u64)
         requires {
-            (from + len ≤ 4861952) × (to + len ≤ 4861952) × ((from + len ≤ to) ⊎ (to + len ≤ from))
+            (from + len ≤ 6205440) × (to + len ≤ 6205440) × ((from + len ≤ to) ⊎ (to + len ≤ from))
         }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
@@ -551,6 +551,18 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_nic_put(hw: &mut Hw, register: u64, value: u64)
         requires { register < 0x10000 }
+        ensures { hw.new ≡ hw.old }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Whether ratvisor has a USB controller, and its registers, of 4 bytes. It is a device, not part
+    /// of the machine's state here.
+    pub safe fn hw_usb_there(hw: &Hw) -> bool
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+    pub safe fn hw_usb_get(hw: &Hw, register: u64) -> u64
+        requires { register < 0xfffd }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+    pub safe fn hw_usb_put(hw: &mut Hw, register: u64, value: u64)
+        requires { register < 0xfffd }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
@@ -568,7 +580,7 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Where machine `vm`'s disk is: its first sector on the drive (0), the drive's number + 1 (1),
-    /// or 0 if the firmware has it, and its namespace there (2).
+    /// 5 on USB, or 0 if the firmware has it, and its namespace there (2).
     pub safe fn hw_disk_at(hw: &Hw, vm: u64, which: u64) -> u64
         requires { (vm < 64) × (which < 3) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
@@ -585,11 +597,11 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
-    /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 4861952
+    /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 6205440
     /// bytes at `from` that the firmware's side reads and writes disks and the network with: to the machine if
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 4861952) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (from + len ≤ 6205440) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 

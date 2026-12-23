@@ -173,7 +173,7 @@ fn start(hw: &mut Hw) -> bool
     let at = hw_buffer_at(hw);
     i = 0;
     while i < PLACES {
-        hw_buffer_put64(hw, TAKES + i * 16, at + TAKEN + i * 2048);
+        hw_buffer_put64(hw, TAKES + i * 16, at + taken_at(i));
         hw_buffer_put64(hw, TAKES + i * 16 + 8, 0);
         // Each place to send from is free, as the card says of one that it has done.
         hw_buffer_put64(hw, SENDS + i * 16, 0);
@@ -230,12 +230,12 @@ pub fn nic_take(hw: &mut Hw, to: u64) -> u64
     // A frame that takes more than one buffer is too long, and is dropped.
     let good = bit(state, 1) && len <= 1514;
     if good {
-        hw_buffer_copy(hw, TAKEN + place * 2048, to, len);
+        hw_buffer_copy(hw, taken_at(place), to, len);
     }
     let came = hw_word_get(hw, CAME);
     hw_word_put(hw, CAME, came.wrapping_add(1));
     let at = hw_buffer_at(hw);
-    hw_buffer_put64(hw, entry, at + TAKEN + place * 2048);
+    hw_buffer_put64(hw, entry, at + taken_at(place));
     hw_buffer_put64(hw, entry + 8, 0);
     hw_word_put(hw, TAKE_AT, (place + 1) % PLACES);
     hw_nic_put(hw, TAKE_RING + RING_TAIL, place);
@@ -249,6 +249,23 @@ pub fn nic_free(hw: &Hw) -> bool
     bit(hw_buffer_get64(hw, SENDS + place * 16 + 8), 32)
 }
 
+/// Where the frame to send in place `place` is in the shared memory: within the card's own part of it,
+/// which ends where the USB driver's starts, for any frame that Ethernet has.
+fn sent_at(place: u64, len: u64) -> u64
+    requires { (place < 64) × (len ≤ 1514) }
+    ensures { (4730880 ≤ result) × (result + len ≤ 4861952) }
+{
+    SENT + place * 2048
+}
+
+/// Where the card puts what comes in place `place`, up to 2048 bytes: before the frames to send.
+fn taken_at(place: u64) -> u64
+    requires { place < 64 }
+    ensures { (4599808 ≤ result) × (result + 2048 ≤ 4730880) }
+{
+    TAKEN + place * 2048
+}
+
 /// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place.
 pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     requires { from + len ≤ 135168 }
@@ -258,9 +275,10 @@ pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
         return;
     }
     let place = hw_word_get(hw, SEND_AT) % PLACES;
-    hw_buffer_copy(hw, from, SENT + place * 2048, len);
+    let to = sent_at(place, len);
+    hw_buffer_copy(hw, from, to, len);
     let at = hw_buffer_at(hw);
-    hw_buffer_put64(hw, SENDS + place * 16, at + SENT + place * 2048);
+    hw_buffer_put64(hw, SENDS + place * 16, at + to);
     // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
     hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
     let next = (place + 1) % PLACES;

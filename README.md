@@ -1,25 +1,145 @@
 # ratvisor
 
-A minimal hypervisor written in [Rattle](https://github.com/anthropics/rattle). UEFI firmware
-starts it, and it runs on every processor with no operating system under it.
+**A formally verified, minimal hypervisor that boots in a second, written in
+[Rattle](https://github.com/anthropics/rattle).**
 
-- **Proved code.** Its Rattle code (thirteen crates, about 10,900 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 80 primitives written in
-  assembly. The assembly layer (about 3,900 lines with the UEFI stub) is trusted, and no step
+`formally verified` · `minimal` · `hypervisor` · `boots in a second` · `written in Rattle`
+
+> [!WARNING]
+> **This is just a research preview. Do not use it in production.** It can hang the machine or lose
+> data, and it takes over devices of the machine that it runs on. Read
+> [what is trusted](#what-is-trusted) and [what is not proved](#what-is-not-proved) before you rely on
+> the word "verified".
+
+ratvisor runs several Ubuntu virtual machines on a bare Intel PC, with no operating system under it.
+The UEFI firmware starts it, and it gives you a small shell in which you make machines, start them,
+and switch between their consoles. Each machine has its own memory, virtual processors, virtual disk
+and network. It can also run under one system that is already there, and stay out of its way.
+
+What sets it apart is how it is made: three quarters of it is Rattle, a language like Rust in which code
+carries contracts, and a proof assistant checks that the code meets them. So it is proved, for
+example, that the shell never gives two machines memory that overlaps, and that a processor enters a
+machine only with page tables that map one range of the machines' pool and nothing else.
+
+**That is not yet a proof that machines are isolated from each other.** Nothing proved connects the
+range that the shell gave a machine with the one that a processor runs, says that a guest leaves the
+tables as they are while it runs, or covers what devices reach by DMA. Those rest on assumptions,
+code review and tests. The theorems about the x86 model are about the firmware as the guest, not
+about the machines that the shell makes.
+
+![ratvisor's shell: three virtual machines made, started and listed, and its own USB and network drivers](docs/shell.png)
+
+*The shell, with three machines running.*
+
+![The console of a virtual machine: Ubuntu with two processors, 2 GB, a disk and the internet](docs/vm.png)
+
+*The console of one of them: Ubuntu, with its own disk and network. Both pictures are from QEMU.*
+
+**What it has**
+
+- up to 64 virtual machines, each with 1 to 64 virtual processors and its own memory, disk and
+  network (NAT, IPv4 and IPv6, with forwarded ports);
+- a shell on the screen and the serial port, with a console for each machine;
+- its own drivers for NVMe drives, USB disks and keyboards, and Intel I220 to I226 network cards;
+  the firmware's drivers serve for others;
+- devices confined to the guest's memory where there is an IOMMU that it can use.
+
+**How fast it starts.** In QEMU, on a laptop with an i5-13420H, `ratvisor.efi` had the firmware
+running as its guest about 0.02 s after it was started. The shell was ready after 0.4 to 0.5 s, or
+after about 1.8 s where ratvisor's own USB, network and IOMMU drivers had devices to set up. The small Ubuntu
+without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts the firmware's own start.
+
+**What "verified" means here**
+
+- **Proved code.** The Rattle code (fourteen crates, about 12,900 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 83 primitives written in
+  assembly. The assembly layer (about 4,300 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
   - that the first VM entry passes the model's entry checks;
   - that later entries pass its checks of the controls and the host's state;
   - what the EPT maps, what an exit leaves in the VMCS, and which MSR accesses exit.
+- **Not proved:** among others, that it ever starts or goes on, that the devices do what the drivers
+  mean, and the time that anything takes. [What is not proved](#what-is-not-proved) lists the gaps.
 
-  "What is not proved" lists the gaps.
-- **Runs.** It boots the Ubuntu 24.04 cloud image as its guest under QEMU/KVM (nested VMX), on
-  1 to 12 virtual processors, and on 2, 3 and 4 NUMA nodes (the 3 with a node that has no
-  memory). It runs under the guest on every
-  processor. The guest brings up every processor, and it sees its NUMA nodes as it does without
-  ratvisor. No run on physical hardware is recorded here; `tools/usb-image.sh` makes a USB stick
-  to try one (see "On a real machine").
+**What it ran on.** Mostly QEMU/KVM (nested VMX), with 1 to 12 processors and 1 to 4 NUMA nodes. On
+one real mini PC (i5-13420H) it ran Ubuntu on all 12 processors, and an earlier build of the shell
+ran a virtual machine from memory there, with a working network. Machines with their disks on a USB stick
+failed there, because the stick itself hung. The newest USB driver has not run on a real machine yet.
+
+## Get started
+
+You need an x86-64 Linux PC with an Intel processor that has VT-x and AVX2 (Haswell, 2013, or later;
+not all Pentium and Celeron models), and `sudo`. [Build and run](#build-and-run) lists exactly what ratvisor asks of a machine.
+
+### 1. Build it
+
+Install gcc, binutils, python3, curl, cpio, zstd, openssl, QEMU with KVM, and OVMF. The scripts look
+for OVMF's `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd` in `/usr/share/edk2-ovmf/x64` (Arch Linux); set `OVMF` to
+the folder where your system has them.
+
+The Rattle toolchain goes in `~/.rattle`. The scripts expect the layout of
+[rattleup](https://github.com/mikamika06/rattleup)'s prebuilt binaries, which are unofficial, for
+Rattle's commit `3237c14`. Then:
+
+    git clone https://github.com/conol-tony/ratvisor.git
+    cd ratvisor
+    tools/build.sh                 # build/ratvisor.efi and build/ratvisor-shell.efi
+    tools/fetch-guest.sh --image   # Ubuntu for the virtual machines, about 700 MB
+
+`build.sh` only compiles. Checking the proofs takes more: see [Build and run](#build-and-run).
+
+### 2. Try it in QEMU
+
+KVM has to allow nested virtualization: `cat /sys/module/kvm_intel/parameters/nested` says `Y`. Then
+
+    tools/shell.sh build/runs/try
+
+opens ratvisor's shell in your terminal. Make a machine with 1024 MiB and 2 processors, start it, and
+go to its console:
+
+    ratvisor> create 1024 2
+    ratvisor> start 0
+    ratvisor> console 0
+
+Log in as `ubuntu`, with the password `ubuntu`. **Ctrl-]** goes back to ratvisor's shell while the
+machine runs on, `help` lists the commands, and **Ctrl-A X** ends QEMU.
+
+That machine runs from memory, and forgets everything when it stops. For machines with a disk each,
+make a file with two disks of 8 GiB, for machines 0 and 1, and name it:
+
+    tools/make-disks.sh build/vms.img 2 8
+    tools/shell.sh build/runs/try build/vms.img
+
+It uses 8 GiB of memory and 6 processors; `MEM=6144 SMP=4 tools/shell.sh ...` uses less.
+
+### 3. Try it on a real PC, from a USB stick
+
+> [!CAUTION]
+> `dd` erases everything on the disk that you name. Check with `lsblk` that it is the stick, twice.
+
+Take a stick of 64 GB or more, or better a USB SSD: machines with disks read and write a lot of
+small pieces, at which cheap sticks are very slow, and one hung until it was plugged in anew.
+
+    tools/usb-image.sh build/usb.img
+    lsblk -o NAME,SIZE,TRAN,MODEL            # which one is the stick?
+    sudo dd if=build/usb.img of=/dev/sdX bs=4M conv=fsync oflag=direct status=progress
+    tools/make-disks.sh /dev/sdX 2 16        # two disks of 16 GiB for machines; leave it out to do without
+
+Do the last step before the stick's first boot, at which its Ubuntu takes the free space. Then, on
+the PC to try it on:
+
+1. In the firmware's settings, turn **VT-x on** and **Secure Boot off**: ratvisor is not signed. Turn VT-d on
+   too if it is there.
+2. Boot the stick from the firmware's boot menu, in UEFI mode.
+3. Choose **ratvisor shell** in the menu, and use it as in QEMU. The PC needs more than 6 GB of memory for
+   machines. `net` and `usb` say which devices ratvisor drives.
+4. `boot` ends the shell and goes on to the Ubuntu on the stick, under ratvisor. `reboot` resets the PC.
+
+ratvisor does not write to the PC's own drives unless they have a partition for a machine, which
+only you can make. The system that you boot after it can, as always. If the shell says something is
+wrong, a photo of the screen is the best report. [On a real machine](#on-a-real-machine) says more.
 
 ## What it does
 
@@ -166,6 +286,7 @@ clears the line. The commands:
 | `forward PORT NUMBER VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
 | `forward PORT` | ends that |
 | `forward` | lists the forwarded ports, and the address outside |
+| `usb` | lists what is on the USB controller, if ratvisor drives it |
 | `boot` | stops every machine as `stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
 | `reboot` | resets the machine |
 
@@ -194,6 +315,8 @@ partition**:
 
     sfdisk --part-uuid DISK P 72617476-6973-6f72-8000-0000000000NN
     tools/make-disk.sh noble-server-cloudimg-amd64.img N PARTITION
+
+`tools/make-disks.sh` does both for new partitions in a disk's free space, or in a file.
 
 What a machine writes is there again when it starts the next time. `stop` is a power cut, so shut
 the system down first.
@@ -236,7 +359,23 @@ NVMe drives with a machine's disk are driven by ratvisor itself (`crates/rv_nvme
 such a drive from the firmware, with everything else on it, before ratvisor starts, and gives it back
 at `boot`. The machines may have 32 requests under way together, at most 8 each. In the same way
 ratvisor drives an Intel I220 to I226, or an 82576, itself (`crates/rv_nic`): the first one whose cable is
-in. The command `net` shows which card there is and how it does. Disks on other drives (USB, SATA) and
+in. The command `net` shows which card there is and how it does.
+
+A USB controller (xHCI) that a machine's disk is on is ratvisor's too (`crates/rv_usb`), with every
+disk, hub and keyboard on it, since a controller cannot be shared. The command `usb` lists them.
+ratvisor drives disks of the bulk-only kind that have a GPT and sectors of 512 bytes, up to five hubs
+deep, and keyboards, with the US layout. If it does not find all of the disks there within 15 s, the
+firmware gets the controller back and serves them. A disk that does not do its work for 30 s is set
+up anew, and its machines' requests wait up to 60 s for a disk that was unplugged or reset to come
+back; only then do they fail. A disk is told to flush only if it says that it keeps what is written
+for a while. At `boot` the firmware gets the controller back, but the boot loader that started
+ratvisor no longer knows its disks, so the stub starts another: `\EFI\ratvisor\boot\grubx64.efi`,
+which `tools/usb-image.sh` puts there with a menu that boots Ubuntu. In QEMU two machines at once on
+a USB 3 disk read and wrote 240 to 330 MB/s each. Cheap USB sticks are not made for this: one that was
+tried wrote small scattered pieces at 0.05 MB/s, and hung until it was plugged in anew when two machines booted from
+it, and as well when Linux alone made the same reads.
+
+Disks on other drives (SATA) and
 other network cards are driven by the firmware's drivers: ratvisor gives the
 stub one request at a time in answer to its VMCALL, and the stub calls the firmware's Block I/O and
 Simple Network protocols. So all machines' input and output goes through the bootstrap processor,
@@ -329,6 +468,7 @@ to `RUN_DIR/serial.sock`.
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
+| `crates/rv_usb` | the driver of a USB controller (xHCI), with its hubs, disks and keyboards |
 | `crates/rv_vm` | virtual machines: Linux put in their memory, the loop that runs them, their turns, local APICs, serial ports, disks and network cards, starting and stopping |
 | `crates/rv_net` | the virtual machines' network: DHCP, ARP, and the address that they share |
 | `crates/rv_term` | the terminal that shows a virtual machine's console |
@@ -338,7 +478,8 @@ to `RUN_DIR/serial.sock`.
 | `logic/rv` | `Rv`: what the contracts say, in plain arithmetic (machine state, VMCS fields, EPT) |
 | `logic/model` | `RvModel`: what that means in the x86 model |
 | `guest/` | the first program and settings of the system that virtual machines run (`tools/make-guest.sh`) |
-| `tools/` | build, prove, check, mutate, run, demo and observe scripts, and `usb-image.sh` (see "On a real machine") |
+| `tools/` | build, prove, check, mutate, run, demo and observe scripts, and those of "Get started" |
+| `docs/` | the pictures above |
 | `tools/observed/` | what ratvisor read and chose on the test machine: the MSRs and CPUID leaves that it read, and its layout, launch and config records, which `tools/observe.sh` reads back from memory (it does not read the MSRs or CPUID). `RvModel`'s concrete machine restates them |
 | `tools/guest/` | what the demo runs in the guest (evidence, processors, NUMA nodes, trespass, reboot, `init-udelay.sh`), its cloud-init seed, and the login driver (`login_driver.py`), which runs on the host |
 
@@ -371,6 +512,7 @@ Needs:
 Commands:
 
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
+    tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -387,7 +529,6 @@ memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on 
 
 ### On a real machine
 
-ratvisor has not yet run Ubuntu on physical hardware (see the end of this section).
 `tools/usb-image.sh` makes the image of a USB stick to try it, from `build/ratvisor.efi` and the
 Ubuntu cloud image; it mounts the image's partitions with sudo:
 
@@ -483,14 +624,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the thirteen crates meets its contract and cannot panic
+Every function with a body in the fourteen crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 80 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 83 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, and the processors
 have not yet been asked to agree), which the assembly layer's one call on each processor must
@@ -620,7 +761,7 @@ What the contracts say, in brief:
   - the check of the firmware's XCR0 (`xcr0_fits` is exact).
 
   `host_fits` is complete only for the configuration it is given. The host's CR0, CR4, EFER and
-  PAT in that configuration come from `read_config`, which has no contract. A `read_config` that
+  PAT in that configuration come from `read_config`, whose contract speaks only of the MTRRs. A `read_config` that
   chose other values would make ratvisor refuse a host that fits, and every proof would still
   pass.
 
@@ -787,7 +928,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 80 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 83 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -800,11 +941,11 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 439 mutants:
-- 425 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 460 mutants:
+- 444 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
-- 12 changes to a comment.
+- 14 changes to a comment.
 
 Each is tried by its crate's theorem step (in trial mode), against the unchanged contracts of
 that crate and of the proved crates below it. The list says which should fail. The trials use
@@ -816,10 +957,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-397 are refused by the proofs. The other 42 survive, each marked in the list with its reason:
-- 12 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
+414 are refused by the proofs. The other 46 survive, each marked in the list with its reason:
+- 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 28 lie outside what the proofs claim, and the "Limits" below list them:
+- 30 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -833,6 +974,8 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
   - an NVMe command that failed, taken for one that did not;
+  - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
+    told that an end counts its packets anew;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a shell that still takes keys after `boot`, and one that boots the disk while machines
@@ -1066,8 +1209,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,040 lines), `boot/efi_stub.S` (about 1,860 lines) and `boot/layout.h`.
-  - The contracts of its 80 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - `boot/hv.S` (about 2,060 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
+  - The contracts of its 83 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1281,7 +1424,7 @@ do not. The main gaps:
 - Virtual machines:
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
     processors on each;
-  - network cards other than the Intel ones above, and disks that are not on NVMe, go through the firmware's drivers, one request
+  - network cards other than the Intel ones above, and disks that are on neither NVMe nor USB, go through the firmware's drivers, one request
     at a time, which is slower. A disk or card that the firmware has no driver for is not there for
     them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
     `boot`;

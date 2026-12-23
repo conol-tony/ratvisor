@@ -35,6 +35,7 @@ use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_run;
 use rv_nic::nic_stop;
+use rv_usb::{usb_key, usb_step, usb_stop};
 use rv_nvme::nvme_stop;
 use rv_vm::{GIVEN_BACK, any_runs, disk_step, here, returned, serve, wanted};
 
@@ -45,6 +46,8 @@ const WITH_SHELL: u64 = 1;
 /// The answer to a key that asks for a disk: RDX has 1 to read, 2 to write or 3 to flush, and the
 /// machine from bit 8 on; R8 the sector, and R9 how many bytes.
 const DISK: u64 = 5;
+/// The firmware is to have the USB controller back, since ratvisor cannot use it.
+const USB_BACK: u64 = 6;
 
 /// Why `run` returns where the shell wants this processor for a virtual machine.
 const TAKEN: u64 = 0x1ff;
@@ -76,6 +79,11 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
           → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures handled {
+        result ≡ 0
+          → (reason ≡ specs.exit_vmcall → bsp ≡ false)
+          → specs.Handled config.now reason bsp hw.old hw.new regs.old regs.new
+    }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
     ensures apart { specs.Fine shell.new }
 {
@@ -84,7 +92,13 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         if stop != 0 {
             return stop;
         }
-        let answer = take_key(hw, layout, shell, regs.rcx);
+        if !usb_step(hw) {
+            regs.rax = USB_BACK;
+            regs.r10 = 0;
+            return 0;
+        }
+        let key = if regs.rcx == 0 { usb_key(hw) } else { regs.rcx };
+        let answer = take_key(hw, layout, shell, key);
         regs.rax = answer;
         if answer == NEXT_KEY || answer == AT_ONCE {
             // What a machine asks of its disk goes to the firmware's side with the answer, and
@@ -109,9 +123,10 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
         } else {
             regs.r10 = 0;
-            // The firmware gets the drives and the network card back, or the machine starts anew.
+            // The firmware gets the drives, the network card and the USB controller back, or the machine starts anew.
             nvme_stop(hw);
             nic_stop(hw);
+            usb_stop(hw);
             if answer == BOOT && layout.pool < layout.pool_end {
                 return LEFT;
             }
