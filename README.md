@@ -25,8 +25,9 @@ carries contracts, and a proof assistant checks that the code meets them. So it 
 example, that two processors which hold different machines never have a byte of memory in common, in
 whatever order the shell and the processors start, stop and delete machines; that a processor enters
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
-that what a disk read for a machine's request goes to that machine. Where a network connection leads is
-looked up in tables that the proofs do not cover.
+that what a disk read for a machine's request goes to that machine, and a connection to a forwarded port
+to the machine that the port leads to. To which machine the answers to its own connections go is looked
+up in a table that the proofs do not cover.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -59,7 +60,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fourteen crates, about 13,300 lines) is proved to meet its
+- **Proved code.** The Rattle code (fourteen crates, about 13,400 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 96 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -421,7 +422,7 @@ in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 Proved of the driver for network cards: it reads and writes only the memory shared with the stub and
 the card's registers, and gives on no frame longer than 1514 bytes.
 
-**Which processor has which machine** (`logic/rv/Rv/Share.antt`). The shell gives a virtual processor to
+**Which processor has which machine** (`logic/rv/Rv/Share.antt`, `Views.antt`). The shell gives a virtual processor to
 a place of a processor by an order in a shared word. The processor announces the order in a second
 word, looks whether the first still stands, and only then holds the machine. To stop a machine, the
 shell clears its orders, and waits until no second word names it. Proved, of every state that these
@@ -433,6 +434,12 @@ steps can reach, in any order and on any processors:
   it, or was cleared since another machine had it, or no machine ever had it (`nothing_left`); and
   once no machine has memory, no byte of it is a machine's (`nothing_left_free`).
 
+A contract speaks only of what one processor knows, before and after. `Views.antt` joins the two: if each
+processor does only what its own view allows by the routines' contracts, then in whatever order they do it,
+every view stays right (`agrees_kept`) and all together is a run of the steps above (`run_reached`). So
+places that the processors' own views say hold different machines have no memory in common
+(`views_isolated`), and nothing of another machine's is in it (`views_nothing_left`).
+
 And of the code, against the contracts of the routines that do these steps:
 - a processor writes Linux to a machine, and enters one, only while it holds it, and with the memory
   that the shell gave that machine;
@@ -443,7 +450,9 @@ And of the code, against the contracts of the routines that do these steps:
   answers `boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
   request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
-  machine that the network code named (`deliver`), but that it named the right one is not proved.
+  machine that the network code named (`deliver`), and one that came for a forwarded port only to the
+  machine that the port leads to (`lead_in`). That an answer to a connection that a machine opened goes
+  back to that machine is not proved.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -466,7 +475,8 @@ what they are for; and what the list of the pages after the first says (NVMe).
 
 Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
 as the line's bytes have it. Only `start` has a machine run that did not, only `stop` and `boot` stop
-one, and only `delete` takes one away. Not proved: that they do what they say, rather than nothing.
+one, and only `delete` takes one away. A port leads only where `forward` was told, by the numbers typed
+(`OnlyWay`), and nowhere any more once its machine is deleted (`close`). Not proved: that they do what they say, rather than nothing.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -474,12 +484,14 @@ the exit was a key for the open shell: then only that it goes on after the instr
 
 Proved of the virtual processors: a machine is entered only while the processor has the vector
 registers, debug registers and MSRs that were kept for that very place, and those are kept only as that
-place's. Its general registers are kept in words that the proofs do not follow.
+place's. The same goes for its general registers and XCR0, at the first entry after another one ran
+(`Saved`). Not proved: that its fields of the VMCS, which are kept in words that the proofs do not follow,
+are its own again.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
   another; the code checks for the machine's last reset of its disk;
-- the assumptions under "Which processor has which machine" below;
+- the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
   virtual processor gets its turn, that a machine's memory is cleared again before Linux goes in (it
@@ -487,7 +499,7 @@ Not proved:
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
   `hw_slot_save` and `hw_slot_load`; others that no VMCS holds keep their values);
 - that the pool is given to the next system only after the shell's answer to `boot` (`take_key` is
-  proved to give it only when no machine has memory; the code that acts on it is not), and which machine a forwarded port leads to;
+  proved to give it only when no machine has memory; the code that acts on it is not);
 - that a machine's disk is the partition that has its GUID, that what is read is what was
   written, and where the network code sends a frame: that no machine reaches another is tried,
   not proved;
@@ -1001,8 +1013,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 521 mutants:
-- 505 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 529 mutants:
+- 513 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code;
 - 14 changes to a comment.
@@ -1017,10 +1029,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-474 are refused by the proofs. The other 47 survive, each marked in the list with its reason:
+485 are refused by the proofs. The other 44 survive, each marked in the list with its reason:
 - 14 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code;
-- 31 lie outside what the proofs claim, and the "Limits" below list them:
+- 28 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1039,8 +1051,6 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a shell whose `stop` stops nothing;
-  - a connection from outside that leads to another machine than was said, and a virtual processor that
-    goes on with another's general register;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
     cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
     another kind taken for IPv4, its serial port that never has input, a terminal that never scrolls, and a forwarded port that

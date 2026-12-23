@@ -60,7 +60,6 @@ const VCPU_CPU: u64 = 6;
 // is not the one that is loaded; and how far it is: started, halted, and with interrupts on then,
 // ended, and to be loaded anew.
 const OWN_ORDER: u64 = 0;
-const OWN_REGS: u64 = 1;
 const OWN_FIELDS: u64 = 17;
 const FIELDS: u64 = 51;
 const OWN_ENTRY: u64 = 70;
@@ -68,7 +67,6 @@ const OWN_STARTED: u64 = 71;
 const OWN_HALTED: u64 = 72;
 const OWN_OPEN: u64 = 73;
 const OWN_ENDED: u64 = 74;
-const OWN_AFRESH: u64 = 75;
 
 // Its local APIC: when the timer goes off, by the time-stamp counter; the timer's entry and the
 // five others; the task priority; the spurious vector; and, by their vector, the interrupts in
@@ -2021,60 +2019,153 @@ fn first_value(i: u64, sipi: u64) -> u64
     }
 }
 
-/// Starts a virtual processor, with its first turn: `sipi` as for `first_value`.
-fn begin(hw: &mut Hw, slot: u64, sipi: u64)
-    ensures { hw.new ≡ hw.old }
+/// The general registers of the virtual processors that do not run now, and XCR0, by the place that each
+/// has on this processor; and whether it starts anew, with what is here in place of what it ran with.
+#[derive(Drop)]
+struct Saved {
+    rax: [u64; 16],
+    rcx: [u64; 16],
+    rdx: [u64; 16],
+    rbx: [u64; 16],
+    rbp: [u64; 16],
+    rsi: [u64; 16],
+    rdi: [u64; 16],
+    r8: [u64; 16],
+    r9: [u64; 16],
+    r10: [u64; 16],
+    r11: [u64; 16],
+    r12: [u64; 16],
+    r13: [u64; 16],
+    r14: [u64; 16],
+    r15: [u64; 16],
+    xcr0: [u64; 16],
+    afresh: [u64; 16],
+}
+
+fn no_saved() -> Saved
 {
-    let mut i: u64 = 0;
-    while i < 16 {
-        set_own(hw, slot, OWN_REGS + i, 0);
-        i += 1;
+    Saved {
+        rax: [0; 16],
+        rcx: [0; 16],
+        rdx: [0; 16],
+        rbx: [0; 16],
+        rbp: [0; 16],
+        rsi: [0; 16],
+        rdi: [0; 16],
+        r8: [0; 16],
+        r9: [0; 16],
+        r10: [0; 16],
+        r11: [0; 16],
+        r12: [0; 16],
+        r13: [0; 16],
+        r14: [0; 16],
+        r15: [0; 16],
+        xcr0: [0; 16],
+        afresh: [0; 16],
     }
+}
+
+/// Keeps the registers of the virtual processor in place `slot`.
+fn keep_registers(saved: &mut Saved, regs: &GuestRegs, slot: u64)
+    requires { slot < 16 }
+    ensures { specs.Holds saved.new slot regs.now }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+{
+    saved.rax[slot as usize] = regs.rax;
+    saved.rcx[slot as usize] = regs.rcx;
+    saved.rdx[slot as usize] = regs.rdx;
+    saved.rbx[slot as usize] = regs.rbx;
+    saved.rbp[slot as usize] = regs.rbp;
+    saved.rsi[slot as usize] = regs.rsi;
+    saved.rdi[slot as usize] = regs.rdi;
+    saved.r8[slot as usize] = regs.r8;
+    saved.r9[slot as usize] = regs.r9;
+    saved.r10[slot as usize] = regs.r10;
+    saved.r11[slot as usize] = regs.r11;
+    saved.r12[slot as usize] = regs.r12;
+    saved.r13[slot as usize] = regs.r13;
+    saved.r14[slot as usize] = regs.r14;
+    saved.r15[slot as usize] = regs.r15;
+    saved.xcr0[slot as usize] = regs.xcr0;
+}
+
+/// And gives them.
+fn give_registers(saved: &Saved, regs: &mut GuestRegs, slot: u64)
+    requires { slot < 16 }
+    ensures { specs.Holds saved.now slot regs.new }
+{
+    regs.rax = saved.rax[slot as usize];
+    regs.rcx = saved.rcx[slot as usize];
+    regs.rdx = saved.rdx[slot as usize];
+    regs.rbx = saved.rbx[slot as usize];
+    regs.rbp = saved.rbp[slot as usize];
+    regs.rsi = saved.rsi[slot as usize];
+    regs.rdi = saved.rdi[slot as usize];
+    regs.r8 = saved.r8[slot as usize];
+    regs.r9 = saved.r9[slot as usize];
+    regs.r10 = saved.r10[slot as usize];
+    regs.r11 = saved.r11[slot as usize];
+    regs.r12 = saved.r12[slot as usize];
+    regs.r13 = saved.r13[slot as usize];
+    regs.r14 = saved.r14[slot as usize];
+    regs.r15 = saved.r15[slot as usize];
+    regs.xcr0 = saved.xcr0[slot as usize];
+}
+
+/// Starts a virtual processor, with its first turn: `sipi` as for `first_value`.
+fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
+    requires { slot < 16 }
+    ensures { hw.new ≡ hw.old }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+{
+    let s = slot as usize;
+    saved.rax[s] = 0;
+    saved.rcx[s] = 0;
+    saved.rdx[s] = 0;
+    saved.rbx[s] = 0;
+    saved.rbp[s] = 0;
+    saved.rsi[s] = 0;
+    saved.rdi[s] = 0;
+    saved.r8[s] = 0;
+    saved.r9[s] = 0;
+    saved.r10[s] = 0;
+    saved.r11[s] = 0;
+    saved.r12[s] = 0;
+    saved.r13[s] = 0;
+    saved.r14[s] = 0;
+    saved.r15[s] = 0;
+    saved.xcr0[s] = 1;
+    saved.afresh[s] = 1;
     if sipi == 0 {
         // RSI has where the boot parameters are.
-        set_own(hw, slot, OWN_REGS + 5, BOOT_PARAMS);
+        saved.rsi[s] = BOOT_PARAMS;
     } else {
         let mut id = [0u32; 4];
         hw_cpuid(hw, 1, 0, &mut id);
-        set_own(hw, slot, OWN_REGS + 2, id[0] as u64);
+        saved.rdx[s] = id[0] as u64;
     }
-    set_own(hw, slot, OWN_REGS + 15, 1);
-    i = 0;
+    let mut i: u64 = 0;
     while i < FIELDS {
         set_own(hw, slot, OWN_FIELDS + i, first_value(i, sipi));
         i += 1;
     }
     set_own(hw, slot, OWN_ENTRY, 0);
     set_own(hw, slot, OWN_HALTED, 0);
-    set_own(hw, slot, OWN_AFRESH, 1);
     set_own(hw, slot, OWN_STARTED, 1);
 }
 
 /// Keeps the state of the virtual processor that is loaded, for its next turn.
-fn unload(hw: &mut Hw, regs: &GuestRegs, slot: u64) -> bool
+fn unload(hw: &mut Hw, saved: &mut Saved, regs: &GuestRegs, slot: u64) -> bool
     requires { (specs.ready ≤ hw.old.mode) × (slot < 16) × (hw.old.loaded ≡ slot) }
     ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) }
+    ensures saves { specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.Holds saved.new slot regs.now }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
 {
-    if own(hw, slot, OWN_AFRESH) != 0 {
+    if saved.afresh[slot as usize] != 0 {
         // It starts anew: nothing of what it was is kept.
         return true;
     }
-    set_own(hw, slot, OWN_REGS, regs.rax);
-    set_own(hw, slot, OWN_REGS + 1, regs.rcx);
-    set_own(hw, slot, OWN_REGS + 2, regs.rdx);
-    set_own(hw, slot, OWN_REGS + 3, regs.rbx);
-    set_own(hw, slot, OWN_REGS + 4, regs.rbp);
-    set_own(hw, slot, OWN_REGS + 5, regs.rsi);
-    set_own(hw, slot, OWN_REGS + 6, regs.rdi);
-    set_own(hw, slot, OWN_REGS + 7, regs.r8);
-    set_own(hw, slot, OWN_REGS + 8, regs.r9);
-    set_own(hw, slot, OWN_REGS + 9, regs.r10);
-    set_own(hw, slot, OWN_REGS + 10, regs.r11);
-    set_own(hw, slot, OWN_REGS + 11, regs.r12);
-    set_own(hw, slot, OWN_REGS + 12, regs.r13);
-    set_own(hw, slot, OWN_REGS + 13, regs.r14);
-    set_own(hw, slot, OWN_REGS + 14, regs.r15);
-    set_own(hw, slot, OWN_REGS + 15, regs.xcr0);
+    keep_registers(saved, regs, slot);
     hw_slot_save(hw, slot);
     let mut i: u64 = 0;
     while i < FIELDS {
@@ -2123,7 +2214,7 @@ fn restore(hw: &mut Hw, slot: u64) -> bool
 /// Loads a virtual processor of the machine whose memory is the `size` bytes from `base`: the
 /// tables and the VMCS become the machine's, as for one that never ran, and then the guest's own
 /// state is what it was.
-fn load(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, base: u64, size: u64, slot: u64) -> bool
+fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, layout: &Layout, base: u64, size: u64, slot: u64) -> bool
     requires {
         (slot < 16) × (specs.root ≤ hw.old.mode)
           × (layout.now.pages ≡ hw.old.pages)
@@ -2137,32 +2228,19 @@ fn load(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, bas
               (specs.vm_of base size 0)
     }
     ensures fits { result ≡ true → specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true }
+    ensures given { specs.Holds saved.new slot regs.new }
+    ensures anew { result ≡ true → specs.get_or saved.new.afresh slot 0 ≡ 0 }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures whose { result ≡ true → hw.new.loaded ≡ slot }
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
     }
 {
-    regs.rax = own(hw, slot, OWN_REGS);
-    regs.rcx = own(hw, slot, OWN_REGS + 1);
-    regs.rdx = own(hw, slot, OWN_REGS + 2);
-    regs.rbx = own(hw, slot, OWN_REGS + 3);
-    regs.rbp = own(hw, slot, OWN_REGS + 4);
-    regs.rsi = own(hw, slot, OWN_REGS + 5);
-    regs.rdi = own(hw, slot, OWN_REGS + 6);
-    regs.r8 = own(hw, slot, OWN_REGS + 7);
-    regs.r9 = own(hw, slot, OWN_REGS + 8);
-    regs.r10 = own(hw, slot, OWN_REGS + 9);
-    regs.r11 = own(hw, slot, OWN_REGS + 10);
-    regs.r12 = own(hw, slot, OWN_REGS + 11);
-    regs.r13 = own(hw, slot, OWN_REGS + 12);
-    regs.r14 = own(hw, slot, OWN_REGS + 13);
-    regs.r15 = own(hw, slot, OWN_REGS + 14);
-    let xcr0 = own(hw, slot, OWN_REGS + 15);
-    regs.xcr0 = xcr0;
-    if !xcr0_fits(xcr0, config.xcr0_may) {
+    give_registers(saved, regs, slot);
+    if !xcr0_fits(regs.xcr0, config.xcr0_may) {
         return false;
     }
-    set_own(hw, slot, OWN_AFRESH, 0);
+    saved.afresh[slot as usize] = 0;
     hw_slot_load(hw, slot);
     if !become_vm(hw, config, layout, base, size, 0) {
         return false;
@@ -2245,7 +2323,7 @@ fn end(hw: &mut Hw, slot: u64, why: u64)
 
 /// Takes what this processor is to have now. None of its virtual processors is loaded. For the
 /// first of a machine, Linux is put in the machine's memory.
-fn take_over(hw: &mut Hw, layout: &Layout, cpu: u64)
+fn take_over(hw: &mut Hw, saved: &mut Saved, layout: &Layout, cpu: u64)
     requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.HoldsOnly hw.old hw.new }
 {
@@ -2254,6 +2332,7 @@ fn take_over(hw: &mut Hw, layout: &Layout, cpu: u64)
         if hw_given(hw, cpu, slot) != own(hw, slot, OWN_ORDER) {
             // Nothing here uses the memory of the machine that was here any more.
             hw_release(hw, slot);
+            saved.afresh[slot as usize] = 0;
             let mut word: u64 = 0;
             while word < 128 {
                 set_own(hw, slot, word, 0);
@@ -2272,7 +2351,7 @@ fn take_over(hw: &mut Hw, layout: &Layout, cpu: u64)
             let order = hw_given(hw, cpu, slot);
             if order != 0 && hw_claim(hw, slot, order) != 0 {
                 set_own(hw, slot, OWN_ORDER, order);
-                fresh(hw, layout, slot, order);
+                fresh(hw, saved, layout, slot, order);
             }
         }
         slot += 1;
@@ -2280,7 +2359,7 @@ fn take_over(hw: &mut Hw, layout: &Layout, cpu: u64)
 }
 
 /// A new virtual processor.
-fn fresh(hw: &mut Hw, layout: &Layout, slot: u64, order: u64)
+fn fresh(hw: &mut Hw, saved: &mut Saved, layout: &Layout, slot: u64, order: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (slot < 16) × (hw.old.share.order slot ≢ 0)
     }
@@ -2310,13 +2389,15 @@ fn fresh(hw: &mut Hw, layout: &Layout, slot: u64, order: u64)
             end(hw, slot, status);
             return;
         }
-        begin(hw, slot, 0);
+        begin(hw, saved, slot, 0);
     }
 }
 
 /// Takes what came for a virtual processor: an INIT, a SIPI, interrupts, and its timer's end.
-fn collect(hw: &mut Hw, slot: u64, now: u64)
+fn collect(hw: &mut Hw, saved: &mut Saved, slot: u64, now: u64)
+    requires { slot < 16 }
     ensures { hw.new ≡ hw.old }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
 {
     let order = own(hw, slot, OWN_ORDER);
     let vm = order.wrapping_sub(1) % 64;
@@ -2338,7 +2419,7 @@ fn collect(hw: &mut Hw, slot: u64, now: u64)
     if hw_word_get(hw, vcpu(vm, k, VCPU_SIPI)) != 0 {
         let sipi = hw_word_swap(hw, vcpu(vm, k, VCPU_SIPI), 0);
         if own(hw, slot, OWN_STARTED) == 0 {
-            begin(hw, slot, sipi % 0x100 + 0x100);
+            begin(hw, saved, slot, sipi % 0x100 + 0x100);
         }
     }
     let mut i: u64 = 0;
@@ -2378,14 +2459,14 @@ const TURN: u64 = 4;
 
 /// Whose turn it is, or 16 for nobody's. The one that is loaded goes on until `until`, or for as
 /// long as no other has something to do. If none has, one that is started waits in the guest.
-fn choose(hw: &mut Hw, loaded: u64, until: u64, now: u64) -> u64
+fn choose(hw: &mut Hw, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> u64
     ensures { hw.new ≡ hw.old }
     ensures slot { result ≤ 16 }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
         if own(hw, slot, OWN_ORDER) != 0 && own(hw, slot, OWN_ENDED) == 0 {
-            collect(hw, slot, now);
+            collect(hw, saved, slot, now);
         }
         slot += 1;
     }
@@ -2439,6 +2520,7 @@ fn cycles_for(hw: &Hw, chosen: u64, until: u64, now: u64) -> u64
 /// cannot go on.
 fn go(
     hw: &mut Hw,
+    saved: &Saved,
     regs: &mut GuestRegs,
     config: &Config,
     layout: &Layout,
@@ -2455,6 +2537,7 @@ fn go(
           × (launched ≡ 0
                → specs.VmLaunchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
                    (specs.vm_of base size 0))
+          × (launched ≡ 0 → specs.Holds saved.now slot regs.old)
           × (launched ≡ 1
                → specs.VmResumable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
                    (specs.vm_of base size 0))
@@ -2465,6 +2548,7 @@ fn go(
                 (specs.vm_of base size 0)
               × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
+    ensures given { result ≡ 0 → hw.new.gave ≡ specs.registers regs.old }
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded)
     }
@@ -2511,6 +2595,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
         hw_own_put(hw, index, 0);
         index += 1;
     }
+    let mut saved = no_saved();
     let turn = hw_tsc_khz(hw) % 0x1_0000_0000 * TURN;
     // The one that is loaded, or 16, its machine's memory, and until when its turn is.
     let mut loaded: u64 = SLOTS;
@@ -2530,14 +2615,14 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
             return GIVEN_BACK;
         }
         if changed(hw, cpu) {
-            if loaded < SLOTS && !unload(hw, regs, loaded) {
+            if loaded < SLOTS && !unload(hw, &mut saved, regs, loaded) {
                 return VMCS_FAILED;
             }
             loaded = SLOTS;
-            take_over(hw, layout, cpu);
+            take_over(hw, &mut saved, layout, cpu);
         }
         let now = hw_tsc(hw);
-        let chosen = choose(hw, loaded, until, now);
+        let chosen = choose(hw, &mut saved, loaded, until, now);
         if chosen >= SLOTS {
             if !idle {
                 idle = true;
@@ -2547,8 +2632,8 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
             hw_wait(hw, 20000);
             continue;
         }
-        if chosen != loaded || own(hw, chosen, OWN_AFRESH) != 0 {
-            if loaded < SLOTS && !unload(hw, regs, loaded) {
+        if chosen != loaded || saved.afresh[(chosen % 16) as usize] != 0 {
+            if loaded < SLOTS && !unload(hw, &mut saved, regs, loaded) {
                 return VMCS_FAILED;
             }
             loaded = SLOTS;
@@ -2560,7 +2645,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
             }
             base = hw_held_base(hw, chosen);
             size = hw_held_size(hw, chosen);
-            if !vm_fits(layout, base, size) || !load(hw, regs, config, layout, base, size, chosen) {
+            if !vm_fits(layout, base, size) || !load(hw, &mut saved, regs, config, layout, base, size, chosen) {
                 end(hw, chosen, WHY_REFUSED);
                 continue;
             }
@@ -2577,7 +2662,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
             until = now.wrapping_add(turn);
         }
         let cycles = cycles_for(hw, chosen, until, now);
-        let stop = go(hw, regs, config, layout, base, size, launched, chosen, cycles);
+        let stop = go(hw, &saved, regs, config, layout, base, size, launched, chosen, cycles);
         launched = 1;
         if stop >= 0x100 {
             return stop;

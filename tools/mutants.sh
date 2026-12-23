@@ -1338,9 +1338,9 @@ rv_vm ¦ vm-range-unchecked ¦ if !vm_fits(layout, base, size) || size < 0x800_0
 # A machine is entered though its VMCS was not made ready.
 rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, 0) { ¦ let _ = become_vm(hw, config, layout, base, size, 0);⏎    if false {
 # A machine whose state could not be put back is entered.
-rv_vm ¦ vm-load-ignored ¦ || !load(hw, regs, config, layout, base, size, chosen) { ¦ || (!load(hw, regs, config, layout, base, size, chosen) && false) {
+rv_vm ¦ vm-load-ignored ¦ || !load(hw, &mut saved, regs, config, layout, base, size, chosen) { ¦ || (!load(hw, &mut saved, regs, config, layout, base, size, chosen) && false) {
 # The processor may not take the XCR0 that a virtual processor had.
-rv_vm ¦ vm-xcr0-unchecked ¦ if !xcr0_fits(xcr0, config.xcr0_may) { ¦ if false {
+rv_vm ¦ vm-xcr0-unchecked ¦ if !xcr0_fits(regs.xcr0, config.xcr0_may) { ¦ if false {
 # Another virtual processor's state goes to fields that are not the guest's own.
 rv_vm ¦ vm-restores-wrong-field ¦ if hw_vmwrite(hw, field, fitted(field, value)) != 0 { ¦ if hw_vmwrite(hw, 0x4002, fitted(field, value)) != 0 {
 # A segment's rights go back with bits that an entry refuses.
@@ -1392,11 +1392,11 @@ rv_vm ¦ vm-wipe-unchecked ¦     if !vm_fits(layout, base, size) {⏎        re
 
 # The race that this proof found: a machine was written before the processor had said that it has it, so
 # that the shell could take it back, and give its memory to another, in between.
-rv_vm ¦ share-load-before-claim ¦             if order != 0 && hw_claim(hw, slot, order) != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, layout, slot, order); ¦             if order != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, layout, slot, order);⏎                let _ = hw_claim(hw, slot, order);
+rv_vm ¦ share-load-before-claim ¦             if order != 0 && hw_claim(hw, slot, order) != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, saved, layout, slot, order); ¦             if order != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, saved, layout, slot, order);⏎                let _ = hw_claim(hw, slot, order);
 # The order is announced, but not whether it still stood.
 rv_vm ¦ share-claim-unchecked ¦             if order != 0 && hw_claim(hw, slot, order) != 0 { ¦             if order != 0 {⏎                let _ = hw_claim(hw, slot, order);
 # A new machine is taken while the old one is still held.
-rv_vm ¦ share-claim-over-another ¦             hw_release(hw, slot);⏎            let mut word ¦             let mut word
+rv_vm ¦ share-claim-over-another ¦             hw_release(hw, slot);⏎            saved.afresh[slot as usize] = 0;⏎            let mut word ¦             saved.afresh[slot as usize] = 0;⏎            let mut word
 # A machine runs with the memory of machine 0.
 rv_vm ¦ share-enters-other-memory ¦             base = hw_held_base(hw, chosen); ¦             base = hw_vm_at(hw, 0);
 # It is another place that is looked at.
@@ -1494,7 +1494,7 @@ ratvisor ¦ last-entry-other-rax ¦     hw_vmenter(hw, regs, launched, config, l
 # A virtual processor goes on with the vector registers and MSRs of the one in place 0.
 rv_vm ¦ last-context-other-place ¦ hw_slot_load(hw, slot) ¦ hw_slot_load(hw, 0)
 # What the processor has of a virtual processor is kept as that of the one in place 0.
-rv_vm ¦ last-context-kept-elsewhere ¦ OWN_REGS + 15, regs.xcr0);⏎    hw_slot_save(hw, slot) ¦ OWN_REGS + 15, regs.xcr0);⏎    hw_slot_save(hw, 0)
+rv_vm ¦ last-context-kept-elsewhere ¦ keep_registers(saved, regs, slot);⏎    hw_slot_save(hw, slot) ¦ keep_registers(saved, regs, slot);⏎    hw_slot_save(hw, 0)
 # A disk request that ended is taken for one of machine 0.
 rv_vm ¦ last-disk-end-other-machine ¦     let vm = slots.vm[slot as usize] % 64;⏎    let base ¦     let vm = 0;⏎    let base
 # It is taken for the machine's request in slot 0.
@@ -1517,12 +1517,26 @@ rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎}
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, first);
 # `list` stops one, and `stop` does not.
 rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
-# Outside the proofs, so it survives: a connection from outside goes to machine 0, whichever the way in
-# is to. The table of the ways in is in shared words, of which no contract says what they hold.
-~rv_net ¦ x-last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
-# Outside the proofs, so it survives: a virtual processor goes on with the general registers of the one
-# in place 0. Those are kept in the processor's own words, of which no contract says what they hold.
-~rv_vm ¦ x-last-registers-other-place ¦     regs.rax = own(hw, slot, OWN_REGS); ¦     regs.rax = own(hw, 0, OWN_REGS);
+# A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
+rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
+# Over IPv6.
+rv_net ¦ last-way-in-six-to-0 ¦             vm = found / 0x1_0000_0000 % 64; ¦             vm = 0;
+# `forward` leads to the machine after the one that was typed.
+rv_net ¦ last-way-to-next-machine ¦ inner * 0x1_0000 + vm % 64 * 0x1_0000_0000; ¦ inner * 0x1_0000 + (vm + 1) % 64 * 0x1_0000_0000;
+# The ways in to a machine that is deleted stay, but for the first.
+rv_net ¦ last-ways-stay ¦     while i < 64 {⏎        if ways.ways[i as usize] / ¦     while i < 1 {⏎        if ways.ways[i as usize] /
+# The shell gives `forward` the numbers the other way round.
+rv_shell ¦ last-forward-swapped ¦ forward(&mut shell.ways, first, second, ¦ forward(&mut shell.ways, second, first,
+# A virtual processor goes on with the general registers of the one in place 0.
+rv_vm ¦ last-registers-other-place ¦ give_registers(saved, regs, slot); ¦ give_registers(saved, regs, 0);
+# One of its registers is another's.
+rv_vm ¦ last-register-mixed-up ¦     regs.r14 = saved.r14[slot as usize]; ¦     regs.r14 = saved.r15[slot as usize];
+# They are kept as those of place 0.
+rv_vm ¦ last-registers-kept-elsewhere ¦ keep_registers(saved, regs, slot); ¦ keep_registers(saved, regs, 0);
+# They are not kept at all.
+rv_vm ¦ last-registers-not-kept ¦     keep_registers(saved, regs, slot);⏎    hw_slot_save ¦     hw_slot_save
+# The first entry after another ran is with RAX 0.
+rv_vm ¦ last-first-entry-rax ¦             loaded = chosen;⏎            launched = 0; ¦             loaded = chosen;⏎            regs.rax = 0;⏎            launched = 0;
 
 # ---- rv_net
 
@@ -1537,8 +1551,8 @@ rv_net ¦ net-write-past-buffer ¦     if at < LIMIT {⏎        hw_buffer_put(h
 rv_net ¦ net-length-unchecked ¦ received >= 14 && received <= 1514 ¦ received >= 14
 # A way's port outside comes with the rest of its word.
 rv_net ¦ net-way-port-unbounded ¦             return found % 0x1_0000;⏎ ¦             return found;⏎
-# Outside the proofs (devices), so it survives: any port outside leads to a machine, once one does.
-~rv_net ¦ x-net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎            return found; ¦ if found != 0 {⏎            return found;
+# Any port outside leads to a machine, once one does.
+rv_net ¦ net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎            return found; ¦ if found != 0 {⏎            return found;
 # Outside the proofs (devices), so it survives: a packet that is not of IPv4 is taken for one. The
 # contracts bound where the network code writes, not what it sends.
 ~rv_net ¦ x-net-any-version ¦ if first / 16 != 4 || header ¦ if header

@@ -10,7 +10,7 @@ ghost { from native.List use get_or };
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_net_mac, hw_nic_there};
 use rv_nic::nic_look;
 use rv_usb::{usb_device, usb_ours};
-use rv_net::{MOST_WAYS, close, forward, outside_address, outside_six, way};
+use rv_net::{MOST_WAYS, Ways, close, forward, no_ways, outside_address, outside_six};
 use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
@@ -361,6 +361,7 @@ pub struct Shell {
     pub term: Term,
     attached: u64,
     pub open: bool,
+    pub ways: Ways,
 }
 
 /// What `attached` is while the shell itself is shown.
@@ -379,7 +380,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, ways: no_ways() }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -610,7 +611,7 @@ fn add_half(line: &mut Line, value: u64)
 }
 
 /// Lists the ways in from outside, after the address that they are at.
-fn list_ways(hw: &mut Hw)
+fn list_ways(hw: &mut Hw, ways: &Ways)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -638,7 +639,7 @@ fn list_ways(hw: &mut Hw)
     }
     let mut i: u64 = 0;
     while i < MOST_WAYS {
-        let found = way(hw, i);
+        let found = ways.ways[i as usize];
         if found != 0 {
             add_text(&mut line, b"port ");
             add_number(&mut line, found % 0x1_0000);
@@ -744,6 +745,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
     ensures typed {
         specs.Commanded shell.old.vms shell.new.vms (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
     }
+    ensures ways {
+        specs.OnlyWay shell.old.ways shell.new.ways (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
+          (specs.typed_second shell.old.typed.bytes shell.old.typed.len)
+          (specs.typed_third shell.old.typed.bytes shell.old.typed.len)
+    }
     ensures verb {
         specs.Verbs shell.old.vms shell.new.vms shell.old.typed.bytes shell.old.typed.len
     }
@@ -806,7 +812,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"delete") {
         if delete(hw, layout, &mut shell.vms, first) {
-            close(hw, first);
+            close(&mut shell.ways, first);
             put_text(hw, b"deleted\r\n");
         } else {
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
@@ -823,14 +829,14 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         }
         put_text(hw, b"there is no virtual machine with that number\r\n");
     } else if alone && is_word(&shell.typed.bytes, start, end, b"forward") {
-        list_ways(hw);
+        list_ways(hw, &shell.ways);
     } else if (one || three) && is_word(&shell.typed.bytes, start, end, b"forward") {
         if three && (second >= 64 || shell.vms.state[(second % 64) as usize] == ABSENT) {
             put_text(hw, b"there is no virtual machine with that number\r\n");
-        } else if three && third == 0 || !forward(hw, first, second, if three { third } else { 0 }) {
+        } else if three && third == 0 || !forward(&mut shell.ways, first, second, if three { third } else { 0 }) {
             put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
         } else {
-            list_ways(hw);
+            list_ways(hw, &shell.ways);
         }
     } else if alone && is_word(&shell.typed.bytes, start, end, b"boot") {
         if !stop_all(hw, layout, &mut shell.vms) {

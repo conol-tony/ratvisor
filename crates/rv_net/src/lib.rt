@@ -45,7 +45,6 @@ const NEIGHBOUR_NEXT: u64 = 4109;
 
 /// 64 ways in, which the shell's `forward` makes: the port outside in the lowest 16 bits, the
 /// machine's in the next, and the machine from bit 32 on; or 0.
-const WAYS: u64 = 4160;
 pub const MOST_WAYS: u64 = 64;
 
 /// 4096 connections of four words: what it is, the address outside, and when it was last used.
@@ -544,18 +543,26 @@ fn connection(hw: &mut Hw, what: u64, ip: u64) -> u64
     oldest
 }
 
-/// The way in number `i`, or 0.
-pub fn way(hw: &Hw, i: u64) -> u64
-{
-    hw_word_get(hw, WAYS + i % 64)
+/// The ways in: each is a port outside, 0x10000 times the machine's, and 0x100000000 times the machine's
+/// number; or 0. Only the shell's processor has them.
+#[derive(Drop)]
+pub struct Ways {
+    pub ways: [u64; 64],
 }
 
+pub fn no_ways() -> Ways
+{
+    Ways { ways: [0; 64] }
+}
+
+
 /// The way in at `port` outside, or 0.
-fn way_in(hw: &Hw, port: u64) -> u64
+fn way_in(ways: &Ways, port: u64) -> u64
+    ensures { result ≢ 0 → specs.Leads ways.now port (result / 4294967296 % 64) (result / 65536 % 65536) }
 {
     let mut i: u64 = 0;
     while i < 64 {
-        let found = way(hw, i);
+        let found = ways.ways[i as usize];
         if found != 0 && found % 0x1_0000 == port {
             return found;
         }
@@ -565,13 +572,13 @@ fn way_in(hw: &Hw, port: u64) -> u64
 }
 
 /// The port outside of a machine's port to which there is a way in, or 0.
-fn way_out(hw: &Hw, vm: u64, port: u64) -> u64
+fn way_out(ways: &Ways, vm: u64, port: u64) -> u64
     requires { port < 65536 }
     ensures { result < 65536 }
 {
     let mut i: u64 = 0;
     while i < 64 {
-        let found = way(hw, i);
+        let found = ways.ways[i as usize];
         if found != 0 && found / 0x1_0000 == port + vm % 64 * 0x1_0000 {
             return found % 0x1_0000;
         }
@@ -584,8 +591,10 @@ fn way_out(hw: &Hw, vm: u64, port: u64) -> u64
 /// one that `port` had; or with `inner` 0, takes that away. The result is false if there can be
 /// none: the ports from 40000 on are the connections' that the machines open, 67 and 68 are
 /// DHCP's, and there are 64 ways.
-pub fn forward(hw: &mut Hw, port: u64, vm: u64, inner: u64) -> bool
-    ensures { hw.new ≡ hw.old }
+pub fn forward(ways: &mut Ways, port: u64, vm: u64, inner: u64) -> bool
+    ensures leads { result ≡ true → inner ≢ 0 → specs.Leads ways.new port (vm % 64) inner }
+    ensures others { specs.OnlyWay ways.old ways.new port vm inner }
+    ensures ends { inner ≡ 0 → specs.Closes ways.old ways.new }
 {
     if port == 0 || port >= PORTS || port == 67 || port == 68 || inner >= 0x1_0000 {
         return false;
@@ -593,9 +602,9 @@ pub fn forward(hw: &mut Hw, port: u64, vm: u64, inner: u64) -> bool
     let mut free: u64 = 64;
     let mut i: u64 = 0;
     while i < 64 {
-        let found = way(hw, i);
+        let found = ways.ways[i as usize];
         if found != 0 && found % 0x1_0000 == port {
-            hw_word_put(hw, WAYS + i, 0);
+            ways.ways[i as usize] = 0;
             free = i;
         } else if found == 0 && free == 64 {
             free = i;
@@ -608,18 +617,19 @@ pub fn forward(hw: &mut Hw, port: u64, vm: u64, inner: u64) -> bool
     if free >= 64 {
         return false;
     }
-    hw_word_put(hw, WAYS + free, port + inner * 0x1_0000 + vm % 64 * 0x1_0000_0000);
+    ways.ways[free as usize] = port + inner * 0x1_0000 + vm % 64 * 0x1_0000_0000;
     true
 }
 
 /// Takes away the ways in to a machine.
-pub fn close(hw: &mut Hw, vm: u64)
-    ensures { hw.new ≡ hw.old }
+pub fn close(ways: &mut Ways, vm: u64)
+    ensures { specs.NoWay ways.new (vm % 64) }
+    ensures others { specs.Closes ways.old ways.new }
 {
     let mut i: u64 = 0;
     while i < 64 {
-        if way(hw, i) / 0x1_0000_0000 == vm % 64 {
-            hw_word_put(hw, WAYS + i, 0);
+        if ways.ways[i as usize] / 0x1_0000_0000 == vm % 64 {
+            ways.ways[i as usize] = 0;
         }
         i += 1;
     }
@@ -678,7 +688,7 @@ fn whole(hw: &Hw, ip: u64, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
-fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
+fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -694,7 +704,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_machine_six(hw, layout, vm, len);
+        return from_machine_six(hw, layout, ways, vm, len);
     }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
@@ -751,7 +761,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
     }
     let hop_mac = hw_word_get(hw, NEIGHBOURS + i * 2 + 1);
     // From a port to which there is a way in, it leaves from the way's own port.
-    let way_port = if protocol == ICMP || names { 0 } else { way_out(hw, vm, port) };
+    let way_port = if protocol == ICMP || names { 0 } else { way_out(ways, vm, port) };
     let port_there = if way_port != 0 {
         way_port
     } else {
@@ -772,7 +782,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
 }
 
 /// Handles a frame of `len` bytes from outside, and gives what goes back for it.
-fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
+fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -796,7 +806,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_outside_six(hw, layout, len);
+        return from_outside_six(hw, layout, ways, len);
     }
     let ip = e + 14;
     let header = if kind == 0x800 { whole(hw, ip, len) } else { 0 };
@@ -815,7 +825,8 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
         return nothing(true);
     }
     if protocol == TCP || protocol == UDP {
-        let found = way_in(hw, get16(hw, l4 + 2));
+        let port = get16(hw, l4 + 2);
+        let found = way_in(ways, port);
         if found != 0 {
             // A way in: the machine sees who it is from, but nobody outside is in the machines'
             // networks.
@@ -824,7 +835,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
                 let own = inside(vm);
                 change(hw, ip, l4, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
                 seal(hw, ip, header);
-                deliver(hw, layout, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
+                lead_in(hw, layout, ways, port, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
             }
             return nothing(true);
         }
@@ -1297,7 +1308,7 @@ fn whole_six(hw: &Hw, ip: u64, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
-fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
+fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -1370,7 +1381,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
         return ask_six(hw, hop);
     }
     let hop_mac = hw_word_get(hw, SIX_NEIGHBOURS + i * 3 + 2);
-    let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_out(hw, vm, port) };
+    let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_out(ways, vm, port) };
     let port_there = if way_port != 0 {
         way_port
     } else {
@@ -1385,7 +1396,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, vm: u64, len: u64) -> Frame
 }
 
 /// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
-fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
+fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { hw.new ≡ hw.old }
 {
@@ -1429,7 +1440,8 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
     }
     let mut vm: u64 = 0;
     if protocol != ICMP6 {
-        let found = way_in(hw, get16(hw, l4 + 2));
+        let port = get16(hw, l4 + 2);
+        let found = way_in(ways, port);
         if found != 0 {
             // A way in, but only from the network outside: unlike with IPv4, all the world might
             // reach this address.
@@ -1440,7 +1452,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
                 learn_six(hw, from, mac, true);
                 let own = Six { high: network(hw, vm), low: host };
                 change_six(hw, ip, protocol, false, own, found / 0x1_0000 % 0x1_0000);
-                deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);
+                lead_in(hw, layout, ways, port, vm, FROM_OUTSIDE, rest + 54);
             }
             return nothing(true);
         }
@@ -1492,6 +1504,18 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, len: u64) -> Frame
     nothing(true)
 }
 
+/// The same, for a frame that came for the port `port` outside: to the machine that the way in there
+/// leads to.
+fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, port: u64, vm: u64, from: u64, len: u64)
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120)
+          × ((inner : ℕ) × specs.Leads ways.now port vm inner)
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    deliver(hw, layout, vm, from, len);
+}
+
 /// Gives machine `vm` the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, as from
 /// ratvisor's card to that machine's. The result is the machine that got it, or 64.
 fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
@@ -1513,7 +1537,7 @@ pub fn outside_six(hw: &Hw) -> Six
 
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
-pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
+pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1522,7 +1546,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
     }
     let busy = received >= 14 && received <= 1514;
     if busy {
-        let frame = from_outside(hw, layout, received);
+        let frame = from_outside(hw, layout, ways, received);
         if frame.len != 0 {
             return frame;
         }
@@ -1551,7 +1575,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
         let len = net_take(hw, layout, vm, FROM_INSIDE);
         if len >= 14 {
             hw_word_put(hw, TURN, vm + 1);
-            return from_machine(hw, layout, vm, len);
+            return from_machine(hw, layout, ways, vm, len);
         }
         i += 1;
     }
@@ -1560,7 +1584,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
 
 /// The network's work, as `net_step`, with ratvisor's own driver for the card if there is one: then
 /// up to 32 frames each way, and nothing is left for the firmware's side to send.
-pub fn net_run(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
+pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { hw.new ≡ hw.old }
 {
@@ -1568,7 +1592,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
         return nothing(false);
     }
     if !nic_works(hw) {
-        return net_step(hw, layout, received);
+        return net_step(hw, layout, ways, received);
     }
     let mut busy = false;
     let mut i: u64 = 0;
@@ -1578,7 +1602,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, received: u64) -> Frame
             return nothing(true);
         }
         let len = nic_take(hw, FROM_OUTSIDE + FRAME);
-        let frame = net_step(hw, layout, len);
+        let frame = net_step(hw, layout, ways, len);
         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {
             nic_give(hw, frame.at, frame.len);
         }

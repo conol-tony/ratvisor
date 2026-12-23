@@ -1,5 +1,33 @@
 pub mod Allows
 
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+pub from native.List use get_or
+from Rattle.rv_net.types use Ways
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use Shells
+
+-- A way in at the port `port` outside, to port `inner` of machine `vm`.
+abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
+Leads w port vm inner = (i : ℕ) × (i < 64) × (get_or w.ways i 0 % 65536 ≡ port)
+  × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner)
+
+-- Every way in is as before, or closed, or the one from `port` to port `inner` of machine `vm`.
+abbrev pub OnlyWay : Ways → Ways → ℕ → ℕ → ℕ → Type 0
+OnlyWay old new port vm inner = (i : ℕ)
+  → (get_or new.ways i 0 ≡ get_or old.ways i 0) ⊎ (get_or new.ways i 0 ≡ 0)
+      ⊎ (get_or new.ways i 0 ≡ port + inner * 65536 + vm % 64 * 4294967296)
+
+-- None of the first `n` ways in leads to machine `vm`; and none at all does.
+abbrev pub NoWayBelow : ℕ → Ways → ℕ → Type 0
+NoWayBelow n w vm = (i : ℕ) → i < n → (get_or w.ways i 0 ≡ 0) ⊎ (get_or w.ways i 0 / 4294967296 ≢ vm)
+
+abbrev pub NoWay : Ways → ℕ → Type 0
+NoWay w vm = NoWayBelow 64 w vm
+
+-- Every way in is as before, or closed.
+abbrev pub Closes : Ways → Ways → Type 0
+Closes old new = (i : ℕ) → (get_or new.ways i 0 ≡ get_or old.ways i 0) ⊎ (get_or new.ways i 0 ≡ 0)
