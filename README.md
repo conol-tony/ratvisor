@@ -27,7 +27,7 @@ whatever order the shell and the processors start, stop and delete machines; tha
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
 that what is copied for a disk request goes between the buffer of that request and the memory of the machine
 that it is written down for, a frame for a forwarded port only to the machine that the port leads to, and
-one that answers a connection only to the machine that the table of connections has for it.
+one that answers a connection only to the machine that opened the connection that the frame's own headers name.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -161,12 +161,12 @@ wrong, a photo of the screen is the best report. [On a real machine](#on-a-real-
 1. asks the firmware how many logical processors there are (`EFI_MP_SERVICES`). If the firmware
    cannot say, has disabled one, or knows of more than 512, it boots on without the hypervisor;
 2. reserves memory at physical address 0x10000000 that no operating system may use: 2 MiB for
-   the hypervisor's image, and 256 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
-   up to 8 processors, and 6 MiB for 16. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
+   the hypervisor's image, and 512 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
+   up to 4 processors, 6 MiB for 8, and 10 MiB for 16. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
    refuses that memory, it boots on without the hypervisor;
 3. enters the hypervisor on every processor at once. The firmware starts it on the others
    (`StartupAllAPs`, without waiting for them), and the stub enters it on its own. On each
-   processor, in that processor's 256 KiB:
+   processor, in that processor's 512 KiB:
    - the assembly layer refuses a processor without XSAVE, AVX, AVX2, BMI1 and BMI2, which the
      Rattle code uses, or with more than 16 KiB of XSAVE state. Otherwise it records the
      firmware's state on that processor and calls the Rattle function `rv_main` (`boot/hv.S`);
@@ -216,7 +216,7 @@ memory and the hypervisor lies, and of 1 GiB above (`logic/rv/Rv/Mtrr.antt`). A 
 than one type is uncacheable, as are the first 2 MiB while the fixed-range MTRRs are on. Under
 EPT the processor no longer applies the MTRRs, so this is what keeps device memory uncacheable
 for the firmware, which runs as the guest. The hypervisor's memory is the exception,
-all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT.
+all of it, every processor's 512 KiB included: the guest cannot reach it through the EPT.
 Nor can its devices, by DMA, where the machine has an IOMMU (VT-d) that ratvisor can use: every
 device then gets the bootstrap processor's EPT as its own table (`confine_devices` in `rv_tables`).
 The EPT also leaves out the IOMMU's registers, by a table of 4 KiB pages for the 2 MiB around them,
@@ -459,10 +459,12 @@ And of the code, against the contracts of the routines that do these steps:
   code named (`deliver`), and one that came for a forwarded port only to the
   machine that the port leads to (`lead_in`), where the port is the one in the headers that the packet had
   (`way_for`). A frame that answers a connection goes only to the
-  machine that opened it (`lead_back`), by a table in which a connection is written down as the machine's
-  whose frame it was (`connection`, `connection_six`): whatever a machine sends, the only connections that
-  change hands become its own (`OnlyTo`). Not proved: that a frame belongs to the connection
-  that its port and addresses say.
+  machine that opened the connection that its headers name (`lead_back`, `Answers`): the frame is for that
+  connection's port outside, and comes from the address and the port that the machine sent to, with the same
+  protocol. For an ICMP error, that holds of the packet that it quotes. A connection is written down as what
+  the headers of the machine's packet said (`open`, `Opened`), and whatever a machine sends, the only connections
+  that change become its own (`OnlyTo`); the same over IPv6. Not proved: that the port and the address that
+  the answer is then given are the ones that the connection has for the machine.
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
 not in the buffer. There the address and the port become what was asked, and no other byte changes but
@@ -717,7 +719,7 @@ Needs:
   with `-cpu host`; of QEMU's named processor models, few have the wait-for-SIPI state;
 - UEFI firmware that reports every logical processor through `EFI_MP_SERVICES`, at most 512 and
   none disabled, and starts them for the stub without waiting (OVMF does); that has not locked
-  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 8 processors, 6 MiB for 16) and keeps
+  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 4 processors, 6 MiB for 8, 10 MiB for 16) and keeps
   every local APIC in xAPIC mode;
 - the Rattle toolchain in `~/.rattle`;
 - the Rattle sources in `upstream/rattle`, at the commit the toolchain was built from
@@ -1165,8 +1167,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 680 mutants:
-- 663 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 692 mutants:
+- 675 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1181,9 +1183,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-635 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+647 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 591 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 603 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 44 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1365,7 +1367,7 @@ leaves the firmware's ACPI tables alone, so the guest reads the same SRAT and SL
 ratvisor. `tools/guest/numa.sh` lists the nodes, then touches 256 MiB on the first processor of
 each node and shows which node the memory came from. Against the same boots without ratvisor
 (`BARE=1`), the guest saw the same SRAT entries, processors per node and distances, and the same
-memory ranges on each node, but for the hypervisor's 4 MiB, 0x10000000-0x103FFFFF, which node 0
+memory ranges on each node, but for the hypervisor's memory, then 4 MiB, 0x10000000-0x103FFFFF, which node 0
 lacks. Node 0 has 4096 kB less, and the other nodes' totals match within 16 kB:
 - 2 nodes of 4 processors and 2 GiB: on both nodes the 256 MiB came from the node itself, with
   ratvisor (+282 MiB, +265 MiB) and without (+252 MiB, +257 MiB).

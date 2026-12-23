@@ -3,13 +3,13 @@ pub mod Allows
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use eqb
 from std.Bool use Bool, cond
-pub from std.Bool use false
+pub from std.Bool use false, not, true
 
 from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Head, Six, Ways
+from Rattle.rv_net.types use Head, Six, Talk, TalkSix, Ways
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use CopiesOnlyIn, Shells
@@ -37,16 +37,19 @@ NoWay w vm = NoWayBelow 64 w vm
 abbrev pub Closes : Ways → Ways → Type 0
 Closes old new = (i : ℕ) → (get_or new.ways i 0 ≡ get_or old.ways i 0) ⊎ (get_or new.ways i 0 ≡ 0)
 
--- Connection `n` is machine `vm`'s; and no other connection's machine differs.
-abbrev pub Owned : List ℕ → ℕ → ℕ → Type 0
-Owned owners n vm = get_or owners n 0 % 64 ≡ vm
+-- Connection `n`, over IPv4 and over IPv6.
+abbrev pub talk : List Talk → ℕ → Talk
+talk talks n = get_or talks n (record { what = 0; there = 0 })
 
-abbrev pub OnlyOwned : List ℕ → List ℕ → ℕ → Type 0
-OnlyOwned old new n = (i : ℕ) → i ≢ n → get_or new i 0 ≡ get_or old i 0
+abbrev pub talk_six : List TalkSix → ℕ → TalkSix
+talk_six talks n = get_or talks n (record { what = 0; there = record { high = 0; low = 0 }; host = 0 })
 
--- The only connections that change hands become machine `vm`'s.
-abbrev pub OnlyTo : List ℕ → List ℕ → ℕ → Type 0
-OnlyTo old new vm = (i : ℕ) → (get_or new i 0 ≡ get_or old i 0) ⊎ Owned new i vm
+-- The only connections that change become machine `vm`'s.
+abbrev pub OnlyTo : List Talk → List Talk → ℕ → Type 0
+OnlyTo old new vm = (i : ℕ) → (talk new i ≡ talk old i) ⊎ ((talk new i).what / 1024 % 64 ≡ vm)
+
+abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
+OnlyToSix old new vm = (i : ℕ) → (talk_six new i ≡ talk_six old i) ⊎ ((talk_six new i).what / 1024 % 64 ≡ vm)
 
 -- What is in the headers of a packet, whose first byte is the highest.
 abbrev pub two : Head → ℕ → ℕ
@@ -83,6 +86,18 @@ abbrev pub port_place : ℕ → ℕ → Bool → ℕ
 port_place protocol l4 sender =
     cond (eqb protocol 6) (cond sender l4 (l4 + 2)) (cond (eqb protocol 17) (cond sender l4 (l4 + 2)) (l4 + 4))
 
+-- The port of the other side; ICMP has only one.
+abbrev pub peer : Head → ℕ → ℕ → Bool → ℕ
+peer h protocol l4 sender =
+    let port = cond sender (two h l4) (two h (l4 + 2)) in
+    cond (eqb protocol 6) port (cond (eqb protocol 17) port 0)
+
+-- What a connection is, in one number: the protocol, the machine, its port, the port outside, and if it
+-- asks ratvisor for names. Different connections have different numbers.
+abbrev pub key : ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+key protocol vm port there names =
+    1 + protocol * 2 + vm % 64 * 1024 + port * 65536 + there * 4294967296 + cond names 281474976710656 0
+
 abbrev pub sum_place : ℕ → ℕ → ℕ
 sum_place protocol l4 = cond (eqb protocol 6) (l4 + 16) (cond (eqb protocol 17) (l4 + 6) (l4 + 2))
 
@@ -102,6 +117,40 @@ Sums old new protocol l4 sender to port =
 abbrev pub SixAt : Head → ℕ → Six → Type 0
 SixAt h at ip = (four h at * 4294967296 + four h (at + 4) ≡ ip.high)
   × (four h (at + 8) * 4294967296 + four h (at + 12) ≡ ip.low)
+
+-- A connection is what the headers of a packet that machine `vm` sends say: their protocol, their ports
+-- and, but for names, the address that they are for.
+abbrev pub Opened : Talk → Head → ℕ → ℕ → Bool → ℕ → Type 0
+Opened t h l4 vm names to =
+    let protocol = get_or h.bytes 9 0 in
+    (t.what ≡ key protocol vm (two h (port_place protocol l4 true)) (peer h protocol l4 false) names)
+      × (t.there ≡ to) × (names ≡ false → to ≡ four h 16)
+
+abbrev pub OpenedSix : TalkSix → Head → ℕ → Bool → Six → ℕ → Type 0
+OpenedSix t h vm names to host =
+    let protocol = get_or h.bytes 6 0 in
+    (t.what ≡ key protocol vm (two h (port_place protocol 40 true)) (peer h protocol 40 false) names)
+      × (t.there ≡ to) × (t.host ≡ host) × (names ≡ false → SixAt h 24 to)
+
+-- The headers of a packet from outside name connection `n`, which is `t`: it is for that one's port outside,
+-- and comes from the address and the port that the machine sent to, with the same protocol. With `quoted`
+-- they are those of a packet that the machine sent and that an ICMP error is about, so the two sides are
+-- swapped.
+abbrev pub Answers : Talk → Head → ℕ → Bool → ℕ → Type 0
+Answers t h l4 quoted n =
+    let protocol = get_or h.bytes 9 0 in
+    (two h (port_place protocol l4 quoted) ≡ 40000 + n)
+      × (t.there ≡ four h (address_place (not quoted)))
+      × (t.what ≡ key protocol (t.what / 1024) (t.what / 65536 % 65536) (peer h protocol l4 (not quoted))
+          (eqb (t.what / 281474976710656) 1))
+
+abbrev pub AnswersSix : TalkSix → Head → Bool → ℕ → Type 0
+AnswersSix t h quoted n =
+    let protocol = get_or h.bytes 6 0 in
+    (two h (port_place protocol 40 quoted) ≡ 40000 + n)
+      × SixAt h (address_place_six (not quoted)) t.there
+      × (t.what ≡ key protocol (t.what / 1024) (t.what / 65536 % 65536) (peer h protocol 40 (not quoted))
+          (eqb (t.what / 281474976710656) 1))
 
 abbrev pub parts : Head → ℕ → ℕ
 parts h at = four h at + four h (at + 4) + four h (at + 8) + four h (at + 12)

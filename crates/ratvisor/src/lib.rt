@@ -33,7 +33,7 @@ use rv_serial::{put_text, say};
 use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
-use rv_net::net_run;
+use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, net_run};
 use rv_nic::nic_stop;
 use rv_usb::{usb_key, usb_step, usb_stop};
 use rv_nvme::{Slots, new_slots, nvme_stop};
@@ -79,7 +79,7 @@ fn ask_firmware(regs: &mut GuestRegs, request: &Request)
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX (`take_key`). The answer goes to RAX.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, slots: &mut Slots, reason: u64, bsp: bool) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], slots: &mut Slots, reason: u64, bsp: bool) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -134,7 +134,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
             // The network's frames go the same way: the length of one that came is in R10, and
             // the one to send is at R11 in the buffer, R10 bytes long.
-            let frame = net_run(hw, layout, &shell.ways, &mut shell.owners, regs.r10);
+            let frame = net_run(hw, layout, &shell.ways, fours, sixes, regs.r10);
             regs.r10 = frame.len;
             regs.r11 = frame.at;
             if (frame.busy || request.busy) && request.kind == 0 {
@@ -198,6 +198,8 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
 {
     let mut launched: u64 = 0;
     let mut slots = new_slots();
+    let mut fours = [NO_TALK; 4096];
+    let mut sixes = [NO_TALK_SIX; 4096];
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
@@ -224,7 +226,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp);
         if stop != 0 {
             return stop;
         }

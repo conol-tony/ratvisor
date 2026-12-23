@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut slots, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut slots, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1628,7 +1628,7 @@ ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.ope
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -1694,9 +1694,9 @@ rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ 
 # `list` stops one, and `stop` does not.
 rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
-rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
+rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let own ¦ let vm = 0;⏎                let own
 # Over IPv6.
-rv_net ¦ last-way-in-six-to-0 ¦             vm = found / 0x1_0000_0000 % 64; ¦             vm = 0;
+rv_net ¦ last-way-in-six-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎            let host ¦ let vm = 0;⏎            let host
 # `forward` leads to the machine after the one that was typed.
 rv_net ¦ last-way-to-next-machine ¦ inner * 0x1_0000 + vm % 64 * 0x1_0000_0000; ¦ inner * 0x1_0000 + (vm + 1) % 64 * 0x1_0000_0000;
 # The ways in to a machine that is deleted stay, but for the first.
@@ -1715,15 +1715,15 @@ rv_vm ¦ last-registers-not-kept ¦     saved.rax[slot as usize] = regs.rax; ¦ 
 rv_vm ¦ last-first-entry-rax ¦             loaded = chosen;⏎            launched = 0; ¦             loaded = chosen;⏎            regs.rax = 0;⏎            launched = 0;
 
 # The answer to a connection that a machine opened goes to machine 0, over IPv4.
-rv_net ¦ last-answer-to-0 ¦ let vm = owners.four[n as usize] as u64 % 64; ¦ let vm = 0;
+rv_net ¦ last-answer-to-0 ¦ let what = fours[n as usize].what;⏎    let vm = what / 0x400 % 64; ¦ let what = fours[n as usize].what;⏎    let vm = 0;
 # Over IPv6.
-rv_net ¦ last-answer-six-to-0 ¦ vm = owners.six[n as usize] as u64 % 64; ¦ vm = 0;
-# It goes where the shared words say.
-rv_net ¦ last-answer-from-words ¦ let vm = owners.four[n as usize] as u64 % 64; ¦ let vm = what / 0x400 % 64;
+rv_net ¦ last-answer-six-to-0 ¦ let what = sixes[n as usize].what;⏎    let vm = what / 0x400 % 64; ¦ let what = sixes[n as usize].what;⏎    let vm = 0;
+# The machine is read from the wrong bits of the connection.
+rv_net ¦ last-answer-from-words ¦ let what = fours[n as usize].what;⏎    let vm = what / 0x400 % 64; ¦ let what = fours[n as usize].what;⏎    let vm = what / 0x800 % 64;
 # A connection is written down as the next machine's.
-rv_net ¦ last-connection-of-next ¦     owners.four[oldest as usize] = (vm % 64) as u8; ¦     owners.four[oldest as usize] = ((vm + 1) % 64) as u8;
+rv_net ¦ last-connection-of-next ¦ let base = 1 + protocol * 2 + vm % 64 * 0x400 ¦ let base = 1 + protocol * 2 + (vm + 1) % 64 * 0x400
 # It is written down in the place of another one.
-rv_net ¦ last-connection-other-place ¦     owners.six[oldest as usize] = (vm % 64) as u8; ¦     owners.six[0] = (vm % 64) as u8;
+rv_net ¦ last-connection-other-place ¦     talks[oldest as usize] = TalkSix { ¦     talks[0] = TalkSix {
 # A field of a virtual processor's VMCS is kept as that of place 0.
 rv_vm ¦ last-fields-kept-elsewhere ¦ saved.fields[(slot * 51 + i) as usize] = value; ¦ saved.fields[i as usize] = value;
 # It is given from there.
@@ -1777,11 +1777,11 @@ rv_net ¦ net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎      
 # contracts bound where the network code writes, not what it sends.
 ~rv_net ¦ x-net-any-version ¦ if first / 16 != 4 || header ¦ if header
 # An IPv6 connection's place may be past the last.
-rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        let c = SIX_CONNECTIONS + n * 5; ¦         let n = start + i;⏎        let c = SIX_CONNECTIONS + n * 5;
+rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        if talks[n as usize].what == what && talks[n as usize].there.high ¦         let n = start + i;⏎        if talks[n as usize].what == what && talks[n as usize].there.high
 # The words of an IPv6 connection, past the end of all.
-rv_net ¦ six-connection-moved ¦     let c = SIX_CONNECTIONS + oldest * 5; ¦     let c = SIX_CONNECTIONS + oldest * 6;
+rv_net ¦ six-connection-moved ¦ SIX_CONNECTIONS + oldest, time ¦ SIX_CONNECTIONS + oldest * 6, time
 # The same, by a port that is not counted from the first.
-rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let c ¦     let n = port;⏎    let c
+rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let what = talks[n as usize].what;⏎    let there = six_in ¦     let n = port;⏎    let what = talks[n as usize].what;⏎    let there = six_in
 # Nothing bounds a new neighbour's place.
 rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT)
 # Outside the proofs (the network's rules), so it survives: a way in by IPv6 from all the world.
@@ -1839,7 +1839,7 @@ rv_net ¦ way-in-delivers-to-0 ¦           × ((inner : ℕ) × specs.Leads way
 # The way in is looked up by the port that the packet comes from.
 rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false))) ¦ way_in(ways, two(h, port_place(protocol, l4, true)))
 # An answer goes to machine 0.
-rv_net ¦ way-back-delivers-to-0 ¦           × specs.Owned owners.now n vm⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × specs.Owned owners.now n vm⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
+rv_net ¦ way-back-delivers-to-0 ¦           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, vm, ¦           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)⏎    }⏎    ensures { specs.CopiesOnlyIn hw.old hw.new }⏎    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }⏎{⏎    deliver(hw, layout, 0,
 # The ports that led to a deleted machine still do, to the next one with its number.
 rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, first); ¦             let _ = first;
 # `list` with numbers opens a port.
@@ -1870,11 +1870,11 @@ rv_shell ¦ way-to-nobody ¦ if three && (second >= 64 || shell.vms.state[(secon
 # The first of the place's fields, RIP among them, are place 0's when they are given back.
 rv_vm ¦ kept-rip-of-0 ¦     restore(hw, saved, slot) ¦     saved.fields[(slot * 51 + 5) as usize] = saved.fields[5];⏎    restore(hw, saved, slot)
 # A connection is written down as machine 0's.
-rv_net ¦ way-out-registers-0 ¦ connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to) ¦ connection(hw, owners, 0, what_of(protocol, vm, port, there, names), to)
-# The same, with a key that says machine 0 too.
-rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to) ¦ connection(hw, owners, 0, what_of(protocol, 0, port, there, names), to)
+rv_net ¦ way-out-registers-0 ¦ PORTS + open(hw, fours, vm, &h ¦ PORTS + open(hw, fours, 0, &h
+# The same, where the key is made.
+rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, talks, what_of(protocol, vm, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or ¦ connection(hw, talks, what_of(protocol, 0, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or
 # IPv6: a connection is written down as machine 0's, with a key that says so too.
-rv_net ¦ six-out-registers-0-throughout ¦ connection_six(hw, owners, vm, what_of(protocol, vm, port, there, names), to, from.low) ¦ connection_six(hw, owners, 0, what_of(protocol, 0, port, there, names), to, from.low)
+rv_net ¦ six-out-registers-0-throughout ¦ PORTS + open_six(hw, sixes, vm, &h ¦ PORTS + open_six(hw, sixes, 0, &h
 # What came for a virtual processor is taken from its words and dropped.
 rv_vm ¦ came-is-dropped ¦     set_own(local, slot, OWN_WAITING + i, waiting | came); ¦     set_own(local, slot, OWN_WAITING + i, waiting);
 # A delivery takes the other interrupts of its word along.
@@ -1988,6 +1988,32 @@ ratvisor ¦ main-back-xcr0-unchecked ¦ &parked) || !xcr0_fits(xcr0, config.xcr0
 ratvisor ¦ main-back-refusal-low ¦ &open, &parked, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &parked, bsp);⏎        return stop;
 # Nor does the bootstrap processor, when it could not go on after `boot`.
 ratvisor ¦ main-on-refusal-low ¦ &open, &on, bsp);⏎        return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop }; ¦ &open, &on, bsp);⏎        return stop;
+
+# ---- A reply is of the connection that its headers name
+# A packet from any address outside is taken for an answer, if its ports fit.
+rv_net ¦ talk-any-address ¦     if what != same || talks[n as usize].there != there { ¦     if what != same {
+# One from any port or of another protocol, if its address fits.
+rv_net ¦ talk-any-port ¦     if what != same || talks[n as usize].there != there { ¦     if talks[n as usize].there != there {
+# IPv6: only half of the address has to fit.
+rv_net ¦ talk-six-half-address ¦     if what != same || talks[n as usize].there.high != there.high || talks[n as usize].there.low != there.low { ¦     if what != same || talks[n as usize].there.high != there.high {
+# The next connection is looked at.
+rv_net ¦ talk-next-connection ¦ let what = talks[n as usize].what;⏎    let there = four(h ¦ let what = talks[((n + 1) % 4096) as usize].what;⏎    let there = four(h
+# What an ICMP error quotes is read as an answer, with the two sides the wrong way round.
+rv_net ¦ talk-quoted-as-answer ¦ answered(fours, &key, key_l4, error) ¦ answered(fours, &key, key_l4, false)
+# The same over IPv6.
+rv_net ¦ talk-six-quoted-as-answer ¦ answered_six(sixes, &key, error) ¦ answered_six(sixes, &key, false)
+# A connection is written down with the machine's own port in the place of the one outside.
+rv_net ¦ talk-opened-wrong-port ¦ let there = peer(h, protocol, l4, false);⏎    connection( ¦ let there = peer(h, protocol, l4, true);⏎    connection(
+# The protocol is not part of what a connection is, so UDP answers TCP.
+rv_net ¦ talk-any-protocol ¦ let base = 1 + protocol * 2 + vm ¦ let base = 1 + vm
+# A connection to another address outside is taken for this one.
+rv_net ¦ talk-found-other-address ¦ if talks[n as usize].what == what && talks[n as usize].there == ip { ¦ if talks[n as usize].what == what {
+# IPv6: that of another address of the machine.
+rv_net ¦ talk-six-found-other-host ¦  && talks[n as usize].there.low == ip.low && talks[n as usize].host == host { ¦  && talks[n as usize].there.low == ip.low {
+# What is written down is ratvisor's own address, and not the one that the packet is for.
+rv_net ¦ talk-to-own-address ¦ open(hw, fours, vm, &h, header, names, to) ¦ open(hw, fours, vm, &h, header, names, own)
+# Another place is overwritten besides the new connection's.
+rv_net ¦ talk-overwrites-another ¦     talks[oldest as usize] = Talk { what, there: ip }; ¦     talks[oldest as usize] = Talk { what, there: ip };⏎    talks[start as usize] = Talk { what, there: ip };
 MUTANTS
 }
 

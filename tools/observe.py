@@ -10,11 +10,11 @@ import sys
 import time
 
 BASE = 0x10000000          # RV_BASE, boot/layout.h
-SIZE = 0x600000            # RV_SIZE_FOR(n) for n up to 16
+SIZE = 0xa00000            # RV_SIZE_FOR(n) for n up to 16
 BLOCK = BASE + 0x200000    # RV_CPU_BASE: the block of the processor with index 0
 DATA = BLOCK + 0xa000      # its data page
 D_LAYOUT, D_LAUNCH, D_INDEX = 0x2c0, 0x100, 0x2b0
-STACK_LOW, STACK_HIGH = BLOCK + 0x11000, BLOCK + 0x40000
+STACK_LOW, STACK_HIGH = BLOCK + 0x11000, BLOCK + 0x80000
 
 LAYOUT = "base size pages pml4 gdt idt tss pool pool_end dma dma_end".split()
 LAUNCH = ("rsp rip rflags cr0 cr3 cr4 gdtr_base gdtr_limit idtr_base idtr_limit cs ss ds es fs gs "
