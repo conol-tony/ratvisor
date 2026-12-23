@@ -362,7 +362,8 @@ const MOST_WORDS: usize = 16384;
 pub struct Work {
     refs: [u32; 4194304],
     buffer: Buffer,
-    words: [u64; 16384],
+    /// What was read last, or is to be written.
+    pub words: [u64; 16384],
 }
 
 /// The volumes: the area, the memory for them, whether they can be used, and how many chunks there are.
@@ -391,6 +392,7 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
         result ≡ Done → (volumes.new.usable ≡ true) × ((specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now)
     }
     ensures crash { specs.Covers (specs.Reread (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
 {
     volumes.usable = false;
@@ -492,6 +494,7 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
         volumes.old.usable ≡ true
           → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -513,6 +516,7 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
           × specs.Same (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now from to
           × (from < 128) × (to < 128) × (from ≢ to)
           × (specs.there (specs.disk_of volumes.old).now from ≡ true) × (specs.there (specs.disk_of volumes.old).now to ≡ false)
+          × (specs.there (specs.disk_of volumes.new).now to ≡ true)
     }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
@@ -521,6 +525,7 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
         volumes.old.usable ≡ true
           → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -550,6 +555,7 @@ fn remove(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> Outcom
         volumes.old.usable ≡ true
           → specs.Covers (specs.Deleting (specs.disk_of volumes.old) vol) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
+    ensures holds { (u : ℕ) → u ≢ vol → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -573,6 +579,7 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
     }
     ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return NO_VOLUME;
@@ -603,15 +610,38 @@ pub fn free_chunks(volumes: &Volumes) -> u64
     count_free(&volumes.work.refs[..volumes.chunks as usize])
 }
 
-/// Reads `count` sectors of volume `vol` from `sector` on, all in one of its chunks, and puts them in the
-/// buffer that is shared with the drives at `to`. They are in `work.words` too.
-pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64, to: u64) -> Outcome
-    requires { specs.Sound volumes.old × (count ≤ 256) × (to % 8 ≡ 0) × (397312 ≤ to) × (to + count * 512 ≤ 4460544) }
+/// Copies `count` words from the buffer that is shared with the drives.
+fn from_buffer(hw: &Hw, words: &mut [u64; 16384], count: u64, from: u64)
+    requires { (count ≤ 16384) × (from % 8 ≡ 0) × (from + count * 8 ≤ 4591616) }
+{
+    let mut i: u64 = 0;
+    while i < count {
+        words[i as usize] = hw_buffer_get64(hw, from + i * 8);
+        i += 1;
+    }
+}
+
+/// Copies `count` words to it. The buffer is not in any contract: that the words arrive there is not proved.
+fn to_buffer(hw: &Hw, words: &[u64; 16384], count: u64, to: u64)
+    requires { (count ≤ 16384) × (to % 8 ≡ 0) × (397312 ≤ to) × (to + count * 8 ≤ 4460544) }
+{
+    let mut i: u64 = 0;
+    while i < count {
+        hw_buffer_put64(hw, to + i * 8, words[i as usize]);
+        i += 1;
+    }
+}
+
+/// Reads `count` sectors of volume `vol` from `sector` on, all in one of its chunks, to `work.words`, after its
+/// first `skip` sectors, which stay.
+pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64, skip: u64) -> Outcome
+    requires { specs.Sound volumes.old × (skip + count ≤ 256) }
     ensures { specs.Sound volumes.new }
     ensures done {
         result ≡ Done → specs.Untouched volumes.old volumes.new × specs.Valid (specs.disk_of volumes.old).now vol sector (count * 64)
           × ((i : ℕ) → i < count * 64
-              → specs.get_or volumes.new.work.old.words i 0 ≡ specs.content (specs.disk_of volumes.old).now vol (sector * 64 + i))
+              → specs.get_or volumes.new.work.old.words (skip * 64 + i) 0 ≡ specs.content (specs.disk_of volumes.old).now vol (sector * 64 + i))
+          × ((i : ℕ) → i < skip * 64 → specs.get_or volumes.new.work.old.words i 0 ≡ specs.get_or volumes.old.work.old.words i 0)
     }
     ensures refused {
         result ≡ Refused → specs.Untouched volumes.old volumes.new
@@ -623,34 +653,30 @@ pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
         volumes.old.usable ≡ true
           → specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return Outcome::Refused;
     }
-    let words = count * 64;
+    let from = skip * 64;
+    let to = from + count * 64;
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    let outcome = read_volume(&mut area, vol, sector, &mut volumes.work.words[..words as usize]);
+    let outcome = read_volume(&mut area, vol, sector, &mut volumes.work.words[from as usize..to as usize]);
     volumes.medium = area.medium;
     volumes.usable = !matches!(outcome, Outcome::Failed);
-    if matches!(outcome, Outcome::Done) {
-        let mut i: u64 = 0;
-        while i < words {
-            hw_buffer_put64(hw, to + i * 8, volumes.work.words[i as usize]);
-            i += 1;
-        }
-    }
     outcome
 }
 
-/// Writes `count` sectors of volume `vol` from `sector` on, all in one of its chunks, from the buffer that is
-/// shared with the drives at `from`. What it writes is left in `work.words`.
-pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64, from: u64) -> Outcome
-    requires { specs.Sound volumes.old × (count ≤ 256) × (from % 8 ≡ 0) × (from + count * 512 ≤ 4591616) }
+/// Writes `count` sectors of volume `vol` from `sector` on, all in one of its chunks: those of `work.words`
+/// after its first `skip` sectors.
+pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64, skip: u64) -> Outcome
+    requires { specs.Sound volumes.old × (skip + count ≤ 256) }
     ensures { specs.Sound volumes.new }
+    ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
     ensures done {
         result ≡ Done → (volumes.new.usable ≡ true) × specs.Valid (specs.disk_of volumes.old).now vol sector (count * 64)
           × specs.Written (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now vol sector
-              (specs.take (count * 64) volumes.new.work.old.words)
+              (specs.piece volumes.old.work.old.words skip count)
     }
     ensures refused {
         result ≡ Refused → specs.Untouched volumes.old volumes.new
@@ -660,25 +686,91 @@ pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
     ensures crash {
         volumes.old.usable ≡ true
-          → specs.Covers (specs.Putting (specs.disk_of volumes.old) vol sector (specs.take (count * 64) volumes.new.work.old.words))
+          → specs.Covers (specs.Putting (specs.disk_of volumes.old) vol sector (specs.piece volumes.old.work.old.words skip count))
               (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
-    let words = count * 64;
-    let mut i: u64 = 0;
-    while i < words {
-        volumes.work.words[i as usize] = hw_buffer_get64(hw, from + i * 8);
-        i += 1;
-    }
     if !volumes.usable {
         return Outcome::Refused;
     }
+    let from = skip * 64;
+    let to = from + count * 64;
     let chunks = volumes.chunks as usize;
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    let outcome = write_volume(&mut area, &mut volumes.work.refs[..chunks], vol, sector, &volumes.work.words[..words as usize], &mut volumes.work.buffer);
+    let outcome = write_volume(&mut area, &mut volumes.work.refs[..chunks], vol, sector, &volumes.work.words[from as usize..to as usize], &mut volumes.work.buffer);
     volumes.medium = area.medium;
     volumes.usable = !matches!(outcome, Outcome::Failed);
     outcome
+}
+
+/// How many of `left` sectors from `from` on are in one chunk of a volume.
+fn in_chunk(from: u64, left: u64) -> u64
+    ensures { (result ≤ left) × (1 ≤ left → 1 ≤ result) }
+{
+    let room = CHUNK_SECTORS - from % CHUNK_SECTORS;
+    if left > room { room } else { left }
+}
+
+/// Reads `count` sectors of volume `vol` from `sector` on, a chunk's at a time, to the start of `work.words`. It
+/// says whether all of them were read.
+fn fetch_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64) -> bool
+    requires { specs.Sound volumes.old × (volumes.old.usable ≡ true) × (1 ≤ count) × (count ≤ 256) × (sector ≤ 33554432) }
+    ensures { specs.Sound volumes.new }
+    ensures done {
+        result ≡ true → specs.Untouched volumes.old volumes.new
+          × (sector + count ≤ specs.size_of (specs.disk_of volumes.old).now vol)
+          × ((i : ℕ) → i < count * 64
+              → specs.get_or volumes.new.work.old.words i 0 ≡ specs.content (specs.disk_of volumes.old).now vol (sector * 64 + i))
+    }
+    ensures crash { specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+{
+    let mut done: u64 = 0;
+    loop {
+        let piece = in_chunk(sector + done, count - done);
+        let outcome = fetch(volumes, hw, slots, vol, sector + done, piece, done);
+        if !matches!(outcome, Outcome::Done) {
+            return false;
+        }
+        done += piece;
+        if done >= count {
+            return true;
+        }
+    }
+}
+
+/// Writes the first `count` sectors of `work.words` to volume `vol` from `sector` on, a chunk's at a time. It
+/// says whether all of them were written. If not, those before some point were, and the rest of the volume and every
+/// other volume are what they were (`Serving`).
+fn store_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector: u64, count: u64) -> bool
+    requires { specs.Sound volumes.old × (volumes.old.usable ≡ true) × (vol < 128) × (1 ≤ count) × (count ≤ 256) × (sector ≤ 33554432) }
+    ensures { specs.Sound volumes.new }
+    ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
+    ensures done {
+        result ≡ true → (volumes.new.usable ≡ true)
+          × (sector + count ≤ specs.size_of (specs.disk_of volumes.old).now vol)
+          × specs.Written (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now vol sector
+              (specs.take (count * 64) volumes.old.work.old.words)
+    }
+    ensures crash {
+        specs.Covers (specs.Serving (specs.disk_of volumes.old) vol sector (specs.take (count * 64) volumes.old.work.old.words))
+          (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+    }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+{
+    let mut done: u64 = 0;
+    loop {
+        let piece = in_chunk(sector + done, count - done);
+        let outcome = store(volumes, hw, slots, vol, sector + done, piece, done);
+        if !matches!(outcome, Outcome::Done) {
+            return false;
+        }
+        done += piece;
+        if done >= count {
+            return true;
+        }
+    }
 }
 
 /// Has the drive keep all that was written to the volumes.
@@ -693,6 +785,11 @@ pub fn sync(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
     ensures full { result ≢ Full }
+    ensures crash {
+        volumes.old.usable ≡ true
+          → specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+    }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -758,10 +855,11 @@ pub fn whose(of: &[u64; 64], vol: u64) -> u64
 pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     requires { specs.Orderly disks.old × (vm < 64) }
     ensures { specs.Orderly disks.new }
-    ensures done { result ≡ Done → (vol < 128) × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
+    ensures done { result ≡ Done → specs.Holds (specs.disk_of disks.new.volumes) vol × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures refused { result ≢ Done → disks.new.of ≡ disks.old.of }
     ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {
         return Outcome::Refused;
@@ -770,9 +868,25 @@ pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     if sectors == NO_VOLUME {
         return if disks.volumes.usable { Outcome::Refused } else { Outcome::Failed };
     }
+    give(disks, hw, vm, vol, sectors);
+    Outcome::Done
+}
+
+/// The same for a volume that is known to be there, with `sectors` sectors, and that no machine has. The drive is
+/// not asked anything, so this can't fail.
+pub fn give(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64, sectors: u64)
+    requires {
+        specs.Orderly disks.old × (vm < 64) × (disks.old.volumes.usable ≡ true) × (vol < 128)
+          × (specs.there (specs.disk_of disks.old.volumes).now vol ≡ true)
+          × (sectors ≡ specs.size_of (specs.disk_of disks.old.volumes).now vol)
+          × ((i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≢ vol + 1)
+    }
+    ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
+    ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
+    ensures same { disks.new.volumes ≡ disks.old.volumes }
+{
     disks.of[vm as usize] = vol + 1;
     hw_word_put(hw, SIZES + vm, sectors);
-    Outcome::Done
 }
 
 /// Machine `vm` no longer has a volume. The volume stays.
@@ -780,6 +894,7 @@ pub fn detach(disks: &mut Disks, hw: &Hw, vm: u64)
     requires { specs.Orderly disks.old × (vm < 64) }
     ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ 0) }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
+    ensures same { disks.new.volumes ≡ disks.old.volumes }
 {
     disks.of[vm as usize] = 0;
     hw_word_put(hw, SIZES + vm, 0);
@@ -792,8 +907,10 @@ pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
     ensures spares { result ≡ Done → (i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≢ vol + 1 }
     ensures gone {
         result ≡ Done → (vol < 128) × (specs.there (specs.disk_of disks.new.volumes).now vol ≡ false)
+          × (specs.there (specs.disk_of disks.old.volumes).now vol ≡ true)
           × specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol
     }
+    ensures holds { (u : ℕ) → u ≢ vol → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {
         return Outcome::Refused;
@@ -805,7 +922,8 @@ pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
 pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
-    ensures same { result < 128 → (specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now }
+    ensures same { result < 128 → (volumes.new.usable ≡ true) × (specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
 {
     let mut vol: u64 = 0;
     while vol < VOLUMES {
@@ -826,6 +944,7 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures spares { result ≡ Done → (i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≡ 0 }
+    ensures empty { result ≡ Done → (v : ℕ) → v < 128 → specs.there (specs.disk_of disks.new.volumes).now v ≡ false }
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of disks.old.volumes).now w ≡ 0
     }
@@ -844,20 +963,50 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
 /// its sector `sector` on, which are at `at` in the buffer that is shared with the drives. It says whether
 /// all of it went well. The drive has done it by then. After it failed a request, the area is looked at
 /// again first (`open`).
+///
+/// If it says so, then a write left the words on the volume that were taken from the buffer (`work.words`), and
+/// nothing else is changed; the words that go to the buffer are what the volume holds; and after a flush a crash
+/// finds only what the area holds now. Whatever it says, a crash or a failure on the way left every other volume, and
+/// of this one all but the sectors that were to be written (`Serving`).
 pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes: u64, at: u64) -> bool
     requires { specs.Orderly disks.old × (vm < 64) × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures others {
-        result ≡ true → (v : ℕ) → specs.get_or disks.old.of vm 0 ≡ v + 1
-          → specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now v
+    ensures has { result ≡ true → specs.get_or disks.old.of vm 0 ≢ 0 }
+    ensures fits {
+        result ≡ true → kind ≢ 0 → (1 ≤ bytes) × (bytes % 512 ≡ 0)
+          × (sector + bytes / 512 ≤ specs.size_of (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1))
     }
-    ensures reads {
+    ensures writes {
+        result ≡ true → kind ≡ 1
+          → specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.get_or disks.old.of vm 0 - 1) sector (specs.take (bytes / 512 * 64) disks.new.volumes.work.old.words)
+    }
+    ensures same {
         result ≡ true → kind ≢ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
     }
-    ensures has { result ≡ true → specs.get_or disks.old.of vm 0 ≢ 0 }
+    ensures reads {
+        result ≡ true → kind ≢ 0 → kind ≢ 1 → (i : ℕ) → i < bytes / 512 * 64
+          → specs.get_or disks.new.volumes.work.old.words i 0
+              ≡ specs.content (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1) (sector * 64 + i)
+    }
+    ensures flushes {
+        result ≡ true → kind ≡ 0
+          → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
+    }
+    ensures crash {
+        disks.old.volumes.usable ≡ true → kind ≢ 1
+          → specs.Covers (specs.Kept (specs.disk_of disks.old.volumes)) (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures crash_written {
+        disks.old.volumes.usable ≡ true → kind ≡ 1
+          → specs.Covers
+              (specs.Serving (specs.disk_of disks.old.volumes) (specs.get_or disks.old.of vm 0 - 1) sector
+                (specs.take (bytes / 512 * 64) disks.new.volumes.work.old.words))
+              (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
 {
     let mark = disks.of[vm as usize];
-    if mark == 0 || bytes > 131072 || sector > 0x200_0000 {
+    if mark == 0 || kind != FLUSH && (bytes == 0 || bytes > 131072 || bytes % 512 != 0 || sector > 0x200_0000) {
         return false;
     }
     let vol = mark - 1;
@@ -868,20 +1017,24 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
         return matches!(sync(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done);
     }
     let count = bytes / 512;
-    let mut done: u64 = 0;
-    while done < count {
-        let from = sector + done;
-        let room = CHUNK_SECTORS - from % CHUNK_SECTORS;
-        let piece = if count - done > room { room } else { count - done };
-        let outcome = if kind == WRITE {
-            store(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at + done * 512)
-        } else {
-            fetch(&mut disks.volumes, hw, &mut disks.slots, vol, from, piece, at + done * 512)
-        };
-        if !matches!(outcome, Outcome::Done) {
-            return false;
-        }
-        done += piece;
+    if kind == WRITE {
+        from_buffer(hw, &mut disks.volumes.work.words, count * 64, at);
+        return store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
     }
+    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {
+        return false;
+    }
+    to_buffer(hw, &disks.volumes.work.words, count * 64, at);
     true
+}
+
+/// Has the drive keep what was written to the volumes, before the drive is given up.
+pub fn sync_all(disks: &mut Disks, hw: &Hw) -> Outcome
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures done {
+        result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
+    }
+{
+    sync(&mut disks.volumes, hw, &mut disks.slots)
 }

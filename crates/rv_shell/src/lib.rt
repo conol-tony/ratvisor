@@ -8,10 +8,10 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Done };
 
-use rv_area::{Disks, NO_VOLUME, erase, free_chunks, make, open, renew, size_of, unused, whose};
+use rv_area::{Disks, NO_VOLUME, erase, free_chunks, give, make, open, renew, size_of, unused, whose};
 use rv_area::{attach as give_volume, copy as copy_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
-use rv_hw::{Hw, Layout, bit, hw_buffer_get64, hw_buffer_put64, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
-use rv_nvme::{AREA_DISK, DRIVES, VOLUME_SLOT, drive_of, slot_buffer};
+use rv_hw::{Hw, Layout, bit, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
+use rv_nvme::{AREA_DISK, DRIVES, drive_of};
 use rv_volumes::{Outcome, VOLUMES};
 use rv_nic::nic_look;
 use rv_usb::{usb_device, usb_ours};
@@ -137,6 +137,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
     ensures removed { result ≡ true → specs.Marked vms.old vms.new number 0 }
+    ensures stopped { number < 64 → get_or vms.old.state number 0 ≡ 1 → result ≡ true }
 {
     if number >= MAX_VMS || vms.state[number] != STOPPED {
         return false;
@@ -739,6 +740,7 @@ fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64) -> usize
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures made { result < 64 → specs.Somewhere vms.old vms.new size vcpus }
     ensures its { result < 64 → specs.Made vms.old vms.new result size vcpus }
+    ensures none { result ≡ 64 → vms.new ≡ vms.old }
     ensures most { result ≤ 64 }
 {
     create(vms, size, vcpus)
@@ -771,6 +773,7 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures ready { result ≡ true → disks.new.volumes.usable ≡ true }
     ensures same { result ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if disks.volumes.usable {
         return true;
@@ -858,6 +861,7 @@ fn list_volumes(hw: &mut Hw, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let mut any = false;
     let mut vol: u64 = 0;
@@ -884,9 +888,9 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
-    let at = slot_buffer(VOLUME_SLOT);
-    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at);
+    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0);
     let told = tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n");
     if told != DONE {
         return told;
@@ -895,8 +899,8 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     let mut any = false;
     let mut row: u64 = 0;
     while row < 32 {
-        let low = hw_buffer_get64(hw, at + row * 16);
-        let high = hw_buffer_get64(hw, at + row * 16 + 8);
+        let low = disks.volumes.work.words[row as usize * 2];
+        let high = disks.volumes.work.words[row as usize * 2 + 1];
         if low != 0 || high != 0 {
             any = true;
             let mut line = new_line();
@@ -932,8 +936,8 @@ fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[
     requires { specs.Orderly disks.old × (start ≤ end) × (end ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures only { result ≡ 0 → specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
-    let at = slot_buffer(VOLUME_SLOT);
     let mut i: usize = 0;
     while i < 64 {
         let mut word: u64 = 0;
@@ -946,10 +950,10 @@ fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[
                 word += bytes[start + place] as u64;
             }
         }
-        hw_buffer_put64(hw, at + i as u64 * 8, word);
+        disks.volumes.work.words[i] = word;
         i += 1;
     }
-    let outcome = store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, at);
+    let outcome = store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0);
     tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n")
 }
 
@@ -968,6 +972,33 @@ fn is_in_use(vms: &Vms, of: &[u64; 64], vol: u64) -> bool
 fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, from: usize) -> u64
     requires { specs.Orderly disks.old × (len ≤ 96) × (from ≤ len) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
+    ensures formats {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_format → result ≡ 0
+          → specs.Formatted bytes.now len (specs.past_blanks bytes.now (len - from) from) disks.old.of
+              (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+    }
+    ensures creates {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_create → result ≡ 0
+          → specs.VolumeMade (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from) * 2048)
+    }
+    ensures clones {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_clone → result ≡ 0
+          → specs.VolumeCloned (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures deletes {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_delete → result ≡ 0
+          → specs.VolumeGone disks.old.of (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures keeps {
+        (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_format → specs.No)
+          → (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_delete → specs.No)
+          → (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u
+    }
 {
     let start = word_start(bytes, len, from);
     let end = word_end(bytes, len, start);
@@ -1091,6 +1122,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
 
 /// Makes a machine like `number`, with as much memory and as many processors, whose disk is a clone of its
 /// volume: what the volume holds now, so if the machine runs, what it would find after its power went.
+///
+/// The drive is asked for everything before the machine is given its volume, so there is no half of it to undo but
+/// the new machine, which goes if the volume could not be cloned. If the drive failed just then, the new volume may be
+/// there all the same (`copy`), and then no machine has it.
 fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     requires { specs.Orderly disks.old × specs.Good vms.old × specs.Linked hw.old vms.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Linked hw.new vms.new }
@@ -1099,6 +1134,8 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
         result ≡ 0 → specs.Cloned vms.old vms.new disks.old.of disks.new.of
           (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number
     }
+    ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[(number % 64) as usize] == 0 {
         put_text(hw, b"there is no virtual machine with that number and a volume\r\n");
@@ -1108,24 +1145,28 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
         return FAILED;
     }
     let from = disks.of[number as usize] - 1;
-    let to = unused(&mut disks.volumes, hw, &mut disks.slots);
-    let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, from, to);
-    let told = tell_outcome(hw, &outcome, b"not cloned: every volume's number is taken\r\n");
-    if told != DONE {
-        return told;
+    let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, from);
+    if sectors == NO_VOLUME {
+        let _ = tell_outcome(hw, &Outcome::Failed, b"");
+        return FAILED;
     }
+    let to = unused(&mut disks.volumes, hw, &mut disks.slots);
     let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]);
     if new >= MAX_VMS {
         put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
-        let _ = erase(disks, hw, to);
         return FAILED;
     }
-    forget(hw, new as u64);
-    let outcome = give_volume(disks, hw, new as u64, to);
-    let told = tell_outcome(hw, &outcome, b"the new machine did not get its volume\r\n");
+    let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, from, to);
+    let told = tell_outcome(hw, &outcome, b"not cloned: every volume's number is taken\r\n");
     if told != DONE {
+        remove(vms, new);
+        if told == FAILED {
+            put_text(hw, b"there is no new machine; a new volume may be there, that no machine has: see volume list\r\n");
+        }
         return told;
     }
+    forget(hw, new as u64);
+    give(disks, hw, new as u64, to, sectors);
     let mut line = new_line();
     add_text(&mut line, b"created vm ");
     add_number(&mut line, new as u64);
@@ -1184,6 +1225,16 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_create) → specs.Two shell.old.typed.bytes shell.old.typed.len
           → specs.Creates shell.old.vms shell.new.vms shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
               (specs.typed_second shell.old.typed.bytes shell.old.typed.len)
+    }
+    ensures clones {
+        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_clone) → specs.One shell.old.typed.bytes shell.old.typed.len
+          → specs.Clones shell.old.vms shell.new.vms disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
+              (specs.disk_of disks.new.volumes).now shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
+    }
+    ensures volumes {
+        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_volume)
+          → specs.VolumeCommands shell.old.typed.bytes shell.old.typed.len shell.new.told disks.old.of
+              (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {

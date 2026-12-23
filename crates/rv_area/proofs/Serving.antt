@@ -1,0 +1,271 @@
+-- What a request of several pieces leaves: each piece is one request to the store of volumes, and what holds of
+-- each holds of all. And which volumes are there after a request, also after one that failed.
+
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌, true
+mod Serving ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use Among, Attached, Broke, Cloning, Covers, Creating, Deleting, Disk, Holds, Image, Kept, Left, Loaded, Others, PartWritten, Putting,
+    Recovers, Reread, Serving, Unwritten, WellFormed, Written, content, get_or, piece, size_of, take, there
+from Rattle.rv_volumes.specs use put, Held, Survives, Same, entry, raw, through
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use drop, get_or-drop, get_or-take, length, length-drop, length-take_of_le
+from std.Bool use cond, false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Volumes that are there ----
+
+pub left_in : (since : List Image) (I : Image) → Among I since → Left since I
+left_in since I among a = (I, among, λ i lt. refl)
+
+-- An area with volumes: what a crash leaves has the records and maps that it has now.
+pub left_agrees : (d : Disk) (s : Image) → Loaded d → Left d.since s → (w : ℕ) → w < 8454144 → s w ≡ d.now w
+left_agrees d s loaded left w small =
+    let e : w / 64 * 64 + w % 64 ≡ w = omega in
+    let lt : w % 64 < 64 = omega in
+    let I = left (w / 64) in
+    subst (λ x. s x ≡ I.0 x) e (I.2 (w % 64) lt) ∙ loaded.3 I.0 I.1 w small
+
+pub holds_loaded : (d : Disk) (v : ℕ) → Loaded d → v < 128 → there d.now v ≡ true → Holds d v
+unfolding Holds
+holds_loaded d v loaded lt is =
+    (lt, is, λ s left. ap (λ x. eqb x 7308626878879135346) (left_agrees d s loaded left (4096 + v * 64) omega) ∙ is)
+
+pub holds_now : (d : Disk) (v : ℕ) → Holds d v → (v < 128) × (there d.now v ≡ true)
+unfolding Holds
+holds_now d v h = (h.0, h.1)
+
+pub holds_same : (old new : Disk) (u : ℕ) → new ≡ old → Holds old u → Holds new u
+holds_same old new u is = subst (λ (d : Disk). Holds d u) (sym is)
+
+pub holds_unwritten : (old new : Disk) (u : ℕ) → Unwritten old new → Holds old u → Holds new u
+unfolding Holds
+holds_unwritten old new u un h = elim un [
+  | inl is ↦ holds_same old new u is h
+  | inr broke ↦
+      let left : (s : Image) → Left new.since s → there s u ≡ true = λ s l. h.2 s (subst (λ x. Left x s) broke.1 l) in
+      (h.0, left new.now broke.3, left) ]
+
+-- A request on `r`, which is `old`, that ended with `mid`, which is `new`: if what it can leave has the volume, the
+-- volume is still there.
+pub holds_after : (G : Image → Type 0) (old r mid new : Disk) (u : ℕ) → r ≡ old → new ≡ mid → Covers G r mid
+    → ((s : Image) → G s → Holds r u → there s u ≡ true) → (mid ≡ r) ⊎ G mid.now → Holds old u → Holds new u
+unfolding Holds
+holds_after G old r mid new u first last covers stays now h =
+    let was = holds_same old r u first h in
+    holds_same mid new u last (elim now [
+      | inl same ↦ holds_same r mid u same was
+      | inr good ↦ (h.0, stays mid.now good was, λ s left. stays s (covers.2 s left) was) ])
+
+pub reread_there : (d : Disk) (s : Image) (u : ℕ) → Reread d s → Holds d u → there s u ≡ true
+unfolding Holds
+reread_there d s u is h = elim is [ inl left ↦ h.2 s left | inr all ↦ ap (λ x. eqb x 7308626878879135346) (all (4096 + u * 64)) ∙ h.1 ]
+
+pub kept_there : (d : Disk) (s : Image) (u : ℕ) → Kept d s → Holds d u → there s u ≡ true
+unfolding Holds
+kept_there d s u kept h = (kept.2 u h.0).0 ∙ h.1
+
+other : (d : Disk) (s : Image) (u v : ℕ) → Recovers d s v → u ≢ v → Holds d u → there s u ≡ true
+unfolding Holds
+other d s u v recovers ne h = (recovers.2 u h.0 ne).0 ∙ h.1
+
+apart : (d : Disk) (u v : ℕ) → there d.now v ≡ false → Holds d u → u ≢ v
+unfolding Holds
+apart d u v none h e = grind only (none, h.1, e)
+
+pub creating_there : (d : Disk) (s : Image) (u v sectors : ℕ) → Creating d v sectors s → Holds d u → there s u ≡ true
+creating_there d s u v sectors is h = elim is [
+  | inl kept ↦ kept_there d s u kept h
+  | inr made ↦ other d s u v made.2 (apart d u v made.1 h) h ]
+
+pub cloning_there : (d : Disk) (s : Image) (u from_ v : ℕ) → Cloning d from_ v s → Holds d u → there s u ≡ true
+cloning_there d s u from_ v is h = elim is [
+  | inl kept ↦ kept_there d s u kept h
+  | inr made ↦ other d s u v made.4 (apart d u v made.3 h) h ]
+
+pub deleting_there : (d : Disk) (s : Image) (u v : ℕ) → u ≢ v → Deleting d v s → Holds d u → there s u ≡ true
+deleting_there d s u v ne is h = elim is [
+  | inl kept ↦ kept_there d s u kept h
+  | inr gone ↦ other d s u v gone.2 ne h ]
+
+pub putting_there : (d : Disk) (s : Image) (u v sector : ℕ) (words : List ℕ) → Putting d v sector words s → Holds d u
+    → there s u ≡ true
+unfolding Holds
+putting_there d s u v sector words is h = elim is [
+  | inl kept ↦ kept_there d s u kept h
+  | inr put_ ↦ elim (ℕ_discrete u v) [
+    | yes e ↦ subst (λ x. there s x ≡ there d.now x) (sym e) put_.2.0 ∙ h.1
+    | no ne ↦ other d s u v put_.1 ne h ] ]
+
+pub attached_after : (old new : Disk) (of_ : List ℕ) → ((u : ℕ) → Holds old u → Holds new u) → Attached old of_ → Attached new of_
+unfolding Attached
+attached_after old new of_ stays was i lt some = stays (get_or of_ i 0 - 1) (was i lt some)
+
+-- ---- What the first request leaves is what the second starts from ----
+
+entry_same : (m n : Image) (u c : ℕ) → ((w : ℕ) → w < 8454144 → m w ≡ n w) → u < 128 → c < 65536 → entry m u c ≡ entry n u c
+unfolding entry
+entry_same m n u c agree lu lc =
+    ap (λ x. cond (eqb x 7308626878879135346) (raw m u c) 0) (agree (4096 + u * 64) omega)
+      ∙ ap (λ x. cond (there n u) x 0) (agree (65536 + u * 65536 + c) omega)
+
+through_same : (m n h : Image) (u w : ℕ) → ((x : ℕ) → x < 8454144 → m x ≡ n x) → u < 128 → w < 2147483648
+    → through m h u w ≡ through n h u w
+unfolding through
+through_same m n h u w agree lu lw =
+    ap (λ e. cond (eqb e 0) 0 (h (8454144 + (e - 1) * 32768 + w % 32768))) (entry_same m n u (w / 32768) agree lu omega)
+
+-- A sector that a crash of `mid` leaves is that of an image that a crash of `mid` can leave whole.
+from_whole : (mid : Disk) (s : Image) (u x : ℕ) → Loaded mid → u < 128 → x < 33554432 → Held mid s u u x
+    → (I : Image) × Among I mid.since × ((i : ℕ) → i < 64 → content s u (x * 64 + i) ≡ content I u (x * 64 + i))
+from_whole mid s u x loaded lu lx held =
+    (held.0, held.1, λ i li. held.2 i li
+      ∙ through_same mid.now held.0 held.0 u (x * 64 + i) (λ w lw. sym (loaded.3 held.0 held.1 w lw)) lu omega)
+
+held_again : (old : Disk) (s I : Image) (u x : ℕ) → ((i : ℕ) → i < 64 → content s u (x * 64 + i) ≡ content I u (x * 64 + i))
+    → Held old I u u x → Held old s u u x
+held_again old s I u x same held = (held.0, held.1, λ i li. same i li ∙ held.2 i li)
+
+-- What a crash leaves of an area where nothing is under way is every volume.
+pub kept_left : (d : Disk) (s : Image) → Loaded d → Left d.since s → Kept d s
+unfolding entry through
+kept_left d s loaded left =
+    let agree = left_agrees d s loaded left in
+    let there_ : (u : ℕ) → u < 128 → there s u ≡ there d.now u = λ u lu. ap (λ x. eqb x 7308626878879135346) (agree (4096 + u * 64) omega) in
+    let size : (u : ℕ) → u < 128 → size_of s u ≡ size_of d.now u = λ u lu. agree (4096 + u * 64 + 1) omega in
+    let well : WellFormed s =
+        ( agree 0 omega ∙ loaded.0.0, subst (λ x. x ≤ 16777216) (sym (agree 1 omega)) loaded.0.1,
+          λ v lv is.
+            let had = loaded.0.2 v lv (sym (there_ v lv) ∙ is) in
+            ( subst (λ x. x ≤ 33554432) (sym (size v lv)) had.0,
+              λ c lc. grind only (had.1 c lc, agree (65536 + v * 65536 + c) omega, agree 1 omega) ) ) in
+    ( well, agree 1 omega, λ u lu. ( there_ u lu, size u lu, λ x lx.
+        let c : ℕ = x / 512 in
+        let lc : c < 65536 = omega in
+        let e : ℕ = entry d.now u c in
+        let sector : ℕ = 132096 + (e - 1) * 512 + x % 512 in
+        let I = left sector in
+        let at : (i : ℕ) → i < 64 → (x * 64 + i) / 32768 ≡ c = λ i li. omega in
+        let place : (i : ℕ) → i < 64 → 8454144 + (e - 1) * 32768 + (x * 64 + i) % 32768 ≡ sector * 64 + i = λ i li. omega in
+        let to_ : (J : Image) (i : ℕ) → i < 64 → through d.now J u (x * 64 + i) ≡ cond (eqb e 0) 0 (J (sector * 64 + i)) =
+            λ J i li. ap (λ k. cond (eqb (entry d.now u k) 0) 0 (J (8454144 + (entry d.now u k - 1) * 32768 + (x * 64 + i) % 32768))) (at i li)
+              ∙ ap (λ k. cond (eqb e 0) 0 (J k)) (place i li) in
+        ( I.0, I.1, λ i li.
+            through_same s d.now s u (x * 64 + i) agree lu omega ∙ to_ s i li
+              ∙ ap (λ k. cond (eqb e 0) 0 k) (I.2 i li) ∙ sym (to_ I.0 i li) ) ) )
+
+pub kept_serving : (d : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → v < 128 → Kept d s → Serving d v sector words s
+unfolding Serving
+kept_serving d s v sector words lv kept =
+    let its = kept.2 v lv in
+    ((kept.0, kept.1, λ u lu ne. kept.2 u lu), (its.0, its.1, λ x lx. inl (its.2 x lx)))
+
+survives_again : (old mid : Disk) (s : Image) (u : ℕ) → Loaded mid → u < 128
+    → ((I : Image) → Among I mid.since → Survives old I u u) → Survives mid s u u → Survives old s u u
+survives_again old mid s u loaded lu before after =
+    let now = before mid.now loaded.2 in
+    ( after.0 ∙ now.0, after.1 ∙ now.1, λ x lx.
+        let I = from_whole mid s u x loaded lu lx (after.2 x lx) in
+        held_again old s I.0 u x I.2 ((before I.0 I.1).2 x lx) )
+
+-- The words of a piece, as those of the whole.
+piece_word : (words : List ℕ) (skip count i : ℕ) → i < count * 64 → get_or (piece words skip count) i 0 ≡ get_or words (skip * 64 + i) 0
+piece_word words skip count i lt =
+    get_or-drop (skip * 64) (take ((skip + count) * 64) words) i 0 ∙ get_or-take ((skip + count) * 64) words (skip * 64 + i) 0 omega
+
+pub piece_long : (words : List ℕ) (skip count : ℕ) → (skip + count) * 64 ≤ length words → length (piece words skip count) ≡ count * 64
+piece_long words skip count fits =
+    length-drop (skip * 64) (take ((skip + count) * 64) words)
+      ∙ ap (λ n. n - skip * 64) (length-take_of_le ((skip + count) * 64) words fits) ∙ omega
+
+-- A crash in the next piece of what is being written leaves what a crash in all of it can.
+pub serving_again : (old mid : Disk) (s : Image) (v sector skip count all : ℕ) (words : List ℕ) → Loaded mid → v < 128
+    → skip + count ≤ all → all * 64 ≤ length words
+    → ((I : Image) → Among I mid.since → Serving old v sector (take (all * 64) words) I)
+    → Putting mid v (sector + skip) (piece words skip count) s → Serving old v sector (take (all * 64) words) s
+unfolding Serving
+serving_again old mid s v sector skip count all words loaded lv fits long before putting =
+    let whole = take (all * 64) words in
+    let now = before mid.now loaded.2 in
+    let is : Serving mid v (sector + skip) (piece words skip count) s = elim putting [
+      | inl kept ↦ kept_serving mid s v (sector + skip) (piece words skip count) lv kept
+      | inr put_ ↦ (put_.1, put_.2) ] in
+    let size : length whole ≡ all * 64 = length-take_of_le (all * 64) words long in
+    let small : length (piece words skip count) ≡ count * 64 = piece_long words skip count (omega (fits, long)) in
+    ( ( is.0.0, is.0.1 ∙ now.0.1, λ u lu ne. survives_again old mid s u loaded lu (λ I among. (before I among).0.2 u lu ne) (is.0.2 u lu ne) ),
+      ( is.1.0 ∙ now.1.0, is.1.1 ∙ now.1.1, λ x lx. elim (is.1.2 x lx) [
+        | inl held ↦
+            let I = from_whole mid s v x loaded lv lx held in
+            elim ((before I.0 I.1).1.2 x lx) [
+              | inl was ↦ inl (held_again old s I.0 v x I.2 was)
+              | inr new ↦ inr (new.0, new.1, λ i li. I.2 i li ∙ new.2 i li) ]
+        | inr new ↦
+            let till : x < sector + skip + count = omega (new.1, small) in
+            inr ( omega (new.0), omega (till, fits, size), λ i li.
+              let j : ℕ = (x - (sector + skip)) * 64 + i in
+              let lj : j < count * 64 = omega (new.0, till, li) in
+              let e : skip * 64 + j ≡ (x - sector) * 64 + i = omega (new.0) in
+              new.2 i li ∙ piece_word words skip count j lj ∙ ap (λ k. get_or words k 0) e
+                ∙ sym (get_or-take (all * 64) words ((x - sector) * 64 + i) 0 (omega (new.0, till, fits, li))) ) ] ) )
+
+-- ---- What was written ----
+
+pub written_none : (m : Image) (v sector : ℕ) (words : List ℕ) → Written m m v sector (take (0 * 64) words)
+unfolding put
+written_none m v sector words = ((λ u lu ne. (refl, refl, λ w lw. refl)), refl, refl, λ w lw. grind)
+
+pub written_more : (a b c : Image) (v sector skip count : ℕ) (words : List ℕ) → (skip + count) * 64 ≤ length words
+    → Written a b v sector (take (skip * 64) words) → Written b c v (sector + skip) (piece words skip count)
+    → Written a c v sector (take ((skip + count) * 64) words)
+unfolding put
+written_more a b c v sector skip count words long one two =
+    let first : length (take (skip * 64) words) ≡ skip * 64 = length-take_of_le (skip * 64) words (omega (long)) in
+    let small : length (piece words skip count) ≡ count * 64 = piece_long words skip count long in
+    let all : length (take ((skip + count) * 64) words) ≡ (skip + count) * 64 = length-take_of_le ((skip + count) * 64) words long in
+    ( (λ u lu ne. (((two.0 u lu ne).0 ∙ (one.0 u lu ne).0), (two.0 u lu ne).1 ∙ (one.0 u lu ne).1,
+        λ w lw. (two.0 u lu ne).2 w lw ∙ (one.0 u lu ne).2 w lw)),
+      two.1 ∙ one.1, two.2 ∙ one.2,
+      λ w lw.
+        let cases : (w < sector * 64) ⊎ ((sector * 64 ≤ w) × (w < (sector + skip) * 64)
+            ⊎ (((sector + skip) * 64 ≤ w) × (w < (sector + skip + count) * 64) ⊎ ((sector + skip + count) * 64 ≤ w))) = omega in
+        two.3 w lw ∙ elim cases [
+          | inl low ↦ grind only (one.3 w lw, low, first, small, all)
+          | inr (inl in_) ↦ grind only (one.3 w lw, in_, first, small, all,
+              get_or-take (skip * 64) words (w - sector * 64) 0 (omega (in_)), get_or-take ((skip + count) * 64) words (w - sector * 64) 0 (omega (in_)))
+          | inr (inr (inl in_)) ↦
+              let e : skip * 64 + (w - (sector + skip) * 64) ≡ w - sector * 64 = omega (in_) in
+              grind only (in_, first, small, all, piece_word words skip count (w - (sector + skip) * 64) (omega (in_)), e,
+                get_or-take ((skip + count) * 64) words (w - sector * 64) 0 (omega (in_)))
+          | inr (inr (inr high)) ↦ grind only (one.3 w lw, high, first, small, all) ] )
+
+-- ---- One request after the other ----
+
+joined : (a b c : List (List Image)) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined [] b c = refl
+joined (x ∷ a) b c = ap (λ l. x ∷ l) (joined a b c)
+
+among_joined : (P : List Image) (a b : List (List Image)) → Among P (a ++ b) → Among P a ⊎ Among P b
+among_joined P [] b among = inr among
+among_joined P (x ∷ a) b among = elim among [
+  | inl e ↦ inl (inl e)
+  | inr rest ↦ elim (among_joined P a b rest) [ inl is ↦ inl (inr is) | inr is ↦ inr is ] ]
+
+pub covers_more : (G H : Image → Type 0) (old mid new : Disk) → Covers G old mid → Covers H mid new → ((s : Image) → H s → G s)
+    → Covers G old new
+covers_more G H old mid new a b f =
+    ( b.0 ∙ a.0,
+      ( b.1.0 ++ a.1.0, b.1.1 ∙ ap (λ l. b.1.0 ++ l) a.1.1 ∙ sym (joined b.1.0 a.1.0 old.past),
+        λ P among s left. elim (among_joined P b.1.0 a.1.0 among) [
+          | inl late ↦ f s (b.1.2 P late s left)
+          | inr early ↦ a.1.2 P early s left ] ),
+      λ s left. f s (b.2 s left) )
+
+pub covers_none : (G : Image → Type 0) (d : Disk) → ((s : Image) → Left d.since s → G s) → Covers G d d
+covers_none G d had = (refl, ([], refl, λ P none. absurd none), had)
+
+pub covers_at : (G : Image → Type 0) (r old new mid : Disk) → r ≡ old → new ≡ mid → Covers G r mid → Covers G old new
+covers_at G r old new mid first last covers =
+    subst (λ (d : Disk). Covers G old d) (sym last) (subst (λ (d : Disk). Covers G d mid) first covers)

@@ -3,8 +3,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌, ◌⊎◌
 from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.rv_area.crate.given use all_over-given, ask-given, fetch-given, is_blank-given, new_disks-given, renew-given, serve-given, store-given, unused-given, wait-given, whose-given
-from Rattle.rv_area.specs use After, Asked, Moved, Only, Others, Reads, SameAsked, Sound, disk_of, get_or
+from Rattle.rv_area.crate.given use all_over-given, ask-given, fetch_all-given, is_blank-given, new_disks-given, renew-given, store_all-given, unused-given, wait-given, whose-given
+from Rattle.rv_area.specs use After, Asked, Covers, Holds, Moved, Only, Reads, SameAsked, Serving, Sound, Written, content, disk_of, get_or, take
 
 abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
 all_over = record { loop-slot = λ now. (SameAsked now.args.slots.old now.slots.old) × (now.slots.old.line ≡ now.args.slots.old.line); }
@@ -37,15 +37,6 @@ is_blank = record {
     × ((j : ℕ) → j < now.i → get_or now.buffer.old j 0 ≡ 0);
 }
 
--- What was read is still there while it goes to the buffer.
-abbrev pub fetch {𝓁} : fetch-given {𝓁, _}
-fetch = record { loop-i = λ now. now.i ≤ now.words; }
-
-abbrev pub store {𝓁} : store-given {𝓁, _}
-store = record { loop-i = λ now. (now.volumes.old.medium ≡ now.args.volumes.old.medium)
-    × (now.volumes.old.usable ≡ now.args.volumes.old.usable) × (now.volumes.old.chunks ≡ now.args.volumes.old.chunks)
-    × (now.volumes.old.work.old.refs ≡ now.args.volumes.old.work.old.refs); }
-
 abbrev pub new_disks {𝓁} : new_disks-given {𝓁, _}
 new_disks = record { loop-vm = λ now. now.vm ≤ 64; }
 
@@ -55,15 +46,28 @@ whose = record { loop-vm = λ now. (now.vm ≤ 64) × ((i : ℕ) → i < now.vm 
 abbrev pub renew {𝓁} : renew-given {𝓁, _}
 renew = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks.old.of i 0 ≡ 0; }
 
--- What is done so far left every other volume as it was, and a read left all of them.
-abbrev pub serve {𝓁} : serve-given {𝓁, _}
-serve = record {
-  loop-done = λ now. (now.done ≤ now.count) × (now.count ≤ 256) × (now.at % 8 ≡ 0) × (397312 ≤ now.at) × (now.at + 131072 ≤ 4460544)
-    × Sound now.disks.old.volumes × (now.disks.old.volumes.usable ≡ true) × (now.disks.old.of ≡ now.args.disks.old.of)
-    × Others (disk_of now.args.disks.old.volumes).now (disk_of now.disks.old.volumes).now now.vol
-    × (now.args.kind ≢ 1 → (disk_of now.disks.old.volumes).now ≡ (disk_of now.args.disks.old.volumes).now);
+-- The sectors before `done` were read, and nothing was written.
+abbrev pub fetch_all {𝓁} : fetch_all-given {𝓁, _}
+fetch_all = record {
+  loop-sector = λ now. (now.done < now.count) × (now.count ≤ 256) × (now.sector ≤ 33554432) × Sound now.volumes.old
+    × (now.volumes.old.usable ≡ true) × (disk_of now.volumes.old ≡ disk_of now.args.volumes.old)
+    × ((i : ℕ) → i < now.done * 64
+        → get_or now.volumes.old.work.old.words i 0 ≡ content (disk_of now.args.volumes.old).now now.vol (now.sector * 64 + i));
+}
+
+-- The sectors before `done` were written. Whatever a crash left up to now is what one can leave of all of it.
+abbrev pub store_all {𝓁} : store_all-given {𝓁, _}
+store_all = record {
+  loop-sector = λ now. (now.done < now.count) × (now.count ≤ 256) × (now.sector ≤ 33554432) × (now.vol < 128) × Sound now.volumes.old
+    × (now.volumes.old.usable ≡ true) × (now.volumes.old.work.old.words ≡ now.args.volumes.old.work.old.words)
+    × Written (disk_of now.args.volumes.old).now (disk_of now.volumes.old).now now.vol now.sector
+        (take (now.done * 64) now.args.volumes.old.work.old.words)
+    × Covers (Serving (disk_of now.args.volumes.old) now.vol now.sector (take (now.count * 64) now.args.volumes.old.work.old.words))
+        (disk_of now.args.volumes.old) (disk_of now.volumes.old)
+    × ((u : ℕ) → Holds (disk_of now.args.volumes.old) u → Holds (disk_of now.volumes.old) u);
 }
 
 abbrev pub unused {𝓁} : unused-given {𝓁, _}
 unused = record { loop-vol = λ now. Sound now.volumes.old
+    × ((u : ℕ) → Holds (disk_of now.args.volumes.old) u → Holds (disk_of now.volumes.old) u)
     × (now.volumes.old.usable ≡ true → (disk_of now.volumes.old).now ≡ (disk_of now.args.volumes.old).now); }

@@ -11,10 +11,10 @@ from RattleOwnership.Model use Model, model_at, number_of, unlisted
 from std.Option use none
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
-pub from native.List use take
+pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Command, Part, SameAsked, Traffic, Well
 pub from Rattle.rv_volumes.specs use Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
-    MayWrite, Others, Putting, Reads, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
+    MayWrite, Others, Putting, PartWritten, Reads, Recovers, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
 
 -- The area's drive as the proofs know it: the history that `Store`'s contract speaks of, and which words
 -- are in the slot's buffer to be written: from which sector on, and how many, or 0 if none are. `begun` says
@@ -159,6 +159,25 @@ Untouched old new = (disk_of new ≡ disk_of old) × (new.usable ≡ old.usable)
 abbrev pub Alone : List ℕ → Type 0
 Alone of = (i j : ℕ) → i < 64 → j < 64 → i ≢ j → get_or of i 0 ≡ get_or of j 0 → get_or of i 0 ≡ 0
 
+-- The `count` sectors of words after the first `skip` sectors of them.
+abbrev pub piece : List ℕ → ℕ → ℕ → List ℕ
+piece words skip count = drop (skip * 64) (take ((skip + count) * 64) words)
+
+-- Volume `v` is there, and so it is in whatever a crash or a failure can leave of the area now.
+unfoldable pub Holds : Disk → ℕ → Type 0
+Holds d v = (v < 128) × (there d.now v ≡ true) × ((s : Image) → Left d.since s → there s v ≡ true)
+
+-- Every volume that a machine has is there. That is so also while the volumes cannot be used, after the drive
+-- failed a request: when they can be again, each machine's volume is still there.
+unfoldable pub Attached : Disk → List ℕ → Type 0
+Attached d of = (i : ℕ) → i < 64 → get_or of i 0 ≢ 0 → Holds d (get_or of i 0 - 1)
+
 -- What holds of the machines' disks from one request to the next.
 abbrev pub Orderly : Disks Medium → Type 0
-Orderly d = Sound d.volumes × Alone d.of
+Orderly d = Sound d.volumes × Alone d.of × Attached (disk_of d.volumes) d.of
+
+-- What a crash or a failure leaves at any point while the words are written to volume `v` from sector `sector`
+-- on, piece by piece: every other volume; and each sector of this one is what it was, up to what was not
+-- flushed, or is one of those from `sector` on and has what was to be written to it.
+unfoldable pub Serving : Disk → ℕ → ℕ → List ℕ → Image → Type 0
+Serving d v sector words s = Recovers d s v × PartWritten d s v sector words
