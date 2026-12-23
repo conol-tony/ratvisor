@@ -616,6 +616,48 @@ pub fn delete<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut B
     Outcome::Done
 }
 
+/// Finds volume `vol`, and how many sectors it has.
+pub fn find<S: Store>(disk: &mut S, vol: u64, sectors: &mut u64) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { result ≢ types.Failed → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures done {
+        result ≡ types.Done → (vol < 128) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
+          × (sectors.new ≡ specs.size_of (S-Store.disk disk.old).now vol)
+    }
+    ensures refused { result ≡ types.Refused → (128 ≤ vol) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ false) }
+    ensures full { result ≢ types.Full }
+    ensures failed { result ≡ types.Failed → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    if vol >= VOLUMES {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] != VOLUME {
+        return Outcome::Refused;
+    }
+    *sectors = words[1];
+    Outcome::Done
+}
+
+/// How many chunks no map leads to.
+pub fn count_free(refs: &[u32]) -> u64
+    requires { length refs.now ≤ 16777216 }
+    ensures { result ≡ specs.free_below refs.now (length refs.now) }
+{
+    let mut free: u64 = 0;
+    let mut i: u64 = 0;
+    while i < refs.len() as u64 {
+        if refs[i as usize] == 0 {
+            free += 1;
+        }
+        i += 1;
+    }
+    free
+}
+
 /// Reads whole sectors of volume `vol` from its sector `sector` on, as many as `to` has room for. They
 /// have to be in one chunk of the volume.
 pub fn read<S: Store>(disk: &mut S, vol: u64, sector: u64, to: &mut [u64]) -> Outcome
