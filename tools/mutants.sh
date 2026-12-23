@@ -116,19 +116,27 @@ occurrences() {
 # shown TEXT: TEXT between ‹ and ›, with its line breaks as ⏎.
 shown() { printf '‹%s›' "${1//$'\n'/$NL}"; }
 
-# errors LOG: each error of a trial's log, as its message, a tab, and where it points (if it does).
+# errors LOG: each error of a trial's log, as its first line, where it points (if it does), and the first
+# line that it has below the source shown, with the byte 1F between the three. A message whose first line
+# is only a long term goes on there: "`record {...}`", and below "has no field `x`".
 errors() {
-  awk '/^(error|warning): / { if (m != "") print m "\t"; m = ""; if (/^error: /) m = substr($0, 8); next }
-       m != "" && /^ *--> / { sub(/^ *--> /, ""); print m "\t" $0; m = "" }
-       END { if (m != "") print m "\t" }' "$1"
+  awk 'function flush() { if (m != "") print m "\037" at "\037" more; m = at = more = "" }
+       /^(error|warning): / || /^found [0-9]+ error/ { flush(); if (/^error: /) m = substr($0, 8); next }
+       m == "" || more != "" { next }
+       at == "" { if (/^ *--> /) { sub(/^ *--> /, ""); at = $0 } ; next }
+       /^ *[0-9]* *\|/ || /^ *$/ { next }
+       { sub(/^ */, ""); more = $0 }
+       END { flush() }' "$1"
 }
 
-# only_name MSG: whether an error of a written proof says no more than that a name or a field that it
-# uses is not there.
+# only_name MSG MORE: whether an error of a written proof says no more than that a name or a field that it
+# uses is not there. MSG and MORE are its first line and the first one below the source shown.
 only_name() {
   case $1 in
     'module `'*'` has no `'*|'record `'*'` has no field `'*|'`'*'` has no field `'*|'`'*'` is not in scope'*)
       return 0 ;;
+    '`'*'`')
+      case $2 in 'has no field `'*|'has no `'*|'is not in scope'*) return 0 ;; esac ;;
   esac
   return 1
 }
@@ -136,7 +144,7 @@ only_name() {
 # try INDEX: tries one mutant, and sets verdict (killed, survived or error), text and, for one that was
 # killed, how (goal, proof or name).
 try() {
-  local i=$1 crate=${C[$1]} name=${N[$1]} count out l goals= msg at first= broken= named=1
+  local i=$1 crate=${C[$1]} name=${N[$1]} count out l goals= msg at more first= broken= named=1
   how=
   local -a open=() proofs=()
   count=$(occurrences "$ROOT/crates/$crate/src/lib.rt" "${O[$i]}")
@@ -158,12 +166,12 @@ try() {
   # What failed, by the log. A goal that a function's tactic leaves open, or a written proof (in
   # proofs/ or specs/) that no longer goes through, kills the mutant. Any other error in the code
   # says that the mutant does not compile, and could not be tried.
-  while IFS=$'\t' read -r msg at; do
+  while IFS=$'\037' read -r msg at more; do
     at=${at#*/build/mutants/"$name"/}
     case $at:$msg in
       proofs/*|specs/*)
         proofs+=("$at")
-        only_name "$msg" || { [ -z "$named" ] || first=$msg; named=; }
+        only_name "$msg" "$more" || { [ -z "$named" ] || first=$msg; named=; }
         first=${first:-$msg} ;;
       src/*:'`'*'` has goals that its tactic'*) msg=${msg#'`'} open+=("${msg%%'`'*}") ;;
       src/*:'computed as'*) proofs+=("$at") named= first=${first:-$msg} ;;
@@ -1328,10 +1336,10 @@ rv_volumes ¦ vol-load-any-area ¦     if words[0] != AREA || words[1] != chunks
 rv_volumes ¦ vol-load-other-count ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[0] != AREA {
 # An area that the drive did not flush is said to be loaded.
 rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎ ¦     if !disk.flush() {⏎        return Outcome::Done;⏎    }⏎
-# A record's size is used without a check.
-rv_volumes ¦ vol-load-any-size ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Refused;⏎            }⏎ ¦
-# A map that leads out of the area is loaded.
-rv_volumes ¦ vol-load-bad-map ¦                 Tally::Bad => return Outcome::Refused, ¦                 Tally::Bad => {}
+# A record with a size over the most ends the checks, and the volumes are said to be good.
+rv_volumes ¦ vol-load-any-size ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Refused; ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Done;
+# A map that leads out of the area ends the checks, and the volumes are said to be good.
+rv_volumes ¦ vol-load-bad-map ¦                 Tally::Bad => return Outcome::Refused, ¦                 Tally::Bad => return Outcome::Done,
 # The last volume is neither checked nor counted.
 rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES { ¦     while vol < VOLUMES - 1 {
 # A new volume takes the place of one that is there.
@@ -1414,8 +1422,8 @@ rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎ ¦     l
 # A write to a chunk that two maps lead to goes there in place, and then never returns: a crash finds the
 # other volume changed.
 rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {⏎ ¦         if refs[chunk as usize] == 2 {⏎            let _written = disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from);⏎            loop {}⏎        }⏎        if refs[chunk as usize] == 1 {⏎
-# `load` writes to an area whose first sector is not one of volumes, and then never returns.
-rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        let _written = disk.write(0, &words);⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
+# `load` marks an area that is not one of volumes as one, and then never returns.
+rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(0, &words);⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
 # `clone` writes the clone's record before its map: a crash between the two finds a clone that is not
 # what the volume is.
 rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, TABLE + to, &words) {⏎ ¦     if !commit(disk, TABLE + to, &words) {⏎        return Outcome::Failed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎

@@ -603,8 +603,9 @@ Proved, for every drive that keeps that contract:
   after a clone, no write to either volume is seen in the other;
 - a chunk is only written in place if exactly one place in all maps leads to it (`overwrite`'s `requires`);
 - every sector read or written is in the area, and a request that goes past the volume's end, or on into
-  another chunk, changes nothing: it is `Refused`, or `Failed` if the drive fails a request before that is
-  found out. Nothing panics;
+  another chunk, is `Refused` with nothing changed, or `Failed` if the drive fails a request before that is
+  found out. Every volume is then as it was, but for data that had not been flushed, which any failure can
+  lose. Nothing panics;
 - `load` accepts an area only if its records and maps are such as the code writes: no size over the most,
   and no map that leads out of the area;
 - `Done` means that the request was valid: a `clone` that is `Done` had two different volumes in range,
@@ -630,8 +631,9 @@ Proved, for every drive that keeps that contract:
   (`settled`, `write_settled` and `clone_settled` in `proofs/Reload.antt`, from the contracts alone). If all
   was flushed before the request, every other volume then holds exactly what it did. A `load` with as many
   counts as the area has chunks is not `Refused` there (`load_not_refused`);
-- a crash or a failure in `format` leaves changes in the first 192 sectors of the area only, where the records
-  are; any of the volumes that were there may be lost;
+- `format` itself changes only the first 192 sectors of the area, where the records are, also if a crash or a
+  failure cuts it off. The other sectors are then as they were, but for data that had not been flushed before:
+  like any crash or failure, this one can lose that. Any of the volumes that were there may be lost;
 - the contract of `Store` does not contradict itself: `proofs/Model.antt` has a model of a drive, with the
   whole history, that keeps all of it, for each of the four requests, each answer, and whatever a failure
   loses; and an area with no volumes in it to start from. **It is a model in the logic and not code.** No code
@@ -1160,14 +1162,14 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
 
 587 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 546 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 41 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 548 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 39 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 60 in `rv_volumes`, 38 leave a goal open and 22 fail a written proof. Four of them damage the area in a
+Of the 60 in `rv_volumes`, 40 leave a goal open and 20 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
