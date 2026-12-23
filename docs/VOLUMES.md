@@ -49,12 +49,13 @@ If `clone` is not done, there is no new machine. If the drive failed just then, 
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
-checks it, and reads volumes. Three runs in QEMU, each on a scratch file, with what they said in `tools/observed/`:
+checks it, and reads volumes. Four runs in QEMU, each on a scratch file, with what they said in `tools/observed/`:
 
 | Run | What it does | What it said |
 |---|---|---|
 | `tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside | [volumes.txt](../tools/observed/volumes.txt) |
 | `tools/volumes-demo.py DIR --linux` | Ubuntu on a volume, cloned while it runs, and both at once | [volumes-linux.txt](../tools/observed/volumes-linux.txt) |
+| `UNIT=256 tools/volumes-demo.py DIR --linux` | the same, on a drive that says that it writes 128 KiB whole when its power goes | [volumes-linux-unit.txt](../tools/observed/volumes-linux-unit.txt) |
 | `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
 
 ## Format
@@ -93,7 +94,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Flushes: the machines' own, and before `boot` and `reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
 | A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
-| Reading and writing the format from outside | done (`tools/volumes.py`), and three scripted runs in QEMU |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and four scripted runs in QEMU |
 | USB disks | not done: `rv_usb` works in steps that wait for a disk to come back, up to 60 s; a store that waits for each request would stop every machine's disk and the shell for that long |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |

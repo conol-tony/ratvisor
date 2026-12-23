@@ -1,0 +1,113 @@
+== A scratch file with Ubuntu's cloud image as volume 0 ==
+ratvisor shell: 5120 MiB for virtual machines. Type help for the commands.
+volume 0: 3584 MiB
+free for what is written to volumes: 6350 MiB, 25403 chunks of 32506
+
+ratvisor> create 2048 2    (25 ms)
+created vm 0
+  [ok] a machine is made
+
+ratvisor> volume attach 0 0    (29 ms)
+attached
+  [ok] it has the volume as its disk
+
+ratvisor> start 0    (67 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ubuntu@vm0$ lsblk -o NAME,SIZE,MOUNTPOINT /dev/vda
+NAME     SIZE MOUNTPOIN
+vda      3.5G
+ââvda1   2.5G /
+ââvda14    4M
+ââvda15  106M /boot/efi
+ââvda16  913M /boot
+exit status 0
+  [ok] Ubuntu runs from the volume
+
+ubuntu@vm0$ echo written before the clone | sudo tee /mark; sync
+written before the clone
+exit status 0
+
+ubuntu@vm0$ sudo sha256sum /boot/vmlinuz*
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz-6.8.0-155-generic
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz.old
+exit status 0
+
+ratvisor> volume delete 0    (22 ms)
+not deleted: there is no such volume, or it is a machine's disk
+  [ok] a machine's disk is not deleted
+
+ratvisor> clone 0    (35 ms)
+created vm 1 with volume 1
+  [ok] the machine is cloned while it runs
+
+ratvisor> volume list    (31 ms)
+volume 0: 3584 MiB, the disk of vm 0
+volume 1: 3584 MiB, the disk of vm 1
+free for what is written to volumes: 6313 MiB, 25255 chunks of 32506
+  [ok] each has its own
+
+ratvisor> start 1    (53 ms)
+started vm 1: console 1 shows its console
+  [ok] the clone starts
+
+ubuntu@vm1$ cat /mark
+written before the clone
+exit status 0
+  [ok] it has what the first had
+
+ubuntu@vm1$ sudo sha256sum /boot/vmlinuz*
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz-6.8.0-155-generic
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz.old
+exit status 0
+
+ubuntu@vm1$ echo written by the clone | sudo tee /mark; sync; dd if=/dev/urandom of=/home/ubuntu/file bs=1M count=100 conv=fsync 2>&1 | tail -1
+written by the clone
+104857600 bytes (105 MB, 100 MiB) copied, 3.21688 s, 32.6 MB/s
+exit status 0
+  [ok] the clone writes
+
+ubuntu@vm1$ sudo dd if=/dev/vda of=/dev/null bs=1M count=1000 iflag=direct 2>&1 | tail -1
+1048576000 bytes (1.0 GB, 1000 MiB) copied, 9.21714 s, 114 MB/s
+exit status 0
+
+ubuntu@vm0$ cat /mark; ls /home/ubuntu | wc -l
+written before the clone
+0
+exit status 0
+  [ok] the first machine, which ran all the time, still has its own
+
+ubuntu@vm0$ sudo dmesg | grep -c -i 'I/O error\|EXT4-fs error'
+0
+exit status 1
+  [ok] with no disk error
+
+ubuntu@vm1$ sudo dmesg | grep -c -i 'I/O error\|EXT4-fs error'
+0
+exit status 1
+  [ok] nor has the clone
+
+ratvisor> stop 0    (11 ms)
+stopped
+  [ok] stopped
+
+ratvisor> stop 1    (23 ms)
+stopped
+  [ok] stopped
+
+ratvisor> volume list    (42 ms)
+volume 0: 3584 MiB, the disk of vm 0
+volume 1: 3584 MiB, the disk of vm 1
+free for what is written to volumes: 6187 MiB, 24750 chunks of 32506
+
+== QEMU has ended; tools/volumes.py reads the file ==
+area: 16775168 sectors, 32506 chunks, 7756 in use
+volume 0: 7340032 sectors, 7251 chunks, 7150 of them shared
+volume 1: 7340032 sectors, 7655 chunks, 7150 of them shared
+  [ok] volume 0's file system is in order: cloudimg-rootfs: 85378/327680 files (0.0% non-contiguous), 457137/655099 blocks
+  [ok] volume 1's file system is in order: cloudimg-rootfs: 85390/327680 files (0.1% non-contiguous), 457154/655099 blocks
+
+all is as it should be

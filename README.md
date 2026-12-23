@@ -571,8 +571,11 @@ both file systems in order at the end. In that run, one `dd` in the clone read 1
 (`bs=1M iflag=direct`), and one wrote 100 MiB at 4.7 MB/s (`bs=1M conv=fsync`). The 1 MiB is `dd`'s block: ratvisor
 takes at most 128 KiB in one request of a machine's disk, and it tells the machine of 30 parts of 4 KiB, so 120 KiB. Before
 ratvisor kept writes to the area within what the drive states that it writes whole when its power goes, the same `dd`
-wrote 98.7 MB/s. The likely reason, not measured apart, is that it now writes one sector of 512 bytes with
-each command, and waits for it, where the drive states nothing ([the assumption](#what-is-trusted)). These are single
+wrote 98.7 MB/s. The reason is that QEMU's
+drive states nothing, so each command writes one sector of 512 bytes and ratvisor waits for it
+([the assumption](#what-is-trusted)). With a drive that states 128 KiB (`UNIT=256`,
+[what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 32.6 MB/s and `clone 0` took 35 ms, while the
+computer was busy with proofs, for which reading was slower there too, at 114 MB/s. These are single
 runs on one computer, on a file, and say nothing of a real drive. And with [a machine on a partition of the same drive](tools/observed/volumes-beside.txt)
 (`tools/volumes-beside.py`), 12 copies of 200 MB that it made read back the same while the shell wrote, read and cloned
 volumes.
