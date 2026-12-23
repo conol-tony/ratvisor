@@ -1,0 +1,98 @@
+# Volumes
+
+How ratvisor keeps the disks of virtual machines as volumes: how to use them, what is in the partition, and
+what belongs to this and is done or not. What is proved is in the
+[README](../README.md#volumes-that-can-be-cloned-at-once).
+
+## Use
+
+Volumes are in a GPT partition of their own, on an NVMe drive with sectors of 512 bytes. The partition is known by its
+**unique partition GUID**, `72617476-6973-6f72-8000-000000000040`. (The machines' own partitions have the
+same GUID with 00 to 3f at the end.) ratvisor never makes or moves a partition: without one with that GUID it
+touches no drive for volumes, and it reads and writes nothing outside of it. It needs 64.5 MiB besides the
+volumes' content.
+
+> **ratvisor takes the whole drive from the firmware** until `boot`, like any NVMe drive with a machine's disk.
+> Try it on a scratch drive or in QEMU first.
+
+    volume format             makes the partition ready, if its start is all zeros
+    volume create 0 8192      volume 0, of 8 GiB; it takes room as it is written
+    create 2048 2             a machine
+    volume attach 0 0         volume 0 is the disk of machine 0
+    start 0
+    clone 0                   a second machine, whose disk is a clone of volume 0
+    start 1
+
+| Command | What it does |
+|---|---|
+| `volume` | lists these commands |
+| `volume list` | the volumes, whose disk each is, and the room that is left |
+| `volume format` | makes the partition ready. Refused unless its first 192 sectors, all that this writes, are zeros |
+| `volume format anyway` | the same whatever is there. **All volumes are lost**, and whatever else the partition held |
+| `volume create VOLUME MIB` | a new volume, 0 to 127, of 1 to 16384 MiB, all zeros |
+| `volume clone VOLUME NEW` | a new volume with the same content |
+| `volume delete VOLUME` | removes one that is no machine's disk |
+| `volume info VOLUME` | its size, and whose disk it is |
+| `volume read VOLUME SECTOR` | shows 512 bytes |
+| `volume write VOLUME SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
+| `volume attach VOLUME NUMBER` | the volume is that stopped machine's disk, in place of its partition if it has one |
+| `volume detach NUMBER` | the machine has no volume any more; the volume stays |
+| `clone NUMBER` | a new machine with as much memory and as many processors, and a clone of the volume |
+
+`clone NUMBER` also works while the machine runs. The clone then starts from what the disk holds at that
+moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.
+The two machines also have the same host name, machine ID and SSH keys.
+
+Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
+
+From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
+checks it, and reads volumes. Three runs in QEMU, each on a scratch file, with what they said in `tools/observed/`:
+
+| Run | What it does | What it said |
+|---|---|---|
+| `tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside | [volumes.txt](../tools/observed/volumes.txt) |
+| `tools/volumes-demo.py DIR --linux` | Ubuntu on a volume, cloned while it runs, and both at once | [volumes-linux.txt](../tools/observed/volumes-linux.txt) |
+| `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
+
+## Format
+
+Numbers are 64-bit little-endian words, and sectors have 512 bytes, counted from the partition's start.
+
+| Sector | What |
+|---|---|
+| 0 | the bytes `rvolumes`, then *n*, how many chunks there are |
+| 64 + *v* | volume *v*, 0 to 127: the bytes `rvvolume` if it is there, then its size in sectors, at most 33554432 |
+| 1024 + 1024 *v* | its map: 65536 words, one for each 512 sectors of the volume: 0 for zeros, or *p* + 1 for chunk *p* |
+| 132096 + 512 *p* | chunk *p*, 0 to *n* - 1 |
+
+- The map of a volume that is not there means nothing, and neither does the rest of a record's sector.
+- A chunk that several places in the maps lead to is shared, and is not written. How many lead to each is
+  counted at the start and is not in the partition. A chunk that none leads to is free.
+- What changes a record or a map is one sector, written after a flush of what it leads to, and flushed itself.
+- There is no version number and no checksum. Another format would have another first word.
+
+## What belongs to this
+
+What "a copy-on-write store for the machines' disks" takes, and where each part is.
+
+| Part | State |
+|---|---|
+| The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
+| A `Store` over a real drive | done for NVMe (`rv_area`): proved, but for what the drive holds, which ten small foreign functions state on trust |
+| The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
+| Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
+| Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
+| Not destroying other data | done: only a partition made for this; `format` looks first; `delete` and `format` spare machines' disks |
+| Memory for the counts | done: 18 MiB more of ratvisor's own memory with the shell, for up to 1 TiB of chunks |
+| Shell commands, and a machine's disk on a volume | done |
+| The clone of a machine | done: `clone NUMBER` |
+| Flushes: the machines' own, and before `boot` and `reboot` | done |
+| After the drive failed a request | done: the volumes are loaded again before the next one |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and three scripted runs in QEMU |
+| USB disks | not done: `rv_usb` works in steps that wait for a disk to come back, up to 60 s; a store that waits for each request would stop every machine's disk and the shell for that long |
+| Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
+| Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
+| Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits |
+| Giving room back (TRIM), growing a volume, areas over 1 TiB, more than one area | not done |
+| Another host name for a clone | not done: that is the guest's own data |
+| A run on a real drive | **not done: QEMU only** |

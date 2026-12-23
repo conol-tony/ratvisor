@@ -73,6 +73,7 @@ Booting the USB image alone does not exercise ratvisor's USB driver.
 | Device | How the shell uses it | Evidence and limits |
 |---|---|---|
 | [NVMe](crates/rv_nvme/src/lib.rt) | Takes up to four eligible drives containing VM disks, including all other partitions on each drive, until `boot`. | Tested in QEMU. The [controller checks](boot/efi_stub.S#L1120) include 64-entry queues, 4 KiB pages and doorbell spacing up to 1 KiB. Other drives stay with firmware. |
+| [Volumes](docs/VOLUMES.md) on NVMe | Uses the partition whose unique GUID ends in 40, on an NVMe drive as above, which ratvisor takes until `boot`. | QEMU's NVMe drive only, with scratch files. Not tried on a real drive. |
 | [USB mass storage](crates/rv_usb/src/lib.rt) | Takes one xHCI controller with a VM disk and all devices attached to it. The driver uses USB Bulk-Only Transport and accesses only the first logical unit of each disk. | USB 3 disk tested in QEMU. If the driver cannot find all expected disks within 15 seconds, it returns the controller to firmware. |
 | USB hubs and keyboards | On that controller the driver handles hubs up to five deep and boot-protocol keyboards with a US layout. | Up to 16 device slots including hubs. Run `usb` to see the devices or confirm firmware owns the controller. |
 | SATA and other firmware-managed disks | The stub uses UEFI Block I/O, one request at a time. | Availability depends on the installed firmware driver. |
