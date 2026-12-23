@@ -661,6 +661,7 @@ const OWN_CARD: u64 = 0x0272_6174_7601;
 fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
     requires { (protocol < 256) × (port < 65536) × (there < 65536) }
     ensures { result < 2 ^ 49 }
+    ensures whose { result / 1024 % 64 ≡ vm % 64 }
 {
     let base = 1 + protocol * 2 + vm % 64 * 0x400 + port * 0x1_0000 + there * 0x1_0000_0000;
     if names { base + 0x1_0000_0000_0000 } else { base }
@@ -669,7 +670,7 @@ fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
 /// The connection for what a machine sends: the one there is, or a new one, in the place of the
 /// one of 16 that was used the longest ago.
 fn connection(hw: &mut Hw, owners: &mut Owners, vm: u64, what: u64, ip: u64) -> u64
-    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (what / 1024 % 64 ≡ vm % 64) }
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures owner { specs.Owned owners.new.four result (vm % 64) }
@@ -886,6 +887,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
+    ensures owners { specs.OnlyTo owners.old.four owners.new.four (vm % 64) × specs.OnlyTo owners.old.six owners.new.six (vm % 64) }
 {
     let e = FROM_INSIDE + FRAME;
     let own = inside(vm);
@@ -1436,7 +1438,7 @@ fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
 
 /// The connection for what a machine sends, as `connection`.
 fn connection_six(hw: &mut Hw, owners: &mut Owners, vm: u64, what: u64, ip: Six, host: u64) -> u64
-    requires { what < 2 ^ 49 }
+    requires { (what < 2 ^ 49) × (what / 1024 % 64 ≡ vm % 64) }
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures owner { specs.Owned owners.new.six result (vm % 64) }
@@ -1528,6 +1530,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owne
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
+    ensures owners { specs.OnlyTo owners.old.four owners.new.four (vm % 64) × specs.OnlyTo owners.old.six owners.new.six (vm % 64) }
 {
     let e = FROM_INSIDE + FRAME;
     let ip = e + 14;

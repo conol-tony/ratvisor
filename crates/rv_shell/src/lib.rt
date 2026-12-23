@@ -674,7 +674,7 @@ fn list_ways(hw: &mut Hw, ways: &Ways)
 /// Goes back to the shell from a machine's console.
 fn leave(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) × (shell.new.typed ≡ shell.old.typed) × (shell.new.attached ≡ 64) }
 {
     shell.attached = NONE;
     detach(hw);
@@ -686,6 +686,8 @@ fn leave(hw: &mut Hw, shell: &mut Shell)
 fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures ended { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
+    ensures line { (shell.new.typed ≡ shell.old.typed) × (64 ≤ shell.old.attached → 64 ≤ shell.new.attached) }
 {
     let mut any = false;
     let mut i: usize = 0;
@@ -931,6 +933,7 @@ const F12: u64 = 0x16;
 /// apart, and a serial port's the control character.
 fn character(key: u64) -> u64
     ensures { result < 65536 }
+    ensures plain { key % 65536 < 64 → result ≡ key % 65536 }
 {
     let code = key % 0x1_0000;
     if key >> 32 & CONTROL_KEYS != 0 && code >= 64 && code < 128 {
@@ -986,6 +989,7 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
     requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures answers { shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.Enter key → specs.Answers shell.old shell.new }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     if !shell.begun {

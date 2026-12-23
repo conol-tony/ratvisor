@@ -2352,6 +2352,7 @@ fn ready(hw: &mut Hw, local: &mut Local, slot: u64, cycles: u64) -> bool
     ensures done { result ≡ true → specs.Turned hw.old hw.new }
     ensures frame { specs.VmcsOnly hw.old hw.new }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures waits { specs.StillWaits hw.new local.old local.new slot }
     ensures delivers { result ≡ true → specs.Delivers hw.old hw.new local.old slot }
 {
     let vector = next_vector(local, slot);
@@ -2494,6 +2495,16 @@ fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slo
     }
 }
 
+/// Word `i` of the interrupts that wait gets those that came, all of them, and keeps those it had.
+fn join(local: &mut Local, slot: u64, i: u64, came: u64)
+    requires { (slot < 16) × (i < 4) }
+    ensures { specs.word local.new slot (20 + i) ≡ specs.bit_or (specs.word local.old slot (20 + i)) came }
+    ensures others { specs.OnlyWord local.old local.new slot (20 + i) }
+{
+    let waiting = own(local, slot, OWN_WAITING + i);
+    set_own(local, slot, OWN_WAITING + i, waiting | came);
+}
+
 /// Takes in the interrupts that were posted for the virtual processor. None that waits is lost.
 fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     requires { slot < 16 }
@@ -2506,8 +2517,7 @@ fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     while i < 4 {
         if hw_word_get(hw, vcpu(vm, k, i)) != 0 {
             let came = hw_word_swap(hw, vcpu(vm, k, i), 0);
-            let waiting = own(local, slot, OWN_WAITING + i);
-            set_own(local, slot, OWN_WAITING + i, waiting | came);
+            join(local, slot, i, came);
         }
         i += 1;
     }
@@ -2535,6 +2545,7 @@ fn collect(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, now: u6
     ensures { hw.new ≡ hw.old }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures due { specs.NoneDue local.new slot now }
 {
     let order = own(local, slot, OWN_ORDER);
     let vm = order.wrapping_sub(1) % 64;

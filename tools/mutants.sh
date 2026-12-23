@@ -1866,6 +1866,30 @@ rv_usb ¦ copy-usb-other-partition ¦     let from = hw_disk_at(hw, vm, 0);⏎  
 # A port is led to a machine that is not there.
 rv_shell ¦ way-to-nobody ¦ if three && (second >= 64 || shell.vms.state[(second % 64) as usize] == ABSENT) { ¦ if three && second >= 64 {
 
+# ---- Codex's fifth round
+# The first of the place's fields, RIP among them, are place 0's when they are given back.
+rv_vm ¦ kept-rip-of-0 ¦     restore(hw, saved, slot) ¦     saved.fields[(slot * 51 + 5) as usize] = saved.fields[5];⏎    restore(hw, saved, slot)
+# A connection is written down as machine 0's.
+rv_net ¦ way-out-registers-0 ¦ connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to) ¦ connection(hw, owners, 0, what_of(protocol, vm, port, there, names), to)
+# The same, with a key that says machine 0 too.
+rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to) ¦ connection(hw, owners, 0, what_of(protocol, 0, port, there, names), to)
+# IPv6: a connection is written down as machine 0's, with a key that says so too.
+rv_net ¦ six-out-registers-0-throughout ¦ connection_six(hw, owners, vm, what_of(protocol, vm, port, there, names), to, from.low) ¦ connection_six(hw, owners, 0, what_of(protocol, 0, port, there, names), to, from.low)
+# What came for a virtual processor is taken from its words and dropped.
+rv_vm ¦ came-is-dropped ¦     set_own(local, slot, OWN_WAITING + i, waiting | came); ¦     set_own(local, slot, OWN_WAITING + i, waiting);
+# A delivery takes the other interrupts of its word along.
+rv_vm ¦ delivery-clears-word ¦         mark(local, slot, OWN_WAITING, vector, false); ¦         set_own(local, slot, OWN_WAITING + vector / 64, 0);
+# The timer's interrupt waits before its time, and the deadline stands.
+rv_vm ¦ timer-rings-early ¦     let deadline = own(local, slot, OWN_DEADLINE);⏎    if deadline != 0 && now >= deadline { ¦     let deadline = own(local, slot, OWN_DEADLINE);⏎    if deadline != 0 && now < deadline {⏎        let entry = own(local, slot, OWN_TIMER);⏎        if !bit(entry, 16) && entry % 256 >= 32 {⏎            mark(local, slot, OWN_WAITING, entry % 256, true);⏎        }⏎    }⏎    if deadline != 0 && now >= deadline {
+# A timer that has gone off has another interrupt wait too.
+rv_vm ¦ timer-rings-another ¦             mark(local, slot, OWN_WAITING, entry % 256, true); ¦             mark(local, slot, OWN_WAITING, entry % 256, true);⏎            mark(local, slot, OWN_WAITING, 40, true);
+# The timer is not looked at.
+rv_vm ¦ timer-not-looked-at ¦     gather(hw, local, slot, vm, k);⏎    alarm(local, slot, now); ¦     gather(hw, local, slot, vm, k);
+# Enter forgets the line.
+rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell); ¦         shell.typed.len = 0;⏎        let answer = obey(hw, layout, shell);
+# The console shows machine 0, and the keys go to the one that was asked for.
+rv_shell ¦ console-of-0 ¦             attach(hw, &mut shell.term, first); ¦             attach(hw, &mut shell.term, 0);
+
 # ---- rv_term
 
 # A no-op control, so it survives: a doc comment of rv_term changes, which shows that its trial

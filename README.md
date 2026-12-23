@@ -460,7 +460,8 @@ And of the code, against the contracts of the routines that do these steps:
   machine that the port leads to (`lead_in`), where the port is the one in the headers that the packet had
   (`way_for`). A frame that answers a connection goes only to the
   machine that opened it (`lead_back`), by a table in which a connection is written down as the machine's
-  whose frame it was (`connection`, `connection_six`). Not proved: that a frame belongs to the connection
+  whose frame it was (`connection`, `connection_six`): whatever a machine sends, the only connections that
+  change hands become its own (`OnlyTo`). Not proved: that a frame belongs to the connection
   that its port and addresses say.
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
@@ -500,10 +501,11 @@ one, and only `delete` takes one away. A port leads only where `forward` was tol
 removed its machine (`obey`).
 Each command also does what it says, or says that it did not: after `start`, `stop` or `delete` with one
 number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
-was not in the state that the command needs, or that it was tried and failed (`Does`). `create` makes one
+was not in the state that the command needs, or that it failed (`Does`). `create` makes one
 machine of the size and with the processors that were typed, at a number that was free (`Creates`), and
-`console` shows the one that was asked for (`Shows`). Not proved: that a command which could work does not
-fail, and that the text on the screen says the outcome.
+`console` gives the keys to the one that was asked for, and the screen too (`Shows`). When Enter comes at the prompt,
+the line that was typed is what is obeyed (`Answers`). Not proved: that a command which could work does not
+fail, that one which says it failed was tried at all, and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -517,10 +519,12 @@ also proved that `unload` does keep it, and that at a first entry it is what was
 CR4 and the segments, and for whether it is in long mode: what `keep_fields` read is what `restore` writes,
 as far as the field keeps it. What its local APIC has, its timer, and the interrupts that wait for it are in a
 table of the proved code too (`Local`), and whatever is done for one virtual processor leaves the others' alone
-(`OnlyAt`). None of the interrupts that wait is lost when new ones come (`gather`), what is delivered is one that
-waited (`ready`), and the timer goes off when its time has come, not before, and then its interrupt waits
-unless the guest masked it (`alarm`). Not proved: that a new one's first values are right, that the
-interrupt which is delivered is the most urgent, and that one that was sent from another processor arrives.
+(`OnlyAt`). None of the interrupts that wait is lost when new ones come (`gather`), and a word of those that came
+is added whole (`join`). What is delivered is one that waited, and all others still wait (`ready`). Until the timer's
+time nothing changes; then its interrupt waits unless the guest masked it, and no other begins to (`alarm`); and
+no deadline that has come is left when a processor has looked (`collect`). Not proved: that a new one's first values
+are right, that the interrupt which is delivered is the most urgent, that what `join` is given is what was
+taken from the shared words, and that one that was sent from another processor arrives.
 
 Not proved:
 - that an NVMe drive does what its commands say, or that a request which ends late is not taken for
@@ -1155,8 +1159,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 654 mutants:
-- 637 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 665 mutants:
+- 648 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1171,9 +1175,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-609 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+620 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 548 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 581 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 39 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That

@@ -211,7 +211,7 @@ Does old new told n from_ to =
     ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ (told ≡ 2))
 
 abbrev pub Shows : Vms → Shell → ℕ → Type 0
-Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (n < 64) × (get_or old.state n 0 ≢ 0))
+Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (new.term.vm ≡ n) × (n < 64) × (get_or old.state n 0 ≢ 0))
   ⊎ ((new.told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≡ 0)))
 
 -- A size that a machine can have: 256 to 3072 MiB, or whole GiB.
@@ -226,3 +226,23 @@ abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
 Creates old new told size vcpus =
   ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
     ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ (told ≡ 2))
+
+-- What the line `bytes` of `len` asked for was done, or there is a reason why not: the commands that change
+-- a machine or show its console, from the machines `old` to the shell `new`.
+unfoldable pub Obeyed : Vms → Shell → List ℕ → ℕ → Type 0
+Obeyed old new bytes len =
+  (First bytes len the_word_start → One bytes len → Does old new.vms new.told (typed_number bytes len) 1 2)
+    × (First bytes len the_word_stop → One bytes len → Does old new.vms new.told (typed_number bytes len) 2 1)
+    × (First bytes len the_word_delete → One bytes len → Does old new.vms new.told (typed_number bytes len) 1 0)
+    × (First bytes len the_word_console → One bytes len → Shows old new (typed_number bytes len))
+    × (First bytes len the_word_create → Two bytes len
+        → Creates old new.vms new.told (typed_number bytes len) (typed_second bytes len))
+
+-- The line that the shell `old` had is obeyed, from what the machines were when Enter came: some may have
+-- ended just before.
+unfoldable pub Answers : Shell → Shell → Type 0
+Answers old new = (vms : Vms) × ((i : ℕ) → i < 64 → SameOrStopped old.vms vms i) × Obeyed vms new old.typed.bytes old.typed.len
+
+-- Enter, as the firmware or the keyboard sends it: 13 or 10, with no control key.
+abbrev pub Enter : ℕ → Type 0
+Enter key = (key % 65536 ≡ 13) ⊎ (key % 65536 ≡ 10)

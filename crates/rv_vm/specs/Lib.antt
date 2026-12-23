@@ -186,10 +186,22 @@ abbrev pub Delivers : Machine → Machine → Local → ℕ → Type 0
 Delivers old new l slot = (new.vmcs entry_event ≡ old.vmcs entry_event)
   ⊎ ((v : ℕ) × (v < 256) × Waits l slot v × (new.vmcs entry_event ≡ 2147483648 + v))
 
--- The deadline (word 5, `OWN_DEADLINE`) stands until its time; then the vector of the timer's entry
--- (word 6, `OWN_TIMER`) waits, if the entry's mask, bit 16, is off and the vector is one.
+-- Whatever else waited still waits after a delivery.
+abbrev pub StillWaits : Machine → Local → Local → ℕ → Type 0
+StillWaits new l m slot = (v : ℕ) → v < 256 → Waits l slot v → Waits m slot v ⊎ (new.vmcs entry_event ≡ 2147483648 + v)
+
+-- The deadline (word 5, `OWN_DEADLINE`) stands until its time, and until then nothing changes. Then the
+-- vector of the timer's entry (word 6, `OWN_TIMER`) waits, if the entry's mask, bit 16, is off and the vector is
+-- one; and nothing else begins to wait.
 abbrev pub Alarm : Local → Local → ℕ → ℕ → Type 0
 Alarm old new slot now =
-  ((word new slot 5 ≡ word old slot 5) × ((word old slot 5 ≡ 0) ⊎ (now < word old slot 5)))
+  (((j : ℕ) → j < 32 → word new slot j ≡ word old slot j) × ((word old slot 5 ≡ 0) ⊎ (now < word old slot 5)))
     ⊎ ((word old slot 5 ≤ now) × (word new slot 5 ≡ 0)
-        × (test_bit (word old slot 6) 16 ≡ false → 32 ≤ word old slot 6 % 256 → Waits new slot (word old slot 6 % 256)))
+        × (test_bit (word old slot 6) 16 ≡ false → 32 ≤ word old slot 6 % 256 → Waits new slot (word old slot 6 % 256))
+        × ((v : ℕ) → v < 256 → Waits new slot v
+            → Waits old slot v
+              ⊎ ((test_bit (word old slot 6) 16 ≡ false) × (32 ≤ word old slot 6 % 256) × (v ≡ word old slot 6 % 256))))
+
+-- No deadline that has come is left.
+abbrev pub NoneDue : Local → ℕ → ℕ → Type 0
+NoneDue l slot now = (word l slot 5 ≡ 0) ⊎ (now < word l slot 5)
