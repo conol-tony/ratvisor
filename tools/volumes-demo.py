@@ -11,7 +11,7 @@ needs what tools/fetch-guest.sh --image gets, and 10 GB for the scratch files.
 RUN_DIR gets the scratch file, disk.raw, which is made anew, the console (serial.log), and demo.txt: what
 was typed, what came of it, and whether that is what it should be. No drive of this computer is used. The
 environment may set SMP (4) and MEM (8192 MiB). The exit status is 0 if all is as it should be."""
-import os, re, shutil, socket, subprocess, sys, time
+import os, re, select, shutil, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROMPT = "ratvisor> "
@@ -37,29 +37,37 @@ class Shell:
         """What the console says, up to the first match of `wanted`. What came after it is kept."""
         deadline = time.time() + seconds
         while not (found := re.search(wanted, self.said)):
-            self.io.settimeout(max(0.01, deadline - time.time()))
-            try:
-                part = self.io.recv(4096)
-            except TimeoutError:
+            if not self.hear(max(0.01, deadline - time.time())):
                 sys.exit(f"volumes-demo.py: no {wanted!r} came, but {self.said[-600:]!r}")
-            if not part:
-                sys.exit("volumes-demo.py: QEMU has ended")
-            self.raw = ANSI.sub("", self.raw + part.decode("latin-1"))
-            whole = self.raw.rfind("\x1b") if "\x1b" in self.raw[-32:] else len(self.raw)
-            self.said, self.raw = self.said + self.raw[:whole], self.raw[whole:]
         said, self.said = self.said[:found.end()], self.said[found.end():]
         return said
+
+    def hear(self, seconds):
+        """Takes what the console says next, and says whether anything came in that time."""
+        if not select.select([self.io], [], [], seconds)[0]:
+            return False
+        part = self.io.recv(65536)
+        if not part:
+            sys.exit("volumes-demo.py: QEMU has ended")
+        self.raw = ANSI.sub("", self.raw + part.decode("latin-1"))
+        whole = self.raw.rfind("\x1b") if "\x1b" in self.raw[-32:] else len(self.raw)
+        self.said, self.raw = self.said + self.raw[:whole], self.raw[whole:]
+        return True
 
     def type(self, line):
         for key in line + "\r":             # as a person types: the firmware's port has a short queue
             self.io.sendall(key.encode())
+            if key == "\r":
+                break
             time.sleep(0.012)
+            while self.hear(0):             # or ratvisor would wait for its port, and not take the next key
+                pass
 
     def ask(self, line, seconds=120):
         """Types a command, and gives what it answers and the seconds that this took."""
         self.type(line)
-        self.until(re.escape(PROMPT + line) + r"\r*\n", 20)
         start = time.time()
+        self.until(re.escape(PROMPT + line) + r"\r*\n", 20)
         said = self.until(r"\n\r?" + PROMPT, seconds) if line != "reboot" else ""
         answer = [part.strip() for part in re.split(r"[\r\n]+", said)]
         return "\n".join(a for a in answer if a and a != PROMPT.strip()), time.time() - start
@@ -284,4 +292,5 @@ def main():
     sys.exit(0 if report.good else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
