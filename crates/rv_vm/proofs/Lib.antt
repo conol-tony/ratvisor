@@ -3,7 +3,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
-from Rattle.rv_vm.crate.needs use guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
+from Rattle.rv_vm.crate.needs use mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
 from Rattle.rv_vm.specs use with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
 from Rv.Share use HeldAt
@@ -19,7 +19,12 @@ from std.Logic use ◌≢◌
 from std.Bool use cond
 from native.Bool use eqb
 from Rattle.rv_hw.types use GuestRegs
-from native.Bits use bit_and-zero, bit_and_assoc, test_bit
+from native.Bits use bit_and-zero, bit_and_assoc, bit_not, test_bit, test_bit-bit_and, test_bit-bit_not, test_bit-bit_or, test_bit-mod-two-pow, test_bit-two-pow
+from Prim.Native.Nat use bit_or, ◌^◌, ◌/◌, ◌-◌, ◌≤◌
+from std.Logic use inr
+from std.Bool use true
+from Rattle.rv_vm.specs use OnlyAt, OnlyWord, Waits, word
+from Rattle.rv_vm.types use Local
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
@@ -38,9 +43,9 @@ go-returns-clause-again known done =
     let read = known.hw_vmread.ensures.read known.if-hw_vmread-ne0.is in
     let served = known.handle_vm.ensures.served done in
     let ran : VmResumable known.borrow-hw_vmenter_vm-2.new c l v =
-        vm-ran known.borrow-ready.new known.borrow-hw_vmenter_vm-2.new known.args.launched c l v known.requires.0
-          (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.4 first) turned)
-          (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.6 again) turned)
+        vm-ran known.borrow-ready-2.new known.borrow-hw_vmenter_vm-2.new known.args.launched c l v known.requires.0
+          (λ first. vm-turned-first known.args.hw.old known.borrow-ready-2.new c l v (known.requires.4 first) turned)
+          (λ again. vm-turned known.args.hw.old known.borrow-ready-2.new c l v (known.requires.6 again) turned)
           entered.0
           (ap (λ x. test_bit x 31) (sym read.1) ∙ sym known.bit.ensures.value ∙ known.if-bit.is) in
     (vm-served known.borrow-hw_vmread-2.new known.args.hw.new c l v
@@ -67,9 +72,9 @@ go-hw_vmenter_vm-requires known =
     let turned = known.ready.ensures.done known.if-not-ready.is in
     ( known.requires.0,
       known.requires.3,
-      (λ first. vm-turned-first known.args.hw.old known.borrow-ready.new c l v (known.requires.4 first) turned),
-      (λ again. vm-turned known.args.hw.old known.borrow-ready.new c l v (known.requires.6 again) turned),
-      subst (λ p. HeldAt known.borrow-ready.new.share p known.args.base known.args.size)
+      (λ first. vm-turned-first known.args.hw.old known.borrow-ready-2.new c l v (known.requires.4 first) turned),
+      (λ again. vm-turned known.args.hw.old known.borrow-ready-2.new c l v (known.requires.6 again) turned),
+      subst (λ p. HeldAt known.borrow-ready-2.new.share p known.args.base known.args.size)
         (sym (ap (λ (m : Machine). m.loaded) turned.0 ∙ known.requires.2))
         (subst (λ s. HeldAt s known.args.slot known.args.base known.args.size)
           (sym (ap (λ (m : Machine). m.share) turned.0)) known.requires.1) )
@@ -206,3 +211,75 @@ restore-returns-clause-fields known _ =
              × (m.vmcs 16402 ≡ cond (eqb (get_or known.args.saved.now.entry known.args.slot 0) 0) 53759 54271))
       (sym known.end-hw)
       ( (λ i lt. was.2 i (omega (lt, known.loop-i-test.is))), was.3 )
+
+-- One bit, as the code makes it.
+one_bit : (k b : ℕ) → k < 64 → b < 64 → test_bit ((1 * 2 ^ k) % 2 ^ 64) b ≡ eqb b k
+one_bit k b lk lb =
+    let plain : 1 * 2 ^ k ≡ 2 ^ k = omega in
+    test_bit-mod-two-pow 64 (1 * 2 ^ k) b ∙ grind (ap (λ v. test_bit v b) plain, test_bit-two-pow k b, lb)
+
+or_keeps : (a c b : ℕ) → test_bit a b ≡ true → test_bit (bit_or a c) b ≡ true
+or_keeps a c b is = test_bit-bit_or a c b ∙ grind (is)
+
+pub mark-returns-clause-set {𝓁} : mark-returns-clause-set-goal {𝓁}
+mark-returns-clause-set known on =
+    let k = known.args.vector % 64 in
+    let bit = ap (λ v. test_bit v k) known.one.is ∙ one_bit k k grind grind in
+    ap (λ v. test_bit v k) known.set_own.ensures.value
+      ∙ elim known.if-on.branch [
+        | inl way ↦ ap (λ v. test_bit v k) way.value-is ∙ test_bit-bit_or known.own-word.result known.one.result k ∙ grind (bit)
+        | inr way ↦ absurd (grind (on, way.if-on.is)) ]
+
+pub mark-returns-clause-rest {𝓁} : mark-returns-clause-rest-goal {𝓁}
+unfolding bit_not
+mark-returns-clause-rest known b lb ne =
+    let k = known.args.vector % 64 in
+    let bit = ap (λ v. test_bit v b) known.one.is ∙ one_bit k b grind lb in
+    ap (λ v. test_bit v b) known.set_own.ensures.value
+      ∙ elim known.if-on.branch [
+        | inl way ↦ ap (λ v. test_bit v b) way.value-is ∙ test_bit-bit_or known.own-word.result known.one.result b ∙ grind (bit, ne)
+        | inr way ↦ ap (λ v. test_bit v b) way.value-is
+            ∙ test_bit-bit_and known.own-word.result (2 ^ 64 - 1 - known.one.result) b
+            ∙ grind (test_bit-bit_not 64 known.one.result b, bit, ne, lb, known.one.range) ]
+      ∙ ap (λ v. test_bit v b) known.own-word.ensures.value
+
+-- A word of those that wait gets more bits, and nothing that waited is lost.
+waits_more : (old new : Local) (slot i came : ℕ) → i < 4
+    → word new slot (20 + i) ≡ bit_or (word old slot (20 + i)) came → OnlyWord old new slot (20 + i)
+    → (v : ℕ) → v < 256 → Waits old slot v → Waits new slot v
+waits_more old new slot i came li is others v lv waits = elim (ℕ_discrete (v / 64) i) [
+    | yes e ↦
+        let at : 20 + v / 64 ≡ 20 + i = ap (λ n. 20 + n) e in
+        ap (λ w. test_bit (word new slot w) (v % 64)) at ∙ ap (λ w. test_bit w (v % 64)) is
+          ∙ or_keeps (word old slot (20 + i)) came (v % 64) (ap (λ w. test_bit (word old slot w) (v % 64)) (sym at) ∙ waits)
+    | no ne ↦ ap (λ w. test_bit w (v % 64)) (others slot (20 + v / 64) (omega (lv)) (inr (λ e. ne (omega (e))))) ∙ waits ]
+
+pub gather-loop-i-preserved {𝓁} : gather-loop-i-preserved-goal {𝓁}
+gather-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let slot = known.args.slot in
+    let next_i : known.i.result ≤ 4 = omega (known.i.is, known.loop-i-test.is) in
+    elim known.if-hw_word_get-ne0.branch [
+    | inl way ↦
+        let others = way.set_own.ensures.others in
+        let new = way.borrow-set_own.new in
+        let li = known.loop-i-test.is in
+        subst (λ (l : Local). (known.if-hw_word_get-ne0.hw ≡ known.args.hw.old) × (known.i.result ≤ 4)
+                 × OnlyAt known.args.local.old l slot
+                 × (word l slot 5 ≡ word known.args.local.old slot 5) × (word l slot 6 ≡ word known.args.local.old slot 6)
+                 × ((v : ℕ) → v < 256 → Waits known.args.local.old slot v → Waits l slot v))
+          (sym way.local-is)
+          ( way.hw-is ∙ way.hw_word_swap-came.ensures.value ∙ was.0, next_i,
+            (λ i j lj ne. others i j lj (inl ne) ∙ was.2 i j lj ne),
+            others slot 5 omega (inr omega) ∙ was.3,
+            others slot 6 omega (inr omega) ∙ was.4,
+            (λ v lv w. waits_more known.loop-i.local new slot known.loop-i.i way.hw_word_swap-came.result li
+                (way.set_own.ensures.value ∙ ap (λ a. bit_or a way.hw_word_swap-came.result) way.own-waiting.ensures.value)
+                others v lv (was.5 v lv w)) )
+    | inr way ↦
+        subst (λ (l : Local). (known.if-hw_word_get-ne0.hw ≡ known.args.hw.old) × (known.i.result ≤ 4)
+                 × OnlyAt known.args.local.old l slot
+                 × (word l slot 5 ≡ word known.args.local.old slot 5) × (word l slot 6 ≡ word known.args.local.old slot 6)
+                 × ((v : ℕ) → v < 256 → Waits known.args.local.old slot v → Waits l slot v))
+          (sym way.local-is)
+          (way.hw-is ∙ was.0, next_i, was.2, was.3, was.4, was.5) ]

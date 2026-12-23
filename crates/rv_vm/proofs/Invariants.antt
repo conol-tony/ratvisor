@@ -3,11 +3,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌^◌
 from Rattle.rv_vm.crate.given use
-    any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, collect-given,
+    any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, collect-given, gather-given,
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, net_give-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
     serve-given, start-given, stop-given, take_over-given
-from Rattle.rv_vm.specs use GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.Bool use eqb
@@ -93,8 +93,8 @@ any_runs = record { loop-vm = λ now. now.vm ≤ 64; }
 
 abbrev pub highest {𝓁} : highest-given {𝓁, _}
 highest = record {
-  loop-i = λ now. now.i ≤ 4;
-  loop-b = λ now. (now.b ≤ 64) × (now.i < 4);
+  loop-i = λ now. (now.i ≤ 4);
+  loop-b = λ now. (now.b ≤ 64) × (now.i < 4) × (now.word ≡ word now.args.local.now now.args.slot (now.args.first + now.i));
 }
 
 abbrev pub first_fields {𝓁} : first_fields-given {𝓁, _}
@@ -133,8 +133,15 @@ take_over = record {
 
 abbrev pub collect {𝓁} : collect-given {𝓁, _}
 collect = record {
-  loop-word = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 8);
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 4);
+  loop-word = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 8) × OnlyAt now.args.local.old now.local.old now.args.slot;
+}
+
+abbrev pub gather {𝓁} : gather-given {𝓁, _}
+gather = record {
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 4) × OnlyAt now.args.local.old now.local.old now.args.slot
+    × (word now.local.old now.args.slot 5 ≡ word now.args.local.old now.args.slot 5)
+    × (word now.local.old now.args.slot 6 ≡ word now.args.local.old now.args.slot 6)
+    × ((v : ℕ) → v < 256 → Waits now.args.local.old now.args.slot v → Waits now.local.old now.args.slot v);
 }
 
 abbrev pub choose {𝓁} : choose-given {𝓁, _}
@@ -150,7 +157,6 @@ cycles_for = record { loop-slot = λ now. now.slot ≤ 16; }
 -- Whatever is loaded may be entered: launched, or resumed after its first turn.
 abbrev pub serve {𝓁} : serve-given {𝓁, _}
 serve = record {
-  loop-index = λ now. (now.hw.old ≡ now.args.hw.old) × (now.index ≤ 2048);
   loop-hw = λ now. (root ≤ now.hw.old.mode) × (now.hw.old.pages ≡ now.args.hw.old.pages)
     × (now.hw.old.agreed ≡ now.args.hw.old.agreed) × (now.loaded ≤ 16) × (now.launched < 2)
     × (now.loaded < 16 → (ready ≤ now.hw.old.mode) × (xcr0_ok now.regs.old.xcr0 now.args.config.now.xcr0_may ≡ true))

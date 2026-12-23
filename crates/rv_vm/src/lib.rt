@@ -26,7 +26,7 @@ use rv_hw::{
 };
 use rv_hw::{
     hw_buffer_put, hw_clock, hw_cpuid, hw_cpus, hw_disk_sectors, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi,
-    hw_net_mac, hw_own_get, hw_own_put, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
+    hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
     hw_word_or, hw_word_put, hw_word_swap,
 };
 use rv_screen::{look, progress};
@@ -55,26 +55,24 @@ const VCPU_INIT: u64 = 4;
 const VCPU_SIPI: u64 = 5;
 const VCPU_CPU: u64 = 6;
 
-// A processor's own words for each of its virtual processors: what `GIVEN` said; its general
-// registers; the fields of its guest state (`guest_field`) and bit 9 of the entry controls, while it
-// is not the one that is loaded; and how far it is: started, halted, and with interrupts on then,
-// ended, and to be loaded anew.
+// What a processor has in `Local` of each of its virtual processors, 32 words for each: the order that it
+// took; and how far it is: started, halted, and with interrupts on then, and ended.
 const OWN_ORDER: u64 = 0;
-const OWN_STARTED: u64 = 71;
-const OWN_HALTED: u64 = 72;
-const OWN_OPEN: u64 = 73;
-const OWN_ENDED: u64 = 74;
+const OWN_STARTED: u64 = 1;
+const OWN_HALTED: u64 = 2;
+const OWN_OPEN: u64 = 3;
+const OWN_ENDED: u64 = 4;
 
 // Its local APIC: when the timer goes off, by the time-stamp counter; the timer's entry and the
 // five others; the task priority; the spurious vector; and, by their vector, the interrupts in
 // service and those that wait.
-const OWN_DEADLINE: u64 = 76;
-const OWN_TIMER: u64 = 77;
-const OWN_ENTRIES: u64 = 78;
-const OWN_PRIORITY: u64 = 84;
-const OWN_SPURIOUS: u64 = 85;
-const OWN_SERVED: u64 = 86;
-const OWN_WAITING: u64 = 90;
+const OWN_DEADLINE: u64 = 5;
+const OWN_TIMER: u64 = 6;
+const OWN_ENTRIES: u64 = 7;
+const OWN_PRIORITY: u64 = 13;
+const OWN_SPURIOUS: u64 = 14;
+const OWN_SERVED: u64 = 16;
+const OWN_WAITING: u64 = 20;
 
 // Where a processor is: with the firmware, or here, idle or running a machine.
 const AT_FIRMWARE: u64 = 0;
@@ -210,16 +208,26 @@ fn vcpu(vm: u64, k: u64, word: u64) -> u64
     VCPUS + vm % 64 * 512 + k % 64 * 8 + word % 8
 }
 
-/// A processor's own word of one of its virtual processors.
-fn own(hw: &Hw, slot: u64, word: u64) -> u64
-{
-    hw_own_get(hw, slot % 16 * 128 + word % 128)
+/// A processor's own words for its virtual processors.
+#[derive(Drop)]
+struct Local {
+    words: [u64; 512],
 }
 
-fn set_own(hw: &mut Hw, slot: u64, word: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
+/// Word `word` of the virtual processor in place `slot`.
+fn own(local: &Local, slot: u64, word: u64) -> u64
+    requires { (slot < 16) × (word < 32) }
+    ensures { result ≡ specs.word local.now slot word }
 {
-    hw_own_put(hw, slot % 16 * 128 + word % 128, value);
+    local.words[(slot * 32 + word) as usize]
+}
+
+fn set_own(local: &mut Local, slot: u64, word: u64, value: u64)
+    requires { (slot < 16) × (word < 32) }
+    ensures { specs.word local.new slot word ≡ value }
+    ensures others { specs.OnlyWord local.old local.new slot word }
+{
+    local.words[(slot * 32 + word) as usize] = value;
 }
 
 fn count_of(hw: &Hw, vm: u64) -> u64
@@ -1523,14 +1531,16 @@ fn exit_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64, k:
 // ------------------------------------------------------------------------------------------------
 
 /// The highest vector of the 256 whose bits are in the four words from `first` on, or 0 for none.
-fn highest(hw: &Hw, slot: u64, first: u64) -> u64
-    requires { first < 100 }
+fn highest(local: &Local, slot: u64, first: u64) -> u64
+    requires place { slot < 16 }
+    requires { first < 29 }
     ensures { result < 256 }
+    ensures found { result ≢ 0 → specs.test_bit (specs.word local.now slot (first + result / 64)) (result % 64) ≡ true }
 {
     let mut i: u64 = 4;
     while i > 0 {
         i -= 1;
-        let word = own(hw, slot, first + i);
+        let word = own(local, slot, first + i);
         if word != 0 {
             let mut b: u64 = 64;
             while b > 0 {
@@ -1546,80 +1556,95 @@ fn highest(hw: &Hw, slot: u64, first: u64) -> u64
 
 /// The vector that the processor is to get next, or 0: the highest that waits, if its class, the
 /// upper four bits, is above that of the task priority and of what is in service.
-fn next_vector(hw: &Hw, slot: u64) -> u64
+fn next_vector(local: &Local, slot: u64) -> u64
+    requires place { slot < 16 }
     ensures { (result ≡ 0) ⊎ ((32 ≤ result) × (result < 256)) }
+    ensures waits { result ≢ 0 → specs.Waits local.now slot result }
 {
-    if !bit(own(hw, slot, OWN_SPURIOUS), 8) {
+    if !bit(own(local, slot, OWN_SPURIOUS), 8) {
         return 0;
     }
-    let vector = highest(hw, slot, OWN_WAITING);
-    let served = highest(hw, slot, OWN_SERVED);
-    let priority = own(hw, slot, OWN_PRIORITY) % 256;
+    let vector = highest(local, slot, OWN_WAITING);
+    let served = highest(local, slot, OWN_SERVED);
+    let priority = own(local, slot, OWN_PRIORITY) % 256;
     if vector >= 32 && vector / 16 > served / 16 && vector / 16 > priority / 16 { vector } else { 0 }
 }
 
 /// Turns a vector's bit in four words on or off.
-fn mark(hw: &mut Hw, slot: u64, first: u64, vector: u64, on: bool)
-    requires { (first < 100) × (vector < 256) }
-    ensures { hw.new ≡ hw.old }
+fn mark(local: &mut Local, slot: u64, first: u64, vector: u64, on: bool)
+    requires place { slot < 16 }
+    requires { (first < 29) × (vector < 256) }
+    ensures others { specs.OnlyWord local.old local.new slot (first + vector / 64) }
+    ensures set { on ≡ true → specs.test_bit (specs.word local.new slot (first + vector / 64)) (vector % 64) ≡ true }
+    ensures rest {
+        (b : ℕ) → b < 64 → b ≢ vector % 64
+          → specs.test_bit (specs.word local.new slot (first + vector / 64)) b
+              ≡ specs.test_bit (specs.word local.old slot (first + vector / 64)) b
+    }
 {
-    let word = own(hw, slot, first + vector / 64);
+    let word = own(local, slot, first + vector / 64);
     let one: u64 = 1 << (vector % 64);
-    set_own(hw, slot, first + vector / 64, if on { word | one } else { word & !one });
+    set_own(local, slot, first + vector / 64, if on { word | one } else { word & !one });
 }
 
-fn apic_read(hw: &Hw, vm: u64, k: u64, slot: u64, index: u64) -> u64
+fn apic_read(local: &Local, vm: u64, k: u64, slot: u64, index: u64) -> u64
+    requires place { slot < 16 }
+    ensures deadline { index ≡ 0x6e0 → result ≡ specs.word local.now slot 5 }
 {
     if index == 0x6e0 {
-        own(hw, slot, OWN_DEADLINE)
+        own(local, slot, OWN_DEADLINE)
     } else if index == 0x802 {
         k
     } else if index == 0x803 {
         0x5_0014
     } else if index == 0x808 {
-        own(hw, slot, OWN_PRIORITY)
+        own(local, slot, OWN_PRIORITY)
     } else if index == 0x80a {
-        let served = highest(hw, slot, OWN_SERVED) / 16 * 16;
-        let priority = own(hw, slot, OWN_PRIORITY) % 256;
+        let served = highest(local, slot, OWN_SERVED) / 16 * 16;
+        let priority = own(local, slot, OWN_PRIORITY) % 256;
         if served > priority { served } else { priority }
     } else if index == 0x80d {
         k % 64 / 16 * 0x1_0000 + (1 << (k % 16)) % 0x1_0000
     } else if index == 0x80f {
-        own(hw, slot, OWN_SPURIOUS)
+        own(local, slot, OWN_SPURIOUS)
     } else if index >= 0x810 && index < 0x818 {
         let i = index - 0x810;
-        own(hw, slot, OWN_SERVED + i / 2) >> (i % 2 * 32) & 0xffff_ffff
+        own(local, slot, OWN_SERVED + i / 2) >> (i % 2 * 32) & 0xffff_ffff
     } else if index >= 0x820 && index < 0x828 {
         let i = index - 0x820;
-        own(hw, slot, OWN_WAITING + i / 2) >> (i % 2 * 32) & 0xffff_ffff
+        own(local, slot, OWN_WAITING + i / 2) >> (i % 2 * 32) & 0xffff_ffff
     } else if index == 0x832 {
-        own(hw, slot, OWN_TIMER)
+        own(local, slot, OWN_TIMER)
     } else if index >= 0x833 && index < 0x838 {
-        own(hw, slot, OWN_ENTRIES + (index - 0x833))
+        own(local, slot, OWN_ENTRIES + (index - 0x833))
     } else {
         0
     }
 }
 
 /// Its timer has the one mode, by the time-stamp counter.
-fn apic_write(hw: &mut Hw, vm: u64, k: u64, slot: u64, index: u64, value: u64)
+fn apic_write(hw: &mut Hw, local: &mut Local, vm: u64, k: u64, slot: u64, index: u64, value: u64)
+    requires place { slot < 16 }
     ensures { hw.new ≡ hw.old }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures deadline { index ≡ 0x6e0 → specs.word local.new slot 5 ≡ value }
+    ensures no_other { index ≢ 0x6e0 → specs.word local.new slot 5 ≡ specs.word local.old slot 5 }
 {
     if index == 0x6e0 {
-        set_own(hw, slot, OWN_DEADLINE, value);
+        set_own(local, slot, OWN_DEADLINE, value);
     } else if index == 0x808 {
-        set_own(hw, slot, OWN_PRIORITY, value % 256);
+        set_own(local, slot, OWN_PRIORITY, value % 256);
     } else if index == 0x80b {
-        let served = highest(hw, slot, OWN_SERVED);
-        mark(hw, slot, OWN_SERVED, served, false);
+        let served = highest(local, slot, OWN_SERVED);
+        mark(local, slot, OWN_SERVED, served, false);
     } else if index == 0x80f {
-        set_own(hw, slot, OWN_SPURIOUS, value % 0x1_0000);
+        set_own(local, slot, OWN_SPURIOUS, value % 0x1_0000);
     } else if index == 0x830 {
         send(hw, vm, k, value);
     } else if index == 0x832 {
-        set_own(hw, slot, OWN_TIMER, value % 0x8_0000);
+        set_own(local, slot, OWN_TIMER, value % 0x8_0000);
     } else if index >= 0x833 && index < 0x838 {
-        set_own(hw, slot, OWN_ENTRIES + (index - 0x833), value % 0x8_0000);
+        set_own(local, slot, OWN_ENTRIES + (index - 0x833), value % 0x8_0000);
     } else if index == 0x83f {
         post(hw, vm, k, value % 0x100);
     }
@@ -1629,6 +1654,7 @@ fn apic_write(hw: &mut Hw, vm: u64, k: u64, slot: u64, index: u64, value: u64)
 /// machine ended, and otherwise why this processor cannot go on.
 fn handle_vm(
     hw: &mut Hw,
+    local: &mut Local,
     regs: &mut GuestRegs,
     config: &Config,
     vm: u64,
@@ -1637,6 +1663,7 @@ fn handle_vm(
     reason: u64,
     bsp: bool,
 ) -> u64
+    requires place { slot < 16 }
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -1644,12 +1671,14 @@ fn handle_vm(
           × (reason < 0x10000)
           × (reason ≡ hw.old.vmcs specs.exit_reason % 0x10000)
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+          × (vm ≡ specs.machine_of_order (hw.old.share.order slot)) × (k ≡ hw.old.share.order slot / 256 % 64)
     }
     ensures served {
         result ≡ 0
           → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     if reason == EXIT_IO {
         return exit_io(hw, regs, config, vm);
@@ -1661,12 +1690,12 @@ fn handle_vm(
         // Any write but to the local APIC does nothing.
         let index = regs.rcx % 0x1_0000_0000;
         let value = regs.rax % 0x1_0000_0000 + regs.rdx % 0x1_0000_0000 * 0x1_0000_0000;
-        apic_write(hw, vm, k, slot, index, value);
+        apic_write(hw, local, vm, k, slot, index, value);
         return go_past(hw, config);
     }
     let read = regs.rcx % 0x1_0000_0000;
     if reason == EXIT_RDMSR && (read == 0x6e0 || read >= 0x800 && read < 0x840) {
-        let value = apic_read(hw, vm, k, slot, read);
+        let value = apic_read(local, vm, k, slot, read);
         regs.rax = value % 0x1_0000_0000;
         regs.rdx = value / 0x1_0000_0000;
         return go_past(hw, config);
@@ -1690,8 +1719,8 @@ fn handle_vm(
         if k == 0 && !open {
             return WHY_HALTED;
         }
-        set_own(hw, slot, OWN_HALTED, 1);
-        set_own(hw, slot, OWN_OPEN, if open { 1 } else { 0 });
+        set_own(local, slot, OWN_HALTED, 1);
+        set_own(local, slot, OWN_OPEN, if open { 1 } else { 0 });
         return go_past(hw, config);
     }
     handle_exit(hw, regs, config, reason, bsp)
@@ -2158,10 +2187,11 @@ fn first_fields(saved: &mut Saved, slot: u64, sipi: u64)
 }
 
 /// Starts a virtual processor, with its first turn: `sipi` as for `first_value`.
-fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
+fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64)
     requires { slot < 16 }
     ensures { hw.new ≡ hw.old }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     // RSI has where the boot parameters are, or after a SIPI RDX the processor's signature.
     let mut signature: u64 = 0;
@@ -2172,8 +2202,8 @@ fn begin(hw: &mut Hw, saved: &mut Saved, slot: u64, sipi: u64)
     }
     first_registers(saved, slot, if sipi == 0 { BOOT_PARAMS } else { 0 }, signature);
     first_fields(saved, slot, sipi);
-    set_own(hw, slot, OWN_HALTED, 0);
-    set_own(hw, slot, OWN_STARTED, 1);
+    set_own(local, slot, OWN_HALTED, 0);
+    set_own(local, slot, OWN_STARTED, 1);
 }
 
 /// Keeps the guest's own fields of the current VMCS as those of place `slot`.
@@ -2289,12 +2319,15 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
 /// Makes the entry ready for a turn of up to `cycles` of the time-stamp counter: with the
 /// interrupt that is next, if the processor can take it, and otherwise so that it comes back once
 /// it can. A processor that has halted, with nothing to wake it, waits in the guest.
-fn ready(hw: &mut Hw, slot: u64, cycles: u64) -> bool
+fn ready(hw: &mut Hw, local: &mut Local, slot: u64, cycles: u64) -> bool
+    requires place { slot < 16 }
     requires { (specs.ready ≤ hw.old.mode) × (specs.vm_event_ok hw.old ≡ true) }
     ensures done { result ≡ true → specs.Turned hw.old hw.new }
     ensures frame { specs.VmcsOnly hw.old hw.new }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures delivers { result ≡ true → specs.Delivers hw.old hw.new local.old slot }
 {
-    let vector = next_vector(hw, slot);
+    let vector = next_vector(local, slot);
     let mut event = 0u64;
     let mut rflags = 0u64;
     let mut blocking = 0u64;
@@ -2306,9 +2339,9 @@ fn ready(hw: &mut Hw, slot: u64, cycles: u64) -> bool
     }
     let open = bit(rflags, 9);
     if vector != 0 && open {
-        set_own(hw, slot, OWN_HALTED, 0);
+        set_own(local, slot, OWN_HALTED, 0);
     }
-    let halted = own(hw, slot, OWN_HALTED) != 0;
+    let halted = own(local, slot, OWN_HALTED) != 0;
     let now = vector != 0 && open && blocking & 3 == 0 && !bit(event, 31);
     let window = vector != 0 && !now && !halted;
     let shift = hw_rdmsr(hw, IA32_VMX_MISC) % 32;
@@ -2324,8 +2357,8 @@ fn ready(hw: &mut Hw, slot: u64, cycles: u64) -> bool
         if hw_vmwrite(hw, ENTRY_EVENT, 0x8000_0000 + vector) != 0 {
             return false;
         }
-        mark(hw, slot, OWN_WAITING, vector, false);
-        mark(hw, slot, OWN_SERVED, vector, true);
+        mark(local, slot, OWN_WAITING, vector, false);
+        mark(local, slot, OWN_SERVED, vector, true);
     }
     true
 }
@@ -2333,12 +2366,12 @@ fn ready(hw: &mut Hw, slot: u64, cycles: u64) -> bool
 const IA32_VMX_MISC: u32 = 0x485;
 
 /// Whether what this processor is to have (`GIVEN`) is not what it has.
-fn changed(hw: &Hw, cpu: u64) -> bool
+fn changed(hw: &Hw, local: &Local, cpu: u64) -> bool
     requires { cpu < 512 }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
-        if hw_given(hw, cpu, slot) != own(hw, slot, OWN_ORDER) {
+        if hw_given(hw, cpu, slot) != own(local, slot, OWN_ORDER) {
             return true;
         }
         slot += 1;
@@ -2348,11 +2381,13 @@ fn changed(hw: &Hw, cpu: u64) -> bool
 
 /// Says that a machine ended, and why, which the bootstrap processor sees; and that this virtual
 /// processor of it has no more turns.
-fn end(hw: &mut Hw, slot: u64, why: u64)
+fn end(hw: &mut Hw, local: &mut Local, slot: u64, why: u64)
+    requires place { slot < 16 }
     ensures { hw.new ≡ hw.old }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
-    let vm = own(hw, slot, OWN_ORDER).wrapping_sub(1) % 64;
-    set_own(hw, slot, OWN_ENDED, 1);
+    let vm = own(local, slot, OWN_ORDER).wrapping_sub(1) % 64;
+    set_own(local, slot, OWN_ENDED, 1);
     if get(hw, vm, VM_STATE) == RUNS {
         put(hw, vm, VM_WHY, why);
         put(hw, vm, VM_STATE, ENDED);
@@ -2361,35 +2396,35 @@ fn end(hw: &mut Hw, slot: u64, why: u64)
 
 /// Takes what this processor is to have now. None of its virtual processors is loaded. For the
 /// first of a machine, Linux is put in the machine's memory.
-fn take_over(hw: &mut Hw, saved: &mut Saved, layout: &Layout, cpu: u64)
+fn take_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, cpu: u64)
     requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.HoldsOnly hw.old hw.new }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
-        if hw_given(hw, cpu, slot) != own(hw, slot, OWN_ORDER) {
+        if hw_given(hw, cpu, slot) != own(local, slot, OWN_ORDER) {
             // Nothing here uses the memory of the machine that was here any more.
             hw_release(hw, slot);
             saved.afresh[slot as usize] = 0;
             let mut word: u64 = 0;
-            while word < 128 {
-                set_own(hw, slot, word, 0);
+            while word < 32 {
+                set_own(local, slot, word, 0);
                 word += 1;
             }
             // Its timer and its other entries are masked.
             word = 0;
             while word < 7 {
-                set_own(hw, slot, OWN_TIMER + word % 7, if word < 7 { 0x1_0000 } else { 0 });
+                set_own(local, slot, OWN_TIMER + word % 7, if word < 7 { 0x1_0000 } else { 0 });
                 word += 1;
             }
-            set_own(hw, slot, OWN_PRIORITY, 0);
-            set_own(hw, slot, OWN_SPURIOUS, 0xff);
+            set_own(local, slot, OWN_PRIORITY, 0);
+            set_own(local, slot, OWN_SPURIOUS, 0xff);
             // The machine is held before anything is written to it. If the shell has taken the order
             // back in the meantime, this is seen as a change again.
             let order = hw_given(hw, cpu, slot);
             if order != 0 && hw_claim(hw, slot, order) != 0 {
-                set_own(hw, slot, OWN_ORDER, order);
-                fresh(hw, saved, layout, slot, order);
+                set_own(local, slot, OWN_ORDER, order);
+                fresh(hw, local, saved, layout, slot, order);
             }
         }
         slot += 1;
@@ -2397,11 +2432,12 @@ fn take_over(hw: &mut Hw, saved: &mut Saved, layout: &Layout, cpu: u64)
 }
 
 /// A new virtual processor.
-fn fresh(hw: &mut Hw, saved: &mut Saved, layout: &Layout, slot: u64, order: u64)
+fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slot: u64, order: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (slot < 16) × (hw.old.share.order slot ≢ 0)
     }
     ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded } }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     let vm = order.wrapping_sub(1) % 64;
     let mut id = [0u32; 4];
@@ -2409,7 +2445,7 @@ fn fresh(hw: &mut Hw, saved: &mut Saved, layout: &Layout, slot: u64, order: u64)
     let state = id[2];
     hw_cpuid(hw, 1, 0, &mut id);
     if !bit(id[2] as u64, 21) || state > 4096 {
-        end(hw, slot, WHY_REFUSED);
+        end(hw, local, slot, WHY_REFUSED);
         return;
     }
     hw_fresh(hw);
@@ -2418,78 +2454,101 @@ fn fresh(hw: &mut Hw, saved: &mut Saved, layout: &Layout, slot: u64, order: u64)
         let base = hw_held_base(hw, slot);
         let size = hw_held_size(hw, slot);
         if !vm_fits(layout, base, size) || size < 0x800_0000 {
-            end(hw, slot, WHY_NO_ROOM);
+            end(hw, local, slot, WHY_NO_ROOM);
             return;
         }
         progress(hw, b"loading linux for vm", vm, true);
         let status = load_linux(hw, layout, base, size, vm);
         if status != 0 {
-            end(hw, slot, status);
+            end(hw, local, slot, status);
             return;
         }
-        begin(hw, saved, slot, 0);
+        begin(hw, local, saved, slot, 0);
+    }
+}
+
+/// Takes in the interrupts that were posted for the virtual processor. None that waits is lost.
+fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
+    requires { slot < 16 }
+    ensures { hw.new ≡ hw.old }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures kept { (v : ℕ) → v < 256 → specs.Waits local.old slot v → specs.Waits local.new slot v }
+    ensures clock { (specs.word local.new slot 5 ≡ specs.word local.old slot 5) × (specs.word local.new slot 6 ≡ specs.word local.old slot 6) }
+{
+    let mut i: u64 = 0;
+    while i < 4 {
+        if hw_word_get(hw, vcpu(vm, k, i)) != 0 {
+            let came = hw_word_swap(hw, vcpu(vm, k, i), 0);
+            let waiting = own(local, slot, OWN_WAITING + i);
+            set_own(local, slot, OWN_WAITING + i, waiting | came);
+        }
+        i += 1;
+    }
+}
+
+/// Its timer: once the time that it was set to has come, the timer's interrupt waits, if it is not masked.
+fn alarm(local: &mut Local, slot: u64, now: u64)
+    requires { slot < 16 }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures rings { specs.Alarm local.old local.new slot now }
+{
+    let deadline = own(local, slot, OWN_DEADLINE);
+    if deadline != 0 && now >= deadline {
+        set_own(local, slot, OWN_DEADLINE, 0);
+        let entry = own(local, slot, OWN_TIMER);
+        if !bit(entry, 16) && entry % 256 >= 32 {
+            mark(local, slot, OWN_WAITING, entry % 256, true);
+        }
     }
 }
 
 /// Takes what came for a virtual processor: an INIT, a SIPI, interrupts, and its timer's end.
-fn collect(hw: &mut Hw, saved: &mut Saved, slot: u64, now: u64)
+fn collect(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, now: u64)
     requires { slot < 16 }
     ensures { hw.new ≡ hw.old }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
-    let order = own(hw, slot, OWN_ORDER);
+    let order = own(local, slot, OWN_ORDER);
     let vm = order.wrapping_sub(1) % 64;
     let k = order / 0x100 % 64;
     if hw_word_get(hw, vcpu(vm, k, VCPU_INIT)) != 0 {
         hw_word_put(hw, vcpu(vm, k, VCPU_INIT), 0);
         if k != 0 {
-            set_own(hw, slot, OWN_STARTED, 0);
+            set_own(local, slot, OWN_STARTED, 0);
             let mut word: u64 = 0;
             while word < 8 {
-                set_own(hw, slot, OWN_SERVED + word, 0);
+                set_own(local, slot, OWN_SERVED + word, 0);
                 word += 1;
             }
-            set_own(hw, slot, OWN_DEADLINE, 0);
-            set_own(hw, slot, OWN_PRIORITY, 0);
-            set_own(hw, slot, OWN_SPURIOUS, 0xff);
+            set_own(local, slot, OWN_DEADLINE, 0);
+            set_own(local, slot, OWN_PRIORITY, 0);
+            set_own(local, slot, OWN_SPURIOUS, 0xff);
         }
     }
     if hw_word_get(hw, vcpu(vm, k, VCPU_SIPI)) != 0 {
         let sipi = hw_word_swap(hw, vcpu(vm, k, VCPU_SIPI), 0);
-        if own(hw, slot, OWN_STARTED) == 0 {
-            begin(hw, saved, slot, sipi % 0x100 + 0x100);
+        if own(local, slot, OWN_STARTED) == 0 {
+            begin(hw, local, saved, slot, sipi % 0x100 + 0x100);
         }
     }
-    let mut i: u64 = 0;
-    while i < 4 {
-        if hw_word_get(hw, vcpu(vm, k, i)) != 0 {
-            let came = hw_word_swap(hw, vcpu(vm, k, i), 0);
-            let waiting = own(hw, slot, OWN_WAITING + i);
-            set_own(hw, slot, OWN_WAITING + i, waiting | came);
-        }
-        i += 1;
-    }
-    let deadline = own(hw, slot, OWN_DEADLINE);
-    if deadline != 0 && now >= deadline {
-        set_own(hw, slot, OWN_DEADLINE, 0);
-        let entry = own(hw, slot, OWN_TIMER);
-        if !bit(entry, 16) && entry % 256 >= 32 {
-            mark(hw, slot, OWN_WAITING, entry % 256, true);
-        }
-    }
+    gather(hw, local, slot, vm, k);
+    alarm(local, slot, now);
 }
 
 /// Whether a virtual processor is started and has not ended.
-fn started(hw: &Hw, slot: u64) -> bool
+fn started(local: &Local, slot: u64) -> bool
+    requires place { slot < 16 }
 {
-    own(hw, slot, OWN_ORDER) != 0 && own(hw, slot, OWN_STARTED) != 0 && own(hw, slot, OWN_ENDED) == 0
+    own(local, slot, OWN_ORDER) != 0 && own(local, slot, OWN_STARTED) != 0 && own(local, slot, OWN_ENDED) == 0
 }
 
 /// Whether it has something to do.
-fn runnable(hw: &Hw, slot: u64) -> bool
+fn runnable(local: &Local, slot: u64) -> bool
+    requires place { slot < 16 }
 {
-    started(hw, slot)
-        && (own(hw, slot, OWN_HALTED) == 0 || own(hw, slot, OWN_OPEN) != 0 && next_vector(hw, slot) != 0)
+    started(local, slot)
+        && (own(local, slot, OWN_HALTED) == 0 || own(local, slot, OWN_OPEN) != 0 && next_vector(local, slot) != 0)
 }
 
 /// How long a turn is when others wait, in ms.
@@ -2497,34 +2556,34 @@ const TURN: u64 = 4;
 
 /// Whose turn it is, or 16 for nobody's. The one that is loaded goes on until `until`, or for as
 /// long as no other has something to do. If none has, one that is started waits in the guest.
-fn choose(hw: &mut Hw, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> u64
+fn choose(hw: &mut Hw, local: &mut Local, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> u64
     ensures { hw.new ≡ hw.old }
     ensures slot { result ≤ 16 }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
-        if own(hw, slot, OWN_ORDER) != 0 && own(hw, slot, OWN_ENDED) == 0 {
-            collect(hw, saved, slot, now);
+        if own(local, slot, OWN_ORDER) != 0 && own(local, slot, OWN_ENDED) == 0 {
+            collect(hw, local, saved, slot, now);
         }
         slot += 1;
     }
-    if loaded < SLOTS && now < until && runnable(hw, loaded) {
+    if loaded < SLOTS && now < until && runnable(local, loaded) {
         return loaded;
     }
     let mut i: u64 = 1;
     while i <= SLOTS {
         let slot = (loaded % 16 + i) % 16;
-        if runnable(hw, slot) {
+        if runnable(local, slot) {
             return slot;
         }
         i += 1;
     }
-    if loaded < SLOTS && started(hw, loaded) {
+    if loaded < SLOTS && started(local, loaded) {
         return loaded;
     }
     i = 0;
     while i < SLOTS {
-        if started(hw, i) {
+        if started(local, i) {
             return i;
         }
         i += 1;
@@ -2534,17 +2593,17 @@ fn choose(hw: &mut Hw, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> 
 
 /// How long the turn of `chosen` can be: until the first timer that goes off, or until `until` if
 /// another has something to do.
-fn cycles_for(hw: &Hw, chosen: u64, until: u64, now: u64) -> u64
+fn cycles_for(local: &Local, chosen: u64, until: u64, now: u64) -> u64
 {
     let mut end: u64 = 0xffff_ffff_ffff_ffff;
     let mut slot: u64 = 0;
     while slot < SLOTS {
-        if own(hw, slot, OWN_ORDER) != 0 && own(hw, slot, OWN_ENDED) == 0 {
-            let deadline = own(hw, slot, OWN_DEADLINE);
+        if own(local, slot, OWN_ORDER) != 0 && own(local, slot, OWN_ENDED) == 0 {
+            let deadline = own(local, slot, OWN_DEADLINE);
             if deadline != 0 && deadline < end {
                 end = deadline;
             }
-            if slot != chosen && until < end && runnable(hw, slot) {
+            if slot != chosen && until < end && runnable(local, slot) {
                 end = until;
             }
         }
@@ -2558,6 +2617,7 @@ fn cycles_for(hw: &Hw, chosen: u64, until: u64, now: u64) -> u64
 /// cannot go on.
 fn go(
     hw: &mut Hw,
+    local: &mut Local,
     saved: &Saved,
     regs: &mut GuestRegs,
     config: &Config,
@@ -2590,8 +2650,9 @@ fn go(
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded)
     }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
-    if !ready(hw, slot, cycles) {
+    if !ready(hw, local, slot, cycles) {
         return VMCS_FAILED;
     }
     if hw_vmenter_vm(hw, regs, launched, config, layout, base, size, 0) != 0 {
@@ -2605,9 +2666,9 @@ fn go(
         // The guest's state is not one that a guest can have: its own fault.
         return WHY_REFUSED;
     }
-    let order = own(hw, slot, OWN_ORDER);
+    let order = hw_held(hw, slot);
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
-    handle_vm(hw, regs, config, order.wrapping_sub(1) % 64, order / 0x100 % 64, slot, reason % 0x1_0000, bsp)
+    handle_vm(hw, local, regs, config, order.wrapping_sub(1) % 64, order / 0x100 % 64, slot, reason % 0x1_0000, bsp)
 }
 
 /// What `serve` returns once the processor is to go back to the firmware.
@@ -2628,11 +2689,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
     }
 {
     let cpu = hw_index(hw) % 512;
-    let mut index: u64 = 0;
-    while index < 2048 {
-        hw_own_put(hw, index, 0);
-        index += 1;
-    }
+    let mut local = Local { words: [0; 512] };
     let mut saved = no_saved();
     let turn = hw_tsc_khz(hw) % 0x1_0000_0000 * TURN;
     // The one that is loaded, or 16, its machine's memory, and until when its turn is.
@@ -2652,15 +2709,15 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
         if loaded >= SLOTS && hw_word_get(hw, CPU_ORDER + cpu) == 0 {
             return GIVEN_BACK;
         }
-        if changed(hw, cpu) {
+        if changed(hw, &local, cpu) {
             if loaded < SLOTS && !unload(hw, &mut saved, regs, loaded) {
                 return VMCS_FAILED;
             }
             loaded = SLOTS;
-            take_over(hw, &mut saved, layout, cpu);
+            take_over(hw, &mut local, &mut saved, layout, cpu);
         }
         let now = hw_tsc(hw);
-        let chosen = choose(hw, &mut saved, loaded, until, now);
+        let chosen = choose(hw, &mut local, &mut saved, loaded, until, now);
         if chosen >= SLOTS {
             if !idle {
                 idle = true;
@@ -2675,16 +2732,16 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
                 return VMCS_FAILED;
             }
             loaded = SLOTS;
-            let vm = own(hw, chosen, OWN_ORDER).wrapping_sub(1) % 64;
+            let vm = own(&local, chosen, OWN_ORDER).wrapping_sub(1) % 64;
             if hw_held(hw, chosen) == 0 {
                 // It is not held, though it is to have a turn: that does not come up.
-                end(hw, chosen, WHY_REFUSED);
+                end(hw, &mut local, chosen, WHY_REFUSED);
                 continue;
             }
             base = hw_held_base(hw, chosen);
             size = hw_held_size(hw, chosen);
             if !vm_fits(layout, base, size) || !load(hw, &mut saved, regs, config, layout, base, size, chosen) {
-                end(hw, chosen, WHY_REFUSED);
+                end(hw, &mut local, chosen, WHY_REFUSED);
                 continue;
             }
             loaded = chosen;
@@ -2699,15 +2756,15 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
         if now >= until {
             until = now.wrapping_add(turn);
         }
-        let cycles = cycles_for(hw, chosen, until, now);
-        let stop = go(hw, &saved, regs, config, layout, base, size, launched, chosen, cycles);
+        let cycles = cycles_for(&local, chosen, until, now);
+        let stop = go(hw, &mut local, &saved, regs, config, layout, base, size, launched, chosen, cycles);
         launched = 1;
         if stop >= 0x100 {
             return stop;
         }
         if stop != 0 {
             loaded = SLOTS;
-            end(hw, chosen, stop);
+            end(hw, &mut local, chosen, stop);
         }
     }
 }

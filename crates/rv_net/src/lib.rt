@@ -165,6 +165,7 @@ fn turned(mac: u64) -> u64
 /// The one's complement sum of a number of up to 32 bits and a sum so far.
 fn fold(sum: u64) -> u64
     ensures { result < 65536 }
+    ensures same { sum < 4294967296 → result % 65535 ≡ sum % 65535 }
 {
     let once = sum % 0x1_0000_0000 % 65536 + sum % 0x1_0000_0000 / 65536;
     let twice = once % 65536 + once / 65536;
@@ -186,14 +187,166 @@ fn checksum(hw: &Hw, at: u64, len: u64) -> u64
     65535 - sum
 }
 
-/// Corrects the checksum at `at` for a field of up to 32 bits that changed (RFC 1624).
+/// The checksum for a packet in which a field of up to 32 bits changed from `old` to `new`, from the one
+/// that it had (RFC 1624): with the field, it comes to the same one's complement sum.
+fn amended(sum: u64, old: u64, new: u64) -> u64
+    requires { (sum < 65536) × (old < 4294967296) × (new < 4294967296) }
+    ensures { result < 65536 }
+    ensures same { (result + new) % 65535 ≡ (sum + old) % 65535 }
+{
+    let gone = 65535 - fold(old);
+    65535 - fold(65535 - sum + gone + fold(new))
+}
+
+/// Corrects the checksum at `at` for a field of 16 bits that changed.
 fn correct(hw: &mut Hw, at: u64, old: u64, new: u64)
-    requires { at < 2 ^ 32 }
+    requires { (at < 2 ^ 32) × (old < 65536) × (new < 65536) }
     ensures { hw.new ≡ hw.old }
 {
-    let sum = 65535 - get16(hw, at);
-    let gone = 65535 - fold(old);
-    put16(hw, at, 65535 - fold(sum + gone + fold(new)));
+    let sum = amended(get16(hw, at), old, new);
+    put16(hw, at, sum);
+}
+
+// ------------------------------------------------------------------------------------------------
+// The headers of a packet, which are changed here and not in the buffer, so that it is proved what
+// is changed: an address, a port and the checksums, and nothing else.
+// ------------------------------------------------------------------------------------------------
+
+/// The first 80 bytes of a packet: an IP header of up to 60, and what is after it as far as TCP's
+/// checksum.
+#[derive(Drop)]
+struct Head {
+    bytes: [u8; 80],
+}
+
+fn load(hw: &Hw, ip: u64) -> Head
+    requires { ip < 2 ^ 31 }
+{
+    let mut h = Head { bytes: [0; 80] };
+    let mut i: u64 = 0;
+    while i < 80 {
+        h.bytes[i as usize] = get8(hw, ip + i) as u8;
+        i += 1;
+    }
+    h
+}
+
+fn store(hw: &mut Hw, ip: u64, h: &Head)
+    requires { ip < 2 ^ 31 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut i: u64 = 0;
+    while i < 80 {
+        put8(hw, ip + i, h.bytes[i as usize] as u64);
+        i += 1;
+    }
+}
+
+fn two(h: &Head, at: u64) -> u64
+    requires { at < 79 }
+    ensures { (result ≡ specs.two h.now at) × (result < 65536) }
+{
+    h.bytes[at as usize] as u64 * 256 + h.bytes[(at + 1) as usize] as u64
+}
+
+fn set_two(h: &mut Head, at: u64, value: u64)
+    requires { (at < 79) × (value < 65536) }
+    ensures { specs.two h.new at ≡ value }
+    ensures others { specs.OnlyIn h.old h.new at 2 }
+{
+    h.bytes[at as usize] = (value / 256) as u8;
+    h.bytes[(at + 1) as usize] = (value % 256) as u8;
+}
+
+fn four(h: &Head, at: u64) -> u64
+    requires { at < 77 }
+    ensures { (result ≡ specs.four h.now at) × (result < 4294967296) }
+{
+    two(h, at) * 65536 + two(h, at + 2)
+}
+
+fn set_four(h: &mut Head, at: u64, value: u64)
+    requires { (at < 77) × (value < 4294967296) }
+    ensures { specs.four h.new at ≡ value }
+    ensures others { specs.OnlyIn h.old h.new at 4 }
+{
+    set_two(h, at, value / 65536);
+    set_two(h, at + 2, value % 65536);
+}
+
+/// Changes two bytes that the checksum at `sum_at` is also of.
+fn turn_two(h: &mut Head, at: u64, sum_at: u64, value: u64)
+    requires { (at < 79) × (sum_at < 79) × ((at + 2 ≤ sum_at) ⊎ (sum_at + 2 ≤ at)) × (value < 65536) }
+    ensures { specs.two h.new at ≡ value }
+    ensures others { specs.OnlyBoth h.old h.new at 2 sum_at }
+    ensures kept { specs.Kept h.old h.new sum_at (specs.two h.old at) value }
+{
+    let sum = amended(two(h, sum_at), two(h, at), value);
+    set_two(h, at, value);
+    set_two(h, sum_at, sum);
+}
+
+/// And four.
+fn turn_four(h: &mut Head, at: u64, sum_at: u64, value: u64)
+    requires { (sum_at < 79) × (at + 4 ≤ sum_at) × (value < 4294967296) }
+    ensures { specs.four h.new at ≡ value }
+    ensures others { specs.OnlyBoth h.old h.new at 4 sum_at }
+    ensures kept { specs.Kept h.old h.new sum_at (specs.four h.old at) value }
+{
+    let sum = amended(two(h, sum_at), four(h, at), value);
+    set_four(h, at, value);
+    set_two(h, sum_at, sum);
+}
+
+/// Where the port is, or what ICMP has for one, and where the checksum, after a header of `l4` bytes.
+fn port_place(protocol: u64, l4: u64, sender: bool) -> u64
+    requires { l4 ≤ 60 }
+    ensures { result ≡ specs.port_place protocol l4 sender }
+{
+    if protocol == TCP || protocol == UDP {
+        if sender { l4 } else { l4 + 2 }
+    } else {
+        l4 + 4
+    }
+}
+
+fn sum_place(protocol: u64, l4: u64) -> u64
+    requires { l4 ≤ 60 }
+    ensures { result ≡ specs.sum_place protocol l4 }
+{
+    if protocol == TCP { l4 + 16 } else if protocol == UDP { l4 + 6 } else { l4 + 2 }
+}
+
+/// Changes an address and a port in the headers of an IPv4 packet: those of the sender, or the
+/// receiver's. ICMP's checksum is not of the addresses. UDP may have none, which is 0; and one that
+/// comes to 0 is written as 0xffff.
+fn turn(h: &mut Head, protocol: u64, l4: u64, sender: bool, to: u64, port: u64)
+    requires { (20 ≤ l4) × (l4 ≤ 60) × (to < 4294967296) × (port < 65536) }
+    ensures address { specs.four h.new (specs.address_place sender) ≡ to }
+    ensures port { specs.two h.new (specs.port_place protocol l4 sender) ≡ port }
+    ensures others {
+        specs.OnlyThree h.old h.new (specs.address_place sender) 4 (specs.port_place protocol l4 sender)
+          (specs.sum_place protocol l4)
+    }
+    ensures sums { specs.Sums h.old h.new protocol l4 sender to port }
+{
+    let to_at: u64 = if sender { 12 } else { 16 };
+    let port_at = port_place(protocol, l4, sender);
+    let sum_at = sum_place(protocol, l4);
+    if protocol == UDP && two(h, sum_at) == 0 {
+        set_four(h, to_at, to);
+        set_two(h, port_at, port);
+        return;
+    }
+    if protocol == TCP || protocol == UDP {
+        turn_four(h, to_at, sum_at, to);
+    } else {
+        set_four(h, to_at, to);
+    }
+    turn_two(h, port_at, sum_at, port);
+    if protocol == UDP && two(h, sum_at) == 0 {
+        set_two(h, sum_at, 0xffff);
+    }
 }
 
 /// Writes the header of a frame, and the IP header after it, of a UDP datagram of `len` bytes that
@@ -653,48 +806,59 @@ pub fn close(ways: &mut Ways, vm: u64)
     }
 }
 
-/// Writes the checksum of the IP header at `ip`, of `len` bytes.
-fn seal(hw: &mut Hw, ip: u64, len: u64)
-    requires { ip < 2 ^ 30 }
-    ensures { hw.new ≡ hw.old }
+/// The one's complement sum of the first `len` bytes of the headers.
+fn sum_of(h: &Head, len: u64) -> u64
+    requires { len ≤ 60 }
+    ensures { result < 65536 }
+    ensures sums { result % 65535 ≡ specs.words h.now (len / 2) % 65535 }
 {
-    put16(hw, ip + 10, 0);
-    let sum = checksum(hw, ip, len);
-    put16(hw, ip + 10, sum);
+    let mut sum: u64 = 0;
+    let mut i: u64 = 0;
+    while i < len / 2 {
+        sum = fold(sum + two(h, i * 2));
+        i += 1;
+    }
+    sum
 }
 
-/// Changes an address and a port of the packet at `ip`, whose TCP, UDP or ICMP is at `l4`: those of
-/// the sender, or the receiver's.
-fn change(hw: &mut Hw, ip: u64, l4: u64, protocol: u64, sender: bool, to: u64, port: u64)
-    requires { (ip < 2 ^ 30) × (l4 < 2 ^ 30) × (to < 2 ^ 32) × (port < 65536) }
+/// Writes the checksum of an IPv4 header of `len` bytes: with it, the header's sum is what a receiver
+/// looks for, 0 in one's complement.
+fn sealed(h: &mut Head, len: u64)
+    requires { (20 ≤ len) × (len ≤ 60) }
+    ensures { specs.words h.new (len / 2) % 65535 ≡ 0 }
+    ensures others { specs.OnlyIn h.old h.new 10 2 }
+{
+    set_two(h, 10, 0);
+    let sum = sum_of(h, len);
+    set_two(h, 10, 65535 - sum);
+}
+
+/// Writes the checksum of the IP header at `ip`, of `len` bytes.
+fn seal(hw: &mut Hw, ip: u64, len: u64)
+    requires { (ip < 2 ^ 31) × (20 ≤ len) × (len ≤ 60) }
     ensures { hw.new ≡ hw.old }
 {
-    let to_at = if sender { ip + 12 } else { ip + 16 };
-    let port_at = if protocol == ICMP { l4 + 4 } else if sender { l4 } else { l4 + 2 };
-    let old = get32(hw, to_at);
-    let old_port = get16(hw, port_at);
-    put32(hw, to_at, to);
-    put16(hw, port_at, port);
-    if protocol == ICMP {
-        correct(hw, l4 + 2, old_port, port);
-    } else if protocol == TCP {
-        correct(hw, l4 + 16, old, to);
-        correct(hw, l4 + 16, old_port, port);
-    } else if get16(hw, l4 + 6) != 0 {
-        // UDP may have none, which is 0; and one that comes to 0 is written as 0xffff.
-        correct(hw, l4 + 6, old, to);
-        correct(hw, l4 + 6, old_port, port);
-        if get16(hw, l4 + 6) == 0 {
-            put16(hw, l4 + 6, 0xffff);
-        }
-    }
+    let mut h = load(hw, ip);
+    sealed(&mut h, len);
+    store(hw, ip, &h);
+}
+
+/// Changes an address and a port of the packet at `ip`, whose header has `header` bytes: those of the
+/// sender, or the receiver's.
+fn change(hw: &mut Hw, ip: u64, header: u64, protocol: u64, sender: bool, to: u64, port: u64)
+    requires { (ip < 2 ^ 30) × (20 ≤ header) × (header ≤ 60) × (to < 4294967296) × (port < 65536) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut h = load(hw, ip);
+    turn(&mut h, protocol, header, sender, to, port);
+    store(hw, ip, &h);
 }
 
 /// The length of the IP header at `ip` if a frame of `len` bytes has all of the packet, which is no
 /// fragment, and otherwise 0.
 fn whole(hw: &Hw, ip: u64, len: u64) -> u64
     requires { ip < 2 ^ 30 }
-    ensures { result ≤ 60 }
+    ensures { (result ≤ 60) × ((result ≡ 0) ⊎ (20 ≤ result)) }
 {
     let first = get8(hw, ip);
     let header = first % 16 * 4;
@@ -760,7 +924,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
     let names = to == own && there == 53;
     if names {
         to = hw_word_get(hw, NAMES) % 0x1_0000_0000;
-        change(hw, ip, l4, protocol, false, to, there);
+        change(hw, ip, header, protocol, false, to, there);
     }
     // Not to the machines' networks, nor to 0, 127, or 224 and up.
     let top = to / 0x100_0000;
@@ -786,7 +950,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
         PORTS + connection(hw, owners, vm, what_of(protocol, vm, port, there, names), to)
     };
     let outside = address(hw);
-    change(hw, ip, l4, protocol, true, outside, port_there);
+    change(hw, ip, header, protocol, true, outside, port_there);
     put8(hw, ip + 8, ttl - 1);
     seal(hw, ip, header);
     let own_mac = turned(hw_net_mac(hw));
@@ -851,7 +1015,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
             if from / 0x1_0000 != 0x0ad5 {
                 let vm = found / 0x1_0000_0000 % 64;
                 let own = inside(vm);
-                change(hw, ip, l4, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
+                change(hw, ip, header, protocol, false, own + 1, found / 0x1_0000 % 0x1_0000);
                 seal(hw, ip, header);
                 lead_in(hw, layout, ways, port, vm, FROM_OUTSIDE, if total + 14 < len { total + 14 } else { len });
             }
@@ -897,6 +1061,9 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
     let own = inside(vm);
     if error {
         let its_header = its_l4 - its;
+        if its_header < 20 {
+            return nothing(true);
+        }
         put32(hw, its + 12, own + 1);
         if names {
             put32(hw, its + 16, own);
@@ -910,9 +1077,9 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, owners: &mut Owners, 
     } else {
         let time = seconds(hw) + 1;
         hw_word_put(hw, CONNECTIONS + n * 4 + 2, time);
-        change(hw, ip, l4, protocol, false, own + 1, inner);
+        change(hw, ip, header, protocol, false, own + 1, inner);
         if names {
-            change(hw, ip, l4, protocol, true, own, 53);
+            change(hw, ip, header, protocol, true, own, 53);
         }
     }
     seal(hw, ip, header);
@@ -1293,27 +1460,39 @@ fn connection_six(hw: &mut Hw, owners: &mut Owners, vm: u64, what: u64, ip: Six,
     oldest
 }
 
+/// Changes an address and a port in the headers of an IPv6 packet, whose checksums are all of the
+/// addresses too, and which has one always.
+fn turn_six(h: &mut Head, protocol: u64, sender: bool, to: Six, port: u64)
+    requires { port < 65536 }
+    ensures address { specs.SixAt h.new (specs.address_place_six sender) to }
+    ensures port { specs.two h.new (specs.port_place protocol 40 sender) ≡ port }
+    ensures others {
+        specs.OnlyThree h.old h.new (specs.address_place_six sender) 16 (specs.port_place protocol 40 sender)
+          (specs.sum_place protocol 40)
+    }
+    ensures sums { specs.SumsSix h.old h.new protocol sender to port }
+{
+    let to_at: u64 = if sender { 8 } else { 24 };
+    let port_at = port_place(protocol, 40, sender);
+    let sum_at = sum_place(protocol, 40);
+    turn_four(h, to_at, sum_at, to.high / 4294967296);
+    turn_four(h, to_at + 4, sum_at, to.high % 4294967296);
+    turn_four(h, to_at + 8, sum_at, to.low / 4294967296);
+    turn_four(h, to_at + 12, sum_at, to.low % 4294967296);
+    turn_two(h, port_at, sum_at, port);
+    if protocol == UDP && two(h, sum_at) == 0 {
+        set_two(h, sum_at, 0xffff);
+    }
+}
+
 /// Changes an address and a port of the packet at `ip`: those of the sender, or the receiver's.
 fn change_six(hw: &mut Hw, ip: u64, protocol: u64, sender: bool, to: Six, port: u64)
     requires { (ip < 2 ^ 30) × (port < 65536) }
     ensures { hw.new ≡ hw.old }
 {
-    let l4 = ip + 40;
-    let to_at = if sender { ip + 8 } else { ip + 24 };
-    let port_at = if protocol == ICMP6 { l4 + 4 } else if sender { l4 } else { l4 + 2 };
-    let sum_at = if protocol == TCP { l4 + 16 } else if protocol == UDP { l4 + 6 } else { l4 + 2 };
-    let old = get_six(hw, to_at);
-    let old_port = get16(hw, port_at);
-    put_six(hw, to_at, to);
-    put16(hw, port_at, port);
-    correct(hw, sum_at, old.high / 0x1_0000_0000, to.high / 0x1_0000_0000);
-    correct(hw, sum_at, old.high % 0x1_0000_0000, to.high % 0x1_0000_0000);
-    correct(hw, sum_at, old.low / 0x1_0000_0000, to.low / 0x1_0000_0000);
-    correct(hw, sum_at, old.low % 0x1_0000_0000, to.low % 0x1_0000_0000);
-    correct(hw, sum_at, old_port, port);
-    if protocol == UDP && get16(hw, sum_at) == 0 {
-        put16(hw, sum_at, 0xffff);
-    }
+    let mut h = load(hw, ip);
+    turn_six(&mut h, protocol, sender, to, port);
+    store(hw, ip, &h);
 }
 
 /// The length of what follows the header at `ip`, if a frame of `len` bytes has all of the packet,

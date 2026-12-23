@@ -1378,7 +1378,7 @@ rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎       
 ~rv_vm ¦ x-vm-any-target ¦ to == i || to == 0xffff_ffff ¦ to == to
 # Outside the proofs, so it survives: the first virtual processor of a real one keeps it for ever.
 # No contract speaks of time.
-~rv_vm ¦ x-vm-no-turns ¦ if loaded < SLOTS && now < until && runnable(hw, loaded) { ¦ if loaded < SLOTS && runnable(hw, loaded) {
+~rv_vm ¦ x-vm-no-turns ¦ if loaded < SLOTS && now < until && runnable(local, loaded) { ¦ if loaded < SLOTS && runnable(local, loaded) {
 # Outside the proofs (devices), so it survives: the serial port says that there is no input.
 ~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
 # The memory of a machine is cleared at a range that was not checked.
@@ -1392,7 +1392,7 @@ rv_vm ¦ vm-wipe-unchecked ¦     if !vm_fits(layout, base, size) {⏎        re
 
 # The race that this proof found: a machine was written before the processor had said that it has it, so
 # that the shell could take it back, and give its memory to another, in between.
-rv_vm ¦ share-load-before-claim ¦             if order != 0 && hw_claim(hw, slot, order) != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, saved, layout, slot, order); ¦             if order != 0 {⏎                set_own(hw, slot, OWN_ORDER, order);⏎                fresh(hw, saved, layout, slot, order);⏎                let _ = hw_claim(hw, slot, order);
+rv_vm ¦ share-load-before-claim ¦             if order != 0 && hw_claim(hw, slot, order) != 0 {⏎                set_own(local, slot, OWN_ORDER, order);⏎                fresh(hw, local, saved, layout, slot, order); ¦             if order != 0 {⏎                set_own(local, slot, OWN_ORDER, order);⏎                fresh(hw, local, saved, layout, slot, order);⏎                let _ = hw_claim(hw, slot, order);
 # The order is announced, but not whether it still stood.
 rv_vm ¦ share-claim-unchecked ¦             if order != 0 && hw_claim(hw, slot, order) != 0 { ¦             if order != 0 {⏎                let _ = hw_claim(hw, slot, order);
 # A new machine is taken while the old one is still held.
@@ -1402,7 +1402,7 @@ rv_vm ¦ share-enters-other-memory ¦             base = hw_held_base(hw, chosen
 # It is another place that is looked at.
 rv_vm ¦ share-enters-other-place ¦             if hw_held(hw, chosen) == 0 { ¦             if hw_held(hw, 0) == 0 {
 # The machine is let go right before it is entered.
-rv_vm ¦ share-released-early ¦         let cycles = cycles_for(hw, chosen, until, now); ¦         let cycles = cycles_for(hw, chosen, until, now);⏎        hw_release(hw, chosen);
+rv_vm ¦ share-released-early ¦         let cycles = cycles_for(&local, chosen, until, now); ¦         let cycles = cycles_for(&local, chosen, until, now);⏎        hw_release(hw, chosen);
 # A start that failed says that the machine is idle, though a processor did not let go of it.
 rv_vm ¦ share-start-stuck-is-idle ¦ if stop(hw, vm) { TOO_FEW } else { STUCK } ¦ if stop(hw, vm) { TOO_FEW } else { TOO_FEW }
 # The shell does not wait until the processors have let go.
@@ -1426,7 +1426,7 @@ rv_vm ¦ clear-not-all ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦   
 # The memory of machine 0 is cleared in place of it.
 rv_vm ¦ clear-other-machine ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_vm_retire(hw, layout, base, size, 0);⏎
 # A machine whose memory could not be cleared is deleted all the same.
-rv_shell ¦ clear-delete-anyway ¦     if !wipe(hw, layout, number) {⏎        return false;⏎    } ¦     let _ = wipe(hw, layout, number);
+rv_shell ¦ clear-delete-anyway ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    } ¦     let _ = wipe(hw, layout, number);
 # `boot` gives the machines' memory away although one was not cleared.
 rv_shell ¦ clear-boot-anyway ¦             if !wipe(hw, layout, i as u64) {⏎                return false;⏎            } ¦             let _ = wipe(hw, layout, i as u64);
 # It clears no machine that was stopped before.
@@ -1444,7 +1444,7 @@ rv_shell ¦ share-stuck-is-stopped ¦     } else if status == STUCK {⏎        
 # A machine starts 2 MiB past the memory that the table has for it.
 rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
-rv_shell ¦ share-delete-not-cleared ¦     if !wipe(hw, layout, number) {⏎        return false;⏎    }⏎    remove( ¦     remove(
+rv_shell ¦ share-delete-not-cleared ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    }⏎    if remove( ¦     if remove(
 # The shell works on a processor other than its own.
 ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.open { ¦ if reason == EXIT_VMCALL && shell.open {
 
@@ -1475,16 +1475,15 @@ rv_nic ¦ ask-nic-one-send-buffer ¦     SENT + place * 2048⏎ ¦     SENT⏎
 # All frames that come go to one buffer.
 rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
 # `delete 1` deletes machine 0.
-rv_shell ¦ ask-delete-other ¦ if delete(hw, layout, &mut shell.vms, first) { ¦ if delete(hw, layout, &mut shell.vms, 0) {
+rv_shell ¦ ask-delete-other ¦ shell.told = delete(hw, layout, &mut shell.vms, first); ¦ shell.told = delete(hw, layout, &mut shell.vms, 0);
 # `start 1` starts machine 2.
 rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, first + 1);
 # `stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
 rv_shell ¦ ask-number-octal ¦ value * 10 + (byte ¦ value * 8 + (byte
-# Outside the proofs, so it survives: `stop` looks at the wrong word, and stops nothing. What is proved
-# is that a command changes no other machine, not that it does what it says.
-~rv_shell ¦ x-ask-stop-nothing ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, second);
+# `stop` looks at the wrong word, and stops nothing.
+rv_shell ¦ ask-stop-nothing ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, second);
 
 # ---- The same, at the last step before the hardware or the machine's memory
 
@@ -1563,6 +1562,25 @@ rv_vm ¦ last-long-mode-lost ¦ if saved.entry[slot as usize] != 0 { 0xd3ff } el
 # One that starts anew changes the fields of the next place.
 rv_vm ¦ last-first-fields-next ¦ saved.fields[(slot * 51 + i) as usize] = first_value ¦ saved.fields[((slot + 1) % 16 * 51 + i) as usize] = first_value
 
+# An interrupt that is posted for a virtual processor replaces those that wait.
+rv_vm ¦ last-interrupt-lost ¦ set_own(local, slot, OWN_WAITING + i, waiting | came); ¦ set_own(local, slot, OWN_WAITING + i, came);
+# It waits for the next virtual processor.
+rv_vm ¦ last-interrupt-next-place ¦ set_own(local, slot, OWN_WAITING + i, waiting | came); ¦ set_own(local, (slot + 1) % 16, OWN_WAITING + i, waiting | came);
+# An interrupt is delivered that nobody sent.
+rv_vm ¦ last-interrupt-made-up ¦ 0x8000_0000 + vector) ¦ 0x8000_0000 + vector / 2 + 16)
+# Taking one interrupt from those that wait takes the others of its word with it.
+rv_vm ¦ last-interrupts-cleared ¦ word & !one ¦ 0
+# The timer's time comes, and nothing happens.
+rv_vm ¦ last-timer-silent ¦ mark(local, slot, OWN_WAITING, entry % 256, true); ¦ let _ = entry;
+# The timer goes off before its time.
+rv_vm ¦ last-timer-early ¦ if deadline != 0 && now >= deadline { ¦ if deadline != 0 {
+# The time that a virtual processor sets is another one's.
+rv_vm ¦ last-timer-other-place ¦ set_own(local, slot, OWN_DEADLINE, value); ¦ set_own(local, 0, OWN_DEADLINE, value);
+# The most urgent interrupt is said to be one that does not wait.
+rv_vm ¦ last-highest-wrong ¦ return i * 64 + b; ¦ return i * 64 + b / 2 + 1;
+# An exit is handled for the machine after the one that is held.
+rv_vm ¦ last-exit-other-machine ¦ order.wrapping_sub(1) % 64, order / 0x100 % 64, slot, reason ¦ order % 64, order / 0x100 % 64, slot, reason
+
 # ---- rv_net
 
 # A no-op control, so it survives: a doc comment of rv_net changes, which shows that its trial can
@@ -1594,6 +1612,35 @@ rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦
 # Outside the proofs (the network's rules), so it survives: a machine sends as another.
 ~rv_net ¦ x-six-any-sender ¦ if from.high != net || outside.high == 0 ¦ if outside.high == 0
 
+# ---- rv_net: what is changed in a packet (`turn`, `turn_six`, `sealed`)
+
+# The checksum stays as it was when the port changes.
+rv_net ¦ pkt-sum-forgotten ¦     let sum = amended(two(h, sum_at), two(h, at), value);⏎    set_two(h, at, value);⏎    set_two(h, sum_at, sum); ¦     set_two(h, at, value);
+# It is corrected the wrong way round.
+rv_net ¦ pkt-sum-backwards ¦ amended(two(h, sum_at), four(h, at), value); ¦ amended(two(h, sum_at), value, four(h, at));
+# The carry of one's complement is lost.
+rv_net ¦ pkt-carry-lost ¦     if twice >= 65536 { twice - 65535 } else { twice } ¦     once % 65536
+# TCP's checksum is looked for in UDP's place.
+rv_net ¦ pkt-sum-other-place ¦ if protocol == TCP { l4 + 16 } else if protocol == UDP ¦ if protocol == UDP || protocol == TCP
+# The receiver's port is changed instead of the sender's.
+rv_net ¦ pkt-other-port ¦ if sender { l4 } else { l4 + 2 }⏎    } else { ¦ if sender { l4 + 2 } else { l4 }⏎    } else {
+# The sender's address is changed instead of the receiver's.
+rv_net ¦ pkt-other-address ¦ if sender { 12 } else { 16 } ¦ if sender { 16 } else { 12 }
+# A UDP packet without a checksum gets a wrong one.
+rv_net ¦ pkt-udp-none ¦     if protocol == UDP && two(h, sum_at) == 0 {⏎        set_four( ¦     if protocol == UDP && port == 0 {⏎        set_four(
+# A UDP checksum that comes to 0 says that there is none.
+rv_net ¦ pkt-udp-zero ¦ to.low % 4294967296);⏎    turn_two(h, port_at, sum_at, port);⏎    if protocol == UDP && ¦ to.low % 4294967296);⏎    turn_two(h, port_at, sum_at, port);⏎    if protocol == TCP &&
+# Two parts of an IPv6 address change places.
+rv_net ¦ pkt-six-swapped ¦ to_at + 8, sum_at, to.low / 4294967296); ¦ to_at + 8, sum_at, to.low % 4294967296);
+# The header's old checksum is counted in the new one.
+rv_net ¦ pkt-seal-not-cleared ¦     set_two(h, 10, 0);⏎ ¦     set_two(h, 10, 1);⏎
+# The last pair of a header is not summed.
+rv_net ¦ pkt-seal-short ¦ while i < len / 2 { ¦ while i + 1 < len / 2 {
+# A byte that is not of the address is changed too.
+rv_net ¦ pkt-byte-more ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum); ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum);⏎    h.bytes[8] = 64;
+# Outside the proofs: that the address is the one of ratvisor outside. No contract says what the buffer holds in the end.
+~rv_net ¦ x-pkt-wrong-sender ¦ change(hw, ip, header, protocol, true, outside, port_there); ¦ change(hw, ip, header, protocol, true, own, port_there);
+
 # ---- rv_term
 
 # A no-op control, so it survives: a doc comment of rv_term changes, which shows that its trial
@@ -1615,6 +1662,25 @@ rv_term ¦ term-too-many-arguments ¦             if term.count < 8 {⏎        
 rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_text_put ¦ if column < 240 {⏎        hw_text_put
 # Outside the proofs (devices), so it survives: the cursor's new row is never scrolled to.
 ~rv_term ¦ x-term-never-scrolls ¦ scroll_up(hw, term, term.top, 1); ¦ let _ = 1;
+
+# ---- The shell's commands do what they say (`Does`, `Shows`, `Creates`)
+
+# `start` does nothing, and says nothing.
+rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.vms, first); ¦         let _ = first;
+# `stop` says that the machine is stopped, and it is not marked so.
+rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(hw, b"stopped\r\n"); ¦ put_text(hw, b"stopped\r\n");
+# `start` works on the second number of the line.
+rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, second);
+# `delete` says that it is done when there was no such machine.
+rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { FAILED } ¦ if remove(vms, number as usize) { FAILED } else { DONE }
+# `console` shows the machine after the one that was asked for.
+rv_shell ¦ does-console-next ¦             shell.attached = first; ¦             shell.attached = first + 1;
+# `create` takes the number of processors for the size.
+rv_shell ¦ does-create-swapped ¦ first + first % 2, second); ¦ second, first);
+# `create` refuses a size that a machine can have.
+rv_shell ¦ does-create-refuses ¦ if first < 256 || first > 3072 ¦ if first < 512 || first > 3072
+# A command is not known by its name any more.
+rv_shell ¦ does-word-unknown ¦         if bytes[start + i] != text[i] {⏎            return false; ¦         if bytes[start + i] != text[i] || i == 3 {⏎            return false;
 
 # ---- rv_shell and ratvisor: running machines
 

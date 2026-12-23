@@ -2,9 +2,12 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌/◌
-from Rattle.rv_net.crate.needs use forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal
-from std.Path use ap, ◌∙◌, ◌≡◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.rv_net.specs use OnlyIn, two, words
+from Rattle.rv_net.types use Head
+from std.Logic use inl, inr
+from Rattle.rv_net.crate.needs use sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
 pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
@@ -26,3 +29,50 @@ forward-returns-clause-leads known _ _ =
     let three : made / 65536 % 65536 ≡ known.args.inner = grind in
     ( known.loop-i.free, known.if-free-ge64.is, ap (λ v. v % 65536) is ∙ one,
       ap (λ v. v / 4294967296 % 64) is ∙ two, ap (λ v. v / 65536 % 65536) is ∙ three )
+
+-- The two bytes at 10 are the pair 5 of a header's; the sum changes by what they change by.
+words_before : (old new : Head) (n : ℕ) → OnlyIn old new 10 2 → n ≤ 5 → words new n ≡ words old n
+unfolding words
+words_before old new zero only le = refl
+words_before old new (suc n) only le =
+    let a = only (n * 2) (inl omega) in
+    let b = only (n * 2 + 1) (inl omega) in
+    omega (words_before old new n only omega, a, b)
+
+words_after : (old new : Head) (n : ℕ) → OnlyIn old new 10 2
+    → words new (6 + n) + two old 10 ≡ words old (6 + n) + two new 10
+unfolding words
+words_after old new zero only = omega (words_before old new 5 only omega)
+words_after old new (suc n) only =
+    let a = only ((6 + n) * 2) (inr omega) in
+    let b = only ((6 + n) * 2 + 1) (inr omega) in
+    let on : 6 + suc n ≡ suc (6 + n) = omega in
+    omega (words_after old new n only, a, b, ap (words new) on, ap (words old) on)
+
+pub sealed-returns {𝓁} : sealed-returns-goal {𝓁}
+sealed-returns known =
+    let empty = known.borrow-set_two.new in
+    let n = known.args.len / 2 in
+    let long : 6 ≤ n = omega (known.requires.0) in
+    let at : 6 + (n - 6) ≡ n = omega (long) in
+    let moved = subst (λ k. words known.args.h.new k + two empty 10 ≡ words empty k + two known.args.h.new 10) at
+        (words_after empty known.args.h.new (n - 6) known.set_two-2.ensures.others) in
+    omega (moved, known.set_two.ensures.value, known.set_two-2.ensures.value, known.sum_of-sum.ensures.sums,
+      known.sum_of-sum.ensures.value)
+
+pub sum_of-loop-i-init {𝓁} : sum_of-loop-i-init-goal {𝓁}
+unfolding words
+sum_of-loop-i-init known = (omega, omega, omega, refl)
+
+pub sum_of-loop-i-preserved {𝓁} : sum_of-loop-i-preserved-goal {𝓁}
+unfolding words
+sum_of-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let h = known.args.h.now in
+    let next = known.i.is in
+    let small : known.loop-i.sum + known.two.result < 4294967296 = omega (was.2, known.two.ensures.value.1) in
+    let step : known.fold-sum.result % 65535 ≡ words h (suc known.loop-i.i) % 65535 =
+        omega (known.fold-sum.ensures.same small, was.3, known.two.ensures.value.0) in
+    let on : suc known.loop-i.i ≡ known.i.result = omega (next) in
+    ( omega (next, known.loop-i-test.is, known.requires), omega (next, known.loop-i-test.is), known.fold-sum.ensures.value,
+      step ∙ ap (λ n. words h n % 65535) on )

@@ -1409,7 +1409,7 @@ hw_ipi:
  * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
  * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
     .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
-    .globl hw_word_swap, hw_word_or, hw_own_get, hw_own_put, hw_slot_save, hw_slot_load
+    .globl hw_word_swap, hw_word_or, hw_slot_save, hw_slot_load
 hw_word_put:
     movabs $shared_words, %rax
     xchg %rdx, (%rax,%rsi,8)
@@ -1534,26 +1534,6 @@ hw_vm_long:
     shl $4, %rsi
     movabs $vm_ranges, %rax
     mov 8(%rax,%rsi), %rax
-    ret
-
-/* own_word: where word rsi of this processor's own is, in rax. Changes rcx. */
-own_word:
-    mov %rsp, %rax
-    and $~(RV_CPU_BLOCK - 1), %rax
-    mov %esi, %ecx
-    shr $7, %ecx
-    imul $CPU_SLOT_SIZE, %rcx, %rcx
-    and $127, %esi
-    lea CPU_SLOTS + 0x1000(%rax,%rcx), %rax
-    lea (%rax,%rsi,8), %rax
-    ret
-hw_own_get:
-    call own_word
-    mov (%rax), %rax
-    ret
-hw_own_put:
-    call own_word
-    mov %rdx, (%rax)
     ret
 
 /* hw_slot_save(hw, slot), hw_slot_load(hw, slot). The words from 100 on: XCR0 in the host, CR2, DR0

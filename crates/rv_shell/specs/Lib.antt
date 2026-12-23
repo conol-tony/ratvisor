@@ -4,7 +4,7 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use ShareOnly, Shells
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use OnlyWay
@@ -145,6 +145,10 @@ Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
       ⊎ ((i ≡ typed) ⊎ ((typed ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))
 
+-- What cannot be.
+abbrev pub No : Type 0
+No = ◌≡◌ {A = ℕ} 0 1
+
 -- The bytes from `start` to before `end_` are the text.
 abbrev pub Says : List ℕ → ℕ → ℕ → List ℕ → Type 0
 Says bytes start end_ text = (end_ ≡ start + length text)
@@ -170,3 +174,51 @@ Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
       ⊎ (((get_or new.state i 0 ≡ 1)
             × (First bytes len [ 115, 116, 111, 112 ] ⊎ First bytes len [ 98, 111, 111, 116 ]))
       ⊎ ((get_or new.state i 0 ≡ 0) × First bytes len [ 100, 101, 108, 101, 116, 101 ])))
+
+abbrev pub the_word_start : List ℕ
+the_word_start = [ 115, 116, 97, 114, 116 ]
+
+abbrev pub the_word_stop : List ℕ
+the_word_stop = [ 115, 116, 111, 112 ]
+
+abbrev pub the_word_delete : List ℕ
+the_word_delete = [ 100, 101, 108, 101, 116, 101 ]
+
+abbrev pub the_word_console : List ℕ
+the_word_console = [ 99, 111, 110, 115, 111, 108, 101 ]
+
+abbrev pub the_word_create : List ℕ
+the_word_create = [ 99, 114, 101, 97, 116, 101 ]
+
+-- The line has one word after the first, and no more; or two.
+abbrev pub One : List ℕ → ℕ → Type 0
+One bytes len = (second_start bytes len ≢ len) × (next_start bytes len (second_start bytes len) ≡ len)
+
+abbrev pub Two : List ℕ → ℕ → Type 0
+Two bytes len =
+    let third = next_start bytes len (second_start bytes len) in
+    (second_start bytes len ≢ len) × (third ≢ len) × (next_start bytes len third ≡ len)
+
+-- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
+-- in that state, or not there; or it was tried and did not work.
+abbrev pub Does : Vms → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
+Does old new told n from_ to =
+  ((told ≡ 0) × (get_or old.state n 0 ≡ from_) × (get_or new.state n 0 ≡ to))
+    ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ (told ≡ 2))
+
+abbrev pub Shows : Vms → Shell → ℕ → Type 0
+Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (n < 64) × (get_or old.state n 0 ≢ 0))
+  ⊎ ((new.told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≡ 0)))
+
+-- A size that a machine can have: 256 to 3072 MiB, or whole GiB.
+abbrev pub SizeOk : ℕ → Type 0
+SizeOk size = (256 ≤ size) × (size ≤ 524288) × ((size ≤ 3072) ⊎ (size % 1024 ≡ 0))
+
+-- There is a new machine of that size, with those processors, at a number that was free.
+unfoldable pub Somewhere : Vms → Vms → ℕ → ℕ → Type 0
+Somewhere old new size vcpus = (n : ℕ) × (n < 64) × Made old new n size vcpus
+
+abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
+Creates old new told size vcpus =
+  ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
+    ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ (told ≡ 2))

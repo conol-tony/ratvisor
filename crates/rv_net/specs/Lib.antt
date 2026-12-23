@@ -1,12 +1,14 @@
 pub mod Allows
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
 
 from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Ways
+from Rattle.rv_net.types use Head, Six, Ways
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use Shells
@@ -39,3 +41,73 @@ Owned owners n vm = get_or owners n 0 % 64 ≡ vm
 
 abbrev pub OnlyOwned : List ℕ → List ℕ → ℕ → Type 0
 OnlyOwned old new n = (i : ℕ) → i ≢ n → get_or new i 0 ≡ get_or old i 0
+
+-- What is in the headers of a packet, whose first byte is the highest.
+abbrev pub two : Head → ℕ → ℕ
+two h at = get_or h.bytes at 0 * 256 + get_or h.bytes (at + 1) 0
+
+abbrev pub four : Head → ℕ → ℕ
+four h at = two h at * 65536 + two h (at + 2)
+
+-- No byte differs but the `n` at `at`; nor but these and the two at `sum_at`; nor but these and the two at
+-- `port_at`.
+abbrev pub OnlyIn : Head → Head → ℕ → ℕ → Type 0
+OnlyIn old new at n = (i : ℕ) → (i < at) ⊎ (at + n ≤ i) → get_or new.bytes i 0 ≡ get_or old.bytes i 0
+
+abbrev pub OnlyBoth : Head → Head → ℕ → ℕ → ℕ → Type 0
+OnlyBoth old new at n sum_at = (i : ℕ) → (i < at) ⊎ (at + n ≤ i) → (i < sum_at) ⊎ (sum_at + 2 ≤ i)
+  → get_or new.bytes i 0 ≡ get_or old.bytes i 0
+
+abbrev pub OnlyThree : Head → Head → ℕ → ℕ → ℕ → ℕ → Type 0
+OnlyThree old new at n port_at sum_at = (i : ℕ) → (i < at) ⊎ (at + n ≤ i) → (i < sum_at) ⊎ (sum_at + 2 ≤ i)
+  → (i < port_at) ⊎ (port_at + 2 ≤ i) → get_or new.bytes i 0 ≡ get_or old.bytes i 0
+
+-- In one's complement, where 65536 is 1, the checksum and what changed come to the same: so who gets the
+-- packet finds it right if and only if it was.
+abbrev pub Kept : Head → Head → ℕ → ℕ → ℕ → Type 0
+Kept old new sum_at gone came = (two new sum_at + came) % 65535 ≡ (two old sum_at + gone) % 65535
+
+abbrev pub address_place : Bool → ℕ
+address_place sender = cond sender 12 16
+
+abbrev pub address_place_six : Bool → ℕ
+address_place_six sender = cond sender 8 24
+
+abbrev pub port_place : ℕ → ℕ → Bool → ℕ
+port_place protocol l4 sender =
+    cond (eqb protocol 6) (cond sender l4 (l4 + 2)) (cond (eqb protocol 17) (cond sender l4 (l4 + 2)) (l4 + 4))
+
+abbrev pub sum_place : ℕ → ℕ → ℕ
+sum_place protocol l4 = cond (eqb protocol 6) (l4 + 16) (cond (eqb protocol 17) (l4 + 6) (l4 + 2))
+
+-- What becomes of the checksum after an IPv4 header: TCP's and UDP's are of the address and the port, and
+-- ICMP's of what it has for a port. UDP's stays none, 0, if it was, and does not come to be.
+abbrev pub Sums : Head → Head → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+Sums old new protocol l4 sender to port =
+    let s = sum_place protocol l4 in
+    let gone = two old (port_place protocol l4 sender) in
+    let was = four old (address_place sender) in
+    (protocol ≡ 6 → Kept old new s (was + gone) (to + port))
+      × (protocol ≡ 17 → two old s ≡ 0 → two new s ≡ 0)
+      × (protocol ≡ 17 → two old s ≢ 0 → (two new s ≢ 0) × Kept old new s (was + gone) (to + port))
+      × (protocol ≢ 6 → protocol ≢ 17 → Kept old new s gone port)
+
+-- The IPv6 address at `at`; its four parts, added up; and what becomes of the checksum.
+abbrev pub SixAt : Head → ℕ → Six → Type 0
+SixAt h at ip = (four h at * 4294967296 + four h (at + 4) ≡ ip.high)
+  × (four h (at + 8) * 4294967296 + four h (at + 12) ≡ ip.low)
+
+abbrev pub parts : Head → ℕ → ℕ
+parts h at = four h at + four h (at + 4) + four h (at + 8) + four h (at + 12)
+
+abbrev pub SumsSix : Head → Head → ℕ → Bool → Six → ℕ → Type 0
+SumsSix old new protocol sender to port =
+    let s = sum_place protocol 40 in
+    Kept old new s (parts old (address_place_six sender) + two old (port_place protocol 40 sender))
+        (parts new (address_place_six sender) + port)
+      × (protocol ≡ 17 → two new s ≢ 0)
+
+-- The sum of the first `n` pairs of bytes.
+unfoldable pub words : Head → ℕ → ℕ
+words h zero = 0
+words h (suc n) = words h n + two h (n * 2)

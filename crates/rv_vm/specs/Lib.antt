@@ -3,26 +3,27 @@ pub mod Allows
 pub from Rattle.rv_hw.specs use VmFits, config_of, layout_of, vm_of
 pub from Rv.Exits use Served, event_ok, xcr0_ok
 pub from Rv.Launch use LayoutFits
-pub from Rv.Share use Alone, HeldAt, Quiet, Share, Unmoved, settled
+pub from Rv.Share use Alone, HeldAt, Quiet, Share, Unmoved, machine_of_order, settled
 pub from Rv.Machine use Mine, OfVm, ShareOnly, Shells, Touches, with_share
 pub from Rv.Machine use MsrsOnly, VmcsOnly, Within, Writable, exit_reason, msr_apic_base, ready, root, together
 pub from Rv.Vm use OwnField, Restored, Turned, VmLaunchable, VmResumable, vm_event_ok
 pub from native.Bits use test_bit
 pub from Prim.Native.Nat use bit_and, bit_or
 pub from Rv.Fields use entry_controls, entry_value
+pub from Rv.Machine use entry_event
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
 from std.List use List
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_vm.types use Saved
+from Rattle.rv_vm.types use Local, Saved
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use registers
 pub from Rattle.rv_nvme.specs use SameAsked
 pub from native.List use get_or
-from std.Bool use Bool, cond, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from Rv.Machine use Machine
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
 -- Nothing but some MSRs, what this processor holds, and whose state it has differs.
@@ -158,3 +159,31 @@ GivesBelow n s slot m =
 unfoldable pub GivesFields : Saved → ℕ → Machine → Type 0
 GivesFields s slot m = GivesBelow 51 s slot m
   × (m.vmcs entry_controls ≡ cond (eqb (get_or s.entry slot 0) 0) 53759 54271)
+
+-- Word `w` of what a processor has of the virtual processor in place `slot`.
+abbrev pub word : Local → ℕ → ℕ → ℕ
+word l slot w = get_or l.words (slot * 32 + w) 0
+
+-- No other word differs; and no other place's.
+abbrev pub OnlyWord : Local → Local → ℕ → ℕ → Type 0
+OnlyWord old new slot w = (i j : ℕ) → j < 32 → (i ≢ slot) ⊎ (j ≢ w) → word new i j ≡ word old i j
+
+abbrev pub OnlyAt : Local → Local → ℕ → Type 0
+OnlyAt old new slot = (i j : ℕ) → j < 32 → i ≢ slot → word new i j ≡ word old i j
+
+-- The interrupt `v` waits for the virtual processor in place `slot`: 20 is `OWN_WAITING`.
+abbrev pub Waits : Local → ℕ → ℕ → Type 0
+Waits l slot v = test_bit (word l slot (20 + v / 64)) (v % 64) ≡ true
+
+-- What is to be delivered at the next entry is what was, or an interrupt that waited.
+abbrev pub Delivers : Machine → Machine → Local → ℕ → Type 0
+Delivers old new l slot = (new.vmcs entry_event ≡ old.vmcs entry_event)
+  ⊎ ((v : ℕ) × (v < 256) × Waits l slot v × (new.vmcs entry_event ≡ 2147483648 + v))
+
+-- The deadline (word 5, `OWN_DEADLINE`) stands until its time; then the vector of the timer's entry
+-- (word 6, `OWN_TIMER`) waits, if the entry's mask, bit 16, is off and the vector is one.
+abbrev pub Alarm : Local → Local → ℕ → ℕ → Type 0
+Alarm old new slot now =
+  ((word new slot 5 ≡ word old slot 5) × ((word old slot 5 ≡ 0) ⊎ (now < word old slot 5)))
+    ⊎ ((word old slot 5 ≤ now) × (word new slot 5 ≡ 0)
+        × (test_bit (word old slot 6) 16 ≡ false → 32 ≤ word old slot 6 % 256 → Waits new slot (word old slot 6 % 256)))
