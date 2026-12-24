@@ -9,7 +9,7 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Head, Six, Talk, TalkSix, Ways
+from Rattle.rv_net.types use Head, Page, Six, Talk, TalkSix, Ways
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use CopiesOnlyIn, Shells
@@ -52,11 +52,31 @@ abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
 OnlyToSix old new vm = (i : ℕ) → (talk_six new i ≡ talk_six old i) ⊎ ((talk_six new i).what / 1024 % 64 ≡ vm)
 
 -- What is in the headers of a packet, whose first byte is the highest.
+abbrev pub byte : Head → ℕ → ℕ
+byte h at = get_or h.bytes at 0
+
 abbrev pub two : Head → ℕ → ℕ
 two h at = get_or h.bytes at 0 * 256 + get_or h.bytes (at + 1) 0
 
 abbrev pub four : Head → ℕ → ℕ
 four h at = two h at * 65536 + two h (at + 2)
+
+-- The sum of the first `n` pairs of bytes.
+unfoldable pub words : Head → ℕ → ℕ
+words h zero = 0
+words h (suc n) = words h n + two h (n * 2)
+
+-- An IPv4 header of `l4` bytes, of a packet that is no fragment and all of which a frame of `len` bytes has; and
+-- an IPv6 header after which are `rest` bytes of TCP, UDP or ICMPv6, all of which it has.
+abbrev pub Whole : Head → ℕ → ℕ → Type 0
+Whole h l4 len =
+    (byte h 0 / 16 ≡ 4) × (byte h 0 % 16 * 4 ≡ l4) × (20 ≤ l4) × (l4 ≤ 60) × (l4 + 8 ≤ two h 2) × (two h 2 + 14 ≤ len)
+      × (two h 6 % 16384 ≡ 0)
+
+abbrev pub WholeSix : Head → ℕ → ℕ → Type 0
+WholeSix h rest len =
+    (byte h 0 / 16 ≡ 6) × (two h 4 ≡ rest) × (8 ≤ rest) × (rest + 54 ≤ len)
+      × ((byte h 6 ≡ 6) ⊎ (byte h 6 ≡ 17) ⊎ (byte h 6 ≡ 58))
 
 -- The address of a card.
 abbrev pub card : Head → ℕ → ℕ
@@ -184,7 +204,7 @@ Asks what protocol = (what / 281474976710656 ≡ 1) × ((protocol ≡ 6) ⊎ (pr
 abbrev pub Returned : Talk → Head → Head → ℕ → Bool → Type 0
 Returned t old new l4 quoted =
     let protocol = get_or old.bytes 9 0 in
-    (four new (address_place quoted) ≡ inside (t.what / 1024) + 1)
+    (words new (l4 / 2) % 65535 ≡ 0) × (four new (address_place quoted) ≡ inside (t.what / 1024) + 1)
       × (two new (port_place protocol l4 quoted) ≡ t.what / 65536 % 65536)
       × (Asks t.what protocol → four new (address_place (not quoted)) ≡ inside (t.what / 1024))
 
@@ -205,7 +225,154 @@ SumsSix old new protocol sender to port =
         (parts new (address_place_six sender) + port)
       × (protocol ≡ 17 → two new s ≢ 0)
 
--- The sum of the first `n` pairs of bytes.
-unfoldable pub words : Head → ℕ → ℕ
-words h zero = 0
-words h (suc n) = words h n + two h (n * 2)
+
+-- `new` is what the headers `old` of a packet from a machine become for the outside: from the address `outside` and
+-- from `port`, to `to`, one hop less, and with the IPv4 header's sum 0 in one's complement; no other byte
+-- differs but the checksum's; and that comes to the same with what changed.
+abbrev pub Sent : Head → Head → ℕ → ℕ → ℕ → ℕ → Type 0
+Sent old new l4 outside port to =
+    (four new 12 ≡ outside) × (two new (port_place (byte old 9) l4 true) ≡ port) × (four new 16 ≡ to)
+      × (byte new 8 + 1 ≡ byte old 8) × (words new (l4 / 2) % 65535 ≡ 0)
+
+abbrev pub SentOnly : Head → Head → ℕ → Type 0
+SentOnly old new l4 =
+    let port_at = port_place (byte old 9) l4 true in
+    let sum_at = sum_place (byte old 9) l4 in
+    (i : ℕ) → (i < 8) ⊎ (i ≡ 9) ⊎ (20 ≤ i) → (i < port_at) ⊎ (port_at + 2 ≤ i) → (i < sum_at) ⊎ (sum_at + 2 ≤ i)
+      → byte new i ≡ byte old i
+
+abbrev pub SumsBoth : Head → Head → ℕ → Type 0
+SumsBoth old new l4 =
+    let protocol = byte old 9 in
+    let s = sum_place protocol l4 in
+    let gone = two old (port_place protocol l4 true) in
+    let came = two new (port_place protocol l4 true) in
+    let was = four old 12 + four old 16 + gone in
+    let is = four new 12 + four new 16 + came in
+    (protocol ≡ 6 → Kept old new s was is) × (protocol ≡ 17 → two old s ≡ 0 → two new s ≡ 0)
+      × (protocol ≡ 17 → two old s ≢ 0 → (two new s ≢ 0) × Kept old new s was is)
+      × (protocol ≢ 6 → protocol ≢ 17 → Kept old new s gone came)
+
+abbrev pub SentSix : Head → Head → Six → ℕ → Six → Type 0
+SentSix old new outside port to =
+    SixAt new 8 outside × (two new (port_place (byte old 6) 40 true) ≡ port) × SixAt new 24 to × (byte new 7 + 1 ≡ byte old 7)
+
+abbrev pub SentOnlySix : Head → Head → Type 0
+SentOnlySix old new =
+    let port_at = port_place (byte old 6) 40 true in
+    let sum_at = sum_place (byte old 6) 40 in
+    (i : ℕ) → (i < 7) ⊎ (40 ≤ i) → (i < port_at) ⊎ (port_at + 2 ≤ i) → (i < sum_at) ⊎ (sum_at + 2 ≤ i)
+      → byte new i ≡ byte old i
+
+abbrev pub SumsBothSix : Head → Head → Type 0
+SumsBothSix old new =
+    let protocol = byte old 6 in
+    let s = sum_place protocol 40 in
+    let gone = two old (port_place protocol 40 true) in
+    let came = two new (port_place protocol 40 true) in
+    Kept old new s (parts old 8 + parts old 24 + gone) (parts new 8 + parts new 24 + came) × (protocol ≡ 17 → two new s ≢ 0)
+
+-- The headers `was` of an ICMP error become `outer` for machine `vm`: it is for the machine's address; the IPv4
+-- header's sum is 0 in one's complement; ICMP's checksum comes to the same with the quoted headers `new` as
+-- before with `old`; and nothing else differs.
+abbrev pub Error : Head → Head → ℕ → ℕ → Head → Head → Type 0
+Error was outer l4 vm old new =
+    (four outer 16 ≡ inside vm + 1) × (words outer (l4 / 2) % 65535 ≡ 0)
+      × ((two outer (l4 + 2) + words new 40) % 65535 ≡ (two was (l4 + 2) + words old 40) % 65535)
+      × ((i : ℕ) → (i < 10) ⊎ (20 ≤ i) → (i < l4 + 2) ⊎ (l4 + 4 ≤ i) → byte outer i ≡ byte was i)
+
+-- Over IPv6 the checksum is of the address too.
+abbrev pub ErrorSix : Head → Head → Six → Head → Head → Type 0
+ErrorSix was outer host old new =
+    SixAt outer 24 host
+      × ((two outer 42 + parts outer 24 + words new 40) % 65535 ≡ (two was 42 + parts was 24 + words old 40) % 65535)
+      × ((i : ℕ) → (i < 24) ⊎ (40 ≤ i) → (i < 42) ⊎ (44 ≤ i) → byte outer i ≡ byte was i)
+
+-- Part `n` of a frame that ratvisor writes, the bytes 2 n and 2 n + 1; two of them; the address of a card; an
+-- IPv6 address; and no part differs but the `k` from `n` on.
+abbrev pub part : Page → ℕ → ℕ
+part p n = get_or p.parts n 0
+
+abbrev pub pair : Page → ℕ → ℕ
+pair p n = part p n * 65536 + part p (n + 1)
+
+abbrev pub mac : Page → ℕ → ℕ
+mac p n = part p n * 4294967296 + pair p (n + 1)
+
+abbrev pub SixIn : Page → ℕ → Six → Type 0
+SixIn p n ip = (pair p n * 4294967296 + pair p (n + 2) ≡ ip.high) × (pair p (n + 4) * 4294967296 + pair p (n + 6) ≡ ip.low)
+
+abbrev pub Only : Page → Page → ℕ → ℕ → Type 0
+Only old new n k = (i : ℕ) → (i < n) ⊎ (n + k ≤ i) → part new i ≡ part old i
+
+-- The sum of `n` parts, the first of which is `from`.
+unfoldable pub total : Page → ℕ → ℕ → ℕ
+total p from zero = 0
+total p from (suc n) = total p from n + part p (from + n)
+
+-- The headers of a frame with 300 bytes of DHCP: Ethernet's; IPv4's (RFC 791), of 20 bytes, for UDP, from
+-- `source` to all, whose sum is 0 in one's complement; and UDP's (RFC 768), with no checksum.
+abbrev pub Envelope : Page → ℕ → ℕ → ℕ → ℕ → Type 0
+Envelope p to from source ports =
+    (mac p 0 ≡ to) × (mac p 3 ≡ from) × (part p 6 ≡ 2048) × (part p 7 ≡ 17664) × (part p 8 ≡ 328) × (pair p 9 ≡ 0)
+      × (part p 11 ≡ 16401) × (pair p 13 ≡ source) × (pair p 15 ≡ 4294967295) × (total p 7 10 % 65535 ≡ 0)
+      × (pair p 17 ≡ ports) × (part p 19 ≡ 308) × (part p 20 ≡ 0)
+
+-- ratvisor's own DHCP message (RFC 2131) of the kind `kind`: a request, for Ethernet, with the transaction's
+-- number, that wants an answer to all, from the card `card`, which has the address `own` or 0.
+abbrev pub Wish : Page → ℕ → ℕ → ℕ → ℕ → Type 0
+Wish p card own transaction kind =
+    (part p 21 ≡ 257) × (part p 22 ≡ 1536) × (pair p 23 ≡ transaction) × (part p 26 ≡ 32768) × (pair p 27 ≡ own)
+      × (mac p 35 ≡ card) × (pair p 139 ≡ 1669485411) × (part p 141 ≡ 13569) × (part p 142 ≡ kind * 256)
+      × (part p 143 ≡ 14084) × (pair p 144 ≡ 16975411)
+
+-- It asks for the address `offered` of the server `server`, and ends.
+abbrev pub Takes : Page → ℕ → ℕ → Type 0
+Takes p offered server =
+    (part p 146 ≡ 12804) × (pair p 147 ≡ offered) × (part p 149 ≡ 13828) × (pair p 150 ≡ server) × (part p 152 ≡ 65280)
+
+-- The options (RFC 2132) of the answer that a machine gets: the server, a day, a mask of 24 bits, the router, the
+-- name server, 1480 bytes in a packet, and the end.
+abbrev pub Options : Page → ℕ → Type 0
+Options p own =
+    (part p 143 ≡ 13828) × (pair p 144 ≡ own) × (part p 146 ≡ 13060) × (pair p 147 ≡ 86400) × (part p 149 ≡ 260)
+      × (pair p 150 ≡ 4294967040) × (part p 152 ≡ 772) × (pair p 153 ≡ own) × (part p 155 ≡ 1540) × (pair p 156 ≡ own)
+      × (part p 158 ≡ 6658) × (part p 159 ≡ 1480) × (part p 160 ≡ 65280)
+
+-- That answer: machine `vm` gets the address after ratvisor's in its network, and ratvisor is the server.
+abbrev pub Offer : Page → ℕ → ℕ → Type 0
+Offer p vm kind =
+    (part p 21 / 256 ≡ 2) × (pair p 29 ≡ inside vm + 1) × (pair p 31 ≡ inside vm) × (pair p 139 ≡ 1669485411)
+      × (part p 141 ≡ 13569) × (part p 142 ≡ kind * 256) × Options p (inside vm)
+
+-- It is for who asked: the kind of card, the transaction's number, the flags and the card's address are the
+-- question's; and there is no name of a server or a file.
+abbrev pub Echoes : Page → Page → Type 0
+Echoes asked p =
+    (part p 21 % 256 ≡ part asked 21 % 256) × ((i : ℕ) → 22 ≤ i → i < 29 → part p i ≡ part asked i)
+      × ((i : ℕ) → 33 ≤ i → i < 43 → part p i ≡ part asked i) × ((i : ℕ) → 43 ≤ i → i < 139 → part p i ≡ 0)
+
+-- The headers of a frame with an ICMPv6 message of `len` bytes (RFC 8200 and 4443), which no router led on:
+-- its last field but the addresses is 255.
+abbrev pub EnvelopeSix : Page → ℕ → ℕ → Six → Six → ℕ → ℕ → Type 0
+EnvelopeSix p to from source target kind len =
+    (mac p 0 ≡ to) × (mac p 3 ≡ from) × (part p 6 ≡ 34525) × (part p 7 ≡ 24576) × (part p 8 ≡ 0) × (part p 9 ≡ len)
+      × (part p 10 ≡ 15103) × SixIn p 11 source × SixIn p 19 target × (part p 27 ≡ kind * 256)
+
+-- The sum of the addresses, the message, its length and ICMPv6's number is 0 in one's complement.
+abbrev pub SealedSix : Page → ℕ → Type 0
+SealedSix p len = (total p 11 (16 + len / 2) + (len + 58)) % 65535 ≡ 0
+
+-- A neighbour's question or answer (RFC 4861): the address that it is about, and the card of who says it.
+abbrev pub Neighbour : Page → ℕ → Six → ℕ → ℕ → Type 0
+Neighbour p flags ip option card =
+    (part p 29 ≡ flags * 256) × (part p 30 ≡ 0) × SixIn p 31 ip × (part p 39 ≡ option * 256 + 1) × (mac p 40 ≡ card)
+
+-- What a router says (RFC 4861 and 8106): 64 for the hops, for how long it leads outside, its card, the most
+-- bytes in a packet, the network of 64 bits and for how long it is good, and who answers for names.
+abbrev pub Router : Page → ℕ → Bool → ℕ → Bool → Type 0
+Router p net leads most names =
+    (part p 29 ≡ 16384) × (part p 30 ≡ cond leads 1800 0) × (part p 35 ≡ 257) × (mac p 36 ≡ 2690284549633)
+      × (part p 39 ≡ 1281) × (pair p 41 ≡ most) × (pair p 43 ≡ 50610368) × (pair p 45 ≡ 86400) × (pair p 47 ≡ 14400)
+      × SixIn p 51 (record { high = net; low = 0 }) × (part p 59 ≡ 6403) × (pair p 61 ≡ cond names 1800 0)
+      × SixIn p 63 (record { high = net; low = 1 })

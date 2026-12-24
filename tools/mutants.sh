@@ -1773,9 +1773,8 @@ rv_net ¦ net-length-unchecked ¦ received >= 14 && received <= 1514 ¦ received
 rv_net ¦ net-way-port-unbounded ¦             return found % 0x1_0000;⏎ ¦             return found;⏎
 # Any port outside leads to a machine, once one does.
 rv_net ¦ net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎            return found; ¦ if found != 0 {⏎            return found;
-# Outside the proofs (devices), so it survives: a packet that is not of IPv4 is taken for one. The
-# contracts bound where the network code writes, not what it sends.
-~rv_net ¦ x-net-any-version ¦ if first / 16 != 4 || header ¦ if header
+# A packet that is not of IPv4 is taken for one.
+rv_net ¦ net-any-version ¦ if first / 16 != 4 || header ¦ if header
 # An IPv6 connection's place may be past the last.
 rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        if talks[n as usize].what == what && talks[n as usize].there.high ¦         let n = start + i;⏎        if talks[n as usize].what == what && talks[n as usize].there.high
 # The words of an IPv6 connection, past the end of all.
@@ -1786,8 +1785,8 @@ rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let what = talks
 rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT)
 # Outside the proofs (the network's rules), so it survives: a way in by IPv6 from all the world.
 ~rv_net ¦ x-six-way-from-anywhere ¦ if near_six(hw, from) && host != 0 { ¦ if host != 0 {
-# Outside the proofs (the network's rules), so it survives: a machine sends as another.
-~rv_net ¦ x-six-any-sender ¦ if from.high != net || outside.high == 0 ¦ if outside.high == 0
+# Over IPv6, a machine sends as another.
+rv_net ¦ six-any-sender ¦ if from.high != net || outside.high == 0 ¦ if outside.high == 0
 
 # ---- rv_net: what is changed in a packet (`turn`, `turn_six`, `sealed`)
 
@@ -1812,11 +1811,11 @@ rv_net ¦ pkt-six-swapped ¦ to_at + 8, sum_at, to.low / 4294967296); ¦ to_at +
 # The header's old checksum is counted in the new one.
 rv_net ¦ pkt-seal-not-cleared ¦     set_two(h, 10, 0);⏎ ¦     set_two(h, 10, 1);⏎
 # The last pair of a header is not summed.
-rv_net ¦ pkt-seal-short ¦ while i < len / 2 { ¦ while i + 1 < len / 2 {
+rv_net ¦ pkt-seal-short ¦ while i < len / 2 {⏎        sum = fold(sum + two(h, i * 2)); ¦ while i + 1 < len / 2 {⏎        sum = fold(sum + two(h, i * 2));
 # A byte that is not of the address is changed too.
 rv_net ¦ pkt-byte-more ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum); ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum);⏎    h.bytes[8] = 64;
-# Outside the proofs: that the address is the one of ratvisor outside. No contract says what the buffer holds in the end.
-~rv_net ¦ x-pkt-wrong-sender ¦ change(hw, ip, header, protocol, true, outside, port_there); ¦ change(hw, ip, header, protocol, true, own, port_there);
+# A packet goes outside from ratvisor's address in the machine's network.
+rv_net ¦ pkt-wrong-sender ¦ given_out(&h, header, names, to, outside, port_there) ¦ given_out(&h, header, names, to, own, port_there)
 
 # ---- Codex's fourth round: from the helper that is asked rightly to what it does
 
@@ -1835,7 +1834,7 @@ rv_vm ¦ kept-rax-of-0 ¦     give_registers(saved, regs, slot);⏎ ¦     saved
 # The vector state, the debug registers and the MSRs are not kept.
 rv_vm ¦ kept-no-context ¦     keep_registers(saved, regs, slot);⏎    hw_slot_save(hw, slot); ¦     keep_registers(saved, regs, slot);
 # What came for a forwarded port goes to machine 0.
-rv_net ¦ way-in-delivers-to-0 ¦     seal(hw, FROM_OUTSIDE + FRAME + 14, l4);⏎    deliver(hw, layout, vm, ¦     seal(hw, FROM_OUTSIDE + FRAME + 14, l4);⏎    deliver(hw, layout, 0,
+rv_net ¦ way-in-delivers-to-0 ¦     deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine ¦     deliver(hw, layout, 0, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine
 # The way in is looked up by the port that the packet comes from.
 rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false))) ¦ way_in(ways, two(h, port_place(protocol, l4, true)))
 # An answer goes to machine 0.
@@ -1870,11 +1869,11 @@ rv_shell ¦ way-to-nobody ¦ if three && (second >= 64 || shell.vms.state[(secon
 # The first of the place's fields, RIP among them, are place 0's when they are given back.
 rv_vm ¦ kept-rip-of-0 ¦     restore(hw, saved, slot) ¦     saved.fields[(slot * 51 + 5) as usize] = saved.fields[5];⏎    restore(hw, saved, slot)
 # A connection is written down as machine 0's.
-rv_net ¦ way-out-registers-0 ¦ PORTS + open(hw, fours, vm, &h ¦ PORTS + open(hw, fours, 0, &h
+rv_net ¦ way-out-registers-0 ¦ { open(hw, fours, vm, &h ¦ { open(hw, fours, 0, &h
 # The same, where the key is made.
 rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, talks, what_of(protocol, vm, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or ¦ connection(hw, talks, what_of(protocol, 0, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or
 # IPv6: a connection is written down as machine 0's, with a key that says so too.
-rv_net ¦ six-out-registers-0-throughout ¦ PORTS + open_six(hw, sixes, vm, &h ¦ PORTS + open_six(hw, sixes, 0, &h
+rv_net ¦ six-out-registers-0-throughout ¦ { open_six(hw, sixes, vm, &h ¦ { open_six(hw, sixes, 0, &h
 # What came for a virtual processor is taken from its words and dropped.
 rv_vm ¦ came-is-dropped ¦     set_own(local, slot, OWN_WAITING + i, waiting | came); ¦     set_own(local, slot, OWN_WAITING + i, waiting);
 # A delivery takes the other interrupts of its word along.
@@ -2050,6 +2049,102 @@ rv_net ¦ arp-field-moved ¦     set_four(&mut h, 38, their_ip); ¦     set_four
 rv_net ¦ pong-not-turned ¦     set_four(&mut new, 12, four(h, 16));⏎    set_four(&mut new, 16, four(h, 12)); ¦     set_four(&mut new, 12, four(h, 12));⏎    set_four(&mut new, 16, four(h, 16));
 # Its checksum stays, though the kind changed.
 rv_net ¦ pong-checksum-stays ¦     turn_two(&mut new, l4, l4 + 2, two(h, l4) % 256); ¦     set_two(&mut new, l4, two(h, l4) % 256);
+# The answer to a machine's DHCP message offers ratvisor's own address.
+rv_net ¦ dhcp-own-address ¦     set_pair(&mut p, 29, own + 1); ¦     set_pair(&mut p, 29, own);
+# A machine that asked for an address is told the next machine's network.
+rv_net ¦ dhcp-other-machine ¦     let own = inside(vm);⏎    let mut p = cleared(asked); ¦     let own = inside(vm + 1);⏎    let mut p = cleared(asked);
+# The answer is a question still.
+rv_net ¦ dhcp-not-an-answer ¦     set_part(&mut p, 21, 0x200 + part(asked, 21) % 256); ¦     set_part(&mut p, 21, 0x100 + part(asked, 21) % 256);
+# The answer has not all of the card's address of who asked.
+rv_net ¦ dhcp-card-cut ¦     while i < 43 { ¦     while i < 37 {
+# What an earlier message had for names stays in the answer.
+rv_net ¦ dhcp-names-stay ¦     while i < 43 { ¦     while i < 60 {
+# The router is no router's address.
+rv_net ¦ dhcp-router ¦     set_part(p, 152, 0x304);⏎    set_pair(p, 153, own); ¦     set_part(p, 152, 0x304);⏎    set_pair(p, 153, own + 1);
+# An option is a part too early, in the one before it.
+rv_net ¦ dhcp-option-moved ¦     set_part(p, 158, 0x1a02); ¦     set_part(p, 157, 0x1a02);
+# The options do not end.
+rv_net ¦ dhcp-no-end ¦     set_part(p, 160, 0xff00); ¦
+# ratvisor asks for the server's address, and not the one that it was offered.
+rv_net ¦ dhcp-asks-server ¦         set_pair(&mut p, 147, offered); ¦         set_pair(&mut p, 147, server);
+# ratvisor's own message does not name its card.
+rv_net ¦ dhcp-no-card ¦     set_mac(&mut p, 35, mac); ¦
+# The IPv4 header's checksum is not written.
+rv_net ¦ envelope-not-sealed ¦     seal_page(p, 7, 10, 12, 0); ¦
+# It is of one part too few.
+rv_net ¦ envelope-sealed-short ¦     seal_page(p, 7, 10, 12, 0); ¦     seal_page(p, 7, 9, 12, 0);
+# The checksum's own place does not count as 0.
+rv_net ¦ page-old-sum ¦     set_part(p, at, 0);⏎    let sum = fold(total ¦     set_part(p, at, 1);⏎    let sum = fold(total
+# The sum leaves out the last part.
+rv_net ¦ page-sum-short ¦     while i < n {⏎        sum = fold(sum + part(p, from + i)); ¦     while i + 1 < n {⏎        sum = fold(sum + part(p, from + i));
+# A card's address is written with its halves the other way round.
+rv_net ¦ page-pair-turned ¦     set_part(p, n, value / 65536);⏎    set_part(p, n + 1, value % 65536); ¦     set_part(p, n, value % 65536);⏎    set_part(p, n + 1, value / 65536);
+# An ICMPv6 checksum does not count the message's length.
+rv_net ¦ neighbour-sum-no-length ¦     seal_page(&mut p, 11, 32, 28, 32 + ICMP6); ¦     seal_page(&mut p, 11, 32, 28, ICMP6);
+# It does not count the sender's address.
+rv_net ¦ router-sum-no-source ¦     seal_page(&mut p, 11, 60, 28, 88 + ICMP6); ¦     seal_page(&mut p, 19, 52, 28, 88 + ICMP6);
+# It is in the place of the message's kind.
+rv_net ¦ seeks-sum-moved ¦     seal_page(&mut p, 11, 24, 28, 16 + ICMP6); ¦     seal_page(&mut p, 11, 24, 27, 16 + ICMP6);
+# A message says that a router led it on, so nobody takes it.
+rv_net ¦ six-hops ¦     set_part(&mut p, 10, ICMP6 * 256 + 255); ¦     set_part(&mut p, 10, ICMP6 * 256 + 64);
+# Sender and receiver are swapped.
+rv_net ¦ six-ends-swapped ¦     set_ip_six(&mut p, 11, source);⏎    set_ip_six(&mut p, 19, target); ¦     set_ip_six(&mut p, 11, target);⏎    set_ip_six(&mut p, 19, source);
+# ratvisor says that it leads outside when it does not.
+rv_net ¦ router-always-leads ¦     set_part(&mut p, 30, if leads { 1800 } else { 0 }); ¦     set_part(&mut p, 30, 1800);
+# The name server is the network's address with a 0 at the end.
+rv_net ¦ router-names-address ¦     set_ip_six(&mut p, 63, Six { high: net, low: 1 }); ¦     set_ip_six(&mut p, 63, Six { high: net, low: 0 });
+# The bit that has a machine make its own address is not set.
+rv_net ¦ router-no-own-addresses ¦     set_pair(&mut p, 43, 0x304_40c0); ¦     set_pair(&mut p, 43, 0x304_4080);
+# An answer to a neighbour is about no address.
+rv_net ¦ neighbour-no-address ¦     set_ip_six(&mut p, 31, ip); ¦
+# A packet goes outside from the port that the machine used.
+rv_net ¦ out-port-stays ¦     turn(&mut new, protocol, l4, true, outside, port); ¦     turn(&mut new, protocol, l4, true, outside, two(h, port_place(protocol, l4, true)));
+# A question for a name goes to ratvisor's own address, outside.
+rv_net ¦ out-names-stay ¦     if names {⏎        turn(&mut new, protocol, l4, false, to, two(h, port_place(protocol, l4, false)));⏎    }⏎ ¦
+# A packet keeps its hops, so it may go around for ever.
+rv_net ¦ out-hops-stay ¦     new.bytes[8] = new.bytes[8] - 1;⏎ ¦
+# The IPv4 header is sealed before the hops are counted.
+rv_net ¦ out-sealed-early ¦     new.bytes[8] = new.bytes[8] - 1;⏎    sealed(&mut new, l4); ¦     sealed(&mut new, l4);⏎    new.bytes[8] = new.bytes[8] - 1;
+# A machine sends with any address.
+rv_net ¦ out-any-sender ¦     if four(&h, 12) != own + 1 {⏎        return nothing(true);⏎    }⏎ ¦
+# With one hop left the packet goes on.
+rv_net ¦ out-no-hops ¦     if h.bytes[8] < 2 { ¦     if h.bytes[8] < 1 {
+# The port outside is the next connection's.
+rv_net ¦ out-next-port ¦ if way { way_port } else { PORTS + n };⏎    let outside ¦ if way { way_port } else { PORTS + n + 1 };⏎    let outside
+# A port to which there is a way in is taken for that of another machine.
+rv_net ¦ way-out-any-machine ¦         if found != 0 && found / 0x1_0000 == port + vm % 64 * 0x1_0000 { ¦         if found != 0 && found / 0x1_0000 % 0x1_0000 == port {
+# Over IPv6, a packet goes outside with the machine's own address.
+rv_net ¦ out-six-own-address ¦     turn_six(&mut new, protocol, true, outside, port); ¦     turn_six(&mut new, protocol, true, six_in(h, 8), port);
+# Over IPv6, a packet keeps its hops.
+rv_net ¦ out-six-hops-stay ¦     new.bytes[7] = new.bytes[7] - 1;⏎ ¦
+# Over IPv6, the connection is written down with ratvisor's part of the address.
+rv_net ¦ out-six-host ¦ open_six(hw, sixes, vm, &h, names, to, from.low) ¦ open_six(hw, sixes, vm, &h, names, to, 1)
+# An ICMP error is led back for ratvisor's address.
+rv_net ¦ error-address-stays ¦     set_four(&mut outer, 16, inside(vm) + 1); ¦     set_four(&mut outer, 16, inside(vm));
+# Its checksum does not see that the quoted packet changed.
+rv_net ¦ error-sum-stays ¦ amended(two(h, l4 + 2), sum_of(old, 80), sum_of(new, 80)) ¦ amended(two(h, l4 + 2), sum_of(old, 80), sum_of(old, 80))
+# It sees only what changed in the quoted IP header.
+rv_net ¦ error-sum-short ¦ amended(two(h, l4 + 2), sum_of(old, 80), sum_of(new, 80)) ¦ amended(two(h, l4 + 2), sum_of(old, 20), sum_of(new, 20))
+# The error's own IPv4 header is not sealed.
+rv_net ¦ error-not-sealed ¦     sealed(&mut outer, l4);⏎ ¦
+# Over IPv6, the error's checksum does not count half of the new address.
+rv_net ¦ error-six-half ¦     turn_four(&mut outer, 36, 42, host.low % 0x1_0000_0000); ¦     set_four(&mut outer, 36, host.low % 0x1_0000_0000);
+# Over IPv6, it is what it was before the quoted packet changed.
+rv_net ¦ error-six-turned ¦ amended(two(&outer, 42), sum_of(old, 80), sum_of(new, 80)) ¦ amended(two(&outer, 42), sum_of(new, 80), sum_of(old, 80))
+# A ping over IPv6 is answered with a question.
+rv_net ¦ pong-six-asks ¦     turn_two(&mut new, 40, 42, 0x8100 + two(h, 40) % 256); ¦     turn_two(&mut new, 40, 42, 0x8000 + two(h, 40) % 256);
+# And for ratvisor itself.
+rv_net ¦ pong-six-not-turned ¦     set_six(&mut new, 24, from); ¦     set_six(&mut new, 24, to);
+# What comes for a way in has the old header's checksum.
+rv_net ¦ in-not-sealed ¦                 sealed(&mut new, header);⏎ ¦
+# A piece of a packet, which has no ports, is taken for a whole one.
+rv_net ¦ whole-any-piece ¦  || two(h, 6) % 0x4000 != 0 { ¦  {
+# A packet that says it is longer than its frame goes on, with what was in the buffer before.
+rv_net ¦ whole-any-length ¦ total < header + 8 || total + 14 > len || ¦ total < header + 8 ||
+# The same over IPv6.
+rv_net ¦ whole-six-any-length ¦ rest < 8 || rest + 54 > len || ¦ rest < 8 ||
+# Over IPv6, further headers are taken for ports.
+rv_net ¦ whole-six-any-kind ¦  || protocol != TCP && protocol != UDP && protocol != ICMP6 {⏎        return 0; ¦  {⏎        return 0;
 MUTANTS
 }
 

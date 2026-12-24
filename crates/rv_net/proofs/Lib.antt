@@ -3,11 +3,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.rv_net.specs use OnlyIn, two, words
-from Rattle.rv_net.types use Head
+from Rattle.rv_net.specs use Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.types use Head, Page
 from std.Logic use inl, inr
-from Rattle.rv_net.crate.needs use sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from Rattle.rv_net.crate.needs use seal_page-returns-goal, total-loop-i-init-goal, total-loop-i-preserved-goal, sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal, way_out-returns-then-found-port-clause-leads-goal
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
 from Rv.Share use between_next, between_none
@@ -20,6 +20,17 @@ way_in-returns-then-found-port known _ =
     let is : get_or known.args.ways.now.ways known.loop-i.i 0 ≡ known.element-ways-ways.value = grind (default_tactic) in
     ( known.loop-i.i, known.loop-i-test.is, ap (λ v. v % 65536) is ∙ known.if-found-port.is,
       ap (λ v. v / 4294967296 % 64) is, ap (λ v. v / 65536 % 65536) is )
+
+-- The same from the machine's side: the port outside is the way's own.
+pub way_out-returns-then-found-port-clause-leads {𝓁} : way_out-returns-then-found-port-clause-leads-goal {𝓁}
+way_out-returns-then-found-port-clause-leads known _ =
+    let found = known.element-ways-ways.value in
+    let is : get_or known.args.ways.now.ways known.loop-i.i 0 ≡ found = grind (default_tactic) in
+    let has : found / 65536 ≡ known.args.port + known.args.vm % 64 * 65536 = known.if-found-port.is in
+    let whose : found / 4294967296 % 64 ≡ known.args.vm % 64 = omega (has, known.requires) in
+    let from : found / 65536 % 65536 ≡ known.args.port = omega (has, known.requires) in
+    ( known.loop-i.i, known.loop-i-test.is, ap (λ v. v % 65536) is,
+      ap (λ v. v / 4294967296 % 64) is ∙ whose, ap (λ v. v / 65536 % 65536) is ∙ from )
 
 -- And the one that is made is in the free place.
 pub forward-returns-clause-leads {𝓁} : forward-returns-clause-leads-goal {𝓁}
@@ -78,3 +89,52 @@ sum_of-loop-i-preserved known =
     let on : suc known.loop-i.i ≡ known.i.result = omega (next) in
     ( omega (next, known.loop-i-test.is, known.requires), omega (next, known.loop-i-test.is), known.fold-sum.ensures.value,
       step ∙ ap (λ n. words h n % 65535) on )
+
+-- The sum of the parts that a checksum is one of changes by what the checksum changes by: before its part not
+-- at all, and from there on by that.
+total_before : (old new : Page) (from at n : ℕ) → Only old new at 1 → from + n ≤ at → total new from n ≡ total old from n
+unfolding total
+total_before old new from at zero only le = refl
+total_before old new from at (suc n) only le =
+    let a = only (from + n) (inl omega) in
+    omega (total_before old new from at n only omega, a)
+
+total_after : (old new : Page) (from k n : ℕ) → Only old new (from + k) 1
+    → total new from (suc k + n) + part old (from + k) ≡ total old from (suc k + n) + part new (from + k)
+unfolding total
+total_after old new from k zero only =
+    let on : suc k + 0 ≡ suc k = omega in
+    omega (total_before old new from (from + k) k only omega, ap (total new from) on, ap (total old from) on)
+total_after old new from k (suc n) only =
+    let a = only (from + (suc k + n)) (inr omega) in
+    let on : suc k + suc n ≡ suc (suc k + n) = omega in
+    omega (total_after old new from k n only, a, ap (total new from) on, ap (total old from) on)
+
+pub seal_page-returns {𝓁} : seal_page-returns-goal {𝓁}
+seal_page-returns known =
+    let empty = known.borrow-set_part.new in
+    let from = known.args.from in
+    let k = known.args.at - from in
+    let is : from + k ≡ known.args.at = omega (known.requires) in
+    let long : suc k + (known.args.n - suc k) ≡ known.args.n = omega (known.requires) in
+    let others = subst (λ a. Only empty known.args.p.new a 1) (sym is) known.set_part-2.ensures.others in
+    let moved = subst (λ n. total known.args.p.new from n + part empty (from + k) ≡ total empty from n + part known.args.p.new (from + k)) long
+        (total_after empty known.args.p.new from k (known.args.n - suc k) others) in
+    omega (moved, ap (part empty) is, ap (part known.args.p.new) is, known.set_part.ensures.value, known.set_part-2.ensures.value,
+      known.total.ensures.sums, known.total.ensures.value, known.fold-sum.ensures.same omega, known.fold-sum.ensures.value, known.requires)
+
+pub total-loop-i-init {𝓁} : total-loop-i-init-goal {𝓁}
+unfolding total
+total-loop-i-init known = (omega, omega, refl)
+
+pub total-loop-i-preserved {𝓁} : total-loop-i-preserved-goal {𝓁}
+unfolding total
+total-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let p = known.args.p.now in
+    let next = known.i.is in
+    let small : known.loop-i.sum + known.part.result < 4294967296 = omega (was.1, known.part.ensures.value.1) in
+    let step : known.fold-sum.result % 65535 ≡ total p known.args.from (suc known.loop-i.i) % 65535 =
+        omega (known.fold-sum.ensures.same small, was.2, known.part.ensures.value.0) in
+    let on : suc known.loop-i.i ≡ known.i.result = omega (next) in
+    ( omega (next, known.loop-i-test.is), known.fold-sum.ensures.value, step ∙ ap (λ n. total p known.args.from n % 65535) on )

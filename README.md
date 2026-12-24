@@ -465,8 +465,7 @@ And of the code, against the contracts of the routines that do these steps:
   the headers of the machine's packet said (`open`, `Opened`), and whatever a machine sends, the only connections
   that change become its own (`OnlyTo`); the same over IPv6. The headers that the frame then gets are for the address and the port that
   the connection has for the machine (`given_back`, `Returned`), and with a way in, for the port that the way
-  leads to (`lead_in`); over IPv6, the network in the machine's address is from a shared word that no proof is
-  about.
+  leads to (`lead_in`); over IPv6, that the network in the machine's address is the machine's is not proved.
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
 not in the buffer. There the address and the port become what was asked, and no other byte changes but
@@ -474,12 +473,24 @@ the checksum (`turn`, `turn_six`). Who gets the packet finds the checksum of TCP
 it was before, as one's complement sums; a UDP packet without one stays without, and none comes to say so by
 chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). ratvisor's own frames
 of ARP have the fields that RFC 826 asks for, and an answer is for the card and the address that asked (`arp`,
-`arp_answer`); the answer to an IPv4 ping has the two addresses turned around, the kind changed, and a checksum
-that is right if the ping's was (`pong`). Not proved: that the
-array is what the buffer had, and is written back; what is in the buffer at all, so that what a copy has is
-only what was asked for; which address and port what a machine sends gets outside; the packets
-that ratvisor writes itself for DHCP and over IPv6; and in the errors of ICMP that are led back, the outer
-packet's address and checksum.
+`arp_answer`); the answer to a ping has the two addresses turned around, the kind changed, and a checksum
+that is right if the ping's was (`pong`, `pong_six`).
+
+What a machine sends goes outside only if it is a whole packet (`Whole`), from the machine's own address, or over
+IPv6 from an address in its network, and as `Sent` says: from
+ratvisor's address that the caller gives, one hop less, to where it was for, or with a question for a name to the
+name server; and from the port of a way in that leads to the port that it came from, or of a connection that is
+written down as its own headers have it (`given_out`, `lead_out`). An ICMP error that is led back is for the
+machine's address, and its checksum is right if it was, with the quoted headers changed (`error_back`); the same
+over IPv6. The messages that ratvisor writes itself are made whole in another array (`Page`): its own DHCP
+messages (`wish`), its answers to the machines' (`offer`: the machine's address, ratvisor as the server, the router
+and the name server, and for who asked), and over IPv6 the questions and answers of neighbours, what it says as a
+router, and its question for one (`neighbours`, `router`, `seeks`). Their fields are those of RFC 2131, 2132, 4861
+and 8106, and their checksums are right.
+
+Not proved: that these arrays are what the buffer had, and are written back; what is in the buffer at all, so that
+what a copy has is only what was asked for; and what ratvisor learns from outside and keeps in shared words: its
+own address, the router, the name server, the cards of its neighbours, and the IPv6 network's number.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -1173,8 +1184,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 709 mutants:
-- 692 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 757 mutants:
+- 740 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1189,10 +1200,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-664 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+715 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 620 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 44 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 669 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 46 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1202,11 +1213,10 @@ Of the 60 in `rv_volumes`, 40 leave a goal open and 20 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 45 survive, each marked in the list with its reason:
+The other 42 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 28 lie outside what the proofs claim, and the "Limits" below list them:
-  - a packet sent with another address than ratvisor's own outside;
+- 25 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1223,10 +1233,9 @@ The other 45 survive, each marked in the list with its reason:
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
   - a network card that is never told to receive;
-  - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
+  - a way in by IPv6 from all the internet;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
-    cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
-    another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls.
+    cleared again before Linux goes in, a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a
