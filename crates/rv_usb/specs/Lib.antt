@@ -57,12 +57,12 @@ Asks slots slot from_ first second done len into =
 -- that it carries, which no other command has. `sent` is 1 once the disk was given it, and `asked` once there is an
 -- entry for the disk's answer. `kind` is what it does: to flush (0), write (1) or read (2) the area, or to ask why the
 -- command before was refused (3), and then `about` is that one's `tag`. `turn` is its place among the line's commands,
--- `device` which device it was given, and `long` how many bytes of data it has. `inward` and `outward` are the numbers of the
--- device's ends for data, and `base` is where the shared memory begins. `places` says where in that the errand's entries
--- are, or 0 for none: that for its data (0), that for the disk's answer (1), and the controller's commands to let go of the device (2), and
--- to have its end inward (3) and outward (4) do nothing any more. `heard` has the second half of the event that the controller wrote
--- about each, or 0. `said` has the two words of the disk's answer, and `sense` the first two of why it was, which is the
--- data of kind 3.
+-- `device` which device it was given, and `long` how many bytes of data it has. `inward` and `outward` are the numbers
+-- of the device's ends for data, and `base` is where the shared memory begins. `places` says where in that the errand's
+-- entries are, or 0 for none: that for its data (0), that for the disk's answer (1), and the controller's commands to
+-- let go of the device (2), and to have its end inward (3) and outward (4) do nothing any more. `heard` has the second
+-- half of the event that the controller wrote about each, or 0. `said` has the two words of the disk's answer, and
+-- `sense` the first two of why it was, which is the data of kind 3.
 pub record Errand : Type 0 where
   pub tag : ℕ
   pub sent : ℕ
@@ -195,8 +195,8 @@ Given old new device words turn at = Set old new 0 at × (new ≡ record old {
 abbrev pub Fresh : Errand → ℕ → Type 0
 Fresh e at = (i : ℕ) → i < 5 → e.places i ≢ at
 
--- The event is about the errand's entry of kind `which`: there is one, the event names its place, it is of the kind that tells how
--- a transfer (32) or a command of the controller's (33) ended, and it is of the errand's device.
+-- The event is about the errand's entry of kind `which`: there is one, the event names its place, it is of the kind
+-- that tells how a transfer (32) or a command of the controller's (33) ended, and it is of the errand's device.
 abbrev pub Names : Errand → Event → ℕ → Type 0
 Names e event which = (e.places which ≢ 0) × (event.first / 16 * 16 ≡ e.base + e.places which)
   × (event.second / 4398046511104 % 64 ≡ cond (ltb which 2) 32 33) × (event.second / 72057594037927936 ≡ e.device + 1)
@@ -229,8 +229,9 @@ Halted e = Done e 3 × Done e 4
 abbrev pub end_of : Errand → ℕ → ℕ
 end_of e which = cond (eqb which 3) e.inward e.outward
 
--- One of the three commands after which an end does nothing until it is told to: to reset one that stalled (14), to stop one that
--- runs (15), or to say where one that does not run is to go on (16). It is for the errand's device, and for that end of it.
+-- One of the three commands after which an end does nothing until it is told to: to reset one that stalled (14), to
+-- stop one that runs (15), or to say where one that does not run is to go on (16). It is for the errand's device, and
+-- for that end of it.
 abbrev pub Halts : Errand → ℕ → ℕ → Type 0
 Halts e which entry = (kind : ℕ) × (14 ≤ kind) × (kind < 17)
   × Entry entry 0 (kind * 4398046511104 + (e.device + 1) * 72057594037927936 + end_of e which * 281474976710656)
@@ -248,14 +249,15 @@ Answered e = (e.sent ≡ 1) × (e.asked ≡ 1) × Whole (e.heard 1) × (e.said 0
 abbrev pub Went : Errand → Type 0
 Went e = Answered e × (e.said 1 % 1099511627776 ≡ 0) × (e.long ≢ 0 → Whole (e.heard 0))
 
--- The first two words of a disk's reason say that there is no such command: in the fixed form, of the last command (0x70), with
--- the class 5 and at least 10 more bytes, and with the code 0x20 and after it 0. Another number after 0x20 is another reason.
+-- The first two words of a disk's reason say that there is no such command: in the fixed form, of the last command
+-- (0x70), with the class 5 and at least 10 more bytes, and with the code 0x20 and after it 0. Another number after 0x20
+-- is another reason.
 abbrev pub NoSuch : ℕ → ℕ → Type 0
 NoSuch first second = (first % 128 ≡ 112) × (first / 65536 % 16 ≡ 5) × (10 ≤ first / 72057594037927936)
   × (second / 4294967296 % 65536 ≡ 32)
 
--- The disk does not know the command to flush: it refused it (1), with nothing left of the data, of which it has none, and said when it
--- was asked next why that was, that there is no such command.
+-- The disk does not know the command to flush: it refused it (1), with nothing left of the data, of which it has none,
+-- and said when it was asked next why that was, that there is no such command.
 abbrev pub Unknown : Errand → Errand → Type 0
 Unknown e why = Answered e × (e.kind ≡ 0) × (e.said 1 % 1099511627776 ≡ 4294967296)
   × Went why × (why.kind ≡ 3) × (why.about ≡ e.tag) × (why.device ≡ e.device) × NoSuch (why.sense 0) (why.sense 1)

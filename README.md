@@ -61,9 +61,9 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 17,200 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 138 primitives written in
-  assembly. The assembly layer (about 4,750 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** The Rattle code (sixteen crates, about 17,500 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 146 primitives written in
+  assembly. The assembly layer (about 5,000 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -588,9 +588,12 @@ All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/ob
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
 wrote 100 MiB did 2.0 MB/s, and the one that read 100 MB/s; on NVMe the same build did 4.1 and 155, all while the computer
 had other work. `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
-plugged in again, fails a write and a read, does not answer for 35 s, and another disk and a copy of it are plugged in. Each time
-the request failed and the next ones found the volumes as they were, and all that the file has outside of the area stayed as
-it was, byte for byte. If there is an area on NVMe too, [that one is used](tools/observed/volumes-usb-both.txt).
+plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
+its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
+the request failed and the next ones found the volumes of the first disk as they were, and all that the file has outside of the area stayed as
+it was, byte for byte. `tools/volumes-odd.py` is itself [a USB disk that answers as none should](tools/observed/volumes-usb-odd.txt): each such
+answer made the request fail, and the volumes were as before; and when its answer never came, ratvisor gave it up 30.0 s after the
+command, though its data had come after 20 s. If there is an area on NVMe too, [that one is used](tools/observed/volumes-usb-both.txt).
 
 It keeps up to 128 volumes of up to 16 GiB each in one area of a drive. The area is divided into
 chunks of 256 KiB, at most 4 TiB of them, and each volume has a map that says for each of its own
@@ -690,7 +693,9 @@ was not flushed, and as many chunks as there were (`meant_cut` in `rv_volumes`' 
   accepts, and the counts in memory are right. After `Failed` they cannot be used until `open` has loaded them again;
 - `volume format` without `anyway` is `Done` only if all of the sectors that it writes held zeros;
 - no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted. It is there, and
-  is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used;
+  is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used. That is of one area. On
+  a USB disk it rests on ratvisor's check that a disk that is plugged in is the one that was there before, which is not
+  proved ([below](#what-is-trusted));
 - if a machine's request is said to have gone well (`serve`), it was within the machine's volume, and: after a write
   the volume holds, from that sector on, the words that were in ratvisor's own memory (`work.words`) when `serve` was
   called, all else is what it was, and so is every other volume (so a write that only reads does not
@@ -705,17 +710,26 @@ down in the same record (`Traffic`), under the same requirements: in the area, p
 sector for each write, since a USB disk does not say what it writes whole when its power goes. Besides:
 - what the disk is given for a command is what the record has: SYNCHRONIZE CACHE for a flush, or READ or WRITE of just those
   sectors, with the command's own number, and an entry for the controller of just as many bytes, the right way, at the address
-  that the record has (`Carried`);
+  that the record has. The entry for the data is not where that for the command is (`Carried`);
 - a command counts as done only if the controller said of the data's entry, and of that for the answer, that all of
   it was moved; the answer has its mark and the number of that very command; and the disk says in it that nothing is
   left and that it went well (`Went`). An answer to another command counts for nothing;
+- what counts as said by the controller of an entry is in an event of its ring that is of the right kind (a transfer, or a command to the
+  controller), and names the errand's device and the place of that entry (`Names`, `Told`). No two entries of an
+  errand have the same place (`Fresh`);
 - a flush that the disk refused counts as done only if the disk, asked for the reason with a command of its own that went well in the same
-  sense, says that it does not know the command (`Unknown`). See [what is trusted](#what-is-trusted) for that;
-- after any other failure, or 30 s without an answer, the area's slot is free again only if the controller says that it has let go of the
-  disk (`Voided`). Else no command for the area is given any more.
+  sense, says that it does not know the command (`Unknown`): a reason for this command (0x70) that is long enough to have a code, with
+  the class 5 and the code 0x20 and 0, and nothing left of the flush itself (`NoSuch`). "Not allowed", which is 0x20 and 2, is
+  a failure. See [what is trusted](#what-is-trusted) for that;
+- after any other failure, or if it is not done 30 s after it was given, the area's slot is free again only if the controller said that
+  both of the disk's ends for data do nothing any more (`Halted`), was told to let go of the disk only after that, and said that
+  it did (`Voided`). Else ratvisor stops the whole controller, and no command for the area is given any more.
 
-Not proved of it: that the entries go to free places of the rings (only that they are in the disk's own rings); that the
-area's disk is asked only when no machine's request is under way there (`quiet`), and that a disk that went away and
+Not proved of it: that the entries go to free places of the rings (only that they are in the disk's own rings, and not where another
+of the errand is); that events are taken from their ring in turn, which the primitives do; that the disk that is plugged in is the one that was there
+before (`area_same`); that a disk which says that it keeps what is written for a while is not believed when it does not know
+how to flush (`KEEPS`); how long anything takes; that a disk's ends are at rest when it is let go of for another
+reason than a failed command of the area, such as that it was unplugged (`forget`); that the area's disk is asked only when no machine's request is under way there (`quiet`), and that a disk that went away and
 came back is looked at anew before it is used (`LEFT_US`); and all that finds the disk: the ports, hubs, and the
 partition table that is read again whenever the disk is plugged in.
 
@@ -936,8 +950,8 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 138 assembly primitives (the `unsafe extern "C"` blocks: 95 in rv_hw, 15 in rv_nvme, 14 in rv_area
-and 14 in rv_usb) are assumed, not
+The contracts of the 146 assembly primitives (the `unsafe extern "C"` blocks: 95 in rv_hw, 15 in rv_nvme, 14 in rv_area
+and 22 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1234,7 +1248,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 138 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 146 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1247,8 +1261,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 836 mutants:
-- 818 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 867 mutants:
+- 849 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1278,10 +1292,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 61 survive, each marked in the list with its reason:
+The other 69 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 43 lie outside what the proofs claim, and the "Limits" below list them:
+- 51 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1297,8 +1311,10 @@ The other 61 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
-  - of the volumes' area on a USB disk (six mutants): a disk that was away and is used without a new look, a
-    second disk with the same table that takes the first one's place, a machine's request that is still under way, a disk that is
+  - of the volumes' area on a USB disk (14 mutants): a disk that was away and is used without a new look, a
+    second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
+    a disk that is believed that it cannot flush though it says that it keeps what is written, 30 s for each part of a command, a
+    device that is let go of while its ends run, a controller that goes on though it did not let go of one, an earlier command to the controller taken for the last, a machine's request that is still under way, a disk that is
     not reset after a failure, a controller that is not told of a command, and an area that is looked for on NVMe only;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
@@ -1543,9 +1559,9 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,700 lines), `boot/efi_stub.S` (about 2,200 lines) and `boot/layout.h`.
-  - The contracts of its 138 primitives, which the proofs assume: 95 in `crates/rv_hw/src/lib.rt`, 15 in
-    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 14 in `crates/rv_usb/src/lib.rt` (`unsafe
+  - `boot/hv.S` (about 2,750 lines), `boot/efi_stub.S` (about 2,200 lines) and `boot/layout.h`.
+  - The contracts of its 146 primitives, which the proofs assume: 95 in `crates/rv_hw/src/lib.rt`, 15 in
+    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 22 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1651,18 +1667,24 @@ here.
   boots (see "Stuck states"). Nor does the model say anything of side channels or speculation
   (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
 
-- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 14 primitives `stick_*` of
+- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 22 primitives `stick_*` of
   `crates/rv_usb` stand between the disk and the record of the commands (`Traffic`). Trusted are:
   - that they do what their contracts say: that each command gets a number that none of the last 2^31 had and no machine's
-    request ever has; that an event of the controller counts for an entry only if it names the place of that entry; and that
-    what the disk's answer says is read only after it came;
+    request ever has; that they take the controller's events from its ring in turn, each once and only when it is new (`stick_event`
+    keeps the place in the ring and which mark is new); and that they read what the disk's answer says as it is in memory. Which entry an event is of is
+    not up to them: that is compared in Rattle and proved;
   - that the controller moves what an entry says to where it says, reports it as it was, and reaches for no memory of a
-    disk any more once it says that it has let go of it (DISABLE SLOT);
+    disk any more once it says that its ends are at rest and that it has let go of it (DISABLE SLOT). An end is at rest if the
+    controller says that it stopped it (STOP ENDPOINT), or did one of the two commands that it does only for an end that does not run
+    (RESET ENDPOINT, SET TR DEQUEUE POINTER);
+  - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `volume format` makes
+    the name up, of 64 bits, from the clock and the time-stamp counter. **A copy of the disk made byte by byte has the same name, and what another
+    computer changed on the disk meanwhile is not seen.** A machine whose volume was deleted there would have one that is not there;
   - that the disk writes a sector whole or not at all when its power goes. **USB disks state no unit for that, so nothing that
     a disk says backs this**; ratvisor writes one sector per command, the smallest unit that there can be. Many sticks promise nothing at all
     of a loss of power, not even for what they wrote before;
-  - that what the disk says it flushed stays, and that a disk that does not know the command to flush keeps whatever it says
-    that it wrote. ratvisor has no other way to ask it;
+  - that what the disk says it flushed stays, and that a disk that does not know the command to flush, and does not say that it keeps
+    what is written for a while, keeps whatever it says that it wrote. ratvisor has no other way to ask it;
   - that no one else writes to the disk: the machines' own requests to a USB disk go another way (`give`), and are not in the
     record. That each is in its machine's partition is proved there (`next_ask`).
 - **The drive under the volumes.** `crates/rv_volumes` assumes the contract of its trait `Store`: that a
@@ -1821,7 +1843,9 @@ do not. The main gaps:
 - Volumes: on NVMe or USB only, at most 128 of up to 16 GiB, in one partition of which up to 1 TiB is used. While a volume's
   sectors are read or written the shell and the machines' network wait. If the drive does not answer a command, that is 30 s and
   the time that the drive then takes to stop. A machine's request can take many commands, and each one that is answered in time starts the 30 s
-  anew, so there is no such limit for a request or for a command of the shell. After a failure the volumes are loaded again before the next
+  anew, so there is no such limit for a request or for a command of the shell. On a USB disk the 30 s are for a command with its data, its
+  answer, and the question why it was refused, and up to 5 s follow in which the controller lets go of the disk; and before it up to 30 s
+  for what a machine asked of the same disk. If the controller does not let go, ratvisor stops it, with all that is plugged into it, until the next start. After a failure the volumes are loaded again before the next
   request, which can wait as long.
 - An NVMe drive that neither answers nor stops is not used again until it has stopped. The machines are told that their requests
   failed, those that it had and each new one, but the buffers that it had are kept from any other use, as it may still reach for
