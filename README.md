@@ -592,8 +592,15 @@ plugged in again, fails a write and a read, does not answer for 35 s, and anothe
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
 the request failed and the next ones found the volumes of the first disk as they were, and all that the file has outside of the area stayed as
 it was, byte for byte. `tools/volumes-odd.py` is itself [a USB disk that answers as none should](tools/observed/volumes-usb-odd.txt): each such
-answer made the request fail, within 5 s if the answer was there, and the volumes were as before; and when its answer never came, ratvisor gave it up 30.0 s after the
-command, though its data had come after 20 s. Six more runs of it are of [a disk that loses what it was not told to flush](tools/observed/volumes-usb-cache.txt) and [one that never says whether it does](tools/observed/volumes-usb-silent.txt), of [`volume format` that fails twice](tools/observed/volumes-usb-twice.txt), of [two disks with the same table](tools/observed/volumes-usb-two.txt), where the first does not say what it has, [or only when it is asked again](tools/observed/volumes-usb-two-once.txt), and of [a disk behind two hubs](tools/observed/volumes-usb-hub.txt). If there is an area on NVMe too, [that one is used](tools/observed/volumes-usb-both.txt).
+answer made the request fail, within 5 s if the answer was there, and the volumes were as before; and when its answer
+never came, ratvisor gave it up 30.0 s after the
+command, though its data had come after 20 s. Six more runs of it are of [a disk that loses what it was not told to
+flush](tools/observed/volumes-usb-cache.txt) and [one that never says whether it
+does](tools/observed/volumes-usb-silent.txt), of [`volume format` that fails
+twice](tools/observed/volumes-usb-twice.txt), of [two disks with the same table](tools/observed/volumes-usb-two.txt),
+where the first does not say what it has, [or only when it is asked again](tools/observed/volumes-usb-two-once.txt), and
+of [a disk behind two hubs](tools/observed/volumes-usb-hub.txt). If there is an area on NVMe too, [that one is
+used](tools/observed/volumes-usb-both.txt).
 
 It keeps up to 128 volumes of up to 16 GiB each in one area of a drive. The area is divided into
 chunks of 256 KiB, at most 4 TiB of them, and each volume has a map that says for each of its own
@@ -692,6 +699,8 @@ was not flushed, and as many chunks as there were (`meant_cut` in `rv_volumes`' 
 - the volumes stay `Sound` through every request: while they can be used, the area is one that the store
   accepts, and the counts in memory are right. After `Failed` they cannot be used until `open` has loaded them again;
 - `volume format` without `anyway` is `Done` only if all of the sectors that it writes held zeros;
+- that there are no volumes (`open`), or that `volume format` finds the partition not empty, is said only if the drive did not fail
+  a request in that call. So a drive that could not be read is never told as one to format;
 - no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted. It is there, and
   is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used. That is of one area. On
   a USB disk it rests on ratvisor's check that a disk that is plugged in is the one that was there before, which is not
@@ -723,16 +732,25 @@ sector for each write, since a USB disk does not say what it writes whole when i
   a failure. See [what is trusted](#what-is-trusted) for that;
 - after any other failure, or if it is not done 30 s after it was given, the area's slot is free again only if the controller said that
   both of the disk's ends for data do nothing any more (`Halted`), was told to let go of the disk only after that, and said that
-  it did (`Voided`). The two are ends of that very disk for the controller too: of the kind bulk, one inward and one outward, with different numbers (`Bulk`), looked up in
-  what the controller keeps of the disk before each command. To tell an end to go on (`stick_bell`) takes back that it was at rest. The other way to tell one, which is for the machines' requests (`stick_other`), needs a token that
-  the code of a command for the area does not have (`Bells`). And both words of each such command are as they have to be: the first is 0, or, for the one that says where an end
-  goes on, a place in that very end's ring with the mark that is due there (`GoesOn`). Else ratvisor stops the whole controller, and no command for the area is given any more.
+  it did (`Voided`). The two are ends of that very disk for the controller too: of the kind bulk, one inward and one
+  outward, with different numbers (`Bulk`), looked up in
+  what the controller keeps of the disk before each command. To tell an end to go on (`stick_bell`) takes back that it
+  was at rest. The other way to tell one, which is for the machines' requests (`stick_other`), needs a token that
+  the code of a command for the area does not have (`Bells`). And both words of each such command are as they have to
+  be: the first is 0, or, for the one that says where an end
+  goes on, a place in that very end's ring with the mark that is due there (`GoesOn`). Else ratvisor stops the whole
+  controller, and no command for the area is given any more.
 
 Not proved of it: that the entries go to free places of the rings (only that they are in the disk's own rings, and not where another
 of the errand is); that events are taken from their ring in turn, which the primitives do; that the disk that is plugged in is the one that was there
-before, or at first the one that the firmware found (`area_same`, `ports_of`), and that the name of a failed `volume format` is kept (`area_known`); that a disk is not believed when it does not know
-how to flush, unless it says that it does not keep what is written for a while (`KEEPS`, `KEPT`); how long anything takes; that a disk's ends are at rest when it is let go of for another
-reason than a failed command of the area, such as that it was unplugged (`forget`: the code asks each end that was ever set up, takes only a command that the controller did well as an answer, and else stops the controller; if that does not stop, it does not use the memory that it was given again, `LOOSE`); that the area's disk is asked only when no machine's request is under way there (`quiet`), and that a disk that went away and
+before, or at first the one that the firmware found (`area_same`, `ports_of`), and that the name of a failed `volume
+format` is kept (`area_known`); that a disk is not believed when it does not know
+how to flush, unless it says that it does not keep what is written for a while (`KEEPS`, `KEPT`); how long anything
+takes; that a disk's ends are at rest when it is let go of for another
+reason than a failed command of the area, such as that it was unplugged (`forget`: the code asks each end that was ever
+set up, takes only a command that the controller did well as an answer, and else stops the controller; if that does not
+stop, it does not use the memory that it was given again, `LOOSE`); that the area's disk is asked only when no machine's
+request is under way there (`quiet`), and that a disk that went away and
 came back is looked at anew before it is used (`LEFT_US`); and all that finds the disk: the ports, hubs, and the
 partition table that is read again whenever the disk is plugged in.
 
@@ -1264,8 +1282,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 891 mutants:
-- 873 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 894 mutants:
+- 876 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1316,8 +1334,14 @@ The other 79 survive, each marked in the list with its reason:
     told that an end counts its packets anew;
   - of the volumes' area on a USB disk (24 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
-    one that is used at first though it is not where the firmware found it, the name of a failed `volume format` that is not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it says, does not say, or said before that it keeps what is written (three mutants), a stall that is waited for though the reason will not come, 30 s for each part of a command, a
-    device that is let go of while its ends run or though the controller refused all that would say that they do not, a controller that goes on though it did not let go of one, one that counts as stopped though it does not say so, a buffer that such a one may still reach for and is used again, port 64 taken for none, an earlier command to the controller taken for the last, a machine's request that is still under way, a disk that is
+    one that is used at first though it is not where the firmware found it, the name of a failed `volume format` that is
+    not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it
+    says, does not say, or said before that it keeps what is written (three mutants), a stall that is waited for though
+    the reason will not come, 30 s for each part of a command, a
+    device that is let go of while its ends run or though the controller refused all that would say that they do not, a
+    controller that goes on though it did not let go of one, one that counts as stopped though it does not say so, a
+    buffer that such a one may still reach for and is used again, port 64 taken for none, an earlier command to the
+    controller taken for the last, a machine's request that is still under way, a disk that is
     not reset after a failure, a controller that is not told of a command, and an area that is looked for on NVMe only;
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
@@ -1681,8 +1705,11 @@ here.
     controller says that it stopped it (STOP ENDPOINT), or did one of the two commands that it does only for an end that does not run
     (RESET ENDPOINT, SET TR DEQUEUE POINTER);
   - that what the controller keeps of the disk in memory (the device context) has the kinds of its ends right, which `stick_look` reads;
-  - that an end at rest goes on only when its doorbell is rung. The primitives `stick_ring`, `stick_bell` and `stick_other` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
-    leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command for the area calls none of it;
+  - that an end at rest goes on only when its doorbell is rung. The primitives `stick_ring`, `stick_bell` and
+    `stick_other` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
+    leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller
+    (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command
+    for the area calls none of it;
   - that the firmware's port numbers, by which the disk is known at first, are the controller's own (the device path's USB nodes);
   - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `volume format` makes
     the name up, of 64 bits, from the clock and the time-stamp counter. **A copy of the disk made byte by byte has the same name, and what another
@@ -1852,7 +1879,10 @@ do not. The main gaps:
   the time that the drive then takes to stop. A machine's request can take many commands, and each one that is answered in time starts the 30 s
   anew, so there is no such limit for a request or for a command of the shell. On a USB disk the 30 s are for a command with its data, its
   answer, and the question why it was refused, and up to 5 s follow in which the controller lets go of the disk; and before it up to 30 s
-  for what a machine asked of the same disk. If the controller does not let go, ratvisor stops it, with all that is plugged into it, until the next start. A USB disk that neither flushes nor says that it has nothing to flush cannot have volumes. Machines' own partitions on USB disks are known again by their place and size only, not by a name. After a failure the volumes are loaded again before the next
+  for what a machine asked of the same disk. If the controller does not let go, ratvisor stops it, with all that is
+  plugged into it, until the next start. A USB disk that neither flushes nor says that it has nothing to flush cannot
+  have volumes. Machines' own partitions on USB disks are known again by their place and size only, not by a name. After
+  a failure the volumes are loaded again before the next
   request, which can wait as long.
 - An NVMe drive that neither answers nor stops is not used again until it has stopped. The machines are told that their requests
   failed, those that it had and each new one, but the buffers that it had are kept from any other use, as it may still reach for
