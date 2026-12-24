@@ -2553,7 +2553,9 @@ fn errand_done(hw: &Hw, line: &mut Line, device: u64, words: &[u64; 8]) -> bool
     let mut errand = stick_new(hw, end_of(hw, device, INWARD), end_of(hw, device, OUTWARD));
     submit(hw, line, &mut errand, device, words);
     let data = words[0] % 0x1_0000 != FLUSH;
-    if (!data || hears(hw, &mut errand, device, MOVED, since, LATE)) && answers(hw, &mut errand, device, since) {
+    // An end that stalled has no answer to give until it is reset, so none is waited for if not all of the data moved.
+    let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));
+    if moved && answers(hw, &mut errand, device, since) {
         if went(hw, &errand, data) {
             stick_over(line, &errand);
             return true;
@@ -2565,6 +2567,7 @@ fn errand_done(hw: &Hw, line: &mut Line, device: u64, words: &[u64; 8]) -> bool
     let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
     let long = hw_tsc(hw).wrapping_sub(since);
     hw_word_put(hw, SPENT, if khz == 0 { 0 } else { long / khz });
+    remark(hw, DROPPED, words[5]);
     let_go(hw, line, &mut errand, device);
     false
 }
@@ -2661,7 +2664,6 @@ pub fn stick_part(hw: &Hw, slots: &mut Slots) -> u64
     let good = errand_done(hw, &mut slots.line, device, &next.words);
     hw_word_put(hw, HOLD, 0);
     if !good {
-        remark(hw, DROPPED, next.words[5]);
         hw_word_put(hw, LEFT_US, 0);
         return NOT_DONE;
     }

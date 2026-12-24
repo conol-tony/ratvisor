@@ -131,7 +131,7 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
         monitor.do("blockdev-del", **{"node-name": "twin"})
         report.expect("that disk is what it was", whole(twin) == apart)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
-    again("volume list", r"^volume 0: 64 MiB, vm 0's disk", "the first is taken again, and machine 0 has its volume")
+    again("volume list", r"^volume 0: 64 MiB, the disk of vm 0", "the first is taken again, and machine 0 has its volume")
     ask("volume read 0 5", "which holds what it held", r"before all that")
     ask("volume detach 0", "the machine has no volume any more", r"^detached$")
 
