@@ -1537,7 +1537,7 @@ rv_vm ¦ vm-linux-too-long ¦ || linux - setup > initrd_at - 0x300_0000 ¦
 # The file system may be longer than the machine's memory.
 rv_vm ¦ vm-initrd-too-long ¦ || initrd > top ¦
 # A disk's request may reach past the end of the machine's memory.
-rv_vm ¦ vm-disk-past-end ¦ if at >= size || len > size - at || ¦ if at >= size ||
+rv_vm ¦ vm-disk-past-end ¦ (what == FROM_BUFFER) || at >= size || len > size - at || ¦ (what == FROM_BUFFER) || at >= size ||
 # Or past the end of the buffer that it goes through.
 rv_vm ¦ vm-disk-past-buffer ¦ || len > most - bytes { ¦ {
 # A received frame may reach past the end of the machine's memory.
@@ -1728,6 +1728,16 @@ rv_vm ¦ walk-frame-address ¦ base, size, at, from + done, count, to_vm); ¦ ba
 rv_vm ¦ walk-frame-longer ¦ let mut count = if there < len - done { there } else { len - done }; ¦ let mut count = len - done;
 # The next part of a frame is taken to be the one after this in the ring.
 rv_vm ¦ walk-frame-next ¦             return done;⏎        }⏎        place = more / 0x1_0000 % PLACES; ¦             return done;⏎        }⏎        place = (place + 1) % PLACES;
+# A disk request's data is copied whichever way its descriptors are for.
+rv_vm ¦ way-data-unchecked ¦ writes != (what == FROM_BUFFER) ¦ writes != writes
+# A read's data goes only to parts that the device may not write.
+rv_vm ¦ way-data-turned ¦ writes != (what == FROM_BUFFER) ¦ writes == (what == FROM_BUFFER)
+# Whether the device may write to a part of a request is taken from another flag.
+rv_vm ¦ way-other-flag ¦ let writes = bit(more, 1); ¦ let writes = bit(more, 2);
+# The status goes to the last descriptor even if that is not for the device to write.
+rv_vm ¦ way-status-anyway ¦             if i == 0 || !writes {⏎                return ¦             if i == 0 || !writes {⏎                *last = at;⏎                return
+# Whether the device may write to a part of a frame is taken from another flag.
+rv_vm ¦ way-frame-other-flag ¦ bit(more, 1) != to_vm ¦ bit(more, 2) != to_vm
 # A reset of a ring by its driver is not noticed.
 rv_vm ¦ turn-reset-unseen ¦     if turns.resets[i as usize] != resets { ¦     if turns.resets[i as usize] > resets {
 # After a reset, only the place of the requests given back begins anew.

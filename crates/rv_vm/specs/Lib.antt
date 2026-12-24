@@ -221,12 +221,14 @@ Walked old m base rings head count = (m.asks ≡ old.asks + 8 * count) × AskedB
   × ((j : ℕ) → j < count → DescAt m (old.asks + 8 * j) base (rings + walk m old.asks head j * 16))
 
 -- And what was copied since is `count` pieces, one for each descriptor from the one numbered `first` on: at the address that
--- it says, and no more than its length; or just that, if `whole`.
+-- it says, and no more than its length; or just that, if `whole`. And to the machine only where the descriptor says that the
+-- device writes there (bit 1 of its flags), and from it only where it does not.
 unfoldable pub Placed : Machine → Machine → ℕ → Bool → ℕ → Type 0
 Placed old m first whole count = (m.share.copies ≡ old.share.copies + count)
   × ((c : ℕ) → c < count → (m.share.copy (old.share.copies + c) 2 ≡ eight_read m (old.asks + 8 * (c + first)))
       × (m.share.copy (old.share.copies + c) 4 ≤ four_read m (old.asks + 8 * (c + first) + 4))
-      × (whole ≡ true → m.share.copy (old.share.copies + c) 4 ≡ four_read m (old.asks + 8 * (c + first) + 4)))
+      × (whole ≡ true → m.share.copy (old.share.copies + c) 4 ≡ four_read m (old.asks + 8 * (c + first) + 4))
+      × (test_bit (four_read m (old.asks + 8 * (c + first) + 6)) 1 ≡ eqb (m.share.copy (old.share.copies + c) 5) 1))
 
 -- After the first `n` of the reads since `old`, the descriptors of the request at `head` were read, `count` of them, and
 -- `pieces` pieces copied, each where one of them says (`Walked`, `Placed`).
@@ -588,11 +590,20 @@ Ended old new base size rings used head last status bytes =
 abbrev pub said_bytes : ℕ → ℕ → ℕ → ℕ
 said_bytes status kind got = cond (eqb status 0 && eqb kind 2 && leb got 131072) (got + 1) 1
 
--- The machine was told nothing, or that this request ended so, once.
+-- The status is at the address that the last of the request's descriptors says, as they were read since, and that one says
+-- that the device writes there.
+unfoldable pub StatusAt : Machine → Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+StatusAt old new base rings head last = (count : ℕ) × Walked old new base rings head count × (0 < count)
+  × (last ≡ eight_read new (old.asks + 8 * (count - 1)))
+  × (test_bit (four_read new (old.asks + 8 * (count - 1) + 6)) 1 ≡ true)
+
+-- The machine was told nothing, or that this request ended so, once: with a status only where one belongs, and with more
+-- bytes than the status only if it had a place.
 abbrev pub ToldEnd : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 ToldEnd old new base size head status bytes =
     ((new.tells ≡ old.tells) × (new.told ≡ old.told))
-      ⊎ ((rings : ℕ) × (used : ℕ) × (last : ℕ) × Ended old new base size rings used head last status bytes)
+      ⊎ ((rings : ℕ) × (used : ℕ) × (last : ℕ) × Ended old new base size rings used head last status bytes
+          × (last < size → StatusAt old new base rings head last) × (bytes ≢ 1 → StatusAt old new base rings head last))
 
 -- The machine whose request the slot had was told nothing, or that this request ended, with 0 only if the drive said so of
 -- its last part.

@@ -1078,8 +1078,10 @@ fn parts(
         (count : ℕ) × (pieces : ℕ) × specs.Walked hw.old hw.new base rings head count
           × specs.Placed hw.old hw.new 1 true pieces × (pieces ≤ count) × (what ≡ 0 → pieces ≡ 0)
           × (result ≤ 131072 → (0 < count) × (what ≢ 0 → pieces + 2 ≡ count)
-               × (last.new ≡ specs.eight_read hw.new (hw.old.asks + 8 * (count - 1))))
+               × (last.new ≡ specs.eight_read hw.new (hw.old.asks + 8 * (count - 1)))
+               × (specs.test_bit (specs.four_read hw.new (hw.old.asks + 8 * (count - 1) + 6)) 1 ≡ true))
     }
+    ensures nowhere { 131072 < result → last.new ≡ last.old }
     ensures quiet { (hw.new.tells ≡ hw.old.tells) × (hw.new.told ≡ hw.old.told) }
     ensures none { what ≡ 0 → specs.AsksOnly hw.old hw.new }
 {
@@ -1091,12 +1093,17 @@ fn parts(
         let at = part.at;
         let len = part.len;
         let more = part.more;
+        // Bit 1 says that the part is for the device to write, as the status is, and what is read from the disk.
+        let writes = bit(more, 1);
         if !bit(more, 0) {
+            if i == 0 || !writes {
+                return MOST_BYTES + 1;
+            }
             *last = at;
-            return if i == 0 { MOST_BYTES + 1 } else { bytes };
+            return bytes;
         }
         if i > 0 {
-            if at >= size || len > size - at || len > most - bytes {
+            if what != COUNT && writes != (what == FROM_BUFFER) || at >= size || len > size - at || len > most - bytes {
                 return MOST_BYTES + 1;
             }
             if what != COUNT {

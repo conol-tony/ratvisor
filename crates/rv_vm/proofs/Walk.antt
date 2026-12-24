@@ -8,7 +8,7 @@ from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rv.Machine use Machine, Touches, with_share
 from Rv.Share use Share, copied
-from Rattle.rv_vm.specs use AskedBefore, AsksOnly, DescAt, FourAt, Pieces, Placed, Walked, eight_read, four_read, walk
+from Rattle.rv_vm.specs use AskedBefore, AsksOnly, DescAt, FourAt, Pieces, Placed, Walked, eight_read, four_read, test_bit, walk
 
 pub touches_asks : (old new : Machine) (base size : ℕ) → AsksOnly old new → Touches old base size → Touches new base size
 touches_asks old new base size only touches =
@@ -112,31 +112,36 @@ placed_kept old a b first whole count was only before le =
         let low = read_kept a b i (omega (le, lt)) before in
         let high = read_kept a b (i + 2) (omega (le, lt)) before in
         let len = read_kept a b (i + 4) (omega (le, lt)) before in
+        let more = read_kept a b (i + 6) (omega (le, lt)) before in
+        let way : b.share.copy (old.share.copies + c) 5 ≡ a.share.copy (old.share.copies + c) 5 =
+            ap (λ (s : Share). s.copy (old.share.copies + c) 5) share in
         let at : b.share.copy (old.share.copies + c) 2 ≡ a.share.copy (old.share.copies + c) 2 =
             ap (λ (s : Share). s.copy (old.share.copies + c) 2) share in
         let long : b.share.copy (old.share.copies + c) 4 ≡ a.share.copy (old.share.copies + c) 4 =
             ap (λ (s : Share). s.copy (old.share.copies + c) 4) share in
         let is = was.1 c lt in
-        ( omega (at, is.0, low, high), omega (long, is.1, len), λ all. omega (long, is.2 all, len) ) )
+        ( omega (at, is.0, low, high), omega (long, is.1, len), (λ all. omega (long, is.2 all, len)),
+          ap (λ (x : ℕ). test_bit x 1) more ∙ is.3 ∙ ap (λ (x : ℕ). eqb x 1) (sym way) ) )
 
 -- One more piece is copied.
 pub placed_one : (old a : Machine) (first : ℕ) (whole : Bool) (count base size at from_ len to : ℕ)
     → Placed old a first whole count
     → at ≡ eight_read a (old.asks + 8 * (count + first)) → len ≤ four_read a (old.asks + 8 * (count + first) + 4)
     → (whole ≡ true → len ≡ four_read a (old.asks + 8 * (count + first) + 4))
+    → test_bit (four_read a (old.asks + 8 * (count + first) + 6)) 1 ≡ eqb to 1
     → Placed old (with_share a (copied a.share base size at from_ len to)) first whole (count + 1)
 unfolding Placed
-placed_one old a first whole count base size at from_ len to was where_ most all =
+placed_one old a first whole count base size at from_ len to was where_ most all way =
     ( omega (was.0),
       λ c lt. elim (ℕ_discrete c count) [
         | yes is ↦
             let last : old.share.copies + c ≡ a.share.copies = omega (was.0, is) in
-            ( grind (last, is, where_), grind (last, is, most), λ w. grind (last, is, all w) )
+            ( grind (last, is, where_), grind (last, is, most), (λ w. grind (last, is, all w)), grind (last, is, way) )
         | no other ↦
             let less : c < count = omega (lt, other) in
             let before : old.share.copies + c ≢ a.share.copies = (λ same. absurd (omega (was.0, less, same))) in
             let had = was.1 c less in
-            ( grind (before, had.0), grind (before, had.1), λ w. grind (before, had.2 w) ) ] )
+            ( grind (before, had.0), grind (before, had.1), (λ w. grind (before, had.2 w)), grind (before, had.3) ) ] )
 
 -- What `ask_part` says, of the descriptor that comes next.
 unfoldable pub Asked : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
@@ -178,16 +183,18 @@ placed_read old m a base rings head i at where_ long more first whole count walk
 pub placed_copy : (old m a b : Machine) (base rings head i at where_ long more : ℕ) (first : ℕ) (whole : Bool)
     (count size from_ len to : ℕ)
     → Walked old m base rings head i → count + first ≡ i → Asked m a base at where_ long more
-    → Placed old a first whole count → len ≤ long → (whole ≡ true → len ≡ long)
+    → Placed old a first whole count → len ≤ long → (whole ≡ true → len ≡ long) → test_bit more 1 ≡ eqb to 1
     → b ≡ with_share a (copied a.share base size where_ from_ len to) → Placed old b first whole (count + 1)
 unfolding Asked
-placed_copy old m a b base rings head i at where_ long more first whole count size from_ len to walked which is was most all so =
+placed_copy old m a b base rings head i at where_ long more first whole count size from_ len to walked which is was most all way so =
     let same : m.asks ≡ old.asks + 8 * (count + first) =
         walked_asks old m base rings head i walked ∙ ap (λ (n : ℕ). old.asks + 8 * n) (sym which) in
     let lies : where_ ≡ eight_read a (old.asks + 8 * (count + first)) = is.4 ∙ ap (λ (n : ℕ). eight_read a n) same in
     let says : long ≡ four_read a (old.asks + 8 * (count + first) + 4) = is.5 ∙ ap (λ (n : ℕ). four_read a (n + 4)) same in
+    let flags : more ≡ four_read a (old.asks + 8 * (count + first) + 6) = is.6 ∙ ap (λ (n : ℕ). four_read a (n + 6)) same in
     subst (λ (x : Machine). Placed old x first whole (count + 1)) (sym so)
-      (placed_one old a first whole count base size where_ from_ len to was lies (omega (most, says)) (λ w. all w ∙ says))
+      (placed_one old a first whole count base size where_ from_ len to was lies (omega (most, says)) (λ w. all w ∙ says)
+        (sym (ap (λ (x : ℕ). test_bit x 1) flags) ∙ way))
 
 -- What touches neither what was read nor what was copied keeps both.
 pub walked_same : (old a b : Machine) (base rings head count : ℕ) → b.asks ≡ a.asks → b.ask ≡ a.ask
@@ -213,8 +220,11 @@ placed_same old a b first whole count share same was =
         let long = ap (λ (s : Share). s.copy n 4) share in
         let where_ = ap (λ (f : ℕ → ℕ → ℕ). f i 1 + f (i + 1) 1 * 65536 + (f (i + 2) 1 + f (i + 2 + 1) 1 * 65536) * 4294967296) same in
         let len = ap (λ (f : ℕ → ℕ → ℕ). f (i + 4) 1 + f (i + 4 + 1) 1 * 65536) same in
+        let way = ap (λ (s : Share). s.copy n 5) share in
+        let more = ap (λ (f : ℕ → ℕ → ℕ). f (i + 6) 1 + f (i + 6 + 1) 1 * 65536) same in
         let is = was.1 c lt in
-        ( at ∙ is.0 ∙ sym where_, omega (long, is.1, len), λ all. long ∙ is.2 all ∙ sym len ) )
+        ( at ∙ is.0 ∙ sym where_, omega (long, is.1, len), (λ all. long ∙ is.2 all ∙ sym len),
+          ap (λ (x : ℕ). test_bit x 1) more ∙ is.3 ∙ ap (λ (x : ℕ). eqb x 1) (sym way) ) )
 
 pub pieces_of : (old mid a new : Machine) (n base rings head first : ℕ) (whole : Bool) (count pieces : ℕ)
     → mid.asks ≡ old.asks + n → mid.share.copies ≡ old.share.copies → Walked mid a base rings head count → Placed mid a first whole pieces

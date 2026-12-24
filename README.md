@@ -461,7 +461,9 @@ And of the code, against the contracts of the routines that do these steps:
   what the request asks is what the header had (`AskedOf`, `take`). For frames, the end names that descriptor too, with no more
   bytes than the frame has (`Answered`). The data goes to and from
   the parts of its memory that the request's further descriptors name, each found where the one before says, and nowhere else
-  (`Walked`, `Placed`, `DataOf`; `parts`, `chain`). Each ring goes on where it was, one
+  (`Walked`, `Placed`, `DataOf`; `parts`, `chain`); to the machine only where a descriptor says that the device writes, and from it only
+  where it does not. The status goes where the last descriptor says, if that one is for the device to write, and nowhere otherwise
+  (`StatusAt`). Each ring goes on where it was, one
   request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
   places are the shell's own, in no word that other processors write. That a reset was noticed is from a count in a shared word, and
   is to be read. The model of the processor counts what is
@@ -1270,8 +1272,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 947 mutants:
-- 930 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 952 mutants:
+- 935 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1286,7 +1288,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-909 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+914 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
 - 823 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 86 leave no goal open, but a written proof no longer goes through, because something that it proves does
