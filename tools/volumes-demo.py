@@ -11,7 +11,9 @@ needs what tools/fetch-guest.sh --image gets, and 10 GB for the scratch files.
 RUN_DIR gets the scratch file, disk.raw, which is made anew, the console (serial.log), and demo.txt: what
 was typed, what came of it, and whether that is what it should be. No drive of this computer is used. The
 environment may set SMP (4), MEM (8192 MiB) and UNIT: how many sectors the drive says that it writes whole when its power
-goes, which needs a QEMU whose nvme-ns has `atomic.nawupf`. Without UNIT the drive says nothing of that. The exit status is 0 if all is as it should be."""
+goes, which needs a QEMU whose nvme-ns has `atomic.nawupf`; and MDTS: the most that the drive takes in one command, as 4 KiB doubled so many times (NVMe's MDTS; QEMU
+says 7). Without UNIT the drive says nothing of whole writes. `UNIT=256 MDTS=1` is a drive that writes 128 KiB whole
+but takes 8 KiB at once, and fails what is longer. The exit status is 0 if all is as it should be."""
 import os, re, select, shutil, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -254,14 +256,17 @@ def main():
             shutil.copyfile(f"{HERE}/../images/shell/{name}", f"{run}/esp/EFI/ratvisor/{name}")
     env = {"SMP": "4", "MEM": "8192", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
     unit = env.get("UNIT")
-    drive = ["-device", "nvme,drive=vms,serial=scratch"] if not unit else [
-        "-device", "nvme,id=nvme,serial=scratch",
+    most = f",mdts={int(env['MDTS'])}" if env.get("MDTS") else ""
+    drive = ["-device", f"nvme,drive=vms,serial=scratch{most}"] if not unit else [
+        "-device", f"nvme,id=nvme,serial=scratch{most}",
         "-device", f"nvme-ns,bus=nvme,drive=vms,atomic.nawupf={int(unit) - 1}"]
     qemu = subprocess.Popen(
         [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "600", "--",
          "-drive", f"if=none,id=vms,file={disk},format=raw", *drive,
          "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
     report = Report(f"{run}/demo.txt")
+    if unit or most:
+        report.say(f"== The drive: {' '.join(drive)} ==")
     try:
         shell = Shell(sock)
         def greet():

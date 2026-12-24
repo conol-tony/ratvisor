@@ -482,8 +482,9 @@ that are left of it, or as many as go at once, and they are in the partition tha
 machine (`next_command` for NVMe, `next_ask` for USB). For USB that is proved of the 16 bytes of the
 command. The memory is the right part of the request's own buffer. The requests are in a table that only
 the shell's processor has (`Slots`), so the proofs know what it holds, and the last function before the
-drive's queue or the controller's ring asks for the command that the table says is next (`submit` for
-NVMe, `give` for USB). Not proved: that a request is written down as the machine's ring had it, but for
+drive's queue or the controller's ring asks for the command that the table says is next (`slot_go` for
+NVMe, `give` for USB). For NVMe the function that gives the drive a command requires of each that it is in the partition of
+its slot's disk, for no more than the drive takes at once, and, for the volumes, part of the request under way (`Proper`). Not proved: that a request is written down as the machine's ring had it, but for
 whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
 
@@ -677,28 +678,34 @@ history is a ghost: `Medium`, a token of which there is one. Proved of it, besid
 - no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted. It is there, and
   is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used;
 - if a machine's request is said to have gone well (`serve`), it was within the machine's volume, and: after a write
-  the volume holds the words in ratvisor's own memory (`work.words`) from that sector on, all else is what it was, and so is
-  every other volume; a read got the words that the volume holds; and after a flush a crash finds only what the area
+  the volume holds, from that sector on, the words that were in ratvisor's own memory (`work.words`) when `serve` was
+  called, all else is what it was, and so is every other volume; a read got the words that the volume holds; and after a flush a crash finds only what the area
   holds now;
 - whether it went well or not, a crash or a failure at any point of it leaves every other volume, and of this one all but the
   sectors that were to be written: each of them is what it was, up to what was not flushed, or what it was to be (`Serving`). This
   is for a request that finds the volumes usable; if they have to be loaded again first, only the other theorems speak.
 
-Not proved of it: that the words in ratvisor's memory are those of the machine's request (`from_buffer` and
-`to_buffer` copy them from and to the buffer that is shared with the drives), and that the machine is told of
+Not proved of it: that the words in ratvisor's memory are those of the machine's request (`take_in`, before
+`serve`, and `to_buffer` copy them from and to the buffer that is shared with the drives), and that the machine is told of
 its result. The shared buffers and the machines' memory are not part of the machine's state in the proofs.
 
 Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` for those that start with `volume`):
 - `clone NUMBER` is told as done only if machine `NUMBER` was there with a volume that was there, and there is a new machine
   with as much memory and as many processors, which has a volume that is new, that no machine had, and that has the same
   content. Machine `NUMBER` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
-- if it is not told as done, the machines and their volumes are what they were (`Undone`). A new volume can be left over
+- if it is not told as done, the table has the machines that it had (`Undone`), and each has the volume of the same number (`Clones`). That says
+  nothing of what the volumes hold: if the drive failed, sectors that were written and not flushed may be lost, as after any
+  failure. Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `clone` says that it may
   be there, and `volume list` and `volume delete` show and remove it;
 - `volume format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
 - `volume create`, `volume clone` and `volume delete` are told as done only if they did that, to the volumes
   that the line names, and every other volume is what it was.
+
+That is all that the theorem of the typed line covers of the volumes: `clone`, and of `volume` the words `format`, `create`,
+`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done. It says nothing of `volume
+list`, `attach`, `detach`, `read` and `write`, nor of what a `volume` command that is not done leaves.
 
 The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
 
@@ -1609,13 +1616,19 @@ here.
   atomic write unit for power fail. So ratvisor writes to the area with commands of at most that many, which the
   drive states for the namespace (NAWUPF), if NSFEAT says that it does and there are no boundaries (NABSPF is 0); in all other
   cases it writes one sector per command, as the smallest unit that there can be. It does not use the unit for the
-  whole controller (AWUPF). That no command writes more is proved (`Proper`); that the drive keeps its word, and that these fields
-  mean this, is trusted. It holds for the volumes' area alone: a machine's own partition gets no such promise from ratvisor. `crates/rv_area` keeps that contract if its foreign functions (`area_*`) and those of `rv_nvme` (`line_*`) mean what they say.
+  whole controller (AWUPF). Nor is any command for more than the drive takes at once (MDTS), so what counts is the smaller of
+  the two. That no command writes more is proved (`Proper`), and so is that the fields are of the area's namespace: they
+  are read only after the drive did an Identify command that named that namespace and the page they are read from
+  (`Learnt`). That the drive keeps its word, that these fields mean this, and that the drive was told where its queues
+  are, is trusted. It holds for the volumes' area alone: a machine's own partition gets no such promise from ratvisor. `crates/rv_area` keeps that contract if its foreign functions (`area_*`) and those of `rv_nvme` (`line_*`) mean what they say.
   Two copy between memory and the buffer of the area's slot, one reads the area's size, one gives the volumes'
-  memory, and the other six do nothing but state what an answer of the drive means: that a write that the
+  memory, two give the token that stands for the area, and the other six do nothing but state what an answer of the drive, or
+  none, means: that a write that the
   drive reports done is what the area then holds, and that a flush that it reports done keeps all writes before it. That nothing
-  else writes to the partition, and that the drive reads and writes the buffer that it was given, is trusted here too. So is
-  the stub, which looks for the partition and says where it is.
+  else writes to the partition, and that the drive reads and writes the buffer that it was given, is trusted here too, and so is
+  the stub, which looks for the partition and says where it is. That the slot had only the request's commands is not trusted: each one has to be part of the
+  request under way before the drive has it (`Rightful`, which `line_send` requires), so that holds also if the request
+  fails or never ends, and `area_lost` asks for it once more (`Obeyed`).
 
 ### What is not proved
 

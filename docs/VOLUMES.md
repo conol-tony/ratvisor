@@ -44,18 +44,20 @@ moment, as after a loss of power: the memory is not copied, and what Linux had n
 The two machines also have the same host name, machine ID and SSH keys.
 
 If `clone` is not done, there is no new machine. If the drive failed just then, a new volume may be there all the same:
-`clone` says so, `volume list` shows it, and `volume delete` removes it.
+`clone` says so, `volume list` shows it, and `volume delete` removes it. What was written to the volumes and not flushed can
+be lost then, as after any request that the drive failed.
 
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
-checks it, and reads volumes. Four runs in QEMU, each on a scratch file, with what they said in `tools/observed/`:
+checks it, and reads volumes. Five runs in QEMU, each on a scratch file, with what they said in `tools/observed/`:
 
 | Run | What it does | What it said |
 |---|---|---|
 | `tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside | [volumes.txt](../tools/observed/volumes.txt) |
 | `tools/volumes-demo.py DIR --linux` | Ubuntu on a volume, cloned while it runs, and both at once | [volumes-linux.txt](../tools/observed/volumes-linux.txt) |
 | `UNIT=256 tools/volumes-demo.py DIR --linux` | the same, on a drive that says that it writes 128 KiB whole when its power goes | [volumes-linux-unit.txt](../tools/observed/volumes-linux-unit.txt) |
+| `UNIT=256 MDTS=1 tools/volumes-demo.py DIR` | the commands on a drive that writes 128 KiB whole but takes only 8 KiB at once, and fails what is longer | [volumes-short.txt](../tools/observed/volumes-short.txt) |
 | `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
 
 ## Format
@@ -88,13 +90,13 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
 | Not destroying other data | done: only a partition made for this; `format` looks first; `delete` and `format` spare machines' disks |
 | Memory for the counts | done: 18 MiB more of ratvisor's own memory with the shell, for up to 1 TiB of chunks |
-| Shell commands, and a machine's disk on a volume | done, proved from the typed line to what is told |
-| The clone of a machine | done: `clone NUMBER`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has |
-| A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing |
+| Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `clone`, and `volume format`, `create`, `clone` and `delete`, when they say that it is done. The others (`list`, `attach`, `detach`, `read`, `write`) are not in that theorem |
+| The clone of a machine | done: `clone NUMBER`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
+| A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS) |
 | Flushes: the machines' own, and before `boot` and `reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
 | A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
-| Reading and writing the format from outside | done (`tools/volumes.py`), and four scripted runs in QEMU |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and five scripted runs in QEMU |
 | USB disks | not done: `rv_usb` works in steps that wait for a disk to come back, up to 60 s; a store that waits for each request would stop every machine's disk and the shell for that long |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
