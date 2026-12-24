@@ -586,7 +586,7 @@ volumes.
 
 All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/observed/volumes-usb.txt),
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
-wrote 100 MiB did 2.0 MB/s, and the one that read 100 MB/s; on NVMe the same build did 4.1 and 155, all while the computer
+wrote 100 MiB did 2.5 MB/s, and the one that read 329 MB/s; on NVMe the same build did 4.4 and 219, one run each, all while the computer
 had other work. `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
