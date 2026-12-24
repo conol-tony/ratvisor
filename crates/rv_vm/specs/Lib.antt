@@ -20,7 +20,7 @@ from Rattle.rv_nvme.types use Slots
 from Rattle.rv_vm.types use Local, Request, Saved, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
-pub from Rattle.rv_hw.specs use registers
+pub from Rattle.rv_hw.specs use registers, with_zeros
 pub from Rattle.rv_nvme.specs use Ends, Open, SameAsked, WordsOnlyIn
 pub from native.List use get_or
 pub from std.Bool use cond
@@ -29,9 +29,15 @@ pub from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
--- Nothing but some MSRs, what this processor holds, and whose state it has differs.
+-- Nothing but some MSRs, what this processor holds, whose state it has, and what it wrote to a machine differs.
 abbrev pub HoldsOnly : Machine → Machine → Type 0
-HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded; context = new.context; contexts = new.contexts }
+HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded; context = new.context; contexts = new.contexts;
+                                        tells = new.tells; told = new.told }
+
+-- All of the memory of the machine that place `slot` holds was cleared since, and nothing else noted in between.
+unfoldable pub Cleared : Machine → Machine → ℕ → Type 0
+Cleared old new slot = (new.tells ≡ old.tells + 1) × (new.told old.tells 0 ≡ new.share.base slot) × (new.told old.tells 1 ≡ 0)
+  × (new.told old.tells 2 ≡ new.share.size slot)
 
 -- Whether place `n` of all, 16 for each processor, may be given a virtual processor: its processor is one of the
 -- `cpus` that there are, and not the shell's own, `me`, and the place has no order. And how many of the first

@@ -1555,10 +1555,9 @@ rv_vm ¦ vm-any-target ¦ to == i || to == 0xffff_ffff ¦ to == to
 ~rv_vm ¦ x-vm-no-turns ¦ if loaded < SLOTS && now < until && runnable(local, loaded) { ¦ if loaded < SLOTS && runnable(local, loaded) {
 # Outside the proofs (devices), so it survives: the serial port says that there is no input.
 ~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
-# Outside the proofs, so it survives: the machine's memory is not cleared before Linux goes in. It has
-# nothing of another machine then (`Rv.Share.nothing_left`), but may have what the firmware left, or
-# what the machine itself did when it last ran.
-~rv_vm ¦ x-vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎    // "HdrS" ¦     // "HdrS"
+# The machine's memory is not cleared before Linux goes in. It has nothing of another machine then
+# (`Rv.Share.nothing_left`), but may have what the firmware left, or what the machine itself did when it last ran.
+rv_vm ¦ vm-not-cleared ¦     hw_vm_zero(hw, layout, base, size);⏎    // "HdrS" ¦     // "HdrS"
 
 # ---- Which processor has which machine, and that machine's memory (`Rv.Share`)
 
@@ -2537,6 +2536,16 @@ rv_usb ¦ hand-usb-spares ¦ base + SPARE + i * 4096, 4096); ¦ base + SPARE + i
 rv_usb ¦ hand-usb-answer ¦     let at = hw_buffer_at(hw) + WRAPS + device * 256 + 64; ¦     let at = WRAPS + device * 256 + 64;
 # The controller goes on in a ring that is not there.
 rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, next, MOVE | slot)); ¦     let good = went_well(command(hw, 4096, MOVE | slot));
+# The memory of the machines goes to the guest also when the shell asks for something else.
+ratvisor ¦ pool-any-answer ¦ if answer == BOOT && ¦ if answer != AT_ONCE &&
+# A processor that is taken for a machine opens that memory to the guest, as if the shell had closed.
+ratvisor ¦ pool-when-taken ¦     if stop == LEFT { ¦     if stop >= LEFT {
+# `boot` gives the processors back, and with them the machines' memory, even if a machine did not stop.
+rv_shell ¦ pool-with-machines ¦ a virtual machine does not stop: reboot instead\r\n");⏎            return NEXT_KEY; ¦ a virtual machine does not stop: reboot instead\r\n");
+# Only the first half of the machine's memory is cleared before Linux goes in.
+rv_vm ¦ clear-half ¦ hw_vm_zero(hw, layout, base, size); ¦ hw_vm_zero(hw, layout, base, size / 2);
+# A machine's first processor begins although Linux could not be loaded.
+rv_vm ¦ clear-begin-first ¦         progress(hw, b"loading linux for vm", vm, true); ¦         begin(hw, local, saved, slot, 0);⏎        progress(hw, b"loading linux for vm", vm, true);
 MUTANTS
 }
 

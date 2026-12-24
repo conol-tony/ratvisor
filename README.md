@@ -417,7 +417,9 @@ instruction exiting. That holds also each time that a processor changes from one
 to another, whatever the state is that it puts back. What loads Linux, serves the disk and passes
 frames on reads and writes only in the machine's range and in the buffer shared with the stub,
 whatever addresses the machine or a frame gives. At `boot`, each processor's guest is `Launchable`
-again, as at the start, now with an EPT that maps the pool too. Proved of every processor's EPT for
+again, as at the start, now with an EPT that maps the pool too. It gets there only once no machine has any memory:
+the bootstrap processor opens the pool only then (`opened`, `NoMachine`), and the shell gives the other processors back only
+then (`give_back`). Proved of every processor's EPT for
 the firmware's guest until then, in the x86 model: the firmware has no translation for any address
 in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 `resume_guest_confined_pool` in `RvModel.ResumeAll`).
@@ -539,8 +541,9 @@ has nothing to check it by.
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
 that a running machine writes only the memory that its page tables map, which is its own; and that
-`hw_vm_retire` clears what its contract says. What the firmware left in the memory before the first
-machine is not spoken of, nor are the buffers for disk requests and frames, which are not a machine's.
+`hw_vm_retire` and `hw_vm_zero` clear what their contracts say. What the firmware or the machine itself left there is
+cleared too: a machine's first processor begins only after all of its memory was cleared since the place was given to it
+(`Cleared`, `change_over`). Not spoken of are the buffers for disk requests and frames, which are not a machine's.
 This proof found a race: an earlier version wrote a machine's memory before it announced that it had
 it, so that a machine that was stopped right after its start could be written after its memory had
 gone to another. With one processor slowed down for a test, that hung the second machine.
@@ -645,12 +648,9 @@ Not proved:
 - the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - what the emulated devices and the local APIC do, that each
-  virtual processor gets its turn, that a machine's memory is cleared again before Linux goes in (it
-  is, of what the firmware or the machine itself left), and that nothing is left in the processor's registers of the virtual processor before
+  virtual processor gets its turn, and that nothing is left in the processor's registers of the virtual processor before
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
   `hw_slot_save` and `hw_slot_load`; others that no VMCS holds keep their values);
-- that the pool is given to the next system only after the shell's answer to `boot` (`take_key` is
-  proved to give it only when no machine has memory; the code that acts on it is not);
 - that a machine's disk is the partition that has its GUID, that what is read is what was
   written, and where the network code sends a frame: that no machine reaches another is tried,
   not proved;
@@ -1272,8 +1272,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 952 mutants:
-- 935 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 957 mutants:
+- 940 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1288,10 +1288,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-914 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+920 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 823 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 86 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 829 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 91 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1301,10 +1301,10 @@ Of the 62 in `rv_volumes`, 42 leave a goal open and 20 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 38 survive, each marked in the list with its reason:
+The other 37 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 21 lie outside what the proofs claim, and the "Limits" below list them:
+- 20 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1319,7 +1319,7 @@ The other 38 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB controller that is not told that an end counts its packets anew;
   - a network card that is never told to receive;
-  - a virtual machine's memory not cleared again before Linux goes in, a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
+  - a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a

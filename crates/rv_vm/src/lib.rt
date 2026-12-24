@@ -2189,7 +2189,7 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, count
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (0x800_0000 ≤ size)
           × specs.Mine hw.old base size × (count ≤ 64)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { hw.new ≡ specs.with_zeros hw.old base size }
 {
     hw_vm_zero(hw, layout, base, size);
     // "HdrS", and a version of the protocol that has all that is used here.
@@ -2785,6 +2785,7 @@ fn end(hw: &mut Hw, local: &mut Local, slot: u64, why: u64)
     requires place { slot < 16 }
     ensures { hw.new ≡ hw.old }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures started { specs.word local.new slot 1 ≡ specs.word local.old slot 1 }
 {
     let vm = own(local, slot, OWN_ORDER).wrapping_sub(1) % 64;
     set_own(local, slot, OWN_ENDED, 1);
@@ -2795,11 +2796,13 @@ fn end(hw: &mut Hw, local: &mut Local, slot: u64, why: u64)
 }
 
 /// Gives the place `slot` to the virtual processor that the shell put there, if any, in place of the one before.
+/// If that one runs already, which a machine's first does and no other, then all of the machine's memory was cleared first.
 fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, cpu: u64, slot: u64)
     requires { (cpu < 512) × (slot < 16) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.HoldsOnly hw.old hw.new }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures anew { specs.get_or saved.new.afresh slot 0 ≡ 1 }
+    ensures cleared { specs.word local.new slot 1 ≢ 0 → specs.Cleared hw.old hw.new slot }
 {
     // Nothing here uses the memory of the machine that was here any more.
     hw_release(hw, slot);
@@ -2849,7 +2852,14 @@ fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slo
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (slot < 16) × (hw.old.share.order slot ≢ 0)
     }
-    ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded; context = hw.new.context; contexts = hw.new.contexts } }
+    ensures {
+        hw.new
+          ≡ record hw.old {
+              msr = hw.new.msr; loaded = hw.new.loaded; context = hw.new.context; contexts = hw.new.contexts; tells = hw.new.tells;
+              told = hw.new.told
+            }
+    }
+    ensures cleared { specs.word local.old slot 1 ≡ 0 → specs.word local.new slot 1 ≢ 0 → specs.Cleared hw.old hw.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures anew { specs.get_or saved.old.afresh slot 0 ≡ 1 → specs.get_or saved.new.afresh slot 0 ≡ 1 }
@@ -3283,6 +3293,7 @@ pub fn returned(hw: &mut Hw)
 /// has the machines' memory too (`rv_main`), to wait there for the guest to start it. No machine may
 /// run. The result is false if one did not in time.
 pub fn give_back(hw: &mut Hw) -> bool
+    requires { (i : ℕ) → i < 64 → hw.old.share.long i ≡ 0 }
     ensures { hw.new ≡ hw.old }
 {
     let me = hw_index(hw);

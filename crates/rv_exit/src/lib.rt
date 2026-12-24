@@ -83,6 +83,7 @@ fn skip_instruction(hw: &mut Hw, config: &Config) -> u64
           → (hw.new ≡ specs.skipped hw.old) × (specs.skippable config.now.linear_bits hw.old ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
     let mut rip = 0u64;
@@ -132,6 +133,7 @@ fn raise(hw: &mut Hw, vector: u64, with_code: bool) -> u64
     ensures done { result ≡ 0 → hw.new ≡ specs.raised hw.old vector with_code }
     ensures code { result ≢ 0 → result ≡ 0x106 }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
     let mut cr0 = 0u64;
@@ -235,6 +237,7 @@ fn exit_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
               × (regs.new ≡ specs.cpuid_regs hw.old config.now regs.old)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
@@ -286,6 +289,7 @@ fn exit_xsetbv(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
                   → specs.skippable config.now.linear_bits hw.old ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
     let index = regs.rcx % 0x1_0000_0000;
@@ -313,6 +317,7 @@ fn exit_cr_access(hw: &mut Hw) -> u64
     ensures unexpected { result ≡ 0x102 → specs.loads_cr4 hw.old ≡ false }
     ensures code { specs.loads_cr4 hw.old ≡ true → result ≢ 0 → result ≡ 0x106 }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
     let mut qualification = 0u64;
@@ -438,6 +443,7 @@ fn exit_hlt(hw: &mut Hw, config: &Config, bsp: bool) -> u64
           → (hw.new ≡ specs.halted hw.old) × (specs.skippable config.now.linear_bits hw.old ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
     let mut rflags = 0u64;
@@ -538,6 +544,7 @@ pub fn go_past(hw: &mut Hw, config: &Config) -> u64
     requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) }
     ensures served { result ≡ 0 → specs.Served hw.old hw.new }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures past { result ≡ 0 → hw.new ≡ specs.skipped hw.old }
     ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
 {
@@ -569,6 +576,7 @@ pub fn handle_exit(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, reason: u
           → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
+    ensures known { result < 0x180 }
     ensures cpuid {
         result ≡ 0
           → reason ≡ specs.exit_cpuid

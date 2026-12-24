@@ -110,6 +110,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Housed shell.new layout.now.pool layout.now.pool_end }
     ensures waiting { specs.Open slots.new }
+    ensures emptied { result ≡ 0x1fd → specs.NoMachine hw.new }
     ensures handed {
         result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → regs.new.rax ≡ 5
           → specs.HandedOver slots.new regs.new
@@ -201,6 +202,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures first { hw.new.entries ≡ hw.old.entries → result < 256 }
     ensures agreed { hw.new.agreed ≡ hw.old.agreed }
     ensures pages { hw.new.pages ≡ hw.old.pages }
+    ensures emptied { result ≡ 0x1fd → specs.NoMachine hw.new }
 {
     let mut launched: u64 = 0;
     let mut slots = new_slots();
@@ -238,6 +240,16 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             return stop;
         }
     }
+}
+
+/// The layout for the guest after `boot`: it has the pool, in which the machines' memory was, so there may be none.
+fn opened(hw: &Hw, layout: &Layout) -> Layout
+    requires { specs.NoMachine hw.now }
+    ensures { result ≡ record layout.now { pool_end = layout.now.pool } }
+{
+    let mut open = *layout;
+    open.pool_end = open.pool;
+    open
 }
 
 /// Where the guest is now, and with which stack and tables; the rest of `now` stays.
@@ -415,10 +427,8 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
     let own_x2apic = bit(hw_rdmsr(hw, IA32_APIC_BASE), 10);
     progress(hw, b"entering the guest", 0, false);
     let stop = run(hw, regs, &config, layout, launch, bsp);
-    // After `boot`, the guest has the memory of the virtual machines, of which there are none more.
-    let mut open = *layout;
-    open.pool_end = open.pool;
     if stop == LEFT {
+        let open = opened(hw, layout);
         let mut on = *launch;
         if !whereabouts(hw, &mut on)
             || !become_firmware(hw, &mut config, &open, &on)
@@ -433,6 +443,8 @@ pub extern "C" fn rv_main(hw: &mut Hw, layout: &Layout, launch: &Launch, regs: &
         return if stop < 0x100 { LAUNCH_REFUSED_LATE } else { stop };
     }
     if stop == TAKEN {
+        let mut open = *layout;
+        open.pool_end = open.pool;
         let xcr0 = regs.xcr0;
         let stop = serve(hw, regs, &config, layout);
         if stop != GIVEN_BACK {
