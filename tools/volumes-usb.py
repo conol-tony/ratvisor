@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Runs ratvisor's shell in QEMU/KVM on a scratch file that is a USB disk with a partition for volumes between two others,
-and has things go wrong: the disk is unplugged and plugged in again, and fails a write and a read. The volumes have to
+and has things go wrong: the disk is unplugged and plugged in again, and fails a
+write and a read, and does not answer for a while; and other disks are plugged in. The volumes have to
 be there after each, and all that the file has outside of the area has to stay as it is.
 
 usage: volumes-usb.py RUN_DIR
 
 RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of this computer is used. The environment may set
 SMP (4) and MEM (4096 MiB). The exit status is 0 if all is as it should be."""
-import hashlib, importlib.util, json, os, re, socket, subprocess, sys, time
+import hashlib, importlib.util, json, os, re, signal, socket, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
@@ -60,12 +61,13 @@ class Monitor:
                 return
 
 
-def node(disk, *fails):
-    """The file as QEMU's drive, which fails once at each of the sectors given."""
-    made = {"driver": "blkdebug", "image": {"driver": "raw", "file": {"driver": "file", "filename": disk}}}
+def node(served, *fails):
+    """What qemu-nbd serves at that socket, as QEMU's drive, which fails once at each of the sectors given."""
+    made = {"driver": "blkdebug", "node-name": "vms",
+            "image": {"driver": "raw", "file": {"driver": "nbd", "server": {"type": "unix", "path": served}}}}
     if fails:
         made["inject-error"] = [{"event": "none", "iotype": kind, "errno": 5, "sector": at, "once": True} for kind, at in fails]
-    return {"driver": "throttle", "node-name": "vms", "throttle-group": "slow", "file": made}
+    return made
 
 
 def raw(name, path):
@@ -77,7 +79,7 @@ def whole(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def use(shell, monitor, report, disk, other, copy):
+def use(shell, monitor, report, server, served, disk, other, copy):
     def ask(line, what=None, fits=""):
         said, took = shell.ask(line)
         report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)\n{said}")
@@ -117,7 +119,7 @@ def use(shell, monitor, report, disk, other, copy):
     report.say("\n== It is unplugged and plugged in again before anything is asked of it ==")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
     monitor.do("blockdev-del", **{"node-name": "vms"})
-    monitor.do("blockdev-add", **node(disk, ("write", FAILS_WRITE), ("read", FAILS_READ)))     # for what comes after this
+    monitor.do("blockdev-add", **node(served, ("write", FAILS_WRITE), ("read", FAILS_READ)))     # for what comes after this
     time.sleep(3)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
     time.sleep(5)
@@ -141,15 +143,15 @@ def use(shell, monitor, report, disk, other, copy):
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
     again("volume read 0 6", r"on the first", "the first is back, with what it had")
 
-    report.say("\n== The disk takes minutes for what it is told ==")
-    monitor.do("qom-set", path="/objects/slow", property="limits", value={"bps-total": 1})
+    report.say("\n== The disk does not answer for 35 seconds ==")
+    os.kill(server.pid, signal.SIGSTOP)
+    threading.Timer(35, os.kill, (server.pid, signal.SIGCONT)).start()      # QEMU waits for that when it resets the disk
     said, took = shell.ask("volume create 6 64")
     report.say(f"\n{PROMPT}volume create 6 64    ({took:.0f} s)\n{said}")
     report.expect("the request fails after 30 seconds", "the drive failed" in said and 29 < took < 45)
-    monitor.do("qom-set", path="/objects/slow", property="limits", value={"bps-total": 0})
     again("volume list", r"^volume 1: 64 MiB", "the disk is reset, and the volumes are found again")
     ask("volume read 0 6", "with what they had", r"on the first")
-    ask("volume delete 6")                       # in case it was made before the disk slowed down
+    ask("volume delete 6")                       # in case it was made before the disk stopped
 
     report.say("\n== The disk fails a write, of volume 5's record ==")
     ask("volume create 5 64", "the volume is not made", r"the drive failed")
@@ -168,9 +170,9 @@ def main():
         sys.exit(__doc__)
     run = os.path.realpath(sys.argv[1])
     os.makedirs(run, exist_ok=True)
-    disk, sock, qmp = f"{run}/disk.raw", f"{run}/serial.sock", f"{run}/qmp.sock"
+    disk, sock, qmp, served = (f"{run}/{name}" for name in ("disk.raw", "serial.sock", "qmp.sock", "nbd.sock"))
     other, copy = f"{run}/other.raw", f"{run}/copy.raw"
-    for old in (disk, other, copy, sock, qmp):
+    for old in (disk, other, copy, sock, qmp, served):
         if os.path.exists(old):
             os.remove(old)
     make(disk)
@@ -179,19 +181,25 @@ def main():
         file.write(os.urandom(1 << 20))
         file.truncate(END * 512)
     apart = whole(other)
+    server = subprocess.Popen(["qemu-nbd", "-t", "-f", "raw", "-k", served, disk])
+    while not os.path.exists(served):
+        time.sleep(0.1)
     env = {"SMP": "4", "MEM": "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
     qemu = subprocess.Popen(
         [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "300", "--", "-qmp", f"unix:{qmp},server=on,wait=off",
-         "-object", "throttle-group,id=slow", "-blockdev", json.dumps(node(disk)), "-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms,id=stick",
+         "-blockdev", json.dumps(node(served)), "-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms,id=stick",
          "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
     report = demo.Report(f"{run}/demo.txt")
     report.say("== A USB disk of 520 MiB: a partition with random bytes, one for volumes, and another with random bytes ==")
     try:
         shell = demo.Shell(sock)
-        use(shell, Monitor(qmp), report, disk, other, copy)
+        use(shell, Monitor(qmp), report, server, served, disk, other, copy)
     finally:
         qemu.terminate()
         qemu.wait()
+        server.send_signal(signal.SIGCONT)
+        server.terminate()
+        server.wait()
     report.say("\n== QEMU has ended; the file is read from outside ==")
     said = demo.tool("check", disk)
     report.say(said)
