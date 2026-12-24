@@ -600,8 +600,8 @@ never came, ratvisor gave it up 30.0 s after the
 command, though its data had come after 20 s. Twelve more runs of it are of [a disk that loses what it was not told to
 flush](tools/observed/volumes-usb-cache.txt) and [one that never says whether it
 does](tools/observed/volumes-usb-silent.txt), or says it with [an empty page](tools/observed/volumes-usb-empty-page.txt),
-[one of another form](tools/observed/volumes-usb-sub-page.txt) or [half of
-one](tools/observed/volumes-usb-cut-page.txt), or [two that say different
+[one of another form](tools/observed/volumes-usb-sub-page.txt), [half of
+one](tools/observed/volumes-usb-cut-page.txt), [two that say different
 things](tools/observed/volumes-usb-two-pages.txt),
 or [one and the start of another](tools/observed/volumes-usb-cut-tail.txt), of
 [a first sector that does not come](tools/observed/volumes-usb-short.txt) and must not be taken for zeros, of [`volume format` that fails
