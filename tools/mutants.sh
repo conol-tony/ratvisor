@@ -133,7 +133,7 @@ errors() {
 # uses is not there. MSG and MORE are its first line and the first one below the source shown.
 only_name() {
   case $1 in
-    'module `'*'` has no `'*|'record `'*'` has no field `'*|'`'*'` has no field `'*|'`'*'` is not in scope'*)
+    'module `'*'` has no `'*|'record `'*'` has no field `'*|'`'*'` has no field `'*|'`'*'` is not in scope'*|'`'*'` is not a field of record `'*)
       return 0 ;;
     '`'*'`')
       case $2 in 'has no field `'*|'has no `'*|'is not in scope'*) return 0 ;; esac ;;
@@ -2227,12 +2227,12 @@ rv_usb ¦ stick-far-short ¦     let long = if sector < 0xffff_0000 { 10 } else 
 rv_usb ¦ stick-entry-short ¦ out.at, entry, moves.at, count * 512 + bits ¦ out.at, entry, moves.at, count * 512 - 1 + bits
 # The data's entry goes over that of the command.
 rv_usb ¦ stick-entry-same-place ¦ out.at, entry, moves.at, count ¦ out.at, entry, out.at, count
-# A write's data has its entry in the ring for what comes in.
-rv_usb ¦ stick-data-other-ring ¦     let way = if kind == READ { INWARD } else { OUTWARD }; ¦     let way = INWARD;
+# A read's data has its entry in the ring for what goes out.
+rv_usb ¦ stick-data-other-ring ¦ next_place(hw, device, OUTWARD), two: next_place(hw, device, INWARD) } ¦ next_place(hw, device, OUTWARD), two: next_place(hw, device, OUTWARD) }
 # The disk's answer is asked for before the data went.
-rv_usb ¦ stick-ask-early ¦     if (!data || hears(hw, &mut errand, device, MOVED)) && answers( ¦     if answers(
+rv_usb ¦ stick-ask-early ¦     let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED)); ¦     let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) || true;
 # It counts as heard as soon as anything is said.
-rv_usb ¦ stick-heard-any ¦         if stick_heard(&*errand, which) != 0 { ¦         if second != 0 {
+rv_usb ¦ stick-heard-any ¦         if stick_heard(&*errand, which) != 0 { ¦         if stick_heard(&*errand, which) != 0 || stick_second(&now) != 0 {
 # To wait too long counts as an answer.
 rv_usb ¦ stick-late-is-heard ¦ get(hw, device, CODES + OUTWARD) > 257 {⏎            return false; ¦ get(hw, device, CODES + OUTWARD) > 257 {⏎            return true;
 # An entry that the controller gave up counts as done.
@@ -2240,7 +2240,7 @@ rv_usb ¦ stick-error-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_00
 # So does one that moved less.
 rv_usb ¦ stick-short-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_0000 == 0 ¦     (word >> 24) % 256 == 1
 # The disk's answer is read though it did not come whole.
-rv_usb ¦ stick-answer-cut ¦     if !hears(hw, errand, device, CAME) || !is_whole(stick_heard(&*errand, CAME)) { ¦     if !hears(hw, errand, device, CAME) {
+rv_usb ¦ stick-answer-cut ¦     if !hears(hw, errand, device, CAME, since, LATE) || !is_whole(stick_heard(&*errand, CAME)) { ¦     if !hears(hw, errand, device, CAME, since, LATE) {
 # An answer to another command counts as this one's.
 rv_usb ¦ stick-answer-other-tag ¦     stick_said(&*errand, hw, 0) == 0x5342_5355 + tag * 0x1_0000_0000 ¦     stick_said(&*errand, hw, 0) % 0x1_0000_0000 == 0x5342_5355
 # An answer without its mark counts.
@@ -2252,21 +2252,21 @@ rv_usb ¦ stick-rest-ignored ¦     stick_said(errand, hw, 1) % 0x100_0000_0000 
 # How much the controller moved is not looked at.
 rv_usb ¦ stick-moved-ignored ¦  == 0 && (!moves || is_whole(stick_heard(errand, MOVED))) ¦  == 0
 # The disk's error, whatever it is, is taken for a flush that it does not know.
-rv_usb ¦ stick-refused-any ¦     if (stick_said(errand, hw, 1) >> 32) % 256 != 1 { ¦     if (stick_said(errand, hw, 1) >> 32) % 256 == 0 {
+rv_usb ¦ stick-refused-any ¦     if stick_said(errand, hw, 1) % 0x100_0000_0000 != 0x1_0000_0000 || get ¦     if stick_said(errand, hw, 1) % 0x100_0000_0000 == 0 || get
 # A failed flush counts as done, whatever the reason that the disk gives.
-rv_usb ¦ stick-reason-ignored ¦     if first % 128 != 0x70 || (first >> 16) % 16 != 5 || (second >> 32) % 256 != 0x20 { ¦     if first % 128 != 0x70 {
+rv_usb ¦ stick-reason-ignored ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && first >> 56 >= 10
 # A flush refused for a wrong field, not since it is unknown, counts as done.
-rv_usb ¦ stick-reason-half ¦ (first >> 16) % 16 != 5 || (second >> 32) % 256 != 0x20 { ¦ (first >> 16) % 16 != 5 {
+rv_usb ¦ stick-reason-half ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 != 0
 # An error of the last command counts as this one's.
-rv_usb ¦ stick-reason-old ¦     if first % 128 != 0x70 || ¦     if first % 126 != 0x70 ||
+rv_usb ¦ stick-reason-old ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 126 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20
 # The reason is read though the disk did not give one.
 rv_usb ¦ stick-reason-not-given ¦  || !went(hw, &why, true) {⏎        return false;⏎    }⏎    let first ¦  {⏎        return false;⏎    }⏎    let first
 # A write that failed counts as done if the disk says that it does not know it.
-rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, device) { ¦         if unknown(hw, line, &errand, device) {
+rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, device, since) { ¦         if unknown(hw, line, &errand, device, since) {
 # A command that failed counts as done.
 rv_usb ¦ stick-failure-hidden ¦         if went(hw, &errand, data) {⏎ ¦         let _ = went(hw, &errand, data);⏎        if true {⏎
 # The area's slot is free though the controller did not let go of the disk.
-rv_usb ¦ stick-clear-unheard ¦     if hears(hw, errand, device, LET_GO) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1 { ¦     if hears(hw, errand, device, LET_GO) {
+rv_usb ¦ stick-clear-unheard ¦     hears(hw, errand, device, LET_GO, since, PARTING) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1 ¦     hears(hw, errand, device, LET_GO, since, PARTING)
 # The controller is told to let go of the next device.
 rv_usb ¦ stick-drop-next ¦ DISABLE + (device + 1) * 0x100_0000_0000_0000 + ¦ DISABLE + (device + 2) * 0x100_0000_0000_0000 +
 # The area's command is given while the slot still has one.
@@ -2300,7 +2300,7 @@ rv_usb ¦ stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦   
 # disk are not in the line).
 ~rv_usb ¦ x-stick-not-quiet ¦         if now == 0 || now > DISK_SLOTS { ¦         if now <= DISK_SLOTS || now > DISK_SLOTS {
 # Outside the proofs: the disk is not reset after a failure (the ports are not part of the machine's state).
-~rv_usb ¦ x-stick-not-reset ¦         stick_clear(line, &*errand);⏎    }⏎    renew(hw, device);⏎ ¦         stick_clear(line, &*errand);⏎    }⏎
+~rv_usb ¦ x-stick-not-reset ¦         put(hw, device, LET, 1);⏎    }⏎    renew(hw, device);⏎ ¦         put(hw, device, LET, 1);⏎    }⏎
 # Outside the proofs: the controller is not told of the area's command (that a command is ever done is not part of a contract).
 ~rv_usb ¦ x-stick-bell-unrung ¦     stick_send(line, errand, hw, device, words, &parts);⏎    ring_bell(hw, device, OUTWARD);⏎ ¦     stick_send(line, errand, hw, device, words, &parts);⏎
 # What the disk did not do counts as done, a sector at a time.
@@ -2308,6 +2308,71 @@ rv_area ¦ area-usb-part-hidden ¦         return stick_part(hw, slots); ¦     
 # Outside the proofs: a USB disk's area is asked of an NVMe drive, which then refuses it, so the volumes cannot be used (that a
 # request is done is not part of a contract).
 ~rv_area ¦ x-area-usb-not-used ¦     if usb_has(hw, AREA_DISK) {⏎        return stick_part ¦     if false && usb_has(hw, AREA_DISK) {⏎        return stick_part
+# The controller is not told to let go of the disk, and the area's slot is free all the same.
+rv_usb ¦ stick-drop-unsaid ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) {
+# No entry tells the controller to let go of the disk, though ratvisor waits for that to be done.
+rv_usb ¦ stick-drop-entry-missing ¦     stick_drop(errand, hw, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);⏎ ¦ 
+# The controller is told to let go of the disk while its ends for data may still move some.
+rv_usb ¦ stick-ends-run ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if drops(hw, errand, device, since) {
+# Only the end outward is stopped before that.
+rv_usb ¦ stick-end-in-runs ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) {
+# Only the end inward is stopped before that.
+rv_usb ¦ stick-end-out-runs ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_IN, since) && drops(hw, errand, device, since) {
+# An end counts as stopped though the controller refused to stop it.
+rv_usb ¦ stick-end-refused ¦         if code == 1 {⏎            return true; ¦         if code != 0 {⏎            return true;
+# The end of the next device is stopped.
+rv_usb ¦ stick-end-other-device ¦ kind * 0x400_0000_0000 + (device + 1) * 0x100_0000_0000_0000 ¦ kind * 0x400_0000_0000 + (device + 2) * 0x100_0000_0000_0000
+# The first end is stopped, not the one for data.
+rv_usb ¦ stick-end-first ¦ end * 0x1_0000_0000_0000 + place.mark ¦ 0x1_0000_0000_0000 + place.mark
+# An event about any entry counts as one about the errand's.
+rv_usb ¦ stick-note-other-place ¦ first / 16 * 16 == base + at && (second ¦ first / 16 * 16 >= base && (second
+# So does one of another kind, such as that a port changed.
+rv_usb ¦ stick-note-other-kind ¦  && (second >> 42) % 64 == kind⏎ ¦ ⏎
+# So does one that names another device (the review's: a command that is done, with the place of this one).
+rv_usb ¦ stick-note-other-device ¦ % 64 == kind⏎        && second >> 56 == device + 1⏎ ¦ % 64 == kind⏎
+# The data's entry of a write goes over that of its command, and only that of a write.
+rv_usb ¦ stick-write-same-place ¦ out.at, entry, moves.at, count ¦ out.at, entry, if kind == WRITE { out.at } else { moves.at }, count
+# The two places for a write are one.
+rv_usb ¦ stick-pair-same ¦ two: Place { at: at + second.at * 16, mark: second.mark } ¦ two: Place { at: at + n * 16, mark: second.mark }
+# The answer's entry may be where one of this errand is already.
+rv_usb ¦ stick-answer-stale-place ¦     if !fresh(&*errand, place.at) {⏎        return false;⏎    }⏎    stick_ask( ¦     let _ = fresh(&*errand, place.at);⏎    stick_ask(
+# The same of the entry by which the controller lets go of the disk.
+rv_usb ¦ stick-drop-stale-place ¦     if !fresh(&*errand, place.at) {⏎        return false;⏎    }⏎    stick_drop( ¦     let _ = fresh(&*errand, place.at);⏎    stick_drop(
+# Only the place of the errand's data is looked at for that.
+rv_usb ¦ stick-fresh-first-only ¦     stick_place(errand, 0) != at && stick_place(errand, 1) != at && stick_place(errand, 2) != at && stick_place(errand, 3) != at⏎        && stick_place(errand, 4) != at ¦     stick_place(errand, 0) != at
+# A flush that is not allowed (0x20, and then 2) counts as one that the disk does not know.
+rv_usb ¦ stick-reason-denied ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 256 == 0x20
+# The code is read though the disk says that its reason ends before it.
+rv_usb ¦ stick-reason-short ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && (second >> 32) % 0x1_0000 == 0x20
+# The class of the reason is not looked at.
+rv_usb ¦ stick-reason-class ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20
+# That something is left of a refused flush is not looked at.
+rv_usb ¦ stick-unknown-rest ¦     if stick_said(errand, hw, 1) % 0x100_0000_0000 != 0x1_0000_0000 || get ¦     if (stick_said(errand, hw, 1) >> 32) % 256 != 1 || get
+# `volume format` does not write the area's name.
+rv_volumes ¦ volumes-name-unwritten ¦     words[2] = name;⏎ ¦ 
+# It writes another than the one it was given.
+rv_volumes ¦ volumes-name-other ¦     let words = area_words(chunks, name); ¦     let words = area_words(chunks, name ^ 1);
+# The name may be 0, which is that of an area without one.
+rv_area ¦ area-name-zero ¦     if name == 0 { 1 } else { name } ¦     name
+# Outside the proofs: a disk whose volumes have another name takes the place of the area's (what is plugged in is not part of the
+# machine's state; tools/volumes-usb.py sees it).
+~rv_usb ¦ x-stick-any-name ¦     if name == 0 || name != hw_word_get(hw, NAMED) && name != hw_word_get(hw, NAMING) { ¦     if name == 0 {
+# Outside the proofs: so does one without a name (the same).
+~rv_usb ¦ x-stick-no-name ¦     if name == 0 || name != hw_word_get(hw, NAMED) && name != hw_word_get(hw, NAMING) { ¦     if name != hw_word_get(hw, NAMED) && name != hw_word_get(hw, NAMING) {
+# Outside the proofs: ratvisor does not keep the name that it gave the area, so the disk is not known when it comes back (the same).
+~rv_area ¦ x-area-name-untold ¦         area_named(hw, name, true);⏎ ¦ 
+# Outside the proofs: a disk that says that it keeps what is written for a while is believed that it does not know how to flush (what a
+# disk says of itself is not part of the machine's state; tools/volumes-odd.py sees it).
+~rv_usb ¦ x-stick-keeps-ignored ¦  != 0x1_0000_0000 || get(hw, device, KEEPS) != 0 { ¦  != 0x1_0000_0000 {
+# Outside the proofs: a device that was not let go of yet is let go of while its ends for data may run (what `forget` does is not
+# part of a contract).
+~rv_usb ¦ x-usb-forget-running ¦  && (inward == 0 || idle(hw, device, inward)) && (outward == 0 || idle(hw, device, outward))⏎ ¦ ⏎
+# Outside the proofs: the controller goes on though it did not let go of a device (the same).
+~rv_usb ¦ x-usb-forget-runs-on ¦         halt(hw);⏎        hw_word_put(hw, STATE, DEAD);⏎    }⏎    put(hw, device, LET, 0); ¦     }⏎    put(hw, device, LET, 0);
+# Outside the proofs: an earlier command that is done counts as the one that is waited for (the same).
+~rv_usb ¦ x-usb-command-any ¦         if place == hw_word_get(hw, WANTED) { ¦         if place != 0 {
+# Outside the proofs: the disk has its 30 s once more for the answer (time is not part of a contract; tools/volumes-odd.py sees it).
+~rv_usb ¦ x-stick-late-twice ¦ device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));⏎ ¦ device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));⏎    let since = hw_tsc(hw);⏎
 MUTANTS
 }
 
