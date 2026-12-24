@@ -22,7 +22,7 @@ from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, same
 from Rattle.rv_volumes.specs use
     Among, Broke, Counted, Covers, Disk, Held, Image, Kept, Left, Loaded, Lost, Others, PartWritten,
     Putting, Recovers, Same, Survives, Valid, WellFormed, Written, Wrote, content, raw, size_of, there
-from Rattle.rv_volumes.specs use entry, put, through, total
+from Rattle.rv_volumes.specs use Frame, entry, put, through, total
 from native.Decide use ℕ_discrete
 from native.List use get_or, length
 from native.Bool use leb, ltb
@@ -374,16 +374,16 @@ putting_through old mid s v sector words loaded since one same valid = elim [
       inr (valid, both.0, both.1) ]
 
 -- What `write` knows of the area and the request once it goes on to `own`.
-asked : (P : Image → Type 0) (old one : Disk) (refs : List ℕ) (v sector p : ℕ) (words : List ℕ) → Loaded old → Counted old.now refs
+asked : (P : Frame → Image → Type 0) (old one : Disk) (refs : List ℕ) (v sector p : ℕ) (words : List ℕ) → Loaded old → Counted old.now refs
     → one ≡ old → Valid old.now v sector (length words) → raw old.now v (sector / 512) ≡ p + 1 → p < old.now 1
-    → get_or refs p 0 ≡ 1 → ((s : Image) → Putting old v sector words s → P s)
+    → get_or refs p 0 ≡ 1 → ((s : Image) → Putting old v sector words s → P old.frame s)
     → Loaded one × Counted one.now refs × Valid one.now v sector (length words)
         × (raw one.now v (sector / 512) ≡ p + 1) × (p < length refs) × (get_or refs p 0 ≡ 1)
-        × ((s : Image) → Putting one v sector words s → P s)
+        × ((s : Image) → Putting one v sector words s → P one.frame s)
 asked P old one refs v sector p words loaded counted same valid leads_ small only may =
     subst (λ x. Loaded x × Counted x.now refs × Valid x.now v sector (length words)
         × (raw x.now v (sector / 512) ≡ p + 1) × (p < length refs) × (get_or refs p 0 ≡ 1)
-        × ((s : Image) → Putting x v sector words s → P s)) (sym same)
+        × ((s : Image) → Putting x v sector words s → P x.frame s)) (sym same)
       (loaded, counted, valid, leads_, grind only (small, counted.0), only, may)
 
 pub write-overwrite-requires {𝓁} : write-overwrite-requires-goal {𝓁}
@@ -438,7 +438,7 @@ write-own-requires g known =
                   | inl way ↦ (place.nothing way.in-Nothing.is).0
                   | inr way ↦ (place.chunk way.in-Chunk-at.field-0 way.in-Chunk-at.is).0 ]) in
     subst (λ x. Loaded x × Counted x.now known.args.refs.old × (v < 128) × (sector / 512 < 65536)
-        × (there x.now v ≡ true) × ((s : Image) → Kept x s → g.S-Store.promise s)) (sym same)
+        × (there x.now v ≡ true) × ((s : Image) → Kept x s → g.S-Store.promise x.frame s)) (sym same)
       ( known.requires.0, known.requires.1, valid.0,
         valid_chunk old.now v sector (length known.args.from.now) known.requires.0.0 valid, valid.1,
         λ s kept. known.requires.2 s (inl kept) )
@@ -468,7 +468,8 @@ write-overwrite-in-At-requires g known =
     let lp = got.2 in
     ( got.0, got.1, valid_same old.now mid.now v sector (length words) (same v valid.0) valid, got.3,
       grind only (long, lp), got.4,
-      λ s left. q.2 s (putting_through old mid s v sector words q.0 got.6 one same valid left) )
+      λ s left. subst (λ f. g.S-Store.promise f s) (sym (known.own.ensures.crash.0 ∙ ap (λ x. x.frame) at_place))
+        (q.2 s (putting_through old mid s v sector words q.0 got.6 one same valid left)) )
 
 pub write-returns-clause-crash {𝓁} : write-returns-clause-crash-goal {𝓁}
 write-returns-clause-crash g known =

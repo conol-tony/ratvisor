@@ -74,8 +74,9 @@ format-commit-requires g known =
     let cleared = known.clear.ensures.cleared known.if-not-clear.is in
     let clear = known.clear.ensures.crash in
     ( grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, clear.0),
-      λ s either. known.requires s (format_may (d known.args.disk.old) (d known.borrow-clear-2.new)
-        known.area_words-words.result s known.area_words-words.range-length clear cleared.0 either) )
+      λ s either. subst (λ f. g.S-Store.promise f s) (sym (clear.0))
+        (known.requires s (format_may (d known.args.disk.old) (d known.borrow-clear-2.new)
+        known.area_words-words.result s known.area_words-words.range-length clear cleared.0 either)) )
 
 format_covers : (old mid new : Disk) (words : List ℕ) → length words ≡ 64 → Covers (Blend old 64 128) old mid
     → Off old.now mid.now 64 128 → Covers (Either mid (put mid.now 0 words)) mid new → Covers (Blend old 0 192) old new
@@ -90,7 +91,7 @@ format-returns-then-sectors-chunks-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let same = ap d known.end-disk in
-    covers_same (Blend old 0 192) old (d known.args.disk.new) (ap (λ x. x.size) same) (ap (λ x. x.since) same)
+    covers_same (Blend old 0 192) old (d known.args.disk.new) (ap (λ x. x.frame) same) (ap (λ x. x.since) same)
       (ap (λ x. x.past) same) (λ s left a. let I = left a in (I.0, inl I.1, I.2))
 
 pub format-returns-then-not-commit-clause-crash {𝓁} : format-returns-then-not-commit-clause-crash-goal {𝓁}
@@ -206,7 +207,7 @@ create-returns-clause-done g known _ =
                  known.if-sectors-gt33554432.is cleared.0 cleared.1 r.range-length r.ensures.value.0
                  r.ensures.value.1 in
     let near = placed_near old.now mid.now v r.result cleared.0 r.range-length lv in
-    let size = known.commit.ensures.crash.0 ∙ known.clear.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.commit.ensures.crash.0 ∙ known.clear.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let now = done.0 in
     let rest = subst (λ J. ((refs : List ℕ) → Counted old.now refs → Counted J refs) × Others old.now J v
                     × (there J v ≡ true) × (size_of J v ≡ known.args.sectors)
@@ -232,9 +233,10 @@ create-clear-requires g known =
                  (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
     let room = known.requires.0.1 in
-    ( omega, subst (λ x. 1024 + v * 1024 + 1024 ≤ x.size) (sym same) (grind only (room, lv)), omega,
-      λ s blend. known.requires.1 s (inl (blend_map old v s known.requires.0 lv gone
-        (subst (λ x. Blend x (1024 + v * 1024) 1024 s) same blend))) )
+    ( omega, subst (λ x. 1024 + v * 1024 + 1024 ≤ x.frame.size) (sym same) (grind only (room, lv)), omega,
+      λ s blend. subst (λ f. g.S-Store.promise f s) (sym (ap (λ x. x.frame) same))
+        (known.requires.1 s (inl (blend_map old v s known.requires.0 lv gone
+        (subst (λ x. Blend x (1024 + v * 1024) 1024 s) same blend)))) )
 
 pub create-commit-requires {𝓁} : create-commit-requires-goal {𝓁}
 create-commit-requires g known =
@@ -253,13 +255,14 @@ create-commit-requires g known =
     let made = created old.now mid.now v known.args.sectors r.result known.requires.0.0 lv
                  known.if-sectors-gt33554432.is off cleared.1 r.range-length r.ensures.value.0 r.ensures.value.1 in
     let n = placed mid.now v r.result in
-    let size = known.clear.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.clear.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     ( grind only (room, lv, size),
-      λ s either. known.requires.1 s (may_commit old mid n v (Creating old v known.args.sectors) known.requires.0 lv gone
+      λ s either. subst (λ f. g.S-Store.promise f s) (sym (size))
+        (known.requires.1 s (may_commit old mid n v (Creating old v known.args.sectors) known.requires.0 lv gone
         (subst (λ y. Covers (Blend y (1024 + v * 1024) 1024) y mid) same known.clear.ensures.crash) off (λ s. inl)
         (inr ( lv, gone, recovers_next old n v known.requires.0 made.0 made.1 made.2, made.3, made.4,
-               empty_content n v made.3 made.5 )) s either) )
+               empty_content n v made.3 made.5 )) s either)) )
 
 -- What a crash leaves after `create` wrote zeros to the map, and after it began to write the record.
 create_crash : (old one mid new : Disk) (v sectors x : ℕ) (words r : List ℕ) → Loaded old → v < 128
@@ -667,11 +670,12 @@ clone-copy-requires g known =
                   (known.read-2.ensures.got known.if-not-read-2.is)) known.ranges-returned-words-2.words-length
                 known.element-words-2.is known.if-words-ne7308626878879135346.is in
     let ne : from_ ≢ to = λ e. absurd (grind only (ap (there old.now) e, was, gone)) in
-    let room : 132096 ≤ (d known.borrow-read-4.new).size
-             = subst (λ x. 132096 ≤ x.size) (sym same) (grind only (known.requires.0.1)) in
+    let room : 132096 ≤ (d known.borrow-read-4.new).frame.size
+             = subst (λ x. 132096 ≤ x.frame.size) (sym same) (grind only (known.requires.0.1)) in
     ( omega, grind only (room, lt), omega, grind only (room, lf), omega, grind only (ne),
-      λ s blend. known.requires.2 s (inl (blend_map old to s known.requires.0 lt gone
-        (subst (λ x. Blend x (1024 + to * 1024) 1024 s) same blend))) )
+      λ s blend. subst (λ f. g.S-Store.promise f s) (sym (ap (λ x. x.frame) same))
+        (known.requires.2 s (inl (blend_map old to s known.requires.0 lt gone
+        (subst (λ x. Blend x (1024 + to * 1024) 1024 s) same blend)))) )
 
 pub clone-commit-requires {𝓁} : clone-commit-requires-goal {𝓁}
 clone-commit-requires g known =
@@ -696,21 +700,22 @@ clone-commit-requires g known =
                  known.ranges-returned-words-2.words-length c.5 in
     let n = placed mid.now to r in
     let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
-    let size = known.copy.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     let ne : from_ ≢ to = λ e. absurd (grind only (ap (there old.now) e, c.1, c.0)) in
     ( grind only (room, lt, size),
-      λ s either. known.requires.2 s (may_commit old mid n to (Cloning old from_ to) known.requires.0 lt c.0 c.2 c.3
+      λ s either. subst (λ f. g.S-Store.promise f s) (sym (size))
+        (known.requires.2 s (may_commit old mid n to (Cloning old from_ to) known.requires.0 lt c.0 c.2 c.3
         (λ s. inl)
         (inr (lf, lt, c.1, c.0, recovers_next old n to known.requires.0 made.0 made.1 made.2, made.3, made.2 from_ lf ne))
-        s either) )
+        s either)) )
 
 pub clone-count_in-requires {𝓁} : clone-count_in-requires-goal {𝓁}
 clone-count_in-requires g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
-    let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     let few = known.requires.0.0.1 in
     ( known.if-to-ge128.is, grind only (size, room), grind only (few, known.requires.1.0),
@@ -744,7 +749,7 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
       let near = placed_near old.now mid.now to r c.3 long lt in
       let done = known.commit.ensures.committed known.if-not-commit.is in
       let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
-      let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.size) same in
+      let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
       let counts = (known.count_in.ensures.counted way.in-Counted.is).0 in
       let kept = ap length known.end-refs ∙ known.borrow-count_in-3.length in
       let had = known.requires.1 in
@@ -816,11 +821,12 @@ delete-commit-requires g known =
     let n = placed old.now v nothing in
     let made = deleted old.now v nothing known.requires.0.0 lv nothing_long nothing_first in
     let room = known.requires.0.1 in
-    let size = ap (λ x. x.size) same in
+    let size = ap (λ x. x.frame) same in
     ( grind only (room, lv, size),
-      λ s either. known.requires.2 s (may_just old n (Deleting old v) known.requires.0 (λ s. inl)
+      λ s either. subst (λ f. g.S-Store.promise f s) (sym (size))
+        (known.requires.2 s (may_just old n (Deleting old v) known.requires.0 (λ s. inl)
         (inr (lv, was, recovers_next old n v known.requires.0 made.0 made.1 made.2, made.3)) s
-        (subst (λ y. Either y (placed y.now v nothing) s) same either)) )
+        (subst (λ y. Either y (placed y.now v nothing) s) same either))) )
 
 pub delete-returns-then-not-count_out-clause-crash {𝓁} : delete-returns-then-not-count_out-clause-crash-goal {𝓁}
 delete-returns-then-not-count_out-clause-crash g known =
@@ -873,7 +879,7 @@ delete-count_out-requires g known =
     let same = known.read.ensures.same known.if-not-read.is in
     let now = (known.commit.ensures.committed known.if-not-commit.is).0
                 ∙ ap (λ x. placed x.now v nothing) same in
-    let size = known.commit.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.commit.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let was = read_there old.now v known.element-words.value known.borrow-read.new
                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
                 known.element-words.is known.if-words-ne7308626878879135346.is in
@@ -903,7 +909,7 @@ delete-returns-clause-done g known _ =
     let n = placed old.now v nothing in
     let done = known.commit.ensures.committed known.if-not-commit.is in
     let now = done.0 ∙ ap (λ x. placed x.now v nothing) same in
-    let size = known.commit.ensures.crash.0 ∙ ap (λ x. x.size) same in
+    let size = known.commit.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let was = read_there old.now v known.element-words.value known.borrow-read.new
                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
                 known.element-words.is known.if-words-ne7308626878879135346.is in

@@ -2093,7 +2093,7 @@ hw_disk_at:
  * and to the buffer of slot 31, and the others do nothing: they are steps of the proof. */
 #define AREA_BUFFER     (0x61000 + 31 * 0x20000)
     .globl area_sectors, area_got, area_put, area_begin, area_wrote, area_kept, area_given_up, area_lost, area_passed
-    .globl area_new, area_none, area_work, area_leave
+    .globl area_means, area_new, area_none, area_work, area_leave
 area_sectors:
     xor %eax, %eax
     cmpq $0, (%rdi)
@@ -2144,6 +2144,7 @@ area_twice:
 area_none:
     xor %eax, %eax
 area_begin:
+area_means:
 area_wrote:
 area_kept:
 area_given_up:

@@ -12,12 +12,31 @@ from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 abbrev pub Image : Type 0
 Image = ℕ → ℕ
 
--- An area of a drive: its size in sectors of 64 words, what it holds now, all that it held since it was
+-- What is asked of the volumes, for whoever keeps a drive to that: `kind` is 1 to make volume `vol` with `other` sectors,
+-- 2 to make volume `other` a clone of volume `vol`, 3 to delete volume `vol`, 4 to write `words` to volume `vol` from its
+-- sector `other` on, and 0 for nothing that changes a volume. `now` and `since` are what the area held then, as in `Disk`.
+pub record Request : Type 0 where
+  pub kind : ℕ
+  pub vol : ℕ
+  pub other : ℕ
+  pub words : List ℕ
+  pub now : Image
+  pub since : List Image
+
+-- What no request to the drive changes: the area's size in sectors of 64 words, and what is asked of the volumes.
+pub record Frame : Type 0 where
+  pub size : ℕ
+  pub request : Request
+
+abbrev pub nothing : Request
+nothing = record { kind = 0; vol = 0; other = 0; words = []; now = λ _. 0; since = [] }
+
+-- An area of a drive: its frame, what it holds now, all that it held since it was
 -- last flushed, the latest first, and the same for the times before each earlier flush. Nothing is ever
 -- taken out of this history: each request says exactly what it adds. `failed` is how many requests to the
 -- drive have failed.
 pub record Disk : Type 0 where
-  pub size : ℕ
+  pub frame : Frame
   pub now : Image
   pub since : List Image
   pub past : List (List Image)
@@ -29,7 +48,7 @@ Among x (y ∷ ys) = (x ≡ y) ⊎ Among x ys
 
 -- `words` words, which are whole sectors, from sector `at` on are in the area.
 abbrev pub Within : Disk → ℕ → ℕ → Type 0
-Within d at words = (words % 64 ≡ 0) × (at + words / 64 ≤ d.size)
+Within d at words = (words % 64 ≡ 0) × (at + words / 64 ≤ d.frame.size)
 
 -- The area with the words written from sector `at` on.
 unfoldable pub put : Image → ℕ → List ℕ → Image
@@ -45,17 +64,17 @@ Left since s = (a : ℕ) → (I : Image) × Among I since × ((i : ℕ) → i < 
 
 -- A write of the area to `m`, whether it succeeds or not: from its start on, a crash can find `m`.
 abbrev pub Wrote : Disk → Disk → Image → Type 0
-Wrote old new m = (new.size ≡ old.size) × (new.since ≡ m ∷ old.since) × (new.past ≡ old.past)
+Wrote old new m = (new.frame ≡ old.frame) × (new.since ≡ m ∷ old.since) × (new.past ≡ old.past)
 
 -- A flush that succeeded: only what the area holds now can be found from here on.
 abbrev pub Flushed : Disk → Disk → Type 0
-Flushed old new = (new.size ≡ old.size) × (new.now ≡ old.now) × (new.since ≡ new.now ∷ [])
+Flushed old new = (new.frame ≡ old.frame) × (new.now ≡ old.now) × (new.since ≡ new.now ∷ [])
   × (new.past ≡ old.since ∷ old.past) × (new.failed ≡ old.failed)
 
 -- After a request that failed, the area holds what a crash could have left: the drive may have lost some
 -- sectors that it had not kept, and kept others.
 abbrev pub Broke : Disk → Disk → Type 0
-Broke old new = (new.size ≡ old.size) × (new.since ≡ old.since) × (new.past ≡ old.past) × Left new.since new.now
+Broke old new = (new.frame ≡ old.frame) × (new.since ≡ old.since) × (new.past ≡ old.past) × Left new.since new.now
   × (new.failed ≡ suc old.failed)
 
 -- From `old` to `new` the drive failed one request, and the area holds what a crash could have left.
@@ -65,7 +84,7 @@ Lost old new = (new.failed ≡ suc old.failed) × Left new.since new.now
 -- `G` holds of all that a crash can leave at any time from `old` to `new`: before each flush between the
 -- two, and since the last one. `more` is all that the history between them has.
 abbrev pub Covers : (Image → Type 0) → Disk → Disk → Type 0
-Covers G old new = (new.size ≡ old.size)
+Covers G old new = (new.frame ≡ old.frame)
   × ( (more : List (List Image)) × (new.past ≡ more ++ old.past)
         × ((P : List Image) → Among P more → (s : Image) → Left P s → G s) )
   × ((s : Image) → Left new.since s → G s)
@@ -107,7 +126,7 @@ Either old m s = Left old.since s ⊎ (((w : ℕ) → s w ≡ old.now w) ⊎ ((w
 
 -- What a loop that writes only to `sectors` sectors from `to` on keeps true of the area.
 abbrev pub Writing : Disk → Disk → ℕ → ℕ → Type 0
-Writing old new to sectors = (new.size ≡ old.size) × Off old.now new.now to sectors
+Writing old new to sectors = (new.frame ≡ old.frame) × Off old.now new.now to sectors
   × ((I : Image) → Among I new.since → Among I old.since ⊎ Off old.now I to sectors)
   × (new.past ≡ old.past) × (new.failed ≡ old.failed)
 
@@ -168,7 +187,7 @@ WellFormed m = (m 0 ≡ 8315172638107334258) × (m 1 ≤ 16777216)
 -- The volumes can be used: the area has room for all of its chunks, and a crash now would find the
 -- records and maps as they are.
 abbrev pub Loaded : Disk → Type 0
-Loaded d = WellFormed d.now × (132096 + d.now 1 * 512 ≤ d.size) × Among d.now d.since
+Loaded d = WellFormed d.now × (132096 + d.now 1 * 512 ≤ d.frame.size) × Among d.now d.since
   × ((I : Image) → Among I d.since → (w : ℕ) → w < 8454144 → I w ≡ d.now w)
 
 -- `refs` says of each chunk of the area how many places in the maps lead to it.
@@ -248,23 +267,39 @@ abbrev pub Putting : Disk → ℕ → ℕ → List ℕ → Image → Type 0
 Putting d v sector words s = Kept d s
   ⊎ (Valid d.now v sector (length words) × Recovers d s v × PartWritten d s v sector words)
 
+-- The area as it was when that was asked, as far as these speak of it.
+abbrev pub before : Request → Disk
+before r = record { frame = record { size = 0; request = r }; now = r.now; since = r.since; past = []; failed = 0 }
+
+-- What a crash may leave, whenever it comes, by what was asked of the volumes: all of what `Kept`, `Creating`, `Cloning`,
+-- `Deleting` or `Putting` says. So every volume but the one at hand is as it was, and the area has as many chunks.
+abbrev pub meant : ℕ → Request → Image → Type 0
+meant zero r s = Kept (before r) s
+meant (suc zero) r s = Creating (before r) r.vol r.other s
+meant (suc (suc zero)) r s = Cloning (before r) r.vol r.other s
+meant (suc (suc (suc zero))) r s = Deleting (before r) r.vol s
+meant (suc (suc (suc (suc _)))) r s = Putting (before r) r.vol r.other r.words s
+
+abbrev pub Meant : Request → Image → Type 0
+Meant r s = meant r.kind r s
+
 -- What a crash leaves while the volumes are only read, or kept.
 abbrev pub Reread : Disk → Image → Type 0
 Reread old s = Left old.since s ⊎ ((w : ℕ) → s w ≡ old.now w)
 
 -- What `load` finds.
 abbrev pub Reloaded : Disk → Disk → List ℕ → Type 0
-Reloaded old new refs = Loaded new × Counted new.now refs × (new.size ≡ old.size) × (new.now ≡ old.now)
+Reloaded old new refs = Loaded new × Counted new.now refs × (new.frame ≡ old.frame) × (new.now ≡ old.now)
   × (new.since ≡ (new.now ∷ [])) × (new.failed ≡ old.failed)
 
 -- The drive as it is found after a request that failed, or after a crash: what it holds has `G`, and so
 -- has all that the next crash can leave.
 abbrev pub Found : (Image → Type 0) → Disk → Disk → Type 0
-Found G old x = (x.size ≡ old.size) × ((s : Image) → Left x.since s → G s) × G x.now
+Found G old x = (x.frame ≡ old.frame) × ((s : Image) → Left x.since s → G s) × G x.now
 
 -- The machine started again after a crash of `x` that left `s`: the drive holds `s`, and has kept it.
 abbrev pub Restarted : Disk → Image → Disk → Type 0
-Restarted x s y = (y.size ≡ x.size) × (y.now ≡ s) × (y.since ≡ s ∷ [])
+Restarted x s y = (y.frame ≡ x.frame) × (y.now ≡ s) × (y.since ≡ s ∷ [])
 
 -- From `x` to `y` by any number of `load`s that failed or were cut off by a crash.
 unfoldable pub Tries : Disk → List Disk → Disk → Type 0
@@ -277,7 +312,7 @@ Unowned m refs v c = (raw m v c ≡ 0) ⊎ ((p : ℕ) × (raw m v c ≡ p + 1) �
 
 -- A flush went well, and nothing was written since.
 abbrev pub Rested : Disk → Disk → Type 0
-Rested old new = (new.size ≡ old.size) × (new.now ≡ old.now) × (new.since ≡ (new.now ∷ []))
+Rested old new = (new.frame ≡ old.frame) × (new.now ≡ old.now) × (new.since ≡ (new.now ∷ []))
   × (new.past ≡ old.since ∷ old.past) × (new.failed ≡ old.failed)
 
 -- Of the first `n` volumes, the records and maps are as they should be, and `refs` has counted the maps.

@@ -87,15 +87,16 @@ impl<'a> Order<'a> {
 
 /// An area of a drive. `disk` is what the proofs know of it: its size in sectors, what each word of it
 /// holds, all that a crash could have left of it at any time, and how many requests have failed
-/// (`specs.Disk`). `promise` is what a crash may leave, whenever it comes. It is asked for at each `write`,
+/// (`specs.Disk`). `promise` is what a crash may leave, whenever it comes, given what
+/// no request to the drive changes (`specs.Frame`): that has a place for what is asked of the volumes. It is asked for at each `write`,
 /// before it starts, so it holds in calls that never return too. Nothing here depends on what it is.
 pub trait Store {
     ghost disk: { Self → specs.Disk };
-    ghost promise: { specs.Image → Type 0 };
+    ghost promise: { specs.Frame → specs.Image → Type 0 };
 
     /// How many sectors it has.
     fn sectors(&self) -> u64
-        ensures { result ≡ (disk self.now).size };
+        ensures { result ≡ (disk self.now).frame.size };
 
     /// Reads the sectors from `at` on, as many as `to` has room for.
     fn read(&mut self, at: u64, to: &mut [u64]) -> bool
@@ -110,7 +111,7 @@ pub trait Store {
     fn write(&mut self, order: &Order<'_>) -> bool
         requires {
             specs.Within (disk self.old) order.now.at (length order.now.words.now)
-              × specs.MayWrite promise (disk self.old) (specs.put (disk self.old).now order.now.at order.now.words.now)
+              × specs.MayWrite (promise (disk self.old).frame) (disk self.old) (specs.put (disk self.old).now order.now.at order.now.words.now)
         }
         ensures wrote { specs.Wrote (disk self.old) (disk self.new) (specs.put (disk self.old).now order.now.at order.now.words.now) }
         ensures there {
@@ -142,8 +143,8 @@ pub enum Outcome {
 /// Writes zeros to `sectors` sectors from `to` on.
 fn clear<S: Store>(disk: &mut S, to: u64, sectors: u64, buffer: &mut Buffer) -> bool
     requires {
-        (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).size) × (to + sectors ≤ 1099511627776)
-          × ((s : specs.Image) → specs.Blend (S-Store.disk disk.old) to sectors s → S-Store.promise s)
+        (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).frame.size) × (to + sectors ≤ 1099511627776)
+          × ((s : specs.Image) → specs.Blend (S-Store.disk disk.old) to sectors s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures crash {
         specs.Covers (specs.Blend (S-Store.disk disk.old) to sectors) (S-Store.disk disk.old) (S-Store.disk disk.new)
@@ -173,10 +174,10 @@ fn clear<S: Store>(disk: &mut S, to: u64, sectors: u64, buffer: &mut Buffer) -> 
 /// Copies `sectors` sectors from `from` on to `to` on.
 fn copy<S: Store>(disk: &mut S, from: u64, to: u64, sectors: u64, buffer: &mut Buffer) -> bool
     requires {
-        (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).size) × (to + sectors ≤ 1099511627776)
-          × (from + sectors ≤ (S-Store.disk disk.old).size) × (from + sectors ≤ 1099511627776)
+        (sectors % 64 ≡ 0) × (to + sectors ≤ (S-Store.disk disk.old).frame.size) × (to + sectors ≤ 1099511627776)
+          × (from + sectors ≤ (S-Store.disk disk.old).frame.size) × (from + sectors ≤ 1099511627776)
           × ((from + sectors ≤ to) ⊎ (to + sectors ≤ from))
-          × ((s : specs.Image) → specs.Blend (S-Store.disk disk.old) to sectors s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Blend (S-Store.disk disk.old) to sectors s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures crash {
         specs.Covers (specs.Blend (S-Store.disk disk.old) to sectors) (S-Store.disk disk.old) (S-Store.disk disk.new)
@@ -203,8 +204,8 @@ fn copy<S: Store>(disk: &mut S, from: u64, to: u64, sectors: u64, buffer: &mut B
 /// before anything that relies on it. So a crash finds all of that sector's change, or nothing of it.
 fn commit<S: Store>(disk: &mut S, at: u64, words: &[u64; 64]) -> bool
     requires {
-        (at < (S-Store.disk disk.old).size)
-          × ((s : specs.Image) → specs.Either (S-Store.disk disk.old) (specs.put (S-Store.disk disk.old).now at words.now) s → S-Store.promise s)
+        (at < (S-Store.disk disk.old).frame.size)
+          × ((s : specs.Image) → specs.Either (S-Store.disk disk.old) (specs.put (S-Store.disk disk.old).now at words.now) s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures crash {
         specs.Covers (specs.Either (S-Store.disk disk.old) (specs.put (S-Store.disk disk.old).now at words.now))
@@ -238,7 +239,7 @@ enum Tally {
 /// Counts the entries of volume `vol`'s map in `refs`.
 fn count_in<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> Tally
     requires {
-        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).size) × (length refs.old ≤ 16777216)
+        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).frame.size) × (length refs.old ≤ 16777216)
           × ((p : ℕ) → p < length refs.old → specs.get_or refs.old p 0 ≤ 8388608)
     }
     ensures same { result ≢ types.Lost → S-Store.disk disk.new ≡ S-Store.disk disk.old }
@@ -279,7 +280,7 @@ fn count_in<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buf
 /// Takes the entries of volume `vol`'s map out of `refs`.
 fn count_out<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> bool
     requires {
-        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).size) × (length refs.old ≤ 16777216)
+        (vol < 128) × (132096 ≤ (S-Store.disk disk.old).frame.size) × (length refs.old ≤ 16777216)
           × ((c : ℕ) → c < 65536 → specs.raw (S-Store.disk disk.old).now vol c ≤ length refs.old)
           × ((p : ℕ) → p < length refs.old
               → specs.uses (S-Store.disk disk.old).now vol p 65536 ≤ specs.get_or refs.old p 0)
@@ -363,18 +364,18 @@ fn forget(refs: &mut [u32])
 /// room for. **All that was in it is lost.** It writes to the first 192 sectors only. If a crash or a failure
 /// cuts it off, the others are as they were, but for what had not been flushed before.
 pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Outcome
-    requires { (s : specs.Image) → specs.Blend (S-Store.disk disk.old) 0 192 s → S-Store.promise s }
+    requires { (s : specs.Image) → specs.Blend (S-Store.disk disk.old) 0 192 s → S-Store.promise (S-Store.disk disk.old).frame s }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
           × ((v : ℕ) → v < 128 → specs.there (S-Store.disk disk.new).now v ≡ false)
     }
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
-          × ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).size < 132096 + length refs.old * 512))
+          × ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).frame.size < 132096 + length refs.old * 512))
     }
     ensures full { result ≢ types.Full }
     ensures valid {
-        result ≡ types.Done → (length refs.old ≤ 16777216) × (132096 + length refs.old * 512 ≤ (S-Store.disk disk.old).size)
+        result ≡ types.Done → (length refs.old ≤ 16777216) × (132096 + length refs.old * 512 ≤ (S-Store.disk disk.old).frame.size)
     }
     ensures crash {
         specs.Covers (specs.Blend (S-Store.disk disk.old) 0 192) (S-Store.disk disk.old) (S-Store.disk disk.new)
@@ -396,7 +397,7 @@ pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> 
 
 /// How many chunks an area with volumes says that it has, or 0 if it does not have any volumes.
 pub fn chunks_of<S: Store>(disk: &mut S) -> u64
-    requires { 132096 ≤ (S-Store.disk disk.old).size }
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
     ensures some {
         result ≢ 0 → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (result ≤ 16777216)
           × ((S-Store.disk disk.old).now 0 ≡ 8315172638107334258) × ((S-Store.disk disk.old).now 1 ≡ result)
@@ -423,7 +424,7 @@ pub fn load<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Ou
     }
     ensures refused {
         result ≡ types.Refused → specs.WellFormed (S-Store.disk disk.old).now
-          → (132096 + (S-Store.disk disk.old).now 1 * 512 ≤ (S-Store.disk disk.old).size)
+          → (132096 + (S-Store.disk disk.old).now 1 * 512 ≤ (S-Store.disk disk.old).frame.size)
           → (S-Store.disk disk.old).now 1 ≢ length refs.old
     }
     ensures refused_now { result ≡ types.Refused → (S-Store.disk disk.new).now ≡ (S-Store.disk disk.old).now }
@@ -495,7 +496,7 @@ pub fn keep<S: Store>(disk: &mut S) -> Outcome
 pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old)
-          × ((s : specs.Image) → specs.Creating (S-Store.disk disk.old) vol sectors s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Creating (S-Store.disk disk.old) vol sectors s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
@@ -543,7 +544,7 @@ pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffe
 pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
-          × ((s : specs.Image) → specs.Cloning (S-Store.disk disk.old) from to s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Cloning (S-Store.disk disk.old) from to s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
@@ -602,7 +603,7 @@ pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, buffe
 pub fn delete<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
-          × ((s : specs.Image) → specs.Deleting (S-Store.disk disk.old) vol s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Deleting (S-Store.disk disk.old) vol s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
@@ -776,7 +777,7 @@ fn own<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, chunk: u64, buffer: &
     requires {
         specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
           × (vol < 128) × (chunk < 65536) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
-          × ((s : specs.Image) → specs.Kept (S-Store.disk disk.old) s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Kept (S-Store.disk disk.old) s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures at {
         (p : ℕ) → result ≡ types.At p
@@ -839,7 +840,7 @@ fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: 
           × specs.Valid (S-Store.disk disk.old).now vol sector (length from.now)
           × (specs.raw (S-Store.disk disk.old).now vol (sector / 512) ≡ chunk + 1)
           × (chunk < length refs.now) × (specs.get_or refs.now chunk 0 ≡ 1)
-          × ((s : specs.Image) → specs.Putting (S-Store.disk disk.old) vol sector from.now s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Putting (S-Store.disk disk.old) vol sector from.now s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ true → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.now
@@ -862,7 +863,7 @@ fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: 
 pub fn write<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, sector: u64, from: &[u64], buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
-          × ((s : specs.Image) → specs.Putting (S-Store.disk disk.old) vol sector from.now s → S-Store.promise s)
+          × ((s : specs.Image) → specs.Putting (S-Store.disk disk.old) vol sector from.now s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new

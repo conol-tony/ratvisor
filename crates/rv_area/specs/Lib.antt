@@ -14,17 +14,18 @@ from Rattle.rv_area.types use Disks, Volumes
 pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Command, Part, Ready, Right, SameAsked, Traffic, Well
 pub from Rattle.rv_volumes.specs use Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
-    MayWrite, Others, Putting, PartWritten, Reads, Recovers, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
+    MayWrite, Meant, nothing, Others, Putting, PartWritten, Reads, Recovers, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
 
 -- The area's drive as the proofs know it: the history that `Store`'s contract speaks of, and which words
 -- are in the slot's buffer to be written: from which sector on, and how many, or 0 if none are. `begun` says
 -- from which command on the drives' commands are for the request under way: its number + 1, or 0 between
--- requests. While words wait to be written, `now` is what the area will hold when that is over, however it ends.
+-- requests. `free` is 1 while nobody has taken the leave to say what is asked of the area. While words wait to be written, `now` is what the area will hold when that is over, however it ends.
 pub record Medium : Type 0 where
   pub disk : Disk
   pub at : ℕ
   pub long : ℕ
   pub begun : ℕ
+  pub free : ℕ
 
 -- How the token's model, a tree of numbers, is read as that.
 abbrev pub part : Model → ℕ → Model
@@ -37,6 +38,10 @@ abbrev pub images_of : ℕ → Model → List Image
 images_of zero _ = []
 images_of (suc n) model = image_of (part model n) ∷ images_of n model
 
+abbrev pub words_of : ℕ → Model → List ℕ
+words_of zero _ = []
+words_of (suc n) model = number_of (part model n) ∷ words_of n model
+
 abbrev pub times_of : ℕ → Model → List (List Image)
 times_of zero _ = []
 times_of (suc n) model =
@@ -45,7 +50,17 @@ times_of (suc n) model =
 abbrev pub medium_of : Model → Medium
 medium_of model = record {
   disk = record {
-    size = number_of (part model 0);
+    frame = record {
+      size = number_of (part model 0);
+      request = record {
+        kind = number_of (part (part model 11) 0);
+        vol = number_of (part (part model 11) 1);
+        other = number_of (part (part model 11) 2);
+        words = words_of (number_of (part (part model 11) 3)) (part (part model 11) 4);
+        now = image_of (part (part model 11) 5);
+        since = images_of (number_of (part (part model 11) 6)) (part (part model 11) 7);
+      };
+    };
     now = image_of (part model 1);
     since = images_of (number_of (part model 2)) (part model 3);
     past = times_of (number_of (part model 4)) (part model 5);
@@ -54,6 +69,7 @@ medium_of model = record {
   at = number_of (part model 7);
   long = number_of (part model 8);
   begun = number_of (part model 9);
+  free = number_of (part model 10);
 }
 
 -- The token owns no memory.
@@ -132,18 +148,24 @@ Obeyed line m = (m.begun ≢ 0) × ((t : ℕ) → m.begun - 1 ≤ t → t < line
 abbrev pub Starts : Medium → Medium → Traffic → Type 0
 Starts old new line = (new.disk ≡ old.disk) × (new.long ≡ 0) × (new.begun ≡ suc line.turn)
 
--- What the proofs know of the leave to make an area: just that there is one.
+-- It is said what is asked of the volumes from here on; and that changes nothing else.
+abbrev pub Means : Medium → Medium → ℕ → ℕ → ℕ → List ℕ → Type 0
+Means old new kind vol other words = new ≡ record old {
+    disk = record old.disk { frame = record old.disk.frame { request = record {
+      kind = kind; vol = vol; other = other; words = words; now = old.disk.now; since = old.disk.since } } } }
+
+-- What the proofs know of the leave to say what is asked: just that there is one.
 abbrev pub Token : Type 0
 Token = ℕ
 
 abbrev pub token_of : Model → Token
 token_of model = number_of model
 
--- What a write may leave whenever a crash comes: an area with volumes that `load` accepts; or, for whoever has the leave
--- to make the area one, anything, but only in its first 192 sectors.
+-- What a write may leave whenever a crash comes: what the request at hand may, as it was said when that began (`Meant`);
+-- or, for whoever has the leave, to make the area one for volumes, anything, but only in its first 192 sectors.
 abbrev pub Allowed : {A : Type 0} → Option A → Disk → ℕ → List ℕ → Type 0
 Allowed (some _) _ at words = at + length words / 64 ≤ 192
-Allowed none d at words = MayWrite WellFormed d (put d.now at words)
+Allowed none d at words = MayWrite (Meant d.frame.request) d (put d.now at words)
 
 -- The words from sector `at` on are in the buffer, for the drive to write. From here on a crash can find
 -- them, or any of their sectors; what the area holds is not known until the drive answers.
@@ -155,7 +177,7 @@ Begun old new line at words = Wrote old.disk new.disk (put old.disk.now at words
 -- The drive has written them: the area holds what was last put. The request is over, and what was said of its
 -- commands says nothing of another.
 abbrev pub Ended : Medium → Medium → Type 0
-Ended old new = (new.disk.size ≡ old.disk.size) × (new.disk.since ≡ old.disk.since) × (new.disk.past ≡ old.disk.past)
+Ended old new = (new.disk.frame ≡ old.disk.frame) × (new.disk.since ≡ old.disk.since) × (new.disk.past ≡ old.disk.past)
   × (new.disk.failed ≡ old.disk.failed)
   × ((m : Image) → (rest : List Image) → old.disk.since ≡ m ∷ rest → new.disk.now ≡ m)
   × (new.long ≡ 0) × (new.begun ≡ 0)
@@ -165,17 +187,21 @@ Ended old new = (new.disk.size ≡ old.disk.size) × (new.disk.since ≡ old.dis
 abbrev pub GivenUp : Medium → Medium → ℕ → List ℕ → Type 0
 GivenUp old new at words = Wrote old.disk new.disk (put old.disk.now at words) × Lost old.disk new.disk
 
+-- An area, whatever was last asked of it.
+abbrev pub plain : Disk → Disk
+plain d = record d { frame = record { size = d.frame.size; request = nothing } }
+
 -- What the proofs know of the area of these volumes.
-abbrev pub disk_of : Volumes Medium → Disk
-disk_of v = v.medium.disk
+abbrev pub disk_of : Volumes Token Medium → Disk
+disk_of v = plain v.medium.disk
 
 -- The counts that are in use: one for each chunk that the area has.
-abbrev pub counts : Volumes Medium → List ℕ
+abbrev pub counts : Volumes Token Medium → List ℕ
 counts v = take v.chunks v.work.old.refs
 
 -- While the volumes can be used, the area has volumes that `load` found good, and what every request
 -- since left; and the counts say of each chunk how many places lead to it.
-abbrev pub Sound : Volumes Medium → Type 0
+abbrev pub Sound : Volumes Token Medium → Type 0
 Sound v = v.usable ≡ true
   → (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v)
 
@@ -187,7 +213,7 @@ abbrev pub Unwritten : Disk → Disk → Type 0
 Unwritten old new = (new ≡ old) ⊎ Broke old new
 
 -- The area is as it was, and can be used if it could.
-abbrev pub Untouched : Volumes Medium → Volumes Medium → Type 0
+abbrev pub Untouched : Volumes Token Medium → Volumes Token Medium → Type 0
 Untouched old new = (disk_of new ≡ disk_of old) × (new.usable ≡ old.usable)
 
 -- No two machines have the same volume: `of` has the number of each one's volume, plus 1, or 0.

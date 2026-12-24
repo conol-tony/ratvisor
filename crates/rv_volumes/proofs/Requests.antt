@@ -60,7 +60,7 @@ either_way b = grind
 
 -- Each request is a step of the drive in which all that a crash can leave has the promise.
 pub asked_step {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (x y : S)
-    → Asked S store ghosts x y → Step store.promise (store.disk x) (store.disk y)
+    → Asked S store ghosts x y → Step (store.promise (store.disk x).frame) (store.disk x) (store.disk y)
 asked_step S store ghosts x y = elim [
   | inl read ↦ elim (either_way read.3) [
       | inl went ↦ inl (read.5.same went)
@@ -76,23 +76,35 @@ asked_step S store ghosts x y = elim [
       | inl went ↦ inr (inr (inr (flush.2.flushed went)))
       | inr not ↦ inr (inl (flush.2.lost not)) ] ]
 
+-- And what is asked of the volumes stays what it is.
+step_frame : (G : Image → Type 0) (x y : Disk) → Step G x y → y.frame ≡ x.frame
+step_frame G x y = elim [
+  | inl same ↦ ap (λ d. d.frame) same
+  | inr (inl broke) ↦ broke.0
+  | inr (inr (inl write)) ↦ write.2.0
+  | inr (inr (inr flushed)) ↦ flushed.0 ]
+
 pub requests_steps {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (x : S)
     (mids : List S) (y : S) → Requests S store ghosts x mids y
-    → (disks : List Disk) × Steps store.promise (store.disk x) disks (store.disk y)
+    → (disks : List Disk) × Steps (store.promise (store.disk x).frame) (store.disk x) disks (store.disk y)
+      × ((store.disk y).frame ≡ (store.disk x).frame)
 unfolding Requests Steps
-requests_steps S store ghosts x [] y same = ([], ap store.disk same)
+requests_steps S store ghosts x [] y same = ([], ap store.disk same, sym (ap (λ d. (store.disk d).frame) same))
 requests_steps S store ghosts x (z ∷ zs) y asked =
     let rest = requests_steps S store ghosts z zs y asked.1 in
-    (store.disk z ∷ rest.0, (asked_step S store ghosts x z asked.0, rest.1))
+    let step = asked_step S store ghosts x z asked.0 in
+    let same = step_frame (store.promise (store.disk x).frame) (store.disk x) (store.disk z) step in
+    ( store.disk z ∷ rest.0,
+      (step, subst (λ f. Steps (store.promise f) (store.disk z) rest.0 (store.disk y)) same rest.1), rest.2 ∙ same )
 
 pub stopped_struck {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (y : S) (s : Image)
-    → Stopped S store ghosts y s → Struck store.promise (store.disk y) s
+    → Stopped S store ghosts y s → Struck (store.promise (store.disk y).frame) (store.disk y) s
 stopped_struck S store ghosts y s = elim [
   | inl left ↦ inl left
   | inr write ↦ inr (put (store.disk y).now write.2.now.at write.2.now.words.now, write.3.1, write.4) ]
 
 -- After a crash that left `s`.
-pub found_restarted : (G : Image → Type 0) (old x y : Disk) (s : Image) → x.size ≡ old.size → G s
+pub found_restarted : (G : Image → Type 0) (old x y : Disk) (s : Image) → x.frame ≡ old.frame → G s
     → Restarted x s y → Found G old y
 found_restarted G old x y s size has again =
     ( again.0 ∙ size,
@@ -105,14 +117,16 @@ found_map G H old x f found = (found.0, (λ s left. f s (found.1 s left)), f x.n
 -- **A call that was cut off anywhere.** If what a crash can leave before the call has the promise, then so
 -- has what this one left. That the call returns is not asked for.
 pub found_cut {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (start : S) (x : Disk)
-    → Found store.promise (store.disk start) (store.disk start) → Cut S store ghosts start x
-    → Found store.promise (store.disk start) x
+    → Found (store.promise (store.disk start).frame) (store.disk start) (store.disk start) → Cut S store ghosts start x
+    → Found (store.promise (store.disk start).frame) (store.disk start) x
 found_cut S store ghosts start x found cut =
     let old = store.disk start in
     let steps = requests_steps S store ghosts start cut.0 cut.1 cut.3 in
-    found_restarted store.promise old old x cut.2 refl
-      (every_moment store.promise old old steps.0 (store.disk cut.1) cut.2 found steps.1
-        (stopped_struck S store ghosts cut.1 cut.2 cut.4)) cut.5
+    let P = store.promise old.frame in
+    found_restarted P old old x cut.2 refl
+      (every_moment P old old steps.0 (store.disk cut.1) cut.2 found steps.1
+        (subst (λ f. Struck (store.promise f) (store.disk cut.1) cut.2) steps.2
+          (stopped_struck S store ghosts cut.1 cut.2 cut.4))) cut.5
 
 -- What a crash can leave before a call whose request can leave every volume as it was.
 pub found_loaded_start : (G : Image → Type 0) (d : Disk) → Loaded d → ((s : Image) → Kept d s → G s) → Found G d d
@@ -125,10 +139,11 @@ found_reread_start d = (refl, (λ s left. inl left), inr (λ w. refl))
 -- The two together, where the promise is no more than `G`.
 pub cut_found {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (start : S) (x : Disk)
     (G : Image → Type 0) → Loaded (store.disk start) → ((s : Image) → Kept (store.disk start) s → G s)
-    → ((s : Image) → G s → store.promise s) → ((s : Image) → store.promise s → G s)
+    → ((s : Image) → G s → store.promise (store.disk start).frame s)
+    → ((s : Image) → store.promise (store.disk start).frame s → G s)
     → Cut S store ghosts start x → Found G (store.disk start) x
 cut_found S store ghosts start x G loaded kept may only cut =
     let old = store.disk start in
-    found_map store.promise G old x only
+    found_map (store.promise old.frame) G old x only
       (found_cut S store ghosts start x
-        (found_loaded_start store.promise old loaded (λ s k. may s (kept s k))) cut)
+        (found_loaded_start (store.promise old.frame) old loaded (λ s k. may s (kept s k))) cut)
