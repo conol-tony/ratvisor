@@ -316,10 +316,12 @@ unsafe extern "C" {
 
     /// The calling processor's number, as the stub gave it: 0 to the number of processors - 1.
     pub safe fn hw_index(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.index }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// How many processors there are, as the stub counted them.
     pub safe fn hw_cpus(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.cpus }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// Two counters that the processors share, of the lines shown on the screen and of the exits
@@ -337,9 +339,10 @@ unsafe extern "C" {
     /// Which processors have the virtual machines (`Rv.Share`). Each processor has 16 places, and each
     /// place two words, which no other routine writes: the order that the shell gives it, 1 + the machine
     /// + 256 times the virtual processor or 0 for none, and the one that the processor has announced.
-    /// `hw_given` is the first word.
+    /// `hw_given` is the first word. Only the shell's processor writes it, so only there is it known what it is.
     pub safe fn hw_given(hw: &Hw, cpu: u64, place: u64) -> u64
         requires { (cpu < 512) × (place < 16) }
+        ensures shell { specs.Shells hw.now → result ≡ hw.now.share.given cpu place }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Holds a machine: announces the order, and looks whether it still stands. If not, the result is 0,
@@ -381,12 +384,12 @@ unsafe extern "C" {
     /// nor can (1), or not yet (0).
     pub safe fn hw_offer(hw: &mut Hw, vm: u64, cpu: u64, place: u64, k: u64)
         requires { (vm < 64) × (cpu < 512) × (place < 16) × (k < 64) × specs.Shells hw.old }
-        ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place) }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place (1 + vm + 256 * k)) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_withdraw(hw: &mut Hw, cpu: u64, place: u64)
         requires { (cpu < 512) × (place < 16) × specs.Shells hw.old }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.withdrawn hw.old.share cpu place) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_left(hw: &mut Hw, vm: u64, cpu: u64, place: u64) -> u64

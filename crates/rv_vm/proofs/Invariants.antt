@@ -7,7 +7,7 @@ from Rattle.rv_vm.crate.given use
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, blank-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
     serve-given, start-given, stop-given, take_over-given
-from Rattle.rv_vm.specs use PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from Prim.Native.Nat use ◌%◌, ◌*◌, ◌/◌
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
@@ -189,13 +189,20 @@ serve = record {
 }
 
 abbrev pub load_of {𝓁} : load_of-given {𝓁, _}
-load_of = record { loop-slot = λ now. (now.slot ≤ 16) × (now.count ≤ now.slot); }
+load_of = record { loop-slot = λ now. (now.slot ≤ 16) × (now.count ≤ now.slot)
+    × (now.count ≡ now.slot → (place : ℕ) → place < now.slot → now.hw.now.share.given now.cpu place ≢ 0)
+    × (now.count < now.slot → Full now.hw.now now.cpu → 1 ≤ 0); }
 
 abbrev pub place {𝓁} : place-given {𝓁, _}
 place = record {
   loop-cpu = λ now. (now.hw.old ≡ now.args.hw.old) × (now.cpu ≤ now.cpus) × (now.cpus ≤ 512) × (now.best ≤ 512)
-    × (now.fewest ≤ 16);
-  loop-slot = λ now. (now.hw.old ≡ now.args.hw.old) × (now.slot ≤ 16) × (now.best < 512);
+    × (now.fewest ≤ 16) × (now.me ≡ now.args.hw.old.index) × (now.cpus ≤ now.args.hw.old.cpus)
+    × (now.cpus < now.args.hw.old.cpus → now.cpus ≡ 512)
+    × (now.best ≡ 512 → (now.fewest ≡ 16) × ((c : ℕ) → c < now.cpu → c ≢ now.me → Full now.args.hw.old c))
+    × (now.best < 512 → (now.best < now.cpus) × (now.best ≢ now.me) × (Full now.args.hw.old now.best → 1 ≤ 0));
+  loop-slot = λ now. (now.hw.old ≡ now.args.hw.old) × (now.slot ≤ 16) × (now.best < 512)
+    × (now.best < now.args.hw.old.cpus) × (now.best ≢ now.args.hw.old.index) × (Full now.args.hw.old now.best → 1 ≤ 0)
+    × ((place : ℕ) → place < now.slot → now.args.hw.old.share.given now.best place ≢ 0);
 }
 
 abbrev pub start {𝓁} : start-given {𝓁, _}
@@ -203,7 +210,8 @@ start = record {
   loop-word = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 64);
   loop-word-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 512);
   loop-k = λ now. OnlyOf now.args.vm now.args.hw.old now.hw.old × (now.k ≤ now.args.count) × (now.args.count ≤ 64)
-    × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size);
+    × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size)
+    × (open_places now.hw.old + now.args.count ≡ open_places now.args.hw.old + now.k);
   loop-k-2 = λ now. OnlyOf now.args.vm now.args.hw.old now.hw.old × (now.k ≤ now.args.count) × (now.args.count ≤ 64)
     × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size);
 }
@@ -216,8 +224,8 @@ clear_of = record {
 
 abbrev pub stop {𝓁} : stop-given {𝓁, _}
 stop = record {
-  loop-cpu = λ now. (now.hw.old ≡ now.args.hw.old) × (now.cpu ≤ 512);
-  loop-slot = λ now. (now.hw.old ≡ now.args.hw.old) × (now.cpu < 512) × (now.slot ≤ 16);
+  loop-cpu = λ now. Looked now.args.vm now.args.hw.old now.hw.old × (now.cpu ≤ 512);
+  loop-slot = λ now. Looked now.args.vm now.args.hw.old now.hw.old × (now.cpu < 512) × (now.slot ≤ 16);
   loop-cpu-2 = λ now. Looked now.args.vm now.args.hw.old now.hw.old × (now.cpu ≤ 512) × (now.tries ≤ 1000)
     × ((cpu place : ℕ) → cpu < now.cpu → place < 16 → now.hw.old.share.clear now.args.vm cpu place ≡ 1);
 }

@@ -48,6 +48,8 @@ pub record Share : Type 0 where
   pub at : ℕ → ℕ
   pub long : ℕ → ℕ
   pub clear : ℕ → ℕ → ℕ → ℕ
+  -- And the order that it gave each place of each processor, or 0: the words that only it writes.
+  pub given : ℕ → ℕ → ℕ
   -- What this processor copied between the machines' memory and the buffer of the disks and the network:
   -- how many times, and by number and `copying`'s order, from or to which memory (its start 0, its
   -- length 1), where in it (2), where in the buffer (3), how many bytes (4), and 1 if to the machine (5).
@@ -70,8 +72,12 @@ claimed s place order base size =
 abbrev pub released : Share → ℕ → Share
 released s place = record s { order = put1 s.order place 0 }
 
-abbrev pub offered : Share → ℕ → ℕ → ℕ → Share
-offered s v cpu place = record s { clear = put3 s.clear v cpu place 0 }
+abbrev pub offered : Share → ℕ → ℕ → ℕ → ℕ → Share
+offered s v cpu place order =
+    record s { clear = put3 s.clear v cpu place 0; given = put2 s.given cpu place order }
+
+abbrev pub withdrawn : Share → ℕ → ℕ → Share
+withdrawn s cpu place = record s { given = put2 s.given cpu place 0 }
 
 abbrev pub seen_clear : Share → ℕ → ℕ → ℕ → Share
 seen_clear s v cpu place = record s { clear = put3 s.clear v cpu place 1 }
@@ -101,9 +107,10 @@ Mine s base size =
     ((place : ℕ) × HeldAt s place base size)
       ⊎ ((v : ℕ) × (v < 64) × Quiet s v × (s.at v ≡ base) × (s.long v ≡ size))
 
--- At the start no processor holds anything, and there is no machine.
+-- At the start no processor holds anything, there is no machine, and no place has an order.
 abbrev pub Fresh : Share → Type 0
 Fresh s = ((place : ℕ) → s.order place ≡ 0) × ((v : ℕ) → s.long v ≡ 0) × ((v : ℕ) → Quiet s v)
+  × ((cpu place : ℕ) → s.given cpu place ≡ 0)
 
 -- ---- All processors at once.
 
@@ -132,6 +139,7 @@ share_of w cpu = record {
   at = w.at;
   long = w.long;
   clear = w.clear;
+  given = w.given;
   copies = 0;
   copy = λ _ _. 0;
   put = λ _. 0;

@@ -4,9 +4,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use take_key-returns-then-code-eq10-clause-answers-goal, add-returns-clause-made-goal, add-returns-goal
-from Rattle.rv_shell.specs use Answers, Linked, Made, Obeyed, SameOrStopped, Somewhere
+from Rattle.rv_shell.specs use Answers, Linked, Made, Obeyed, SameOrStopped, Sized, Somewhere, Startable
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
@@ -29,7 +29,20 @@ linked_made m old new n size vcpus lt was made =
             let had = was.2 i li some in
             ( (λ z. had.0 (sym same.0 ∙ z)), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
 
-pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+-- What makes a machine one that can start, and what it is then.
+pub startable_made : (base size vcpus : ℕ) → Sized size → base % 2 ≡ 0 → (3072 < size → base % 1024 ≡ 0)
+    → 1 ≤ vcpus → vcpus ≤ 64 → Startable base size vcpus
+unfolding Startable
+startable_made base size vcpus sized even whole some most =
+    let cases : (size ≤ 3072) ⊎ (3072 < size) = omega in
+    (sized, even, elim cases [ | inl small ↦ inl small | inr big ↦ inr (whole big) ], some, most)
+
+pub startable_is : (base size vcpus : ℕ) → Startable base size vcpus
+    → Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) ⊎ (base % 1024 ≡ 0)) × (1 ≤ vcpus) × (vcpus ≤ 64)
+unfolding Startable
+startable_is base size vcpus can = can
+
+pub ruleset default_tactic = (auto, startable_made, startable_is, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
 
 pub add-returns {𝓁} : add-returns-goal {𝓁}
 add-returns known =

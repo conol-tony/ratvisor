@@ -12,7 +12,7 @@ pub from Prim.Native.Nat use bit_and, bit_or
 pub from Rv.Fields use entry_controls, entry_value
 pub from Rv.Machine use entry_event
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 pub from native.Bool use eqb
 from native.Bool use leb, ltb
 from std.List use List
@@ -23,7 +23,7 @@ pub from Rattle.rv_hw.specs use registers
 pub from Rattle.rv_nvme.specs use Ends, SameAsked
 pub from native.List use get_or
 pub from std.Bool use cond
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, false, not, true, ◌&&◌
 from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
@@ -31,6 +31,25 @@ from std.Path use ◌≡◌
 -- Nothing but some MSRs, what this processor holds, and whose state it has differs.
 abbrev pub HoldsOnly : Machine → Machine → Type 0
 HoldsOnly old new = new ≡ record old { msr = new.msr; share = new.share; loaded = new.loaded; context = new.context; contexts = new.contexts }
+
+-- Whether place `n` of all, 16 for each processor, may be given a virtual processor: its processor is one of the
+-- `cpus` that there are, and not the shell's own, `me`, and the place has no order. And how many of the first
+-- `n` places may.
+abbrev pub open_place : (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+open_place given cpus me n =
+    cond (ltb (n / 16) cpus && (not (eqb (n / 16) me) && eqb (given (n / 16) (n % 16)) 0)) 1 0
+
+unfoldable pub open_below : (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+open_below given cpus me zero = 0
+open_below given cpus me (suc n) = open_below given cpus me n + open_place given cpus me n
+
+-- How many places of the 512 processors are open.
+abbrev pub open_places : Machine → ℕ
+open_places m = open_below m.share.given m.cpus m.index 8192
+
+-- No place of the processor is open.
+abbrev pub Full : Machine → ℕ → Type 0
+Full m cpu = (place : ℕ) → place < 16 → m.share.given cpu place ≢ 0
 
 -- Nothing differs but what the shell's processor knows of the machine `v`.
 abbrev pub OnlyOf : ℕ → Machine → Machine → Type 0
@@ -52,6 +71,10 @@ EndOf slots slot vm head read from_ =
     (vm ≡ get_or slots.vm slot 0 % 64) × (head ≡ get_or slots.head slot 0)
       × (read ≡ true → get_or slots.kind slot 0 ≡ 2) × (from_ ≡ 397312 + slot * 131072)
 
+-- All the bytes of the slot's request were done.
+abbrev pub Whole : Slots → ℕ → Type 0
+Whole slots slot = get_or slots.all slot 0 ≤ get_or slots.done slot 0
+
 -- How a slot has the kind of a request, 1 to read and 2 to write: 2, 1, and 0 for a flush.
 abbrev pub kind_of : ℕ → ℕ
 kind_of kind = cond (eqb kind 1) 2 (cond (eqb kind 2) 1 0)
@@ -61,6 +84,7 @@ abbrev pub Recorded : Slots → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → 
 Recorded slots slot vm epoch head sector all =
     (get_or slots.vm slot 0 ≡ vm) × (get_or slots.epoch slot 0 ≡ epoch) × (get_or slots.head slot 0 ≡ head)
       × (get_or slots.sector slot 0 ≡ sector) × (get_or slots.all slot 0 ≡ all) × (get_or slots.done slot 0 ≡ 0)
+      × (get_or slots.tries slot 0 ≡ 0)
 
 -- No other slot's request differs.
 abbrev pub OnlySlot : Slots → Slots → ℕ → Type 0

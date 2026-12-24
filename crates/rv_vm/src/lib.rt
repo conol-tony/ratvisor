@@ -981,6 +981,7 @@ fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, siz
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
           × (from + 131072 ≤ 4591616) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
+          × (slot < 32 → status ≡ 0 → specs.Whole slots.now slot)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 1 }
@@ -1088,14 +1089,26 @@ fn slot_live(hw: &Hw, slots: &Slots, slot: u64) -> bool
     get(hw, vm, VM_STATE) == RUNS && slots.epoch[slot as usize] == epoch(hw, vm)
 }
 
+/// What a machine is told of its request: 0, that it is done, only if the drive said of the last part that it went
+/// well, as `done` is then the slot's own number, and nothing is left; or else 1, that it failed.
+fn outcome(slots: &Slots, slot: u64, done: u64) -> u64
+    requires { slot < 32 }
+    ensures { (result ≡ 0) ⊎ (result ≡ 1) }
+    ensures good { result ≡ 0 → (done ≡ slot) × specs.Whole slots.now slot }
+    ensures bad { result ≡ 1 → done ≡ slot → specs.Whole slots.now slot → 1 ≤ 0 }
+{
+    if done == slot && slots.done[slot as usize] >= slots.all[slot as usize] { 0 } else { 1 }
+}
+
 /// Ends a slot's request, for its machine if it still waits for it.
-fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, good: bool)
+fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, done: u64)
     requires { (slot < 32) × specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (specs.get_or slots.old.vm slot 0 % 64)) (hw.old.share.long (specs.get_or slots.old.vm slot 0 % 64)) (397312 + slot * 131072) 131072 1 }
     ensures same { specs.SameAsked slots.old slots.new }
 {
     slots.busy[slot as usize] = 0;
+    let status = outcome(slots, slot, done);
     if !slot_live(hw, slots, slot) {
         return;
     }
@@ -1105,7 +1118,7 @@ fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, good: bo
     if vm_fits(layout, base, size) {
         let head = slots.head[slot as usize];
         let read = slots.kind[slot as usize] == READ;
-        finish(hw, layout, slots, slot, base, size, vm, head, if good { 0 } else { 1 }, read, slot_buffer(slot));
+        finish(hw, layout, slots, slot, base, size, vm, head, status, read, slot_buffer(slot));
     }
 }
 
@@ -1127,7 +1140,7 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
             slots.done[slot as usize] = after;
             let more = done < DISK_SLOTS && after < slots.all[slot as usize] && slot_live(hw, slots, slot);
             if !more || !give_part(hw, slots, slot) {
-                slot_end(hw, layout, slots, slot, done < DISK_SLOTS && !more);
+                slot_end(hw, layout, slots, slot, done);
             }
             i += 1;
         }
@@ -1158,7 +1171,7 @@ fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
         slot = 0;
         while slot < DISK_SLOTS {
             if slots.busy[slot as usize] == 1 && drive_of(hw, slots.vm[slot as usize]) == stopped {
-                slot_end(hw, layout, slots, slot, false);
+                slot_end(hw, layout, slots, slot, 64);
             }
             slot += 1;
         }
@@ -1204,6 +1217,7 @@ fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
     slots.sector[slot as usize] = request.sector;
     slots.all[slot as usize] = request.bytes;
     slots.done[slot as usize] = 0;
+    slots.tries[slot as usize] = 0;
 }
 
 /// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one.
@@ -1225,7 +1239,7 @@ fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: 
     }
     record(slots, slot, vm, now, &request);
     if !give_part(hw, slots, slot) {
-        slot_end(hw, layout, slots, slot, false);
+        slot_end(hw, layout, slots, slot, 64);
     }
     true
 }
@@ -2912,26 +2926,22 @@ pub fn give_back(hw: &mut Hw) -> bool
 /// Clears the memory of a machine that no processor can hold, so that what has the memory next does
 /// not find what the machine left. The machine has no memory then, until it is started again. The result
 /// is false, and the machine keeps its memory, if that is not where it can be cleared.
-pub fn wipe(hw: &mut Hw, layout: &Layout, vm: u64) -> bool
+pub fn wipe(hw: &mut Hw, layout: &Layout, vm: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × (vm < 64) × specs.Shells hw.old
           × specs.Quiet hw.old.share vm
+          × (hw.old.share.long vm ≢ 0
+              → specs.VmFits (specs.layout_of layout.now) (specs.vm_of (hw.old.share.at vm) (hw.old.share.long vm) 0))
     }
-    ensures done { result ≡ true → hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
-    ensures had { result ≡ false → hw.old.share.long vm ≢ 0 }
-    ensures kept { result ≡ false → hw.new ≡ hw.old }
+    ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
 {
     let base = hw_vm_at(hw, vm);
     let size = hw_vm_long(hw, vm);
     if size == 0 {
         hw_settle(hw, vm, 0, 0);
-        return true;
-    }
-    if !vm_fits(layout, base, size) {
-        return false;
+        return;
     }
     hw_vm_retire(hw, layout, base, size, vm);
-    true
 }
 
 /// Has a processor leave the firmware: INIT brings its guest to the host, and where the guest waits
@@ -2964,13 +2974,13 @@ pub const TOO_FEW: u64 = 2;
 pub const NO_ANSWER: u64 = 3;
 /// A processor did not let go of the machine: it counts as running, and can be stopped later.
 pub const STUCK: u64 = 4;
-/// Its memory is not a range that a machine can have.
-pub const NO_ROOM: u64 = 5;
 
 /// How many virtual processors a processor has or is to have.
 fn load_of(hw: &Hw, cpu: u64) -> u64
-    requires { cpu < 512 }
+    requires { (cpu < 512) × specs.Shells hw.now }
     ensures { result ≤ 16 }
+    ensures full { result ≡ 16 → specs.Full hw.now cpu }
+    ensures room { result < 16 → specs.Full hw.now cpu → 1 ≤ 0 }
 {
     let mut count: u64 = 0;
     let mut slot: u64 = 0;
@@ -2988,6 +2998,8 @@ fn place(hw: &mut Hw, vm: u64, k: u64) -> bool
     requires { (vm < 64) × (k < 64) × specs.Shells hw.old }
     ensures { specs.OnlyOf vm hw.old hw.new }
     ensures ranges { (hw.new.share.at ≡ hw.old.share.at) × (hw.new.share.long ≡ hw.old.share.long) }
+    ensures none { result ≡ false → specs.open_places hw.old ≡ 0 }
+    ensures one { result ≡ true → specs.open_places hw.new + 1 ≡ specs.open_places hw.old }
 {
     let me = hw_index(hw);
     let mut cpus = hw_cpus(hw);
@@ -3028,6 +3040,7 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     requires {
         (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base size
           × specs.Unmoved hw.old.share vm base size × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (1 ≤ count) × (count ≤ 64)
     }
     ensures others { specs.OnlyOf vm hw.old hw.new }
     ensures range {
@@ -3035,15 +3048,10 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
           ⊎ ((hw.new.share.at vm ≡ base) × (hw.new.share.long vm ≡ size))
     }
     ensures idle { result ≢ 0 → result ≢ 4 → specs.Quiet hw.new.share vm }
+    ensures few { result ≡ 2 → specs.open_places hw.old < count }
 {
     if hw_file_size(hw, 0) == 0 {
         return NO_LINUX;
-    }
-    if count == 0 || count > MOST_CPUS {
-        return TOO_FEW;
-    }
-    if !vm_fits(layout, base, size) {
-        return NO_ROOM;
     }
     let mut word: u64 = 0;
     while word < 64 {

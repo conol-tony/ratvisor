@@ -1,7 +1,10 @@
 pub mod Allows
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from native.Bool use eqb
+from native.Bool use leb, ltb
+pub from native.Bool use eqb
+from std.Bool use ◌&&◌, ◌||◌
+pub from Prim.Native.Nat use bit_and
 from std.Bool use Bool, cond
 pub from std.Bool use false, not, true
 
@@ -9,7 +12,7 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Head, Page, Six, Talk, TalkSix, Ways
+from Rattle.rv_net.types use Head, Lease, Link, Page, Six, Talk, TalkSix, Ways
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
@@ -385,3 +388,155 @@ Router p net leads most names =
       × (part p 39 ≡ 1281) × (pair p 41 ≡ most) × (pair p 43 ≡ 50610368) × (pair p 45 ≡ 86400) × (pair p 47 ≡ 14400)
       × SixIn p 51 (record { high = net; low = 0 }) × (part p 59 ≡ 6403) × (pair p 61 ≡ cond names 1800 0)
       × SixIn p 63 (record { high = net; low = 1 })
+
+-- The number of the four bytes from `at` on, the first the highest.
+abbrev pub four_at : List ℕ → ℕ → ℕ
+four_at bytes at =
+    ((get_or bytes at 0 * 256 + get_or bytes (at + 1) 0) * 256 + get_or bytes (at + 2) 0) * 256 + get_or bytes (at + 3) 0
+
+-- Where the value of the first option of the code `code` is, among the next `n` options from `at` on of a message
+-- of `len` bytes; or 0 if there is none, or it has fewer than `size` bytes, or it is not in the message to its end.
+unfoldable pub option_from : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+option_from _ _ _ _ zero _ = 0
+option_from bytes len code size (suc n) at =
+    cond (leb len at) 0
+      (cond (eqb (get_or bytes at 0) code)
+        (cond (leb (at + 2 + size) len && leb size (get_or bytes (at + 1) 0)) (at + 2) 0)
+        (cond (eqb (get_or bytes at 0) 255) 0
+          (cond (eqb (get_or bytes at 0) 0) (option_from bytes len code size n (at + 1))
+            (cond (leb len (at + 1)) 0 (option_from bytes len code size n (at + 2 + get_or bytes (at + 1) 0))))))
+
+unfoldable pub value_of : List ℕ → ℕ → ℕ → ℕ → ℕ
+value_of bytes len code without =
+    let at = option_from bytes len code 4 64 240 in cond (eqb at 0) without (four_at bytes at)
+
+unfoldable pub kind_in : List ℕ → ℕ → ℕ
+kind_in bytes len = let at = option_from bytes len 53 1 64 240 in cond (eqb at 0) 0 (get_or bytes at 0)
+
+-- A DHCP message that answers what ratvisor last asked, to its own card.
+abbrev pub Answer : Lease → List ℕ → ℕ → ℕ → Type 0
+Answer l bytes len mac = (240 ≤ len) × (get_or bytes 0 0 ≡ 2) × (four_at bytes 4 ≡ l.transaction)
+  × (four_at bytes 28 * 65536 + get_or bytes 32 0 * 256 + get_or bytes 33 0 ≡ mac)
+
+abbrev pub lasts : ℕ → ℕ
+lasts given = cond (ltb given 120) 120 given
+
+-- What becomes of the lease when a message is heard: nothing; or, only for an answer, an offer is taken, or the
+-- address that was offered is ratvisor's, with the mask, the router, the name server and the time that this message
+-- has; or it was refused.
+abbrev pub Heard : Lease → Lease → List ℕ → ℕ → ℕ → ℕ → Type 0
+Heard old new bytes len mac time =
+  (new ≡ old) ⊎ (Answer old bytes len mac
+    × (((kind_in bytes len ≡ 2) × (old.state ≡ 1) × (four_at bytes 16 ≢ 0)
+          × (new ≡ record old { server = value_of bytes len 54 0; offered = four_at bytes 16; state = 2; tries = 0; next = 0 }))
+      ⊎ (((kind_in bytes len ≡ 5) × (four_at bytes 16 ≡ old.offered) × (four_at bytes 16 ≢ 0)
+            × (((old.state ≡ 2) × (value_of bytes len 54 0 ≡ old.server)) ⊎ (old.state ≡ 3))
+            × (new ≡ record old {
+                 mask = value_of bytes len 1 4294967040; router = value_of bytes len 3 0;
+                 names = value_of bytes len 6 (value_of bytes len 3 0);
+                 until = time + lasts (value_of bytes len 51 3600); next = time + lasts (value_of bytes len 51 3600) / 2;
+                 state = 3; ask = 2; address = four_at bytes 16 }))
+        ⊎ ((kind_in bytes len ≡ 6) × (2 ≤ old.state) × (new ≡ record old { state = 0; next = time + 1 })))))
+
+-- An address that is reached without the router; and the address whose card a packet to `to` goes to.
+abbrev pub Near : Lease → ℕ → Type 0
+Near l ip = bit_and ip l.mask ≡ bit_and (l.address % 4294967296) l.mask
+
+abbrev pub Hop : Lease → ℕ → ℕ → Type 0
+Hop l to hop = (Near l to → hop ≡ to) × (¬ Near l to → hop ≡ l.router)
+
+-- The table of neighbours says that `ip` has the card `mac`.
+abbrev pub Carded : Lease → ℕ → ℕ → Type 0
+Carded l ip mac = (i : ℕ) × (i < 16) × (get_or l.hosts i 0 ≡ ip) × (get_or l.cards i 0 % 281474976710656 ≡ mac)
+
+-- Place `i` has a neighbour's address and its card, and no other place changed.
+abbrev pub Noted : Lease → Lease → ℕ → ℕ → ℕ → Type 0
+Noted old new i ip mac = (get_or new.hosts i 0 ≡ ip) × (get_or new.cards i 0 ≡ mac)
+  × ((j : ℕ) → j ≢ i → (get_or new.hosts j 0 ≡ get_or old.hosts j 0) × (get_or new.cards j 0 ≡ get_or old.cards j 0))
+
+-- What a neighbour's word changes: nothing; or, of one that is near, one place has its address and its card, which
+-- is no card for many; and that place had its address before, unless it spoke to ratvisor.
+abbrev pub Learnt : Lease → Lease → ℕ → ℕ → Bool → Type 0
+Learnt old new ip mac to_us =
+  (new ≡ old) ⊎ (Near old ip × (ip ≢ 0) × (mac / 1099511627776 % 2 ≢ 1)
+    × (new ≡ record old { hosts = new.hosts; cards = new.cards; turn = new.turn })
+    × ((i : ℕ) × (i < 16) × (to_us ≡ false → get_or old.hosts i 0 ≡ ip) × Noted old new i ip mac))
+
+-- The card's address in the six bytes at `at`.
+abbrev pub card_at : Machine → ℕ → ℕ
+card_at m at = (m.share.put at * 256 + m.share.put (at + 1)) * 4294967296
+  + ((m.share.put (at + 2) * 256 + m.share.put (at + 3)) * 65536 + (m.share.put (at + 4) * 256 + m.share.put (at + 5)))
+
+-- The same by IPv6: a link's own addresses, and those in the network outside, are near.
+abbrev pub NearSix : Link → Six → Type 0
+NearSix l ip = (ip.high / 18014398509481984 ≡ 1018) ⊎ (ip.high ≡ l.address.high)
+
+abbrev pub HopSix : Link → Six → Six → Type 0
+HopSix l to hop = (NearSix l to → hop ≡ to) × (¬ NearSix l to → hop ≡ l.router)
+
+abbrev pub CardedSix : Link → Six → ℕ → Type 0
+CardedSix l ip mac = (i : ℕ) × (i < 16) × (get_or l.highs i 0 ≡ ip.high) × (get_or l.lows i 0 ≡ ip.low)
+  × (get_or l.cards i 0 % 281474976710656 ≡ mac)
+
+abbrev pub NotedSix : Link → Link → ℕ → Six → ℕ → Type 0
+NotedSix old new i ip mac = (get_or new.highs i 0 ≡ ip.high) × (get_or new.lows i 0 ≡ ip.low) × (get_or new.cards i 0 ≡ mac)
+  × ((j : ℕ) → j ≢ i → (get_or new.highs j 0 ≡ get_or old.highs j 0) × (get_or new.lows j 0 ≡ get_or old.lows j 0)
+      × (get_or new.cards j 0 ≡ get_or old.cards j 0))
+
+abbrev pub LearntSix : Link → Link → Six → ℕ → Bool → Type 0
+LearntSix old new ip mac to_us =
+  (new ≡ old) ⊎ (NearSix old ip × (ip.high ≢ 0) × (mac / 1099511627776 % 2 ≢ 1)
+    × (new ≡ record old { highs = new.highs; lows = new.lows; cards = new.cards; turn = new.turn })
+    × ((i : ℕ) × (i < 16) × (to_us ≡ false → (get_or old.highs i 0 ≡ ip.high) × (get_or old.lows i 0 ≡ ip.low))
+        × NotedSix old new i ip mac))
+
+-- Only the address of machine `vm` may differ.
+abbrev pub OnlyPlace : Link → Link → ℕ → Type 0
+OnlyPlace old new vm = (new ≡ record old { places = new.places })
+  × ((i : ℕ) → i ≢ vm → get_or new.places i 0 ≡ get_or old.places i 0)
+
+-- What a router's message says (RFC 4861 and 8106): for how many seconds it is a router; a network, from which
+-- ratvisor makes its address with its own lower half, and until when it holds; the most bytes in a packet; and a name
+-- server. The options are taken in order, 32 at most, each `size * 8` bytes long, as far as they are whole.
+abbrev pub six_at : List ℕ → ℕ → Six
+six_at bytes at = record {
+  high = four_at bytes at * 4294967296 + four_at bytes (at + 4);
+  low = four_at bytes (at + 8) * 4294967296 + four_at bytes (at + 12)
+}
+
+abbrev pub holds : List ℕ → ℕ
+holds bytes = get_or bytes 6 0 * 256 + get_or bytes 7 0
+
+abbrev pub routed : Link → Six → ℕ → ℕ → Link
+routed l from time now =
+  cond (eqb time 0)
+    (cond (eqb l.router.high from.high && eqb l.router.low from.low) (record l { router_until = 0 }) l)
+    (record l { router = from; router_until = now + time })
+
+unfoldable pub prefixed : Link → ℕ → ℕ → ℕ → ℕ → ℕ → Link
+prefixed l net valid prefer own now =
+  cond (eqb net l.address.high && not (eqb l.address.high 0)) (record l { until = now + valid })
+    (cond ((leb l.until now || eqb (l.address.high / 144115188075855872) 126) && not (eqb valid 0) && not (eqb prefer 0)
+        && not (eqb net 0) && not (eqb (net / 18014398509481984) 1018) && not (eqb (net / 72057594037927936) 255))
+      (record l { address = record { high = net; low = own }; until = now + valid }) l)
+
+unfoldable pub took : Link → List ℕ → ℕ → Bool → ℕ → ℕ → Link
+took l bytes at still own now =
+  let kind = get_or bytes at 0 in let size = get_or bytes (at + 1) 0 in
+  cond (eqb kind 3 && eqb size 4 && eqb (get_or bytes (at + 2) 0) 64 && eqb (get_or bytes (at + 3) 0 / 64 % 2) 1)
+    (prefixed l (six_at bytes (at + 16)).high (four_at bytes (at + 4)) (four_at bytes (at + 8)) own now)
+    (cond (eqb kind 5 && eqb size 1 && still) (record l { most = four_at bytes (at + 4) })
+      (cond (eqb kind 25 && leb 3 size && still && not (eqb (four_at bytes (at + 4)) 0))
+        (record l { names = six_at bytes (at + 8) }) l))
+
+unfoldable pub advert : Link → List ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Link
+advert l bytes len still own now zero at = l
+advert l bytes len still own now (suc n) at =
+    cond (ltb len (at + 8)) l
+      (cond (eqb (get_or bytes (at + 1) 0) 0 || ltb len (at + get_or bytes (at + 1) 0 * 8)) l
+        (advert (took l bytes at still own now) bytes len still own now n (at + get_or bytes (at + 1) 0 * 8)))
+
+-- While ratvisor waits, its address stays, or it has none any more; and it learns nothing.
+abbrev pub Held : Lease → Lease → Type 0
+Held old new = ((new.address ≡ old.address) ⊎ (new.address ≡ 0)) × (new.mask ≡ old.mask) × (new.router ≡ old.router)
+  × (new.names ≡ old.names) × (new.server ≡ old.server) × (new.offered ≡ old.offered)

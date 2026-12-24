@@ -71,12 +71,13 @@ fn drive_word(drive: u64, word: u64) -> u64
 
 /// The requests that the drives have, by slot: whose each is, with how often that machine's disk had been
 /// reset, its place in the machine's ring, what is asked, and how many of its bytes are done. Only the
-/// shell's processor has this table. The drives change the first two: whether a slot is taken, and since
-/// when.
+/// shell's processor has this table. The drives change the first three: whether a slot is taken, since
+/// when, and how often a part of its request was tried again.
 #[derive(Drop)]
 pub struct Slots {
     pub busy: [u64; 32],
     pub since: [u64; 32],
+    pub tries: [u64; 32],
     pub vm: [u64; 32],
     pub epoch: [u64; 32],
     pub head: [u64; 32],
@@ -92,6 +93,7 @@ pub fn new_slots() -> Slots
     Slots {
         busy: [0; 32],
         since: [0; 32],
+        tries: [0; 32],
         vm: [0; 32],
         epoch: [0; 32],
         head: [0; 32],
@@ -395,6 +397,9 @@ pub fn slot_go(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
     ensures { hw.new ≡ hw.old }
     ensures same { specs.SameAsked slots.old slots.new }
+    ensures no { result ≡ false → slots.new ≡ slots.old }
+    ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
+    ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
 {
     let vm = slots.vm[slot as usize] % 64;
     let drive = drive_of(hw, vm);
@@ -430,6 +435,41 @@ pub fn slot_part(hw: &Hw, slots: &Slots, slot: u64) -> u64
     if left > most { most } else { left }
 }
 
+/// Ends the request that `done`, the upper half of a drive's completion, names in its bits 32 to 47: a good one
+/// if the status, from bit 49 on, is 0. The result is as `nvme_poll`'s.
+fn ended(hw: &Hw, slots: &mut Slots, drive: u64, done: u64) -> u64
+    ensures same { specs.SameAsked slots.old slots.new }
+    ensures low { result ≤ 64 }
+    ensures ends { specs.Ends slots.old slots.new result }
+    ensures says { result < 64 → specs.Says done result }
+{
+    let slot = (done >> 32) % 0x1_0000;
+    if slot >= DISK_SLOTS || slots.busy[slot as usize] != 1 || drive_of(hw, slots.vm[slot as usize]) != drive {
+        return 64;
+    }
+    slots.busy[slot as usize] = 0;
+    slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS }
+}
+
+/// Whether a request that failed, as `done` says, is given to the drive again: not if the drive says in bit 63 that it
+/// would fail again, and three times at most.
+fn again(slots: &mut Slots, slot: u64, done: u64) -> bool
+    requires { slot < 32 }
+    ensures same { specs.SameAsked slots.old slots.new × (slots.new.busy ≡ slots.old.busy) }
+    ensures yes {
+        result ≡ true → (done / 2 ^ 63 ≡ 0) × (specs.get_or slots.old.tries slot 0 < 3)
+          × (specs.get_or slots.new.tries slot 0 ≡ specs.get_or slots.old.tries slot 0 + 1)
+    }
+    ensures no { result ≡ false → (done / 2 ^ 63 ≢ 0) ⊎ (3 ≤ specs.get_or slots.old.tries slot 0) }
+{
+    let tries = slots.tries[slot as usize];
+    if done >> 63 != 0 || tries >= 3 {
+        return false;
+    }
+    slots.tries[slot as usize] = tries + 1;
+    true
+}
+
 /// The next command that a drive has done, as the slot's number, or 32 more if it failed; or 64 if
 /// there is none.
 pub fn nvme_poll(hw: &mut Hw, slots: &mut Slots, drive: u64) -> u64
@@ -451,12 +491,15 @@ pub fn nvme_poll(hw: &mut Hw, slots: &mut Slots, drive: u64) -> u64
     hw_word_put(hw, drive_word(drive, SEEN), next);
     let bell = doorbell(hw, drive, 1, true);
     hw_nvme_put(hw, drive, bell, next % ENTRIES, false);
-    let slot = (done >> 32) % 0x1_0000;
-    if slot >= DISK_SLOTS || slots.busy[slot as usize] != 1 || drive_of(hw, slots.vm[slot as usize]) != drive {
-        return 64;
+    let result = ended(hw, slots, drive, done);
+    if result >= DISK_SLOTS && result < 64 {
+        let slot = result - DISK_SLOTS;
+        let whose = slots.vm[slot as usize] % 64;
+        if slots.epoch[slot as usize] == epoch(hw, whose) && again(slots, slot, done) && slot_go(hw, slots, slot) {
+            return 64;
+        }
     }
-    slots.busy[slot as usize] = 0;
-    slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS }
+    result
 }
 
 /// Whether the drive has had a slot's command for 30 s. The drive is then stopped, to be set up

@@ -1449,8 +1449,8 @@ rv_nvme ¦ nvme-memory-moved ¦ [kind + slot * 0x1_0000 + space * 0x1_0000_0000,
 rv_nvme ¦ nvme-longer-than-slot ¦ if all > SLOT_BYTES || done >= all ¦ if done >= all
 # A slot's buffer runs into the next one's, and the last past the end.
 rv_nvme ¦ nvme-slot-moved ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES ¦     BUFFERS + slot % DISK_SLOTS * SLOT_BYTES + 4096
-# Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
-~rv_nvme ¦ x-nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
+# A command that failed is taken for a good one.
+rv_nvme ¦ nvme-error-ignored ¦     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS } ¦     slot
 # The command reads or writes at the partition's start, whatever sector was asked for.
 rv_nvme ¦ nvme-always-first-sector ¦ second, start + sector, count - 1, 0] ¦ second, start, count - 1, 0]
 # The command is for one sector, however many were asked for.
@@ -1481,8 +1481,8 @@ rv_usb ¦ usb-longer-than-slot ¦ if kind > READ || all > 0x2_0000 || done >= al
 rv_usb ¦ usb-done-ignored ¦ || done >= all || done % 512 != 0 ¦ || done % 512 != 0
 # The last piece of a request is taken as a whole page, past what is asked.
 rv_usb ¦ usb-last-piece-whole ¦         let this = if left > 4096 { 4096 } else { left }; ¦         let this = 4096;
-# Outside the proofs (devices), so it survives: a command that failed is taken for a good one.
-~rv_usb ¦ x-usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } ¦     slot
+# A command that failed is taken for a good one.
+rv_usb ¦ usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } ¦     slot
 # Outside the proofs (devices), so it survives: the controller is not told that an end counts its
 # packets anew.
 ~rv_usb ¦ x-usb-count-kept ¦     say_context(hw, 0, 1 << end | (1 | 1 << end) << 32, 0); ¦     say_context(hw, 0, 1 << 32, 0);
@@ -1510,8 +1510,6 @@ rv_nic ¦ nic-registers-past ¦     while i < 128 {⏎        hw_nic_put(hw, MTA
 # A no-op control, so it survives: a doc comment of rv_vm changes, which shows that its trial can
 # pass.
 ~rv_vm ¦ x-baseline-vm ¦ /// Waits about `count` ms. ¦ /// Waits for `count` ms or so.
-# The range that the shell gave is not checked on the processor that uses it.
-rv_vm ¦ vm-range-unchecked ¦ if !vm_fits(layout, base, size) || size < 0x800_0000 { ¦ if size < 0x800_0000 {
 # A machine is entered though its VMCS was not made ready.
 rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, 0) { ¦ let _ = become_vm(hw, config, layout, base, size, 0);⏎    if false {
 # A machine whose state could not be put back is entered.
@@ -1558,8 +1556,6 @@ rv_vm ¦ vm-slot-end-unchecked ¦     if vm_fits(layout, base, size) {⏎       
 ~rv_vm ¦ x-vm-no-turns ¦ if loaded < SLOTS && now < until && runnable(local, loaded) { ¦ if loaded < SLOTS && runnable(local, loaded) {
 # Outside the proofs (devices), so it survives: the serial port says that there is no input.
 ~rv_vm ¦ x-vm-no-input ¦ if has_input(hw, vm) { 0x61 } else { 0x60 } ¦ 0x60
-# The memory of a machine is cleared at a range that was not checked.
-rv_vm ¦ vm-wipe-unchecked ¦     if !vm_fits(layout, base, size) {⏎        return false;⏎    }⏎    hw_vm_retire( ¦     hw_vm_retire(
 # Outside the proofs, so it survives: the machine's memory is not cleared before Linux goes in. It has
 # nothing of another machine then (`Rv.Share.nothing_left`), but may have what the firmware left, or
 # what the machine itself did when it last ran.
@@ -1596,18 +1592,14 @@ rv_vm ¦ share-start-other-memory ¦     hw_settle(hw, vm, base, size); ¦     h
 rv_vm ¦ share-wipe-keeps-memory ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_settle(hw, vm, base, size);⏎
 # The memory of a machine is taken away, but not cleared.
 rv_vm ¦ clear-taken-as-it-is ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_settle(hw, vm, 0, 0);⏎
-# The same, only where it cannot be cleared.
-rv_vm ¦ clear-misfit-taken ¦     if !vm_fits(layout, base, size) {⏎        return false;⏎    }⏎    hw_vm_retire( ¦     if !vm_fits(layout, base, size) {⏎        hw_settle(hw, vm, 0, 0);⏎        return true;⏎    }⏎    hw_vm_retire(
 # All but the last page of it is cleared.
 rv_vm ¦ clear-not-all ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_vm_retire(hw, layout, base, size - 0x20_0000, vm);⏎
 # The memory of machine 0 is cleared in place of it.
 rv_vm ¦ clear-other-machine ¦     hw_vm_retire(hw, layout, base, size, vm);⏎ ¦     hw_vm_retire(hw, layout, base, size, 0);⏎
-# A machine whose memory could not be cleared is deleted all the same.
-rv_shell ¦ clear-delete-anyway ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    } ¦     let _ = wipe(hw, layout, number);
-# `boot` gives the machines' memory away although one was not cleared.
-rv_shell ¦ clear-boot-anyway ¦             if !wipe(hw, layout, i as u64) {⏎                return false;⏎            } ¦             let _ = wipe(hw, layout, i as u64);
+# `boot` gives the machines' memory away and clears none.
+rv_shell ¦ clear-boot-anyway ¦             wipe(hw, layout, i as u64);⏎ ¦ 
 # It clears no machine that was stopped before.
-rv_shell ¦ clear-boot-only-running ¦         if vms.state[i] != ABSENT {⏎            if !wipe( ¦         if vms.state[i] == RUNNING {⏎            if !wipe(
+rv_shell ¦ clear-boot-only-running ¦         if vms.state[i] != ABSENT {⏎            wipe( ¦         if vms.state[i] == RUNNING {⏎            wipe(
 # A frame that came goes to the memory of the machine after the one that it is for.
 rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if len > 1514 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if len > 1514
 # And one that a machine sends is read there.
@@ -1621,7 +1613,7 @@ rv_shell ¦ share-stuck-is-stopped ¦     } else if status == STUCK {⏎        
 # A machine starts 2 MiB past the memory that the table has for it.
 rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
-rv_shell ¦ share-delete-not-cleared ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    }⏎    if remove( ¦     if remove(
+rv_shell ¦ share-delete-not-cleared ¦     wipe(hw, layout, number);⏎    if remove( ¦     if remove(
 # The shell works on a processor other than its own.
 ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.open { ¦ if reason == EXIT_VMCALL && shell.open {
 
@@ -1781,10 +1773,10 @@ rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        
 rv_net ¦ six-connection-moved ¦ SIX_CONNECTIONS + oldest, time ¦ SIX_CONNECTIONS + oldest * 6, time
 # The same, by a port that is not counted from the first.
 rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let what = talks[n as usize].what;⏎    let there = six_in ¦     let n = port;⏎    let what = talks[n as usize].what;⏎    let there = six_in
-# Nothing bounds a new neighbour's place.
-rv_net ¦ six-neighbour-unbounded ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16 ¦ hw_word_get(hw, SIX_NEIGHBOUR_NEXT)
-# Outside the proofs (the network's rules), so it survives: a way in by IPv6 from all the world.
-~rv_net ¦ x-six-way-from-anywhere ¦ if near_six(hw, from) && host != 0 { ¦ if host != 0 {
+# The place for a new neighbour may be past the table's end.
+rv_net ¦ six-neighbour-unbounded ¦         let turn = link.turn % 16; ¦         let turn = link.turn;
+# A way in by IPv6 answers all the internet, not only the network outside.
+rv_net ¦ six-way-from-anywhere ¦ if near_six(link, from) && host != 0 { ¦ if host != 0 {
 # Over IPv6, a machine sends as another.
 rv_net ¦ six-any-sender ¦ if from.high != net || outside.high == 0 ¦ if outside.high == 0
 
@@ -1915,7 +1907,7 @@ rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &mu
 # `stop` says that it failed, and does nothing.
 rv_shell ¦ fails-untried-stop ¦         shell.told = stop_vm(hw, &mut shell.vms, first); ¦         shell.told = FAILED;
 # `delete` says that it failed, and does nothing.
-rv_shell ¦ fails-untried-delete ¦     if !wipe(hw, layout, number) {⏎        return FAILED;⏎    } ¦     return FAILED;
+rv_shell ¦ fails-untried-delete ¦     wipe(hw, layout, number);⏎ ¦     return FAILED;⏎
 # `create` looks for room only at the start of the pool.
 rv_shell ¦ fails-create-first-place ¦     while i < MAX_VMS && !found { ¦     while i < 0 && !found {
 # `create` finds no room behind the last machine.
@@ -1952,7 +1944,7 @@ rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(h
 # `start` works on the second number of the line.
 rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, second);
 # `delete` says that it is done when there was no such machine.
-rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { FAILED } ¦ if remove(vms, number as usize) { FAILED } else { DONE }
+rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { NOT_SO } ¦ if remove(vms, number as usize) { NOT_SO } else { DONE }
 # `console` shows the machine after the one that was asked for.
 rv_shell ¦ does-console-next ¦             shell.attached = first; ¦             shell.attached = first + 1;
 # `create` takes the number of processors for the size.
@@ -2181,6 +2173,102 @@ rv_usb ¦ slot-usb-stays-busy ¦     put(hw, device, NOW, 0);⏎    slots.busy[s
 rv_usb ¦ slot-usb-any-next ¦         if slots.busy[slot as usize] == 1 && disk_of(hw, slots.vm[slot as usize]) == device ¦         if disk_of(hw, slots.vm[slot as usize]) == device
 # A new request takes a slot whose own still waits.
 rv_vm ¦ slot-taken-over ¦         if slots.busy[slot as usize] != 1 {⏎            free = slot; ¦         if slots.busy[slot as usize] == 1 {⏎            free = slot;
+# Memory of 3 GiB is refused, though a machine can have it.
+rv_tables ¦ fits-not-three ¦ && (size <= 0xc000_0000 || base ¦ && (size < 0xc000_0000 || base
+# A machine at the very end of the pool is refused.
+rv_tables ¦ fits-not-last ¦ && base + size <= layout.pool_end << 30 ¦ && base + size < layout.pool_end << 30
+# A machine at the very start of the pool is refused.
+rv_tables ¦ fits-not-first ¦ && layout.pool << 30 <= base ¦ && layout.pool << 30 < base
+# A machine of an odd number of MiB is made, which no page of 2 MiB maps to its end.
+rv_shell ¦ fits-create-odd ¦ first + first % 2, second); ¦ first, second);
+# A machine of 4 GiB is put where no page of 1 GiB begins.
+rv_shell ¦ fits-create-between ¦ if size > 3072 { (place ¦ if size > 4096 { (place
+# A machine is started with one processor more than it has, so perhaps with 65.
+rv_shell ¦ fits-start-one-more ¦ vms.vcpus[slot]); ¦ vms.vcpus[slot] + 1);
+# The pool begins 1 MiB later, where no page of 2 MiB begins.
+rv_shell ¦ fits-pool-odd ¦ no_vms(pool * 1024, ¦ no_vms(pool * 1024 + 1,
+# A processor that has room is passed over, so that a machine may not start though it could.
+rv_vm ¦ few-skips-one ¦         if cpu != me {⏎            let count = load_of(hw, cpu); ¦         if cpu != me && cpu != 1 {⏎            let count = load_of(hw, cpu);
+# The shell's processor is given virtual processors, which it never runs.
+rv_vm ¦ few-gives-shell ¦         if cpu != me {⏎            let count = load_of(hw, cpu); ¦         if cpu <= me || cpu > me {⏎            let count = load_of(hw, cpu);
+# The last place of a processor is never used.
+rv_vm ¦ few-last-place ¦     let mut fewest: u64 = SLOTS; ¦     let mut fewest: u64 = SLOTS - 1;
+# Of more than 256 processors, the others are not looked at.
+rv_vm ¦ few-half ¦     if cpus > 512 {⏎        cpus = 512;⏎    }⏎    let mut best ¦     if cpus > 256 {⏎        cpus = 256;⏎    }⏎    let mut best
+# A processor that does not answer is told as too few places.
+rv_vm ¦ few-instead-of-no-answer ¦ if stop(hw, vm) { NO_ANSWER } ¦ if stop(hw, vm) { TOO_FEW }
+# A place counts as taken before it is looked at.
+rv_vm ¦ few-counts-free ¦         if hw_given(hw, cpu, slot) != 0 {⏎            count += 1; ¦         if hw_given(hw, cpu, slot) != 0 || slot == 0 {⏎            count += 1;
+# Of a drive's errors only the first bit is looked at.
+rv_nvme ¦ verdict-first-bit ¦     slot + if done >> 49 == 0 { 0 } ¦     slot + if (done >> 49) % 2 == 0 { 0 }
+# A USB disk that broke down is taken to have done its work.
+rv_usb ¦ verdict-broken-good ¦             if reason == 5 && slots.kind[slot as usize] == FLUSH { ¦             if reason == 5 {
+# A machine is told that its request is done, though the drive said that the last part failed.
+rv_vm ¦ verdict-failed-told-done ¦     if done == slot && slots.done[slot as usize] >= ¦     if slots.done[slot as usize] >=
+# A machine is told that its request is done after the first part.
+rv_vm ¦ verdict-part-told-done ¦     if done == slot && slots.done[slot as usize] >= slots.all[slot as usize] { 0 } ¦     if done == slot { 0 }
+# A machine is told that its request failed, though it is done.
+rv_vm ¦ verdict-done-told-failed ¦ slots.done[slot as usize] >= slots.all[slot as usize] { 0 } ¦ slots.done[slot as usize] > slots.all[slot as usize] { 0 }
+# A machine is told that every request is done.
+rv_vm ¦ verdict-always-done ¦ base, size, vm, head, status, read, slot_buffer(slot)); ¦ base, size, vm, head, 0, read, slot_buffer(slot));
+# A DHCP message is heard that answers no question of ratvisor's.
+rv_net ¦ lease-any-question ¦ at_one(m, 0) != 2 || at_four(m, 4) != lease.transaction ¦ at_one(m, 0) != 2
+# A message is heard that is a question, not an answer.
+rv_net ¦ lease-no-answer ¦ at_one(m, 0) != 2 || at_four(m, 4) ¦ at_four(m, 4)
+# An address is taken from a server whose offer was not.
+rv_net ¦ lease-any-server ¦ (lease.state == 2 && server == lease.server || lease.state == 3) ¦ (lease.state == 2 || lease.state == 3)
+# An address is taken that was not the one offered.
+rv_net ¦ lease-other-address ¦ kind == 5 && yours == lease.offered && yours != 0 ¦ kind == 5 && yours != 0
+# An option that is too short is read all the same.
+rv_net ¦ lease-short-option ¦ at + 2 + size <= len && at_one(m, at + 1) >= size ¦ at + 2 + size <= len
+# An option is read past the end of the message.
+rv_net ¦ lease-past-end ¦ at + 2 + size <= len && at_one ¦ at + 2 <= len && at_one
+# The router is taken for the name server.
+rv_net ¦ lease-names-router ¦ option_four(m, 6, router) ¦ option_four(m, 3, router)
+# The lease is renewed only when it is over.
+rv_net ¦ lease-renewed-late ¦ lease.next = time + long / 2; ¦ lease.next = time + long;
+# Without an answer, ratvisor takes the address that was offered once.
+rv_net ¦ lease-without-answer ¦         lease.address = 0;⏎ ¦         lease.address = lease.offered;⏎
+# A request is tried again for ever, if the drive goes on failing it.
+rv_nvme ¦ retry-for-ever ¦     if done >> 63 != 0 || tries >= 3 { ¦     if done >> 63 != 0 {
+# It is tried again though the drive says not to.
+rv_nvme ¦ retry-against-word ¦     if done >> 63 != 0 || tries >= 3 { ¦     if tries >= 3 {
+# The tries are not counted.
+rv_nvme ¦ retry-uncounted ¦     slots.tries[slot as usize] = tries + 1; ¦     slots.tries[slot as usize] = tries;
+# A request that the drive did not get again is said to be under way still, though its slot is free.
+rv_nvme ¦ retry-not-given ¦ && again(slots, slot, done) && slot_go(hw, slots, slot) { ¦ && again(slots, slot, done) {
+# A new request begins with the tries of the one before it.
+rv_vm ¦ retry-left-over ¦     slots.tries[slot as usize] = 0; ¦     let _ = slots.tries[slot as usize];
+# A card's address that is for many is taken for a neighbour's.
+rv_net ¦ card-for-many ¦ !near(lease, ip) || mac / 0x100_0000_0000 % 2 == 1 { ¦ !near(lease, ip) {
+# A neighbour that spoke to another is noted as a new one.
+rv_net ¦ card-not-to-us ¦     } else if to_us {⏎        let turn = lease.turn % 16; ¦     } else {⏎        let turn = lease.turn % 16;
+# A packet for the network outside goes to the router's card.
+rv_net ¦ hop-always-router ¦ let hop = if near(lease, to) { to } else { lease.router }; ¦ let hop = lease.router;
+# It goes to the card of the first neighbour, whoever that is.
+rv_net ¦ hop-first-card ¦ let hop_mac = lease.cards[i as usize] ¦ let hop_mac = lease.cards[0]
+# The frame has another card than the next hop's.
+rv_net ¦ out-other-card ¦     put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total ¦     put48(hw, e, own_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total
+# The same three by IPv6.
+rv_net ¦ six-hop-always-router ¦ let hop = if close_by { to } else { link.router }; ¦ let hop = link.router;
+# By IPv6 it goes to the first neighbour's card.
+rv_net ¦ six-hop-first-card ¦ let hop_mac = link.cards[i as usize] ¦ let hop_mac = link.cards[0]
+# By IPv6 the frame has another card than the next hop's.
+rv_net ¦ six-out-other-card ¦     put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    Frame ¦     put48(hw, e, own_mac);⏎    put48(hw, e + 6, own_mac);⏎    Frame
+# A machine's address is noted as machine 0's.
+rv_net ¦ six-place-of-another ¦     link.places[(vm % 64) as usize] = from.low; ¦     link.places[0] = from.low;
+# A way in leads to the address of machine 0 in the network of its own machine.
+rv_net ¦ six-way-other-place ¦ let host = link.places[vm as usize]; ¦ let host = link.places[0];
+# A network that is for one link only is taken for the address outside.
+rv_net ¦ six-takes-link-local ¦ net != 0 && net / 0x40_0000_0000_0000 != 0x3fa && ¦ net != 0 &&
+# A network that hosts may not make addresses in is taken.
+rv_net ¦ six-takes-not-autonomous ¦ at_one(m, at + 2) == 64 && at_one(m, at + 3) / 64 % 2 == 1 { ¦ at_one(m, at + 2) == 64 {
+# The router stays one though it says that it is none.
+rv_net ¦ six-router-stays ¦         link.router_until = 0; ¦         link.router_until = now;
+# The name server is taken from the wrong place of the option.
+rv_net ¦ six-names-place ¦ link.names = at_six(m, at + 8); ¦ link.names = at_six(m, at);
+# An option is stepped over by too little.
+rv_net ¦ six-option-step ¦         at += size * 8; ¦         at += size;
 MUTANTS
 }
 

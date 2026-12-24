@@ -17,7 +17,7 @@ from native.Decide use ℕ_discrete
 from std.Bool use cond
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from Rv.Share use Alone, Apart, Fresh, HeldAt, Of, Quiet, Reached, Share, Started, Step, Unmoved, World, claimed, cleared, here, isolated, machine_of_order, next, nothing_left, offered, put1, put2, put3, released, seen_clear, settled, share_of
+from Rv.Share use Alone, Apart, Fresh, HeldAt, Of, Quiet, Reached, Share, Started, Step, Unmoved, World, claimed, cleared, here, isolated, machine_of_order, next, nothing_left, offered, put1, put2, put3, released, seen_clear, settled, share_of, withdrawn
 from Rv.Share use announce, bring, confirm, look, offer, release, retire, settle, withdraw, write
 
 -- What each processor knows, by its number. The shell's processor is number 0.
@@ -36,14 +36,16 @@ Agrees w s =
       × ((v : ℕ) → (s 0).at v ≡ w.at v)
       × ((v : ℕ) → (s 0).long v ≡ w.long v)
       × ((v c p : ℕ) → (s 0).clear v c p ≡ w.clear v c p)
+      × ((c p : ℕ) → (s 0).given c p ≡ w.given c p)
 
 pub data Act (w : World) (s : Views) : World → Views → Type 0 where
   -- `hw_offer`, `hw_withdraw`, and `hw_left` where it finds the place clear.
   offers : (cpu place order : ℕ) → order ≢ 0
     → Act w s (record w { given = put2 w.given cpu place order;
                           clear = put3 w.clear (machine_of_order order) cpu place 0 })
-          (with_view s 0 (offered (s 0) (machine_of_order order) cpu place))
-  withdraws : (cpu place : ℕ) → Act w s (record w { given = put2 w.given cpu place 0 }) s
+          (with_view s 0 (offered (s 0) (machine_of_order order) cpu place order))
+  withdraws : (cpu place : ℕ) → Act w s (record w { given = put2 w.given cpu place 0 })
+    (with_view s 0 (withdrawn (s 0) cpu place))
   looks : (v cpu place : ℕ) → (Of (w.given cpu place) v → ⊥) → (Of (w.taken cpu place) v → ⊥)
     → Act w s (record w { clear = put3 w.clear v cpu place 1 }) (with_view s 0 (seen_clear (s 0) v cpu place))
   -- `hw_claim`: it announces the order; and either finds that the order stands, and reads where the
@@ -138,6 +140,9 @@ put3_as : (f g : ℕ → ℕ → ℕ → ℕ) (a b c value x y z : ℕ) → f x 
     → put3 f a b c value x y z ≡ put3 g a b c value x y z
 put3_as f g a b c value x y z e = grind
 
+put2_as : (f g : ℕ → ℕ → ℕ) (a b value x y : ℕ) → f x y ≡ g x y → put2 f a b value x y ≡ put2 g a b value x y
+put2_as f g a b value x y e = grind
+
 -- One of the three things that a processor knows of its places, after one place of `cpu` changed.
 place_as : (part : Share → ℕ → ℕ) (f : ℕ → ℕ → ℕ) (s : Views) (cpu place value : ℕ) (new : Share)
     → ((c p : ℕ) → part (s c) p ≡ f c p) → ((p : ℕ) → part new p ≡ put1 (part (s cpu)) place value p)
@@ -150,20 +155,28 @@ place_as part f s cpu place value new was is =
 -- After every act each processor's view is right again, also those of the processors that did nothing.
 pub agrees_kept : (w u : World) (s t : Views) → Agrees w s → Act w s u t → Agrees u t
 agrees_kept w _ s _ a (offers cpu place order some) =
-    let new = offered (s 0) (machine_of_order order) cpu place in
+    let new = offered (s 0) (machine_of_order order) cpu place order in
     ( view_as (λ n. n.order) w.order s 0 new (a.0 0) (λ x p _. a.0 x p),
       view_as (λ n. n.base) w.base s 0 new (a.1 0) (λ x p _. a.1 x p),
       view_as (λ n. n.size) w.size s 0 new (a.2 0) (λ x p _. a.2 x p),
       a.3, a.4,
-      (λ v c p. put3_as (s 0).clear w.clear (machine_of_order order) cpu place 0 v c p (a.5 v c p)) )
-agrees_kept w _ s _ a (withdraws cpu place) = a
+      (λ v c p. put3_as (s 0).clear w.clear (machine_of_order order) cpu place 0 v c p (a.5 v c p)),
+      (λ c p. put2_as (s 0).given w.given cpu place order c p (a.6 c p)) )
+agrees_kept w _ s _ a (withdraws cpu place) =
+    let new = withdrawn (s 0) cpu place in
+    ( view_as (λ n. n.order) w.order s 0 new (a.0 0) (λ x p _. a.0 x p),
+      view_as (λ n. n.base) w.base s 0 new (a.1 0) (λ x p _. a.1 x p),
+      view_as (λ n. n.size) w.size s 0 new (a.2 0) (λ x p _. a.2 x p),
+      a.3, a.4, a.5,
+      (λ c p. put2_as (s 0).given w.given cpu place 0 c p (a.6 c p)) )
 agrees_kept w _ s _ a (looks x cpu place _ _) =
     let new = seen_clear (s 0) x cpu place in
     ( view_as (λ n. n.order) w.order s 0 new (a.0 0) (λ x p _. a.0 x p),
       view_as (λ n. n.base) w.base s 0 new (a.1 0) (λ x p _. a.1 x p),
       view_as (λ n. n.size) w.size s 0 new (a.2 0) (λ x p _. a.2 x p),
       a.3, a.4,
-      (λ v c p. put3_as (s 0).clear w.clear x cpu place 1 v c p (a.5 v c p)) )
+      (λ v c p. put3_as (s 0).clear w.clear x cpu place 1 v c p (a.5 v c p)),
+      a.6 )
 agrees_kept w _ s _ a (announces cpu place order _) = a
 agrees_kept w _ s _ a (claims cpu place _ _ _ _ _) =
     let order = w.taken cpu place in
@@ -175,7 +188,8 @@ agrees_kept w _ s _ a (claims cpu place _ _ _ _ _) =
       place_as (λ n. n.size) w.size s cpu place size new a.2 (λ p. refl),
       (λ v. ap (λ f. f v) (table_as (λ n. n.at) s cpu new refl) ∙ a.3 v),
       (λ v. ap (λ f. f v) (table_as (λ n. n.long) s cpu new refl) ∙ a.4 v),
-      (λ v c p. ap (λ f. f v c p) (table_as (λ n. n.clear) s cpu new refl) ∙ a.5 v c p) )
+      (λ v c p. ap (λ f. f v c p) (table_as (λ n. n.clear) s cpu new refl) ∙ a.5 v c p),
+      (λ c p. ap (λ f. f c p) (table_as (λ n. n.given) s cpu new refl) ∙ a.6 c p) )
 agrees_kept w _ s _ a (releases cpu place) =
     let new = released (s cpu) place in
     ( place_as (λ n. n.order) w.order s cpu place 0 new a.0 (λ p. refl),
@@ -183,7 +197,8 @@ agrees_kept w _ s _ a (releases cpu place) =
       view_as (λ n. n.size) w.size s cpu new (a.2 cpu) (λ x p _. a.2 x p),
       (λ v. ap (λ f. f v) (table_as (λ n. n.at) s cpu new refl) ∙ a.3 v),
       (λ v. ap (λ f. f v) (table_as (λ n. n.long) s cpu new refl) ∙ a.4 v),
-      (λ v c p. ap (λ f. f v c p) (table_as (λ n. n.clear) s cpu new refl) ∙ a.5 v c p) )
+      (λ v c p. ap (λ f. f v c p) (table_as (λ n. n.clear) s cpu new refl) ∙ a.5 v c p),
+      (λ c p. ap (λ f. f c p) (table_as (λ n. n.given) s cpu new refl) ∙ a.6 c p) )
 agrees_kept w _ s _ a (settles x base size _ _ _ _) =
     let new = settled (s 0) x base size in
     ( view_as (λ n. n.order) w.order s 0 new (a.0 0) (λ x p _. a.0 x p),
@@ -191,7 +206,7 @@ agrees_kept w _ s _ a (settles x base size _ _ _ _) =
       view_as (λ n. n.size) w.size s 0 new (a.2 0) (λ x p _. a.2 x p),
       (λ v. put1_as (s 0).at w.at x base v (a.3 v)),
       (λ v. put1_as (s 0).long w.long x size v (a.4 v)),
-      a.5 )
+      a.5, a.6 )
 agrees_kept w _ s _ a (retires x _ _) =
     let new = settled (s 0) x 0 0 in
     ( view_as (λ n. n.order) w.order s 0 new (a.0 0) (λ x p _. a.0 x p),
@@ -199,7 +214,7 @@ agrees_kept w _ s _ a (retires x _ _) =
       view_as (λ n. n.size) w.size s 0 new (a.2 0) (λ x p _. a.2 x p),
       (λ v. put1_as (s 0).at w.at x 0 v (a.3 v)),
       (λ v. put1_as (s 0).long w.long x 0 v (a.4 v)),
-      a.5 )
+      a.5, a.6 )
 agrees_kept w _ s _ a (writes cpu place x _ _) = a
 agrees_kept w _ s _ a (brings v x _ _) = a
 
@@ -225,7 +240,7 @@ world_of s = record {
 pub run_reached : (s t : Views) (w : World) → ((c : ℕ) → Fresh (s c)) → Run (world_of s) s w t
     → Reached (world_of s) w × Agrees w t
 run_reached s _ _ fresh begun =
-    (here, ((λ c p. refl), (λ c p. refl), (λ c p. refl), (λ v. refl), (λ v. refl), (λ v c p. refl)))
+    (here, ((λ c p. refl), (λ c p. refl), (λ c p. refl), (λ v. refl), (λ v. refl), (λ v c p. refl), (λ c p. (fresh 0).3 c p)))
 run_reached s _ _ fresh (then_ u x t y run act) =
     let before = run_reached s t u fresh run in
     (next u x before.0 (act_step u x t y before.1 act), agrees_kept u x t y before.1 act)

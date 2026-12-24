@@ -10,7 +10,7 @@ from Rv.Share use Between, Share, copied
 from Rattle.rv_vm.crate.needs use net_give-chain-done-requires-goal, net_give-returns-clause-copies-goal, highest-loop-i-preserved-goal, first_value-returns-goal, net_give-returns-clause-most-goal, parts-loop-i-preserved-goal, finish-poke-requires-goal, chain-returns-then-done-len-clause-copies-goal, chain-loop-i-preserved-goal, unload-returns-clause-fields-goal, load-returns-then-not-become_vm-clause-same-goal, load-returns-clause-fields-goal, load-returns-clause-same-goal, mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
 from Rattle.rv_vm.specs use Joined, TakesOnly, put1, vcpu_at, start_of, with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
-from Rv.Share use HeldAt
+from Rv.Share use HeldAt, put2
 from std.Logic use inl, inr
 from Rv.Vm use vm-ran, vm-restored, vm-served, vm-turned, vm-turned-first
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
@@ -19,19 +19,63 @@ from std.List use List
 from native.Decide use ℕ_discrete
 from Rattle.rv_vm.types use Saved
 from Rattle.rv_hw.specs use with_field
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Bool use cond
-from native.Bool use eqb
+from native.Bool use eqb, ltb
 from Rattle.rv_hw.types use GuestRegs
 from native.Bits use bit_and-zero, bit_and_assoc, bit_not, test_bit, test_bit-bit_and, test_bit-bit_not, test_bit-bit_or, test_bit-mod-two-pow, test_bit-two-pow
-from Prim.Native.Nat use bit_or, ◌^◌, ◌/◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use bit_or, suc, zero, ◌^◌, ◌/◌, ◌-◌, ◌≤◌
 from std.Logic use inr
 from std.Bool use true
-from Rattle.rv_vm.specs use OnlyAt, OnlyWord, Waits, word
+from Rattle.rv_vm.specs use OnlyAt, OnlyWord, Waits, open_below, open_place, word
 from Rattle.rv_vm.types use Local
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same, between_none, between_next, touches_kept, uncopied_none, uncopied_next, uncopied_written)
+-- A place that is given an order was open, and is not any more; and no other is changed.
+open_same : (given : ℕ → ℕ → ℕ) (cpus me cpu place order n : ℕ) → place < 16 → n ≢ cpu * 16 + place
+    → open_place (put2 given cpu place order) cpus me n ≡ open_place given cpus me n
+open_same given cpus me cpu place order n lt ne =
+    let other : (n / 16 ≢ cpu) ⊎ (n % 16 ≢ place) = omega in
+    grind only (other)
+
+open_given : (given : ℕ → ℕ → ℕ) (cpus me cpu place order n : ℕ) → place < 16 → cpu < cpus → cpu ≢ me
+    → given cpu place ≡ 0 → order ≢ 0
+    → open_below (put2 given cpu place order) cpus me n + cond (ltb (cpu * 16 + place) n) 1 0
+        ≡ open_below given cpus me n
+unfolding open_below
+open_given given cpus me cpu place order zero lt there other free some = grind
+open_given given cpus me cpu place order (suc n) lt there other free some =
+    let before = open_given given cpus me cpu place order n lt there other free some in
+    elim (ℕ_discrete n (cpu * 16 + place)) [
+    | yes e ↦
+        let c : n / 16 ≡ cpu = omega in
+        let p : n % 16 ≡ place = omega in
+        let was : open_place given cpus me n ≡ 1 = grind only (c, p, there, other, free) in
+        let is : open_place (put2 given cpu place order) cpus me n ≡ 0 = grind only (c, p, some) in
+        grind only (before, was, is, e)
+    | no ne ↦ grind only (before, open_same given cpus me cpu place order n lt ne, ne) ]
+
+pub open_one : (given : ℕ → ℕ → ℕ) (cpus me cpu place order : ℕ) → cpu < 512 → place < 16 → cpu < cpus → cpu ≢ me
+    → given cpu place ≡ 0 → order ≢ 0
+    → open_below (put2 given cpu place order) cpus me 8192 + 1 ≡ open_below given cpus me 8192
+open_one given cpus me cpu place order small lt there other free some =
+    let all = open_given given cpus me cpu place order 8192 lt there other free some in
+    let within : ltb (cpu * 16 + place) 8192 ≡ true = grind in
+    subst (λ b. open_below (put2 given cpu place order) cpus me 8192 + cond b 1 0 ≡ open_below given cpus me 8192) within all
+
+-- Where no processor but the shell's has an open place, there is none.
+pub open_none : (given : ℕ → ℕ → ℕ) (cpus me n : ℕ) → n ≤ 8192
+    → ((c : ℕ) → c < cpus → c < 512 → c ≢ me → (place : ℕ) → place < 16 → given c place ≢ 0)
+    → open_below given cpus me n ≡ 0
+unfolding open_below
+open_none given cpus me zero lt full = refl
+open_none given cpus me (suc n) lt full =
+    let before = open_none given cpus me n omega full in
+    let here : (n / 16 < cpus) → (n / 16 ≢ me) → given (n / 16) (n % 16) ≢ 0 =
+        λ there other. full (n / 16) there omega other (n % 16) omega in
+    grind only (before, here)
+
+pub ruleset default_tactic = (auto, open_none, open_one, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same, between_none, between_next, touches_kept, uncopied_none, uncopied_next, uncopied_written)
 
 -- After a turn whose exit was handled the machine may be resumed: what came before the entry kept it
 -- one that may be entered, the entry left a processor on which it ran (bit 31 of the exit reason,
@@ -472,8 +516,8 @@ none_there : (l : Local) (slot first i j w : ℕ) → j ≡ i - 1 → 0 < i → 
     → ((u : ℕ) → u < 256 → i * 64 ≤ u → test_bit (word l slot (first + u / 64)) (u % 64) ≡ false)
     → w ≡ 0
     → (u : ℕ) → u < 256 → j * 64 ≤ u → test_bit (word l slot (first + u / 64)) (u % 64) ≡ false
-none_there l slot first i j w is some at above zero u lu low = elim (ℕ_discrete (u / 64) j) [
-    | yes e ↦ ap (λ n. test_bit (word l slot (first + n)) (u % 64)) e ∙ ap (λ n. test_bit n (u % 64)) (sym at ∙ zero)
+none_there l slot first i j w is some at above none u lu low = elim (ℕ_discrete (u / 64) j) [
+    | yes e ↦ ap (λ n. test_bit (word l slot (first + n)) (u % 64)) e ∙ ap (λ n. test_bit n (u % 64)) (sym at ∙ none)
         ∙ zero_bit (u % 64)
     | no ne ↦ above u lu (omega (is, some, low, ne)) ]
 

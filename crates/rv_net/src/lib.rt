@@ -22,26 +22,10 @@ const FROM_OUTSIDE: u64 = 131072;
 const FROM_INSIDE: u64 = 133120;
 const LIMIT: u64 = 135168;
 
-// The shared words of the network: the address outside, its mask, the router and the name server;
-// how far DHCP is, when it goes on, its transaction, its tries, the server and until when the
-// address is ours; what to ask for by ARP; and whose turn it is to send.
-const ADDRESS: u64 = 4096;
-const MASK: u64 = 4097;
-const ROUTER: u64 = 4098;
-const NAMES: u64 = 4099;
-const STATE: u64 = 4100;
-const NEXT: u64 = 4101;
-const TRANSACTION: u64 = 4102;
-const TRIES: u64 = 4103;
-const SERVER: u64 = 4104;
-const UNTIL: u64 = 4105;
-const OFFERED: u64 = 4106;
-const ASK: u64 = 4107;
+// A shared word of the network: whose turn it is to send.
 const TURN: u64 = 4108;
 
 /// 16 neighbours: an address, and its card's.
-const NEIGHBOURS: u64 = 4112;
-const NEIGHBOUR_NEXT: u64 = 4109;
 
 /// 64 ways in, which the shell's `forward` makes: the port outside in the lowest 16 bits, the
 /// machine's in the next, and the machine from bit 32 on; or 0.
@@ -118,6 +102,7 @@ fn put16(hw: &mut Hw, at: u64, value: u64)
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new at 2 }
     ensures bytes { at < 135167 → value < 65536 → hw.new.share.put at * 256 + hw.new.share.put (at + 1) ≡ value }
+    ensures low { at < 135167 → hw.new.share.put at * 256 + hw.new.share.put (at + 1) ≡ value % 65536 }
 {
     put8(hw, at, value / 256);
     put8(hw, at + 1, value);
@@ -127,6 +112,10 @@ fn put32(hw: &mut Hw, at: u64, value: u64)
     requires { at < 2 ^ 33 }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new at 4 }
+    ensures low {
+        at < 135165 → (hw.new.share.put at * 256 + hw.new.share.put (at + 1)) * 65536
+          + (hw.new.share.put (at + 2) * 256 + hw.new.share.put (at + 3)) ≡ value % 4294967296
+    }
 {
     put16(hw, at, value / 65536);
     put16(hw, at + 2, value);
@@ -136,6 +125,7 @@ fn put48(hw: &mut Hw, at: u64, value: u64)
     requires { at < 2 ^ 32 }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new at 6 }
+    ensures card { at < 135162 → value < 2 ^ 48 → specs.card_at hw.new at ≡ value }
 {
     put16(hw, at, value / 0x1_0000_0000);
     put32(hw, at + 2, value);
@@ -509,27 +499,100 @@ fn inside(vm: u64) -> u64
     0x0ad5_0001 + vm % 64 * 256
 }
 
-/// The address outside, or 0 while there is none.
-fn address(hw: &Hw) -> u64
-    ensures { result < 2 ^ 32 }
+/// What ratvisor has by DHCP from the network outside: its address there, or 0 while there is none, the network's
+/// mask, the router and the name server; how far it is (`state`: 0 not begun, 1 it asks, 2 it takes an offer, 3 it has
+/// an address), when it goes on, its transaction and tries, the server, the address that was offered, and until when
+/// the address is ours; and what to ask for by ARP. Then the neighbours, 16 at most: the address of each and its
+/// card's, and whose place a new one takes. And the same by IPv6.
+#[derive(Drop)]
+pub struct Lease {
+    pub address: u64,
+    pub mask: u64,
+    pub router: u64,
+    pub names: u64,
+    pub state: u64,
+    pub next: u64,
+    pub transaction: u64,
+    pub tries: u64,
+    pub server: u64,
+    pub offered: u64,
+    pub until: u64,
+    pub ask: u64,
+    pub hosts: [u64; 16],
+    pub cards: [u64; 16],
+    pub turn: u64,
+    pub six: Link,
+}
+
+/// What ratvisor has by IPv6 from the network outside: its address and until when it holds, the router and until when
+/// it is one, the name server, and the most bytes in a packet; the latest address of each machine, without its
+/// network; and the neighbours, 16 at most: the halves of the address of each and its card's, and whose place a new
+/// one takes.
+#[derive(Drop)]
+pub struct Link {
+    pub address: Six,
+    pub until: u64,
+    pub router: Six,
+    pub router_until: u64,
+    pub names: Six,
+    pub most: u64,
+    pub places: [u64; 64],
+    pub highs: [u64; 16],
+    pub lows: [u64; 16],
+    pub cards: [u64; 16],
+    pub turn: u64,
+}
+
+/// Nothing yet.
+fn no_link() -> Link
 {
-    hw_word_get(hw, ADDRESS) % 0x1_0000_0000
+    let none = Six { high: 0, low: 0 };
+    Link {
+        address: none,
+        until: 0,
+        router: none,
+        router_until: 0,
+        names: none,
+        most: 0,
+        places: [0; 64],
+        highs: [0; 16],
+        lows: [0; 16],
+        cards: [0; 16],
+        turn: 0,
+    }
+}
+
+/// Nothing yet.
+pub fn no_lease() -> Lease
+    ensures { result.address ≡ 0 }
+{
+    Lease { address: 0, mask: 0, router: 0, names: 0, state: 0, next: 0, transaction: 0, tries: 0, server: 0, offered: 0, until: 0, ask: 0, hosts: [0; 16], cards: [0; 16], turn: 0, six: no_link() }
+}
+
+/// The address outside, or 0 while there is none.
+fn address(lease: &Lease) -> u64
+    ensures { result < 2 ^ 32 }
+    ensures is { result ≡ lease.now.address % 4294967296 }
+{
+    lease.address % 0x1_0000_0000
 }
 
 /// If an address is in the network outside.
-fn near(hw: &Hw, ip: u64) -> bool
+fn near(lease: &Lease, ip: u64) -> bool
+    ensures { result ≡ true → specs.Near lease.now ip }
+    ensures not { result ≡ false → ¬ specs.Near lease.now ip }
 {
-    let mask = hw_word_get(hw, MASK);
-    ip & mask == address(hw) & mask
+    ip & lease.mask == address(lease) & lease.mask
 }
 
 /// The neighbour with an address: its place, or 16.
-fn neighbour(hw: &Hw, ip: u64) -> u64
+fn neighbour(lease: &Lease, ip: u64) -> u64
     ensures { result ≤ 16 }
+    ensures found { result < 16 → specs.get_or lease.now.hosts result 0 ≡ ip }
 {
     let mut i: u64 = 0;
     while i < 16 {
-        if hw_word_get(hw, NEIGHBOURS + i * 2) == ip {
+        if lease.hosts[i as usize] == ip {
             return i;
         }
         i += 1;
@@ -537,32 +600,41 @@ fn neighbour(hw: &Hw, ip: u64) -> u64
     16
 }
 
-/// Notes the card of a neighbour: of a new one only if it spoke to ratvisor.
-fn learn(hw: &mut Hw, ip: u64, mac: u64, to_us: bool)
-    ensures { hw.new ≡ hw.old }
+/// Writes a neighbour into place `i`.
+fn note(lease: &mut Lease, i: u64, ip: u64, mac: u64)
+    requires { i < 16 }
+    ensures { lease.new ≡ record lease.old { hosts = lease.new.hosts; cards = lease.new.cards } }
+    ensures place { specs.Noted lease.old lease.new i ip mac }
 {
-    if ip == 0 || !near(hw, ip) {
+    lease.hosts[i as usize] = ip;
+    lease.cards[i as usize] = mac;
+}
+
+/// Notes the card of a neighbour: of a new one only if it spoke to ratvisor.
+fn learn(lease: &mut Lease, ip: u64, mac: u64, to_us: bool)
+    ensures { specs.Learnt lease.old lease.new ip mac to_us }
+{
+    // Not of 0, which the empty places have, nor a card's address that is for many.
+    if ip == 0 || !near(lease, ip) || mac / 0x100_0000_0000 % 2 == 1 {
         return;
     }
-    let mut i = neighbour(hw, ip);
-    if i >= 16 {
-        if !to_us {
-            return;
-        }
-        i = hw_word_get(hw, NEIGHBOUR_NEXT) % 16;
-        hw_word_put(hw, NEIGHBOUR_NEXT, i + 1);
-        hw_word_put(hw, NEIGHBOURS + i * 2, ip);
+    let i = neighbour(lease, ip);
+    if i < 16 {
+        note(lease, i, ip, mac);
+    } else if to_us {
+        let turn = lease.turn % 16;
+        lease.turn = turn + 1;
+        note(lease, turn, ip, mac);
     }
-    hw_word_put(hw, NEIGHBOURS + i * 2 + 1, mac);
 }
 
 /// Asks who has an address.
-fn ask(hw: &mut Hw, ip: u64) -> Frame
+fn ask(hw: &mut Hw, own: u64, ip: u64) -> Frame
+    requires { own < 2 ^ 32 }
     ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
-    let own = address(hw);
     let h = arp(1, BROADCAST, mac, own, 0, ip % 0x1_0000_0000);
     store(hw, e, &h);
     Frame { at: e, len: 60, busy: true }
@@ -642,38 +714,104 @@ fn pong(h: &Head, l4: u64) -> Head
 // DHCP.
 // ------------------------------------------------------------------------------------------------
 
-/// Where the value of an option is in the message at `b`, or 0.
-fn option(hw: &Hw, b: u64, end: u64, code: u64) -> u64
-    requires { b < 2 ^ 31 }
-    ensures { result < 2 ^ 32 }
+/// A DHCP message that came, up to `len`.
+#[derive(Drop)]
+struct Message {
+    bytes: [u8; 1472],
+    len: usize,
+}
+
+/// The message at `b` in the buffer, which ends at `end`.
+fn message(hw: &Hw, b: u64, end: u64) -> Message
+    requires { (b < 2 ^ 31) × (end < 2 ^ 31) }
+    ensures { result.len ≤ 1472 }
 {
-    let mut at = b + 240;
+    let mut bytes = [0u8; 1472];
+    let all = if end > b { end - b } else { 0 };
+    let len = if all > 1472 { 1472 } else { all };
     let mut i: u64 = 0;
-    while i < 64 && at < end && at < LIMIT {
-        let this = get8(hw, at);
+    while i < len {
+        bytes[i as usize] = get8(hw, b + i) as u8;
+        i += 1;
+    }
+    Message { bytes, len: len as usize }
+}
+
+/// The byte, or the number of four bytes, at a place of the message.
+fn at_one(m: &Message, at: u64) -> u64
+    requires { at < 1472 }
+    ensures { (result ≡ specs.get_or m.now.bytes at 0) × (result < 256) }
+{
+    m.bytes[at as usize] as u64
+}
+
+fn at_four(m: &Message, at: u64) -> u64
+    requires { at < 1469 }
+    ensures { (result ≡ specs.four_at m.now.bytes at) × (result < 2 ^ 32) }
+{
+    ((at_one(m, at) * 256 + at_one(m, at + 1)) * 256 + at_one(m, at + 2)) * 256 + at_one(m, at + 3)
+}
+
+/// Where the value of an option is in the message, or 0: of the first of the code `code`, if it has `size` bytes or
+/// more and is in the message to its end.
+fn option(m: &Message, code: u64, size: u64) -> u64
+    requires { (m.now.len ≤ 1472) × (code < 255) × (0 < code) × (size ≤ 4) }
+    ensures { result ≡ specs.option_from m.now.bytes m.now.len code size 64 240 }
+    ensures inside { result ≢ 0 → (242 ≤ result) × (result + size ≤ m.now.len) }
+{
+    let len = m.len as u64;
+    let mut at: u64 = 240;
+    let mut i: u64 = 0;
+    while i < 64 && at < len {
+        let this = at_one(m, at);
         if this == code {
-            return at + 2;
+            return if at + 2 + size <= len && at_one(m, at + 1) >= size { at + 2 } else { 0 };
         }
         if this == 255 {
             return 0;
         }
-        at = if this == 0 { at + 1 } else { at + 2 + get8(hw, at + 1) };
+        if this == 0 {
+            at += 1;
+        } else {
+            if at + 1 >= len {
+                return 0;
+            }
+            at = at + 2 + at_one(m, at + 1);
+        }
         i += 1;
     }
     0
 }
 
+/// The four bytes of an option, or `without` if the message has no such option.
+fn option_four(m: &Message, code: u64, without: u64) -> u64
+    requires { (m.now.len ≤ 1472) × (code < 255) × (0 < code) × (without < 2 ^ 32) }
+    ensures { (result ≡ specs.value_of m.now.bytes m.now.len code without) × (result < 2 ^ 32) }
+{
+    let at = option(m, code, 4);
+    if at == 0 { without } else { at_four(m, at) }
+}
+
+/// What kind of a DHCP message it is, or 0.
+fn kind_of(m: &Message) -> u64
+    requires { m.now.len ≤ 1472 }
+    ensures { (result ≡ specs.kind_in m.now.bytes m.now.len) × (result < 256) }
+{
+    let at = option(m, 53, 1);
+    if at == 0 { 0 } else { at_one(m, at) }
+}
+
 /// Asks outside for an address, or for the one that was offered, or to keep the one there is.
-fn dhcp_send(hw: &mut Hw) -> Frame
+fn dhcp_send(hw: &mut Hw, lease: &Lease) -> Frame
     ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
-    let state = hw_word_get(hw, STATE);
-    let own = if state == 3 { address(hw) } else { 0 };
-    let transaction = hw_word_get(hw, TRANSACTION) % 0x1_0000_0000;
-    let offered = hw_word_get(hw, OFFERED) % 0x1_0000_0000;
-    let server = hw_word_get(hw, SERVER) % 0x1_0000_0000;
+    let state = lease.state;
+    let own = if state == 3 { address(lease) } else { 0 };
+    let transaction = lease.transaction % 0x1_0000_0000;
+    let offered = lease.offered % 0x1_0000_0000;
+    let server = lease.server % 0x1_0000_0000;
     let p = wish(mac, own, transaction, if state >= 2 { 3 } else { 1 }, state == 2, offered, server);
     store_page(hw, e, &p, 342);
     Frame { at: e, len: 342, busy: true }
@@ -717,88 +855,79 @@ fn wish(mac: u64, own: u64, transaction: u64, kind: u64, takes: bool, offered: u
 }
 
 /// Goes on with DHCP when it is time to. The result is what to send, if anything.
-fn dhcp_step(hw: &mut Hw) -> Frame
+fn dhcp_step(hw: &mut Hw, lease: &mut Lease) -> Frame
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures keeps { specs.Held lease.old lease.new }
 {
     let time = seconds(hw);
-    if time < hw_word_get(hw, NEXT) {
+    if time < lease.next {
         return nothing(false);
     }
-    let state = hw_word_get(hw, STATE);
-    let tries = hw_word_get(hw, TRIES) % 1000;
-    if state == 3 && time < hw_word_get(hw, UNTIL) {
+    if lease.state == 3 && time < lease.until {
         // Half of the time is over: once a minute from now on.
-        hw_word_put(hw, NEXT, time + 60);
-        return dhcp_send(hw);
+        lease.next = time + 60;
+        return dhcp_send(hw, lease);
     }
-    if state != 2 || tries >= 4 {
+    if lease.state != 2 || lease.tries >= 4 {
         // From the start: there is no address until then.
-        hw_word_put(hw, ADDRESS, 0);
-        hw_word_put(hw, STATE, 1);
-        hw_word_put(hw, TRIES, 0);
-        let transaction = hw_tsc(hw) % 0x1_0000_0000;
-        hw_word_put(hw, TRANSACTION, transaction);
+        lease.address = 0;
+        lease.state = 1;
+        lease.tries = 0;
+        lease.transaction = hw_tsc(hw) % 0x1_0000_0000;
     } else {
-        hw_word_put(hw, TRIES, tries + 1);
+        lease.tries += 1;
     }
-    hw_word_put(hw, NEXT, time + 3);
-    dhcp_send(hw)
+    lease.next = time + 3;
+    dhcp_send(hw, lease)
 }
 
-/// An answer to that from outside, whose message is at `b`.
-fn dhcp_answer(hw: &mut Hw, b: u64, end: u64)
-    requires { b < 2 ^ 31 }
-    ensures { hw.new ≡ hw.old }
+/// Takes a message from outside: only one that answers the last question, to this card. An offer is taken if
+/// ratvisor still asks; and an address only if it is the one that was offered, from the server that offered it, or the one
+/// that ratvisor has already.
+fn heard(lease: &mut Lease, m: &Message, mac: u64, time: u64)
+    requires { (m.now.len ≤ 1472) × (time < 2 ^ 60) }
+    ensures { specs.Heard lease.old lease.new m.now.bytes m.now.len mac time }
 {
-    let mac = turned(hw_net_mac(hw));
-    if get8(hw, b) != 2 || get32(hw, b + 4) != hw_word_get(hw, TRANSACTION) || get48(hw, b + 28) != mac {
+    if m.len < 240 || at_one(m, 0) != 2 || at_four(m, 4) != lease.transaction
+        || at_four(m, 28) * 65536 + at_one(m, 32) * 256 + at_one(m, 33) != mac
+    {
         return;
     }
-    let state = hw_word_get(hw, STATE);
-    let kind_at = option(hw, b, end, 53);
-    let kind = if kind_at == 0 { 0 } else { get8(hw, kind_at) };
-    let yours = get32(hw, b + 16);
-    let time = seconds(hw);
-    if kind == 2 && state == 1 {
-        let server_at = option(hw, b, end, 54);
-        let server = if server_at == 0 { 0 } else { get32(hw, server_at) };
-        hw_word_put(hw, SERVER, server);
-        hw_word_put(hw, OFFERED, yours);
-        hw_word_put(hw, STATE, 2);
-        hw_word_put(hw, NEXT, 0);
-    } else if kind == 5 && (state == 2 || state == 3) && yours != 0 {
-        let mask_at = option(hw, b, end, 1);
-        let mask = if mask_at == 0 { 0xffff_ff00 } else { get32(hw, mask_at) };
-        let router_at = option(hw, b, end, 3);
-        let router = if router_at == 0 { 0 } else { get32(hw, router_at) };
-        let names_at = option(hw, b, end, 6);
-        let names = if names_at == 0 { router } else { get32(hw, names_at) };
-        let lease_at = option(hw, b, end, 51);
-        let given = if lease_at == 0 { 3600 } else { get32(hw, lease_at) };
-        let lease = if given < 120 { 120 } else { given };
-        hw_word_put(hw, MASK, mask);
-        hw_word_put(hw, ROUTER, router);
-        hw_word_put(hw, NAMES, names);
-        hw_word_put(hw, UNTIL, time + lease);
-        hw_word_put(hw, NEXT, time + lease / 2);
-        hw_word_put(hw, STATE, 3);
-        hw_word_put(hw, ASK, 2);
-        hw_word_put(hw, ADDRESS, yours);
-    } else if kind == 6 {
-        hw_word_put(hw, STATE, 0);
-        hw_word_put(hw, NEXT, time + 1);
+    let kind = kind_of(m);
+    let yours = at_four(m, 16);
+    let server = option_four(m, 54, 0);
+    if kind == 2 && lease.state == 1 && yours != 0 {
+        lease.server = server;
+        lease.offered = yours;
+        lease.state = 2;
+        lease.tries = 0;
+        lease.next = 0;
+    } else if kind == 5 && yours == lease.offered && yours != 0 && (lease.state == 2 && server == lease.server || lease.state == 3) {
+        let router = option_four(m, 3, 0);
+        let given = option_four(m, 51, 3600);
+        let long = if given < 120 { 120 } else { given };
+        lease.mask = option_four(m, 1, 0xffff_ff00);
+        lease.router = router;
+        lease.names = option_four(m, 6, router);
+        lease.until = time + long;
+        lease.next = time + long / 2;
+        lease.state = 3;
+        lease.ask = 2;
+        lease.address = yours;
+    } else if kind == 6 && lease.state >= 2 {
+        lease.state = 0;
+        lease.next = time + 1;
     }
 }
 
 /// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
 fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e < 2 ^ 30) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e < 2 ^ 30) × (end < 2 ^ 31) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let b = e + 42;
-    let kind_at = option(hw, b, end, 53);
-    let kind = if kind_at == 0 { 0 } else { get8(hw, kind_at) };
+    let kind = kind_of(&message(hw, b, end));
     if get8(hw, b) != 1 || kind != 1 && kind != 3 {
         return;
     }
@@ -1119,11 +1248,12 @@ fn whole(h: &Head, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
-fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
+fn from_machine(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
+    ensures place { specs.OnlyPlace lease.old.six lease.new.six (vm % 64) × (lease.new ≡ record lease.old { six = lease.new.six }) }
 {
     let e = FROM_INSIDE + FRAME;
     let own = inside(vm);
@@ -1137,7 +1267,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_machine_six(hw, layout, ways, fours, sixes, vm, len);
+        return from_machine_six(hw, layout, &mut lease.six, ways, fours, sixes, vm, len);
     }
     let ip = e + 14;
     let h = load(hw, ip);
@@ -1166,14 +1296,14 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         deliver(hw, layout, vm, FROM_INSIDE, len);
         return nothing(true);
     }
-    if address(hw) == 0 || protocol != TCP && protocol != UDP && (protocol != ICMP || get8(hw, l4) != 8) {
+    if address(lease) == 0 || protocol != TCP && protocol != UDP && (protocol != ICMP || get8(hw, l4) != 8) {
         return nothing(true);
     }
     let port = two(&h, port_place(protocol, header, true));
     let there = peer(&h, protocol, header, false);
     let names = to == own && there == 53;
     if names {
-        to = hw_word_get(hw, NAMES) % 0x1_0000_0000;
+        to = lease.names % 0x1_0000_0000;
     }
     // Not to the machines' networks, nor to 0, 127, or 224 and up.
     let top = to / 0x100_0000;
@@ -1183,21 +1313,21 @@ fn from_machine(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
     if h.bytes[8] < 2 {
         return nothing(true);
     }
-    let hop = if near(hw, to) { to } else { hw_word_get(hw, ROUTER) };
-    let i = neighbour(hw, hop);
+    let hop = if near(lease, to) { to } else { lease.router };
+    let i = neighbour(lease, hop);
     if i >= 16 {
         // It comes again, as every packet that is lost, and then the answer is there.
-        return ask(hw, hop);
+        return ask(hw, address(lease), hop);
     }
-    let hop_mac = hw_word_get(hw, NEIGHBOURS + i * 2 + 1);
+    let hop_mac = lease.cards[i as usize] % 0x1_0000_0000_0000;
     // From a port to which there is a way in, it leaves from the way's own port.
     let way_port = if protocol == ICMP || names { 0 } else { way_out(ways, vm, port) };
     let way = way_port != 0;
     let n = if way { 0 } else { open(hw, fours, vm, &h, header, names, to) };
     let port_there = if way { way_port } else { PORTS + n };
-    let outside = address(hw);
+    let outside = address(lease);
     let new = given_out(&h, header, names, to, outside, port_there);
-    lead_out(hw, ways, fours, &h, &new, header, vm, names, to, outside, way, n, hop_mac, total)
+    lead_out(hw, lease, ways, fours, &h, &new, header, vm, names, to, outside, way, n, hop, hop_mac, total)
 }
 
 /// The headers of a packet that a machine sends, as they go outside: from the address there and from `port`; to
@@ -1224,7 +1354,7 @@ fn given_out(h: &Head, l4: u64, names: bool, to: u64, outside: u64, port: u64) -
 
 /// Makes a frame for the outside of what machine `vm` sent, whose headers are `h` and become `new`: from its own
 /// address only, and from the port outside of a way in to the port that it came from, or of connection `n`.
-fn lead_out(hw: &mut Hw, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, vm: u64, names: bool, to: u64, outside: u64, way: bool, n: u64, hop_mac: u64, total: u64) -> Frame
+fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, vm: u64, names: bool, to: u64, outside: u64, way: bool, n: u64, hop: u64, hop_mac: u64, total: u64) -> Frame
     requires {
         specs.Whole h.now l4 1514 × (total ≡ specs.two h.now 2) × (specs.four h.now 12 ≡ specs.inside vm + 1)
           × specs.Sent h.now new.now l4 outside (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true)) to
@@ -1232,8 +1362,10 @@ fn lead_out(hw: &mut Hw, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head
               (specs.two h.now (specs.port_place (specs.byte h.now 9) l4 true)))
           × (way ≡ false → (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true) ≡ 40000 + n)
               × specs.Opened (specs.talk talks.now n) h.now l4 (vm % 64) names to)
+          × specs.Hop lease.now to hop × specs.Carded lease.now hop hop_mac
     }
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures card { specs.card_at hw.new result.at ≡ hop_mac }
     ensures stands { (result.at ≡ 133130) × ((i : ℕ) → i < 80 → i < total → hw.new.share.put (133144 + i) ≡ specs.byte new.now i) }
 {
     let e = FROM_INSIDE + FRAME;
@@ -1249,13 +1381,13 @@ fn lead_out(hw: &mut Hw, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head
 }
 
 /// Handles a frame of `len` bytes from outside, and gives what goes back for it.
-fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
+fn from_outside(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
     let e = FROM_OUTSIDE + FRAME;
     let kind = get16(hw, e + 12);
-    let outside = address(hw);
+    let outside = address(lease);
     if kind == 0x806 {
         if outside == 0 || len < 42 {
             return nothing(true);
@@ -1263,7 +1395,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         let to_us = get32(hw, e + 38) == outside;
         let who = get32(hw, e + 28);
         let mac = get48(hw, e + 22);
-        learn(hw, who, mac, to_us);
+        learn(lease, who, mac, to_us);
         if to_us && get16(hw, e + 20) == 1 {
             let own_mac = turned(hw_net_mac(hw));
             answer(hw, e, outside, own_mac);
@@ -1272,7 +1404,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         return nothing(true);
     }
     if kind == 0x86dd {
-        return from_outside_six(hw, layout, ways, fours, sixes, len);
+        return from_outside_six(hw, layout, &mut lease.six, ways, fours, sixes, len);
     }
     let ip = e + 14;
     let h = load(hw, ip);
@@ -1285,7 +1417,9 @@ fn from_outside(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
     let protocol = h.bytes[9] as u64;
     let from = four(&h, 12);
     if protocol == UDP && get16(hw, l4) == 67 && get16(hw, l4 + 2) == 68 {
-        dhcp_answer(hw, l4 + 8, e + len);
+        let mac = turned(hw_net_mac(hw));
+        let time = seconds(hw);
+        heard(lease, &message(hw, l4 + 8, e + len), mac, time);
         return nothing(true);
     }
     if outside == 0 || get32(hw, ip + 16) != outside {
@@ -1385,28 +1519,16 @@ fn error_back(h: &Head, l4: u64, vm: u64, old: &Head, new: &Head) -> Head
 // address from what the router says (RFC 4861 and 4862), and the machines share it, as with IPv4.
 // ------------------------------------------------------------------------------------------------
 
-// Its shared words, an address being two: the address outside and until when it holds; the router
-// and until when it is one; the name server; the most bytes in a packet; when to ask for a router
-// again and how often it was asked; how many machines are to hear of a change at once, which is the
-// next to hear, and when; and the next neighbour's place.
+// Its shared words: when to ask for a router again and how often it was asked; how many machines are to
+// hear of a change at once, which is the next to hear, and when.
 const SIX: u64 = 78984;
-const SIX_ADDRESS: u64 = SIX;
-const SIX_UNTIL: u64 = SIX + 2;
-const SIX_ROUTER: u64 = SIX + 3;
-const SIX_ROUTER_UNTIL: u64 = SIX + 5;
-const SIX_NAMES: u64 = SIX + 6;
-const SIX_MOST: u64 = SIX + 8;
 const SIX_NEXT: u64 = SIX + 9;
 const SIX_TRIES: u64 = SIX + 10;
 const SIX_SOON: u64 = SIX + 11;
 const SIX_TURN: u64 = SIX + 12;
 const SIX_TELL: u64 = SIX + 13;
-const SIX_NEIGHBOUR_NEXT: u64 = SIX + 14;
 
-/// 16 neighbours: an address, and its card's. Then the latest address of each machine, without its
-/// network. Then when each of the 4096 connections was last used.
-const SIX_NEIGHBOURS: u64 = SIX + 16;
-const SIX_HOSTS: u64 = SIX + 64;
+/// When each of the 4096 connections was last used.
 const SIX_CONNECTIONS: u64 = SIX + 128;
 
 const ICMP6: u64 = 58;
@@ -1422,6 +1544,7 @@ pub struct Six {
 }
 
 fn same(a: Six, b: Six) -> bool
+    ensures { result ≡ (specs.eqb a.high b.high && specs.eqb a.low b.low) }
 {
     a.high == b.high && a.low == b.low
 }
@@ -1450,23 +1573,27 @@ fn made_from(mac: u64) -> u64
 
 /// The network of a machine.
 fn network(hw: &Hw, vm: u64) -> u64
+    ensures { result % 65536 ≡ vm % 64 }
 {
     0xfd00_0000_0000_0000 + turned(hw_net_mac(hw)) % 0x100_0000_0000 * 0x1_0000 + vm % 64
 }
 
 fn link_local(high: u64) -> bool
+    ensures { result ≡ true → high / 18014398509481984 ≡ 1018 }
+    ensures not { result ≡ false → high / 18014398509481984 ≢ 1018 }
 {
     high / 0x40_0000_0000_0000 == 0x3fa
 }
 
 /// The address outside, or 0 while there is none that a router serves.
-fn address_six(hw: &Hw) -> Six
+fn address_six(hw: &Hw, link: &Link) -> Six
+    ensures { (result.high ≡ 0) ⊎ (result ≡ link.now.address) }
 {
     let now = seconds(hw);
-    if hw_word_get(hw, SIX_UNTIL) <= now || hw_word_get(hw, SIX_ROUTER_UNTIL) <= now {
+    if link.until <= now || link.router_until <= now {
         return Six { high: 0, low: 0 };
     }
-    Six { high: hw_word_get(hw, SIX_ADDRESS), low: hw_word_get(hw, SIX_ADDRESS + 1) }
+    link.address
 }
 
 /// The checksum of the TCP, UDP or ICMP at `ip + 40`, of `len` bytes, with the addresses.
@@ -1558,12 +1685,13 @@ fn seeks(mac: u64, source: Six) -> Page
 }
 
 /// The neighbour with an address: its place, or 16.
-fn neighbour_six(hw: &Hw, ip: Six) -> u64
+fn neighbour_six(link: &Link, ip: Six) -> u64
     ensures { result ≤ 16 }
+    ensures found { result < 16 → (specs.get_or link.now.highs result 0 ≡ ip.high) × (specs.get_or link.now.lows result 0 ≡ ip.low) }
 {
     let mut i: u64 = 0;
     while i < 16 {
-        if hw_word_get(hw, SIX_NEIGHBOURS + i * 3) == ip.high && hw_word_get(hw, SIX_NEIGHBOURS + i * 3 + 1) == ip.low {
+        if link.highs[i as usize] == ip.high && link.lows[i as usize] == ip.low {
             return i;
         }
         i += 1;
@@ -1572,30 +1700,40 @@ fn neighbour_six(hw: &Hw, ip: Six) -> u64
 }
 
 /// If an address is one that is reached without the router.
-fn near_six(hw: &Hw, ip: Six) -> bool
+fn near_six(link: &Link, ip: Six) -> bool
+    ensures { result ≡ true → specs.NearSix link.now ip }
+    ensures not { result ≡ false → ¬ specs.NearSix link.now ip }
 {
-    link_local(ip.high) || ip.high == hw_word_get(hw, SIX_ADDRESS)
+    link_local(ip.high) || ip.high == link.address.high
+}
+
+/// Writes a neighbour into place `i`.
+fn note_six(link: &mut Link, i: u64, ip: Six, mac: u64)
+    requires { i < 16 }
+    ensures { link.new ≡ record link.old { highs = link.new.highs; lows = link.new.lows; cards = link.new.cards } }
+    ensures place { specs.NotedSix link.old link.new i ip mac }
+{
+    link.highs[i as usize] = ip.high;
+    link.lows[i as usize] = ip.low;
+    link.cards[i as usize] = mac;
 }
 
 /// Notes the card of a neighbour: of a new one only if it spoke to ratvisor.
-fn learn_six(hw: &mut Hw, ip: Six, mac: u64, to_us: bool)
-    ensures { hw.new ≡ hw.old }
+fn learn_six(link: &mut Link, ip: Six, mac: u64, to_us: bool)
+    ensures { specs.LearntSix link.old link.new ip mac to_us }
 {
     // Not of 0, which the empty places have, nor a card's address that is for many.
-    if ip.high == 0 || !near_six(hw, ip) || mac / 0x100_0000_0000 % 2 == 1 {
+    if ip.high == 0 || !near_six(link, ip) || mac / 0x100_0000_0000 % 2 == 1 {
         return;
     }
-    let mut i = neighbour_six(hw, ip);
-    if i >= 16 {
-        if !to_us {
-            return;
-        }
-        i = hw_word_get(hw, SIX_NEIGHBOUR_NEXT) % 16;
-        hw_word_put(hw, SIX_NEIGHBOUR_NEXT, i + 1);
-        hw_word_put(hw, SIX_NEIGHBOURS + i * 3, ip.high);
-        hw_word_put(hw, SIX_NEIGHBOURS + i * 3 + 1, ip.low);
+    let i = neighbour_six(link, ip);
+    if i < 16 {
+        note_six(link, i, ip, mac);
+    } else if to_us {
+        let turn = link.turn % 16;
+        link.turn = turn + 1;
+        note_six(link, turn, ip, mac);
     }
-    hw_word_put(hw, SIX_NEIGHBOURS + i * 3 + 2, mac);
 }
 
 /// Asks who has an address.
@@ -1628,80 +1766,117 @@ fn answer_six(hw: &mut Hw, e: u64, mac: u64)
 }
 
 /// Tells a machine its network, and if ratvisor leads outside.
-fn tell(hw: &mut Hw, layout: &Layout, vm: u64)
+fn tell(hw: &mut Hw, layout: &Layout, link: &Link, vm: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let e = FROM_INSIDE + FRAME;
-    let leads = address_six(hw).high != 0;
+    let leads = address_six(hw, link).high != 0;
     let net = network(hw, vm);
-    let most = hw_word_get(hw, SIX_MOST);
-    let names = leads && hw_word_get(hw, SIX_NAMES) != 0;
+    let most = link.most;
+    let names = leads && link.names.high != 0;
     let p = router(turned(card_mac(vm)), net, leads, if most >= 1280 && most < 1480 { most } else { 1480 }, names);
     store_page(hw, e, &p, 142);
     net_give(hw, layout, vm, FROM_INSIDE, 142);
 }
 
 /// Takes what a router outside says, in the ICMP message at `m` that ends at `end`.
-fn hear(hw: &mut Hw, from: Six, mac: u64, m: u64, end: u64)
+fn hear(hw: &mut Hw, link: &mut Link, from: Six, mac: u64, m: u64, end: u64)
     requires { (m < 2 ^ 29) × (end < 2 ^ 29) }
     ensures { hw.new ≡ hw.old }
 {
     let now = seconds(hw);
-    let had = address_six(hw).high;
-    let old = Six { high: hw_word_get(hw, SIX_ROUTER), low: hw_word_get(hw, SIX_ROUTER + 1) };
-    let holds = get16(hw, m + 6);
-    if holds != 0 {
-        hw_word_put(hw, SIX_ROUTER, from.high);
-        hw_word_put(hw, SIX_ROUTER + 1, from.low);
-        hw_word_put(hw, SIX_ROUTER_UNTIL, now + holds);
+    let had = address_six(hw, link).high;
+    let own = made_from(turned(hw_net_mac(hw)));
+    if heard_six(link, &message(hw, m, end), from, own, now) {
         hw_word_put(hw, SIX_TRIES, 0);
-        learn_six(hw, from, mac, true);
-    } else if same(old, from) {
-        hw_word_put(hw, SIX_ROUTER_UNTIL, 0);
+        learn_six(link, from, mac, true);
     }
-    let mut at = m + 16;
-    let mut i: u64 = 0;
-    while i < 32 && at + 8 <= end {
-        let kind = get8(hw, at);
-        let len = get8(hw, at + 1) * 8;
-        if len == 0 || at + len > end {
-            break;
-        }
-        if kind == 3 && len == 32 && get8(hw, at + 2) == 64 && get8(hw, at + 3) / 64 % 2 == 1 {
-            let net = get64(hw, at + 16);
-            let valid = get32(hw, at + 4);
-            let ours = hw_word_get(hw, SIX_ADDRESS);
-            // Not a link's own, nor one for many. A private network (fc00::/7) only for want of
-            // another, and one that is going out of use not at all.
-            let better = hw_word_get(hw, SIX_UNTIL) <= now || ours / 0x200_0000_0000_0000 == 0x7e;
-            if net == ours && ours != 0 {
-                hw_word_put(hw, SIX_UNTIL, now + valid);
-            } else if better && valid != 0 && get32(hw, at + 8) != 0 && net != 0 && !link_local(net) && net / 0x100_0000_0000_0000 != 0xff {
-                let own = made_from(turned(hw_net_mac(hw)));
-                hw_word_put(hw, SIX_ADDRESS, net);
-                hw_word_put(hw, SIX_ADDRESS + 1, own);
-                hw_word_put(hw, SIX_UNTIL, now + valid);
-            }
-        } else if kind == 5 && len == 8 && holds != 0 {
-            let most = get32(hw, at + 4);
-            hw_word_put(hw, SIX_MOST, most);
-        } else if kind == 25 && len >= 24 && holds != 0 && get32(hw, at + 4) != 0 {
-            let names = get_six(hw, at + 8);
-            hw_word_put(hw, SIX_NAMES, names.high);
-            hw_word_put(hw, SIX_NAMES + 1, names.low);
-        }
-        at += len;
-        i += 1;
-    }
-    if address_six(hw).high != had {
+    if address_six(hw, link).high != had {
         hw_word_put(hw, SIX_SOON, 64);
     }
 }
 
+/// An address in a message.
+fn at_six(m: &Message, at: u64) -> Six
+    requires { at < 1457 }
+    ensures { result ≡ specs.six_at m.now.bytes at }
+{
+    Six { high: at_four(m, at) * 0x1_0000_0000 + at_four(m, at + 4), low: at_four(m, at + 8) * 0x1_0000_0000 + at_four(m, at + 12) }
+}
+
+/// What a router's word that the network `net` is on this link, for `valid` seconds and to be used for `prefer`, makes
+/// of the address outside, whose lower half is `own`.
+fn prefixed(link: &mut Link, net: u64, valid: u64, prefer: u64, own: u64, now: u64)
+    requires { (valid < 2 ^ 32) × (now < 2 ^ 63) }
+    ensures { link.new ≡ specs.prefixed link.old net valid prefer own now }
+{
+    let ours = link.address.high;
+    // Not a link's own, nor one for many. A private network (fc00::/7) only for want of another, and one that is
+    // going out of use not at all.
+    let better = link.until <= now || ours / 0x200_0000_0000_0000 == 0x7e;
+    if net == ours && ours != 0 {
+        link.until = now + valid;
+    } else if better && valid != 0 && prefer != 0 && net != 0 && net / 0x40_0000_0000_0000 != 0x3fa && net / 0x100_0000_0000_0000 != 0xff {
+        link.address = Six { high: net, low: own };
+        link.until = now + valid;
+    }
+}
+
+/// Takes what the option at `at` of a router's message says: a network, the most bytes in a packet, or a name server.
+/// Of the last two only if it is a router still.
+fn took(link: &mut Link, m: &Message, at: u64, holds: bool, own: u64, now: u64)
+    requires {
+        (m.now.len ≤ 1472) × (now < 2 ^ 63) × (at + 8 ≤ m.now.len) × (at + specs.get_or m.now.bytes (at + 1) 0 * 8 ≤ m.now.len)
+    }
+    ensures { link.new ≡ specs.took link.old m.now.bytes at holds own now }
+{
+    let kind = at_one(m, at);
+    let size = at_one(m, at + 1);
+    if kind == 3 && size == 4 && at_one(m, at + 2) == 64 && at_one(m, at + 3) / 64 % 2 == 1 {
+        let net = at_six(m, at + 16);
+        prefixed(link, net.high, at_four(m, at + 4), at_four(m, at + 8), own, now);
+    } else if kind == 5 && size == 1 && holds {
+        link.most = at_four(m, at + 4);
+    } else if kind == 25 && size >= 3 && holds && at_four(m, at + 4) != 0 {
+        link.names = at_six(m, at + 8);
+    }
+}
+
+/// Notes what a router at `from` says of itself: it is one for as long as it says, and what its options have. The
+/// result is whether it is one.
+fn heard_six(link: &mut Link, m: &Message, from: Six, own: u64, now: u64) -> bool
+    requires { (m.now.len ≤ 1472) × (now < 2 ^ 63) }
+    ensures {
+        link.new ≡ specs.advert (specs.routed link.old from (specs.holds m.now.bytes) now) m.now.bytes m.now.len result own now 32 16
+    }
+    ensures is { result ≡ not (specs.eqb (specs.holds m.now.bytes) 0) }
+{
+    let holds = at_one(m, 6) * 256 + at_one(m, 7);
+    if holds != 0 {
+        link.router = from;
+        link.router_until = now + holds;
+    } else if same(link.router, from) {
+        link.router_until = 0;
+    }
+    let len = m.len as u64;
+    let mut at: u64 = 16;
+    let mut i: u64 = 0;
+    while i < 32 && at + 8 <= len {
+        let size = at_one(m, at + 1);
+        if size == 0 || at + size * 8 > len {
+            break;
+        }
+        took(link, m, at, holds != 0, own, now);
+        at += size * 8;
+        i += 1;
+    }
+    holds != 0
+}
+
 /// What there is to do without a frame: ask for a router, and tell the machines.
-fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
+fn step_six(hw: &mut Hw, layout: &Layout, link: &Link) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
@@ -1712,9 +1887,9 @@ fn step_six(hw: &mut Hw, layout: &Layout) -> Frame
         hw_word_put(hw, SIX_TURN, vm + 1);
         hw_word_put(hw, SIX_SOON, if soon != 0 { soon - 1 } else { 0 });
         hw_word_put(hw, SIX_TELL, now + 4);
-        tell(hw, layout, vm);
+        tell(hw, layout, link, vm);
     }
-    if hw_word_get(hw, SIX_ROUTER_UNTIL) > now || hw_word_get(hw, SIX_NEXT) > now {
+    if link.router_until > now || hw_word_get(hw, SIX_NEXT) > now {
         return nothing(false);
     }
     // Three times at once, and then each minute, for the network may have no IPv6.
@@ -1843,11 +2018,12 @@ fn whole_six(h: &Head, len: u64) -> u64
 }
 
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
-fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
+fn from_machine_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
+    ensures place { specs.OnlyPlace link.old link.new (vm % 64) }
 {
     let e = FROM_INSIDE + FRAME;
     let ip = e + 14;
@@ -1863,7 +2039,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
     let from = six_in(&h, 8);
     let mut to = six_in(&h, 24);
     if kind == 133 {
-        tell(hw, layout, vm);
+        tell(hw, layout, link, vm);
         return nothing(true);
     }
     if kind == 135 {
@@ -1874,7 +2050,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
             net_give(hw, layout, vm, FROM_INSIDE, 86);
         } else if rest >= 24 && who.high == net && from.high == 0 {
             // The address that it is about to take, for the ways in: it may send nothing else.
-            hw_word_put(hw, SIX_HOSTS + vm % 64, who.low);
+            link.places[(vm % 64) as usize] = who.low;
         }
         return nothing(true);
     }
@@ -1887,16 +2063,16 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
         return nothing(true);
     }
     // Only from its own network.
-    let outside = address_six(hw);
+    let outside = address_six(hw, link);
     if from.high != net || outside.high == 0 || protocol == ICMP6 && kind != 128 {
         return nothing(true);
     }
-    hw_word_put(hw, SIX_HOSTS + vm % 64, from.low);
+    link.places[(vm % 64) as usize] = from.low;
     let port = two(&h, port_place(protocol, 40, true));
     let there = peer(&h, protocol, 40, false);
     let names = to_own && there == 53;
     if names {
-        to = Six { high: hw_word_get(hw, SIX_NAMES), low: hw_word_get(hw, SIX_NAMES + 1) };
+        to = link.names;
     }
     // Not to the machines' networks, a link's own addresses but the name server's, those for many,
     // or those that start with 0 (this host, and IPv4's).
@@ -1907,20 +2083,20 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
     if h.bytes[7] < 2 {
         return nothing(true);
     }
-    let close_by = near_six(hw, to);
-    let hop = if close_by { to } else { Six { high: hw_word_get(hw, SIX_ROUTER), low: hw_word_get(hw, SIX_ROUTER + 1) } };
-    let i = neighbour_six(hw, hop);
+    let close_by = near_six(link, to);
+    let hop = if close_by { to } else { link.router };
+    let i = neighbour_six(link, hop);
     if i >= 16 {
         // It comes again, as every packet that is lost, and then the answer is there.
         return ask_six(hw, hop);
     }
-    let hop_mac = hw_word_get(hw, SIX_NEIGHBOURS + i * 3 + 2);
+    let hop_mac = link.cards[i as usize] % 0x1_0000_0000_0000;
     let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_out(ways, vm, port) };
     let way = way_port != 0;
     let n = if way { 0 } else { open_six(hw, sixes, vm, &h, names, to, from.low) };
     let port_there = if way { way_port } else { PORTS + n };
     let new = given_out_six(&h, names, to, outside, port_there);
-    lead_out_six(hw, ways, sixes, &h, &new, vm, names, net, from.low, to, outside, way, n, hop_mac, rest)
+    lead_out_six(hw, link, ways, sixes, &h, &new, vm, names, net, from.low, to, outside, way, n, hop, hop_mac, rest)
 }
 
 /// The answer to a ping of ratvisor over IPv6, as `pong`. The checksum is of the two addresses too, whose sum is
@@ -1957,7 +2133,7 @@ fn given_out_six(h: &Head, names: bool, to: Six, outside: Six, port: u64) -> Hea
 
 /// Makes a frame for the outside of what machine `vm` sent over IPv6, as `lead_out`: only from the network
 /// `net`, which is the machine's, where its own part of the address is `host`. After the header are `rest` bytes.
-fn lead_out_six(hw: &mut Hw, ways: &Ways, talks: &[TalkSix; 4096], h: &Head, new: &Head, vm: u64, names: bool, net: u64, host: u64, to: Six, outside: Six, way: bool, n: u64, hop_mac: u64, rest: u64) -> Frame
+fn lead_out_six(hw: &mut Hw, link: &Link, ways: &Ways, talks: &[TalkSix; 4096], h: &Head, new: &Head, vm: u64, names: bool, net: u64, host: u64, to: Six, outside: Six, way: bool, n: u64, hop: Six, hop_mac: u64, rest: u64) -> Frame
     requires {
         specs.WholeSix h.now rest 1514 × specs.SixAt h.now 8 (record { high = net; low = host })
           × specs.SentSix h.now new.now outside (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true)) to
@@ -1965,8 +2141,10 @@ fn lead_out_six(hw: &mut Hw, ways: &Ways, talks: &[TalkSix; 4096], h: &Head, new
               (specs.two h.now (specs.port_place (specs.byte h.now 6) 40 true)))
           × (way ≡ false → (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true) ≡ 40000 + n)
               × specs.OpenedSix (specs.talk_six talks.now n) h.now (vm % 64) names to host)
+          × specs.HopSix link.now to hop × specs.CardedSix link.now hop hop_mac
     }
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures card { specs.card_at hw.new result.at ≡ hop_mac }
     ensures stands { (result.at ≡ 133130) × specs.Stands hw.new 133144 new.now 0 80 }
 {
     let e = FROM_INSIDE + FRAME;
@@ -1978,7 +2156,7 @@ fn lead_out_six(hw: &mut Hw, ways: &Ways, talks: &[TalkSix; 4096], h: &Head, new
 }
 
 /// Handles a frame of `len` bytes from outside that has IPv6, and gives what goes back for it.
-fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
+fn from_outside_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
@@ -1994,7 +2172,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
     let kind = if protocol == ICMP6 { two(&h, 40) / 256 } else { 0 };
     let from = six_in(&h, 8);
     let to = six_in(&h, 24);
-    let outside = address_six(hw);
+    let outside = address_six(hw, link);
     if kind >= 133 {
         // From this link only, which the 255 hops left show.
         if get8(hw, ip + 7) != 255 || get8(hw, l4 + 1) != 0 || sum_six(hw, ip, rest, ICMP6) != 0 {
@@ -2002,19 +2180,19 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
         }
         let mac = get48(hw, e + 6);
         if kind == 134 && rest >= 16 && link_local(from.high) {
-            hear(hw, from, mac, l4, l4 + rest);
+            hear(hw, link, from, mac, l4, l4 + rest);
         } else if kind == 135 && rest >= 24 {
             let own_mac = turned(hw_net_mac(hw));
             let who = get_six(hw, l4 + 8);
             let own = Six { high: LINK_LOCAL, low: made_from(own_mac) };
             if same(who, own) || outside.high != 0 && same(who, outside) {
-                learn_six(hw, from, mac, true);
+                learn_six(link, from, mac, true);
                 answer_six(hw, e, own_mac);
                 return Frame { at: e, len: 86, busy: true };
             }
         } else if kind == 136 && rest >= 24 {
             let who = get_six(hw, l4 + 8);
-            learn_six(hw, who, mac, to.high != ALL);
+            learn_six(link, who, mac, to.high != ALL);
         }
         return nothing(true);
     }
@@ -2027,14 +2205,14 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk
             // A way in, but only from the network outside: unlike with IPv4, all the world might
             // reach this address.
             let vm = found / 0x1_0000_0000 % 64;
-            let host = hw_word_get(hw, SIX_HOSTS + vm);
-            if near_six(hw, from) && host != 0 {
+            let host = link.places[vm as usize];
+            if near_six(link, from) && host != 0 {
                 let mac = get48(hw, e + 6);
-                learn_six(hw, from, mac, true);
+                learn_six(link, from, mac, true);
                 let own = Six { high: network(hw, vm), low: host };
                 let mut new = Head { bytes: h.bytes };
                 turn_six(&mut new, protocol, false, own, found / 0x1_0000 % 0x1_0000);
-                lead_in_six(hw, layout, ways, &h, &new, protocol, own, vm, rest + 54);
+                lead_in_six(hw, layout, link, ways, &h, &new, protocol, from, own, vm, rest + 54);
             }
             return nothing(true);
         }
@@ -2149,7 +2327,7 @@ fn lead_back(hw: &mut Hw, layout: &Layout, talks: &[Talk; 4096], h: &Head, new: 
 fn lead_back_six(hw: &mut Hw, layout: &Layout, talks: &[TalkSix; 4096], h: &Head, new: &Head, quoted: bool, n: u64, vm: u64, net: u64, was: &Head, outer: &Head, rest: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (n < 4096) × (rest < 65536)
-          × specs.AnswersSix (specs.talk_six talks.now n) h.now quoted n × ((specs.talk_six talks.now n).what / 1024 % 64 ≡ vm)
+          × specs.AnswersSix (specs.talk_six talks.now n) h.now quoted n × ((specs.talk_six talks.now n).what / 1024 % 64 ≡ vm) × (net % 65536 ≡ vm)
           × specs.ReturnedSix (specs.talk_six talks.now n) h.now new.now quoted net
           × (quoted ≡ true → specs.ErrorSix was.now outer.now (record { high = net; low = (specs.talk_six talks.now n).host }) h.now new.now)
     }
@@ -2186,11 +2364,12 @@ fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, prot
 }
 
 /// The same over IPv6, where the machine's address is `own`.
-fn lead_in_six(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, protocol: u64, own: Six, vm: u64, len: u64)
+fn lead_in_six(hw: &mut Hw, layout: &Layout, link: &Link, ways: &Ways, h: &Head, new: &Head, protocol: u64, from: Six, own: Six, vm: u64, len: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old
           × specs.Leads ways.now (specs.two h.now (specs.port_place protocol 40 false)) vm (specs.two new.now (specs.port_place protocol 40 false))
-          × specs.SixAt new.now 24 own
+          × specs.SixAt new.now 24 own × (own.high % 65536 ≡ vm) × (own.low ≡ specs.get_or link.now.places vm 0)
+          × specs.SixAt h.now 8 from × specs.NearSix link.now from
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
@@ -2217,14 +2396,14 @@ fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
 }
 
 /// The IPv6 address outside, for the shell to show, or 0.
-pub fn outside_six(hw: &Hw) -> Six
+pub fn outside_six(hw: &Hw, lease: &Lease) -> Six
 {
-    address_six(hw)
+    address_six(hw, &lease.six)
 }
 
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
 /// outside that is `FRAME` bytes past 131072 in the buffer, or 0. The result is what to send.
-pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
+pub fn net_step(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
@@ -2233,26 +2412,26 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
     }
     let busy = received >= 14 && received <= 1514;
     if busy {
-        let frame = from_outside(hw, layout, ways, fours, sixes, received);
+        let frame = from_outside(hw, layout, lease, ways, fours, sixes, received);
         if frame.len != 0 {
             return frame;
         }
     }
-    let frame = dhcp_step(hw);
+    let frame = dhcp_step(hw, lease);
     if frame.len != 0 {
         return frame;
     }
-    let frame = step_six(hw, layout);
+    let frame = step_six(hw, layout, &lease.six);
     if frame.len != 0 {
         return frame;
     }
     // With a new address, the router and the name server are asked for at once.
-    let asks = hw_word_get(hw, ASK);
+    let asks = lease.ask;
     if asks != 0 {
-        hw_word_put(hw, ASK, if asks == 2 { 1 } else { 0 });
-        let ip = hw_word_get(hw, if asks == 2 { ROUTER } else { NAMES });
-        if near(hw, ip) {
-            return ask(hw, ip);
+        lease.ask = if asks == 2 { 1 } else { 0 };
+        let ip = if asks == 2 { lease.router } else { lease.names };
+        if near(lease, ip) {
+            return ask(hw, address(lease), ip);
         }
     }
     let turn = hw_word_get(hw, TURN) % 64;
@@ -2262,7 +2441,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
         let len = net_take(hw, layout, vm, FROM_INSIDE);
         if len >= 14 {
             hw_word_put(hw, TURN, vm + 1);
-            return from_machine(hw, layout, ways, fours, sixes, vm, len);
+            return from_machine(hw, layout, lease, ways, fours, sixes, vm, len);
         }
         i += 1;
     }
@@ -2271,7 +2450,7 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 40
 
 /// The network's work, as `net_step`, with ratvisor's own driver for the card if there is one: then
 /// up to 32 frames each way, and nothing is left for the firmware's side to send.
-pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
+pub fn net_run(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
 {
@@ -2279,7 +2458,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 409
         return nothing(false);
     }
     if !nic_works(hw) {
-        return net_step(hw, layout, ways, fours, sixes, received);
+        return net_step(hw, layout, lease, ways, fours, sixes, received);
     }
     let mut busy = false;
     let mut i: u64 = 0;
@@ -2289,7 +2468,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 409
             return nothing(true);
         }
         let len = nic_take(hw, FROM_OUTSIDE + FRAME);
-        let frame = net_step(hw, layout, ways, fours, sixes, len);
+        let frame = net_step(hw, layout, lease, ways, fours, sixes, len);
         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {
             nic_give(hw, frame.at, frame.len);
         }
@@ -2303,8 +2482,8 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, ways: &Ways, fours: &mut [Talk; 409
 }
 
 /// The address outside, for the shell to show, or 0.
-pub fn outside_address(hw: &Hw) -> u64
+pub fn outside_address(lease: &Lease) -> u64
     ensures { result < 2 ^ 32 }
 {
-    address(hw)
+    address(lease)
 }

@@ -439,7 +439,8 @@ A contract speaks only of what one processor knows, before and after. `Views.ant
 processor does only what its own view allows by the routines' contracts, then in whatever order they do it,
 every view stays right (`agrees_kept`) and all together is a run of the steps above (`run_reached`). So
 places that the processors' own views say hold different machines have no memory in common
-(`views_isolated`), and nothing of another machine's is in it (`views_nothing_left`).
+(`views_isolated`), and nothing of another machine's is in it (`views_nothing_left`). And the orders that the shell's
+processor knows it gave are the ones in the shared words (`Agrees`), so it may count which places are free.
 
 And of the code, against the contracts of the routines that do these steps:
 - a processor writes Linux to a machine, and enters one, only while it holds it, and with the memory
@@ -465,7 +466,8 @@ And of the code, against the contracts of the routines that do these steps:
   the headers of the machine's packet said (`open`, `Opened`), and whatever a machine sends, the only connections
   that change become its own (`OnlyTo`); the same over IPv6. The headers that the frame then gets are for the address and the port that
   the connection has for the machine (`given_back`, `Returned`), and with a way in, for the port that the way
-  leads to (`lead_in`); over IPv6, that the network in the machine's address is the machine's is not proved.
+  leads to (`lead_in`). Over IPv6 the address is the machine's latest, in the network with the machine's number, and a
+  way in answers only who is in the network outside (`NearSix`).
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
 not in the buffer. There the address and the port become what was asked, and no other byte changes but
@@ -494,9 +496,23 @@ last written there are the proved headers: that nothing which it writes after th
 the zeros that fill a short frame or the empty head before a frame, is in their place (`Stands`, `StandsWhole`).
 
 Not proved: that what is read from the buffer is what came, or what the machine sent, and that no device writes to a
-frame's place meanwhile; that a frame's other bytes are of the same packet; and what ratvisor learns from outside
-and keeps in shared words: its own address, the router, the name server, the cards of its neighbours, and the
-IPv6 network's number.
+frame's place meanwhile; and that a frame's other bytes are of the same packet.
+
+A packet for outside goes to the card of its next hop, by IPv4 and IPv6: the address that it is for if that is in the
+network outside, or else the router (`Hop`, `HopSix`). The card is the one in the proved table of neighbours, and the
+frame's first six bytes are it (`Carded`, `card_at`). A neighbour's word changes one place of the table at most, only
+for an address in the network outside, never to a card's address that is for many, and a new neighbour gets a place
+only if it spoke to ratvisor (`Learnt`, `LearntSix`). What a router says by IPv6 is taken as RFC 4861 and 8106 have it,
+option by option (`advert`, `took`, `prefixed`): how long it is a router, the network and how long it holds, the most
+bytes in a packet, and the name server. What a machine sends changes no other machine's address (`OnlyPlace`).
+That the neighbours and the router tell the truth is not proved, and cannot be.
+
+What ratvisor has by DHCP is in a table of the proved code (`Lease`), and every change of it is proved
+(`Heard`, `Held`): a message counts only if it answers ratvisor's last question, to its own card; an address is
+taken only if it is the one that was offered, by the server whose offer was taken, or is renewed; and the mask,
+the router, the name server and the time are those of that message's options, each the first of its kind that is long
+enough and lies in the message (`option_from`). That the server tells the truth is not to be proved: DHCP
+has nothing to check it by.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -529,10 +545,15 @@ number, the table of machines has that machine running, stopped or gone, or the 
 was not in the state that the command needs, or that the machine was in that state, and it failed (`Does`). `create` makes one
 machine of the size and with the processors that were typed, at a number that was free (`Creates`). It fails only if the
 number of processors is wrong, all 64 numbers are taken, or there is no room of that size at the pool's start or
-after any machine (`NoRoom`); and `delete` only if the machine has memory that could not be cleared. And
+after any machine (`NoRoom`); and `delete` never fails for a machine that is stopped. Every machine in the table is
+one that can start (`Startable`): its memory is in the pool, in whole pages of the size that maps it, and it has
+1 to 64 processors. `start` demands that of its caller, so it has no answer that a machine's memory or number of
+processors is wrong. That too few places are free it says only if so (`few`): if, of the 16 places of each processor
+but the shell's, fewer have no order than the machine has processors (`open_places`). And
 `console` gives the keys to the one that was asked for, and the screen too (`Shows`). When Enter comes at the prompt,
 the line that was typed is what is obeyed (`Answers`). Not proved: that a `start` or
-`stop` which could work does not fail, and that the text on the screen says the outcome.
+`stop` which could work does not fail for one of the reasons that are left, which are that the firmware found no Linux, and that a
+processor does not answer in time; and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -561,7 +582,12 @@ Not proved:
 - that a drive does what its commands say, and that what it says has ended is the request that had the slot then: a
   drive's own word for it is the slot's number. Proved is that only a request that waits can end, and only once
   (`Ends`), and that a new one gets only a slot whose own has ended (`slot_for`, `record`). An NVMe drive that takes too
-  long is stopped before its slots are free again, and the code checks for the machine's last reset of its disk;
+  long is stopped before its slots are free again, and the code checks for the machine's last reset of its disk.
+  Of errors it is proved that an NVMe completion with any error in it is a request that failed (`Says`), as is a USB
+  disk's that did not go well, but for a flush that the disk refuses (`settle`); and that a machine is told that a request of a slot is
+  done only if the last part went well and no byte is left (`outcome`). A request that
+  failed on an NVMe drive is given to it again, at most three times, and not if the drive says that it would fail again
+  (`again`). That the driver read the drive's word right is not proved;
 - the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
@@ -1192,8 +1218,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 775 mutants:
-- 758 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 819 mutants:
+- 802 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1208,7 +1234,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-733 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+780 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
 - 686 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 47 leave no goal open, but a written proof no longer goes through, because something that it proves does
@@ -1221,10 +1247,10 @@ Of the 60 in `rv_volumes`, 40 leave a goal open and 20 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 42 survive, each marked in the list with its reason:
+The other 39 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 25 lie outside what the proofs claim, and the "Limits" below list them:
+- 22 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1237,11 +1263,8 @@ The other 42 survive, each marked in the list with its reason:
     machine;
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
-  - an NVMe command that failed, taken for one that did not;
-  - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
-    told that an end counts its packets anew;
+  - a USB controller that is not told that an end counts its packets anew;
   - a network card that is never told to receive;
-  - a way in by IPv6 from all the internet;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
     cleared again before Linux goes in, a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
 

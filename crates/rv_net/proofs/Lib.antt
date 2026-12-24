@@ -3,16 +3,156 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.rv_net.specs use Only, OnlyIn, part, total, two, words
-from Rattle.rv_net.types use Head, Page
-from std.Logic use inl, inr
-from Rattle.rv_net.crate.needs use seal_page-returns-goal, total-loop-i-init-goal, total-loop-i-preserved-goal, sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal, way_out-returns-then-found-port-clause-leads-goal
+from Rattle.rv_net.specs use advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.types use Head, Link, Page
+from std.Logic use inl, inr, ◌⊎◌
+from native.Decide use dec_lt
+from Rattle.rv_net.crate.needs use heard_six-returns-goal, option-returns-goal, kind_of-returns-goal, seal_page-returns-goal, total-loop-i-init-goal, total-loop-i-preserved-goal, sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal, way_out-returns-then-found-port-clause-leads-goal
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
 from Rv.Share use between_after, between_before, between_next, between_none, between_uncopied, uncopied_next, uncopied_none, uncopied_written
 
-pub ruleset default_tactic = (auto, between_none, between_next, between_after, between_before, between_uncopied, uncopied_none, uncopied_next, uncopied_written, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+from std.List use List
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb, ltb
+
+-- One option of a message looked at.
+pub option_none : (bytes : List ℕ) (len code size at : ℕ) → option_from bytes len code size 0 at ≡ 0
+unfolding option_from
+option_none bytes len code size at = refl
+
+pub option_one : (bytes : List ℕ) (len code size n at : ℕ) → 0 < n
+    → option_from bytes len code size n at
+      ≡ cond (leb len at) 0
+          (cond (eqb (get_or bytes at 0) code)
+            (cond (leb (at + 2 + size) len && leb size (get_or bytes (at + 1) 0)) (at + 2) 0)
+            (cond (eqb (get_or bytes at 0) 255) 0
+              (cond (eqb (get_or bytes at 0) 0) (option_from bytes len code size (n - 1) (at + 1))
+                (cond (leb len (at + 1)) 0 (option_from bytes len code size (n - 1) (at + 2 + get_or bytes (at + 1) 0))))))
+unfolding option_from
+option_one bytes len code size zero at some = absurd omega
+option_one bytes len code size (suc n) at some =
+    let less : n ≡ suc n - 1 = omega in
+    subst (λ (k : ℕ). option_from bytes len code size (suc n) at
+      ≡ cond (leb len at) 0
+          (cond (eqb (get_or bytes at 0) code)
+            (cond (leb (at + 2 + size) len && leb size (get_or bytes (at + 1) 0)) (at + 2) 0)
+            (cond (eqb (get_or bytes at 0) 255) 0
+              (cond (eqb (get_or bytes at 0) 0) (option_from bytes len code size k (at + 1))
+                (cond (leb len (at + 1)) 0 (option_from bytes len code size k (at + 2 + get_or bytes (at + 1) 0)))))))
+      less refl
+
+pub value_is : (bytes : List ℕ) (len code without : ℕ)
+    → value_of bytes len code without
+      ≡ cond (eqb (option_from bytes len code 4 64 240) 0) without (four_at bytes (option_from bytes len code 4 64 240))
+unfolding value_of
+value_is bytes len code without = refl
+
+pub kind_is : (bytes : List ℕ) (len : ℕ)
+    → kind_in bytes len
+      ≡ cond (eqb (option_from bytes len 53 1 64 240) 0) 0 (get_or bytes (option_from bytes len 53 1 64 240) 0)
+unfolding kind_in
+kind_is bytes len = refl
+
+-- What a router says of a network, what one option says, and one step along the options.
+pub prefixed_is : (l : Link) (net valid prefer own now : ℕ)
+    → prefixed l net valid prefer own now
+      ≡ cond (eqb net l.address.high && not (eqb l.address.high 0)) (record l { until = now + valid })
+          (cond ((leb l.until now || eqb (l.address.high / 144115188075855872) 126) && not (eqb valid 0) && not (eqb prefer 0)
+              && not (eqb net 0) && not (eqb (net / 18014398509481984) 1018) && not (eqb (net / 72057594037927936) 255))
+            (record l { address = record { high = net; low = own }; until = now + valid }) l)
+unfolding prefixed
+prefixed_is l net valid prefer own now = refl
+
+pub took_is : (l : Link) (bytes : List ℕ) (at : ℕ) (still : Bool) (own now : ℕ)
+    → took l bytes at still own now
+      ≡ cond (eqb (get_or bytes at 0) 3 && eqb (get_or bytes (at + 1) 0) 4 && eqb (get_or bytes (at + 2) 0) 64
+            && eqb (get_or bytes (at + 3) 0 / 64 % 2) 1)
+          (prefixed l (six_at bytes (at + 16)).high (four_at bytes (at + 4)) (four_at bytes (at + 8)) own now)
+          (cond (eqb (get_or bytes at 0) 5 && eqb (get_or bytes (at + 1) 0) 1 && still) (record l { most = four_at bytes (at + 4) })
+            (cond (eqb (get_or bytes at 0) 25 && leb 3 (get_or bytes (at + 1) 0) && still && not (eqb (four_at bytes (at + 4)) 0))
+              (record l { names = six_at bytes (at + 8) }) l))
+unfolding took
+took_is l bytes at still own now = refl
+
+pub advert_none : (l : Link) (bytes : List ℕ) (len : ℕ) (still : Bool) (own now at : ℕ) → advert l bytes len still own now 0 at ≡ l
+unfolding advert
+advert_none l bytes len still own now at = refl
+
+pub advert_one : (l : Link) (bytes : List ℕ) (len : ℕ) (still : Bool) (own now n at : ℕ) → 0 < n
+    → advert l bytes len still own now n at
+      ≡ cond (ltb len (at + 8)) l
+          (cond (eqb (get_or bytes (at + 1) 0) 0 || ltb len (at + get_or bytes (at + 1) 0 * 8)) l
+            (advert (took l bytes at still own now) bytes len still own now (n - 1) (at + get_or bytes (at + 1) 0 * 8)))
+unfolding advert
+advert_one l bytes len still own now zero at some = absurd omega
+advert_one l bytes len still own now (suc n) at some =
+    let less : n ≡ suc n - 1 = omega in
+    subst (λ (k : ℕ). advert l bytes len still own now (suc n) at
+      ≡ cond (ltb len (at + 8)) l
+          (cond (eqb (get_or bytes (at + 1) 0) 0 || ltb len (at + get_or bytes (at + 1) 0 * 8)) l
+            (advert (took l bytes at still own now) bytes len still own now k (at + get_or bytes (at + 1) 0 * 8))))
+      less refl
+
+pub ruleset default_tactic = (auto, prefixed_is, took_is, advert_none, advert_one, option_none, option_one, value_is, kind_is, between_none, between_next, between_after, between_before, between_uncopied, uncopied_none, uncopied_next, uncopied_written, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+
+-- Where the options of a router's message end: 32 were taken, or the next is not whole.
+no_more : (l : Link) (bytes : List ℕ) (len : ℕ) (still : Bool) (own now i at : ℕ)
+    → (32 ≤ i) ⊎ (len < at + 8) ⊎ (get_or bytes (at + 1) 0 ≡ 0) ⊎ (len < at + get_or bytes (at + 1) 0 * 8) → i ≤ 32
+    → advert l bytes len still own now (32 - i) at ≡ l
+no_more l bytes len still own now i at out lt = elim (dec_lt i 32) [
+    | yes more ↦
+        let end_ : (len < at + 8) ⊎ (get_or bytes (at + 1) 0 ≡ 0) ⊎ (len < at + get_or bytes (at + 1) 0 * 8) = grind only (out, more) in
+        advert_one l bytes len still own now (32 - i) at omega ∙ grind only (end_)
+    | no all ↦
+        let none : 0 ≡ 32 - i = omega in
+        subst (λ (k : ℕ). advert l bytes len still own now k at ≡ l) none (advert_none l bytes len still own now at) ]
+
+pub heard_six-returns {𝓁} : heard_six-returns-goal {𝓁}
+heard_six-returns known =
+    let was = known.loop-i.invariant in
+    let bytes = known.args.m.now.bytes in
+    let at = known.loop-i.at in
+    let out : (32 ≤ known.loop-i.i) ⊎ (known.args.m.now.len < at + 8) ⊎ (get_or bytes (at + 1) 0 ≡ 0)
+          ⊎ (known.args.m.now.len < at + get_or bytes (at + 1) 0 * 8) = elim known.after-loop-i.branch [
+      | inl way ↦ (let size = way.at_one-size.ensures.value.0 in elim way.after-if-size-eq0-then-at-len.branch [
+          | inl none ↦ grind only (size, none.if-size-eq0.is)
+          | inr long ↦ grind only (size, long.if-at-len-else-size-eq0.is, was.3) ])
+      | inr way ↦ elim way.not-then-i-lt32.branch [
+          | inl all ↦ inl (all.if-i-lt32.is)
+          | inr short ↦ grind only (short.if-at-len.is, was.3) ] ] in
+    let still = not (eqb known.holds.result 0) in
+    let done = no_more known.loop-i.link bytes known.args.m.now.len still known.args.own known.args.now known.loop-i.i at out was.0 in
+    grind only (known.end-link, done, was.3, was.4)
+
+-- Where the search of the options ends without one: 64 were looked at, or the message is at its end.
+searched : (bytes : List ℕ) (len code size i at : ℕ) → (64 ≤ i) ⊎ (len ≤ at) → i ≤ 64
+    → option_from bytes len code size (64 - i) at ≡ 0
+searched bytes len code size i at out lt = elim (dec_lt i 64) [
+    | yes more ↦
+        let end_ : len ≤ at = omega (out, more) in
+        option_one bytes len code size (64 - i) at omega ∙ grind only (end_)
+    | no all ↦
+        let none : 0 ≡ 64 - i = omega in
+        subst (λ (k : ℕ). option_from bytes len code size k at ≡ 0) none (option_none bytes len code size at) ]
+
+pub option-returns {𝓁} : option-returns-goal {𝓁}
+option-returns known =
+    let was = known.loop-i.invariant in
+    let out : (64 ≤ known.loop-i.i) ⊎ (known.args.m.now.len ≤ known.loop-i.at) = elim known.not-then-i-lt64.branch [
+      | inl way ↦ inl (way.if-i-lt64.is)
+      | inr way ↦ inr (omega (way.if-at-len.is, was.3)) ] in
+    let none = searched known.args.m.now.bytes known.args.m.now.len known.args.code known.args.size known.loop-i.i known.loop-i.at out was.0 in
+    grind only (none, was.3, was.4)
+
+pub kind_of-returns {𝓁} : kind_of-returns-goal {𝓁}
+kind_of-returns known =
+    let is = kind_is known.args.m.now.bytes known.args.m.now.len in
+    let found = known.option-at.ensures.value in
+    elim known.if-at-eq0.branch [
+    | inl way ↦ grind only (is, found, way.if-at-eq0.is, way.value-is)
+    | inr way ↦ grind only (is, found, way.if-at-eq0.is, way.value-is, way.at_one.ensures.value) ]
 
 -- The way in that the search found is the one that leads there.
 pub way_in-returns-then-found-port {𝓁} : way_in-returns-then-found-port-goal {𝓁}

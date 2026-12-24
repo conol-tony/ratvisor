@@ -50,17 +50,28 @@ NoRoom v size vcpus = ((vcpus ≡ 0) ⊎ (64 < vcpus))
           × ((i : ℕ) → i < 64 → Present v i
               → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)))
 
+-- A size, in MiB, of whole pages of 2 MiB; one of more than 3 GiB is of whole GiB, which map it.
+abbrev pub Sized : ℕ → Type 0
+Sized size = (2 ≤ size) × (size % 2 ≡ 0) × ((size ≤ 3072) ⊎ (size % 1024 ≡ 0))
+
+-- A machine that `rv_vm.start` takes: its memory begins where a page that maps it can, and it has 1 to 64
+-- processors.
+unfoldable pub Startable : ℕ → ℕ → ℕ → Type 0
+Startable base size vcpus = Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) ⊎ (base % 1024 ≡ 0))
+  × (1 ≤ vcpus) × (vcpus ≤ 64)
+
 -- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
 -- its layout starts at 256 MiB and has at most 130 MiB (boot/layout.h).
 abbrev pub PoolFits : ℕ → ℕ → Type 0
-PoolFits base size = (base ≤ 16777216) × (size ≤ 16777216) × ((size ≡ 0) ⊎ (4096 ≤ base))
+PoolFits base size = (base % 1024 ≡ 0) × (base + size ≤ 524288) × ((size ≡ 0) ⊎ (4096 ≤ base))
 
--- The pool is where it may be, every machine's memory is in it, and no two machines' meet.
+-- The pool is where it may be, every machine's memory is in it, no two machines' meet, and each can start.
 abbrev pub Good : Vms → Type 0
 Good v = PoolFits v.pool_base v.pool_size
   × ((i : ℕ) → i < 64 → Present v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
   × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
       → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
+  × ((i : ℕ) → i < 64 → Present v i → Startable (get_or v.base i 0) (get_or v.size i 0) (get_or v.vcpus i 0))
 
 -- Machine `n` is new, does not run, and has what was asked for; the others are as they were.
 abbrev pub Made : Vms → Vms → ℕ → ℕ → ℕ → Type 0
@@ -78,6 +89,10 @@ Marked old new n state = (get_or new.state n 0 ≡ state)
   × (new.base ≡ old.base) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
   × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
 
+-- The pool stays where it is.
+abbrev pub SamePool : Vms → Vms → Type 0
+SamePool old new = (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
+
 -- The table's pool, in MiB, is in the gigabytes from `pool` to before `pool_end`.
 abbrev pub PoolIs : Vms → ℕ → ℕ → Type 0
 PoolIs v pool pool_end =
@@ -86,6 +101,10 @@ PoolIs v pool pool_end =
 -- The shell's table is good, the command being typed fits its line, and the terminal is in its bounds.
 abbrev pub Fine : Shell → Type 0
 Fine s = Good s.vms × (s.typed.len ≤ 96) × Fits s.term
+
+-- Such a shell, whose pool is the one that the layout leaves for machines.
+abbrev pub Housed : Shell → ℕ → ℕ → Type 0
+Housed s pool pool_end = Fine s × PoolIs s.vms pool pool_end
 
 -- The table is what the processors were told, in bytes: a machine that the table does not have as
 -- running is one that no processor holds or can come to hold; and one that has memory is in the table,
