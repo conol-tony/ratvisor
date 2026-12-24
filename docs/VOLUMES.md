@@ -34,7 +34,7 @@ What is other on a USB disk:
 - An area without a name (one that is not formatted yet, or was formatted before there were names) is used as it is found when ratvisor
   starts, but is not known again once its disk was unplugged, or reset after a failure, until ratvisor starts again.
 - Each write is one sector, since USB disks do not say how much they write whole when their power goes. In QEMU
-  one `dd` wrote 2.5 MB/s to a volume. **A cheap stick may be much slower**: one that was tried
+  one `dd` wrote 3 to 5 MB/s to a volume. **A cheap stick may be much slower**: one that was tried
   for machines' partitions wrote small pieces at 0.05 MB/s, and hung.
 - Each flush is sent to the disk, whether or not it says that it keeps what is written for a while. A disk that does not know the
   command, and says just that, is trusted to keep what it wrote only if it also said, when it was asked for that (MODE SENSE), that it does not keep what is written for a while. If it says that it does, or said so once since ratvisor started, or does not say, or gives any other reason, the flush failed, and volumes cannot be used on that disk. **So some cheap sticks cannot be used: those that neither flush nor say that they have nothing to flush.**

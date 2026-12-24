@@ -586,8 +586,8 @@ volumes.
 
 All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/observed/volumes-usb.txt),
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
-wrote 100 MiB did 2.5 MB/s, and the one that read 329 MB/s; on NVMe the same build did 4.4 and 219, one run each, all while the computer
-had other work. `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
+wrote 100 MiB did 3.2 MB/s, and the one that read 155 MB/s; on NVMe the same build did 4.7 and 396, one run each, all while the computer
+had other work, which matters much: two more such runs on USB wrote 3.9 and 4.8 MB/s and read 288 and 262. `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
 the request failed and the next ones found the volumes of the first disk as they were, and all that the file has outside of the area stayed as
@@ -1298,16 +1298,16 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-@@K are refused by the proofs. The script counts them by what refused them, as that is not equally good
+815 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- @@G leave a goal open: the tactics no longer prove that the code meets a contract;
-- @@W leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 736 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 79 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 64 in `rv_volumes`, 41 leave a goal open and 23 fail a written proof. Four of them damage the area in a
+Of the 65 in `rv_volumes`, 42 leave a goal open and 23 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. Four more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
@@ -1704,7 +1704,8 @@ here.
     disk any more once it says that its ends are at rest and that it has let go of it (DISABLE SLOT). An end is at rest if the
     controller says that it stopped it (STOP ENDPOINT), or did one of the two commands that it does only for an end that does not run
     (RESET ENDPOINT, SET TR DEQUEUE POINTER);
-  - that what the controller keeps of the disk in memory (the device context) has the kinds of its ends right, which `stick_look` reads;
+  - that what the controller keeps of the disk in memory (the device context) has the kinds of its ends right, which `stick_look` reads, and that where its doorbells are and how large its contexts
+    are never changes, as those are read once, when it is set up;
   - that an end at rest goes on only when its doorbell is rung. The primitives `stick_ring`, `stick_bell` and
     `stick_other` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
     leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller
