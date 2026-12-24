@@ -2108,7 +2108,7 @@ hw_disk_at:
 
 /* The commands of the volumes' area to a USB disk (rv_usb's Errand, one word: the command's number). stick_notes has what is
  * kept of the last two, by the number's lowest bit: the number (0), the device's ends inward and outward (8, 16), where in
- * the shared memory each of the five entries is (24 on), what the events said of each (64 on), and the device (104). In the shared memory
+ * the shared memory each of the five entries is (24 on), and what the events said of each (64 on). In the shared memory
  * each has 256 bytes at STICK_WRAPS: the command's 31 bytes, the disk's answer at 64, and why it refused at 128. The page
  * after has the ring of events. An Event's word is its count: event_count has how many the controller wrote, and then
  * there are the last one's two halves. */
@@ -2116,12 +2116,11 @@ hw_disk_at:
 #define STICK_EVENTS    0x3a000
 #define STICK_PLACES    24
 #define STICK_HEARD     64
-#define STICK_DEVICE    104
 #define STICK_CONTEXTS  0x4ab000                /* rv_usb's DEVICES: 0x4000 bytes for each, its contexts first */
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
     .globl stick_sense, stick_over, stick_unknown, stick_clear, stick_look, stick_kind, stick_ring, stick_bell
-    .globl stick_other, stick_meets, stick_polls
+    .globl stick_other, stick_meets, stick_polls, stick_ends
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
 stick_find:
     mov (%rsi), %rax
@@ -2237,15 +2236,19 @@ bell:
     add %rcx, %rax
     mov %edx, (%rax,%rsi,4)
 1:  ret
-/* stick_bell(errand, hw, which): the end does something from here on, so what was heard of its rest is no longer so. */
+/* stick_ends(slots, inward, outward), of two Ends as stick_look gives them: an Ends, one word, with the device, and the numbers
+ * of the end inward from bit 8 on and of the one outward from bit 16 on. */
+stick_ends:
+    movzwl (%rsi), %eax
+    movzbl 1(%rdx), %ecx
+    shl $16, %ecx
+    or %ecx, %eax
+    ret
+/* stick_bell(ends, hw, which): the end inward (3) or outward (4) has something new. */
 stick_bell:
-    mov %rdi, %rsi
-    call stick_find
-    movq $0, STICK_PLACES(%r11,%rdx,8)
-    movq $0, STICK_HEARD(%r11,%rdx,8)
-    mov 8 - 3 * 8(%r11,%rdx,8), %rdx
-    mov STICK_DEVICE(%r11), %rsi
-    inc %rsi
+    movzbl (%rdi), %esi
+    inc %esi
+    movzbl -2(%rdi,%rdx), %edx
     jmp bell
 /* stick_other(bells, hw, device, end) */
 stick_other:
@@ -2257,14 +2260,10 @@ stick_meets:
 stick_polls:
     mov $1, %eax
     ret
-/* stick_new(hw, inward, outward), of two Ends */
+/* stick_new(hw, ends) */
 stick_new:
-    mov (%rsi), %rax
-    movzbl %al, %r8d                            /* the device */
-    movzbl %ah, %esi
-    mov (%rdx), %rax
-    shr $8, %eax
-    movzbl %al, %r9d
+    movzbl 2(%rsi), %r9d
+    movzbl 1(%rsi), %esi
     movabs $stick_count, %rcx
     mov (%rcx), %rdx
     inc %edx
@@ -2282,7 +2281,6 @@ stick_new:
     xor %eax, %eax
     mov $13, %ecx
     rep stosq
-    mov %r8, STICK_DEVICE - 128(%rdi)
     mov %rdx, %rax
     ret
 stick_tag:
@@ -2352,7 +2350,7 @@ stick_why:
     mov 40(%r9), %rax
     mov %rax, 8(%rcx)
     ret
-/* stick_ask(errand, hw, at, entry), stick_drop(errand, hw, at, entry), stick_halt(errand, hw, which, at, first, entry). They go on with
+/* stick_ask(errand, hw, at, entry), stick_drop(errand, ends, at, entry), stick_halt(errand, ends, which, at, first, entry). They go on with
  * the kind of entry in %rdx, its place in %rcx, and its halves in %r8 and %r9. */
 stick_ask:
     mov %rdi, %rsi
@@ -2402,7 +2400,7 @@ stick_sense:
     call stick_find
     mov 128(%r10,%rdx,8), %rax
     ret
-/* stick_over(line, errand), stick_unknown(line, errand, why), stick_clear(line, errand): the area's slot is free. */
+/* stick_over(line, errand), stick_unknown(line, errand, why), stick_clear(line, errand, ends): the area's slot is free. */
 stick_over:
 stick_unknown:
 stick_clear:

@@ -267,6 +267,21 @@ unsafe impl Owns for End {
     ghost definition = { specs.owns_nothing };
 }
 
+/// A device's two ends for data (`specs.Ends`), of which there is one for each part of the area's request, made by
+/// `stick_part`: whoever has the area's disk do something needs it, and it counts that. Its word is the device, the
+/// number of the end inward from bit 8 on, and of the one outward from bit 16 on.
+#[repr(C)]
+#[derive(Drop)]
+struct Ends {
+    word: u64,
+}
+
+unsafe impl Owns for Ends {
+    ghost Value = { specs.Ends };
+    ghost decode = { λ _ model. specs.ends_model model };
+    ghost definition = { specs.owns_nothing };
+}
+
 /// Leave to have the ends of devices for data do something for other than the area's commands (`stick_other`). What gives
 /// the area's commands (`errand_done`, and what that calls) does not have it, and cannot get it.
 #[repr(C)]
@@ -296,14 +311,19 @@ unsafe extern "C" {
     safe fn stick_ring(hw: &Hw, slot: u64, end: u64)
         requires { (slot ≤ 16) × ((slot ≡ 0 → end ≡ 0) × (slot ≢ 0 → end ≡ 1)) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
-    /// Tells it that an end for data of the errand's device has something new, inward (3) or outward (4). That end does
-    /// something again from here on, so what was heard of its rest is gone.
-    safe fn stick_bell(errand: &mut Errand, hw: &Hw, which: u64)
+    /// The two ends for data of the area's disk, for one who gives it the next part of the area's request. What gives
+    /// the area's commands (`errand_done`, and what that calls) does not have the slots, so it cannot make another.
+    /// This does nothing.
+    safe fn stick_ends(slots: &mut Slots, inward: &End, outward: &End) -> Ends
+        requires { specs.Bulk inward.now outward.now }
+        ensures { slots.new ≡ slots.old }
+        ensures ends { (result.device ≡ inward.now.device) × (result.inward ≡ inward.now.number) × (result.outward ≡ outward.now.number) }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+    /// Tells the controller that one of them has something new, inward (3) or outward (4). It does something again from here
+    /// on, so what any errand heard of its rest is of no use any more (`specs.Rests`).
+    safe fn stick_bell(ends: &mut Ends, hw: &Hw, which: u64)
         requires { (3 ≤ which) × (which < 5) }
-        ensures {
-            specs.Set errand.old errand.new which 0
-              × (errand.new ≡ record errand.old { places = errand.new.places; heard = errand.new.heard })
-        }
+        ensures { specs.Rung ends.old ends.new which }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     /// The same of any device, for one who has the leave.
     safe fn stick_other(bells: &Bells, hw: &Hw, device: u64, end: u64)
@@ -338,13 +358,12 @@ unsafe extern "C" {
     safe fn stick_next(event: &Event) -> u64
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// A new errand, for the device whose ends for data these are, inward and outward, as the controller has them. It
-    /// has a number that no command had, of 2^31, and that none of the machines' requests ever has.
-    safe fn stick_new(hw: &Hw, inward: &End, outward: &End) -> Errand
-        requires { specs.Bulk inward.now outward.now }
+    /// A new errand, for the device with these ends. It has a number that no command had, of 2^31, and that none of the
+    /// machines' requests ever has.
+    safe fn stick_new(hw: &Hw, ends: &Ends) -> Errand
         ensures { specs.Unsent result × (result.tag < 4294967296) }
-        ensures ends { (result.device ≡ inward.now.device) × (result.inward ≡ inward.now.number) × (result.outward ≡ outward.now.number) }
-        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+        ensures ends { specs.Of result ends.now }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
     safe fn stick_tag(errand: &Errand) -> u64
         ensures { result ≡ errand.now.tag }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
@@ -405,23 +424,25 @@ unsafe extern "C" {
 
     /// Puts a command for the controller at `at` in the ring for those, about the end of the errand's device that has its
     /// data inward (3) or outward (4): each of the three that there may be is done well only if that end does nothing
-    /// any more (`specs.Halts`). `first` is where the controller is to go on, if it ever does, for the one that says that.
-    safe fn stick_halt(errand: &mut Errand, hw: &Hw, which: u64, at: u64, first: u64, entry: u64)
+    /// any more (`specs.Halts`). `first` is where the controller is to go on, if it ever does, for the one that says
+    /// that. The errand keeps how often the end was told to go on until now.
+    safe fn stick_halt(errand: &mut Errand, ends: &Ends, which: u64, at: u64, first: u64, entry: u64)
         requires {
             (errand.old.sent ≡ 1) × (3 ≤ which) × (which < 5) × specs.InRing (specs.ring_of 16 0) at × specs.Fresh errand.old at
-              × specs.Halts errand.old which first entry
+              × specs.Halts errand.old which first entry × specs.Of errand.old ends.now
         }
         ensures {
-            specs.Set errand.old errand.new which at
-              × (errand.new ≡ record errand.old { places = errand.new.places; heard = errand.new.heard })
+            specs.Set errand.old errand.new which at × specs.Heard errand.old errand.new
+              × (errand.new.asof which ≡ ends.now.rung which) × ((i : ℕ) → i ≢ which → errand.new.asof i ≡ errand.old.asof i)
         }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Puts the command for the controller to let go of the errand's device at `at` in the ring for those (DISABLE SLOT). It
-    /// may be told so only once both ends for data do nothing any more, which are two, one inward and one outward.
-    safe fn stick_drop(errand: &mut Errand, hw: &Hw, at: u64, entry: u64)
+    /// may be told so only once both ends for data do nothing any more, which are two, one inward and one outward, and
+    /// were not told to go on since.
+    safe fn stick_drop(errand: &mut Errand, ends: &Ends, at: u64, entry: u64)
         requires {
-            (errand.old.sent ≡ 1) × specs.Halted errand.old × specs.Two errand.old × specs.InRing (specs.ring_of 16 0) at × specs.Fresh errand.old at
+            (errand.old.sent ≡ 1) × specs.Of errand.old ends.now × specs.Halted errand.old ends.now × specs.Two ends.now × specs.InRing (specs.ring_of 16 0) at × specs.Fresh errand.old at
               × specs.Entry entry 0 (43980465111040 + (errand.old.device + 1) * 72057594037927936)
         }
         ensures {
@@ -470,10 +491,10 @@ unsafe extern "C" {
 
     /// The controller has let go of the errand's device, whose ends did nothing any more, and says so. It reaches for no
     /// memory for it any more, and what the disk did of the command, it did.
-    safe fn stick_clear(line: &mut Line, errand: &Errand)
-        requires { specs.Its line.old errand.now × specs.Halted errand.now × specs.Done errand.now 2 }
+    safe fn stick_clear(line: &mut Line, errand: &Errand, ends: &Ends)
+        requires { specs.Its line.old errand.now × specs.Of errand.now ends.now × specs.Halted errand.now ends.now × specs.Done errand.now 2 }
         ensures { specs.Voided line.old line.new }
-        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -642,9 +663,13 @@ fn ring_next(hw: &Hw, device: u64, which: u64) -> u64
 }
 
 /// Puts an entry in a ring. The last place always leads back to the first, and with each round the
-/// mark of the entries that the controller is to take changes.
+/// mark of the entries that the controller is to take changes. Nothing is put there once the controller was given up: it may
+/// not have stopped, and what it may still reach for was written down then (`give_up`).
 fn push(hw: &Hw, device: u64, which: u64, first: u64, second: u64)
 {
+    if hw_word_get(hw, STATE) != WORKS {
+        return;
+    }
     let now = hw_word_get(hw, ring_word(device, which)) % 512;
     let n = now % 256 % 255;
     let mark = now / 256;
@@ -986,29 +1011,33 @@ fn stands(hw: &Hw) -> bool
     state != 0xffff_ffff && bit(state, 0)
 }
 
-/// Stops the controller and resets it, and says whether it did both. If it does not even say that it stands still, neither
-/// before the reset nor after it, then that is kept (`RUNS_ON`).
+/// Stops the controller and resets it, and says whether it did both. If it does not say that it stands still it is not
+/// reset, which may be done only then (xHCI, 5.4.1), and that is kept (`RUNS_ON`).
 fn halt(hw: &Hw) -> bool
 {
     let at = running(hw);
     let now = reg(hw, at);
     set(hw, at, now & 0xffff_fff0);
     wait(hw, at + 4, 0, true, 100);
-    let stood = stands(hw);
+    if !stands(hw) {
+        hw_word_put(hw, RUNS_ON, 1);
+        return false;
+    }
+    hw_word_put(hw, RUNS_ON, 0);
     set(hw, at, 2);
     pause(hw, 2);
-    let reset = wait(hw, at, 1, false, 5000) && wait(hw, at + 4, 11, false, 5000) && stands(hw);
-    hw_word_put(hw, RUNS_ON, if stood || reset { 0 } else { 1 });
-    reset
+    wait(hw, at, 1, false, 5000) && wait(hw, at + 4, 11, false, 5000) && stands(hw)
 }
 
 /// Gives the controller up: it is stopped as a whole, and nothing is asked of it any more. If it does not stop, the buffers
-/// that it may still reach for are not used again until it has (`usb_loose`).
+/// that it may still reach for are not used again until it has (`usb_loose`): those of all requests that a disk has now. No
+/// disk gets another after this (`push`, `tell`).
 fn give_up(hw: &Hw)
 {
-    halt(hw);
     hw_word_put(hw, STATE, DEAD);
+    halt(hw);
     if hw_word_get(hw, RUNS_ON) == 0 {
+        hw_word_put(hw, LOOSE, 0);
         return;
     }
     let mut device: u64 = 0;
@@ -1717,6 +1746,15 @@ fn piece(at: u64, slot: u64, done: u64, n: u64, len: u64) -> u64
     at + slot_buffer(slot) + done + n * 4096
 }
 
+/// Tells the controller that a device's end for data has something new, unless it was given up.
+fn tell(hw: &Hw, bells: &Bells, device: u64, end: u64)
+    requires { (bells.now.given ≡ 1) × (device < 16) × (end < 32) }
+{
+    if hw_word_get(hw, STATE) == WORKS {
+        stick_other(bells, hw, device, end);
+    }
+}
+
 /// Gives a disk a command. Its data is from the disk if `into`, and is in the buffer of slot `slot`. For slot
 /// 32 it is ratvisor's own, at `DATA`. The volumes' area has no part in this: its commands go through `stick_part`.
 fn give(hw: &Hw, bells: &Bells, device: u64, ask: &Ask, slot: u64, into: bool)
@@ -1754,34 +1792,34 @@ fn give(hw: &Hw, bells: &Bells, device: u64, ask: &Ask, slot: u64, into: bool)
     put(hw, device, COMES_IN, if into { 1 } else { 0 });
     put(hw, device, ANSWERS, 0);
     let out = end_of(hw, device, OUTWARD);
-    stick_other(bells, hw, device, out);
+    tell(hw, bells, device, out);
     if len == 0 {
-        await_answer(hw, bells, device);
+        await_answer(hw, bells, device, 0);
     } else if into {
         let end = end_of(hw, device, INWARD);
-        stick_other(bells, hw, device, end);
+        tell(hw, bells, device, end);
     }
 }
 
 /// Has the disk say how its command went, once its data has gone or come: not before, which not
-/// every disk takes well.
-fn await_answer(hw: &Hw, bells: &Bells, device: u64)
+/// every disk takes well. `short` is how many bytes of the data did not go or come, which is kept (`got`).
+fn await_answer(hw: &Hw, bells: &Bells, device: u64, short: u64)
     requires { (bells.now.given ≡ 1) × (device < 16) }
 {
-    put(hw, device, ANSWERS, 1);
+    put(hw, device, ANSWERS, 1 + short % 0x1_0000_0000);
     put(hw, device, CODES + INWARD, 0);
     let place = ring_next(hw, device, INWARD) / 16 * 16;
     put(hw, device, EXPECTED, place);
     let at = hw_buffer_at(hw) + WRAPS + device * 256 + 64;
     push(hw, device, INWARD, at, 13 | NORMAL | TELL);
     let end = end_of(hw, device, INWARD);
-    stick_other(bells, hw, device, end);
+    tell(hw, bells, device, end);
 }
 
 /// Has the device's end go on after it stalled, or a transfer of it was given up. The device counts
 /// its packets from the start again then, so the controller has to as well: it does if the end is
-/// taken away and added.
-fn unstall(hw: &Hw, device: u64, which: u64) -> bool
+/// taken away and added. The device is told so only if it is to be asked (`tells`).
+fn unstall(hw: &Hw, device: u64, which: u64, tells: bool) -> bool
     requires { device < 16 }
 {
     let end = end_of(hw, device, which);
@@ -1808,7 +1846,7 @@ fn unstall(hw: &Hw, device: u64, which: u64) -> bool
     let base = hw_buffer_at(hw);
     let good = went_well(command(hw, base + INPUT, CONFIGURE | slot));
     put(hw, device, CODES + which % 3, 0);
-    control(hw, device, asking(0x102, 0, end / 2 + if which == INWARD { 0x80 } else { 0 }, 0), 2000) && good
+    tells && control(hw, device, asking(0x102, 0, end / 2 + if which == INWARD { 0x80 } else { 0 }, 0), 2000) && good
 }
 
 /// Starts the disk's side and ratvisor's anew, after disorder. It says whether the disk answers.
@@ -1816,7 +1854,11 @@ fn restart(hw: &Hw, device: u64) -> bool
     requires { device < 16 }
 {
     let face = get(hw, device, FACE);
-    control(hw, device, asking(0xff21, 0, face, 0), 5000) && unstall(hw, device, INWARD) && unstall(hw, device, OUTWARD)
+    let answers = control(hw, device, asking(0xff21, 0, face, 0), 5000);
+    // Also if it does not answer: the controller must not go on with what was given before.
+    let inward = unstall(hw, device, INWARD, answers);
+    let outward = unstall(hw, device, OUTWARD, answers);
+    inward && outward
 }
 
 /// Resets a disk that no longer answers by its port. What is there is then found again, as if it
@@ -1864,13 +1906,15 @@ fn goes(hw: &Hw, bells: &Bells, device: u64) -> u64
         if code == 0 {
             return if late { BROKEN } else { WAITING };
         }
-        // One that stalls its data, or has less, still says how that went.
+        // One that stalls its data, or has less, still says how that went. How much is missing is kept, at least 1.
+        let left = if into { get(hw, device, LEFT) } else { 0 };
+        let short = if code == 257 || left != 0 { left } else { 1 };
         if code == 262 {
-            unstall(hw, device, if into { INWARD } else { OUTWARD });
+            unstall(hw, device, if into { INWARD } else { OUTWARD }, true);
         } else if code != 257 && code != 269 {
             return BROKEN;
         }
-        await_answer(hw, bells, device);
+        await_answer(hw, bells, device, short);
         return WAITING;
     }
     if out > 257 {
@@ -1882,8 +1926,9 @@ fn goes(hw: &Hw, bells: &Bells, device: u64) -> u64
     }
     if code == 262 && get(hw, device, STALLED) == 0 {
         put(hw, device, STALLED, 1);
-        unstall(hw, device, INWARD);
-        await_answer(hw, bells, device);
+        unstall(hw, device, INWARD, true);
+        let short = get(hw, device, ANSWERS).wrapping_sub(1);
+        await_answer(hw, bells, device, short);
         return WAITING;
     }
     if get(hw, device, ENDED) != get(hw, device, EXPECTED) {
@@ -1901,6 +1946,53 @@ fn goes(hw: &Hw, bells: &Bells, device: u64) -> u64
     let how = (second >> 32) % 256;
     put(hw, device, LEFT, second % 0x1_0000_0000);
     if how == 0 { GOOD } else if how == 1 { REFUSED } else { BROKEN }
+}
+
+/// How many of the `len` bytes of data of a disk's last command, which went well, are there: neither the controller nor
+/// the disk says that they are missing.
+fn got(hw: &Hw, device: u64, len: u64) -> u64
+    ensures { result ≤ len }
+{
+    let short = get(hw, device, ANSWERS).saturating_sub(1);
+    let left = get(hw, device, LEFT);
+    let less = if short > left { short } else { left };
+    len.saturating_sub(less)
+}
+
+/// Reads up to 8 sectors to `DATA`, and says whether all of them came. If not it is tried twice more, but not if the disk
+/// takes long: what did not come must not be taken for zeros.
+fn read_whole(hw: &Hw, bells: &Bells, device: u64, sector: u64, count: u64) -> bool
+    requires { (bells.now.given ≡ 1) × (device < 16) × (count ≤ 8) }
+{
+    let begun = hw_tsc(hw);
+    let long = if sector < 0xffff_0000 { 10 } else { 16 };
+    let mut tries: u64 = 0;
+    while tries < 3 && !past(hw, begun, 10000) {
+        if ask_disk(hw, bells, device, sectors_first(sector, count, false), sectors_second(sector, count), long, count * 512) {
+            if got(hw, device, count * 512) == count * 512 {
+                return true;
+            }
+        } else {
+            why(hw, bells, device);
+        }
+        tries += 1;
+    }
+    false
+}
+
+/// What a disk says of whether it keeps what is written for a while, in its answer to MODE SENSE(6) for that page:
+/// `YES`, `NO`, or 0 if the answer is not all there or not as it has to be. `got` is how many bytes came, `long` and
+/// `skip` are the first and the fourth of them, and `code`, `size` and `flags` the first three of the page, which is
+/// after `skip` bytes more.
+fn caches(got: u64, long: u64, skip: u64, code: u64, size: u64, flags: u64) -> u64
+    requires { (long < 256) × (skip < 256) × (code < 256) × (size < 256) × (flags < 256) }
+    ensures no { result ≡ 2 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 0) }
+    ensures yes { result ≡ 1 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 1) }
+{
+    if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+        return 0;
+    }
+    if flags / 4 % 2 == 1 { YES } else { NO }
 }
 
 /// Gives a disk a command whose data is at `DATA`, and waits for it.
@@ -1994,13 +2086,13 @@ fn open_disk(hw: &mut Hw, bells: &Bells, device: u64)
         }
         tries += 1;
     }
-    if !ask_disk(hw, bells, device, 0x25, 0, 10, 8) {
+    if !ask_disk(hw, bells, device, 0x25, 0, 10, 8) || got(hw, device, 8) != 8 {
         return;
     }
     let mut sectors = turned(read_wide(hw, 0) % 0x1_0000_0000, 4) % 0x1_0000_0000 + 1;
     let mut size = turned(read_wide(hw, 0) >> 32, 4);
     if sectors > 0xffff_ffff {
-        if !ask_disk(hw, bells, device, 0x109e, 32 << 40, 16, 32) {
+        if !ask_disk(hw, bells, device, 0x109e, 32 << 40, 16, 32) || got(hw, device, 32) < 12 {
             return;
         }
         let last = turned(read_wide(hw, 0), 8);
@@ -2018,14 +2110,12 @@ fn open_disk(hw: &mut Hw, bells: &Bells, device: u64)
     put(hw, device, KEEPS, 0);
     ones(hw);
     if ask_over(hw, bells, device, 0x1a | 8 << 16 | 192 << 32, 0, 6, 192) {
-        // What it did not give is all ones, which is no such page.
-        let page = 4 + read(hw, 3);
-        if read(hw, page) % 64 == 8 {
-            put(hw, device, KEEPS, if bit(read(hw, page + 2), 2) { YES } else { NO });
-        }
+        let skip = read(hw, 3);
+        let says = caches(got(hw, device, 192), read(hw, 0), skip, read(hw, 4 + skip), read(hw, 5 + skip), read(hw, 6 + skip));
+        put(hw, device, KEEPS, says);
     }
     // The table of partitions: "EFI PART", where its entries are, and their size.
-    if !ask_disk(hw, bells, device, sectors_first(1, 1, false), sectors_second(1, 1), 10, 512) {
+    if !read_whole(hw, bells, device, 1, 1) {
         return;
     }
     let from = read_wide(hw, 72);
@@ -2036,7 +2126,7 @@ fn open_disk(hw: &mut Hw, bells: &Bells, device: u64)
     let mut area: u64 = 0;
     while round < 4 {
         let sector = from + round * 8;
-        if !ask_disk(hw, bells, device, sectors_first(sector, 8, false), sectors_second(sector, 8), 10, 4096) {
+        if !read_whole(hw, bells, device, sector, 8) {
             return;
         }
         let mut i: u64 = 0;
@@ -2151,14 +2241,9 @@ fn area_same(hw: &Hw, bells: &Bells, device: u64, start: u64) -> bool
     if first && (ports == 0 || ports_of(hw, device) != ports) {
         return false;
     }
-    let long = 10 + if start < 0xffff_0000 { 0 } else { 6 };
-    let mut tries: u64 = 0;
-    while !ask_disk(hw, bells, device, sectors_first(start, 1, false), sectors_second(start, 1), long, 512) {
-        if tries >= 2 {
-            return false;
-        }
-        why(hw, bells, device);
-        tries += 1;
+    // Only a whole sector says which disk it is: zeros in place of its name would be those of an area that has none.
+    if !read_whole(hw, bells, device, start, 1) {
+        return false;
     }
     let name = if read_wide(hw, 0) == HAS_VOLUMES { read_wide(hw, 16) } else { 0 };
     if first {
@@ -2316,7 +2401,7 @@ fn give_slot(hw: &Hw, bells: &Bells, slots: &Slots, from: u64, device: u64, ask:
 fn start(hw: &Hw, bells: &Bells, slots: &Slots, device: u64, slot: u64) -> bool
     requires { (bells.now.given ≡ 1) × (device < 16) × (slot < 32) }
 {
-    if slot >= MACHINE_SLOTS {
+    if slot >= MACHINE_SLOTS || hw_word_get(hw, STATE) != WORKS {
         return false;
     }
     let vm = slots.vm[slot as usize] % 64;
@@ -2393,7 +2478,8 @@ pub fn usb_poll(hw: &Hw, slots: &mut Slots) -> u64
     let bells = stick_polls(slots);
     events(hw);
     let mut device: u64 = 0;
-    while device < MOST {
+    // What becomes of one disk's request can be that the controller is given up, and then no other gets one.
+    while device < MOST && hw_word_get(hw, STATE) == WORKS {
         if get(hw, device, KIND) == DISK {
             let now = get(hw, device, NOW);
             if now >= 1 && now <= DISK_SLOTS {
@@ -2433,17 +2519,24 @@ fn settle(hw: &Hw, bells: &Bells, slots: &mut Slots, device: u64, slot: u64, how
     ensures low { result ≤ 64 }
     ensures line { slots.new.line ≡ slots.old.line }
 {
-    // A disk that says that it did less than all did not do it.
-    let mut good = how == GOOD && get(hw, device, LEFT) == 0;
+    // A disk that says that it did less than all did not do it, and neither did one for which the controller says that.
+    let mut good = how == GOOD && get(hw, device, LEFT) == 0 && get(hw, device, ANSWERS) <= 1;
     if !good {
         if how == BROKEN {
             remark(hw, IDLE, slots.sector[slot as usize]);
             let times = hw_word_get(hw, RENEWED);
-            if !restart(hw, device) && times < 3 {
-                // The request waits, and is given again once the disk is back.
-                hw_word_put(hw, RENEWED, times + 1);
+            if !restart(hw, device) {
+                // The controller may still be at it, so it has to let go of the disk, or is given up, before the slot's
+                // buffer is anything else's (`forget`).
                 renew(hw, device);
-                return 64;
+                if times < 3 {
+                    // The request waits, and is given again once the disk is back.
+                    hw_word_put(hw, RENEWED, times + 1);
+                    return 64;
+                }
+                remark(hw, NOT_DID, slots.sector[slot as usize]);
+                slots.busy[slot as usize] = 0;
+                return slot + DISK_SLOTS;
             }
         } else if how == REFUSED {
             let reason = why(hw, bells, device);
@@ -2558,13 +2651,14 @@ fn bulk(inward: &End, outward: &End, one: u64, two: u64) -> bool
 }
 
 /// Gives the disk the area's next command.
-fn submit(hw: &Hw, line: &mut Line, errand: &mut Errand, device: u64, words: &[u64; 8])
+fn submit(hw: &Hw, line: &mut Line, errand: &mut Errand, ends: &mut Ends, device: u64, words: &[u64; 8])
     requires {
         (device < 16) × (line.old.out 31 ≡ 0) × specs.Unsent errand.old × (errand.old.device ≡ device) × (errand.old.tag < 4294967296) × specs.Fits line.old words.now
           × (specs.get_or words.now 6 0 < 128)
     }
     ensures { specs.Sent line.old line.new 4 31 words.now }
     ensures errand { specs.Given errand.old errand.new device words.now line.old.turn (errand.new.places 0) }
+    ensures ends { specs.Still ends.old ends.new }
 {
     let kind = words[0] % 0x1_0000;
     // Only a write has both in one ring. No place may be taken that gets no entry: the controller would stop there.
@@ -2580,9 +2674,9 @@ fn submit(hw: &Hw, line: &mut Line, errand: &mut Errand, device: u64, words: &[u
     put(hw, device, CODES + INWARD, 0);
     put(hw, device, CODES + OUTWARD, 0);
     stick_send(line, errand, hw, device, words, &parts);
-    stick_bell(errand, hw, REST_OUT);
+    stick_bell(ends, hw, REST_OUT);
     if kind == READ {
-        stick_bell(errand, hw, REST_IN);
+        stick_bell(ends, hw, REST_IN);
     }
 }
 
@@ -2644,7 +2738,7 @@ fn is_whole(word: u64) -> bool
 }
 
 /// Has the disk say how the errand's command went, and says whether an answer came that is the one to this command.
-fn answers(hw: &Hw, errand: &mut Errand, device: u64, since: u64) -> bool
+fn answers(hw: &Hw, errand: &mut Errand, ends: &mut Ends, device: u64, since: u64) -> bool
     requires {
         (device < 16) × (errand.old.device ≡ device) × (errand.old.sent ≡ 1) × (errand.old.asked ≡ 0)
           × (errand.old.tag < 4294967296) × (errand.old.long ≢ 0 → errand.old.heard 0 ≢ 0)
@@ -2654,13 +2748,14 @@ fn answers(hw: &Hw, errand: &mut Errand, device: u64, since: u64) -> bool
           × (errand.new.heard 0 ≡ errand.old.heard 0)
     }
     ensures answered { result ≡ true → specs.Answered errand.new }
+    ensures ends { specs.Still ends.old ends.new }
 {
     let place = next_place(hw, device, INWARD);
     if !fresh(&*errand, place.at) {
         return false;
     }
     stick_ask(errand, hw, place.at, 13 + NORMAL + TELL + place.mark * 0x1_0000_0000);
-    stick_bell(errand, hw, REST_IN);
+    stick_bell(ends, hw, REST_IN);
     if !hears(hw, errand, device, CAME, since, LATE) || !is_whole(stick_heard(&*errand, CAME)) {
         return false;
     }
@@ -2679,16 +2774,17 @@ fn went(hw: &Hw, errand: &Errand, moves: bool) -> bool
 /// Whether the disk refused to flush since it does not know what that is, which it is asked here. It is believed only if it
 /// says that it does not keep what is written for a while (`KEEPS`), and never said that it does: else it may have
 /// something to flush.
-fn unknown(hw: &Hw, line: &mut Line, errand: &Errand, inward: &End, outward: &End, device: u64, since: u64) -> bool
-    requires { (device < 16) × specs.Bulk inward.now outward.now × (inward.now.device ≡ device) × specs.Its line.old errand.now × specs.Answered errand.now × (errand.now.kind ≡ 0) × (errand.now.device ≡ device) }
+fn unknown(hw: &Hw, line: &mut Line, errand: &Errand, ends: &mut Ends, device: u64, since: u64) -> bool
+    requires { (device < 16) × (ends.old.device ≡ device) × specs.Its line.old errand.now × specs.Answered errand.now × (errand.now.kind ≡ 0) × (errand.now.device ≡ device) }
     ensures over { result ≡ true → specs.Over line.old line.new 31 0 }
     ensures same { result ≡ false → line.new ≡ line.old }
+    ensures ends { specs.Still ends.old ends.new }
 {
     // It refused the command (1), and says that nothing is left of its data, as it has none.
     if stick_said(errand, hw, 1) % 0x100_0000_0000 != 0x1_0000_0000 || get(hw, device, KEEPS) != NO {
         return false;
     }
-    let mut why = stick_new(hw, inward, outward);
+    let mut why = stick_new(hw, &*ends);
     let out = next_place(hw, device, OUTWARD);
     let data = next_place(hw, device, INWARD);
     let to = wrap(stick_tag(&why), 18, true, 6, 3 + 18 * 0x1_0000_0000, 0);
@@ -2704,10 +2800,10 @@ fn unknown(hw: &Hw, line: &mut Line, errand: &Errand, inward: &End, outward: &En
     ];
     put(hw, device, CODES + OUTWARD, 0);
     stick_why(&mut why, errand, hw, device, &parts);
-    stick_bell(&mut why, hw, REST_OUT);
-    stick_bell(&mut why, hw, REST_IN);
+    stick_bell(ends, hw, REST_OUT);
+    stick_bell(ends, hw, REST_IN);
     // As in `errand_done`: if the end stalled, there is no answer.
-    if !hears(hw, &mut why, device, MOVED, since, LATE) || !is_whole(stick_heard(&why, MOVED)) || !answers(hw, &mut why, device, since) || !went(hw, &why, true) {
+    if !hears(hw, &mut why, device, MOVED, since, LATE) || !is_whole(stick_heard(&why, MOVED)) || !answers(hw, &mut why, ends, device, since) || !went(hw, &why, true) {
         return false;
     }
     let first = stick_sense(&why, hw, 0);
@@ -2740,11 +2836,11 @@ fn goes_on(kind: u64, base: u64, next: &Place) -> u64
 /// Has one of the ends of the errand's device for data do nothing any more, and says whether the controller says so.
 /// One that runs is stopped; one that stalled is not stopped by that, but by a reset; and to say where one is to go on
 /// is done only of one that does not run.
-fn rests(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64) -> bool
-    requires { (device < 16) × (3 ≤ which) × (which < 5) × (errand.old.sent ≡ 1) × (errand.old.device ≡ device) }
+fn rests(hw: &Hw, errand: &mut Errand, ends: &Ends, device: u64, which: u64, since: u64) -> bool
+    requires { (device < 16) × (3 ≤ which) × (which < 5) × (errand.old.sent ≡ 1) × (errand.old.device ≡ device) × specs.Of errand.old ends.now }
     ensures { specs.Heard errand.old errand.new }
-    ensures others { (i : ℕ) → i ≢ which → (errand.new.places i ≡ errand.old.places i) × (errand.new.heard i ≡ errand.old.heard i) }
-    ensures done { result ≡ true → specs.Done errand.new which }
+    ensures others { (i : ℕ) → i ≢ which → (errand.new.places i ≡ errand.old.places i) × (errand.new.heard i ≡ errand.old.heard i) × (errand.new.asof i ≡ errand.old.asof i) }
+    ensures done { result ≡ true → specs.Rests errand.new ends.now which }
 {
     let ring = if which == REST_IN { INWARD } else { OUTWARD };
     let end = stick_end(&*errand, which);
@@ -2761,7 +2857,7 @@ fn rests(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64) -> b
             return false;
         }
         let entry = kind * 0x400_0000_0000 + (device + 1) * 0x100_0000_0000_0000 + end * 0x1_0000_0000_0000 + place.mark * 0x1_0000_0000;
-        stick_halt(errand, hw, which, place.at, goes_on(kind, base, &next), entry);
+        stick_halt(errand, ends, which, place.at, goes_on(kind, base, &next), entry);
         stick_ring(hw, 0, 0);
         if !hears(hw, errand, device, which, since, PARTING) {
             return false;
@@ -2781,16 +2877,17 @@ fn rests(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64) -> b
 }
 
 /// Has the controller let go of the errand's device, whose ends do nothing any more, and says whether it says so.
-fn drops(hw: &Hw, errand: &mut Errand, device: u64, since: u64) -> bool
-    requires { (device < 16) × (errand.old.sent ≡ 1) × (errand.old.device ≡ device) × specs.Halted errand.old × specs.Two errand.old }
+fn drops(hw: &Hw, errand: &mut Errand, ends: &mut Ends, device: u64, since: u64) -> bool
+    requires { (device < 16) × (errand.old.sent ≡ 1) × (errand.old.device ≡ device) × specs.Of errand.old ends.old × specs.Halted errand.old ends.old × specs.Two ends.old }
     ensures { specs.Heard errand.old errand.new }
-    ensures done { result ≡ true → specs.Halted errand.new × specs.Done errand.new 2 }
+    ensures done { result ≡ true → specs.Halted errand.new ends.new × specs.Done errand.new 2 }
+    ensures ends { specs.Still ends.old ends.new }
 {
     let place = next_place(hw, MOST, 0);
     if !fresh(&*errand, place.at) {
         return false;
     }
-    stick_drop(errand, hw, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);
+    stick_drop(errand, &*ends, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);
     stick_ring(hw, 0, 0);
     hears(hw, errand, device, LET_GO, since, PARTING) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1
 }
@@ -2799,22 +2896,22 @@ fn drops(hw: &Hw, errand: &mut Errand, device: u64, since: u64) -> bool
 /// which is then found again as if it was just plugged in. First the disk's two ends for data have to do nothing any
 /// more (xHCI, 4.6.4). If the controller does not say all of that, it is stopped as a whole (`forget`), and the area's
 /// slot is not free again, so nothing more is asked of the area (`line_has`), and nothing else uses the slot's buffer.
-fn let_go(hw: &Hw, line: &mut Line, errand: &mut Errand, device: u64)
-    requires { (device < 16) × specs.Its line.old errand.old × (errand.old.device ≡ device) × specs.Two errand.old }
+fn let_go(hw: &Hw, line: &mut Line, errand: &mut Errand, ends: &mut Ends, device: u64)
+    requires { (device < 16) × specs.Its line.old errand.old × (errand.old.device ≡ device) × specs.Of errand.old ends.old × specs.Two ends.old }
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
 {
     let since = hw_tsc(hw);
     put(hw, device, LET, 2);
-    if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) {
-        stick_clear(line, &*errand);
+    if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) {
+        stick_clear(line, &*errand, &*ends);
         put(hw, device, LET, 1);
     }
     renew(hw, device);
 }
 
 /// Has the disk do the area's next command, and says whether it went well.
-fn errand_done(hw: &Hw, line: &mut Line, inward: &End, outward: &End, device: u64, words: &[u64; 8]) -> bool
-    requires { (device < 16) × specs.Bulk inward.now outward.now × (inward.now.device ≡ device) × (line.old.out 31 ≡ 0) × specs.Fits line.old words.now × (specs.get_or words.now 6 0 < 128) }
+fn errand_done(hw: &Hw, line: &mut Line, ends: &mut Ends, device: u64, words: &[u64; 8]) -> bool
+    requires { (device < 16) × specs.Two ends.old × (ends.old.device ≡ device) × (line.old.out 31 ≡ 0) × specs.Fits line.old words.now × (specs.get_or words.now 6 0 < 128) }
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn + 1) }
     ensures given {
         ((line.new.given line.old.turn).slot ≡ 31) × ((line.new.given line.old.turn).drive ≡ 4)
@@ -2823,17 +2920,17 @@ fn errand_done(hw: &Hw, line: &mut Line, inward: &End, outward: &End, device: u6
     ensures well { result ≡ true → specs.Well (line.new.given line.old.turn).said }
 {
     let since = hw_tsc(hw);
-    let mut errand = stick_new(hw, inward, outward);
-    submit(hw, line, &mut errand, device, words);
+    let mut errand = stick_new(hw, &*ends);
+    submit(hw, line, &mut errand, ends, device, words);
     let data = words[0] % 0x1_0000 != FLUSH;
     // An end that stalled has no answer to give until it is reset, so none is waited for if not all of the data moved.
     let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));
-    if moved && answers(hw, &mut errand, device, since) {
+    if moved && answers(hw, &mut errand, ends, device, since) {
         if went(hw, &errand, data) {
             stick_over(line, &errand);
             return true;
         }
-        if !data && unknown(hw, line, &errand, inward, outward, device, since) {
+        if !data && unknown(hw, line, &errand, ends, device, since) {
             return true;
         }
     }
@@ -2841,7 +2938,7 @@ fn errand_done(hw: &Hw, line: &mut Line, inward: &End, outward: &End, device: u6
     let long = hw_tsc(hw).wrapping_sub(since);
     hw_word_put(hw, SPENT, if khz == 0 { 0 } else { long / khz });
     remark(hw, DROPPED, words[5]);
-    let_go(hw, line, &mut errand, device);
+    let_go(hw, line, &mut errand, ends, device);
     false
 }
 
@@ -2938,7 +3035,8 @@ pub fn stick_part(hw: &Hw, slots: &mut Slots) -> u64
         hw_word_put(hw, HOLD, 0);
         return NOT_DONE;
     }
-    let good = errand_done(hw, &mut slots.line, &inward, &outward, device, &next.words);
+    let mut ends = stick_ends(slots, &inward, &outward);
+    let good = errand_done(hw, &mut slots.line, &mut ends, device, &next.words);
     hw_word_put(hw, HOLD, 0);
     if !good {
         hw_word_put(hw, LEFT_US, 0);
@@ -2959,7 +3057,7 @@ fn listen(hw: &Hw, bells: &Bells, device: u64)
     let at = hw_buffer_at(hw) + WRAPS + device * 256;
     push(hw, device, INWARD, at, 8 | NORMAL | TELL);
     let end = end_of(hw, device, INWARD);
-    stick_other(bells, hw, device, end);
+    tell(hw, bells, device, end);
 }
 
 /// Notes a key for the shell: the code that a keyboard has for it, with the shift keys, is made what
@@ -3037,7 +3135,7 @@ fn hear(hw: &Hw, bells: &Bells, device: u64)
     }
     if code != 257 && code != 269 {
         if code == 262 {
-            unstall(hw, device, INWARD);
+            unstall(hw, device, INWARD, true);
         } else {
             mend(hw, device, INWARD);
         }

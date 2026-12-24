@@ -62,7 +62,8 @@ Asks slots slot from_ first second done len into =
 -- entries are, or 0 for none: that for its data (0), that for the disk's answer (1), and the controller's commands to
 -- let go of the device (2), and to have its end inward (3) and outward (4) do nothing any more. `heard` has the second
 -- half of the event that the controller wrote about each, or 0. `said` has the two words of the disk's answer, and
--- `sense` the first two of why it was, which is the data of kind 3.
+-- `sense` the first two of why it was, which is the data of kind 3. `asof` says of the ends inward (3) and outward (4) how
+-- often they had been told to go on (`Ends`) when the controller was last told, for this errand, to have them do nothing.
 pub record Errand : Type 0 where
   pub tag : ℕ
   pub sent : ℕ
@@ -77,6 +78,7 @@ pub record Errand : Type 0 where
   pub base : ℕ
   pub places : ℕ → ℕ
   pub heard : ℕ → ℕ
+  pub asof : ℕ → ℕ
   pub said : ℕ → ℕ
   pub sense : ℕ → ℕ
 
@@ -101,6 +103,7 @@ errand_of model = record {
   heard = λ i. number_of (part (part model 14) i);
   said = λ i. number_of (part (part model 11) i);
   sense = λ i. number_of (part (part model 12) i);
+  asof = λ i. number_of (part (part model 15) i);
 }
 
 -- An event that the controller wrote, as its two halves: what it names, and the rest.
@@ -135,9 +138,37 @@ Bulk inward outward = (inward.device < 16) × (outward.device ≡ inward.device)
   × (inward.number % 2 ≡ 1) × (3 ≤ inward.number) × (inward.number < 32)
   × (outward.number % 2 ≡ 0) × (2 ≤ outward.number) × (outward.number < 32)
 
--- The errand has two ends, which are not the same.
-abbrev pub Two : Errand → Type 0
-Two e = (e.inward % 2 ≡ 1) × (3 ≤ e.inward) × (e.inward < 32) × (e.outward % 2 ≡ 0) × (2 ≤ e.outward) × (e.outward < 32)
+-- A device's two ends for data, for one who alone may tell them to go on for the area's commands: their numbers, and how
+-- often each was told so, the one inward (3) and the one outward (4). All of the area's errands for the device share it.
+pub record Ends : Type 0 where
+  pub device : ℕ
+  pub inward : ℕ
+  pub outward : ℕ
+  pub rung : ℕ → ℕ
+
+abbrev pub ends_model : Model → Ends
+ends_model model = record {
+  device = number_of (part model 0);
+  inward = number_of (part model 1);
+  outward = number_of (part model 2);
+  rung = λ i. number_of (part (part model 3) i);
+}
+
+-- They are two, which are not the same.
+abbrev pub Two : Ends → Type 0
+Two s = (s.inward % 2 ≡ 1) × (3 ≤ s.inward) × (s.inward < 32) × (s.outward % 2 ≡ 0) × (2 ≤ s.outward) × (s.outward < 32)
+
+-- They are the same ends, whatever they were told since.
+abbrev pub Still : Ends → Ends → Type 0
+Still old new = new ≡ record old { rung = new.rung }
+
+-- One of them was told to go on, once more.
+abbrev pub Rung : Ends → Ends → ℕ → Type 0
+Rung old new which = Still old new × (new.rung which ≡ suc (old.rung which)) × ((i : ℕ) → i ≢ which → new.rung i ≡ old.rung i)
+
+-- The errand is for the device with these ends.
+abbrev pub Of : Errand → Ends → Type 0
+Of e s = (e.device ≡ s.device) × (e.inward ≡ s.inward) × (e.outward ≡ s.outward)
 
 -- The tokens own no memory.
 abbrev pub owns_nothing {𝓁} : Definition {𝓁}
@@ -244,22 +275,26 @@ Told old new which = (new.heard which ≡ old.heard which) ⊎ ((event : Event) 
 
 -- The errand is for the same command, whatever was asked of the controller and heard since.
 abbrev pub Heard : Errand → Errand → Type 0
-Heard old new = new ≡ record old { places = new.places; heard = new.heard }
+Heard old new = new ≡ record old { places = new.places; heard = new.heard; asof = new.asof }
 
 -- The controller did a command that was put, and says that it went well (1).
 abbrev pub Done : Errand → ℕ → Type 0
 Done e which = (e.places which ≢ 0) × (e.heard which / 16777216 % 256 ≡ 1)
 
--- Both of the errand's ends for data do nothing any more: a command that is only done well if that is so was, for each, and
--- the controller was not told since that the end has something new, as that takes both away (`stick_bell`).
-abbrev pub Halted : Errand → Type 0
-Halted e = Done e 3 × Done e 4
+-- An end of the device does nothing any more: a command that is only done well if that is so was, and the end was not
+-- told to go on since that command was given, by no errand, as they all count that in the same `Ends`.
+abbrev pub Rests : Errand → Ends → ℕ → Type 0
+Rests e s which = Done e which × (e.asof which ≡ s.rung which)
+
+-- Both do.
+abbrev pub Halted : Errand → Ends → Type 0
+Halted e s = Rests e s 3 × Rests e s 4
 
 abbrev pub end_of : Errand → ℕ → ℕ
 end_of e which = cond (eqb which 3) e.inward e.outward
 
--- The first half of the controller's command `kind`: 0, but for 16 a place in the ring at `ring`, and the mark that an entry
--- has there.
+-- The first half of the controller's command `kind`: 0, but for 16 a place in the ring at `ring`, and a mark, 0 or 1.
+-- Which of the two is due there is not said here, as what the rings hold is not part of the machine's state.
 unfoldable pub GoesOn : ℕ → ℕ → ℕ → ℕ → Type 0
 GoesOn kind base ring first = (kind ≢ 16 → first ≡ 0)
   × (kind ≡ 16 → (at : ℕ) × (mark : ℕ) × (mark < 2) × InRing ring at × (first ≡ base + at + mark))
@@ -301,6 +336,13 @@ Unknown e why = Answered e × (e.kind ≡ 0) × (e.said 1 % 1099511627776 ≡ 42
 -- The errand is for the command that the disk has in the area's slot.
 abbrev pub Its : Traffic → Errand → Type 0
 Its line e = (e.sent ≡ 1) × (e.kind < 3) × (line.out 31 ≡ suc e.turn)
+
+-- A disk's answer to MODE SENSE(6), of which `got` bytes came, has all that it says it has (`long` more bytes than the
+-- first), and in it, after the `skip` bytes that the head says are to be skipped, all of the page on caching: with the
+-- code 8, not one of the other form (bit 6), and with at least the 10 bytes that the page had at first. `flags` is the
+-- third byte of that page.
+abbrev pub Caching : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Caching got long skip code size = (long + 1 ≤ got) × (code % 64 ≡ 8) × (code / 64 % 2 ≡ 0) × (10 ≤ size) × (skip + size + 6 ≤ long + 1)
 
 -- The controller has let go of the device: it does nothing more of what that had.
 abbrev pub Voided : Traffic → Traffic → Type 0

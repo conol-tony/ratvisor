@@ -64,7 +64,14 @@ python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare
 # Every processor's record says that its thread-local data starts at 0, and all of them share one
 # record page layout (hv.S): that holds only while the code has no thread-local data, which it
 # would address through r14, where the runtime's `_enter` puts that start.
-tls=$(objdump -d $out/hv.elf | grep -c '(%r14' || true)
+# In .rattle.imports each name's few instructions end with a jump, and its address is after that: what those 8
+# bytes look like as instructions says nothing, so there it stops at the jump until the next name.
+tls=$(objdump -d $out/hv.elf | awk '
+  /^Disassembly of section/ { imports = /\.rattle\.imports/ }
+  /^[0-9a-f]+ <.*>:$/ { over = 0 }
+  !over && /\(%r14/ { n++ }
+  imports && /jmp +\*%rax/ { over = 1 }
+  END { print n + 0 }')
 if [ "$tls" != 0 ]; then
   echo "build.sh: $tls instructions address thread-local data through r14, which hv.S does not give" >&2
   exit 1

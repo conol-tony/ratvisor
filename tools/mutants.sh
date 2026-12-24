@@ -2262,7 +2262,7 @@ rv_usb ¦ stick-reason-old ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5
 # The reason is read though the disk did not give one.
 rv_usb ¦ stick-reason-not-given ¦  || !went(hw, &why, true) {⏎        return false;⏎    }⏎    let first ¦  {⏎        return false;⏎    }⏎    let first
 # A write that failed counts as done if the disk says that it does not know it.
-rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, inward, outward, device, since) { ¦         if unknown(hw, line, &errand, inward, outward, device, since) {
+rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, ends, device, since) { ¦         if unknown(hw, line, &errand, ends, device, since) {
 # A command that failed counts as done.
 rv_usb ¦ stick-failure-hidden ¦         if went(hw, &errand, data) {⏎ ¦         let _ = went(hw, &errand, data);⏎        if true {⏎
 # The area's slot is free though the controller did not let go of the disk.
@@ -2302,22 +2302,22 @@ rv_usb ¦ stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦   
 # Outside the proofs: the disk is not reset after a failure (the ports are not part of the machine's state).
 ~rv_usb ¦ x-stick-not-reset ¦         put(hw, device, LET, 1);⏎    }⏎    renew(hw, device);⏎ ¦         put(hw, device, LET, 1);⏎    }⏎
 # Outside the proofs: the controller is not told of the area's command (that a command is ever done is not part of a contract).
-~rv_usb ¦ x-stick-bell-unrung ¦     stick_send(line, errand, hw, device, words, &parts);⏎    stick_bell(errand, hw, REST_OUT);⏎ ¦     stick_send(line, errand, hw, device, words, &parts);⏎
+~rv_usb ¦ x-stick-bell-unrung ¦     stick_send(line, errand, hw, device, words, &parts);⏎    stick_bell(ends, hw, REST_OUT);⏎ ¦     stick_send(line, errand, hw, device, words, &parts);⏎
 # What the disk did not do counts as done, a sector at a time.
 rv_area ¦ area-usb-part-hidden ¦         return stick_part(hw, slots); ¦         let _ = stick_part(hw, slots);⏎        return 512;
 # Outside the proofs: a USB disk's area is asked of an NVMe drive, which then refuses it, so the volumes cannot be used (that a
 # request is done is not part of a contract).
 ~rv_area ¦ x-area-usb-not-used ¦     if usb_has(hw, AREA_DISK) {⏎        return stick_part ¦     if false && usb_has(hw, AREA_DISK) {⏎        return stick_part
 # The controller is not told to let go of the disk, and the area's slot is free all the same.
-rv_usb ¦ stick-drop-unsaid ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) {
+rv_usb ¦ stick-drop-unsaid ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) {
 # No entry tells the controller to let go of the disk, though ratvisor waits for that to be done.
-rv_usb ¦ stick-drop-entry-missing ¦     stick_drop(errand, hw, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);⏎ ¦ 
+rv_usb ¦ stick-drop-entry-missing ¦     stick_drop(errand, &*ends, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);⏎ ¦ 
 # The controller is told to let go of the disk while its ends for data may still move some.
-rv_usb ¦ stick-ends-run ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if drops(hw, errand, device, since) {
+rv_usb ¦ stick-ends-run ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if drops(hw, errand, ends, device, since) {
 # Only the end outward is stopped before that.
-rv_usb ¦ stick-end-in-runs ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) {
+rv_usb ¦ stick-end-in-runs ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) {
 # Only the end inward is stopped before that.
-rv_usb ¦ stick-end-out-runs ¦     if rests(hw, errand, device, REST_IN, since) && rests(hw, errand, device, REST_OUT, since) && drops(hw, errand, device, since) { ¦     if rests(hw, errand, device, REST_IN, since) && drops(hw, errand, device, since) {
+rv_usb ¦ stick-end-out-runs ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && drops(hw, errand, ends, device, since) {
 # An end counts as stopped though the controller refused to stop it.
 rv_usb ¦ stick-end-refused ¦         if code == 1 {⏎            return true; ¦         if code != 0 {⏎            return true;
 # The end of the next device is stopped.
@@ -2374,9 +2374,9 @@ rv_area ¦ area-name-zero ¦     if name == 0 { 1 } else { name } ¦     name
 # Outside the proofs: the disk has its 30 s once more for the answer (time is not part of a contract; tools/volumes-odd.py sees it).
 ~rv_usb ¦ x-stick-late-twice ¦ device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));⏎ ¦ device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED));⏎    let since = hw_tsc(hw);⏎
 # Both of the ends that are stopped before the controller lets go are the one inward.
-rv_usb ¦ stick-same-end ¦     let mut errand = stick_new(hw, inward, outward);⏎ ¦     let mut errand = stick_new(hw, inward, inward);⏎
+rv_usb ¦ stick-same-end ¦     let mut ends = stick_ends(slots, &inward, &outward);⏎ ¦     let mut ends = stick_ends(slots, &inward, &inward);⏎
 # The end inward is taken for the one outward, and that for this.
-rv_usb ¦ stick-ends-swapped ¦     let mut errand = stick_new(hw, inward, outward);⏎ ¦     let mut errand = stick_new(hw, outward, inward);⏎
+rv_usb ¦ stick-ends-swapped ¦     let mut ends = stick_ends(slots, &inward, &outward);⏎ ¦     let mut ends = stick_ends(slots, &outward, &inward);⏎
 # The controller is asked twice about the end inward, and not about the one outward.
 rv_usb ¦ stick-end-looked-twice ¦     let outward = stick_look(hw, device, two); ¦     let outward = stick_look(hw, device, one);
 # What kind the ends are for the controller is not looked at.
@@ -2387,8 +2387,8 @@ rv_usb ¦ stick-end-any-number ¦     stick_kind(inward) == 6 && stick_kind(outw
 rv_usb ¦ stick-ends-unlooked ¦  || !bulk(&inward, &outward, one, two) { ¦  {
 # The end outward is told to go on after it was stopped, and before the controller lets go of the disk.
 # (The way that is for the machines' requests, `stick_other`, needs a `Bells`, which the code here has not. One that it makes
-# up does not compile, so that is no mutant.)
-rv_usb ¦ stick-end-goes-on ¦     stick_drop(errand, hw, place.at, ¦     stick_bell(errand, hw, REST_OUT);⏎    stick_drop(errand, hw, place.at,
+# up does not compile, so that is no mutant. Nor has it the slots, so it cannot make another `Ends`, which would count anew.)
+rv_usb ¦ stick-end-goes-on ¦     stick_drop(errand, &*ends, place.at, ¦     stick_bell(ends, hw, REST_OUT);⏎    stick_drop(errand, &*ends, place.at,
 # The first end is told, as if it was the one outward.
 rv_usb ¦ stick-first-goes-on ¦         stick_ring(hw, 0, 0);⏎        if !hears(hw, errand, device, which ¦         stick_ring(hw, 0, 3);⏎        if !hears(hw, errand, device, which
 # The place where an end is to go on is given with the commands that have none, and not with the one that says it.
@@ -2431,6 +2431,49 @@ rv_area ¦ area-format-full-unsaid ¦         return if said { Outcome::Refused 
 ~rv_usb ¦ x-usb-idle-refused ¦     went_well(command(hw, next, MOVE | slot))⏎ ¦     command(hw, next, MOVE | slot) != 0⏎
 # Outside the proofs: a buffer is used again that a USB controller which did not stop may still reach for (the same).
 ~rv_vm ¦ x-vm-slot-loose ¦  && !usb_loose(hw, slot) { ¦  {
+# The same of the end inward.
+rv_usb ¦ stick-end-goes-on-in ¦     stick_drop(errand, &*ends, place.at, ¦     stick_bell(ends, hw, REST_IN);⏎    stick_drop(errand, &*ends, place.at,
+# The end is told to go on for another errand, not the one that heard of its rest.
+rv_usb ¦ stick-end-goes-on-another ¦     stick_drop(errand, &*ends, place.at, ¦     let _another = stick_new(hw, &*ends);⏎    stick_bell(ends, hw, REST_OUT);⏎    stick_drop(errand, &*ends, place.at,
+# An end is told to go on after the controller let go of the disk, and before the slot counts as free.
+rv_usb ¦ stick-end-goes-on-late ¦         stick_clear(line, &*errand, &*ends);⏎ ¦         stick_bell(ends, hw, REST_IN);⏎        stick_clear(line, &*errand, &*ends);⏎
+# The end inward is told to go on while the one outward is stopped.
+rv_usb ¦ stick-end-goes-on-between ¦ REST_IN, since) && rests( ¦ REST_IN, since) && {⏎        stick_bell(ends, hw, REST_IN);⏎        true⏎    } && rests(
+# What a disk says of whether it keeps what is written is believed though not all of its answer came.
+rv_usb ¦ stick-cache-cut ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+# The same, of any page.
+rv_usb ¦ stick-cache-any-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+# The same, of a page of the other form, where other bytes say how long it is (the review's).
+rv_usb ¦ stick-cache-sub-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || size < 10 || skip + size + 6 > long + 1 {
+# The same, of a page that has nothing (the review's).
+rv_usb ¦ stick-cache-empty-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || skip + size + 6 > long + 1 {
+# The same, of a page that is longer than the answer.
+rv_usb ¦ stick-cache-page-past ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# Another bit of the page is taken for the one that says it.
+rv_usb ¦ stick-cache-other-bit ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦     if flags / 2 % 2 == 1 { YES } else { NO }
+# Yes is taken for no.
+rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦     if flags / 4 % 2 == 1 { NO } else { YES }
+# Outside the proofs: an end that is at rest is told to go on at the right place with the mark that is not due there (what the rings hold is not
+# part of the machine's state; the review's).
+~rv_usb ¦ x-stick-place-other-mark ¦         let next = place_now(hw, device, ring); ¦         let now = place_now(hw, device, ring);⏎        let next = Place { at: now.at, mark: 1 - now.mark };
+# Outside the proofs: all that was asked for counts as given of what a disk says of its cache (the same; tools/volumes-odd.py --cut-page sees it).
+~rv_usb ¦ x-stick-cache-all ¦ caches(got(hw, device, 192),  ¦ caches(192, 
+# Outside the proofs: a sector that did not come, or not all of it, is taken for zeros (the same; --short sees it).
+~rv_usb ¦ x-stick-short-sector ¦             if got(hw, device, count * 512) == count * 512 {⏎                return true;⏎            } ¦             return true;
+# Outside the proofs: after one disk's request made ratvisor give the controller up, the next disk's is looked at (the same).
+~rv_usb ¦ x-usb-poll-goes-on ¦     while device < MOST && hw_word_get(hw, STATE) == WORKS {⏎        if get(hw, device, KIND) == DISK { ¦     while device < MOST {⏎        if get(hw, device, KIND) == DISK {
+# Outside the proofs: a request is started on a controller that was given up (the same).
+~rv_usb ¦ x-usb-start-dead ¦     if slot >= MACHINE_SLOTS || hw_word_get(hw, STATE) != WORKS { ¦     if slot >= MACHINE_SLOTS {
+# Outside the proofs: an entry is put in a ring of a controller that was given up (the same; tools/usb-dead.py sees it).
+~rv_usb ¦ x-usb-push-dead ¦     if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎    let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    hw_buffer_put64(hw, at + n * 16, first); ¦     let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    hw_buffer_put64(hw, at + n * 16, first);
+# Outside the proofs: and it is told that there is something new (the same).
+~rv_usb ¦ x-usb-tell-dead ¦     if hw_word_get(hw, STATE) == WORKS {⏎        stick_other(bells, hw, device, end);⏎    } ¦     stick_other(bells, hw, device, end);
+# Outside the proofs: the controller is reset though it does not say that it stopped (the same; tools/usb-dead.py sees it).
+~rv_usb ¦ x-usb-halt-resets ¦     if !stands(hw) {⏎        hw_word_put(hw, RUNS_ON, 1);⏎        return false;⏎    }⏎    hw_word_put(hw, RUNS_ON, 0);⏎ ¦     hw_word_put(hw, RUNS_ON, if stands(hw) { 0 } else { 1 });⏎
+# Outside the proofs: a request that failed too often ends though the controller did not let go of its disk (the same).
+~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, device);
+# Outside the proofs: the controller goes on with what it was given for a disk that does not answer (the same).
+~rv_usb ¦ x-usb-restart-old ¦     let inward = unstall(hw, device, INWARD, answers);⏎ ¦     if !answers {⏎        return false;⏎    }⏎    let inward = unstall(hw, device, INWARD, answers);⏎
 MUTANTS
 }
 

@@ -3,17 +3,22 @@
 answer as none should: too late, not at all, for another command, for less than all, or with a reason that is not the one
 that ratvisor may believe. Each time the request has to fail, and the volumes have to be there afterwards.
 
-usage: volumes-odd.py RUN_DIR [--cache | --silent | --twice | --two | --two-once | --hub]
+usage: volumes-odd.py RUN_DIR [--cache | --silent | --empty-page | --sub-page | --cut-page | --twice | --two | --two-once | --short | --hub]
 
 Each of the options is a run of its own:
   --cache     the disk says that it keeps what is written for a while, and later does not say anything of that. It does not know
               the command to flush, so nothing that is written may count as done.
   --silent    the same of a disk that never says anything of that
+  --empty-page, --sub-page, --cut-page
+              the same of one that says that its command to ask for it went well, but whose answer is no answer: the page on
+              caching has a length of 0; it is one of another form, where other bytes mean that; or the last bytes do not come
   --twice     two `volume format` fail, the first after the area has its new name, and the second before that; and then the area's
               first sector cannot be read, which must not look as if it had no volumes
   --two       two disks are there with volumes of their own and the same table, and the first does not say to ratvisor what its
               area has: the second is not used in its place
   --two-once  the same, but the first says it when it is asked again
+  --short     the first sector of the area comes to ratvisor as no bytes at all the first time, and the disk says that all went
+              well: the disk still has to be known when it is found again
   --hub       no odd disk, but QEMU's own, behind two hubs,
 
 RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of this computer is used. The exit status is 0 if all is
@@ -49,6 +54,8 @@ class Disk(threading.Thread):
         self.failed = 0                         # how often it was odd
         self.volatile, self.kept = False, {}    # whether it loses what it was not told to flush, and what that is: by sector
         self.mute_cache = False                 # it does not say whether it keeps what is written
+        self.page, self.pages = None, 0         # what it says instead of that, and how often it did
+        self.left, self.true_rest = 0, False    # what is missing of the data, and whether it says so in its answer
         self.fresh()
 
     def fresh(self):
@@ -149,7 +156,7 @@ class Disk(threading.Thread):
         self.tag, self.long = struct.unpack_from("<II", data, 4)
         command = data[15:]
         self.now = {}
-        self.status, self.rest = 0, 0
+        self.status, self.left = 0, 0
         code, sector, count = command[0], struct.unpack_from(">I", command, 2)[0], struct.unpack_from(">H", command, 7)[0]
         odd = self.odd
         if odd and odd.get("after") and code == WRITE and sector == odd["after"]:
@@ -167,6 +174,8 @@ class Disk(threading.Thread):
             self.status, self.sense = 1, fixed(5, 0x24, 0)
             self.comes, self.ready = b"", 0
             return
+        elif code == 0x1A and self.page:
+            reply, self.pages = self.page, self.pages + 1
         elif code == 0x1A:
             reply = bytes([23, 0, 0, 0, 8, 18, 4 if self.keeps else 0]) + bytes(17)
         elif code == SENSE:
@@ -195,6 +204,7 @@ class Disk(threading.Thread):
             reply = reply[:self.long]
             if self.strange("short"):
                 reply = reply[:-512]
+            self.left = self.long - len(reply)  # what is missing, for its answer to say
             self.comes = reply
             self.ready = time.time() + self.now.get("late", 0)
             if self.now.get("late"):
@@ -209,7 +219,7 @@ class Disk(threading.Thread):
     def end(self):
         """The command is over: the answer is there."""
         self.answer = struct.pack("<4sIIB", self.now.get("mark", b"USBS"), self.tag ^ self.now.get("tag", 0),
-                                  self.now.get("rest", 0), self.now.get("status", self.status))
+                                  self.now.get("rest", self.left if self.true_rest else 0), self.now.get("status", self.status))
 
     def serve(self):
         while self.asked:
@@ -340,6 +350,8 @@ def cache(shell, disks, report, how):
             time.sleep(1)
     tries(2)
     report.expect(f"the disk refused to flush {disk.refused} times", disk.refused > 0)
+    if disk.page:
+        report.expect(f"the disk gave that answer {disk.pages} times", disk.pages > 0)
     if how == "--cache":
         report.say("\n== From here on it does not say whether it keeps what is written ==")
         disk.mute_cache = True
@@ -354,6 +366,20 @@ def cache(shell, disks, report, how):
         time.sleep(0.3)
     ask("volume list", "volume 0 is there, and no other", r"^volume 0: 64 MiB", r"^volume 2")
     ask("volume create 2 64", "and now one can be made", r"^created$")
+
+
+def short(shell, disks, report, how):
+    ask, disk = asker(shell, report), disks[0]
+    report.expect("the disk gave nothing for the area's first sector, and said that this went well", disk.odd is None and disk.failed == 1)
+    ask("volume list", "the volumes are there", r"^volume 0: 64 MiB")
+    ask("volume write 0 5 still here", "and can be written", r"^written$")
+    report.say("\n== The disk fails a read, so that it is reset and found again ==")
+    disk.odd = {"at": READ, "status": 1}
+    ask("volume read 0 5", "the request fails", r"the drive failed")
+    end = time.time() + 12
+    while not re.search("still here", shell.ask("volume read 0 5")[0]) and time.time() < end:
+        time.sleep(0.3)
+    ask("volume read 0 5", "it is known, and has its volume", "still here")
 
 
 def twice(shell, disks, report, how):
@@ -424,7 +450,13 @@ def hub(shell, disks, report, how):
     ask("volume read 0 5", "and read", r"behind the hubs")
 
 
-RUNS = {"--hub": hub, "--cache": cache, "--silent": cache, "--twice": twice, "--two": two, "--two-once": two}
+# Answers to MODE SENSE(6) that went well, 24 bytes long, and say nothing of whether the disk keeps what is written.
+PAGES = {
+    "--empty-page": bytes([5, 0, 0, 0, 8, 0]) + bytes(18),
+    "--sub-page": bytes([23, 0, 0, 0, 0x48, 1, 0, 16]) + bytes(16),
+    "--cut-page": bytes([23, 0, 0, 0, 8, 18, 0]) + bytes(5),
+}
+RUNS = {"--short": short, **dict.fromkeys(PAGES, cache), "--hub": hub, "--cache": cache, "--silent": cache, "--twice": twice, "--two": two, "--two-once": two}
 
 
 def other(run, how):
@@ -440,7 +472,7 @@ def other(run, how):
         demo.tool("make", name, str(SIZE - 2))
         if how != "--twice":
             demo.tool("format", name)
-        if how in ("--cache", "--silent"):
+        if how in ("--cache", "--silent", "--short", *PAGES):
             volume(name)
         if how == "--hub":
             parts += ["-device", "usb-hub,bus=usb.0,port=2,id=a", "-device", "usb-hub,bus=usb.0,port=2.3,id=b",
@@ -449,11 +481,15 @@ def other(run, how):
         disk = Disk(redirs[i], open(name, "r+b"))
         disks.append(disk)
         parts += ["-chardev", f"socket,id=redir{i},path={redirs[i]}", "-device", f"usb-redir,bus=usb.0,chardev=redir{i},id=stick{i}"]
-    if how in ("--cache", "--silent"):
+    if how in ("--cache", "--silent", *PAGES):
         disks[0].volatile, disks[0].knows_flush, disks[0].keeps, disks[0].mute_cache = True, False, True, how == "--silent"
+        disks[0].page = PAGES.get(how)
+    def taken():
+        return b"ratvisor takes the controller" in open(log, "rb").read()
+    if how == "--short":
+        disks[0].true_rest = True
+        disks[0].odd = {"at": READ, "sector": START, "short": True, "if": taken}
     if count == 2:                              # the first fails only once ratvisor has it, not for the firmware
-        def taken():
-            return b"ratvisor takes the controller" in open(log, "rb").read()
         disks[0].odd = {"at": READ, "sector": START, "status": 1, "always": how == "--two", "if": taken}
     was = [whole(name) for name in names]
     for disk in disks:
