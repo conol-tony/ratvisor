@@ -597,13 +597,14 @@ answer made the request fail, within 5 s if the answer was there, and what had b
 sector as it was, or with all of the new text: three of the four odd answers to a write came from a disk that had
 written it, and ratvisor cannot know that. When the answer
 never came, ratvisor gave it up 30.0 s after the
-command, though its data had come after 20 s. Twelve more runs of it are of [a disk that loses what it was not told to
+command, though its data had come after 20 s. Fourteen more runs of it are of [a disk that loses what it was not told to
 flush](tools/observed/volumes-usb-cache.txt) and [one that never says whether it
 does](tools/observed/volumes-usb-silent.txt), or says it with [an empty page](tools/observed/volumes-usb-empty-page.txt),
 [one of another form](tools/observed/volumes-usb-sub-page.txt), [half of
 one](tools/observed/volumes-usb-cut-page.txt), [two that say different
 things](tools/observed/volumes-usb-two-pages.txt),
-or [one and the start of another](tools/observed/volumes-usb-cut-tail.txt), of
+[one and the start of another](tools/observed/volumes-usb-cut-tail.txt), or one and another [that the disk says did not
+come](tools/observed/volumes-usb-hidden-page.txt) or [that it does not count](tools/observed/volumes-usb-shown-page.txt), of
 [a first sector that does not come](tools/observed/volumes-usb-short.txt) and must not be taken for zeros, of [`volume format` that fails
 twice](tools/observed/volumes-usb-twice.txt), of [two disks with the same table](tools/observed/volumes-usb-two.txt),
 where the first does not say what it has, [or only when it is asked again](tools/observed/volumes-usb-two-once.txt), and
@@ -754,9 +755,11 @@ sector for each write, since a USB disk does not say what it writes whole when i
   and a mark (`GoesOn`). **That it is the mark that is due there is not proved**, as what the rings hold is not part of the
   machine's state. Else ratvisor stops the whole controller, and no command for the area is given any more;
 - a disk is taken for one that does not keep what is written for a while only if its answer to MODE SENSE has just as many bytes
-  as it says, and they are its head, one block descriptor or none, and one page, whole, with nothing after it: the one on
+  as it says, both by what the controller says that it moved and with what the disk says is missing taken off, and they
+  are its head, one block descriptor or none, and one page, whole, with nothing after it: the one on
   caching, in the form in which the bit that is looked at means that (`Caching`). So no other page can say something
-  else. That is of the function that reads the answer (`caches`), not of the memory that the answer is in.
+  else. That is of the function that reads the answer (`caches`), not of the memory that the answer is in, nor of the two
+  numbers of bytes that it is given (`came`, `got`).
 
 Not proved of it: that the entries go to free places of the rings (only that they are in the rings that they are for,
 and not where one is that the errand
@@ -1306,8 +1309,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 921 mutants:
-- 903 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 923 mutants:
+- 905 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1337,10 +1340,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 91 survive, each marked in the list with its reason:
+The other 92 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 73 lie outside what the proofs claim, and the "Limits" below list them:
+- 74 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1356,7 +1359,7 @@ The other 91 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
-  - of the volumes' area on a USB disk (36 mutants): a disk that was away and is used without a new look, a
+  - of the volumes' area on a USB disk (37 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `volume format` that is
     not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it
@@ -1368,7 +1371,8 @@ The other 91 survive, each marked in the list with its reason:
     doorbell, another write to a register, a request, or the next disk's request (five mutants), one that is waited for
     after that, one that is reset though it did not stop, a request that ends though its
     disk was not let go of, a disk that does not answer and whose ends still have what was given before, an end that is to go on with the
-    wrong mark, a sector or an answer about caching that did not come whole and is used (two mutants), port 64 taken for
+    wrong mark, a sector or an answer about caching that did not come whole, or of which more came than the disk says,
+    and is used (three mutants), port 64 taken for
     none, an earlier command to the
     controller taken for the last, a machine's request that is still under way, a disk that is
     not reset after a failure, a controller that is not told of a command, and an area that is looked for on NVMe only;

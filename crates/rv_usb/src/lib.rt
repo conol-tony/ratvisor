@@ -1959,6 +1959,13 @@ fn goes(hw: &Hw, bells: &Bells, device: u64) -> u64
     if how == 0 { GOOD } else if how == 1 { REFUSED } else { BROKEN }
 }
 
+/// How many of the `len` bytes of data of a disk's last command, which went well, came by what the controller says.
+fn came(hw: &Hw, device: u64, len: u64) -> u64
+    ensures { result ≤ len }
+{
+    len.saturating_sub(get(hw, device, ANSWERS).saturating_sub(1))
+}
+
 /// How many of the `len` bytes of data of a disk's last command, which went well, are there: neither the controller nor
 /// the disk says that they are missing.
 fn got(hw: &Hw, device: u64, len: u64) -> u64
@@ -1992,15 +1999,17 @@ fn read_whole(hw: &Hw, bells: &Bells, device: u64, sector: u64, count: u64) -> b
 }
 
 /// What a disk says of whether it keeps what is written for a while, in its answer to MODE SENSE(6) for that page:
-/// `YES`, `NO`, or 0 if the answer is not all there, or has anything besides that one page. `got` is how many bytes
-/// came, `long` and `skip` are the first and the fourth of them, and `code`, `size` and `flags` the first three of the
-/// page, which is after `skip` bytes more.
-fn caches(got: u64, long: u64, skip: u64, code: u64, size: u64, flags: u64) -> u64
+/// `YES`, `NO`, or 0 if the answer is not all there, or has anything besides that one page. `came` is how many bytes
+/// came by what the controller says, and `got` is the same (`got`) but for what the disk says is missing: were that all
+/// that is looked at, a disk that says too much of that would hide what came after the page. `long` and `skip` are the
+/// first and the fourth of them, and `code`, `size` and `flags` the first three of the page, which is after `skip`
+/// bytes more.
+fn caches(came: u64, got: u64, long: u64, skip: u64, code: u64, size: u64, flags: u64) -> u64
     requires { (long < 256) × (skip < 256) × (code < 256) × (size < 256) × (flags < 256) }
-    ensures no { result ≡ 2 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 0) }
-    ensures yes { result ≡ 1 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 1) }
+    ensures no { result ≡ 2 → specs.Caching came got long skip code size × (flags / 4 % 2 ≡ 0) }
+    ensures yes { result ≡ 1 → specs.Caching came got long skip code size × (flags / 4 % 2 ≡ 1) }
 {
-    if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+    if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
         return 0;
     }
     if flags / 4 % 2 == 1 { YES } else { NO }
@@ -2122,7 +2131,7 @@ fn open_disk(hw: &mut Hw, bells: &Bells, device: u64)
     ones(hw);
     if ask_over(hw, bells, device, 0x1a | 8 << 16 | 192 << 32, 0, 6, 192) {
         let skip = read(hw, 3);
-        let says = caches(got(hw, device, 192), read(hw, 0), skip, read(hw, 4 + skip), read(hw, 5 + skip), read(hw, 6 + skip));
+        let says = caches(came(hw, device, 192), got(hw, device, 192), read(hw, 0), skip, read(hw, 4 + skip), read(hw, 5 + skip), read(hw, 6 + skip));
         put(hw, device, KEEPS, says);
     }
     // The table of partitions: "EFI PART", where its entries are, and their size.

@@ -2440,23 +2440,25 @@ rv_usb ¦ stick-end-goes-on-late ¦         stick_clear(line, &*errand, &*ends);
 # The end inward is told to go on while the one outward is stopped.
 rv_usb ¦ stick-end-goes-on-between ¦ REST_IN, since) && rests( ¦ REST_IN, since) && {⏎        stick_bell(ends, hw, REST_IN);⏎        true⏎    } && rests(
 # What a disk says of whether it keeps what is written is believed though not all of its answer came.
-rv_usb ¦ stick-cache-cut ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got > long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-cut ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got > long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, of any page.
-rv_usb ¦ stick-cache-any-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-any-page ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, of a page of the other form, where other bytes say how long it is (the review's).
-rv_usb ¦ stick-cache-sub-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || size < 10 {
+rv_usb ¦ stick-cache-sub-page ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || size < 10 {
 # The same, of a page that has nothing (the review's).
-rv_usb ¦ stick-cache-empty-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 {
+rv_usb ¦ stick-cache-empty-page ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 {
 # The same, of a page that is longer than the answer.
-rv_usb ¦ stick-cache-page-past ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 > skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-page-past ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 > skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, though after the page there is more, such as another that says something else (the review's).
-rv_usb ¦ stick-cache-more-pages ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 < skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-more-pages ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 < skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, though more came than the answer says that it has.
-rv_usb ¦ stick-cache-more-came ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got < long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-more-came ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came < long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# The same, though only the disk says that no more came, and not the controller (the review's).
+rv_usb ¦ stick-cache-rest-hides ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, though what is before the page is not a whole block descriptor.
-rv_usb ¦ stick-cache-part-block ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-part-block ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, though there is more than one before it.
-rv_usb ¦ stick-cache-more-blocks ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-more-blocks ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if came != long + 1 || got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # Another bit of the page is taken for the one that says it.
 rv_usb ¦ stick-cache-other-bit ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦     if flags / 2 % 2 == 1 { YES } else { NO }
 # Yes is taken for no.
@@ -2465,7 +2467,10 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 # part of the machine's state; the review's).
 ~rv_usb ¦ x-stick-place-other-mark ¦         let next = place_now(hw, device, ring); ¦         let now = place_now(hw, device, ring);⏎        let next = Place { at: now.at, mark: 1 - now.mark };
 # Outside the proofs: all that was asked for counts as given of what a disk says of its cache (the same; tools/volumes-odd.py --cut-page sees it).
-~rv_usb ¦ x-stick-cache-all ¦ caches(got(hw, device, 192),  ¦ caches(192, 
+~rv_usb ¦ x-stick-cache-all ¦ caches(came(hw, device, 192), got(hw, device, 192),  ¦ caches(192, 192, 
+# Outside the proofs: how much came of what a disk says of its cache is taken from what the disk says (the same; tools/volumes-odd.py
+# --hidden-page sees it).
+~rv_usb ¦ x-stick-cache-rest ¦ caches(came(hw, device, 192), got(hw, device, 192),  ¦ caches(got(hw, device, 192), got(hw, device, 192), 
 # Outside the proofs: a sector that did not come, or not all of it, is taken for zeros (the same; --short sees it).
 ~rv_usb ¦ x-stick-short-sector ¦             if got(hw, device, count * 512) == count * 512 {⏎                return true;⏎            } ¦             return true;
 # Outside the proofs: after one disk's request made ratvisor give the controller up, the next disk's is looked at (the same).

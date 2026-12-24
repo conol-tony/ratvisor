@@ -3,16 +3,17 @@
 answer as none should: too late, not at all, for another command, for less than all, or with a reason that is not the one
 that ratvisor may believe. Each time the request has to fail, and the volumes have to be there afterwards.
 
-usage: volumes-odd.py RUN_DIR [--cache | --silent | --empty-page | --sub-page | --cut-page | --two-pages | --cut-tail | --twice | --two | --two-once | --short | --hub]
+usage: volumes-odd.py RUN_DIR [--cache | --silent | --empty-page | --sub-page | --cut-page | --two-pages | --cut-tail | --hidden-page | --shown-page | --twice | --two | --two-once | --short | --hub]
 
 Each of the options is a run of its own:
   --cache     the disk says that it keeps what is written for a while, and later does not say anything of that. It does not know
               the command to flush, so nothing that is written may count as done.
   --silent    the same of a disk that never says anything of that
-  --empty-page, --sub-page, --cut-page, --two-pages, --cut-tail
+  --empty-page, --sub-page, --cut-page, --two-pages, --cut-tail, --hidden-page, --shown-page
               the same of one that says that its command to ask for it went well, but whose answer is no answer: the page on
               caching has a length of 0; it is one of another form, where other bytes mean that; the last bytes do not come; or
-              after a page that says no there is another that says yes, or the start of one
+              after a page that says no there is another that says yes, or the start of one; or the answer says that it ends after
+              the first, and the disk says that no more came, or how much did
   --twice     two `volume format` fail, the first after the area has its new name, and the second before that; and then the area's
               first sector cannot be read, which must not look as if it had no volumes
   --two       two disks are there with volumes of their own and the same table, and the first does not say to ratvisor what its
@@ -56,6 +57,7 @@ class Disk(threading.Thread):
         self.volatile, self.kept = False, {}    # whether it loses what it was not told to flush, and what that is: by sector
         self.mute_cache = False                 # it does not say whether it keeps what is written
         self.page, self.pages = None, 0         # what it says instead of that, and how often it did
+        self.page_rest = None                   # how much of that it says is missing, of the 192 bytes that ratvisor asks for
         self.left, self.true_rest = 0, False    # what is missing of the data, and whether it says so in its answer
         self.fresh()
 
@@ -177,6 +179,8 @@ class Disk(threading.Thread):
             return
         elif code == 0x1A and self.page:
             reply, self.pages = self.page, self.pages + 1
+            if self.page_rest is not None:
+                self.now = {**self.now, "rest": self.page_rest}
         elif code == 0x1A:
             reply = bytes([23, 0, 0, 0, 8, 18, 4 if self.keeps else 0]) + bytes(17)
         elif code == SENSE:
@@ -317,11 +321,15 @@ def use(shell, disk, report, log, held):
     ask(make, "a volume is made", r"^created$")
     ask(gone, "and deleted", r"^deleted$")
     report.expect(f"the disk refused to flush {disk.refused - count} times", disk.refused > count)
+    disk.true_rest = True                       # from the next reset on it also says how much of its answer on caching is missing
     for title, sense in (("it is not allowed (0x20, and then 2)", fixed(5, 0x20, 2)), ("a field is wrong (0x24)", fixed(5, 0x24, 0)),
                          ("the disk has an error (class 3)", fixed(3, 0x20, 0)),
                          ("this is of an earlier command (0x71)", fixed(5, 0x20, 0, form=0x71)),
                          ("what it says is too short to have a reason", fixed(5, 0x20, 0, long=4))):
         fails(f"A flush that the disk refuses, and the reason is that {title}", make, at=FLUSH, sense=sense)
+    report.say("\n== It was asked again whether it keeps what is written, and said how many bytes of the 192 are missing ==")
+    ask(make, "a volume is made", r"^created$")
+    ask(gone, "and deleted", r"^deleted$")
     fails("A flush that the disk does not know, and says that something is left of its data", make, at=FLUSH, rest=1)
 
     fails("A flush that the disk refuses, and its end stalls when it is asked why", make, at=SENSE, stall=True)
@@ -478,16 +486,19 @@ def hub(shell, disks, report, how):
 PAGES = {
     "--empty-page": bytes([5, 0, 0, 0, 8, 0]) + bytes(18),
     "--sub-page": bytes([23, 0, 0, 0, 0x48, 1, 0, 16]) + bytes(16),
-    "--cut-page": bytes([23, 0, 0, 0, 8, 18, 0]) + bytes(5),
+    "--cut-page": bytes([191, 0, 0, 0, 8, 186, 0]) + bytes(5),      # as long as what is asked for, by what it says
     "--two-pages": bytes([43, 0, 0, 0, 8, 18, 0]) + bytes(17) + bytes([8, 18, 4]) + bytes(17),
     "--cut-tail": bytes([33, 0, 0, 0, 8, 18, 0]) + bytes(17) + bytes([8, 18, 4]) + bytes(7),
+    "--hidden-page": bytes([23, 0, 0, 0, 8, 18, 0]) + bytes(17) + bytes([8, 18, 4]) + bytes(17),
 }
+PAGES["--shown-page"] = PAGES["--hidden-page"]
+RESTS = {"--hidden-page": 192 - 24, "--shown-page": 192 - 44}       # the first is too much: 44 bytes come
 RUNS = {"--short": short, **dict.fromkeys(PAGES, cache), "--hub": hub, "--cache": cache, "--silent": cache, "--twice": twice, "--two": two, "--two-once": two}
 
 
 def other(run, how):
     """The runs with an option."""
-    sock, log, count = f"{run}/serial.sock", f"{run}/serial.log", 2 if how.startswith("--two") else 1
+    sock, log, count = f"{run}/serial.sock", f"{run}/serial.log", 2 if how in ("--two", "--two-once") else 1
     names = [f"{run}/{name}" for name in ("disk.raw", "second.raw")[:count]]
     redirs = [f"{run}/redir{i}.sock" for i in range(count)]
     for old in (sock, log, *names, *redirs):
@@ -509,7 +520,7 @@ def other(run, how):
         parts += ["-chardev", f"socket,id=redir{i},path={redirs[i]}", "-device", f"usb-redir,bus=usb.0,chardev=redir{i},id=stick{i}"]
     if how in ("--cache", "--silent", *PAGES):
         disks[0].volatile, disks[0].knows_flush, disks[0].keeps, disks[0].mute_cache = True, False, True, how == "--silent"
-        disks[0].page = PAGES.get(how)
+        disks[0].page, disks[0].page_rest = PAGES.get(how), RESTS.get(how)
     def taken():
         return b"ratvisor takes the controller" in open(log, "rb").read()
     if how == "--short":
