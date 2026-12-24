@@ -338,7 +338,8 @@ unsafe extern "C" {
 
     /// Which processors have the virtual machines (`Rv.Share`). Each processor has 16 places, and each
     /// place two words, which no other routine writes: the order that the shell gives it, 1 + the machine
-    /// + 256 times the virtual processor or 0 for none, and the one that the processor has announced.
+    /// + 256 times the virtual processor + 65536 times how many the machine has, or 0 for none, and the one that the
+    /// processor has announced.
     /// `hw_given` is the first word. Only the shell's processor writes it, so only there is it known what it is.
     pub safe fn hw_given(hw: &Hw, cpu: u64, place: u64) -> u64
         requires { (cpu < 512) × (place < 16) }
@@ -379,11 +380,11 @@ unsafe extern "C" {
         ensures { result ≡ hw.now.share.size place }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
-    /// The shell's side: gives a place a virtual processor of a machine; takes back what a place was
+    /// The shell's side: gives a place a virtual processor of a machine, by its number + 256 times how many there are; takes back what a place was
     /// given; and looks whether a place is clear of a machine, so that its processor neither holds it
     /// nor can (1), or not yet (0).
     pub safe fn hw_offer(hw: &mut Hw, vm: u64, cpu: u64, place: u64, k: u64)
-        requires { (vm < 64) × (cpu < 512) × (place < 16) × (k < 64) × specs.Shells hw.old }
+        requires { (vm < 64) × (cpu < 512) × (place < 16) × (k % 256 < 64) × (k < 65536) × specs.Shells hw.old }
         ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place (1 + vm + 256 * k)) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
@@ -716,7 +717,19 @@ unsafe extern "C" {
 
     pub safe fn hw_vm_put16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 2 ≤ size) }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) (value % 65536) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Eight bytes of it at once, and one: what a request's end says. The contracts then speak of what was written, and in
+    /// which order. `hw_vm_say` is the same routine as `hw_vm_byte`.
+    pub safe fn hw_vm_put64(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 8 ≤ size) }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) value }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_say(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u8)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at < size) }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) value }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 6205440

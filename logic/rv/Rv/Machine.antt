@@ -93,11 +93,18 @@ pub record Machine : Type 0 where
   pub cpus : ℕ
   pub index : ℕ
   -- By place, the eight bytes that this processor last wrote to the buffer at once, with `hw_buffer_put64`: the
-  -- commands and descriptors of the devices. And by address, the two bytes that it last read of a machine's memory
-  -- with `hw_vm_ask16`: what a request says. Nothing reads them: they are here for the contracts to say what a
-  -- device was told, and what was asked.
+  -- commands and descriptors of the devices. And how often it read two bytes of a machine's memory with
+  -- `hw_vm_ask16`, and of each of those, by its number, the address (0) and what it read there (1): what a ring and a
+  -- request say. Nothing reads them: they are here for the contracts to say what a device was told, and what was asked.
   pub word : ℕ → ℕ
-  pub asked : ℕ → ℕ
+  pub asks : ℕ
+  pub ask : ℕ → ℕ → ℕ
+  -- How often this processor wrote to a machine's memory with `hw_vm_put16`, `hw_vm_put64` and `hw_vm_say`: what a
+  -- request's end and the rings say to the machine's driver. And of each of those, by its number, the address (0) and
+  -- the value (1). Nothing reads them: they are here for the contracts to say what a machine was told, and in which
+  -- order.
+  pub tells : ℕ
+  pub told : ℕ → ℕ → ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -155,7 +162,17 @@ abbrev pub with_word : Machine → ℕ → ℕ → Machine
 with_word m at value = record m { word = update m.word at value }
 
 abbrev pub with_asked : Machine → ℕ → ℕ → Machine
-with_asked m at value = record m { asked = update m.asked at value }
+with_asked m at value = record m {
+    asks = m.asks + 1;
+    ask = λ i n. cond (eqb i m.asks) (cond (eqb n 0) at value) (m.ask i n)
+  }
+
+-- One more write to a machine's memory, of `value` at the address `at`.
+abbrev pub with_told : Machine → ℕ → ℕ → Machine
+with_told m at value = record m {
+    tells = m.tells + 1;
+    told = λ i n. cond (eqb i m.tells) (cond (eqb n 0) at value) (m.told i n)
+  }
 
 -- One of the hypervisor's pages, written whole.
 abbrev pub with_page : Machine → ℕ → List ℕ → Machine
@@ -169,16 +186,19 @@ with_share m share = record m { share = share }
 abbrev pub ShareOnly : Machine → Machine → Type 0
 ShareOnly old new = new ≡ with_share old new.share
 
--- Nothing differs but what was copied between machines and the buffer, written to the buffer, and read of a request;
+-- Nothing differs but what was copied between machines and the buffer, written to the buffer, read of a request, and told;
 -- or only what was written.
 abbrev pub CopiesOnlyIn : Machine → Machine → Type 0
 CopiesOnlyIn old new =
     new ≡ record old {
         share = record old.share { copies = new.share.copies; copy = new.share.copy; put = new.share.put; seen = new.share.seen };
         word = new.word;
-        asked = new.asked;
+        asks = new.asks;
+        ask = new.ask;
         posts = new.posts;
-        posted = new.posted
+        posted = new.posted;
+        tells = new.tells;
+        told = new.told
       }
 
 abbrev pub PutsOnlyIn : Machine → Machine → Type 0
@@ -511,3 +531,5 @@ Exited old new =
       × (new.taken ≡ old.taken)
       × (new.posts ≡ old.posts)
       × (new.posted ≡ old.posted)
+      × (new.tells ≡ old.tells)
+      × (new.told ≡ old.told)

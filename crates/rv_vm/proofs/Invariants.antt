@@ -7,9 +7,9 @@ from Rattle.rv_vm.crate.given use
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, blank-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
     serve-given, start-given, stop-given, take_over-given, change_over-given
-from Rattle.rv_vm.specs use PostsIn, SendsBelow, AllCarry, Changed, SamePlace, TakesAt, Filled, IsFree, Open, Showed, Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use AsksOnly, Placed, Walked, walk, Ordered, PostsIn, SendsBelow, AllCarry, Changed, SamePlace, TakesAt, Filled, IsFree, Open, Showed, Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
-from Prim.Native.Nat use ◌%◌, ◌*◌, ◌/◌
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌-◌, ◌/◌
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
 from native.Bool use eqb
 from std.Logic use ◌⊎◌
@@ -20,7 +20,7 @@ from std.Path use ◌≡◌
 -- state, so nothing here changes it.
 abbrev pub send {𝓁} : send-given {𝓁, _}
 send = record {
-  loop-i = λ now. PostsIn now.args.hw.old now.hw.old now.args.vm × (now.i ≤ now.count) × (now.count ≤ 64)
+  loop-i = λ now. PostsIn now.args.hw.old now.hw.old now.args.vm × (now.i ≤ now.args.count)
     × SendsBelow now.i now.args.hw.old now.hw.old now.args.vm now.args.k now.args.value;
 }
 
@@ -59,9 +59,12 @@ abbrev pub parts {𝓁} : parts-given {𝓁, _}
 parts = record {
   loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 32) × (now.bytes ≤ now.args.most) × (now.place < 128)
     × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.most (cond (eqb now.args.what 2) 1 0)
-    × (now.args.what ≡ 0 → now.hw.old ≡ now.args.hw.old)
+    × (now.args.what ≡ 0 → AsksOnly now.args.hw.old now.hw.old)
     × (now.args.what ≢ 0 → Filled now.args.hw.old.share now.hw.old.share now.args.from now.bytes)
-    × (now.hw.old.asked ≡ now.args.hw.old.asked);
+    × (Walked now.args.hw.old now.hw.old now.args.base now.args.rings now.args.head now.i
+        × (now.place ≡ walk now.hw.old now.args.hw.old.asks now.args.head now.i)
+        × Placed now.args.hw.old now.hw.old 1 true (cond (eqb now.args.what 0) 0 (now.i - 1)))
+    × (now.hw.old.tells ≡ now.args.hw.old.tells) × (now.hw.old.told ≡ now.args.hw.old.told);
 }
 
 abbrev pub disk_step {𝓁} : disk_step-given {𝓁, _}
@@ -96,7 +99,11 @@ chain = record {
     × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.len (cond now.args.to_vm 1 0)
     × (now.args.to_vm ≡ true → now.hw.old.share.put ≡ now.args.hw.old.share.put)
     × (now.args.to_vm ≡ true → Showed now.args.hw.old.share now.hw.old.share 0)
-    × (now.done ≢ 0 → now.args.hw.old.share.copies < now.hw.old.share.copies);
+    × (now.done ≢ 0 → now.args.hw.old.share.copies < now.hw.old.share.copies)
+    × (Walked now.args.hw.old now.hw.old now.args.base now.args.rings now.args.head now.i
+        × (now.place ≡ walk now.hw.old now.args.hw.old.asks now.args.head now.i)
+        × Placed now.args.hw.old now.hw.old 0 false now.i
+        × (now.hw.old.tells ≡ now.args.hw.old.tells) × (now.hw.old.told ≡ now.args.hw.old.told));
 }
 
 abbrev pub blank {𝓁} : blank-given {𝓁, _}
@@ -228,9 +235,11 @@ start = record {
   loop-word-2 = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 512);
   loop-k = λ now. OnlyOf now.args.vm now.args.hw.old now.hw.old × (now.k ≤ now.args.count) × (now.args.count ≤ 64)
     × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size)
-    × (open_places now.hw.old + now.args.count ≡ open_places now.args.hw.old + now.k);
+    × (open_places now.hw.old + now.args.count ≡ open_places now.args.hw.old + now.k)
+    × Ordered now.args.hw.old now.hw.old now.args.vm now.args.count;
   loop-k-2 = λ now. OnlyOf now.args.vm now.args.hw.old now.hw.old × (now.k ≤ now.args.count) × (now.args.count ≤ 64)
-    × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size);
+    × (now.hw.old.share.at now.args.vm ≡ now.args.base) × (now.hw.old.share.long now.args.vm ≡ now.args.size)
+    × Ordered now.args.hw.old now.hw.old now.args.vm now.args.count;
 }
 
 abbrev pub clear_of {𝓁} : clear_of-given {𝓁, _}

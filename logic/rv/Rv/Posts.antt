@@ -6,11 +6,14 @@
 -- what was taken does not wait any more (`taken_once`).
 --
 -- What is assumed is that each routine is such a step, and that nothing else writes the word meanwhile. The shell clears
--- it, but only before a machine starts. That someone takes what waits, in the end, is not said here.
-from Prim.Native.Nat use ℕ, bit_or
+-- it, but only before a machine starts. What has been taken waits in the virtual processor's own words, and `delivered_by`
+-- says by when it is delivered.
+from Prim.Native.Nat use ℕ, bit_or, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt, ℕ_discrete
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.List use List, [], ◌∷◌
-from std.Bool use Bool, false, ◌||◌
-from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+from std.Bool use Bool, false, true, ◌||◌
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
 from native.Bits use test_bit, test_bit-bit_or
 
 pub data Act : Type 0 where
@@ -50,3 +53,55 @@ all_arrive (take ∷ rest) w b = grind (all_arrive rest 0 b, test_bit-bit_or w (
 pub taken_once : (rest : List Act) (w : ℕ) → waiting w (take ∷ rest) ≡ waiting 0 rest
 unfolding waiting
 taken_once rest w = refl
+
+-- ---- That what waits is delivered, in the end.
+--
+-- `w t u` says whether the interrupt `u` waits when the virtual processor is entered for the `t`-th time in a state in
+-- which it can take the interrupt `v`, and `h t` is the one that it then gets. What `Turns` asks of each such entry is
+-- what the contract of `ready` promises (`Gives`): it gets one that waits, and none above that does; that one does not
+-- wait any more. And that until the next one, nothing is lost, and nothing above `v` begins to wait.
+abbrev pub Turns : (ℕ → ℕ → Bool) → (ℕ → ℕ) → ℕ → Type 0
+Turns w h v = (t : ℕ) → (w t v ≡ true)
+    → (h t < 256) × (w t (h t) ≡ true) × ((u : ℕ) → u < 256 → h t < u → w t u ≡ false)
+        × (w (suc t) (h t) ≡ false)
+        × (h t ≢ v → w (suc t) v ≡ true)
+        × ((u : ℕ) → u < 256 → v < u → w t u ≡ false → w (suc t) u ≡ false)
+
+clash : true ≡ false → ⊥
+clash e = grind (e)
+
+-- By each turn it was delivered, or it still waits and one more of those above it does not.
+fewer : (w : ℕ → ℕ → Bool) (h : ℕ → ℕ) (v : ℕ) → v < 256 → Turns w h v → w 0 v ≡ true → (t : ℕ) → t + v ≤ 255
+    → ((n : ℕ) × (n < t) × (h n ≡ v)) ⊎ ((w t v ≡ true) × ((u : ℕ) → u < 256 → v < u → 256 ≤ u + t → w t u ≡ false))
+fewer w h v lt turns begins zero room = inr (begins, λ u small above far. absurd (omega (small, far)))
+fewer w h v lt turns begins (suc t) room = elim (fewer w h v lt turns begins t (omega (room))) [
+    | inl (n, before, is) ↦ inl (n, omega (before), is)
+    | inr (waits, none) ↦
+        let turn = turns t waits in
+        elim (ℕ_discrete (h t) v) [
+        | yes is ↦ inl (t, omega, is)
+        | no ne ↦ inr (turn.4 ne, λ u small above far. elim (dec_lt (h t) u) [
+            | yes over ↦ turn.5 u small above (turn.2 u small over)
+            | no under ↦ elim (ℕ_discrete u (h t)) [
+                | yes same ↦ subst (λ (x : ℕ). w (suc t) x ≡ false) (sym same) turn.3
+                | no other ↦
+                    -- One below what was delivered: but that waited, and is among those that did not.
+                    let high : 256 ≤ h t + t = omega (under, other, far) in
+                    let over : v < h t = omega (under, above) in
+                    absurd (clash (sym turn.1 ∙ none (h t) turn.0 over high)) ] ]) ] ]
+
+-- So an interrupt that waits is delivered at the latest at the (256 - v)-th entry at which the processor can take it, if
+-- nothing above it comes meanwhile: the processor's own rule gives those first.
+pub delivered_by : (w : ℕ → ℕ → Bool) (h : ℕ → ℕ) (v : ℕ) → v < 256 → Turns w h v → w 0 v ≡ true
+    → (n : ℕ) × (n < 256 - v) × (h n ≡ v)
+delivered_by w h v lt turns begins =
+    let last = 255 - v in
+    elim (fewer w h v lt turns begins last omega) [
+    | inl (n, before, is) ↦ (n, omega (before, lt), is)
+    | inr (waits, none) ↦
+        let turn = turns last waits in
+        elim (ℕ_discrete (h last) v) [
+        | yes is ↦ (last, omega (lt), is)
+        | no ne ↦ elim (dec_lt v (h last)) [
+            | yes over ↦ absurd (clash (sym turn.1 ∙ none (h last) turn.0 over (omega (over, lt))))
+            | no under ↦ absurd (clash (sym waits ∙ turn.2 v lt (omega (under, ne)))) ] ] ]

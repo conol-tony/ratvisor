@@ -387,6 +387,43 @@ pub reached_kept : (start w : World) → Started start → Reached start w → K
 reached_kept start _ s here = started_kept start s
 reached_kept start _ s (next w u r step) = step_kept w u (reached_kept start w s r) step
 
+-- What a step does to what a processor holds in a place: nothing; or it holds nothing there; or the order that the shell
+-- has given that place.
+pub step_order : (w u : World) → Step w u → (c p : ℕ)
+    → (u.order c p ≡ w.order c p) ⊎ ((u.order c p ≡ 0) ⊎ (u.order c p ≡ w.given c p))
+step_order w _ (offer cpu place order some) c p = inl refl
+step_order w _ (withdraw cpu place) c p = inl refl
+step_order w _ (look v cpu place no_order not_taken) c p = inl refl
+step_order w _ (announce cpu place order none) c p = inl refl
+step_order w _ (confirm cpu place lt lt' none some same) c p = grind (same)
+step_order w _ (release cpu place) c p = grind
+step_order w _ (settle v base size lt quiet alone unmoved) c p = inl refl
+step_order w _ (retire v lt quiet) c p = inl refl
+step_order w _ (write cpu place a held lt) c p = inl refl
+step_order w _ (bring v a lt long) c p = inl refl
+
+-- Steps through states in each of which every order that a place is given has the property `P`.
+pub data Orderly (P : ℕ → Type 0) (start : World) : World → Type 0 where
+  begin : Orderly P start start
+  then_ : (w u : World) → Orderly P start w → Step w u → ((c p : ℕ) → u.given c p ≢ 0 → P (u.given c p)) → Orderly P start u
+
+orderly_given : (P : ℕ → Type 0) (start w : World) → Started start → Orderly P start w
+    → ((c p : ℕ) → w.given c p ≢ 0 → P (w.given c p)) × ((c p : ℕ) → w.order c p ≢ 0 → P (w.order c p))
+orderly_given P start _ s begin = ((λ c p some. absurd (some (s.0 c p))), (λ c p some. absurd (some (s.1 c p))))
+orderly_given P start _ s (then_ w u before step given) =
+    let was = orderly_given P start w s before in
+    ( given,
+      (λ c p some. elim (step_order w u step c p) [
+        | inl same ↦ subst P (sym same) (was.1 c p (λ none. some (same ∙ none)))
+        | inr (inl none) ↦ absurd (some none)
+        | inr (inr is) ↦ subst P (sym is) (was.0 c p (λ none. some (is ∙ none))) ]) )
+
+-- So whatever is so of every order that the shell gives is so of every order that a processor holds: that it is for one
+-- of the machine's processors, and says how many the machine has.
+pub held_orderly : (P : ℕ → Type 0) (start w : World) → Started start → Orderly P start w
+    → (c p : ℕ) → w.order c p ≢ 0 → P (w.order c p)
+held_orderly P start w s run c p some = (orderly_given P start w s run).1 c p some
+
 -- ISOLATION, between processors: in every state that the processors can reach, in whatever order their
 -- steps come, two places of any processors that hold different machines have memory that does not meet.
 pub isolated : (start w : World) → Started start → Reached start w

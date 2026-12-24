@@ -63,7 +63,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 **What "verified" means here**
 
 - **Proved code.** The Rattle code (fifteen crates, about 16,000 lines; `rv_volumes` is not in the EFI files yet) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 98 primitives written in
+  contracts, as partial correctness. The proofs assume the contracts of 100 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -454,8 +454,17 @@ And of the code, against the contracts of the routines that do these steps:
   answers `boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
   request's own buffer and place in the machine's ring (`finish`). That is proved of the place that `finish` is given.
-  That it then writes that place, the status and the length into the machine's ring (`tell`, `ring_done`) is in no
-  contract, and is to be read. The model of the processor counts what is
+  What it then tells the machine is that request's end, once: its status, then its place and how many bytes were written, and only
+  then that there is one more (`Ended`, `Used`), and 0 for the status only if the drive said so (`slot_end`, `ToldVerdict`). It may also tell nothing, as when
+  the driver has switched its ring off. Which request that is, is read from the ring as VIRTIO has it (`NextOf`, `ring_next`): only if the
+  driver has put more there than was taken, the descriptor in the next place, and the header where that descriptor says; and
+  what the request asks is what the header had (`AskedOf`, `take`). For frames, the end names that descriptor too, with no more
+  bytes than the frame has (`Answered`). The data goes to and from
+  the parts of its memory that the request's further descriptors name, each found where the one before says, and nowhere else
+  (`Walked`, `Placed`, `DataOf`; `parts`, `chain`). Each ring goes on where it was, one
+  request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
+  places are the shell's own, in no word that other processors write. That a reset was noticed is from a count in a shared word, and
+  is to be read. The model of the processor counts what is
   copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
   what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
   machine (`slot_end`), what the firmware read to the machine whose number it was given (`firmware_end`), what
@@ -597,7 +606,15 @@ When a virtual processor starts, the 51
 fields and the registers that are kept for it are those of a table by the fields' numbers (`start_of`,
 `StartRegisters`): for a machine's first one 32-bit protected mode at 1 MiB, for the others real mode at the page
 that the SIPI names (`begin`). Not proved: that this table is what Linux and the processor's manual ask for, which
-is to be read; and that an interrupt which waits is delivered in the end.
+is to be read.
+
+An interrupt that waits is delivered, and there is a bound on when. If one is due by the local APIC's own rule (`Due`: the
+APIC is on, and the vector's class is above the task priority and all that is in service), then at each entry at which
+the guest can take one (IF on, no block by STI or MOV SS, nothing else pending) it gets the most urgent that waits, which
+does not wait any more, and no other begins to (`Gives`, `ready`). So the vector `v` is delivered at the latest at the
+(256 - `v`)-th such entry, if nothing above it comes meanwhile (`delivered_by` in `logic/rv/Rv/Posts.antt`). Not proved:
+that there are such entries. That is up to the guest, which may keep interrupts off for ever, and to the turns that its
+processor gets, as no contract speaks of time.
 
 Proved of the interrupts that a machine's processors send each other: a guest's write to the interrupt command register
 has the interrupt, INIT or SIPI wait for exactly those of the processors that the machine has which the write names, as
@@ -607,7 +624,11 @@ What the serial port, a disk or a card of a machine sends goes to that machine o
 interrupts wait, whatever the order in which processors turn bits on in it and take them out: each bit that was turned on was
 taken or still waits, and none was taken that nobody turned on (`all_arrive` in `logic/rv/Rv/Posts.antt`). That assumes that OR and XCHG
 with memory are one step each, and that the shell clears the words only while the machine is stopped. How many processors
-the machine has is read from a shared word, which these contracts do not hold to the number that `create` was given.
+the machine has is in the order that the shell gives for each of them, and `start` gives only orders with the number that
+`create` was given (`Ordered`). A processor takes it from the order that it holds (`count_in`), both for those that an
+interrupt reaches (`Sends`) and for what CPUID says of it; and whatever is so of every order that is given is so of every
+order that is held (`held_orderly` in `logic/rv/Rv/Share.antt`). Only for the interrupts of devices is it read from a shared word: a
+wrong number there could at most drop one, or leave it with a processor that the machine does not have.
 
 Not proved:
 - that a drive does what its commands say, and that what it says has ended is the request that had the slot then: a
@@ -939,7 +960,7 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 98 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 100 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1236,7 +1257,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 98 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 100 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1249,8 +1270,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 900 mutants:
-- 883 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 947 mutants:
+- 930 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1265,10 +1286,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-862 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+909 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 805 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 57 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 823 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 86 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1527,7 +1548,7 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,170 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 98 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - The contracts of its 100 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1554,8 +1575,8 @@ here.
       that its contract names. `hw_ipi`, `hw_word_put`, `hw_word_get` and the `hw_ring_` ones reach
       other processors, and their contracts promise nothing of that. `map_pool` maps the pool in
       the host's page tables, and the stub reads the files, the time and the clock's rate.
-      `hw_vm_buffer`, `hw_vm_get16` and `hw_vm_put16` also move a machine's memory within bounds
-      that they require. `hw_slot_save` and `hw_slot_load` keep what no VMCS holds of a virtual
+      `hw_vm_buffer`, `hw_vm_get16`, `hw_vm_put16` and `hw_vm_put64` also move a machine's memory within bounds
+      that they require. The last two, and `hw_vm_say`, which is the same routine as `hw_vm_byte`, note what they wrote, in order (`told`). `hw_slot_save` and `hw_slot_load` keep what no VMCS holds of a virtual
       processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap`, `hw_word_take` and
       `hw_word_or` are atomic.
     - The stub's part in disks and network: it finds the machines' partitions and the card, does

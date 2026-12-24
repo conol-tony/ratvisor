@@ -1713,10 +1713,10 @@ hw_tsc_khz:
     ret
 
 /* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at), and the same as hw_vm_ask16,
- * hw_vm_put16(hw, layout, base, size, at, value);
+ * hw_vm_put16(hw, layout, base, size, at, value), and hw_vm_put64, the same with eight bytes;
  * hw_vm_buffer(hw, layout, base, size, at, from, len, to_vm). */
     .globl hw_net_mac, hw_buffer_get, hw_buffer_put
-    .globl hw_disk_sectors, hw_vm_get16, hw_vm_ask16, hw_vm_put16, hw_vm_buffer
+    .globl hw_disk_sectors, hw_vm_get16, hw_vm_ask16, hw_vm_put16, hw_vm_put64, hw_vm_buffer
 hw_disk_sectors:
     movabs $rv_sectors, %rax
     mov (%rax,%rsi,8), %rax
@@ -1849,6 +1849,9 @@ hw_vm_put16:
     mov %r9w, (%rdx,%r8)
     mfence                                      /* seen before what is read next */
     ret
+hw_vm_put64:
+    mov %r9, (%rdx,%r8)
+    ret
 hw_vm_buffer:
     add %rdx, %r8                               /* in the machine */
     movabs $rv_buffer, %rax
@@ -1866,9 +1869,10 @@ hw_vm_buffer:
     ret
 
 /* hw_vm_byte(hw, layout, base, size, at, value), hw_vm_zero(hw, layout, base, size),
- * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. */
-    .globl hw_vm_byte, hw_vm_zero, hw_vm_file, hw_vm_retire
+ * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. hw_vm_say is hw_vm_byte. */
+    .globl hw_vm_byte, hw_vm_say, hw_vm_zero, hw_vm_file, hw_vm_retire
 hw_vm_byte:
+hw_vm_say:
     mov %r9b, (%rdx,%r8)
     ret
 hw_vm_zero:

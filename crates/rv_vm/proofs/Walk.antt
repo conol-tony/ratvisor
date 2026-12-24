@@ -1,0 +1,232 @@
+-- The descriptors of a request, read one after the other, and what is copied for them.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rv.Machine use Machine, Touches, with_share
+from Rv.Share use Share, copied
+from Rattle.rv_vm.specs use AskedBefore, AsksOnly, DescAt, FourAt, Pieces, Placed, Walked, eight_read, four_read, walk
+
+pub touches_asks : (old new : Machine) (base size : ℕ) → AsksOnly old new → Touches old base size → Touches new base size
+touches_asks old new base size only touches =
+    subst (λ (m : Machine). Touches m base size) (sym only) (elim touches [
+      | inl held ↦ inl held
+      | inr shell ↦ inr shell ])
+
+pub before_next : (a b c : Machine) → a.asks ≤ b.asks → AskedBefore a b → AskedBefore b c → AskedBefore a c
+before_next a b c le one two i n lt = two i n (omega (lt, le)) ∙ one i n lt
+
+pub four_kept : (a b : Machine) (i at : ℕ) → i + 2 ≤ a.asks → AskedBefore a b → FourAt a i at
+    → FourAt b i at × (four_read b i ≡ four_read a i)
+four_kept a b i at lt before there =
+    let one = before i 0 (omega (lt)) in
+    let two = before (i + 1) 0 (omega (lt)) in
+    let low = before i 1 (omega (lt)) in
+    let high = before (i + 1) 1 (omega (lt)) in
+    ((one ∙ there.0, two ∙ there.1), grind (low, high))
+
+pub read_kept : (a b : Machine) (i : ℕ) → i + 2 ≤ a.asks → AskedBefore a b → four_read b i ≡ four_read a i
+read_kept a b i lt before =
+    let low = before i 1 (omega (lt)) in
+    let high = before (i + 1) 1 (omega (lt)) in
+    grind (low, high)
+
+desc_kept : (a b : Machine) (i base at : ℕ) → i + 8 ≤ a.asks → AskedBefore a b → DescAt a i base at → DescAt b i base at
+unfolding DescAt
+desc_kept a b i base at lt before is =
+    ( (four_kept a b i (base + at) (omega (lt)) before is.0).0,
+      (four_kept a b (i + 2) (base + (at + 4)) (omega (lt)) before is.1).0,
+      (four_kept a b (i + 4) (base + (at + 8)) (omega (lt)) before is.2).0,
+      (four_kept a b (i + 6) (base + (at + 12)) (omega (lt)) before is.3).0 )
+
+-- Where a descriptor is, is told by the one before it, which was read before.
+pub walk_kept : (a b : Machine) (n head j : ℕ) → n + 8 * j ≤ a.asks → AskedBefore a b → walk b n head j ≡ walk a n head j
+unfolding walk
+walk_kept a b n head zero le before = refl
+walk_kept a b n head (suc j) le before =
+    ap (λ (x : ℕ). x / 65536 % 128) (read_kept a b (n + 8 * j + 6) (omega (le)) before)
+
+pub walked_none : (m : Machine) (base rings head : ℕ) → Walked m m base rings head 0
+unfolding Walked
+walked_none m base rings head = (omega, (λ i n _. refl), λ j lt. absurd (omega (lt)))
+
+-- One more descriptor is read.
+pub walked_one : (old a b : Machine) (base rings head count : ℕ) → Walked old a base rings head count → AskedBefore a b
+    → b.asks ≡ a.asks + 8 → DescAt b a.asks base (rings + walk a old.asks head count * 16)
+    → Walked old b base rings head (count + 1)
+unfolding Walked
+walked_one old a b base rings head count was before more there =
+    ( omega (was.0, more),
+      before_next old a b (omega (was.0)) was.1 before,
+      λ j lt.
+        let same : walk b old.asks head j ≡ walk a old.asks head j =
+            walk_kept a b old.asks head j (omega (was.0, lt)) before in
+        subst (λ (w : ℕ). DescAt b (old.asks + 8 * j) base (rings + w * 16)) (sym same)
+          (elim (ℕ_discrete j count) [
+            | yes is ↦
+                subst (λ (k : ℕ). DescAt b (old.asks + 8 * k) base (rings + walk a old.asks head k * 16)) (sym is)
+                  (subst (λ (i : ℕ). DescAt b i base (rings + walk a old.asks head count * 16)) was.0 there)
+            | no other ↦
+                let less : j < count = omega (lt, other) in
+                desc_kept a b (old.asks + 8 * j) base (rings + walk a old.asks head j * 16) (omega (was.0, less)) before
+                  (was.2 j less) ]) )
+
+-- Copying reads nothing.
+pub walk_share : (m : Machine) (s : Share) (n head j : ℕ) → walk (with_share m s) n head j ≡ walk m n head j
+unfolding walk
+walk_share m s n head zero = refl
+walk_share m s n head (suc j) = refl
+
+pub walk_next : (m : Machine) (n head j : ℕ) → walk m n head (j + 1) ≡ four_read m (n + 8 * j + 6) / 65536 % 128
+unfolding walk
+walk_next m n head j = let e : j + 1 ≡ suc j = omega in ap (walk m n head) e
+
+pub walk_first : (m : Machine) (n head : ℕ) → walk m n head 0 ≡ head % 128
+unfolding walk
+walk_first m n head = refl
+
+pub walked_share : (old m : Machine) (s : Share) (base rings head count : ℕ) → Walked old m base rings head count
+    → Walked old (with_share m s) base rings head count
+unfolding Walked DescAt
+walked_share old m s base rings head count was =
+    ( was.0, was.1,
+      λ j lt.
+        subst (λ (w : ℕ). DescAt m (old.asks + 8 * j) base (rings + w * 16)) (sym (walk_share m s old.asks head j)) (was.2 j lt) )
+
+pub placed_none : (m : Machine) (first : ℕ) (whole : Bool) → Placed m m first whole 0
+unfolding Placed
+placed_none m first whole = (omega, λ c lt. absurd (omega (lt)))
+
+-- Reading copies nothing.
+pub placed_kept : (old a b : Machine) (first : ℕ) (whole : Bool) (count : ℕ) → Placed old a first whole count
+    → AsksOnly a b → AskedBefore a b → old.asks + 8 * (count + first) ≤ a.asks → Placed old b first whole count
+unfolding Placed
+placed_kept old a b first whole count was only before le =
+    let share : b.share ≡ a.share = ap (λ (m : Machine). m.share) only in
+    ( ap (λ (s : Share). s.copies) share ∙ was.0,
+      λ c lt.
+        let i = old.asks + 8 * (c + first) in
+        let low = read_kept a b i (omega (le, lt)) before in
+        let high = read_kept a b (i + 2) (omega (le, lt)) before in
+        let len = read_kept a b (i + 4) (omega (le, lt)) before in
+        let at : b.share.copy (old.share.copies + c) 2 ≡ a.share.copy (old.share.copies + c) 2 =
+            ap (λ (s : Share). s.copy (old.share.copies + c) 2) share in
+        let long : b.share.copy (old.share.copies + c) 4 ≡ a.share.copy (old.share.copies + c) 4 =
+            ap (λ (s : Share). s.copy (old.share.copies + c) 4) share in
+        let is = was.1 c lt in
+        ( omega (at, is.0, low, high), omega (long, is.1, len), λ all. omega (long, is.2 all, len) ) )
+
+-- One more piece is copied.
+pub placed_one : (old a : Machine) (first : ℕ) (whole : Bool) (count base size at from_ len to : ℕ)
+    → Placed old a first whole count
+    → at ≡ eight_read a (old.asks + 8 * (count + first)) → len ≤ four_read a (old.asks + 8 * (count + first) + 4)
+    → (whole ≡ true → len ≡ four_read a (old.asks + 8 * (count + first) + 4))
+    → Placed old (with_share a (copied a.share base size at from_ len to)) first whole (count + 1)
+unfolding Placed
+placed_one old a first whole count base size at from_ len to was where_ most all =
+    ( omega (was.0),
+      λ c lt. elim (ℕ_discrete c count) [
+        | yes is ↦
+            let last : old.share.copies + c ≡ a.share.copies = omega (was.0, is) in
+            ( grind (last, is, where_), grind (last, is, most), λ w. grind (last, is, all w) )
+        | no other ↦
+            let less : c < count = omega (lt, other) in
+            let before : old.share.copies + c ≢ a.share.copies = (λ same. absurd (omega (was.0, less, same))) in
+            let had = was.1 c less in
+            ( grind (before, had.0), grind (before, had.1), λ w. grind (before, had.2 w) ) ] )
+
+-- What `ask_part` says, of the descriptor that comes next.
+unfoldable pub Asked : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Asked m a base at where_ long more = AsksOnly m a × AskedBefore m a × (a.asks ≡ m.asks + 8) × DescAt a m.asks base at
+  × (where_ ≡ eight_read a m.asks) × (long ≡ four_read a (m.asks + 4)) × (more ≡ four_read a (m.asks + 6))
+
+pub walked_asks : (old m : Machine) (base rings head count : ℕ) → Walked old m base rings head count → m.asks ≡ old.asks + 8 * count
+unfolding Walked
+walked_asks old m base rings head count was = was.0
+
+pub walked_before : (old m : Machine) (base rings head count : ℕ) → Walked old m base rings head count → AskedBefore old m
+unfolding Walked
+walked_before old m base rings head count was = was.1
+
+pub walked_read : (old m a : Machine) (base rings head i place where_ long more : ℕ) → Walked old m base rings head i
+    → place ≡ walk m old.asks head i → Asked m a base (rings + place * 16) where_ long more → Walked old a base rings head (i + 1)
+unfolding Asked
+walked_read old m a base rings head i place where_ long more was at is =
+    walked_one old m a base rings head i was is.1 is.2
+      (subst (λ (p : ℕ). DescAt a m.asks base (rings + p * 16)) at is.3)
+
+-- Where the one after it is.
+pub walked_place : (old m a : Machine) (base rings head i at where_ long more next : ℕ) → Walked old m base rings head i
+    → Asked m a base at where_ long more → next ≡ more / 65536 % 128 → next ≡ walk a old.asks head (i + 1)
+unfolding Asked
+walked_place old m a base rings head i at where_ long more next was is so =
+    let from_ : m.asks + 6 ≡ old.asks + 8 * i + 6 = omega (walked_asks old m base rings head i was) in
+    so ∙ ap (λ (x : ℕ). x / 65536 % 128) (is.6 ∙ ap (λ (n : ℕ). four_read a n) from_) ∙ sym (walk_next a old.asks head i)
+
+pub placed_read : (old m a : Machine) (base rings head i at where_ long more : ℕ) (first : ℕ) (whole : Bool) (count : ℕ)
+    → Walked old m base rings head i → count + first ≤ i ⊎ (count ≡ 0) → Asked m a base at where_ long more
+    → Placed old m first whole count → Placed old a first whole count
+unfolding Asked Placed
+placed_read old m a base rings head i at where_ long more first whole count walked le is was = elim le [
+  | inl low ↦ placed_kept old m a first whole count was is.0 is.1 (omega (walked_asks old m base rings head i walked, low))
+  | inr none ↦
+      ( ap (λ (x : Machine). x.share.copies) is.0 ∙ was.0, λ c lt. absurd (omega (lt, none)) ) ]
+
+pub placed_copy : (old m a b : Machine) (base rings head i at where_ long more : ℕ) (first : ℕ) (whole : Bool)
+    (count size from_ len to : ℕ)
+    → Walked old m base rings head i → count + first ≡ i → Asked m a base at where_ long more
+    → Placed old a first whole count → len ≤ long → (whole ≡ true → len ≡ long)
+    → b ≡ with_share a (copied a.share base size where_ from_ len to) → Placed old b first whole (count + 1)
+unfolding Asked
+placed_copy old m a b base rings head i at where_ long more first whole count size from_ len to walked which is was most all so =
+    let same : m.asks ≡ old.asks + 8 * (count + first) =
+        walked_asks old m base rings head i walked ∙ ap (λ (n : ℕ). old.asks + 8 * n) (sym which) in
+    let lies : where_ ≡ eight_read a (old.asks + 8 * (count + first)) = is.4 ∙ ap (λ (n : ℕ). eight_read a n) same in
+    let says : long ≡ four_read a (old.asks + 8 * (count + first) + 4) = is.5 ∙ ap (λ (n : ℕ). four_read a (n + 4)) same in
+    subst (λ (x : Machine). Placed old x first whole (count + 1)) (sym so)
+      (placed_one old a first whole count base size where_ from_ len to was lies (omega (most, says)) (λ w. all w ∙ says))
+
+-- What touches neither what was read nor what was copied keeps both.
+pub walked_same : (old a b : Machine) (base rings head count : ℕ) → b.asks ≡ a.asks → b.ask ≡ a.ask
+    → Walked old a base rings head count → Walked old b base rings head count
+unfolding Walked
+walked_same old a b base rings head count asks same was =
+    let before : AskedBefore a b = (λ i n _. ap (λ (f : ℕ → ℕ → ℕ). f i n) same) in
+    ( asks ∙ was.0, before_next old a b (omega (was.0)) was.1 before,
+      λ j lt.
+        subst (λ (w : ℕ). DescAt b (old.asks + 8 * j) base (rings + w * 16))
+          (sym (walk_kept a b old.asks head j (omega (was.0, lt)) before))
+          (desc_kept a b (old.asks + 8 * j) base (rings + walk a old.asks head j * 16) (omega (was.0, lt)) before (was.2 j lt)) )
+
+pub placed_same : (old a b : Machine) (first : ℕ) (whole : Bool) (count : ℕ) → b.share ≡ a.share → b.ask ≡ a.ask
+    → Placed old a first whole count → Placed old b first whole count
+unfolding Placed
+placed_same old a b first whole count share same was =
+    ( ap (λ (s : Share). s.copies) share ∙ was.0,
+      λ c lt.
+        let i = old.asks + 8 * (c + first) in
+        let n = old.share.copies + c in
+        let at = ap (λ (s : Share). s.copy n 2) share in
+        let long = ap (λ (s : Share). s.copy n 4) share in
+        let where_ = ap (λ (f : ℕ → ℕ → ℕ). f i 1 + f (i + 1) 1 * 65536 + (f (i + 2) 1 + f (i + 2 + 1) 1 * 65536) * 4294967296) same in
+        let len = ap (λ (f : ℕ → ℕ → ℕ). f (i + 4) 1 + f (i + 4 + 1) 1 * 65536) same in
+        let is = was.1 c lt in
+        ( at ∙ is.0 ∙ sym where_, omega (long, is.1, len), λ all. long ∙ is.2 all ∙ sym len ) )
+
+pub pieces_of : (old mid a new : Machine) (n base rings head first : ℕ) (whole : Bool) (count pieces : ℕ)
+    → mid.asks ≡ old.asks + n → mid.share.copies ≡ old.share.copies → Walked mid a base rings head count → Placed mid a first whole pieces
+    → new.asks ≡ a.asks → new.ask ≡ a.ask → new.share ≡ a.share → Pieces old new n base rings head first whole count pieces
+unfolding Pieces
+pieces_of old mid a new n base rings head first whole count pieces at none walked placed asks ask share =
+    ( mid, at, none, walked_same mid a new base rings head count asks ask walked, placed_same mid a new first whole pieces share ask placed )
+
+-- The first descriptor is read where the ring says that it is.
+pub first_at : (old m : Machine) (base rings head count : ℕ) → 0 < count → Walked old m base rings head count
+    → m.ask old.asks 0 ≡ base + (rings + head % 128 * 16)
+unfolding Walked DescAt walk
+first_at old m base rings head count some was =
+    let start : old.asks ≡ old.asks + 8 * 0 = omega in
+    ap (λ (i : ℕ). m.ask i 0) start ∙ (was.2 0 some).0.0

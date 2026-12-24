@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason, bsp);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x2_0000, bsp);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0001, bsp);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason / 0x1_0000, bsp)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1584,7 +1584,7 @@ rv_vm ¦ share-stop-skips-place ¦     while slot < SLOTS {⏎        if hw_left
 # It looks for machine 0, whichever is to stop.
 rv_vm ¦ share-stop-other-machine ¦ if hw_left(hw, vm, cpu, slot) == 0 { ¦ if hw_left(hw, 0, cpu, slot) == 0 {
 # The processor is given another machine than the one that was started.
-rv_vm ¦ share-place-other-machine ¦ hw_offer(hw, vm, best, slot, k); ¦ hw_offer(hw, 63 - vm, best, slot, k);
+rv_vm ¦ share-place-other-machine ¦ hw_offer(hw, vm, best, slot, k + 256 * count); ¦ hw_offer(hw, 63 - vm, best, slot, k + 256 * count);
 # A machine starts with other memory than the shell gave it.
 rv_vm ¦ share-start-other-memory ¦     hw_settle(hw, vm, base, size); ¦     hw_settle(hw, vm, base, size + 4096);
 # A machine that was cleared still has its memory.
@@ -1619,7 +1619,7 @@ ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.ope
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut fours, &mut sixes, &mut slots, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, &mut fours, &mut sixes, &mut slots, &mut turns, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -1666,6 +1666,100 @@ rv_vm ¦ last-context-kept-elsewhere ¦ keep_registers(saved, regs, slot);⏎   
 rv_vm ¦ last-disk-end-other-machine ¦     let vm = slots.vm[slot as usize] % 64;⏎    let base ¦     let vm = 0;⏎    let base
 # It is taken for the machine's request in slot 0.
 rv_vm ¦ last-disk-end-other-request ¦ let head = slots.head[slot as usize]; ¦ let head = slots.head[0];
+# The end of a request names the descriptor after the one that the machine sent.
+rv_vm ¦ told-other-head ¦ entry, head % 0x1_0000_0000 + ¦ entry, (head + 1) % 0x1_0000_0000 +
+# It gives one byte too few as written.
+rv_vm ¦ told-short ¦ bytes % 0x1_0000_0000 * 0x1_0000_0000); ¦ bytes.saturating_sub(1) % 0x1_0000_0000 * 0x1_0000_0000);
+# It goes to the place in the ring after the next.
+rv_vm ¦ told-other-place ¦ let entry = rings + 4100 + used % PLACES * 8; ¦ let entry = rings + 4100 + (used + 1) % PLACES * 8;
+# The machine is told that two requests more have ended.
+rv_vm ¦ told-one-too-many ¦ let next = (used + 1) % 0x1_0000; ¦ let next = (used + 2) % 0x1_0000;
+# The machine sees that a request ended before it can read which.
+rv_vm ¦ told-index-first ¦     hw_vm_put64(hw, layout, base, size, entry, head % 0x1_0000_0000 + bytes % 0x1_0000_0000 * 0x1_0000_0000);⏎    let next = (used + 1) % 0x1_0000;⏎    turns.used[i as usize] = next;⏎    hw_vm_put16(hw, layout, base, size, rings + 4098, next); ¦     let next = (used + 1) % 0x1_0000;⏎    turns.used[i as usize] = next;⏎    hw_vm_put16(hw, layout, base, size, rings + 4098, next);⏎    hw_vm_put64(hw, layout, base, size, entry, head % 0x1_0000_0000 + bytes % 0x1_0000_0000 * 0x1_0000_0000);
+# The machine is told that a request that failed went well.
+rv_vm ¦ told-status-good ¦ hw_vm_say(hw, layout, base, size, last, status as u8); ¦ hw_vm_say(hw, layout, base, size, last, 0);
+# The status is not written.
+rv_vm ¦ told-no-status ¦     if last < size {⏎        hw_vm_say( ¦     if last < size && size == 0 {⏎        hw_vm_say(
+# A request that was taken ends twice.
+rv_vm ¦ told-twice ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes); ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes);⏎    ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes);
+# An interrupt that is due is held back while the guest blocks NMIs.
+rv_vm ¦ due-nmi-blocks ¦ open && blocking & 3 == 0 && ¦ open && blocking == 0 &&
+# One of the class right above the task priority is held back.
+rv_vm ¦ due-next-class ¦ && vector / 16 > priority / 16 { vector } ¦ && vector / 16 > priority / 16 + 1 { vector }
+# None is given while anything at all is in service.
+rv_vm ¦ due-only-idle ¦ vector / 16 > served / 16 && ¦ served == 0 &&
+# One that was given waits still, and is given again.
+rv_vm ¦ due-given-again ¦         mark(local, slot, OWN_WAITING, vector, false);⏎        mark( ¦         mark(
+# With it, the one before it in the table begins to wait.
+rv_vm ¦ due-one-more ¦         mark(local, slot, OWN_SERVED, vector, true); ¦         mark(local, slot, OWN_SERVED, vector, true);⏎        mark(local, slot, OWN_WAITING, vector - 1, true);
+# None is given in a turn of no time.
+rv_vm ¦ due-no-time ¦ && !bit(event, 31);⏎    let window ¦ && !bit(event, 31) && cycles != 0;⏎    let window
+# The place after the next in the ring is taken for the next.
+rv_vm ¦ next-other-entry ¦ rings + (2052 + seen % PLACES * 2)) ¦ rings + (2054 + seen % PLACES * 2))
+# A request is taken where the driver has put none.
+rv_vm ¦ next-none-there ¦ size, rings + 2050) == seen { ¦ size, rings + 2050) == seen + 1 {
+# The header is taken to be where the request's second descriptor says.
+rv_vm ¦ next-other-descriptor ¦ let low = ask_four(hw, layout, base, size, rings + head * 16); ¦ let low = ask_four(hw, layout, base, size, rings + (head + 1) * 16);
+# The upper half of the header's address is taken from the descriptor's length.
+rv_vm ¦ next-header-half ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 4); ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 8);
+# The end of a frame that a machine sent names another descriptor.
+rv_vm ¦ next-sent-other ¦ SENT, rings, head, 0); ¦ SENT, rings, head + 1, 0);
+# The end of a frame that a machine got names another descriptor.
+rv_vm ¦ next-got-other ¦ NET, rings, head, done); ¦ NET, rings, head + 1, done);
+# A machine is told of a longer frame than it got.
+rv_vm ¦ next-got-longer ¦ NET, rings, head, done); ¦ NET, rings, head, done + 1514);
+# The next descriptor of a request is taken to be the one after this in the ring.
+rv_vm ¦ walk-next-in-ring ¦             bytes += len;⏎        }⏎        place = more / 0x1_0000 % PLACES; ¦             bytes += len;⏎        }⏎        place = (place + 1) % PLACES;
+# The descriptors of a request are taken from the ring's first place on.
+rv_vm ¦ walk-from-first ¦ rings + place * 16);⏎        let at = part.at;⏎        let len ¦ rings + i * 16);⏎        let at = part.at;⏎        let len
+# A part's data is taken from half of its address.
+rv_vm ¦ walk-other-address ¦ base, size, at, from + bytes, len, what == FROM_BUFFER); ¦ base, size, at / 2, from + bytes, len, what == FROM_BUFFER);
+# Only half of each part is copied.
+rv_vm ¦ walk-half-part ¦ base, size, at, from + bytes, len, what == FROM_BUFFER); ¦ base, size, at, from + bytes, len / 2, what == FROM_BUFFER);
+# The request's descriptors are taken from its second on.
+rv_vm ¦ walk-start-late ¦ let mut bytes: u64 = 0;⏎    let mut place = head % PLACES; ¦ let mut bytes: u64 = 0;⏎    let mut place = (head + 1) % PLACES;
+# The status goes one byte further than the last descriptor says.
+rv_vm ¦ walk-status-further ¦ *last = at; ¦ *last = at.wrapping_add(1);
+# A descriptor's flags are read where its length is.
+rv_vm ¦ walk-flags-of-length ¦ let more = ask_four(hw, layout, base, size, at + 12); ¦ let more = ask_four(hw, layout, base, size, at + 8);
+# A frame goes to half of the address that the driver gave.
+rv_vm ¦ walk-frame-address ¦ base, size, at, from + done, count, to_vm); ¦ base, size, at / 2, from + done, count, to_vm);
+# A frame's part is taken to be as long as there is still to copy, whatever its descriptor says.
+rv_vm ¦ walk-frame-longer ¦ let mut count = if there < len - done { there } else { len - done }; ¦ let mut count = len - done;
+# The next part of a frame is taken to be the one after this in the ring.
+rv_vm ¦ walk-frame-next ¦             return done;⏎        }⏎        place = more / 0x1_0000 % PLACES; ¦             return done;⏎        }⏎        place = (place + 1) % PLACES;
+# A reset of a ring by its driver is not noticed.
+rv_vm ¦ turn-reset-unseen ¦     if turns.resets[i as usize] != resets { ¦     if turns.resets[i as usize] > resets {
+# After a reset, only the place of the requests given back begins anew.
+rv_vm ¦ turn-reset-half ¦         turns.resets[i as usize] = resets;⏎        turns.seen[i as usize] = 0; ¦         turns.resets[i as usize] = resets;
+# The rings of the disk and of what a machine receives share a place.
+rv_vm ¦ turn-shared ¦ if ring == DISK { 0 } else if ring == NET { 1 } else { 2 } ¦ if ring == DISK { 0 } else if ring == NET { 0 } else { 2 }
+# A machine shares its rings' places with the next.
+rv_vm ¦ turn-next-machine ¦     vm % 64 * 3 + if ring == DISK ¦     vm % 63 * 3 + if ring == DISK
+# A request is passed over.
+rv_vm ¦ turn-skips ¦     turns.seen[i as usize] = (seen + 1) % 0x1_0000; ¦     turns.seen[i as usize] = (seen + 2) % 0x1_0000;
+# A request is taken again and again.
+rv_vm ¦ turn-again ¦     turns.seen[i as usize] = (seen + 1) % 0x1_0000; ¦     turns.seen[i as usize] = seen;
+# A place in the ring of used ones is left out.
+rv_vm ¦ turn-used-skips ¦     let used = turns.used[i as usize] % 0x1_0000; ¦     let used = (turns.used[i as usize] + 1) % 0x1_0000;
+# Giving a request back moves the place of those taken.
+rv_vm ¦ turn-used-is-seen ¦     turns.used[i as usize] = next; ¦     turns.used[i as usize] = next;⏎    turns.seen[i as usize] = next;
+# A machine's processors are told that it has one more than `create` was given.
+rv_vm ¦ count-one-more ¦ hw_offer(hw, vm, best, slot, k + 256 * count); ¦ hw_offer(hw, vm, best, slot, k + 256 * (count + 1));
+# A processor of a machine takes its own number for how many there are.
+rv_vm ¦ count-own-number ¦     let count = order / 0x1_0000;⏎ ¦     let count = order / 0x100 % 0x100;⏎
+# An interrupt for all but the sender misses the machine's last processor.
+rv_vm ¦ count-send-misses-last ¦ send(hw, vm, k, count, value); ¦ send(hw, vm, k, count.saturating_sub(1), value);
+# CPUID says that a machine has one processor.
+rv_vm ¦ count-cpuid-one ¦ else if subleaf == 1 { count as u32 } ¦ else if subleaf == 1 { 1 }
+# CPUID gives each processor the number 0 in leaf 0xb.
+rv_vm ¦ count-cpuid-number ¦         d = (k % 64) as u32; ¦         d = 0;
+# The count goes to a handler as that of the machine with one processor more.
+rv_vm ¦ count-handler-more ¦ order / 0x100 % 64, count_in(order), slot, reason ¦ order / 0x100 % 64, count_in(order + 0x1_0000), slot, reason
+# `start` starts a machine with one processor, whatever `create` was given.
+rv_shell ¦ count-start-one ¦ size * 0x10_0000, vms.vcpus[slot]); ¦ size * 0x10_0000, 1);
+# It starts it with as many as machine 0 has.
+rv_shell ¦ count-start-other ¦ size * 0x10_0000, vms.vcpus[slot]); ¦ size * 0x10_0000, vms.vcpus[0]);
 # The machine gets what was read for the request in slot 0.
 rv_vm ¦ last-disk-end-other-data ¦ FROM_BUFFER, data_of(slot), most, &mut last); ¦ FROM_BUFFER, data_of(0), most, &mut last);
 # A request is written down as machine 0's.
@@ -1679,7 +1773,7 @@ rv_usb ¦ last-usb-other-way ¦ ask.len, kind == READ); ¦ ask.len, kind != READ
 # Each place in the card's ring sends what is in the first one's buffer.
 rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 # A frame for one machine goes to machine 0.
-rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
+rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, len)⏎} ¦     net_give(hw, layout, turns, 0, from, len)⏎}
 # `start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, first);
 # `list` stops one, and `stop` does not.
@@ -1747,7 +1841,7 @@ rv_vm ¦ last-timer-other-place ¦ set_own(local, slot, OWN_DEADLINE, value); ¦
 # The most urgent interrupt is said to be one that does not wait.
 rv_vm ¦ last-highest-wrong ¦ return i * 64 + b; ¦ return i * 64 + b / 2 + 1;
 # An exit is handled for the machine after the one that is held.
-rv_vm ¦ last-exit-other-machine ¦ order.wrapping_sub(1) % 64, order / 0x100 % 64, slot, reason ¦ order % 64, order / 0x100 % 64, slot, reason
+rv_vm ¦ last-exit-other-machine ¦ order.wrapping_sub(1) % 64, order / 0x100 % 64, count_in(order), slot, reason ¦ order % 64, order / 0x100 % 64, count_in(order), slot, reason
 
 # ---- rv_net
 
@@ -1825,11 +1919,11 @@ rv_vm ¦ kept-rax-of-0 ¦     give_registers(saved, regs, slot);⏎ ¦     saved
 # The vector state, the debug registers and the MSRs are not kept.
 rv_vm ¦ kept-no-context ¦     keep_registers(saved, regs, slot);⏎    hw_slot_keep(hw, slot, regs); ¦     keep_registers(saved, regs, slot);
 # What came for a forwarded port goes to machine 0.
-rv_net ¦ way-in-delivers-to-0 ¦     deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine ¦     deliver(hw, layout, 0, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine
+rv_net ¦ way-in-delivers-to-0 ¦     deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine
 # The way in is looked up by the port that the packet comes from.
 rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false))) ¦ way_in(ways, two(h, port_place(protocol, l4, true)))
 # An answer goes to machine 0.
-rv_net ¦ way-back-delivers-to-0 ¦     deliver(hw, layout, vm, FROM_OUTSIDE, if total ¦     deliver(hw, layout, 0, FROM_OUTSIDE, if total
+rv_net ¦ way-back-delivers-to-0 ¦     deliver(hw, layout, turns, vm, FROM_OUTSIDE, if total ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, if total
 # The ports that led to a deleted machine still do, to the next one with its number.
 rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, first); ¦             let _ = first;
 # `list` with numbers opens a port.
@@ -1840,7 +1934,7 @@ rv_usb ¦ usb-command-cut ¦ ask.first, ask.second, ask.long, slot ¦ ask.first,
 rv_nic ¦ nic-first-buffer-inside ¦ point(hw, place, at + to); ¦ point(hw, place, at + SENT);
 
 # What a machine sends to ratvisor is answered to machine 0.
-rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, vm, &asked, &new); ¦ send_arp(hw, layout, 0, &asked, &new);
+rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, turns, vm, &asked, &new); ¦ send_arp(hw, layout, turns, 0, &asked, &new);
 # A frame is copied from another place in the buffer, where another machine's may be.
 rv_vm ¦ copy-frame-other-place ¦ chain(hw, layout, base, size, rings, head, from, FRAME + len, true) ¦ chain(hw, layout, base, size, rings, head, 0, FRAME + len, true)
 # What a disk is to write is copied to the first request's buffer.
@@ -2011,7 +2105,7 @@ rv_net ¦ back-to-own-address ¦     turn(&mut new, protocol, l4, false, own + 1
 # It keeps the port outside.
 rv_net ¦ back-port-stays ¦     turn(&mut new, protocol, l4, false, own + 1, inner); ¦     turn(&mut new, protocol, l4, false, own + 1, 40000 + n);
 # It is written back as it came.
-rv_net ¦ back-unchanged ¦ lead_back(hw, layout, fours, &key, &new, key_l4 ¦ lead_back(hw, layout, fours, &key, &key, key_l4
+rv_net ¦ back-unchanged ¦ lead_back(hw, layout, turns, fours, &key, &new, key_l4 ¦ lead_back(hw, layout, turns, fours, &key, &key, key_l4
 # What answers a name's question seems to come from the server outside.
 rv_net ¦ back-names-from-outside ¦     if names {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    } ¦     if names && false {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    }
 # In a quoted packet the receiver's port is changed, and not the sender's.
@@ -2143,13 +2237,13 @@ rv_net ¦ store-page-moved ¦         put16(hw, e + i * 2, p.parts[i as usize] a
 # Two bytes are written the wrong way round.
 rv_net ¦ put-turned ¦     put8(hw, at, value / 256);⏎    put8(hw, at + 1, value); ¦     put8(hw, at, value);⏎    put8(hw, at + 1, value / 256);
 # A machine gets the frame with the headers that it had outside.
-rv_net ¦ back-stores-old ¦     } else {⏎        store(hw, ip, new);⏎    }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, if total ¦     } else {⏎        store(hw, ip, h);⏎    }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, if total
+rv_net ¦ back-stores-old ¦     } else {⏎        store(hw, ip, new);⏎    }⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, if total ¦     } else {⏎        store(hw, ip, h);⏎    }⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, if total
 # The headers of an error are written over the quoted ones.
 rv_net ¦ back-stores-outer-last ¦         store(hw, ip, outer);⏎        store(hw, ip + header + 8, new); ¦         store(hw, ip + header + 8, new);⏎        store(hw, ip, outer);
 # The quoted headers are written in the place of the error's own message.
 rv_net ¦ back-stores-quote-early ¦ store(hw, ip + header + 8, new); ¦ store(hw, ip + header, new);
 # What comes for a way in keeps the headers that it had outside.
-rv_net ¦ in-stores-old ¦     store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎    deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same ¦     store(hw, FROM_OUTSIDE + FRAME + 14, h);⏎    deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same
+rv_net ¦ in-stores-old ¦     store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same ¦     store(hw, FROM_OUTSIDE + FRAME + 14, h);⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same
 # What a machine sends goes outside with the headers that the machine wrote.
 rv_net ¦ out-stores-old ¦     store(hw, e + 14, new);⏎    let own_mac = turned(hw_net_mac(hw));⏎    put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total ¦     store(hw, e + 14, h);⏎    let own_mac = turned(hw_net_mac(hw));⏎    put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total
 # The zeros that fill a short frame begin in the packet.
@@ -2209,7 +2303,7 @@ rv_vm ¦ verdict-part-told-done ¦     if done == slot && slots.done[slot as usi
 # A machine is told that its request failed, though it is done.
 rv_vm ¦ verdict-done-told-failed ¦ slots.done[slot as usize] >= slots.all[slot as usize] { 0 } ¦ slots.done[slot as usize] > slots.all[slot as usize] { 0 }
 # A machine is told that every request is done.
-rv_vm ¦ verdict-always-done ¦ finish(hw, layout, slots, slot, head, base, size, vm, status); ¦ finish(hw, layout, slots, slot, head, base, size, vm, 0);
+rv_vm ¦ verdict-always-done ¦ finish(hw, layout, turns, slots, slot, head, base, size, vm, status); ¦ finish(hw, layout, turns, slots, slot, head, base, size, vm, 0);
 # A DHCP message is heard that answers no question of ratvisor's.
 rv_net ¦ lease-any-question ¦ at_one(m, 0) != 2 || at_four(m, 4) != lease.transaction ¦ at_one(m, 0) != 2
 # A message is heard that is a question, not an answer.
@@ -2270,7 +2364,7 @@ rv_net ¦ six-names-place ¦ link.names = at_six(m, at + 8); ¦ link.names = at_
 rv_net ¦ six-option-step ¦         at += size * 8; ¦         at += size;
 # From here on: what one step hands to the next. The step itself is right, but is given, or tells, something else.
 # A request is taken into the buffer of another.
-rv_vm ¦ hand-take-buffer ¦ let request = take(hw, layout, base, size, vm, slot); ¦ let request = take(hw, layout, base, size, vm, 0);
+rv_vm ¦ hand-take-buffer ¦ let request = take(hw, layout, turns, base, size, vm, slot); ¦ let request = take(hw, layout, turns, base, size, vm, 0);
 # Every part of a request goes to the start of the buffer, over the one before.
 rv_vm ¦ hand-part-offset ¦ at, from + bytes, len, what == FROM_BUFFER); ¦ at, from, len, what == FROM_BUFFER);
 # A part that is not there is counted.
@@ -2288,11 +2382,11 @@ rv_vm ¦ hand-parsed-flush ¦ return Request { kind: 3, slot, vm, ¦ return Requ
 # A request past the disk's end is let through.
 rv_vm ¦ hand-past-end ¦ || bytes / 512 > sectors - asked.sector { ¦ {
 # The firmware's answer ends the request in slot 0.
-rv_vm ¦ hand-firmware-caller ¦ slot_end(hw, layout, slots, FIRMWARE, if answer ¦ slot_end(hw, layout, slots, 0, if answer
+rv_vm ¦ hand-firmware-caller ¦ slot_end(hw, layout, turns, slots, FIRMWARE, if answer ¦ slot_end(hw, layout, turns, slots, 0, if answer
 # An answer of the firmware is taken though nothing waits for one.
 rv_vm ¦ hand-firmware-unasked ¦     if slots.waits[FIRMWARE as usize] != 1 {⏎        return;⏎    } ¦
 # A machine is told twice that its request has ended.
-rv_vm ¦ hand-duplicate-end ¦                 slot_end(hw, layout, slots, slot, done);⏎ ¦                 slot_end(hw, layout, slots, slot, done);⏎                slot_end(hw, layout, slots, slot, done);⏎
+rv_vm ¦ hand-duplicate-end ¦                 slot_end(hw, layout, turns, slots, slot, done);⏎ ¦                 slot_end(hw, layout, turns, slots, slot, done);⏎                slot_end(hw, layout, turns, slots, slot, done);⏎
 # It is not written down that the machine was told.
 rv_vm ¦ hand-end-stays-open ¦     slots.waits[slot as usize] = 0;⏎    let rings ¦     let rings
 # A request is recorded, but not that the machine waits.
@@ -2314,21 +2408,21 @@ rv_usb ¦ hand-usb-way ¦ (if into { 0x80 } else { 0 }) * 0x1_0000_0000 ¦ 0x80 
 # The card is told of the first frame's place for each.
 rv_nic ¦ hand-point-address ¦     hw_buffer_put64(hw, SENDS + place * 16, address); ¦     hw_buffer_put64(hw, SENDS + place * 16, address - place * 2048);
 # The headers are written after the machine has got the frame; over IPv6; and for what answers a connection.
-rv_net ¦ hand-in-late ¦     store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎    deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, ¦     deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎    store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎}⏎⏎/// The same over IPv6,
+rv_net ¦ hand-in-late ¦     store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, ¦     deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎    store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎}⏎⏎/// The same over IPv6,
 # The same again, as said above the one before: back late.
-rv_net ¦ hand-back-late ¦         store(hw, ip, new);⏎    }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54); ¦     }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, rest + 54);⏎    if !quoted {⏎        store(hw, ip, new);⏎    }
+rv_net ¦ hand-back-late ¦         store(hw, ip, new);⏎    }⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, rest + 54); ¦     }⏎    deliver(hw, layout, turns, vm, FROM_OUTSIDE, rest + 54);⏎    if !quoted {⏎        store(hw, ip, new);⏎    }
 # The same for a page of ratvisor's own, for its answer to who has its address, and for its answer to a ping.
-rv_net ¦ hand-page-elsewhere ¦     store_page(hw, FROM_INSIDE + FRAME, p, len);⏎    net_give(hw, layout, vm, FROM_INSIDE, len); ¦     store_page(hw, FROM_OUTSIDE + FRAME, p, len);⏎    net_give(hw, layout, vm, FROM_INSIDE, len);
+rv_net ¦ hand-page-elsewhere ¦     store_page(hw, FROM_INSIDE + FRAME, p, len);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, len); ¦     store_page(hw, FROM_OUTSIDE + FRAME, p, len);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, len);
 # The same again, as said above the one before: arp late.
-rv_net ¦ hand-arp-elsewhere ¦     store(hw, FROM_INSIDE + FRAME, new);⏎    net_give(hw, layout, vm, FROM_INSIDE, 42); ¦     store(hw, FROM_OUTSIDE + FRAME, new);⏎    net_give(hw, layout, vm, FROM_INSIDE, 42);
+rv_net ¦ hand-arp-elsewhere ¦     store(hw, FROM_INSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42); ¦     store(hw, FROM_OUTSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42);
 # A frame is handled as machine 0's, whoever sent it.
-rv_net ¦ hand-origin ¦ return from_machine(hw, layout, lease, ways, fours, sixes, vm, len); ¦ return from_machine(hw, layout, lease, ways, fours, sixes, 0, len);
+rv_net ¦ hand-origin ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, len); ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, len);
 # What comes by a way in goes to machine 0 as it came; and what answers a connection over IPv6.
-rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len }); ¦ deliver(hw, layout, 0, FROM_OUTSIDE, len);
+rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, turns, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len }); ¦ deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);
 # The same again, as said above the one before: reply caller.
-rv_net ¦ hand-reply-caller ¦     lead_back_six(hw, layout, sixes, &key, &new, error, n, vm, net, &h, &outer, rest); ¦     deliver(hw, layout, 0, FROM_OUTSIDE, rest + 54);
+rv_net ¦ hand-reply-caller ¦     lead_back_six(hw, layout, turns, sixes, &key, &new, error, n, vm, net, &h, &outer, rest); ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, rest + 54);
 # What comes from outside goes to machine 0 before anything is looked at.
-rv_net ¦ hand-outside-to-0 ¦         let frame = from_outside(hw, layout, lease, ways, fours, sixes, received); ¦         deliver(hw, layout, 0, FROM_OUTSIDE, received);⏎        let frame = from_outside(hw, layout, lease, ways, fours, sixes, received);
+rv_net ¦ hand-outside-to-0 ¦         let frame = from_outside(hw, layout, turns, lease, ways, fours, sixes, received); ¦         deliver(hw, layout, turns, 0, FROM_OUTSIDE, received);⏎        let frame = from_outside(hw, layout, turns, lease, ways, fours, sixes, received);
 # A machine is offered another's address.
 rv_net ¦ hand-offer-other ¦ let p = offer(&asked, vm, ¦ let p = offer(&asked, vm + 1,
 # ---- rv_vm: whom an interrupt is sent to
@@ -2359,7 +2453,7 @@ rv_vm ¦ posts-device-other-machine ¦         post(hw, vm, to, vector); ¦     
 # The half of the command that has the destination is lost.
 rv_vm ¦ posts-half ¦ regs.rax % 0x1_0000_0000 + regs.rdx % 0x1_0000_0000 * 0x1_0000_0000;⏎        apic_write ¦ regs.rax % 0x1_0000_0000;⏎        apic_write
 # What a guest asks is done for machine 0.
-rv_vm ¦ posts-of-0 ¦         apic_write(hw, local, vm, k, slot, index, value); ¦         apic_write(hw, local, 0, k, slot, index, value);
+rv_vm ¦ posts-of-0 ¦         apic_write(hw, local, vm, k, count, slot, index, value); ¦         apic_write(hw, local, 0, k, count, slot, index, value);
 # ---- rv_vm: what a virtual processor had when it left the processor is what it goes on with
 # Between two turns nothing changes what is kept for the others: not when one is loaded,
 rv_vm ¦ turns-load-touches-next ¦     hw_slot_load(hw, slot);⏎    if ¦     hw_slot_load(hw, slot);⏎    saved.rax[((slot + 1) % 16) as usize] = saved.rax[slot as usize];⏎    if

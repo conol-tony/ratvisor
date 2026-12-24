@@ -13,11 +13,11 @@ pub from Rv.Fields use entry_controls, entry_value
 pub from Rv.Machine use entry_event
 
 from Prim.Native.Nat use ◌^◌, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-pub from native.Bool use eqb
-from native.Bool use leb, ltb
+pub from native.Bool use eqb, ltb
+from native.Bool use leb
 from std.List use List
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_vm.types use Local, Request, Saved
+from Rattle.rv_vm.types use Local, Request, Saved, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers
@@ -52,6 +52,20 @@ open_places m = open_below m.share.given m.cpus m.index 8192
 abbrev pub Full : Machine → ℕ → Type 0
 Full m cpu = (place : ℕ) → place < 16 → m.share.given cpu place ≢ 0
 
+-- An order for processor `k` of machine `vm`, which has `count`; and how many an order says.
+abbrev pub order_of : ℕ → ℕ → ℕ → ℕ
+order_of vm k count = 1 + vm + 256 * (k + 256 * count)
+
+abbrev pub count_in : ℕ → ℕ
+count_in order = cond (leb (order / 65536) 64) (order / 65536) 64
+
+-- Whatever place was given another order since then has none now, or one for a processor of machine `vm`, that says that it
+-- has `count`.
+abbrev pub Ordered : Machine → Machine → ℕ → ℕ → Type 0
+Ordered old new vm count = (cpu place : ℕ)
+    → (new.share.given cpu place ≡ old.share.given cpu place)
+        ⊎ ((new.share.given cpu place ≡ 0) ⊎ ((k : ℕ) × (k < count) × (new.share.given cpu place ≡ order_of vm k count)))
+
 -- Nothing differs but what the shell's processor knows of the machine `v`.
 abbrev pub OnlyOf : ℕ → Machine → Machine → Type 0
 OnlyOf v old new = ShareOnly old new
@@ -64,6 +78,7 @@ Looked v old new = ShareOnly old new
   × (new.share.at ≡ old.share.at) × (new.share.long ≡ old.share.long)
   × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
   × ((cpu place : ℕ) → old.share.clear v cpu place ≡ 1 → new.share.clear v cpu place ≡ 1)
+  × ((cpu place : ℕ) → (new.share.given cpu place ≡ old.share.given cpu place) ⊎ (new.share.given cpu place ≡ 0))
 
 -- All the bytes of the slot's request were done.
 abbrev pub Whole : Slots → ℕ → Type 0
@@ -111,22 +126,127 @@ data_of slot = cond (eqb slot 32) 0 (397312 + slot * 131072)
 abbrev pub at_most : ℕ → ℕ → ℕ
 at_most most n = cond (ltb most n) most n
 
--- Nothing differs but what was read of a request; four bytes of that, and eight, the lowest first.
+-- Nothing differs but what was read of a ring and of a request; and what was read before is what it was.
 abbrev pub AsksOnly : Machine → Machine → Type 0
-AsksOnly old new = new ≡ record old { asked = new.asked }
+AsksOnly old new = new ≡ record old { asks = new.asks; ask = new.ask }
 
-abbrev pub four_asked : Machine → ℕ → ℕ
-four_asked m at = m.asked at + m.asked (at + 2) * 65536
+abbrev pub AskedBefore : Machine → Machine → Type 0
+AskedBefore old new = (i n : ℕ) → i < old.asks → new.ask i n ≡ old.ask i n
 
-abbrev pub eight_asked : Machine → ℕ → ℕ
-eight_asked m at = four_asked m at + four_asked m (at + 4) * 4294967296
+-- Two reads from number `i` on, of the four bytes at `at`; what they gave, the lowest first; and of four reads.
+abbrev pub FourAt : Machine → ℕ → ℕ → Type 0
+FourAt m i at = (m.ask i 0 ≡ at) × (m.ask (i + 1) 0 ≡ at + 2)
 
--- The request is what the machine, whose memory is at `base`, wrote in its header, as it was read: 0 there is to
--- read, 1 to write and 4 to flush, and the sector is eight bytes further.
-abbrev pub AskedOf : Machine → ℕ → Request → Type 0
-AskedOf m base r =
-    let says = four_asked m (base + r.header) in
-    ((r.kind ≡ 3) × (says ≡ 4)) ⊎ ((r.kind ≡ says + 1) × (says < 2) × (r.sector ≡ eight_asked m (base + r.header + 8)))
+abbrev pub four_read : Machine → ℕ → ℕ
+four_read m i = m.ask i 1 + m.ask (i + 1) 1 * 65536
+
+abbrev pub eight_read : Machine → ℕ → ℕ
+eight_read m i = four_read m i + four_read m (i + 2) * 4294967296
+
+-- The reads from number `n` on say that the driver has put more in the ring at `rings`, in its machine's memory at `base`, than
+-- the `seen` that were taken, and that the next of them is `head` (VIRTIO 1.2, 2.7.6).
+unfoldable pub NextAt : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+NextAt m n base rings head seen = (m.ask n 0 ≡ base + (rings + 2050)) × (m.ask n 1 ≢ seen % 65536)
+  × (m.ask (n + 1) 0 ≡ base + (rings + (2052 + seen % 128 * 2))) × (head ≡ m.ask (n + 1) 1 % 128)
+
+unfoldable pub NextOf : Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+NextOf m n base rings head = (seen : ℕ) × NextAt m n base rings head seen
+
+-- Which of a machine's three rings this is: the disk's, what it receives, and what it sends.
+abbrev pub turn_of : ℕ → ℕ → ℕ
+turn_of vm ring = vm % 64 * 3 + cond (eqb ring 0) 0 (cond (eqb ring 20) 1 2)
+
+-- No other ring is anywhere else than before.
+abbrev pub OnlyTurn : Turns → Turns → ℕ → Type 0
+OnlyTurn old new i = (j : ℕ) → j ≢ i → (get_or new.seen j 0 ≡ get_or old.seen j 0) × (get_or new.used j 0 ≡ get_or old.used j 0)
+
+-- The ring is where it was, or at its start if its driver has reset it since: the count of resets is now `resets`, and
+-- not what it was.
+unfoldable pub Refreshed : Turns → Turns → ℕ → ℕ → Type 0
+Refreshed old new i resets = OnlyTurn old new i × (get_or new.resets i 0 ≡ resets)
+  × (((get_or new.seen i 0 ≡ get_or old.seen i 0) × (get_or new.used i 0 ≡ get_or old.used i 0)
+        × (get_or new.resets i 0 ≡ get_or old.resets i 0))
+      ⊎ ((get_or new.resets i 0 ≢ get_or old.resets i 0) × (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0)))
+
+-- One request more was taken from the ring, the one that comes after those that were taken before; or none, if `took` is
+-- false. `which` says what is known of the one that has a number.
+unfoldable pub TookTurn : Turns → Turns → ℕ → (ℕ → Type 0) → Bool → Type 0
+TookTurn old new i which took = (at : Turns) × (resets : ℕ) × Refreshed old at i resets × OnlyTurn at new i × (get_or new.used i 0 ≡ get_or at.used i 0)
+  × (took ≡ true → which (get_or at.seen i 0) × (get_or new.seen i 0 ≡ (get_or at.seen i 0 % 65536 + 1) % 65536))
+  × (took ≡ false → get_or new.seen i 0 ≡ get_or at.seen i 0)
+
+-- One more was given back, in the place after those before.
+unfoldable pub GaveTurn : Turns → Turns → ℕ → (ℕ → Type 0) → Type 0
+GaveTurn old new i which = (at : Turns) × (resets : ℕ) × Refreshed old at i resets × OnlyTurn at new i × (get_or new.seen i 0 ≡ get_or at.seen i 0)
+  × which (get_or at.used i 0) × (get_or new.used i 0 ≡ (get_or at.used i 0 % 65536 + 1) % 65536)
+
+-- The request is the next in the ring; its header is where its first descriptor says; and it is what the machine wrote
+-- there: 0 is to read, 1 to write and 4 to flush, and the sector is eight bytes further. By the reads from `n` on, one
+-- after the other, so that it does not matter where the machine has these things, nor whether it changes them.
+unfoldable pub AskedOf : Machine → ℕ → ℕ → Request → Type 0
+AskedOf m n base r = (rings : ℕ) × NextOf m n base rings r.head
+  × FourAt m (n + 2) (base + (rings + r.head * 16)) × FourAt m (n + 4) (base + (rings + r.head * 16 + 4))
+  × (r.header ≡ eight_read m (n + 2)) × FourAt m (n + 6) (base + r.header)
+  × (((r.kind ≡ 3) × (four_read m (n + 6) ≡ 4))
+      ⊎ ((r.kind ≡ four_read m (n + 6) + 1) × (four_read m (n + 6) < 2)
+          × FourAt m (n + 8) (base + (r.header + 8)) × FourAt m (n + 10) (base + (r.header + 12))
+          × (r.sector ≡ eight_read m (n + 8))))
+
+-- After the first `n` writes, these two to the ring of used ones at `rings` in a machine's memory at `base`: first the
+-- place number `used`, with the request's first descriptor and how many bytes were written for it, four bytes each; and
+-- only then that there is one more. (VIRTIO 1.2, 2.7.8.)
+unfoldable pub Used : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Used m n base rings used head bytes =
+    (m.tells ≡ n + 2)
+      × (m.told n 0 ≡ base + (rings + 4100 + used % 128 * 8))
+      × (m.told n 1 ≡ head % 4294967296 + bytes % 4294967296 * 4294967296)
+      × (m.told (n + 1) 0 ≡ base + (rings + 4098))
+      × (m.told (n + 1) 1 ≡ (used + 1) % 65536)
+
+-- The eight reads from number `i` on are of the descriptor at `at` in the machine's memory: its address, its length,
+-- and its flags with the place of the next.
+unfoldable pub DescAt : Machine → ℕ → ℕ → ℕ → Type 0
+DescAt m i base at = FourAt m i (base + at) × FourAt m (i + 2) (base + (at + 4)) × FourAt m (i + 4) (base + (at + 8))
+  × FourAt m (i + 6) (base + (at + 12))
+
+-- Where the `j`-th descriptor of a request is in the ring: the first at `head`, and each next where the one before says, by
+-- the reads from number `n` on.
+unfoldable pub walk : Machine → ℕ → ℕ → ℕ → ℕ
+walk m n head zero = head % 128
+walk m n head (suc j) = four_read m (n + 8 * j + 6) / 65536 % 128
+
+-- What was read since is the first `count` descriptors of the request, from one to the next.
+unfoldable pub Walked : Machine → Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+Walked old m base rings head count = (m.asks ≡ old.asks + 8 * count) × AskedBefore old m
+  × ((j : ℕ) → j < count → DescAt m (old.asks + 8 * j) base (rings + walk m old.asks head j * 16))
+
+-- And what was copied since is `count` pieces, one for each descriptor from the one numbered `first` on: at the address that
+-- it says, and no more than its length; or just that, if `whole`.
+unfoldable pub Placed : Machine → Machine → ℕ → Bool → ℕ → Type 0
+Placed old m first whole count = (m.share.copies ≡ old.share.copies + count)
+  × ((c : ℕ) → c < count → (m.share.copy (old.share.copies + c) 2 ≡ eight_read m (old.asks + 8 * (c + first)))
+      × (m.share.copy (old.share.copies + c) 4 ≤ four_read m (old.asks + 8 * (c + first) + 4))
+      × (whole ≡ true → m.share.copy (old.share.copies + c) 4 ≡ four_read m (old.asks + 8 * (c + first) + 4)))
+
+-- After the first `n` of the reads since `old`, the descriptors of the request at `head` were read, `count` of them, and
+-- `pieces` pieces copied, each where one of them says (`Walked`, `Placed`).
+unfoldable pub Pieces : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+Pieces old new n base rings head first whole count pieces = (mid : Machine) × (mid.asks ≡ old.asks + n)
+  × (mid.share.copies ≡ old.share.copies) × Walked mid new base rings head count × Placed mid new first whole pieces
+
+-- What a request writes was copied from the parts that its descriptors name, all of them but the header, which is first, and
+-- the status, which is last; and nothing is copied yet for one that reads. The descriptors are those of the request that
+-- `AskedOf` is about: the first is read where that one was.
+abbrev pub DataOf : Machine → Machine → ℕ → Request → Type 0
+DataOf old new base r = (rings : ℕ) × (count : ℕ) × (pieces : ℕ) × Pieces old new 12 base rings r.head 1 true count pieces
+  × (0 < count) × (new.ask (old.asks + 12) 0 ≡ new.ask (old.asks + 2) 0)
+  × (r.kind ≡ 2 → pieces + 2 ≡ count) × (r.kind ≡ 1 → pieces ≡ 0)
+
+-- The machine was told that the next in the ring ended, with this many bytes.
+unfoldable pub Answered : Machine → Machine → ℕ → ℕ → Type 0
+Answered old new base bytes = (rings : ℕ) × (head : ℕ) × (used : ℕ)
+  × NextOf new old.asks base rings head × Used new old.tells base rings used head bytes
+  × ((count : ℕ) × (pieces : ℕ) × Pieces old new 2 base rings head 0 false count pieces × (pieces ≤ count))
 
 -- Place `slot` has these registers.
 unfoldable pub Holds : Saved → ℕ → GuestRegs → Type 0
@@ -291,6 +411,23 @@ abbrev pub Delivers : Machine → Machine → Local → ℕ → Type 0
 Delivers old new l slot = (new.vmcs entry_event ≡ old.vmcs entry_event)
   ⊎ ((v : ℕ) × (v < 256) × Waits l slot v × Highest l slot v × (new.vmcs entry_event ≡ 2147483648 + v))
 
+-- The guest can take an interrupt at the next entry: IF is on in RFLAGS, neither STI nor MOV SS blocks it, and nothing
+-- else is to be delivered.
+abbrev pub Takes : Machine → Type 0
+Takes m = (test_bit (m.vmcs 0x6820) 9 ≡ true) × (bit_and (m.vmcs 0x4824) 3 ≡ 0) × (test_bit (m.vmcs entry_event) 31 ≡ false)
+
+-- The interrupt `v` waits, and its local APIC would give it now (volume 3, 12.8.3): it is on, and the class of `v`, its
+-- upper four bits, is above that of the task priority and of all that is in service.
+abbrev pub Due : Local → ℕ → ℕ → Type 0
+Due l slot v = (32 ≤ v) × (v < 256) × Waits l slot v × (test_bit (word l slot 14) 8 ≡ true)
+  × (word l slot 13 % 256 / 16 < v / 16) × ((u : ℕ) → u < 256 → Serves l slot u → u / 16 < v / 16)
+
+-- If any is due, and the guest can take one, then it gets one, the highest that waits, and that does not wait any more.
+abbrev pub Gives : Machine → Machine → Local → Local → ℕ → Type 0
+Gives old new l m slot = Takes old → (v : ℕ) → Due l slot v
+  → (h : ℕ) × (v ≤ h) × (h < 256) × Waits l slot h × Highest l slot h × (new.vmcs entry_event ≡ 2147483648 + h)
+      × (test_bit (word m slot (20 + h / 64)) (h % 64) ≡ false)
+
 -- Whatever else waited still waits after a delivery.
 abbrev pub StillWaits : Machine → Local → Local → ℕ → Type 0
 StillWaits new l m slot = (v : ℕ) → v < 256 → Waits l slot v → Waits m slot v ⊎ (new.vmcs entry_event ≡ 2147483648 + v)
@@ -425,6 +562,46 @@ PostsTo old new vm =
 abbrev pub PostsIn : Machine → Machine → ℕ → Type 0
 PostsIn old new vm = (new ≡ record old { posts = new.posts; posted = new.posted }) × PostsTo old new vm
 
+-- The same, and what the machine was told.
+abbrev pub EndsIn : Machine → Machine → ℕ → Type 0
+EndsIn old new vm =
+    (new ≡ record old { posts = new.posts; posted = new.posted; tells = new.tells; told = new.told }) × PostsTo old new vm
+
+-- And something may have been read of its requests.
+abbrev pub EndsAsking : Machine → Machine → ℕ → Type 0
+EndsAsking old new vm =
+    (new ≡ record old { posts = new.posts; posted = new.posted; asks = new.asks; ask = new.ask; tells = new.tells; told = new.told })
+      × PostsTo old new vm
+
+-- What was told before is what it was.
+abbrev pub ToldBefore : Machine → Machine → Type 0
+ToldBefore old new = (i n : ℕ) → i < old.tells → new.told i n ≡ old.told i n
+
+-- A request's end: first its status, at `last`, unless that lies outside the machine's memory, and then its place.
+unfoldable pub Ended : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Ended old new base size rings used head last status bytes =
+    ToldBefore old new
+      × (last < size → (new.told old.tells 0 ≡ base + last) × (new.told old.tells 1 ≡ status))
+      × Used new (old.tells + cond (ltb last size) 1 0) base rings used head bytes
+
+-- How many bytes a machine is told were written for its request: a read's data, if it got all of it, and the status.
+abbrev pub said_bytes : ℕ → ℕ → ℕ → ℕ
+said_bytes status kind got = cond (eqb status 0 && eqb kind 2 && leb got 131072) (got + 1) 1
+
+-- The machine was told nothing, or that this request ended so, once.
+abbrev pub ToldEnd : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+ToldEnd old new base size head status bytes =
+    ((new.tells ≡ old.tells) × (new.told ≡ old.told))
+      ⊎ ((rings : ℕ) × (used : ℕ) × (last : ℕ) × Ended old new base size rings used head last status bytes)
+
+-- The machine whose request the slot had was told nothing, or that this request ended, with 0 only if the drive said so of
+-- its last part.
+abbrev pub ToldVerdict : Machine → Machine → Slots → ℕ → ℕ → Type 0
+ToldVerdict old new slots slot done =
+    (status : ℕ) × (bytes : ℕ) × (status ≡ 0 → (done ≡ slot) × Whole slots slot)
+      × ToldEnd old new (old.share.at (get_or slots.vm slot 0 % 64)) (old.share.long (get_or slots.vm slot 0 % 64))
+          (get_or slots.head slot 0) status bytes
+
 -- What a write to the interrupt command register asks, as the processor's manual has it (volume 3, 12.6.1): the kind is
 -- in bits 8 to 10, and 0 and 1 are interrupts, 5 is INIT, 6 is a SIPI; the destination is by APIC ID in the upper half,
 -- where all ones is everyone, or by bits 18 and 19 the sender, everyone, or everyone else.
@@ -458,9 +635,9 @@ SendsBelow n old new vm k value = (i : ℕ) → i < 64 → (j : ℕ) → j < 8 �
     let here = ltb i n && (reaches value k i && eqb j (call_word value)) in
     (new.posts x ≡ cond here (old.posts x + 1) (old.posts x)) × (new.posted x ≡ cond here (call_bits value) (old.posted x))
 
-unfoldable pub Sends : Machine → Machine → ℕ → ℕ → ℕ → Type 0
-Sends old new vm k value =
-    (calls value ≡ true → (count : ℕ) × (count ≤ 64) × SendsBelow count old new vm k value)
+unfoldable pub Sends : Machine → Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+Sends old new vm k count value =
+    (calls value ≡ true → SendsBelow count old new vm k value)
       × (calls value ≡ false → new ≡ old)
 
 -- A guest's own write to a register of its local APIC, as an exit gives it in RCX, RAX and RDX, sends what it asks from
