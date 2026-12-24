@@ -1307,7 +1307,7 @@ rv_setup ¦ vm-fields-not-filled ¦ still_fits(hw, config) && fill_vm(hw, config
 # can pass.
 ~rv_volumes ¦ x-baseline-volumes ¦ /// Room for what is copied at once: 64 sectors. ¦ /// Room for 64 sectors, which is what is copied at once.
 # What a change of the volumes leads to is not kept before the change is.
-rv_volumes ¦ vol-commit-before-data ¦     if !disk.flush() {⏎        return false;⏎    }⏎    if !disk.write(at, words) {⏎        return false;⏎    }⏎ ¦     if !disk.write(at, words) {⏎        return false;⏎    }⏎    if !disk.flush() {⏎        return false;⏎    }⏎
+rv_volumes ¦ vol-commit-before-data ¦     if !disk.flush() {⏎        return false;⏎    }⏎    if !disk.write(&Order { at, words }) {⏎        return false;⏎    }⏎ ¦     if !disk.write(&Order { at, words }) {⏎        return false;⏎    }⏎    if !disk.flush() {⏎        return false;⏎    }⏎
 # A change of the volumes is said to be made while a crash can still lose it.
 rv_volumes ¦ vol-commit-not-kept ¦     disk.flush()⏎}⏎ ¦     true⏎}⏎
 # A cleared map or chunk keeps its last 64 sectors.
@@ -1391,7 +1391,7 @@ rv_volumes ¦ vol-own-old-counted ¦         refs[(was - 1) as usize] -= 1; ¦  
 # The new chunk still counts as free, so that the next volume to write gets it too.
 rv_volumes ¦ vol-own-still-free ¦     refs[free as usize] = 1; ¦     refs[free as usize] = 0;
 # Every write to a chunk is to its first sectors.
-rv_volumes ¦ vol-overwrite-start ¦     disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from) ¦     disk.write(DATA + chunk * CHUNK_SECTORS, from)
+rv_volumes ¦ vol-overwrite-start ¦ at: DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, words: from ¦ at: DATA + chunk * CHUNK_SECTORS, words: from
 # A chunk that a clone shares is written in place, so that the clone changes too.
 rv_volumes ¦ vol-write-shared ¦         if refs[chunk as usize] == 1 { ¦         if refs[chunk as usize] >= 1 {
 # A write that failed is said to be done, and one that was done to have failed.
@@ -1416,14 +1416,14 @@ rv_volumes ¦ vol-delete-nothing-done ¦     if words[0] != VOLUME {⏎        r
 rv_volumes ¦ vol-keep-failed-done ¦     if disk.flush() { Outcome::Done } else { Outcome::Failed } ¦     if disk.flush() { Outcome::Done } else { Outcome::Done }
 # `create` writes the record of a one-sector volume before its map is cleared, and then never returns: no
 # answer is wrong, as there is none, but a crash finds a volume with an old map.
-rv_volumes ¦ vol-create-record-stuck ¦     let record = volume_words(sectors);⏎ ¦     let record = volume_words(sectors);⏎    if sectors == 1 {⏎        let _written = disk.write(TABLE + vol, &record);⏎        loop {}⏎    }⏎
+rv_volumes ¦ vol-create-record-stuck ¦     let record = volume_words(sectors);⏎ ¦     let record = volume_words(sectors);⏎    if sectors == 1 {⏎        let _written = disk.write(&Order { at: TABLE + vol, words: &record });⏎        loop {}⏎    }⏎
 # `delete` of the last volume wipes the first sector of the area, and then never returns.
-rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎ ¦     let nothing = [0u64; 64];⏎    if vol == VOLUMES - 1 {⏎        let _written = disk.write(0, &nothing);⏎        loop {}⏎    }⏎
+rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎ ¦     let nothing = [0u64; 64];⏎    if vol == VOLUMES - 1 {⏎        let _written = disk.write(&Order { at: 0, words: &nothing });⏎        loop {}⏎    }⏎
 # A write to a chunk that two maps lead to goes there in place, and then never returns: a crash finds the
 # other volume changed.
-rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {⏎ ¦         if refs[chunk as usize] == 2 {⏎            let _written = disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from);⏎            loop {}⏎        }⏎        if refs[chunk as usize] == 1 {⏎
+rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {⏎ ¦         if refs[chunk as usize] == 2 {⏎            let _written = disk.write(&Order { at: DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, words: from });⏎            loop {}⏎        }⏎        if refs[chunk as usize] == 1 {⏎
 # `load` marks an area that is not one of volumes as one, and then never returns.
-rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(0, &words);⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
+rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(&Order { at: 0, words: &words });⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
 # `clone` writes the clone's record before its map: a crash between the two finds a clone that is not
 # what the volume is.
 rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, TABLE + to, &words) {⏎ ¦     if !commit(disk, TABLE + to, &words) {⏎        return Outcome::Failed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎
@@ -1490,9 +1490,29 @@ rv_nvme ¦ nvme-identify-sent-other ¦     let said = set_up(hw, line, drive, 4,
 # A drive that the area is not on is asked about its namespace.
 rv_nvme ¦ nvme-identify-other-drive ¦     if line_place(line, hw, AREA_DISK, 1) != drive + 1 { ¦     if line_place(line, hw, AREA_DISK, 1) == 0 {
 # That the drive failed to say what the namespace is goes unseen.
-rv_nvme ¦ nvme-identify-failed ¦     if said {⏎ ¦     if said || space != 0 {⏎
+rv_nvme ¦ nvme-identify-failed ¦     if said == WENT_WELL {⏎ ¦     if said != UNANSWERED {⏎
+# That it did not answer goes unseen.
+rv_nvme ¦ nvme-identify-unanswered ¦     if said == WENT_WELL {⏎ ¦     if said != FAILED {⏎
 # A set-up command that the drive failed counts as done.
-rv_nvme ¦ nvme-setup-error-ignored ¦             return done >> 49 == 0;⏎        }⏎        if past( ¦             return true;⏎        }⏎        if past(
+rv_nvme ¦ nvme-setup-error-ignored ¦ if done >> 49 == 0 { WENT_WELL } else { FAILED } ¦ if done >> 49 == 0 { WENT_WELL } else { WENT_WELL }
+# An answer counts for the command that was waited for, whatever command it names.
+rv_nvme ¦ nvme-setup-any-answer ¦             if (done >> 32) % 0x1_0000 != n { ¦             if (done >> 32) % 0x1_0000 > 0xffff {
+# The drive's queue number, beside it, is taken for the number of the command.
+rv_nvme ¦ nvme-setup-other-number ¦             if (done >> 32) % 0x1_0000 != n { ¦             if (done >> 16) % 0x1_0000 != n {
+# A set-up command that took too long counts as done.
+rv_nvme ¦ nvme-setup-late-is-done ¦         if past(hw, since, 5000) {⏎            return UNANSWERED;⏎        }⏎        i += 1; ¦         if past(hw, since, 5000) {⏎            return WENT_WELL;⏎        }⏎        i += 1;
+# Or counts as failed, so that the next command would be given while this one has no answer.
+rv_nvme ¦ nvme-setup-late-is-failed ¦         if past(hw, since, 5000) {⏎            return UNANSWERED;⏎        }⏎        i += 1; ¦         if past(hw, since, 5000) {⏎            return FAILED;⏎        }⏎        i += 1;
+# The same after the last look.
+rv_nvme ¦ nvme-setup-never-is-failed ¦         i += 1;⏎    }⏎    UNANSWERED⏎ ¦         i += 1;⏎    }⏎    FAILED⏎
+# The drive is asked about the namespace whatever became of the command before, for the queue of commands.
+rv_nvme ¦ nvme-setup-last-ignored ¦ set_up(hw, line, drive, 3, &commands) != WENT_WELL { ¦ set_up(hw, line, drive, 3, &commands) > WENT_WELL {
+# The next command is given whatever became of the one for the number of queues.
+rv_nvme ¦ nvme-setup-pairs-ignored ¦ set_up(hw, line, drive, 1, &pairs) == UNANSWERED { ¦ set_up(hw, line, drive, 1, &pairs) > WENT_WELL {
+# For just two pages, the command has the address of a list, where that of the second page belongs.
+rv_nvme ¦ nvme-two-pages-listed ¦     } else if long <= 8192 { ¦     } else if long < 8192 {
+# For three pages, it has the address of the second, where that of a list belongs.
+rv_nvme ¦ nvme-three-pages-unlisted ¦     } else if long <= 8192 { ¦     } else if long <= 12288 {
 # Before the area's command the drive gets one for the sectors 1024 further on, and nothing goes on after that.
 rv_nvme ¦ nvme-area-other-then-hangs ¦     line_send(line, hw, drive, slot, words);⏎ ¦     if slot == AREA_SLOT {⏎        let other = [words[0], 0, 0, words[3], words[4], words[5].wrapping_add(1024), words[6], 0];⏎        line_send(line, hw, drive, slot, &other);⏎        loop {}⏎    }⏎    line_send(line, hw, drive, slot, words);⏎
 # The drive is never given the command.
@@ -1964,15 +1984,20 @@ rv_area ¦ area-read-begins-late ¦     area_begin(medium, &mut slots.line, READ
 # A request begins while the drive still has a command of the one before.
 rv_area ¦ area-read-over-old-command ¦     if to.len() > MOST_WORDS || line_has(&slots.line, AREA_SLOT) != 0 { ¦     if to.len() > MOST_WORDS {
 # A write that the drive refused counts as done.
-rv_area ¦ area-write-unanswered ¦     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {⏎        area_lost(medium, &mut slots.line);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, WRITE, at, from.len() as u64 * 8);
+rv_area ¦ area-write-unanswered ¦     if !ask(hw, slots, WRITE, order.at(), order.long() as u64 * 8) {⏎        area_lost(medium, &mut slots.line);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, WRITE, order.at(), order.long() as u64 * 8);
 # The words go to another sector than the one that was cleared for them.
-rv_area ¦ area-write-elsewhere ¦ if !ask(hw, slots, WRITE, at, from ¦ if !ask(hw, slots, WRITE, at / 2, from
+rv_area ¦ area-write-elsewhere ¦ if !ask(hw, slots, WRITE, order.at(), order ¦ if !ask(hw, slots, WRITE, order.at() / 2, order
 # Words go to the buffer while the drive may still read from it.
 rv_area ¦ area-write-over-old-command ¦  || line_has(&slots.line, AREA_SLOT) != 0 {⏎        area_given_up( ¦  {⏎        area_given_up(
 # Any write is let through as one to an area that is being made.
-rv_area ¦ area-write-as-blank ¦ set(self.hw, self.slots, &mut self.medium, false, at, from) ¦ set(self.hw, self.slots, &mut self.medium, true, at, from)
+rv_area ¦ area-write-as-blank ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         let leave = area_leave(self.hw, &self.medium);⏎        set(self.hw, self.slots, &mut self.medium, Some(&leave), order)⏎
+# Only a write at sector 1024 is, which then never returns.
+rv_area ¦ area-write-as-blank-hangs ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         if order.at() == 1024 {⏎            let leave = area_leave(self.hw, &self.medium);⏎            let _ = set(self.hw, self.slots, &mut self.medium, Some(&leave), order);⏎            loop {}⏎        }⏎        set(self.hw, self.slots, &mut self.medium, None, order)⏎
+# The words for sector 1024 are put as ordered, and the drive is asked to write them at the area's start; nothing goes on
+# after that.
+rv_area ¦ area-write-start-then-hangs ¦     if !ask(hw, slots, WRITE, order.at(), order ¦     if order.at() == 1024 {⏎        let _ = ask(hw, slots, WRITE, 0, order.long() as u64 * 8);⏎        loop {}⏎    }⏎    if !ask(hw, slots, WRITE, order.at(), order
 # While the area is made, a write may go past what was looked at.
-rv_area ¦ area-blank-unbounded ¦ if at > HEAD || from.len() as u64 / 64 > HEAD - at { ¦ if at > HEAD {
+rv_area ¦ area-blank-unbounded ¦ if order.at() > HEAD || order.long() as u64 / 64 > HEAD - order.at() { ¦ if order.at() > HEAD {
 # A flush that the drive did not do counts as done.
 rv_area ¦ area-flush-unanswered ¦     if !ask(hw, slots, FLUSH, 0, 0) {⏎        area_lost(medium, &mut slots.line);⏎        return false;⏎    } ¦     let _ = ask(hw, slots, FLUSH, 0, 0);
 # A flush from before the last write counts for this one.
@@ -2000,7 +2025,7 @@ rv_area ¦ area-part-not-given ¦     if !slot_go(hw, slots, AREA_SLOT) {⏎    
 # One command counts for the whole request.
 rv_area ¦ area-part-is-all ¦         return NOT_DONE;⏎    }⏎    part⏎ ¦         return NOT_DONE;⏎    }⏎    slots.all[AREA_SLOT as usize]⏎
 # After the drive failed a write, other sectors are written before that is said.
-rv_area ¦ area-write-more-after-failure ¦     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {⏎        area_lost( ¦     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {⏎        let _ = ask(hw, slots, WRITE, at.wrapping_add(1), from.len() as u64 * 8);⏎        area_lost(
+rv_area ¦ area-write-more-after-failure ¦     if !ask(hw, slots, WRITE, order.at(), order.long() as u64 * 8) {⏎        area_lost( ¦     if !ask(hw, slots, WRITE, order.at(), order.long() as u64 * 8) {⏎        let _ = ask(hw, slots, WRITE, order.at().wrapping_add(1), order.long() as u64 * 8);⏎        area_lost(
 # The same one step below: the slot's next command, after one that failed, is for the next sector.
 rv_area ¦ area-part-more-after-failure ¦     if !wait(hw, slots) {⏎        slots.busy ¦     if !wait(hw, slots) {⏎        slots.sector[AREA_SLOT as usize] = slots.sector[AREA_SLOT as usize].wrapping_add(1);⏎        let _ = slot_go(hw, slots, AREA_SLOT);⏎        slots.busy
 # The drive gets a write for the next sector, and the request never ends.

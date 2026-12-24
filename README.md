@@ -1216,8 +1216,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 766 mutants:
-- 748 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 778 mutants:
+- 760 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1232,9 +1232,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-711 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+723 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 643 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 655 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 68 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1243,8 +1243,9 @@ evidence:
 
 Of the 62 in `rv_volumes`, 40 leave a goal open and 22 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
-`write` requires. Three more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
-what refuses those is the requirement of `line_send`, or of what leads to it. In no case is a refusal a proof that the changed code is wrong.
+`write` requires. Four more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
+what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
+an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
 The other 55 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
@@ -1623,17 +1624,28 @@ here.
   cases it writes one sector per command, as the smallest unit that there can be. It does not use the unit for the
   whole controller (AWUPF). Nor is any command for more than the drive takes at once (MDTS), so what counts is the smaller of
   the two. That no command writes more is proved (`Proper`), and so is that the fields are of the area's namespace: they
-  are read only after the drive did an Identify command that named that namespace and the page they are read from
-  (`Learnt`). That the drive keeps its word, that these fields mean this, and that the drive was told where its queues
+  are read only after the drive said that it did an Identify command that named that namespace and the page they are read from
+  (`Learnt`). That is its answer to that very command, by the command's number. The commands that set a drive up go one at a
+  time: `line_setup` takes the next one only if the drive answered all before it. After one that is not answered in time,
+  the drive gets no more of them until it has stopped and its queues are cleared. A drive may refuse the command for the
+  number of queues; that is an answer too. That an answer is for the command whose number it has is trusted. That the drive keeps its word, that these fields mean this, and that the drive was told where its queues
   are, is trusted. It holds for the volumes' area alone: a machine's own partition gets no such promise from ratvisor. `crates/rv_area` keeps that contract if its foreign functions (`area_*`) and those of `rv_nvme` (`line_*`) mean what they say.
   Two copy between memory and the buffer of the area's slot, one reads the area's size, one gives the volumes'
-  memory, two give the token that stands for the area, and the other six do nothing but state what an answer of the drive, or
+  memory, two give the token that stands for the area, one gives the leave to make it one for volumes, and the other six do nothing but state what an answer of the drive, or
   none, means: that a write that the
   drive reports done is what the area then holds, and that a flush that it reports done keeps all writes before it. That nothing
   else writes to the partition, and that the drive reads and writes the buffer that it was given, is trusted here too, and so is
   the stub, which looks for the partition and says where it is. That the slot had only the request's commands is not trusted: each one has to be part of the
   request under way before the drive has it (`Rightful`, which `line_send` requires), so that holds also if the request
   fails or never ends, and `area_lost` asks for it once more (`Obeyed`).
+
+  What the request may write is settled before that, when `area_put` takes its words. It takes them, and their place,
+  as an `Order`. Its fields are private to `rv_volumes`, so `rv_area` cannot make one or change one: it can only pass on what
+  the store ordered. An order must keep an area that `load` accepts, whatever a crash leaves of it. Only making an area is
+  let off that, for its first 192 sectors, and that takes the `Leave` (`Allowed`). There is one, which
+  `Disks` keeps in a private field and lends to `make_area`. An ordinary write has none, and cannot ask for it: `area_leave` requires an
+  area as ratvisor found it. That these two tokens cannot be made elsewhere rests on Rattle's rules for private
+  fields, and that `area_leave` returns only once on the assembly.
 
 ### What is not proved
 
