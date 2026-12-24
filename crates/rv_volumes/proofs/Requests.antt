@@ -6,9 +6,9 @@ mod Requests ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ
 from RattleGenerated.Prelude use ◌⊎◌
-from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
+from Rattle.core.crate.declarations use slice-MutSlice-Value
 from Rattle.rv_volumes.contracts use
-    Store-Members, Store-flush-ensures-as-written, Store-read-ensures-as-written, Store-read-requires-as-written,
+    Order-Value, Store-Members, Store-flush-ensures-as-written, Store-read-ensures-as-written, Store-read-requires-as-written,
     Store-write-ensures-as-written, Store-write-requires-as-written
 from Rattle.rv_volumes.crate.proofs.Histories use every_moment, left_only
 from Rattle.rv_volumes.crate.proofs.Records use crash_kept, kept_now
@@ -16,6 +16,7 @@ from Rattle.rv_volumes.specs use
     Disk, Found, Image, Kept, Left, Loaded, MayWrite, Reread, Restarted, Step, Struck
 from Rattle.rv_volumes.specs use Steps, put
 from RattleDescriptions.Calls use ThisCall
+from RattleOwnership.References use RefValue
 from RattleOwnership.Formula.Forms use Trivial
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
@@ -29,9 +30,9 @@ Asked S store ghosts x y =
     ( (this : ThisCall) × (at : ℕ) × (to : slice-MutSlice-Value ℕ) × (result : Bool)
         × Store-read-requires-as-written S store ghosts this (record { old = x; new = y }) at to
         × Store-read-ensures-as-written S store ghosts this (record { old = x; new = y }) at to result )
-  ⊎ ( ( (this : ThisCall) × (at : ℕ) × (from_ : slice-RefSlice-Value ℕ) × (result : Bool)
-          × Store-write-requires-as-written S store ghosts this (record { old = x; new = y }) at from_
-          × Store-write-ensures-as-written S store ghosts this (record { old = x; new = y }) at from_ result )
+  ⊎ ( ( (this : ThisCall) × (order : RefValue Order-Value) × (result : Bool)
+          × Store-write-requires-as-written S store ghosts this (record { old = x; new = y }) order
+          × Store-write-ensures-as-written S store ghosts this (record { old = x; new = y }) order result )
     ⊎ ( (this : ThisCall) × (result : Bool)
           × Store-flush-ensures-as-written S store ghosts this (record { old = x; new = y }) result ) )
 
@@ -44,9 +45,9 @@ Requests S store ghosts x (z ∷ zs) y = Asked S store ghosts x z × Requests S 
 -- the contract requires. Nothing is said of what would have come after it.
 abbrev pub Stopped {𝓁} : (S : Type 0) → Store-Members {𝓁} S → Trivial {𝓁} → S → Image → Type 0
 Stopped S store ghosts y s = Left (store.disk y).since s
-  ⊎ ( (this : ThisCall) × (after : S) × (at : ℕ) × (from_ : slice-RefSlice-Value ℕ)
-        × Store-write-requires-as-written S store ghosts this (record { old = y; new = after }) at from_
-        × Left (put (store.disk y).now at from_.now ∷ (store.disk y).since) s )
+  ⊎ ( (this : ThisCall) × (after : S) × (order : RefValue Order-Value)
+        × Store-write-requires-as-written S store ghosts this (record { old = y; new = after }) order
+        × Left (put (store.disk y).now order.now.at order.now.words.now ∷ (store.disk y).since) s )
 
 -- A crash that cut off a call which started at `start`, anywhere. `x` is the drive when the machine has
 -- started again.
@@ -65,13 +66,12 @@ asked_step S store ghosts x y = elim [
       | inl went ↦ inl (read.5.same went)
       | inr not ↦ inr (inl (read.5.lost not)) ]
   | inr (inl write) ↦
-      let at = write.1 in
-      let from_ = write.2 in
+      let order = write.1.now in
       inr (inr (inl
-        ( put (store.disk x).now at from_.now, write.4.1, write.5.wrote,
-          elim (either_way write.3) [
-            | inl went ↦ inl (write.5.there went).0
-            | inr not ↦ inr (write.5.lost not).1 ] )))
+        ( put (store.disk x).now order.at order.words.now, write.3.1, write.4.wrote,
+          elim (either_way write.2) [
+            | inl went ↦ inl (write.4.there went).0
+            | inr not ↦ inr (write.4.lost not).1 ] )))
   | inr (inr flush) ↦ elim (either_way flush.1) [
       | inl went ↦ inr (inr (inr (flush.2.flushed went)))
       | inr not ↦ inr (inl (flush.2.lost not)) ] ]
@@ -89,7 +89,7 @@ pub stopped_struck {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghost
     → Stopped S store ghosts y s → Struck store.promise (store.disk y) s
 stopped_struck S store ghosts y s = elim [
   | inl left ↦ inl left
-  | inr write ↦ inr (put (store.disk y).now write.2 write.3.now, write.4.1, write.5) ]
+  | inr write ↦ inr (put (store.disk y).now write.2.now.at write.2.now.words.now, write.3.1, write.4) ]
 
 -- After a crash that left `s`.
 pub found_restarted : (G : Image → Type 0) (old x y : Disk) (s : Image) → x.size ≡ old.size → G s

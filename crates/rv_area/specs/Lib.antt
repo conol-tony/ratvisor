@@ -8,7 +8,7 @@ from std.Path use ◌≡◌
 from RattleGenerated.Prelude use ⊤, ◌≢◌, ◌⊎◌
 from RattleOwnership.Formula use Definition, ftrue
 from RattleOwnership.Model use Model, model_at, number_of, unlisted
-from std.Option use none
+from std.Option use Option, none, some
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
 pub from native.List use drop, take
@@ -132,11 +132,18 @@ Obeyed line m = (m.begun ≢ 0) × ((t : ℕ) → m.begun - 1 ≤ t → t < line
 abbrev pub Starts : Medium → Medium → Traffic → Type 0
 Starts old new line = (new.disk ≡ old.disk) × (new.long ≡ 0) × (new.begun ≡ suc line.turn)
 
--- What a write may leave whenever a crash comes: an area with volumes that `load` accepts; or, while the
--- area is being made one (`blank`), anything, but only in its first 192 sectors.
-abbrev pub Allowed : Bool → Disk → ℕ → List ℕ → Type 0
-Allowed true _ at words = at + length words / 64 ≤ 192
-Allowed false d at words = MayWrite WellFormed d (put d.now at words)
+-- What the proofs know of the leave to make an area: just that there is one.
+abbrev pub Token : Type 0
+Token = ℕ
+
+abbrev pub token_of : Model → Token
+token_of model = number_of model
+
+-- What a write may leave whenever a crash comes: an area with volumes that `load` accepts; or, for whoever has the leave
+-- to make the area one, anything, but only in its first 192 sectors.
+abbrev pub Allowed : {A : Type 0} → Option A → Disk → ℕ → List ℕ → Type 0
+Allowed (some _) _ at words = at + length words / 64 ≤ 192
+Allowed none d at words = MayWrite WellFormed d (put d.now at words)
 
 -- The words from sector `at` on are in the buffer, for the drive to write. From here on a crash can find
 -- them, or any of their sectors; what the area holds is not known until the drive answers.
@@ -201,7 +208,7 @@ unfoldable pub Attached : Disk → List ℕ → Type 0
 Attached d of = (i : ℕ) → i < 64 → get_or of i 0 ≢ 0 → Holds d (get_or of i 0 - 1)
 
 -- What holds of the machines' disks from one request to the next.
-abbrev pub Orderly : Disks Medium → Type 0
+abbrev pub Orderly : Disks Token Medium → Type 0
 Orderly d = Sound d.volumes × Alone d.of × Attached (disk_of d.volumes) d.of
 
 -- What a crash or a failure leaves at any point while the words are written to volume `v` from sector `sector`

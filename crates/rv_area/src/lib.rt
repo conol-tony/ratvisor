@@ -14,7 +14,8 @@
 //! since that very request began, and that the drive said went well, are for each of its sectors, with the right
 //! place in the buffer (`Did`, `Settled`). What the drive said of an earlier request is no evidence. `area_put`
 //! lets words into the buffer to be written only if whatever a crash can leave of them is an area that `load`
-//! accepts.
+//! accepts. What it lets in, and for which sectors, is an `Order`, which only `rv_volumes` can make. Making an area writes
+//! over what is no such area yet, so another rule holds for that, and it takes the `Leave`: an ordinary write has none.
 //!
 //! What is proved is the rest: that `Area` and `Blank` keep `Store`'s contract, and that the volumes stay
 //! `Sound` through each request, with what the store's own theorems say of what it did.
@@ -28,7 +29,7 @@ use core::mem::replace;
 use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
-use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Outcome, Store, chunks_of, count_free, find, format, keep, load};
+use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, read as read_volume, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_disk_sectors, hw_word_get, hw_word_put};
 
@@ -43,6 +44,21 @@ pub struct Medium {
 unsafe impl Owns for Medium {
     ghost Value = { specs.Medium };
     ghost decode = { λ _ model. specs.medium_of model };
+    ghost definition = { specs.owns_nothing };
+}
+
+/// The right to write over whatever is in the area's first sectors, to make it one for volumes. There is one such token
+/// (`area_leave`). `Disks` has it, and lends it to `make_area` alone, so nothing that has just the volumes, the area or a
+/// request has it: an ordinary write cannot be done by the rule for making an area.
+#[repr(C)]
+#[derive(Drop)]
+pub struct Leave {
+    there: u64,
+}
+
+unsafe impl Owns for Leave {
+    ghost Value = { specs.Token };
+    ghost decode = { λ _ model. specs.token_of model };
     ghost definition = { specs.owns_nothing };
 }
 
@@ -71,15 +87,17 @@ unsafe extern "C" {
 
     /// Copies what is to be written to the area's slot. The drive gets the commands after that, and only this lets the
     /// slot have any that write: for just these sectors, until the request is over. None may be left with a drive from
-    /// before.
-    pub safe fn area_put(medium: &mut Medium, hw: &Hw, line: &mut Line, blank: bool, at: u64, from: &[u64])
+    /// before. What is written, and where, is what `rv_volumes` ordered; and to write as one does to make an area takes
+    /// the leave for that.
+    pub safe fn area_put(medium: &mut Medium, hw: &Hw, line: &mut Line, leave: Option<&Leave>, order: &Order<'_>)
         requires {
-            specs.Within medium.old.disk at (length from.now) × (length from.now ≤ 16384) × (length from.now ≢ 0)
-              × specs.Allowed blank medium.old.disk at from.now × (line.old.out 31 ≡ 0)
+            specs.Within medium.old.disk order.now.at (length order.now.words.now) × (length order.now.words.now ≤ 16384)
+              × (length order.now.words.now ≢ 0)
+              × specs.Allowed leave medium.old.disk order.now.at order.now.words.now × (line.old.out 31 ≡ 0)
         }
-        ensures { specs.Begun medium.old medium.new line.old at from.now }
-        ensures right { line.new ≡ specs.lets line.old 1 at (length from.now / 64) }
-        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+        ensures { specs.Begun medium.old medium.new line.old order.now.at order.now.words.now }
+        ensures right { line.new ≡ specs.lets line.old 1 order.now.at (length order.now.words.now / 64) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// This, the next two and `area_lost` do nothing, and neither does `area_begin`: they say what the drive's
     /// answers, or that there are none, mean, and that the area's slot may have no more commands. The drive wrote all
@@ -98,9 +116,15 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// A write that the drive was not asked for, since it does not work, counts as one that it failed.
-    pub safe fn area_given_up(medium: &mut Medium, at: u64, from: &[u64])
-        ensures { specs.GivenUp medium.old medium.new at from.now × (medium.new.long ≡ 0) × (medium.new.begun ≡ 0) }
-        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+    pub safe fn area_given_up(medium: &mut Medium, order: &Order<'_>)
+        ensures { specs.GivenUp medium.old medium.new order.now.at order.now.words.now × (medium.new.long ≡ 0) × (medium.new.begun ≡ 0) }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The leave to make the area one for volumes, for whoever has the area as ratvisor found it: a request does not know
+    /// that of its area, so it cannot ask for the leave. A second call does not return.
+    safe fn area_leave(hw: &Hw, medium: &Medium) -> Leave
+        requires { medium.now.disk.since ≡ medium.now.disk.now ∷ [] }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// The area as ratvisor finds it. A second call does not return.
     pub safe fn area_new(hw: &Hw) -> Medium
@@ -250,9 +274,10 @@ pub struct Area<'a> {
 }
 
 /// The same while it is made an area with volumes (`format`), when there is nothing to keep. It takes no
-/// write but to the sectors that say what the area is.
+/// write but to the sectors that say what the area is, and none can be made without the leave for that.
 #[derive(Drop)]
 pub struct Blank<'a> {
+    leave: &'a Leave,
     hw: &'a Hw,
     slots: &'a mut Slots,
     medium: Medium,
@@ -280,22 +305,25 @@ fn get(hw: &Hw, slots: &mut Slots, medium: &mut Medium, at: u64, to: &mut [u64])
 
 /// Writes sectors of the area. While a drive still has a command for the area, since it neither answered nor stopped,
 /// the buffer is left alone.
-fn set(hw: &Hw, slots: &mut Slots, medium: &mut Medium, blank: bool, at: u64, from: &[u64]) -> bool
-    requires { specs.Within medium.old.disk at (length from.now) × specs.Allowed blank medium.old.disk at from.now }
-    ensures wrote { specs.Wrote medium.old.disk medium.new.disk (specs.put medium.old.disk.now at from.now) }
+fn set(hw: &Hw, slots: &mut Slots, medium: &mut Medium, leave: Option<&Leave>, order: &Order<'_>) -> bool
+    requires {
+        specs.Within medium.old.disk order.now.at (length order.now.words.now)
+          × specs.Allowed leave medium.old.disk order.now.at order.now.words.now
+    }
+    ensures wrote { specs.Wrote medium.old.disk medium.new.disk (specs.put medium.old.disk.now order.now.at order.now.words.now) }
     ensures there {
-        result ≡ true → (medium.new.disk.now ≡ specs.put medium.old.disk.now at from.now)
+        result ≡ true → (medium.new.disk.now ≡ specs.put medium.old.disk.now order.now.at order.now.words.now)
           × (medium.new.disk.failed ≡ medium.old.disk.failed)
     }
     ensures lost { result ≡ false → specs.Lost medium.old.disk medium.new.disk }
 {
     let drive = drive_of(hw, AREA_DISK);
-    if from.is_empty() || from.len() > MOST_WORDS || !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, AREA_SLOT) != 0 {
-        area_given_up(medium, at, from);
+    if order.long() == 0 || order.long() > MOST_WORDS || !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, AREA_SLOT) != 0 {
+        area_given_up(medium, order);
         return false;
     }
-    area_put(medium, hw, &mut slots.line, blank, at, from);
-    if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {
+    area_put(medium, hw, &mut slots.line, leave, order);
+    if !ask(hw, slots, WRITE, order.at(), order.long() as u64 * 8) {
         area_lost(medium, &mut slots.line);
         return false;
     }
@@ -333,8 +361,8 @@ impl<'a> Store for Area<'a> {
         get(self.hw, self.slots, &mut self.medium, at, to)
     }
 
-    fn write(&mut self, at: u64, from: &[u64]) -> bool {
-        set(self.hw, self.slots, &mut self.medium, false, at, from)
+    fn write(&mut self, order: &Order<'_>) -> bool {
+        set(self.hw, self.slots, &mut self.medium, None, order)
     }
 
     fn flush(&mut self) -> bool {
@@ -354,12 +382,12 @@ impl<'a> Store for Blank<'a> {
         get(self.hw, self.slots, &mut self.medium, at, to)
     }
 
-    fn write(&mut self, at: u64, from: &[u64]) -> bool {
-        if at > HEAD || from.len() as u64 / 64 > HEAD - at {
-            area_given_up(&mut self.medium, at, from);
+    fn write(&mut self, order: &Order<'_>) -> bool {
+        if order.at() > HEAD || order.long() as u64 / 64 > HEAD - order.at() {
+            area_given_up(&mut self.medium, order);
             return false;
         }
-        set(self.hw, self.slots, &mut self.medium, true, at, from)
+        set(self.hw, self.slots, &mut self.medium, Some(self.leave), order)
     }
 
     fn flush(&mut self) -> bool {
@@ -402,6 +430,7 @@ pub struct Volumes {
 pub fn new_volumes(hw: &Hw) -> Volumes
     ensures { (result.usable ≡ false) }
     ensures sound { specs.Sound result }
+    ensures found { result.medium.disk.since ≡ result.medium.disk.now ∷ [] }
 {
     Volumes { medium: area_new(hw), work: area_work(hw), usable: false, chunks: 0 }
 }
@@ -465,7 +494,7 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer) -> bool
 /// Makes the area one that holds volumes, with none yet. Unless `anyway`, it is `Refused` if there is
 /// anything where this would write: so what another program keeps there, or volumes, are not lost by a
 /// command that was typed for another disk.
-fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) -> Outcome
+fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, leave: &Leave, anyway: bool) -> Outcome
     ensures { specs.Sound volumes.new }
     ensures done {
         result ≡ Done → (volumes.new.usable ≡ true)
@@ -487,7 +516,7 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     }
     let fits = (sectors - DATA) / CHUNK_SECTORS;
     let chunks = if fits > COUNTS { COUNTS } else { fits };
-    let mut area = Blank { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
+    let mut area = Blank { leave, hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
     if !anyway && !is_blank(&mut area, &mut volumes.work.buffer) {
         volumes.medium = area.medium;
         return Outcome::Refused;
@@ -835,6 +864,7 @@ pub struct Disks {
     pub slots: Slots,
     pub volumes: Volumes,
     pub of: [u64; 64],
+    leave: Leave,
 }
 
 /// No requests, no machine with a volume, and the area not looked at yet. This is for the shell's
@@ -847,7 +877,9 @@ pub fn new_disks(hw: &Hw) -> Disks
         hw_word_put(hw, SIZES + vm, 0);
         vm += 1;
     }
-    Disks { slots: new_slots(hw), volumes: new_volumes(hw), of: [0; 64] }
+    let volumes = new_volumes(hw);
+    let leave = area_leave(hw, &volumes.medium);
+    Disks { slots: new_slots(hw), volumes, of: [0; 64], leave }
 }
 
 /// How many sectors machine `vm`'s disk has: its volume, if it has one, or else its partition; or 0.
@@ -980,7 +1012,7 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
         }
         vm += 1;
     }
-    make_area(&mut disks.volumes, hw, &mut disks.slots, anyway)
+    make_area(&mut disks.volumes, hw, &mut disks.slots, &disks.leave, anyway)
 }
 
 /// Takes the `bytes` bytes that a machine is to write to its volume from the buffer that is shared with the drives, at

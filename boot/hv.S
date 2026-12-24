@@ -2087,12 +2087,13 @@ hw_disk_at:
 1:  ret
 
 /* The volumes' area (rv_area). area_new(hw) and area_none() give a Medium, one word that is 1 or 0;
- * area_work(hw) the memory at the end of the region. Each of area_new and area_work returns once.
- * area_got(medium, hw, line, at, to, words) and area_put(medium, hw, line, blank, at, from, words) copy from
+ * area_work(hw) the memory at the end of the region. area_leave(hw, medium) gives a Leave, one word that nothing reads. Each of
+ * area_new, area_leave and area_work returns once.
+ * area_got(medium, hw, line, at, to, words) and area_put(medium, hw, line, leave, order) copy from
  * and to the buffer of slot 31, and the others do nothing: they are steps of the proof. */
 #define AREA_BUFFER     (0x61000 + 31 * 0x20000)
     .globl area_sectors, area_got, area_put, area_begin, area_wrote, area_kept, area_given_up, area_lost, area_passed
-    .globl area_new, area_none, area_work
+    .globl area_new, area_none, area_work, area_leave
 area_sectors:
     xor %eax, %eax
     cmpq $0, (%rdi)
@@ -2112,13 +2113,18 @@ area_put:
     movabs $rv_buffer, %rax
     mov (%rax), %rdi
     add $AREA_BUFFER, %rdi
-    mov %r9, %rsi
-    mov 8(%rsp), %rcx
+    mov 8(%r8), %rsi                            /* the order: its first sector, where its words are, how many */
+    mov 16(%r8), %rcx
     rep movsq
     ret
+area_leave:
+    mov $1, %eax
+    movabs $area_left, %rcx
+    jmp 1f
 area_new:
     mov $1, %eax
     movabs $area_given, %rcx
+1:
     xchg %rax, (%rcx)
     test %rax, %rax
     jnz area_twice
@@ -2461,8 +2467,10 @@ line_taken:
     .fill 4, 8, 0
 line_about_known:
     .fill 4, 8, 0
-/* Whether area_new was called, and the memory that area_work gives, or 0. */
+/* Whether area_new and area_leave were called, and the memory that area_work gives, or 0. */
 area_given:
+    .quad 0
+area_left:
     .quad 0
 area_memory:
     .quad 0

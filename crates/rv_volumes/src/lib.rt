@@ -59,6 +59,32 @@ const VOLUME: u64 = 0x656d_756c_6f76_7672;
 /// Room for what is copied at once: 64 sectors.
 pub type Buffer = [u64; 4096];
 
+/// What is to be written, and from which sector on. Only this crate can make one, where it asks for the write: its fields are
+/// private and no function that others can call gives one. So who does the write can neither change where it goes or what is
+/// written, nor ask for another.
+#[repr(C)]
+#[derive(Drop)]
+pub struct Order<'a> {
+    at: u64,
+    words: &'a [u64],
+}
+
+impl<'a> Order<'a> {
+    /// The first sector.
+    pub fn at(&self) -> u64
+        ensures { result ≡ self.now.at }
+    {
+        self.at
+    }
+
+    /// How many words.
+    pub fn long(&self) -> usize
+        ensures { result ≡ length self.now.words.now }
+    {
+        self.words.len()
+    }
+}
+
 /// An area of a drive. `disk` is what the proofs know of it: its size in sectors, what each word of it
 /// holds, all that a crash could have left of it at any time, and how many requests have failed
 /// (`specs.Disk`). `promise` is what a crash may leave, whenever it comes. It is asked for at each `write`,
@@ -78,17 +104,17 @@ pub trait Store {
         ensures got { result ≡ true → specs.Reads (disk self.old).now at to.new }
         ensures lost { result ≡ false → specs.Broke (disk self.old) (disk self.new) };
 
-    /// Writes the sectors from `at` on. Until the next flush, a crash can leave each of them as it is
+    /// Writes the sectors that the order says. Until the next flush, a crash can leave each of them as it is
     /// now, or as it was at any time since the last flush. That is so from the start of the write on,
     /// and also if it fails.
-    fn write(&mut self, at: u64, from: &[u64]) -> bool
+    fn write(&mut self, order: &Order<'_>) -> bool
         requires {
-            specs.Within (disk self.old) at (length from.now)
-              × specs.MayWrite promise (disk self.old) (specs.put (disk self.old).now at from.now)
+            specs.Within (disk self.old) order.now.at (length order.now.words.now)
+              × specs.MayWrite promise (disk self.old) (specs.put (disk self.old).now order.now.at order.now.words.now)
         }
-        ensures wrote { specs.Wrote (disk self.old) (disk self.new) (specs.put (disk self.old).now at from.now) }
+        ensures wrote { specs.Wrote (disk self.old) (disk self.new) (specs.put (disk self.old).now order.now.at order.now.words.now) }
         ensures there {
-            result ≡ true → ((disk self.new).now ≡ specs.put (disk self.old).now at from.now)
+            result ≡ true → ((disk self.new).now ≡ specs.put (disk self.old).now order.now.at order.now.words.now)
               × ((disk self.new).failed ≡ (disk self.old).failed)
         }
         ensures lost { result ≡ false → specs.Lost (disk self.old) (disk self.new) };
@@ -136,7 +162,7 @@ fn clear<S: Store>(disk: &mut S, to: u64, sectors: u64, buffer: &mut Buffer) -> 
     }
     let mut done: u64 = 0;
     while done < sectors {
-        if !disk.write(to + done, &*buffer) {
+        if !disk.write(&Order { at: to + done, words: &*buffer }) {
             return false;
         }
         done += 64;
@@ -165,7 +191,7 @@ fn copy<S: Store>(disk: &mut S, from: u64, to: u64, sectors: u64, buffer: &mut B
 {
     let mut done: u64 = 0;
     while done < sectors {
-        if !disk.read(from + done, &mut *buffer) || !disk.write(to + done, &*buffer) {
+        if !disk.read(from + done, &mut *buffer) || !disk.write(&Order { at: to + done, words: &*buffer }) {
             return false;
         }
         done += 64;
@@ -194,7 +220,7 @@ fn commit<S: Store>(disk: &mut S, at: u64, words: &[u64; 64]) -> bool
     if !disk.flush() {
         return false;
     }
-    if !disk.write(at, words) {
+    if !disk.write(&Order { at, words }) {
         return false;
     }
     disk.flush()
@@ -825,7 +851,7 @@ fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: 
     }
     ensures lost { result ≡ false → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new) }
 {
-    disk.write(DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, from)
+    disk.write(&Order { at: DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, words: from })
 }
 
 /// Writes whole sectors of volume `vol` from its sector `sector` on. They have to be in one chunk of the
