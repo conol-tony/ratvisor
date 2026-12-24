@@ -669,8 +669,8 @@ Proved, for every drive that keeps that contract:
 request at hand may leave (`Meant`), and `Blank` for `format`, which refuses any write past the first 192 sectors. The
 history is a ghost: `Medium`, a token of which there is one. It has the request too: before `make`, `copy`, `remove` and
 `store` go to the store, they say what is asked, with the area as it is then (`area_means`), and no request to the drive changes
-that. So each write that the drive gets, also in a call that never returns, leaves every other volume as it was and as many
-chunks as there were (`meant_cut` in `rv_volumes`' `proofs/Reload.antt`). Proved of it, besides `Store`'s contract:
+that. So each write that the drive gets, also in a call that never returns, leaves every other volume as it was, up to what
+was not flushed, and as many chunks as there were (`meant_cut` in `rv_volumes`' `proofs/Reload.antt`). Proved of it, besides `Store`'s contract:
 - the area's commands are for its own partition and use the buffer of a slot that no machine's request gets. What was
   read is handed over only if commands that were given since that very request began, and that the drive said went well,
   are for each of its sectors, with that sector's place in the buffer (`Moved`, `Only`). A write and a flush are over by the same rule
@@ -1629,9 +1629,12 @@ here.
   whole controller (AWUPF). Nor is any command for more than the drive takes at once (MDTS), so what counts is the smaller of
   the two. That no command writes more is proved (`Proper`), and so is that the fields are of the area's namespace: they
   are read only after the drive said that it did an Identify command that named that namespace and the page they are read from
-  (`Learnt`). A write of more than one sector needs that to be so (`Proper`). Whatever is known of a drive is forgotten when it
-  is stopped, and with each command that sets it up; no answer makes it known again, only `line_learn`, and none of these
-  changes what is known of another drive (`Forgot`, `Unsaid`, `Learns`). What the drive said is its answer to that very command, by the command's number. The commands that set a drive up go one at a
+  (`Learnt`). A write of more than one sector needs that to be so (`Proper`). Nothing is known of any drive at the start (`line_new`).
+  What is known of one is forgotten with each command that sets it up, and when `line_clear` finds that it has stopped and
+  clears its queues; no answer makes it known again, only `line_learn`, and none of these
+  changes what is known of another drive (`Forgot`, `Unsaid`, `Learns`). To stop a drive does not by itself forget it:
+  `nvme_stop`, which gives the drives back to the firmware at the end, clears nothing. It marks them as dead,
+  and `drive_works` then lets them have no more commands; no theorem says that of the time after it. What the drive said is its answer to that very command, by the command's number. The commands that set a drive up go one at a
   time: `line_setup` takes the next one only if the drive answered all before it. After one that is not answered in time,
   the drive gets no more of them until it has stopped and its queues are cleared. A drive may refuse the command for the
   number of queues; that is an answer too. That an answer is for the command whose number it has is trusted. That the drive keeps its word, that these fields mean this, and that the drive was told where its queues
@@ -1651,11 +1654,17 @@ here.
   let off that, for its first 192 sectors (`Allowed`). To say what is asked, and to make an area, both take the `Leave`. There is one,
   which `Volumes` keeps in a private field. `Area`, which does the store's writes, has none, and cannot ask for it: `area_leave`
   requires that the area still has it to give, which only `area_new` says of an area, and takes that away for good. So the proofs
-  let it be given once, just after `area_new`; no flush brings it back. The assembly gives it only once as well.
+  let it be given once, just after `area_new`. Whether it is still there is a part of the area's frame (`Frame`), which every other
+  function on the area keeps, also through the store's own code; so once `new_volumes` has taken it, it stays taken (`Spent`),
+  whatever is asked of the volumes and however that ends. An area without sectors (`area_none`) has none to give. The assembly gives it only once as well.
   That these two tokens cannot be made elsewhere rests on Rattle's rules for private fields.
 
-  What is asked is what `make`, `copy`, `remove` and `store` say with `area_means`. That it is what the shell or the machine asked
-  for is proved of the calls that return, by what they ensure, and not of one that never does. A machine's request
+  What is asked is what `make`, `copy`, `remove` and `store` say with `area_means`. That it is what was asked
+  of `rv_area` is proved only by what these functions ensure when they return, and not of a call that never does. How far that
+  reaches up is above, under [the volumes](#volumes-that-can-be-cloned-at-once): of the commands as they are typed, `clone`, `volume create`, `volume
+  clone` and `volume delete`, and only when they say that they are done; and of a machine's request, `serve`, from the words that were in
+  ratvisor's memory on, not from the machine's own memory. Of `volume write` it is proved that every other volume is what it was when
+  it says that it is done, but not that the sector got the text that was typed. A machine's request
   that goes over several chunks is as many requests to the volumes, and each says its own part.
 
 ### What is not proved

@@ -1997,6 +1997,8 @@ rv_area ¦ area-write-as-blank ¦         set(self.hw, self.slots, &mut self.med
 rv_area ¦ area-write-as-blank-hangs ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         if order.at() == 1024 {⏎            let leave = area_leave(self.hw, &mut self.medium);⏎            let _ = set(self.hw, self.slots, &mut self.medium, Some(&leave), order);⏎            loop {}⏎        }⏎        set(self.hw, self.slots, &mut self.medium, None, order)⏎
 # After a flush the area's history is as short as when ratvisor found it. Someone takes the leave again then.
 rv_area ¦ area-leave-after-flush ¦     area_kept(medium, &mut slots.line);⏎ ¦     area_kept(medium, &mut slots.line);⏎    let _again = area_leave(hw, medium);⏎
+# The leave is taken twice when the area is found.
+rv_area ¦ area-leave-twice ¦     let leave = area_leave(hw, &mut medium);⏎ ¦     let _first = area_leave(hw, &mut medium);⏎    let leave = area_leave(hw, &mut medium);⏎
 # A write to a volume is said to be one to the volume after it.
 rv_area ¦ area-put-said-of-next ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol, sector, ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol + 1, sector,
 # It is not said at all: what was asked last may be written.
