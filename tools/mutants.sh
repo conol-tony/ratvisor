@@ -2205,6 +2205,110 @@ rv_shell ¦ shell-volume-clone-swapped ¦ copy_volume(&mut disks.volumes, hw, &m
 rv_shell ¦ shell-volume-create-short ¦ first, second * 2048); ¦ first, second);
 # `volume delete` removes the volume after the one that was named.
 rv_shell ¦ shell-volume-delete-next ¦         let outcome = erase(disks, hw, first); ¦         let outcome = erase(disks, hw, first + 1);
+# ---- The volumes' area on a USB disk (rv_usb) ----
+
+# The disk gets the number of the command before.
+rv_usb ¦ stick-tag-other ¦         0x4342_5355 + tag * 0x1_0000_0000, ¦         0x4342_5355 + (tag ^ 1) * 0x1_0000_0000,
+# The disk is told that the data goes the other way.
+rv_usb ¦ stick-way-swapped ¦     let way: u64 = if into { 0x80 } else { 0 }; ¦     let way: u64 = if into { 0 } else { 0x80 };
+# The upper bytes of the sector are left out.
+rv_usb ¦ stick-sector-cut ¦         first / 256 + second % 256 * 0x100_0000_0000_0000, ¦         first / 256 % 0x1000_0000 + second % 256 * 0x100_0000_0000_0000,
+# The flush is a command that flushes nothing (TEST UNIT READY).
+rv_usb ¦ stick-flush-is-nothing ¦ wrap(tag, 0, false, 10, 0x35, 0); ¦ wrap(tag, 0, false, 10, 0, 0);
+# The command to the disk writes where the line has a read.
+rv_usb ¦ stick-reads-write ¦ sectors_first(sector, count, kind == WRITE); ¦ sectors_first(sector, count, kind != WRITE);
+# The disk is told of the sector after the one that the line has.
+rv_usb ¦ stick-next-sector ¦     let sector = words[5];⏎ ¦     let sector = words[5] + 1;⏎
+# The disk is told of one sector fewer than the line has.
+rv_usb ¦ stick-one-less ¦     let count = words[6] + 1;⏎ ¦     let count = words[6];⏎
+# Commands that need 16 bytes are said to have 10.
+rv_usb ¦ stick-far-short ¦     let long = if sector < 0xffff_0000 { 10 } else { 16 };⏎    let to ¦     let long = 10;⏎    let to
+# The controller moves one byte less than the sectors have.
+rv_usb ¦ stick-entry-short ¦ out.at, entry, moves.at, count * 512 + bits ¦ out.at, entry, moves.at, count * 512 - 1 + bits
+# The data's entry goes over that of the command.
+rv_usb ¦ stick-entry-same-place ¦ out.at, entry, moves.at, count ¦ out.at, entry, out.at, count
+# A write's data has its entry in the ring for what comes in.
+rv_usb ¦ stick-data-other-ring ¦     let way = if kind == READ { INWARD } else { OUTWARD }; ¦     let way = INWARD;
+# The disk's answer is asked for before the data went.
+rv_usb ¦ stick-ask-early ¦     if (!data || hears(hw, &mut errand, device, MOVED)) && answers( ¦     if answers(
+# It counts as heard as soon as anything is said.
+rv_usb ¦ stick-heard-any ¦         if stick_heard(&*errand, which) != 0 { ¦         if second != 0 {
+# To wait too long counts as an answer.
+rv_usb ¦ stick-late-is-heard ¦ get(hw, device, CODES + OUTWARD) > 257 {⏎            return false; ¦ get(hw, device, CODES + OUTWARD) > 257 {⏎            return true;
+# An entry that the controller gave up counts as done.
+rv_usb ¦ stick-error-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_0000 == 0 ¦     word % 0x100_0000 == 0
+# So does one that moved less.
+rv_usb ¦ stick-short-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_0000 == 0 ¦     (word >> 24) % 256 == 1
+# The disk's answer is read though it did not come whole.
+rv_usb ¦ stick-answer-cut ¦     if !hears(hw, errand, device, CAME) || !is_whole(stick_heard(&*errand, CAME)) { ¦     if !hears(hw, errand, device, CAME) {
+# An answer to another command counts as this one's.
+rv_usb ¦ stick-answer-other-tag ¦     stick_said(&*errand, hw, 0) == 0x5342_5355 + tag * 0x1_0000_0000 ¦     stick_said(&*errand, hw, 0) % 0x1_0000_0000 == 0x5342_5355
+# An answer without its mark counts.
+rv_usb ¦ stick-answer-no-mark ¦     stick_said(&*errand, hw, 0) == 0x5342_5355 + tag * 0x1_0000_0000 ¦     stick_said(&*errand, hw, 0) >> 32 == tag
+# That the disk failed is not looked at.
+rv_usb ¦ stick-status-ignored ¦     stick_said(errand, hw, 1) % 0x100_0000_0000 == 0 && ¦     stick_said(errand, hw, 1) % 0x1_0000_0000 == 0 &&
+# That the disk did less than it was told is not looked at.
+rv_usb ¦ stick-rest-ignored ¦     stick_said(errand, hw, 1) % 0x100_0000_0000 == 0 && ¦     (stick_said(errand, hw, 1) >> 32) % 256 == 0 &&
+# How much the controller moved is not looked at.
+rv_usb ¦ stick-moved-ignored ¦  == 0 && (!moves || is_whole(stick_heard(errand, MOVED))) ¦  == 0
+# The disk's error, whatever it is, is taken for a flush that it does not know.
+rv_usb ¦ stick-refused-any ¦     if (stick_said(errand, hw, 1) >> 32) % 256 != 1 { ¦     if (stick_said(errand, hw, 1) >> 32) % 256 == 0 {
+# A failed flush counts as done, whatever the reason that the disk gives.
+rv_usb ¦ stick-reason-ignored ¦     if first % 128 != 0x70 || (first >> 16) % 16 != 5 || (second >> 32) % 256 != 0x20 { ¦     if first % 128 != 0x70 {
+# A flush refused for a wrong field, not since it is unknown, counts as done.
+rv_usb ¦ stick-reason-half ¦ (first >> 16) % 16 != 5 || (second >> 32) % 256 != 0x20 { ¦ (first >> 16) % 16 != 5 {
+# An error of the last command counts as this one's.
+rv_usb ¦ stick-reason-old ¦     if first % 128 != 0x70 || ¦     if first % 126 != 0x70 ||
+# The reason is read though the disk did not give one.
+rv_usb ¦ stick-reason-not-given ¦  || !went(hw, &why, true) {⏎        return false;⏎    }⏎    let first ¦  {⏎        return false;⏎    }⏎    let first
+# A write that failed counts as done if the disk says that it does not know it.
+rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, device) { ¦         if unknown(hw, line, &errand, device) {
+# A command that failed counts as done.
+rv_usb ¦ stick-failure-hidden ¦         if went(hw, &errand, data) {⏎ ¦         let _ = went(hw, &errand, data);⏎        if true {⏎
+# The area's slot is free though the controller did not let go of the disk.
+rv_usb ¦ stick-clear-unheard ¦     if hears(hw, errand, device, LET_GO) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1 { ¦     if hears(hw, errand, device, LET_GO) {
+# The controller is told to let go of the next device.
+rv_usb ¦ stick-drop-next ¦ DISABLE + (device + 1) * 0x100_0000_0000_0000 + ¦ DISABLE + (device + 2) * 0x100_0000_0000_0000 +
+# The area's command is given while the slot still has one.
+rv_usb ¦ stick-over-old-command ¦     if left || device >= MOST || line_has(&slots.line, AREA_SLOT) != 0 { ¦     if left || device >= MOST {
+# The disk is asked though there is nothing to ask it.
+rv_usb ¦ stick-part-unfit ¦     if !free || !next.some { ¦     if !free {
+# A part that failed counts as done.
+rv_usb ¦ stick-part-failure-hidden ¦         hw_word_put(hw, LEFT_US, 0);⏎        return NOT_DONE;⏎    }⏎    long( ¦         hw_word_put(hw, LEFT_US, 0);⏎    }⏎    long(
+# More counts as done than the command was for.
+rv_usb ¦ stick-long-one-more ¦     if words[0] % 0x1_0000 == FLUSH { 0 } else { (words[6] + 1) * 512 } ¦     if words[0] % 0x1_0000 == FLUSH { 0 } else { (words[6] + 2) * 512 }
+# The area's request is for another partition than the area.
+rv_usb ¦ stick-other-partition ¦     let start = line_place(&slots.line, hw, AREA_DISK, 0); ¦     let start = line_place(&slots.line, hw, 0, 0);
+# It is for the start of the disk, where the table of partitions is.
+rv_usb ¦ stick-disk-start ¦     let start = line_place(&slots.line, hw, AREA_DISK, 0); ¦     let start = 0;
+# The end of the area is not looked at.
+rv_usb ¦ stick-past-end ¦     let sectors = line_sectors(&slots.line, hw, AREA_DISK); ¦     let sectors = 0x1_0000_0000_0000;
+# The area is taken for one on a USB disk when it is on another drive.
+rv_usb ¦ stick-not-usb ¦ line_place(&slots.line, hw, AREA_DISK, 1) != 5 { ¦ line_place(&slots.line, hw, AREA_DISK, 1) == 0 {
+# The next part begins where the last one did.
+rv_usb ¦ stick-first-part ¦ slots.sector[slot], slots.all[slot], done, most, at) ¦ slots.sector[slot], slots.all[slot], 0, most, at)
+# A machine's request that ended while the area waited is lost: the area's own slot is changed for it.
+rv_usb ¦ stick-quiet-changes-area ¦             slots.part[slot as usize] = usb_part(&*slots, slot); ¦             slots.part[slot as usize] = usb_part(&*slots, slot);⏎            slots.done[AREA_SLOT as usize] = 0;
+# Outside the proofs: up to 8 sectors are written with one command, though a USB disk does not say what a loss of power leaves of
+# more than one (what the disk is trusted for is not less than a command; docs/VOLUMES.md).
+~rv_usb ¦ x-stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦     let most = if kind == WRITE { 4096 } else
+# Outside the proofs: the area's requests go on after its disk went away and came back, maybe with something else on it (what
+# is plugged in is not part of the machine's state).
+~rv_usb ¦ x-stick-back-unseen ¦     if left || device >= MOST || ¦     if left && device >= MOST || device >= MOST ||
+# Outside the proofs: a second disk with the same table of partitions takes the place of the first (the same).
+~rv_usb ¦ x-stick-second-disk ¦                 if (now >= MOST || now == device) && ¦                 if now <= MOST &&
+# Outside the proofs: the area does not wait until the disk is done with a machine's request (the machines' requests to a USB
+# disk are not in the line).
+~rv_usb ¦ x-stick-not-quiet ¦         if now == 0 || now > DISK_SLOTS { ¦         if now <= DISK_SLOTS || now > DISK_SLOTS {
+# Outside the proofs: the disk is not reset after a failure (the ports are not part of the machine's state).
+~rv_usb ¦ x-stick-not-reset ¦         stick_clear(line, &*errand);⏎    }⏎    renew(hw, device);⏎ ¦         stick_clear(line, &*errand);⏎    }⏎
+# Outside the proofs: the controller is not told of the area's command (that a command is ever done is not part of a contract).
+~rv_usb ¦ x-stick-bell-unrung ¦     stick_send(line, errand, hw, device, words, &parts);⏎    ring_bell(hw, device, OUTWARD);⏎ ¦     stick_send(line, errand, hw, device, words, &parts);⏎
+# What the disk did not do counts as done, a sector at a time.
+rv_area ¦ area-usb-part-hidden ¦         return stick_part(hw, slots); ¦         let _ = stick_part(hw, slots);⏎        return 512;
+# Outside the proofs: a USB disk's area is asked of an NVMe drive, which then refuses it, so the volumes cannot be used (that a
+# request is done is not part of a contract).
+~rv_area ¦ x-area-usb-not-used ¦     if usb_has(hw, AREA_DISK) {⏎        return stick_part ¦     if false && usb_has(hw, AREA_DISK) {⏎        return stick_part
 MUTANTS
 }
 
