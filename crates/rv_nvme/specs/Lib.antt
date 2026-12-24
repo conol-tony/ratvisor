@@ -37,7 +37,9 @@ pub record Right : Type 0 where
 -- the namespace (2), and `size` how many sectors it has; `at` is where the shared memory is; and `about` is what a
 -- drive said of itself (from 0 on) and of the volumes' area's namespace (from 4096 on), each if it is `known`.
 -- Of the commands that set a drive up, `setups` is how many it was given since it last stopped, `asked` has the words of
--- each, and `reply` is what the drive says of each, once it does.
+-- each, and `reply` is what the drive says of each, once it does. A command is known by the number that it carries, which is
+-- how many there were before it, and the drive's answer has that number. `answers` is how many of them the drive has
+-- answered: the next one is only given when that is all of them.
 pub record Traffic : Type 0 where
   pub turn : ℕ
   pub given : ℕ → Command
@@ -53,6 +55,7 @@ pub record Traffic : Type 0 where
   pub setups : ℕ → ℕ
   pub asked : ℕ → ℕ → ℕ → ℕ
   pub reply : ℕ → ℕ → ℕ
+  pub answers : ℕ → ℕ
 
 -- How the token's model, a tree of numbers, is read as that.
 abbrev pub part : Model → ℕ → Model
@@ -92,6 +95,7 @@ traffic_of model = record {
   setups = table_of (part model 11);
   asked = λ drive n. table_of (part (part (part model 12) drive) n);
   reply = λ drive. table_of (part (part model 13) drive);
+  answers = table_of (part model 14);
 }
 
 -- The token owns no memory.
@@ -136,8 +140,8 @@ abbrev pub Most : Traffic → ℕ → ℕ
 Most line drive = most_of (line.about drive 72 / 1099511627776 % 256)
 
 -- The words name `count` sectors of memory from `from_` on, all of it in the buffer of slot `slot`: what is
--- within one page needs only the first address, what is within two needs both, and for more the second is
--- that of the slot's list, at the entry of the page after the first.
+-- within one page needs only the first address; what is within two needs that of the second page as well, itself and not
+-- in a list; and only for more is the second that of the slot's list, at the entry of the page after the first.
 abbrev pub PagesAt : ℕ → ℕ → List ℕ → Type 0
 PagesAt at slot words =
     let from_ = get_or words 3 0 in
@@ -147,7 +151,7 @@ PagesAt at slot words =
       × (((from_ - start) % 4096 + bytes ≤ 4096)
           ⊎ (((from_ - start) % 4096 ≡ 0)
               × (((bytes ≤ 8192) × (get_or words 4 0 ≡ from_ + 4096))
-                  ⊎ (get_or words 4 0 ≡ at + 266240 + slot * 4096 + (from_ - start) / 4096 * 8 + 8))))
+                  ⊎ ((8192 < bytes) × (get_or words 4 0 ≡ at + 266240 + slot * 4096 + (from_ - start) / 4096 * 8 + 8)))))
 
 -- The sectors that a command's words 5 and 6 name, `count` from `first` on, lie in the partition of
 -- `sectors` sectors from `start` on.
@@ -199,11 +203,34 @@ abbrev pub Told : Traffic → Traffic → ℕ → List ℕ → Type 0
 Told a b drive words = Same a b × (b.setups drive ≡ suc (a.setups drive))
   × ((i : ℕ) → b.asked drive (a.setups drive) i ≡ get_or words i 0)
   × ((n : ℕ) → n ≢ a.setups drive → b.asked drive n ≡ a.asked drive n)
+  × (b.reply ≡ a.reply) × (b.answers ≡ a.answers)
+
+-- The same, whether or not the drive has answered it.
+abbrev pub Asked : Traffic → Traffic → ℕ → List ℕ → Type 0
+Asked a b drive words = Same a b × (b.setups drive ≡ suc (a.setups drive))
+  × ((i : ℕ) → b.asked drive (a.setups drive) i ≡ get_or words i 0)
+  × ((n : ℕ) → n ≢ a.setups drive → b.asked drive n ≡ a.asked drive n)
   × (b.reply ≡ a.reply)
+
+-- A word that the drive put where it answers what sets it up is new if it has the mark; and it names the command that it
+-- answers, by that one's number.
+abbrev pub Marked : ℕ → Type 0
+Marked word = word / 281474976710656 % 2 ≡ 1
+
+abbrev pub named : ℕ → ℕ
+named word = word / 4294967296 % 65536
+
+abbrev pub number_of_command : ℕ → ℕ
+number_of_command word = word / 65536 % 65536
+
+-- The drive answered the one command of its set-up that it had not answered.
+abbrev pub Answered : Traffic → Traffic → ℕ → Type 0
+Answered a b drive = Same a b × (b.setups ≡ a.setups) × (b.asked ≡ a.asked) × (b.reply ≡ a.reply)
+  × (b.answers drive ≡ suc (a.answers drive))
 
 -- The drive says of a command that it did it, and that it went well.
 abbrev pub Good : ℕ → Type 0
-Good word = (word / 281474976710656 % 2 ≡ 1) × Well word
+Good word = Marked word × Well word
 
 -- The words ask the drive what it is (`which` 0), or what the volumes' area's namespace is (1), if the area is on
 -- this drive; and the drive writes that to its page for it.
@@ -213,9 +240,10 @@ Asks line drive which words = (words 0 % 65536 ≡ 6) × (words 1 ≡ 0) × (wor
   × (which ≡ 0 → words 5 ≡ 1)
   × (which ≡ 1 → (words 5 ≡ 0) × (line.place 64 1 ≡ suc drive) × (words 0 / 4294967296 ≡ line.place 64 2))
 
--- The drive did command `n` of its set-up, which asks for that, and none of the others was for the same page.
+-- The drive answered command `n` of its set-up, by its number, that it did it. That command asks for that, and none of the others was for the same page.
 abbrev pub Learnt : Traffic → ℕ → ℕ → ℕ → Type 0
-Learnt line drive n which = (n < line.setups drive) × Good (line.reply drive n) × Asks line drive which (line.asked drive n)
+Learnt line drive n which = (n < line.setups drive) × (n < line.answers drive)
+  × (number_of_command (line.asked drive n 0) ≡ n) × (named (line.reply drive n) ≡ n) × Good (line.reply drive n) × Asks line drive which (line.asked drive n)
   × ((m : ℕ) → m < line.setups drive → m ≢ n → line.asked drive m 3 ≢ line.asked drive n 3)
 
 -- The drive was given a command.
@@ -254,7 +282,7 @@ Took a b drive =
 -- is over, and it will not reach for memory for it any more.
 abbrev pub Cleared : Traffic → Traffic → ℕ → Type 0
 Cleared a b drive = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given)
-  × (b.setups drive ≡ 0)
+  × (b.setups drive ≡ 0) × (b.answers drive ≡ 0)
   × ((s : ℕ) → Has a drive s → b.out s ≡ 0) × ((s : ℕ) → (b.out s ≡ 0) ⊎ (b.out s ≡ a.out s))
   × ((d : ℕ) → d ≢ drive → (b.known d ≡ a.known d) × (b.about d ≡ a.about d) × (b.seen d ≡ a.seen d) × (b.next d ≡ a.next d))
 

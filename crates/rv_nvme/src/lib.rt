@@ -9,13 +9,17 @@
 //! with its words, and what the drive said of it (`specs.Traffic`). Only the foreign functions `line_*`
 //! change that, and those of `rv_area` that say what the volumes' area's slot may have. They give a drive a command and take its answer, a few instructions each, and what they
 //! say is taken on trust: that a drive answers a command that it has once, by the number of its slot, and that
-//! one that has stopped does nothing more.
+//! one that has stopped does nothing more. Of the commands that set a drive up it is that an answer is for the command
+//! whose number it has.
 //!
 //! What is proved of every command, before the drive has it (`Proper`, which `line_send` requires): the sectors that
 //! it reads or writes lie in the partition of the slot's own disk, as the stub gave it; the memory is the slot's own
-//! buffer; it is for no more bytes than the drive takes at once; and one in the slot of the volumes' area is part of the
+//! buffer, with the address of the second page itself if there are two, and that of a list only if there are more; it is
+//! for no more bytes than the drive takes at once; and one in the slot of the volumes' area is part of the
 //! request that `rv_area` has under way. What a drive says of itself and of the area's namespace is believed only
-//! if it was asked for just that (`line_learn`). Besides that: a command is the next part of what its slot asks (`slot_go`); and a
+//! if it was asked for just that, and its answer to that very command said that it went well (`line_learn`). The commands that
+//! set it up go one at a time: the next is given only after the drive answered the one before. After one without an
+//! answer it gets no more of them until it was stopped and its queues were cleared (`line_setup`). Besides that: a command is the next part of what its slot asks (`slot_go`); and a
 //! slot's command is said to be done only by an answer that the drive gave to that very command
 //! (`nvme_poll`).
 #![targets("x86_64-linux")]
@@ -183,16 +187,24 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Puts command number `n` of the drive's set-up, which is the next one, in the queue for those, and tells the drive.
-    /// What was known of the drive is not any more, since the command can change it.
+    /// What was known of the drive is not any more, since the command can change it. The command carries its number, and
+    /// the drive must have answered all before it: so it never has two of these.
     safe fn line_setup(line: &mut Line, hw: &Hw, drive: u64, n: u64, words: &[u64; 8])
-        requires { (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) }
+        requires {
+            (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) × (n ≡ line.old.answers drive)
+              × (specs.number_of_command (specs.get_or words.now 0 0) ≡ n)
+        }
         ensures { specs.Told line.old line.new drive words.now }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
-    /// What stands where the drive answers that command: its answer, if the mark (bit 48) says so.
-    safe fn line_reply(line: &Line, hw: &Hw, drive: u64, n: u64) -> u64
-        requires { (drive < 4) × (n < 32) × (n < line.now.setups drive) }
-        ensures { result / 281474976710656 % 2 ≡ 1 → result ≡ line.now.reply drive n }
+    /// What stands at the next place of the queue for the answers to those, `n`, while the drive has not answered command
+    /// `n`. If the mark (bit 48) says that it is new, it is the drive's answer to the command whose number it has (bits 32
+    /// to 47), whichever that is. Nothing is said of a word with another number than `n` but that.
+    safe fn line_reply(line: &mut Line, hw: &Hw, drive: u64, n: u64) -> u64
+        requires { (drive < 4) × (n < 32) × (n < line.old.setups drive) × (n ≡ line.old.answers drive) }
+        ensures said { specs.Marked result → result ≡ line.old.reply drive (specs.named result) }
+        ensures its { specs.Marked result → specs.named result ≡ n → specs.Answered line.old line.new drive }
+        ensures same { (specs.Marked result → specs.named result ≢ n) → line.new ≡ line.old }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// The drive did command `n` of its set-up, so what it said of itself (`which` 0) or of the area's namespace (1)
@@ -201,6 +213,7 @@ unsafe extern "C" {
         requires { (drive < 4) × (which < 2) × specs.Learnt line.old drive n which }
         ensures { specs.Same line.old line.new × (line.new.known drive which ≡ 1) }
         ensures setups { (line.new.setups ≡ line.old.setups) × (line.new.asked ≡ line.old.asked) × (line.new.reply ≡ line.old.reply) }
+        ensures answers { line.new.answers ≡ line.old.answers }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
     safe fn line_known(line: &Line, drive: u64, which: u64) -> bool
         requires { (drive < 4) × (which < 2) }
@@ -320,11 +333,22 @@ fn drive_stop(hw: &Hw, drive: u64) -> bool
     drive_wait(hw, drive, false)
 }
 
-/// The set-up's command number `n`, and whether it went well.
-fn set_up(hw: &Hw, line: &mut Line, drive: u64, n: u64, words: &[u64; 8]) -> bool
-    requires { (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) }
-    ensures { specs.Told line.old line.new drive words.now }
-    ensures good { result ≡ true → specs.Good (line.new.reply drive n) }
+// What became of a command of the set-up: the drive did not answer it, or it failed, or it went well.
+const UNANSWERED: u64 = 0;
+const FAILED: u64 = 1;
+const WENT_WELL: u64 = 2;
+
+/// The set-up's command number `n`, and what became of it. An answer that has another number is none. After
+/// `UNANSWERED` the drive gets no more of them until it has stopped (`line_setup`), as it may still do this one.
+fn set_up(hw: &Hw, line: &mut Line, drive: u64, n: u64, words: &[u64; 8]) -> u64
+    requires {
+        (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) × (n ≡ line.old.answers drive)
+          × (specs.number_of_command (specs.get_or words.now 0 0) ≡ n)
+    }
+    ensures { specs.Asked line.old line.new drive words.now }
+    ensures answered { result ≢ 0 → line.new.answers drive ≡ n + 1 }
+    ensures kept { n ≤ line.new.answers drive }
+    ensures good { result ≡ 2 → specs.Good (line.new.reply drive n) × (specs.named (line.new.reply drive n) ≡ n) }
 {
     line_setup(line, hw, drive, n, words);
     let since = hw_tsc(hw);
@@ -332,15 +356,18 @@ fn set_up(hw: &Hw, line: &mut Line, drive: u64, n: u64, words: &[u64; 8]) -> boo
     while i < 0x800_0000 {
         let done = line_reply(line, hw, drive, n);
         if (done >> 48) % 2 == 1 {
+            if (done >> 32) % 0x1_0000 != n {
+                return UNANSWERED;
+            }
             hw_nvme_bell(hw, drive, 1, n + 1);
-            return done >> 49 == 0;
+            return if done >> 49 == 0 { WENT_WELL } else { FAILED };
         }
         if past(hw, since, 5000) {
-            return false;
+            return UNANSWERED;
         }
         i += 1;
     }
-    false
+    UNANSWERED
 }
 
 /// Sets a drive up: its queues, and what it says of itself, and of the volumes' area's namespace if that is on it.
@@ -368,11 +395,14 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     let pairs = [0x1_0009, 0, 0, 0, 0, 7, 0, 0];
     let done = [0x2_0005, 0, 0, queues + 0x1000, 0, 0x1_003f_0001, 0, 0];
     let commands = [0x3_0001, 0, 0, queues, 0, 0x1_0001_003f_0001, 0, 0];
-    if !set_up(hw, line, drive, 0, &about) {
+    if set_up(hw, line, drive, 0, &about) != WENT_WELL {
         return false;
     }
-    set_up(hw, line, drive, 1, &pairs);
-    if !set_up(hw, line, drive, 2, &done) || !set_up(hw, line, drive, 3, &commands) {
+    // A drive may refuse this one: it then has as many pairs as it likes, and at least one.
+    if set_up(hw, line, drive, 1, &pairs) == UNANSWERED {
+        return false;
+    }
+    if set_up(hw, line, drive, 2, &done) != WENT_WELL || set_up(hw, line, drive, 3, &commands) != WENT_WELL {
         return false;
     }
     if line_place(line, hw, AREA_DISK, 1) != drive + 1 {
@@ -384,7 +414,7 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     let of_space = [0x4_0006 + space * 0x1_0000_0000, 0, 0, at + queue(drive, ABOUT) + 0x1000, 0, 0, 0, 0];
     let said = set_up(hw, line, drive, 4, &of_space);
     line_learn(line, drive, 0, 0);
-    if said {
+    if said == WENT_WELL {
         line_learn(line, drive, 4, 1);
     }
     true
