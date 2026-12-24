@@ -576,7 +576,10 @@ wrote 98.7 MB/s. The reason is that QEMU's
 drive states nothing, so each command writes one sector of 512 bytes and ratvisor waits for it
 ([the assumption](#what-is-trusted)). With a drive that states 128 KiB (`UNIT=256`,
 [what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 108 MB/s and read 733 MB/s, and `clone 0`
-took 21 ms. These are single
+took 21 ms. Both were measured before commands were also kept within what the drive takes at once (MDTS); that change
+made no difference that could be seen, on a computer that was busy with other work (3.2 MB/s before and 3.4 after). A drive that
+writes 128 KiB whole but takes 8 KiB at once (`UNIT=256 MDTS=1`, [what it said](tools/observed/volumes-short.txt)) works too:
+before that change its `volume format` failed. These are single
 runs on one computer, on a file, and say nothing of a real drive. And with [a machine on a partition of the same drive](tools/observed/volumes-beside.txt)
 (`tools/volumes-beside.py`), 12 copies of 200 MB that it made read back the same while the shell wrote, read and cloned
 volumes.
@@ -1240,7 +1243,8 @@ evidence:
 
 Of the 62 in `rv_volumes`, 40 leave a goal open and 22 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
-`write` requires. In no case is a refusal a proof that the changed code is wrong.
+`write` requires. Three more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
+what refuses those is the requirement of `line_send`, or of what leads to it. In no case is a refusal a proof that the changed code is wrong.
 
 The other 54 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
