@@ -1265,8 +1265,8 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
 
 775 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 664 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 68 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 701 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 74 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
