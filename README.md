@@ -679,7 +679,8 @@ history is a ghost: `Medium`, a token of which there is one. Proved of it, besid
   is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used;
 - if a machine's request is said to have gone well (`serve`), it was within the machine's volume, and: after a write
   the volume holds, from that sector on, the words that were in ratvisor's own memory (`work.words`) when `serve` was
-  called, all else is what it was, and so is every other volume; a read got the words that the volume holds; and after a flush a crash finds only what the area
+  called, all else is what it was, and so is every other volume (so a write that only reads does not
+  count, `written_unchanged`); a read got the words that the volume holds; and after a flush a crash finds only what the area
   holds now;
 - whether it went well or not, a crash or a failure at any point of it leaves every other volume, and of this one all but the
   sectors that were to be written: each of them is what it was, up to what was not flushed, or what it was to be (`Serving`). This
