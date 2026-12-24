@@ -1325,9 +1325,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-830 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+831 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 751 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 752 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 79 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
