@@ -1689,6 +1689,7 @@ fn start(hw: &mut Hw, slots: &Slots, device: u64, slot: u64) -> bool
 /// The slot whose request a disk is to have next, the one that waited the longest, or 32.
 fn next_for(hw: &Hw, slots: &Slots, device: u64) -> u64
     ensures { result ≤ 32 }
+    ensures waits { result < 32 → specs.get_or slots.now.busy result 0 ≡ 1 }
 {
     let mut best = DISK_SLOTS;
     let mut since: u64 = 0xffff_ffff_ffff_ffff;
@@ -1708,6 +1709,7 @@ fn next_for(hw: &Hw, slots: &Slots, device: u64) -> u64
 /// A slot whose machine's disk is gone from the controller, or 32.
 fn lost(hw: &Hw, slots: &Slots) -> u64
     ensures { result ≤ 32 }
+    ensures waits { result < 32 → specs.get_or slots.now.busy result 0 ≡ 1 }
 {
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
@@ -1726,6 +1728,7 @@ pub fn usb_poll(hw: &mut Hw, slots: &mut Slots) -> u64
     ensures { hw.new ≡ hw.old }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
+    ensures ends { specs.Ends slots.old slots.new result }
 {
     if !hw_usb_there(hw) || hw_word_get(hw, STATE) == NEW {
         return 64;
@@ -1746,7 +1749,12 @@ pub fn usb_poll(hw: &mut Hw, slots: &mut Slots) -> u64
             if now >= 1 && now <= DISK_SLOTS {
                 let slot = now - 1;
                 let how = goes(hw, device);
-                if how != WAITING {
+                if slots.busy[slot as usize] != 1 || disk_of(hw, slots.vm[slot as usize]) != device {
+                    // It was given up, and the slot may have another's request by now.
+                    if how != WAITING {
+                        put(hw, device, NOW, 0);
+                    }
+                } else if how != WAITING {
                     let done = settle(hw, slots, device, slot, how);
                     if done < 64 {
                         return done;
@@ -1775,10 +1783,11 @@ pub fn usb_poll(hw: &mut Hw, slots: &mut Slots) -> u64
 
 /// What becomes of a request that has ended: done, tried again, or given up.
 fn settle(hw: &mut Hw, slots: &mut Slots, device: u64, slot: u64, how: u64) -> u64
-    requires { (device < 16) × (slot < 32) }
+    requires { (device < 16) × (slot < 32) × (specs.get_or slots.old.busy slot 0 ≡ 1) }
     ensures { hw.new ≡ hw.old }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
+    ensures ends { specs.Ends slots.old slots.new result }
 {
     // A disk that says that it did less than all did not do it.
     let mut good = how == GOOD && get(hw, device, LEFT) == 0;

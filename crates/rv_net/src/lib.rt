@@ -104,7 +104,9 @@ fn get48(hw: &Hw, at: u64) -> u64
 }
 
 fn put8(hw: &mut Hw, at: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new at 1 }
+    ensures byte { at < 135168 → hw.new.share.put at ≡ value % 256 }
 {
     if at < LIMIT {
         hw_buffer_put(hw, at, value % 256);
@@ -113,7 +115,9 @@ fn put8(hw: &mut Hw, at: u64, value: u64)
 
 fn put16(hw: &mut Hw, at: u64, value: u64)
     requires { at < 2 ^ 34 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new at 2 }
+    ensures bytes { at < 135167 → value < 65536 → hw.new.share.put at * 256 + hw.new.share.put (at + 1) ≡ value }
 {
     put8(hw, at, value / 256);
     put8(hw, at + 1, value);
@@ -121,7 +125,8 @@ fn put16(hw: &mut Hw, at: u64, value: u64)
 
 fn put32(hw: &mut Hw, at: u64, value: u64)
     requires { at < 2 ^ 33 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new at 4 }
 {
     put16(hw, at, value / 65536);
     put16(hw, at + 2, value);
@@ -129,7 +134,8 @@ fn put32(hw: &mut Hw, at: u64, value: u64)
 
 fn put48(hw: &mut Hw, at: u64, value: u64)
     requires { at < 2 ^ 32 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new at 6 }
 {
     put16(hw, at, value / 0x1_0000_0000);
     put32(hw, at + 2, value);
@@ -137,7 +143,8 @@ fn put48(hw: &mut Hw, at: u64, value: u64)
 
 fn zeros(hw: &mut Hw, at: u64, len: u64)
     requires { at < 2 ^ 32 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new at len }
 {
     let mut i: u64 = 0;
     while i < len && i < 2048 {
@@ -223,7 +230,9 @@ fn load(hw: &Hw, ip: u64) -> Head
 
 fn store(hw: &mut Hw, ip: u64, h: &Head)
     requires { ip < 2 ^ 31 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new ip 80 }
+    ensures bytes { ip ≤ 135088 → specs.Stands hw.new ip h.now 0 80 }
 {
     let mut i: u64 = 0;
     while i < 80 {
@@ -314,7 +323,9 @@ fn load_page(hw: &Hw, e: u64) -> Page
 /// Writes the first `len` bytes of a frame, an even number.
 fn store_page(hw: &mut Hw, e: u64, p: &Page, len: u64)
     requires { (e < 2 ^ 31) × (len ≤ 342) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new e 342 }
+    ensures parts { e ≤ 134826 → specs.StandsWhole hw.new e p.now (len / 2) }
 {
     let mut i: u64 = 0;
     while i < len / 2 {
@@ -547,7 +558,7 @@ fn learn(hw: &mut Hw, ip: u64, mac: u64, to_us: bool)
 
 /// Asks who has an address.
 fn ask(hw: &mut Hw, ip: u64) -> Frame
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
@@ -560,7 +571,7 @@ fn ask(hw: &mut Hw, ip: u64) -> Frame
 /// Turns the ARP request at `e` into the answer that `ip` has the card `mac`.
 fn answer(hw: &mut Hw, e: u64, ip: u64, mac: u64)
     requires { (e < 2 ^ 31) × (ip < 2 ^ 32) × (mac < 2 ^ 48) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let asked = load(hw, e);
     let h = arp_answer(&asked, ip, mac);
@@ -654,7 +665,7 @@ fn option(hw: &Hw, b: u64, end: u64, code: u64) -> u64
 
 /// Asks outside for an address, or for the one that was offered, or to keep the one there is.
 fn dhcp_send(hw: &mut Hw) -> Frame
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
@@ -707,7 +718,7 @@ fn wish(mac: u64, own: u64, transaction: u64, kind: u64, takes: bool, offered: u
 
 /// Goes on with DHCP when it is time to. The result is what to send, if anything.
 fn dhcp_step(hw: &mut Hw) -> Frame
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let time = seconds(hw);
     if time < hw_word_get(hw, NEXT) {
@@ -1222,7 +1233,8 @@ fn lead_out(hw: &mut Hw, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head
           × (way ≡ false → (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true) ≡ 40000 + n)
               × specs.Opened (specs.talk talks.now n) h.now l4 (vm % 64) names to)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures stands { (result.at ≡ 133130) × ((i : ℕ) → i < 80 → i < total → hw.new.share.put (133144 + i) ≡ specs.byte new.now i) }
 {
     let e = FROM_INSIDE + FRAME;
     store(hw, e + 14, new);
@@ -1588,7 +1600,7 @@ fn learn_six(hw: &mut Hw, ip: Six, mac: u64, to_us: bool)
 
 /// Asks who has an address.
 fn ask_six(hw: &mut Hw, ip: Six) -> Frame
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
@@ -1602,7 +1614,7 @@ fn ask_six(hw: &mut Hw, ip: Six) -> Frame
 /// Turns the question at `e` of who has an address into the answer that it is the card `mac`.
 fn answer_six(hw: &mut Hw, e: u64, mac: u64)
     requires { (e < 2 ^ 29) × (mac < 2 ^ 48) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let who = get48(hw, e + 6);
     let from = get_six(hw, e + 22);
@@ -1954,7 +1966,8 @@ fn lead_out_six(hw: &mut Hw, ways: &Ways, talks: &[TalkSix; 4096], h: &Head, new
           × (way ≡ false → (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true) ≡ 40000 + n)
               × specs.OpenedSix (specs.talk_six talks.now n) h.now (vm % 64) names to host)
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures stands { (result.at ≡ 133130) × specs.Stands hw.new 133144 new.now 0 80 }
 {
     let e = FROM_INSIDE + FRAME;
     store(hw, e + 14, new);
@@ -2116,6 +2129,10 @@ fn lead_back(hw: &mut Hw, layout: &Layout, talks: &[Talk; 4096], h: &Head, new: 
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
+    ensures stands { quoted ≡ false → specs.Stands hw.new 131096 new.now 0 80 }
+    ensures quotes {
+        quoted ≡ true → specs.Stands hw.new (131096 + header + 8) new.now 0 80 × specs.Stands hw.new 131096 outer.now 0 (header + 8)
+    }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2138,6 +2155,8 @@ fn lead_back_six(hw: &mut Hw, layout: &Layout, talks: &[TalkSix; 4096], h: &Head
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
+    ensures stands { quoted ≡ false → specs.Stands hw.new 131096 new.now 0 80 }
+    ensures quotes { quoted ≡ true → specs.Stands hw.new 131144 new.now 0 80 × specs.Stands hw.new 131096 outer.now 0 48 }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2160,6 +2179,7 @@ fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, prot
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
+    ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, vm, FROM_OUTSIDE, len);
@@ -2174,6 +2194,7 @@ fn lead_in_six(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, 
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
+    ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, vm, FROM_OUTSIDE, len);
@@ -2187,6 +2208,7 @@ fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
+    ensures puts { specs.PutsIn hw.old hw.new from 22 }
 {
     let mac = turned(card_mac(vm));
     put48(hw, from + FRAME, mac);

@@ -19,7 +19,7 @@ from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use cond, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- An order is 1 + the machine's number + 256 times that of its virtual processor, and 0 is none.
 abbrev pub machine_of_order : ℕ → ℕ
@@ -54,6 +54,10 @@ pub record Share : Type 0 where
   -- Nothing reads it: it is here for the contracts to say what was copied.
   pub copies : ℕ
   pub copy : ℕ → ℕ → ℕ
+  -- By place, the byte that this processor last wrote to that buffer with `hw_buffer_put`; 256 if it has since
+  -- copied something else there from a machine. What devices, the firmware and the drivers' own routines write is
+  -- not here. Nothing reads it: it is here for the contracts to say what a frame was given.
+  pub put : ℕ → ℕ
 
 -- Two ranges, each a start and a length, that do not meet, or one of them is empty.
 abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -130,6 +134,7 @@ share_of w cpu = record {
   clear = w.clear;
   copies = 0;
   copy = λ _ _. 0;
+  put = λ _. 0;
 }
 
 -- Nobody's from `base` on, for `size` bytes.
@@ -441,11 +446,19 @@ copying base size at from_ len to n =
 
 abbrev pub copied : Share → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Share
 copied s base size at from_ len to =
-    record s { copies = s.copies + 1; copy = λ i n. cond (eqb i s.copies) (copying base size at from_ len to n) (s.copy i n) }
+    record s {
+      copies = s.copies + 1;
+      copy = λ i n. cond (eqb i s.copies) (copying base size at from_ len to n) (s.copy i n);
+      put = λ x. cond (eqb to 1) (s.put x) (cond (leb from_ x && ltb x (from_ + len)) 256 (s.put x))
+    }
 
--- Nothing differs but what was copied.
+-- A byte written to the buffer.
+abbrev pub written : Share → ℕ → ℕ → Share
+written s at value = record s { put = put1 s.put at value }
+
+-- Nothing differs but what was copied, and written to the buffer.
 abbrev pub CopiesOnly : Share → Share → Type 0
-CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy }
+CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy; put = new.put }
 
 -- Every copy since then is between the memory at `base` and the `len` bytes of the buffer from `from_` on,
 -- and all go one way: to the machine if `to` is 1.
@@ -460,6 +473,48 @@ Between old new base size from_ len to =
 pub between_none : (s : Share) (base size from_ len to : ℕ) → Between s s base size from_ len to
 unfolding Between
 between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))), λ i n _. refl)
+
+-- No copy was made in between.
+unfoldable pub Uncopied : Share → Share → Type 0
+Uncopied old new = (new.copies ≡ old.copies) × (new.copy ≡ old.copy)
+
+pub uncopied_none : (s : Share) → Uncopied s s
+unfolding Uncopied
+uncopied_none s = (refl, refl)
+
+pub uncopied_next : (a b c : Share) → Uncopied a b → Uncopied b c → Uncopied a c
+unfolding Uncopied
+uncopied_next a b c one two = (two.0 ∙ one.0, two.1 ∙ one.1)
+
+pub uncopied_written : (s : Share) (at value : ℕ) → Uncopied s (written s at value)
+unfolding Uncopied
+uncopied_written s at value = (refl, refl)
+
+pub between_after : (a b c : Share) (base size from_ len to : ℕ)
+    → Uncopied a b → Between b c base size from_ len to → Between a c base size from_ len to
+unfolding Between Uncopied
+between_after a b c base size from_ len to none was =
+    ( omega (none.0, was.0),
+      (λ i low high. was.1 i (omega (none.0, low)) high),
+      λ i n lt. was.2 i n (omega (none.0, lt)) ∙ ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1 )
+
+pub between_before : (a b c : Share) (base size from_ len to : ℕ)
+    → Between a b base size from_ len to → Uncopied b c → Between a c base size from_ len to
+unfolding Between Uncopied
+between_before a b c base size from_ len to was none =
+    subst (λ (n : ℕ). (a.copies ≤ n)
+        × ((i : ℕ) → a.copies ≤ i → i < n
+             → (c.copy i 0 ≡ base) × (c.copy i 1 ≡ size) × (from_ ≤ c.copy i 3)
+                 × (c.copy i 3 + c.copy i 4 ≤ from_ + len) × (c.copy i 5 ≡ to))
+        × ((i n : ℕ) → i < a.copies → c.copy i n ≡ a.copy i n)) (sym none.0)
+      (subst (λ (f : ℕ → ℕ → ℕ). (a.copies ≤ b.copies)
+          × ((i : ℕ) → a.copies ≤ i → i < b.copies
+               → (f i 0 ≡ base) × (f i 1 ≡ size) × (from_ ≤ f i 3) × (f i 3 + f i 4 ≤ from_ + len) × (f i 5 ≡ to))
+          × ((i n : ℕ) → i < a.copies → f i n ≡ a.copy i n)) (sym none.1) was)
+
+pub between_uncopied : (a b : Share) (base size from_ len to : ℕ) → Uncopied a b → Between a b base size from_ len to
+between_uncopied a b base size from_ len to none =
+    between_after a b b base size from_ len to none (between_none b base size from_ len to)
 
 pub between_one : (s : Share) (base size at from_ len to f l : ℕ) → from_ ≤ f → f + l ≤ from_ + len
     → Between s (copied s base size at f l to) base size from_ len to

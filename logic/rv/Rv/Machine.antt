@@ -10,7 +10,7 @@ from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/�
 from native.Bits use test_bit
 from native.Bool use eqb, leb
 from native.List use get_or
-from Rv.Share use Alone, HeldAt, Quiet, Share
+from Rv.Share use Alone, HeldAt, Quiet, Share, Uncopied
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -139,9 +139,18 @@ with_share m share = record m { share = share }
 abbrev pub ShareOnly : Machine → Machine → Type 0
 ShareOnly old new = new ≡ with_share old new.share
 
--- Nothing differs but what was copied between machines and the buffer.
+-- Nothing differs but what was copied between machines and the buffer, and written to the buffer; or only the
+-- second.
 abbrev pub CopiesOnlyIn : Machine → Machine → Type 0
-CopiesOnlyIn old new = new ≡ with_share old (record old.share { copies = new.share.copies; copy = new.share.copy })
+CopiesOnlyIn old new =
+    new ≡ with_share old (record old.share { copies = new.share.copies; copy = new.share.copy; put = new.share.put })
+
+abbrev pub PutsOnlyIn : Machine → Machine → Type 0
+PutsOnlyIn old new = (new ≡ with_share old (record old.share { put = new.share.put })) × Uncopied old.share new.share
+
+-- Of the buffer, only the `len` bytes from `at` on may have been written.
+abbrev pub PutsIn : Machine → Machine → ℕ → ℕ → Type 0
+PutsIn old new at len = (i : ℕ) → (i < at) ⊎ (at + len ≤ i) → new.share.put i ≡ old.share.put i
 
 -- This is the shell's processor: the bootstrap processor, as IA32_APIC_BASE says.
 abbrev pub Shells : Machine → Type 0

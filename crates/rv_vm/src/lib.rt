@@ -1171,6 +1171,7 @@ fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
 fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     requires { vm < 64 }
     ensures { result ≤ 32 }
+    ensures free { result < 32 → specs.get_or slots.now.busy result 0 ≢ 1 }
 {
     let mut free = DISK_SLOTS;
     let mut has: u64 = 0;
@@ -1189,9 +1190,9 @@ fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     if has >= MOST_SLOTS { DISK_SLOTS } else { free }
 }
 
-/// Records in a slot what machine `vm` asked.
+/// Records in a slot what machine `vm` asked: in one whose own request, if it had any, has ended.
 fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
-    requires { (slot < 32) × (request.now.vm ≡ vm) }
+    requires { (slot < 32) × (request.now.vm ≡ vm) × (specs.get_or slots.old.busy slot 0 ≢ 1) }
     ensures { specs.Recorded slots.new slot request.now.vm now request.now.head request.now.sector request.now.bytes }
     ensures kind { specs.get_or slots.new.kind slot 0 ≡ specs.kind_of request.now.kind }
     ensures others { specs.OnlySlot slots.old slots.new slot }
@@ -1344,6 +1345,7 @@ fn chain(
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share base size from len (specs.cond to_vm 1 0) }
     ensures most { result ≤ len }
+    ensures puts { to_vm ≡ true → hw.new.share.put ≡ hw.old.share.put }
 {
     let mut done: u64 = 0;
     let mut place = head % PLACES;
@@ -1398,6 +1400,20 @@ pub fn net_take(hw: &mut Hw, layout: &Layout, vm: u64, to: u64) -> u64
     if len > FRAME { len - FRAME } else { 0 }
 }
 
+/// Writes the ten bytes before a frame, which say nothing of it.
+fn blank(hw: &mut Hw, from: u64)
+    requires { from ≤ 133120 }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures less { specs.CopiesOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new from 10 }
+{
+    let mut i: u64 = 0;
+    while i < FRAME {
+        hw_buffer_put(hw, from + i, 0);
+        i += 1;
+    }
+}
+
 /// Gives the machine the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, if
 /// it has room for it. The result is the machine that got it, or 64.
 pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
@@ -1406,6 +1422,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
+    ensures puts { specs.PutsIn hw.old hw.new from 10 }
 {
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
@@ -1417,11 +1434,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u
     if rings == 0 || head >= PLACES {
         return 64;
     }
-    let mut i: u64 = 0;
-    while i < FRAME {
-        hw_buffer_put(hw, from + i, 0);
-        i += 1;
-    }
+    blank(hw, from);
     let done = chain(hw, layout, base, size, rings, head, from, FRAME + len, true);
     ring_done(hw, layout, base, size, vm, NET, head, done);
     vm % 64

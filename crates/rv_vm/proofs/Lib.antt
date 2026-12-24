@@ -4,14 +4,14 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from std.Bool use false
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
-from Rv.Share use between_next, between_none, between_one, between_wider
-from Rv.Machine use CopiesOnlyIn, touches_kept, with_share
+from Rv.Share use between_next, between_uncopied, between_none, between_one, between_wider, uncopied_next, uncopied_none, uncopied_written
+from Rv.Machine use CopiesOnlyIn, Touches, touches_kept, with_share
 from Rv.Share use Between, Share, copied
-from Rattle.rv_vm.crate.needs use highest-loop-i-preserved-goal, first_value-returns-goal, net_give-returns-clause-most-goal, parts-loop-i-preserved-goal, finish-poke-requires-goal, chain-returns-then-done-len-clause-copies-goal, chain-loop-i-preserved-goal, unload-returns-clause-fields-goal, load-returns-then-not-become_vm-clause-same-goal, load-returns-clause-fields-goal, load-returns-clause-same-goal, mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
+from Rattle.rv_vm.crate.needs use net_give-chain-done-requires-goal, net_give-returns-clause-copies-goal, highest-loop-i-preserved-goal, first_value-returns-goal, net_give-returns-clause-most-goal, parts-loop-i-preserved-goal, finish-poke-requires-goal, chain-returns-then-done-len-clause-copies-goal, chain-loop-i-preserved-goal, unload-returns-clause-fields-goal, load-returns-then-not-become_vm-clause-same-goal, load-returns-clause-fields-goal, load-returns-clause-same-goal, mark-returns-clause-set-goal, mark-returns-clause-rest-goal, gather-loop-i-preserved-goal, guest_field-returns-clause-which-goal, fitted-returns-clause-which-goal, keep_fields-loop-i-preserved-goal, keep_fields-returns-clause-done-goal, keep_fields-returns-clause-others-goal, first_fields-loop-i-preserved-goal, first_fields-returns-clause-others-goal, unload-returns-clause-saves-goal, restore-loop-i-preserved-goal, restore-returns-clause-fields-goal, keep_registers-returns-goal, give_registers-returns-goal, load-returns-then-not-become_vm-clause-given-goal, load-returns-clause-given-goal, go-hw_vmenter_vm-requires-goal, go-returns-clause-again-goal, load-returns-clause-done-goal, rights-returns-clause-within-goal
 from Rattle.rv_vm.specs use Joined, TakesOnly, put1, vcpu_at, start_of, with_fields, GivesBelow, GivesFields, HasBelow, HasFields, OnlyFields, field_at, fit, Holds, VmLaunchable, VmResumable, config_of, layout_of, vm_of
 from Rv.Machine use Machine
 from Rv.Share use HeldAt
-from std.Logic use inl
+from std.Logic use inl, inr
 from Rv.Vm use vm-ran, vm-restored, vm-served, vm-turned, vm-turned-first
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
 from native.List use get_or, length, set
@@ -31,7 +31,7 @@ from Rattle.rv_vm.specs use OnlyAt, OnlyWord, Waits, word
 from Rattle.rv_vm.types use Local
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same, between_none, between_next, touches_kept)
+pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same, between_none, between_next, touches_kept, uncopied_none, uncopied_next, uncopied_written)
 
 -- After a turn whose exit was handled the machine may be resumed: what came before the entry kept it
 -- one that may be entered, the entry left a processor on which it ran (bit 31 of the exit reason,
@@ -353,7 +353,8 @@ chain-loop-i-preserved known =
     let next = copy_step known.args.hw.old known.loop-i.hw known.borrow-hw_vm_buffer.new known.args.base known.args.size
         known.fetch-at.result (known.args.from + known.loop-i.done) known.if-count-size.count (cond known.args.to_vm 1 0)
         known.args.from known.args.len was.0 was.4 known.hw_vm_buffer.ensures.value omega (omega (least, was.2)) in
-    (next.0, omega (known.i.is, known.loop-i-test.is), omega (known.done.is, least, was.2), omega (known.place-2.is), next.1)
+    (next.0, omega (known.i.is, known.loop-i-test.is), omega (known.done.is, least, was.2), omega (known.place-2.is), next.1,
+      λ to. grind (known.hw_vm_buffer.ensures.value, was.5 to, to))
 
 pub chain-returns-then-done-len-clause-copies {𝓁} : chain-returns-then-done-len-clause-copies-goal {𝓁}
 chain-returns-then-done-len-clause-copies known =
@@ -417,13 +418,46 @@ parts-loop-i-preserved known =
                          × Between old.share m.share b s f 131072 to × (known.args.what ≡ 0 → m ≡ old))
                   (sym none.hw-is) (was.0, next, bytes, small, was.4, was.5) ]) ]
 
+-- The machine's memory is where it was before the frame's empty head was written.
+pub net_give-chain-done-requires {𝓁} : net_give-chain-done-requires-goal {𝓁}
+net_give-chain-done-requires known =
+    let shell = known.requires.1 in
+    let old = known.args.hw.old in
+    let v = known.args.vm % 64 in
+    let touches : Touches old known.hw_vm_at-base.result known.hw_vm_long-size.result =
+        inr (shell, (v, omega, sym (known.hw_vm_at-base.ensures.value shell), sym (known.hw_vm_long-size.ensures.value shell))) in
+    let only : CopiesOnlyIn old known.borrow-blank.new =
+        subst (λ (m : Machine). CopiesOnlyIn m known.borrow-blank.new) known.ring_next-head.ensures.value known.blank.ensures.less in
+    ( known.vm_fits.ensures.value known.if-not-vm_fits.is,
+      touches_kept old known.borrow-blank.new known.hw_vm_at-base.result known.hw_vm_long-size.result only touches,
+      known.ring_at-rings.ensures.low, omega (known.requires.2, known.if-len-gt1514.is) )
+
+net_give-copied {𝓁} : net_give-returns-clause-copies-goal {𝓁}
+net_give-copied known =
+    let shell = known.requires.1 in
+    let old = known.args.hw.old in
+    let b = known.hw_vm_at-base.result in
+    let s = known.hw_vm_long-size.result in
+    let from = known.args.from in
+    let len = 10 + known.args.len in
+    let first : Between old.share known.borrow-blank.new.share b s from len 1 =
+        subst (λ (m : Machine). Between m.share known.borrow-blank.new.share b s from len 1) known.ring_next-head.ensures.value
+          (between_uncopied known.borrow-ring_next.new.share known.borrow-blank.new.share b s from len 1 known.blank.ensures.value.1) in
+    let all : Between old.share known.args.hw.new.share b s from len 1 =
+        subst (λ (m : Machine). Between old.share m.share b s from len 1) (sym known.ring_done.ensures.value)
+          (between_next old.share known.borrow-blank.new.share known.borrow-chain.new.share b s from len 1 first known.chain-done.ensures.copies) in
+    subst (λ (n : ℕ). Between old.share known.args.hw.new.share n (old.share.long (known.args.vm % 64)) from len 1)
+      (known.hw_vm_at-base.ensures.value shell)
+      (subst (λ (n : ℕ). Between old.share known.args.hw.new.share b n from len 1) (known.hw_vm_long-size.ensures.value shell) all)
+
+pub net_give-returns-clause-copies {𝓁} : net_give-returns-clause-copies-goal {𝓁}
+net_give-returns-clause-copies known = net_give-copied known
+
 pub net_give-returns-clause-most {𝓁} : net_give-returns-clause-most-goal {𝓁}
 net_give-returns-clause-most known =
     let old = known.args.hw.old.share in
-    let b = old.at (known.args.vm % 64) in
-    let s = old.long (known.args.vm % 64) in
-    let copies : Between old known.args.hw.new.share b s known.args.from (10 + known.args.len) 1 = grind (default_tactic) in
-    between_wider old known.args.hw.new.share b s known.args.from (10 + known.args.len) 1524 1 omega copies
+    between_wider old known.args.hw.new.share (old.at (known.args.vm % 64)) (old.long (known.args.vm % 64)) known.args.from
+      (10 + known.args.len) 1524 1 (omega (known.if-len-gt1514.is)) (net_give-copied known)
 
 pub first_value-returns {𝓁} : first_value-returns-goal {𝓁}
 unfolding start_of

@@ -2145,6 +2145,42 @@ rv_net ¦ whole-any-length ¦ total < header + 8 || total + 14 > len || ¦ total
 rv_net ¦ whole-six-any-length ¦ rest < 8 || rest + 54 > len || ¦ rest < 8 ||
 # Over IPv6, further headers are taken for ports.
 rv_net ¦ whole-six-any-kind ¦  || protocol != TCP && protocol != UDP && protocol != ICMP6 {⏎        return 0; ¦  {⏎        return 0;
+# The last byte of a packet's headers is not written back.
+rv_net ¦ store-short ¦     while i < 80 {⏎        put8(hw, ip + i, h.bytes[i as usize] as u64); ¦     while i < 79 {⏎        put8(hw, ip + i, h.bytes[i as usize] as u64);
+# A message that ratvisor writes is a byte off in the buffer.
+rv_net ¦ store-page-moved ¦         put16(hw, e + i * 2, p.parts[i as usize] as u64); ¦         put16(hw, e + i * 2 + 1, p.parts[i as usize] as u64);
+# Two bytes are written the wrong way round.
+rv_net ¦ put-turned ¦     put8(hw, at, value / 256);⏎    put8(hw, at + 1, value); ¦     put8(hw, at, value);⏎    put8(hw, at + 1, value / 256);
+# A machine gets the frame with the headers that it had outside.
+rv_net ¦ back-stores-old ¦     } else {⏎        store(hw, ip, new);⏎    }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, if total ¦     } else {⏎        store(hw, ip, h);⏎    }⏎    deliver(hw, layout, vm, FROM_OUTSIDE, if total
+# The headers of an error are written over the quoted ones.
+rv_net ¦ back-stores-outer-last ¦         store(hw, ip, outer);⏎        store(hw, ip + header + 8, new); ¦         store(hw, ip + header + 8, new);⏎        store(hw, ip, outer);
+# The quoted headers are written in the place of the error's own message.
+rv_net ¦ back-stores-quote-early ¦ store(hw, ip + header + 8, new); ¦ store(hw, ip + header, new);
+# What comes for a way in keeps the headers that it had outside.
+rv_net ¦ in-stores-old ¦     store(hw, FROM_OUTSIDE + FRAME + 14, new);⏎    deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same ¦     store(hw, FROM_OUTSIDE + FRAME + 14, h);⏎    deliver(hw, layout, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same
+# What a machine sends goes outside with the headers that the machine wrote.
+rv_net ¦ out-stores-old ¦     store(hw, e + 14, new);⏎    let own_mac = turned(hw_net_mac(hw));⏎    put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total ¦     store(hw, e + 14, h);⏎    let own_mac = turned(hw_net_mac(hw));⏎    put48(hw, e, hop_mac);⏎    put48(hw, e + 6, own_mac);⏎    if total
+# The zeros that fill a short frame begin in the packet.
+rv_net ¦ out-fills-early ¦         zeros(hw, e + 14 + total, 46 - total); ¦         zeros(hw, e + total, 60 - total);
+# The cards' addresses are written over the packet.
+rv_net ¦ deliver-card-moved ¦     put48(hw, from + FRAME + 6, OWN_CARD); ¦     put48(hw, from + FRAME + 12, OWN_CARD);
+# The empty head of a frame for a machine reaches into the frame.
+rv_vm ¦ blank-long ¦     while i < FRAME {⏎        hw_buffer_put(hw, from + i, 0); ¦     while i < FRAME + 2 {⏎        hw_buffer_put(hw, from + i, 0);
+# A drive's completion for a request that has ended already ends the one that has its slot, or ends it again.
+rv_nvme ¦ slot-ends-twice ¦ if slot >= DISK_SLOTS || slots.busy[slot as usize] != 1 || drive_of ¦ if slot >= DISK_SLOTS || drive_of
+# A request that ended still counts as waiting, so it can end again.
+rv_nvme ¦ slot-stays-busy ¦     slots.busy[slot as usize] = 0;⏎ ¦
+# A drive says that a request ended, but the next slot's is taken off.
+rv_nvme ¦ slot-other-ends ¦     slot + if done >> 49 == 0 { 0 } ¦     (slot + 1) % DISK_SLOTS + if done >> 49 == 0 { 0 }
+# A USB disk's request that was given up ends the one that has its slot by now.
+rv_usb ¦ slot-given-up-ends ¦                 if slots.busy[slot as usize] != 1 || disk_of(hw, slots.vm[slot as usize]) != device { ¦                 if disk_of(hw, slots.vm[slot as usize]) != device {
+# A USB disk's request that ended still counts as waiting.
+rv_usb ¦ slot-usb-stays-busy ¦     put(hw, device, NOW, 0);⏎    slots.busy[slot as usize] = 0; ¦     put(hw, device, NOW, 0);
+# A USB disk is given a request that has ended.
+rv_usb ¦ slot-usb-any-next ¦         if slots.busy[slot as usize] == 1 && disk_of(hw, slots.vm[slot as usize]) == device ¦         if disk_of(hw, slots.vm[slot as usize]) == device
+# A new request takes a slot whose own still waits.
+rv_vm ¦ slot-taken-over ¦         if slots.busy[slot as usize] != 1 {⏎            free = slot; ¦         if slots.busy[slot as usize] == 1 {⏎            free = slot;
 MUTANTS
 }
 

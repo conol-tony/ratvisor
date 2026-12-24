@@ -1,8 +1,9 @@
 pub mod Allows
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
 from native.Bool use ltb
 from std.Bool use cond
+from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
 from Rattle.rv_nvme.types use Slots
 pub from native.List use get_or
@@ -30,3 +31,11 @@ NextPart start sectors sector all done most first count =
 -- Whose requests the slots have, and what is asked, is what it was.
 abbrev pub SameAsked : Slots → Slots → Type 0
 SameAsked old new = new ≡ record old { busy = new.busy; since = new.since }
+
+-- A drive's request has ended, as the number `done` says: the slot's, or 32 more if it failed. Only one that was
+-- given to a drive and had not ended can; and it is the only one that does. 64 and more is none, and then no request has.
+abbrev pub Ends : Slots → Slots → ℕ → Type 0
+Ends old new done =
+    (done < 64 → (get_or old.busy (done % 32) 0 ≡ 1) × (get_or new.busy (done % 32) 0 ≡ 0)
+        × ((i : ℕ) → i ≢ done % 32 → get_or new.busy i 0 ≡ get_or old.busy i 0))
+      × (64 ≤ done → new.busy ≡ old.busy)

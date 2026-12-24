@@ -488,9 +488,15 @@ and the name server, and for who asked), and over IPv6 the questions and answers
 router, and its question for one (`neighbours`, `router`, `seeks`). Their fields are those of RFC 2131, 2132, 4861
 and 8106, and their checksums are right.
 
-Not proved: that these arrays are what the buffer had, and are written back; what is in the buffer at all, so that
-what a copy has is only what was asked for; and what ratvisor learns from outside and keeps in shared words: its
-own address, the router, the name server, the cards of its neighbours, and the IPv6 network's number.
+These arrays are written to the buffer before a frame goes on. The model has the byte that each place of the
+buffer was last given (`Share.put`), so it is proved that when a function that delivers or sends a frame is done, what was
+last written there are the proved headers: that nothing which it writes after them, such as the cards' addresses,
+the zeros that fill a short frame or the empty head before a frame, is in their place (`Stands`, `StandsWhole`).
+
+Not proved: that what is read from the buffer is what came, or what the machine sent, and that no device writes to a
+frame's place meanwhile; that a frame's other bytes are of the same packet; and what ratvisor learns from outside
+and keeps in shared words: its own address, the router, the name server, the cards of its neighbours, and the
+IPv6 network's number.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
@@ -552,8 +558,10 @@ is to be read; that an interrupt which waits is delivered in the end; and that o
 processor arrives.
 
 Not proved:
-- that an NVMe drive does what its commands say, or that a request which ends late is not taken for
-  another; the code checks for the machine's last reset of its disk;
+- that a drive does what its commands say, and that what it says has ended is the request that had the slot then: a
+  drive's own word for it is the slot's number. Proved is that only a request that waits can end, and only once
+  (`Ends`), and that a new one gets only a slot whose own has ended (`slot_for`, `record`). An NVMe drive that takes too
+  long is stopped before its slots are free again, and the code checks for the machine's last reset of its disk;
 - the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
 - to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
@@ -1184,8 +1192,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 757 mutants:
-- 740 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 775 mutants:
+- 758 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1200,10 +1208,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-715 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+733 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 669 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 46 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 686 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 47 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up

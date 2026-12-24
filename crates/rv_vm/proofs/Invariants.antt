@@ -5,12 +5,12 @@ from Prim.Native.Nat use ℕ, ◌^◌
 from Rattle.rv_vm.crate.given use
     any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, collect-given, gather-given,
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
-    load_of-given, net_give-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
+    load_of-given, blank-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
     serve-given, start-given, stop-given, take_over-given
-from Rattle.rv_vm.specs use Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from Prim.Native.Nat use ◌%◌, ◌*◌, ◌/◌
-from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
 from native.Bool use eqb
 from std.Bool use cond, false, true
 from std.Path use ◌≡◌
@@ -81,16 +81,22 @@ drives_late = record {
 }
 
 abbrev pub slot_for {𝓁} : slot_for-given {𝓁, _}
-slot_for = record { loop-slot = λ now. (now.free ≤ 32) × (now.slot ≤ 32) × (now.has ≤ now.slot); }
+slot_for = record {
+  loop-slot = λ now. (now.free ≤ 32) × (now.slot ≤ 32) × (now.has ≤ now.slot)
+    × (now.free < 32 → get_or now.args.slots.now.busy now.free 0 ≢ 1);
+}
 
 abbrev pub chain {𝓁} : chain-given {𝓁, _}
 chain = record {
   loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 30) × (now.done ≤ now.args.len) × (now.place < 128)
-    × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.len (cond now.args.to_vm 1 0);
+    × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.len (cond now.args.to_vm 1 0)
+    × (now.args.to_vm ≡ true → now.hw.old.share.put ≡ now.args.hw.old.share.put);
 }
 
-abbrev pub net_give {𝓁} : net_give-given {𝓁, _}
-net_give = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 10); }
+abbrev pub blank {𝓁} : blank-given {𝓁, _}
+blank = record {
+  loop-i = λ now. PutsOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 10) × PutsIn now.args.hw.old now.hw.old now.args.from now.i;
+}
 
 abbrev pub any_runs {𝓁} : any_runs-given {𝓁, _}
 any_runs = record { loop-vm = λ now. now.vm ≤ 64; }
