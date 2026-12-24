@@ -19,7 +19,8 @@ volumes' content.
 > Try it on a scratch drive or in QEMU first. **None of this ran on a real drive or stick yet.**
 
 If both an NVMe drive and a USB disk have such a partition, the one on NVMe is used. Of more than one USB disk it is the first
-that the firmware lists. The disk must be plugged in when ratvisor starts.
+that the firmware lists. The disk must be plugged in when ratvisor starts. ratvisor takes one USB
+controller, so if machines' disks are on USB too, the volumes' disk has to be on the same one.
 
 What is other on a USB disk:
 - It may be unplugged. A request for volumes then fails at once, and does not wait for the disk. Once it is plugged in again, the volumes
