@@ -29,7 +29,7 @@ declare -A uses=(
   [rv_usb]="core rv_hw rv_screen rv_serial rv_nvme"
   [rv_nvme]="core rv_hw"
   [rv_volumes]="core"
-  [rv_area]="core rv_hw rv_nvme rv_volumes"
+  [rv_area]="core rv_hw rv_screen rv_serial rv_nvme rv_usb rv_volumes"
   [rv_vm]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_usb"
   [rv_net]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_nic rv_usb rv_vm"
   [rv_term]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_usb rv_vm"
@@ -37,7 +37,7 @@ declare -A uses=(
   [rv_exit]="core rv_hw rv_screen rv_serial rv_tables rv_setup"
   [ratvisor]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell"
 )
-order=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+order=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 
 trial=
 [ "${1:-}" != --trial ] || { trial=1; shift; }

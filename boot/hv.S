@@ -2081,10 +2081,189 @@ hw_disk_at:
     test %rax, %rax
     jz 1f
     movabs $rv_nvme, %rcx                       /* the drive, if ratvisor has it */
-    cmpq $0, -8(%rcx,%rax,8)
+    cmp $5, %rax                                /* 5 is a USB disk: its controller is after the network card */
+    jne 4f
+    add $8, %rcx
+4:  cmpq $0, -8(%rcx,%rax,8)
     jne 1f
     xor %eax, %eax
 1:  ret
+
+/* The commands of the volumes' area to a USB disk (rv_usb's Errand, one word: the command's number). stick_notes has what is
+ * kept of the last two, by the number's lowest bit: the number (0); where the entries for the data, for the disk's
+ * answer and to let go of the device are, as the events name them (8, 16, 24); and what the events said of those (32, 40,
+ * 48). In the shared memory each has 256 bytes at STICK_WRAPS: the command's 31 bytes, the disk's answer at 64, and
+ * why it refused at 128. The page after has the ring of events. */
+#define STICK_WRAPS     0x39000
+#define STICK_EVENTS    0x3a000
+    .globl stick_events, stick_new, stick_tag, stick_send, stick_why, stick_ask, stick_drop, stick_hear, stick_heard
+    .globl stick_said, stick_sense, stick_over, stick_unknown, stick_clear
+/* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
+stick_note:
+    mov (%rsi), %rax
+    and $1, %eax
+    mov %eax, %r10d
+    shl $6, %eax
+    movabs $stick_notes, %r11
+    add %rax, %r11
+    mov (%rsi), %rax
+    cmp %rax, (%r11)                            /* an older one's are gone */
+    jne area_twice
+    shl $8, %r10d
+    movabs $rv_buffer, %rax
+    add (%rax), %r10
+    add $STICK_WRAPS, %r10
+    ret
+stick_events:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rdi
+    add $STICK_EVENTS, %rdi
+    xor %eax, %eax
+    mov $512, %ecx
+    rep stosq
+    ret
+stick_new:
+    movabs $stick_count, %rcx
+    mov (%rcx), %rdx
+    inc %edx
+    or $0x80000000, %edx                        /* the machines' requests have it clear */
+    mov %rdx, (%rcx)
+    mov %edx, %ecx
+    and $1, %ecx
+    shl $6, %ecx
+    movabs $stick_notes, %rdi
+    add %rcx, %rdi
+    mov %rdx, (%rdi)
+    add $8, %rdi
+    xor %eax, %eax
+    mov $7, %ecx
+    rep stosq
+    mov %rdx, %rax
+    ret
+stick_tag:
+    mov (%rdi), %rax
+    ret
+/* stick_send(line, errand, hw, device, words, parts), stick_why(errand, of, hw, device, parts). Both go on with the
+ * data's address in %rdx and the parts at %r9. */
+stick_send:
+    call stick_note
+    movabs $line_out, %rax
+    movq $5, 31 * 8(%rax)                       /* the USB disk is drive 4 */
+    mov 24(%r8), %rdx
+    jmp 1f
+stick_why:
+    mov %rdi, %rsi
+    mov %r8, %r9
+    call stick_note
+    xor %eax, %eax
+    mov %rax, 128(%r10)
+    mov %rax, 136(%r10)
+    mov %rax, 144(%r10)
+    lea 128(%r10), %rdx
+1:  mov (%r9), %rax                             /* the command's bytes, and no answer yet */
+    mov %rax, (%r10)
+    mov 8(%r9), %rax
+    mov %rax, 8(%r10)
+    mov 16(%r9), %rax
+    mov %rax, 16(%r10)
+    mov 24(%r9), %rax
+    mov %rax, 24(%r10)
+    xor %eax, %eax
+    mov %rax, 64(%r10)
+    mov %rax, 72(%r10)
+    movabs $rv_buffer, %rax
+    mov (%rax), %rdi
+    mov 48(%r9), %rcx                           /* the entry for its data, if it has any */
+    test %rcx, %rcx
+    jz 2f
+    add %rdi, %rcx
+    mov %rcx, 8(%r11)
+    mov %rdx, (%rcx)
+    mov 56(%r9), %rax
+    mov %rax, 8(%rcx)
+2:  mov 32(%r9), %rcx                           /* and the one for itself */
+    add %rdi, %rcx
+    mov %r10, (%rcx)
+    mov 40(%r9), %rax
+    mov %rax, 8(%rcx)
+    ret
+/* stick_ask(errand, hw, at, entry), stick_drop(errand, hw, at, entry) */
+stick_ask:
+    mov %rdi, %rsi
+    call stick_note
+    movabs $rv_buffer, %rax
+    add (%rax), %rdx
+    mov %rdx, 16(%r11)
+    lea 64(%r10), %rax
+    mov %rax, (%rdx)
+    mov %rcx, 8(%rdx)
+    ret
+stick_drop:
+    mov %rdi, %rsi
+    call stick_note
+    movabs $rv_buffer, %rax
+    add (%rax), %rdx
+    mov %rdx, 24(%r11)
+    xor %eax, %eax
+    mov %rax, 48(%r11)
+    mov %rax, (%rdx)
+    mov %rcx, 8(%rdx)
+    ret
+/* stick_hear(errand, hw, n, mark) */
+stick_hear:
+    mov %rdi, %rsi
+    call stick_note
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    shl $4, %rdx
+    lea STICK_EVENTS(%rax,%rdx), %rdx
+    mov 8(%rdx), %rax                           /* the half with the mark first: the rest was there before */
+    mov %rax, %r8
+    shr $32, %r8
+    and $1, %r8d
+    cmp %rcx, %r8
+    jne 5f
+    mov (%rdx), %rdx                            /* the entry that it is about */
+    and $~15, %rdx
+    jz 4f
+    cmp %rdx, 8(%r11)
+    jne 2f
+    mov %rax, 32(%r11)
+2:  cmp %rdx, 16(%r11)
+    jne 3f
+    mov %rax, 40(%r11)
+3:  cmp %rdx, 24(%r11)
+    jne 4f
+    mov %rax, 48(%r11)
+4:  ret
+5:  xor %eax, %eax
+    ret
+/* stick_heard(errand, which) */
+stick_heard:
+    mov %rsi, %rcx
+    mov %rdi, %rsi
+    call stick_note
+    mov 32(%r11,%rcx,8), %rax
+    ret
+/* stick_said(errand, hw, which), stick_sense(errand, hw, which) */
+stick_said:
+    mov %rdi, %rsi
+    call stick_note
+    mov 64(%r10,%rdx,8), %rax
+    ret
+stick_sense:
+    mov %rdi, %rsi
+    call stick_note
+    mov 128(%r10,%rdx,8), %rax
+    ret
+/* stick_over(line, errand), stick_unknown(line, errand, why), stick_clear(line, errand): the area's slot is free. */
+stick_over:
+stick_unknown:
+stick_clear:
+    call stick_note
+    movabs $line_out, %rax
+    movq $0, 31 * 8(%rax)
+    ret
 
 /* The volumes' area (rv_area). area_new(hw) and area_none() give a Medium, one word that is 1 or 0;
  * area_work(hw) the memory at the end of the region. area_leave(hw, medium) gives a Leave, one word that nothing reads. Each of
@@ -2468,6 +2647,11 @@ line_taken:
     .fill 4, 8, 0
 line_about_known:
     .fill 4, 8, 0
+/* Of stick_*: the last command's number, and what is kept of the last two. */
+stick_count:
+    .quad 0
+stick_notes:
+    .fill 16, 8, 0
 /* Whether area_new and area_leave were called, and the memory that area_work gives, or 0. */
 area_given:
     .quad 0

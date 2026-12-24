@@ -763,12 +763,13 @@ find_disks:
     pop %rsi
     ret
 
-/* note_disks: notes which of the firmware's partitions are machines' disks. */
+/* note_disks: notes which of the firmware's partitions are machines' disks, and which is the volumes' area. */
 note_disks:
     push %rsi
     push %rdi
     push %r14
     sub $0x40, %rsp
+    movq $0, area_path(%rip)
     movq $0, 0x30(%rsp)                         /* LocateHandleBuffer(ByProtocol, &block I/O, */
     movq $0, 0x38(%rsp)                         /* NULL, &count, &handles) */
     mov 0x60(%rbx), %rax
@@ -783,7 +784,7 @@ note_disks:
     jnz 9f
     xor %r14d, %r14d
 1:  cmp 0x30(%rsp), %r14
-    jae 9f
+    jae 8f
     mov 0x38(%rsp), %rax                        /* HandleProtocol(handle, &device path, &) */
     mov (%rax,%r14,8), %rsi
     inc %r14
@@ -869,10 +870,10 @@ note_disks:
     je 1b
     call note_nvme
     jmp 1b
-5:  cmpl $0, usb_tried(%rip)                    /* the area: only on an NVMe drive, and the first */
+5:  cmpl $0, usb_tried(%rip)                    /* the area: the first on an NVMe drive, */
     jne 1b
     cmpl $0, on_usb(%rip)
-    jne 1b
+    jne 6f
     cmpl $0, nvme_space(%rip)
     je 1b
     movabs $IMAGE_RV_FILES, %rdx
@@ -881,13 +882,32 @@ note_disks:
     mov %rax, 2296(%rdx)
     call note_nvme
     jmp 1b
+6:  cmpq $0, area_path(%rip)                    /* or without one, the first on a USB disk, so that */
+    jne 1b                                      /* a stick that is plugged in takes no drive's place */
+    mov %rax, area_long(%rip)
+    mov nvme_start(%rip), %rax
+    mov %rax, area_start(%rip)
+    mov nvme_path(%rip), %rax
+    mov %rax, area_path(%rip)
+    jmp 1b
+8:  mov area_path(%rip), %rax
+    test %rax, %rax
+    jz 9f
+    movabs $IMAGE_RV_FILES, %rdx
+    cmpq $0, 2296(%rdx)
+    jne 9f
+    mov %rax, nvme_path(%rip)
+    mov area_start(%rip), %rax
+    mov %rax, nvme_start(%rip)
+    mov $64, %edi
+    call note_usb
 9:  add $0x40, %rsp
     pop %r14
     pop %rdi
     pop %rsi
     ret
 
-/* note_usb: machine edi's disk is on USB, by the path at nvme_path, from nvme_start on. The first
+/* note_usb: machine edi's disk, or for 64 the volumes' area, is on USB, by the path at nvme_path, from nvme_start on. The first
  * controller with such a disk becomes ratvisor's (rv_usb), if it is an xHCI whose registers are below
  * 512 GiB, with its other disks. */
 note_usb:
@@ -958,17 +978,30 @@ note_usb:
     mov %rax, 712(%rdx)
 5:  movabs $IMAGE_RV_FILES, %rdx
     mov nvme_start(%rip), %rax
+    cmp $64, %edi
+    je 6f
     mov %rax, 720(%rdx,%rdi,8)
     movq $5, 1232(%rdx,%rdi,8)
     bts %rdi, usb_disks(%rip)
+    jmp 9f
+6:  mov %rax, 2304(%rdx)                        /* the volumes' area (rv_area) */
+    movq $5, 2312(%rdx)
+    movq $0, 2320(%rdx)
+    mov area_long(%rip), %rax
+    mov %rax, 2296(%rdx)
 9:  add $0x40, %rsp
     pop %rsi
     ret
 
-/* not_usb: no machine's disk is on ratvisor's USB controller. Before ratvisor runs. */
+/* not_usb: no machine's disk is on ratvisor's USB controller, and neither is the volumes' area. Before ratvisor runs. */
 not_usb:
     movabs $IMAGE_RV_FILES, %rdx
     movq $0, 712(%rdx)
+    cmpq $5, 2312(%rdx)
+    jne 3f
+    movq $0, 2296(%rdx)
+    movq $0, 2312(%rdx)
+3:
     xor %ecx, %ecx
 1:  cmpq $5, 1232(%rdx,%rcx,8)
     jne 2f
@@ -1356,6 +1389,12 @@ disks_taken:
     .long 0
     .balign 8
 usb_disks:                                      /* a bit for each machine whose disk is there */
+    .quad 0
+area_path:                                      /* the volumes' area on a USB disk: its path, */
+    .quad 0
+area_start:                                     /* its first sector, */
+    .quad 0
+area_long:                                      /* and how many it has */
     .quad 0
 loader_handle:
     .quad 0

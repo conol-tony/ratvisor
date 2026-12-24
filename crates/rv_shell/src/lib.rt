@@ -8,10 +8,10 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Done };
 
-use rv_area::{Disks, NO_VOLUME, erase, free_chunks, give, make, open, renew, size_of, unused, whose};
+use rv_area::{Disks, NO_VOLUME, area_driven, erase, free_chunks, give, make, open, renew, size_of, unused, whose};
 use rv_area::{attach as give_volume, copy as copy_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
-use rv_nvme::{AREA_DISK, DRIVES, drive_of};
+use rv_nvme::AREA_DISK;
 use rv_volumes::{Outcome, VOLUMES};
 use rv_nic::nic_look;
 use rv_usb::{usb_device, usb_ours};
@@ -552,10 +552,10 @@ fn show_usb(hw: &mut Hw)
     ensures { hw.new ≡ hw.old }
 {
     if !usb_ours(hw) {
-        put_text(hw, b"the firmware drives USB: no machine's disk is there, or ratvisor cannot drive the controller\r\n");
+        put_text(hw, b"the firmware drives USB: no machine's disk or volumes are there, or ratvisor cannot drive the controller\r\n");
         return;
     }
-    put_text(hw, b"ratvisor drives the USB controller that the machines' disks are on\r\n");
+    put_text(hw, b"ratvisor drives the USB controller that the machines' disks or the volumes are on\r\n");
     let mut line = new_line();
     let mut i: u64 = 0;
     while i < 16 {
@@ -779,11 +779,11 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
         return true;
     }
     if hw_disk_sectors(hw, AREA_DISK) == 0 {
-        put_text(hw, b"no NVMe drive has a partition for volumes: its unique GUID is to be\r\n");
+        put_text(hw, b"no NVMe drive or USB disk has a partition for volumes: its unique GUID is to be\r\n");
         put_text(hw, b"72617476-6973-6f72-8000-000000000040\r\n");
         return false;
     }
-    if drive_of(hw, AREA_DISK) >= DRIVES {
+    if !area_driven(hw) {
         put_text(hw, b"ratvisor cannot drive the drive that the partition for volumes is on\r\n");
         return false;
     }
@@ -1027,7 +1027,7 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         return DONE;
     }
     if alone && is_word(bytes, start, end, b"format") || one && is_word(bytes, start, end, b"format") && is_word(bytes, start1, end1, b"anyway") {
-        if hw_disk_sectors(hw, AREA_DISK) == 0 || drive_of(hw, AREA_DISK) >= DRIVES {
+        if hw_disk_sectors(hw, AREA_DISK) == 0 || !area_driven(hw) {
             let _ = volumes_ready(hw, disks);
             return NOT_SO;
         }

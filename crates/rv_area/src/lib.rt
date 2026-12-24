@@ -1,14 +1,15 @@
-//! The volumes on a drive: `rv_volumes`' store of volumes, on a partition of an NVMe drive.
+//! The volumes on a drive: `rv_volumes`' store of volumes, on a partition of an NVMe drive or of a USB disk.
 //!
 //! The store asks for a `Store`: sectors that are read, written and flushed one request at a time. The
 //! drives take many requests at once, from the machines too. So the area has a slot of its own among the
-//! drives' (`AREA_SLOT`), and `ask` waits until the drive has done its command. What the drives answer the
+//! drives' (`AREA_SLOT`), and `ask` waits until the drive has done its command. A USB disk is the drive with number 4
+//! (`rv_usb`'s `stick_part`), and the same is required and promised of it from there on. What the drives answer the
 //! machines meanwhile is written down (`OVER`) for the shell's processor to look at after that.
 //!
 //! What a drive holds is not in ratvisor's memory, so no proof can speak of it by itself. `Medium` stands
 //! for the area as the store's contract knows it: what it holds and what a crash can leave of it. Only the
 //! foreign functions `area_*` change that, and what they say is taken on trust: it is this file's model of
-//! an NVMe drive. They ask for what they rely on, and that is about the commands that the drive was given
+//! an NVMe drive, and of a USB disk. They ask for what they rely on, and that is about the commands that the drive was given
 //! (`rv_nvme`'s `Line`), not about ratvisor's own tables. `area_got` hands over what was read, `area_wrote`
 //! says that the words are on the drive, and `area_kept` that they stay there, only if commands that were given
 //! since that very request began, and that the drive said went well, are for each of its sectors, with the right
@@ -30,6 +31,7 @@ use core::mem::replace;
 use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
+use rv_usb::{NOT_DONE, stick_part, usb_has};
 use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, read as read_volume, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_disk_sectors, hw_word_get, hw_word_put};
@@ -208,13 +210,24 @@ fn wait(hw: &Hw, slots: &mut Slots) -> bool
     }
 }
 
-/// Of `next_part`: the drive did not do it.
-const NOT_DONE: u64 = 0xffff_ffff_ffff_ffff;
+/// Whether the area is on a drive that ratvisor drives: a USB disk need not be plugged in for that.
+pub fn area_driven(hw: &Hw) -> bool
+{
+    usb_has(hw, AREA_DISK) || drive_of(hw, AREA_DISK) < DRIVES
+}
+
+/// Whether the area's drive works. Of a USB disk that is only known when it is asked for something.
+fn works(hw: &Hw, line: &mut Line) -> bool
+    ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
+    ensures out { (line.new.out 31 ≡ 0) ⊎ (line.new.out 31 ≡ line.old.out 31) }
+{
+    usb_has(hw, AREA_DISK) || drive_works(hw, line, drive_of(hw, AREA_DISK))
+}
 
 /// Has the drive do the next part of the area's request, with one command, and says how many bytes that was for, or
 /// `NOT_DONE`.
 fn next_part(hw: &Hw, slots: &mut Slots) -> u64
-    requires { specs.Ready slots.old }
+    requires { specs.Ready slots.old × (specs.get_or slots.old.vm 31 0 ≡ 64) }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures did {
         result ≢ 18446744073709551615 → specs.After slots.old.line slots.new.line
@@ -224,6 +237,9 @@ fn next_part(hw: &Hw, slots: &mut Slots) -> u64
     }
     ensures gave { specs.Tried slots.old slots.new }
 {
+    if usb_has(hw, AREA_DISK) {
+        return stick_part(hw, slots);
+    }
     if !slot_go(hw, slots, AREA_SLOT) {
         return NOT_DONE;
     }
@@ -325,8 +341,7 @@ fn set(hw: &Hw, slots: &mut Slots, medium: &mut Medium, leave: Option<&Leave>, o
     }
     ensures lost { result ≡ false → specs.Lost medium.old.disk medium.new.disk }
 {
-    let drive = drive_of(hw, AREA_DISK);
-    if order.long() == 0 || order.long() > MOST_WORDS || !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, AREA_SLOT) != 0 {
+    if order.long() == 0 || order.long() > MOST_WORDS || !works(hw, &mut slots.line) || line_has(&slots.line, AREA_SLOT) != 0 {
         area_given_up(medium, order);
         return false;
     }

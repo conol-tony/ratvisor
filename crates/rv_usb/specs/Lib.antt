@@ -1,12 +1,15 @@
 pub mod Allows
 
-from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌-◌, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌-◌, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_nvme.specs use Traffic
-from native.List use get_or
+from RattleOwnership.Formula use Definition, ftrue
+from RattleOwnership.Model use Model, model_at, number_of, unlisted
+from std.List use List
+from std.Option use none
 from std.Path use ◌≡◌
 from std.Logic use ◌≢◌
-pub from Rattle.rv_nvme.specs use NextPart, SameAsked
+pub from native.List use get_or
+pub from Rattle.rv_nvme.specs use After, Command, Fixed, NextPart, Over, Part, Placed, Ready, Rightful, SameAsked, Sent, Traffic, Tried, Well
 pub from native.Bool use eqb, ltb
 from std.Bool use Bool
 pub from std.Bool use cond, not
@@ -49,3 +52,151 @@ Asks slots slot from_ first second done len into =
           × (into ≡ eqb kind 2)
           × (first ≡ first_word sector (len / 512) (not (eqb kind 2)))
           × (second ≡ second_word sector (len / 512))
+
+-- What is known of a command that the disk with the volumes' area was given (`Errand` in the code). `tag` is the number
+-- that it carries, which no other command has. `sent` is 1 once the disk was given it, and `asked` once there is an
+-- entry for the disk's answer. `kind` is what it does: to flush (0), write (1) or read (2) the area, or to ask why the command
+-- before was refused (3), and then `about` is that one's `tag`. `turn` is its place among the line's commands, `device` which
+-- device it was given, and `long` how many bytes of data it has. `moved` and `came` are the second halves of what the
+-- controller said of the entries for its data and for the disk's answer, and `dropped` of the command to let go of the
+-- device, or 0 while it said nothing. `said` has the two words of the disk's answer, and `sense` the first two of
+-- why it was, which is the data of kind 3.
+pub record Errand : Type 0 where
+  pub tag : ℕ
+  pub sent : ℕ
+  pub asked : ℕ
+  pub kind : ℕ
+  pub about : ℕ
+  pub turn : ℕ
+  pub device : ℕ
+  pub long : ℕ
+  pub moved : ℕ
+  pub came : ℕ
+  pub dropped : ℕ
+  pub said : ℕ → ℕ
+  pub sense : ℕ → ℕ
+
+-- How the token's model, a tree of numbers, is read as that.
+abbrev pub part : Model → ℕ → Model
+part model index = model_at (unlisted model) index
+
+abbrev pub errand_of : Model → Errand
+errand_of model = record {
+  tag = number_of (part model 0);
+  sent = number_of (part model 1);
+  asked = number_of (part model 2);
+  kind = number_of (part model 3);
+  about = number_of (part model 4);
+  turn = number_of (part model 5);
+  device = number_of (part model 6);
+  long = number_of (part model 7);
+  moved = number_of (part model 8);
+  came = number_of (part model 9);
+  dropped = number_of (part model 10);
+  said = λ i. number_of (part (part model 11) i);
+  sense = λ i. number_of (part (part model 12) i);
+}
+
+-- The token owns no memory.
+abbrev pub owns_nothing {𝓁} : Definition {𝓁}
+owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
+
+-- Where the rings are in the shared memory: a device's, 1 inward and 2 outward, and for device 16 that of the
+-- controller's own commands. Each has 255 entries of 16 bytes.
+abbrev pub ring_of : ℕ → ℕ → ℕ
+ring_of device which = cond (ltb device 16) (4894720 + device * 16384 + (which % 3 + 1) * 4096) 4866048
+
+abbrev pub InRing : ℕ → ℕ → Type 0
+InRing base at = (n : ℕ) × (n < 255) × (at ≡ base + n * 16)
+
+-- An entry's second half: `long` bytes, with these bits, and the mark of the ring's round.
+abbrev pub Entry : ℕ → ℕ → ℕ → Type 0
+Entry word long bits = (mark : ℕ) × (mark < 2) × (word ≡ long + bits + mark * 4294967296)
+
+-- What the line has of the command is what the area may have on a USB disk: it is in the area's slot, and to flush the disk
+-- the words have nothing else; the sectors are in the area, and those of the request that is under way, with their own
+-- place in the slot's buffer, which is all in one piece of 64 KiB; and what writes is for one sector, since a USB disk does not say how
+-- much it writes whole when its power goes.
+abbrev pub Fits : Traffic → List ℕ → Type 0
+Fits line words =
+    let kind = get_or words 0 0 % 65536 in
+    let bytes = (get_or words 6 0 + 1) * 512 in
+    (get_or words 0 0 / 65536 % 65536 ≡ 31) × (kind < 3)
+      × (get_or words 1 0 ≡ 0) × (get_or words 2 0 ≡ 0) × (get_or words 7 0 ≡ 0)
+      × (kind ≡ 0 → (get_or words 3 0 ≡ 0) × (get_or words 4 0 ≡ 0) × (get_or words 5 0 ≡ 0) × (get_or words 6 0 ≡ 0))
+      × (kind ≢ 0 → (line.at + 4460544 ≤ get_or words 3 0) × (get_or words 3 0 + bytes ≤ line.at + 4591616)
+          × (get_or words 3 0 % 65536 + bytes ≤ 65536))
+      × (kind ≡ 1 → get_or words 6 0 ≡ 0)
+      × Placed line 4 31 words 64 × Rightful line words
+
+-- The 31 bytes that carry a command to the disk, as four numbers: the mark "USBC", the command's number, how many bytes
+-- of data there are, 0x80 if they come from the disk, how many of the command's own bytes count, and those.
+abbrev pub Wrapped : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Wrapped parts tag bytes way long first second =
+    (get_or parts 0 0 ≡ 1128420181 + tag * 4294967296)
+      × (get_or parts 1 0 ≡ bytes + way * 4294967296 + long * 281474976710656 + first % 256 * 72057594037927936)
+      × (get_or parts 2 0 ≡ first / 256 + second % 256 * 72057594037927936)
+      × (get_or parts 3 0 ≡ second / 256)
+
+-- What the disk is given (`parts`) is what the line has of it (`words`): the four numbers above with SYNCHRONIZE
+-- CACHE(10) (0x35), or the command to read or write just those sectors; and the entries for that and for the data, each with its place in the
+-- device's own rings: that of the data has as many bytes as the sectors, and goes the right way. The data's address is the line's.
+abbrev pub Carried : ℕ → ℕ → List ℕ → List ℕ → Type 0
+Carried device tag words parts =
+    let kind = get_or words 0 0 % 65536 in
+    let sector = get_or words 5 0 in
+    let count = get_or words 6 0 + 1 in
+    InRing (ring_of device 2) (get_or parts 4 0) × Entry (get_or parts 5 0) 31 4398046511104
+      × (kind ≡ 0 → Wrapped parts tag 0 0 10 53 0 × (get_or parts 6 0 ≡ 0) × (get_or parts 7 0 ≡ 0))
+      × (kind ≢ 0 → Wrapped parts tag (count * 512) (cond (eqb kind 2) 128 0) (cond (ltb sector 4294901760) 10 16)
+              (first_word sector count (eqb kind 1)) (second_word sector count)
+          × InRing (ring_of device (cond (eqb kind 2) 1 2)) (get_or parts 6 0)
+          × Entry (get_or parts 7 0) (count * 512) (cond (eqb kind 2) 4552665333760 4535485464576))
+
+-- The same for REQUEST SENSE (3), of 18 bytes, which has a place of its own for its data.
+abbrev pub CarriedWhy : ℕ → ℕ → List ℕ → Type 0
+CarriedWhy device tag parts =
+    InRing (ring_of device 2) (get_or parts 4 0) × Entry (get_or parts 5 0) 31 4398046511104
+      × Wrapped parts tag 18 128 6 77309411331 0
+      × InRing (ring_of device 1) (get_or parts 6 0) × Entry (get_or parts 7 0) 18 4552665333760
+
+-- The errand is a new one, and then the disk has the command.
+abbrev pub Unsent : Errand → Type 0
+Unsent e = (e.sent ≡ 0) × (e.asked ≡ 0) × (e.moved ≡ 0) × (e.came ≡ 0) × (e.dropped ≡ 0)
+
+abbrev pub Given : Errand → Errand → ℕ → List ℕ → ℕ → Type 0
+Given old new device words turn = new ≡ record old {
+    sent = 1; kind = get_or words 0 0 % 65536; turn = turn; device = device;
+    long = cond (eqb (get_or words 0 0 % 65536) 0) 0 ((get_or words 6 0 + 1) * 512) }
+
+-- The controller said something, or nothing, of the errand's entries.
+abbrev pub Heard : Errand → Errand → Type 0
+Heard old new = new ≡ record old { moved = new.moved; came = new.came; dropped = new.dropped }
+
+-- The controller says of an entry that it was done, and that nothing of it is left.
+abbrev pub Whole : ℕ → Type 0
+Whole word = (word / 16777216 % 256 ≡ 1) × (word % 16777216 ≡ 0)
+
+-- All 13 bytes of the disk's answer came, with the mark "USBS" and the command's own number.
+abbrev pub Answered : Errand → Type 0
+Answered e = (e.sent ≡ 1) × (e.asked ≡ 1) × Whole e.came × (e.said 0 ≡ 1396855637 + e.tag * 4294967296)
+
+-- And the disk says that nothing is left of the data and that it went well, and the controller that all of the data was moved.
+abbrev pub Went : Errand → Type 0
+Went e = Answered e × (e.said 1 % 1099511627776 ≡ 0) × (e.long ≢ 0 → Whole e.moved)
+
+-- The disk does not know the command to flush: it refused it, and said when it was asked next why that was, that there
+-- is no such command (5, and 0x20), in the form that it is to have for that (0x70).
+abbrev pub Unknown : Errand → Errand → Type 0
+Unknown e why = Answered e × (e.kind ≡ 0) × (e.said 1 / 4294967296 % 256 ≡ 1)
+  × Went why × (why.kind ≡ 3) × (why.about ≡ e.tag) × (why.device ≡ e.device)
+  × (why.sense 0 % 128 ≡ 112) × (why.sense 0 / 65536 % 16 ≡ 5) × (why.sense 1 / 4294967296 % 256 ≡ 32)
+
+-- The errand is for the command that the disk has in the area's slot.
+abbrev pub Its : Traffic → Errand → Type 0
+Its line e = (e.sent ≡ 1) × (e.kind < 3) × (line.out 31 ≡ suc e.turn)
+
+-- The controller has let go of the device: it does nothing more of what that had.
+abbrev pub Voided : Traffic → Traffic → Type 0
+Voided a b = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given) × (b.out 31 ≡ 0)
+  × ((s : ℕ) → s ≢ 31 → b.out s ≡ a.out s)

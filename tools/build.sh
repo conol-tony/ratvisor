@@ -12,7 +12,7 @@ mkdir -p $out
 
 # The Rattle crates, each after those that it uses. `interface` says what a crate offers,
 # `bodies` compiles it to MIR, and `object` to machine code.
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 declare -A uses=(
   [rv_hw]=""
   [rv_screen]="rv_hw"
@@ -21,7 +21,7 @@ declare -A uses=(
   [rv_usb]="rv_hw rv_screen rv_serial rv_nvme"
   [rv_nvme]="rv_hw"
   [rv_volumes]=""
-  [rv_area]="rv_hw rv_nvme rv_volumes"
+  [rv_area]="rv_hw rv_screen rv_serial rv_nvme rv_usb rv_volumes"
   [rv_vm]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_usb"
   [rv_net]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_nic rv_usb rv_vm"
   [rv_term]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_area rv_usb rv_vm"

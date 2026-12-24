@@ -7,7 +7,8 @@
 //!
 //! `Line` stands for all that goes between ratvisor and the drives: every command that a drive was given,
 //! with its words, and what the drive said of it (`specs.Traffic`). Only the foreign functions `line_*`
-//! change that, and those of `rv_area` that say what the volumes' area's slot may have. They give a drive a command and take its answer, a few instructions each, and what they
+//! change that, and those of `rv_area` that say what the volumes' area's slot may have,
+//! and `rv_usb`'s `stick_*`, for which the USB disk with that area is drive 4. They give a drive a command and take its answer, a few instructions each, and what they
 //! say is taken on trust: that a drive answers a command that it has once, by the number of its slot, and that
 //! one that has stopped does nothing more. Of the commands that set a drive up it is that an answer is for the command
 //! whose number it has.
@@ -128,19 +129,19 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// Where a machine's disk is, or the volumes' area for 64, as the stub found it (`hw_disk_at`).
-    safe fn line_place(line: &Line, hw: &Hw, vm: u64, which: u64) -> u64
+    pub safe fn line_place(line: &Line, hw: &Hw, vm: u64, which: u64) -> u64
         requires { (vm < 65) × (which < 3) }
         ensures { result ≡ line.now.place vm which }
         ensures space { which ≡ 2 → result < 4294967296 }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Where the shared memory is.
-    safe fn line_at(line: &Line, hw: &Hw) -> u64
+    pub safe fn line_at(line: &Line, hw: &Hw) -> u64
         ensures { (result ≡ line.now.at) × (result < 2 ^ 52) × (result % 4096 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// How many sectors that disk has (`hw_disk_sectors`).
-    safe fn line_sectors(line: &Line, hw: &Hw, vm: u64) -> u64
+    pub safe fn line_sectors(line: &Line, hw: &Hw, vm: u64) -> u64
         requires { vm < 65 }
         ensures { result ≡ line.now.size vm }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
@@ -496,16 +497,16 @@ fn whole(hw: &Hw, line: &Line, drive: u64) -> u64
 
 /// The next command of a request, if `some`.
 #[derive(Drop)]
-struct Next {
-    some: bool,
-    words: [u64; 8],
+pub struct Next {
+    pub some: bool,
+    pub words: [u64; 8],
 }
 
 /// The next command for a request for `all` bytes from sector `first` on of a machine's disk, of which
 /// `done` are done: the rest, or the `most` that may go at once. The disk is the partition of
 /// `sectors` sectors from `start` on. There is none if the request is not within the disk. To flush the drive, the
 /// words say that, the slot and the namespace, and nothing else: the rest is reserved.
-fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, first: u64, all: u64, done: u64, most: u64, at: u64) -> Next
+pub fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, first: u64, all: u64, done: u64, most: u64, at: u64) -> Next
     requires { (kind < 3) × (slot < 32) × (space < 4294967296) × (at < 2 ^ 52) }
     ensures whole {
         result.some ≡ true → kind ≢ 0
