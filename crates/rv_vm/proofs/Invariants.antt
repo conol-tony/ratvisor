@@ -3,15 +3,16 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌^◌
 from Rattle.rv_vm.crate.given use
-    any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, collect-given, gather-given,
+    any_runs-given, first_fields-given, call-given, chain-given, changed-given, choose-given, take_init-given, gather-given,
     cycles_for-given, disk_step-given, drives_done-given, drives_late-given, slot_for-given, fetch-given, give_back-given, clear_of-given, highest-given, restore-given, keep_fields-given, load_linux-given,
     load_of-given, blank-given, parts-given, peek-given, place-given, poke-given, poke_text-given, send-given,
-    serve-given, start-given, stop-given, take_over-given
-from Rattle.rv_vm.specs use Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+    serve-given, start-given, stop-given, take_over-given, change_over-given
+from Rattle.rv_vm.specs use PostsIn, SendsBelow, AllCarry, Changed, SamePlace, TakesAt, Filled, IsFree, Open, Showed, Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from Prim.Native.Nat use ◌%◌, ◌*◌, ◌/◌
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
 from native.Bool use eqb
+from std.Logic use ◌⊎◌
 from std.Bool use cond, false, true
 from std.Path use ◌≡◌
 
@@ -19,7 +20,8 @@ from std.Path use ◌≡◌
 -- state, so nothing here changes it.
 abbrev pub send {𝓁} : send-given {𝓁, _}
 send = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ now.count) × (now.count ≤ 64);
+  loop-i = λ now. PostsIn now.args.hw.old now.hw.old now.args.vm × (now.i ≤ now.count) × (now.count ≤ 64)
+    × SendsBelow now.i now.args.hw.old now.hw.old now.args.vm now.args.k now.args.value;
 }
 
 
@@ -55,42 +57,46 @@ fetch = record { loop-i = λ now. now.i ≤ 10; }
 
 abbrev pub parts {𝓁} : parts-given {𝓁, _}
 parts = record {
-  loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 32) × (now.bytes ≤ 131072) × (now.place < 128)
-    × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from 131072 (cond (eqb now.args.what 2) 1 0)
-    × (now.args.what ≡ 0 → now.hw.old ≡ now.args.hw.old);
+  loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 32) × (now.bytes ≤ now.args.most) × (now.place < 128)
+    × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.most (cond (eqb now.args.what 2) 1 0)
+    × (now.args.what ≡ 0 → now.hw.old ≡ now.args.hw.old)
+    × (now.args.what ≢ 0 → Filled now.args.hw.old.share now.hw.old.share now.args.from now.bytes)
+    × (now.hw.old.asked ≡ now.args.hw.old.asked);
 }
 
 abbrev pub disk_step {𝓁} : disk_step-given {𝓁, _}
 disk_step = record {
   loop-i = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64);
-  loop-round = λ now. CopiesOnlyIn now.args.hw.old now.hw.old;
-  loop-i-2 = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64);
-  loop-i-3 = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64);
+  loop-round = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Open now.slots.old;
+  loop-i-2 = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64) × Open now.slots.old;
+  loop-i-3 = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64) × Open now.slots.old;
 }
 
 abbrev pub drives_done {𝓁} : drives_done-given {𝓁, _}
 drives_done = record {
-  loop-drive = λ now. CopiesOnlyIn now.args.hw.old now.hw.old;
-  loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old;
+  loop-drive = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Open now.slots.old;
+  loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Open now.slots.old;
 }
 
 abbrev pub drives_late {𝓁} : drives_late-given {𝓁, _}
 drives_late = record {
   loop-slot = λ now. CopiesOnlyIn now.args.hw.old now.hw.old;
-  loop-slot-then-stopped-lt4 = λ now. CopiesOnlyIn now.args.hw.old now.hw.old;
+  loop-slot-then-stopped-lt4 = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Open now.slots.old;
 }
 
 abbrev pub slot_for {𝓁} : slot_for-given {𝓁, _}
 slot_for = record {
   loop-slot = λ now. (now.free ≤ 32) × (now.slot ≤ 32) × (now.has ≤ now.slot)
-    × (now.free < 32 → get_or now.args.slots.now.busy now.free 0 ≢ 1);
+    × (now.free < 32 → IsFree now.args.slots.now now.free);
 }
 
 abbrev pub chain {𝓁} : chain-given {𝓁, _}
 chain = record {
   loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × (now.i ≤ 30) × (now.done ≤ now.args.len) × (now.place < 128)
     × Between now.args.hw.old.share now.hw.old.share now.args.base now.args.size now.args.from now.args.len (cond now.args.to_vm 1 0)
-    × (now.args.to_vm ≡ true → now.hw.old.share.put ≡ now.args.hw.old.share.put);
+    × (now.args.to_vm ≡ true → now.hw.old.share.put ≡ now.args.hw.old.share.put)
+    × (now.args.to_vm ≡ true → Showed now.args.hw.old.share now.hw.old.share 0)
+    × (now.done ≢ 0 → now.args.hw.old.share.copies < now.hw.old.share.copies);
 }
 
 abbrev pub blank {𝓁} : blank-given {𝓁, _}
@@ -139,16 +145,23 @@ changed = record { loop-slot = λ now. now.slot ≤ 16; }
 
 abbrev pub take_over {𝓁} : take_over-given {𝓁, _}
 take_over = record {
-  loop-slot = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.slot ≤ 16);
-  loop-word = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.slot < 16) × (now.word ≤ 128)
-    × (now.hw.old.share.order now.slot ≡ 0);
-  loop-word-then-hw_given-own = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.slot < 16) × (now.word ≤ 7)
-    × (now.hw.old.share.order now.slot ≡ 0);
+  loop-slot = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.slot ≤ 16)
+    × ((i : ℕ) → i < 16 → SamePlace now.args.saved.old now.saved.old i ⊎ (get_or now.saved.old.afresh i 0 ≡ 1));
 }
 
-abbrev pub collect {𝓁} : collect-given {𝓁, _}
-collect = record {
-  loop-word = λ now. (now.hw.old ≡ now.args.hw.old) × (now.word ≤ 8) × OnlyAt now.args.local.old now.local.old now.args.slot;
+abbrev pub change_over {𝓁} : change_over-given {𝓁, _}
+change_over = record {
+  loop-word = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.args.slot < 16) × (now.word ≤ 128)
+    × (now.hw.old.share.order now.args.slot ≡ 0);
+  loop-word-2 = λ now. HoldsOnly now.args.hw.old now.hw.old × (now.args.slot < 16) × (now.word ≤ 7)
+    × (now.hw.old.share.order now.args.slot ≡ 0);
+}
+
+abbrev pub take_init {𝓁} : take_init-given {𝓁, _}
+take_init = record {
+  loop-word = λ now. (now.word ≤ 8) × OnlyAt now.args.local.old now.local.old now.args.slot
+    × (word now.local.old now.args.slot 1 ≡ 0)
+    × ((j : ℕ) → j < now.word → word now.local.old now.args.slot (16 + j) ≡ 0);
 }
 
 abbrev pub gather {𝓁} : gather-given {𝓁, _}
@@ -160,13 +173,16 @@ gather = record {
     × ((j : ℕ) → j < 4 → Joined now.args.hw.old now.hw.old now.args.local.old now.local.old now.args.slot
         (vcpu_at now.args.vm now.args.k + j) j)
     × ((j : ℕ) → j < 4 → now.i ≤ j
-        → (now.hw.old.taken (vcpu_at now.args.vm now.args.k + j) ≡ now.args.hw.old.taken (vcpu_at now.args.vm now.args.k + j))
-            × (word now.local.old now.args.slot (20 + j) ≡ word now.args.local.old now.args.slot (20 + j)));
+        → (now.hw.old.takes (vcpu_at now.args.vm now.args.k + j) ≡ now.args.hw.old.takes (vcpu_at now.args.vm now.args.k + j))
+            × (word now.local.old now.args.slot (20 + j) ≡ word now.args.local.old now.args.slot (20 + j)))
+    × TakesAt now.args.hw.old now.hw.old (vcpu_at now.args.vm now.args.k) 4;
 }
 
 abbrev pub choose {𝓁} : choose-given {𝓁, _}
 choose = record {
-  loop-slot = λ now. TakesOnly now.args.hw.old now.hw.old × (now.slot ≤ 16);
+  loop-slot = λ now. TakesOnly now.args.hw.old now.hw.old × (now.slot ≤ 16)
+    × ((i : ℕ) → i < 16 → (i < now.slot → Changed now.args.saved.old now.saved.old i)
+        × (now.slot ≤ i → SamePlace now.args.saved.old now.saved.old i));
   loop-i = λ now. TakesOnly now.args.hw.old now.hw.old × (now.i ≤ 17);
   loop-i-2 = λ now. TakesOnly now.args.hw.old now.hw.old × (now.i ≤ 16);
 }
@@ -185,7 +201,8 @@ serve = record {
     × (now.loaded < 16 → now.launched ≡ 1)
     × (now.loaded < 16 → now.launched ≡ 1
          → VmResumable now.hw.old (config_of now.args.config.now) (layout_of now.args.layout.now)
-             (vm_of now.base now.size 0));
+             (vm_of now.base now.size 0))
+    × AllCarry now.hw.old.last_regs now.hw.old.last_vmcs now.saved now.loaded;
 }
 
 abbrev pub load_of {𝓁} : load_of-given {𝓁, _}

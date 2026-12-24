@@ -8,12 +8,12 @@ from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
 from Rattle.ratvisor.specs use Resumable, config_of, launch_of, layout_of, msr_apic_base
 from Rattle.rv_shell.specs use Linked
 from Rattle.rv_shell.types use Vms
-from Rattle.ratvisor.specs use AnswerTo, Handled, exit_reason, exit_vmcall, skipped
+from Rattle.ratvisor.specs use aside, AnswerTo, Handled, exit_reason, exit_vmcall, skipped
 from Rattle.rv_hw.types use Config, GuestRegs
 from Prim.Native.Nat use ℕ, ◌%◌
 from native.Decide use ℕ_discrete
 from std.Bool use Bool, false, true
-from Rv.Machine use Machine, Shells, with_share
+from Rv.Machine use Machine, Shells
 from Rv.Share use Fresh
 from native.Bits use test_bit
 from std.Logic use inl, inr, ◌⊎◌
@@ -27,7 +27,7 @@ linked_fresh m v shells fresh = (shells, (λ i _ _. fresh.2 i), λ i _ some. abs
 answer : (c : Config) (bsp opened : Bool) (old new : Machine) (r s : GuestRegs) (reason : ℕ)
     → reason ≡ old.vmcs exit_reason % 65536
     → ((reason ≡ exit_vmcall → bsp ≡ true → opened ≡ false) → Handled c reason bsp old new r s)
-    → (reason ≡ exit_vmcall → bsp ≡ true → opened ≡ true → with_share new old.share ≡ skipped old)
+    → (reason ≡ exit_vmcall → bsp ≡ true → opened ≡ true → aside new old ≡ skipped old)
     → AnswerTo c bsp old r new s
 answer c bsp false old new r s reason is handled asked =
     inl (subst (λ x. Handled c x bsp old new r s) is (handled (λ _ _. refl)))
@@ -55,7 +55,8 @@ run-loop-hw-init known =
       λ bsp opened.
         linked_fresh known.args.hw.old known.new_shell-shell.result.vms (sym known.requires.3 ∙ bsp)
           (known.requires.4 (known.new_shell-shell.ensures.closed opened)),
-      λ wrong. absurd omega )
+      (λ wrong. absurd omega),
+      known.new_slots-slots.ensures.value )
 
 -- After a turn in which the guest ran and its exit was handled, the guest may be resumed: the
 -- entry left a machine on which it ran (bit 31 of the exit reason, which the hypervisor read and
@@ -72,7 +73,7 @@ run-loop-hw-preserved known =
     let served = known.handle-stop.ensures.served known.if-stop-ne0.is in
     let resumable : Resumable known.borrow-handle-5.new (config_of known.args.config.now)
         (layout_of known.args.layout.now) (launch_of known.args.launch.now) =
-        turned-resumable known.loop-hw.hw _ _ (with_share known.borrow-handle-5.new _) known.loop-hw.launched
+        turned-resumable known.loop-hw.hw _ _ (aside known.borrow-handle-5.new known.borrow-hw_vmread-3.new) known.loop-hw.launched
           (config_of known.args.config.now) (layout_of known.args.layout.now) (launch_of known.args.launch.now)
           invariant.0 (λ none_ran. (invariant.2 none_ran).0)
           invariant.3 entered.0
@@ -110,4 +111,5 @@ run-loop-hw-preserved known =
             (known.handle-stop.ensures.handled known.if-stop-ne0.is)
             (known.handle-stop.ensures.asked known.if-stop-ne0.is),
           ap (λ (m : Machine). m.vmcs) read.0 ∙ sym given.2 ∙ left,
-          sym given.1 ∙ came ) )
+          sym given.1 ∙ came ),
+      known.handle-stop.ensures.waiting )

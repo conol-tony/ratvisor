@@ -57,9 +57,13 @@ pub record Share : Type 0 where
   pub copies : ℕ
   pub copy : ℕ → ℕ → ℕ
   -- By place, the byte that this processor last wrote to that buffer with `hw_buffer_put`; 256 if it has since
-  -- copied something else there from a machine. What devices, the firmware and the drivers' own routines write is
-  -- not here. Nothing reads it: it is here for the contracts to say what a frame was given.
+  -- copied something else there. What devices and the firmware write is not here, nor what `hw_buffer_put64` does,
+  -- which is in another part of the buffer (`word` in `Machine`). Nothing reads it: it is here for the contracts
+  -- to say what a frame was given.
   pub put : ℕ → ℕ
+  -- And what `put` was when each copy of `copy` was made, by the copy's number and the place: so a contract can
+  -- say what a frame had when it was handed over, and not only afterwards.
+  pub seen : ℕ → ℕ → ℕ
 
 -- Two ranges, each a start and a length, that do not meet, or one of them is empty.
 abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -143,6 +147,7 @@ share_of w cpu = record {
   copies = 0;
   copy = λ _ _. 0;
   put = λ _. 0;
+  seen = λ _ _. 0;
 }
 
 -- Nobody's from `base` on, for `size` bytes.
@@ -457,6 +462,7 @@ copied s base size at from_ len to =
     record s {
       copies = s.copies + 1;
       copy = λ i n. cond (eqb i s.copies) (copying base size at from_ len to n) (s.copy i n);
+      seen = λ i x. cond (eqb i s.copies) (s.put x) (s.seen i x);
       put = λ x. cond (eqb to 1) (s.put x) (cond (leb from_ x && ltb x (from_ + len)) 256 (s.put x))
     }
 
@@ -464,9 +470,13 @@ copied s base size at from_ len to =
 abbrev pub written : Share → ℕ → ℕ → Share
 written s at value = record s { put = put1 s.put at value }
 
+-- `len` bytes from elsewhere in the buffer copied to `to`.
+abbrev pub moved : Share → ℕ → ℕ → Share
+moved s to len = record s { put = λ x. cond (leb to x && ltb x (to + len)) 256 (s.put x) }
+
 -- Nothing differs but what was copied, and written to the buffer.
 abbrev pub CopiesOnly : Share → Share → Type 0
-CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy; put = new.put }
+CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy; put = new.put; seen = new.seen }
 
 -- Every copy since then is between the memory at `base` and the `len` bytes of the buffer from `from_` on,
 -- and all go one way: to the machine if `to` is 1.
@@ -484,19 +494,95 @@ between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))
 
 -- No copy was made in between.
 unfoldable pub Uncopied : Share → Share → Type 0
-Uncopied old new = (new.copies ≡ old.copies) × (new.copy ≡ old.copy)
+Uncopied old new = (new.copies ≡ old.copies) × (new.copy ≡ old.copy) × (new.seen ≡ old.seen)
 
 pub uncopied_none : (s : Share) → Uncopied s s
 unfolding Uncopied
-uncopied_none s = (refl, refl)
+uncopied_none s = (refl, refl, refl)
 
 pub uncopied_next : (a b c : Share) → Uncopied a b → Uncopied b c → Uncopied a c
 unfolding Uncopied
-uncopied_next a b c one two = (two.0 ∙ one.0, two.1 ∙ one.1)
+uncopied_next a b c one two = (two.0 ∙ one.0, two.1 ∙ one.1, two.2 ∙ one.2)
 
 pub uncopied_written : (s : Share) (at value : ℕ) → Uncopied s (written s at value)
 unfolding Uncopied
-uncopied_written s at value = (refl, refl)
+uncopied_written s at value = (refl, refl, refl)
+
+pub uncopied_moved : (s : Share) (to len : ℕ) → Uncopied s (moved s to len)
+unfolding Uncopied
+uncopied_moved s to len = (refl, refl, refl)
+
+-- Whatever was copied since then was copied while the buffer had, from `low` on, what `old` says was written there: so
+-- what a machine got is what had been written before, and nothing that was written afterwards.
+unfoldable pub Showed : Share → Share → ℕ → Type 0
+Showed old new low =
+    (i : ℕ) → old.copies ≤ i → i < new.copies → (x : ℕ) → low ≤ x → new.seen i x ≡ old.put x
+
+pub showed_none : (s : Share) (low : ℕ) → Showed s s low
+unfolding Showed
+showed_none s from_ i low high = absurd (omega (low, high))
+
+pub showed_one : (a b : Share) (from_ base size at f len : ℕ)
+    → Showed a b from_ → b.put ≡ a.put → Showed a (copied b base size at f len 1) from_
+unfolding Showed
+showed_one a b from_ base size at f len was same i low high x above = elim (dec_lt i b.copies) [
+    | yes lt ↦ let before = was i low lt x above in grind (before, lt)
+    | no ge ↦ let is : i ≡ b.copies = omega (ge, high) in
+        let there = ap (λ (f : ℕ → ℕ). f x) same in grind (is, there) ]
+
+pub showed_after : (a b c : Share) (from_ low : ℕ) → low ≤ from_ → Uncopied a b → ((x : ℕ) → from_ ≤ x → b.put x ≡ a.put x)
+    → Showed b c low → Showed a c from_
+unfolding Showed Uncopied
+showed_after a b c from_ low le none same was i since high x above =
+    was i (omega (none.0, since)) high x (omega (le, above)) ∙ same x above
+
+-- One byte of it, where the buffer was written before and only then copied.
+pub showed_at : (a b c : Share) (low : ℕ) → Uncopied a b → Showed b c low
+    → (i : ℕ) → a.copies ≤ i → i < c.copies → (x : ℕ) → low ≤ x → c.seen i x ≡ b.put x
+unfolding Showed Uncopied
+showed_at a b c low none was i since high x above = was i (omega (none.0, since)) high x above
+
+-- The last copy came from the memory of machine `vm`, to the buffer from `at` on.
+unfoldable pub CameFrom : Share → ℕ → ℕ → Type 0
+CameFrom s vm at =
+    (0 < s.copies) × (s.copy (s.copies - 1) 0 ≡ s.at (vm % 64)) × (s.copy (s.copies - 1) 1 ≡ s.long (vm % 64))
+      × (s.copy (s.copies - 1) 5 ≡ 0) × (at ≤ s.copy (s.copies - 1) 3)
+
+pub came_from : (a b : Share) (vm at len : ℕ) → Between a b (a.at (vm % 64)) (a.long (vm % 64)) at len 0
+    → a.copies < b.copies → b.at ≡ a.at → b.long ≡ a.long → CameFrom b vm at
+unfolding Between CameFrom
+came_from a b vm at len was some same long =
+    let last = was.1 (b.copies - 1) omega omega in
+    ( omega, last.0 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) same), last.1 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) long),
+      last.4, last.2 )
+
+-- The copies since then are of `total` bytes of the buffer from `from_` on, one after the other: each goes on
+-- where the one before it ended, so none is left out and none comes twice.
+unfoldable pub Filled : Share → Share → ℕ → ℕ → Type 0
+Filled old new from_ total =
+    (old.copies ≤ new.copies) × (new.copies ≡ old.copies → total ≡ 0)
+      × (old.copies < new.copies → new.copy old.copies 3 ≡ from_)
+      × ((i : ℕ) → old.copies ≤ i → i + 1 ≡ new.copies → new.copy i 3 + new.copy i 4 ≡ from_ + total)
+      × ((i : ℕ) → old.copies ≤ i → i + 1 < new.copies → new.copy (i + 1) 3 ≡ new.copy i 3 + new.copy i 4)
+
+pub filled_none : (s : Share) (from_ : ℕ) → Filled s s from_ 0
+unfolding Filled
+filled_none s from_ = (omega, (λ _. refl), (λ wrong. absurd (omega wrong)), (λ i a b. absurd (omega (a, b))), λ i a b. absurd (omega (a, b)))
+
+pub filled_one : (a b : Share) (base size at from_ total len to : ℕ)
+    → Filled a b from_ total → Filled a (copied b base size at (from_ + total) len to) from_ (total + len)
+unfolding Filled
+filled_one a b base size at from_ total len to was =
+    ( omega (was.0),
+      (λ wrong. absurd (omega (wrong, was.0))),
+      (λ _. elim (dec_lt a.copies b.copies) [
+        | yes lt ↦ let first = was.2 lt in grind (first, lt)
+        | no ge ↦ let is : b.copies ≡ a.copies = omega (ge, was.0) in let none = was.1 is in grind (is, none) ]),
+      (λ i low end. let is : i ≡ b.copies = omega end in grind (is)),
+      λ i low lt. elim (dec_lt (i + 1) b.copies) [
+        | yes in_ ↦ let one = was.4 i low in_ in let less : i < b.copies = omega in_ in grind (one, in_, less)
+        | no ge ↦ let is : i + 1 ≡ b.copies = omega (ge, lt) in let one = was.3 i low is in
+            let less : i < b.copies = omega is in grind (is, one, less) ] )
 
 pub between_after : (a b c : Share) (base size from_ len to : ℕ)
     → Uncopied a b → Between b c base size from_ len to → Between a c base size from_ len to

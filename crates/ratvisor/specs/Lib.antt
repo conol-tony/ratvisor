@@ -1,13 +1,16 @@
 pub mod Allows
 
 pub from Rattle.rv_hw.specs use config_of, launch_of, layout_of
-from Prim.Native.Nat use ℕ, ◌%◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌≤◌
 from Rattle.rv_hw.types use Config, GuestRegs
 pub from Rattle.rv_hw.specs use Enterable, Exited, RefusedEntry, registers
 pub from Rattle.rv_exit.specs use Handled, exit_vmcall, skipped
 from Rv.Machine use Machine
+pub from Rattle.rv_vm.specs use Open, Recorded
+from Rattle.rv_vm.types use Request
+from Rattle.rv_nvme.types use Slots
 from std.Bool use Bool, true
-from std.Logic use ◌⊎◌
+from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use ◌≡◌
 pub from Rattle.rv_shell.specs use Housed, Linked
 pub from Rv.Exits use Resumable, Served, event_ok, xcr0_ok
@@ -16,6 +19,11 @@ pub from Rv.Share use Fresh
 pub from Rv.Machine use VmcsOnly, with_share, exit_reason, msr_apic_base, none_start, off, ready, together, unasked, with_agreed
 pub from native.Bits use test_bit
 
+-- The machine `new`, but for what only ratvisor's own work for the virtual machines changes: what the processors share,
+-- and the records of what devices were told, of what was read of a request, and of what waits for virtual processors. No guest's state is in those.
+abbrev pub aside : Machine → Machine → Machine
+aside new old = record new { share = old.share; word = old.word; asked = old.asked; posts = old.posts; posted = old.posted }
+
 -- The machine and the guest's registers are what an exit is to give the guest: `old` and `r` are those
 -- at the exit, whose reason the VMCS has. The exit was handled as its reason asks (`Handled`), or it was
 -- a key for the shell, a VMCALL on the bootstrap processor: then the guest goes on after the
@@ -23,9 +31,15 @@ pub from native.Bits use test_bit
 abbrev pub AnswerTo : Config → Bool → Machine → GuestRegs → Machine → GuestRegs → Type 0
 AnswerTo c bsp old r new s =
     Handled c (old.vmcs exit_reason % 65536) bsp old new r s
-      ⊎ ((old.vmcs exit_reason % 65536 ≡ exit_vmcall) × (bsp ≡ true) × (with_share new old.share ≡ skipped old))
+      ⊎ ((old.vmcs exit_reason % 65536 ≡ exit_vmcall) × (bsp ≡ true) × (aside new old ≡ skipped old))
 
 -- The exit is the last one: its VMCS and registers are those that the machine keeps of it.
 abbrev pub Answered : Config → Bool → Machine → GuestRegs → Type 0
 Answered c bsp new s = (old : Machine) × (r : GuestRegs) × AnswerTo c bsp old r new s
   × (old.vmcs ≡ new.left) × (registers r ≡ new.came)
+
+-- What the firmware's side is asked to do with a disk is the request that waits for its answer in the table, at 32: the
+-- same kind, machine, sector and length. So what comes back ends the request that was asked.
+abbrev pub HandedOver : Slots → GuestRegs → Type 0
+HandedOver slots r = (request : Request) × (now : ℕ) × Recorded slots now request × (request.slot ≡ 32) × (request.kind ≢ 0)
+  × (request.kind ≤ 3) × (r.rdx ≡ request.kind + request.vm % 64 * 256) × (r.r8 ≡ request.sector) × (r.r9 ≡ request.bytes)

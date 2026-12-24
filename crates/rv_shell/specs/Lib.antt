@@ -8,13 +8,14 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use Closes, NoWay, OnlyWay
-from Rattle.rv_shell.types use Shell, Vms
+from Rattle.rv_shell.types use Keys, Sent, Shell, Vms
+pub from Rattle.rv_vm.specs use open_places, PostsIn
 from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
 pub from native.List use get_or
 from native.List use length
-from std.Bool use cond, ◌||◌
+from std.Bool use Bool, cond, ◌||◌
 from std.List use List, [], ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
@@ -278,3 +279,40 @@ Answers old new = (vms : Vms) × ((i : ℕ) → i < 64 → SameOrStopped old.vms
 -- Enter, as the firmware or the keyboard sends it: 13 or 10, with no control key.
 abbrev pub Enter : ℕ → Type 0
 Enter key = (key % 65536 ≡ 13) ⊎ (key % 65536 ≡ 10)
+
+-- Why machine `n` was not started: there is no Linux to start; or fewer places are open than it has processors; or it
+-- was started, with its own memory, and a processor did not answer.
+abbrev pub Unstarted : Machine → Machine → Vms → ℕ → Type 0
+Unstarted old new v n =
+  (old.file 0 ≡ 0) ⊎ (open_places old < get_or v.vcpus n 0)
+    ⊎ ((new.share.at n ≡ get_or v.base n 0 * 1048576) × (new.share.long n ≡ get_or v.size n 0 * 1048576))
+
+-- The bytes that a terminal sends for a key: the character, with Backspace as 127, and after 27 if Alt is held; or for
+-- the scan codes of the arrows and the like `27 [` and a letter, or a number and `~`; or 27 for Esc.
+abbrev pub key_len : ℕ → ℕ → Bool → ℕ
+key_len code scan alt =
+  cond (eqb code 0) (cond (eqb scan 0) 0 (cond (ltb scan 7) 3 (cond (ltb scan 11) 4 (cond (eqb scan 23) 1 0))))
+    (cond (ltb code 128) (cond alt 2 1) 0)
+
+abbrev pub key_byte : ℕ → ℕ → Bool → ℕ → ℕ
+key_byte code scan alt i =
+  cond (eqb code 0)
+    (cond (eqb i 0) 27 (cond (eqb i 1) 91 (cond (eqb i 2) (get_or [ 65, 66, 67, 68, 72, 70, 50, 51, 53, 54 ] (scan - 1) 0) 126)))
+    (cond alt (cond (eqb i 0) 27 (cond (eqb code 8) 127 code)) (cond (eqb code 8) 127 code))
+
+abbrev pub KeysOf : Keys → ℕ → ℕ → Bool → Type 0
+KeysOf k code scan alt = (k.len ≡ key_len code scan alt) × ((i : ℕ) → i < k.len → get_or k.bytes i 0 ≡ key_byte code scan alt i)
+
+-- What was last typed to a machine is that key, and it was typed to machine `vm`.
+abbrev pub Typed : Sent → ℕ → ℕ → Type 0
+Typed s vm key = (s.vm ≡ vm) × ((code : ℕ) × (alt : Bool) × (key % 65536 < 64 → code ≡ key % 65536)
+  × KeysOf s.keys code (key / 65536 % 65536) alt)
+
+-- The machine whose console was shown had just ended: it is one that does not run, and the key was the shell's.
+unfoldable pub EndedFirst : Shell → Shell → Type 0
+EndedFirst old new = (vms : Vms) × ((i : ℕ) → i < 64 → SameOrStopped old.vms vms i) × (get_or vms.state old.attached 0 ≡ 1)
+  × Obeyed vms new old.typed.bytes old.typed.len
+
+-- Nothing of the processor differs but what it knows of the machines, and what it had wait for their processors.
+abbrev pub SharesAndPosts : Machine → Machine → Type 0
+SharesAndPosts old new = new ≡ record old { share = new.share; posts = new.posts; posted = new.posted }

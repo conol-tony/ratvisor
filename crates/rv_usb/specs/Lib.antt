@@ -5,7 +5,12 @@ from Rattle.rv_nvme.types use Slots
 pub from native.List use get_or
 from std.Path use ◌≡◌
 from std.Logic use ◌≢◌
-pub from Rattle.rv_nvme.specs use Ends, NextPart, SameAsked
+pub from Rattle.rv_nvme.specs use Ends, NextPart, SameAsked, WordsOnlyIn
+from Rv.Machine use Machine
+pub from Rv.Machine use InBuffer
+from std.List use List
+from std.Logic use ◌⊎◌
+from Prim.Native.Nat use ◌<◌
 pub from native.Bool use eqb, ltb
 from std.Bool use Bool
 pub from std.Bool use cond, not
@@ -48,3 +53,21 @@ Asks slots slot from_ first second done len into =
           × (into ≡ eqb kind 2)
           × (first ≡ first_word sector (len / 512) (not (eqb kind 2)))
           × (second ≡ second_word sector (len / 512))
+
+-- Device `device` has the disk of the machine whose request slot `slot` has.
+abbrev pub Holds : Slots → ℕ → ℕ → Type 0
+Holds slots slot device = get_or slots.on (get_or slots.vm slot 0 % 64) 0 ≡ device + 1
+
+-- No machine's disk is elsewhere than before, but on the device `device`.
+abbrev pub Found : List ℕ → List ℕ → ℕ → Type 0
+Found old new device = (vm : ℕ) → (get_or new vm 0 ≡ get_or old vm 0) ⊎ (get_or new vm 0 ≡ device + 1)
+
+-- What the disk on `device` is sent, as last written: a wrapper (USB mass storage, bulk only, 5.1) for `len` bytes of
+-- data, from the disk (bit 7 of byte 12) if `into`, for the first unit, with `count` bytes of a command, which are
+-- those of `first` and then of `second`, the lowest first.
+abbrev pub Wrapped : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+Wrapped m device first second count len into =
+    let at = 4886528 + device * 256 in
+    (m.word at % 2 ^ 32 ≡ 1128420181)
+      × (m.word (at + 8) ≡ len + cond into 128 0 * 2 ^ 32 + count * 2 ^ 48 + first % 256 * 2 ^ 56)
+      × (m.word (at + 16) ≡ first / 256 + second % 256 * 2 ^ 56) × (m.word (at + 24) ≡ second / 256)

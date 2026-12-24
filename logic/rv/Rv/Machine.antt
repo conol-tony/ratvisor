@@ -68,6 +68,11 @@ pub record Machine : Type 0 where
   -- place. The numbers mean nothing but that equal ones are the same state.
   pub context : ℕ
   pub contexts : ℕ → ℕ
+  -- By place, the general registers that its virtual processor had when it was last kept, in the order of
+  -- `GuestRegs`, and the fields of its VMCS then. Nothing reads them: they are here for the contracts to say that it
+  -- goes on with what it had, whatever ran in between.
+  pub last_regs : ℕ → ℕ → ℕ
+  pub last_vmcs : ℕ → ℕ → ℕ
   -- What the stub found and nothing changes: where each machine's disk is, by machine and `hw_disk_at`'s
   -- order, and how long (3); and where the buffer of the disks and the network is in memory.
   pub disk : ℕ → ℕ → ℕ
@@ -75,9 +80,24 @@ pub record Machine : Type 0 where
   -- By number, what this processor last took out of a word that the processors share, by `hw_word_take`, which
   -- leaves 0. Nothing reads it: it is here for the contracts to say what became of it.
   pub taken : ℕ → ℕ
+  -- And how often it took something out of each: so a contract can say that nothing was taken and lost.
+  pub takes : ℕ → ℕ
+  -- How often this processor had something wait for another in each of the shared words, by `hw_word_or` and
+  -- `hw_word_tell`, and what it was the last time. Nothing reads them: they are here for the contracts to say whom an
+  -- interrupt is sent to.
+  pub posts : ℕ → ℕ
+  pub posted : ℕ → ℕ
+  -- The sizes of the files that the stub loaded before ratvisor began; nothing changes them.
+  pub file : ℕ → ℕ
   -- How many processors there are, as the stub counted them, and this one's number. Nothing changes them.
   pub cpus : ℕ
   pub index : ℕ
+  -- By place, the eight bytes that this processor last wrote to the buffer at once, with `hw_buffer_put64`: the
+  -- commands and descriptors of the devices. And by address, the two bytes that it last read of a machine's memory
+  -- with `hw_vm_ask16`: what a request says. Nothing reads them: they are here for the contracts to say what a
+  -- device was told, and what was asked.
+  pub word : ℕ → ℕ
+  pub asked : ℕ → ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -130,6 +150,13 @@ with_msr m index value = record m { msr = update m.msr index value }
 abbrev pub with_field : Machine → ℕ → ℕ → Machine
 with_field m field value = record m { vmcs = update m.vmcs field value }
 
+-- Eight bytes of the buffer, written at once; and two bytes of a machine's memory, read.
+abbrev pub with_word : Machine → ℕ → ℕ → Machine
+with_word m at value = record m { word = update m.word at value }
+
+abbrev pub with_asked : Machine → ℕ → ℕ → Machine
+with_asked m at value = record m { asked = update m.asked at value }
+
 -- One of the hypervisor's pages, written whole.
 abbrev pub with_page : Machine → ℕ → List ℕ → Machine
 with_page m page entries =
@@ -142,14 +169,30 @@ with_share m share = record m { share = share }
 abbrev pub ShareOnly : Machine → Machine → Type 0
 ShareOnly old new = new ≡ with_share old new.share
 
--- Nothing differs but what was copied between machines and the buffer, and written to the buffer; or only the
--- second.
+-- Nothing differs but what was copied between machines and the buffer, written to the buffer, and read of a request;
+-- or only what was written.
 abbrev pub CopiesOnlyIn : Machine → Machine → Type 0
 CopiesOnlyIn old new =
-    new ≡ with_share old (record old.share { copies = new.share.copies; copy = new.share.copy; put = new.share.put })
+    new ≡ record old {
+        share = record old.share { copies = new.share.copies; copy = new.share.copy; put = new.share.put; seen = new.share.seen };
+        word = new.word;
+        asked = new.asked;
+        posts = new.posts;
+        posted = new.posted
+      }
 
 abbrev pub PutsOnlyIn : Machine → Machine → Type 0
-PutsOnlyIn old new = (new ≡ with_share old (record old.share { put = new.share.put })) × Uncopied old.share new.share
+PutsOnlyIn old new =
+    (new ≡ record old { share = record old.share { put = new.share.put }; word = new.word }) × Uncopied old.share new.share
+
+-- The `len` bytes of memory from `at` on lie in the part of ratvisor's buffer that is for devices, 6205440 bytes long
+-- but for the first 135168. A device that is told of no other memory has no reason to write anywhere else.
+abbrev pub InBuffer : Machine → ℕ → ℕ → Type 0
+InBuffer m at len = (m.buffer + 135168 ≤ at) × (at + len ≤ m.buffer + 6205440)
+
+-- Nothing differs but the words that devices are told.
+abbrev pub WordsOnlyIn : Machine → Machine → Type 0
+WordsOnlyIn old new = new ≡ record old { word = new.word }
 
 -- Of the buffer, only the `len` bytes from `at` on may have been written.
 abbrev pub PutsIn : Machine → Machine → ℕ → ℕ → Type 0
@@ -186,6 +229,10 @@ OfVm m v base size = Shells m × (m.share.at (v % 64) ≡ base) × (m.share.long
 -- Nothing but the current VMCS differs.
 abbrev pub VmcsOnly : Machine → Machine → Type 0
 VmcsOnly old new = new ≡ record old { vmcs = new.vmcs }
+
+-- Nothing but that and what waits for processors of a virtual machine.
+abbrev pub VmcsAndPosts : Machine → Machine → Type 0
+VmcsAndPosts old new = new ≡ record old { vmcs = new.vmcs; posts = new.posts; posted = new.posted }
 
 -- Nothing but the hypervisor's pages differs.
 abbrev pub PagesOnly : Machine → Machine → Type 0
@@ -457,6 +504,10 @@ Exited old new =
       × (new.share ≡ old.share)
       × (new.loaded ≡ old.loaded)
       × (new.contexts ≡ old.contexts)
+      × (new.last_regs ≡ old.last_regs)
+      × (new.last_vmcs ≡ old.last_vmcs)
       × (new.disk ≡ old.disk)
       × (new.buffer ≡ old.buffer)
       × (new.taken ≡ old.taken)
+      × (new.posts ≡ old.posts)
+      × (new.posted ≡ old.posted)

@@ -71,36 +71,43 @@ fn drive_word(drive: u64, word: u64) -> u64
 
 /// The requests that the drives have, by slot: whose each is, with how often that machine's disk had been
 /// reset, its place in the machine's ring, what is asked, and how many of its bytes are done. Only the
-/// shell's processor has this table. The drives change the first three: whether a slot is taken, since
-/// when, and how often a part of its request was tried again.
+/// shell's processor has this table. The drives change the first three: whether they have a slot's request, since
+/// when, and how often a part of it was tried again. The last slot is that of the request that the firmware has.
+/// `waits` is 1 from when a request is taken from the machine until the machine is told that it has ended; and `on`
+/// has, by machine, the number of the USB device with its disk, and 1, or 0.
 #[derive(Drop)]
 pub struct Slots {
-    pub busy: [u64; 32],
-    pub since: [u64; 32],
-    pub tries: [u64; 32],
-    pub vm: [u64; 32],
-    pub epoch: [u64; 32],
-    pub head: [u64; 32],
-    pub kind: [u64; 32],
-    pub sector: [u64; 32],
-    pub all: [u64; 32],
-    pub done: [u64; 32],
+    pub busy: [u64; 33],
+    pub since: [u64; 33],
+    pub tries: [u64; 33],
+    pub vm: [u64; 33],
+    pub epoch: [u64; 33],
+    pub head: [u64; 33],
+    pub kind: [u64; 33],
+    pub sector: [u64; 33],
+    pub all: [u64; 33],
+    pub done: [u64; 33],
+    pub waits: [u64; 33],
+    pub on: [u64; 64],
 }
 
 /// No requests.
 pub fn new_slots() -> Slots
+    ensures { specs.Open result }
 {
     Slots {
-        busy: [0; 32],
-        since: [0; 32],
-        tries: [0; 32],
-        vm: [0; 32],
-        epoch: [0; 32],
-        head: [0; 32],
-        kind: [0; 32],
-        sector: [0; 32],
-        all: [0; 32],
-        done: [0; 32],
+        busy: [0; 33],
+        since: [0; 33],
+        tries: [0; 33],
+        vm: [0; 33],
+        epoch: [0; 33],
+        head: [0; 33],
+        kind: [0; 33],
+        sector: [0; 33],
+        all: [0; 33],
+        done: [0; 33],
+        waits: [0; 33],
+        on: [0; 64],
     }
 }
 
@@ -128,7 +135,8 @@ pub fn slot_buffer(slot: u64) -> u64
 fn queue(drive: u64, page: u64) -> u64
     requires { (page ≤ 0x7000) × (page % 4096 ≡ 0) }
     ensures { result + 4096 ≤ 397312 }
-    ensures whole { result % 8 ≡ 0 }
+    ensures whole { (135168 ≤ result) × (result % 8 ≡ 0) }
+    ensures place { result ≡ 135168 + drive % 4 * 32768 + page }
 {
     QUEUES + drive % DRIVES * 0x8000 + page
 }
@@ -180,10 +188,11 @@ fn doorbell(hw: &Hw, drive: u64, pair: u64, done: bool) -> u64
     0x1000 + (pair * 2 + if done { 1 } else { 0 }) * step
 }
 
-/// Puts a command at place `n` of the queue at `at`.
+/// Puts a command at place `n` of the queue at `at`: those are then the words that the queue has there.
 fn put_command(hw: &mut Hw, at: u64, n: u64, words: &[u64; 8])
-    requires { (at + 4096 ≤ 397312) × (at % 8 ≡ 0) }
-    ensures { hw.new ≡ hw.old }
+    requires { (135168 ≤ at) × (at + 4096 ≤ 397312) × (at % 8 ≡ 0) }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures told { (i : ℕ) → i < 8 → hw.new.word (at + n % 64 * 64 + i * 8) ≡ specs.get_or words.now i 0 }
 {
     let mut i: u64 = 0;
     while i < 8 {
@@ -192,10 +201,20 @@ fn put_command(hw: &mut Hw, at: u64, n: u64, words: &[u64; 8])
     }
 }
 
+/// Tells a drive where a page of the buffer is, and no other memory.
+fn tell_place(hw: &mut Hw, drive: u64, field: u64, at: u64)
+    requires { (drive < 4) × ((field ≡ 40) ⊎ (field ≡ 48)) × specs.Lent hw.old at 4096 }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_nvme_put(hw, drive, field, at, true);
+}
+
 /// The set-up's command number `n`, and whether it went well.
 fn set_up(hw: &mut Hw, drive: u64, n: u64, words: &[u64; 8]) -> bool
-    requires { (drive < 4) × (n < 32) }
-    ensures { hw.new ≡ hw.old }
+    requires {
+        (drive < 4) × (n < 32) × ((specs.get_or words.now 3 0 ≡ 0) ⊎ specs.Lent hw.old (specs.get_or words.now 3 0) 4096)
+    }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
 {
     put_command(hw, queue(drive, SETUP), n, words);
     let bell = doorbell(hw, drive, 0, false);
@@ -220,7 +239,7 @@ fn set_up(hw: &mut Hw, drive: u64, n: u64, words: &[u64; 8]) -> bool
 /// Sets a drive up: its queues, and the most bytes that it takes at once.
 fn drive_start(hw: &mut Hw, drive: u64) -> bool
     requires { drive < 4 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
 {
     if !drive_stop(hw, drive) {
         return false;
@@ -233,8 +252,8 @@ fn drive_start(hw: &mut Hw, drive: u64) -> bool
     }
     let at = hw_buffer_at(hw);
     hw_nvme_put(hw, drive, SETUP_SIZES, 0x3f_003f, false);
-    hw_nvme_put(hw, drive, SETUP_AT, at + queue(drive, SETUP), true);
-    hw_nvme_put(hw, drive, SETUP_DONE_AT, at + queue(drive, SETUP_DONE), true);
+    tell_place(hw, drive, SETUP_AT, at + queue(drive, SETUP));
+    tell_place(hw, drive, SETUP_DONE_AT, at + queue(drive, SETUP_DONE));
     // Entries of 64 and 16 bytes, pages of 4 KiB, and on.
     hw_nvme_put(hw, drive, CONTROL, 0x46_0001, false);
     if !drive_wait(hw, drive, true) {
@@ -276,7 +295,7 @@ pub fn drive_of(hw: &Hw, vm: u64) -> u64
 
 /// Whether a drive works; one that ratvisor has not used yet is set up first.
 pub fn drive_works(hw: &mut Hw, drive: u64) -> bool
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
 {
     if drive >= DRIVES || !hw_nvme_there(hw, drive) {
         return false;
@@ -367,10 +386,12 @@ fn next_command(kind: u64, slot: u64, space: u64, start: u64, sectors: u64, firs
     Next { some: true, words: command(kind, slot, space, start, sectors, sector, count, at, page) }
 }
 
-/// Puts a command of slot `slot`'s request in the drive's queue, and tells the drive.
+/// Puts a command of slot `slot`'s request in the drive's queue, and tells the drive. Its memory is the slot's
+/// part of the buffer, where that really is.
 fn submit(hw: &mut Hw, slots: &Slots, slot: u64, drive: u64, start: u64, sectors: u64, space: u64, most: u64, at: u64, words: &[u64; 8])
     requires {
         (slot < 32) × (drive < 4)
+          × (at ≡ hw.old.buffer)
           × (drive + 1 ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 1)
           × (start ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 0)
           × (sectors ≡ hw.old.disk (specs.get_or slots.now.vm slot 0 % 64) 3)
@@ -381,7 +402,8 @@ fn submit(hw: &mut Hw, slots: &Slots, slot: u64, drive: u64, start: u64, sectors
                      (specs.get_or slots.now.done slot 0) most (specs.get_or words.now 5 0) (specs.get_or words.now 6 0 + 1)
                    × (specs.get_or words.now 3 0 ≡ at + 397312 + slot * 131072 + specs.get_or slots.now.done slot 0 / 4096 * 4096))
     }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures told { specs.Queued hw.new drive words.now }
 {
     let tail = hw_word_get(hw, drive_word(drive, TAIL)) % ENTRIES;
     put_command(hw, queue(drive, COMMANDS), tail, words);
@@ -395,11 +417,12 @@ fn submit(hw: &mut Hw, slots: &Slots, slot: u64, drive: u64, start: u64, sectors
 /// request is not within the machine's disk.
 pub fn slot_go(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures no { result ≡ false → slots.new ≡ slots.old }
     ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
     ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
+    ensures on { slots.new.on ≡ slots.old.on }
 {
     let vm = slots.vm[slot as usize] % 64;
     let drive = drive_of(hw, vm);
@@ -473,7 +496,7 @@ fn again(slots: &mut Slots, slot: u64, done: u64) -> bool
 /// The next command that a drive has done, as the slot's number, or 32 more if it failed; or 64 if
 /// there is none.
 pub fn nvme_poll(hw: &mut Hw, slots: &mut Slots, drive: u64) -> u64
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures low { result ≤ 64 }
     ensures ends { specs.Ends slots.old slots.new result }

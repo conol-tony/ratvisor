@@ -6,6 +6,9 @@ from std.Bool use cond
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 from Rattle.rv_nvme.types use Slots
+from Rv.Machine use Machine
+pub from Rv.Machine use WordsOnlyIn, InBuffer as Lent
+from std.List use List
 pub from native.List use get_or
 
 -- The sectors that a command's words 5 and 6 name, `count` from `first` on, lie in the partition of
@@ -30,7 +33,16 @@ NextPart start sectors sector all done most first count =
 
 -- Whose requests the slots have, and what is asked, is what it was.
 abbrev pub SameAsked : Slots → Slots → Type 0
-SameAsked old new = new ≡ record old { busy = new.busy; since = new.since; tries = new.tries }
+SameAsked old new = new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; on = new.on }
+
+-- Whatever a drive has, its machine still waits for.
+abbrev pub Open : Slots → Type 0
+Open s = (i : ℕ) → get_or s.busy i 0 ≡ 1 → get_or s.waits i 0 ≡ 1
+
+-- One of the places in the drive's queue of commands has these eight words, as last written.
+abbrev pub Queued : Machine → ℕ → List ℕ → Type 0
+Queued m drive words =
+    (n : ℕ) × (n < 64) × ((i : ℕ) → i < 8 → m.word (143360 + drive * 32768 + n * 64 + i * 8) ≡ get_or words i 0)
 
 -- A drive's request has ended, as the number `done` says: the slot's, or 32 more if it failed. Only one that was
 -- given to a drive and had not ended can; and it is the only one that does. 64 and more is none, and then no request has.

@@ -449,12 +449,16 @@ unsafe extern "C" {
     /// Takes what a word has, and leaves 0, in one step.
     pub safe fn hw_word_take(hw: &mut Hw, index: u64) -> u64
         requires { index < 100616 }
-        ensures { hw.new ≡ record hw.old { taken = specs.put1 hw.old.taken index result } }
+        ensures {
+            hw.new ≡ record hw.old {
+                taken = specs.put1 hw.old.taken index result; takes = specs.put1 hw.old.takes index (hw.old.takes index + 1)
+              }
+        }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
         requires { index < 100616 }
-        ensures { hw.new ≡ hw.old }
+        ensures { specs.Told hw.old hw.new index bits }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Keeps what no VMCS holds of the guest that was here last, but for its general registers, in
@@ -464,6 +468,19 @@ unsafe extern "C" {
         requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
         ensures { hw.new ≡ record hw.old { contexts = specs.put1 hw.old.contexts slot hw.old.context } }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The same routine, of a guest whose general registers are `regs` and whose VMCS is the one that this processor
+    /// has now: with this name it is also written down, for the contracts only, what those were.
+    pub safe fn hw_slot_keep(hw: &mut Hw, slot: u64, regs: &GuestRegs)
+        requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
+        ensures {
+            hw.new ≡ record hw.old {
+                contexts = specs.put1 hw.old.contexts slot hw.old.context;
+                last_regs = specs.row hw.old.last_regs slot (specs.registers regs.now);
+                last_vmcs = specs.row hw.old.last_vmcs slot hw.old.vmcs
+              }
+        }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_slot_load(hw: &mut Hw, slot: u64)
         requires { slot < 16 }
@@ -538,6 +555,13 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
+    /// The same as `hw_word_put`, of a word in which something waits for another processor: with this name it is also
+    /// written down, for the contracts only.
+    pub safe fn hw_word_tell(hw: &mut Hw, index: u64, value: u64)
+        requires { index < 100616 }
+        ensures { specs.Told hw.old hw.new index value }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
         requires { index < 100616 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
@@ -561,6 +585,7 @@ unsafe extern "C" {
     /// system, and 2 the one for a machine with a disk. The size, 0 if it is not there, and a byte, 0 past the end.
     pub safe fn hw_file_size(hw: &Hw, file: u64) -> u64
         requires { file < 3 }
+        ensures { result ≡ hw.now.file file }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_file_byte(hw: &Hw, file: u64, at: u64) -> u8
@@ -599,18 +624,20 @@ unsafe extern "C" {
         ensures { result < 256 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
+    /// Writes a byte of its first part, which has the frames and what the firmware reads and writes.
     pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
-        requires { (at < 6205440) × (value < 256) }
+        requires { (at < 135168) × (value < 256) }
         ensures { hw.new ≡ specs.with_share hw.old (specs.written hw.old.share at value) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
-    /// Eight bytes of it at once, and where all of it is.
+    /// Eight bytes of it at once, which are written only in the part after that, the drivers' own; and where all of
+    /// it is.
     pub safe fn hw_buffer_get64(hw: &Hw, at: u64) -> u64
         requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_put64(hw: &mut Hw, at: u64, value: u64)
-        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
-        ensures { hw.new ≡ hw.old }
+        requires { (135168 ≤ at) × (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
+        ensures { hw.new ≡ specs.with_word hw.old at value }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_at(hw: &Hw) -> u64
         ensures { (result < 2 ^ 52) × (result ≡ hw.now.buffer) }
@@ -627,7 +654,7 @@ unsafe extern "C" {
         requires {
             (from + len ≤ 6205440) × (to + len ≤ 6205440) × ((from + len ≤ to) ⊎ (to + len ≤ from))
         }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.moved hw.old.share to len) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Whether ratvisor has a network card of its own, and its registers, of 4 bytes. The card is a
@@ -679,6 +706,12 @@ unsafe extern "C" {
     pub safe fn hw_vm_get16(hw: &Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.now base size × (at + 2 ≤ size) }
         ensures { result < 65536 }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// The same, for what a request says of itself: the contracts then speak of what was read.
+    pub safe fn hw_vm_ask16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 2 ≤ size) }
+        ensures { (result < 65536) × (hw.new ≡ specs.with_asked hw.old (base + at) result) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_vm_put16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)

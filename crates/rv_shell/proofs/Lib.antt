@@ -5,12 +5,13 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌≤◌
-from Rattle.rv_shell.crate.needs use take_key-returns-then-code-eq10-clause-answers-goal, add-returns-clause-made-goal, add-returns-goal
-from Rattle.rv_shell.specs use Answers, Linked, Made, Obeyed, SameOrStopped, Sized, Somewhere, Startable
+from Rattle.rv_shell.crate.needs use take_key-returns-then-code-eq10-clause-goes-goal, take_key-returns-then-code-eq10-clause-answers-goal, add-returns-clause-made-goal, add-returns-goal
+from Rattle.rv_shell.specs use EndedFirst, Typed, Answers, Linked, Made, Obeyed, SameOrStopped, Sized, Somewhere, Startable
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
 from std.Logic use inl, inr, ◌⊎◌
+from native.List use get_or
 from std.Path use subst, sym, ◌∙◌, ◌≡◌
 
 -- A new machine is one that no processor was told of: it was not in the table, so it had no memory, and
@@ -73,3 +74,25 @@ take_key-returns-then-code-eq10-clause-answers known begun free enter =
       (answers known.args.shell.old known.borrow-watch.new (record last { typed = record last.typed { len = 0 } })
         known.watch.ensures.line.0 known.watch.ensures.ended
         (did.starts, did.stops, did.deletes, did.shows, did.creates))
+
+-- Only if the machine had ended does a key come so far.
+ended_first : (old mid new : Shell) → mid.typed ≡ old.typed → ((i : ℕ) → i < 64 → SameOrStopped old.vms mid.vms i)
+    → get_or mid.vms.state old.attached 0 ≡ 1 → Obeyed mid.vms new mid.typed.bytes mid.typed.len → EndedFirst old new
+unfolding EndedFirst
+ended_first old mid new same ended stopped did =
+    (mid.vms, ended, stopped, subst (λ line. Obeyed mid.vms new line.bytes line.len) same did)
+
+pub take_key-returns-then-code-eq10-clause-goes {𝓁} : take_key-returns-then-code-eq10-clause-goes-goal {𝓁}
+unfolding Obeyed
+take_key-returns-then-code-eq10-clause-goes known begun now_shown was_shown =
+    let did = known.obey-answer.ensures in
+    let last = known.borrow-obey.new in
+    let old = known.args.shell.old in
+    let free : 64 ≤ known.borrow-watch.new.attached = omega (known.if-attached-lt64.is) in
+    let stopped : get_or known.borrow-watch.new.vms.state old.attached 0 ≡ 1 = elim known.watch.ensures.shown [
+        | inl same ↦ absurd (omega (same, free, was_shown))
+        | inr gone ↦ gone.1 ] in
+    inr (subst (λ s. EndedFirst old s) (sym known.end-shell)
+      (ended_first old known.borrow-watch.new (record last { typed = record last.typed { len = 0 } })
+        known.watch.ensures.line.0 known.watch.ensures.ended stopped
+        (did.starts, did.stops, did.deletes, did.shows, did.creates)))

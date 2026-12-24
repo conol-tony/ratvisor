@@ -310,6 +310,17 @@ fn load_page(hw: &Hw, e: u64) -> Page
     p
 }
 
+/// Writes the first `len` bytes of a frame of ratvisor's own, an even number, and gives them to a machine.
+fn send_page(hw: &mut Hw, layout: &Layout, vm: u64, p: &Page, len: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 342) }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.ForIt hw.old hw.new vm 133120 }
+    ensures seen { specs.SeenWhole hw.old hw.new 133130 p.now (len / 2) }
+{
+    store_page(hw, FROM_INSIDE + FRAME, p, len);
+    net_give(hw, layout, vm, FROM_INSIDE, len);
+}
+
 /// Writes the first `len` bytes of a frame, an even number.
 fn store_page(hw: &mut Hw, e: u64, p: &Page, len: u64)
     requires { (e < 2 ^ 31) × (len ≤ 342) }
@@ -922,8 +933,9 @@ fn heard(lease: &mut Lease, m: &Message, mac: u64, time: u64)
 
 /// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
 fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e < 2 ^ 30) × (end < 2 ^ 31) }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e ≡ 133130) × (end < 2 ^ 31) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures offered { specs.Offered hw.old hw.new vm }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let b = e + 42;
@@ -933,8 +945,7 @@ fn dhcp_serve(hw: &mut Hw, layout: &Layout, vm: u64, e: u64, end: u64)
     }
     let asked = load_page(hw, e);
     let p = offer(&asked, vm, turned(card_mac(vm)), if kind == 1 { 2 } else { 5 });
-    store_page(hw, e, &p, 342);
-    net_give(hw, layout, vm, FROM_INSIDE, 342);
+    send_page(hw, layout, vm, &p, 342);
 }
 
 /// The answer to a machine's DHCP message, of the kind `kind`: the machine's address, and the rest of what it
@@ -1250,6 +1261,7 @@ fn whole(h: &Head, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
 fn from_machine(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
+    requires origin { specs.CameFrom hw.old.share vm 133120 }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
@@ -1261,8 +1273,9 @@ fn from_machine(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fo
     let kind = get16(hw, e + 12);
     if kind == 0x806 {
         if get16(hw, e + 20) == 1 && get32(hw, e + 38) == own {
-            answer(hw, e, own, OWN_CARD);
-            net_give(hw, layout, vm, FROM_INSIDE, 42);
+            let asked = load(hw, e);
+            let new = arp_answer(&asked, own, OWN_CARD);
+            send_arp(hw, layout, vm, &asked, &new);
         }
         return nothing(true);
     }
@@ -1292,8 +1305,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fo
     if to == own && protocol == ICMP && two(&h, header) / 256 == 8 {
         // A ping of ratvisor.
         let new = pong(&h, header);
-        store(hw, ip, &new);
-        deliver(hw, layout, vm, FROM_INSIDE, len);
+        send_pong(hw, layout, vm, &h, &new, header, len);
         return nothing(true);
     }
     if address(lease) == 0 || protocol != TCP && protocol != UDP && (protocol != ICMP || get8(hw, l4) != 8) {
@@ -1384,6 +1396,7 @@ fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &H
 fn from_outside(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures brought { specs.Brought hw.old hw.new ways.now fours.old sixes.old lease.new.six }
 {
     let e = FROM_OUTSIDE + FRAME;
     let kind = get16(hw, e + 12);
@@ -1750,9 +1763,8 @@ fn ask_six(hw: &mut Hw, ip: Six) -> Frame
 }
 
 /// Turns the question at `e` of who has an address into the answer that it is the card `mac`.
-fn answer_six(hw: &mut Hw, e: u64, mac: u64)
+fn answer_page(hw: &Hw, e: u64, mac: u64) -> Page
     requires { (e < 2 ^ 29) × (mac < 2 ^ 48) }
-    ensures { specs.PutsOnlyIn hw.old hw.new }
 {
     let who = get48(hw, e + 6);
     let from = get_six(hw, e + 22);
@@ -1761,7 +1773,15 @@ fn answer_six(hw: &mut Hw, e: u64, mac: u64)
     let nobody = from.high == 0;
     let to = if nobody { Six { high: ALL, low: 1 } } else { from };
     let card = if nobody { 0x3333_0000_0001 } else { who };
-    let p = neighbours(card, mac, ip, to, 136, if nobody { 0xa0 } else { 0xe0 }, ip, 2);
+    neighbours(card, mac, ip, to, 136, if nobody { 0xa0 } else { 0xe0 }, ip, 2)
+}
+
+/// And writes it over the question.
+fn answer_six(hw: &mut Hw, e: u64, mac: u64)
+    requires { (e < 2 ^ 29) × (mac < 2 ^ 48) }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+{
+    let p = answer_page(hw, e, mac);
     store_page(hw, e, &p, 86);
 }
 
@@ -1770,15 +1790,14 @@ fn tell(hw: &mut Hw, layout: &Layout, link: &Link, vm: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
+    ensures told { specs.Told hw.old hw.new vm }
 {
-    let e = FROM_INSIDE + FRAME;
     let leads = address_six(hw, link).high != 0;
     let net = network(hw, vm);
     let most = link.most;
     let names = leads && link.names.high != 0;
     let p = router(turned(card_mac(vm)), net, leads, if most >= 1280 && most < 1480 { most } else { 1480 }, names);
-    store_page(hw, e, &p, 142);
-    net_give(hw, layout, vm, FROM_INSIDE, 142);
+    send_page(hw, layout, vm, &p, 142);
 }
 
 /// Takes what a router outside says, in the ICMP message at `m` that ends at `end`.
@@ -1879,6 +1898,7 @@ fn heard_six(link: &mut Link, m: &Message, from: Six, own: u64, now: u64) -> boo
 fn step_six(hw: &mut Hw, layout: &Layout, link: &Link) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures told { specs.Uncopied hw.old.share hw.new.share ⊎ ((vm : ℕ) × specs.Told hw.old hw.new vm) }
 {
     let now = seconds(hw);
     let soon = hw_word_get(hw, SIX_SOON);
@@ -2020,6 +2040,7 @@ fn whole_six(h: &Head, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
 fn from_machine_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
+    requires origin { specs.CameFrom hw.old.share vm 133120 }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
@@ -2046,8 +2067,8 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, 
         let who = get_six(hw, l4 + 8);
         // Only ratvisor's own addresses: that a machine asks for its own must stay unanswered.
         if rest >= 24 && who.low == 1 && (who.high == LINK_LOCAL || who.high == net) {
-            answer_six(hw, e, OWN_CARD);
-            net_give(hw, layout, vm, FROM_INSIDE, 86);
+            let p = answer_page(hw, e, OWN_CARD);
+            send_page(hw, layout, vm, &p, 86);
         } else if rest >= 24 && who.high == net && from.high == 0 {
             // The address that it is about to take, for the ways in: it may send nothing else.
             link.places[(vm % 64) as usize] = who.low;
@@ -2058,8 +2079,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, 
     if to_own && kind == 128 {
         // A ping of ratvisor.
         let new = pong_six(&h, from, to);
-        store(hw, ip, &new);
-        deliver(hw, layout, vm, FROM_INSIDE, len);
+        send_pong_six(hw, layout, vm, &h, &new, from, to, len);
         return nothing(true);
     }
     // Only from its own network.
@@ -2159,6 +2179,7 @@ fn lead_out_six(hw: &mut Hw, link: &Link, ways: &Ways, talks: &[TalkSix; 4096], 
 fn from_outside_six(hw: &mut Hw, layout: &Layout, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures brought { specs.BroughtSix hw.old hw.new ways.now sixes.old link.new }
 {
     let e = FROM_OUTSIDE + FRAME;
     let ip = e + 14;
@@ -2311,6 +2332,11 @@ fn lead_back(hw: &mut Hw, layout: &Layout, talks: &[Talk; 4096], h: &Head, new: 
     ensures quotes {
         quoted ≡ true → specs.Stands hw.new (131096 + header + 8) new.now 0 80 × specs.Stands hw.new 131096 outer.now 0 (header + 8)
     }
+    ensures seen { quoted ≡ false → specs.Seen hw.old hw.new 131096 new.now 0 80 }
+    ensures seen_quotes {
+        quoted ≡ true → specs.Seen hw.old hw.new (131096 + header + 8) new.now 0 80 × specs.Seen hw.old hw.new 131096 outer.now 0 (header + 8)
+    }
+    ensures brought { specs.BackFour hw.old hw.new talks.now }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2335,6 +2361,9 @@ fn lead_back_six(hw: &mut Hw, layout: &Layout, talks: &[TalkSix; 4096], h: &Head
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
     ensures stands { quoted ≡ false → specs.Stands hw.new 131096 new.now 0 80 }
     ensures quotes { quoted ≡ true → specs.Stands hw.new 131144 new.now 0 80 × specs.Stands hw.new 131096 outer.now 0 48 }
+    ensures seen { quoted ≡ false → specs.Seen hw.old hw.new 131096 new.now 0 80 }
+    ensures seen_quotes { quoted ≡ true → specs.Seen hw.old hw.new 131144 new.now 0 80 × specs.Seen hw.old hw.new 131096 outer.now 0 48 }
+    ensures brought { specs.BackSix hw.old hw.new talks.now }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2358,6 +2387,8 @@ fn lead_in(hw: &mut Hw, layout: &Layout, ways: &Ways, h: &Head, new: &Head, prot
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
+    ensures seen { specs.Seen hw.old hw.new 131096 new.now 0 80 }
+    ensures brought { specs.InFour hw.old hw.new ways.now }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, vm, FROM_OUTSIDE, len);
@@ -2374,9 +2405,49 @@ fn lead_in_six(hw: &mut Hw, layout: &Layout, link: &Link, ways: &Ways, h: &Head,
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
+    ensures seen { specs.Seen hw.old hw.new 131096 new.now 0 80 }
+    ensures brought { specs.InSix hw.old hw.new ways.now link.now }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, vm, FROM_OUTSIDE, len);
+}
+
+/// Gives a machine the answer `new` to its question who has ratvisor's address.
+fn send_arp(hw: &mut Hw, layout: &Layout, vm: u64, asked: &Head, new: &Head)
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old
+          × specs.Arp new.now 2 (specs.card asked.now 22) 2690284549633 (specs.inside vm) (specs.card asked.now 22) (specs.four asked.now 28)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.ForIt hw.old hw.new vm 133120 }
+    ensures seen { specs.Seen hw.old hw.new 133130 new.now 0 80 }
+{
+    store(hw, FROM_INSIDE + FRAME, new);
+    net_give(hw, layout, vm, FROM_INSIDE, 42);
+}
+
+/// Gives a machine the answer `new` to its ping `h` of ratvisor; and the same over IPv6.
+fn send_pong(hw: &mut Hw, layout: &Layout, vm: u64, h: &Head, new: &Head, l4: u64, len: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.Pong h.now new.now l4 }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.ForIt hw.old hw.new vm 133120 }
+    ensures seen { specs.Seen hw.old hw.new 133144 new.now 0 80 }
+{
+    store(hw, FROM_INSIDE + FRAME + 14, new);
+    deliver(hw, layout, vm, FROM_INSIDE, len);
+}
+
+fn send_pong_six(hw: &mut Hw, layout: &Layout, vm: u64, h: &Head, new: &Head, from: Six, to: Six, len: u64)
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.SixAt h.now 8 from × specs.SixAt h.now 24 to
+          × specs.SixAt new.now 8 to × specs.SixAt new.now 24 from × (specs.two new.now 40 ≡ 33024 + specs.two h.now 40 % 256)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.ForIt hw.old hw.new vm 133120 }
+    ensures seen { specs.Seen hw.old hw.new 133144 new.now 0 80 }
+{
+    store(hw, FROM_INSIDE + FRAME + 14, new);
+    deliver(hw, layout, vm, FROM_INSIDE, len);
 }
 
 /// Gives machine `vm` the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, as from
@@ -2388,6 +2459,7 @@ fn deliver(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u64
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
     ensures puts { specs.PutsIn hw.old hw.new from 22 }
+    ensures shown { specs.Shown hw.old hw.new (from + 22) }
 {
     let mac = turned(card_mac(vm));
     put48(hw, from + FRAME, mac);
@@ -2406,6 +2478,7 @@ pub fn outside_six(hw: &Hw, lease: &Lease) -> Six
 pub fn net_step(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures stepped { specs.Stepped hw.old hw.new ways.now fours.old sixes.old }
 {
     if hw_net_mac(hw) == 0 {
         return nothing(false);
@@ -2434,6 +2507,15 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fo
             return ask(hw, address(lease), ip);
         }
     }
+    from_inside(hw, layout, lease, ways, fours, sixes, busy)
+}
+
+/// Takes the next frame that a machine sent, each in its turn, and handles it.
+fn from_inside(hw: &mut Hw, layout: &Layout, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], busy: bool) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures served { specs.Served hw.old hw.new }
+{
     let turn = hw_word_get(hw, TURN) % 64;
     let mut i: u64 = 0;
     while i < 64 {

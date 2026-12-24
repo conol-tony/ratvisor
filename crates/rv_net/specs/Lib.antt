@@ -17,7 +17,7 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells
-pub from Rv.Share use Between
+pub from Rv.Share use Between, CameFrom, Showed, Uncopied
 
 -- A way in at the port `port` outside, to port `inner` of machine `vm`.
 abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
@@ -540,3 +540,93 @@ advert l bytes len still own now (suc n) at =
 abbrev pub Held : Lease → Lease → Type 0
 Held old new = ((new.address ≡ old.address) ⊎ (new.address ≡ 0)) × (new.mask ≡ old.mask) × (new.router ≡ old.router)
   × (new.names ≡ old.names) × (new.server ≡ old.server) × (new.offered ≡ old.offered)
+
+-- Every copy since then shows what the buffer still has from `low` on; the bytes of the headers `h` from `low` to before
+-- `high`, at `at`; and the first `n` parts of a frame, at `e`. So a machine got them, whatever the buffer has afterwards.
+abbrev pub Shown : Machine → Machine → ℕ → Type 0
+Shown old new low = (i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → low ≤ x → new.share.seen i x ≡ new.share.put x
+
+abbrev pub Seen : Machine → Machine → ℕ → Head → ℕ → ℕ → Type 0
+Seen old new at h low high =
+  (i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (j : ℕ) → low ≤ j → j < high → new.share.seen i (at + j) ≡ byte h j
+
+abbrev pub SeenWhole : Machine → Machine → ℕ → Page → ℕ → Type 0
+SeenWhole old new e p n =
+  (i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (j : ℕ) → j < n
+    → new.share.seen i (e + j * 2) * 256 + new.share.seen i (e + j * 2 + 1) ≡ part p j
+
+-- Every copy since then is of what is in the buffer from `at` on, and to machine `vm`.
+abbrev pub ForIt : Machine → Machine → ℕ → ℕ → Type 0
+ForIt old new vm at = Between old.share new.share (old.share.at (vm % 64)) (old.share.long (vm % 64)) at 1524 1
+
+-- What came from outside went only to machine `vm`, because a way in leads there from the port that it is for, and the
+-- machine got it with its own address and port in the headers; and over IPv6, also only because it is from a near address.
+abbrev pub InFour : Machine → Machine → Ways → Type 0
+InFour old new ways =
+  (vm : ℕ) × (protocol : ℕ) × (l4 : ℕ) × (h : Head) × (n : Head)
+    × Leads ways (two h (port_place protocol l4 false)) vm (two n (port_place protocol l4 false))
+    × (four n 16 ≡ inside vm + 1) × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+
+abbrev pub InSix : Machine → Machine → Ways → Link → Type 0
+InSix old new ways link =
+  (vm : ℕ) × (protocol : ℕ) × (h : Head) × (n : Head) × (from_ : Six) × (own : Six)
+    × Leads ways (two h (port_place protocol 40 false)) vm (two n (port_place protocol 40 false))
+    × SixAt n 24 own × (own.high % 65536 ≡ vm) × (own.low ≡ get_or link.places vm 0)
+    × SixAt h 8 from_ × NearSix link from_ × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+
+-- Or because it answers the connection `n`, which machine `vm` opened; or is an ICMP error about a packet of it.
+abbrev pub BackFour : Machine → Machine → List Talk → Type 0
+BackFour old new talks =
+  (vm : ℕ) × (n : ℕ) × (l4 : ℕ) × (header : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
+    × Answers (talk talks n) h l4 quoted n × ((talk talks n).what / 1024 % 64 ≡ vm)
+    × Returned (talk talks n) h its l4 quoted × ForIt old new vm 131072
+    × (quoted ≡ false → Seen old new 131096 its 0 80)
+    × (quoted ≡ true → Error was outer header vm h its × Seen old new (131096 + header + 8) its 0 80
+        × Seen old new 131096 outer 0 (header + 8))
+
+abbrev pub BackSix : Machine → Machine → List TalkSix → Type 0
+BackSix old new talks =
+  (vm : ℕ) × (n : ℕ) × (net : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
+    × AnswersSix (talk_six talks n) h quoted n × ((talk_six talks n).what / 1024 % 64 ≡ vm) × (net % 65536 ≡ vm)
+    × ReturnedSix (talk_six talks n) h its quoted net × ForIt old new vm 131072
+    × (quoted ≡ false → Seen old new 131096 its 0 80)
+    × (quoted ≡ true → ErrorSix was outer (record { high = net; low = (talk_six talks n).host }) h its
+        × Seen old new 131144 its 0 80 × Seen old new 131096 outer 0 48)
+
+-- All that is done with what came from outside: no machine gets it, or one of those four holds.
+abbrev pub BroughtSix : Machine → Machine → Ways → List TalkSix → Link → Type 0
+BroughtSix old new ways sixes link = Uncopied old.share new.share ⊎ InSix old new ways link ⊎ BackSix old new sixes
+
+abbrev pub Brought : Machine → Machine → Ways → List Talk → List TalkSix → Link → Type 0
+Brought old new ways fours sixes link =
+  Uncopied old.share new.share ⊎ InFour old new ways ⊎ BackFour old new fours ⊎ InSix old new ways link ⊎ BackSix old new sixes
+
+-- What ratvisor tells a machine of its network over IPv6, and what it offers one over IPv4, is what the machine gets.
+abbrev pub Told : Machine → Machine → ℕ → Type 0
+Told old new vm =
+  (p : Page) × (net : ℕ) × (leads : Bool) × (most : ℕ) × (names : Bool)
+    × (net % 65536 ≡ vm % 64) × Router p net leads most names × ForIt old new vm 133120 × SeenWhole old new 133130 p 71
+
+abbrev pub Offered : Machine → Machine → ℕ → Type 0
+Offered old new vm =
+  Uncopied old.share new.share
+    ⊎ ((p : Page) × (kind : ℕ) × Offer p vm kind × ForIt old new vm 133120 × SeenWhole old new 133130 p 171)
+
+-- Every copy since then is out of a machine, and none is to one.
+unfoldable pub OutOnly : Machine → Machine → Type 0
+OutOnly old new = (old.share.copies ≤ new.share.copies)
+  × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → new.share.copy i 5 ≡ 0)
+
+-- What is done with the machines' own frames: they are only taken; or the last was taken from machine `vm`, and then
+-- whatever goes to a machine goes to that one.
+abbrev pub Served : Machine → Machine → Type 0
+Served old new = OutOnly old new
+  ⊎ ((m : Machine) × (vm : ℕ) × OutOnly old m × CameFrom m.share vm 133120 × ForIt m new vm 133120)
+
+-- One step: first what came from outside, then what ratvisor sends out itself, which no machine gets, then what it
+-- tells one of its network, then what the machines sent.
+unfoldable pub Stepped : Machine → Machine → Ways → List Talk → List TalkSix → Type 0
+Stepped old new ways fours sixes =
+  (a : Machine) × (d : Machine) × (b : Machine) × (link : Link)
+    × Brought old a ways fours sixes link × Uncopied a.share d.share
+    × (Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)) × Served b new

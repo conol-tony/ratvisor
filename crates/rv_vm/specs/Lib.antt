@@ -3,28 +3,29 @@ pub mod Allows
 pub from Rattle.rv_hw.specs use VmFits, config_of, layout_of, vm_of
 pub from Rv.Exits use Served, event_ok, xcr0_ok
 pub from Rv.Launch use LayoutFits
-pub from Rv.Share use Between, put1, Alone, HeldAt, Quiet, Share, Unmoved, machine_of_order, settled
+pub from Rv.Share use Between, CameFrom, Filled, Showed, put1, Alone, HeldAt, Quiet, Share, Unmoved, machine_of_order, settled
 pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Mine, OfVm, ShareOnly, Shells, Touches, with_share
-pub from Rv.Machine use MsrsOnly, VmcsOnly, Within, Writable, exit_reason, msr_apic_base, ready, root, together
+pub from Rv.Machine use MsrsOnly, VmcsOnly, VmcsAndPosts, Within, Writable, exit_reason, msr_apic_base, ready, root, together
 pub from Rv.Vm use OwnField, Restored, Turned, VmLaunchable, VmResumable, vm_event_ok
 pub from native.Bits use test_bit
 pub from Prim.Native.Nat use bit_and, bit_or
 pub from Rv.Fields use entry_controls, entry_value
 pub from Rv.Machine use entry_event
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ◌^◌, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 pub from native.Bool use eqb
 from native.Bool use leb, ltb
 from std.List use List
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_vm.types use Local, Saved
+from Rattle.rv_vm.types use Local, Request, Saved
 from Rattle.rv_hw.types use GuestRegs
+pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers
-pub from Rattle.rv_nvme.specs use Ends, SameAsked
+pub from Rattle.rv_nvme.specs use Ends, Open, SameAsked, WordsOnlyIn
 pub from native.List use get_or
 pub from std.Bool use cond
-from std.Bool use Bool, false, not, true, ◌&&◌
-from Rv.Machine use Machine
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+pub from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
@@ -64,13 +65,6 @@ Looked v old new = ShareOnly old new
   × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
   × ((cpu place : ℕ) → old.share.clear v cpu place ≡ 1 → new.share.clear v cpu place ≡ 1)
 
--- What ends is the slot's request: its machine, its place in that machine's ring, its buffer, and data
--- goes to the machine only if it asked to read.
-abbrev pub EndOf : Slots → ℕ → ℕ → ℕ → Bool → ℕ → Type 0
-EndOf slots slot vm head read from_ =
-    (vm ≡ get_or slots.vm slot 0 % 64) × (head ≡ get_or slots.head slot 0)
-      × (read ≡ true → get_or slots.kind slot 0 ≡ 2) × (from_ ≡ 397312 + slot * 131072)
-
 -- All the bytes of the slot's request were done.
 abbrev pub Whole : Slots → ℕ → Type 0
 Whole slots slot = get_or slots.all slot 0 ≤ get_or slots.done slot 0
@@ -79,20 +73,60 @@ Whole slots slot = get_or slots.all slot 0 ≤ get_or slots.done slot 0
 abbrev pub kind_of : ℕ → ℕ
 kind_of kind = cond (eqb kind 1) 2 (cond (eqb kind 2) 1 0)
 
--- A slot has this request, of which nothing is done.
-abbrev pub Recorded : Slots → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-Recorded slots slot vm epoch head sector all =
-    (get_or slots.vm slot 0 ≡ vm) × (get_or slots.epoch slot 0 ≡ epoch) × (get_or slots.head slot 0 ≡ head)
-      × (get_or slots.sector slot 0 ≡ sector) × (get_or slots.all slot 0 ≡ all) × (get_or slots.done slot 0 ≡ 0)
-      × (get_or slots.tries slot 0 ≡ 0)
+-- The table has this request in its slot, and its machine, whose disk had been reset `epoch` times, waits for it.
+-- Nothing of it is done.
+abbrev pub Recorded : Slots → ℕ → Request → Type 0
+Recorded slots epoch r =
+    (get_or slots.vm r.slot 0 ≡ r.vm) × (get_or slots.epoch r.slot 0 ≡ epoch) × (get_or slots.head r.slot 0 ≡ r.head)
+      × (get_or slots.sector r.slot 0 ≡ r.sector) × (get_or slots.all r.slot 0 ≡ r.bytes) × (get_or slots.done r.slot 0 ≡ 0)
+      × (get_or slots.tries r.slot 0 ≡ 0) × (get_or slots.waits r.slot 0 ≡ 1) × (get_or slots.kind r.slot 0 ≡ kind_of r.kind)
 
 -- No other slot's request differs.
 abbrev pub OnlySlot : Slots → Slots → ℕ → Type 0
-OnlySlot old new slot = (i : ℕ) → i ≢ slot
+OnlySlot old new slot = (new.busy ≡ old.busy) × (new.on ≡ old.on) × ((i : ℕ) → i ≢ slot
   → (get_or new.vm i 0 ≡ get_or old.vm i 0) × (get_or new.epoch i 0 ≡ get_or old.epoch i 0)
       × (get_or new.head i 0 ≡ get_or old.head i 0) × (get_or new.kind i 0 ≡ get_or old.kind i 0)
       × (get_or new.sector i 0 ≡ get_or old.sector i 0) × (get_or new.all i 0 ≡ get_or old.all i 0)
-      × (get_or new.done i 0 ≡ get_or old.done i 0)
+      × (get_or new.done i 0 ≡ get_or old.done i 0) × (get_or new.waits i 0 ≡ get_or old.waits i 0))
+
+-- No drive has a request of this slot, and no machine waits for one.
+abbrev pub IsFree : Slots → ℕ → Type 0
+IsFree slots slot = (get_or slots.busy slot 0 ≢ 1) × (get_or slots.waits slot 0 ≢ 1)
+
+-- The slot's machine has been told, and no other's; and nothing else of the table differs. Or this, and the slot is
+-- free.
+abbrev pub Closes : Slots → Slots → ℕ → Type 0
+Closes old new slot = (new ≡ record old { waits = new.waits }) × (get_or new.waits slot 0 ≡ 0)
+  × ((i : ℕ) → i ≢ slot → get_or new.waits i 0 ≡ get_or old.waits i 0)
+
+abbrev pub Frees : Slots → Slots → ℕ → Type 0
+Frees old new slot = (new ≡ record old { busy = new.busy; waits = new.waits })
+  × (get_or new.waits slot 0 ≡ 0) × (get_or new.busy slot 0 ≡ 0)
+  × ((i : ℕ) → i ≢ slot → (get_or new.waits i 0 ≡ get_or old.waits i 0) × (get_or new.busy i 0 ≡ get_or old.busy i 0))
+
+-- Where the data of a slot is in the buffer; and the lesser of two numbers.
+abbrev pub data_of : ℕ → ℕ
+data_of slot = cond (eqb slot 32) 0 (397312 + slot * 131072)
+
+abbrev pub at_most : ℕ → ℕ → ℕ
+at_most most n = cond (ltb most n) most n
+
+-- Nothing differs but what was read of a request; four bytes of that, and eight, the lowest first.
+abbrev pub AsksOnly : Machine → Machine → Type 0
+AsksOnly old new = new ≡ record old { asked = new.asked }
+
+abbrev pub four_asked : Machine → ℕ → ℕ
+four_asked m at = m.asked at + m.asked (at + 2) * 65536
+
+abbrev pub eight_asked : Machine → ℕ → ℕ
+eight_asked m at = four_asked m at + four_asked m (at + 4) * 4294967296
+
+-- The request is what the machine, whose memory is at `base`, wrote in its header, as it was read: 0 there is to
+-- read, 1 to write and 4 to flush, and the sector is eight bytes further.
+abbrev pub AskedOf : Machine → ℕ → Request → Type 0
+AskedOf m base r =
+    let says = four_asked m (base + r.header) in
+    ((r.kind ≡ 3) × (says ≡ 4)) ⊎ ((r.kind ≡ says + 1) × (says < 2) × (r.sector ≡ eight_asked m (base + r.header + 8)))
 
 -- Place `slot` has these registers.
 unfoldable pub Holds : Saved → ℕ → GuestRegs → Type 0
@@ -215,7 +249,31 @@ Highest l slot v = (u : ℕ) → u < 256 → v < u → test_bit (word l slot (20
 
 -- Nothing of the processor differs but what it took out of the shared words.
 abbrev pub TakesOnly : Machine → Machine → Type 0
-TakesOnly old new = new ≡ record old { taken = new.taken }
+TakesOnly old new = new ≡ record old { taken = new.taken; takes = new.takes }
+
+-- And of those, only from the `n` words from `at` on.
+abbrev pub TakesAt : Machine → Machine → ℕ → ℕ → Type 0
+TakesAt old new at n = (x : ℕ) → (x < at) ⊎ (at + n ≤ x) → (new.taken x ≡ old.taken x) × (new.takes x ≡ old.takes x)
+
+-- The words of the virtual processor in place `slot` are what they were.
+abbrev pub SameWords : Local → Local → ℕ → Type 0
+SameWords l m slot = (j : ℕ) → j < 32 → word m slot j ≡ word l slot j
+
+-- What an INIT does, which comes in word `at` of the shared ones: nothing changes unless one was taken out of there,
+-- nor then for a machine's first processor. Any other has then not started (word 1), and has no deadline, and no
+-- interrupt that waits or is being served.
+abbrev pub Inited : Machine → Machine → Local → Local → ℕ → ℕ → ℕ → Type 0
+Inited old new l m slot at k =
+  (((new.takes at ≡ old.takes at) ⊎ (k ≡ 0)) × SameWords l m slot)
+    ⊎ ((new.takes at ≡ old.takes at + 1) × (k ≢ 0) × (word m slot 1 ≡ 0) × (word m slot 5 ≡ 0)
+        × ((j : ℕ) → j < 8 → word m slot (16 + j) ≡ 0))
+
+-- What a SIPI does, which comes in word `at`: nothing changes unless one was taken out of there, and then only that
+-- the processor has started (word 1) and is not halted (word 2).
+abbrev pub Begun : Machine → Machine → Local → Local → ℕ → ℕ → Type 0
+Begun old new l m slot at =
+  ((new.takes at ≡ old.takes at) × SameWords l m slot)
+    ⊎ ((new.takes at ≡ old.takes at + 1) × (word m slot 1 ≢ 0) × ((j : ℕ) → j < 32 → j ≢ 1 → j ≢ 2 → word m slot j ≡ word l slot j))
 
 -- Where the shared words of virtual processor `k` of machine `vm` begin.
 abbrev pub vcpu_at : ℕ → ℕ → ℕ
@@ -225,8 +283,8 @@ vcpu_at vm k = 45568 + vm % 64 * 512 + k % 64 * 8
 -- left alone, or all that was taken out of it was added to those that wait.
 abbrev pub Joined : Machine → Machine → Local → Local → ℕ → ℕ → ℕ → Type 0
 Joined old new l m slot at i =
-  ((new.taken at ≡ old.taken at) × (word m slot (20 + i) ≡ word l slot (20 + i)))
-    ⊎ (word m slot (20 + i) ≡ bit_or (word l slot (20 + i)) (new.taken at))
+  ((new.takes at ≡ old.takes at) × (word m slot (20 + i) ≡ word l slot (20 + i)))
+    ⊎ ((new.takes at ≡ old.takes at + 1) × (word m slot (20 + i) ≡ bit_or (word l slot (20 + i)) (new.taken at)))
 
 -- What is to be delivered at the next entry is what was, or an interrupt that waited.
 abbrev pub Delivers : Machine → Machine → Local → ℕ → Type 0
@@ -239,15 +297,30 @@ StillWaits new l m slot = (v : ℕ) → v < 256 → Waits l slot v → Waits m s
 
 -- The deadline (word 5, `OWN_DEADLINE`) stands until its time, and until then nothing changes. Then the
 -- vector of the timer's entry (word 6, `OWN_TIMER`) waits, if the entry's mask, bit 16, is off and the vector is
--- one; and nothing else begins to wait.
+-- one; and nothing else begins to wait, and whatever waited still does. A deadline of 0 is none, and never comes.
 abbrev pub Alarm : Local → Local → ℕ → ℕ → Type 0
 Alarm old new slot now =
   (((j : ℕ) → j < 32 → word new slot j ≡ word old slot j) × ((word old slot 5 ≡ 0) ⊎ (now < word old slot 5)))
-    ⊎ ((word old slot 5 ≤ now) × (word new slot 5 ≡ 0)
+    ⊎ ((word old slot 5 ≢ 0) × (word old slot 5 ≤ now) × (word new slot 5 ≡ 0)
+        × ((j : ℕ) → j < 32 → j ≢ 5 → (j < 20) ⊎ (24 ≤ j) → word new slot j ≡ word old slot j)
+        × ((v : ℕ) → v < 256 → Waits old slot v → Waits new slot v)
         × (test_bit (word old slot 6) 16 ≡ false → 32 ≤ word old slot 6 % 256 → Waits new slot (word old slot 6 % 256))
         × ((v : ℕ) → v < 256 → Waits new slot v
             → Waits old slot v
               ⊎ ((test_bit (word old slot 6) 16 ≡ false) × (32 ≤ word old slot 6 % 256) × (v ≡ word old slot 6 % 256))))
+
+-- All that `collect` does with the processor in place `slot`, whose order, word 0, says which one it is: first the
+-- INIT, then the SIPI, then every interrupt that was taken out of the shared words is added to those that wait, and
+-- then the timer.
+unfoldable pub Collected : Machine → Machine → Local → Local → ℕ → ℕ → Type 0
+Collected old new l m slot now =
+  let k = word l slot 0 / 256 % 64 in
+  let at = vcpu_at ((word l slot 0 - 1) % 64) k in
+  (a : Local) × (b : Local) × (c : Local)
+    × Inited old new l a slot (at + 4) k × Begun old new a b slot (at + 5)
+    × ((i : ℕ) → i < 4 → Joined old new b c slot (at + i) i)
+    × ((word c slot 5 ≡ word b slot 5) × (word c slot 6 ≡ word b slot 6))
+    × Alarm c m slot now
 
 -- No deadline that has come is left.
 abbrev pub NoneDue : Local → ℕ → ℕ → Type 0
@@ -292,3 +365,105 @@ StartRegisters s slot rsi rdx =
       × (get_or s.r8 slot 0 ≡ 0) × (get_or s.r9 slot 0 ≡ 0) × (get_or s.r10 slot 0 ≡ 0) × (get_or s.r11 slot 0 ≡ 0)
       × (get_or s.r12 slot 0 ≡ 0) × (get_or s.r13 slot 0 ≡ 0) × (get_or s.r14 slot 0 ≡ 0) × (get_or s.r15 slot 0 ≡ 0)
       × (get_or s.xcr0 slot 0 ≡ 1)
+
+-- What is kept for place `i` is what was: every register, field and flag. Or a SIPI starts it anew.
+unfoldable pub SamePlace : Saved → Saved → ℕ → Type 0
+SamePlace old new i =
+  (get_or new.rax i 0 ≡ get_or old.rax i 0) × (get_or new.rcx i 0 ≡ get_or old.rcx i 0)
+    × (get_or new.rdx i 0 ≡ get_or old.rdx i 0) × (get_or new.rbx i 0 ≡ get_or old.rbx i 0)
+    × (get_or new.rbp i 0 ≡ get_or old.rbp i 0) × (get_or new.rsi i 0 ≡ get_or old.rsi i 0)
+    × (get_or new.rdi i 0 ≡ get_or old.rdi i 0) × (get_or new.r8 i 0 ≡ get_or old.r8 i 0)
+    × (get_or new.r9 i 0 ≡ get_or old.r9 i 0) × (get_or new.r10 i 0 ≡ get_or old.r10 i 0)
+    × (get_or new.r11 i 0 ≡ get_or old.r11 i 0) × (get_or new.r12 i 0 ≡ get_or old.r12 i 0)
+    × (get_or new.r13 i 0 ≡ get_or old.r13 i 0) × (get_or new.r14 i 0 ≡ get_or old.r14 i 0)
+    × (get_or new.r15 i 0 ≡ get_or old.r15 i 0) × (get_or new.xcr0 i 0 ≡ get_or old.xcr0 i 0)
+    × (get_or new.afresh i 0 ≡ get_or old.afresh i 0) × (get_or new.entry i 0 ≡ get_or old.entry i 0)
+    × ((j : ℕ) → j < 51 → get_or new.fields (i * 51 + j) 0 ≡ get_or old.fields (i * 51 + j) 0)
+
+unfoldable pub Anew : Saved → ℕ → Type 0
+Anew s i = (sipi : ℕ) × (rdx : ℕ) × (256 ≤ sipi) × StartFields s i sipi × StartRegisters s i 0 rdx
+  × (get_or s.afresh i 0 ≡ 1)
+
+abbrev pub Changed : Saved → Saved → ℕ → Type 0
+Changed old new i = SamePlace old new i ⊎ Anew new i
+
+-- What is kept for place `i` is what its virtual processor had when it last left this processor, the general registers
+-- and the 51 fields: unless it starts anew. So it stays while others run, and goes on with it.
+unfoldable pub LastRegisters : Saved → ℕ → (ℕ → ℕ) → Type 0
+LastRegisters s i last =
+  (get_or s.rax i 0 ≡ last 0) × (get_or s.rcx i 0 ≡ last 1) × (get_or s.rdx i 0 ≡ last 2) × (get_or s.rbx i 0 ≡ last 3)
+    × (get_or s.rbp i 0 ≡ last 4) × (get_or s.rsi i 0 ≡ last 5) × (get_or s.rdi i 0 ≡ last 6) × (get_or s.r8 i 0 ≡ last 7)
+    × (get_or s.r9 i 0 ≡ last 8) × (get_or s.r10 i 0 ≡ last 9) × (get_or s.r11 i 0 ≡ last 10) × (get_or s.r12 i 0 ≡ last 11)
+    × (get_or s.r13 i 0 ≡ last 12) × (get_or s.r14 i 0 ≡ last 13) × (get_or s.r15 i 0 ≡ last 14) × (get_or s.xcr0 i 0 ≡ last 15)
+
+unfoldable pub Carries : (ℕ → ℕ → ℕ) → (ℕ → ℕ → ℕ) → Saved → ℕ → Type 0
+Carries regs vmcs s i = get_or s.afresh i 0 ≡ 0
+  → LastRegisters s i (regs i) × ((j : ℕ) → j < 51 → get_or s.fields (i * 51 + j) 0 ≡ vmcs i (field_at j))
+      × (get_or s.entry i 0 ≡ bit_and (vmcs i entry_controls) 512)
+
+-- And so for all 16 but the one in place `loaded`, which has its state on the processor.
+unfoldable pub AllCarry : (ℕ → ℕ → ℕ) → (ℕ → ℕ → ℕ) → Saved → ℕ → Type 0
+AllCarry regs vmcs s loaded = (i : ℕ) → i < 16 → i ≢ loaded → Carries regs vmcs s i
+
+-- And it does go on with that: in its registers, and in the VMCS, as far as each field keeps it.
+unfoldable pub GoesOn : Machine → ℕ → GuestRegs → Type 0
+GoesOn m slot r = let last = m.last_regs slot in
+  (r.rax ≡ last 0) × (r.rcx ≡ last 1) × (r.rdx ≡ last 2) × (r.rbx ≡ last 3)
+    × (r.rbp ≡ last 4) × (r.rsi ≡ last 5) × (r.rdi ≡ last 6) × (r.r8 ≡ last 7)
+    × (r.r9 ≡ last 8) × (r.r10 ≡ last 9) × (r.r11 ≡ last 10) × (r.r12 ≡ last 11)
+    × (r.r13 ≡ last 12) × (r.r14 ≡ last 13) × (r.r15 ≡ last 14) × (r.xcr0 ≡ last 15)
+
+abbrev pub GoesOnFields : Machine → ℕ → Machine → Type 0
+GoesOnFields old slot new = (i : ℕ) → i < 51 → new.vmcs (field_at i) ≡ fit (field_at i) (old.last_vmcs slot (field_at i))
+
+-- Nothing differs but what waits for processors of machine `vm`, whose shared words are the 512 from here on: so no
+-- other machine is interrupted.
+abbrev pub PostsTo : Machine → Machine → ℕ → Type 0
+PostsTo old new vm =
+    (x : ℕ) → (x < 45568 + vm % 64 * 512) ⊎ (46080 + vm % 64 * 512 ≤ x) → (new.posts x ≡ old.posts x) × (new.posted x ≡ old.posted x)
+
+abbrev pub PostsIn : Machine → Machine → ℕ → Type 0
+PostsIn old new vm = (new ≡ record old { posts = new.posts; posted = new.posted }) × PostsTo old new vm
+
+-- What a write to the interrupt command register asks, as the processor's manual has it (volume 3, 12.6.1): the kind is
+-- in bits 8 to 10, and 0 and 1 are interrupts, 5 is INIT, 6 is a SIPI; the destination is by APIC ID in the upper half,
+-- where all ones is everyone, or by bits 18 and 19 the sender, everyone, or everyone else.
+abbrev pub meant : ℕ → ℕ → ℕ → Bool
+meant value k i =
+    cond (eqb (value / 262144 % 4) 0) (eqb (value / 4294967296) i || eqb (value / 4294967296) 4294967295)
+      (cond (eqb (value / 262144 % 4) 1) (eqb i k) (cond (eqb (value / 262144 % 4) 2) true (not (eqb i k))))
+
+-- Bit 11 asks for a logical destination, which there is none of; vectors below 32 are the processor's own; and an INIT
+-- with bit 15 and without bit 14 only ends one.
+abbrev pub calls : ℕ → Bool
+calls value =
+    cond (ltb (value / 256 % 8) 2) (eqb (value / 2048 % 2) 0 && leb 32 (value % 256))
+      (cond (eqb (value / 256 % 8) 5) (eqb (value / 2048 % 2) 0 && (eqb (value / 32768 % 2) 0 || eqb (value / 16384 % 2) 1))
+        (eqb (value / 256 % 8) 6 && eqb (value / 2048 % 2) 0))
+
+abbrev pub reaches : ℕ → ℕ → ℕ → Bool
+reaches value k i = meant value k i && (ltb (value / 256 % 8) 2 || not (eqb i k))
+
+-- In which of its words it waits for a processor: four have a bit for each vector, then come INIT and SIPI.
+abbrev pub call_word : ℕ → ℕ
+call_word value = cond (ltb (value / 256 % 8) 2) (value % 256 / 64) (cond (eqb (value / 256 % 8) 5) 4 5)
+
+abbrev pub call_bits : ℕ → ℕ
+call_bits value = cond (ltb (value / 256 % 8) 2) (2 ^ (value % 256 % 64)) (cond (eqb (value / 256 % 8) 5) 1 (256 + value % 256))
+
+-- It waits, once, for each of the machine's processors that it is meant for, in the right word, and for no other.
+abbrev pub SendsBelow : ℕ → Machine → Machine → ℕ → ℕ → ℕ → Type 0
+SendsBelow n old new vm k value = (i : ℕ) → i < 64 → (j : ℕ) → j < 8 →
+    let x = vcpu_at vm i + j in
+    let here = ltb i n && (reaches value k i && eqb j (call_word value)) in
+    (new.posts x ≡ cond here (old.posts x + 1) (old.posts x)) × (new.posted x ≡ cond here (call_bits value) (old.posted x))
+
+unfoldable pub Sends : Machine → Machine → ℕ → ℕ → ℕ → Type 0
+Sends old new vm k value =
+    (calls value ≡ true → (count : ℕ) × (count ≤ 64) × SendsBelow count old new vm k value)
+      × (calls value ≡ false → new ≡ old)
+
+-- A guest's own write to a register of its local APIC, as an exit gives it in RCX, RAX and RDX, sends what it asks from
+-- its own processor: 0x830 is the interrupt command register, and 0x83f the one for an interrupt to itself.
+abbrev pub written : GuestRegs → ℕ
+written r = r.rax % 4294967296 + r.rdx % 4294967296 * 4294967296

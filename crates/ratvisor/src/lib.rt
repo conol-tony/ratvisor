@@ -90,10 +90,11 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
           × specs.Housed shell.old layout.now.pool layout.now.pool_end
           × specs.LayoutFits (specs.layout_of layout.now)
           × (bsp ≡ true → shell.old.open ≡ true → specs.Linked hw.old shell.old.vms)
+          × specs.Open slots.old
     }
     ensures served {
         result ≡ 0
-          → specs.Served hw.old (specs.with_share hw.new hw.old.share) × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
+          → specs.Served hw.old (specs.aside hw.new hw.old) × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
     ensures stopped { result ≢ 0 → 256 ≤ result }
     ensures handled {
@@ -103,18 +104,23 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
     }
     ensures asked {
         result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
-          → specs.with_share hw.new hw.old.share ≡ specs.skipped hw.old
+          → specs.aside hw.new hw.old ≡ specs.skipped hw.old
     }
-    ensures vmcs_only { specs.VmcsOnly hw.old (specs.with_share hw.new hw.old.share) }
+    ensures vmcs_only { specs.VmcsOnly hw.old (specs.aside hw.new hw.old) }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Housed shell.new layout.now.pool layout.now.pool_end }
+    ensures waiting { specs.Open slots.new }
+    ensures handed {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → regs.new.rax ≡ 5
+          → specs.HandedOver slots.new regs.new
+    }
 {
     if reason == EXIT_VMCALL && bsp && shell.open {
         let stop = go_past(hw, config);
         if stop != 0 {
             return stop;
         }
-        if !usb_step(hw) {
+        if !usb_step(hw, &mut slots.on) {
             regs.rax = USB_BACK;
             regs.r10 = 0;
             return 0;

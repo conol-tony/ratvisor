@@ -377,6 +377,8 @@ pub struct Shell {
     pub open: bool,
     /// What came of the last command: `DONE`, `NOT_SO`, `FAILED`, or `OTHER`.
     told: u64,
+    /// The last key that went to a machine.
+    sent: Sent,
     pub ways: Ways,
     pub lease: Lease,
 }
@@ -397,7 +399,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, ways: no_ways(), lease: no_lease() }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), lease: no_lease() }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -460,6 +462,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
+    ensures fails { result ≡ 2 → specs.Unstarted hw.old hw.new vms.old number }
     ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
@@ -694,6 +697,10 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     ensures pool { specs.SamePool shell.old.vms shell.new.vms }
     ensures ended { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
     ensures line { (shell.new.typed ≡ shell.old.typed) × (64 ≤ shell.old.attached → 64 ≤ shell.new.attached) }
+    ensures shown {
+        (shell.new.attached ≡ shell.old.attached)
+          ⊎ ((shell.new.attached ≡ 64) × (specs.get_or shell.new.vms.state shell.old.attached 0 ≡ 1))
+    }
 {
     let mut any = false;
     let mut i: usize = 0;
@@ -800,6 +807,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
         specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_start) → specs.One shell.old.typed.bytes shell.old.typed.len
           → specs.Does shell.old.vms shell.new.vms shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len) 1 2
     }
+    ensures fails {
+        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_start) → specs.One shell.old.typed.bytes shell.old.typed.len
+          → shell.new.told ≡ 2
+          → specs.Unstarted hw.old hw.new shell.old.vms (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
+    }
     ensures stops {
         specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_stop) → specs.One shell.old.typed.bytes shell.old.typed.len
           → specs.Does shell.old.vms shell.new.vms shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len) 2 1
@@ -822,6 +834,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell) -> u64
               (specs.typed_second shell.old.typed.bytes shell.old.typed.len)
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
+    ensures says { result ≤ 4 }
 {
     shell.told = OTHER;
     let len = shell.typed.len;
@@ -955,31 +968,54 @@ fn character(key: u64) -> u64
     }
 }
 
-/// Sends a key to the machine whose console is shown, as a terminal would.
-fn send_key(hw: &mut Hw, vm: u64, key: u64)
-    ensures { hw.new ≡ hw.old }
+/// The bytes that a terminal sends for a key.
+#[derive(Drop)]
+struct Keys {
+    bytes: [u64; 4],
+    len: u64,
+}
+
+/// What was last typed to a machine, and to which.
+#[derive(Drop)]
+struct Sent {
+    vm: u64,
+    keys: Keys,
+}
+
+/// The bytes for the character `code`, or if that is 0 for the scan code `scan`: the arrows, Home, End, Insert, Delete,
+/// the pages, and Esc.
+fn keys_of(code: u64, scan: u64, alt: bool) -> Keys
+    ensures { (result.len ≤ 4) × specs.KeysOf result code scan alt }
 {
-    let code = character(key);
-    let scan = key / 0x1_0000 % 0x1_0000;
     if code == 0 {
-        // The arrows, Home, End, Insert, Delete, the pages, and Esc.
-        let letters = b"ABCDHF2356";
         if scan >= 1 && scan <= 10 {
-            type_byte(hw, vm, 27);
-            type_byte(hw, vm, 91);
-            type_byte(hw, vm, letters[(scan - 1) as usize]);
-            if scan >= 7 {
-                type_byte(hw, vm, 126);
-            }
-        } else if scan == 0x17 {
-            type_byte(hw, vm, 27);
+            let letters: [u64; 10] = [65, 66, 67, 68, 72, 70, 50, 51, 53, 54];
+            return Keys { bytes: [27, 91, letters[(scan - 1) as usize], 126], len: if scan >= 7 { 4 } else { 3 } };
         }
-    } else if code < 128 {
-        if key >> 32 & ALT_KEYS != 0 {
-            type_byte(hw, vm, 27);
-        }
-        type_byte(hw, vm, if code == 8 { 127 } else { code as u8 });
+        return Keys { bytes: [27, 0, 0, 0], len: if scan == 0x17 { 1 } else { 0 } };
     }
+    let byte = if code == 8 { 127 } else { code };
+    if code >= 128 {
+        Keys { bytes: [0; 4], len: 0 }
+    } else if alt {
+        Keys { bytes: [27, byte, 0, 0], len: 2 }
+    } else {
+        Keys { bytes: [byte, 0, 0, 0], len: 1 }
+    }
+}
+
+/// Sends a key to the machine whose console is shown, as a terminal would, and keeps what was sent.
+fn send_key(hw: &mut Hw, sent: &mut Sent, vm: u64, key: u64)
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures typed { specs.Typed sent.new vm key }
+{
+    let keys = keys_of(character(key), key / 0x1_0000 % 0x1_0000, key >> 32 & ALT_KEYS != 0);
+    let mut i: u64 = 0;
+    while i < keys.len {
+        type_byte(hw, vm, keys.bytes[i as usize] as u8);
+        i += 1;
+    }
+    *sent = Sent { vm, keys };
 }
 
 /// The prompt, with what has been typed.
@@ -1000,10 +1036,16 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 /// apart, and what the processors were told of it is what the table says.
 pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u64
     requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures { specs.SharesAndPosts hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures pool { specs.PoolIs shell.new.vms layout.now.pool layout.now.pool_end }
     ensures answers { shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.Enter key → specs.Answers shell.old shell.new }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
+    ensures says { result ≤ 4 }
+    ensures goes {
+        shell.old.begun ≡ true → shell.new.attached < 64 → shell.old.attached < 64
+          → ((shell.new.attached ≡ shell.old.attached) × specs.Typed shell.new.sent shell.old.attached key)
+              ⊎ specs.EndedFirst shell.old shell.new
+    }
 {
     if !shell.begun {
         begin(hw, shell);
@@ -1021,7 +1063,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, key: u64) -> u6
             prompt(hw, shell);
             return NEXT_KEY;
         }
-        send_key(hw, shell.attached, key);
+        send_key(hw, &mut shell.sent, shell.attached, key);
         return if follow(hw, &mut shell.term) { AT_ONCE } else { NEXT_KEY };
     }
     if code == 0 && scan != UP && scan != DOWN {

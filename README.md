@@ -28,6 +28,8 @@ only a machine that it holds, with page tables that map that machine's memory an
 that what is copied for a disk request goes between the buffer of that request and the memory of the machine
 that it is written down for, a frame for a forwarded port only to the machine that the port leads to, and
 one that answers a connection only to the machine that opened the connection that the frame's own headers name.
+Those are statements about single steps. That a whole request or packet arrives, from the drive or the wire to the
+program that waits for it, is not proved, nor that the linked file is the code that was proved.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -60,8 +62,8 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (fifteen crates, about 15,000 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 95 primitives written in
+- **Proved code.** The Rattle code (fifteen crates, about 16,000 lines; `rv_volumes` is not in the EFI files yet) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 98 primitives written in
   assembly. The assembly layer (about 4,400 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -451,7 +453,9 @@ And of the code, against the contracts of the routines that do these steps:
   then the machine can get no other; `delete` removes no machine that still has memory; and the shell
   answers `boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
-  request's own buffer and place in the machine's ring (`finish`). The model of the processor counts what is
+  request's own buffer and place in the machine's ring (`finish`). That is proved of the place that `finish` is given.
+  That it then writes that place, the status and the length into the machine's ring (`tell`, `ring_done`) is in no
+  contract, and is to be read. The model of the processor counts what is
   copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
   what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
   machine (`slot_end`), what the firmware read to the machine whose number it was given (`firmware_end`), what
@@ -495,8 +499,15 @@ buffer was last given (`Share.put`), so it is proved that when a function that d
 last written there are the proved headers: that nothing which it writes after them, such as the cards' addresses,
 the zeros that fill a short frame or the empty head before a frame, is in their place (`Stands`, `StandsWhole`).
 
+These proofs reach the step that handles one frame (`net_step`). When a frame is copied to a machine, the model
+keeps what its headers in the buffer were at that moment (`Share.seen`, `Showed`), so an order of steps that writes the headers after the copy
+is refused. For every copy the step says why it was made (`Stepped`): for a frame from outside, a way in or a
+connection that its headers name; and for one from a machine, that it was copied from that machine (`CameFrom`), and is
+answered only to it. A machine's connection is written down with the number of the machine that the frame came from.
+
 Not proved: that what is read from the buffer is what came, or what the machine sent, and that no device writes to a
-frame's place meanwhile; and that a frame's other bytes are of the same packet.
+frame's place meanwhile; and that a frame's other bytes are of the same packet. The headers that these contracts
+speak of are those that the code read.
 
 A packet for outside goes to the card of its next hop, by IPv4 and IPv6: the address that it is for if that is in the
 network outside, or else the router (`Hop`, `HopSix`). The card is the one in the proved table of neighbours, and the
@@ -531,9 +542,15 @@ the shell's processor has (`Slots`), so the proofs know what it holds, and the l
 drive's queue or the controller's ring asks for the command that the table says is next (`submit` for
 NVMe, `give` for USB), with the drive, the partition and its size that the stub gave for that machine (`disk` in the
 model). For USB the length of the command is right too. A request is written down with the kind, the sector and the
-length that were read from the ring (`record`). Not proved: that these were read as the machine wrote them;
+length that were read from the ring (`record`), and the one that reaches the drivers is the one that the table has (`handle`, `HandedOver`). A slot ends once: a request
+that does not wait cannot be ended (`Closes`), and what is copied to the machine is no longer than what it asked for. An
+earlier version bounded it by the size of the buffer, so that a machine which changed its request meanwhile could have got what
+another's had left there. Not proved: that these were read as the machine wrote them;
 that the stub found the right partition; that a request which ends is the one that was started; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
+
+Every address that a driver gives to a drive, a network card or a USB controller lies in ratvisor's own buffer for
+devices (`InBuffer`). What a device then does with it is its own affair, unless an IOMMU holds it to that.
 
 Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
 as the line's bytes have it. Only `start` has a machine run that did not, only `stop` and `boot` stop
@@ -550,10 +567,10 @@ one that can start (`Startable`): its memory is in the pool, in whole pages of t
 1 to 64 processors. `start` demands that of its caller, so it has no answer that a machine's memory or number of
 processors is wrong. That too few places are free it says only if so (`few`): if, of the 16 places of each processor
 but the shell's, fewer have no order than the machine has processors (`open_places`). And
-`console` gives the keys to the one that was asked for, and the screen too (`Shows`). When Enter comes at the prompt,
-the line that was typed is what is obeyed (`Answers`). Not proved: that a `start` or
-`stop` which could work does not fail for one of the reasons that are left, which are that the firmware found no Linux, and that a
-processor does not answer in time; and that the text on the screen says the outcome.
+`console` gives the keys to the one that was asked for, and the screen too (`Shows`). A key that is typed there goes to
+that machine and no other (`send_key`, `Typed`), unless the machine ended before it was sent (`EndedFirst`). When Enter comes at the prompt,
+the line that was typed is what is obeyed (`Answers`). A `start` fails only if the stub loaded no Linux, if fewer places are free than the
+machine has processors, or after the machine was given its memory and the processors were told (`Unstarted`). Not proved: that a processor answers in time, on which `start` and `stop` depend; and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -569,14 +586,28 @@ as far as the field keeps it. What its local APIC has, its timer, and the interr
 table of the proved code too (`Local`), and whatever is done for one virtual processor leaves the others' alone
 (`OnlyAt`). None of the interrupts that wait is lost when new ones come, and all that is taken out of the words
 that the processors share is added to them (`gather`). What is delivered is the most urgent one that waited, and all
-others still wait (`ready`). Until the timer's
-time nothing changes; then its interrupt waits unless the guest masked it, and no other begins to (`alarm`); and
-no deadline that has come is left when a processor has looked (`collect`). When a virtual processor starts, the 51
+others still wait (`ready`). Of an INIT, a SIPI and the interrupts it is proved for the whole look at the shared words (`collect`, `Collected`): each word is
+taken at most once, and what was in it is acted on or waits. Until the timer's
+time nothing changes, and a timer that is not set never comes; then its interrupt waits unless the guest masked it, and no other begins to (`alarm`); and
+no deadline that has come is left when a processor has looked (`collect`). And all this holds from one turn to the next. The contracts note what each virtual processor had when it last left
+the processor, its general registers and the 51 fields (`last_regs`, `last_vmcs`). The scheduler (`serve`) keeps, over every choice,
+switch, order and end, that what is kept for each of the 16 places is that, or that the place starts anew (`AllCarry`).
+Without it no virtual processor can be loaded, and one that is loaded goes on with it (`GoesOn`, `GoesOnFields`).
+When a virtual processor starts, the 51
 fields and the registers that are kept for it are those of a table by the fields' numbers (`start_of`,
 `StartRegisters`): for a machine's first one 32-bit protected mode at 1 MiB, for the others real mode at the page
 that the SIPI names (`begin`). Not proved: that this table is what Linux and the processor's manual ask for, which
-is to be read; that an interrupt which waits is delivered in the end; and that one that was sent from another
-processor arrives.
+is to be read; and that an interrupt which waits is delivered in the end.
+
+Proved of the interrupts that a machine's processors send each other: a guest's write to the interrupt command register
+has the interrupt, INIT or SIPI wait for exactly those of the processors that the machine has which the write names, as
+the processor's manual has it, once, with the right vector, and for no processor of another machine (`Sends`, `PostsTo`). NMIs
+and logical destinations are left out: such a write sends nothing.
+What the serial port, a disk or a card of a machine sends goes to that machine only (`PostsIn`). Of a word in which
+interrupts wait, whatever the order in which processors turn bits on in it and take them out: each bit that was turned on was
+taken or still waits, and none was taken that nobody turned on (`all_arrive` in `logic/rv/Rv/Posts.antt`). That assumes that OR and XCHG
+with memory are one step each, and that the shell clears the words only while the machine is stopped. How many processors
+the machine has is read from a shared word, which these contracts do not hold to the number that `create` was given.
 
 Not proved:
 - that a drive does what its commands say, and that what it says has ended is the request that had the slot then: a
@@ -590,7 +621,7 @@ Not proved:
   (`again`). That the driver read the drive's word right is not proved;
 - the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
-- to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
+- what the emulated devices and the local APIC do, that each
   virtual processor gets its turn, that a machine's memory is cleared again before Linux goes in (it
   is, of what the firmware or the machine itself left), and that nothing is left in the processor's registers of the virtual processor before
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
@@ -908,7 +939,7 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 95 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
+The contracts of the 98 assembly primitives (rv_hw's `unsafe extern "C"` block) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1205,7 +1236,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 95 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 98 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1218,8 +1249,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 819 mutants:
-- 802 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 900 mutants:
+- 883 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1229,28 +1260,28 @@ that crate and of the proved crates below it. The list says which should fail. T
 the proved outputs in `build/`, so prove the current sources first, and again after every change:
 
     bash tools/logic.sh && bash tools/prove.sh
-    THREADS=3 tools/mutants.sh          # 30 to 80 minutes
+    THREADS=9 tools/mutants.sh          # up to three hours
 
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-780 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+862 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 686 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 47 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 805 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 57 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 60 in `rv_volumes`, 40 leave a goal open and 20 fail a written proof. Four of them damage the area in a
+Of the 62 in `rv_volumes`, 42 leave a goal open and 20 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 39 survive, each marked in the list with its reason:
+The other 38 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 22 lie outside what the proofs claim, and the "Limits" below list them:
+- 21 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1265,8 +1296,7 @@ The other 39 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB controller that is not told that an end counts its packets anew;
   - a network card that is never told to receive;
-  - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
-    cleared again before Linux goes in, a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
+  - a virtual machine's memory not cleared again before Linux goes in, a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
 is refused, or a mutant cannot be tried. It also stops before any trial, with status 2, on a
@@ -1497,10 +1527,13 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,170 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 95 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
+  - The contracts of its 98 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
     the proofs assume. Among them:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
+    - `hw_file_size` gives the size that the stub loaded, which does not change, and `hw_slot_keep` keeps the
+      state that no VMCS holds and writes nothing else. What it says of the registers and the fields that the
+      virtual processor had is only a note for the contracts (`last_regs`, `last_vmcs`);
     - `hw_agree` answers "together" only when every processor that the stub counted said it was
       ready, and the same answer to all of them. Its contract says only that it answers 0 to a
       processor that is not ready, and records the answer;

@@ -26,8 +26,8 @@ use rv_hw::{
 };
 use rv_hw::{
     hw_buffer_put, hw_clock, hw_cpuid, hw_cpus, hw_disk_sectors, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi,
-    hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
-    hw_word_or, hw_word_put, hw_word_swap, hw_word_take,
+    hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_keep, hw_slot_load, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_ask16, hw_vm_get16, hw_vm_put16, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
+    hw_word_or, hw_word_put, hw_word_swap, hw_word_take, hw_word_tell,
 };
 use rv_screen::{look, progress};
 use rv_setup::{VM_PRIMARY_VALUE, VM_PRIMARY_WINDOW, become_vm};
@@ -114,9 +114,6 @@ const BAR: u64 = 25;
 const TABLE: u64 = 26;
 const COMMAND: u64 = 27;
 const MSIX: u64 = 28;
-const BUSY: u64 = 29;
-const HEAD: u64 = 30;
-const KIND: u64 = 31;
 
 // The words of a ring: the disk's only one is at `DISK`, and the card's are at `NET`, for what the
 // machine receives, and `SENT`: where it is, the next place in both of its halves, and an interrupt
@@ -129,7 +126,6 @@ const USED: u64 = 35;
 const WAITS: u64 = 36;
 
 /// The shared word that says whose request the firmware's side has: the machine's number + 1.
-const DISK_ASKED: u64 = 4001;
 
 /// How much of a machine's memory is its devices' and not Linux's, at the top, or below 3 GiB.
 const DEVICES: u64 = 0x1_0000;
@@ -265,58 +261,105 @@ fn wake(hw: &mut Hw, cpu: u64)
     }
 }
 
+fn bit_of(n: u64) -> u64
+    requires { n < 64 }
+    ensures { result ≡ 2 ^ n }
+{
+    1 << n
+}
+
 /// Has an interrupt wait for a machine's processor.
 fn post(hw: &mut Hw, vm: u64, k: u64, vector: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures {
+        (vector % 256 < 32 → hw.new ≡ hw.old)
+          × (32 ≤ vector % 256 → specs.Told hw.old hw.new (specs.vcpu_at vm k + vector % 256 / 64) (2 ^ (vector % 256 % 64)))
+    }
 {
     let vector = vector % 256;
     if vector < 32 {
         return;
     }
-    hw_word_or(hw, vcpu(vm, k, vector / 64), 1 << (vector % 64));
+    hw_word_or(hw, vcpu(vm, k, vector / 64), bit_of(vector % 64));
     let cpu = hw_word_get(hw, vcpu(vm, k, VCPU_CPU));
+    wake(hw, cpu);
+}
+
+/// Whether what processor `k` writes to the interrupt command register is for processor `i` of its machine.
+fn meant(value: u64, k: u64, i: u64) -> bool
+    requires { (i < 64) × (k < 64) }
+    ensures { result ≡ specs.meant value k i }
+{
+    let short = value / 0x4_0000 % 4;
+    let to = value / 0x1_0000_0000;
+    if short == 0 {
+        to == i || to == 0xffff_ffff
+    } else if short == 1 {
+        i == k
+    } else if short == 2 {
+        true
+    } else {
+        i != k
+    }
+}
+
+/// Whether a write to the interrupt command register does anything: NMIs and the like are left out, and so is the
+/// end of an INIT that was a level.
+fn calls(value: u64) -> bool
+    ensures { result ≡ specs.calls value }
+{
+    let kind = value / 0x100 % 8;
+    if kind < 2 {
+        value / 0x800 % 2 == 0 && value % 0x100 >= 32
+    } else if kind == 5 {
+        value / 0x800 % 2 == 0 && (value / 0x8000 % 2 == 0 || value / 0x4000 % 2 == 1)
+    } else {
+        kind == 6 && value / 0x800 % 2 == 0
+    }
+}
+
+/// Has it wait for processor `i`. A processor sends itself no INIT and no SIPI.
+fn call_one(hw: &mut Hw, vm: u64, k: u64, i: u64, value: u64)
+    requires { (i < 64) × (k < 64) × (specs.calls value ≡ true) }
+    ensures {
+        (specs.reaches value k i ≡ true → specs.Told hw.old hw.new (specs.vcpu_at vm i + specs.call_word value) (specs.call_bits value))
+          × (specs.reaches value k i ≡ false → hw.new ≡ hw.old)
+    }
+{
+    let kind = value / 0x100 % 8;
+    if !meant(value, k, i) {
+        return;
+    }
+    if kind < 2 {
+        post(hw, vm, i, value % 0x100);
+        return;
+    }
+    if i == k {
+        return;
+    }
+    if kind == 5 {
+        hw_word_tell(hw, vcpu(vm, i, VCPU_INIT), 1);
+    } else {
+        hw_word_tell(hw, vcpu(vm, i, VCPU_SIPI), 0x100 + value % 0x100);
+    }
+    let cpu = hw_word_get(hw, vcpu(vm, i, VCPU_CPU));
     wake(hw, cpu);
 }
 
 /// Does what a write to the interrupt command register asks, for the machine's own processors, whose
 /// APIC IDs are their numbers. Bits 0 to 7 are the vector, 8 to 10 the kind, 18 and 19 a short form
-/// of the destination, and the upper half is the destination's APIC ID. NMIs are left out.
+/// of the destination, and the upper half is the destination's APIC ID.
 fn send(hw: &mut Hw, vm: u64, k: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
+    requires { k < 64 }
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures reaches { specs.Sends hw.old hw.new vm k value }
 {
-    let kind = value / 0x100 % 8;
-    let short = value >> 18 & 3;
-    let to = value >> 32;
-    if kind == 2 || kind == 3 || kind == 4 || kind == 7 || bit(value, 11) {
-        return;
-    }
-    // The end of an INIT that was a level.
-    if kind == 5 && bit(value, 15) && !bit(value, 14) {
+    if !calls(value) {
         return;
     }
     let count = count_of(hw, vm);
     let mut i: u64 = 0;
     while i < count {
-        let meant = if short == 0 {
-            to == i || to == 0xffff_ffff
-        } else if short == 1 {
-            i == k
-        } else if short == 2 {
-            true
-        } else {
-            i != k
-        };
-        if meant && kind < 2 {
-            post(hw, vm, i, value % 0x100);
-        } else if meant && i != k {
-            if kind == 5 {
-                hw_word_put(hw, vcpu(vm, i, VCPU_INIT), 1);
-            } else {
-                hw_word_put(hw, vcpu(vm, i, VCPU_SIPI), 0x100 + value % 0x100);
-            }
-            let cpu = hw_word_get(hw, vcpu(vm, i, VCPU_CPU));
-            wake(hw, cpu);
-        }
+        call_one(hw, vm, k, i, value);
         i += 1;
     }
 }
@@ -348,7 +391,7 @@ fn asks(hw: &Hw, vm: u64) -> u64
 /// Interrupts the machine if its serial port asks for something: as the MSI that Linux set says,
 /// if it goes to one of the machine's own processors.
 fn interrupt(hw: &mut Hw, vm: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     if !bit(get(hw, vm, VM_MSI), 0) || asks(hw, vm) == 1 {
         return;
@@ -360,7 +403,8 @@ fn interrupt(hw: &mut Hw, vm: u64)
 
 /// Interrupts the machine's processor with the APIC ID `to`, if there is one.
 fn deliver(hw: &mut Hw, vm: u64, to: u64, vector: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures rings { (hw.new ≡ hw.old) ⊎ specs.Told hw.old hw.new (specs.vcpu_at vm to + vector % 256 / 64) (2 ^ (vector % 256 % 64)) }
 {
     if to < count_of(hw, vm) {
         post(hw, vm, to, vector);
@@ -419,7 +463,7 @@ fn serial_read(hw: &mut Hw, vm: u64, register: u64) -> u8
 
 /// Writes the port's register `register`.
 fn serial_write(hw: &mut Hw, vm: u64, register: u64, value: u8)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     let latch = bit(get(hw, vm, VM_LCR), 7);
     let word = value as u64;
@@ -460,7 +504,7 @@ fn serial_write(hw: &mut Hw, vm: u64, register: u64, value: u8)
 
 /// Gives the machine's serial port a byte, as if it had been typed there.
 pub fn type_byte(hw: &mut Hw, vm: u64, byte: u8)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     if get(hw, vm, VM_STATE) != RUNS {
         return;
@@ -531,7 +575,7 @@ fn pci_selected(hw: &Hw, vm: u64) -> u64
 }
 
 fn pci_write(hw: &mut Hw, vm: u64, offset: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     if offset >= 0x300 {
         virtio_pci_write(hw, vm, NET, offset - 0x300, value);
@@ -607,7 +651,7 @@ fn io_read(hw: &mut Hw, vm: u64, port: u64, size: u64) -> u64
 }
 
 fn io_write(hw: &mut Hw, vm: u64, port: u64, size: u64, value: u64)
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     let register = serial_register(hw, vm, port);
     if register < 8 {
@@ -810,8 +854,7 @@ fn virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
     } else if place == 18 {
         put(hw, vm, dev + STATUS, value % 0x100);
         if value % 0x100 == 0 {
-            // A reset, which also forgets the request that is on its way.
-            put(hw, vm, dev + BUSY, 0);
+            // A reset. The machine no longer waits for a request that is on its way.
             if dev == DISK {
                 next_epoch(hw, vm);
             }
@@ -848,7 +891,7 @@ fn fetch(hw: &Hw, layout: &Layout, base: u64, size: u64, at: u64, count: u64) ->
 /// masked there, it waits.
 fn ring_interrupt(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, ring: u64)
     requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     let dev: u64 = if ring < NET { DISK } else { NET };
     let vector = get(hw, vm, ring + VECTOR);
@@ -901,7 +944,7 @@ fn ring_next(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, ring: 
 /// the driver wants one.
 fn ring_done(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, ring: u64, head: u64, bytes: u64)
     requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     let dev: u64 = if ring < NET { DISK } else { NET };
     let rings = ring_at(hw, vm, size, ring);
@@ -927,8 +970,9 @@ const TO_BUFFER: u64 = 1;
 const FROM_BUFFER: u64 = 2;
 
 /// Goes through the parts of the request whose first descriptor is `head`, between its header and
-/// its status, and copies them to or from the buffer at `from`. The result is how many bytes they have, or more than `MOST_BYTES`
-/// if ratvisor does not take them, and in `last`, where the status goes.
+/// its status, and copies them to or from the buffer at `from`, one after the other. The result is how many bytes
+/// they have, or more than `MOST_BYTES` if ratvisor does not take them, or they have more than `most`; and in
+/// `last`, where the status goes.
 fn parts(
     hw: &mut Hw,
     layout: &Layout,
@@ -938,14 +982,17 @@ fn parts(
     head: u64,
     what: u64,
     from: u64,
+    most: u64,
     last: &mut u64,
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
-          × (from + 131072 ≤ 4591616)
+          × (from + 131072 ≤ 4591616) × (most ≤ 131072)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 (specs.cond (specs.eqb what 2) 1 0) }
+    ensures copies { specs.Between hw.old.share hw.new.share base size from most (specs.cond (specs.eqb what 2) 1 0) }
+    ensures filled { what ≢ 0 → result ≤ 131072 → (result ≤ most) × specs.Filled hw.old.share hw.new.share from result }
+    ensures still { hw.new.asked ≡ hw.old.asked }
     ensures none { what ≡ 0 → hw.new ≡ hw.old }
 {
     let mut bytes: u64 = 0;
@@ -961,7 +1008,7 @@ fn parts(
             return if i == 0 { MOST_BYTES + 1 } else { bytes };
         }
         if i > 0 {
-            if at >= size || len > size - at || len > MOST_BYTES - bytes {
+            if at >= size || len > size - at || len > most - bytes {
                 return MOST_BYTES + 1;
             }
             if what != COUNT {
@@ -975,83 +1022,177 @@ fn parts(
     MOST_BYTES + 1
 }
 
-/// Ends the request whose first descriptor is `head`: its data, if it was a read that went well,
-/// its status, its place in the ring of used ones, and the interrupt.
-fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
+/// The slot of the request that the firmware has.
+const FIRMWARE: u64 = DISK_SLOTS;
+
+/// Where a slot's data is in the buffer: the firmware's is the first part of it.
+fn data_of(slot: u64) -> u64
+    requires { slot ≤ 32 }
+    ensures { (result ≡ specs.data_of slot) × (result + 131072 ≤ 4591616) }
+{
+    if slot == FIRMWARE { 0 } else { slot_buffer(slot) }
+}
+
+/// Tells the machine that the request whose first descriptor is `head` has ended: its status, at `last`, its place
+/// in the ring of used ones, and the interrupt.
+fn tell(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64, last: u64, status: u64, bytes: u64)
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256) }
+    ensures { specs.PostsIn hw.old hw.new vm }
+{
+    poke(hw, layout, base, size, last, status, 1);
+    ring_done(hw, layout, base, size, vm, DISK, head, bytes);
+}
+
+/// Ends a request that is not taken on, with a status that says so. No data goes to the machine.
+fn refuse(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, head: u64, status: u64)
     requires {
-        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
-          × (from + 131072 ≤ 4591616) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
-          × (slot < 32 → status ≡ 0 → specs.Whole slots.now slot)
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size
+          × (1 ≤ status) × (status < 256)
     }
-    ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 1 }
-    ensures none { read ≡ false → hw.new ≡ hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
 {
     let rings = ring_at(hw, vm, size, DISK);
     if rings == 0 {
         return;
     }
     let mut last: u64 = 0xffff_ffff_ffff_ffff;
-    let what = if read && status == 0 { FROM_BUFFER } else { COUNT };
-    let bytes = parts(hw, layout, base, size, rings, head, what, from, &mut last);
-    poke(hw, layout, base, size, last, status, 1);
-    ring_done(hw, layout, base, size, vm, DISK, head, if read && bytes <= MOST_BYTES { bytes + 1 } else { 1 });
+    parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
+    tell(hw, layout, base, size, vm, head, last, status, 1);
 }
 
-/// What is to be done with a buffer: `kind` is 0 for nothing, 1 to read, 2 to write and 3 to flush
-/// the disk of machine `vm`, for the request whose first descriptor is `head`. `busy` says that a
+/// Ends a slot's request, whose first descriptor is `head`, and which its machine still waits for, and does not any
+/// more after this: its data, if it was a read that went well, and no more of it than was asked, whatever the request
+/// says by now; and its status. The result is how many bytes the machine got, or more than `MOST_BYTES` if it got only
+/// some.
+fn finish(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, head: u64, base: u64, size: u64, vm: u64, status: u64) -> u64
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
+          × (slot ≤ 32) × (vm ≡ specs.get_or slots.old.vm slot 0 % 64) × (specs.get_or slots.old.waits slot 0 ≡ 1)
+          × (status ≡ 0 → specs.Whole slots.old slot) × (head ≡ specs.get_or slots.old.head slot 0)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies {
+        specs.Between hw.old.share hw.new.share base size (specs.data_of slot)
+            (specs.at_most 131072 (specs.get_or slots.old.all slot 0)) 1
+    }
+    ensures filled {
+        result ≤ 131072
+          → specs.Filled hw.old.share hw.new.share (specs.data_of slot) result × (result ≤ specs.get_or slots.old.all slot 0)
+    }
+    ensures none { (status ≢ 0) ⊎ (specs.get_or slots.old.kind slot 0 ≢ 2) → specs.PostsIn hw.old hw.new vm }
+    ensures closed { specs.Closes slots.old slots.new slot }
+{
+    slots.waits[slot as usize] = 0;
+    let rings = ring_at(hw, vm, size, DISK);
+    if rings == 0 {
+        return 0;
+    }
+    let mut last: u64 = 0xffff_ffff_ffff_ffff;
+    if status != 0 || slots.kind[slot as usize] != READ {
+        parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
+        tell(hw, layout, base, size, vm, head, last, status, 1);
+        return 0;
+    }
+    let all = slots.all[slot as usize];
+    let most = if all > MOST_BYTES { MOST_BYTES } else { all };
+    let bytes = parts(hw, layout, base, size, rings, head, FROM_BUFFER, data_of(slot), most, &mut last);
+    tell(hw, layout, base, size, vm, head, last, status, if bytes <= MOST_BYTES { bytes + 1 } else { 1 });
+    bytes
+}
+
+/// What is to be done with the data of slot `slot`: `kind` is 0 for nothing, 1 to read, 2 to write and 3 to flush
+/// the disk of machine `vm`, for the request whose first descriptor is `head` and whose own words are at `header` in
+/// the machine's memory. `busy` says that a
 /// drive of ratvisor's own has work, so that it is to be looked at again at once.
 #[derive(Drop)]
 pub struct Request {
     pub kind: u64,
+    pub slot: u64,
     pub vm: u64,
     pub sector: u64,
     pub bytes: u64,
     pub head: u64,
+    pub header: u64,
     pub busy: bool,
 }
 
-/// Takes the next request from the machine's ring, with what it writes in the buffer at `from`. The
-/// result is what is to be done for it; or nothing, if there is none, or if it ended here.
-fn take(hw: &mut Hw, layout: &Layout, slots: &Slots, base: u64, size: u64, vm: u64, from: u64) -> Request
+/// Four bytes of what a request says.
+fn ask_four(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 4 ≤ size) }
+    ensures { specs.AsksOnly hw.old hw.new }
+    ensures read { (result ≡ specs.four_asked hw.new (base + at)) × (result < 2 ^ 32) }
+    ensures others { (x : ℕ) → (x < base + at) ⊎ (base + at + 4 ≤ x) → hw.new.asked x ≡ hw.old.asked x }
+{
+    let low = hw_vm_ask16(hw, layout, base, size, at);
+    let high = hw_vm_ask16(hw, layout, base, size, at + 2);
+    low + high * 0x1_0000
+}
+
+/// What a request asks, and of which sector: 0 to read, 1 to write, and 4 to flush.
+#[derive(Drop)]
+struct Header {
+    kind: u64,
+    sector: u64,
+}
+
+fn ask_header(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64) -> Header
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 16 ≤ size) }
+    ensures { specs.AsksOnly hw.old hw.new }
+    ensures less { specs.CopiesOnlyIn hw.old hw.new }
+    ensures read { (result.kind ≡ specs.four_asked hw.new (base + at)) × (result.sector ≡ specs.eight_asked hw.new (base + at + 8)) }
+{
+    let kind = ask_four(hw, layout, base, size, at);
+    let low = ask_four(hw, layout, base, size, at + 8);
+    let high = ask_four(hw, layout, base, size, at + 12);
+    Header { kind, sector: low + high * 0x1_0000_0000 }
+}
+
+/// Takes the next request from the machine's ring for the slot `slot`, with what it writes in that slot's part of
+/// the buffer. The result is what is to be done for it, as the request itself says; or nothing, if there is none, or
+/// if it ended here.
+fn take(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, slot: u64) -> Request
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
-          × (from + 131072 ≤ 4591616)
+          × (slot ≤ 32)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share base size from 131072 0 }
-    ensures whose { result.vm ≡ vm }
+    ensures copies { specs.Between hw.old.share hw.new.share base size (specs.data_of slot) 131072 0 }
+    ensures whose { (result.vm ≡ vm) × (result.slot ≡ slot) × (result.kind ≤ 3) }
+    ensures asked { result.kind ≢ 0 → specs.AskedOf hw.new base result }
+    ensures inside {
+        result.kind ≢ 0 → result.kind ≢ 3
+          → (0 < result.bytes) × (result.bytes ≤ 131072) × (result.bytes % 512 ≡ 0)
+              × (result.sector + result.bytes / 512 ≤ hw.old.disk vm 3)
+    }
+    ensures filled { result.kind ≡ 2 → specs.Filled hw.old.share hw.new.share (specs.data_of slot) result.bytes }
 {
-    let none = Request { kind: 0, vm, sector: 0, bytes: 0, head: 0, busy: false };
+    let none = Request { kind: 0, slot, vm, sector: 0, bytes: 0, head: 0, header: 0, busy: false };
     let rings = ring_at(hw, vm, size, DISK);
     let head = ring_next(hw, layout, base, size, vm, DISK);
     if rings == 0 || head >= PLACES {
         return none;
     }
     let header = fetch(hw, layout, base, size, rings + head * 16, 8);
-    if header >= size {
-        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 1, false, from);
+    if size < 16 || header > size - 16 {
+        refuse(hw, layout, base, size, vm, head, 1);
         return none;
     }
-    let kind = fetch(hw, layout, base, size, header, 4);
-    let sector = fetch(hw, layout, base, size, header + 8, 8);
+    let asked = ask_header(hw, layout, base, size, header);
+    if asked.kind != 0 && asked.kind != 1 && asked.kind != 4 {
+        refuse(hw, layout, base, size, vm, head, 2);
+        return none;
+    }
+    if asked.kind == 4 {
+        return Request { kind: 3, slot, vm, sector: 0, bytes: 0, head, header, busy: false };
+    }
     let mut last: u64 = 0;
-    let bytes = parts(hw, layout, base, size, rings, head, if kind == 1 { TO_BUFFER } else { COUNT }, from, &mut last);
+    let bytes = parts(hw, layout, base, size, rings, head, if asked.kind == 1 { TO_BUFFER } else { COUNT }, data_of(slot), MOST_BYTES, &mut last);
     let sectors = hw_disk_sectors(hw, vm);
-    if kind != 0 && kind != 1 && kind != 4 {
-        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 2, false, from);
+    if bytes > MOST_BYTES || bytes % 512 != 0 || bytes == 0 || asked.sector >= sectors || bytes / 512 > sectors - asked.sector {
+        refuse(hw, layout, base, size, vm, head, 1);
         return none;
     }
-    if kind != 4 && (bytes > MOST_BYTES || bytes % 512 != 0 || bytes == 0 || sector >= sectors || bytes / 512 > sectors - sector)
-    {
-        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, 1, false, from);
-        return none;
-    }
-    if kind == 4 {
-        Request { kind: 3, vm, sector: 0, bytes: 0, head, busy: false }
-    } else {
-        Request { kind: kind + 1, vm, sector, bytes, head, busy: false }
-    }
+    Request { kind: asked.kind + 1, slot, vm, sector: asked.sector, bytes, head, header, busy: false }
 }
 
 /// Where a machine's disk is: on one of the NVMe drives, on USB, which is next in number, or if
@@ -1072,8 +1213,9 @@ fn placed(hw: &Hw, vm: u64) -> u64
 /// Gives a slot's request, or the next part of it, to where its machine's disk is.
 fn give_part(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
     ensures same { specs.SameAsked slots.old slots.new }
+    ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
 {
     if usb_has(hw, slots.vm[slot as usize]) { usb_go(hw, slots, slot) } else { slot_go(hw, slots, slot) }
 }
@@ -1083,7 +1225,7 @@ const MOST_SLOTS: u64 = 8;
 
 /// Whether the machine whose request a slot has still runs, and has not reset its disk since.
 fn slot_live(hw: &Hw, slots: &Slots, slot: u64) -> bool
-    requires { slot < 32 }
+    requires { slot ≤ 32 }
 {
     let vm = slots.vm[slot as usize] % 64;
     get(hw, vm, VM_STATE) == RUNS && slots.epoch[slot as usize] == epoch(hw, vm)
@@ -1092,7 +1234,7 @@ fn slot_live(hw: &Hw, slots: &Slots, slot: u64) -> bool
 /// What a machine is told of its request: 0, that it is done, only if the drive said of the last part that it went
 /// well, as `done` is then the slot's own number, and nothing is left; or else 1, that it failed.
 fn outcome(slots: &Slots, slot: u64, done: u64) -> u64
-    requires { slot < 32 }
+    requires { slot ≤ 32 }
     ensures { (result ≡ 0) ⊎ (result ≡ 1) }
     ensures good { result ≡ 0 → (done ≡ slot) × specs.Whole slots.now slot }
     ensures bad { result ≡ 1 → done ≡ slot → specs.Whole slots.now slot → 1 ≤ 0 }
@@ -1100,32 +1242,38 @@ fn outcome(slots: &Slots, slot: u64, done: u64) -> u64
     if done == slot && slots.done[slot as usize] >= slots.all[slot as usize] { 0 } else { 1 }
 }
 
-/// Ends a slot's request, for its machine if it still waits for it.
+/// Ends a slot's request, which no one was told of yet: for its machine if it still runs, and has not reset its disk
+/// since. The slot is free then.
 fn slot_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, slot: u64, done: u64)
-    requires { (slot < 32) × specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    requires {
+        (slot ≤ 32) × specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (specs.get_or slots.old.waits slot 0 ≡ 1)
+    }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (specs.get_or slots.old.vm slot 0 % 64)) (hw.old.share.long (specs.get_or slots.old.vm slot 0 % 64)) (397312 + slot * 131072) 131072 1 }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures copies {
+        specs.Between hw.old.share hw.new.share (hw.old.share.at (specs.get_or slots.old.vm slot 0 % 64))
+            (hw.old.share.long (specs.get_or slots.old.vm slot 0 % 64)) (specs.data_of slot)
+            (specs.at_most 131072 (specs.get_or slots.old.all slot 0)) 1
+    }
+    ensures ended { specs.Frees slots.old slots.new slot }
 {
     slots.busy[slot as usize] = 0;
     let status = outcome(slots, slot, done);
-    if !slot_live(hw, slots, slot) {
-        return;
-    }
     let vm = slots.vm[slot as usize] % 64;
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
-    if vm_fits(layout, base, size) {
+    if slot_live(hw, slots, slot) && vm_fits(layout, base, size) {
         let head = slots.head[slot as usize];
-        let read = slots.kind[slot as usize] == READ;
-        finish(hw, layout, slots, slot, base, size, vm, head, status, read, slot_buffer(slot));
+        finish(hw, layout, slots, slot, head, base, size, vm, status);
+    } else {
+        slots.waits[slot as usize] = 0;
     }
 }
 
 /// What the drives have done: the next part of each request, or its end.
 fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.Open slots.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures open { specs.Open slots.new }
 {
     let mut drive: u64 = 0;
     while drive < PLACED {
@@ -1151,8 +1299,9 @@ fn drives_done(hw: &mut Hw, layout: &Layout, slots: &mut Slots)
 /// Ends the requests that a drive has had for too long, and with them all others that it has. It
 /// says whether any drive has work.
 fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.Open slots.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures open { specs.Open slots.new }
 {
     let mut stopped = DRIVES;
     let mut busy = false;
@@ -1184,13 +1333,13 @@ fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
 fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     requires { vm < 64 }
     ensures { result ≤ 32 }
-    ensures free { result < 32 → specs.get_or slots.now.busy result 0 ≢ 1 }
+    ensures free { result < 32 → specs.IsFree slots.now result }
 {
     let mut free = DISK_SLOTS;
     let mut has: u64 = 0;
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
-        if slots.busy[slot as usize] != 1 {
+        if slots.busy[slot as usize] != 1 && slots.waits[slot as usize] != 1 {
             free = slot;
         } else if slots.vm[slot as usize] == vm {
             if slots.epoch[slot as usize] != epoch(hw, vm) {
@@ -1203,14 +1352,14 @@ fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     if has >= MOST_SLOTS { DISK_SLOTS } else { free }
 }
 
-/// Records in a slot what machine `vm` asked: in one whose own request, if it had any, has ended.
-fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
-    requires { (slot < 32) × (request.now.vm ≡ vm) × (specs.get_or slots.old.busy slot 0 ≢ 1) }
-    ensures { specs.Recorded slots.new slot request.now.vm now request.now.head request.now.sector request.now.bytes }
-    ensures kind { specs.get_or slots.new.kind slot 0 ≡ specs.kind_of request.now.kind }
-    ensures others { specs.OnlySlot slots.old slots.new slot }
+/// Records a request in its slot, whose own request, if it had any, has ended. The machine waits for it from now on.
+fn record(slots: &mut Slots, now: u64, request: &Request)
+    requires { (request.now.slot ≤ 32) × specs.IsFree slots.old request.now.slot }
+    ensures { specs.Recorded slots.new now request.now }
+    ensures others { specs.OnlySlot slots.old slots.new request.now.slot }
 {
-    slots.vm[slot as usize] = vm;
+    let slot = request.slot;
+    slots.vm[slot as usize] = request.vm;
     slots.epoch[slot as usize] = now;
     slots.head[slot as usize] = request.head;
     slots.kind[slot as usize] = if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH };
@@ -1218,6 +1367,7 @@ fn record(slots: &mut Slots, slot: u64, vm: u64, now: u64, request: &Request)
     slots.all[slot as usize] = request.bytes;
     slots.done[slot as usize] = 0;
     slots.tries[slot as usize] = 0;
+    slots.waits[slot as usize] = 1;
 }
 
 /// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one.
@@ -1225,56 +1375,57 @@ fn drive_take(hw: &mut Hw, layout: &Layout, slots: &mut Slots, base: u64, size: 
     requires {
         specs.LayoutFits (specs.layout_of layout.now)
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
+          × specs.Open slots.old
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures open { specs.Open slots.new }
 {
     let slot = slot_for(hw, slots, vm);
     if slot >= DISK_SLOTS {
         return false;
     }
     let now = epoch(hw, vm);
-    let request = take(hw, layout, slots, base, size, vm, slot_buffer(slot));
+    let request = take(hw, layout, base, size, vm, slot);
     if request.kind == 0 {
         return false;
     }
-    record(slots, slot, vm, now, &request);
+    record(slots, now, &request);
     if !give_part(hw, slots, slot) {
         slot_end(hw, layout, slots, slot, 64);
     }
     true
 }
 
-/// Ends the request that the firmware had, which was of machine `asked - 1`: what it read is in the
-/// buffer's first part, and goes to that machine and no other.
-fn firmware_end(hw: &mut Hw, layout: &Layout, slots: &Slots, asked: u64, answer: u64)
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+/// Ends the request that the firmware had, if it had one: it was done if `answer` is 1. What it read goes to the
+/// machine that asked for it, as the table has it, and to no other.
+fn firmware_end(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.Open slots.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies {
-        specs.Between hw.old.share hw.new.share (hw.old.share.at ((asked - 1) % 64)) (hw.old.share.long ((asked - 1) % 64)) 0 131072 1
+        specs.Between hw.old.share hw.new.share (hw.old.share.at (specs.get_or slots.old.vm 32 0 % 64))
+            (hw.old.share.long (specs.get_or slots.old.vm 32 0 % 64)) 0 131072 1
     }
+    ensures open { specs.Open slots.new }
 {
-    if asked < 1 || asked > 64 {
+    if slots.waits[FIRMWARE as usize] != 1 {
         return;
     }
-    let vm = asked - 1;
-    let base = hw_vm_at(hw, vm % 64);
-    let size = hw_vm_long(hw, vm % 64);
-    if get(hw, vm, VM_STATE) == RUNS && get(hw, vm, BUSY) == 1 && vm_fits(layout, base, size) {
-        let head = get(hw, vm, HEAD);
-        let read = get(hw, vm, KIND) == 0;
-        put(hw, vm, BUSY, 0);
-        finish(hw, layout, slots, DISK_SLOTS, base, size, vm, head, if answer == 1 { 0 } else { 1 }, read, 0);
+    if answer == 1 {
+        slots.done[FIRMWARE as usize] = slots.all[FIRMWARE as usize];
     }
+    slot_end(hw, layout, slots, FIRMWARE, if answer == 1 { FIRMWARE } else { 64 });
 }
 
 /// The disks' work, on the bootstrap processor. `answer` is what became of the request that the
-/// call before gave: 1 if it was done, and 2 if not. The result is the next one.
+/// call before gave: 1 if it was done, and 2 if not. The result is the next one, which the table then has as the
+/// firmware's.
 pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -> Request
-    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × specs.Open slots.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures open { specs.Open slots.new }
+    ensures given { result.kind ≢ 0 → (result.slot ≡ 32) × (result.kind ≤ 3) × ((now : ℕ) × specs.Recorded slots.new now result) }
 {
-    let asked = hw_word_get(hw, DISK_ASKED);
-    hw_word_put(hw, DISK_ASKED, 0);
+    let asked = slots.vm[FIRMWARE as usize] % 64 + 1;
     let mut i: u64 = 0;
     // The machine after the one that was served last comes first, so that each gets its turn.
     while i < 64 {
@@ -1294,7 +1445,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -
         }
         i += 1;
     }
-    firmware_end(hw, layout, slots, asked, answer);
+    firmware_end(hw, layout, slots, answer);
     drives_done(hw, layout, slots);
     // Each machine on one of ratvisor's own drives gives it what it can, a request at a time.
     let mut round: u64 = 0;
@@ -1318,25 +1469,24 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, slots: &mut Slots, answer: u64) -
     }
     let busy = drives_late(hw, layout, slots);
     i = 0;
-    while i < 64 {
+    // The firmware has nothing now, so its slot is free.
+    while i < 64 && slots.waits[FIRMWARE as usize] != 1 {
         let vm = (asked % 64 + i) % 64;
         let base = hw_vm_at(hw, vm % 64);
         let size = hw_vm_long(hw, vm % 64);
         if placed(hw, vm) >= PLACED && get(hw, vm, VM_STATE) == RUNS && hw_disk_sectors(hw, vm) != 0
             && vm_fits(layout, base, size)
         {
-            let request = take(hw, layout, slots, base, size, vm, 0);
+            let now = epoch(hw, vm);
+            let request = take(hw, layout, base, size, vm, FIRMWARE);
             if request.kind != 0 {
-                put(hw, vm, HEAD, request.head);
-                put(hw, vm, KIND, if request.kind == 1 { 0 } else { 1 });
-                put(hw, vm, BUSY, 1);
-                hw_word_put(hw, DISK_ASKED, vm + 1);
+                record(slots, now, &request);
                 return request;
             }
         }
         i += 1;
     }
-    Request { kind: 0, vm: 0, sector: 0, bytes: 0, head: 0, busy }
+    Request { kind: 0, slot: FIRMWARE, vm: 0, sector: 0, bytes: 0, head: 0, header: 0, busy }
 }
 
 /// Copies up to `len` bytes between a request's memory, all parts of it, and the buffer at `from`:
@@ -1360,6 +1510,8 @@ fn chain(
     ensures copies { specs.Between hw.old.share hw.new.share base size from len (specs.cond to_vm 1 0) }
     ensures most { result ≤ len }
     ensures puts { to_vm ≡ true → hw.new.share.put ≡ hw.old.share.put }
+    ensures shown { to_vm ≡ true → specs.Showed hw.old.share hw.new.share 0 }
+    ensures some { result ≢ 0 → hw.old.share.copies < hw.new.share.copies }
 {
     let mut done: u64 = 0;
     let mut place = head % PLACES;
@@ -1397,6 +1549,7 @@ pub fn net_take(hw: &mut Hw, layout: &Layout, vm: u64, to: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (to ≤ 133120) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) to 1524 0 }
+    ensures from_it { result ≢ 0 → specs.CameFrom hw.new.share vm to }
     ensures most { result ≤ 1514 }
 {
     let base = hw_vm_at(hw, vm % 64);
@@ -1437,6 +1590,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, vm: u64, from: u64, len: u64) -> u
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
     ensures puts { specs.PutsIn hw.old hw.new from 10 }
+    ensures shown { specs.Showed hw.old.share hw.new.share (from + 10) }
 {
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
@@ -1476,7 +1630,8 @@ fn exit_io(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64) -> u64
     requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) }
     ensures served { result ≡ 0 → specs.Served hw.old hw.new }
     ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
-    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+    ensures vmcs_only { specs.VmcsAndPosts hw.old hw.new }
+    ensures own { specs.PostsTo hw.old hw.new vm }
 {
     let mut qualification = 0u64;
     if hw_vmread(hw, EXIT_QUALIFICATION, &mut qualification) != 0 {
@@ -1677,8 +1832,11 @@ fn apic_read(local: &Local, vm: u64, k: u64, slot: u64, index: u64) -> u64
 
 /// Its timer has the one mode, by the time-stamp counter.
 fn apic_write(hw: &mut Hw, local: &mut Local, vm: u64, k: u64, slot: u64, index: u64, value: u64)
-    requires place { slot < 16 }
-    ensures { hw.new ≡ hw.old }
+    requires place { (slot < 16) × (k < 64) }
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures sends { index ≡ 0x830 → specs.Sends hw.old hw.new vm k value }
+    ensures itself { index ≡ 0x83f → 32 ≤ value % 256 → specs.Told hw.old hw.new (specs.vcpu_at vm k + value % 256 / 64) (2 ^ (value % 256 % 64)) }
+    ensures quiet { index ≢ 0x830 → index ≢ 0x83f → hw.new ≡ hw.old }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures deadline { index ≡ 0x6e0 → specs.word local.new slot 5 ≡ value }
     ensures no_other { index ≢ 0x6e0 → specs.word local.new slot 5 ≡ specs.word local.old slot 5 }
@@ -1730,7 +1888,12 @@ fn handle_vm(
         result ≡ 0
           → specs.Served hw.old hw.new × (specs.xcr0_ok regs.new.xcr0 config.now.xcr0_may ≡ true)
     }
-    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+    ensures vmcs_only { specs.VmcsAndPosts hw.old hw.new }
+    ensures own { specs.PostsTo hw.old hw.new vm }
+    ensures sends {
+        reason ≡ 32 → regs.old.rcx % 4294967296 ≡ 0x830
+          → (m : specs.Machine) × specs.Sends hw.old m vm k (specs.written regs.old) × (hw.new.posts ≡ m.posts) × (hw.new.posted ≡ m.posted)
+    }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     if reason == EXIT_IO {
@@ -2130,6 +2293,7 @@ struct Saved {
 }
 
 fn no_saved() -> Saved
+    ensures { (regs vmcs : ℕ → ℕ → ℕ) (loaded : ℕ) → specs.AllCarry regs vmcs result loaded }
 {
     Saved {
         rax: [0; 16],
@@ -2148,7 +2312,7 @@ fn no_saved() -> Saved
         r14: [0; 16],
         r15: [0; 16],
         xcr0: [0; 16],
-        afresh: [0; 16],
+        afresh: [1; 16],
         fields: [0; 816],
         entry: [0; 16],
     }
@@ -2206,6 +2370,7 @@ fn first_registers(saved: &mut Saved, slot: u64, rsi: u64, rdx: u64)
     requires { slot < 16 }
     ensures { specs.OnlyPlace saved.old saved.new slot }
     ensures starts { specs.StartRegisters saved.new slot rsi rdx }
+    ensures anew { specs.get_or saved.new.afresh slot 0 ≡ 1 }
 {
     let s = slot as usize;
     saved.rax[s] = 0;
@@ -2248,10 +2413,12 @@ fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64
     ensures { hw.new ≡ hw.old }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures starts { specs.StartFields saved.new slot sipi }
+    ensures anew { specs.get_or saved.new.afresh slot 0 ≡ 1 }
     ensures registers {
         (rdx : ℕ) × specs.StartRegisters saved.new slot (specs.cond (specs.eqb sipi 0) 65536 0) rdx × (sipi ≡ 0 → rdx ≡ 0)
     }
     ensures runs { (specs.word local.new slot 1 ≡ 1) × (specs.word local.new slot 2 ≡ 0) }
+    ensures rest { (j : ℕ) → j < 32 → j ≢ 1 → j ≢ 2 → specs.word local.new slot j ≡ specs.word local.old slot j }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     // RSI has where the boot parameters are, or after a SIPI RDX the processor's signature.
@@ -2271,6 +2438,7 @@ fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64
 fn keep_fields(hw: &mut Hw, saved: &mut Saved, slot: u64) -> bool
     requires { (specs.ready ≤ hw.old.mode) × (slot < 16) }
     ensures { (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded) × (hw.new.context ≡ hw.old.context) × (hw.new.contexts ≡ hw.old.contexts) }
+    ensures last { (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs) }
     ensures done { result ≡ true → specs.HasFields saved.new slot hw.old }
     ensures registers { saved.new ≡ specs.with_fields saved.old saved.new.fields saved.new.entry }
     ensures others { specs.OnlyFields saved.old saved.new slot }
@@ -2304,13 +2472,19 @@ fn unload(hw: &mut Hw, saved: &mut Saved, regs: &GuestRegs, slot: u64) -> bool
         specs.get_or saved.old.afresh slot 0 ≡ 0 → hw.new.contexts ≡ specs.put1 hw.old.contexts slot hw.old.context
     }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures carried { result ≡ true → specs.Carries hw.new.last_regs hw.new.last_vmcs saved.new slot }
+    ensures all { result ≡ true → specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old slot → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new 16 }
+    ensures last {
+        (i : ℕ) → i ≢ slot
+          → (hw.new.last_regs i ≡ hw.old.last_regs i) × (hw.new.last_vmcs i ≡ hw.old.last_vmcs i)
+    }
 {
     if saved.afresh[slot as usize] != 0 {
         // It starts anew: nothing of what it was is kept.
         return true;
     }
     keep_registers(saved, regs, slot);
-    hw_slot_save(hw, slot);
+    hw_slot_keep(hw, slot, regs);
     keep_fields(hw, saved, slot)
 }
 
@@ -2353,6 +2527,7 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0)
           × (specs.together ≤ hw.old.agreed)
     }
+    requires carried { specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old 16 }
     ensures done {
         result ≡ true
           → specs.VmLaunchable hw.new (specs.config_of config.now) (specs.layout_of layout.now)
@@ -2366,6 +2541,11 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures whose { result ≡ true → (hw.new.loaded ≡ slot) × (hw.new.context ≡ hw.old.contexts slot) }
     ensures contexts { hw.new.contexts ≡ hw.old.contexts }
+    ensures last { (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs) }
+    ensures untouched { result ≡ false → saved.new ≡ saved.old }
+    ensures all { result ≡ true → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new slot }
+    ensures resumes { specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.GoesOn hw.old slot regs.new }
+    ensures resumes_fields { result ≡ true → specs.get_or saved.old.afresh slot 0 ≡ 0 → specs.GoesOnFields hw.old slot hw.new }
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
     }
@@ -2374,12 +2554,15 @@ fn load(hw: &mut Hw, saved: &mut Saved, regs: &mut GuestRegs, config: &Config, l
     if !xcr0_fits(regs.xcr0, config.xcr0_may) {
         return false;
     }
-    saved.afresh[slot as usize] = 0;
     hw_slot_load(hw, slot);
     if !become_vm(hw, config, layout, base, size, 0) {
         return false;
     }
-    restore(hw, saved, slot)
+    if !restore(hw, saved, slot) {
+        return false;
+    }
+    saved.afresh[slot as usize] = 0;
+    true
 }
 
 /// Makes the entry ready for a turn of up to `cycles` of the time-stamp counter: with the
@@ -2461,38 +2644,51 @@ fn end(hw: &mut Hw, local: &mut Local, slot: u64, why: u64)
     }
 }
 
+/// Gives the place `slot` to the virtual processor that the shell put there, if any, in place of the one before.
+fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, cpu: u64, slot: u64)
+    requires { (cpu < 512) × (slot < 16) × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { specs.HoldsOnly hw.old hw.new }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures anew { specs.get_or saved.new.afresh slot 0 ≡ 1 }
+{
+    // Nothing here uses the memory of the machine that was here any more.
+    hw_release(hw, slot);
+    // Whoever comes here next starts anew.
+    saved.afresh[slot as usize] = 1;
+    let mut word: u64 = 0;
+    while word < 32 {
+        set_own(local, slot, word, 0);
+        word += 1;
+    }
+    // Its timer and its other entries are masked.
+    word = 0;
+    while word < 7 {
+        set_own(local, slot, OWN_TIMER + word % 7, if word < 7 { 0x1_0000 } else { 0 });
+        word += 1;
+    }
+    set_own(local, slot, OWN_PRIORITY, 0);
+    set_own(local, slot, OWN_SPURIOUS, 0xff);
+    // The machine is held before anything is written to it. If the shell has taken the order
+    // back in the meantime, this is seen as a change again.
+    let order = hw_given(hw, cpu, slot);
+    if order != 0 && hw_claim(hw, slot, order) != 0 {
+        set_own(local, slot, OWN_ORDER, order);
+        fresh(hw, local, saved, layout, slot, order);
+    }
+}
+
 /// Takes what this processor is to have now. None of its virtual processors is loaded. For the
 /// first of a machine, Linux is put in the machine's memory.
 fn take_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, cpu: u64)
     requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.HoldsOnly hw.old hw.new }
+    ensures places { (i : ℕ) → i < 16 → specs.SamePlace saved.old saved.new i ⊎ (specs.get_or saved.new.afresh i 0 ≡ 1) }
+    ensures all { specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old 16 → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new 16 }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
         if hw_given(hw, cpu, slot) != own(local, slot, OWN_ORDER) {
-            // Nothing here uses the memory of the machine that was here any more.
-            hw_release(hw, slot);
-            saved.afresh[slot as usize] = 0;
-            let mut word: u64 = 0;
-            while word < 32 {
-                set_own(local, slot, word, 0);
-                word += 1;
-            }
-            // Its timer and its other entries are masked.
-            word = 0;
-            while word < 7 {
-                set_own(local, slot, OWN_TIMER + word % 7, if word < 7 { 0x1_0000 } else { 0 });
-                word += 1;
-            }
-            set_own(local, slot, OWN_PRIORITY, 0);
-            set_own(local, slot, OWN_SPURIOUS, 0xff);
-            // The machine is held before anything is written to it. If the shell has taken the order
-            // back in the meantime, this is seen as a change again.
-            let order = hw_given(hw, cpu, slot);
-            if order != 0 && hw_claim(hw, slot, order) != 0 {
-                set_own(local, slot, OWN_ORDER, order);
-                fresh(hw, local, saved, layout, slot, order);
-            }
+            change_over(hw, local, saved, layout, cpu, slot);
         }
         slot += 1;
     }
@@ -2505,6 +2701,8 @@ fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slo
     }
     ensures { hw.new ≡ record hw.old { msr = hw.new.msr; loaded = hw.new.loaded; context = hw.new.context; contexts = hw.new.contexts } }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures anew { specs.get_or saved.old.afresh slot 0 ≡ 1 → specs.get_or saved.new.afresh slot 0 ≡ 1 }
 {
     let vm = order.wrapping_sub(1) % 64;
     let mut id = [0u32; 4];
@@ -2553,6 +2751,7 @@ fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures kept { (v : ℕ) → v < 256 → specs.Waits local.old slot v → specs.Waits local.new slot v }
+    ensures rest { specs.TakesAt hw.old hw.new (specs.vcpu_at vm k) 4 }
     ensures clock { (specs.word local.new slot 5 ≡ specs.word local.old slot 5) × (specs.word local.new slot 6 ≡ specs.word local.old slot 6) }
 {
     let mut i: u64 = 0;
@@ -2581,37 +2780,76 @@ fn alarm(local: &mut Local, slot: u64, now: u64)
     }
 }
 
+/// Takes an INIT, if one came: a processor other than a machine's first stops, and nothing waits for it any more.
+/// Without one, nothing changes.
+fn take_init(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
+    requires { (slot < 16) × (k < 64) }
+    ensures { specs.TakesOnly hw.old hw.new }
+    ensures rest { specs.TakesAt hw.old hw.new (specs.vcpu_at vm k + 4) 1 }
+    ensures inited { specs.Inited hw.old hw.new local.old local.new slot (specs.vcpu_at vm k + 4) k }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+{
+    if hw_word_get(hw, vcpu(vm, k, VCPU_INIT)) == 0 {
+        return;
+    }
+    hw_word_take(hw, vcpu(vm, k, VCPU_INIT));
+    if k != 0 {
+        set_own(local, slot, OWN_STARTED, 0);
+        let mut word: u64 = 0;
+        while word < 8 {
+            set_own(local, slot, OWN_SERVED + word, 0);
+            word += 1;
+        }
+        set_own(local, slot, OWN_DEADLINE, 0);
+        set_own(local, slot, OWN_PRIORITY, 0);
+        set_own(local, slot, OWN_SPURIOUS, 0xff);
+    }
+}
+
+/// Takes a SIPI, if one came: a processor that waits for one starts, and one that runs does not notice.
+fn take_sipi(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, vm: u64, k: u64)
+    requires { (slot < 16) × (k < 64) }
+    ensures { specs.TakesOnly hw.old hw.new }
+    ensures rest { specs.TakesAt hw.old hw.new (specs.vcpu_at vm k + 5) 1 }
+    ensures begun { specs.Begun hw.old hw.new local.old local.new slot (specs.vcpu_at vm k + 5) }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures place { specs.Changed saved.old saved.new slot }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+{
+    if hw_word_get(hw, vcpu(vm, k, VCPU_SIPI)) == 0 {
+        return;
+    }
+    let sipi = hw_word_take(hw, vcpu(vm, k, VCPU_SIPI));
+    if own(local, slot, OWN_STARTED) == 0 {
+        begin(hw, local, saved, slot, sipi % 0x100 + 0x100);
+    }
+}
+
+/// Has nothing go on with what is kept for a place: its virtual processor ended without its state being kept.
+fn never(saved: &mut Saved, slot: u64)
+    requires { slot < 16 }
+    ensures {
+        (regs vmcs : ℕ → ℕ → ℕ) → specs.AllCarry regs vmcs saved.old slot → specs.AllCarry regs vmcs saved.new 16
+    }
+{
+    saved.afresh[slot as usize] = 1;
+}
+
 /// Takes what came for a virtual processor: an INIT, a SIPI, interrupts, and its timer's end.
 fn collect(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, now: u64)
-    requires { slot < 16 }
+    requires { (slot < 16) × (specs.word local.old slot 0 ≢ 0) }
     ensures { specs.TakesOnly hw.old hw.new }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures place { specs.Changed saved.old saved.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures due { specs.NoneDue local.new slot now }
+    ensures collected { specs.Collected hw.old hw.new local.old local.new slot now }
 {
     let order = own(local, slot, OWN_ORDER);
-    let vm = order.wrapping_sub(1) % 64;
+    let vm = (order - 1) % 64;
     let k = order / 0x100 % 64;
-    if hw_word_get(hw, vcpu(vm, k, VCPU_INIT)) != 0 {
-        hw_word_put(hw, vcpu(vm, k, VCPU_INIT), 0);
-        if k != 0 {
-            set_own(local, slot, OWN_STARTED, 0);
-            let mut word: u64 = 0;
-            while word < 8 {
-                set_own(local, slot, OWN_SERVED + word, 0);
-                word += 1;
-            }
-            set_own(local, slot, OWN_DEADLINE, 0);
-            set_own(local, slot, OWN_PRIORITY, 0);
-            set_own(local, slot, OWN_SPURIOUS, 0xff);
-        }
-    }
-    if hw_word_get(hw, vcpu(vm, k, VCPU_SIPI)) != 0 {
-        let sipi = hw_word_swap(hw, vcpu(vm, k, VCPU_SIPI), 0);
-        if own(local, slot, OWN_STARTED) == 0 {
-            begin(hw, local, saved, slot, sipi % 0x100 + 0x100);
-        }
-    }
+    take_init(hw, local, slot, vm, k);
+    take_sipi(hw, local, saved, slot, vm, k);
     gather(hw, local, slot, vm, k);
     alarm(local, slot, now);
 }
@@ -2634,11 +2872,13 @@ fn runnable(local: &Local, slot: u64) -> bool
 /// How long a turn is when others wait, in ms.
 const TURN: u64 = 4;
 
-/// Whose turn it is, or 16 for nobody's. The one that is loaded goes on until `until`, or for as
+/// Whose turn it is, or 16 for nobody's. What is kept for each stays as it is, but for one that a SIPI starts anew. The one that is loaded goes on until `until`, or for as
 /// long as no other has something to do. If none has, one that is started waits in the guest.
 fn choose(hw: &mut Hw, local: &mut Local, saved: &mut Saved, loaded: u64, until: u64, now: u64) -> u64
     ensures { specs.TakesOnly hw.old hw.new }
     ensures slot { result ≤ 16 }
+    ensures places { (i : ℕ) → i < 16 → specs.Changed saved.old saved.new i }
+    ensures all { (loaded : ℕ) → specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old loaded → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new loaded }
 {
     let mut slot: u64 = 0;
     while slot < SLOTS {
@@ -2731,6 +2971,7 @@ fn go(
     ensures kept {
         (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share) × (hw.new.loaded ≡ hw.old.loaded)
     }
+    ensures last { (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs) }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
 {
     if !ready(hw, local, slot, cycles) {
@@ -2845,6 +3086,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
         }
         if stop != 0 {
             loaded = SLOTS;
+            never(&mut saved, chosen);
             end(hw, &mut local, chosen, stop);
         }
     }
@@ -3049,6 +3291,8 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     }
     ensures idle { result ≢ 0 → result ≢ 4 → specs.Quiet hw.new.share vm }
     ensures few { result ≡ 2 → specs.open_places hw.old < count }
+    ensures none { result ≡ 1 → hw.old.file 0 ≡ 0 }
+    ensures tried { result ≢ 1 → (hw.new.share.at vm ≡ base) × (hw.new.share.long vm ≡ size) }
 {
     if hw_file_size(hw, 0) == 0 {
         return NO_LINUX;

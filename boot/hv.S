@@ -1409,8 +1409,9 @@ hw_ipi:
  * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
  * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
     .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
-    .globl hw_word_swap, hw_word_take, hw_word_or, hw_slot_save, hw_slot_load
+    .globl hw_word_swap, hw_word_take, hw_word_or, hw_word_tell, hw_slot_save, hw_slot_keep, hw_slot_load
 hw_word_put:
+hw_word_tell:
     movabs $shared_words, %rax
     xchg %rdx, (%rax,%rsi,8)
     ret
@@ -1576,6 +1577,7 @@ slot_start:                                     /* r8 the block, r9 the slot, r1
     wrmsr
     .endm
 hw_slot_save:
+hw_slot_keep:
     call slot_start
     lea CPU_XSAVE(%r8), %rsi
     mov %r9, %rdi
@@ -1710,11 +1712,11 @@ hw_tsc_khz:
     mov 32(%rax), %rax
     ret
 
-/* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at),
+/* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at), and the same as hw_vm_ask16,
  * hw_vm_put16(hw, layout, base, size, at, value);
  * hw_vm_buffer(hw, layout, base, size, at, from, len, to_vm). */
     .globl hw_net_mac, hw_buffer_get, hw_buffer_put
-    .globl hw_disk_sectors, hw_vm_get16, hw_vm_put16, hw_vm_buffer
+    .globl hw_disk_sectors, hw_vm_get16, hw_vm_ask16, hw_vm_put16, hw_vm_buffer
 hw_disk_sectors:
     movabs $rv_sectors, %rax
     mov (%rax,%rsi,8), %rax
@@ -1840,6 +1842,7 @@ hw_disk_at:
 1:  ret
 
 hw_vm_get16:
+hw_vm_ask16:
     movzwl (%rdx,%r8), %eax
     ret
 hw_vm_put16:
