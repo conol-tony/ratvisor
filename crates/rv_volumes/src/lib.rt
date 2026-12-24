@@ -329,13 +329,14 @@ fn find_free(refs: &[u32]) -> u64
     i
 }
 
-/// The first sector of the area: that it holds volumes, and how many chunks.
-fn area_words(chunks: u64) -> [u64; 64]
-    ensures { (specs.get_or result 0 0 ≡ 8315172638107334258) × (specs.get_or result 1 0 ≡ chunks) }
+/// The first sector of the area: that it holds volumes, how many chunks, and the name.
+fn area_words(chunks: u64, name: u64) -> [u64; 64]
+    ensures { (specs.get_or result 0 0 ≡ 8315172638107334258) × (specs.get_or result 1 0 ≡ chunks) × (specs.get_or result 2 0 ≡ name) }
 {
     let mut words = [0u64; 64];
     words[0] = AREA;
     words[1] = chunks;
+    words[2] = name;
     words
 }
 
@@ -361,14 +362,15 @@ fn forget(refs: &mut [u32])
 }
 
 /// Makes the area one that holds volumes, of which there are none yet, with as many chunks as `refs` has
-/// room for. **All that was in it is lost.** It writes to the first 192 sectors only. If a crash or a failure
+/// room for, and with the name `name`, by which it can be told from another. **All that was in it is lost.** It writes to the first 192 sectors only. If a crash or a failure
 /// cuts it off, the others are as they were, but for what had not been flushed before.
-pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Outcome
+pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], name: u64, buffer: &mut Buffer) -> Outcome
     requires { (s : specs.Image) → specs.Blend (S-Store.disk disk.old) 0 192 s → S-Store.promise (S-Store.disk disk.old).frame s }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
           × ((v : ℕ) → v < 128 → specs.there (S-Store.disk disk.new).now v ≡ false)
     }
+    ensures named { result ≡ types.Done → (S-Store.disk disk.new).now 2 ≡ name }
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
           × ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).frame.size < 132096 + length refs.old * 512))
@@ -388,7 +390,7 @@ pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> 
         return Outcome::Refused;
     }
     forget(refs);
-    let words = area_words(chunks);
+    let words = area_words(chunks, name);
     if !clear(disk, TABLE, VOLUMES, buffer) || !commit(disk, 0, &words) {
         return Outcome::Failed;
     }

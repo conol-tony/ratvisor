@@ -7,7 +7,7 @@ from RattleOwnership.Model use Model, model_at, number_of, unlisted
 from std.List use List
 from std.Option use none
 from std.Path use ◌≡◌
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 pub from native.List use get_or
 pub from Rattle.rv_nvme.specs use After, Command, Fixed, NextPart, Over, Part, Placed, Ready, Rightful, SameAsked, Sent, Traffic, Tried, Well
 pub from native.Bool use eqb, ltb
@@ -57,10 +57,12 @@ Asks slots slot from_ first second done len into =
 -- that it carries, which no other command has. `sent` is 1 once the disk was given it, and `asked` once there is an
 -- entry for the disk's answer. `kind` is what it does: to flush (0), write (1) or read (2) the area, or to ask why the
 -- command before was refused (3), and then `about` is that one's `tag`. `turn` is its place among the line's commands,
--- `device` which device it was given, and `long` how many bytes of data it has. `moved` and `came` are the second
--- halves of what the controller said of the entries for its data and for the disk's answer, and `dropped` of the
--- command to let go of the device, or 0 while it said nothing. `said` has the two words of the disk's answer, and
--- `sense` the first two of why it was, which is the data of kind 3.
+-- `device` which device it was given, and `long` how many bytes of data it has. `inward` and `outward` are the numbers of the
+-- device's ends for data, and `base` is where the shared memory begins. `places` says where in that the errand's entries
+-- are, or 0 for none: that for its data (0), that for the disk's answer (1), and the controller's commands to let go of the device (2), and
+-- to have its end inward (3) and outward (4) do nothing any more. `heard` has the second half of the event that the controller wrote
+-- about each, or 0. `said` has the two words of the disk's answer, and `sense` the first two of why it was, which is the
+-- data of kind 3.
 pub record Errand : Type 0 where
   pub tag : ℕ
   pub sent : ℕ
@@ -70,9 +72,11 @@ pub record Errand : Type 0 where
   pub turn : ℕ
   pub device : ℕ
   pub long : ℕ
-  pub moved : ℕ
-  pub came : ℕ
-  pub dropped : ℕ
+  pub inward : ℕ
+  pub outward : ℕ
+  pub base : ℕ
+  pub places : ℕ → ℕ
+  pub heard : ℕ → ℕ
   pub said : ℕ → ℕ
   pub sense : ℕ → ℕ
 
@@ -90,14 +94,24 @@ errand_of model = record {
   turn = number_of (part model 5);
   device = number_of (part model 6);
   long = number_of (part model 7);
-  moved = number_of (part model 8);
-  came = number_of (part model 9);
-  dropped = number_of (part model 10);
+  inward = number_of (part model 8);
+  outward = number_of (part model 9);
+  base = number_of (part model 10);
+  places = λ i. number_of (part (part model 13) i);
+  heard = λ i. number_of (part (part model 14) i);
   said = λ i. number_of (part (part model 11) i);
   sense = λ i. number_of (part (part model 12) i);
 }
 
--- The token owns no memory.
+-- An event that the controller wrote, as its two halves: what it names, and the rest.
+pub record Event : Type 0 where
+  pub first : ℕ
+  pub second : ℕ
+
+abbrev pub event_of : Model → Event
+event_of model = record { first = number_of (part model 0); second = number_of (part model 1) }
+
+-- The tokens own no memory.
 abbrev pub owns_nothing {𝓁} : Definition {𝓁}
 owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
 
@@ -141,7 +155,7 @@ Wrapped parts tag bytes way long first second =
 -- What the disk is given (`parts`) is what the line has of it (`words`): the four numbers above with SYNCHRONIZE
 -- CACHE(10) (0x35), or the command to read or write just those sectors; and the entries for that and for the data, each
 -- with its place in the device's own rings: that of the data has as many bytes as the sectors, and goes the right way.
--- The data's address is the line's.
+-- The data's address is the line's. The two entries are not at the same place.
 abbrev pub Carried : ℕ → ℕ → List ℕ → List ℕ → Type 0
 Carried device tag words parts =
     let kind = get_or words 0 0 % 65536 in
@@ -151,7 +165,7 @@ Carried device tag words parts =
       × (kind ≡ 0 → Wrapped parts tag 0 0 10 53 0 × (get_or parts 6 0 ≡ 0) × (get_or parts 7 0 ≡ 0))
       × (kind ≢ 0 → Wrapped parts tag (count * 512) (cond (eqb kind 2) 128 0) (cond (ltb sector 4294901760) 10 16)
               (first_word sector count (eqb kind 1)) (second_word sector count)
-          × InRing (ring_of device (cond (eqb kind 2) 1 2)) (get_or parts 6 0)
+          × InRing (ring_of device (cond (eqb kind 2) 1 2)) (get_or parts 6 0) × (get_or parts 4 0 ≢ get_or parts 6 0)
           × Entry (get_or parts 7 0) (count * 512) (cond (eqb kind 2) 4552665333760 4535485464576))
 
 -- The same for REQUEST SENSE (3), of 18 bytes, which has a place of its own for its data.
@@ -160,19 +174,66 @@ CarriedWhy device tag parts =
     InRing (ring_of device 2) (get_or parts 4 0) × Entry (get_or parts 5 0) 31 4398046511104
       × Wrapped parts tag 18 128 6 77309411331 0
       × InRing (ring_of device 1) (get_or parts 6 0) × Entry (get_or parts 7 0) 18 4552665333760
+      × (get_or parts 4 0 ≢ get_or parts 6 0)
 
 -- The errand is a new one, and then the disk has the command.
 abbrev pub Unsent : Errand → Type 0
-Unsent e = (e.sent ≡ 0) × (e.asked ≡ 0) × (e.moved ≡ 0) × (e.came ≡ 0) × (e.dropped ≡ 0)
+Unsent e = (e.sent ≡ 0) × (e.asked ≡ 0) × ((i : ℕ) → e.places i ≡ 0) × ((i : ℕ) → e.heard i ≡ 0)
 
-abbrev pub Given : Errand → Errand → ℕ → List ℕ → ℕ → Type 0
-Given old new device words turn = new ≡ record old {
+-- The errand's entry of kind `which` is put at `at`, and the controller said nothing of it yet. The others are as they were.
+abbrev pub Set : Errand → Errand → ℕ → ℕ → Type 0
+Set old new which at = (new.places which ≡ at) × (new.heard which ≡ 0)
+  × ((i : ℕ) → i ≢ which → (new.places i ≡ old.places i) × (new.heard i ≡ old.heard i))
+
+abbrev pub Given : Errand → Errand → ℕ → List ℕ → ℕ → ℕ → Type 0
+Given old new device words turn at = Set old new 0 at × (new ≡ record old {
     sent = 1; kind = get_or words 0 0 % 65536; turn = turn; device = device;
-    long = cond (eqb (get_or words 0 0 % 65536) 0) 0 ((get_or words 6 0 + 1) * 512) }
+    long = cond (eqb (get_or words 0 0 % 65536) 0) 0 ((get_or words 6 0 + 1) * 512);
+    places = new.places; heard = new.heard })
 
--- The controller said something, or nothing, of the errand's entries.
+-- None of the errand's entries is there.
+abbrev pub Fresh : Errand → ℕ → Type 0
+Fresh e at = (i : ℕ) → i < 5 → e.places i ≢ at
+
+-- The event is about the errand's entry of kind `which`: there is one, the event names its place, it is of the kind that tells how
+-- a transfer (32) or a command of the controller's (33) ended, and it is of the errand's device.
+abbrev pub Names : Errand → Event → ℕ → Type 0
+Names e event which = (e.places which ≢ 0) × (event.first / 16 * 16 ≡ e.base + e.places which)
+  × (event.second / 4398046511104 % 64 ≡ cond (ltb which 2) 32 33) × (event.second / 72057594037927936 ≡ e.device + 1)
+
+-- What the event says is kept, for that entry and no other.
+abbrev pub Noted : Errand → Errand → Event → ℕ → Type 0
+Noted old new event which = (new ≡ record old { heard = new.heard }) × (new.heard which ≡ event.second)
+  × ((i : ℕ) → i ≢ which → new.heard i ≡ old.heard i)
+
+-- Nothing is new but what is kept of that entry.
+abbrev pub Only : Errand → Errand → ℕ → Type 0
+Only old new which = (new ≡ record old { heard = new.heard }) × ((i : ℕ) → i ≢ which → new.heard i ≡ old.heard i)
+
+-- And not even that, or an event was about that entry, and what is kept of it is what that said.
+unfoldable pub Told : Errand → Errand → ℕ → Type 0
+Told old new which = (new.heard which ≡ old.heard which) ⊎ ((event : Event) × Names old event which × (new.heard which ≡ event.second))
+
+-- The errand is for the same command, whatever was asked of the controller and heard since.
 abbrev pub Heard : Errand → Errand → Type 0
-Heard old new = new ≡ record old { moved = new.moved; came = new.came; dropped = new.dropped }
+Heard old new = new ≡ record old { places = new.places; heard = new.heard }
+
+-- The controller did a command that was put, and says that it went well (1).
+abbrev pub Done : Errand → ℕ → Type 0
+Done e which = (e.places which ≢ 0) × (e.heard which / 16777216 % 256 ≡ 1)
+
+-- Both of the device's ends for data do nothing any more: a command that is only done well if that is so was, for each.
+abbrev pub Halted : Errand → Type 0
+Halted e = Done e 3 × Done e 4
+
+abbrev pub end_of : Errand → ℕ → ℕ
+end_of e which = cond (eqb which 3) e.inward e.outward
+
+-- One of the three commands after which an end does nothing until it is told to: to reset one that stalled (14), to stop one that
+-- runs (15), or to say where one that does not run is to go on (16). It is for the errand's device, and for that end of it.
+abbrev pub Halts : Errand → ℕ → ℕ → Type 0
+Halts e which entry = (kind : ℕ) × (14 ≤ kind) × (kind < 17)
+  × Entry entry 0 (kind * 4398046511104 + (e.device + 1) * 72057594037927936 + end_of e which * 281474976710656)
 
 -- The controller says of an entry that it was done, and that nothing of it is left.
 abbrev pub Whole : ℕ → Type 0
@@ -180,19 +241,24 @@ Whole word = (word / 16777216 % 256 ≡ 1) × (word % 16777216 ≡ 0)
 
 -- All 13 bytes of the disk's answer came, with the mark "USBS" and the command's own number.
 abbrev pub Answered : Errand → Type 0
-Answered e = (e.sent ≡ 1) × (e.asked ≡ 1) × Whole e.came × (e.said 0 ≡ 1396855637 + e.tag * 4294967296)
+Answered e = (e.sent ≡ 1) × (e.asked ≡ 1) × Whole (e.heard 1) × (e.said 0 ≡ 1396855637 + e.tag * 4294967296)
 
 -- And the disk says that nothing is left of the data and that it went well, and the controller that all of the data was
 -- moved.
 abbrev pub Went : Errand → Type 0
-Went e = Answered e × (e.said 1 % 1099511627776 ≡ 0) × (e.long ≢ 0 → Whole e.moved)
+Went e = Answered e × (e.said 1 % 1099511627776 ≡ 0) × (e.long ≢ 0 → Whole (e.heard 0))
 
--- The disk does not know the command to flush: it refused it, and said when it was asked next why that was, that there
--- is no such command (5, and 0x20), in the form that it is to have for that (0x70).
+-- The first two words of a disk's reason say that there is no such command: in the fixed form, of the last command (0x70), with
+-- the class 5 and at least 10 more bytes, and with the code 0x20 and after it 0. Another number after 0x20 is another reason.
+abbrev pub NoSuch : ℕ → ℕ → Type 0
+NoSuch first second = (first % 128 ≡ 112) × (first / 65536 % 16 ≡ 5) × (10 ≤ first / 72057594037927936)
+  × (second / 4294967296 % 65536 ≡ 32)
+
+-- The disk does not know the command to flush: it refused it (1), with nothing left of the data, of which it has none, and said when it
+-- was asked next why that was, that there is no such command.
 abbrev pub Unknown : Errand → Errand → Type 0
-Unknown e why = Answered e × (e.kind ≡ 0) × (e.said 1 / 4294967296 % 256 ≡ 1)
-  × Went why × (why.kind ≡ 3) × (why.about ≡ e.tag) × (why.device ≡ e.device)
-  × (why.sense 0 % 128 ≡ 112) × (why.sense 0 / 65536 % 16 ≡ 5) × (why.sense 1 / 4294967296 % 256 ≡ 32)
+Unknown e why = Answered e × (e.kind ≡ 0) × (e.said 1 % 1099511627776 ≡ 4294967296)
+  × Went why × (why.kind ≡ 3) × (why.about ≡ e.tag) × (why.device ≡ e.device) × NoSuch (why.sense 0) (why.sense 1)
 
 -- The errand is for the command that the disk has in the area's slot.
 abbrev pub Its : Traffic → Errand → Type 0

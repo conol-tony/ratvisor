@@ -2090,20 +2090,24 @@ hw_disk_at:
 1:  ret
 
 /* The commands of the volumes' area to a USB disk (rv_usb's Errand, one word: the command's number). stick_notes has what is
- * kept of the last two, by the number's lowest bit: the number (0); where the entries for the data, for the disk's
- * answer and to let go of the device are, as the events name them (8, 16, 24); and what the events said of those (32, 40,
- * 48). In the shared memory each has 256 bytes at STICK_WRAPS: the command's 31 bytes, the disk's answer at 64, and
- * why it refused at 128. The page after has the ring of events. */
+ * kept of the last two, by the number's lowest bit: the number (0), the device's ends inward and outward (8, 16), where in
+ * the shared memory each of the five entries is (24 on), and what the events said of each (64 on). In the shared memory
+ * each has 256 bytes at STICK_WRAPS: the command's 31 bytes, the disk's answer at 64, and why it refused at 128. The page
+ * after has the ring of events. An Event's word is its count: event_count has how many the controller wrote, and then
+ * there are the last one's two halves. */
 #define STICK_WRAPS     0x39000
 #define STICK_EVENTS    0x3a000
-    .globl stick_events, stick_new, stick_tag, stick_send, stick_why, stick_ask, stick_drop, stick_hear, stick_heard
-    .globl stick_said, stick_sense, stick_over, stick_unknown, stick_clear
+#define STICK_PLACES    24
+#define STICK_HEARD     64
+    .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
+    .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
+    .globl stick_sense, stick_over, stick_unknown, stick_clear
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
-stick_note:
+stick_find:
     mov (%rsi), %rax
     and $1, %eax
     mov %eax, %r10d
-    shl $6, %eax
+    shl $7, %eax
     movabs $stick_notes, %r11
     add %rax, %r11
     mov (%rsi), %rax
@@ -2115,6 +2119,8 @@ stick_note:
     add $STICK_WRAPS, %r10
     ret
 stick_events:
+    movabs $event_count, %rax
+    movq $0, (%rax)
     movabs $rv_buffer, %rax
     mov (%rax), %rdi
     add $STICK_EVENTS, %rdi
@@ -2122,7 +2128,50 @@ stick_events:
     mov $512, %ecx
     rep stosq
     ret
+/* The ring has 256 places. The mark is 1 in the first round, and changes with each. */
+stick_event:
+    movabs $event_count, %rdi
+    mov (%rdi), %rcx
+    movzbl %cl, %edx
+    shl $4, %edx
+    movabs $rv_buffer, %rax
+    add (%rax), %rdx
+    mov STICK_EVENTS+8(%rdx), %rsi              /* the half with the mark first: the rest was there before */
+    mov %rsi, %rax
+    shr $32, %rax
+    mov %rcx, %r8
+    shr $8, %r8
+    xor %r8, %rax
+    and $1, %eax                                /* 1 if the mark is not that of the round before */
+    jz 1f
+    mov STICK_EVENTS(%rdx), %rax
+    mov %rax, 8(%rdi)
+    mov %rsi, 16(%rdi)
+    inc %rcx
+    mov %rcx, (%rdi)
+    mov %rcx, %rax
+    ret
+1:  xor %eax, %eax
+    ret
+stick_first:
+    mov $8, %edx
+    jmp 1f
+stick_second:
+    mov $16, %edx
+1:  mov (%rdi), %rax
+    test %rax, %rax
+    jz 2f
+    movabs $event_count, %rcx
+    cmp %rax, (%rcx)                            /* only of the last */
+    jne area_twice
+    mov (%rcx,%rdx), %rax
+2:  ret
+stick_next:
+    mov (%rdi), %rax
+    ret
+/* stick_new(hw, inward, outward) */
 stick_new:
+    mov %rdx, %r9
     movabs $stick_count, %rcx
     mov (%rcx), %rdx
     inc %edx
@@ -2130,23 +2179,45 @@ stick_new:
     mov %rdx, (%rcx)
     mov %edx, %ecx
     and $1, %ecx
-    shl $6, %ecx
+    shl $7, %ecx
     movabs $stick_notes, %rdi
     add %rcx, %rdi
     mov %rdx, (%rdi)
-    add $8, %rdi
+    mov %rsi, 8(%rdi)
+    mov %r9, 16(%rdi)
+    add $24, %rdi
     xor %eax, %eax
-    mov $7, %ecx
+    mov $13, %ecx
     rep stosq
     mov %rdx, %rax
     ret
 stick_tag:
     mov (%rdi), %rax
     ret
+stick_base:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    ret
+/* stick_end(errand, which), stick_place(errand, which), stick_heard(errand, which) */
+stick_end:
+    mov $8 - 3 * 8, %edx                        /* 3 is the first */
+    jmp 1f
+stick_place:
+    mov $STICK_PLACES, %edx
+    jmp 1f
+stick_heard:
+    mov $STICK_HEARD, %edx
+1:  mov %rsi, %rcx
+    mov %rdi, %rsi
+    call stick_find
+    movslq %edx, %rdx
+    add %rdx, %r11
+    mov (%r11,%rcx,8), %rax
+    ret
 /* stick_send(line, errand, hw, device, words, parts), stick_why(errand, of, hw, device, parts). Both go on with the
  * data's address in %rdx and the parts at %r9. */
 stick_send:
-    call stick_note
+    call stick_find
     movabs $line_out, %rax
     movq $5, 31 * 8(%rax)                       /* the USB disk is drive 4 */
     mov 24(%r8), %rdx
@@ -2154,7 +2225,7 @@ stick_send:
 stick_why:
     mov %rdi, %rsi
     mov %r8, %r9
-    call stick_note
+    call stick_find
     xor %eax, %eax
     mov %rax, 128(%r10)
     mov %rax, 136(%r10)
@@ -2174,10 +2245,10 @@ stick_why:
     movabs $rv_buffer, %rax
     mov (%rax), %rdi
     mov 48(%r9), %rcx                           /* the entry for its data, if it has any */
+    mov %rcx, STICK_PLACES(%r11)
     test %rcx, %rcx
     jz 2f
     add %rdi, %rcx
-    mov %rcx, 8(%r11)
     mov %rdx, (%rcx)
     mov 56(%r9), %rax
     mov %rax, 8(%rcx)
@@ -2187,80 +2258,61 @@ stick_why:
     mov 40(%r9), %rax
     mov %rax, 8(%rcx)
     ret
-/* stick_ask(errand, hw, at, entry), stick_drop(errand, hw, at, entry) */
+/* stick_ask(errand, hw, at, entry), stick_drop(errand, hw, at, entry), stick_halt(errand, hw, which, at, first, entry). They go on with
+ * the kind of entry in %rdx, its place in %rcx, and its halves in %r8 and %r9. */
 stick_ask:
     mov %rdi, %rsi
-    call stick_note
-    movabs $rv_buffer, %rax
-    add (%rax), %rdx
-    mov %rdx, 16(%r11)
-    lea 64(%r10), %rax
-    mov %rax, (%rdx)
-    mov %rcx, 8(%rdx)
-    ret
+    call stick_find
+    lea 64(%r10), %r8
+    mov %rcx, %r9
+    mov %rdx, %rcx
+    mov $1, %edx
+    jmp 1f
 stick_drop:
     mov %rdi, %rsi
-    call stick_note
-    movabs $rv_buffer, %rax
-    add (%rax), %rdx
-    mov %rdx, 24(%r11)
-    xor %eax, %eax
-    mov %rax, 48(%r11)
-    mov %rax, (%rdx)
-    mov %rcx, 8(%rdx)
-    ret
-/* stick_hear(errand, hw, n, mark) */
-stick_hear:
+    call stick_find
+    xor %r8d, %r8d
+    mov %rcx, %r9
+    mov %rdx, %rcx
+    mov $2, %edx
+    jmp 1f
+stick_halt:
     mov %rdi, %rsi
-    call stick_note
+    call stick_find
+1:  mov %rcx, STICK_PLACES(%r11,%rdx,8)
+    movq $0, STICK_HEARD(%r11,%rdx,8)
     movabs $rv_buffer, %rax
-    mov (%rax), %rax
-    shl $4, %rdx
-    lea STICK_EVENTS(%rax,%rdx), %rdx
-    mov 8(%rdx), %rax                           /* the half with the mark first: the rest was there before */
-    mov %rax, %r8
-    shr $32, %r8
-    and $1, %r8d
-    cmp %rcx, %r8
-    jne 5f
-    mov (%rdx), %rdx                            /* the entry that it is about */
-    and $~15, %rdx
-    jz 4f
-    cmp %rdx, 8(%r11)
-    jne 2f
-    mov %rax, 32(%r11)
-2:  cmp %rdx, 16(%r11)
-    jne 3f
-    mov %rax, 40(%r11)
-3:  cmp %rdx, 24(%r11)
-    jne 4f
-    mov %rax, 48(%r11)
-4:  ret
-5:  xor %eax, %eax
+    add (%rax), %rcx
+    mov %r8, (%rcx)
+    mov %r9, 8(%rcx)
     ret
-/* stick_heard(errand, which) */
-stick_heard:
-    mov %rsi, %rcx
+/* stick_note(errand, event, which) */
+stick_note:
+    mov (%rsi), %rax
+    movabs $event_count, %rcx
+    cmp %rax, (%rcx)
+    jne area_twice
+    mov 16(%rcx), %rcx
     mov %rdi, %rsi
-    call stick_note
-    mov 32(%r11,%rcx,8), %rax
+    call stick_find
+    mov %rcx, STICK_HEARD(%r11,%rdx,8)
     ret
 /* stick_said(errand, hw, which), stick_sense(errand, hw, which) */
 stick_said:
     mov %rdi, %rsi
-    call stick_note
+    call stick_find
     mov 64(%r10,%rdx,8), %rax
     ret
 stick_sense:
     mov %rdi, %rsi
-    call stick_note
+    call stick_find
     mov 128(%r10,%rdx,8), %rax
     ret
 /* stick_over(line, errand), stick_unknown(line, errand, why), stick_clear(line, errand): the area's slot is free. */
 stick_over:
 stick_unknown:
 stick_clear:
-    call stick_note
+    call stick_find
     movabs $line_out, %rax
     movq $0, 31 * 8(%rax)
     ret
@@ -2651,7 +2703,9 @@ line_about_known:
 stick_count:
     .quad 0
 stick_notes:
-    .fill 16, 8, 0
+    .fill 32, 8, 0
+event_count:                                    /* how many events there were, and the last one's halves */
+    .fill 3, 8, 0
 /* Whether area_new and area_leave were called, and the memory that area_work gives, or 0. */
 area_given:
     .quad 0

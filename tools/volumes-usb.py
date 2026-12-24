@@ -52,15 +52,13 @@ class Monitor:
 
     def do(self, what, until=None, **arguments):
         self.io.sendall(json.dumps({"execute": what, "arguments": arguments}).encode() + b"\n")
-        returned = False
-        while True:
+        returned, came = False, until is None
+        while not (returned and came):
             said = json.loads(self.file.readline())
             if "error" in said:
                 sys.exit(f"volumes-usb.py: QEMU says {said['error']}")
             returned = returned or "return" in said
-            if returned and (until is None or said.get("event") == until):
-                return
-
+            came = came or said.get("event") == until         # which may be before the answer
 
 def node(served, *fails):
     """What qemu-nbd serves at that socket, as QEMU's drive, which fails once at each of the sectors given."""
@@ -80,7 +78,7 @@ def whole(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def use(shell, monitor, report, server, served, disk, other, copy):
+def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     def ask(line, what=None, fits=""):
         said, took = shell.ask(line)
         report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)\n{said}")
@@ -117,6 +115,26 @@ def use(shell, monitor, report, server, served, disk, other, copy):
     again("volume list", r"^volume 1: 64 MiB", "the volumes are found again")
     ask("volume read 0 5", "with what they had", r"before all that")
 
+    report.say("\n== Another disk is plugged in for it, which has a partition for volumes just like that, and volumes ==")
+    ask("create 256 1", "a machine is made", r"^created vm 0")
+    ask("volume attach 0 0", "it has volume 0", r"^attached$")
+    monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    ask("volume read 0 5", "the request fails", r"the drive failed")
+    for name, twin in twins:
+        apart = whole(twin)
+        monitor.do("blockdev-add", **raw("twin", twin))
+        monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="twin", id="stick")
+        again("volume list", r"this is not the USB disk", f"{name}: it is not taken for the first")
+        ask("volume create 0 64", "so no volume is made there", r"this is not the USB disk")
+        ask("volume format anyway", "nor the partition written, while a machine has a volume", r"^no: ")
+        monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+        monitor.do("blockdev-del", **{"node-name": "twin"})
+        report.expect("that disk is what it was", whole(twin) == apart)
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
+    again("volume list", r"^volume 0: 64 MiB, vm 0's disk", "the first is taken again, and machine 0 has its volume")
+    ask("volume read 0 5", "which holds what it held", r"before all that")
+    ask("volume detach 0", "the machine has no volume any more", r"^detached$")
+
     report.say("\n== It is unplugged and plugged in again before anything is asked of it ==")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
     monitor.do("blockdev-del", **{"node-name": "vms"})
@@ -151,6 +169,8 @@ def use(shell, monitor, report, server, served, disk, other, copy):
     report.say(f"\n{PROMPT}volume create 6 64    ({took:.0f} s)\n{said}")
     report.expect("the request fails after 30 seconds", "the drive failed" in said and 29 < took < 45)
     again("volume list", r"^volume 1: 64 MiB", "the disk is reset, and the volumes are found again")
+    ms = re.findall(r"so many ms after it was asked ([0-9a-f]{16})", open(log, errors="replace").read())
+    report.expect(f"ratvisor gave the disk up after {int(ms[-1], 16) if ms else 'no'} ms", ms and 30000 <= int(ms[-1], 16) < 31000)
     ask("volume read 0 6", "with what they had", r"on the first")
     ask("volume delete 6")                       # in case it was made before the disk stopped
 
@@ -179,6 +199,14 @@ def main():
             os.remove(old)
     make(disk)
     was = outside(disk)
+    twins = []
+    for name, which, ready in (("with volumes", f"{run}/twin.raw", True), ("with zeros", f"{run}/zeros.raw", False)):
+        if os.path.exists(which):
+            os.remove(which)
+        make(which)
+        if ready:
+            demo.tool("format", which)
+        twins.append((name, which))
     with open(other, "xb") as file:
         file.write(os.urandom(1 << 20))
         file.truncate(END * 512)
@@ -208,7 +236,7 @@ def main():
                 report.say(f"\n{PROMPT}{line}\n{said}")
                 report.expect("done", re.search(fits, said, re.M))
         else:
-            use(shell, Monitor(qmp), report, server, served, disk, other, copy)
+            use(shell, Monitor(qmp), report, f"{run}/serial.log", server, served, disk, other, copy, twins)
     finally:
         qemu.terminate()
         qemu.wait()

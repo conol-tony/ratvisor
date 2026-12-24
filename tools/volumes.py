@@ -111,7 +111,7 @@ def format_(name):
     chunks = min((area.sectors - DATA) // CHUNK, 1 << 22)   # ratvisor has counts for 1 TiB
     if chunks < 1 or area.read(0, 192).count(0) != 192 * SECTOR:
         stop("the partition is too small, or not empty")
-    area.write(0, (AREA + struct.pack("<Q", chunks)).ljust(SECTOR, b"\0"))
+    area.write(0, (AREA + struct.pack("<Q", chunks) + (os.urandom(7) + b"\1")).ljust(SECTOR, b"\0"))
 
 
 def check(name):

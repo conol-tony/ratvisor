@@ -31,12 +31,13 @@ use core::mem::replace;
 use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
-use rv_usb::{NOT_DONE, stick_part, usb_has};
+use rv_usb::{NOT_DONE, area_named, stick_part, usb_has};
 use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, read as read_volume, write as write_volume};
-use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_disk_sectors, hw_word_get, hw_word_put};
+use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_clock, hw_disk_sectors, hw_tsc, hw_word_get, hw_word_put};
 
-/// The area. There is one such token (`area_new`), so that whoever has it knows what the area holds. Its
+/// The area. There is one such token (`area_new`), so that whoever has it knows what the area holds. That is one area for as long as
+/// ratvisor runs: on a USB disk, which may be unplugged, rv_usb takes only a disk with the same name for it (`area_same`). Its
 /// word is 1, or 0 for the empty area that keeps its place while a request has it (`area_none`).
 #[repr(C)]
 #[derive(Drop)]
@@ -524,6 +525,16 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer) -> bool
     true
 }
 
+/// A number for an area that is made now, not 0: from the time that the firmware said and the time-stamp counter. That no two are the
+/// same is likely and no more.
+fn new_name(hw: &Hw) -> u64
+    ensures { result ≢ 0 }
+{
+    let day = hw_clock(hw, 0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let name = day ^ hw_tsc(hw);
+    if name == 0 { 1 } else { name }
+}
+
 /// Makes the area one that holds volumes, with none yet. Unless `anyway`, it is `Refused` if there is
 /// anything where this would write: so what another program keeps there, or volumes, are not lost by a
 /// command that was typed for another disk.
@@ -555,10 +566,16 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
         volumes.medium = area.medium;
         return Outcome::Refused;
     }
-    let outcome = format(&mut area, &mut volumes.work.refs[..chunks as usize], &mut volumes.work.buffer);
+    // A name that no other area has: by it a USB disk is known again. From the first write on the area may have it.
+    let name = new_name(hw);
+    area_named(hw, name, false);
+    let outcome = format(&mut area, &mut volumes.work.refs[..chunks as usize], name, &mut volumes.work.buffer);
     volumes.medium = area.medium;
     volumes.chunks = chunks;
     volumes.usable = matches!(outcome, Outcome::Done);
+    if volumes.usable {
+        area_named(hw, name, true);
+    }
     outcome
 }
 

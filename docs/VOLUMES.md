@@ -94,7 +94,7 @@ Numbers are 64-bit little-endian words, and sectors have 512 bytes, counted from
 
 | Sector | What |
 |---|---|
-| 0 | the bytes `rvolumes`, then *n*, how many chunks there are |
+| 0 | the bytes `rvolumes`, then *n*, how many chunks there are, then the area's name: a number that `volume format` makes up, or 0 for none |
 | 64 + *v* | volume *v*, 0 to 127: the bytes `rvvolume` if it is there, then its size in sectors, at most 33554432 |
 | 1024 + 1024 *v* | its map: 65536 words, one for each 512 sectors of the volume: 0 for zeros, or *p* + 1 for chunk *p* |
 | 132096 + 512 *p* | chunk *p*, 0 to *n* - 1 |
