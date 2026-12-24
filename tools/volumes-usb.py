@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Runs ratvisor's shell in QEMU/KVM on a scratch file that is a USB disk with a partition for volumes between two others,
+and has things go wrong: the disk is unplugged and plugged in again, and fails a write and a read. The volumes have to
+be there after each, and all that the file has outside of the area has to stay as it is.
+
+usage: volumes-usb.py RUN_DIR
+
+RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of this computer is used. The environment may set
+SMP (4) and MEM (4096 MiB). The exit status is 0 if all is as it should be."""
+import hashlib, importlib.util, json, os, re, socket, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
+demo = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(demo)
+PROMPT = demo.PROMPT
+GUID = "72617476-6973-6f72-8000-000000000040"
+BESIDE, START, LONG = 4096, 2048 + 4096, 512 * 2048     # sectors: each other partition, and the area
+END = START + LONG + BESIDE + 2048
+DATA = 132096
+FAILS_WRITE, FAILS_READ = START + 64 + 5, START + DATA + 512 + 7    # volume 5's record; sector 7 of the second chunk
+
+
+def make(disk):
+    with open(disk, "xb") as file:
+        file.truncate(END * 512)
+        for at in (2048, START + LONG):
+            file.seek(at * 512)
+            file.write(os.urandom(BESIDE * 512))
+    table = (f"label: gpt\nstart=2048, size={BESIDE}, type=linux\nstart={START}, size={LONG}, type=linux, uuid={GUID}\n"
+             f"start={START + LONG}, size={BESIDE}, type=linux\n")
+    subprocess.run(["sfdisk", "-q", disk], input=table, text=True, check=True)
+
+
+def outside(disk):
+    """What the file has before the area and after it."""
+    with open(disk, "rb") as file:
+        before = file.read(START * 512)
+        file.seek((START + LONG) * 512)
+        return hashlib.sha256(before + file.read()).hexdigest()
+
+
+class Monitor:
+    def __init__(self, path):
+        self.io = socket.socket(socket.AF_UNIX)
+        self.io.connect(path)
+        self.file = self.io.makefile("r")
+        self.file.readline()
+        self.do("qmp_capabilities")
+
+    def do(self, what, until=None, **arguments):
+        self.io.sendall(json.dumps({"execute": what, "arguments": arguments}).encode() + b"\n")
+        returned = False
+        while True:
+            said = json.loads(self.file.readline())
+            if "error" in said:
+                sys.exit(f"volumes-usb.py: QEMU says {said['error']}")
+            returned = returned or "return" in said
+            if returned and (until is None or said.get("event") == until):
+                return
+
+
+def node(disk, *fails):
+    """The file as QEMU's drive, which fails once at each of the sectors given."""
+    made = {"driver": "blkdebug", "image": {"driver": "raw", "file": {"driver": "file", "filename": disk}}}
+    if fails:
+        made["inject-error"] = [{"event": "none", "iotype": kind, "errno": 5, "sector": at, "once": True} for kind, at in fails]
+    return {"driver": "throttle", "node-name": "vms", "throttle-group": "slow", "file": made}
+
+
+def raw(name, path):
+    return {"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": path}}
+
+
+def whole(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def use(shell, monitor, report, disk, other, copy):
+    def ask(line, what=None, fits=""):
+        said, took = shell.ask(line)
+        report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)\n{said}")
+        if what:
+            report.expect(what, re.search(fits, said, re.M))
+        return said
+
+    def again(line, fits, what):
+        """The same until the disk is back, for ten seconds."""
+        end = time.time() + 10
+        while not re.search(fits, shell.ask(line)[0], re.M) and time.time() < end:
+            time.sleep(0.3)
+        return ask(line, what, fits)
+
+    shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
+    ask("volume format", "the area is made ready", r"chunks of")
+    ask("volume create 0 64", "a volume is made", r"^created$")
+    ask("volume write 0 5 before all that", "written", r"^written$")
+    ask("volume clone 0 1", "cloned", r"^cloned$")
+    ask("volume write 1 7 on the clone", "written, to the second chunk", r"^written$")
+
+    report.say("\n== The disk is unplugged ==")
+    monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    ask("volume read 0 5", "a request fails, and the shell goes on", r"the drive failed")
+    ask("volume create 2 64", "and the next says that the disk is not there", r"is not plugged in")
+    report.say("\n== Another disk is plugged in, with random bytes and no such partition ==")
+    monitor.do("blockdev-add", **raw("other", other))
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="other", id="second")
+    time.sleep(4)
+    ask("volume format anyway", "it is not taken for the disk", r"^the drive failed")
+    ask("volume list", "nor for this", r"is not plugged in")
+    report.say("\n== It is plugged in again ==")
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
+    again("volume list", r"^volume 1: 64 MiB", "the volumes are found again")
+    ask("volume read 0 5", "with what they had", r"before all that")
+
+    report.say("\n== It is unplugged and plugged in again before anything is asked of it ==")
+    monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    monitor.do("blockdev-del", **{"node-name": "vms"})
+    monitor.do("blockdev-add", **node(disk, ("write", FAILS_WRITE), ("read", FAILS_READ)))     # for what comes after this
+    time.sleep(3)
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
+    time.sleep(5)
+    ask("volume read 0 5", "the first request fails, so that the volumes are looked at again", r"the drive failed")
+    ask("volume read 0 5", "and the next does not", r"before all that")
+
+    report.say("\n== A copy of the disk is plugged in too, and then the first is unplugged ==")
+    subprocess.run(["cp", "--sparse=always", disk, copy], check=True)
+    was = whole(copy)
+    monitor.do("device_del", until="DEVICE_DELETED", id="second")
+    monitor.do("blockdev-add", **raw("copy", copy))
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="copy", id="second")
+    time.sleep(4)
+    ask("volume write 0 6 on the first", "written", r"^written$")
+    monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    ask("volume write 0 6 not on the copy", "the copy does not take the first one's place", r"the drive failed")
+    ask("volume list", "the volumes are not there", r"is not plugged in")
+    monitor.do("device_del", until="DEVICE_DELETED", id="second")
+    monitor.do("blockdev-del", **{"node-name": "copy"})
+    report.expect("the copy is what it was", whole(copy) == was)
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
+    again("volume read 0 6", r"on the first", "the first is back, with what it had")
+
+    report.say("\n== The disk takes minutes for what it is told ==")
+    monitor.do("qom-set", path="/objects/slow", property="limits", value={"bps-total": 1})
+    said, took = shell.ask("volume create 6 64")
+    report.say(f"\n{PROMPT}volume create 6 64    ({took:.0f} s)\n{said}")
+    report.expect("the request fails after 30 seconds", "the drive failed" in said and 29 < took < 45)
+    monitor.do("qom-set", path="/objects/slow", property="limits", value={"bps-total": 0})
+    again("volume list", r"^volume 1: 64 MiB", "the disk is reset, and the volumes are found again")
+    ask("volume read 0 6", "with what they had", r"on the first")
+    ask("volume delete 6")                       # in case it was made before the disk slowed down
+
+    report.say("\n== The disk fails a write, of volume 5's record ==")
+    ask("volume create 5 64", "the volume is not made", r"the drive failed")
+    again("volume list", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nfree", "the others are there, and it is not")
+    ask("volume read 0 5", "with what they had", r"before all that")
+    ask("volume create 5 64", "it is made the next time", r"^created$")
+
+    report.say("\n== The disk fails a read, of the clone's sector 7 ==")
+    ask("volume read 1 7", "the request fails", r"the drive failed")
+    again("volume read 1 7", r"on the clone", "the sector is read the next time")
+    ask("volume list", "all three are there", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nvolume 5: 64 MiB")
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    run = os.path.realpath(sys.argv[1])
+    os.makedirs(run, exist_ok=True)
+    disk, sock, qmp = f"{run}/disk.raw", f"{run}/serial.sock", f"{run}/qmp.sock"
+    other, copy = f"{run}/other.raw", f"{run}/copy.raw"
+    for old in (disk, other, copy, sock, qmp):
+        if os.path.exists(old):
+            os.remove(old)
+    make(disk)
+    was = outside(disk)
+    with open(other, "xb") as file:
+        file.write(os.urandom(1 << 20))
+        file.truncate(END * 512)
+    apart = whole(other)
+    env = {"SMP": "4", "MEM": "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
+    qemu = subprocess.Popen(
+        [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "300", "--", "-qmp", f"unix:{qmp},server=on,wait=off",
+         "-object", "throttle-group,id=slow", "-blockdev", json.dumps(node(disk)), "-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms,id=stick",
+         "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
+    report = demo.Report(f"{run}/demo.txt")
+    report.say("== A USB disk of 520 MiB: a partition with random bytes, one for volumes, and another with random bytes ==")
+    try:
+        shell = demo.Shell(sock)
+        use(shell, Monitor(qmp), report, disk, other, copy)
+    finally:
+        qemu.terminate()
+        qemu.wait()
+    report.say("\n== QEMU has ended; the file is read from outside ==")
+    said = demo.tool("check", disk)
+    report.say(said)
+    report.expect("the area is in order, with three volumes", len(re.findall(r"^volume \d+: 131072 sectors", said, re.M)) == 3)
+    report.expect("the other disk is what it was", whole(other) == apart)
+    report.expect("all that is outside of the area is what it was", outside(disk) == was)
+    report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
+    sys.exit(0 if report.good else 1)
+
+
+if __name__ == "__main__":
+    main()

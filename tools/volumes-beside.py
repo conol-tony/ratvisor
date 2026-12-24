@@ -6,7 +6,8 @@ clones volumes on the same drive. It also has Ubuntu fetch a file from this comp
 usage: volumes-beside.py RUN_DIR
 
 It needs what tools/fetch-guest.sh --image gets, and 5 GB for the scratch files. RUN_DIR gets the same files as from
-tools/volumes-demo.py. No drive of this computer is used. The exit status is 0 if all is as it should be."""
+tools/volumes-demo.py. No drive of this computer is used. With USB=1 in the environment the file is a USB disk, not an NVMe
+drive. The exit status is 0 if all is as it should be."""
 import functools, http.server, importlib.util, os, re, shutil, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -91,7 +92,7 @@ def use(shell, report, port):
     shell.type("console 0")
     there("wc -l < /tmp/ok")
     there("while [ ! -e /tmp/finished ]; do sleep 0.5; done; sort /tmp/ok | uniq -c",
-          "every copy that the machine made reads back the same", rf"^{COPIES} same\nexit")
+          "every copy that the machine made reads back the same", rf"^{COPIES} same$")
     there("sudo dmesg | grep -c -i 'I/O error\\|EXT4-fs error'", "with no disk error", r"^0\n")
     there("sync")
     leave()
@@ -113,11 +114,16 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=f"{run}/www"))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = {"SMP": "4", "MEM": "8192", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
+    drive = ["-device", "nvme,drive=vms,serial=scratch"]
+    if env.get("USB") == "1":
+        drive = ["-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms"]
     qemu = subprocess.Popen(
         [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "600", "--",
-         "-drive", f"if=none,id=vms,file={disk},format=raw", "-device", "nvme,drive=vms,serial=scratch",
+         "-drive", f"if=none,id=vms,file={disk},format=raw", *drive,
          "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "user,model=igb"], env=env)
     report = demo.Report(f"{run}/demo.txt")
+    if env.get("USB") == "1":
+        report.say(f"== The drive: {' '.join(drive)} ==")
     try:
         use(demo.Shell(sock), report, server.server_port)
     finally:

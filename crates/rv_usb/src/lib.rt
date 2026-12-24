@@ -1724,8 +1724,10 @@ fn open_disk(hw: &mut Hw, device: u64)
                 let start = read_wide(hw, at + 32);
                 let end = read_wide(hw, at + 40);
                 let count = hw_disk_sectors(hw, vm);
-                // Only one that the stub saw, at the same place and as large.
-                if hw_disk_at(hw, vm, 1) == 5 && hw_disk_at(hw, vm, 0) == start && count != 0 && end >= start && end - start == count - 1
+                let now = disk_of(hw, vm);
+                // Only one that the stub saw, at the same place and as large, and not while another device has it: two
+                // sticks may have the same table.
+                if (now >= MOST || now == device) && hw_disk_at(hw, vm, 1) == 5 && hw_disk_at(hw, vm, 0) == start && count != 0 && end >= start && end - start == count - 1
                     && end < sectors
                 {
                     hw_word_put(hw, DISKS + vm, device + 1);
@@ -2036,6 +2038,14 @@ fn area_on(hw: &Hw) -> u64
     ensures { result ≤ 16 }
 {
     if usb_has(hw, AREA_DISK) && hw_word_get(hw, STATE) == WORKS { disk_of(hw, AREA_DISK) } else { MOST }
+}
+
+/// Whether the disk that the volumes' area is on is plugged in, for one who then reads all that the area holds: so the next
+/// request need not fail because the disk went away before.
+pub fn area_again(hw: &Hw) -> bool
+{
+    hw_word_put(hw, LEFT_US, 0);
+    area_on(hw) < MOST
 }
 
 /// The four numbers that carry a command to a disk: its number, how many bytes of data it has, if they come from the
