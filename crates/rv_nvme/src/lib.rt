@@ -7,20 +7,22 @@
 //!
 //! `Line` stands for all that goes between ratvisor and the drives: every command that a drive was given,
 //! with its words, and what the drive said of it (`specs.Traffic`). Only the foreign functions `line_*`
-//! change that. They give a drive a command and take its answer, a few instructions each, and what they
+//! change that, and those of `rv_area` that say what the volumes' area's slot may have. They give a drive a command and take its answer, a few instructions each, and what they
 //! say is taken on trust: that a drive answers a command that it has once, by the number of its slot, and that
 //! one that has stopped does nothing more.
 //!
-//! What is proved: the sectors that a command reads or writes lie in the machine's own partition, as
-//! the stub gave it (`next_command`); the memory that the drive is given is the slot's own buffer
-//! (`Proper`, which `line_send` requires); a command is the next part of what its slot asks (`slot_go`); and a
+//! What is proved of every command, before the drive has it (`Proper`, which `line_send` requires): the sectors that
+//! it reads or writes lie in the partition of the slot's own disk, as the stub gave it; the memory is the slot's own
+//! buffer; it is for no more bytes than the drive takes at once; and one in the slot of the volumes' area is part of the
+//! request that `rv_area` has under way. What a drive says of itself and of the area's namespace is believed only
+//! if it was asked for just that (`line_learn`). Besides that: a command is the next part of what its slot asks (`slot_go`); and a
 //! slot's command is said to be done only by an answer that the drive gave to that very command
 //! (`nvme_poll`).
 #![targets("x86_64-linux")]
 #![never_panics]
 
 use core::marker::Owns;
-use rv_hw::{Hw, bit, hw_buffer_get64, hw_buffer_put64, hw_disk_at, hw_disk_sectors, hw_nvme_bell};
+use rv_hw::{Hw, bit, hw_disk_at, hw_nvme_bell};
 use rv_hw::{hw_nvme_get, hw_nvme_put, hw_nvme_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
 
 /// How many slots there are, and how many drives. The last two slots are not for the machines' requests
@@ -40,7 +42,7 @@ pub const SLOT_BYTES: u64 = 0x2_0000;
 
 // Where things are in the shared memory: of each drive the two pages of the queues for its set-up and two that it
 // fills with what it says of itself and of a namespace; the two pages of the queues for its commands; the
-// slots' lists of pages; and their buffers. From `COMMANDS` to `BUFFERS` only `line_*` writes.
+// slots' lists of pages; and their buffers. From `QUEUES` to `BUFFERS` only `line_*` and the drives write.
 const QUEUES: u64 = 0x2_1000;
 const COMMANDS: u64 = 0x3_1000;
 const LISTS: u64 = 0x4_1000;
@@ -53,7 +55,6 @@ const ABOUT: u64 = 0x2000;
 // The drives' and slots' words among those that the processors share.
 const WORDS: u64 = 78336;
 const STATE: u64 = 0;
-const MOST: u64 = 3;
 
 // A drive's state.
 const NEW: u64 = 0;
@@ -71,7 +72,10 @@ const SETUP_SIZES: u64 = 0x24;
 const SETUP_AT: u64 = 0x28;
 const SETUP_DONE_AT: u64 = 0x30;
 
-// Where the drive says of the area's namespace whether it speaks of whole writes at all (bit 1 of byte 24), how many
+// Where the drive says how many bytes it takes at once (byte 77).
+const ABOUT_MOST: u64 = 0x48;
+
+// Where it says of the area's namespace whether it speaks of whole writes at all (bit 1 of byte 24), how many
 // sectors it writes whole when its power goes, less one (bytes 36 and 37), and the boundaries that
 // such a write may not cross, or 0 if there are none (44 and 45; 42 and 43 only say where the first one is).
 const ABOUT_FEATURES: u64 = 0x1018;
@@ -129,6 +133,12 @@ unsafe extern "C" {
         ensures { (result ≡ line.now.at) × (result < 2 ^ 52) × (result % 4096 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
+    /// How many sectors that disk has (`hw_disk_sectors`).
+    safe fn line_sectors(line: &Line, hw: &Hw, vm: u64) -> u64
+        requires { vm < 65 }
+        ensures { result ≡ line.now.size vm }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
     /// Which drive has a command in slot `slot`, as its number + 1, or 0.
     pub safe fn line_has(line: &Line, slot: u64) -> u64
         requires { slot < 32 }
@@ -172,19 +182,33 @@ unsafe extern "C" {
         ensures same { result ≡ false → line.new ≡ line.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
-    /// What the drive said of itself and of the area's namespace is in its two pages, and stays there. This is for
-    /// after it answered the two commands for that.
-    safe fn line_learn(line: &mut Line, drive: u64)
-        requires { drive < 4 }
-        ensures { specs.Same line.old line.new × (line.new.known drive ≡ 1) }
-        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
-    safe fn line_known(line: &Line, drive: u64) -> bool
-        requires { drive < 4 }
-        ensures { result ≡ true → line.now.known drive ≡ 1 }
-        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+    /// Puts command number `n` of the drive's set-up, which is the next one, in the queue for those, and tells the drive.
+    /// What was known of the drive is not any more, since the command can change it.
+    safe fn line_setup(line: &mut Line, hw: &Hw, drive: u64, n: u64, words: &[u64; 8])
+        requires { (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) }
+        ensures { specs.Told line.old line.new drive words.now }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// What stands where the drive answers that command: its answer, if the mark (bit 48) says so.
+    safe fn line_reply(line: &Line, hw: &Hw, drive: u64, n: u64) -> u64
+        requires { (drive < 4) × (n < 32) × (n < line.now.setups drive) }
+        ensures { result / 281474976710656 % 2 ≡ 1 → result ≡ line.now.reply drive n }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// The drive did command `n` of its set-up, so what it said of itself (`which` 0) or of the area's namespace (1)
+    /// is in its page for that, and stays there.
+    safe fn line_learn(line: &mut Line, drive: u64, n: u64, which: u64)
+        requires { (drive < 4) × (which < 2) × specs.Learnt line.old drive n which }
+        ensures { specs.Same line.old line.new × (line.new.known drive which ≡ 1) }
+        ensures setups { (line.new.setups ≡ line.old.setups) × (line.new.asked ≡ line.old.asked) × (line.new.reply ≡ line.old.reply) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+    safe fn line_known(line: &Line, drive: u64, which: u64) -> bool
+        requires { (drive < 4) × (which < 2) }
+        ensures { result ≡ true → line.now.known drive which ≡ 1 }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     /// Eight bytes of that.
     safe fn line_about(line: &Line, hw: &Hw, drive: u64, at: u64) -> u64
-        requires { (drive < 4) × (at + 8 ≤ 8192) × (at % 8 ≡ 0) × (line.now.known drive ≡ 1) }
+        requires { (drive < 4) × (at + 8 ≤ 8192) × (at % 8 ≡ 0) × (line.now.known drive (at / 4096) ≡ 1) }
         ensures { result ≡ line.now.about drive at }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 }
@@ -255,6 +279,7 @@ fn queue(drive: u64, page: u64) -> u64
     requires { (page ≤ 0x3000) × (page % 4096 ≡ 0) }
     ensures { result + 4096 ≤ 200704 }
     ensures whole { result % 8 ≡ 0 }
+    ensures place { result ≡ 135168 + drive % 4 * 16384 + page }
 {
     QUEUES + drive % DRIVES * 0x4000 + page
 }
@@ -295,28 +320,18 @@ fn drive_stop(hw: &Hw, drive: u64) -> bool
     drive_wait(hw, drive, false)
 }
 
-/// Puts a command at place `n` of the set-up's queue at `at`.
-fn put_command(hw: &Hw, at: u64, n: u64, words: &[u64; 8])
-    requires { (at + 4096 ≤ 200704) × (at % 8 ≡ 0) }
-{
-    let mut i: u64 = 0;
-    while i < 8 {
-        hw_buffer_put64(hw, at + n % ENTRIES * 64 + i * 8, words[i as usize]);
-        i += 1;
-    }
-}
-
 /// The set-up's command number `n`, and whether it went well.
-fn set_up(hw: &Hw, drive: u64, n: u64, words: &[u64; 8]) -> bool
-    requires { (drive < 4) × (n < 32) }
+fn set_up(hw: &Hw, line: &mut Line, drive: u64, n: u64, words: &[u64; 8]) -> bool
+    requires { (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) }
+    ensures { specs.Told line.old line.new drive words.now }
+    ensures good { result ≡ true → specs.Good (line.new.reply drive n) }
 {
-    put_command(hw, queue(drive, SETUP), n, words);
-    hw_nvme_bell(hw, drive, 0, n + 1);
+    line_setup(line, hw, drive, n, words);
     let since = hw_tsc(hw);
     let mut i: u64 = 0;
     while i < 0x800_0000 {
-        let done = hw_buffer_get64(hw, queue(drive, SETUP_DONE) + n * 16 + 8);
-        if bit(done, 48) {
+        let done = line_reply(line, hw, drive, n);
+        if (done >> 48) % 2 == 1 {
             hw_nvme_bell(hw, drive, 1, n + 1);
             return done >> 49 == 0;
         }
@@ -328,7 +343,7 @@ fn set_up(hw: &Hw, drive: u64, n: u64, words: &[u64; 8]) -> bool
     false
 }
 
-/// Sets a drive up: its queues, and the most bytes that it takes at once.
+/// Sets a drive up: its queues, and what it says of itself, and of the volumes' area's namespace if that is on it.
 fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     requires { drive < 4 }
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
@@ -338,11 +353,6 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
         return false;
     }
     hw_nvme_put(hw, drive, MASK, 0xffff_ffff, false);
-    let mut i: u64 = 0;
-    while i < 2048 {
-        hw_buffer_put64(hw, QUEUES + drive * 0x4000 + i * 8, 0);
-        i += 1;
-    }
     let at = line_at(line, hw);
     hw_nvme_put(hw, drive, SETUP_SIZES, 0x3f_003f, false);
     hw_nvme_put(hw, drive, SETUP_AT, at + queue(drive, SETUP), true);
@@ -358,22 +368,24 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     let pairs = [0x1_0009, 0, 0, 0, 0, 7, 0, 0];
     let done = [0x2_0005, 0, 0, queues + 0x1000, 0, 0x1_003f_0001, 0, 0];
     let commands = [0x3_0001, 0, 0, queues, 0, 0x1_0001_003f_0001, 0, 0];
-    if !set_up(hw, drive, 0, &about) {
+    if !set_up(hw, line, drive, 0, &about) {
         return false;
     }
-    set_up(hw, drive, 1, &pairs);
-    if !set_up(hw, drive, 2, &done) || !set_up(hw, drive, 3, &commands) {
+    set_up(hw, line, drive, 1, &pairs);
+    if !set_up(hw, line, drive, 2, &done) || !set_up(hw, line, drive, 3, &commands) {
         return false;
     }
-    let most = (hw_buffer_get64(hw, queue(drive, ABOUT) + 72) >> 40) % 0x100;
-    hw_word_put(hw, drive_word(drive, MOST), if most == 0 || most > 4 { SLOT_BYTES } else { 4096 << most });
-    // And what it says of the namespace that the volumes' area is in, if it is on this drive.
-    if line_place(line, hw, AREA_DISK, 1) == drive + 1 {
-        let space = line_place(line, hw, AREA_DISK, 2);
-        let of_space = [0x4_0006 + space * 0x1_0000_0000, 0, 0, at + queue(drive, ABOUT) + 0x1000, 0, 0, 0, 0];
-        if set_up(hw, drive, 4, &of_space) {
-            line_learn(line, drive);
-        }
+    if line_place(line, hw, AREA_DISK, 1) != drive + 1 {
+        line_learn(line, drive, 0, 0);
+        return true;
+    }
+    // And what it says of the namespace that the volumes' area is in.
+    let space = line_place(line, hw, AREA_DISK, 2);
+    let of_space = [0x4_0006 + space * 0x1_0000_0000, 0, 0, at + queue(drive, ABOUT) + 0x1000, 0, 0, 0, 0];
+    let said = set_up(hw, line, drive, 4, &of_space);
+    line_learn(line, drive, 0, 0);
+    if said {
+        line_learn(line, drive, 4, 1);
     }
     true
 }
@@ -402,6 +414,20 @@ pub fn drive_works(hw: &Hw, line: &mut Line, drive: u64) -> bool
     hw_word_get(hw, drive_word(drive, STATE)) == WORKS
 }
 
+/// The most bytes that the drive takes at once, or a slot's buffer if that is less. Pages are 4 KiB.
+fn at_once(hw: &Hw, line: &Line, drive: u64) -> u64
+    requires { (drive < 4) × (line.now.known drive 0 ≡ 1) }
+    ensures { (result ≡ specs.Most line.now drive) × (4096 ≤ result) × (result ≤ 131072) }
+{
+    match (line_about(line, hw, drive, ABOUT_MOST) >> 40) % 0x100 {
+        1 => 0x2000,
+        2 => 0x4000,
+        3 => 0x8000,
+        4 => 0x1_0000,
+        _ => SLOT_BYTES,
+    }
+}
+
 /// How many bytes one command may write to the volumes' area: no more than the drive writes whole or not at all
 /// when its power goes (`Unit`), so that a crash finds each sector as it was or as it was to be. Of a drive that
 /// does not say how many sectors those are, or that has boundaries for them, only a single one is known to be.
@@ -410,7 +436,7 @@ fn whole(hw: &Hw, line: &Line, drive: u64) -> u64
     requires { drive < 4 }
     ensures { (result ≤ specs.Unit line.now drive * 512) × (512 ≤ result) × (result ≤ 131072) }
 {
-    if !line_known(line, drive) {
+    if !line_known(line, drive, 1) {
         return 512;
     }
     let features = line_about(line, hw, drive, ABOUT_FEATURES) % 256;
@@ -504,8 +530,11 @@ fn hand(line: &mut Line, hw: &Hw, drive: u64, slot: u64, words: &[u64; 8])
 
 /// Gives the drive the next part of a slot's request. It says whether there was one to give: not if the
 /// request is not within the machine's disk, or a drive still has a command in the slot.
+///
+/// In the area's slot that is part of what the slot may have (`Ready`). No other slot reaches the area: a machine's
+/// request goes through `machine_go`.
 pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
-    requires { slot < 32 }
+    requires { (slot < 32) × (slot ≡ 31 → specs.Ready slots.old) }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures later { specs.After slots.old.line slots.new.line }
     ensures gave { result ≡ true → specs.Gave slots.old slots.new slot }
@@ -514,24 +543,24 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     let vm = slots.vm[slot as usize] % 65;
     let kind = slots.kind[slot as usize];
     let placed = line_place(&slots.line, hw, vm, 1);
-    if placed == 0 || placed > DRIVES || kind > READ {
+    if placed == 0 || placed > DRIVES || kind > READ || (slot == AREA_SLOT) != (vm == AREA_DISK) {
         return false;
     }
     let drive = placed - 1;
-    if !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, slot) != 0 {
+    if !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, slot) != 0
+        || !line_known(&slots.line, drive, 0)
+    {
         return false;
     }
     let start = line_place(&slots.line, hw, vm, 0);
     let space = line_place(&slots.line, hw, vm, 2);
-    let sectors = hw_disk_sectors(hw, vm);
+    let sectors = line_sectors(&slots.line, hw, vm);
     let first = slots.sector[slot as usize];
     let all = slots.all[slot as usize];
     let done = slots.done[slot as usize];
-    let most = if slot == AREA_SLOT && kind == WRITE {
-        whole(hw, &slots.line, drive)
-    } else {
-        hw_word_get(hw, drive_word(drive, MOST))
-    };
+    let once = at_once(hw, &slots.line, drive);
+    let unit = if slot == AREA_SLOT && kind == WRITE { whole(hw, &slots.line, drive) } else { once };
+    let most = if unit < once { unit } else { once };
     let at = line_at(&slots.line, hw);
     let next = next_command(kind, slot, space, start, sectors, first, all, done, most, at);
     if !next.some {
@@ -543,6 +572,14 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     slots.said[slot as usize] = SILENT;
     slots.busy[slot as usize] = 1;
     true
+}
+
+/// The same for a machine's request to its partition. The volumes' area's slot is not for those.
+pub fn machine_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
+    requires { slot < 32 }
+    ensures same { specs.SameAsked slots.old slots.new }
+{
+    slot != AREA_SLOT && slot_go(hw, slots, slot)
 }
 
 /// How many bytes the last command of a slot's request was for.

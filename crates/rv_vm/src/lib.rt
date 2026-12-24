@@ -15,9 +15,9 @@
 #![never_panics]
 
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
-use rv_area::{Disks, disk_sectors, serve as serve_volume};
+use rv_area::{Disks, disk_sectors, serve as serve_volume, take_in};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, MACHINE_SLOTS, OVER, READ, Slots, VOLUME_SLOT, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
-use rv_nvme::{drive_hung, drive_over, line_has, slot_go, slot_late, slot_part};
+use rv_nvme::{drive_hung, drive_over, line_has, machine_go, slot_late, slot_part};
 use rv_usb::{usb_go, usb_has, usb_part, usb_poll};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
@@ -942,7 +942,7 @@ fn parts(
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
-          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
+          × ((from + 131072 ≤ 135168) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
 {
@@ -980,7 +980,7 @@ fn parts(
 fn finish(hw: &mut Hw, layout: &Layout, slots: &Slots, slot: u64, base: u64, size: u64, vm: u64, head: u64, status: u64, read: bool, from: u64)
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256)
-          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544))) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
+          × ((from + 131072 ≤ 135168) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544))) × (slot < 32 → specs.EndOf slots.now slot vm head read from)
     }
     ensures { hw.new ≡ hw.old }
 {
@@ -1013,7 +1013,7 @@ pub struct Request {
 fn take(hw: &mut Hw, layout: &Layout, slots: &Slots, base: u64, size: u64, vm: u64, from: u64) -> Request
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
-          × ((from + 131072 ≤ 200704) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
+          × ((from + 131072 ≤ 135168) ⊎ ((397312 ≤ from) × (from + 131072 ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
     ensures whose { result.vm ≡ vm }
@@ -1071,7 +1071,7 @@ fn give_part(hw: &mut Hw, slots: &mut Slots, slot: u64) -> bool
     ensures { hw.new ≡ hw.old }
     ensures same { specs.SameAsked slots.old slots.new }
 {
-    if usb_has(hw, slots.vm[slot as usize]) { usb_go(hw, slots, slot) } else { slot_go(hw, slots, slot) }
+    if usb_has(hw, slots.vm[slot as usize]) { usb_go(hw, slots, slot) } else { machine_go(hw, slots, slot) }
 }
 
 /// How many requests of one machine the drives may have at once.
@@ -1283,6 +1283,9 @@ fn volume_take(hw: &mut Hw, layout: &Layout, disks: &mut Disks, base: u64, size:
         return false;
     }
     let kind = if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH };
+    if kind == WRITE {
+        take_in(disks, hw, request.bytes, at);
+    }
     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);
     finish(hw, layout, &disks.slots, DISK_SLOTS, base, size, vm, request.head, if good { 0 } else { 1 }, kind == READ, at);
     true
@@ -1399,7 +1402,7 @@ fn chain(
 ) -> u64
     requires {
         specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (rings < 2 ^ 44)
-          × ((from + len ≤ 200704) ⊎ ((397312 ≤ from) × (from + len ≤ 4460544)))
+          × ((from + len ≤ 135168) ⊎ ((397312 ≤ from) × (from + len ≤ 4460544)))
     }
     ensures { hw.new ≡ hw.old }
     ensures most { result ≤ len }

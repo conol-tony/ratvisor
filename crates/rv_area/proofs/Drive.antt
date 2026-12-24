@@ -6,10 +6,13 @@ mod Drive ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_area.crate.needs use ask-loop-part-init-goal, ask-loop-part-preserved-goal, ask-returns-then-done-bytes-clause-moved-goal,
-    ask-returns-then-kind-eq0-clause-settled-goal,
+    ask-returns-then-kind-eq0-clause-settled-goal, ask-returns-then-kind-eq0-clause-given-goal,
+    ask-returns-then-part-eq18446744073709551615-clause-given-goal, ask-returns-then-done-bytes-clause-given-goal, get-area_lost-requires-goal,
+    set-area_lost-requires-goal, settle-area_lost-requires-goal, next_part-returns-then-not-slot_go-clause-gave-goal,
+    next_part-returns-then-not-wait-clause-gave-goal, next_part-returns-clause-gave-goal,
     next_part-returns-clause-did-goal, wait-loop-hw-init-goal, wait-loop-hw-preserved-goal, wait-returns-then-done-eq31-clause-later-goal,
     wait-returns-then-late-lt4-clause-later-goal, wait-returns-then-not-drive_works-clause-later-goal
-from Rattle.rv_area.specs use Asked, Command, Its, Moved, Only, Part, Piece, Settled, Traffic, Well
+from Rattle.rv_area.specs use Asked, Command, Its, Medium, Moved, Obeyed, Only, Orders, Part, Piece, Settled, Traffic, Tried, Well
 from Rattle.rv_nvme.specs use After, silent
 from Rattle.rv_nvme.specs.Steps use after_refl, after_same, after_trans
 from Rattle.rv_nvme.types use Slots
@@ -90,6 +93,20 @@ pub next_part-returns-clause-did {𝓁} : next_part-returns-clause-did-goal {�
 unfolding After
 next_part-returns-clause-did known = grind
 
+pub next_part-returns-then-not-slot_go-clause-gave {𝓁} : next_part-returns-then-not-slot_go-clause-gave-goal {𝓁}
+unfolding Tried After
+next_part-returns-then-not-slot_go-clause-gave known = grind
+
+pub next_part-returns-then-not-wait-clause-gave {𝓁} : next_part-returns-then-not-wait-clause-gave-goal {𝓁}
+unfolding Tried After
+next_part-returns-then-not-wait-clause-gave known =
+  (grind, inr (grind, (known.slot_part-part.result, grind)))
+
+pub next_part-returns-clause-gave {𝓁} : next_part-returns-clause-gave-goal {𝓁}
+unfolding Tried After
+next_part-returns-clause-gave known =
+  (grind, inr (grind, (known.slot_part-part.result, grind)))
+
 -- The slot's next command is the next piece of its request.
 part_piece : (s : Slots Traffic) (kind at bytes long : ℕ) (c : Command) → Asked s kind at bytes → kind ≢ 0 → Part s 31 64 c long
     → Piece s.line kind at c (get_or s.done 31 0 / 512) (long / 512) × (get_or s.done 31 0 / 512 + long / 512 ≤ bytes / 512)
@@ -152,6 +169,10 @@ ask-returns-then-done-bytes-clause-moved known =
   subst (λ l. (known.args.bytes % 512 ≡ 0) × Moved l known.args.slots.old.line.turn known.args.kind known.args.at (known.args.bytes / 512)
       × Only l known.args.slots.old.line.turn known.args.kind known.args.at (known.args.bytes / 512)) (sym line) (end_.1, end_.2, end_.3)
 
+after_right : (a b : Traffic) → After a b → b.right ≡ a.right
+unfolding After
+after_right a b after = after.0.2
+
 pub ask-loop-part-preserved {𝓁} : ask-loop-part-preserved-goal {𝓁}
 ask-loop-part-preserved known =
   let old = known.loop-part.slots in
@@ -172,4 +193,97 @@ ask-loop-part-preserved known =
   let next : get_or (set new.done known.slot.result (known.element-slots-done-2.value + known.next_part-part.result)) 31 0
       ≡ get_or new.done 31 0 + known.next_part-part.result = grind (it, get_or-set_same) in
   let end_ = subst (λ d. Goes new.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) (sym next) went in
-  (i.0, i.1, i.2, asked, end_.0, end_.1, end_.2, end_.3, omega (i.8, did.1))
+  (i.0, i.1, i.2, asked, end_.0, end_.1, end_.2, end_.3, omega (i.8, did.1), after_right old.line new.line did.0 ∙ i.9, i.10)
+
+-- ---- What the area's slot was given, whatever became of it ----
+
+only_same : (a b : Traffic) (from_ kind at all : ℕ) → After a b → b.turn ≡ a.turn → Only a from_ kind at all → Only b from_ kind at all
+unfolding Only After
+only_same a b from_ kind at all after turn only_ t start lt its =
+  let low : t < a.turn = omega (lt, turn) in
+  let o = only_ t start low (sym (after.2 t low).0 ∙ its) in
+  (o.0, o.1, same_piece a b after kind at t o.0 o.1 low o.2, o.3)
+
+only_tried : (old new : Slots Traffic) (from_ kind at bytes : ℕ) → Asked new kind at bytes → kind ≢ 0 → get_or old.vm 31 0 % 65 ≡ 64
+    → Tried old new → Only old.line from_ kind at (bytes / 512) → Only new.line from_ kind at (bytes / 512)
+unfolding Tried
+only_tried old new from_ kind at bytes asked not_flush vm tried only_ = elim tried.1 [
+  | inl none ↦ only_same old.line new.line from_ kind at (bytes / 512) tried.0 none only_
+  | inr one ↦
+      let p = part_piece new kind at bytes one.1.0 (new.line.given old.line.turn) asked not_flush
+        (subst (λ v. Part new 31 v (new.line.given old.line.turn) one.1.0) vm one.1.1) in
+      only_more old.line new.line from_ kind at (get_or new.done 31 0 / 512) (one.1.0 / 512) (bytes / 512) tried.0 one.0 p.0 p.1 only_ ]
+
+only_orders : (a : Traffic) (from_ kind at all : ℕ) → Only a from_ kind at all → Orders a from_ kind at all
+unfolding Only Orders
+only_orders a from_ kind at all only_ t start lt its =
+  let o = only_ t start lt its in
+  (o.2.0, λ _. o)
+
+obeys : (a : Traffic) (m : Medium) (from_ kind at all : ℕ) → kind < 3 → m.begun ≡ suc from_ → (kind ≡ 1 → (m.at ≡ at) × (m.long / 64 ≡ all))
+    → Orders a from_ kind at all → Obeyed a m
+unfolding Orders Obeyed
+obeys a m from_ kind at all small begun is orders = (omega (begun), λ t start lt its writes.
+  let o = orders t (omega (start, begun)) lt its in
+  let one : kind ≡ 1 = omega (o.0.2, writes, small) in
+  let p = o.1 (λ z. absurd (omega (z, one))) in
+  let q : Piece a 1 m.at (a.given t) p.0 p.1 = subst (λ k. Piece a k m.at (a.given t) p.0 p.1) one
+    (subst (λ x. Piece a kind x (a.given t) p.0 p.1) (sym (is one).0) p.2) in
+  (p.0, p.1, q, omega (p.2.2), subst (λ n. p.0 + p.1 ≤ n) (sym (is one).1) p.3))
+
+pub ask-returns-then-kind-eq0-clause-given {𝓁} : ask-returns-then-kind-eq0-clause-given-goal {𝓁}
+unfolding Tried Orders After
+ask-returns-then-kind-eq0-clause-given known t start lt its =
+  let gave = known.next_part.ensures.gave in
+  let flush = known.if-kind-eq0.is in
+  elim gave.1 [
+    | inl none ↦ absurd (omega (none, start, lt))
+    | inr one ↦
+        let is : t ≡ known.args.slots.old.line.turn = omega (one.0, start, lt) in
+        ( grind (is, one.1.1, flush, known.next_part.ensures.same, get_or-set_same, get_or-set-ne), λ no. absurd (no flush) ) ]
+
+pub ask-returns-then-part-eq18446744073709551615-clause-given {𝓁} : ask-returns-then-part-eq18446744073709551615-clause-given-goal {𝓁}
+ask-returns-then-part-eq18446744073709551615-clause-given known =
+  let a = known.args in
+  let old = known.loop-part.slots in
+  let new = known.borrow-next_part-2.new in
+  let i = known.loop-part.invariant in
+  let e = known.next_part-part.ensures in
+  let asked : Asked new a.kind a.at a.bytes = grind only (e.same, i) in
+  let all = only_orders new.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)
+    (only_tried old new a.slots.old.line.turn a.kind a.at a.bytes asked i.2 (grind only (i)) e.gave i.7) in
+  subst (λ (s : Slots Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
+
+pub ask-returns-then-done-bytes-clause-given {𝓁} : ask-returns-then-done-bytes-clause-given-goal {𝓁}
+ask-returns-then-done-bytes-clause-given known =
+  let a = known.args in
+  let old = known.loop-part.slots in
+  let new = known.borrow-next_part-2.new in
+  let i = known.loop-part.invariant in
+  let e = known.next_part-part.ensures in
+  let asked : Asked new a.kind a.at a.bytes = grind only (e.same, i) in
+  let all = only_orders new.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)
+    (only_tried old new a.slots.old.line.turn a.kind a.at a.bytes asked i.2 (grind only (i)) e.gave i.7) in
+  subst (λ (s : Slots Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
+
+pub get-area_lost-requires {𝓁} : get-area_lost-requires-goal {𝓁}
+get-area_lost-requires known =
+  let turn : known.borrow-area_begin.new.turn ≡ known.args.slots.old.line.turn = ap (λ (l : Traffic). l.turn) known.area_begin.ensures.right in
+  let given = known.ask.ensures.given in
+  obeys known.borrow-ask.new.line known.borrow-area_begin-2.new known.borrow-area_begin.new.turn 2 known.args.at _ omega
+    (known.area_begin.ensures.value.2 ∙ ap suc (sym turn)) (λ no. absurd (omega (no))) given
+
+pub settle-area_lost-requires {𝓁} : settle-area_lost-requires-goal {𝓁}
+settle-area_lost-requires known =
+  let turn : known.borrow-area_begin.new.turn ≡ known.args.slots.old.line.turn = ap (λ (l : Traffic). l.turn) known.area_begin.ensures.right in
+  let given = known.ask.ensures.given in
+  obeys known.borrow-ask.new.line known.borrow-area_begin-2.new known.borrow-area_begin.new.turn 0 0 _ omega
+    (known.area_begin.ensures.value.2 ∙ ap suc (sym turn)) (λ no. absurd (omega (no))) given
+
+pub set-area_lost-requires {𝓁} : set-area_lost-requires-goal {𝓁}
+set-area_lost-requires known =
+  let turn : known.borrow-area_put.new.turn ≡ known.borrow-drive_works.new.turn = ap (λ (l : Traffic). l.turn) known.area_put.ensures.right in
+  let given = known.ask.ensures.given in
+  let put_ = known.area_put.ensures.value in
+  obeys known.borrow-ask.new.line known.borrow-area_put-2.new known.borrow-area_put.new.turn 1 known.args.at _ omega
+    (grind only (put_, turn)) (λ _. (grind only (put_), grind (put_, known.len-2.ensures.value))) given

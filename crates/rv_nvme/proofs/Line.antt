@@ -4,13 +4,13 @@ from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌, true
 mod Line ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rv_nvme.specs.Steps use after_over
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_nvme.crate.needs use drive_over-returns-goal, drive_start-returns-goal, drive_start-returns-then-not-drive_wait-goal,
-    drive_start-returns-then-not-set_up-2-goal, drive_start-returns-then-not-set_up-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal,
-    nvme_poll-returns-then-not-has-clause-none-goal, slot_go-returns-clause-gave-goal, slot_go-returns-clause-later-goal,
+    drive_start-returns-then-line_place-drive-goal, drive_start-returns-then-not-set_up-2-goal, drive_start-returns-then-not-set_up-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal,
+    nvme_poll-returns-then-not-has-clause-none-goal, slot_go-returns-clause-gave-goal, slot_go-returns-clause-later-goal, slot_go-hand-requires-goal,
     slot_late-returns-clause-later-goal
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_nvme.specs use After, Cleared, Command, Fixed, Gave, Has, Over, Same, Sent, Took, Traffic, get_or, set, silent
+from Rattle.rv_nvme.specs use After, Cleared, Command, Fixed, Gave, Has, Most, Over, PagesAt, Placed, Ready, Right, Rightful, Same, Sent, Took, Traffic, Unit, get_or, set, silent
 from std.List use List
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -29,9 +29,72 @@ pub drive_start-returns-then-not-set_up-2 {𝓁} : drive_start-returns-then-not-
 unfolding After
 drive_start-returns-then-not-set_up-2 known = grind
 
+pub drive_start-returns-then-line_place-drive {𝓁} : drive_start-returns-then-line_place-drive-goal {𝓁}
+unfolding After
+drive_start-returns-then-line_place-drive known = grind
+
 pub drive_start-returns {𝓁} : drive_start-returns-goal {𝓁}
 unfolding After
 drive_start-returns known = grind
+
+-- What the next command is meets all that a drive's next command has to: its sectors are in the partition, and in the
+-- area's slot they are the next ones of what the slot may have.
+pub slot_go-hand-requires {𝓁} : slot_go-hand-requires-goal {𝓁}
+unfolding After
+slot_go-hand-requires known =
+  let line = known.borrow-drive_works.new in
+  let old = known.args.slots.old in
+  let slot = known.args.slot in
+  let words = known.next_command-next.result.words in
+  let kind = known.element-slots-kind.value in
+  let vm = known.vm.result in
+  let done = known.element-slots-done.value in
+  let some : known.next_command-next.result.some ≡ true = grind only (known.if-not-some) in
+  let next = known.next_command-next.ensures in
+  let same = next.same some in
+  let small : kind < 3 = omega (known.if-kind-gt2.is) in
+  let space : known.line_place-space.result < 4294967296 = known.line_place-space.ensures.space refl in
+  let what : get_or words 0 0 % 65536 ≡ kind = omega (same.0, small, known.requires.0) in
+  let which : get_or words 0 0 / 65536 % 65536 ≡ slot = omega (same.0, small, known.requires.0) in
+  let fixed = known.drive_works.ensures.value.0.0 in
+  let its : (slot ≡ 31 → vm ≡ 64) × (slot ≢ 31 → vm ≢ 64) = grind only (known.if-slot-vm) in
+  let once = known.at_once-once.ensures.value in
+  let most : known.if-unit-once.most ≤ known.at_once-once.result = grind only (known.if-unit-once.branch) in
+  let placed : Placed line known.drive.result slot words vm =
+    ( omega (known.vm.is), its.0, its.1, grind only (known.line_place-placed.ensures.value, known.drive.is, known.if-placed-eq0, fixed),
+      grind only (same.0, what, known.line_place-space.ensures.value),
+      λ some_. let w = (next.whole some (λ no. some_ (what ∙ no))).0 in
+        grind only (w, known.line_place-start.ensures.value, known.line_sectors-sectors.ensures.value) ) in
+  let unit : get_or words 0 0 % 65536 ≡ 1 → slot ≡ 31 → get_or words 6 0 + 1 ≤ Unit line known.drive.result = λ one area.
+    let w = next.whole some (λ no. absurd (omega (no, what, one))) in
+    grind only (w.4, one, area, what, known.after-if-slot-eq31.branch, known.if-unit-once.branch) in
+  let ready : slot ≡ 31 → Rightful line words = λ area.
+    let r = known.requires.1 area in
+    let right : line.right ≡ old.line.right = fixed.2 in
+    let k : get_or old.kind 31 0 ≡ kind = grind only (known.element-slots-kind.is, area, get_elem?-eq-get_or old.kind 0, known.ranges) in
+    let sector : get_or old.sector 31 0 ≡ known.element-slots-sector.value = grind only (known.element-slots-sector.is, area, get_elem?-eq-get_or old.sector 0, known.ranges) in
+    let all : get_or old.all 31 0 ≡ known.element-slots-all.value = grind only (known.element-slots-all.is, area, get_elem?-eq-get_or old.all 0, known.ranges) in
+    let of_ : line.right.kind ≡ kind = ap (λ (x : Right). x.kind) right ∙ sym r.0 ∙ k in
+    ( what ∙ sym of_, λ no.
+        let ne : kind ≢ 0 = λ z. no (of_ ∙ z) in
+        let q = r.1 (λ z. no (ap (λ (x : Right). x.kind) right ∙ z)) in
+        let w = next.whole some ne in
+        let m = next.memory some ne in
+        let at : known.line_place-start.result ≡ line.place 64 0 = known.line_place-start.ensures.value ∙ ap (λ v. line.place v 0) (its.0 area) in
+        let start : known.element-slots-sector.value ≡ line.right.at = sym sector ∙ q.0 ∙ sym (ap (λ (x : Right). x.at) right) in
+        let long : known.element-slots-all.value ≡ line.right.long * 512 = sym all ∙ q.1 ∙ sym (ap (λ (x : Right). x.long * 512) right) in
+        ( done / 512, grind only (w.0.0, at, start), grind only (m.1, w.3, area, known.line_at-at.ensures.value.0),
+          omega (w.1, w.3, long) ) ) in
+  ( omega (known.line_place-placed.ensures.value, known.drive.is, known.if-placed-gt4.is, known.if-placed-eq0.is), known.requires.0,
+    known.line_has.ensures.free known.if-line_has-ne0.is,
+    ( which, omega (what, small), same.1, same.2, same.3,
+      λ flush. let f = next.flush some (sym what ∙ flush) in (f 3 omega, f 4 omega, f 5 omega, f 6 omega),
+      λ ne. let w = next.whole some (λ no. ne (what ∙ no)) in
+            let m = next.memory some (λ no. ne (what ∙ no)) in
+            (omega (w.1, w.2), subst (λ a. PagesAt a slot words) known.line_at-at.ensures.value.0 m.0),
+      λ ne. let w = next.whole some (λ no. ne (what ∙ no)) in
+            (known.line_known.ensures.value known.if-not-line_known.is, subst (λ n. (get_or words 6 0 + 1) * 512 ≤ n) once.0 (omega (w.4, most))),
+      unit, (vm, placed), ready ) )
 
 pub slot_go-returns-clause-later {𝓁} : slot_go-returns-clause-later-goal {𝓁}
 unfolding After

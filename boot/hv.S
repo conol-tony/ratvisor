@@ -1802,17 +1802,19 @@ nvme_bell:
     mov %r11d, 0x1000(%rax,%r10)
 1:  ret
 
-/* What goes between ratvisor and the NVMe drives (rv_nvme's Line, one word that nothing reads), but for
- * their set-up. line_out has for each slot the drive that has a command in it, + 1; line_tail for each drive the
+/* What goes between ratvisor and the NVMe drives (rv_nvme's Line, one word that nothing reads). line_out has for each slot the drive that has a command in it, + 1; line_tail for each drive the
  * next place in the queue for its commands, line_taken how many answers were taken, of each 128, and
- * line_about whether it said what it is. In the shared memory drive d's commands are at LINE_COMMANDS +
- * d * 0x2000, 64 of 64 bytes, and its answers a page after, 64 of 16 bytes. */
+ * line_about_known whether it said what it is (bit 0) and what the volumes' area's namespace is (bit 1). In the
+ * shared memory drive d's commands are at LINE_COMMANDS + d * 0x2000, 64 of 64 bytes, and its answers a page
+ * after, 64 of 16 bytes; those of its set-up are in the same way at LINE_SETUP + d * 0x4000, and after them the two
+ * pages of what it says. */
+#define LINE_SETUP      0x21000
 #define LINE_ABOUT      0x23000
 #define LINE_COMMANDS   0x31000
 #define LINE_LISTS      0x41000
 #define LINE_BUFFERS    0x61000
     .globl line_new, line_place, line_at, line_has, line_send, line_seen, line_look, line_take
-    .globl line_clear, line_learn, line_known, line_about
+    .globl line_clear, line_learn, line_known, line_about, line_sectors, line_setup, line_reply
 line_new:
     mov $1, %eax
     movabs $line_given, %rcx
@@ -1844,6 +1846,10 @@ line_place:
     jmp hw_disk_at
 line_at:
     jmp hw_buffer_at
+/* line_sectors(line, hw, vm): hw_disk_sectors. */
+line_sectors:
+    mov %rdx, %rsi
+    jmp hw_disk_sectors
 /* line_has(line, slot) */
 line_has:
     movabs $line_out, %rax
@@ -1935,6 +1941,13 @@ line_clear:
     lea LINE_COMMANDS(%rdi,%rcx), %rdi
     mov $1024, %ecx
     rep stosq
+    movabs $rv_buffer, %rcx
+    mov (%rcx), %rdi
+    mov %rdx, %rcx
+    shl $14, %rcx
+    lea LINE_SETUP(%rdi,%rcx), %rdi             /* those of its set-up, and what it said of itself */
+    mov $2048, %ecx
+    rep stosq
     movabs $line_tail, %rcx
     mov %rax, (%rcx,%rdx,8)
     movabs $line_taken, %rcx
@@ -1953,14 +1966,47 @@ line_clear:
     ret
 4:  xor %eax, %eax
     ret
-/* line_learn(line, drive), line_known(line, drive), line_about(line, hw, drive, at) */
+/* line_setup(line, hw, drive, n, words): the words to place n, and then the doorbell. */
+line_setup:
+    movabs $line_about_known, %rax
+    movq $0, (%rax,%rdx,8)
+    movabs $rv_buffer, %rax
+    mov (%rax), %rdi
+    mov %rdx, %rax
+    shl $14, %rax
+    add %rax, %rdi
+    mov %rcx, %rax
+    shl $6, %rax
+    lea LINE_SETUP(%rdi,%rax), %rdi
+    lea 1(%rcx), %r10
+    mov %r8, %rsi
+    mov $8, %ecx
+    rep movsq
+    mov %r10, %rcx
+    mov %rdx, %rsi
+    xor %edx, %edx
+    jmp nvme_bell
+/* line_reply(line, hw, drive, n): the second half of the answer at place n. */
+line_reply:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    shl $14, %rdx
+    add %rdx, %rax
+    shl $4, %rcx
+    mov LINE_SETUP + 0x1008(%rax,%rcx), %rax
+    ret
+/* line_learn(line, drive, n, which), line_known(line, drive, which), line_about(line, hw, drive, at) */
 line_learn:
     movabs $line_about_known, %rax
-    movq $1, (%rax,%rsi,8)
+    lea 1(%rcx), %ecx                           /* 1 or 2: bit 0 or 1 */
+    or %rcx, (%rax,%rsi,8)
     ret
 line_known:
     movabs $line_about_known, %rax
     mov (%rax,%rsi,8), %rax
+    mov %edx, %ecx
+    shr %cl, %rax
+    and $1, %eax
     ret
 line_about:
     movabs $rv_buffer, %rax
@@ -2045,7 +2091,7 @@ hw_disk_at:
  * area_got(medium, hw, line, at, to, words) and area_put(medium, hw, line, blank, at, from, words) copy from
  * and to the buffer of slot 31, and the others do nothing: they are steps of the proof. */
 #define AREA_BUFFER     (0x61000 + 31 * 0x20000)
-    .globl area_sectors, area_got, area_put, area_begin, area_wrote, area_kept, area_given_up, area_lost
+    .globl area_sectors, area_got, area_put, area_begin, area_wrote, area_kept, area_given_up, area_lost, area_passed
     .globl area_new, area_none, area_work
 area_sectors:
     xor %eax, %eax
@@ -2096,6 +2142,7 @@ area_wrote:
 area_kept:
 area_given_up:
 area_lost:
+area_passed:
     ret
 
 hw_vm_get16:

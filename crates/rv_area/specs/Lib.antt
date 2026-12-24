@@ -12,7 +12,7 @@ from std.Option use none
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
 pub from native.List use drop, take
-pub from Rattle.rv_nvme.specs use After, Command, Part, SameAsked, Traffic, Well
+pub from Rattle.rv_nvme.specs use After, Command, Part, Ready, Right, SameAsked, Traffic, Well
 pub from Rattle.rv_volumes.specs use Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
     MayWrite, Others, Putting, PartWritten, Reads, Recovers, Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, put, size_of, there
 
@@ -89,6 +89,27 @@ unfoldable pub Only : Traffic → ℕ → ℕ → ℕ → ℕ → Type 0
 Only line from_ kind at all = (t : ℕ) → from_ ≤ t → t < line.turn → (line.given t).slot ≡ 31
   → (first : ℕ) × (count : ℕ) × Piece line kind at (line.given t) first count × (first + count ≤ all)
 
+-- What the area's slot may have: commands of that kind, for the `long` sectors from sector `at` of the area on. Kind 3
+-- is none at all.
+abbrev pub right : ℕ → ℕ → ℕ → Right
+right kind_ at_ long_ = record { kind = kind_; at = at_; long = long_ }
+
+abbrev pub lets : Traffic → ℕ → ℕ → ℕ → Traffic
+lets line kind at long = record line { right = right kind at long }
+
+-- All that the area's slot had since is of that kind, and for the `all` sectors from sector `at` on, if it reads or
+-- writes: whatever the drive said of it, or if it said nothing.
+unfoldable pub Orders : Traffic → ℕ → ℕ → ℕ → ℕ → Type 0
+Orders line from_ kind at all = (t : ℕ) → from_ ≤ t → t < line.turn → (line.given t).slot ≡ 31
+  → Its line kind (line.given t)
+      × (kind ≢ 0 → (first : ℕ) × (count : ℕ) × Piece line kind at (line.given t) first count × (first + count ≤ all))
+
+-- The next command of a request was given, or none was; whether or not the drive did it.
+unfoldable pub Tried : Slots Traffic → Slots Traffic → Type 0
+Tried old new = After old.line new.line
+  × ((new.line.turn ≡ old.line.turn)
+      ⊎ ((new.line.turn ≡ suc old.line.turn) × ((long : ℕ) × Part new 31 (get_or old.vm 31 0 % 65) (new.line.given old.line.turn) long)))
+
 -- The drive was told to keep what it wrote, by a command that was given from number `from_` on, and said that this
 -- went well.
 unfoldable pub Settled : Traffic → ℕ → Type 0
@@ -98,6 +119,13 @@ Settled line from_ = (t : ℕ) × (from_ ≤ t) × (t < line.turn) × Its line 0
 abbrev pub Did : Traffic → Medium → ℕ → ℕ → ℕ → Type 0
 Did line m kind at bytes = (m.begun ≢ 0) × (bytes % 512 ≡ 0) × Moved line (m.begun - 1) kind at (bytes / 512)
   × Only line (m.begun - 1) kind at (bytes / 512)
+
+-- Of all that the area's slot had since the request under way began, whatever became of it, each command that
+-- writes is for sectors that are in the buffer to be written, and for their places in the area.
+unfoldable pub Obeyed : Traffic → Medium → Type 0
+Obeyed line m = (m.begun ≢ 0) × ((t : ℕ) → m.begun - 1 ≤ t → t < line.turn → (line.given t).slot ≡ 31
+  → (line.given t).words 0 % 65536 ≡ 1
+  → (first : ℕ) × (count : ℕ) × Piece line 1 m.at (line.given t) first count × (1 ≤ count) × (first + count ≤ m.long / 64))
 
 -- A request to read or to flush begins: what the area holds stays, and only commands that are given from
 -- here on say anything of the request.

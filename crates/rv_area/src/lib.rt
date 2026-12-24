@@ -52,11 +52,13 @@ unsafe extern "C" {
         ensures { result ≡ medium.now.disk.size }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// A request to read or to flush begins. No command of the area's may be left with a drive.
-    pub safe fn area_begin(medium: &mut Medium, line: &Line)
-        requires { line.now.out 31 ≡ 0 }
-        ensures { specs.Starts medium.old medium.new line.now }
-        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+    /// A request to read `words` words from sector `at` on, or to flush, begins: from here on the area's slot may have
+    /// commands for that, and no others. No command of the area's may be left with a drive.
+    pub safe fn area_begin(medium: &mut Medium, line: &mut Line, kind: u64, at: u64, words: u64)
+        requires { (line.old.out 31 ≡ 0) × (kind ≢ 1) }
+        ensures { specs.Starts medium.old medium.new line.old }
+        ensures right { line.new ≡ specs.lets line.old kind at (words / 64) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Copies what the drive read from the area's slot.
     pub safe fn area_got(medium: &Medium, hw: &Hw, line: &Line, at: u64, to: &mut [u64])
@@ -67,27 +69,32 @@ unsafe extern "C" {
         ensures { specs.Reads medium.now.disk.now at to.new }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
-    /// Copies what is to be written to the area's slot. The drive gets the commands after that. None may be
-    /// left with a drive from before.
-    pub safe fn area_put(medium: &mut Medium, hw: &Hw, line: &Line, blank: bool, at: u64, from: &[u64])
+    /// Copies what is to be written to the area's slot. The drive gets the commands after that, and only this lets the
+    /// slot have any that write: for just these sectors, until the request is over. None may be left with a drive from
+    /// before.
+    pub safe fn area_put(medium: &mut Medium, hw: &Hw, line: &mut Line, blank: bool, at: u64, from: &[u64])
         requires {
             specs.Within medium.old.disk at (length from.now) × (length from.now ≤ 16384) × (length from.now ≢ 0)
-              × specs.Allowed blank medium.old.disk at from.now × (line.now.out 31 ≡ 0)
+              × specs.Allowed blank medium.old.disk at from.now × (line.old.out 31 ≡ 0)
         }
-        ensures { specs.Begun medium.old medium.new line.now at from.now }
+        ensures { specs.Begun medium.old medium.new line.old at from.now }
+        ensures right { line.new ≡ specs.lets line.old 1 at (length from.now / 64) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// This, the next two and `area_lost` do nothing, and neither does `area_begin`: they say what the drive's
-    /// answers, or that there are none, mean. The drive wrote all that was put for the request.
-    pub safe fn area_wrote(medium: &mut Medium, line: &Line)
-        requires { (medium.old.long ≢ 0) × specs.Did line.now medium.old 1 medium.old.at (medium.old.long * 8) }
+    /// answers, or that there are none, mean, and that the area's slot may have no more commands. The drive wrote all
+    /// that was put for the request.
+    pub safe fn area_wrote(medium: &mut Medium, line: &mut Line)
+        requires { (medium.old.long ≢ 0) × specs.Did line.old medium.old 1 medium.old.at (medium.old.long * 8) }
         ensures { specs.Ended medium.old medium.new }
+        ensures right { line.new ≡ specs.lets line.old 3 0 0 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// The drive keeps all that it wrote before.
-    pub safe fn area_kept(medium: &mut Medium, line: &Line)
-        requires { (medium.old.begun ≢ 0) × (medium.old.long ≡ 0) × specs.Settled line.now (medium.old.begun - 1) }
+    pub safe fn area_kept(medium: &mut Medium, line: &mut Line)
+        requires { (medium.old.begun ≢ 0) × (medium.old.long ≡ 0) × specs.Settled line.old (medium.old.begun - 1) }
         ensures { specs.Flushed medium.old.disk medium.new.disk × (medium.new.begun ≡ 0) }
+        ensures right { line.new ≡ specs.lets line.old 3 0 0 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// A write that the drive was not asked for, since it does not work, counts as one that it failed.
@@ -109,8 +116,16 @@ unsafe extern "C" {
     pub safe fn area_work(hw: &Hw) -> &'static mut Work
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// The drive failed a request, or did not answer. What was said of the request's commands says nothing any more.
-    pub safe fn area_lost(medium: &mut Medium)
+    /// The drive failed a request, or did not answer. All that it was given to write for it, whether it did or not, is
+    /// some of what was put for the request (`Obeyed`). What was said of its commands says nothing any more.
+    pub safe fn area_lost(medium: &mut Medium, line: &mut Line)
+        requires { specs.Obeyed line.old medium.old }
+        ensures { specs.Broke medium.old.disk medium.new.disk × (medium.new.long ≡ 0) × (medium.new.begun ≡ 0) }
+        ensures right { line.new ≡ specs.lets line.old 3 0 0 }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// A request to read or to flush that the drive was not given. It counts as one that failed.
+    pub safe fn area_passed(medium: &mut Medium)
         ensures { specs.Broke medium.old.disk medium.new.disk × (medium.new.long ≡ 0) × (medium.new.begun ≡ 0) }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 }
@@ -167,6 +182,7 @@ const NOT_DONE: u64 = 0xffff_ffff_ffff_ffff;
 /// Has the drive do the next part of the area's request, with one command, and says how many bytes that was for, or
 /// `NOT_DONE`.
 fn next_part(hw: &Hw, slots: &mut Slots) -> u64
+    requires { specs.Ready slots.old }
     ensures same { specs.SameAsked slots.old slots.new }
     ensures did {
         result ≢ 18446744073709551615 → specs.After slots.old.line slots.new.line
@@ -174,6 +190,7 @@ fn next_part(hw: &Hw, slots: &mut Slots) -> u64
           × specs.Part slots.new 31 (specs.get_or slots.old.vm 31 0 % 65) (slots.new.line.given slots.old.line.turn) result
           × specs.Well (slots.new.line.given slots.old.line.turn).said
     }
+    ensures gave { specs.Tried slots.old slots.new }
 {
     if !slot_go(hw, slots, AREA_SLOT) {
         return NOT_DONE;
@@ -186,15 +203,21 @@ fn next_part(hw: &Hw, slots: &mut Slots) -> u64
     part
 }
 
-/// Has the drive do a request on the area: as many commands as it takes, one after the other.
+/// Has the drive do a request on the area: as many commands as it takes, one after the other. Whether or not that
+/// goes well, the area's slot had no commands but those of this request (`Orders`); and since `line_send` takes no
+/// others in that slot, that is so at each moment of it, also if it never ends.
 fn ask(hw: &Hw, slots: &mut Slots, kind: u64, at: u64, bytes: u64) -> bool
-    requires { (kind < 3) × (bytes ≤ 131072) }
+    requires {
+        (kind < 3) × (bytes ≤ 131072) × (kind ≢ 0 → bytes % 512 ≡ 0)
+          × (slots.old.line.right ≡ specs.right kind at (bytes / 512))
+    }
     ensures moved {
         result ≡ true → kind ≢ 0 → (bytes % 512 ≡ 0)
           × specs.Moved slots.new.line slots.old.line.turn kind at (bytes / 512)
           × specs.Only slots.new.line slots.old.line.turn kind at (bytes / 512)
     }
     ensures settled { result ≡ true → kind ≡ 0 → specs.Settled slots.new.line slots.old.line.turn }
+    ensures given { specs.Orders slots.new.line slots.old.line.turn kind at (bytes / 512) }
 {
     let slot = AREA_SLOT as usize;
     slots.vm[slot] = AREA_DISK;
@@ -243,12 +266,12 @@ fn get(hw: &Hw, slots: &mut Slots, medium: &mut Medium, at: u64, to: &mut [u64])
     ensures lost { result ≡ false → specs.Broke medium.old.disk medium.new.disk }
 {
     if to.len() > MOST_WORDS || line_has(&slots.line, AREA_SLOT) != 0 {
-        area_lost(medium);
+        area_passed(medium);
         return false;
     }
-    area_begin(medium, &slots.line);
+    area_begin(medium, &mut slots.line, READ, at, to.len() as u64);
     if !ask(hw, slots, READ, at, to.len() as u64 * 8) {
-        area_lost(medium);
+        area_lost(medium, &mut slots.line);
         return false;
     }
     area_got(&*medium, hw, &slots.line, at, to);
@@ -271,12 +294,12 @@ fn set(hw: &Hw, slots: &mut Slots, medium: &mut Medium, blank: bool, at: u64, fr
         area_given_up(medium, at, from);
         return false;
     }
-    area_put(medium, hw, &slots.line, blank, at, from);
+    area_put(medium, hw, &mut slots.line, blank, at, from);
     if !ask(hw, slots, WRITE, at, from.len() as u64 * 8) {
-        area_lost(medium);
+        area_lost(medium, &mut slots.line);
         return false;
     }
-    area_wrote(medium, &slots.line);
+    area_wrote(medium, &mut slots.line);
     true
 }
 
@@ -286,15 +309,15 @@ fn settle(hw: &Hw, slots: &mut Slots, medium: &mut Medium) -> bool
     ensures lost { result ≡ false → specs.Broke medium.old.disk medium.new.disk }
 {
     if line_has(&slots.line, AREA_SLOT) != 0 {
-        area_lost(medium);
+        area_passed(medium);
         return false;
     }
-    area_begin(medium, &slots.line);
+    area_begin(medium, &mut slots.line, FLUSH, 0, 0);
     if !ask(hw, slots, FLUSH, 0, 0) {
-        area_lost(medium);
+        area_lost(medium, &mut slots.line);
         return false;
     }
-    area_kept(medium, &slots.line);
+    area_kept(medium, &mut slots.line);
     true
 }
 
@@ -394,6 +417,7 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures crash { specs.Covers (specs.Reread (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
+    ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
 {
     volumes.usable = false;
     if area_sectors(&volumes.medium) < DATA {
@@ -959,12 +983,26 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     make_area(&mut disks.volumes, hw, &mut disks.slots, anyway)
 }
 
+/// Takes the `bytes` bytes that a machine is to write to its volume from the buffer that is shared with the drives, at
+/// `at`, before `serve` writes them: so the contract of that speaks of words that were there before it began. That
+/// these are the buffer's is not proved.
+pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
+    requires { specs.Orderly disks.old × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures same { specs.Untouched disks.old.volumes disks.new.volumes }
+{
+    if bytes <= 131072 {
+        from_buffer(hw, &mut disks.volumes.work.words, bytes / 8, at);
+    }
+}
+
 /// Does what machine `vm` asks of its volume: `kind` is `READ`, `WRITE` or `FLUSH`, for `bytes` bytes from
-/// its sector `sector` on, which are at `at` in the buffer that is shared with the drives. It says whether
+/// its sector `sector` on. What it writes was taken in before (`take_in`), and what it reads goes to `at` in the
+/// buffer that is shared with the drives. It says whether
 /// all of it went well. The drive has done it by then. After it failed a request, the area is looked at
 /// again first (`open`).
 ///
-/// If it says so, then a write left the words on the volume that were taken from the buffer (`work.words`), and
+/// If it says so, then a write left the words on the volume that were in `work.words` before this began, and
 /// nothing else is changed; the words that go to the buffer are what the volume holds; and after a flush a crash
 /// finds only what the area holds now. Whatever it says, a crash or a failure on the way left every other volume, and
 /// of this one all but the sectors that were to be written (`Serving`).
@@ -979,7 +1017,7 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
     ensures writes {
         result ≡ true → kind ≡ 1
           → specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
-              (specs.get_or disks.old.of vm 0 - 1) sector (specs.take (bytes / 512 * 64) disks.new.volumes.work.old.words)
+              (specs.get_or disks.old.of vm 0 - 1) sector (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words)
     }
     ensures same {
         result ≡ true → kind ≢ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
@@ -1001,7 +1039,7 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
         disks.old.volumes.usable ≡ true → kind ≡ 1
           → specs.Covers
               (specs.Serving (specs.disk_of disks.old.volumes) (specs.get_or disks.old.of vm 0 - 1) sector
-                (specs.take (bytes / 512 * 64) disks.new.volumes.work.old.words))
+                (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words))
               (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
     }
 {
@@ -1018,7 +1056,6 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
     }
     let count = bytes / 512;
     if kind == WRITE {
-        from_buffer(hw, &mut disks.volumes.work.words, count * 64, at);
         return store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
     }
     if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {
