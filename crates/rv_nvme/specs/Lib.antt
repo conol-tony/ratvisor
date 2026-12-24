@@ -178,7 +178,8 @@ Rightful line words =
 -- A command that a drive may be given in slot `slot`: words 1, 2 and 7 have nothing, and to flush the drive
 -- none but the first two bytes, the slot and the namespace have anything; the sectors are in the partition of the
 -- slot's disk, and the memory is the slot's own; it is for no more than the drive takes at once; what is
--- written to the volumes' area, all or nothing of each sector is found after the power went; and the area's slot has
+-- written to the volumes' area, all or nothing of each sector is found after the power went, and if that is more than one
+-- sector, the drive has said so of the namespace since it was last set up; and the area's slot has
 -- nothing but what it may have. `line_send` asks for all this of each command, before the drive has it: so it holds
 -- also of what was given in a request that failed or never ended.
 abbrev pub Proper : Traffic → ℕ → ℕ → List ℕ → Type 0
@@ -189,7 +190,7 @@ Proper line drive slot words =
       × (kind ≡ 0 → (get_or words 3 0 ≡ 0) × (get_or words 4 0 ≡ 0) × (get_or words 5 0 ≡ 0) × (get_or words 6 0 ≡ 0))
       × (kind ≢ 0 → (get_or words 6 0 < 65536) × PagesAt line.at slot words)
       × (kind ≢ 0 → (line.known drive 0 ≡ 1) × ((get_or words 6 0 + 1) * 512 ≤ Most line drive))
-      × (kind ≡ 1 → slot ≡ 31 → get_or words 6 0 + 1 ≤ Unit line drive)
+      × (kind ≡ 1 → slot ≡ 31 → (get_or words 6 0 + 1 ≤ Unit line drive) × (get_or words 6 0 ≢ 0 → line.known drive 1 ≡ 1))
       × ((vm : ℕ) × Placed line drive slot words vm)
       × (slot ≡ 31 → Rightful line words)
 
@@ -197,20 +198,29 @@ Proper line drive slot words =
 abbrev pub Same : Traffic → Traffic → Type 0
 Same a b = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given) × (b.out ≡ a.out)
 
+-- What the drives said of themselves and of the area's namespace, and whether that is known, is what it was, but for
+-- drive `drive`.
+abbrev pub Unsaid : Traffic → Traffic → ℕ → Type 0
+Unsaid a b drive = (d : ℕ) → d ≢ drive → (b.known d ≡ a.known d) × (b.about d ≡ a.about d)
+
+-- And of that drive nothing is known.
+abbrev pub Forgot : Traffic → Traffic → ℕ → Type 0
+Forgot a b drive = Unsaid a b drive × (b.known drive 0 ≡ 0) × (b.known drive 1 ≡ 0)
+
 -- A command that sets a drive up was put at the next place of the queue for those. Of what was known of the drive before,
--- nothing is any more.
+-- nothing is any more, as the command can change it, or the pages that the drive writes that to.
 abbrev pub Told : Traffic → Traffic → ℕ → List ℕ → Type 0
 Told a b drive words = Same a b × (b.setups drive ≡ suc (a.setups drive))
   × ((i : ℕ) → b.asked drive (a.setups drive) i ≡ get_or words i 0)
   × ((n : ℕ) → n ≢ a.setups drive → b.asked drive n ≡ a.asked drive n)
-  × (b.reply ≡ a.reply) × (b.answers ≡ a.answers)
+  × (b.reply ≡ a.reply) × (b.answers ≡ a.answers) × Forgot a b drive
 
 -- The same, whether or not the drive has answered it.
 abbrev pub Asked : Traffic → Traffic → ℕ → List ℕ → Type 0
 Asked a b drive words = Same a b × (b.setups drive ≡ suc (a.setups drive))
   × ((i : ℕ) → b.asked drive (a.setups drive) i ≡ get_or words i 0)
   × ((n : ℕ) → n ≢ a.setups drive → b.asked drive n ≡ a.asked drive n)
-  × (b.reply ≡ a.reply)
+  × (b.reply ≡ a.reply) × Forgot a b drive
 
 -- A word that the drive put where it answers what sets it up is new if it has the mark; and it names the command that it
 -- answers, by that one's number.
@@ -223,10 +233,10 @@ named word = word / 4294967296 % 65536
 abbrev pub number_of_command : ℕ → ℕ
 number_of_command word = word / 65536 % 65536
 
--- The drive answered the one command of its set-up that it had not answered.
+-- The drive answered the one command of its set-up that it had not answered. That makes nothing known: `Learnt` does.
 abbrev pub Answered : Traffic → Traffic → ℕ → Type 0
 Answered a b drive = Same a b × (b.setups ≡ a.setups) × (b.asked ≡ a.asked) × (b.reply ≡ a.reply)
-  × (b.answers drive ≡ suc (a.answers drive))
+  × (b.answers drive ≡ suc (a.answers drive)) × Unsaid a b drive × (b.known drive ≡ a.known drive)
 
 -- The drive says of a command that it did it, and that it went well.
 abbrev pub Good : ℕ → Type 0
@@ -245,6 +255,11 @@ abbrev pub Learnt : Traffic → ℕ → ℕ → ℕ → Type 0
 Learnt line drive n which = (n < line.setups drive) × (n < line.answers drive)
   × (number_of_command (line.asked drive n 0) ≡ n) × (named (line.reply drive n) ≡ n) × Good (line.reply drive n) × Asks line drive which (line.asked drive n)
   × ((m : ℕ) → m < line.setups drive → m ≢ n → line.asked drive m 3 ≢ line.asked drive n 3)
+
+-- What the drive said of itself (`which` 0) or of the area's namespace (1) is known, and nothing else is that was not.
+abbrev pub Learns : Traffic → Traffic → ℕ → ℕ → Type 0
+Learns a b drive which = Same a b × (b.about ≡ a.about) × (b.known drive which ≡ 1)
+  × ((w : ℕ) → w ≢ which → b.known drive w ≡ a.known drive w) × ((d : ℕ) → d ≢ drive → b.known d ≡ a.known d)
 
 -- The drive was given a command.
 abbrev pub Sent : Traffic → Traffic → ℕ → ℕ → List ℕ → Type 0
@@ -278,11 +293,11 @@ Took a b drive =
       × (Has a drive slot → Over a b slot word)
       × (((32 ≤ slot) ⊎ ((a.out slot ≡ 0) ⊎ ((a.given (a.out slot - 1)).drive ≢ drive))) → Same a b)
 
--- The drive has stopped and forgot its queues, and they were cleared: what it was given and had not answered
+-- The drive has stopped and forgot its queues, and they were cleared, and so was what it said of itself: what it was given and had not answered
 -- is over, and it will not reach for memory for it any more.
 abbrev pub Cleared : Traffic → Traffic → ℕ → Type 0
 Cleared a b drive = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given)
-  × (b.setups drive ≡ 0) × (b.answers drive ≡ 0)
+  × (b.setups drive ≡ 0) × (b.answers drive ≡ 0) × Forgot a b drive
   × ((s : ℕ) → Has a drive s → b.out s ≡ 0) × ((s : ℕ) → (b.out s ≡ 0) ⊎ (b.out s ≡ a.out s))
   × ((d : ℕ) → d ≢ drive → (b.known d ≡ a.known d) × (b.about d ≡ a.about d) × (b.seen d ≡ a.seen d) × (b.next d ≡ a.next d))
 

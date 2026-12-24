@@ -211,7 +211,7 @@ unsafe extern "C" {
     /// is in its page for that, and stays there.
     safe fn line_learn(line: &mut Line, drive: u64, n: u64, which: u64)
         requires { (drive < 4) × (which < 2) × specs.Learnt line.old drive n which }
-        ensures { specs.Same line.old line.new × (line.new.known drive which ≡ 1) }
+        ensures { specs.Learns line.old line.new drive which }
         ensures setups { (line.new.setups ≡ line.old.setups) × (line.new.asked ≡ line.old.asked) × (line.new.reply ≡ line.old.reply) }
         ensures answers { line.new.answers ≡ line.old.answers }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
@@ -375,6 +375,8 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     requires { drive < 4 }
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
     ensures out { (s : ℕ) → (line.new.out s ≡ 0) ⊎ (line.new.out s ≡ line.old.out s) }
+    ensures others { specs.Unsaid line.old line.new drive }
+    ensures said { result ≡ true → line.new.known drive 0 ≡ 1 }
 {
     if !drive_stop(hw, drive) || !line_clear(line, hw, drive) {
         return false;
@@ -465,6 +467,7 @@ fn at_once(hw: &Hw, line: &Line, drive: u64) -> u64
 fn whole(hw: &Hw, line: &Line, drive: u64) -> u64
     requires { drive < 4 }
     ensures { (result ≤ specs.Unit line.now drive * 512) × (512 ≤ result) × (result ≤ 131072) }
+    ensures known { result ≢ 512 → line.now.known drive 1 ≡ 1 }
 {
     if !line_known(line, drive, 1) {
         return 512;
