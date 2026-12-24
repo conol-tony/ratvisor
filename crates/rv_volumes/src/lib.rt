@@ -398,8 +398,9 @@ pub fn format<S: Store>(disk: &mut S, refs: &mut [u32], name: u64, buffer: &mut 
     Outcome::Done
 }
 
-/// How many chunks an area with volumes says that it has, or 0 if it does not have any volumes.
-pub fn chunks_of<S: Store>(disk: &mut S) -> u64
+/// How many chunks an area with volumes says that it has, or 0 if it does not have any volumes, or if the drive did not say
+/// what it has: `said` is whether it did.
+pub fn chunks_of<S: Store>(disk: &mut S, said: &mut bool) -> u64
     requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
     ensures some {
         result ≢ 0 → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (result ≤ 16777216)
@@ -411,9 +412,12 @@ pub fn chunks_of<S: Store>(disk: &mut S) -> u64
               × (((S-Store.disk disk.old).now 0 ≡ 8315172638107334258) → ((S-Store.disk disk.old).now 1 ≢ 0)
                   → (16777216 < (S-Store.disk disk.old).now 1)))
     }
+    ensures said { said.new ≡ true → (S-Store.disk disk.new ≡ S-Store.disk disk.old) }
+    ensures unsaid { said.new ≡ false → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
 {
     let mut words = [0u64; 64];
-    if !disk.read(0, &mut words) || words[0] != AREA || words[1] > CHUNKS {
+    *said = disk.read(0, &mut words);
+    if !*said || words[0] != AREA || words[1] > CHUNKS {
         return 0;
     }
     words[1]

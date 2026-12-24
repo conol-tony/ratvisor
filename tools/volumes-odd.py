@@ -9,7 +9,8 @@ Each of the options is a run of its own:
   --cache     the disk says that it keeps what is written for a while, and later does not say anything of that. It does not know
               the command to flush, so nothing that is written may count as done.
   --silent    the same of a disk that never says anything of that
-  --twice     two `volume format` fail, the first after the area has its new name, and the second before that
+  --twice     two `volume format` fail, the first after the area has its new name, and the second before that; and then the area's
+              first sector cannot be read, which must not look as if it had no volumes
   --two       two disks are there with volumes of their own and the same table, and the first does not say to ratvisor what its
               area has: the second is not used in its place
   --two-once  the same, but the first says it when it is asked again
@@ -380,6 +381,19 @@ def twice(shell, disks, report, how):
     ask("volume format anyway", "it fails", r"the drive failed")
     report.expect("the disk was asked", disk.odd is None)
     back("volume read 0 5", "still here", "the disk is known still, and has its volume")
+    report.say("\n== The area's first sector cannot be read: that does not mean that there is something else, or nothing ==")
+    # `volume format` cannot read it; ratvisor can when the disk is back, and then cannot when it looks for volumes.
+    fails = iter([True, False, True])
+    disk.odd = {"at": READ, "status": 1, "sector": START, "always": True, "if": lambda: next(fails, False)}
+    ask("volume format", "it fails, and does not say that the partition is not empty", r"the drive failed", "anyway")
+    end = time.time() + 12
+    while "not ready" in (said := shell.ask("volume list")[0]) and time.time() < end:
+        time.sleep(0.2)
+    report.say(f"\n{PROMPT}volume list\n{said}")
+    report.expect("so do the volumes, and nobody is told to format", "the drive failed" in said and "format" not in said)
+    report.expect("the disk was asked for that sector three times", next(fails, None) is None)
+    disk.odd = None
+    back("volume read 0 5", "still here", "the volume is what it was")
     report.say("\n== And one that is done ==")
     ask("volume format anyway", "it is done", r"^free for")
     ask("volume create 0 64", "a volume is made", r"^created$")

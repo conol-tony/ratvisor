@@ -470,8 +470,8 @@ pub fn new_volumes(hw: &Hw) -> Volumes
 }
 
 /// Looks for volumes in the area, and checks them (`load`): at the start, and again after the drive failed a
-/// request. `Refused` says that there are none, or more chunks than ratvisor has counts for, or that the
-/// drive did not say.
+/// request. `Refused` says that there are none, or more chunks than ratvisor has counts for. If the drive did not say
+/// what there is, that is `Failed`.
 pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures { specs.Sound volumes.new }
     ensures done {
@@ -480,6 +480,7 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures crash { specs.Covers (specs.Reread (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
+    ensures told { result ≡ Refused → (specs.disk_of volumes.new).failed ≡ (specs.disk_of volumes.old).failed }
     ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
@@ -488,10 +489,11 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
         return Outcome::Refused;
     }
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    let chunks = chunks_of(&mut area);
+    let mut said = true;
+    let chunks = chunks_of(&mut area, &mut said);
     if chunks == 0 || chunks > COUNTS {
         volumes.medium = area.medium;
-        return Outcome::Refused;
+        return if said { Outcome::Refused } else { Outcome::Failed };
     }
     let outcome = load(&mut area, &mut volumes.work.refs[..chunks as usize], &mut volumes.work.buffer);
     volumes.medium = area.medium;
@@ -500,18 +502,22 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     outcome
 }
 
-/// Whether the drive says that the sectors that `format` writes have nothing but zeros.
-fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer) -> bool
+/// Whether the drive says that the sectors that `format` writes have nothing but zeros. `said` is whether it said what they
+/// have, as far as it was asked.
+fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer, said: &mut bool) -> bool
     requires { 132096 ≤ area.old.medium.disk.frame.size }
     ensures same { result ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
     ensures blank { result ≡ true → (w : ℕ) → w < 12288 → area.old.medium.disk.now w ≡ 0 }
+    ensures said { said.new ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
     ensures unwritten {
         (area.new.medium.disk ≡ area.old.medium.disk) ⊎ specs.Broke area.old.medium.disk area.new.medium.disk
     }
 {
+    *said = true;
     let mut at: u64 = 0;
     while at < HEAD {
-        if !area.read(at, &mut *buffer) {
+        *said = area.read(at, &mut *buffer);
+        if !*said {
             return false;
         }
         let mut i: usize = 0;
@@ -568,7 +574,7 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of volumes.old).now w ≡ 0
     }
-    ensures refused { result ≡ Refused → specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures refused { result ≡ Refused → specs.disk_of volumes.new ≡ specs.disk_of volumes.old }
     ensures crash {
         specs.Covers (specs.Blend (specs.disk_of volumes.old) 0 192) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
@@ -583,9 +589,10 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     let fits = (sectors - DATA) / CHUNK_SECTORS;
     let chunks = if fits > COUNTS { COUNTS } else { fits };
     let mut area = Blank { leave: &volumes.leave, hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    if !anyway && !is_blank(&mut area, &mut volumes.work.buffer) {
+    let mut said = true;
+    if !anyway && !is_blank(&mut area, &mut volumes.work.buffer, &mut said) {
         volumes.medium = area.medium;
-        return Outcome::Refused;
+        return if said { Outcome::Refused } else { Outcome::Failed };
     }
     if !name_seen(&mut area, hw) {
         volumes.medium = area.medium;

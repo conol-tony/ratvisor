@@ -2070,7 +2070,7 @@ rv_area ¦ area-format-unasked ¦     if !anyway && !is_blank( ¦     if false &
 # The look is taken only when it was not asked for.
 rv_area ¦ area-format-asked-wrong ¦     if !anyway && !is_blank( ¦     if anyway && !is_blank(
 # Only the first 64 sectors are looked at.
-rv_area ¦ area-blank-first-only ¦     while at < HEAD {⏎        if ¦     while at < 64 {⏎        if
+rv_area ¦ area-blank-first-only ¦     while at < HEAD {⏎        *said ¦     while at < 64 {⏎        *said
 # The last word of 64 sectors is not looked at.
 rv_area ¦ area-blank-last-word ¦         while i < 4096 {⏎            if buffer[i] != 0 { ¦         while i < 4095 {⏎            if buffer[i] != 0 {
 # Volumes that a request left half done can still be used.
@@ -2386,9 +2386,9 @@ rv_usb ¦ stick-end-any-number ¦     stick_kind(inward) == 6 && stick_kind(outw
 # The ends are not looked at before the command is given.
 rv_usb ¦ stick-ends-unlooked ¦  || !bulk(&inward, &outward, one, two) { ¦  {
 # The end outward is told to go on after it was stopped, and before the controller lets go of the disk.
+# (The way that is for the machines' requests, `stick_other`, needs a `Bells`, which the code here has not. One that it makes
+# up does not compile, so that is no mutant.)
 rv_usb ¦ stick-end-goes-on ¦     stick_drop(errand, hw, place.at, ¦     stick_bell(errand, hw, REST_OUT);⏎    stick_drop(errand, hw, place.at,
-# The same by the way that is for the machines' requests, with a leave that was made up.
-rv_usb ¦ stick-end-goes-on-other ¦     stick_drop(errand, hw, place.at, ¦     let made = Bells { word: 1 };⏎    stick_other(&made, hw, device, 2);⏎    stick_drop(errand, hw, place.at,
 # The first end is told, as if it was the one outward.
 rv_usb ¦ stick-first-goes-on ¦         stick_ring(hw, 0, 0);⏎        if !hears(hw, errand, device, which ¦         stick_ring(hw, 0, 3);⏎        if !hears(hw, errand, device, which
 # The place where an end is to go on is given with the commands that have none, and not with the one that says it.
@@ -2403,6 +2403,12 @@ rv_usb ¦ stick-goes-on-no-base ¦     if kind == 16 && next.at < 0x1_0000_0000 
 rv_usb ¦ stick-goes-on-other-ring ¦         let next = place_now(hw, device, ring); ¦         let next = place_now(hw, device, 3 - ring);
 # The area's name counts as read though the disk did not say it.
 rv_area ¦ area-name-seen-hidden ¦     if !area.read(0, &mut words) {⏎        return false; ¦     if !area.read(0, &mut words) {⏎        return true;
+# That the drive did not say what the area has is not told.
+rv_volumes ¦ vol-chunks-always-said ¦     *said = disk.read(0, &mut words);⏎    if !*said || ¦     if !disk.read(0, &mut words) ||
+# The area counts as one without volumes though the drive did not say what it has.
+rv_area ¦ area-open-none-unsaid ¦         return if said { Outcome::Refused } else { Outcome::Failed };⏎    }⏎    let outcome = load( ¦         return Outcome::Refused;⏎    }⏎    let outcome = load(
+# The partition counts as not empty though the drive did not say what it has.
+rv_area ¦ area-format-full-unsaid ¦         return if said { Outcome::Refused } else { Outcome::Failed };⏎    }⏎    if !name_seen( ¦         return Outcome::Refused;⏎    }⏎    if !name_seen(
 # Outside the proofs: a disk that is not where the firmware found the area is taken for that one (the same; tools/volumes-odd.py --two sees it).
 ~rv_usb ¦ x-stick-any-port ¦     if first && (ports == 0 || ports_of(hw, device) != ports) { ¦     if first && ports_of(hw, device) == 0 {
 # Outside the proofs: the name of a `format` that failed is not kept, so that the next one that fails loses it (the same; --twice sees it).
