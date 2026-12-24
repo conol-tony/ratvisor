@@ -3,11 +3,21 @@
 answer as none should: too late, not at all, for another command, for less than all, or with a reason that is not the one
 that ratvisor may believe. Each time the request has to fail, and the volumes have to be there afterwards.
 
-usage: volumes-odd.py RUN_DIR
+usage: volumes-odd.py RUN_DIR [--cache | --silent | --twice | --two | --two-once | --hub]
+
+Each of the options is a run of its own:
+  --cache     the disk says that it keeps what is written for a while, and later does not say anything of that. It does not know
+              the command to flush, so nothing that is written may count as done.
+  --silent    the same of a disk that never says anything of that
+  --twice     two `volume format` fail, the first after the area has its new name, and the second before that
+  --two       two disks are there with volumes of their own and the same table, and the first does not say to ratvisor what its
+              area has: the second is not used in its place
+  --two-once  the same, but the first says it when it is asked again
+  --hub       no odd disk, but QEMU's own, behind two hubs,
 
 RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of this computer is used. The exit status is 0 if all is
 as it should be."""
-import importlib.util, os, re, socket, struct, subprocess, sys, threading, time
+import hashlib, importlib.util, os, re, socket, struct, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
@@ -15,6 +25,7 @@ demo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(demo)
 PROMPT = demo.PROMPT
 SIZE = 520                                      # MiB
+START = 2048                                    # the first sector of the area
 READ, WRITE, FLUSH, SENSE = 0x28, 0x2A, 0x35, 0x03
 # The kinds of packets, and how a transfer ended.
 HELLO, CONNECT, RESET, FACES, ENDS, SET_CONFIG, CONFIG_IS, SET_ALT, ALT_IS, CANCEL = 0, 1, 3, 4, 5, 6, 8, 9, 11, 21
@@ -34,6 +45,9 @@ class Disk(threading.Thread):
         self.listens.listen(1)
         self.image, self.odd, self.keeps, self.knows_flush, self.sense = image, None, False, True, fixed(0, 0, 0)
         self.flushes, self.refused, self.lock = 0, 0, threading.Lock()
+        self.failed = 0                         # how often it was odd
+        self.volatile, self.kept = False, {}    # whether it loses what it was not told to flush, and what that is: by sector
+        self.mute_cache = False                 # it does not say whether it keeps what is written
         self.fresh()
 
     def fresh(self):
@@ -119,7 +133,10 @@ class Disk(threading.Thread):
         if self.goes is not None:               # what is to be written
             self.goes[1] += data
             if len(self.goes[1]) >= self.goes[2]:
-                if not self.strange("status"):
+                if self.volatile and not self.strange("status"):
+                    for i in range(0, self.goes[2], 512):
+                        self.kept[(self.goes[0] + i) // 512] = self.goes[1][i:i + 512]
+                elif not self.strange("status"):
                     self.image.seek(self.goes[0])
                     self.image.write(self.goes[1])
                     self.image.flush()
@@ -131,15 +148,24 @@ class Disk(threading.Thread):
         self.tag, self.long = struct.unpack_from("<II", data, 4)
         command = data[15:]
         self.now = {}
-        if self.odd and self.odd["at"] == command[0]:
-            self.now, self.odd = self.odd, None
         self.status, self.rest = 0, 0
         code, sector, count = command[0], struct.unpack_from(">I", command, 2)[0], struct.unpack_from(">H", command, 7)[0]
+        odd = self.odd
+        if odd and odd.get("after") and code == WRITE and sector == odd["after"]:
+            del odd["after"]
+        elif odd and odd["at"] == code and not odd.get("after") and odd.get("sector", sector) == sector and odd.get("if", lambda: True)():
+            self.now, self.failed = odd, self.failed + 1
+            if not odd.get("always"):
+                self.odd = None
         reply = None
         if code == 0x12:
             reply = bytes([0, 0x80, 4, 2, 31, 0, 0, 0]) + b"odd     disk            1   "
         elif code == 0x25:
             reply = struct.pack(">II", SIZE * 2048 - 1, 512)
+        elif code == 0x1A and self.mute_cache:
+            self.status, self.sense = 1, fixed(5, 0x24, 0)
+            self.comes, self.ready = b"", 0
+            return
         elif code == 0x1A:
             reply = bytes([23, 0, 0, 0, 8, 18, 4 if self.keeps else 0]) + bytes(17)
         elif code == SENSE:
@@ -147,12 +173,20 @@ class Disk(threading.Thread):
             self.sense = fixed(0, 0, 0)
         elif code == READ:
             self.image.seek(sector * 512)
-            reply = self.image.read(count * 512)
+            reply = bytearray(self.image.read(count * 512))
+            for i in range(count):
+                if sector + i in self.kept:
+                    reply[i * 512:i * 512 + 512] = self.kept[sector + i]
         elif code == WRITE:
             self.goes = [sector * 512, b"", count * 512]
             return
         elif code == FLUSH and self.knows_flush:
             self.flushes += 1
+            for at, data in self.kept.items():
+                self.image.seek(at * 512)
+                self.image.write(data)
+            self.kept = {}
+            self.image.flush()
         elif code != 0:
             self.status, self.sense = 1, self.strange("sense") or fixed(5, 0x20, 0)
             self.refused += code == FLUSH
@@ -220,7 +254,9 @@ def use(shell, disk, report, log):
     def fails(title, line, **odd):
         report.say(f"\n== {title} ==")
         disk.odd = odd
+        start = time.time()
         ask(line, "the request fails", r"the drive failed")
+        report.expect("and at once", time.time() - start < 5)
         report.expect("the disk was asked", disk.odd is None)
         back("volume read 0 5", "still here", "the disk is reset, and the volume is what it was")
 
@@ -253,6 +289,8 @@ def use(shell, disk, report, log):
         fails(f"A flush that the disk refuses, and the reason is that {title}", make, at=FLUSH, sense=sense)
     fails("A flush that the disk does not know, and says that something is left of its data", make, at=FLUSH, rest=1)
 
+    fails("A flush that the disk refuses, and its end stalls when it is asked why", make, at=SENSE, stall=True)
+
     report.say("\n== The data comes after 20 seconds, and the answer never ==")
     disk.odd = {"at": READ, "late": 20, "mute": True}
     said, took = shell.ask(read)
@@ -280,7 +318,174 @@ def use(shell, disk, report, log):
     ask("volume list")
 
 
+def asker(shell, report):
+    def ask(line, what=None, fits="", unless=None):
+        said, took = shell.ask(line)
+        report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)\n{said}")
+        if what:
+            report.expect(what, re.search(fits, said, re.M) and not (unless and re.search(unless, said, re.M)))
+        return said
+    shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
+    return ask
+
+
+def cache(shell, disks, report, how):
+    """A disk that loses what it was not told to flush, and does not know how. It had volume 0 before."""
+    ask, disk = asker(shell, report), disks[0]
+    def tries(times):
+        for _ in range(times):
+            ask("volume create 2 64", "no volume is made", r"failed|cannot be used|not ready", r"^created")
+            ask("volume list", "and none is shown", r"", r"^volume 2")
+            time.sleep(1)
+    tries(2)
+    report.expect(f"the disk refused to flush {disk.refused} times", disk.refused > 0)
+    if how == "--cache":
+        report.say("\n== From here on it does not say whether it keeps what is written ==")
+        disk.mute_cache = True
+        before = disk.refused
+        disk.odd = {"at": READ, "status": 1}
+        tries(4)
+        report.expect(f"the disk refused to flush {disk.refused - before} times more", disk.refused > before)
+    report.say("\n== It loses what it was not told to flush, and knows how to from here on ==")
+    disk.kept, disk.knows_flush = {}, True
+    end = time.time() + 12
+    while "volume 0" not in shell.ask("volume list")[0] and time.time() < end:
+        time.sleep(0.3)
+    ask("volume list", "volume 0 is there, and no other", r"^volume 0: 64 MiB", r"^volume 2")
+    ask("volume create 2 64", "and now one can be made", r"^created$")
+
+
+def twice(shell, disks, report, how):
+    ask, disk = asker(shell, report), disks[0]
+    def back(line, fits, what):
+        end = time.time() + 12
+        while not re.search(fits, shell.ask(line)[0], re.M) and time.time() < end:
+            time.sleep(0.2)
+        ask(line, what, fits)
+    report.say("\n== The first fails when all is written, and the disk is not told to keep it ==")
+    disk.odd = {"at": FLUSH, "after": START, "status": 1}
+    ask("volume format", "it fails", r"the drive failed")
+    report.expect("the disk was asked", disk.odd is None)
+    back("volume list", r"^free for", "the disk has the area that was made, and is known")
+    ask("volume create 0 64", "a volume is made", r"^created$")
+    ask("volume write 0 5 still here", "and written", r"^written$")
+    report.say("\n== The second fails before anything is written ==")
+    disk.odd = {"at": WRITE, "status": 1}
+    ask("volume format anyway", "it fails", r"the drive failed")
+    report.expect("the disk was asked", disk.odd is None)
+    back("volume list", r"^volume 0: 64 MiB", "the disk is known still, and has its volume")
+    ask("volume read 0 5", "with what it had", "still here")
+    report.say("\n== The third cannot even read what name the area has ==")
+    disk.odd = {"at": READ, "status": 1, "sector": START}
+    ask("volume format anyway", "it fails", r"the drive failed")
+    report.expect("the disk was asked", disk.odd is None)
+    back("volume read 0 5", "still here", "the disk is known still, and has its volume")
+    report.say("\n== And one that is done ==")
+    ask("volume format anyway", "it is done", r"^free for")
+    ask("volume create 0 64", "a volume is made", r"^created$")
+    disk.odd = {"at": READ, "status": 1}
+    ask("volume read 0 5", "the disk fails, and is reset", r"the drive failed")
+    back("volume list", r"^volume 0: 64 MiB", "it is known by its new name")
+
+
+def two(shell, disks, report, how):
+    ask = asker(shell, report)
+    fits = r"^created$"
+    said = ask("volume create 0 64")
+    time.sleep(1)
+    if how == "--two-once":
+        report.expect("the volume is made", re.search(fits, said, re.M))
+        ask("volume write 0 5 on the first", "and written", r"^written$")
+    else:
+        report.expect("no volume is made", not re.search(fits, said, re.M))
+        ask("volume format anyway", "no area is made", r"", r"^free for")
+        ask("volume list", "and there are none", r"", r"^volume \d+:|^free for")
+    report.expect(f"the first disk failed to say what its area has {disks[0].failed} times", disks[0].failed > 0)
+
+
+def hub(shell, disks, report, how):
+    ask = asker(shell, report)
+    ask("volume create 0 64", "the volume is made", r"^created$")
+    ask("volume write 0 5 behind the hubs", "and written", r"^written$")
+    ask("volume read 0 5", "and read", r"behind the hubs")
+
+
+RUNS = {"--hub": hub, "--cache": cache, "--silent": cache, "--twice": twice, "--two": two, "--two-once": two}
+
+
+def other(run, how):
+    """The runs with an option."""
+    sock, log, count = f"{run}/serial.sock", f"{run}/serial.log", 2 if how.startswith("--two") else 1
+    names = [f"{run}/{name}" for name in ("disk.raw", "second.raw")[:count]]
+    redirs = [f"{run}/redir{i}.sock" for i in range(count)]
+    for old in (sock, log, *names, *redirs):
+        if os.path.exists(old):
+            os.remove(old)
+    disks, parts = [], []
+    for i, name in enumerate(names):
+        demo.tool("make", name, str(SIZE - 2))
+        if how != "--twice":
+            demo.tool("format", name)
+        if how in ("--cache", "--silent"):
+            volume(name)
+        if how == "--hub":
+            parts += ["-device", "usb-hub,bus=usb.0,port=2,id=a", "-device", "usb-hub,bus=usb.0,port=2.3,id=b",
+                      "-drive", f"if=none,id=file,file={name},format=raw", "-device", "usb-storage,bus=usb.0,port=2.3.4,drive=file"]
+            break
+        disk = Disk(redirs[i], open(name, "r+b"))
+        disks.append(disk)
+        parts += ["-chardev", f"socket,id=redir{i},path={redirs[i]}", "-device", f"usb-redir,bus=usb.0,chardev=redir{i},id=stick{i}"]
+    if how in ("--cache", "--silent"):
+        disks[0].volatile, disks[0].knows_flush, disks[0].keeps, disks[0].mute_cache = True, False, True, how == "--silent"
+    if count == 2:                              # the first fails only once ratvisor has it, not for the firmware
+        def taken():
+            return b"ratvisor takes the controller" in open(log, "rb").read()
+        disks[0].odd = {"at": READ, "sector": START, "status": 1, "always": how == "--two", "if": taken}
+    was = [whole(name) for name in names]
+    for disk in disks:
+        disk.start()
+    wait = ["-boot", "menu=on,splash-time=6000"] if how == "--hub" else []      # the firmware looks behind hubs only now and then
+    env = {"SMP": "4", "MEM": "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
+    qemu = subprocess.Popen(
+        [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "150", "--", "-device", "qemu-xhci,id=usb", *parts, *wait,
+         "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
+    report = demo.Report(f"{run}/demo.txt")
+    report.say(f"== volumes-odd.py {how} ==")
+    try:
+        RUNS[how](demo.Shell(sock), disks, report, how)
+    finally:
+        qemu.terminate()
+        qemu.wait()
+    report.say("\n== QEMU has ended; the files are read from outside ==")
+    for disk, name in zip(disks, names):
+        disk.image.flush()
+        report.say(demo.tool("check", name))
+    if count == 2:
+        report.expect("the second disk is what it was", whole(names[1]) == was[1])
+        report.expect("the volume is on the first" if how == "--two-once" else "and so is the first",
+                      (whole(names[0]) == was[0]) == (how == "--two"))
+    else:
+        report.expect("the area is in order, with volume 0", re.search(r"^volume 0: 131072 sectors", demo.tool("check", names[0]), re.M))
+    report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
+    sys.exit(0 if report.good else 1)
+
+
+def whole(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def volume(name):
+    """Gives the area in that file volume 0, of 64 MiB, as docs/VOLUMES.md says."""
+    with open(name, "r+b") as file:
+        file.seek((START + 64) * 512)
+        file.write(b"rvvolume" + struct.pack("<Q", 131072))
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[2] in RUNS:
+        os.makedirs(sys.argv[1], exist_ok=True)
+        other(os.path.realpath(sys.argv[1]), sys.argv[2])
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     run = os.path.realpath(sys.argv[1])

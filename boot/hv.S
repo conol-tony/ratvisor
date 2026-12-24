@@ -2019,7 +2019,11 @@ line_about:
 /* hw_buffer_copy(hw, from, to, len). hw_nic_there(hw), hw_nic_get(hw, register), hw_nic_put(hw,
  * register, value): the network card. */
 /* hw_usb_there(hw), hw_usb_get(hw, register), hw_usb_put(hw, register, value): the USB controller. */
-    .globl hw_usb_there, hw_usb_get, hw_usb_put
+    .globl hw_usb_there, hw_usb_get, hw_usb_put, hw_area_ports
+hw_area_ports:
+    movabs $rv_area, %rax
+    mov 32(%rax), %rax
+    ret
 hw_usb_there:
     movabs $rv_usb, %rax
     cmpq $0, (%rax)
@@ -2030,11 +2034,20 @@ hw_usb_get:
     mov (%rax), %rax
     mov (%rax,%rsi), %eax
     ret
-hw_usb_put:
+hw_usb_put:                                     /* not a doorbell: those are for stick_ring, stick_bell and stick_other */
     movabs $rv_usb, %rax
     mov (%rax), %rax
-    mov %edx, (%rax,%rsi)
-    ret
+    mov 0x14(%rax), %ecx
+    and $~3, %ecx
+    mov %rsi, %r8
+    add $3, %r8                                 /* the last byte that is written, */
+    cmp %rcx, %r8                               /* before the first doorbell, */
+    jb 1f
+    add $256 * 4, %rcx
+    cmp %rcx, %rsi                              /* or the first one after the last */
+    jb 2f
+1:  mov %edx, (%rax,%rsi)
+2:  ret
     .globl hw_cards
 hw_cards:
     movabs $rv_cards, %rax
@@ -2091,7 +2104,7 @@ hw_disk_at:
 
 /* The commands of the volumes' area to a USB disk (rv_usb's Errand, one word: the command's number). stick_notes has what is
  * kept of the last two, by the number's lowest bit: the number (0), the device's ends inward and outward (8, 16), where in
- * the shared memory each of the five entries is (24 on), and what the events said of each (64 on). In the shared memory
+ * the shared memory each of the five entries is (24 on), what the events said of each (64 on), and the device (104). In the shared memory
  * each has 256 bytes at STICK_WRAPS: the command's 31 bytes, the disk's answer at 64, and why it refused at 128. The page
  * after has the ring of events. An Event's word is its count: event_count has how many the controller wrote, and then
  * there are the last one's two halves. */
@@ -2099,9 +2112,12 @@ hw_disk_at:
 #define STICK_EVENTS    0x3a000
 #define STICK_PLACES    24
 #define STICK_HEARD     64
+#define STICK_DEVICE    104
+#define STICK_CONTEXTS  0x4ab000                /* rv_usb's DEVICES: 0x4000 bytes for each, its contexts first */
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
-    .globl stick_sense, stick_over, stick_unknown, stick_clear
+    .globl stick_sense, stick_over, stick_unknown, stick_clear, stick_look, stick_kind, stick_ring, stick_bell
+    .globl stick_other, stick_meets, stick_polls
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
 stick_find:
     mov (%rsi), %rax
@@ -2169,9 +2185,75 @@ stick_second:
 stick_next:
     mov (%rdi), %rax
     ret
-/* stick_new(hw, inward, outward) */
+/* stick_look(hw, device, end): what the controller itself has written of a device's end, in the device's context. It gives
+ * an End, one word: the device, the end's number from bit 8 on, and its kind from bit 16 on. stick_kind(end). */
+stick_look:
+    movabs $rv_usb, %rax
+    mov (%rax), %rax
+    mov 0x10(%rax), %eax                        /* the contexts have 64 bytes if bit 2 is set, or 32 */
+    shr $2, %eax
+    and $1, %eax
+    lea 5(%rax), %ecx
+    mov %rdx, %rax
+    shl %cl, %rax
+    mov %rsi, %rcx
+    shl $14, %rcx
+    add %rcx, %rax
+    movabs $rv_buffer, %rcx
+    add (%rcx), %rax
+    mov STICK_CONTEXTS+4(%rax), %eax
+    shr $3, %eax
+    and $7, %eax
+    shl $16, %eax
+    shl $8, %edx
+    or %edx, %eax
+    or %esi, %eax
+    ret
+stick_kind:
+    mov (%rdi), %rax
+    shr $16, %rax
+    ret
+/* stick_ring(hw, slot, end): the doorbell of the controller's own commands (0, 0), or of a device's first end. */
+stick_ring:
+/* bell: the doorbell of slot %rsi, for the end %rdx. Uses %rax and %rcx. */
+bell:
+    movabs $rv_usb, %rax
+    mov (%rax), %rax
+    mov 0x14(%rax), %ecx
+    and $~3, %ecx
+    cmp $0xf000, %ecx                           /* what is mapped (rv_usb's `begin` looked) */
+    ja 1f
+    add %rcx, %rax
+    mov %edx, (%rax,%rsi,4)
+1:  ret
+/* stick_bell(errand, hw, which): the end does something from here on, so what was heard of its rest is no longer so. */
+stick_bell:
+    mov %rdi, %rsi
+    call stick_find
+    movq $0, STICK_PLACES(%r11,%rdx,8)
+    movq $0, STICK_HEARD(%r11,%rdx,8)
+    mov 8 - 3 * 8(%r11,%rdx,8), %rdx
+    mov STICK_DEVICE(%r11), %rsi
+    inc %rsi
+    jmp bell
+/* stick_other(bells, hw, device, end) */
+stick_other:
+    lea 1(%rdx), %rsi
+    mov %rcx, %rdx
+    jmp bell
+/* stick_meets(hw), stick_polls(slots): a Bells, one word that nothing reads. */
+stick_meets:
+stick_polls:
+    mov $1, %eax
+    ret
+/* stick_new(hw, inward, outward), of two Ends */
 stick_new:
-    mov %rdx, %r9
+    mov (%rsi), %rax
+    movzbl %al, %r8d                            /* the device */
+    movzbl %ah, %esi
+    mov (%rdx), %rax
+    shr $8, %eax
+    movzbl %al, %r9d
     movabs $stick_count, %rcx
     mov (%rcx), %rdx
     inc %edx
@@ -2189,6 +2271,7 @@ stick_new:
     xor %eax, %eax
     mov $13, %ecx
     rep stosq
+    mov %r8, STICK_DEVICE - 128(%rdi)
     mov %rdx, %rax
     ret
 stick_tag:
@@ -2688,6 +2771,7 @@ rv_cards:
  * namespace. */
 rv_area:
     .quad 0, 0, 0, 0
+    .quad 0                                     /* and on USB, by which ports it is (hw_area_ports) */
 /* Of line_*: whether line_new was called, and what the drives have (above). */
 line_given:
     .quad 0

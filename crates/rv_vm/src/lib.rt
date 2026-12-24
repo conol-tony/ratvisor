@@ -18,7 +18,7 @@ use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
 use rv_area::{Disks, disk_sectors, serve as serve_volume, take_in};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, MACHINE_SLOTS, OVER, READ, Slots, VOLUME_SLOT, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
 use rv_nvme::{drive_hung, drive_over, line_has, machine_go, slot_late, slot_part};
-use rv_usb::{usb_go, usb_has, usb_part, usb_poll};
+use rv_usb::{usb_go, usb_has, usb_loose, usb_part, usb_poll};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
     ENTRY_CONTROLS, ENTRY_EVENT, EXIT_QUALIFICATION, EXIT_REASON, GUEST_ACTIVITY, GUEST_CR4,
@@ -1193,7 +1193,8 @@ fn drives_late(hw: &mut Hw, layout: &Layout, slots: &mut Slots) -> bool
 }
 
 /// A slot for machine `vm`'s next request, or `DISK_SLOTS` if there is none now: it has its share, or
-/// the drive still has one from before its disk was reset. No drive has a command in it.
+/// the drive still has one from before its disk was reset. No drive has a command in it, and a USB controller that did
+/// not stop may not reach for its buffer.
 fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     requires { vm < 64 }
     ensures { result ≤ 32 }
@@ -1205,7 +1206,7 @@ fn slot_for(hw: &Hw, slots: &Slots, vm: u64) -> u64
     let mut slot: u64 = 0;
     while slot < MACHINE_SLOTS {
         if slots.busy[slot as usize] == 0 {
-            if line_has(&slots.line, slot) == 0 {
+            if line_has(&slots.line, slot) == 0 && !usb_loose(hw, slot) {
                 free = slot;
             }
         } else if slots.vm[slot as usize] == vm {

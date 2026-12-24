@@ -985,12 +985,49 @@ note_usb:
     bts %rdi, usb_disks(%rip)
     jmp 9f
 6:  mov %rax, 2304(%rdx)                        /* the volumes' area (rv_area) */
+    call usb_ports
+    mov %rax, 2328(%rdx)
     movq $5, 2312(%rdx)
     movq $0, 2320(%rdx)
     mov area_long(%rip), %rax
     mov %rax, 2296(%rdx)
 9:  add $0x40, %rsp
     pop %rsi
+    ret
+
+/* usb_ports: by which of the controller's ports the device at nvme_path is, whose first nodes after the controller are for
+ * USB: that port, counted from 1, and in the bytes after it that of each hub on the way; or 0 if this cannot tell. Uses %rcx
+ * and %r8 to %r10. */
+usb_ports:
+    mov nvme_path(%rip), %r8
+    xor %eax, %eax
+    xor %ecx, %ecx
+1:  cmpw $0x0503, (%r8)                         /* USB: its parent's port, from 0, and the interface */
+    jne 2f
+    cmp $48, %ecx                               /* at most five hubs */
+    ja 8f
+    movzbl 4(%r8), %r9d
+    inc %r9d
+    cmp $255, %r9d
+    ja 8f
+    shl %cl, %r9
+    or %r9, %rax
+    add $8, %ecx
+    movzwl 2(%r8), %r10d
+    cmp $6, %r10d
+    jb 8f
+    add %r10, %r8
+    jmp 1b
+2:  cmpw $0x1103, (%r8)                         /* a unit of the device: only the first is ratvisor's */
+    jne 3f
+    cmpb $0, 4(%r8)
+    jne 8f
+    movzwl 2(%r8), %r10d
+    add %r10, %r8
+3:  cmpw $0x0104, (%r8)                         /* and then the partition */
+    jne 8f
+    ret
+8:  xor %eax, %eax
     ret
 
 /* not_usb: no machine's disk is on ratvisor's USB controller, and neither is the volumes' area. Before ratvisor runs. */

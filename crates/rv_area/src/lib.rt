@@ -31,7 +31,7 @@ use core::mem::replace;
 use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
-use rv_usb::{NOT_DONE, area_named, stick_part, usb_has};
+use rv_usb::{HAS_VOLUMES, NOT_DONE, area_named, area_seen, stick_part, usb_has};
 use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, read as read_volume, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_clock, hw_disk_sectors, hw_tsc, hw_word_get, hw_word_put};
@@ -526,6 +526,26 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer) -> bool
     true
 }
 
+/// Reads the name that the area has now, and keeps it if it is one that a `make_area` before gave it and did not say
+/// was done (`area_seen`): the disk may have that name, and after the next one is made up it would not be known by it
+/// any more. It says whether the drive said what the area has.
+fn name_seen(area: &mut Blank<'_>, hw: &Hw) -> bool
+    requires { 132096 ≤ area.old.medium.disk.frame.size }
+    ensures same { result ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
+    ensures unwritten {
+        (area.new.medium.disk ≡ area.old.medium.disk) ⊎ specs.Broke area.old.medium.disk area.new.medium.disk
+    }
+{
+    let mut words = [0u64; 64];
+    if !area.read(0, &mut words) {
+        return false;
+    }
+    if words[0] == HAS_VOLUMES {
+        area_seen(hw, words[2]);
+    }
+    true
+}
+
 /// A number for an area that is made now, not 0: from the time that the firmware said and the time-stamp counter. That
 /// no two are the same is likely and no more.
 fn new_name(hw: &Hw) -> u64
@@ -566,6 +586,10 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     if !anyway && !is_blank(&mut area, &mut volumes.work.buffer) {
         volumes.medium = area.medium;
         return Outcome::Refused;
+    }
+    if !name_seen(&mut area, hw) {
+        volumes.medium = area.medium;
+        return Outcome::Failed;
     }
     // A name that no other area has: by it a USB disk is known again. From the first write on the area may have it.
     let name = new_name(hw);

@@ -111,6 +111,34 @@ pub record Event : Type 0 where
 abbrev pub event_of : Model → Event
 event_of model = record { first = number_of (part model 0); second = number_of (part model 1) }
 
+-- One of a device's ends, as the controller has it: its number, and what kind it is, which is 2 for bulk outward and 6
+-- for bulk inward.
+pub record End : Type 0 where
+  pub device : ℕ
+  pub number : ℕ
+  pub kind : ℕ
+
+abbrev pub end_model : Model → End
+end_model model = record { device = number_of (part model 0); number = number_of (part model 1); kind = number_of (part model 2) }
+
+-- The leave to have the ends of devices do something: 1 if it was given.
+pub record Bells : Type 0 where
+  pub given : ℕ
+
+abbrev pub bells_of : Model → Bells
+bells_of model = record { given = number_of (part model 0) }
+
+-- Two ends of one device, for bulk data inward and outward, as the controller has them. The numbers of those inward are
+-- odd, and of those outward even, and 1 is the device's first end.
+abbrev pub Bulk : End → End → Type 0
+Bulk inward outward = (inward.device < 16) × (outward.device ≡ inward.device) × (inward.kind ≡ 6) × (outward.kind ≡ 2)
+  × (inward.number % 2 ≡ 1) × (3 ≤ inward.number) × (inward.number < 32)
+  × (outward.number % 2 ≡ 0) × (2 ≤ outward.number) × (outward.number < 32)
+
+-- The errand has two ends, which are not the same.
+abbrev pub Two : Errand → Type 0
+Two e = (e.inward % 2 ≡ 1) × (3 ≤ e.inward) × (e.inward < 32) × (e.outward % 2 ≡ 0) × (2 ≤ e.outward) × (e.outward < 32)
+
 -- The tokens own no memory.
 abbrev pub owns_nothing {𝓁} : Definition {𝓁}
 owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
@@ -222,18 +250,26 @@ Heard old new = new ≡ record old { places = new.places; heard = new.heard }
 abbrev pub Done : Errand → ℕ → Type 0
 Done e which = (e.places which ≢ 0) × (e.heard which / 16777216 % 256 ≡ 1)
 
--- Both of the device's ends for data do nothing any more: a command that is only done well if that is so was, for each.
+-- Both of the errand's ends for data do nothing any more: a command that is only done well if that is so was, for each, and
+-- the controller was not told since that the end has something new, as that takes both away (`stick_bell`).
 abbrev pub Halted : Errand → Type 0
 Halted e = Done e 3 × Done e 4
 
 abbrev pub end_of : Errand → ℕ → ℕ
 end_of e which = cond (eqb which 3) e.inward e.outward
 
+-- The first half of the controller's command `kind`: 0, but for 16 a place in the ring at `ring`, and the mark that an entry
+-- has there.
+unfoldable pub GoesOn : ℕ → ℕ → ℕ → ℕ → Type 0
+GoesOn kind base ring first = (kind ≢ 16 → first ≡ 0)
+  × (kind ≡ 16 → (at : ℕ) × (mark : ℕ) × (mark < 2) × InRing ring at × (first ≡ base + at + mark))
+
 -- One of the three commands after which an end does nothing until it is told to: to reset one that stalled (14), to
 -- stop one that runs (15), or to say where one that does not run is to go on (16). It is for the errand's device, and
--- for that end of it.
-abbrev pub Halts : Errand → ℕ → ℕ → Type 0
-Halts e which entry = (kind : ℕ) × (14 ≤ kind) × (kind < 17)
+-- for that end of it. The first half names a place in the ring of that end, or is 0.
+abbrev pub Halts : Errand → ℕ → ℕ → ℕ → Type 0
+Halts e which first entry = (kind : ℕ) × (14 ≤ kind) × (kind < 17)
+  × GoesOn kind e.base (ring_of e.device (cond (eqb which 3) 1 2)) first
   × Entry entry 0 (kind * 4398046511104 + (e.device + 1) * 72057594037927936 + end_of e which * 281474976710656)
 
 -- The controller says of an entry that it was done, and that nothing of it is left.
