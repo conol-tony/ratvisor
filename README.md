@@ -467,8 +467,11 @@ And of the code, against the contracts of the routines that do these steps:
   where it does not. The status goes where the last descriptor says, if that one is for the device to write, and nowhere otherwise
   (`StatusAt`). Each ring goes on where it was, one
   request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
-  places are the shell's own, in no word that other processors write. That a reset was noticed is from a count in a shared word, and
-  is to be read. The model of the processor counts what is
+  places are the shell's own, in no word that other processors write. A reset leaves a 1 in the
+  ring's own shared word (`ring_reset`, `RingsAnew`, for both rings of the card), and the ring begins anew exactly if the shell's
+  processor takes something else than 0 out of there, which it does before each request that it takes or gives back, and out of
+  no other word (`TookAnew`, `Refreshed`). That what one processor leaves in a word is what another takes out is assumed, as
+  of every shared word. That the rings of a machine that starts begin anew is not proved. The model of the processor counts what is
   copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
   what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
   machine (`slot_end`), what the firmware read to the machine whose number it was given (`firmware_end`), what
@@ -1272,8 +1275,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It runs 957 mutants:
-- 940 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It runs 965 mutants:
+- 948 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 15 changes to a comment.
@@ -1288,7 +1291,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-920 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+927 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
 - 829 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 91 leave no goal open, but a written proof no longer goes through, because something that it proves does
@@ -1301,10 +1304,10 @@ Of the 62 in `rv_volumes`, 42 leave a goal open and 20 fail a written proof. Fou
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. In no case is a refusal a proof that the changed code is wrong.
 
-The other 37 survive, each marked in the list with its reason:
+The other 38 survive, each marked in the list with its reason:
 - 15 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 20 lie outside what the proofs claim, and the "Limits" below list them:
+- 21 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints;
   - that a reset resets the machine (two mutants);
@@ -1319,6 +1322,7 @@ The other 37 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB controller that is not told that an end counts its packets anew;
   - a network card that is never told to receive;
+  - a machine that starts with its rings where the last one left them;
   - a virtual processor that keeps its real one for ever, its serial port that never has input, and a terminal that never scrolls.
 
 The run fails in three cases: a mutant expected to be refused survives, one expected to survive
@@ -1907,6 +1911,11 @@ do not. The main gaps:
   - that a SIPI exit under a hypervisor waits before it starts the processor. Time is not part
     of the contracts' state, so a SIPI exit that does not wait meets them (one mutant);
   - what the serial port prints;
+  - that the rings of a machine that starts begin anew. `start` leaves word of it as it clears the
+    machine's shared words, and what it writes there is not part of its contract (one mutant);
+  - that the shell's processor takes nothing out of the shared words but whether a ring begins anew. Its
+    contracts say it for each look at a ring (`TookAnew`), and of its whole work on the disks and the
+    network only that it may take something out;
   - that a guest's reset resets the machine. Devices are not part of the state that the
     contracts speak of, so the contracts can bound which ports `reset_machine` writes, but not
     that it writes them or what it writes (two mutants show it).

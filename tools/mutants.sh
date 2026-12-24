@@ -1738,9 +1738,26 @@ rv_vm ¦ way-status-anyway ¦             if i == 0 || !writes {⏎             
 # Whether the device may write to a part of a frame is taken from another flag.
 rv_vm ¦ way-frame-other-flag ¦ bit(more, 1) != to_vm ¦ bit(more, 2) != to_vm
 # A reset of a ring by its driver is not noticed.
-rv_vm ¦ turn-reset-unseen ¦     if turns.resets[i as usize] != resets { ¦     if turns.resets[i as usize] > resets {
+rv_vm ¦ turn-reset-unseen ¦     if came != 0 { ¦     let came = came / 2;⏎    if came != 0 {
 # After a reset, only the place of the requests given back begins anew.
-rv_vm ¦ turn-reset-half ¦         turns.resets[i as usize] = resets;⏎        turns.seen[i as usize] = 0; ¦         turns.resets[i as usize] = resets;
+rv_vm ¦ turn-reset-half ¦     if came != 0 {⏎        turns.seen[i as usize] = 0; ¦     if came != 0 {
+# A driver's reset of a ring is not told to the shell's processor.
+rv_vm ¦ anew-not-told ¦     hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1); ¦     hw_word_put(hw, vcpu(vm, ring, RING_ANEW), 1);
+# What is told is what says that there was no reset.
+rv_vm ¦ anew-told-none ¦     hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1); ¦     hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 0);
+# It is told of the next ring.
+rv_vm ¦ anew-next-ring ¦     hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1); ¦     hw_word_tell(hw, vcpu(vm, ring + 1, RING_ANEW), 1);
+# A reset of the network's card has only one of its two rings begin anew.
+rv_vm ¦ anew-sent-forgotten ¦             if dev == NET {⏎                ring_reset(hw, vm, SENT); ¦             if dev == DISK {⏎                ring_reset(hw, vm, SENT);
+# Whether a ring was reset is read, but not taken out, so that it begins anew at each request.
+rv_vm ¦ anew-not-taken ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen ¦     let came = hw_word_get(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen
+# A reset that is seen when a request is given back is taken out, and then forgotten.
+rv_vm ¦ anew-lost ¦     refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let used ¦     refresh(turns, vm, ring, 0);⏎    let i = turn(vm, ring);⏎    let used
+# It is taken out of another ring's word, whose reset is lost.
+rv_vm ¦ anew-from-disk ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen ¦     let came = hw_word_take(hw, vcpu(vm, DISK, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen
+# Outside the proofs, so it survives: the rings of a machine that starts do not begin anew. The words that `start` clears
+# are not written down, so no contract speaks of them.
+~rv_vm ¦ x-anew-start ¦ if word % 8 == RING_ANEW { 1 } else { 0 } ¦ if word % 8 == RING_ANEW { 0 } else { 0 }
 # The rings of the disk and of what a machine receives share a place.
 rv_vm ¦ turn-shared ¦ if ring == DISK { 0 } else if ring == NET { 1 } else { 2 } ¦ if ring == DISK { 0 } else if ring == NET { 0 } else { 2 }
 # A machine shares its rings' places with the next.

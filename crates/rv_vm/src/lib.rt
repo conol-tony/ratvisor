@@ -49,11 +49,13 @@ const CPU_CALLED: u64 = 45056;
 const SLOTS: u64 = 16;
 
 // 8 for each virtual processor: the interrupts that came for it, by their vector, in four words;
-// an INIT; a SIPI, as 0x100 + its vector; and which processor has it.
+// an INIT; a SIPI, as 0x100 + its vector; and which processor has it. The last word is no processor's: in the place of
+// ring `n` it is 1 if the machine's driver has reset that ring, until the shell's processor takes it out.
 const VCPUS: u64 = 45568;
 const VCPU_INIT: u64 = 4;
 const VCPU_SIPI: u64 = 5;
 const VCPU_CPU: u64 = 6;
+const RING_ANEW: u64 = 7;
 
 // What a processor has in `Local` of each of its virtual processors, 32 words for each: the order that it
 // took; and how far it is: started, halted, and with interrupts on then, and ended.
@@ -121,7 +123,6 @@ const MSIX: u64 = 28;
 const SENT: u64 = 25;
 const RINGS: u64 = 32;
 const VECTOR: u64 = 33;
-const RESETS: u64 = 34;
 const WAITS: u64 = 36;
 
 /// The shared word that says whose request the firmware's side has: the machine's number + 1.
@@ -833,21 +834,21 @@ fn virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
     }
 }
 
-/// Forgets where a ring is and how far it went.
+/// Forgets where a ring is, and tells the shell's processor that it begins anew.
 fn ring_reset(hw: &mut Hw, vm: u64, ring: u64)
     requires { ring ≤ 25 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.Told hw.old hw.new (specs.anew_at vm ring) 1 }
 {
     put(hw, vm, ring + RINGS, 0);
-    let resets = get(hw, vm, ring + RESETS);
-    put(hw, vm, ring + RESETS, resets.wrapping_add(1));
     put(hw, vm, ring + WAITS, 0);
     put(hw, vm, ring + VECTOR, 0xffff);
+    hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1);
 }
 
 fn virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
-    requires { dev ≤ 20 }
-    ensures { hw.new ≡ hw.old }
+    requires { (dev ≡ 0) ⊎ (dev ≡ 20) }
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures reset { place ≡ 18 → value % 256 ≡ 0 → specs.RingsAnew hw.old hw.new vm dev }
 {
     let msix = get(hw, vm, dev + MSIX) >= 2;
     let ring = selected(hw, vm, dev);
@@ -929,20 +930,18 @@ fn ring_at(hw: &Hw, vm: u64, size: u64, ring: u64) -> u64
 }
 
 /// How far the machines' rings are: three each, for the disk, for what the machine receives and for what it sends. How
-/// many requests were taken, and how many given back, both of which start again after 65535; and the count of resets
-/// (`RESETS`) for which that holds. Only the processor that has the shell has this, so nothing else changes it: a driver
-/// that resets a ring is noticed by the count.
+/// many requests were taken, and how many given back, both of which start again after 65535. Only the processor that has
+/// the shell has this, so nothing else changes it: a driver that resets a ring leaves word of it (`RING_ANEW`).
 #[derive(Drop)]
 pub struct Turns {
     pub seen: [u64; 192],
     pub used: [u64; 192],
-    pub resets: [u64; 192],
 }
 
 /// Every ring at its start.
 pub fn new_turns() -> Turns
 {
-    Turns { seen: [0; 192], used: [0; 192], resets: [0; 192] }
+    Turns { seen: [0; 192], used: [0; 192] }
 }
 
 /// Which of them a ring is.
@@ -952,13 +951,12 @@ fn turn(vm: u64, ring: u64) -> u64
     vm % 64 * 3 + if ring == DISK { 0 } else if ring == NET { 1 } else { 2 }
 }
 
-/// Has a ring begin anew if its driver has reset it since, by the count of resets, `resets`.
-fn refresh(turns: &mut Turns, vm: u64, ring: u64, resets: u64)
-    ensures { specs.Refreshed turns.old turns.new (specs.turn_of vm ring) resets }
+/// Has a ring begin anew if its driver has reset it since: if `came`, which was taken out of its word, is not 0.
+fn refresh(turns: &mut Turns, vm: u64, ring: u64, came: u64)
+    ensures { specs.Refreshed turns.old turns.new (specs.turn_of vm ring) came }
 {
     let i = turn(vm, ring);
-    if turns.resets[i as usize] != resets {
-        turns.resets[i as usize] = resets;
+    if came != 0 {
         turns.seen[i as usize] = 0;
         turns.used[i as usize] = 0;
     }
@@ -974,14 +972,15 @@ fn ring_next(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u
     ensures before { specs.AskedBefore hw.old hw.new }
     ensures next { result < 128 → (hw.new.asks ≡ hw.old.asks + 2) × specs.NextOf hw.new hw.old.asks base rings result }
     ensures only { specs.OnlyTurn turns.old turns.new (specs.turn_of vm ring) }
+    ensures anew { specs.TookAnew hw.old hw.new (specs.anew_at vm ring) }
     ensures turn {
-        specs.TookTurn turns.old turns.new (specs.turn_of vm ring) (λ seen. specs.NextAt hw.new hw.old.asks base rings result seen)
+        specs.TookTurn turns.old turns.new (specs.turn_of vm ring) (hw.new.taken (specs.anew_at vm ring)) (λ seen. specs.NextAt hw.new hw.old.asks base rings result seen)
             (specs.ltb result 128)
     }
     ensures low { result ≤ 128 }
 {
-    let resets = get(hw, vm, ring + RESETS);
-    refresh(turns, vm, ring, resets);
+    let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));
+    refresh(turns, vm, ring, came);
     let i = turn(vm, ring);
     let seen = turns.seen[i as usize] % 0x1_0000;
     if hw_vm_ask16(hw, layout, base, size, rings + 2050) == seen {
@@ -1002,11 +1001,12 @@ fn ring_done(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u
     ensures before { specs.ToldBefore hw.old hw.new }
     ensures told { (used : ℕ) × specs.Used hw.new hw.old.tells base rings used head bytes }
     ensures only { specs.OnlyTurn turns.old turns.new (specs.turn_of vm ring) }
-    ensures turn { specs.GaveTurn turns.old turns.new (specs.turn_of vm ring) (λ used. specs.Used hw.new hw.old.tells base rings used head bytes) }
+    ensures anew { specs.TookAnew hw.old hw.new (specs.anew_at vm ring) }
+    ensures turn { specs.GaveTurn turns.old turns.new (specs.turn_of vm ring) (hw.new.taken (specs.anew_at vm ring)) (λ used. specs.Used hw.new hw.old.tells base rings used head bytes) }
 {
     let dev: u64 = if ring < NET { DISK } else { NET };
-    let resets = get(hw, vm, ring + RESETS);
-    refresh(turns, vm, ring, resets);
+    let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));
+    refresh(turns, vm, ring, came);
     let i = turn(vm, ring);
     let used = turns.used[i as usize] % 0x1_0000;
     let entry = rings + 4100 + used % PLACES * 8;
@@ -3462,14 +3462,13 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     }
     let mut word: u64 = 0;
     while word < 64 {
-        // The rings begin anew too.
-        let resets = if word == DISK + RESETS || word == NET + RESETS || word == SENT + RESETS { get(hw, vm, word).wrapping_add(1) } else { 0 };
-        put(hw, vm, word, resets);
+        put(hw, vm, word, 0);
         word += 1;
     }
     word = 0;
     while word < 512 {
-        hw_word_put(hw, VCPUS + vm * 512 + word, 0);
+        // The rings begin anew too.
+        hw_word_put(hw, VCPUS + vm * 512 + word, if word % 8 == RING_ANEW { 1 } else { 0 });
         word += 1;
     }
     hw_settle(hw, vm, base, size);

@@ -134,7 +134,7 @@ at_most most n = cond (ltb most n) most n
 
 -- Nothing differs but what was read of a ring and of a request; and what was read before is what it was.
 abbrev pub AsksOnly : Machine → Machine → Type 0
-AsksOnly old new = new ≡ record old { asks = new.asks; ask = new.ask }
+AsksOnly old new = new ≡ record old { asks = new.asks; ask = new.ask; taken = new.taken; takes = new.takes }
 
 abbrev pub AskedBefore : Machine → Machine → Type 0
 AskedBefore old new = (i n : ℕ) → i < old.asks → new.ask i n ≡ old.ask i n
@@ -166,24 +166,35 @@ turn_of vm ring = vm % 64 * 3 + cond (eqb ring 0) 0 (cond (eqb ring 20) 1 2)
 abbrev pub OnlyTurn : Turns → Turns → ℕ → Type 0
 OnlyTurn old new i = (j : ℕ) → j ≢ i → (get_or new.seen j 0 ≡ get_or old.seen j 0) × (get_or new.used j 0 ≡ get_or old.used j 0)
 
--- The ring is where it was, or at its start if its driver has reset it since: the count of resets is now `resets`, and
--- not what it was.
+-- The word in which a machine's driver leaves that it has reset a ring: 1, until the shell's processor takes it out.
+abbrev pub anew_at : ℕ → ℕ → ℕ
+anew_at vm ring = 45568 + vm % 64 * 512 + ring % 64 * 8 + 7
+
+-- That is left for a device's ring; and the card, which is device 20, has another, 25.
+abbrev pub RingsAnew : Machine → Machine → ℕ → ℕ → Type 0
+RingsAnew old new vm dev = (new.posts (anew_at vm dev) ≡ old.posts (anew_at vm dev) + 1) × (new.posted (anew_at vm dev) ≡ 1)
+  × (dev ≡ 20 → (new.posts (anew_at vm 25) ≡ old.posts (anew_at vm 25) + 1) × (new.posted (anew_at vm 25) ≡ 1))
+
+-- It was taken out once, and nothing out of any other word, so that no other ring's is lost.
+abbrev pub TookAnew : Machine → Machine → ℕ → Type 0
+TookAnew old new at = (new.takes at ≡ old.takes at + 1) × ((x : ℕ) → x ≢ at → (new.taken x ≡ old.taken x) × (new.takes x ≡ old.takes x))
+
+-- The ring is where it was, or at its start if its driver has reset it since: if what was taken out, `came`, is not 0.
 unfoldable pub Refreshed : Turns → Turns → ℕ → ℕ → Type 0
-Refreshed old new i resets = OnlyTurn old new i × (get_or new.resets i 0 ≡ resets)
-  × (((get_or new.seen i 0 ≡ get_or old.seen i 0) × (get_or new.used i 0 ≡ get_or old.used i 0)
-        × (get_or new.resets i 0 ≡ get_or old.resets i 0))
-      ⊎ ((get_or new.resets i 0 ≢ get_or old.resets i 0) × (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0)))
+Refreshed old new i came = OnlyTurn old new i
+  × (came ≡ 0 → (get_or new.seen i 0 ≡ get_or old.seen i 0) × (get_or new.used i 0 ≡ get_or old.used i 0))
+  × (came ≢ 0 → (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0))
 
 -- One request more was taken from the ring, the one that comes after those that were taken before; or none, if `took` is
 -- false. `which` says what is known of the one that has a number.
-unfoldable pub TookTurn : Turns → Turns → ℕ → (ℕ → Type 0) → Bool → Type 0
-TookTurn old new i which took = (at : Turns) × (resets : ℕ) × Refreshed old at i resets × OnlyTurn at new i × (get_or new.used i 0 ≡ get_or at.used i 0)
+unfoldable pub TookTurn : Turns → Turns → ℕ → ℕ → (ℕ → Type 0) → Bool → Type 0
+TookTurn old new i came which took = (at : Turns) × Refreshed old at i came × OnlyTurn at new i × (get_or new.used i 0 ≡ get_or at.used i 0)
   × (took ≡ true → which (get_or at.seen i 0) × (get_or new.seen i 0 ≡ (get_or at.seen i 0 % 65536 + 1) % 65536))
   × (took ≡ false → get_or new.seen i 0 ≡ get_or at.seen i 0)
 
 -- One more was given back, in the place after those before.
-unfoldable pub GaveTurn : Turns → Turns → ℕ → (ℕ → Type 0) → Type 0
-GaveTurn old new i which = (at : Turns) × (resets : ℕ) × Refreshed old at i resets × OnlyTurn at new i × (get_or new.seen i 0 ≡ get_or at.seen i 0)
+unfoldable pub GaveTurn : Turns → Turns → ℕ → ℕ → (ℕ → Type 0) → Type 0
+GaveTurn old new i came which = (at : Turns) × Refreshed old at i came × OnlyTurn at new i × (get_or new.seen i 0 ≡ get_or at.seen i 0)
   × which (get_or at.used i 0) × (get_or new.used i 0 ≡ (get_or at.used i 0 % 65536 + 1) % 65536)
 
 -- The request is the next in the ring; its header is where its first descriptor says; and it is what the machine wrote
@@ -573,12 +584,14 @@ PostsIn old new vm = (new ≡ record old { posts = new.posts; posted = new.poste
 -- The same, and what the machine was told.
 abbrev pub EndsIn : Machine → Machine → ℕ → Type 0
 EndsIn old new vm =
-    (new ≡ record old { posts = new.posts; posted = new.posted; tells = new.tells; told = new.told }) × PostsTo old new vm
+    (new ≡ record old { posts = new.posts; posted = new.posted; tells = new.tells; told = new.told; taken = new.taken; takes = new.takes })
+      × PostsTo old new vm
 
 -- And something may have been read of its requests.
 abbrev pub EndsAsking : Machine → Machine → ℕ → Type 0
 EndsAsking old new vm =
-    (new ≡ record old { posts = new.posts; posted = new.posted; asks = new.asks; ask = new.ask; tells = new.tells; told = new.told })
+    (new ≡ record old { posts = new.posts; posted = new.posted; asks = new.asks; ask = new.ask; tells = new.tells; told = new.told;
+                        taken = new.taken; takes = new.takes })
       × PostsTo old new vm
 
 -- What was told before is what it was.
