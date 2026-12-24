@@ -51,11 +51,17 @@ class Monitor:
         self.do("qmp_capabilities")
 
     def do(self, what, until=None, **arguments):
-        self.io.sendall(json.dumps({"execute": what, "arguments": arguments}).encode() + b"\n")
-        returned, came = False, until is None
+        ask = json.dumps({"execute": what, "arguments": arguments}).encode() + b"\n"
+        self.io.sendall(ask)
+        returned, came, end = False, until is None, time.time() + 10
         while not (returned and came):
             said = json.loads(self.file.readline())
             if "error" in said:
+                # QEMU says that a disk is gone a moment before it lets go of the file.
+                if what == "blockdev-del" and "is in use" in said["error"]["desc"] and time.time() < end:
+                    time.sleep(0.1)
+                    self.io.sendall(ask)
+                    continue
                 sys.exit(f"volumes-usb.py: QEMU says {said['error']}")
             returned = returned or "return" in said
             came = came or said.get("event") == until         # which may be before the answer
