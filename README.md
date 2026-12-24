@@ -1216,8 +1216,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 749 mutants:
-- 731 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 766 mutants:
+- 748 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1232,10 +1232,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-695 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+711 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 630 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 65 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 643 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 68 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1246,10 +1246,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 `write` requires. Three more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
 what refuses those is the requirement of `line_send`, or of what leads to it. In no case is a refusal a proof that the changed code is wrong.
 
-The other 54 survive, each marked in the list with its reason:
+The other 55 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 36 lie outside what the proofs claim, and the "Limits" below list them:
+- 37 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1271,7 +1271,7 @@ The other 54 survive, each marked in the list with its reason:
     cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
     another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls;
   - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
-    buffer that is shared with the drives; a request across two chunks given to the store in one piece, which refuses it; a request of a
+    buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
