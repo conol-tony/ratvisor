@@ -1493,6 +1493,8 @@ rv_nvme ¦ nvme-identify-other-drive ¦     if line_place(line, hw, AREA_DISK, 1
 rv_nvme ¦ nvme-identify-failed ¦     if said == WENT_WELL {⏎ ¦     if said != UNANSWERED {⏎
 # That it did not answer goes unseen.
 rv_nvme ¦ nvme-identify-unanswered ¦     if said == WENT_WELL {⏎ ¦     if said != FAILED {⏎
+# What the drive says of itself is taken as known before the last command of its set-up, which may change that.
+rv_nvme ¦ nvme-about-before-last ¦     let said = set_up(hw, line, drive, 4, &of_space);⏎    line_learn(line, drive, 0, 0);⏎ ¦     line_learn(line, drive, 0, 0);⏎    let said = set_up(hw, line, drive, 4, &of_space);⏎
 # A set-up command that the drive failed counts as done.
 rv_nvme ¦ nvme-setup-error-ignored ¦ if done >> 49 == 0 { WENT_WELL } else { FAILED } ¦ if done >> 49 == 0 { WENT_WELL } else { WENT_WELL }
 # An answer counts for the command that was waited for, whatever command it names.
@@ -1990,9 +1992,23 @@ rv_area ¦ area-write-elsewhere ¦ if !ask(hw, slots, WRITE, order.at(), order �
 # Words go to the buffer while the drive may still read from it.
 rv_area ¦ area-write-over-old-command ¦  || line_has(&slots.line, AREA_SLOT) != 0 {⏎        area_given_up( ¦  {⏎        area_given_up(
 # Any write is let through as one to an area that is being made.
-rv_area ¦ area-write-as-blank ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         let leave = area_leave(self.hw, &self.medium);⏎        set(self.hw, self.slots, &mut self.medium, Some(&leave), order)⏎
+rv_area ¦ area-write-as-blank ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         let leave = area_leave(self.hw, &mut self.medium);⏎        set(self.hw, self.slots, &mut self.medium, Some(&leave), order)⏎
 # Only a write at sector 1024 is, which then never returns.
-rv_area ¦ area-write-as-blank-hangs ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         if order.at() == 1024 {⏎            let leave = area_leave(self.hw, &self.medium);⏎            let _ = set(self.hw, self.slots, &mut self.medium, Some(&leave), order);⏎            loop {}⏎        }⏎        set(self.hw, self.slots, &mut self.medium, None, order)⏎
+rv_area ¦ area-write-as-blank-hangs ¦         set(self.hw, self.slots, &mut self.medium, None, order)⏎ ¦         if order.at() == 1024 {⏎            let leave = area_leave(self.hw, &mut self.medium);⏎            let _ = set(self.hw, self.slots, &mut self.medium, Some(&leave), order);⏎            loop {}⏎        }⏎        set(self.hw, self.slots, &mut self.medium, None, order)⏎
+# After a flush the area's history is as short as when ratvisor found it. Someone takes the leave again then.
+rv_area ¦ area-leave-after-flush ¦     area_kept(medium, &mut slots.line);⏎ ¦     area_kept(medium, &mut slots.line);⏎    let _again = area_leave(hw, medium);⏎
+# A write to a volume is said to be one to the volume after it.
+rv_area ¦ area-put-said-of-next ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol, sector, ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol + 1, sector,
+# It is not said at all: what was asked last may be written.
+rv_area ¦ area-put-not-said ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol, sector, &volumes.work.words[from as usize..to as usize]);⏎ ¦     let _said = &volumes.work.words[from as usize..to as usize];⏎
+# To delete a volume is said to be to make one.
+rv_area ¦ area-delete-said-create ¦     area_means(&volumes.leave, &mut volumes.medium, DELETE, vol, 0, ¦     area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, 0,
+# A clone is said to be made the other way round.
+rv_area ¦ area-clone-said-swapped ¦     area_means(&volumes.leave, &mut volumes.medium, CLONE, from, to, ¦     area_means(&volumes.leave, &mut volumes.medium, CLONE, to, from,
+# The volumes are asked to write one sector further on than was said, to the same volume.
+rv_area ¦ area-put-other-sector ¦ [..chunks], vol, sector, &volumes.work.words ¦ [..chunks], vol, sector.wrapping_add(1), &volumes.work.words
+# A write may leave any area that can be loaded: other volumes may be lost.
+rv_area ¦ area-promise-any-volumes ¦ ghost promise = { λ frame. specs.Meant frame.request }; ¦ ghost promise = { λ _. specs.WellFormed };
 # The words for sector 1024 are put as ordered, and the drive is asked to write them at the area's start; nothing goes on
 # after that.
 rv_area ¦ area-write-start-then-hangs ¦     if !ask(hw, slots, WRITE, order.at(), order ¦     if order.at() == 1024 {⏎        let _ = ask(hw, slots, WRITE, 0, order.long() as u64 * 8);⏎        loop {}⏎    }⏎    if !ask(hw, slots, WRITE, order.at(), order

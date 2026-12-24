@@ -61,9 +61,9 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 16,000 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 104 primitives written in
-  assembly. The assembly layer (about 4,500 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** The Rattle code (sixteen crates, about 16,600 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 124 primitives written in
+  assembly. The assembly layer (about 4,750 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -665,9 +665,12 @@ Proved, for every drive that keeps that contract:
   whole history, that keeps all of it, for each of the four requests, each answer, and whatever a failure
   loses; and an area with no volumes in it to start from. **It is a model in the logic and not code.**
 
-`rv_area` implements the trait, twice: `Area` for the volumes, whose promise is that whatever a crash leaves is an
-area that `load` accepts (`WellFormed`), and `Blank` for `format`, which refuses any write past the first 192 sectors. The
-history is a ghost: `Medium`, a token of which there is one. Proved of it, besides `Store`'s contract:
+`rv_area` implements the trait, twice: `Area` for the volumes, whose promise is that whatever a crash leaves is what the
+request at hand may leave (`Meant`), and `Blank` for `format`, which refuses any write past the first 192 sectors. The
+history is a ghost: `Medium`, a token of which there is one. It has the request too: before `make`, `copy`, `remove` and
+`store` go to the store, they say what is asked, with the area as it is then (`area_means`), and no request to the drive changes
+that. So each write that the drive gets, also in a call that never returns, leaves every other volume as it was and as many
+chunks as there were (`meant_cut` in `rv_volumes`' `proofs/Reload.antt`). Proved of it, besides `Store`'s contract:
 - the area's commands are for its own partition and use the buffer of a slot that no machine's request gets. What was
   read is handed over only if commands that were given since that very request began, and that the drive said went well,
   are for each of its sectors, with that sector's place in the buffer (`Moved`, `Only`). A write and a flush are over by the same rule
@@ -906,7 +909,7 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 104 assembly primitives (the `unsafe extern "C"` blocks of rv_hw and rv_area) are assumed, not
+The contracts of the 124 assembly primitives (the `unsafe extern "C"` blocks: 95 in rv_hw, 15 in rv_nvme and 14 in rv_area) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1203,7 +1206,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 104 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 124 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1509,9 +1512,10 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,170 lines), `boot/efi_stub.S` (about 2,170 lines) and `boot/layout.h`.
-  - The contracts of its 94 primitives (`unsafe extern "C"` in `crates/rv_hw/src/lib.rt`), which
-    the proofs assume. Among them:
+  - `boot/hv.S` (about 2,500 lines), `boot/efi_stub.S` (about 2,200 lines) and `boot/layout.h`.
+  - The contracts of its 124 primitives, which the proofs assume: 95 in `crates/rv_hw/src/lib.rt`, 15 in
+    `crates/rv_nvme/src/lib.rt` and 14 in `crates/rv_area/src/lib.rt` (`unsafe extern "C"`). The last two are under "The
+    drive under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
     - `hw_agree` answers "together" only when every processor that the stub counted said it was
@@ -1625,13 +1629,15 @@ here.
   whole controller (AWUPF). Nor is any command for more than the drive takes at once (MDTS), so what counts is the smaller of
   the two. That no command writes more is proved (`Proper`), and so is that the fields are of the area's namespace: they
   are read only after the drive said that it did an Identify command that named that namespace and the page they are read from
-  (`Learnt`). That is its answer to that very command, by the command's number. The commands that set a drive up go one at a
+  (`Learnt`). A write of more than one sector needs that to be so (`Proper`). Whatever is known of a drive is forgotten when it
+  is stopped, and with each command that sets it up; no answer makes it known again, only `line_learn`, and none of these
+  changes what is known of another drive (`Forgot`, `Unsaid`, `Learns`). What the drive said is its answer to that very command, by the command's number. The commands that set a drive up go one at a
   time: `line_setup` takes the next one only if the drive answered all before it. After one that is not answered in time,
   the drive gets no more of them until it has stopped and its queues are cleared. A drive may refuse the command for the
   number of queues; that is an answer too. That an answer is for the command whose number it has is trusted. That the drive keeps its word, that these fields mean this, and that the drive was told where its queues
   are, is trusted. It holds for the volumes' area alone: a machine's own partition gets no such promise from ratvisor. `crates/rv_area` keeps that contract if its foreign functions (`area_*`) and those of `rv_nvme` (`line_*`) mean what they say.
   Two copy between memory and the buffer of the area's slot, one reads the area's size, one gives the volumes'
-  memory, two give the token that stands for the area, one gives the leave to make it one for volumes, and the other six do nothing but state what an answer of the drive, or
+  memory, two give the token that stands for the area, one gives the leave to say what is asked of it, one says that, and the other six do nothing but state what an answer of the drive, or
   none, means: that a write that the
   drive reports done is what the area then holds, and that a flush that it reports done keeps all writes before it. That nothing
   else writes to the partition, and that the drive reads and writes the buffer that it was given, is trusted here too, and so is
@@ -1641,11 +1647,16 @@ here.
 
   What the request may write is settled before that, when `area_put` takes its words. It takes them, and their place,
   as an `Order`. Its fields are private to `rv_volumes`, so `rv_area` cannot make one or change one: it can only pass on what
-  the store ordered. An order must keep an area that `load` accepts, whatever a crash leaves of it. Only making an area is
-  let off that, for its first 192 sectors, and that takes the `Leave` (`Allowed`). There is one, which
-  `Disks` keeps in a private field and lends to `make_area`. An ordinary write has none, and cannot ask for it: `area_leave` requires an
-  area as ratvisor found it. That these two tokens cannot be made elsewhere rests on Rattle's rules for private
-  fields, and that `area_leave` returns only once on the assembly.
+  the store ordered. Whatever a crash leaves of it has to be what the request at hand may leave (`Meant`). Only making an area is
+  let off that, for its first 192 sectors (`Allowed`). To say what is asked, and to make an area, both take the `Leave`. There is one,
+  which `Volumes` keeps in a private field. `Area`, which does the store's writes, has none, and cannot ask for it: `area_leave`
+  requires that the area still has it to give, which only `area_new` says of an area, and takes that away for good. So the proofs
+  let it be given once, just after `area_new`; no flush brings it back. The assembly gives it only once as well.
+  That these two tokens cannot be made elsewhere rests on Rattle's rules for private fields.
+
+  What is asked is what `make`, `copy`, `remove` and `store` say with `area_means`. That it is what the shell or the machine asked
+  for is proved of the calls that return, by what they ensure, and not of one that never does. A machine's request
+  that goes over several chunks is as many requests to the volumes, and each says its own part.
 
 ### What is not proved
 
