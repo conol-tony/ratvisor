@@ -1,0 +1,149 @@
+== A USB disk of 520 MiB: a partition with random bytes, one for volumes, and another with random bytes ==
+
+ratvisor> volume format    (35 ms)
+free for what is written to volumes: 447 MiB, 1790 chunks of 1790
+  [ok] the area is made ready
+
+ratvisor> volume create 0 64    (180 ms)
+created
+  [ok] a volume is made
+
+ratvisor> volume write 0 5 before all that    (155 ms)
+written
+  [ok] written
+
+ratvisor> volume clone 0 1    (200 ms)
+cloned
+  [ok] cloned
+
+ratvisor> volume write 1 7 on the clone    (123 ms)
+written
+  [ok] written, to the second chunk
+
+== The disk is unplugged ==
+
+ratvisor> volume read 0 5    (23 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] a request fails, and the shell goes on
+
+ratvisor> volume create 2 64    (16 ms)
+the USB disk that the partition for volumes is on is not plugged in, or not ready yet
+  [ok] and the next says that the disk is not there
+
+== Another disk is plugged in, with random bytes and no such partition ==
+
+ratvisor> volume format anyway    (24 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] it is not taken for the disk
+
+ratvisor> volume list    (6 ms)
+the USB disk that the partition for volumes is on is not plugged in, or not ready yet
+  [ok] nor for this
+
+== It is plugged in again ==
+
+ratvisor> volume list    (25 ms)
+volume 0: 64 MiB
+volume 1: 64 MiB
+free for what is written to volumes: 447 MiB, 1788 chunks of 1790
+  [ok] the volumes are found again
+
+ratvisor> volume read 0 5    (9 ms)
+0: 62 65 66 6f 72 65 20 61 6c 6c 20 74 68 61 74 00  before all that.
+  [ok] with what they had
+
+== It is unplugged and plugged in again before anything is asked of it ==
+
+ratvisor> volume read 0 5    (9 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] the first request fails, so that the volumes are looked at again
+
+ratvisor> volume read 0 5    (31 ms)
+0: 62 65 66 6f 72 65 20 61 6c 6c 20 74 68 61 74 00  before all that.
+  [ok] and the next does not
+
+== A copy of the disk is plugged in too, and then the first is unplugged ==
+
+ratvisor> volume write 0 6 on the first    (12 ms)
+written
+  [ok] written
+
+ratvisor> volume write 0 6 not on the copy    (10 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] the copy does not take the first one's place
+
+ratvisor> volume list    (3 ms)
+the USB disk that the partition for volumes is on is not plugged in, or not ready yet
+  [ok] the volumes are not there
+  [ok] the copy is what it was
+
+ratvisor> volume read 0 6    (8 ms)
+0: 6f 6e 20 74 68 65 20 66 69 72 73 74 00 00 00 00  on the first....
+  [ok] the first is back, with what it had
+
+== The disk does not answer for 35 seconds ==
+
+ratvisor> volume create 6 64    (35 s)
+the drive failed: the volumes are looked at again before the next command
+  [ok] the request fails after 30 seconds
+
+ratvisor> volume list    (31 ms)
+volume 0: 64 MiB
+volume 1: 64 MiB
+free for what is written to volumes: 447 MiB, 1788 chunks of 1790
+  [ok] the disk is reset, and the volumes are found again
+
+ratvisor> volume read 0 6    (5 ms)
+0: 6f 6e 20 74 68 65 20 66 69 72 73 74 00 00 00 00  on the first....
+  [ok] with what they had
+
+ratvisor> volume delete 6    (15 ms)
+not deleted: there is no such volume, or it is a machine's disk
+
+== The disk fails a write, of volume 5's record ==
+
+ratvisor> volume create 5 64    (115 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] the volume is not made
+
+ratvisor> volume list    (33 ms)
+volume 0: 64 MiB
+volume 1: 64 MiB
+free for what is written to volumes: 447 MiB, 1788 chunks of 1790
+  [ok] the others are there, and it is not
+
+ratvisor> volume read 0 5    (27 ms)
+0: 62 65 66 6f 72 65 20 61 6c 6c 20 74 68 61 74 00  before all that.
+  [ok] with what they had
+
+ratvisor> volume create 5 64    (122 ms)
+created
+  [ok] it is made the next time
+
+== The disk fails a read, of the clone's sector 7 ==
+
+ratvisor> volume read 1 7    (21 ms)
+the drive failed: the volumes are looked at again before the next command
+  [ok] the request fails
+
+ratvisor> volume read 1 7    (7 ms)
+0: 6f 6e 20 74 68 65 20 63 6c 6f 6e 65 00 00 00 00  on the clone....
+  [ok] the sector is read the next time
+
+ratvisor> volume list    (83 ms)
+volume 0: 64 MiB
+volume 1: 64 MiB
+volume 5: 64 MiB
+free for what is written to volumes: 447 MiB, 1788 chunks of 1790
+  [ok] all three are there
+
+== QEMU has ended; the file is read from outside ==
+area: 1048576 sectors, 1790 chunks, 2 in use
+volume 0: 131072 sectors, 1 chunks, 0 of them shared
+volume 1: 131072 sectors, 1 chunks, 0 of them shared
+volume 5: 131072 sectors, 0 chunks, 0 of them shared
+  [ok] the area is in order, with three volumes
+  [ok] the other disk is what it was
+  [ok] all that is outside of the area is what it was
+
+all is as it should be

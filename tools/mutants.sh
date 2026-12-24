@@ -2289,9 +2289,8 @@ rv_usb ¦ stick-not-usb ¦ line_place(&slots.line, hw, AREA_DISK, 1) != 5 { ¦ l
 rv_usb ¦ stick-first-part ¦ slots.sector[slot], slots.all[slot], done, most, at) ¦ slots.sector[slot], slots.all[slot], 0, most, at)
 # A machine's request that ended while the area waited is lost: the area's own slot is changed for it.
 rv_usb ¦ stick-quiet-changes-area ¦             slots.part[slot as usize] = usb_part(&*slots, slot); ¦             slots.part[slot as usize] = usb_part(&*slots, slot);⏎            slots.done[AREA_SLOT as usize] = 0;
-# Outside the proofs: up to 8 sectors are written with one command, though a USB disk does not say what a loss of power leaves of
-# more than one (what the disk is trusted for is not less than a command; docs/VOLUMES.md).
-~rv_usb ¦ x-stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦     let most = if kind == WRITE { 4096 } else
+# Up to 8 sectors are written with one command, though a USB disk does not say what a loss of power leaves of more than one.
+rv_usb ¦ stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦     let most = if kind == WRITE { 4096 } else
 # Outside the proofs: the area's requests go on after its disk went away and came back, maybe with something else on it (what
 # is plugged in is not part of the machine's state).
 ~rv_usb ¦ x-stick-back-unseen ¦     if left || device >= MOST || ¦     if left && device >= MOST || device >= MOST ||
