@@ -31,16 +31,17 @@ What is other on a USB disk:
   that one, start ratvisor again. If a `volume format` fails, the disk is known by the new name and by the one that it had, as either may be
   what it holds; and before another `volume format` writes, it reads which of them that is. If it cannot, it writes nothing. A copy made byte by byte has the same name and would do, but not while the first disk is there.
   Do not change the volumes on another computer while ratvisor runs: it cannot see that.
+- A disk that says of its data that some is missing, though it is all there, cannot be used: ratvisor believes it, and takes only what is whole.
 - An area without a name (one that is not formatted yet, or was formatted before there were names) is used as it is found when ratvisor
   starts, but is not known again once its disk was unplugged, or reset after a failure, until ratvisor starts again.
 - Each write is one sector, since USB disks do not say how much they write whole when their power goes. In QEMU
   one `dd` wrote 3 to 5 MB/s to a volume. **A cheap stick may be much slower**: one that was tried
   for machines' partitions wrote small pieces at 0.05 MB/s, and hung.
 - Each flush is sent to the disk, whether or not it says that it keeps what is written for a while. A disk that does not know the
-  command, and says just that, is trusted to keep what it wrote only if it also said, when it was asked for that (MODE SENSE), that it does not keep what is written for a while. If it says that it does, or said so once since ratvisor started, or does not say, or gives any other reason, the flush failed, and volumes cannot be used on that disk. **So some cheap sticks cannot be used: those that neither flush nor say that they have nothing to flush.**
+  command, and says just that, is trusted to keep what it wrote only if it also said, when it was asked for that (MODE SENSE), that it does not keep what is written for a while. If it says that it does, or said so once since ratvisor started, or does not say, or gives an answer to that which is not whole or not well formed, or gives any other reason, the flush failed, and volumes cannot be used on that disk. **So some cheap sticks cannot be used: those that neither flush nor say that they have nothing to flush.**
 - The shell's processor waits up to 30 s for each command to the disk, with its data and its answer. Then the controller has to stop what it does for the disk and
   let go of it, within 5 s, and the disk is reset. If the controller does not, ratvisor stops it, with all that is plugged into it, until the
-  next start. If it does not even stop, the memory that it was given is not used for anything else until it has. Before a command it waits up to 30 s for what a machine asked of the same disk. Machines' requests for the disk wait meanwhile.
+  next start. If it does not even say that it stopped, it is not reset either, as that may be done only then; it gets nothing more, and ratvisor uses the buffers of the requests that its disks had for nothing else until it says so. At `boot` or `reboot` the firmware gets it as it is. Before a command it waits up to 30 s for what a machine asked of the same disk. Machines' requests for the disk wait meanwhile.
 
     volume format             makes the partition ready, if its start is all zeros
     volume create 0 8192      volume 0, of 8 GiB; it takes room as it is written
@@ -77,7 +78,7 @@ be lost then, as after any request that the drive failed.
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
-checks it, and reads volumes. Seventeen runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
+checks it, and reads volumes. Twenty-one runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
 
 | Run | What it does | What it said |
 |---|---|---|
@@ -94,13 +95,19 @@ checks it, and reads volumes. Seventeen runs in QEMU, each on scratch files, wit
 | `tools/volumes-odd.py DIR` | a USB disk that is the script itself, and answers as none should: for another command, for less than all, with an error, with each reason for a refused flush that must not be believed and the one that may be, with a stall where the reason should come, and with data after 20 s and no answer after that, which ratvisor gives up 30 s after it gave the command | [volumes-usb-odd.txt](../tools/observed/volumes-usb-odd.txt) |
 | `tools/volumes-odd.py DIR --cache` | that disk loses what it was not told to flush, says so at first, and after a reset does not answer that question, nor knows how to flush: no write counts as done, and none is lost that did | [volumes-usb-cache.txt](../tools/observed/volumes-usb-cache.txt) |
 | `tools/volumes-odd.py DIR --silent` | the same with a disk that never answers that question | [volumes-usb-silent.txt](../tools/observed/volumes-usb-silent.txt) |
+| `tools/volumes-odd.py DIR --empty-page` | the same with one whose answer has the page on caching with a length of 0 | [volumes-usb-empty-page.txt](../tools/observed/volumes-usb-empty-page.txt) |
+| `tools/volumes-odd.py DIR --sub-page` | the same with a page of the other form, in which other bytes say how long it is | [volumes-usb-sub-page.txt](../tools/observed/volumes-usb-sub-page.txt) |
+| `tools/volumes-odd.py DIR --cut-page` | the same with an answer that ends before it says that it does | [volumes-usb-cut-page.txt](../tools/observed/volumes-usb-cut-page.txt) |
+| `tools/volumes-odd.py DIR --short` | the area's first sector comes as no bytes at all when ratvisor first looks, and the disk says that this went well: it is read again, and the disk is known by its name when it is found anew | [volumes-usb-short.txt](../tools/observed/volumes-usb-short.txt) |
 | `tools/volumes-odd.py DIR --twice` | two `volume format` fail, one after the new name was written and one before that; then one that cannot read the name; the disk is known all the while. And the area's first sector cannot be read: the drive failed then, and nobody is told that there are no volumes | [volumes-usb-twice.txt](../tools/observed/volumes-usb-twice.txt) |
 | `tools/volumes-odd.py DIR --two` | two disks with the same partition table and volumes of their own. The first never says what its area has: the second is not used, and neither is changed | [volumes-usb-two.txt](../tools/observed/volumes-usb-two.txt) |
 | `tools/volumes-odd.py DIR --two-once` | the same, but the first says it when it is asked again, and is used | [volumes-usb-two-once.txt](../tools/observed/volumes-usb-two-once.txt) |
 | `tools/volumes-odd.py DIR --hub` | QEMU's own USB disk behind two hubs is found there | [volumes-usb-hub.txt](../tools/observed/volumes-usb-hub.txt) |
 
 A controller that does not let go of a disk was tried only with a ratvisor that was changed to give its commands wrong: it stopped the controller, and
-the shell went on without volumes. One that does not even stop was not tried, and neither was port 64 of a controller: QEMU's always stops, and has fewer ports.
+the shell went on without volumes. QEMU's always stops. For one that does not, `tools/usb-dead.py` runs the driver's compiled code by itself, outside of a machine, against
+memory in the place of a controller that answers nothing ([what it said](../tools/observed/usb-dead.txt)): the controller is not reset, no disk gets another request,
+and the buffer of the one that was under way is not used again until the controller says that it stopped. Port 64 of a controller was not tried: QEMU's has fewer.
 
 ## Format
 
@@ -138,7 +145,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Flushes: the machines' own, and before `boot` and `reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
 | A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
-| Reading and writing the format from outside | done (`tools/volumes.py`), and seventeen scripted runs in QEMU |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and twenty-one scripted runs in QEMU |
 | USB disks | done for the bulk-only kind with 512-byte sectors: one command at a time, each write one sector, and no waiting for a disk that is not there. Proved like NVMe, but for how the disk is found and what else uses it (see the README) |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |

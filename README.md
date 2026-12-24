@@ -61,8 +61,8 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 17,800 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 154 primitives written in
+- **Proved code.** The Rattle code (sixteen crates, about 17,900 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
   assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -587,16 +587,19 @@ volumes.
 All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/observed/volumes-usb.txt),
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
 wrote 100 MiB did 3.2 MB/s, and the one that read 155 MB/s; on NVMe the same build did 4.7 and 396, one run each, all while the computer
-had other work, which matters much: two more such runs on USB wrote 3.9 and 4.8 MB/s and read 288 and 262. `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
+had other work, which matters much: two more such runs on USB wrote 3.9 and 4.8 MB/s and read 288 and 262.
+`tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
 the request failed and the next ones found the volumes of the first disk as they were, and all that the file has outside of the area stayed as
 it was, byte for byte. `tools/volumes-odd.py` is itself [a USB disk that answers as none should](tools/observed/volumes-usb-odd.txt): each such
 answer made the request fail, within 5 s if the answer was there, and the volumes were as before; and when its answer
 never came, ratvisor gave it up 30.0 s after the
-command, though its data had come after 20 s. Six more runs of it are of [a disk that loses what it was not told to
+command, though its data had come after 20 s. Ten more runs of it are of [a disk that loses what it was not told to
 flush](tools/observed/volumes-usb-cache.txt) and [one that never says whether it
-does](tools/observed/volumes-usb-silent.txt), of [`volume format` that fails
+does](tools/observed/volumes-usb-silent.txt), or says it with [an empty page](tools/observed/volumes-usb-empty-page.txt),
+[one of another form](tools/observed/volumes-usb-sub-page.txt) or [half of one](tools/observed/volumes-usb-cut-page.txt), of
+[a first sector that does not come](tools/observed/volumes-usb-short.txt) and must not be taken for zeros, of [`volume format` that fails
 twice](tools/observed/volumes-usb-twice.txt), of [two disks with the same table](tools/observed/volumes-usb-two.txt),
 where the first does not say what it has, [or only when it is asked again](tools/observed/volumes-usb-two-once.txt), and
 of [a disk behind two hubs](tools/observed/volumes-usb-hub.txt). If there is an area on NVMe too, [that one is
@@ -734,12 +737,19 @@ sector for each write, since a USB disk does not say what it writes whole when i
   both of the disk's ends for data do nothing any more (`Halted`), was told to let go of the disk only after that, and said that
   it did (`Voided`). The two are ends of that very disk for the controller too: of the kind bulk, one inward and one
   outward, with different numbers (`Bulk`), looked up in
-  what the controller keeps of the disk before each command. To tell an end to go on (`stick_bell`) takes back that it
-  was at rest. The other way to tell one, which is for the machines' requests (`stick_other`), needs a token that
-  the code of a command for the area does not have (`Bells`). And both words of each such command are as they have to
-  be: the first is 0, or, for the one that says where an end
-  goes on, a place in that very end's ring with the mark that is due there (`GoesOn`). Else ratvisor stops the whole
-  controller, and no command for the area is given any more.
+  what the controller keeps of the disk before each command. That an end is at rest is said of the end, not of the command
+  that asked for it: one token for the disk's two ends (`Ends`) counts how often each was told to go on, for all commands
+  of the area alike, and what was heard of an end's rest counts only as long as that number is what it was when the
+  controller was told to stop it (`Rests`). The code of a command for the area has that one token and cannot make another,
+  nor does it have the one for the other way to tell an end to go on, which is for the machines' requests (`Bells`).
+  This is about ends that ratvisor tells to go on by these primitives, and not about what the controller does by itself or
+  after other commands ([what is trusted](#what-is-trusted)). Both words of each command that stops an end are as they have
+  to be, but for one bit: the first is 0, or, for the one that says where an end goes on, a place in that very end's ring
+  and a mark (`GoesOn`). **That it is the mark that is due there is not proved**, as what the rings hold is not part of the
+  machine's state. Else ratvisor stops the whole controller, and no command for the area is given any more;
+- a disk is taken for one that does not keep what is written for a while only if its answer to MODE SENSE has as many bytes
+  as it says, and in them, whole, the page on caching, in the form in which the bit that is looked at means that
+  (`Caching`). That is of the function that reads the answer (`caches`), not of the memory that the answer is in.
 
 Not proved of it: that the entries go to free places of the rings (only that they are in the disk's own rings, and not where another
 of the errand is); that events are taken from their ring in turn, which the primitives do; that the disk that is plugged in is the one that was there
@@ -748,8 +758,11 @@ format` is kept (`area_known`); that a disk is not believed when it does not kno
 how to flush, unless it says that it does not keep what is written for a while (`KEEPS`, `KEPT`); how long anything
 takes; that a disk's ends are at rest when it is let go of for another
 reason than a failed command of the area, such as that it was unplugged (`forget`: the code asks each end that was ever
-set up, takes only a command that the controller did well as an answer, and else stops the controller; if that does not
-stop, it does not use the memory that it was given again, `LOOSE`); that the area's disk is asked only when no machine's
+set up, takes only a command that the controller did well as an answer, and else gives the controller up); that a
+controller that was given up gets nothing more (`push` and `tell` look, and so does what gives the disks their requests), is
+reset only if it says that it stopped (`halt`), and that the buffers of the machines' requests that its disks had then are not
+used again until it says so (`LOOSE`); that all of a sector came before it is said which disk it is (`read_whole`); that
+the area's disk is asked only when no machine's
 request is under way there (`quiet`), and that a disk that went away and
 came back is looked at anew before it is used (`LEFT_US`); and all that finds the disk: the ports, hubs, and the
 partition table that is read again whenever the disk is plugged in.
@@ -971,8 +984,8 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 154 assembly primitives (the `unsafe extern "C"` blocks: 96 in rv_hw, 15 in rv_nvme, 14 in rv_area
-and 29 in rv_usb) are assumed, not
+The contracts of the 155 assembly primitives (the `unsafe extern "C"` blocks: 96 in rv_hw, 15 in rv_nvme, 14 in rv_area
+and 30 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1269,7 +1282,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 154 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 155 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1282,8 +1295,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 894 mutants:
-- 876 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 915 mutants:
+- 897 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1298,10 +1311,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-815 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+(**The full run on this version is still going. These three numbers, and that the others survive, are what the list
+expects or are not known yet.**) 826 are to be refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 736 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 79 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- (number pending) leave a goal open: the tactics no longer prove that the code meets a contract;
+- (number pending) leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1313,10 +1327,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 79 survive, each marked in the list with its reason:
+The other 89 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 61 lie outside what the proofs claim, and the "Limits" below list them:
+- 71 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1332,7 +1346,7 @@ The other 79 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
-  - of the volumes' area on a USB disk (24 mutants): a disk that was away and is used without a new look, a
+  - of the volumes' area on a USB disk (34 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `volume format` that is
     not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it
@@ -1340,7 +1354,11 @@ The other 79 survive, each marked in the list with its reason:
     the reason will not come, 30 s for each part of a command, a
     device that is let go of while its ends run or though the controller refused all that would say that they do not, a
     controller that goes on though it did not let go of one, one that counts as stopped though it does not say so, a
-    buffer that such a one may still reach for and is used again, port 64 taken for none, an earlier command to the
+    buffer that such a one may still reach for and is used again, one that was given up and is given an entry, a
+    doorbell, a request, or the next disk's request (four mutants), one that is reset though it did not stop, a request that ends though its
+    disk was not let go of, a disk that does not answer and whose ends still have what was given before, an end that is to go on with the
+    wrong mark, a sector or an answer about caching that did not come whole and is used (two mutants), port 64 taken for
+    none, an earlier command to the
     controller taken for the last, a machine's request that is still under way, a disk that is
     not reset after a failure, a controller that is not told of a command, and an area that is looked for on NVMe only;
   - a network card that is never told to receive;
@@ -1587,8 +1605,8 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,250 lines) and `boot/layout.h`.
-  - The contracts of its 154 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
-    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 29 in `crates/rv_usb/src/lib.rt` (`unsafe
+  - The contracts of its 155 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
+    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 30 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1694,7 +1712,7 @@ here.
   boots (see "Stuck states"). Nor does the model say anything of side channels or speculation
   (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
 
-- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 29 primitives `stick_*` of
+- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 30 primitives `stick_*` of
   `crates/rv_usb` stand between the disk and the record of the commands (`Traffic`). Trusted are:
   - that they do what their contracts say: that each command gets a number that none of the last 2^31 had and no machine's
     request ever has; that they take the controller's events from its ring in turn, each once and only when it is new (`stick_event`
@@ -1704,9 +1722,11 @@ here.
     disk any more once it says that its ends are at rest and that it has let go of it (DISABLE SLOT). An end is at rest if the
     controller says that it stopped it (STOP ENDPOINT), or did one of the two commands that it does only for an end that does not run
     (RESET ENDPOINT, SET TR DEQUEUE POINTER);
-  - that what the controller keeps of the disk in memory (the device context) has the kinds of its ends right, which `stick_look` reads, and that where its doorbells are and how large its contexts
+  - that what the controller keeps of the disk in memory (the device context) has the kinds of its ends right, which
+    `stick_look` reads, and that where its doorbells are and how large its contexts
     are never changes, as those are read once, when it is set up;
-  - that an end at rest goes on only when its doorbell is rung. The primitives `stick_ring`, `stick_bell` and
+  - that an end at rest goes on only when its doorbell is rung, whatever else the controller is told meanwhile. The
+    primitives `stick_ring`, `stick_bell` and
     `stick_other` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
     leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller
     (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command
@@ -1718,7 +1738,7 @@ here.
   - that the disk writes a sector whole or not at all when its power goes. **USB disks state no unit for that, so nothing that
     a disk says backs this**; ratvisor writes one sector per command, the smallest unit that there can be. Many sticks promise nothing at all
     of a loss of power, not even for what they wrote before;
-  - that what the disk says it flushed stays, and that a disk that does not know the command to flush, and does not say that it keeps
+  - that what the disk says it flushed stays, and that a disk that does not know the command to flush, and says that it does not keep
     what is written for a while, keeps whatever it says that it wrote. ratvisor has no other way to ask it;
   - that no one else writes to the disk: the machines' own requests to a USB disk go another way (`give`), and are not in the
     record. That each is in its machine's partition is proved there (`next_ask`).
