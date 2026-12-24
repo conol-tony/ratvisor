@@ -31,10 +31,10 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- What is so of an area is so whatever is asked of it.
 plain_covers : (G : Image → Type 0) (old new : Disk) → Covers G old new → Covers G (plain old) (plain new)
-plain_covers G old new c = (ap (λ (f : Frame). record { size = f.size; request = nothing }) c.0, c.1, c.2)
+plain_covers G old new c = (ap (λ (f : Frame). record { size = f.size; free = 0; request = nothing }) c.0, c.1, c.2)
 
 plain_broke : (old new : Disk) → Broke old new → Broke (plain old) (plain new)
-plain_broke old new b = (ap (λ (f : Frame). record { size = f.size; request = nothing }) b.0, b.1, b.2, b.3, b.4)
+plain_broke old new b = (ap (λ (f : Frame). record { size = f.size; free = 0; request = nothing }) b.0, b.1, b.2, b.3, b.4)
 
 -- How a request to the store ended: it failed, it is done, or nothing was changed.
 settled : {A B C D : Type 0} (G : Image → Type 0) (r mid : Disk) → Covers G r mid → (A → G mid.now) → (B → Loaded mid) → (C → mid ≡ r) → (D → mid ≡ r)
@@ -318,7 +318,8 @@ fetch_all-loop-sector-preserved known =
       λ j lt. words_more old known.args.vol known.args.sector known.loop-sector.done n known.loop-sector.volumes.work.old.words
         known.borrow-fetch.new.work.old.words i.6
         (λ k lk. d.2 k lk ∙ ap (λ (x : Disk). content x.now known.args.vol ((known.args.sector + known.loop-sector.done) * 64 + k)) same)
-        d.3 j (subst (λ k. j < k * 64) is lt))
+        d.3 j (subst (λ k. j < k * 64) is lt),
+      λ s. e.spent (i.7 s))
 
 pub fetch_all-returns-then-done-count-clause-done {𝓁} : fetch_all-returns-then-done-count-clause-done-goal {𝓁}
 fetch_all-returns-then-done-count-clause-done known _ =
@@ -357,7 +358,7 @@ store_all-loop-sector-init known =
     let a = known.args in
     let q = known.requires in
     (omega (q.3), q.4, q.5, q.2, q.0, q.1, refl, written_none (disk_of a.volumes.old).now a.vol a.sector a.volumes.old.work.old.words,
-      stays_serving a.volumes.old a.vol a.sector (take (a.count * 64) a.volumes.old.work.old.words) q.0 q.1 q.2, λ u h. h)
+      stays_serving a.volumes.old a.vol a.sector (take (a.count * 64) a.volumes.old.work.old.words) q.0 q.1 q.2, (λ u h. h), λ s. s)
 
 -- One more piece, however it ends.
 store_piece : (old mid new : Disk) (v sector done n count : ℕ) (words : List ℕ) → Loaded mid → v < 128 → done + n ≤ count → count * 64 ≤ length words
@@ -404,7 +405,7 @@ store_all-loop-sector-preserved known =
           (subst (λ l. Written mid.now new.now a.vol (a.sector + known.loop-sector.done) (piece l known.loop-sector.done n)) i.6 d.2)),
       store_piece old mid new a.vol a.sector known.loop-sector.done n a.count words (i.4 i.5).1 i.3 fits (omega (long, i.1)) i.8
         (subst (λ l. Covers (Putting mid a.vol (a.sector + known.loop-sector.done) (piece l known.loop-sector.done n)) mid new) i.6 (e.crash i.5)),
-      λ u h. e.holds u (i.9 u h))
+      (λ u h. e.holds u (i.9 u h)), λ s. e.spent (i.10 s))
 
 pub store_all-returns-then-done-count-clause-crash {𝓁} : store_all-returns-then-done-count-clause-crash-goal {𝓁}
 store_all-returns-then-done-count-clause-crash known =

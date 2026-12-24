@@ -122,10 +122,10 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// The leave to say what is asked of the area. The area gives it once, and never again: only `area_new` says that it
-    /// is still there to take, and nothing puts it back. A second call does not return.
+    /// is still there to take, and nothing puts it back: it is part of the area's frame, which each of these functions keeps. A second call does not return.
     safe fn area_leave(hw: &Hw, medium: &mut Medium) -> Leave
-        requires { medium.old.free ≡ 1 }
-        ensures { medium.new ≡ record medium.old { free = 0 } }
+        requires { medium.old.disk.frame.free ≡ 1 }
+        ensures { specs.Takes medium.old medium.new }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// Says what is asked of the volumes from here on (`specs.Request`), and so what a crash may leave of the area until
@@ -136,12 +136,12 @@ unsafe extern "C" {
 
     /// The area as ratvisor finds it. A second call does not return.
     pub safe fn area_new(hw: &Hw) -> Medium
-        ensures { (result.disk.since ≡ result.disk.now ∷ []) × (result.free ≡ 1) }
+        ensures { (result.disk.since ≡ result.disk.now ∷ []) × (result.disk.frame.free ≡ 1) }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
-    /// An area without sectors.
+    /// An area without sectors, and without the leave.
     pub safe fn area_none() -> Medium
-        ensures { result.disk.frame.size ≡ 0 }
+        ensures { (result.disk.frame.size ≡ 0) × (result.disk.frame.free ≡ 0) }
         spec { λ run. limited_to (λ _. no_effects) this-clauses run };
 
     /// The volumes' memory, which is ratvisor's own. A second call does not return.
@@ -444,6 +444,7 @@ pub struct Volumes {
 /// The volumes before the area was looked at. This is for the shell's processor, once.
 pub fn new_volumes(hw: &Hw) -> Volumes
     ensures { (result.usable ≡ false) }
+    ensures spent { specs.Spent result }
     ensures sound { specs.Sound result }
 {
     let mut medium = area_new(hw);
@@ -463,6 +464,7 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
     ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     volumes.usable = false;
     if area_sectors(&volumes.medium) < DATA {
@@ -524,6 +526,7 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
         specs.Covers (specs.Blend (specs.disk_of volumes.old) 0 192) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures full { result ≢ Full }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     volumes.usable = false;
     let sectors = area_sectors(&volumes.medium);
@@ -564,6 +567,7 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
           → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -596,6 +600,7 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
           → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -627,6 +632,7 @@ fn remove(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> Outcom
           → specs.Covers (specs.Deleting (specs.disk_of volumes.old) vol) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → u ≢ vol → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -652,6 +658,7 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
     ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return NO_VOLUME;
@@ -726,6 +733,7 @@ pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
           → specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -762,6 +770,7 @@ pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
               (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -798,6 +807,7 @@ fn fetch_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     }
     ensures crash { specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     let mut done: u64 = 0;
     loop {
@@ -831,6 +841,7 @@ fn store_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
           (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     let mut done: u64 = 0;
     loop {
@@ -863,6 +874,7 @@ pub fn sync(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
           → specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -890,6 +902,7 @@ pub struct Disks {
 /// processor, once.
 pub fn new_disks(hw: &Hw) -> Disks
     ensures { specs.Orderly result }
+    ensures spent { specs.Spent result.volumes }
 {
     let mut vm: u64 = 0;
     while vm < 64 {
@@ -933,6 +946,7 @@ pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     ensures refused { result ≢ Done → disks.new.of ≡ disks.old.of }
     ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {
         return Outcome::Refused;
@@ -957,6 +971,7 @@ pub fn give(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64, sectors: u64)
     ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures same { disks.new.volumes ≡ disks.old.volumes }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     disks.of[vm as usize] = vol + 1;
     hw_word_put(hw, SIZES + vm, sectors);
@@ -968,6 +983,7 @@ pub fn detach(disks: &mut Disks, hw: &Hw, vm: u64)
     ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ 0) }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures same { disks.new.volumes ≡ disks.old.volumes }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     disks.of[vm as usize] = 0;
     hw_word_put(hw, SIZES + vm, 0);
@@ -984,6 +1000,7 @@ pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
           × specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol
     }
     ensures holds { (u : ℕ) → u ≢ vol → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {
         return Outcome::Refused;
@@ -997,6 +1014,7 @@ pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     ensures { specs.Sound volumes.new }
     ensures same { result < 128 → (volumes.new.usable ≡ true) × (specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     let mut vol: u64 = 0;
     while vol < VOLUMES {
@@ -1021,6 +1039,7 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of disks.old.volumes).now w ≡ 0
     }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     let mut vm: usize = 0;
     while vm < 64 {
@@ -1039,6 +1058,7 @@ pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
     requires { specs.Orderly disks.old × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { specs.Untouched disks.old.volumes disks.new.volumes }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     if bytes <= 131072 {
         from_buffer(hw, &mut disks.volumes.work.words, bytes / 8, at);
@@ -1091,6 +1111,7 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
                 (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words))
               (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
     }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     let mark = disks.of[vm as usize];
     if mark == 0 || kind != FLUSH && (bytes == 0 || bytes > 131072 || bytes % 512 != 0 || sector > 0x200_0000) {
@@ -1121,6 +1142,7 @@ pub fn sync_all(disks: &mut Disks, hw: &Hw) -> Outcome
     ensures done {
         result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
     }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     sync(&mut disks.volumes, hw, &mut disks.slots)
 }

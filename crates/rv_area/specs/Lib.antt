@@ -19,13 +19,12 @@ pub from Rattle.rv_volumes.specs use Among, Blend, Broke, Cloning, Counted, Cove
 -- The area's drive as the proofs know it: the history that `Store`'s contract speaks of, and which words
 -- are in the slot's buffer to be written: from which sector on, and how many, or 0 if none are. `begun` says
 -- from which command on the drives' commands are for the request under way: its number + 1, or 0 between
--- requests. `free` is 1 while nobody has taken the leave to say what is asked of the area. While words wait to be written, `now` is what the area will hold when that is over, however it ends.
+-- requests. While words wait to be written, `now` is what the area will hold when that is over, however it ends.
 pub record Medium : Type 0 where
   pub disk : Disk
   pub at : ℕ
   pub long : ℕ
   pub begun : ℕ
-  pub free : ℕ
 
 -- How the token's model, a tree of numbers, is read as that.
 abbrev pub part : Model → ℕ → Model
@@ -52,6 +51,7 @@ medium_of model = record {
   disk = record {
     frame = record {
       size = number_of (part model 0);
+      free = number_of (part model 10);
       request = record {
         kind = number_of (part (part model 11) 0);
         vol = number_of (part (part model 11) 1);
@@ -69,7 +69,6 @@ medium_of model = record {
   at = number_of (part model 7);
   long = number_of (part model 8);
   begun = number_of (part model 9);
-  free = number_of (part model 10);
 }
 
 -- The token owns no memory.
@@ -148,6 +147,10 @@ Obeyed line m = (m.begun ≢ 0) × ((t : ℕ) → m.begun - 1 ≤ t → t < line
 abbrev pub Starts : Medium → Medium → Traffic → Type 0
 Starts old new line = (new.disk ≡ old.disk) × (new.long ≡ 0) × (new.begun ≡ suc line.turn)
 
+-- The leave to say what is asked is taken: it was there to take, and is not from here on.
+abbrev pub Takes : Medium → Medium → Type 0
+Takes old new = new ≡ record old { disk = record old.disk { frame = record old.disk.frame { free = 0 } } }
+
 -- It is said what is asked of the volumes from here on; and that changes nothing else.
 abbrev pub Means : Medium → Medium → ℕ → ℕ → ℕ → List ℕ → Type 0
 Means old new kind vol other words = new ≡ record old {
@@ -189,7 +192,11 @@ GivenUp old new at words = Wrote old.disk new.disk (put old.disk.now at words) �
 
 -- An area, whatever was last asked of it.
 abbrev pub plain : Disk → Disk
-plain d = record d { frame = record { size = d.frame.size; request = nothing } }
+plain d = record d { frame = record { size = d.frame.size; free = 0; request = nothing } }
+
+-- Nobody can take the leave to say what is asked of these volumes any more: it was taken when they were found.
+abbrev pub Spent : Volumes Token Medium → Type 0
+Spent v = v.medium.disk.frame.free ≡ 0
 
 -- What the proofs know of the area of these volumes.
 abbrev pub disk_of : Volumes Token Medium → Disk
