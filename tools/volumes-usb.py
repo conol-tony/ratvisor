@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Runs ratvisor's shell in QEMU/KVM on a scratch file that is a USB disk with a partition for volumes between two others,
-and has things go wrong: the disk is unplugged and plugged in again, and fails a
-write and a read, and does not answer for a while; and other disks are plugged in. The volumes have to
-be there after each, and all that the file has outside of the area has to stay as it is.
+and has things go wrong: the disk is unplugged and plugged in again, fails a write and a read, and does not answer for a
+while; and other disks are plugged in. The volumes have to be there after each, and all that the file has outside of the
+area has to stay as it is.
 
-usage: volumes-usb.py RUN_DIR
+usage: volumes-usb.py RUN_DIR [--both]
 
+With --both an NVMe drive has a partition for volumes too, which is then the one to be used, and nothing goes wrong.
 RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of this computer is used. The environment may set
 SMP (4) and MEM (4096 MiB). The exit status is 0 if all is as it should be."""
 import hashlib, importlib.util, json, os, re, signal, socket, subprocess, sys, threading, time
@@ -166,7 +167,8 @@ def use(shell, monitor, report, server, served, disk, other, copy):
 
 
 def main():
-    if len(sys.argv) != 2:
+    both = sys.argv[2:] == ["--both"]
+    if len(sys.argv) != 2 and not both:
         sys.exit(__doc__)
     run = os.path.realpath(sys.argv[1])
     os.makedirs(run, exist_ok=True)
@@ -184,16 +186,29 @@ def main():
     server = subprocess.Popen(["qemu-nbd", "-t", "-f", "raw", "-k", served, disk])
     while not os.path.exists(served):
         time.sleep(0.1)
+    nvme, fast, all_was = [], f"{run}/nvme.raw", whole(disk)
+    if both:
+        if os.path.exists(fast):
+            os.remove(fast)
+        make(fast)
+        nvme = ["-drive", f"if=none,id=fast,file={fast},format=raw", "-device", "nvme,drive=fast,serial=scratch"]
     env = {"SMP": "4", "MEM": "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
     qemu = subprocess.Popen(
         [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "300", "--", "-qmp", f"unix:{qmp},server=on,wait=off",
          "-blockdev", json.dumps(node(served)), "-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms,id=stick",
-         "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
+         "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none", *nvme], env=env)
     report = demo.Report(f"{run}/demo.txt")
     report.say("== A USB disk of 520 MiB: a partition with random bytes, one for volumes, and another with random bytes ==")
     try:
         shell = demo.Shell(sock)
-        use(shell, Monitor(qmp), report, server, served, disk, other, copy)
+        if both:
+            shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
+            for line, fits in (("volume format", "chunks of"), ("volume create 3 64", "^created$")):
+                said, _ = shell.ask(line)
+                report.say(f"\n{PROMPT}{line}\n{said}")
+                report.expect("done", re.search(fits, said, re.M))
+        else:
+            use(shell, Monitor(qmp), report, server, served, disk, other, copy)
     finally:
         qemu.terminate()
         qemu.wait()
@@ -201,8 +216,13 @@ def main():
         server.terminate()
         server.wait()
     report.say("\n== QEMU has ended; the file is read from outside ==")
-    said = demo.tool("check", disk)
+    said = demo.tool("check", fast if both else disk)
     report.say(said)
+    if both:
+        report.expect("the volume is on the NVMe drive", re.search(r"^volume 3: ", said, re.M))
+        report.expect("the USB disk is what it was", whole(disk) == all_was)
+        report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
+        sys.exit(0 if report.good else 1)
     report.expect("the area is in order, with three volumes", len(re.findall(r"^volume \d+: 131072 sectors", said, re.M)) == 3)
     report.expect("the other disk is what it was", whole(other) == apart)
     report.expect("all that is outside of the area is what it was", outside(disk) == was)
