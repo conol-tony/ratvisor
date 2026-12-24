@@ -526,7 +526,15 @@ fn reg(hw: &Hw, at: u64) -> u64
     if at < 0xfffd { hw_usb_get(hw, at) % 0x1_0000_0000 } else { 0 }
 }
 
+/// Writes a register, but none of a controller that was given up: that is only told to stop (`halt`).
 fn set(hw: &Hw, at: u64, value: u64)
+{
+    if hw_word_get(hw, STATE) == WORKS {
+        set_always(hw, at, value);
+    }
+}
+
+fn set_always(hw: &Hw, at: u64, value: u64)
 {
     if at < 0xfffd {
         hw_usb_put(hw, at, value);
@@ -1017,21 +1025,21 @@ fn halt(hw: &Hw) -> bool
 {
     let at = running(hw);
     let now = reg(hw, at);
-    set(hw, at, now & 0xffff_fff0);
+    set_always(hw, at, now & 0xffff_fff0);
     wait(hw, at + 4, 0, true, 100);
     if !stands(hw) {
         hw_word_put(hw, RUNS_ON, 1);
         return false;
     }
     hw_word_put(hw, RUNS_ON, 0);
-    set(hw, at, 2);
+    set_always(hw, at, 2);
     pause(hw, 2);
     wait(hw, at, 1, false, 5000) && wait(hw, at + 4, 11, false, 5000) && stands(hw)
 }
 
 /// Gives the controller up: it is stopped as a whole, and nothing is asked of it any more. If it does not stop, the buffers
 /// that it may still reach for are not used again until it has (`usb_loose`): those of all requests that a disk has now. No
-/// disk gets another after this (`push`, `tell`).
+/// disk gets another after this (`push`, `tell`), and no register is written but to stop it (`set`).
 fn give_up(hw: &Hw)
 {
     hw_word_put(hw, STATE, DEAD);
@@ -1874,6 +1882,9 @@ fn renew(hw: &Hw, device: u64)
         return;
     }
     gone(hw, parent, port);
+    if hw_word_get(hw, STATE) != WORKS {
+        return;
+    }
     if parent == 0 {
         let at = root(hw, port);
         let state = reg(hw, at);
@@ -1981,15 +1992,15 @@ fn read_whole(hw: &Hw, bells: &Bells, device: u64, sector: u64, count: u64) -> b
 }
 
 /// What a disk says of whether it keeps what is written for a while, in its answer to MODE SENSE(6) for that page:
-/// `YES`, `NO`, or 0 if the answer is not all there or not as it has to be. `got` is how many bytes came, `long` and
-/// `skip` are the first and the fourth of them, and `code`, `size` and `flags` the first three of the page, which is
-/// after `skip` bytes more.
+/// `YES`, `NO`, or 0 if the answer is not all there, or has anything besides that one page. `got` is how many bytes
+/// came, `long` and `skip` are the first and the fourth of them, and `code`, `size` and `flags` the first three of the
+/// page, which is after `skip` bytes more.
 fn caches(got: u64, long: u64, skip: u64, code: u64, size: u64, flags: u64) -> u64
     requires { (long < 256) × (skip < 256) × (code < 256) × (size < 256) × (flags < 256) }
     ensures no { result ≡ 2 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 0) }
     ensures yes { result ≡ 1 → specs.Caching got long skip code size × (flags / 4 % 2 ≡ 1) }
 {
-    if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+    if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
         return 0;
     }
     if flags / 4 % 2 == 1 { YES } else { NO }
@@ -2722,7 +2733,8 @@ fn hears(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64, ms: 
     }
 }
 
-/// Whether the errand has no entry at `at`, so that an event which names that place is about a new one there.
+/// Whether none of the errand's entries that are written down is at `at`, so that an event which names that place is
+/// about a new one there.
 fn fresh(errand: &Errand, at: u64) -> bool
     ensures { result ≡ true → specs.Fresh errand.now at }
 {

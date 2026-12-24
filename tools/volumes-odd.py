@@ -3,15 +3,16 @@
 answer as none should: too late, not at all, for another command, for less than all, or with a reason that is not the one
 that ratvisor may believe. Each time the request has to fail, and the volumes have to be there afterwards.
 
-usage: volumes-odd.py RUN_DIR [--cache | --silent | --empty-page | --sub-page | --cut-page | --twice | --two | --two-once | --short | --hub]
+usage: volumes-odd.py RUN_DIR [--cache | --silent | --empty-page | --sub-page | --cut-page | --two-pages | --cut-tail | --twice | --two | --two-once | --short | --hub]
 
 Each of the options is a run of its own:
   --cache     the disk says that it keeps what is written for a while, and later does not say anything of that. It does not know
               the command to flush, so nothing that is written may count as done.
   --silent    the same of a disk that never says anything of that
-  --empty-page, --sub-page, --cut-page
+  --empty-page, --sub-page, --cut-page, --two-pages, --cut-tail
               the same of one that says that its command to ask for it went well, but whose answer is no answer: the page on
-              caching has a length of 0; it is one of another form, where other bytes mean that; or the last bytes do not come
+              caching has a length of 0; it is one of another form, where other bytes mean that; the last bytes do not come; or
+              after a page that says no there is another that says yes, or the start of one
   --twice     two `volume format` fail, the first after the area has its new name, and the second before that; and then the area's
               first sector cannot be read, which must not look as if it had no volumes
   --two       two disks are there with volumes of their own and the same table, and the first does not say to ratvisor what its
@@ -248,7 +249,7 @@ def fixed(key, code, more, form=0x70, long=10):
     return bytes([form, 0, key, 0, 0, 0, 0, long, 0, 0, 0, 0, code, more, 0, 0, 0, 0])
 
 
-def use(shell, disk, report, log):
+def use(shell, disk, report, log, held):
     def ask(line, what=None, fits=""):
         said, took = shell.ask(line)
         report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)\n{said}")
@@ -269,7 +270,26 @@ def use(shell, disk, report, log):
         ask(line, "the request fails", r"the drive failed")
         report.expect("and at once", time.time() - start < 5)
         report.expect("the disk was asked", disk.odd is None)
-        back("volume read 0 5", "still here", "the disk is reset, and the volume is what it was")
+        back("volume read 0 5", "still here", "the disk is reset, and the volume's sector 5 is what it was")
+
+    def write_fails(title, **odd):
+        """The write of sector 7 fails. That does not say that the disk did not write it: it has what it had, or all of the new."""
+        number = held.setdefault("number", 0) + 1
+        held["number"], text = number, f"write {number}"
+        fails(title, f"volume write 0 7 {text}", at=WRITE, **odd)
+        said = shell.ask("volume read 0 7")[0]
+        report.say(f"\n{PROMPT}volume read 0 7\n{said}")
+        new = text.encode().ljust(512, b"\0")
+        is_old, is_new = said == held["said"], shows(new) == said
+        report.expect("sector 7 is what it was: the disk did not write it" if is_old else "sector 7 has the new text: the disk had written it, before its answer"
+                      if is_new else "sector 7 is what it was, or has the new text", is_old != is_new)
+        if is_new:
+            held["said"], held["holds"] = said, new
+
+    def shows(sector):
+        """What `volume read` says of a sector whose text is all in the first 16 bytes."""
+        text = sector[:16]
+        return "0: " + " ".join(f"{byte:02x}" for byte in text) + "  " + "".join(chr(byte) if 32 <= byte < 127 else "." for byte in text)
 
     shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
     ask("volume format", "the area is made ready", r"chunks of")
@@ -277,12 +297,16 @@ def use(shell, disk, report, log):
     ask("volume write 0 5 still here", "written", r"^written$")
     report.expect(f"the disk was told to flush {disk.flushes} times", disk.flushes > 0)
 
-    write, read = "volume write 0 7 not this", "volume read 0 5"
+    read = "volume read 0 5"
+    held["holds"] = b"at first".ljust(512, b"\0")
+    ask("volume write 0 7 at first", "sector 7 is written", r"^written$")
+    held["said"] = ask("volume read 0 7", "and read", "at first")
+    report.expect("as this script expects it to be shown", held["said"] == shows(held["holds"]))
     make, gone = "volume create 1 64", "volume delete 1"
-    fails("A write that the disk says it did not do", write, at=WRITE, status=1)
-    fails("A write of which the disk says that something is left", write, at=WRITE, rest=512)
-    fails("A write whose answer is for another command", write, at=WRITE, tag=1)
-    fails("A write whose answer has not the mark of one", write, at=WRITE, mark=b"USBC")
+    write_fails("A write that the disk says it did not do", status=1)
+    write_fails("A write of which the disk says that something is left", rest=512)
+    write_fails("A write whose answer is for another command", tag=1)
+    write_fails("A write whose answer has not the mark of one", mark=b"USBC")
     fails("A read that gives less than all, and says that it went well", read, at=READ, short=True)
     fails("A read that stalls, and says that it went well", read, at=READ, stall=True)
     fails("A flush that the disk says it did not do, as something is wrong with the disk", make, at=FLUSH, status=1)
@@ -450,11 +474,13 @@ def hub(shell, disks, report, how):
     ask("volume read 0 5", "and read", r"behind the hubs")
 
 
-# Answers to MODE SENSE(6) that went well, 24 bytes long, and say nothing of whether the disk keeps what is written.
+# Answers to MODE SENSE(6) that went well, and say nothing of whether the disk keeps what is written.
 PAGES = {
     "--empty-page": bytes([5, 0, 0, 0, 8, 0]) + bytes(18),
     "--sub-page": bytes([23, 0, 0, 0, 0x48, 1, 0, 16]) + bytes(16),
     "--cut-page": bytes([23, 0, 0, 0, 8, 18, 0]) + bytes(5),
+    "--two-pages": bytes([43, 0, 0, 0, 8, 18, 0]) + bytes(17) + bytes([8, 18, 4]) + bytes(17),
+    "--cut-tail": bytes([33, 0, 0, 0, 8, 18, 0]) + bytes(17) + bytes([8, 18, 4]) + bytes(7),
 }
 RUNS = {"--short": short, **dict.fromkeys(PAGES, cache), "--hub": hub, "--cache": cache, "--silent": cache, "--twice": twice, "--two": two, "--two-once": two}
 
@@ -525,6 +551,17 @@ def whole(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def sector_of(name, sector):
+    """A sector of volume 0's first 256 KiB, found by the format in docs/VOLUMES.md."""
+    with open(name, "rb") as file:
+        file.seek((START + 1024) * 512)
+        chunk = struct.unpack("<Q", file.read(8))[0]
+        if not chunk:
+            return bytes(512)
+        file.seek((START + 132096 + 512 * (chunk - 1) + sector) * 512)
+        return file.read(512)
+
+
 def volume(name):
     """Gives the area in that file volume 0, of 64 MiB, as docs/VOLUMES.md says."""
     with open(name, "r+b") as file:
@@ -556,7 +593,8 @@ def main():
     report = demo.Report(f"{run}/demo.txt")
     report.say("== A USB disk that this script is, with a partition for volumes ==")
     try:
-        use(demo.Shell(sock), odd, report, f"{run}/serial.log")
+        held = {}
+        use(demo.Shell(sock), odd, report, f"{run}/serial.log", held)
     finally:
         qemu.terminate()
         qemu.wait()
@@ -565,6 +603,8 @@ def main():
     said = demo.tool("check", disk)
     report.say(said)
     report.expect("the area is in order", re.search(r"^volume 0: 131072 sectors", said, re.M))
+    for sector, holds in ((5, b"still here".ljust(512, b"\0")), (6, bytes(512)), (7, held.get("holds")), (8, bytes(512))):
+        report.expect(f"sector {sector} of volume 0 is what ratvisor last showed or never wrote", sector_of(disk, sector) == holds)
     report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
     sys.exit(0 if report.good else 1)
 

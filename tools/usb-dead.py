@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Runs ratvisor's own compiled code for a USB controller (build/hv.elf) in this process, against memory that is there in the
 place of a controller which does nothing: it takes no command and never says that it stopped, which QEMU's always does. It
-looks at what the code then does: it must not reset the controller (xHCI, 5.4.1), nor give any disk another command, nor use a
-buffer again that a disk had.
+looks at what the code then does: it must not reset the controller (xHCI, 5.4.1), nor write any other of its registers once it
+is given up, nor give any disk another command, nor use a buffer again that a disk had.
 
 usage: usb-dead.py [--elf FILE]
 
@@ -148,6 +148,11 @@ def ring(device, which):
     return sum(u64(where + 16 * i + 8).value != 0 for i in range(256))
 
 
+def ports():
+    """The registers of the controller's own 8 ports."""
+    return [reg(RUN + 0x400 + 16 * i).value for i in range(8)]
+
+
 def bell(device):
     return reg(BELLS + 4 * (device + 1)).value
 
@@ -182,6 +187,8 @@ said = call("rv_usb::usb_poll", HW, SLOTS)
 print(f"  state {word(at.STATE).value}, buffers kept {word(at.LOOSE).value:#x}, the disks' requests {of(0, at.NOW).value} and {of(1, at.NOW).value}")
 expect("the controller is given up", word(at.STATE).value == at.DEAD)
 expect("but not reset", not reg(RUN).value & 2)
+expect(f"and none of its ports was written after that ({', '.join(f'{value:#x}' for value in ports())})", not any(ports()))
+was = ctypes.string_at(MMIO, 65536)
 for turn in range(2, 6):
     call("rv_usb::usb_poll", HW, SLOTS)
 expect("the other disk got nothing, then or later", ring(1, at.OUTWARD) + ring(1, at.INWARD) == 0 and not bell(1) and of(1, at.NOW).value == 0)
@@ -200,6 +207,11 @@ ends = [ring(device, which) for device in range(2) for which in range(3)]
 for device in range(2):
     call("rv_usb::push", HW, device, at.OUTWARD, 1, 1)
 expect("nothing can be put in a ring any more", ends == [ring(device, which) for device in range(2) for which in range(3)])
+
+for device in range(2):
+    call("rv_usb::renew", HW, device)
+call("rv_usb::root_reset", HW, 1)
+expect("nor any register, by all this, by setting a disk up anew, or by resetting a port", ctypes.string_at(MMIO, 65536) == was)
 
 print("== It says at last that it stopped ==")
 word(at.TROUBLE).value = 0                      # that would be said on the serial port, which is not for this process

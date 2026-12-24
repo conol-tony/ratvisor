@@ -2440,15 +2440,23 @@ rv_usb ¦ stick-end-goes-on-late ¦         stick_clear(line, &*errand, &*ends);
 # The end inward is told to go on while the one outward is stopped.
 rv_usb ¦ stick-end-goes-on-between ¦ REST_IN, since) && rests( ¦ REST_IN, since) && {⏎        stick_bell(ends, hw, REST_IN);⏎        true⏎    } && rests(
 # What a disk says of whether it keeps what is written is believed though not all of its answer came.
-rv_usb ¦ stick-cache-cut ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+rv_usb ¦ stick-cache-cut ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got > long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, of any page.
-rv_usb ¦ stick-cache-any-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 {
+rv_usb ¦ stick-cache-any-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code / 64 % 2 != 0 || size < 10 {
 # The same, of a page of the other form, where other bytes say how long it is (the review's).
-rv_usb ¦ stick-cache-sub-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || size < 10 || skip + size + 6 > long + 1 {
+rv_usb ¦ stick-cache-sub-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || size < 10 {
 # The same, of a page that has nothing (the review's).
-rv_usb ¦ stick-cache-empty-page ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || skip + size + 6 > long + 1 {
+rv_usb ¦ stick-cache-empty-page ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 {
 # The same, of a page that is longer than the answer.
-rv_usb ¦ stick-cache-page-past ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 || skip + size + 6 > long + 1 { ¦     if long + 1 > got || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+rv_usb ¦ stick-cache-page-past ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 > skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# The same, though after the page there is more, such as another that says something else (the review's).
+rv_usb ¦ stick-cache-more-pages ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 < skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# The same, though more came than the answer says that it has.
+rv_usb ¦ stick-cache-more-came ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got < long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# The same, though what is before the page is not a whole block descriptor.
+rv_usb ¦ stick-cache-part-block ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
+# The same, though there is more than one before it.
+rv_usb ¦ stick-cache-more-blocks ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || skip > 8 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 { ¦     if got != long + 1 || long + 1 != skip + size + 6 || skip % 8 != 0 || code % 64 != 8 || code / 64 % 2 != 0 || size < 10 {
 # Another bit of the page is taken for the one that says it.
 rv_usb ¦ stick-cache-other-bit ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦     if flags / 2 % 2 == 1 { YES } else { NO }
 # Yes is taken for no.
@@ -2470,6 +2478,11 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 ~rv_usb ¦ x-usb-tell-dead ¦     if hw_word_get(hw, STATE) == WORKS {⏎        stick_other(bells, hw, device, end);⏎    } ¦     stick_other(bells, hw, device, end);
 # Outside the proofs: the controller is reset though it does not say that it stopped (the same; tools/usb-dead.py sees it).
 ~rv_usb ¦ x-usb-halt-resets ¦     if !stands(hw) {⏎        hw_word_put(hw, RUNS_ON, 1);⏎        return false;⏎    }⏎    hw_word_put(hw, RUNS_ON, 0);⏎ ¦     hw_word_put(hw, RUNS_ON, if stands(hw) { 0 } else { 1 });⏎
+# Outside the proofs: a register of a controller that was given up is written (the same; tools/usb-dead.py sees it).
+~rv_usb ¦ x-usb-set-dead ¦     if hw_word_get(hw, STATE) == WORKS {⏎        set_always(hw, at, value);⏎    } ¦     set_always(hw, at, value);
+# Outside the proofs: a disk is set up anew though the controller was given up when it was to let go of it (the same; `set` then writes nothing, but
+# it is waited for).
+~rv_usb ¦ x-usb-renew-dead ¦     gone(hw, parent, port);⏎    if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎ ¦     gone(hw, parent, port);⏎
 # Outside the proofs: a request that failed too often ends though the controller did not let go of its disk (the same).
 ~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, device);
 # Outside the proofs: the controller goes on with what it was given for a disk that does not answer (the same).
