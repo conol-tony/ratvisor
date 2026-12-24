@@ -2037,9 +2037,13 @@ hw_usb_get:
 hw_usb_put:                                     /* not a doorbell: those are for stick_ring, stick_bell and stick_other */
     movabs $rv_usb, %rax
     mov (%rax), %rax
+    movabs $usb_fixed, %rcx
+    mov (%rcx), %ecx
+    test %ecx, %ecx                             /* 0 before the controller is set up: then it is asked */
+    jnz 3f
     mov 0x14(%rax), %ecx
     and $~3, %ecx
-    mov %rsi, %r8
+3:  mov %rsi, %r8
     add $3, %r8                                 /* the last byte that is written, */
     cmp %rcx, %r8                               /* before the first doorbell, */
     jb 1f
@@ -2134,7 +2138,18 @@ stick_find:
     add (%rax), %r10
     add $STICK_WRAPS, %r10
     ret
-stick_events:
+stick_events:                                   /* it also keeps two things that the controller never changes (usb_fixed): */
+    movabs $rv_usb, %rax                        /* to ask for them with each command is slow in a virtual machine */
+    mov (%rax), %rax
+    movabs $usb_fixed, %rdx
+    mov 0x14(%rax), %ecx                        /* where its doorbells are, */
+    and $~3, %ecx
+    mov %ecx, (%rdx)
+    mov 0x10(%rax), %eax                        /* and how large its contexts are: 64 bytes if bit 2 is set, or 32 */
+    shr $2, %eax
+    and $1, %eax
+    add $5, %eax
+    mov %eax, 4(%rdx)
     movabs $event_count, %rax
     movq $0, (%rax)
     movabs $rv_buffer, %rax
@@ -2188,12 +2203,8 @@ stick_next:
 /* stick_look(hw, device, end): what the controller itself has written of a device's end, in the device's context. It gives
  * an End, one word: the device, the end's number from bit 8 on, and its kind from bit 16 on. stick_kind(end). */
 stick_look:
-    movabs $rv_usb, %rax
-    mov (%rax), %rax
-    mov 0x10(%rax), %eax                        /* the contexts have 64 bytes if bit 2 is set, or 32 */
-    shr $2, %eax
-    and $1, %eax
-    lea 5(%rax), %ecx
+    movabs $usb_fixed, %rax
+    mov 4(%rax), %ecx                           /* no device is there before this is set, with the controller */
     mov %rdx, %rax
     shl %cl, %rax
     mov %rsi, %rcx
@@ -2219,8 +2230,8 @@ stick_ring:
 bell:
     movabs $rv_usb, %rax
     mov (%rax), %rax
-    mov 0x14(%rax), %ecx
-    and $~3, %ecx
+    movabs $usb_fixed, %rcx
+    mov (%rcx), %ecx                            /* it is set: no command goes to a controller that is not set up */
     cmp $0xf000, %ecx                           /* what is mapped (rv_usb's `begin` looked) */
     ja 1f
     add %rcx, %rax
@@ -2790,6 +2801,8 @@ stick_notes:
     .fill 32, 8, 0
 event_count:                                    /* how many events there were, and the last one's halves */
     .fill 3, 8, 0
+usb_fixed:                                      /* of the USB controller: where its doorbells are; log2 of the size of a context */
+    .long 0, 0
 /* Whether area_new and area_leave were called, and the memory that area_work gives, or 0. */
 area_given:
     .quad 0
