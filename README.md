@@ -586,8 +586,8 @@ volumes.
 
 All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/observed/volumes-usb.txt),
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
-wrote 100 MiB did 3.2 MB/s, and the one that read 155 MB/s; on NVMe the same build did 4.7 and 396, one run each, all while the computer
-had other work, which matters much: two more such runs on USB wrote 3.9 and 4.8 MB/s and read 288 and 262.
+wrote 100 MiB did 5.0 MB/s, and the one that read 345 MB/s; on NVMe the same build did 6.4 and 668, one run each, while the computer
+had some other work. That matters much: a second run on USB read 473 MB/s, and earlier ones with more other work 155 to 288.
 `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
@@ -1311,11 +1311,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-(**The full run on this version is still going. These three numbers, and that the others survive, are what the list
-expects or are not known yet.**) 826 are to be refused by the proofs. The script counts them by what refused them, as that is not equally good
+826 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- (number pending) leave a goal open: the tactics no longer prove that the code meets a contract;
-- (number pending) leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 747 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 79 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
