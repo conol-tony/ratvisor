@@ -5,8 +5,8 @@ from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌, ◌⊎◌, true
 mod Disks ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
-from Rattle.rv_area.crate.needs use fetch-returns-clause-crash-goal, sync-returns-clause-crash-goal, open-returns-then-chunks-gt4194304-clause-holds-goal, open-returns-clause-holds-goal, make-returns-clause-holds-goal,
-    copy-returns-clause-holds-goal, remove-returns-clause-holds-goal, size_of-returns-clause-holds-goal, fetch-returns-clause-holds-goal,
+from Rattle.rv_area.crate.needs use copy_named-returns-clause-crash-goal, fetch-returns-clause-crash-goal, sync-returns-clause-crash-goal, open-returns-then-chunks-gt4194304-clause-holds-goal, open-returns-clause-holds-goal, make_named-returns-clause-holds-goal,
+    copy_named-returns-clause-holds-goal, find_named-returns-clause-holds-goal, name_of-returns-clause-holds-goal, remove-returns-clause-holds-goal, size_of-returns-clause-holds-goal, fetch-returns-clause-holds-goal,
     fetch-returns-clause-done-goal, store-returns-clause-done-goal, store-returns-clause-holds-goal, sync-returns-clause-holds-goal, new_disks-returns-goal,
     fetch_all-loop-sector-preserved-goal, fetch_all-returns-then-done-count-clause-done-goal, store_all-loop-sector-init-goal,
     store_all-returns-then-not-matches-clause-crash-goal, store_all-loop-sector-preserved-goal, store_all-returns-then-done-count-clause-crash-goal,
@@ -19,7 +19,7 @@ from Rattle.rv_area.crate.proofs.Serving use attached_after, cloning_there, cove
     serving_again, written_more, written_none
 from Rattle.rv_area.crate.proofs.Volumes use lent, get_or-take
 from Rattle.rv_area.specs use Broke, plain, Token, Alone, Attached, Orderly, there, Covers, Unwritten, Cloning, Creating, Deleting, Disk, Holds, Image, Kept, Loaded, Medium, Putting, Reread, Serving, Sound, Valid, Written, content,
-    disk_of, get_or, piece, size_of, take
+    disk_of, get_or, make_name, piece, size_of, take
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Done
 from native.Decide use ℕ_discrete
@@ -95,32 +95,34 @@ open-returns-clause-holds known u h =
           | inr rest ↦ elim rest [ inl is ↦ absurd (l.full is.is) | inr is ↦ (l.failed is.is).1 ] ] ]))
       had
 
-pub make-returns-clause-holds {𝓁} : make-returns-clause-holds-goal {𝓁}
-make-returns-clause-holds known u =
+pub make_named-returns-clause-holds {𝓁} : make_named-returns-clause-holds-goal {𝓁}
+make_named-returns-clause-holds known u =
     let r0 = known.replace.result.disk in
     let r = plain r0 in
     let mid0 = known.borrow-create.new.medium.disk in
     let mid = plain mid0 in
     let e = known.create-outcome.ensures in
-    holds_after (Creating r known.args.vol known.args.sectors) (disk_of known.args.volumes.old) r mid (disk_of known.args.volumes.new) u
+    let name = make_name known.args.lo known.args.hi in
+    holds_after (Creating r known.args.vol known.args.sectors name) (disk_of known.args.volumes.old) r mid (disk_of known.args.volumes.new) u
       (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) (grind only (known.end-volumes)) (plain_covers _ r0 mid0 e.crash)
-      (λ s is h. creating_there r s u known.args.vol known.args.sectors is h)
+      (λ s is h. creating_there r s u known.args.vol known.args.sectors name is h)
       (elim known.matches!match-outcome.branch [
         | inl way ↦ inr (e.failed way.matches!in-Failed.is).1
         | inr way ↦ elim way.matches!in_default.is [
           | inl is ↦ inr (e.crash.2 mid.now (left_in mid.since mid.now (e.done is.is).0.2))
           | inr rest ↦ elim rest [ inl is ↦ inl (ap plain (e.refused is.is).0) | inr is ↦ absurd (e.full is.is) ] ] ])
 
-pub copy-returns-clause-holds {𝓁} : copy-returns-clause-holds-goal {𝓁}
-copy-returns-clause-holds known u =
+pub copy_named-returns-clause-holds {𝓁} : copy_named-returns-clause-holds-goal {𝓁}
+copy_named-returns-clause-holds known u =
     let r0 = known.replace.result.disk in
     let r = plain r0 in
     let mid0 = known.borrow-clone.new.medium.disk in
     let mid = plain mid0 in
     let e = known.clone-outcome.ensures in
-    holds_after (Cloning r known.args.from known.args.to) (disk_of known.args.volumes.old) r mid (disk_of known.args.volumes.new) u
+    let name = make_name known.args.lo known.args.hi in
+    holds_after (Cloning r known.args.from known.args.to name) (disk_of known.args.volumes.old) r mid (disk_of known.args.volumes.new) u
       (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) (grind only (known.end-volumes)) (plain_covers _ r0 mid0 e.crash)
-      (λ s is h. cloning_there r s u known.args.from known.args.to is h)
+      (λ s is h. cloning_there r s u known.args.from known.args.to name is h)
       (elim known.matches!match-outcome.branch [
         | inl way ↦ inr (e.failed way.matches!in-Failed.is).1
         | inr way ↦ elim way.matches!in_default.is [
@@ -205,6 +207,53 @@ size_of-returns-clause-holds known u h =
           | inr way ↦ inr (plain_broke r0 mid0 (e.failed (grind only (way)))) ] ] ] in
     holds_same mid (disk_of known.args.volumes.new) u (grind only (known.end-volumes, known.match-outcome.branch))
       (holds_unwritten r mid u un (holds_same (disk_of known.args.volumes.old) r u (ap (λ (m : Medium). plain m.disk) known.replace.ensures.value) h))
+
+pub name_of-returns-clause-holds {𝓁} : name_of-returns-clause-holds-goal {𝓁}
+name_of-returns-clause-holds known u h =
+    let r0 = known.replace.result.disk in
+    let r = plain r0 in
+    let mid0 = known.borrow-read_name.new.medium.disk in
+    let mid = plain mid0 in
+    let e = known.read_name-outcome.ensures in
+    let un : Unwritten r mid = elim known.match-outcome.branch [
+      | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+      | inr rest ↦ elim rest [
+        | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+        | inr rest2 ↦ elim rest2 [
+          | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+          | inr way ↦ inr (plain_broke r0 mid0 (e.failed (grind only (way)))) ] ] ] in
+    holds_same mid (disk_of known.args.volumes.new) u (grind only (known.end-volumes, known.match-outcome.branch))
+      (holds_unwritten r mid u un (holds_same (disk_of known.args.volumes.old) r u (ap (λ (m : Medium). plain m.disk) known.replace.ensures.value) h))
+
+pub find_named-returns-clause-holds {𝓁} : find_named-returns-clause-holds-goal {𝓁}
+find_named-returns-clause-holds known u h =
+    let r0 = known.replace.result.disk in
+    let r = plain r0 in
+    let mid0 = known.borrow-find_name.new.medium.disk in
+    let mid = plain mid0 in
+    let e = known.find_name-outcome.ensures in
+    let un : Unwritten r mid = elim known.match-outcome.branch [
+      | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+      | inr rest ↦ elim rest [
+        | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+        | inr rest2 ↦ elim rest2 [
+          | inl way ↦ inl (ap plain (e.same (λ no. absurd (grind only (no, way)))))
+          | inr way ↦ inr (plain_broke r0 mid0 (e.failed (grind only (way)))) ] ] ] in
+    holds_same mid (disk_of known.args.volumes.new) u (grind only (known.end-volumes, known.match-outcome.branch))
+      (holds_unwritten r mid u un (holds_same (disk_of known.args.volumes.old) r u (ap (λ (m : Medium). plain m.disk) known.replace.ensures.value) h))
+
+pub copy_named-returns-clause-crash {𝓁} : copy_named-returns-clause-crash-goal {𝓁}
+copy_named-returns-clause-crash known usable =
+    let r0 = known.replace.result.disk in
+    let mid0 = known.borrow-clone.new.medium.disk in
+    let name = make_name known.args.lo known.args.hi in
+    let first : plain r0 ≡ disk_of known.args.volumes.old =
+        ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    subst (λ (d : Disk). Covers (Cloning d known.args.from known.args.to name) (disk_of known.args.volumes.old) (disk_of known.args.volumes.new))
+      first
+      (covers_at (Cloning (plain r0) known.args.from known.args.to name) (plain r0) (disk_of known.args.volumes.old) (disk_of known.args.volumes.new) (plain mid0)
+        first (grind only (known.end-volumes))
+        (plain_covers (Cloning r0 known.args.from known.args.to name) r0 mid0 known.clone-outcome.ensures.crash))
 
 pub fetch-returns-clause-crash {𝓁} : fetch-returns-clause-crash-goal {𝓁}
 fetch-returns-clause-crash known usable =

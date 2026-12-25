@@ -3,9 +3,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.proofs.Images use
-    Agree, agree_entry, agree_size, agree_there, agree_well, free_none, leads, through_none, through_some
+    Agree, agree_entry, agree_name, agree_size, agree_there, agree_well, free_none, leads, through_none, through_some
 from Rattle.rv_volumes.specs use
-    Among, Blend, Disk, Held, Image, Loaded, Off, Same, Survives, WellFormed, content, raw, size_of, there
+    Among, Blend, Disk, Held, Image, Loaded, Off, Same, Survives, WellFormed, content, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use entry, through, total
 from std.Bool use false, true
 from std.List use List
@@ -30,7 +30,7 @@ Apart m u to sectors = (c p : ℕ) → c < 65536 → entry m u c ≡ p + 1
 pub blend_survives : (d : Disk) (to sectors : ℕ) (s : Image) → Loaded d → Blend d to sectors s
     → Agree d.now s → (u : ℕ) → u < 128 → Apart d.now u to sectors → Survives d s u u
 blend_survives d to sectors s loaded blend a u lt apart =
-    ( agree_there d.now s u a lt, agree_size d.now s u a lt,
+    ( agree_there d.now s u a lt, agree_size d.now s u a lt, agree_name d.now s u a lt,
       λ x small.
         let c : ℕ = x / 512 in
         let lc : c < 65536 = omega in
@@ -97,9 +97,10 @@ blend_map d v s loaded lv gone blend =
       λ u lt. blend_survives d (1024 + v * 1024) 1024 s loaded blend a u lt (apart_low d.now u (1024 + v * 1024) 1024 omega) )
 
 -- A crash that leaves all of what the area holds, or of an area with the same volume, leaves the volume.
-pub same_survives : (d : Disk) (s : Image) (u v : ℕ) → Among d.now d.since → Same d.now s u v → Survives d s u v
-same_survives d s u v among same =
-    (same.0, same.1, λ x lt. (d.now, among, λ i li. same.2 (x * 64 + i) omega))
+pub same_survives : (d : Disk) (s : Image) (u v : ℕ) → Among d.now d.since → Same d.now s u v
+    → name_of s v ≡ name_of d.now u → Survives d s u v
+same_survives d s u v among same named =
+    (same.0, same.1, named, λ x lt. (d.now, among, λ i li. same.2 (x * 64 + i) omega))
 
 pub same_refl : (m : Image) (u : ℕ) → Same m m u u
 same_refl m u = (refl, refl, λ w lt. refl)
@@ -113,11 +114,11 @@ is_all s m same = fun_ext same
 -- What survives in a changed area that lost nothing, survived in the one before.
 pub survives_through : (old mid : Disk) (s : Image) (u v : ℕ) → Among old.now old.since
     → ((I : Image) → Among I mid.since → I ≡ mid.now) → Same old.now mid.now u u
-    → Survives mid s u v → Survives old s u v
-survives_through old mid s u v among only same survives =
-    ( survives.0 ∙ same.0, survives.1 ∙ same.1,
+    → name_of mid.now u ≡ name_of old.now u → Survives mid s u v → Survives old s u v
+survives_through old mid s u v among only same named survives =
+    ( survives.0 ∙ same.0, survives.1 ∙ same.1, survives.2 ∙ named,
       λ x lt.
-        let held = survives.2 x lt in
+        let held = survives.3 x lt in
         ( old.now, among,
           λ i li. held.2 i li ∙ ap (λ J. through mid.now J u (x * 64 + i)) (only held.0 held.1)
             ∙ same.2 (x * 64 + i) omega ) )

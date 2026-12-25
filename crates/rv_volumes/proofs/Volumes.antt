@@ -6,9 +6,16 @@ mod Volumes ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.needs use
+    chars_ok-loop-left-preserved-goal, chars_ok-returns-goal, chars_ok-returns-then-not-is_name_char-goal,
+    chars_ok-returns-then-word-eq0-goal,
     clone-commit-requires-goal, clone-copy-requires-goal, create-clear-requires-goal, create-commit-requires-goal,
+    create-returns-in-Failed-clause-crash-goal, create-returns-in-Failed-clause-failed-goal,
+    create-returns-in-Refused-clause-crash-goal,
+    clone-returns-in-Failed-clause-crash-goal, clone-returns-in-Failed-clause-failed-goal,
+    clone-returns-in-Refused-clause-crash-goal,
     delete-commit-requires-goal, format-commit-requires-goal, format-returns-clause-crash-goal,
     format-returns-then-not-commit-clause-crash-goal, format-returns-then-sectors-chunks-clause-crash-goal,
+    full_chars-loop-left-preserved-goal, full_chars-returns-goal, full_chars-returns-then-not-is_name_char-goal,
     clone-count_in-requires-goal, clone-returns-clause-crash-goal, clone-returns-clause-done-goal,
     clone-returns-clause-failed-goal, clone-returns-clause-valid-goal,
     clone-returns-then-not-commit-clause-crash-goal, clone-returns-then-not-commit-clause-failed-goal,
@@ -33,7 +40,7 @@ from Rattle.rv_volumes.crate.proofs.Changes use
     Near, empty_content, near_clone, near_others, near_total, near_well
 from Rattle.rv_volumes.crate.proofs.Crashes use blend_map, blend_wider, off_wider
 from Rattle.rv_volumes.crate.proofs.Histories use broke_lost, covers_broke, covers_map, covers_same, covers_trans, failed_from, lost_from
-from Rattle.rv_volumes.crate.proofs.Images use part_gone, part_there, uses_same
+from Rattle.rv_volumes.crate.proofs.Images use name_eq, part_gone, part_there, uses_same
 from Rattle.rv_volumes.crate.proofs.Reading use is_there, not_there, word_at
 from Rattle.rv_volumes.crate.proofs.Records use
     after_commit, broke_covers, broke_failed, just_commit, loaded_next, loaded_only, may_commit, may_just, off_none, placed,
@@ -41,12 +48,12 @@ from Rattle.rv_volumes.crate.proofs.Records use
     total_came, total_went
 from Rattle.rv_volumes.crate.proofs.Sums use sum_none, total_most, uses_most
 from Rattle.rv_volumes.specs use
-    Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Either, Image, Loaded, Lost, Off,
-    Others, Reads, Recovers, Same, Survives, WellFormed, content, hit, raw, size_of, there
-from Rattle.rv_volumes.specs use put, sum, total, uses
+    Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Either, Image, Loaded, Lost, Name, NameFree,
+    NameOk, Off, Others, Reads, Recovers, Same, Survives, WellFormed, content, hit, is_name_char, make_name, name_of, raw, size_of, there
+from Rattle.rv_volumes.specs use chars_ok, full_chars, put, sum, total, uses
 from native.Bool use eqb
 from native.List use get_elem?, get_or, length, replicate
-from std.Bool use cond, false, true
+from std.Bool use cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -149,23 +156,27 @@ format-returns-clause-done g known _ =
       λ v lv. ap (λ J. there J v) done.0 ∙ empty v lv )
 
 -- What `create` makes of the area.
-pub created : (m mid : Image) (v sectors : ℕ) (r : List ℕ) → WellFormed m → v < 128
+pub created : (m mid : Image) (v sectors lo hi : ℕ) (r : List ℕ) → WellFormed m → v < 128
     → sectors ≤ 33554432 → Off m mid (1024 + v * 1024) 1024
     → ((i : ℕ) → i < 1024 * 64 → mid ((1024 + v * 1024) * 64 + i) ≡ 0) → length r ≡ 64
-    → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ sectors
+    → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ sectors → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
     → WellFormed (placed mid v r) × (placed mid v r 1 ≡ m 1) × Others m (placed mid v r) v
         × (there (placed mid v r) v ≡ true) × (size_of (placed mid v r) v ≡ sectors)
+        × (name_of (placed mid v r) v ≡ make_name lo hi)
         × ((c : ℕ) → c < 65536 → raw (placed mid v r) v c ≡ 0)
-created m mid v sectors r well lv most off zeros long is size =
+created m mid v sectors lo hi r well lv most off zeros long is size nlo nhi =
     let n = placed mid v r in
     let near = placed_near m mid v r off long lv in
     let there_ = placed_there mid v r long is in
     let sized : size_of n v ≡ sectors = placed_word mid v 1 r long omega ∙ size in
+    let named : name_of n v ≡ make_name lo hi
+              = name_eq (name_of n v) (make_name lo hi)
+                  (placed_word mid v 2 r long omega ∙ nlo) (placed_word mid v 3 r long omega ∙ nhi) in
     let none : (c : ℕ) → c < 65536 → raw n v c ≡ 0 = λ c lc.
           let e : (1024 + v * 1024) * 64 + c ≡ 65536 + v * 65536 + c = omega in
           placed_raw mid v c r long lv ∙ sym (ap mid e) ∙ zeros c omega in
     ( near_well m n v near lv well (λ _. (grind only (sized, most), λ c lc. grind only (none c lc))),
-      near 1 (inl omega) (inl omega), near_others m n v near lv, there_, sized, none )
+      near 1 (inl omega) (inl omega), near_others m n v near lv, there_, sized, named, none )
 
 -- The word that says whether a volume is there, as the code read it.
 read_gone : (m : Image) (v x : ℕ) (words : List ℕ) → Reads m (64 + v) words → length words ≡ 64
@@ -179,6 +190,12 @@ read_there : (m : Image) (v x : ℕ) (words : List ℕ) → Reads m (64 + v) wor
 read_there m v x words reads long is e_ =
     let e : (64 + v) * 64 + 0 ≡ 4096 + v * 64 = omega in
     is_there m v x (word_at m (64 + v) 0 words x reads long omega is ∙ ap m e) e_
+
+read_size : (m : Image) (v x : ℕ) (words : List ℕ) → Reads m (64 + v) words → length words ≡ 64
+    → get_elem? words 1 ≡ Some x → x ≡ size_of m v
+read_size m v x words reads long is =
+    let e : (64 + v) * 64 + 1 ≡ 4096 + v * 64 + 1 = omega in
+    word_at m (64 + v) 1 words x reads long omega is ∙ ap m e
 
 -- A map of zeros leads nowhere.
 no_uses : (n : Image) (v p : ℕ) → ((c : ℕ) → c < 65536 → raw n v c ≡ 0) → uses n v p 65536 ≡ 0
@@ -194,33 +211,36 @@ create-returns-clause-done g known _ =
     let v = known.args.vol in
     let lv = known.if-vol-ge128.is in
     let r = known.volume_words-record in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let reads = subst (λ x. Reads x.now (64 + v) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is) in
     let gone = read_gone old.now v known.element-words.value known.borrow-read.new
-                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
+                 reads known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
-    let same = known.read.ensures.same known.if-not-read.is in
+    let same = known.read.ensures.same known.if-not-read.is ∙ chk in
     let cleared = subst (λ x. Off x.now mid.now (1024 + v * 1024) 1024
                       × ((i : ℕ) → i < 1024 * 64 → mid.now ((1024 + v * 1024) * 64 + i) ≡ 0)) same
                     ((known.clear.ensures.cleared known.if-not-clear.is).0, (known.clear.ensures.cleared known.if-not-clear.is).1) in
     let done = known.commit.ensures.committed known.if-not-commit.is in
     let n = placed mid.now v r.result in
-    let made = created old.now mid.now v known.args.sectors r.result known.requires.0.0 lv
+    let made = created old.now mid.now v known.args.sectors known.args.lo known.args.hi r.result known.requires.0.0 lv
                  known.if-sectors-gt33554432.is cleared.0 cleared.1 r.range-length r.ensures.value.0
-                 r.ensures.value.1 in
+                 r.ensures.value.1 r.ensures.value.2 r.ensures.value.3 in
     let near = placed_near old.now mid.now v r.result cleared.0 r.range-length lv in
     let size = known.commit.ensures.crash.0 ∙ known.clear.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let now = done.0 in
     let rest = subst (λ J. ((refs : List ℕ) → Counted old.now refs → Counted J refs) × Others old.now J v
                     × (there J v ≡ true) × (size_of J v ≡ known.args.sectors)
+                    × (name_of J v ≡ make_name known.args.lo known.args.hi)
                     × ((w : ℕ) → w < 2147483648 → content J v w ≡ 0)) (sym now)
         ( (λ refs counted.
             ( made.1 ∙ counted.0,
               λ p lp.
                 let came = total_came old.now n v p near lv gone made.3 in
-                let none = no_uses n v p made.5 in
+                let none = no_uses n v p made.6 in
                 grind only (counted.1 p lp, came, none) )),
-          made.2, made.3, made.4, empty_content n v made.3 made.5 ) in
+          made.2, made.3, made.4, made.5, empty_content n v made.3 made.6 ) in
     ( loaded_next old new n known.requires.0 size now done.1 made.0 made.1,
-      rest.0, rest.1, rest.2, rest.3, rest.4 )
+      rest.0, rest.1, rest.2, rest.3, rest.4, rest.5 )
 
 pub create-clear-requires {𝓁} : create-clear-requires-goal {𝓁}
 create-clear-requires g known =
@@ -228,9 +248,11 @@ create-clear-requires g known =
     let old = d known.args.disk.old in
     let v = known.args.vol in
     let lv = known.if-vol-ge128.is in
-    let same = known.read.ensures.same known.if-not-read.is in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let reads = subst (λ x. Reads x.now (64 + v) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is) in
+    let same = known.read.ensures.same known.if-not-read.is ∙ chk in
     let gone = read_gone old.now v known.element-words.value known.borrow-read.new
-                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
+                 reads known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
     let room = known.requires.0.1 in
     ( omega, subst (λ x. 1024 + v * 1024 + 1024 ≤ x.frame.size) (sym same) (grind only (room, lv)), omega,
@@ -246,41 +268,46 @@ create-commit-requires g known =
     let v = known.args.vol in
     let lv = known.if-vol-ge128.is in
     let r = known.volume_words-record in
-    let same = known.read.ensures.same known.if-not-read.is in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let reads = subst (λ x. Reads x.now (64 + v) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is) in
+    let same = known.read.ensures.same known.if-not-read.is ∙ chk in
     let gone = read_gone old.now v known.element-words.value known.borrow-read.new
-                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
+                 reads known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
     let cleared = known.clear.ensures.cleared known.if-not-clear.is in
     let off = subst (λ y. Off y.now mid.now (1024 + v * 1024) 1024) same cleared.0 in
-    let made = created old.now mid.now v known.args.sectors r.result known.requires.0.0 lv
-                 known.if-sectors-gt33554432.is off cleared.1 r.range-length r.ensures.value.0 r.ensures.value.1 in
+    let made = created old.now mid.now v known.args.sectors known.args.lo known.args.hi r.result known.requires.0.0 lv
+                 known.if-sectors-gt33554432.is off cleared.1 r.range-length r.ensures.value.0 r.ensures.value.1
+                 r.ensures.value.2 r.ensures.value.3 in
     let n = placed mid.now v r.result in
     let size = known.clear.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     ( grind only (room, lv, size),
       λ s either. subst (λ f. g.S-Store.promise f s) (sym (size))
-        (known.requires.1 s (may_commit old mid n v (Creating old v known.args.sectors) known.requires.0 lv gone
+        (known.requires.1 s (may_commit old mid n v (Creating old v known.args.sectors (make_name known.args.lo known.args.hi)) known.requires.0 lv gone
         (subst (λ y. Covers (Blend y (1024 + v * 1024) 1024) y mid) same known.clear.ensures.crash) off (λ s. inl)
-        (inr ( lv, gone, recovers_next old n v known.requires.0 made.0 made.1 made.2, made.3, made.4,
-               empty_content n v made.3 made.5 )) s either)) )
+        (inr ( lv, gone, ok.0, ok.1, recovers_next old n v known.requires.0 made.0 made.1 made.2, made.3, made.4, made.5,
+               empty_content n v made.3 made.6 )) s either)) )
 
 -- What a crash leaves after `create` wrote zeros to the map, and after it began to write the record.
-create_crash : (old one mid new : Disk) (v sectors x : ℕ) (words r : List ℕ) → Loaded old → v < 128
-    → sectors ≤ 33554432 → one ≡ old → Reads old.now (64 + v) words → length words ≡ 64
+create_crash : (old one mid new : Disk) (v sectors lo hi x : ℕ) (words r : List ℕ) → Loaded old → v < 128
+    → sectors ≤ 33554432 → NameOk (make_name lo hi) → NameFree old.now (make_name lo hi)
+    → one ≡ old → Reads old.now (64 + v) words → length words ≡ 64
     → get_elem? words 0 ≡ Some x → x ≢ 7308626878879135346 → Covers (Blend one (1024 + v * 1024) 1024) one mid
     → Off one.now mid.now (1024 + v * 1024) 1024
         × ((i : ℕ) → i < 1024 * 64 → mid.now ((1024 + v * 1024) * 64 + i) ≡ 0) → length r ≡ 64
-    → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ sectors
-    → Covers (Either mid (placed mid.now v r)) mid new → Covers (Creating old v sectors) old new
-create_crash old one mid new v sectors x words r loaded lv most same reads long1 at ne blends cleared long is size commits =
+    → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ sectors → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
+    → Covers (Either mid (placed mid.now v r)) mid new → Covers (Creating old v sectors (make_name lo hi)) old new
+create_crash old one mid new v sectors lo hi x words r loaded lv most nok nfree same reads long1 at ne blends cleared long is size nlo nhi commits =
     let gone = read_gone old.now v x words reads long1 at ne in
     let n = placed mid.now v r in
     let c = subst (λ y. Off y.now mid.now (1024 + v * 1024) 1024) same cleared.0 in
-    let made = created old.now mid.now v sectors r loaded.0 lv most c cleared.1 long is size in
-    after_commit old mid new n v (Creating old v sectors) loaded lv gone
+    let made = created old.now mid.now v sectors lo hi r loaded.0 lv most c cleared.1 long is size nlo nhi in
+    after_commit old mid new n v (Creating old v sectors (make_name lo hi)) loaded lv gone
       (subst (λ y. Covers (Blend y (1024 + v * 1024) 1024) y mid) same blends) c commits (λ s. inl)
-      (inr ( lv, gone, recovers_next old n v loaded made.0 made.1 made.2, made.3, made.4,
-             empty_content n v made.3 made.5 ))
+      (inr ( lv, gone, nok, nfree, recovers_next old n v loaded made.0 made.1 made.2, made.3, made.4, made.5,
+             empty_content n v made.3 made.6 ))
 
 pub create-returns-then-not-commit-clause-crash {𝓁} : create-returns-then-not-commit-clause-crash-goal {𝓁}
 create-returns-then-not-commit-clause-crash g known =
@@ -289,23 +316,25 @@ create-returns-then-not-commit-clause-crash g known =
     let v = known.args.vol in
     let lv = known.if-vol-ge128.is in
     let r = known.volume_words-record in
-    let reads = known.read.ensures.got known.if-not-read.is in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let reads = subst (λ x. Reads x.now (64 + v) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is) in
     let long = known.ranges-returned-words.words-length in
     let ne = known.if-words-eq7308626878879135346.is in
-    let same = known.read.ensures.same known.if-not-read.is in
+    let same = known.read.ensures.same known.if-not-read.is ∙ chk in
     elim known.after-if-not-clear-2.branch [
       | inl way ↦
           let gone = read_gone old.now v known.element-words.value known.borrow-read.new reads long known.element-words.is ne in
-          subst (λ x. Covers (Creating old v known.args.sectors) old (d x)) (sym way.end-disk)
-            (covers_map (Blend old (1024 + v * 1024) 1024) (Creating old v known.args.sectors) old (d known.borrow-clear-2.new)
+          subst (λ x. Covers (Creating old v known.args.sectors (make_name known.args.lo known.args.hi)) old (d x)) (sym way.end-disk)
+            (covers_map (Blend old (1024 + v * 1024) 1024) (Creating old v known.args.sectors (make_name known.args.lo known.args.hi)) old (d known.borrow-clear-2.new)
               (λ s blend. inl (blend_map old v s known.requires.0 lv gone blend))
               (subst (λ y. Covers (Blend y (1024 + v * 1024) 1024) y (d known.borrow-clear-2.new)) same known.clear.ensures.crash))
       | inr way ↦
           create_crash old (d known.borrow-read-2.new) (d known.borrow-clear-2.new) (d known.args.disk.new) v
-            known.args.sectors known.element-words.value known.borrow-read.new r.result known.requires.0 lv
-            known.if-sectors-gt33554432.is same reads long known.element-words.is ne known.clear.ensures.crash
+            known.args.sectors known.args.lo known.args.hi known.element-words.value known.borrow-read.new r.result known.requires.0 lv
+            known.if-sectors-gt33554432.is ok.0 ok.1 same reads long known.element-words.is ne known.clear.ensures.crash
             ((known.clear.ensures.cleared way.if-not-clear.is).0, (known.clear.ensures.cleared way.if-not-clear.is).1) r.range-length r.ensures.value.0 r.ensures.value.1
-            way.commit.ensures.crash ]
+            r.ensures.value.2 r.ensures.value.3 way.commit.ensures.crash ]
 
 pub create-returns-then-not-commit-clause-failed {𝓁} : create-returns-then-not-commit-clause-failed-goal {𝓁}
 create-returns-then-not-commit-clause-failed g known _ =
@@ -313,8 +342,8 @@ create-returns-then-not-commit-clause-failed g known _ =
     let old = d known.args.disk.old in
     let one = d known.borrow-read-2.new in
     let new = d known.args.disk.new in
-    let same = ap (λ x. x.failed) (known.read.ensures.same known.if-not-read.is) in
-    failed_from (Creating old known.args.vol known.args.sectors) old new
+    let same = ap (λ x. x.failed) (known.read.ensures.same known.if-not-read.is ∙ known.check_name.ensures.same (grind only (known.in-Done.is))) in
+    failed_from (Creating old known.args.vol known.args.sectors (make_name known.args.lo known.args.hi)) old new
       (create-returns-then-not-commit-clause-crash g known)
       (elim known.after-if-not-clear-2.branch [
         | inl way ↦ lost_from old one new same
@@ -326,13 +355,16 @@ pub create-returns-clause-crash {𝓁} : create-returns-clause-crash-goal {𝓁}
 create-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let r = known.volume_words-record in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
     create_crash (d known.args.disk.old) (d known.borrow-read-2.new) (d known.borrow-clear-2.new)
-      (d known.args.disk.new) known.args.vol known.args.sectors known.element-words.value known.borrow-read.new r.result
-      known.requires.0 known.if-vol-ge128.is known.if-sectors-gt33554432.is
-      (known.read.ensures.same known.if-not-read.is) (known.read.ensures.got known.if-not-read.is)
+      (d known.args.disk.new) known.args.vol known.args.sectors known.args.lo known.args.hi known.element-words.value known.borrow-read.new r.result
+      known.requires.0 known.if-vol-ge128.is known.if-sectors-gt33554432.is ok.0 ok.1
+      (known.read.ensures.same known.if-not-read.is ∙ chk)
+      (subst (λ x. Reads x.now (64 + known.args.vol) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
       known.ranges-returned-words.words-length known.element-words.is known.if-words-eq7308626878879135346.is
       known.clear.ensures.crash ((known.clear.ensures.cleared known.if-not-clear.is).0, (known.clear.ensures.cleared known.if-not-clear.is).1) r.range-length r.ensures.value.0
-      r.ensures.value.1 known.commit.ensures.crash
+      r.ensures.value.1 r.ensures.value.2 r.ensures.value.3 known.commit.ensures.crash
 
 pub create-returns-then-sectors-gt33554432-clause-crash {𝓁} : create-returns-then-sectors-gt33554432-clause-crash-goal {𝓁}
 create-returns-then-sectors-gt33554432-clause-crash g known =
@@ -343,39 +375,42 @@ pub create-returns-then-not-read-clause-crash {𝓁} : create-returns-then-not-r
 create-returns-then-not-read-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
     broke_covers _ old (d known.args.disk.new) known.requires.0 (λ s. inl)
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+      (subst (λ x. Broke x (d known.args.disk.new)) chk
+        (subst (λ x. Broke (d known.borrow-check_name.new) (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is)))
 
 pub create-returns-then-not-read-clause-failed {𝓁} : create-returns-then-not-read-clause-failed-goal {𝓁}
 create-returns-then-not-read-clause-failed g known _ =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
-    broke_failed (Creating old known.args.vol known.args.sectors) old old (d known.args.disk.new)
-      known.requires.0 (λ s. inl) refl
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    broke_failed (Creating old known.args.vol known.args.sectors (make_name known.args.lo known.args.hi)) old (d known.borrow-check_name.new) (d known.args.disk.new)
+      known.requires.0 (λ s. inl) chk
+      (subst (λ x. Broke (d known.borrow-check_name.new) (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
 
 pub create-returns-then-words-eq7308626878879135346-clause-crash {𝓁} : create-returns-then-words-eq7308626878879135346-clause-crash-goal {𝓁}
 create-returns-then-words-eq7308626878879135346-clause-crash g known =
     let d = g.S-Store.disk in
     same_covers _ (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (λ s. inl)
-      (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is)
+      (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is ∙ known.check_name.ensures.same (grind only (known.in-Done.is)))
 
 -- What `clone` makes of the area.
-pub cloned : (m mid : Image) (from_ to : ℕ) (r : List ℕ) → WellFormed m → from_ < 128 → to < 128
+pub cloned : (m mid : Image) (from_ to lo hi : ℕ) (r : List ℕ) → WellFormed m → from_ < 128 → to < 128
     → there m from_ ≡ true → Off m mid (1024 + to * 1024) 1024
     → ((i : ℕ) → i < 1024 * 64 → mid ((1024 + to * 1024) * 64 + i) ≡ m ((1024 + from_ * 1024) * 64 + i))
-    → length r ≡ 64 → Reads m (64 + from_) r
+    → length r ≡ 64 → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ size_of m from_
+    → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
     → WellFormed (placed mid to r) × (placed mid to r 1 ≡ m 1) × Others m (placed mid to r) to
-        × Same m (placed mid to r) from_ to
-cloned m mid from_ to r well lf lt was off maps long reads =
+        × Same m (placed mid to r) from_ to × (name_of (placed mid to r) to ≡ make_name lo hi)
+cloned m mid from_ to lo hi r well lf lt was off maps long is size nlo nhi =
     let n = placed mid to r in
     let near = placed_near m mid to r off long lt in
-    let e0 : (64 + from_) * 64 + 0 ≡ 4096 + from_ * 64 = omega in
-    let e1 : (64 + from_) * 64 + 1 ≡ 4096 + from_ * 64 + 1 = omega in
-    let first = placed_first mid to r long ∙ reads 0 (grind only (long)) ∙ ap m e0 in
-    let there_ : there n to ≡ true = ap (λ x. eqb x 7308626878879135346) first ∙ was in
-    let sized : size_of n to ≡ size_of m from_
-              = placed_word mid to 1 r long omega ∙ reads 1 (grind only (long)) ∙ ap m e1 in
+    let there_ : there n to ≡ true = placed_there mid to r long is in
+    let sized : size_of n to ≡ size_of m from_ = placed_word mid to 1 r long omega ∙ size in
+    let named : name_of n to ≡ make_name lo hi
+              = name_eq (name_of n to) (make_name lo hi)
+                  (placed_word mid to 2 r long omega ∙ nlo) (placed_word mid to 3 r long omega ∙ nhi) in
     let same : (c : ℕ) → c < 65536 → raw n to c ≡ raw m from_ c = λ c lc.
           let a : (1024 + to * 1024) * 64 + c ≡ 65536 + to * 65536 + c = omega in
           let b : (1024 + from_ * 1024) * 64 + c ≡ 65536 + from_ * 65536 + c = omega in
@@ -384,21 +419,24 @@ cloned m mid from_ to r well lf lt was off maps long reads =
     ( near_well m n to near lt well
         (λ _. (grind only (sized, had.0), λ c lc. grind only (same c lc, had.1 c lc))),
       near 1 (inl omega) (inl omega), near_others m n to near lt,
-      near_clone m n from_ to near lt was there_ sized same )
+      near_clone m n from_ to near lt was there_ sized same, named )
 
-clone_crash : (old mid new : Disk) (from_ to : ℕ) (r : List ℕ) → Loaded old → from_ < 128
+clone_crash : (old mid new : Disk) (from_ to lo hi : ℕ) (r : List ℕ) → Loaded old → from_ < 128
     → to < 128 → there old.now from_ ≡ true → there old.now to ≡ false
+    → NameOk (make_name lo hi) → NameFree old.now (make_name lo hi)
     → Covers (Blend old (1024 + to * 1024) 1024) old mid → Off old.now mid.now (1024 + to * 1024) 1024
     → ((i : ℕ) → i < 1024 * 64
         → mid.now ((1024 + to * 1024) * 64 + i) ≡ old.now ((1024 + from_ * 1024) * 64 + i))
-    → length r ≡ 64 → Reads old.now (64 + from_) r → Covers (Either mid (placed mid.now to r)) mid new
-    → Covers (Cloning old from_ to) old new
-clone_crash old mid new from_ to r loaded lf lt was gone blends off maps long reads commits =
+    → length r ≡ 64 → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ size_of old.now from_
+    → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
+    → Covers (Either mid (placed mid.now to r)) mid new
+    → Covers (Cloning old from_ to (make_name lo hi)) old new
+clone_crash old mid new from_ to lo hi r loaded lf lt was gone nok nfree blends off maps long is size nlo nhi commits =
     let n = placed mid.now to r in
-    let made = cloned old.now mid.now from_ to r loaded.0 lf lt was off maps long reads in
-    after_commit old mid new n to (Cloning old from_ to) loaded lt gone blends off commits (λ s. inl)
-      (inr ( lf, lt, was, gone, recovers_next old n to loaded made.0 made.1 made.2,
-             made.3, made.2 from_ lf (λ e. absurd (grind only (ap (there old.now) e, was, gone))) ))
+    let made = cloned old.now mid.now from_ to lo hi r loaded.0 lf lt was off maps long is size nlo nhi in
+    after_commit old mid new n to (Cloning old from_ to (make_name lo hi)) loaded lt gone blends off commits (λ s. inl)
+      (inr ( lf, lt, was, gone, nok, nfree, recovers_next old n to loaded made.0 made.1 made.2,
+             made.3, made.4, (made.2 from_ lf (λ e. absurd (grind only (ap (there old.now) e, was, gone)))).0 ))
 
 pub clone-returns-then-not-copy-clause-crash {𝓁} : clone-returns-then-not-copy-clause-crash-goal {𝓁}
 clone-returns-then-not-copy-clause-crash g known =
@@ -406,12 +444,14 @@ clone-returns-then-not-copy-clause-crash g known =
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
     let to = known.args.to in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let reads = subst (λ x. Reads x.now (64 + to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is) in
     let gone = read_gone old.now to known.element-words.value known.borrow-read.new
-                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
+                 reads known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
-    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
-    subst (λ x. Covers (Cloning old known.args.from to) old (d x)) (sym known.end-disk)
-      (covers_map (Blend old (1024 + to * 1024) 1024) (Cloning old known.args.from to) old mid
+    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk in
+    subst (λ x. Covers (Cloning old known.args.from to (make_name known.args.lo known.args.hi)) old (d x)) (sym known.end-disk)
+      (covers_map (Blend old (1024 + to * 1024) 1024) (Cloning old known.args.from to (make_name known.args.lo known.args.hi)) old mid
         (λ s blend. inl (blend_map old to s known.requires.0 known.if-to-ge128.is gone blend))
         (subst (λ y. Covers (Blend y (1024 + to * 1024) 1024) y mid) same known.copy.ensures.crash))
 
@@ -442,29 +482,35 @@ clone-returns-then-not-commit-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let rec = known.volume_words-record in
     let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from known.args.to
               known.element-words.value known.element-words-2.value known.borrow-read.new known.borrow-read-3.new
-              (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-              (known.read.ensures.got known.if-not-read.is)
+              (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+              (subst (λ x. Reads x.now (64 + known.args.to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
               known.ranges-returned-words.words-length known.element-words.is
               known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
               known.ranges-returned-words-2.words-length known.element-words-2.is
               known.if-words-ne7308626878879135346.is known.copy.ensures.crash
               ((known.copy.ensures.copied known.if-not-copy.is).0, (known.copy.ensures.copied known.if-not-copy.is).1) in
-    subst (λ x. Covers (Cloning old known.args.from known.args.to) old (d x)) (sym known.end-disk)
-      (clone_crash old mid (d known.borrow-commit.new) known.args.from known.args.to known.borrow-read-3.new
-      known.requires.0 known.if-from-ge128.is known.if-to-ge128.is c.1 c.0 c.2 c.3 c.4
-      known.ranges-returned-words-2.words-length c.5 known.commit.ensures.crash)
+    let sized = read_size old.now known.args.from known.element-words-3.value known.borrow-read-3.new c.5
+                  known.ranges-returned-words-2.words-length known.element-words-3.is in
+    subst (λ x. Covers (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old (d x)) (sym known.end-disk)
+      (clone_crash old mid (d known.borrow-commit.new) known.args.from known.args.to known.args.lo known.args.hi rec.result
+      known.requires.0 known.if-from-ge128.is known.if-to-ge128.is c.1 c.0 ok.0 ok.1 c.2 c.3 c.4
+      rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 known.commit.ensures.crash)
 
 pub clone-returns-then-not-commit-clause-failed {𝓁} : clone-returns-then-not-commit-clause-failed-goal {𝓁}
 clone-returns-then-not-commit-clause-failed g known _ =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
-    failed_from (Cloning old known.args.from known.args.to) old new
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    failed_from (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old new
       (clone-returns-then-not-commit-clause-crash g known)
       (lost_from old (d known.borrow-copy-2.new) new
-        ((known.copy.ensures.copied known.if-not-copy.is).2 ∙ ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is))
+        ((known.copy.ensures.copied known.if-not-copy.is).2 ∙ ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk))
         (subst (λ x. Lost (d known.borrow-copy-2.new) (d x)) (sym known.end-disk)
           (known.commit.ensures.lost known.if-not-commit.is)))
 
@@ -473,10 +519,11 @@ clone-returns-then-not-copy-clause-failed g known _ =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
-    failed_from (Cloning old known.args.from known.args.to) old new
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    failed_from (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old new
       (clone-returns-then-not-copy-clause-crash g known)
       (lost_from old (d known.borrow-read-4.new) new
-        (ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is))
+        (ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk))
         (subst (λ x. Lost (d known.borrow-read-4.new) (d x)) (sym known.end-disk)
           (known.copy.ensures.lost known.if-not-copy.is)))
 
@@ -485,26 +532,31 @@ clone-returns-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let rec = known.volume_words-record in
     let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from known.args.to
               known.element-words.value known.element-words-2.value known.borrow-read.new known.borrow-read-3.new
-              (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-              (known.read.ensures.got known.if-not-read.is)
+              (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+              (subst (λ x. Reads x.now (64 + known.args.to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
               known.ranges-returned-words.words-length known.element-words.is
               known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
               known.ranges-returned-words-2.words-length known.element-words-2.is
               known.if-words-ne7308626878879135346.is known.copy.ensures.crash
               ((known.copy.ensures.copied known.if-not-copy.is).0, (known.copy.ensures.copied known.if-not-copy.is).1) in
+    let sized = read_size old.now known.args.from known.element-words-3.value known.borrow-read-3.new c.5
+                  known.ranges-returned-words-2.words-length known.element-words-3.is in
     let new = d known.borrow-commit.new in
-    let covers = clone_crash old mid (d known.borrow-commit.new) known.args.from known.args.to known.borrow-read-3.new
-      known.requires.0 known.if-from-ge128.is known.if-to-ge128.is c.1 c.0 c.2 c.3 c.4
-      known.ranges-returned-words-2.words-length c.5 known.commit.ensures.crash in
+    let covers = clone_crash old mid (d known.borrow-commit.new) known.args.from known.args.to known.args.lo known.args.hi rec.result
+      known.requires.0 known.if-from-ge128.is known.if-to-ge128.is c.1 c.0 ok.0 ok.1 c.2 c.3 c.4
+      rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 known.commit.ensures.crash in
     let count = known.count_in.ensures in
     elim known.match-count_in.branch [
-      | inl way ↦ subst (Covers (Cloning old known.args.from known.args.to) old)
+      | inl way ↦ subst (Covers (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old)
           (sym (count.same (grind only (way.in-Counted.is)))) covers
-      | inr (inl way) ↦ subst (Covers (Cloning old known.args.from known.args.to) old)
+      | inr (inl way) ↦ subst (Covers (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old)
           (sym (count.same (grind only (way.in-Bad.is)))) covers
-      | inr (inr way) ↦ covers_broke (Cloning old known.args.from known.args.to) old new (d known.args.disk.new) covers
+      | inr (inr way) ↦ covers_broke (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old new (d known.args.disk.new) covers
           (count.lost way.in-Lost.is) ]
 
 pub clone-returns-clause-failed {𝓁} : clone-returns-clause-failed-goal {𝓁}
@@ -512,23 +564,27 @@ clone-returns-clause-failed g known is =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let rec = known.volume_words-record in
     let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from known.args.to
               known.element-words.value known.element-words-2.value known.borrow-read.new known.borrow-read-3.new
-              (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-              (known.read.ensures.got known.if-not-read.is)
+              (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+              (subst (λ x. Reads x.now (64 + known.args.to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
               known.ranges-returned-words.words-length known.element-words.is
               known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
               known.ranges-returned-words-2.words-length known.element-words-2.is
               known.if-words-ne7308626878879135346.is known.copy.ensures.crash
               ((known.copy.ensures.copied known.if-not-copy.is).0, (known.copy.ensures.copied known.if-not-copy.is).1) in
+    let sized = read_size old.now known.args.from known.element-words-3.value known.borrow-read-3.new c.5
+                  known.ranges-returned-words-2.words-length known.element-words-3.is in
     let to = known.args.to in
     let new = d known.args.disk.new in
     elim known.match-count_in.branch [
       | inl way ↦ absurd (grind only (way.value-is, is))
       | inr (inl way) ↦
-          let made = cloned old.now mid.now known.args.from to known.borrow-read-3.new known.requires.0.0
+          let made = cloned old.now mid.now known.args.from to known.args.lo known.args.hi rec.result known.requires.0.0
                        known.if-from-ge128.is known.if-to-ge128.is c.1 c.3 c.4
-                       known.ranges-returned-words-2.words-length c.5 in
+                       rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 in
           let bad = known.count_in.ensures.bad way.in-Bad.is in
           let done = known.commit.ensures.committed known.if-not-commit.is in
           let fits = (made.0.2 to known.if-to-ge128.is (made.3.0 ∙ c.1)).1 bad.0 bad.1 in
@@ -536,10 +592,10 @@ clone-returns-clause-failed g known is =
           absurd (grind only (fits, over, made.1, known.requires.1.0))
       | inr (inr way) ↦
           let lost = known.count_in.ensures.lost way.in-Lost.is in
-          failed_from (Cloning old known.args.from to) old new (clone-returns-clause-crash g known)
+          failed_from (Cloning old known.args.from to (make_name known.args.lo known.args.hi)) old new (clone-returns-clause-crash g known)
             (lost_from old (d known.borrow-commit.new) new
               ((known.commit.ensures.committed known.if-not-commit.is).2 ∙ (known.copy.ensures.copied known.if-not-copy.is).2
-                ∙ ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is))
+                ∙ ap (λ x. x.failed) (known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk))
               (broke_lost (d known.borrow-commit.new) new lost)) ]
 
 pub clone-returns-clause-valid {𝓁} : clone-returns-clause-valid-goal {𝓁}
@@ -547,18 +603,23 @@ clone-returns-clause-valid g known is =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let rec = known.volume_words-record in
     let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from known.args.to
               known.element-words.value known.element-words-2.value known.borrow-read.new known.borrow-read-3.new
-              (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-              (known.read.ensures.got known.if-not-read.is)
+              (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+              (subst (λ x. Reads x.now (64 + known.args.to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
               known.ranges-returned-words.words-length known.element-words.is
               known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
               known.ranges-returned-words-2.words-length known.element-words-2.is
               known.if-words-ne7308626878879135346.is known.copy.ensures.crash
               ((known.copy.ensures.copied known.if-not-copy.is).0, (known.copy.ensures.copied known.if-not-copy.is).1) in
-    let made = cloned old.now mid.now known.args.from known.args.to known.borrow-read-3.new known.requires.0.0
+    let sized = read_size old.now known.args.from known.element-words-3.value known.borrow-read-3.new c.5
+                  known.ranges-returned-words-2.words-length known.element-words-3.is in
+    let made = cloned old.now mid.now known.args.from known.args.to known.args.lo known.args.hi rec.result known.requires.0.0
                  known.if-from-ge128.is known.if-to-ge128.is c.1 c.3 c.4
-                 known.ranges-returned-words-2.words-length c.5 in
+                 rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 in
     let ne : known.args.from ≢ known.args.to = λ e. absurd (grind only (ap (there old.now) e, c.0, c.1)) in
     elim known.match-count_in.branch [
       | inr (inl way) ↦ absurd (grind only (way.value-is, is))
@@ -566,8 +627,8 @@ clone-returns-clause-valid g known is =
       | inl way ↦
           let now = ap (λ x. x.now) (known.count_in.ensures.same (grind only (way.in-Counted.is)))
                       ∙ (known.commit.ensures.committed known.if-not-commit.is).0 in
-          ( known.if-from-ge128.is, known.if-to-ge128.is, ne, c.1, c.0,
-            ap (λ J. there J known.args.from) now ∙ (made.2 known.args.from known.if-from-ge128.is ne).0 ∙ c.1,
+          ( known.if-from-ge128.is, known.if-to-ge128.is, ne, ok.0, ok.1, c.1, c.0,
+            ap (λ J. there J known.args.from) now ∙ (made.2 known.args.from known.if-from-ge128.is ne).0.0 ∙ c.1,
             ap (λ J. there J known.args.to) now ∙ made.3.0 ∙ c.1 ) ]
 
 pub clone-returns-then-to-ge128-clause-crash {𝓁} : clone-returns-then-to-ge128-clause-crash-goal {𝓁}
@@ -581,30 +642,34 @@ clone-returns-then-not-read-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
     broke_covers _ old new known.requires.0 (λ s. inl)
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+      (subst (λ x. Broke x new) chk
+        (subst (λ x. Broke (d known.borrow-check_name.new) (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is)))
 
 pub clone-returns-then-not-read-clause-failed {𝓁} : clone-returns-then-not-read-clause-failed-goal {𝓁}
 clone-returns-then-not-read-clause-failed g known _ =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
-    broke_failed (Cloning old known.args.from known.args.to) old old new known.requires.0 (λ s. inl) refl
-      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    broke_failed (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old (d known.borrow-check_name.new) new known.requires.0 (λ s. inl) chk
+      (subst (λ x. Broke (d known.borrow-check_name.new) (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
 
 pub clone-returns-then-words-eq7308626878879135346-clause-crash {𝓁} : clone-returns-then-words-eq7308626878879135346-clause-crash-goal {𝓁}
 clone-returns-then-words-eq7308626878879135346-clause-crash g known =
     let d = g.S-Store.disk in
     same_covers _ (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (λ s. inl)
-      (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is)
+      (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is ∙ known.check_name.ensures.same (grind only (known.in-Done.is)))
 
 pub clone-returns-then-not-read-2-clause-crash {𝓁} : clone-returns-then-not-read-2-clause-crash-goal {𝓁}
 clone-returns-then-not-read-2-clause-crash g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
     broke_covers _ old new known.requires.0 (λ s. inl)
-      (subst (λ x. Broke x new) (known.read.ensures.same known.if-not-read.is)
+      (subst (λ x. Broke x new) (known.read.ensures.same known.if-not-read.is ∙ chk)
         (subst (λ x. Broke (d known.borrow-read-2.new) (d x)) (sym known.end-disk)
           (known.read-2.ensures.lost known.if-not-read-2.is)))
 
@@ -614,8 +679,9 @@ clone-returns-then-not-read-2-clause-failed g known _ =
     let old = d known.args.disk.old in
     let new = d known.args.disk.new in
     let one = d known.borrow-read-2.new in
-    broke_failed (Cloning old known.args.from known.args.to) old one new known.requires.0 (λ s. inl)
-      (known.read.ensures.same known.if-not-read.is)
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    broke_failed (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old one new known.requires.0 (λ s. inl)
+      (known.read.ensures.same known.if-not-read.is ∙ chk)
       (subst (λ x. Broke one (d x)) (sym known.end-disk)
         (known.read-2.ensures.lost known.if-not-read-2.is))
 
@@ -623,7 +689,7 @@ pub clone-returns-then-words-ne7308626878879135346-clause-crash {𝓁} : clone-r
 clone-returns-then-words-ne7308626878879135346-clause-crash g known =
     let d = g.S-Store.disk in
     same_covers _ (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (λ s. inl)
-      (ap d known.end-disk ∙ known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is)
+      (ap d known.end-disk ∙ known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ known.check_name.ensures.same (grind only (known.in-Done.is)))
 
 pub delete-returns-then-vol-ge128-clause-crash {𝓁} : delete-returns-then-vol-ge128-clause-crash-goal {𝓁}
 delete-returns-then-vol-ge128-clause-crash g known =
@@ -661,12 +727,14 @@ clone-copy-requires g known =
     let to = known.args.to in
     let lf = known.if-from-ge128.is in
     let lt = known.if-to-ge128.is in
-    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk in
     let gone = read_gone old.now to known.element-words.value known.borrow-read.new
-                 (known.read.ensures.got known.if-not-read.is) known.ranges-returned-words.words-length
+                 (subst (λ x. Reads x.now (64 + to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
+                 known.ranges-returned-words.words-length
                  known.element-words.is known.if-words-eq7308626878879135346.is in
     let was = read_there old.now from_ known.element-words-2.value known.borrow-read-3.new
-                (subst (λ e. Reads e.now (64 + from_) known.borrow-read-3.new) (known.read.ensures.same known.if-not-read.is)
+                (subst (λ e. Reads e.now (64 + from_) known.borrow-read-3.new) (known.read.ensures.same known.if-not-read.is ∙ chk)
                   (known.read-2.ensures.got known.if-not-read-2.is)) known.ranges-returned-words-2.words-length
                 known.element-words-2.is known.if-words-ne7308626878879135346.is in
     let ne : from_ ≢ to = λ e. absurd (grind only (ap (there old.now) e, was, gone)) in
@@ -682,10 +750,13 @@ clone-commit-requires g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
     let mid = d known.borrow-copy-2.new in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let ok = known.check_name.ensures.done known.in-Done.is in
+    let rec = known.volume_words-record in
     let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from known.args.to
               known.element-words.value known.element-words-2.value known.borrow-read.new known.borrow-read-3.new
-              (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-              (known.read.ensures.got known.if-not-read.is)
+              (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+              (subst (λ x. Reads x.now (64 + known.args.to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
               known.ranges-returned-words.words-length known.element-words.is
               known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
               known.ranges-returned-words-2.words-length known.element-words-2.is
@@ -695,26 +766,28 @@ clone-commit-requires g known =
     let to = known.args.to in
     let lf = known.if-from-ge128.is in
     let lt = known.if-to-ge128.is in
-    let r = known.borrow-read-3.new in
-    let made = cloned old.now mid.now from_ to r known.requires.0.0 lf lt c.1 c.3 c.4
-                 known.ranges-returned-words-2.words-length c.5 in
-    let n = placed mid.now to r in
-    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
+    let sized = read_size old.now from_ known.element-words-3.value known.borrow-read-3.new c.5
+                  known.ranges-returned-words-2.words-length known.element-words-3.is in
+    let made = cloned old.now mid.now from_ to known.args.lo known.args.hi rec.result known.requires.0.0 lf lt c.1 c.3 c.4
+                 rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 in
+    let n = placed mid.now to rec.result in
+    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk in
     let size = known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     let ne : from_ ≢ to = λ e. absurd (grind only (ap (there old.now) e, c.1, c.0)) in
     ( grind only (room, lt, size),
       λ s either. subst (λ f. g.S-Store.promise f s) (sym (size))
-        (known.requires.2 s (may_commit old mid n to (Cloning old from_ to) known.requires.0 lt c.0 c.2 c.3
+        (known.requires.2 s (may_commit old mid n to (Cloning old from_ to (make_name known.args.lo known.args.hi)) known.requires.0 lt c.0 c.2 c.3
         (λ s. inl)
-        (inr (lf, lt, c.1, c.0, recovers_next old n to known.requires.0 made.0 made.1 made.2, made.3, made.2 from_ lf ne))
+        (inr (lf, lt, c.1, c.0, ok.0, ok.1, recovers_next old n to known.requires.0 made.0 made.1 made.2, made.3, made.4, (made.2 from_ lf ne).0))
         s either)) )
 
 pub clone-count_in-requires {𝓁} : clone-count_in-requires-goal {𝓁}
 clone-count_in-requires g known =
     let d = g.S-Store.disk in
     let old = d known.args.disk.old in
-    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
+    let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+    let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk in
     let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
     let room = known.requires.0.1 in
     let few = known.requires.0.0.1 in
@@ -732,23 +805,26 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
       let new = d known.borrow-commit.new in
       let to = known.args.to in
       let lt = known.if-to-ge128.is in
+      let chk = known.check_name.ensures.same (grind only (known.in-Done.is)) in
+      let rec = known.volume_words-record in
       let r = known.borrow-read-3.new in
       let long = known.ranges-returned-words-2.words-length in
       let c = clone_copied old (d known.borrow-read-2.new) (d known.borrow-read-4.new) mid known.args.from to
                 known.element-words.value known.element-words-2.value known.borrow-read.new r
-                (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.same known.if-not-read-2.is)
-                (known.read.ensures.got known.if-not-read.is)
+                (known.read.ensures.same known.if-not-read.is ∙ chk) (known.read-2.ensures.same known.if-not-read-2.is)
+                (subst (λ x. Reads x.now (64 + to) known.borrow-read.new) chk (known.read.ensures.got known.if-not-read.is))
                 known.ranges-returned-words.words-length known.element-words.is
                 known.if-words-eq7308626878879135346.is (known.read-2.ensures.got known.if-not-read-2.is)
                 long known.element-words-2.is
                 known.if-words-ne7308626878879135346.is known.copy.ensures.crash
                 ((known.copy.ensures.copied known.if-not-copy.is).0, (known.copy.ensures.copied known.if-not-copy.is).1) in
-      let n = placed mid.now to r in
-      let made = cloned old.now mid.now known.args.from to r known.requires.0.0 known.if-from-ge128.is lt c.1 c.3
-                   c.4 long c.5 in
-      let near = placed_near old.now mid.now to r c.3 long lt in
+      let sized = read_size old.now known.args.from known.element-words-3.value r c.5 long known.element-words-3.is in
+      let n = placed mid.now to rec.result in
+      let made = cloned old.now mid.now known.args.from to known.args.lo known.args.hi rec.result known.requires.0.0 known.if-from-ge128.is lt c.1 c.3
+                   c.4 rec.range-length rec.ensures.value.0 (rec.ensures.value.1 ∙ sized) rec.ensures.value.2 rec.ensures.value.3 in
+      let near = placed_near old.now mid.now to rec.result c.3 rec.range-length lt in
       let done = known.commit.ensures.committed known.if-not-commit.is in
-      let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is in
+      let same = known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is ∙ chk in
       let size = known.commit.ensures.crash.0 ∙ known.copy.ensures.crash.0 ∙ ap (λ x. x.frame) same in
       let counts = (known.count_in.ensures.counted way.in-Counted.is).0 in
       let kept = ap length known.end-refs ∙ known.borrow-count_in-3.length in
@@ -769,7 +845,8 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
       ( subst Loaded (sym end) (loaded_next old new n known.requires.0 size done.0 done.1 made.0 made.1),
         subst (λ x. Counted x.now known.args.refs.new) (sym end) counted,
         subst (λ J. Others old.now J to) (sym (ap (λ x. x.now) end ∙ done.0)) made.2,
-        subst (λ J. Same old.now J known.args.from to) (sym (ap (λ x. x.now) end ∙ done.0)) made.3 ) ]
+        subst (λ J. Same old.now J known.args.from to) (sym (ap (λ x. x.now) end ∙ done.0)) made.3,
+        subst (λ J. name_of J to ≡ make_name known.args.lo known.args.hi) (sym (ap (λ x. x.now) end ∙ done.0)) made.4 ) ]
 
 -- What `delete` makes of the area.
 pub deleted : (m : Image) (v : ℕ) (r : List ℕ) → WellFormed m → v < 128 → length r ≡ 64
@@ -943,3 +1020,116 @@ format-returns-clause-named g known _ =
     let words = known.area_words-words in
     let done = known.commit.ensures.committed known.if-not-commit.is in
     ap (λ J. J 2) done.0 ∙ put_in mid.now 0 words.result 2 omega (grind only (words.range-length)) ∙ words.ensures.value.2
+
+-- ---- Volume name validation helpers and check_name early returns ----
+
+chars_step : (k w : ℕ) → 0 < k → chars_ok k w ≡ cond (eqb w 0) true (is_name_char (w % 256) && chars_ok (k - 1) (w / 256))
+unfolding chars_ok
+chars_step zero w lt = absurd (omega only (lt))
+chars_step (suc k) w _ = ap (λ n. cond (eqb w 0) true (is_name_char (w % 256) && chars_ok n (w / 256))) omega
+
+full_step : (k w : ℕ) → 0 < k → full_chars k w ≡ (is_name_char (w % 256) && full_chars (k - 1) (w / 256))
+unfolding full_chars
+full_step zero w lt = absurd (omega only (lt))
+full_step (suc k) w _ = ap (λ n. is_name_char (w % 256) && full_chars n (w / 256)) omega
+
+pub chars_ok-returns-then-word-eq0 {𝓁} : chars_ok-returns-then-word-eq0-goal {𝓁}
+chars_ok-returns-then-word-eq0 known =
+    let step = chars_step known.loop-left.left known.loop-left.word known.loop-left-test.is in
+    let z = known.if-word-eq0.is in
+    let eq : true ≡ chars_ok known.loop-left.left known.loop-left.word = grind only (step, z) in
+    eq ∙ known.loop-left.invariant.1
+
+pub chars_ok-returns-then-not-is_name_char {𝓁} : chars_ok-returns-then-not-is_name_char-goal {𝓁}
+chars_ok-returns-then-not-is_name_char known =
+    let step = chars_step known.loop-left.left known.loop-left.word known.loop-left-test.is in
+    let nz = known.if-word-eq0.is in
+    let bad = sym known.if-not-is_name_char.is ∙ known.is_name_char.ensures.value in
+    let eq : false ≡ chars_ok known.loop-left.left known.loop-left.word = grind only (step, nz, bad) in
+    eq ∙ known.loop-left.invariant.1
+
+pub chars_ok-loop-left-preserved {𝓁} : chars_ok-loop-left-preserved-goal {𝓁}
+chars_ok-loop-left-preserved known =
+    let step = chars_step known.loop-left.left known.loop-left.word known.loop-left-test.is in
+    let nz = known.if-word-eq0.is in
+    let ok = sym known.if-not-is_name_char.is ∙ known.is_name_char.ensures.value in
+    let w = known.word.is in
+    let l = known.left.is in
+    let eq : chars_ok (known.loop-left.left - 1) (known.loop-left.word / 256) ≡ chars_ok known.loop-left.left known.loop-left.word
+           = grind only (step, nz, ok) in
+    ( omega (known.loop-left.invariant.0, l),
+      ap (λ n. chars_ok n known.word.result) l ∙ ap (chars_ok (known.loop-left.left - 1)) w
+        ∙ eq ∙ known.loop-left.invariant.1 )
+
+pub chars_ok-returns {𝓁} : chars_ok-returns-goal {𝓁}
+unfolding chars_ok
+chars_ok-returns known =
+    let z : known.loop-left.left ≡ 0 = omega (known.loop-left-test.is) in
+    sym (ap (λ n. chars_ok n known.loop-left.word) z) ∙ known.loop-left.invariant.1
+
+pub full_chars-returns-then-not-is_name_char {𝓁} : full_chars-returns-then-not-is_name_char-goal {𝓁}
+full_chars-returns-then-not-is_name_char known =
+    let step = full_step known.loop-left.left known.loop-left.word known.loop-left-test.is in
+    let bad = sym known.if-not-is_name_char.is ∙ known.is_name_char.ensures.value in
+    let eq : false ≡ full_chars known.loop-left.left known.loop-left.word = grind only (step, bad) in
+    eq ∙ known.loop-left.invariant.1
+
+pub full_chars-loop-left-preserved {𝓁} : full_chars-loop-left-preserved-goal {𝓁}
+full_chars-loop-left-preserved known =
+    let step = full_step known.loop-left.left known.loop-left.word known.loop-left-test.is in
+    let ok = sym known.if-not-is_name_char.is ∙ known.is_name_char.ensures.value in
+    let w = known.word.is in
+    let l = known.left.is in
+    let eq : full_chars (known.loop-left.left - 1) (known.loop-left.word / 256) ≡ full_chars known.loop-left.left known.loop-left.word
+           = grind only (step, ok) in
+    ( omega (known.loop-left.invariant.0, l),
+      ap (λ n. full_chars n known.word.result) l ∙ ap (full_chars (known.loop-left.left - 1)) w
+        ∙ eq ∙ known.loop-left.invariant.1 )
+
+pub full_chars-returns {𝓁} : full_chars-returns-goal {𝓁}
+unfolding full_chars
+full_chars-returns known =
+    let z : known.loop-left.left ≡ 0 = omega (known.loop-left-test.is) in
+    sym (ap (λ n. full_chars n known.loop-left.word) z) ∙ known.loop-left.invariant.1
+
+pub create-returns-in-Refused-clause-crash {𝓁} : create-returns-in-Refused-clause-crash-goal {𝓁}
+create-returns-in-Refused-clause-crash g known =
+    let d = g.S-Store.disk in
+    same_covers _ (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (λ s. inl)
+      (ap d known.end-disk ∙ known.check_name.ensures.same (grind only (known.in-Refused.is)))
+
+pub create-returns-in-Failed-clause-crash {𝓁} : create-returns-in-Failed-clause-crash-goal {𝓁}
+create-returns-in-Failed-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers _ old (d known.args.disk.new) known.requires.0 (λ s. inl)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.check_name.ensures.failed known.in-Failed.is))
+
+pub create-returns-in-Failed-clause-failed {𝓁} : create-returns-in-Failed-clause-failed-goal {𝓁}
+create-returns-in-Failed-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Creating old known.args.vol known.args.sectors (make_name known.args.lo known.args.hi)) old old
+      (d known.args.disk.new) known.requires.0 (λ s. inl) refl
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.check_name.ensures.failed known.in-Failed.is))
+
+pub clone-returns-in-Refused-clause-crash {𝓁} : clone-returns-in-Refused-clause-crash-goal {𝓁}
+clone-returns-in-Refused-clause-crash g known =
+    let d = g.S-Store.disk in
+    same_covers _ (d known.args.disk.old) (d known.args.disk.new) known.requires.0 (λ s. inl)
+      (ap d known.end-disk ∙ known.check_name.ensures.same (grind only (known.in-Refused.is)))
+
+pub clone-returns-in-Failed-clause-crash {𝓁} : clone-returns-in-Failed-clause-crash-goal {𝓁}
+clone-returns-in-Failed-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers _ old (d known.args.disk.new) known.requires.0 (λ s. inl)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.check_name.ensures.failed known.in-Failed.is))
+
+pub clone-returns-in-Failed-clause-failed {𝓁} : clone-returns-in-Failed-clause-failed-goal {𝓁}
+clone-returns-in-Failed-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Cloning old known.args.from known.args.to (make_name known.args.lo known.args.hi)) old old
+      (d known.args.disk.new) known.requires.0 (λ s. inl) refl
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.check_name.ensures.failed known.in-Failed.is))

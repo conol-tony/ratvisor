@@ -16,12 +16,12 @@ from Rattle.rv_volumes.crate.proofs.Counting use at_index
 from Rattle.rv_volumes.crate.proofs.Crashes use same_trans
 from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_trans, failed_from, lost_from
 from Rattle.rv_volumes.crate.proofs.Images use
-    Agree, agree_counted, agree_entry, agree_size, agree_there, agree_well, entry_there, leads, one_place,
+    Agree, agree_counted, agree_entry, agree_name, agree_size, agree_there, agree_well, entry_there, leads, one_place,
     one_volume, through_none, through_some
 from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, same_covers
 from Rattle.rv_volumes.specs use
     Among, Broke, Counted, Covers, Disk, Held, Image, Kept, Left, Loaded, Lost, Others, PartWritten,
-    Putting, Recovers, Same, Survives, Valid, WellFormed, Written, Wrote, content, raw, size_of, there
+    Putting, Recovers, Same, Survives, Valid, WellFormed, Written, Wrote, content, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use Frame, entry, put, through, total
 from native.Decide use ℕ_discrete
 from native.List use get_or, length
@@ -85,14 +85,15 @@ in_written m v sector p words well valid sole =
     let whole = valid.2 in
     let fits = valid.5 in
     ( (λ u lu ne.
-        ( agree_there m n u a lu, agree_size m n u a lu,
-          λ w small. in_other m n u w a lu small (λ q is.
-            let lk : w / 32768 < 65536 = omega in
-            let lo : w % 32768 < 32768 = omega in
-            let other : q ≢ p = λ e. ne (one_volume m p u (w / 32768) v c sole.0 lu lk lv lc
-                                           (is ∙ ap (λ x. x + 1) e) sole.1) in
-            in_apart m p q sector (w % 32768) words other lo fits whole) )),
-      agree_there m n v a lv, agree_size m n v a lv,
+        ( ( agree_there m n u a lu, agree_size m n u a lu,
+            λ w small. in_other m n u w a lu small (λ q is.
+              let lk : w / 32768 < 65536 = omega in
+              let lo : w % 32768 < 32768 = omega in
+              let other : q ≢ p = λ e. ne (one_volume m p u (w / 32768) v c sole.0 lu lk lv lc
+                                             (is ∙ ap (λ x. x + 1) e) sole.1) in
+              in_apart m p q sector (w % 32768) words other lo fits whole) ),
+          agree_name m n u a lu )),
+      agree_there m n v a lv, agree_size m n v a lv, agree_name m n v a lv,
       λ w small.
         let k : ℕ = w / 32768 in
         let o : ℕ = w % 32768 in
@@ -231,7 +232,7 @@ in_left old v sector p words loaded valid sole s left =
       inr
         ( valid, ( agree_well m s a loaded.0, a.0 1 omega,
             λ u lu ne.
-              ( agree_there m s u a lu, agree_size m s u a lu,
+              ( agree_there m s u a lu, agree_size m s u a lu, agree_name m s u a lu,
                 λ x small.
                   let lk : x / 512 < 65536 = omega in
                   elim (left_held old s u x ⊥ loaded a lu small (λ q is.
@@ -240,7 +241,7 @@ in_left old v sector p words loaded valid sole s left =
                       inl (sector_of q x (apart q x other)))) [
                     | inl held ↦ held
                     | inr none ↦ absurd none ] ) ),
-          ( agree_there m s v a lv, agree_size m s v a lv,
+          ( agree_there m s v a lv, agree_size m s v a lv, agree_name m s v a lv,
             λ x small.
               let lk : x / 512 < 65536 = omega in
               left_held old s v x
@@ -324,12 +325,13 @@ valid_same m n v sector words same valid =
     ( valid.0, same.0 ∙ valid.1, valid.2, valid.3,
       subst (λ x. sector + words / 64 ≤ x) (sym same.1) valid.4, valid.5 )
 
-written_same : (l m n : Image) (v sector : ℕ) (words : List ℕ) → ((u : ℕ) → u < 128 → Same l m u u) → v < 128
+written_same : (l m n : Image) (v sector : ℕ) (words : List ℕ) → ((u : ℕ) → u < 128 → Same l m u u)
+    → ((u : ℕ) → u < 128 → name_of m u ≡ name_of l u) → v < 128
     → Written m n v sector words → Written l n v sector words
-written_same l m n v sector words same lv written =
-    ( (λ u lu ne. same_trans l m n u u u (same u lu) (written.0 u lu ne)),
-      written.1 ∙ (same v lv).0, written.2 ∙ (same v lv).1,
-      λ w small. written.3 w small
+written_same l m n v sector words same named lv written =
+    ( (λ u lu ne. (same_trans l m n u u u (same u lu) (written.0 u lu ne).0, (written.0 u lu ne).1 ∙ named u lu)),
+      written.1 ∙ (same v lv).0, written.2 ∙ (same v lv).1, written.3 ∙ named v lv,
+      λ w small. written.4 w small
         ∙ put_same (content m v) (content l v) sector words w ((same v lv).2 w small) )
 
 -- What was held in an area that lost nothing, was held in the one before, if the volume is the same.
@@ -344,33 +346,35 @@ held_through old mid s u x among since same small held =
       λ i li. held.2 i li ∙ ap (λ J. through mid.now J u (x * 64 + i)) only ∙ same.2 (x * 64 + i) omega )
 
 through_own : (old mid : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → Loaded old
-    → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u) → v < 128
+    → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
+    → ((u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u) → v < 128
     → Recovers mid s v × PartWritten mid s v sector words → Recovers old s v × PartWritten old s v sector words
-through_own old mid s v sector words loaded since one same lv both =
+through_own old mid s v sector words loaded since one same named lv both =
     let part_ = both.1 in
     ( ( both.0.0, both.0.1 ∙ one,
         λ u lu ne.
           let had = both.0.2 u lu ne in
-          ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1,
-            λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.2 x small) ) ),
-      ( part_.0 ∙ (same v lv).0, part_.1 ∙ (same v lv).1,
-        λ x small. elim (part_.2 x small) [
+          ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1, had.2 ∙ named u lu,
+            λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.3 x small) ) ),
+      ( part_.0 ∙ (same v lv).0, part_.1 ∙ (same v lv).1, part_.2 ∙ named v lv,
+        λ x small. elim (part_.3 x small) [
           | inl held ↦ inl (held_through old mid s v x loaded.2 since (same v lv) small held)
           | inr new_ ↦ inr new_ ] ) )
 
 -- What a write leaves of the area after `own`, it leaves of the one before.
 putting_through : (old mid : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → Loaded old
     → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
+    → ((u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u)
     → Valid old.now v sector (length words) → Putting mid v sector words s → Putting old v sector words s
-putting_through old mid s v sector words loaded since one same valid = elim [
+putting_through old mid s v sector words loaded since one same named valid = elim [
   | inl kept ↦ inl
       ( kept.0, kept.1 ∙ one,
         λ u lu.
           let had = kept.2 u lu in
-          ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1,
-            λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.2 x small) ) )
+          ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1, had.2 ∙ named u lu,
+            λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.3 x small) ) )
   | inr part_ ↦
-      let both = through_own old mid s v sector words loaded since one same valid.0 (part_.1, part_.2) in
+      let both = through_own old mid s v sector words loaded since one same named valid.0 (part_.1, part_.2) in
       inr (valid, both.0, both.1) ]
 
 -- What `write` knows of the area and the request once it goes on to `own`.
@@ -463,13 +467,15 @@ write-overwrite-in-At-requires g known =
     let got = known.own.ensures.at known.in-At.field-0 known.in-At.is in
     let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
              = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
+    let named : (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u
+              = subst (λ x. (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of x.now u) at_place got.6 in
     let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
     let long = known.borrow-own-3.length in
     let lp = got.2 in
     ( got.0, got.1, valid_same old.now mid.now v sector (length words) (same v valid.0) valid, got.3,
       grind only (long, lp), got.4,
       λ s left. subst (λ f. g.S-Store.promise f s) (sym (known.own.ensures.crash.0 ∙ ap (λ x. x.frame) at_place))
-        (q.2 s (putting_through old mid s v sector words q.0 got.6 one same valid left)) )
+        (q.2 s (putting_through old mid s v sector words q.0 got.7 one same named valid left)) )
 
 pub write-returns-clause-crash {𝓁} : write-returns-clause-crash-goal {𝓁}
 write-returns-clause-crash g known =
@@ -500,10 +506,12 @@ write-returns-clause-crash g known =
           let got = known.own.ensures.at way.in-At.field-0 way.in-At.is in
           let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
                    = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
+          let named : (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u
+                    = subst (λ x. (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of x.now u) at_place got.6 in
           let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
           covers_trans G old mid new owned
             (covers_map (Putting mid v sector words) G mid new
-              (λ s. putting_through old mid s v sector words q.0 got.6 one same valid)
+              (λ s. putting_through old mid s v sector words q.0 got.7 one same named valid)
               way.overwrite-in-At.ensures.crash) ]
 
 -- Nothing had failed up to the call of `own`, nor in it if it is `At`.
@@ -527,7 +535,7 @@ write-returns-clause-failed g known is =
         | inr (inr way) ↦ elim way.if-overwrite-in-At.branch [
             | inl went ↦ absurd (grind only (way.value-is, went.value-is, is))
             | inr failed ↦ lost_from old mid new
-                ((known.own.ensures.at way.in-At.field-0 way.in-At.is).7 ∙ same)
+                ((known.own.ensures.at way.in-At.field-0 way.in-At.is).8 ∙ same)
                 (way.overwrite-in-At.ensures.lost failed.if-overwrite-in-At.is) ] ])
 
 pub write-returns-clause-done {𝓁} : write-returns-clause-done-goal {𝓁}
@@ -554,7 +562,9 @@ write-returns-clause-done g known is = elim known.match-own.branch [
                 | inr w ↦ grind only (w.in-Chunk-at.is) ]) in
           let same : (u : ℕ) → u < 128 → Same old.now mid.now u u
                    = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
+          let named : (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u
+                    = subst (λ x. (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of x.now u) at_place got.6 in
           let done = way.overwrite-in-At.ensures.done went.if-overwrite-in-At.is in
           ( done.0,
             subst (λ l. Counted (d known.args.disk.new).now l) (sym known.end-refs) done.1,
-            written_same old.now mid.now (d known.args.disk.new).now v sector words same valid.0 done.2 ) ]  ]
+            written_same old.now mid.now (d known.args.disk.new).now v sector words same named valid.0 done.2 ) ]  ]

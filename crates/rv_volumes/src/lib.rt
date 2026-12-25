@@ -329,6 +329,67 @@ fn find_free(refs: &[u32]) -> u64
     i
 }
 
+/// Whether `b` is a lowercase ASCII letter `a`..=`z`.
+fn is_lower(b: u64) -> bool
+    ensures { result ≡ specs.is_lower b }
+{
+    97 <= b && b <= 122
+}
+
+/// Whether `b` is a valid non-first character of a volume name: `a`..=`z`, `0`..=`9`, or `'-'`.
+fn is_name_char(b: u64) -> bool
+    ensures { result ≡ specs.is_name_char b }
+{
+    is_lower(b) || (48 <= b && b <= 57) || b == 45
+}
+
+/// Checks up to 7 bytes of `word` (least-significant first): valid name characters until `word` becomes 0.
+fn chars_ok(mut word: u64) -> bool
+    ensures { result ≡ specs.chars_ok 7 word }
+{
+    let mut left: u64 = 7;
+    while left > 0 {
+        if word == 0 {
+            return true;
+        }
+        if !is_name_char(word % 256) {
+            return false;
+        }
+        word /= 256;
+        left -= 1;
+    }
+    word == 0
+}
+
+/// Checks all 7 bytes of `word` (least-significant first): every byte is a valid non-zero name character.
+fn full_chars(mut word: u64) -> bool
+    ensures { result ≡ specs.full_chars 7 word }
+{
+    let mut left: u64 = 7;
+    while left > 0 {
+        if !is_name_char(word % 256) {
+            return false;
+        }
+        word /= 256;
+        left -= 1;
+    }
+    word == 0
+}
+
+/// Whether `(lo, hi)` encodes a valid non-empty volume name (1 to 15 bytes, zero-padded).
+pub fn is_valid_name(lo: u64, hi: u64) -> bool
+    ensures { result ≡ specs.valid_name (specs.make_name lo hi) }
+{
+    if !is_lower(lo % 256) {
+        return false;
+    }
+    if hi == 0 {
+        chars_ok(lo / 256)
+    } else {
+        full_chars(lo / 256) && chars_ok(hi)
+    }
+}
+
 /// The first sector of the area: that it holds volumes, how many chunks, and the name.
 fn area_words(chunks: u64, name: u64) -> [u64; 64]
     ensures { (specs.get_or result 0 0 ≡ 8315172638107334258) × (specs.get_or result 1 0 ≡ chunks) × (specs.get_or result 2 0 ≡ name) }
@@ -340,13 +401,18 @@ fn area_words(chunks: u64, name: u64) -> [u64; 64]
     words
 }
 
-/// The record of a volume of `sectors` sectors.
-fn volume_words(sectors: u64) -> [u64; 64]
-    ensures { (specs.get_or result 0 0 ≡ 7308626878879135346) × (specs.get_or result 1 0 ≡ sectors) }
+/// The record of a volume of `sectors` sectors with name `(lo, hi)` (both 0 for nameless).
+fn volume_words(sectors: u64, lo: u64, hi: u64) -> [u64; 64]
+    ensures {
+        (specs.get_or result 0 0 ≡ 7308626878879135346) × (specs.get_or result 1 0 ≡ sectors)
+          × (specs.get_or result 2 0 ≡ lo) × (specs.get_or result 3 0 ≡ hi)
+    }
 {
     let mut words = [0u64; 64];
     words[0] = VOLUME;
     words[1] = sectors;
+    words[2] = lo;
+    words[3] = hi;
     words
 }
 
@@ -499,11 +565,74 @@ pub fn keep<S: Store>(disk: &mut S) -> Outcome
     if disk.flush() { Outcome::Done } else { Outcome::Failed }
 }
 
-/// Makes volume `vol`, of `sectors` sectors, which are all zeros. It takes no chunks until it is written.
-pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffer) -> Outcome
+/// Looks up the lowest volume carrying the valid name `(lo, hi)`. Returns `Done` with `*vol < 128` if found,
+/// `Refused` if the name is malformed or no volume carries it, or `Failed` if a drive read fails.
+pub fn find_name<S: Store>(disk: &mut S, lo: u64, hi: u64, vol: &mut u64) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { result ≢ types.Failed → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures done {
+        result ≡ types.Done → specs.LowestNamed (S-Store.disk disk.old).now (specs.make_name lo hi) vol.new
+    }
+    ensures refused {
+        result ≡ types.Refused → (specs.valid_name (specs.make_name lo hi) ≡ false)
+          ⊎ specs.NameFree (S-Store.disk disk.old).now (specs.make_name lo hi)
+    }
+    ensures full { result ≢ types.Full }
+    ensures failed { result ≡ types.Failed → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    if !is_valid_name(lo, hi) {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    let mut i: u64 = 0;
+    while i < VOLUMES {
+        if !disk.read(TABLE + i, &mut words) {
+            return Outcome::Failed;
+        }
+        if words[0] == VOLUME && words[2] == lo && words[3] == hi {
+            *vol = i;
+            return Outcome::Done;
+        }
+        i += 1;
+    }
+    Outcome::Refused
+}
+
+/// Checks whether name `(lo, hi)` is allowed (nameless or valid 1-15 byte name) and unused by any present volume.
+fn check_name<S: Store>(disk: &mut S, lo: u64, hi: u64) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { result ≢ types.Failed → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures done {
+        result ≡ types.Done → specs.NameOk (specs.make_name lo hi) × specs.NameFree (S-Store.disk disk.old).now (specs.make_name lo hi)
+    }
+    ensures refused {
+        result ≡ types.Refused → (specs.NameOk (specs.make_name lo hi) → ⊥)
+          ⊎ specs.NameUsed (S-Store.disk disk.old).now (specs.make_name lo hi)
+    }
+    ensures full { result ≢ types.Full }
+    ensures failed { result ≡ types.Failed → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    if lo == 0 && hi == 0 {
+        return Outcome::Done;
+    }
+    if !is_valid_name(lo, hi) {
+        return Outcome::Refused;
+    }
+    let mut taken: u64 = 0;
+    match find_name(disk, lo, hi, &mut taken) {
+        Outcome::Done => Outcome::Refused,
+        Outcome::Refused => Outcome::Done,
+        Outcome::Full => Outcome::Refused,
+        Outcome::Failed => Outcome::Failed,
+    }
+}
+
+/// Makes volume `vol`, of `sectors` sectors, which are all zeros, with name `(lo, hi)` (both 0 for nameless).
+/// It takes no chunks until it is written. Refuses a malformed name or a non-empty name already used by another volume.
+pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, lo: u64, hi: u64, buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old)
-          × ((s : specs.Image) → specs.Creating (S-Store.disk disk.old) vol sectors s → S-Store.promise (S-Store.disk disk.old).frame s)
+          × ((s : specs.Image) → specs.Creating (S-Store.disk disk.old) vol sectors (specs.make_name lo hi) s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
@@ -511,26 +640,40 @@ pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffe
           × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
           × (specs.there (S-Store.disk disk.new).now vol ≡ true)
           × (specs.size_of (S-Store.disk disk.new).now vol ≡ sectors)
+          × (specs.name_of (S-Store.disk disk.new).now vol ≡ specs.make_name lo hi)
           × ((w : ℕ) → w < 2147483648 → specs.content (S-Store.disk disk.new).now vol w ≡ 0)
     }
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
-          × ((128 ≤ vol) ⊎ ((33554432 < sectors) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ true)))
+          × ((128 ≤ vol) ⊎ ((33554432 < sectors)
+              ⊎ ((specs.NameOk (specs.make_name lo hi) → ⊥)
+                  ⊎ (specs.NameUsed (S-Store.disk disk.old).now (specs.make_name lo hi)
+                      ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ true)))))
     }
     ensures valid {
-        result ≡ types.Done → (vol < 128) × (sectors ≤ 33554432) × (specs.there (S-Store.disk disk.old).now vol ≡ false)
+        result ≡ types.Done → (vol < 128) × (sectors ≤ 33554432)
+          × specs.NameOk (specs.make_name lo hi)
+          × specs.NameFree (S-Store.disk disk.old).now (specs.make_name lo hi)
+          × (specs.there (S-Store.disk disk.old).now vol ≡ false)
     }
     ensures full { result ≢ types.Full }
     ensures crash {
-        specs.Covers (specs.Creating (S-Store.disk disk.old) vol sectors) (S-Store.disk disk.old) (S-Store.disk disk.new)
+        specs.Covers (specs.Creating (S-Store.disk disk.old) vol sectors (specs.make_name lo hi)) (S-Store.disk disk.old) (S-Store.disk disk.new)
     }
     ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
     ensures failed {
-        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new) × specs.Creating (S-Store.disk disk.old) vol sectors (S-Store.disk disk.new).now
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Creating (S-Store.disk disk.old) vol sectors (specs.make_name lo hi) (S-Store.disk disk.new).now
     }
 {
     if vol >= VOLUMES || sectors > VOLUME_SECTORS {
         return Outcome::Refused;
+    }
+    match check_name(disk, lo, hi) {
+        Outcome::Done => {}
+        Outcome::Refused => return Outcome::Refused,
+        Outcome::Full => return Outcome::Refused,
+        Outcome::Failed => return Outcome::Failed,
     }
     let mut words = [0u64; 64];
     if !disk.read(TABLE + vol, &mut words) {
@@ -539,46 +682,60 @@ pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, buffer: &mut Buffe
     if words[0] == VOLUME {
         return Outcome::Refused;
     }
-    let record = volume_words(sectors);
+    let record = volume_words(sectors, lo, hi);
     if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || !commit(disk, TABLE + vol, &record) {
         return Outcome::Failed;
     }
     Outcome::Done
 }
 
-/// Makes volume `to` a clone of volume `from`: as large, and with the same content. It copies `from`'s
-/// map and none of its chunks, so it takes as long for a full volume as for an empty one.
-pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, buffer: &mut Buffer) -> Outcome
+/// Makes volume `to` a clone of volume `from` with its own name `(lo, hi)` (both 0 for nameless): as large,
+/// and with the same content. Never copies `from`'s name. It copies `from`'s map and none of its chunks,
+/// so it takes as long for a full volume as for an empty one.
+pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, lo: u64, hi: u64, buffer: &mut Buffer) -> Outcome
     requires {
         specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
-          × ((s : specs.Image) → specs.Cloning (S-Store.disk disk.old) from to s → S-Store.promise (S-Store.disk disk.old).frame s)
+          × ((s : specs.Image) → specs.Cloning (S-Store.disk disk.old) from to (specs.make_name lo hi) s → S-Store.promise (S-Store.disk disk.old).frame s)
     }
     ensures done {
         result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
           × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
           × specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now from to
+          × (specs.name_of (S-Store.disk disk.new).now to ≡ specs.make_name lo hi)
     }
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
-          × ((128 ≤ from) ⊎ ((128 ≤ to) ⊎ ((specs.there (S-Store.disk disk.old).now from ≡ false)
-              ⊎ (specs.there (S-Store.disk disk.old).now to ≡ true))))
+          × ((128 ≤ from) ⊎ ((128 ≤ to)
+              ⊎ ((specs.NameOk (specs.make_name lo hi) → ⊥)
+                  ⊎ (specs.NameUsed (S-Store.disk disk.old).now (specs.make_name lo hi)
+                      ⊎ ((specs.there (S-Store.disk disk.old).now from ≡ false)
+                          ⊎ (specs.there (S-Store.disk disk.old).now to ≡ true))))))
     }
     ensures valid {
         result ≡ types.Done → (from < 128) × (to < 128) × (from ≢ to)
+          × specs.NameOk (specs.make_name lo hi)
+          × specs.NameFree (S-Store.disk disk.old).now (specs.make_name lo hi)
           × (specs.there (S-Store.disk disk.old).now from ≡ true) × (specs.there (S-Store.disk disk.old).now to ≡ false)
           × (specs.there (S-Store.disk disk.new).now from ≡ true) × (specs.there (S-Store.disk disk.new).now to ≡ true)
     }
     ensures full { result ≢ types.Full }
     ensures crash {
-        specs.Covers (specs.Cloning (S-Store.disk disk.old) from to) (S-Store.disk disk.old) (S-Store.disk disk.new)
+        specs.Covers (specs.Cloning (S-Store.disk disk.old) from to (specs.make_name lo hi)) (S-Store.disk disk.old) (S-Store.disk disk.new)
     }
     ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
     ensures failed {
-        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new) × specs.Cloning (S-Store.disk disk.old) from to (S-Store.disk disk.new).now
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Cloning (S-Store.disk disk.old) from to (specs.make_name lo hi) (S-Store.disk disk.new).now
     }
 {
     if from >= VOLUMES || to >= VOLUMES {
         return Outcome::Refused;
+    }
+    match check_name(disk, lo, hi) {
+        Outcome::Done => {}
+        Outcome::Refused => return Outcome::Refused,
+        Outcome::Full => return Outcome::Refused,
+        Outcome::Failed => return Outcome::Failed,
     }
     let mut words = [0u64; 64];
     if !disk.read(TABLE + to, &mut words) {
@@ -596,7 +753,8 @@ pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, buffe
     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {
         return Outcome::Failed;
     }
-    if !commit(disk, TABLE + to, &words) {
+    let record = volume_words(words[1], lo, hi);
+    if !commit(disk, TABLE + to, &record) {
         return Outcome::Failed;
     }
     match count_in(disk, refs, to, buffer) {
@@ -673,6 +831,33 @@ pub fn find<S: Store>(disk: &mut S, vol: u64, sectors: &mut u64) -> Outcome
         return Outcome::Refused;
     }
     *sectors = words[1];
+    Outcome::Done
+}
+
+/// Reads volume `vol`'s name into `lo` and `hi` (both 0 if nameless).
+pub fn read_name<S: Store>(disk: &mut S, vol: u64, lo: &mut u64, hi: &mut u64) -> Outcome
+    requires { specs.Loaded (S-Store.disk disk.old) }
+    ensures same { result ≢ types.Failed → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures done {
+        result ≡ types.Done → (vol < 128) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
+          × (specs.make_name lo.new hi.new ≡ specs.name_of (S-Store.disk disk.old).now vol)
+    }
+    ensures refused { result ≡ types.Refused → (128 ≤ vol) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ false) }
+    ensures full { result ≢ types.Full }
+    ensures failed { result ≡ types.Failed → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    if vol >= VOLUMES {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] != VOLUME {
+        return Outcome::Refused;
+    }
+    *lo = words[2];
+    *hi = words[3];
     Outcome::Done
 }
 
@@ -792,6 +977,7 @@ fn own<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, chunk: u64, buffer: &
           × (p < length refs.old) × (specs.raw (S-Store.disk disk.new).now vol chunk ≡ p + 1)
           × (specs.get_or refs.new p 0 ≡ 1)
           × ((u : ℕ) → u < 128 → specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now u u)
+          × ((u : ℕ) → u < 128 → specs.name_of (S-Store.disk disk.new).now u ≡ specs.name_of (S-Store.disk disk.old).now u)
           × ((S-Store.disk disk.new).since ≡ (S-Store.disk disk.new).now ∷ [])
           × ((S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed)
     }

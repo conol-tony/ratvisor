@@ -1309,8 +1309,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 923 mutants:
-- 905 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 927 mutants:
+- 909 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1325,16 +1325,16 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-831 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+835 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 752 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 79 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 755 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 80 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 65 in `rv_volumes`, 42 leave a goal open and 23 fail a written proof. Four of them damage the area in a
+Of the 69 in `rv_volumes`, 45 leave a goal open and 24 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. Four more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making

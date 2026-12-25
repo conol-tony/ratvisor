@@ -33,7 +33,7 @@ use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ,
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
 use rv_usb::{HAS_VOLUMES, NOT_DONE, area_named, area_seen, stick_part, usb_has};
 use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
-use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, read as read_volume, write as write_volume};
+use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, find_name as find_volume_name, read as read_volume, read_name as read_volume_name, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_clock, hw_disk_sectors, hw_tsc, hw_word_get, hw_word_put};
 
 /// The area. There is one such token (`area_new`), so that whoever has it knows what the area holds. That is one area
@@ -611,7 +611,47 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     outcome
 }
 
-/// Makes volume `vol`, of `sectors` sectors, all zeros.
+/// Makes volume `vol`, of `sectors` sectors, all zeros, with name `(lo, hi)` (both 0 for nameless).
+/// Refuses a malformed name or a non-empty name already used by another volume.
+pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors: u64, lo: u64, hi: u64) -> Outcome
+    requires { specs.Sound volumes.old }
+    ensures { specs.Sound volumes.new }
+    ensures done {
+        result ≡ Done → (volumes.new.usable ≡ true)
+          × specs.Others (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now vol
+          × (vol < 128) × (specs.there (specs.disk_of volumes.old).now vol ≡ false)
+          × (specs.there (specs.disk_of volumes.new).now vol ≡ true)
+          × (specs.size_of (specs.disk_of volumes.new).now vol ≡ sectors)
+          × ((w : ℕ) → w < 2147483648 → specs.content (specs.disk_of volumes.new).now vol w ≡ 0)
+    }
+    ensures named {
+        result ≡ Done → specs.NameOk (specs.make_name lo hi)
+          × specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi)
+          × (specs.name_of (specs.disk_of volumes.new).now vol ≡ specs.make_name lo hi)
+    }
+    ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
+    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures full { result ≢ Full }
+    ensures crash {
+        volumes.old.usable ≡ true
+          → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+    }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+{
+    if !volumes.usable {
+        return Outcome::Refused;
+    }
+    let name = [lo, hi];
+    area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &name);
+    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
+    let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);
+    volumes.medium = area.medium;
+    volumes.usable = !matches!(outcome, Outcome::Failed);
+    outcome
+}
+
+/// Makes nameless volume `vol`, of `sectors` sectors, all zeros.
 pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors: u64) -> Outcome
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
@@ -623,12 +663,44 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
           × (specs.size_of (specs.disk_of volumes.new).now vol ≡ sectors)
           × ((w : ℕ) → w < 2147483648 → specs.content (specs.disk_of volumes.new).now vol w ≡ 0)
     }
+    ensures named { result ≡ Done → specs.name_of (specs.disk_of volumes.new).now vol ≡ specs.no_name }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
-          → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+          → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors specs.no_name) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+    }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+{
+    make_named(volumes, hw, slots, vol, sectors, 0, 0)
+}
+
+/// Makes volume `to` a clone of volume `from` with its own name `(lo, hi)` (both 0 for nameless), at once.
+/// Refuses a malformed name or a non-empty name already used by another volume.
+pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u64, lo: u64, hi: u64) -> Outcome
+    requires { specs.Sound volumes.old }
+    ensures { specs.Sound volumes.new }
+    ensures done {
+        result ≡ Done → (volumes.new.usable ≡ true)
+          × specs.Others (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now to
+          × specs.Same (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now from to
+          × (from < 128) × (to < 128) × (from ≢ to)
+          × (specs.there (specs.disk_of volumes.old).now from ≡ true) × (specs.there (specs.disk_of volumes.old).now to ≡ false)
+          × (specs.there (specs.disk_of volumes.new).now to ≡ true)
+    }
+    ensures named {
+        result ≡ Done → specs.NameOk (specs.make_name lo hi)
+          × specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi)
+          × (specs.name_of (specs.disk_of volumes.new).now to ≡ specs.make_name lo hi)
+    }
+    ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
+    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures full { result ≢ Full }
+    ensures crash {
+        volumes.old.usable ≡ true
+          → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
@@ -636,15 +708,17 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
     if !volumes.usable {
         return Outcome::Refused;
     }
-    area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &[]);
+    let chunks = volumes.chunks as usize;
+    let name = [lo, hi];
+    area_means(&volumes.leave, &mut volumes.medium, CLONE, from, to, &name);
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    let outcome = create_volume(&mut area, vol, sectors, &mut volumes.work.buffer);
+    let outcome = clone_volume(&mut area, &mut volumes.work.refs[..chunks], from, to, lo, hi, &mut volumes.work.buffer);
     volumes.medium = area.medium;
     volumes.usable = !matches!(outcome, Outcome::Failed);
     outcome
 }
 
-/// Makes volume `to` a clone of volume `from`, at once.
+/// Makes nameless volume `to` a clone of volume `from`, at once.
 pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u64) -> Outcome
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
@@ -656,26 +730,18 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
           × (specs.there (specs.disk_of volumes.old).now from ≡ true) × (specs.there (specs.disk_of volumes.old).now to ≡ false)
           × (specs.there (specs.disk_of volumes.new).now to ≡ true)
     }
+    ensures named { result ≡ Done → specs.name_of (specs.disk_of volumes.new).now to ≡ specs.no_name }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
-          → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
+          → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to specs.no_name) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
-    if !volumes.usable {
-        return Outcome::Refused;
-    }
-    let chunks = volumes.chunks as usize;
-    area_means(&volumes.leave, &mut volumes.medium, CLONE, from, to, &[]);
-    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
-    let outcome = clone_volume(&mut area, &mut volumes.work.refs[..chunks], from, to, &mut volumes.work.buffer);
-    volumes.medium = area.medium;
-    volumes.usable = !matches!(outcome, Outcome::Failed);
-    outcome
+    copy_named(volumes, hw, slots, from, to, 0, 0)
 }
 
 /// Removes volume `vol`.
@@ -738,6 +804,74 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
         Outcome::Failed => {
             volumes.usable = false;
             NO_VOLUME
+        }
+    }
+}
+
+/// Reads volume `vol`'s name into `lo` and `hi` (both 0 if nameless). Says whether the volume is there.
+pub fn name_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, lo: &mut u64, hi: &mut u64) -> bool
+    requires { specs.Sound volumes.old }
+    ensures { specs.Sound volumes.new }
+    ensures there {
+        result ≡ true → specs.Untouched volumes.old volumes.new × (volumes.new.usable ≡ true) × (vol < 128)
+          × (specs.there (specs.disk_of volumes.old).now vol ≡ true)
+          × (specs.make_name lo.new hi.new ≡ specs.name_of (specs.disk_of volumes.old).now vol)
+    }
+    ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+{
+    if !volumes.usable {
+        return false;
+    }
+    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
+    let outcome = read_volume_name(&mut area, vol, lo, hi);
+    volumes.medium = area.medium;
+    match outcome {
+        Outcome::Done => true,
+        Outcome::Refused => false,
+        Outcome::Full => false,
+        Outcome::Failed => {
+            volumes.usable = false;
+            false
+        }
+    }
+}
+
+/// The lowest volume carrying the valid name `(lo, hi)`, or `VOLUMES` (128) if none does,
+/// the name is malformed, or the drive did not say. Plain bounded scan, no cache.
+pub fn find_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, lo: u64, hi: u64) -> u64
+    requires { specs.Sound volumes.old }
+    ensures { specs.Sound volumes.new }
+    ensures bound { result ≤ 128 }
+    ensures found {
+        result < 128 → specs.Untouched volumes.old volumes.new × (volumes.new.usable ≡ true)
+          × specs.LowestNamed (specs.disk_of volumes.old).now (specs.make_name lo hi) result
+    }
+    ensures missing {
+        result ≡ 128 → volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new
+          × (specs.valid_name (specs.make_name lo hi) ≡ true → specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi))
+    }
+    ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+{
+    if !volumes.usable {
+        return VOLUMES;
+    }
+    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
+    let mut vol: u64 = 0;
+    let outcome = find_volume_name(&mut area, lo, hi, &mut vol);
+    volumes.medium = area.medium;
+    match outcome {
+        Outcome::Done => vol,
+        Outcome::Refused => VOLUMES,
+        Outcome::Full => VOLUMES,
+        Outcome::Failed => {
+            volumes.usable = false;
+            VOLUMES
         }
     }
 }

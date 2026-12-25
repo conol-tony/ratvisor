@@ -11,7 +11,7 @@ from Rattle.rv_volumes.contracts use
     Outcome-Value, Outcome-make-Done, Outcome-make-Failed, Outcome-make-Full, Outcome-make-Refused, Store-Members,
     clone-ensures-as-written, create-ensures-as-written, delete-ensures-as-written, format-ensures-as-written,
     load-ensures-as-written, read-ensures-as-written, write-ensures-as-written
-from Rattle.rv_volumes.specs use Disk, Lost, Valid, WellFormed, there
+from Rattle.rv_volumes.specs use Disk, Lost, NameFree, NameOk, Valid, WellFormed, make_name, there
 from RattleDescriptions.Calls use ThisCall
 from RattleGenerated.Logic.Types.Values use ListOf
 from RattleOwnership.Formula.Forms use Trivial
@@ -83,36 +83,52 @@ load_answers S store ghosts this disk refs buffer r long says =
       (λ is. (says.failed is).0)
 
 pub create_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (vol sectors : ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
-    → create-ensures-as-written S store ghosts this disk vol sectors buffer r
-    → Answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × (there (store.disk disk.old).now vol ≡ false))
+    (disk : MutValue S) (vol sectors lo hi : ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    → create-ensures-as-written S store ghosts this disk vol sectors lo hi buffer r
+    → Answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk (make_name lo hi)
+          × NameFree (store.disk disk.old).now (make_name lo hi)
+          × (there (store.disk disk.old).now vol ≡ false))
         (store.disk disk.old) (store.disk disk.new) r
-create_answers S store ghosts this disk vol sectors buffer r says =
+create_answers S store ghosts this disk vol sectors lo hi buffer r says =
     let old = store.disk disk.old in
-    answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × (there old.now vol ≡ false)) old (store.disk disk.new) r
+    let name = make_name lo hi in
+    answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk name × NameFree old.now name × (there old.now vol ≡ false))
+      old (store.disk disk.new) r
       says.valid (λ is. absurd (says.full is))
       (λ is can. elim (says.refused is).1 [
         | inl far ↦ omega only (far, can.0)
         | inr (inl large) ↦ omega only (large, can.1)
-        | inr (inr had) ↦ grind only (had, can.2) ])
+        | inr (inr (inl bad)) ↦ bad can.2
+        | inr (inr (inr (inl used))) ↦
+            let hit = used.1 in
+            grind only (can.3 used.0 hit.0 hit.1.0 hit.1.1, hit.1.2)
+        | inr (inr (inr (inr had))) ↦ grind only (had, can.4) ])
       says.spared (λ is. (says.failed is).0)
 
 pub clone_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to : ℕ) (buffer : MutValue (ListOf ℕ))
-    (r : Outcome-Value) → clone-ensures-as-written S store ghosts this disk refs from_ to buffer r
-    → Answers {𝓁} ( (from_ < 128) × (to < 128) × (there (store.disk disk.old).now from_ ≡ true)
+    (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to lo hi : ℕ) (buffer : MutValue (ListOf ℕ))
+    (r : Outcome-Value) → clone-ensures-as-written S store ghosts this disk refs from_ to lo hi buffer r
+    → Answers {𝓁} ( (from_ < 128) × (to < 128) × NameOk (make_name lo hi)
+          × NameFree (store.disk disk.old).now (make_name lo hi)
+          × (there (store.disk disk.old).now from_ ≡ true)
           × (there (store.disk disk.old).now to ≡ false) )
         (store.disk disk.old) (store.disk disk.new) r
-clone_answers S store ghosts this disk refs from_ to buffer r says =
+clone_answers S store ghosts this disk refs from_ to lo hi buffer r says =
     let old = store.disk disk.old in
-    answers {𝓁} ((from_ < 128) × (to < 128) × (there old.now from_ ≡ true) × (there old.now to ≡ false)) old
-      (store.disk disk.new) r (λ is. let v = says.valid is in (v.0, v.1, v.3, v.4))
+    let name = make_name lo hi in
+    answers {𝓁} ((from_ < 128) × (to < 128) × NameOk name × NameFree old.now name
+        × (there old.now from_ ≡ true) × (there old.now to ≡ false)) old
+      (store.disk disk.new) r (λ is. let v = says.valid is in (v.0, v.1, v.3, v.4, v.5, v.6))
       (λ is. absurd (says.full is))
       (λ is can. elim (says.refused is).2 [
         | inl far ↦ omega only (far, can.0)
         | inr (inl far) ↦ omega only (far, can.1)
-        | inr (inr (inl gone)) ↦ grind only (gone, can.2)
-        | inr (inr (inr had)) ↦ grind only (had, can.3) ])
+        | inr (inr (inl bad)) ↦ bad can.2
+        | inr (inr (inr (inl used))) ↦
+            let hit = used.1 in
+            grind only (can.3 used.0 hit.0 hit.1.0 hit.1.1, hit.1.2)
+        | inr (inr (inr (inr (inl gone)))) ↦ grind only (gone, can.4)
+        | inr (inr (inr (inr (inr had)))) ↦ grind only (had, can.5) ])
       says.spared (λ is. (says.failed is).0)
 
 pub delete_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)

@@ -4,9 +4,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.proofs.Images use
     Agree, agree_entry, agree_size, agree_there, agree_well, bool_cases, entry_gone, entry_most, entry_there,
-    free_none, leads, part, part_gone, part_same, part_there, through_none, through_some, uses_same
+    free_none, leads, name_eq, part, part_gone, part_same, part_there, through_none, through_some, uses_same
 from Rattle.rv_volumes.crate.proofs.Sums use sum_change
-from Rattle.rv_volumes.specs use Counted, Image, Off, Others, Same, WellFormed, content, hit, raw, size_of, there
+from Rattle.rv_volumes.specs use Counted, Image, Off, Others, Same, WellFormed, content, hit, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use entry, sum, through, total, uses
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
@@ -32,21 +32,28 @@ near_raw m n v u c near lv ne lc = near (65536 + u * 65536 + c) (inr omega) (gri
 pub near_data : (m n : Image) (v w : ℕ) → Near m n v → v < 128 → 8454144 ≤ w → n w ≡ m w
 near_data m n v w near lv big = near w (inr omega) (inr omega)
 
+pub near_name : (m n : Image) (v u : ℕ) → Near m n v → v < 128 → u < 128 → u ≢ v → name_of n u ≡ name_of m u
+near_name m n v u near lv lu ne =
+    name_eq (name_of n u) (name_of m u)
+      (near (4096 + u * 64 + 2) (grind only (ne)) (inl omega))
+      (near (4096 + u * 64 + 3) (grind only (ne)) (inl omega))
+
 pub near_others : (m n : Image) (v : ℕ) → Near m n v → v < 128 → Others m n v
 near_others m n v near lv u lu ne =
     let is = near_there m n v u near lv lu ne in
-    ( is, near (4096 + u * 64 + 1) (grind only (ne)) (inl omega),
-      λ w small.
-        let c : ℕ = w / 32768 in
-        let lc : c < 65536 = omega in
-        let e : entry n u c ≡ entry m u c = elim (bool_cases (there m u)) [
-              | inl yes_ ↦ entry_there n u c (is ∙ yes_) ∙ near_raw m n v u c near lv ne lc ∙ sym (entry_there m u c yes_)
-              | inr no_ ↦ entry_gone n u c (is ∙ no_) ∙ sym (entry_gone m u c no_) ] in
-        elim (leads (entry m u c)) [
-          | inl z ↦ through_none n n u w (e ∙ z) ∙ sym (through_none m m u w z)
-          | inr to ↦ through_some n n u w to.0 (e ∙ to.1)
-              ∙ near_data m n v (8454144 + to.0 * 32768 + w % 32768) near lv omega
-              ∙ sym (through_some m m u w to.0 to.1) ] )
+    ( ( is, near (4096 + u * 64 + 1) (grind only (ne)) (inl omega),
+        λ w small.
+          let c : ℕ = w / 32768 in
+          let lc : c < 65536 = omega in
+          let e : entry n u c ≡ entry m u c = elim (bool_cases (there m u)) [
+                | inl yes_ ↦ entry_there n u c (is ∙ yes_) ∙ near_raw m n v u c near lv ne lc ∙ sym (entry_there m u c yes_)
+                | inr no_ ↦ entry_gone n u c (is ∙ no_) ∙ sym (entry_gone m u c no_) ] in
+          elim (leads (entry m u c)) [
+            | inl z ↦ through_none n n u w (e ∙ z) ∙ sym (through_none m m u w z)
+            | inr to ↦ through_some n n u w to.0 (e ∙ to.1)
+                ∙ near_data m n v (8454144 + to.0 * 32768 + w % 32768) near lv omega
+                ∙ sym (through_some m m u w to.0 to.1) ] ),
+      near_name m n v u near lv lu ne )
 
 pub near_total : (m n : Image) (v p : ℕ) → Near m n v → v < 128
     → total n p 128 + part m p v ≡ total m p 128 + part n p v
@@ -107,6 +114,12 @@ moved_low m n v c p w moved lt = moved.1 w omega (inl omega)
 pub moved_there : (m n : Image) (v c p u : ℕ) → Moved m n v c p → u < 128 → there n u ≡ there m u
 moved_there m n v c p u moved lt =
     ap (λ x. eqb x 7308626878879135346) (moved_low m n v c p (4096 + u * 64) moved omega)
+
+pub moved_name : (m n : Image) (v c p u : ℕ) → Moved m n v c p → u < 128 → name_of n u ≡ name_of m u
+moved_name m n v c p u moved lt =
+    name_eq (name_of n u) (name_of m u)
+      (moved_low m n v c p (4096 + u * 64 + 2) moved omega)
+      (moved_low m n v c p (4096 + u * 64 + 3) moved omega)
 
 
 pub moved_raw : (m n : Image) (v c p u k : ℕ) → Moved m n v c p → u < 128 → c < 65536 → k < 65536
