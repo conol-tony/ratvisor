@@ -928,10 +928,16 @@ Commands:
 
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
+    tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes tools/observed/shell-demo.txt)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
                                         # or the runs)
+
+`tools/shell-demo.py` drives `ratvisor-shell.efi` over a serial socket on scratch files under
+`RUN_DIR` (with guest images and a scratch NVMe volume disk by default; pass `--no-disk` or
+`--disk PATH` to override), checks shell commands, raw line-editing keys and negative cases, and
+writes a transcript ([what it said](tools/observed/shell-demo.txt)).
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU

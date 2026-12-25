@@ -1,0 +1,355 @@
+== ratvisor-shell boot ==
+ratvisor shell: 5120 MiB for virtual machines. Type help for the commands.
+the partition for volumes holds none that ratvisor accepts: see volume format
+  [ok] shell greeted and reached prompt
+
+== help ==
+
+ratvisor> help    (47 ms)
+list                  the virtual machines
+create MIB VCPUS      a new one, with this memory and these processors
+delete NUMBER         removes one that is stopped
+start NUMBER          starts one, which runs from then on by itself
+console NUMBER        shows its console; Ctrl-] or F12 comes back here
+stop NUMBER           stops one at once, as if its power went
+clone NUMBER          a new one like it, whose disk is a clone of its volume
+volume                the volumes that machines can have as disks, and their commands
+forward PORT NUMBER VMPORT   leads connections from outside to a machine
+forward PORT          ends that; forward alone lists them
+net                   the network card, and how it does
+usb                   what is plugged in
+boot                  stops them all, and boots the disk, as one guest
+reboot                resets the machine
+  [ok] help lists shell commands
+
+== net ==
+
+ratvisor> net    (34 ms)
+ratvisor: a card that ratvisor can drive, device and vendor 0000000010c98086
+ratvisor:   its link was up at the start, state 0000000080080483
+ratvisor drives the network card
+ratvisor:   its state now 0000000080080481
+  frames that came: 0, and went: 2
+ratvisor:   its address, the first byte lowest 0000563412005452
+  the router has given no address yet
+  [ok] net reports driven network card
+
+== vm lifecycle (list, create, start, console/exit, stop, delete) ==
+
+ratvisor> list    (20 ms)
+there are no virtual machines
+  [ok] list initially shows no virtual machines
+
+ratvisor> create 512 1    (17 ms)
+created vm 0
+  [ok] create makes vm 0
+
+ratvisor> list    (23 ms)
+vm 0: stopped, 512 MiB, 1 vcpus, memory at MiB 4096
+  [ok] list shows stopped vm 0
+
+ratvisor> start 0    (54 ms)
+started vm 0: console 0 shows its console
+  [ok] start launches vm 0
+
+ratvisor> list    (23 ms)
+vm 0: running, 512 MiB, 1 vcpus, memory at MiB 4096
+  [ok] list shows running vm 0
+
+ratvisor> console 0    (4161 ms to guest login)
+[    1.912453] Write protecting the kernel read-only data: 38912k
+[    1.915221] Freeing unused kernel image (rodata/data gap) memory: 1912K
+[    1.935075] x86/mm: Checked W+X mappings: passed, no W+X pages found.
+[    1.937131] Run /init as init process
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] console 0 shows booted Ubuntu guest login
+
+<Ctrl-]>    (7 ms)
+
+ratvisor> list    (21 ms)
+vm 0: running, 512 MiB, 1 vcpus, memory at MiB 4096
+  [ok] after Ctrl-] console exit, shell prompt works and vm 0 is still running
+
+ratvisor> stop 0    (25 ms)
+stopped
+  [ok] stop halts running vm 0
+
+ratvisor> list    (20 ms)
+vm 0: stopped, 512 MiB, 1 vcpus, memory at MiB 4096
+  [ok] list shows vm 0 stopped after stop
+
+ratvisor> delete 0    (111 ms)
+deleted
+  [ok] delete removes stopped vm 0
+
+ratvisor> list    (24 ms)
+there are no virtual machines
+  [ok] list shows no virtual machines after delete
+
+== volumes (format, create, read, write, clone, attach, detach, list, delete) ==
+
+ratvisor> volume    (47 ms)
+volume list               the volumes, and the room for them
+volume create VOLUME MIB  a new one, all zeros, that takes room as it is written
+volume clone VOLUME NEW   a new one with the same content, at once
+volume delete VOLUME      removes one that is no machine's disk
+volume info VOLUME        its size, and whose disk it is
+volume read VOLUME SECTOR        shows 512 bytes of it
+volume write VOLUME SECTOR TEXT  writes the text there, and zeros up to 512 bytes
+volume attach VOLUME NUMBER      is the disk of that stopped machine from now on
+volume detach NUMBER      the machine has no volume any more; the volume stays
+volume format             makes the partition ready, if its start is all zeros
+volume format anyway      the same whatever is there: ALL VOLUMES ARE LOST
+  [ok] volume alone prints subcommand help
+
+ratvisor> volume format    (44 ms)
+free for what is written to volumes: 190 MiB, 762 chunks of 762
+  [ok] volume format initializes scratch NVMe area
+
+ratvisor> volume list    (44 ms)
+there are no volumes
+free for what is written to volumes: 190 MiB, 762 chunks of 762
+  [ok] volume list initially has no volumes
+
+ratvisor> volume create 0 64    (196 ms)
+created
+  [ok] volume create makes volume 0
+
+ratvisor> volume list    (49 ms)
+volume 0: 64 MiB
+free for what is written to volumes: 190 MiB, 762 chunks of 762
+  [ok] volume list shows volume 0
+
+ratvisor> volume read 0 5    (33 ms)
+the sector is all zeros
+  [ok] fresh volume sector reads as all zeros
+
+ratvisor> volume write 0 5 hello from shell demo    (93 ms)
+written
+  [ok] volume write writes text to sector 5
+
+ratvisor> volume read 0 5    (22 ms)
+0: 68 65 6c 6c 6f 20 66 72 6f 6d 20 73 68 65 6c 6c  hello from shell
+16: 20 64 65 6d 6f 00 00 00 00 00 00 00 00 00 00 00   demo...........
+  [ok] volume read returns written text
+
+ratvisor> volume clone 0 1    (158 ms)
+cloned
+  [ok] volume clone creates volume 1 from volume 0
+
+ratvisor> volume read 1 5    (27 ms)
+0: 68 65 6c 6c 6f 20 66 72 6f 6d 20 73 68 65 6c 6c  hello from shell
+16: 20 64 65 6d 6f 00 00 00 00 00 00 00 00 00 00 00   demo...........
+  [ok] cloned volume 1 inherits source sector 5
+
+ratvisor> volume write 1 5 written on clone    (90 ms)
+written
+  [ok] volume write updates clone sector 5
+
+ratvisor> volume read 1 5    (25 ms)
+0: 77 72 69 74 74 65 6e 20 6f 6e 20 63 6c 6f 6e 65  written on clone
+  [ok] clone sector 5 has new content
+
+ratvisor> volume read 0 5    (27 ms)
+0: 68 65 6c 6c 6f 20 66 72 6f 6d 20 73 68 65 6c 6c  hello from shell
+16: 20 64 65 6d 6f 00 00 00 00 00 00 00 00 00 00 00   demo...........
+  [ok] source volume 0 is untouched by clone write
+
+ratvisor> create 512 1    (24 ms)
+created vm 0
+  [ok] create vm 0 for volume attach/detach
+
+ratvisor> volume attach 0 0    (20 ms)
+attached
+  [ok] volume attach attaches volume 0 to vm 0
+
+ratvisor> volume list    (46 ms)
+volume 0: 64 MiB, the disk of vm 0
+volume 1: 64 MiB
+free for what is written to volumes: 190 MiB, 760 chunks of 762
+  [ok] volume list shows volume 0 attached to vm 0 and volume 1 unattached
+
+ratvisor> volume delete 0    (18 ms)
+not deleted: there is no such volume, or it is a machine's disk
+  [ok] volume delete refuses attached volume 0
+
+ratvisor> volume detach 0    (19 ms)
+detached
+  [ok] volume detach detaches volume from vm 0
+
+ratvisor> volume list    (33 ms)
+volume 0: 64 MiB
+volume 1: 64 MiB
+free for what is written to volumes: 190 MiB, 760 chunks of 762
+  [ok] volume list shows volume 0 detached
+
+ratvisor> delete 0    (22 ms)
+deleted
+  [ok] delete vm 0 after detach
+
+ratvisor> volume delete 1    (25 ms)
+deleted
+  [ok] volume delete removes volume 1
+
+ratvisor> volume delete 0    (22 ms)
+deleted
+  [ok] volume delete removes volume 0
+
+ratvisor> volume list    (42 ms)
+there are no volumes
+free for what is written to volumes: 190 MiB, 762 chunks of 762
+  [ok] volume list empty after cleanup
+
+== vm clone ==
+
+ratvisor> volume create 0 64    (141 ms)
+created
+  [ok] create volume 0 for vm clone
+
+ratvisor> volume write 0 3 vm clone payload    (48 ms)
+written
+  [ok] seed volume 0 sector 3
+
+ratvisor> create 512 1    (24 ms)
+created vm 0
+  [ok] create vm 0 for clone
+
+ratvisor> volume attach 0 0    (23 ms)
+attached
+  [ok] attach volume 0 to vm 0
+
+ratvisor> clone 0    (75 ms)
+created vm 1 with volume 1
+  [ok] clone 0 creates vm 1 with cloned volume 1
+
+ratvisor> list    (25 ms)
+vm 0: stopped, 512 MiB, 1 vcpus, memory at MiB 4096
+vm 1: stopped, 512 MiB, 1 vcpus, memory at MiB 4608
+  [ok] list shows both vm 0 and cloned vm 1
+
+ratvisor> volume list    (29 ms)
+volume 0: 64 MiB, the disk of vm 0
+volume 1: 64 MiB, the disk of vm 1
+free for what is written to volumes: 190 MiB, 761 chunks of 762
+  [ok] volume list shows vm 0 and vm 1 with separate volumes
+
+ratvisor> volume read 1 3    (22 ms)
+0: 76 6d 20 63 6c 6f 6e 65 20 70 61 79 6c 6f 61 64  vm clone payload
+  [ok] cloned vm's volume 1 carries vm 0's payload
+
+ratvisor> volume detach 1    (21 ms)
+detached
+  [ok] detach volume from vm 1
+
+ratvisor> volume detach 0    (21 ms)
+detached
+  [ok] detach volume from vm 0
+
+ratvisor> delete 1    (21 ms)
+deleted
+  [ok] delete cloned vm 1
+
+ratvisor> delete 0    (21 ms)
+deleted
+  [ok] delete source vm 0
+
+ratvisor> volume delete 1    (23 ms)
+deleted
+  [ok] delete cloned volume 1
+
+ratvisor> volume delete 0    (26 ms)
+deleted
+  [ok] delete source volume 0
+
+== raw keys and line editing (backspace, Ctrl-U, Ctrl-C, Tab) ==
+
+ratvisor> <raw: lisx + BS + t + CR> -> 'list'    (22 ms)
+there are no virtual machines
+  [ok] raw backspace edits line to `list`
+
+ratvisor> <raw: garbage_u + Ctrl-U + list + CR> (cleared 'garbage_u') -> 'list'    (21 ms)
+there are no virtual machines
+  [ok] read_and_clear_line captured pre-Ctrl-U buffer
+  [ok] Ctrl-U clears line so subsequent `list` runs cleanly
+
+ratvisor> <raw: garbage_c + Ctrl-C + list + CR> -> 'list'    (20 ms)
+there are no virtual machines
+  [ok] Ctrl-C clears line so subsequent `list` runs cleanly
+
+ratvisor> <raw: li + TAB + Ctrl-U> -> line was 'li'
+  [ok] raw Tab (0x09) keeps prompt responsive
+
+== negative cases (unknown command, wrong arity, invalid targets, garbage) ==
+
+ratvisor> frobnicate    (19 ms)
+unknown command, or not its arguments: type help
+  [ok] unknown command is rejected
+
+ratvisor> create    (19 ms)
+unknown command, or not its arguments: type help
+  [ok] create with 0 args is rejected
+
+ratvisor> create 512    (17 ms)
+unknown command, or not its arguments: type help
+  [ok] create with 1 arg is rejected
+
+ratvisor> create 512 1 2    (31 ms)
+unknown command, or not its arguments: type help
+  [ok] create with 3 args is rejected
+
+ratvisor> list extra    (19 ms)
+unknown command, or not its arguments: type help
+  [ok] list with unexpected arg is rejected
+
+ratvisor> start    (22 ms)
+unknown command, or not its arguments: type help
+  [ok] start with missing vm number is rejected
+
+ratvisor> create 100 1    (22 ms)
+not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)
+  [ok] create with memory below 256 MiB is refused
+
+ratvisor> create abc def    (19 ms)
+not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)
+  [ok] create with non-numeric args is refused
+
+ratvisor> start 99    (26 ms)
+there is no stopped virtual machine with that number
+  [ok] start on nonexistent vm is refused
+
+ratvisor> stop 99    (18 ms)
+there is no running virtual machine with that number
+  [ok] stop on nonexistent vm is refused
+
+ratvisor> console 99    (24 ms)
+there is no virtual machine with that number
+  [ok] console on nonexistent vm is refused
+
+ratvisor> delete 99    (23 ms)
+there is no stopped virtual machine with that number
+  [ok] delete on nonexistent vm is refused
+
+ratvisor> clone 99    (23 ms)
+there is no virtual machine with that number and a volume
+  [ok] clone on nonexistent vm is refused
+
+ratvisor> volume bogus    (27 ms)
+unknown command, or not its arguments: type volume
+  [ok] unknown volume subcommand is rejected
+
+ratvisor> volume create 0    (20 ms)
+unknown command, or not its arguments: type volume
+  [ok] volume create with wrong arity is rejected
+
+ratvisor> !@#$%^&*()    (25 ms)
+unknown command, or not its arguments: type help
+  [ok] punctuation garbage is rejected cleanly
+
+ratvisor>        (22 ms)
+  [ok] whitespace-only line produces no error
+
+ratvisor>     (15 ms)
+  [ok] empty line produces no error
+
+74 ok, 0 wrong: all is as it should be
