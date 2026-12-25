@@ -1,0 +1,1973 @@
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Complete ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use
+    cmd_arg_kind-returns-clause-vm_matches_help-goal,
+    complete-loop-idx-preserved-goal,
+    complete-loop-scan-preserved-goal,
+    complete-returns-clause-accepted-goal,
+    complete-returns-clause-maximal-goal,
+    complete-returns-clause-none_ruled_out-goal,
+    complete-returns-clause-none_unchanged-goal,
+    complete-returns-clause-space_unique-goal,
+    complete-returns-then-matches-eq0-clause-accepted-goal,
+    complete-returns-then-matches-eq0-clause-maximal-goal,
+    complete-returns-then-matches-eq1-clause-accepted-goal,
+    complete-returns-then-matches-eq1-clause-maximal-goal,
+    complete-returns-then-matches-eq1-clause-none_ruled_out-goal,
+    complete-returns-then-matches-eq1-clause-none_unchanged-goal,
+    complete-returns-then-matches-eq1-clause-space_unique-goal,
+    name_cand-loop-i-preserved-goal,
+    name_cand-loop-j-init-goal,
+    name_cand-loop-j-preserved-goal,
+    name_cand-returns-goal,
+    name_cand-returns-then-b-eq0-2-goal,
+    name_cand-returns-then-b-eq0-goal
+from Rattle.rv_shell.crate.proofs.Names use find_vm_from_bound, find_vm_named_hit
+from Rattle.rv_shell.specs use
+    AcceptedWord, ArgWordIs, CandIs, IsCandidate, Matches, MatchingCand, Name, Named, No, Present, Says,
+    cand_at_of, cand_limit_of, cmd_arg_kind_of, cmd_args_of, cmd_group_of, cmd_verb_of, completed_end,
+    cur_pos, cur_word_start, find_vm_from, find_vm_named, group_word, make_name, name_bytes, no_zero, nth_word_start,
+    pack_word, past_blanks, past_word, resolve_vm_spec, same_name, scan_cur_start, scan_pos,
+    second_end, second_start, the_word_VM, the_word_anyway, the_word_help, unpack_u64, valid_name,
+    vm_name, word_hi, word_kind, word_lo, word_name
+from Rattle.rv_shell.types use Cand, Line, Vms
+from Rattle.rv_volumes.specs use chars_ok, full_chars, is_lower, is_name_char
+from native.Bool use eqb, leb, ltb
+from native.Decide use ℕ_discrete
+from native.List use get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, get_or-set-ne, get_or-set_same, length, length-append, set
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- List extensionality ----
+
+list_ext : (xs ys : List ℕ) → length xs ≡ length ys
+    → ((i : ℕ) → i < length xs → get_or xs i 0 ≡ get_or ys i 0) → xs ≡ ys
+list_ext [] [] _ _ = refl
+list_ext [] (_ ∷ _) eq _ = absurd (omega eq)
+list_ext (_ ∷ _) [] eq _ = absurd (omega eq)
+list_ext (x ∷ xs) (y ∷ ys) eq elem =
+    let hx : x ≡ y = elem 0 omega in
+    let tl : xs ≡ ys = list_ext xs ys (omega eq) (λ i li. elem (suc i) (omega li)) in
+    subst (λ z. x ∷ xs ≡ z ∷ ys) hx (ap (λ l. x ∷ l) tl)
+
+-- ---- 1. Table agreement: `cmd_arg_kind` vs `cmd_args` (`VM` placeholder) ----
+
+nth_word_start_end : (ws : List ℕ) (k : ℕ) → nth_word_start ws (length ws) k (length ws) ≡ length ws
+unfolding nth_word_start
+nth_word_start_end ws zero =
+    let e : length ws - length ws ≡ 0 = omega in
+    subst (λ d. past_blanks ws d (length ws) ≡ length ws) (sym e) refl
+nth_word_start_end ws (suc k) =
+    let e : length ws - length ws ≡ 0 = omega in
+    let pb : past_blanks ws (length ws - length ws) (length ws) ≡ length ws =
+        subst (λ d. past_blanks ws d (length ws) ≡ length ws) (sym e) refl in
+    let pw : past_word ws (length ws - length ws) (length ws) ≡ length ws =
+        subst (λ d. past_word ws d (length ws) ≡ length ws) (sym e) refl in
+    let step : nth_word_start ws (length ws) (suc k) (length ws) ≡ nth_word_start ws (length ws) k (length ws) =
+        grind only (pb, pw) in
+    step ∙ nth_word_start_end ws k
+
+arg_word_at_end_no : (ws : List ℕ) (k : ℕ) → nth_word_start ws (length ws) k 0 ≡ length ws → ArgWordIs ws k the_word_VM → No
+arg_word_at_end_no ws k at_end says =
+    let s = nth_word_start ws (length ws) k 0 in
+    let e : length ws - s ≡ 0 = omega at_end in
+    let pw : past_word ws (length ws - s) s ≡ s =
+        subst (λ d. past_word ws d s ≡ s) (sym e) refl in
+    omega (says.0, pw)
+
+arg_word_vm_iff_at : (id k : ℕ)
+    → (cmd_arg_kind_of id k ≡ 1 → ArgWordIs (cmd_args_of id) k the_word_VM)
+      × (ArgWordIs (cmd_args_of id) k the_word_VM → cmd_arg_kind_of id k ≡ 1)
+unfolding nth_word_start
+arg_word_vm_iff_at id zero =
+    let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
+    elim cases [
+      | inr big ↦ (λ h. absurd (grind only (h, big)), λ s. absurd (omega (arg_word_at_end_no [] 0 refl (grind (s, big)))))
+      | inl le ↦
+          elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu1 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu2 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu3 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu4 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu5 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu6 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu7 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu8 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu9 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu10 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu11 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu12 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu13 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu14 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu15 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu16 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu17 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu18 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu19 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu20 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu21 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu22 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu23 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu24 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu25 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu26 ↦ let e : id ≡ 26 = omega in subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0)) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+arg_word_vm_iff_at id (suc zero) =
+    let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
+    elim cases [
+      | inr big ↦ (λ h. absurd (grind only (h, big)), λ s. absurd (omega (arg_word_at_end_no [] 1 refl (grind (s, big)))))
+      | inl le ↦
+          elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu27 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu28 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu29 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu30 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu31 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu32 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu33 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu34 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu35 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu36 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu37 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu38 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu39 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu40 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu41 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu42 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu43 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu44 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu45 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu46 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu47 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
+          | no nu48 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu49 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu50 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu51 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
+          | no nu52 ↦ let e : id ≡ 26 = omega in subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0)) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+arg_word_vm_iff_at id (suc (suc k)) =
+    let none_for : (ws : List ℕ) (m : ℕ) → nth_word_start ws (length ws) (suc (suc m)) 0 ≡ length ws → ArgWordIs ws (suc (suc m)) the_word_VM → No =
+        λ ws m at_end s. arg_word_at_end_no ws (suc (suc m)) at_end s in
+    (λ h. absurd (grind only (h)),
+      λ s.
+        let bad : No =
+          let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
+          elim cases [
+          | inr big ↦ none_for [] k (nth_word_start_end [] (suc (suc k))) (grind (s, big))
+          | inl le ↦
+              elim (ℕ_discrete id 3) [
+                | yes e ↦
+                    let s3 : ArgWordIs (cmd_args_of 3) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
+                    elim k as (λ k. ArgWordIs (cmd_args_of 3) (suc (suc k)) the_word_VM → No) [
+                      | zero ↦ λ h3. omega h3.0
+                      | suc m ↦ elim m as (λ m. ArgWordIs (cmd_args_of 3) (suc (suc (suc m))) the_word_VM → No) [
+                          | zero ↦ λ h3. omega h3.0
+                          | suc r ↦ λ h3. none_for (cmd_args_of 3) (suc (suc r)) (nth_word_start_end (cmd_args_of 3) r) h3 ] ] s3
+                | no n3 ↦ elim (ℕ_discrete id 15) [
+                    | yes e ↦
+                        let s15 : ArgWordIs (cmd_args_of 15) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
+                        elim k as (λ k. ArgWordIs (cmd_args_of 15) (suc (suc k)) the_word_VM → No) [
+                          | zero ↦ λ h15. omega h15.0
+                          | suc r ↦ λ h15. none_for (cmd_args_of 15) (suc r) (nth_word_start_end (cmd_args_of 15) r) h15 ] s15
+                    | no n15 ↦ elim (ℕ_discrete id 21) [
+                        | yes e ↦
+                            let s21 : ArgWordIs (cmd_args_of 21) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
+                            elim k as (λ k. ArgWordIs (cmd_args_of 21) (suc (suc k)) the_word_VM → No) [
+                              | zero ↦ λ h21. omega h21.0
+                              | suc r ↦ λ h21. none_for (cmd_args_of 21) (suc r) (nth_word_start_end (cmd_args_of 21) r) h21 ] s21
+                        | no n21 ↦
+                            let ws = cmd_args_of id in
+                            let ln = length ws in
+                            let s0 = past_blanks ws (ln - 0) 0 in
+                            let e0 = past_word ws (ln - s0) s0 in
+                            let s1 = past_blanks ws (ln - e0) e0 in
+                            let e1 = past_word ws (ln - s1) s1 in
+                            let end2 : e1 ≡ ln =
+                                elim (ℕ_discrete id 0) [ | yes e ↦ grind (e)
+                                | no nu53 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ grind (e)
+                                | no nu54 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ grind (e)
+                                | no nu55 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e)
+                                | no nu56 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e)
+                                | no nu57 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e)
+                                | no nu58 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e)
+                                | no nu59 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e)
+                                | no nu60 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e)
+                                | no nu61 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e)
+                                | no nu62 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e)
+                                | no nu63 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e)
+                                | no nu64 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e)
+                                | no nu65 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e)
+                                | no nu66 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e)
+                                | no nu67 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e)
+                                | no nu68 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e)
+                                | no nu69 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e)
+                                | no nu70 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e)
+                                | no nu71 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e)
+                                | no nu72 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e)
+                                | no nu73 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e)
+                                | no nu74 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e)
+                                | no nu75 ↦ let e : id ≡ 26 = omega (le, n3, n15, n21) in grind (e) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] in
+                            none_for ws k (ap (λ p. nth_word_start ws ln k p) end2 ∙ nth_word_start_end ws k) s ] ] ] ] in
+        absurd (omega bad) )
+
+pub cmd_arg_kind-returns-clause-vm_matches_help {𝓁} : cmd_arg_kind-returns-clause-vm_matches_help-goal {𝓁}
+cmd_arg_kind-returns-clause-vm_matches_help known =
+    let eq : known.after-if-k-eq0.value ≡ cmd_arg_kind_of known.args.id known.args.k = grind_qf in
+    let iff = arg_word_vm_iff_at known.args.id known.args.k in
+    (λ h. iff.0 (sym eq ∙ h), λ s. eq ∙ iff.1 s)
+
+-- ---- 2. `name_cand` and `unpack_u64` / `name_bytes` round-trip ----
+
+unpack_u64_zero : (w : ℕ) → unpack_u64 w 0 ≡ []
+unfolding unpack_u64
+unpack_u64_zero _ = refl
+
+unpack_u64_step : (w n : ℕ) → n ≢ 0
+    → unpack_u64 w n ≡ cond (eqb (w % 256) 0) [] ((w % 256) ∷ unpack_u64 (w / 256) (n - 1))
+unfolding unpack_u64
+unpack_u64_step _ zero ne = absurd (ne refl)
+unpack_u64_step w (suc m) _ =
+    let e : m ≡ suc m - 1 = omega in
+    subst (λ k. unpack_u64 w (suc m) ≡ cond (eqb (w % 256) 0) [] ((w % 256) ∷ unpack_u64 (w / 256) k)) e refl
+
+pub name_cand-returns-then-b-eq0 {𝓁} : name_cand-returns-then-b-eq0-goal {𝓁}
+name_cand-returns-then-b-eq0 known =
+    let inv = known.loop-i.invariant in
+    let step = unpack_u64_step known.loop-i.w (8 - known.loop-i.i) (omega known.loop-i-test.is) in
+    let rem0 : unpack_u64 known.loop-i.w (8 - known.loop-i.i) ≡ [] =
+        step ∙ grind only (known.b.is, known.if-b-eq0.is) in
+    let llen : length (unpack_u64 known.args.lo 8) ≡ known.loop-i.i =
+        inv.1 ∙ ap (λ l. known.loop-i.i + length l) rem0 ∙ omega in
+    let nbeq : name_bytes (make_name known.args.lo known.args.hi) ≡ unpack_u64 known.args.lo 8 =
+        grind only (llen, known.loop-i-test.is) in
+    (omega known.loop-i-test.is,
+      (sym (ap length nbeq ∙ llen),
+        λ k lk. inv.2 k lk ∙ ap (λ l. get_or l k 0) (sym nbeq)))
+
+pub name_cand-loop-i-preserved {𝓁} : name_cand-loop-i-preserved-goal {𝓁}
+name_cand-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let lt : known.loop-i.i < 8 = known.loop-i-test.is in
+    let step = unpack_u64_step known.loop-i.w (8 - known.loop-i.i) (omega lt) in
+    let rem_eq : unpack_u64 known.loop-i.w (8 - known.loop-i.i) ≡ (known.loop-i.w % 256) ∷ unpack_u64 (known.loop-i.w / 256) (8 - known.i.result) =
+        step ∙ grind only (known.b.is, known.if-b-eq0.is, known.i.is, lt) in
+    let b_eq : known.b.result ≡ get_or (unpack_u64 known.args.lo 8) known.loop-i.i 0 =
+        let h0 : get_or (unpack_u64 known.args.lo 8) (known.loop-i.i + 0) 0 ≡ get_or (unpack_u64 known.loop-i.w (8 - known.loop-i.i)) 0 0 =
+            inv.3 0 (subst (λ l. 0 < length l) (sym rem_eq) omega) in
+        let z0 : known.loop-i.i ≡ known.loop-i.i + 0 = omega in
+        known.b.is ∙ sym (ap (λ x. get_or (unpack_u64 known.args.lo 8) x 0) z0 ∙ h0 ∙ ap (λ l. get_or l 0 0) rem_eq) in
+    (omega (lt, known.i.is),
+      inv.1 ∙ ap (λ l. known.loop-i.i + length l) rem_eq ∙ grind only (known.w.is, known.i.is),
+      (λ k lk. elim (ℕ_discrete k known.loop-i.i) [
+        | yes e ↦ subst (λ x. get_or (set known.loop-i.out-bytes known.loop-i.i known.b.result) x 0 ≡ get_or (unpack_u64 known.args.lo 8) x 0) (sym e)
+            (get_or-set_same known.loop-i.out-bytes known.loop-i.i known.b.result 0 (omega (lt, known.ranges)) ∙ b_eq)
+        | no ne ↦ get_or-set-ne known.loop-i.out-bytes known.loop-i.i k known.b.result 0 (λ e. ne (sym e)) ∙ inv.2 k (omega (lk, known.i.is, ne)) ]),
+      (λ k lk.
+        let lk_div : k < length (unpack_u64 (known.loop-i.w / 256) (8 - known.i.result)) =
+            subst (λ w. k < length (unpack_u64 w (8 - known.i.result))) known.w.is lk in
+        let lk1 : suc k < length (unpack_u64 known.loop-i.w (8 - known.loop-i.i)) =
+            subst (λ l. suc k < length l) (sym rem_eq) (omega lk_div) in
+        ap (λ x. get_or (unpack_u64 known.args.lo 8) x 0) (omega known.i.is)
+          ∙ inv.3 (suc k) lk1
+          ∙ ap (λ l. get_or l (suc k) 0) rem_eq
+          ∙ ap (λ w. get_or (unpack_u64 w (8 - known.i.result)) k 0) (sym known.w.is)))
+
+pub name_cand-loop-j-init {𝓁} : name_cand-loop-j-init-goal {𝓁}
+name_cand-loop-j-init known =
+    let inv = known.loop-i.invariant in
+    let ieq : known.loop-i.i ≡ 8 = omega (inv.0, known.loop-i-test.is) in
+    let z = unpack_u64_zero known.loop-i.w in
+    let rem0 : unpack_u64 known.loop-i.w (8 - known.loop-i.i) ≡ [] =
+        subst (λ d. unpack_u64 known.loop-i.w d ≡ []) (omega ieq) z in
+    let llen : length (unpack_u64 known.args.lo 8) ≡ 8 =
+        inv.1 ∙ ap (λ l. known.loop-i.i + length l) rem0 ∙ omega ieq in
+    (omega, llen, omega, (λ k lk. inv.2 k (omega (lk, ieq))), (λ k lk. absurd (omega lk)), (λ k _. ap (λ x. get_or (unpack_u64 known.args.hi 7) x 0) omega))
+
+pub name_cand-returns-then-b-eq0-2 {𝓁} : name_cand-returns-then-b-eq0-2-goal {𝓁}
+name_cand-returns-then-b-eq0-2 known =
+    let inv = known.loop-j.invariant in
+    let step = unpack_u64_step known.loop-j.w (7 - known.loop-j.j) (omega known.loop-j-test.is) in
+    let rem0 : unpack_u64 known.loop-j.w (7 - known.loop-j.j) ≡ [] =
+        step ∙ grind only (known.b.is, known.if-b-eq0-2.is) in
+    let hlen : length (unpack_u64 known.args.hi 7) ≡ known.loop-j.j =
+        inv.2 ∙ ap (λ l. known.loop-j.j + length l) rem0 ∙ omega in
+    let lo_bs = unpack_u64 known.args.lo 8 in
+    let hi_bs = unpack_u64 known.args.hi 7 in
+    let nbeq : name_bytes (make_name known.args.lo known.args.hi) ≡ lo_bs ++ hi_bs =
+        grind only (inv.1) in
+    let tot : length (lo_bs ++ hi_bs) ≡ 8 + known.loop-j.j =
+        length-append lo_bs hi_bs ∙ omega (inv.1, hlen) in
+    (omega known.loop-j-test.is,
+      (sym (ap length nbeq ∙ tot),
+        λ k lk.
+          let sp : (k < 8) ⊎ (8 ≤ k) = omega in
+          elim sp [
+            | inl lt8 ↦ inv.3 k lt8 ∙ sym (get_or-append lo_bs hi_bs 0 k (omega (lt8, inv.1))) ∙ ap (λ l. get_or l k 0) (sym nbeq)
+            | inr ge8 ↦
+                ap (λ x. get_or known.loop-j.out-bytes x 0) (omega ge8)
+                  ∙ inv.4 (k - 8) (omega (lk, ge8))
+                  ∙ ap (λ x. get_or hi_bs x 0) (omega inv.1)
+                  ∙ sym (get_or-append_right lo_bs hi_bs 0 k (omega (ge8, inv.1)))
+                  ∙ ap (λ l. get_or l k 0) (sym nbeq) ]))
+
+pub name_cand-loop-j-preserved {𝓁} : name_cand-loop-j-preserved-goal {𝓁}
+name_cand-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let lt : known.loop-j.j < 7 = known.loop-j-test.is in
+    let step = unpack_u64_step known.loop-j.w (7 - known.loop-j.j) (omega lt) in
+    let rem_eq : unpack_u64 known.loop-j.w (7 - known.loop-j.j) ≡ (known.loop-j.w % 256) ∷ unpack_u64 (known.loop-j.w / 256) (7 - known.j.result) =
+        step ∙ grind only (known.b.is, known.if-b-eq0-2.is, known.j.is, lt) in
+    let b_eq : known.b.result ≡ get_or (unpack_u64 known.args.hi 7) known.loop-j.j 0 =
+        let h0 : get_or (unpack_u64 known.args.hi 7) (known.loop-j.j + 0) 0 ≡ get_or (unpack_u64 known.loop-j.w (7 - known.loop-j.j)) 0 0 =
+            inv.5 0 (subst (λ l. 0 < length l) (sym rem_eq) omega) in
+        let z0 : known.loop-j.j ≡ known.loop-j.j + 0 = omega in
+        known.b.is ∙ sym (ap (λ x. get_or (unpack_u64 known.args.hi 7) x 0) z0 ∙ h0 ∙ ap (λ l. get_or l 0 0) rem_eq) in
+    (omega (lt, known.j.is), inv.1,
+      inv.2 ∙ ap (λ l. known.loop-j.j + length l) rem_eq ∙ grind only (known.w.is, known.j.is),
+      (λ k lk. get_or-set-ne known.loop-j.out-bytes (8 + known.loop-j.j) k known.b.result 0 (omega lk) ∙ inv.3 k lk),
+      (λ k lk. elim (ℕ_discrete k known.loop-j.j) [
+        | yes e ↦ subst (λ x. get_or (set known.loop-j.out-bytes (8 + known.loop-j.j) known.b.result) (8 + x) 0 ≡ get_or (unpack_u64 known.args.hi 7) x 0) (sym e)
+            (get_or-set_same known.loop-j.out-bytes (8 + known.loop-j.j) known.b.result 0 (omega (lt, known.ranges)) ∙ b_eq)
+        | no ne ↦ get_or-set-ne known.loop-j.out-bytes (8 + known.loop-j.j) (8 + k) known.b.result 0 (omega ne) ∙ inv.4 k (omega (lk, known.j.is, ne)) ]),
+      (λ k lk.
+        let lk_div : k < length (unpack_u64 (known.loop-j.w / 256) (7 - known.j.result)) =
+            subst (λ w. k < length (unpack_u64 w (7 - known.j.result))) known.w.is lk in
+        let lk1 : suc k < length (unpack_u64 known.loop-j.w (7 - known.loop-j.j)) =
+            subst (λ l. suc k < length l) (sym rem_eq) (omega lk_div) in
+        ap (λ x. get_or (unpack_u64 known.args.hi 7) x 0) (omega known.j.is)
+          ∙ inv.5 (suc k) lk1
+          ∙ ap (λ l. get_or l (suc k) 0) rem_eq
+          ∙ ap (λ w. get_or (unpack_u64 w (7 - known.j.result)) k 0) (sym known.w.is)))
+
+pub name_cand-returns {𝓁} : name_cand-returns-goal {𝓁}
+name_cand-returns known =
+    let inv = known.loop-j.invariant in
+    let jeq : known.loop-j.j ≡ 7 = omega (inv.0, known.loop-j-test.is) in
+    let z = unpack_u64_zero known.loop-j.w in
+    let rem0 : unpack_u64 known.loop-j.w (7 - known.loop-j.j) ≡ [] =
+        subst (λ d. unpack_u64 known.loop-j.w d ≡ []) (omega jeq) z in
+    let hlen : length (unpack_u64 known.args.hi 7) ≡ 7 =
+        inv.2 ∙ ap (λ l. known.loop-j.j + length l) rem0 ∙ omega jeq in
+    let lo_bs = unpack_u64 known.args.lo 8 in
+    let hi_bs = unpack_u64 known.args.hi 7 in
+    let nbeq : name_bytes (make_name known.args.lo known.args.hi) ≡ lo_bs ++ hi_bs =
+        grind only (inv.1) in
+    let tot : length (lo_bs ++ hi_bs) ≡ 15 = length-append lo_bs hi_bs ∙ omega (inv.1, hlen) in
+    (omega,
+      (sym (ap length nbeq ∙ tot),
+        λ k lk.
+          let sp : (k < 8) ⊎ (8 ≤ k) = omega in
+          elim sp [
+            | inl lt8 ↦ inv.3 k lt8 ∙ sym (get_or-append lo_bs hi_bs 0 k (omega (lt8, inv.1))) ∙ ap (λ l. get_or l k 0) (sym nbeq)
+            | inr ge8 ↦
+                ap (λ x. get_or known.loop-j.out-bytes x 0) (omega ge8)
+                  ∙ inv.4 (k - 8) (omega (lk, ge8, jeq))
+                  ∙ ap (λ x. get_or hi_bs x 0) (omega inv.1)
+                  ∙ sym (get_or-append_right lo_bs hi_bs 0 k (omega (ge8, inv.1)))
+                  ∙ ap (λ l. get_or l k 0) (sym nbeq) ]))
+
+-- ---- 3. `valid_name` -> `name_bytes` round-trip and `resolve_vm_spec` ----
+
+no_zero_agree : (bs cs : List ℕ) (s1 s2 n : ℕ)
+    → ((i : ℕ) → i < n → get_or bs (s1 + i) 0 ≡ get_or cs (s2 + i) 0)
+    → no_zero bs s1 n ≡ no_zero cs s2 n
+unfolding no_zero
+no_zero_agree _ _ _ _ zero _ = refl
+no_zero_agree bs cs s1 s2 (suc n) eq =
+    let h0 : get_or bs s1 0 ≡ get_or cs s2 0 =
+        ap (λ x. get_or bs x 0) omega ∙ eq 0 omega ∙ ap (λ x. get_or cs x 0) omega in
+    let ih = no_zero_agree bs cs (s1 + 1) (s2 + 1) n (λ i li.
+        ap (λ x. get_or bs x 0) omega ∙ eq (suc i) (omega li) ∙ ap (λ x. get_or cs x 0) omega) in
+    grind only (h0, ih)
+
+pack_word_agree : (bs cs : List ℕ) (s1 s2 n : ℕ)
+    → ((i : ℕ) → i < n → get_or bs (s1 + i) 0 ≡ get_or cs (s2 + i) 0)
+    → pack_word bs s1 n ≡ pack_word cs s2 n
+unfolding pack_word
+pack_word_agree _ _ _ _ zero _ = refl
+pack_word_agree bs cs s1 s2 (suc n) eq =
+    let h0 : get_or bs s1 0 ≡ get_or cs s2 0 =
+        ap (λ x. get_or bs x 0) omega ∙ eq 0 omega ∙ ap (λ x. get_or cs x 0) omega in
+    let ih = pack_word_agree bs cs (s1 + 1) (s2 + 1) n (λ i li.
+        ap (λ x. get_or bs x 0) omega ∙ eq (suc i) (omega li) ∙ ap (λ x. get_or cs x 0) omega) in
+    grind only (h0, ih)
+
+no_zero_shift_cons : (x : ℕ) (xs : List ℕ) (at n : ℕ)
+    → no_zero (x ∷ xs) (suc at) n ≡ no_zero xs at n
+no_zero_shift_cons x xs at n = no_zero_agree (x ∷ xs) xs (suc at) at n (λ i _. let e : suc at + i ≡ suc (at + i) = omega in ap (λ k. get_or (x ∷ xs) k 0) e)
+
+pack_word_shift_cons : (x : ℕ) (xs : List ℕ) (at n : ℕ)
+    → pack_word (x ∷ xs) (suc at) n ≡ pack_word xs at n
+pack_word_shift_cons x xs at n = pack_word_agree (x ∷ xs) xs (suc at) at n (λ i _. let e : suc at + i ≡ suc (at + i) = omega in ap (λ k. get_or (x ∷ xs) k 0) e)
+
+chars_ok_unpack : (n w : ℕ) → chars_ok n w ≡ true
+    → (length (unpack_u64 w n) ≤ n)
+      × ((i : ℕ) → i < length (unpack_u64 w n) → is_name_char (get_or (unpack_u64 w n) i 0) ≡ true)
+      × (no_zero (unpack_u64 w n) 0 (length (unpack_u64 w n)) ≡ true)
+      × (pack_word (unpack_u64 w n) 0 (length (unpack_u64 w n)) ≡ w)
+unfolding chars_ok unpack_u64 no_zero pack_word
+chars_ok_unpack zero w ok =
+    let wz : w ≡ 0 = grind only (ok) in
+    (omega, (λ i li. absurd (omega li)), refl, sym wz)
+chars_ok_unpack (suc n) w ok =
+    elim (ℕ_discrete w 0) [
+      | yes wz ↦
+          let m0 : w % 256 ≡ 0 = grind only (wz) in
+          let u0 : unpack_u64 w (suc n) ≡ [] = grind only (m0) in
+          (subst (λ l. length l ≤ suc n) (sym u0) omega,
+            (λ i li. absurd (omega (subst (λ l. i < length l) u0 li))),
+            subst (λ l. no_zero l 0 (length l) ≡ true) (sym u0) refl,
+            subst (λ l. pack_word l 0 (length l) ≡ w) (sym u0) (sym wz))
+      | no wnz ↦
+          let b_ok : is_name_char (w % 256) ≡ true = grind only (ok, wnz) in
+          let b_nz : w % 256 ≢ 0 = λ z. grind only (b_ok, z) in
+          let rest_ok : chars_ok n (w / 256) ≡ true = grind only (ok, wnz) in
+          let ih = chars_ok_unpack n (w / 256) rest_ok in
+          let tl = unpack_u64 (w / 256) n in
+          let u_eq : unpack_u64 w (suc n) ≡ (w % 256) ∷ tl = grind only (b_nz) in
+          let nz_eq : no_zero ((w % 256) ∷ tl) 0 (suc (length tl)) ≡ true =
+              grind only (b_nz, no_zero_shift_cons (w % 256) tl 0 (length tl), ih.2) in
+          let pw_eq : pack_word ((w % 256) ∷ tl) 0 (suc (length tl)) ≡ w =
+              let s = pack_word_shift_cons (w % 256) tl 0 (length tl) in
+              omega (s, ih.3) in
+          (subst (λ l. length l ≤ suc n) (sym u_eq) (omega ih.0),
+            (λ i li.
+              let li2 : i < suc (length tl) = subst (λ l. i < length l) u_eq li in
+              let g_eq : get_or (unpack_u64 w (suc n)) i 0 ≡ get_or ((w % 256) ∷ tl) i 0 =
+                  ap (λ l. get_or l i 0) u_eq in
+              subst (λ x. is_name_char x ≡ true) (sym g_eq)
+                (elim i as (λ j. j < suc (length tl) → is_name_char (get_or ((w % 256) ∷ tl) j 0) ≡ true) [
+                  | zero ↦ λ _. b_ok
+                  | suc m ↦ λ lm. ih.1 m (omega lm) ] li2)),
+            subst (λ l. no_zero l 0 (length l) ≡ true) (sym u_eq) nz_eq,
+            subst (λ l. pack_word l 0 (length l) ≡ w) (sym u_eq) pw_eq) ]
+
+full_chars_unpack : (n w : ℕ) → full_chars n w ≡ true
+    → (length (unpack_u64 w n) ≡ n) × (chars_ok n w ≡ true)
+unfolding full_chars chars_ok unpack_u64
+full_chars_unpack zero w ok = (refl, ok)
+full_chars_unpack (suc n) w ok =
+    let b_ok : is_name_char (w % 256) ≡ true = grind only (ok) in
+    let b_nz : w % 256 ≢ 0 = λ z. grind only (b_ok, z) in
+    let ih = full_chars_unpack n (w / 256) (grind only (ok)) in
+    let u_eq : unpack_u64 w (suc n) ≡ (w % 256) ∷ unpack_u64 (w / 256) n = grind only (b_nz) in
+    (ap length u_eq ∙ ap suc ih.0, grind only (b_ok, ih.1))
+
+no_zero_all : (bs : List ℕ) (at n : ℕ) → ((j : ℕ) → j < n → get_or bs (at + j) 0 ≢ 0) → no_zero bs at n ≡ true
+unfolding no_zero
+no_zero_all _ _ zero _ = refl
+no_zero_all bs at (suc m) nz =
+    let h0 : get_or bs at 0 ≢ 0 = λ z. nz 0 omega (ap (λ x. get_or bs x 0) omega ∙ z) in
+    let ih = no_zero_all bs (at + 1) m (λ j lj z. nz (suc j) (omega lj) (ap (λ x. get_or bs x 0) omega ∙ z)) in
+    grind only (h0, ih)
+
+name_bytes_valid : (nm : Name) → valid_name nm ≡ true
+    → (1 ≤ length (name_bytes nm)) × (length (name_bytes nm) ≤ 15)
+      × (is_lower (get_or (name_bytes nm) 0 0) ≡ true)
+      × ((i : ℕ) → i < length (name_bytes nm) → is_name_char (get_or (name_bytes nm) i 0) ≡ true)
+      × ((bs : List ℕ) → (s e : ℕ) → Says bs s e (name_bytes nm) → word_name bs s e ≡ nm)
+unfolding word_name chars_ok full_chars no_zero
+name_bytes_valid nm ok =
+    let b0_low : is_lower (nm.lo % 256) ≡ true = grind only (ok) in
+    let b0_ok : is_name_char (nm.lo % 256) ≡ true = grind only (b0_low) in
+    let b0_nz : nm.lo % 256 ≢ 0 = λ z. grind only (b0_low, z) in
+    let lo_step : unpack_u64 nm.lo 8 ≡ (nm.lo % 256) ∷ unpack_u64 (nm.lo / 256) 7 =
+        unpack_u64_step nm.lo 8 omega ∙ grind only (b0_nz) in
+    elim (ℕ_discrete nm.hi 0) [
+      | yes hi0 ↦
+          let lo_ok : chars_ok 8 nm.lo ≡ true =
+              let c7 : chars_ok 7 (nm.lo / 256) ≡ true = grind only (ok, hi0) in
+              let lnz : nm.lo ≢ 0 = λ z. b0_nz (grind only (z)) in
+              grind only (lnz, b0_ok, c7) in
+          let lu = chars_ok_unpack 8 nm.lo lo_ok in
+          let hi_u : unpack_u64 nm.hi 7 ≡ [] =
+              unpack_u64_step nm.hi 7 omega ∙ grind only (hi0) in
+          let nbeq : name_bytes nm ≡ unpack_u64 nm.lo 8 =
+              elim (ℕ_discrete (length (unpack_u64 nm.lo 8)) 8) [
+                | yes e8 ↦ grind only (e8, hi_u) ∙ (list_ext (unpack_u64 nm.lo 8 ++ []) (unpack_u64 nm.lo 8) (length-append (unpack_u64 nm.lo 8) [] ∙ omega) (λ i li. get_or-append (unpack_u64 nm.lo 8) [] 0 i (omega (li, length-append (unpack_u64 nm.lo 8) []))))
+                | no ne8 ↦ grind only (ne8) ] in
+          let ge1 : 1 ≤ length (name_bytes nm) = omega (ap length nbeq, ap length lo_step) in
+          let le8 : length (name_bytes nm) ≤ 8 = omega (ap length nbeq, lu.0) in
+          let g0 : get_or (name_bytes nm) 0 0 ≡ nm.lo % 256 =
+              ap (λ l. get_or l 0 0) (nbeq ∙ lo_step) in
+          let round : (bs : List ℕ) → (s e : ℕ) → Says bs s e (name_bytes nm) → word_name bs s e ≡ nm =
+              λ bs s e says.
+                let n_eq : e - s ≡ length (unpack_u64 nm.lo 8) = omega (says.0, ap length nbeq) in
+                let ag : (i : ℕ) → i < length (unpack_u64 nm.lo 8) → get_or bs (s + i) 0 ≡ get_or (unpack_u64 nm.lo 8) (0 + i) 0 =
+                    λ i li. let zi : i ≡ 0 + i = omega in
+                      says.1 i (omega (li, ap length nbeq)) ∙ ap (λ l. get_or l i 0) nbeq ∙ ap (λ x. get_or (unpack_u64 nm.lo 8) x 0) zi in
+                let nz : no_zero bs s (e - s) ≡ true =
+                    subst (λ d. no_zero bs s d ≡ true) (sym n_eq) (no_zero_agree bs (unpack_u64 nm.lo 8) s 0 (length (unpack_u64 nm.lo 8)) ag ∙ lu.2) in
+                let pw : pack_word bs s (e - s) ≡ nm.lo =
+                    subst (λ d. pack_word bs s d ≡ nm.lo) (sym n_eq) (pack_word_agree bs (unpack_u64 nm.lo 8) s 0 (length (unpack_u64 nm.lo 8)) ag ∙ lu.3) in
+                let lo_is : word_lo bs s e ≡ nm.lo = grind only (n_eq, ge1, le8, nz, pw, ap length nbeq) in
+                let hi_is : word_hi bs s e ≡ nm.hi = grind only (n_eq, ge1, le8, nz, hi0, ap length nbeq) in
+                grind only (lo_is, hi_is) in
+          (ge1, omega le8, subst (λ x. is_lower x ≡ true) (sym g0) b0_low,
+            (λ i li. subst (λ l. is_name_char (get_or l i 0) ≡ true) (sym nbeq) (lu.1 i (omega (li, ap length nbeq)))),
+            round)
+      | no hinz ↦
+          let fc7 : full_chars 7 (nm.lo / 256) ≡ true = grind only (ok, hinz) in
+          let fc8 : full_chars 8 nm.lo ≡ true = grind only (b0_ok, fc7) in
+          let f8 = full_chars_unpack 8 nm.lo fc8 in
+          let lu = chars_ok_unpack 8 nm.lo f8.1 in
+          let c7 : chars_ok 7 nm.hi ≡ true = grind only (ok, hinz) in
+          let hu = chars_ok_unpack 7 nm.hi c7 in
+          let lo_bs = unpack_u64 nm.lo 8 in
+          let hi_bs = unpack_u64 nm.hi 7 in
+          let nbeq : name_bytes nm ≡ lo_bs ++ hi_bs = grind only (f8.0) in
+          let len_nb : length (name_bytes nm) ≡ 8 + length hi_bs =
+              ap length nbeq ∙ length-append lo_bs hi_bs ∙ omega f8.0 in
+          let g0 : get_or (name_bytes nm) 0 0 ≡ nm.lo % 256 =
+              ap (λ l. get_or l 0 0) nbeq ∙ get_or-append lo_bs hi_bs 0 0 (omega f8.0) ∙ ap (λ l. get_or l 0 0) lo_step in
+          let hi_ge1 : 1 ≤ length hi_bs =
+              let hnz : nm.hi % 256 ≢ 0 =
+                  let h_ok : is_name_char (nm.hi % 256) ≡ true = grind only (c7, hinz) in
+                  λ z. grind only (h_ok, z) in
+              let hs : unpack_u64 nm.hi 7 ≡ (nm.hi % 256) ∷ unpack_u64 (nm.hi / 256) 6 = unpack_u64_step nm.hi 7 omega ∙ grind only (hnz) in
+              omega (ap length hs) in
+          let all_ok : (i : ℕ) → i < length (name_bytes nm) → is_name_char (get_or (name_bytes nm) i 0) ≡ true =
+              λ i li.
+                let sp : (i < 8) ⊎ (8 ≤ i) = omega in
+                elim sp [
+                  | inl lt8 ↦
+                      let geq : get_or (name_bytes nm) i 0 ≡ get_or lo_bs i 0 =
+                          ap (λ l. get_or l i 0) nbeq ∙ get_or-append lo_bs hi_bs 0 i (omega (lt8, f8.0)) in
+                      subst (λ x. is_name_char x ≡ true) (sym geq) (lu.1 i (omega (lt8, f8.0)))
+                  | inr ge8 ↦
+                      let geq : get_or (name_bytes nm) i 0 ≡ get_or hi_bs (i - 8) 0 =
+                          ap (λ l. get_or l i 0) nbeq ∙ get_or-append_right lo_bs hi_bs 0 i (omega (ge8, f8.0)) ∙ ap (λ x. get_or hi_bs x 0) (omega f8.0) in
+                      subst (λ x. is_name_char x ≡ true) (sym geq) (hu.1 (i - 8) (omega (li, len_nb, ge8))) ] in
+          let nz_nb : (bs : List ℕ) → (s e : ℕ) → Says bs s e (name_bytes nm) → no_zero bs s (e - s) ≡ true =
+              λ bs s e says.
+                no_zero_all bs s (e - s) (λ j lj z.
+                  let okj = all_ok j (omega (lj, says.0)) in
+                  let eqj = says.1 j (omega (lj, says.0)) in
+                  grind only (okj, eqj, z)) in
+          let round : (bs : List ℕ) → (s e : ℕ) → Says bs s e (name_bytes nm) → word_name bs s e ≡ nm =
+              λ bs s e says.
+                let n_eq : e - s ≡ 8 + length hi_bs = omega (says.0, len_nb) in
+                let nz : no_zero bs s (e - s) ≡ true = nz_nb bs s e says in
+                let ag_lo : (i : ℕ) → i < 8 → get_or bs (s + i) 0 ≡ get_or lo_bs (0 + i) 0 =
+                    λ i lt8. let zi : i ≡ 0 + i = omega in
+                      says.1 i (omega (lt8, len_nb)) ∙ ap (λ l. get_or l i 0) nbeq ∙ get_or-append lo_bs hi_bs 0 i (omega (lt8, f8.0)) ∙ ap (λ x. get_or lo_bs x 0) zi in
+                let ag_hi : (i : ℕ) → i < length hi_bs → get_or bs (s + 8 + i) 0 ≡ get_or hi_bs (0 + i) 0 =
+                    λ i li. let zi : i ≡ 0 + i = omega in
+                      ap (λ x. get_or bs x 0) omega ∙ says.1 (8 + i) (omega (li, len_nb)) ∙ ap (λ l. get_or l (8 + i) 0) nbeq ∙ get_or-append_right lo_bs hi_bs 0 (8 + i) (omega f8.0) ∙ ap (λ x. get_or hi_bs x 0) (omega f8.0) ∙ ap (λ x. get_or hi_bs x 0) zi in
+                let pw_lo : pack_word bs s 8 ≡ nm.lo =
+                    pack_word_agree bs lo_bs s 0 8 ag_lo ∙ subst (λ d. pack_word lo_bs 0 d ≡ nm.lo) f8.0 lu.3 in
+                let pw_hi : pack_word bs (s + 8) (e - s - 8) ≡ nm.hi =
+                    subst (λ d. pack_word bs (s + 8) d ≡ nm.hi) (omega n_eq)
+                      (pack_word_agree bs hi_bs (s + 8) 0 (length hi_bs) ag_hi ∙ hu.3) in
+                let lo_is : word_lo bs s e ≡ nm.lo = grind only (n_eq, hi_ge1, hu.0, nz, pw_lo) in
+                let hi_is : word_hi bs s e ≡ nm.hi = grind only (n_eq, hi_ge1, hu.0, nz, pw_hi) in
+                grind only (lo_is, hi_is) in
+          (omega len_nb, omega (len_nb, hu.0), subst (λ x. is_lower x ≡ true) (sym g0) b0_low, all_ok, round) ]
+
+-- Under `Named v`, a present slot's name resolves back to that exact slot.
+resolve_present_name : (v : Vms) (slot : ℕ) (bs : List ℕ) (s e : ℕ)
+    → Named v → slot < 64 → Present v slot → Says bs s e (name_bytes (vm_name v slot))
+    → (resolve_vm_spec v bs s e < 64) × Present v (resolve_vm_spec v bs s e)
+unfolding resolve_vm_spec find_vm_named
+resolve_present_name v slot bs s e named lt pres says =
+    let nm = vm_name v slot in
+    let ok = named.0 slot lt pres in
+    let nb = name_bytes_valid nm ok in
+    let b0 : get_or bs s 0 ≡ get_or (name_bytes nm) 0 0 =
+        ap (λ x. get_or bs x 0) omega ∙ says.1 0 (omega nb.0) in
+    let kind2 : word_kind bs s e ≡ 2 =
+        let l0 = nb.2 in
+        let lts : s < e = omega (says.0, nb.0) in
+        grind only (lts, b0, l0) in
+    let wn : word_name bs s e ≡ nm = nb.4 bs s e says in
+    let f_bound = find_vm_from_bound v nm 64 0 omega in
+    let not64 : find_vm_from v nm 64 0 ≢ 64 = λ eq64.
+        let abs = Rattle.rv_shell.crate.proofs.Names.find_vm_from_absent v nm 64 0 omega eq64 slot omega lt pres in
+        grind only (abs) in
+    let flt : find_vm_from v nm 64 0 < 64 = omega (f_bound, not64) in
+    let hit = Rattle.rv_shell.crate.proofs.Names.find_vm_from_hit v nm 64 0 omega flt in
+    let res_eq : resolve_vm_spec v bs s e ≡ find_vm_from v nm 64 0 =
+        grind only (says.0, nb.0, kind2, wn, ok, flt) in
+    (subst (λ x. x < 64) (sym res_eq) flt, subst (λ x. Present v x) (sym res_eq) hit.0)
+
+-- ---- 4. `scan_pos` / `scan_cur_start` fuel & `loop-scan` ----
+
+past_blanks_bounds : (bs : List ℕ) (n i : ℕ) → (i ≤ past_blanks bs n i) × (past_blanks bs n i ≤ i + n)
+past_blanks_bounds _ zero _ = (omega, omega)
+past_blanks_bounds bs (suc n) i =
+    let ih = past_blanks_bounds bs n (i + 1) in
+    grind only (ih)
+
+past_blanks_nonblank : (bs : List ℕ) (n i : ℕ) → past_blanks bs n i < i + n → get_or bs (past_blanks bs n i) 0 ≢ 32
+past_blanks_nonblank _ zero _ lt = absurd (omega lt)
+past_blanks_nonblank bs (suc n) i lt =
+    elim (ℕ_discrete (get_or bs i 0) 32) [
+      | yes sp ↦
+          let ih = past_blanks_nonblank bs n (i + 1) (grind only (lt, sp)) in
+          grind only (sp, ih)
+      | no nsp ↦ grind only (nsp) ]
+
+past_word_bounds : (bs : List ℕ) (n i : ℕ) → (i ≤ past_word bs n i) × (past_word bs n i ≤ i + n)
+past_word_bounds _ zero _ = (omega, omega)
+past_word_bounds bs (suc n) i =
+    let ih = past_word_bounds bs n (i + 1) in
+    grind only (ih)
+
+past_word_gt : (bs : List ℕ) (n i : ℕ) → 0 < n → get_or bs i 0 ≢ 32 → i < past_word bs n i
+past_word_gt _ zero _ pos _ = absurd (omega pos)
+past_word_gt bs (suc n) i _ nsp =
+    let ih = past_word_bounds bs n (i + 1) in
+    grind only (nsp, ih.0)
+
+scan_pos_fuel : (bs : List ℕ) (ln f1 f2 from_ : ℕ) → from_ ≤ ln → ln - from_ ≤ f1 → ln - from_ ≤ f2
+    → scan_pos bs ln f1 from_ ≡ scan_pos bs ln f2 from_
+unfolding scan_pos
+scan_pos_fuel bs ln zero zero _ _ _ _ = refl
+scan_pos_fuel bs ln zero (suc f2) from_ fle le1 _ =
+    let eq : from_ ≡ ln = omega (fle, le1) in
+    let d0 : ln - from_ ≡ 0 = omega eq in
+    let s0 : past_blanks bs (ln - from_) from_ ≡ ln =
+        subst (λ d. past_blanks bs d from_ ≡ from_) (sym d0) refl ∙ eq in
+    grind only (s0)
+scan_pos_fuel bs ln (suc f1) zero from_ fle _ le2 =
+    let eq : from_ ≡ ln = omega (fle, le2) in
+    let d0 : ln - from_ ≡ 0 = omega eq in
+    let s0 : past_blanks bs (ln - from_) from_ ≡ ln =
+        subst (λ d. past_blanks bs d from_ ≡ from_) (sym d0) refl ∙ eq in
+    grind only (s0)
+scan_pos_fuel bs ln (suc f1) (suc f2) from_ fle le1 le2 =
+    let s = past_blanks bs (ln - from_) from_ in
+    let sb = past_blanks_bounds bs (ln - from_) from_ in
+    elim (ℕ_discrete s ln) [
+      | yes sln ↦ grind only (sln)
+      | no nsln ↦
+          let flt : from_ < ln = omega (sb.0, sb.1, nsln) in
+          let slt : s < from_ + (ln - from_) = omega (sb.1, nsln, flt) in
+          let s_nb = past_blanks_nonblank bs (ln - from_) from_ slt in
+          let e = past_word bs (ln - s) s in
+          let eb = past_word_bounds bs (ln - s) s in
+          let eg = past_word_gt bs (ln - s) s (omega (sb.1, nsln, flt)) s_nb in
+          elim (ℕ_discrete e ln) [
+            | yes eln ↦ grind only (nsln, eln)
+            | no neln ↦
+                let ih = scan_pos_fuel bs ln f1 f2 e (omega (eb.1, sb.1, flt)) (omega (le1, sb.0, eg)) (omega (le2, sb.0, eg)) in
+                grind only (nsln, neln, ih) ] ]
+
+scan_cur_start_fuel : (bs : List ℕ) (ln f1 f2 from_ : ℕ) → from_ ≤ ln → ln - from_ ≤ f1 → ln - from_ ≤ f2
+    → scan_cur_start bs ln f1 from_ ≡ scan_cur_start bs ln f2 from_
+unfolding scan_cur_start
+scan_cur_start_fuel bs ln zero zero _ _ _ _ = refl
+scan_cur_start_fuel bs ln zero (suc f2) from_ fle le1 _ =
+    let eq : from_ ≡ ln = omega (fle, le1) in
+    let d0 : ln - from_ ≡ 0 = omega eq in
+    let s0 : past_blanks bs (ln - from_) from_ ≡ ln =
+        subst (λ d. past_blanks bs d from_ ≡ from_) (sym d0) refl ∙ eq in
+    grind only (s0)
+scan_cur_start_fuel bs ln (suc f1) zero from_ fle _ le2 =
+    let eq : from_ ≡ ln = omega (fle, le2) in
+    let d0 : ln - from_ ≡ 0 = omega eq in
+    let s0 : past_blanks bs (ln - from_) from_ ≡ ln =
+        subst (λ d. past_blanks bs d from_ ≡ from_) (sym d0) refl ∙ eq in
+    grind only (s0)
+scan_cur_start_fuel bs ln (suc f1) (suc f2) from_ fle le1 le2 =
+    let s = past_blanks bs (ln - from_) from_ in
+    let sb = past_blanks_bounds bs (ln - from_) from_ in
+    elim (ℕ_discrete s ln) [
+      | yes sln ↦ grind only (sln)
+      | no nsln ↦
+          let flt : from_ < ln = omega (sb.0, sb.1, nsln) in
+          let slt : s < from_ + (ln - from_) = omega (sb.1, nsln, flt) in
+          let s_nb = past_blanks_nonblank bs (ln - from_) from_ slt in
+          let e = past_word bs (ln - s) s in
+          let eb = past_word_bounds bs (ln - s) s in
+          let eg = past_word_gt bs (ln - s) s (omega (sb.1, nsln, flt)) s_nb in
+          elim (ℕ_discrete e ln) [
+            | yes eln ↦ grind only (nsln, eln)
+            | no neln ↦
+                let ih = scan_cur_start_fuel bs ln f1 f2 e (omega (eb.1, sb.1, flt)) (omega (le1, sb.0, eg)) (omega (le2, sb.0, eg)) in
+                grind only (nsln, neln, ih) ] ]
+
+scan_pos_step : (bs : List ℕ) (ln from_ : ℕ) → from_ < ln
+    → scan_pos bs ln (ln - from_) from_
+        ≡ let s = past_blanks bs (ln - from_) from_ in
+          cond (eqb s ln) 0
+            (let e = past_word bs (ln - s) s in
+              cond (eqb e ln) 0 (suc (scan_pos bs ln (ln - from_ - 1) e)))
+unfolding scan_pos
+scan_pos_step bs ln from_ lt =
+    let d_pos : 0 < ln - from_ = omega lt in
+    let m = ln - from_ - 1 in
+    let deq : ln - from_ ≡ suc m = omega lt in
+    subst (λ d. scan_pos bs ln d from_ ≡ cond (eqb (past_blanks bs (ln - from_) from_) ln) 0 (cond (eqb (past_word bs (ln - past_blanks bs (ln - from_) from_) (past_blanks bs (ln - from_) from_)) ln) 0 (suc (scan_pos bs ln m (past_word bs (ln - past_blanks bs (ln - from_) from_) (past_blanks bs (ln - from_) from_)))))) (sym deq) refl
+
+scan_cur_start_step : (bs : List ℕ) (ln from_ : ℕ) → from_ < ln
+    → scan_cur_start bs ln (ln - from_) from_
+        ≡ let s = past_blanks bs (ln - from_) from_ in
+          cond (eqb s ln) ln
+            (let e = past_word bs (ln - s) s in
+              cond (eqb e ln) s (scan_cur_start bs ln (ln - from_ - 1) e))
+unfolding scan_cur_start
+scan_cur_start_step bs ln from_ lt =
+    let m = ln - from_ - 1 in
+    let deq : ln - from_ ≡ suc m = omega lt in
+    subst (λ d. scan_cur_start bs ln d from_ ≡ cond (eqb (past_blanks bs (ln - from_) from_) ln) ln (cond (eqb (past_word bs (ln - past_blanks bs (ln - from_) from_) (past_blanks bs (ln - from_) from_)) ln) (past_blanks bs (ln - from_) from_) (scan_cur_start bs ln m (past_word bs (ln - past_blanks bs (ln - from_) from_) (past_blanks bs (ln - from_) from_))))) (sym deq) refl
+
+pub complete-loop-scan-preserved {𝓁} : complete-loop-scan-preserved-goal {𝓁}
+complete-loop-scan-preserved known =
+    let inv = known.loop-scan.invariant in
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let scan = known.loop-scan.scan in
+    let lt : scan < ln = known.loop-scan-test.is in
+    let s = known.word_start-s.result in
+    let s_eq = known.word_start-s.ensures.there in
+    let s_b = known.word_start-s.ensures.value in
+    let e = known.word_end-e.result in
+    let e_eq = known.word_end-e.ensures.there in
+    let e_b = known.word_end-e.ensures.value in
+    let s_nb : get_or bs s 0 ≢ 32 =
+        subst (λ x. get_or bs x 0 ≢ 32) (sym s_eq)
+          (past_blanks_nonblank bs (ln - scan) scan (omega (s_eq, s_b.1, known.if-s-len.is, lt))) in
+    let eg : s < e =
+        subst (λ x. s < x) (sym e_eq) (past_word_gt bs (ln - s) s (omega (s_b.1, known.if-s-len.is)) s_nb) in
+    let sp_step = scan_pos_step bs ln scan lt in
+    let sp_fuel = scan_pos_fuel bs ln (ln - e) (ln - scan - 1) e e_b.1 omega (omega (s_b.0, eg, lt)) in
+    let sc_step = scan_cur_start_step bs ln scan lt in
+    let sc_fuel = scan_cur_start_fuel bs ln (ln - e) (ln - scan - 1) e e_b.1 omega (omega (s_b.0, eg, lt)) in
+    let pos_eq : known.pos.result + scan_pos bs ln (ln - e) e ≡ cur_pos bs ln =
+        grind only (known.pos.is, inv.5, sp_step, sp_fuel, s_eq, e_eq, known.if-s-len.is, known.if-e-len.is) in
+    let cs_eq : scan_cur_start bs ln (ln - e) e ≡ cur_word_start bs ln =
+        sym (sym inv.6 ∙ sc_step ∙ grind only (s_eq, e_eq, known.if-s-len.is, known.if-e-len.is, sc_fuel)) in
+    (e_b.1, omega (inv.1, known.pos.is, s_b.0, eg), refl, inv.3, inv.4, pos_eq, cs_eq,
+      (λ z. absurd (omega (z, known.pos.is))),
+      (λ _. elim known.if-pos-eq0.branch [
+        | inl w ↦
+            let sc0 = inv.7 w.if-pos-eq0.is in
+            (w.w0_s-is ∙ s_eq ∙ grind only (sc0), w.w0_e-is ∙ e_eq ∙ ap (λ x. second_end bs ln x) (sym w.w0_s-is), omega (w.w0_s-is, w.w0_e-is, e_b.0), omega (w.w0_e-is, e_b.1))
+        | inr w ↦
+            let prev = inv.8 (omega w.if-pos-eq0.is) in
+            (w.w0_s-is ∙ prev.0, w.w0_e-is ∙ prev.1 ∙ ap (λ x. second_end bs ln x) (sym w.w0_s-is), omega (w.w0_s-is, w.w0_e-is, prev.2), omega (w.w0_e-is, prev.3)) ]),
+      (λ eq1. elim known.if-pos-eq0.branch [
+        | inl w ↦ sym w.w0_e-is
+        | inr w ↦ absurd (omega (eq1, known.pos.is, w.if-pos-eq0.is)) ]),
+      (λ ge2. elim known.if-pos-eq0.branch [
+        | inl w ↦ absurd (omega (ge2, known.pos.is, w.if-pos-eq0.is))
+        | inr w ↦ elim w.if-pos-eq1.branch [
+            | inl w1 ↦
+                let prev0 = inv.8 (omega w1.if-pos-eq1.is) in
+                let sc1 = inv.9 w1.if-pos-eq1.is in
+                let s_is_second : s ≡ second_start bs ln =
+                    s_eq ∙ grind only (sc1, prev0.0, prev0.1) in
+                (w.w1_s-is ∙ w1.w1_s-is ∙ s_is_second,
+                  w.w1_e-is ∙ w1.w1_e-is ∙ e_eq ∙ ap (λ x. second_end bs ln x) (sym (w.w1_s-is ∙ w1.w1_s-is)),
+                  omega (w.w1_s-is, w1.w1_s-is, w.w1_e-is, w1.w1_e-is, e_b.0),
+                  omega (w.w1_e-is, w1.w1_e-is, e_b.1))
+            | inr w1 ↦
+                let prev1 = inv.10 (omega (w.if-pos-eq0.is, w1.if-pos-eq1.is)) in
+                (w.w1_s-is ∙ w1.w1_s-is ∙ prev1.0,
+                  w.w1_e-is ∙ w1.w1_e-is ∙ prev1.1 ∙ ap (λ x. second_end bs ln x) (sym (w.w1_s-is ∙ w1.w1_s-is)),
+                  omega (w.w1_s-is, w1.w1_s-is, w.w1_e-is, w1.w1_e-is, prev1.2),
+                  omega (w.w1_e-is, w1.w1_e-is, prev1.3)) ] ]))
+
+-- ---- 5. Candidate equivalence: `IsCandidate` <-> `cand_at_of` ----
+
+-- Candidate words never contain a space (32) and are non-empty when active.
+cand_no_space : (v : Vms) (mode group idx i : ℕ) → Named v
+    → i < length (cand_at_of v mode group idx)
+    → get_or (cand_at_of v mode group idx) i 0 ≢ 32
+cand_no_space v mode group idx i named lt =
+    elim (ℕ_discrete mode 1) [
+      | yes m1 ↦
+          let lt5 : idx < 5 = grind only (m1, lt) in
+          elim (ℕ_discrete idx 0) [ | yes e ↦ grind (m1, e, lt)
+          | no nu76 ↦ elim (ℕ_discrete idx 1) [ | yes e ↦ grind (m1, e, lt)
+          | no nu77 ↦ elim (ℕ_discrete idx 2) [ | yes e ↦ grind (m1, e, lt)
+          | no nu78 ↦ elim (ℕ_discrete idx 3) [ | yes e ↦ grind (m1, e, lt)
+          | no nu79 ↦ let e : idx ≡ 4 = omega lt5 in grind (m1, e, lt) ] ] ] ]
+      | no nm1 ↦ elim (ℕ_discrete mode 2) [
+          | yes m2 ↦
+              let lt4 : idx < 4 = grind only (m2, lt) in
+              elim (ℕ_discrete idx 0) [ | yes e ↦ grind (m2, e, lt)
+              | no nu80 ↦ elim (ℕ_discrete idx 1) [ | yes e ↦ grind (m2, e, lt)
+              | no nu81 ↦ elim (ℕ_discrete idx 2) [ | yes e ↦ grind (m2, e, lt)
+              | no nu82 ↦ let e : idx ≡ 3 = omega lt4 in grind (m2, e, lt) ] ] ]
+          | no nm2 ↦ elim (ℕ_discrete mode 3) [
+              | yes m3 ↦
+                  let lt25 : idx < 25 = grind only (m3, lt) in
+                  let geq : cmd_group_of (idx + 2) ≡ group = grind only (m3, lt, lt25) in
+                  let id = idx + 2 in
+                  let ceq : cand_at_of v mode group idx ≡ cmd_verb_of id = grind only (m3, lt25, geq) in
+                  let lti : i < length (cmd_verb_of id) = subst (λ l. i < length l) ceq lt in
+                  let nsp_verb : get_or (cmd_verb_of id) i 0 ≢ 32 =
+                      elim (ℕ_discrete id 2) [ | yes e ↦ grind (e, lti)
+                      | no nu83 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e, lti)
+                      | no nu84 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e, lti)
+                      | no nu85 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e, lti)
+                      | no nu86 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e, lti)
+                      | no nu87 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e, lti)
+                      | no nu88 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e, lti)
+                      | no nu89 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e, lti)
+                      | no nu90 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e, lti)
+                      | no nu91 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e, lti)
+                      | no nu92 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e, lti)
+                      | no nu93 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e, lti)
+                      | no nu94 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e, lti)
+                      | no nu95 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e, lti)
+                      | no nu96 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e, lti)
+                      | no nu97 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e, lti)
+                      | no nu98 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e, lti)
+                      | no nu99 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e, lti)
+                      | no nu100 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e, lti)
+                      | no nu101 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e, lti)
+                      | no nu102 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e, lti)
+                      | no nu103 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e, lti)
+                      | no nu104 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e, lti)
+                      | no nu105 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e, lti)
+                      | no nu106 ↦ let e : id ≡ 26 = omega lt25 in grind (e, lti) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] in
+                  λ z. nsp_verb (ap (λ l. get_or l i 0) (sym ceq) ∙ z)
+              | no nm3 ↦ elim (ℕ_discrete mode 4) [
+                  | yes m4 ↦
+                      let z0 : idx ≡ 0 = grind only (m4, lt) in
+                      grind (m4, z0, lt)
+                  | no nm4 ↦ elim (ℕ_discrete mode 5) [
+                      | yes m5 ↦
+                          let lt64 : idx < 64 = grind only (m5, lt) in
+                          let pres : Present v idx = λ z. grind only (m5, lt64, z, lt) in
+                          let ceq : cand_at_of v mode group idx ≡ name_bytes (vm_name v idx) =
+                              grind only (m5, lt64, pres) in
+                          let nb = name_bytes_valid (vm_name v idx) (named.0 idx lt64 pres) in
+                          let oki = nb.3 i (subst (λ l. i < length l) ceq lt) in
+                          λ z. grind only (oki, ap (λ l. get_or l i 0) ceq, z)
+                      | no nm5 ↦ absurd (grind only (nm1, nm2, nm3, nm4, nm5, lt)) ] ] ] ] ]
+
+-- Non-emptiness of each group word (1..=5), verb word (2..=26), anyway, and valid VM name.
+group_word_nonempty : (g : ℕ) → 1 ≤ g → g ≤ 5 → 0 < length (group_word g)
+group_word_nonempty g lo hi =
+    elim (ℕ_discrete g 1) [ | yes e ↦ grind (e)
+    | no nu107 ↦ elim (ℕ_discrete g 2) [ | yes e ↦ grind (e)
+    | no nu108 ↦ elim (ℕ_discrete g 3) [ | yes e ↦ grind (e)
+    | no nu109 ↦ elim (ℕ_discrete g 4) [ | yes e ↦ grind (e)
+    | no nu110 ↦ let e : g ≡ 5 = omega (lo, hi) in grind (e) ] ] ] ]
+
+cmd_verb_nonempty : (id : ℕ) → 2 ≤ id → id ≤ 26 → 0 < length (cmd_verb_of id)
+cmd_verb_nonempty id lo hi =
+    elim (ℕ_discrete id 2) [ | yes e ↦ grind (e)
+    | no nu111 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e)
+    | no nu112 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e)
+    | no nu113 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e)
+    | no nu114 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e)
+    | no nu115 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e)
+    | no nu116 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e)
+    | no nu117 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e)
+    | no nu118 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e)
+    | no nu119 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e)
+    | no nu120 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e)
+    | no nu121 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e)
+    | no nu122 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e)
+    | no nu123 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e)
+    | no nu124 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e)
+    | no nu125 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e)
+    | no nu126 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e)
+    | no nu127 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e)
+    | no nu128 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e)
+    | no nu129 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e)
+    | no nu130 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e)
+    | no nu131 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e)
+    | no nu132 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e)
+    | no nu133 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e)
+    | no nu134 ↦ let e : id ≡ 26 = omega (lo, hi) in grind (e) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+-- ---- 6. `complete::loop-idx` preserved ----
+
+pub complete-loop-idx-preserved {𝓁} : complete-loop-idx-preserved-goal {𝓁}
+complete-loop-idx-preserved known =
+    let inv = known.loop-idx.invariant in
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let cs = known.after-loop-scan.cur_start in
+    let v = known.args.vms.now in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let idx = known.loop-idx.idx in
+    let c = known.cand_at-c.result in
+    let cis = known.cand_at-c.ensures.value.1 in
+    let cw = cand_at_of v mode grp idx in
+    let clen : c.len ≤ 15 = known.cand_at-c.ensures.value.0 in
+    let lt_lim : idx < cand_limit_of mode = omega (known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    elim known.if-cand_matches.branch [
+      | inr nm ↦
+          let no_hit : 0 < length cw → Matches bs cs ln cw → No = λ pos m.
+              known.cand_matches.ensures.not nm.if-cand_matches.is
+                (omega (pos, cis.0)) (omega (m.0, cis.0))
+                (λ i li. m.1 i (omega (li, known.cur_len.is)) ∙ sym (cis.1 i (omega (li, m.0, cis.0)))) in
+          (omega (lt_lim, known.idx.is), omega (inv.1, nm.matches-is, known.idx.is), inv.2, inv.3,
+            (λ mz k lk pos m.
+              elim (ℕ_discrete k idx) [
+                | yes ek ↦ no_hit (subst (λ x. 0 < length (cand_at_of v mode grp x)) ek pos) (subst (λ x. Matches bs cs ln (cand_at_of v mode grp x)) ek m)
+                | no nek ↦ inv.4 (sym nm.matches-is ∙ mz) k (omega (lk, known.idx.is, nek)) pos m ]),
+            (λ m1.
+              let prev = inv.5 (omega (m1, nm.matches-is)) in
+              let f = prev.3 in
+              (omega (prev.0, nm.lcp-is), omega (prev.1, nm.lcp-is, nm.first-len-is), omega (prev.2, nm.first-len-is),
+                (f.0, omega (f.1, known.idx.is), f.2,
+                  (nm.first-len-is ∙ f.3.0, λ i li. ap (λ l. get_or l i 0) nm.first-bytes-is ∙ f.3.1 i (omega (li, nm.first-len-is))), f.4),
+                (λ k lk pos m.
+                  elim (ℕ_discrete k idx) [
+                    | yes ek ↦ absurd (omega (no_hit (subst (λ x. 0 < length (cand_at_of v mode grp x)) ek pos) (subst (λ x. Matches bs cs ln (cand_at_of v mode grp x)) ek m)))
+                    | no nek ↦
+                        let pk = prev.4 k (omega (lk, known.idx.is, nek)) pos m in
+                        (omega (pk.0, nm.lcp-is),
+                          (λ j lj. pk.1 j (omega (lj, nm.lcp-is)) ∙ ap (λ l. get_or l j 0) (sym nm.first-bytes-is)),
+                          (λ eq1.
+                            let pk1 = pk.2 (sym nm.matches-is ∙ eq1) in
+                            (pk1.0 ∙ sym nm.first-len-is, λ j lj. pk1.1 j (omega (lj, nm.first-len-is)) ∙ ap (λ l. get_or l j 0) (sym nm.first-bytes-is)))) ]),
+                (λ llt.
+                  let d = prev.5 (omega (llt, nm.lcp-is, nm.first-len-is)) in
+                  (d.0, omega (d.1, known.idx.is), d.2, d.3,
+                    elim d.4 [
+                      | inl le ↦ inl (omega (le, nm.lcp-is))
+                      | inr neq ↦ inr (λ eq. neq (ap (λ x. get_or (cand_at_of v mode grp d.0) x 0) (sym nm.lcp-is) ∙ eq ∙ ap (λ l. get_or l known.if-cand_matches.lcp 0) nm.first-bytes-is ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) nm.lcp-is)) ])))) )
+      | inl hit ↦
+          let cm = known.cand_matches.ensures.value hit.if-cand_matches.is in
+          let cw_pos : 0 < length cw = omega (cm.0, cis.0) in
+          let cw_m : Matches bs cs ln cw =
+              (omega (cm.1, cis.0), λ i li. cm.2 i li ∙ cis.1 i (omega (li, cm.1))) in
+          elim hit.if-matches-eq0.branch [
+            | inl first_hit ↦
+                let mz0 : known.loop-idx.matches ≡ 0 = first_hit.if-matches-eq0.is in
+                let f_len : known.if-cand_matches.first-len ≡ c.len = hit.first-len-is ∙ first_hit.first-len-is in
+                let f_bs : known.if-cand_matches.first-bytes ≡ c.bytes = hit.first-bytes-is ∙ first_hit.first-bytes-is in
+                let lcp_is : known.if-cand_matches.lcp ≡ c.len = hit.lcp-is ∙ first_hit.lcp-is in
+                let m_is : known.if-cand_matches.matches ≡ 1 = omega (hit.matches-is, mz0) in
+                (omega (lt_lim, known.idx.is), omega (inv.1, hit.matches-is, known.idx.is), inv.2, inv.3,
+                  (λ mz. absurd (omega (mz, m_is))),
+                  (λ _.
+                    (omega (lcp_is, cm.1, known.cur_len.is), omega (lcp_is, f_len), omega (clen, f_len),
+                      (idx, omega known.idx.is, cw_pos,
+                        (f_len ∙ cis.0, λ i li. ap (λ l. get_or l i 0) f_bs ∙ cis.1 i (omega (li, f_len))), cw_m),
+                      (λ k lk pos m.
+                        elim (ℕ_discrete k idx) [
+                          | yes ek ↦
+                              let e_cw : cand_at_of v mode grp k ≡ cw = ap (λ x. cand_at_of v mode grp x) ek in
+                              (omega (lcp_is, cis.0, ap length e_cw),
+                                (λ j lj. ap (λ l. get_or l j 0) e_cw ∙ sym (cis.1 j (omega (lj, lcp_is))) ∙ ap (λ l. get_or l j 0) (sym f_bs)),
+                                (λ _. (ap length e_cw ∙ sym cis.0 ∙ sym f_len,
+                                  λ j lj. ap (λ l. get_or l j 0) e_cw ∙ sym (cis.1 j (omega (lj, f_len))) ∙ ap (λ l. get_or l j 0) (sym f_bs))))
+                          | no nek ↦ absurd (omega (inv.4 mz0 k (omega (lk, known.idx.is, nek)) pos m)) ]),
+                      (λ llt. absurd (omega (llt, lcp_is, f_len))))))
+            | inr next_hit ↦
+                let prev = inv.5 (omega next_hit.if-matches-eq0.is) in
+                let sp = next_hit.shared_prefix-lcp.ensures.value in
+                let new_lcp = next_hit.shared_prefix-lcp.result in
+                let f_len : known.if-cand_matches.first-len ≡ known.loop-idx.first.len = hit.first-len-is ∙ next_hit.first-len-is in
+                let f_bs : known.if-cand_matches.first-bytes ≡ known.loop-idx.first.bytes = hit.first-bytes-is ∙ next_hit.first-bytes-is in
+                let lcp_is : known.if-cand_matches.lcp ≡ new_lcp = hit.lcp-is ∙ next_hit.lcp-is in
+                let m_ge2 : 2 ≤ known.if-cand_matches.matches = omega (hit.matches-is, next_hit.if-matches-eq0.is) in
+                let cur_le_lcp : known.cur_len.result ≤ new_lcp =
+                    let cases : (known.cur_len.result ≤ new_lcp) ⊎ (new_lcp < known.cur_len.result) = omega in
+                    elim cases [
+                      | inl le ↦ le
+                      | inr lt_cur ↦
+                          let d = sp.3 (omega (lt_cur, prev.0)) in
+                          elim d [
+                            | inl eq_len ↦ absurd (omega (lt_cur, eq_len, cm.1, known.cur_len.is))
+                            | inr diff ↦
+                                let f_eq : get_or known.loop-idx.first.bytes new_lcp 0 ≡ get_or bs (cs + new_lcp) 0 =
+                                    prev.3.3.1 new_lcp (omega (lt_cur, prev.0, prev.1)) ∙ sym (prev.3.4.1 new_lcp (omega (lt_cur, known.cur_len.is))) in
+                                let c_eq : get_or c.bytes new_lcp 0 ≡ get_or bs (cs + new_lcp) 0 =
+                                    sym (cm.2 new_lcp (omega (lt_cur, known.cur_len.is))) in
+                                absurd (diff (f_eq ∙ sym c_eq)) ] ] in
+                (omega (lt_lim, known.idx.is), omega (inv.1, hit.matches-is, known.idx.is), inv.2, inv.3,
+                  (λ mz. absurd (omega (mz, m_ge2))),
+                  (λ _.
+                    (omega (cur_le_lcp, lcp_is), omega (sp.0, prev.1, lcp_is, f_len), omega (prev.2, f_len),
+                      (prev.3.0, omega (prev.3.1, known.idx.is), prev.3.2,
+                        (f_len ∙ prev.3.3.0, λ i li. ap (λ l. get_or l i 0) f_bs ∙ prev.3.3.1 i (omega (li, f_len))), prev.3.4),
+                      (λ k lk pos m.
+                        elim (ℕ_discrete k idx) [
+                          | yes ek ↦
+                              let e_cw : cand_at_of v mode grp k ≡ cw = ap (λ x. cand_at_of v mode grp x) ek in
+                              (omega (lcp_is, sp.1, cis.0, ap length e_cw),
+                                (λ j lj. ap (λ l. get_or l j 0) e_cw ∙ sym (cis.1 j (omega (lj, lcp_is, sp.1))) ∙ sym (sp.2 j (omega (lj, lcp_is))) ∙ ap (λ l. get_or l j 0) (sym f_bs)),
+                                (λ eq1. absurd (omega (eq1, m_ge2))))
+                          | no nek ↦
+                              let pk = prev.4 k (omega (lk, known.idx.is, nek)) pos m in
+                              (omega (lcp_is, sp.0, pk.0),
+                                (λ j lj. pk.1 j (omega (lj, lcp_is, sp.0)) ∙ ap (λ l. get_or l j 0) (sym f_bs)),
+                                (λ eq1. absurd (omega (eq1, m_ge2)))) ]),
+                      (λ llt.
+                        let sp_lt : (new_lcp < known.loop-idx.lcp) ⊎ (new_lcp ≡ known.loop-idx.lcp) = omega (sp.0) in
+                        elim sp_lt [
+                          | inl dropped ↦
+                              let d = sp.3 dropped in
+                              (idx, omega known.idx.is, cw_pos, cw_m,
+                                let c_cases : (new_lcp < c.len) ⊎ (new_lcp ≡ c.len) = omega (sp.1) in
+                                elim c_cases [
+                                  | inr eq_len ↦ inl (omega (eq_len, cis.0, lcp_is))
+                                  | inl lt_c ↦ elim d [
+                                      | inl eq_len ↦ inl (omega (eq_len, cis.0, lcp_is))
+                                      | inr diff ↦ inr (λ eq.
+                                          let eq_b : get_or known.loop-idx.first.bytes new_lcp 0 ≡ get_or c.bytes new_lcp 0 =
+                                              ap (λ l. get_or l new_lcp 0) (sym f_bs)
+                                                ∙ ap (λ x. get_or known.if-cand_matches.first-bytes x 0) (sym lcp_is)
+                                                ∙ sym eq
+                                                ∙ ap (λ x. get_or cw x 0) lcp_is
+                                                ∙ sym (cis.1 new_lcp lt_c) in
+                                          diff eq_b) ] ])
+                          | inr kept ↦
+                              let d = prev.5 (omega (llt, lcp_is, kept, f_len)) in
+                              (d.0, omega (d.1, known.idx.is), d.2, d.3,
+                                elim d.4 [
+                                  | inl le ↦ inl (omega (le, lcp_is, kept))
+                                  | inr neq ↦ inr (λ eq. neq (ap (λ x. get_or (cand_at_of v mode grp d.0) x 0) (sym (lcp_is ∙ kept)) ∙ eq ∙ ap (λ l. get_or l known.if-cand_matches.lcp 0) f_bs ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (lcp_is ∙ kept))) ]) ])))) ] ]
+
+-- ---- 7. Bridge between `after-loop-scan` / `if-pos-eq0-2` and `IsCandidate` / `AcceptedWord` ----
+
+-- Connects `IsCandidate` with `(mode, group)` chosen by `complete`.
+cand_equiv_from_mode : (v : Vms) (bs : List ℕ) (ln pos cs mode grp : ℕ)
+    → Named v
+    → (pos ≡ cur_pos bs ln) × (cs ≡ cur_word_start bs ln)
+    → (pos ≡ 0 → mode ≡ 1)
+    → (pos ≡ 1 → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) the_word_help → mode ≡ 2)
+    → (pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g) → (mode ≡ 3) × (grp ≡ g))
+    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → cmd_group_of id ≡ g
+        → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
+        → Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
+        → (cmd_arg_kind_of id (pos - 2) ≡ 1 → mode ≡ 5)
+          × (cmd_arg_kind_of id (pos - 2) ≡ 2 → mode ≡ 4))
+    → (mode ≡ 1 → pos ≡ 0)
+    → (mode ≡ 2 → (pos ≡ 1) × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) the_word_help)
+    → (mode ≡ 3 → (pos ≡ 1) × (2 ≤ grp) × (grp ≤ 5) × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word grp))
+    → (mode ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
+        × Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
+        × (cmd_arg_kind_of id (pos - 2) ≡ 2)))
+    → (mode ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
+        × Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
+        × (cmd_arg_kind_of id (pos - 2) ≡ 1)))
+    → (((cand : List ℕ) → IsCandidate v bs ln cand → (k : ℕ) × (k < cand_limit_of mode) × (0 < length (cand_at_of v mode grp k)) × (cand_at_of v mode grp k ≡ cand))
+      × ((k : ℕ) → k < cand_limit_of mode → 0 < length (cand_at_of v mode grp k) → IsCandidate v bs ln (cand_at_of v mode grp k)))
+cand_equiv_from_mode v bs ln pos cs mode grp named peq m0 m1h m1g m2 r1 r2 r3 r4 r5 =
+    ( (λ cand ic.
+        elim ic [
+          | inl c0 ↦
+              let m1 = m0 (peq.0 ∙ c0.0) in
+              let g = c0.1.0 in
+              let k = g - 1 in
+              let lo = c0.1.1 in
+              let hi = c0.1.2 in
+              let ceq : cand_at_of v mode grp k ≡ group_word g =
+                  grind only (m1, lo, hi) in
+              (k, grind only (m1, lo, hi), subst (λ l. 0 < length l) (sym ceq) (group_word_nonempty g lo hi), ceq ∙ sym c0.1.3)
+          | inr (inl c1h) ↦
+              let m2h = m1h (peq.0 ∙ c1h.0) c1h.1 in
+              let g = c1h.2.0 in
+              let k = g - 2 in
+              let lo = c1h.2.1 in
+              let hi = c1h.2.2 in
+              let ceq : cand_at_of v mode grp k ≡ group_word g =
+                  grind only (m2h, lo, hi) in
+              (k, grind only (m2h, lo, hi), subst (λ l. 0 < length l) (sym ceq) (group_word_nonempty g (omega lo) hi), ceq ∙ sym c1h.2.3)
+          | inr (inr (inl c1g)) ↦
+              let g = c1g.1.0 in
+              let lo = c1g.1.1 in
+              let hi = c1g.1.2 in
+              let mg = m1g (peq.0 ∙ c1g.0) g lo hi c1g.1.3 in
+              let id = c1g.1.4.0 in
+              let id_lo = c1g.1.4.1 in
+              let id_hi = c1g.1.4.2 in
+              let id_grp = c1g.1.4.3 in
+              let k = id - 2 in
+              let ceq : cand_at_of v mode grp k ≡ cmd_verb_of id =
+                  grind only (mg.0, mg.1, id_lo, id_hi, id_grp) in
+              (k, grind only (mg.0, id_lo, id_hi), subst (λ l. 0 < length l) (sym ceq) (cmd_verb_nonempty id id_lo id_hi), ceq ∙ sym c1g.1.4.4)
+          | inr (inr (inr c2)) ↦
+              let p2 : 2 ≤ pos = omega (peq.0, c2.0) in
+              let d = c2.1 in
+              let g = d.0 in
+              let id = d.1 in
+              let gl = d.2 in
+              let gh = d.3 in
+              let il = d.4 in
+              let ih = d.5 in
+              let ig = d.6 in
+              let sg = d.7 in
+              let sv = d.8 in
+              let mm = m2 p2 g id gl gh il ih ig sg sv in
+              elim d.9 [
+                | inl vm_c ↦
+                    let m5 = mm.0 (subst (λ p. cmd_arg_kind_of id (p - 2) ≡ 1) (sym peq.0) vm_c.0) in
+                    let slot = vm_c.1.0 in
+                    let slt = vm_c.1.1 in
+                    let spres = vm_c.1.2 in
+                    let ceq : cand_at_of v mode grp slot ≡ name_bytes (vm_name v slot) =
+                        grind only (m5, slt, spres) in
+                    let nb = name_bytes_valid (vm_name v slot) (named.0 slot slt spres) in
+                    (slot, grind only (m5, slt), subst (λ l. 0 < length l) (sym ceq) (omega nb.0), ceq ∙ sym vm_c.1.3)
+                | inr any_c ↦
+                    let m4 = mm.1 (subst (λ p. cmd_arg_kind_of id (p - 2) ≡ 2) (sym peq.0) any_c.0) in
+                    let ceq : cand_at_of v mode grp 0 ≡ the_word_anyway = grind only (m4) in
+                    (0, grind only (m4), subst (λ l. 0 < length l) (sym ceq) omega, ceq ∙ sym any_c.1) ] ]),
+      (λ k lk pos_len.
+        elim (ℕ_discrete mode 1) [
+          | yes m1 ↦
+              let p0 : cur_pos bs ln ≡ 0 = sym peq.0 ∙ r1 m1 in
+              let lt5 : k < 5 = grind only (m1, lk) in
+              let ceq : cand_at_of v mode grp k ≡ group_word (k + 1) = grind only (m1, lt5) in
+              inl (p0, (k + 1, omega, omega lt5, ceq))
+          | no nm1 ↦ elim (ℕ_discrete mode 2) [
+              | yes m2h ↦
+                  let h = r2 m2h in
+                  let lt4 : k < 4 = grind only (m2h, lk) in
+                  let ceq : cand_at_of v mode grp k ≡ group_word (k + 2) = grind only (m2h, lt4) in
+                  inr (inl (sym peq.0 ∙ h.0, h.1, (k + 2, omega, omega lt4, ceq)))
+              | no nm2 ↦ elim (ℕ_discrete mode 3) [
+                  | yes m3 ↦
+                      let h = r3 m3 in
+                      let lt25 : k < 25 = grind only (m3, lk) in
+                      let geq : cmd_group_of (k + 2) ≡ grp = grind only (m3, lt25, pos_len) in
+                      let ceq : cand_at_of v mode grp k ≡ cmd_verb_of (k + 2) = grind only (m3, lt25, geq) in
+                      inr (inr (inl (sym peq.0 ∙ h.0, (grp, h.1, h.2, h.3, (k + 2, omega, omega lt25, geq, ceq)))))
+                  | no nm3 ↦ elim (ℕ_discrete mode 4) [
+                      | yes m4 ↦
+                          let h = r4 m4 in
+                          let k0 : k ≡ 0 = grind only (m4, lk) in
+                          let ceq : cand_at_of v mode grp k ≡ the_word_anyway = grind only (m4, k0) in
+                          let d = h.1 in
+                          inr (inr (inr (omega (peq.0, h.0),
+                            (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
+                             inr (subst (λ p. cmd_arg_kind_of d.1 (p - 2) ≡ 2) peq.0 d.9, ceq)))))
+                      | no nm4 ↦ elim (ℕ_discrete mode 5) [
+                          | yes m5 ↦
+                              let h = r5 m5 in
+                              let lt64 : k < 64 = grind only (m5, lk) in
+                              let pres : Present v k = λ z. grind only (m5, lt64, z, pos_len) in
+                              let ceq : cand_at_of v mode grp k ≡ name_bytes (vm_name v k) = grind only (m5, lt64, pres) in
+                              let d = h.1 in
+                              inr (inr (inr (omega (peq.0, h.0),
+                                (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
+                                 inl (subst (λ p. cmd_arg_kind_of d.1 (p - 2) ≡ 1) peq.0 d.9,
+                                   (k, lt64, pres, ceq))))))
+                          | no nm5 ↦ absurd (grind only (nm1, nm2, nm3, nm4, nm5, lk)) ] ] ] ] ]) )
+
+-- Every candidate `cand` that `new_bytes[cs..w_end)` says is accepted by the shell's own lookup.
+cand_to_accepted : (v : Vms) (old_bytes : List ℕ) (old_len : ℕ) (new_bytes : List ℕ) (cs w_end : ℕ) (cand : List ℕ)
+    → Named v → IsCandidate v old_bytes old_len cand → Says new_bytes cs w_end cand
+    → AcceptedWord v old_bytes old_len new_bytes cs w_end
+cand_to_accepted v ob ol nb cs w_end cand named ic says =
+    elim ic [
+      | inl c0 ↦
+          let g = c0.1.0 in
+          let s : Says nb cs w_end (group_word g) = subst (λ l. Says nb cs w_end l) c0.1.3 says in
+          inl (c0.0, (g, c0.1.1, c0.1.2, s))
+      | inr (inl c1h) ↦
+          let g = c1h.2.0 in
+          let s : Says nb cs w_end (group_word g) = subst (λ l. Says nb cs w_end l) c1h.2.3 says in
+          inr (inl (c1h.0, c1h.1, (g, c1h.2.1, c1h.2.2, s)))
+      | inr (inr (inl c1g)) ↦
+          let id = c1g.1.4.0 in
+          let s : Says nb cs w_end (cmd_verb_of id) = subst (λ l. Says nb cs w_end l) c1g.1.4.4 says in
+          inr (inr (inl (c1g.0, (c1g.1.0, c1g.1.1, c1g.1.2, c1g.1.3,
+            (id, c1g.1.4.1, c1g.1.4.2, c1g.1.4.3, s)))))
+      | inr (inr (inr c2)) ↦
+          let d = c2.1 in
+          inr (inr (inr (c2.0,
+            (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
+             elim d.9 [
+               | inl vm_c ↦
+                   let s : Says nb cs w_end (name_bytes (vm_name v vm_c.1.0)) =
+                       subst (λ l. Says nb cs w_end l) vm_c.1.3 says in
+                   let res = resolve_present_name v vm_c.1.0 nb cs w_end named vm_c.1.1 vm_c.1.2 s in
+                   inl (vm_c.0, res.0, res.1)
+               | inr any_c ↦
+                   let s : Says nb cs w_end the_word_anyway = subst (λ l. Says nb cs w_end l) any_c.1 says in
+                   inr (any_c.0, s) ])))) ]
+
+-- ---- 8. Helpers to unpack `after-loop-scan` and `if-pos-eq0-2` inside `complete` ----
+
+scan_done_pos : (bs : List ℕ) (ln pos scan cs : ℕ)
+    → (scan ≤ ln) × (pos + scan_pos bs ln (ln - scan) scan ≡ cur_pos bs ln)
+      × (scan_cur_start bs ln (ln - scan) scan ≡ cur_word_start bs ln)
+    → (((scan < ln) × (past_blanks bs (ln - scan) scan ≡ ln) × (cs ≡ ln))
+        ⊎ (((scan < ln) × (past_blanks bs (ln - scan) scan ≢ ln)
+              × (past_word bs (ln - past_blanks bs (ln - scan) scan) (past_blanks bs (ln - scan) scan) ≡ ln)
+              × (cs ≡ past_blanks bs (ln - scan) scan))
+            ⊎ ((ln ≤ scan) × (cs ≡ ln))))
+    → (pos ≡ cur_pos bs ln) × (cs ≡ cur_word_start bs ln) × (cs ≤ ln)
+unfolding scan_pos scan_cur_start
+scan_done_pos bs ln pos scan cs inv exit =
+    elim exit [
+      | inl b1 ↦
+          let sp = scan_pos_step bs ln scan b1.0 in
+          let sc = scan_cur_start_step bs ln scan b1.0 in
+          (grind only (inv.1, sp, b1.1), b1.2 ∙ sym (sym inv.2 ∙ sc ∙ grind only (b1.1)), omega b1.2)
+      | inr (inl b2) ↦
+          let sp = scan_pos_step bs ln scan b2.0 in
+          let sc = scan_cur_start_step bs ln scan b2.0 in
+          let sb = past_blanks_bounds bs (ln - scan) scan in
+          (grind only (inv.1, sp, b2.1, b2.2), b2.3 ∙ sym (sym inv.2 ∙ sc ∙ grind only (b2.1, b2.2)), omega (b2.0, b2.3, sb.1))
+      | inr (inr b3) ↦
+          let z0 : ln - scan ≡ 0 = omega (inv.0, b3.0) in
+          let sp0 : scan_pos bs ln (ln - scan) scan ≡ 0 = subst (λ d. scan_pos bs ln d scan ≡ 0) (sym z0) refl in
+          let sc0 : scan_cur_start bs ln (ln - scan) scan ≡ ln = subst (λ d. scan_cur_start bs ln d scan ≡ ln) (sym z0) refl in
+          (omega (inv.1, sp0), b3.1 ∙ sym (sym inv.2 ∙ sc0), omega b3.1) ]
+
+-- Builds the `IsCandidate <-> cand_at_of` bridge from `complete_mode`'s contract and the `group` lookup.
+cand_equiv_from_cm : (v : Vms) (bs : List ℕ) (ln pos cs w0s w0e w1s w1e mode grp : ℕ)
+    → Named v
+    → (pos ≡ cur_pos bs ln) × (cs ≡ cur_word_start bs ln) × (cs ≤ ln)
+    → (1 ≤ pos → (w0s ≡ past_blanks bs ln 0) × (w0e ≡ second_end bs ln w0s))
+    → (2 ≤ pos → (w1s ≡ second_start bs ln) × (w1e ≡ second_end bs ln w1s))
+    → (pos ≡ 0 → mode ≡ 1)
+    → (pos ≡ 1 → Says bs w0s w0e the_word_help → mode ≡ 2)
+    → (pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → Says bs w0s w0e (group_word g) → mode ≡ 3)
+    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → cmd_group_of id ≡ g
+        → Says bs w0s w0e (group_word g) → Says bs w1s w1e (cmd_verb_of id)
+        → (cmd_arg_kind_of id (pos - 2) ≡ 1 → mode ≡ 5)
+          × (cmd_arg_kind_of id (pos - 2) ≡ 2 → mode ≡ 4))
+    → (mode ≡ 1 → pos ≡ 0)
+    → (mode ≡ 2 → (pos ≡ 1) × Says bs w0s w0e the_word_help)
+    → (mode ≡ 3 → (pos ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says bs w0s w0e (group_word g)))
+    → (mode ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+        × (cmd_group_of id ≡ g) × Says bs w0s w0e (group_word g) × Says bs w1s w1e (cmd_verb_of id)
+        × (cmd_arg_kind_of id (pos - 2) ≡ 2)))
+    → (mode ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+        × (cmd_group_of id ≡ g) × Says bs w0s w0e (group_word g) × Says bs w1s w1e (cmd_verb_of id)
+        × (cmd_arg_kind_of id (pos - 2) ≡ 1)))
+    → (mode ≡ 3 → (g : ℕ) → 1 ≤ g → g ≤ 5 → Says bs w0s w0e (group_word g) → grp ≡ g)
+    → (((cand : List ℕ) → IsCandidate v bs ln cand → (k : ℕ) × (k < cand_limit_of mode) × (0 < length (cand_at_of v mode grp k)) × (cand_at_of v mode grp k ≡ cand))
+      × ((k : ℕ) → k < cand_limit_of mode → 0 < length (cand_at_of v mode grp k) → IsCandidate v bs ln (cand_at_of v mode grp k)))
+cand_equiv_from_cm v bs ln pos cs w0s w0e w1s w1e mode grp named peq w0p w1p m0 m1h m1g m2 r1 r2 r3 r4 r5 gfound =
+    let lift_w0 : (w : List ℕ) → 1 ≤ pos → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) w → Says bs w0s w0e w =
+        λ w p1 s.
+          let h = w0p p1 in
+          subst (λ y. Says bs w0s y w) (sym h.1)
+            (subst (λ x. Says bs x (second_end bs ln x) w) (sym h.0) s) in
+    let drop_w0 : (w : List ℕ) → 1 ≤ pos → Says bs w0s w0e w → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) w =
+        λ w p1 s.
+          let h = w0p p1 in
+          subst (λ x. Says bs x (second_end bs ln x) w) h.0
+            (subst (λ y. Says bs w0s y w) h.1 s) in
+    let lift_w1 : (w : List ℕ) → 2 ≤ pos → Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) w → Says bs w1s w1e w =
+        λ w p2 s.
+          let h = w1p p2 in
+          subst (λ y. Says bs w1s y w) (sym h.1)
+            (subst (λ x. Says bs x (second_end bs ln x) w) (sym h.0) s) in
+    let drop_w1 : (w : List ℕ) → 2 ≤ pos → Says bs w1s w1e w → Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) w =
+        λ w p2 s.
+          let h = w1p p2 in
+          subst (λ x. Says bs x (second_end bs ln x) w) h.0
+            (subst (λ y. Says bs w1s y w) h.1 s) in
+    cand_equiv_from_mode v bs ln pos cs mode grp named (peq.0, peq.1)
+      m0
+      (λ p1 sh. m1h p1 (lift_w0 the_word_help (omega p1) sh))
+      (λ p1 g lo hi sg.
+        let sg0 = lift_w0 (group_word g) (omega p1) sg in
+        let m3 = m1g p1 g lo hi sg0 in
+        (m3, gfound m3 g (omega lo) hi sg0))
+      (λ p2 g id gl gh il ih ig sg sv.
+        m2 p2 g id gl gh il ih ig (lift_w0 (group_word g) (omega p2) sg) (lift_w1 (cmd_verb_of id) p2 sv))
+      r1
+      (λ m2h. let h = r2 m2h in (h.0, drop_w0 the_word_help (omega h.0) h.1))
+      (λ m3.
+        let h = r3 m3 in
+        let g = h.1.0 in
+        let geq : grp ≡ g = gfound m3 g (omega h.1.1) h.1.2 h.1.3 in
+        (h.0, omega (geq, h.1.1), omega (geq, h.1.2),
+          subst (λ x. Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word x)) (sym geq)
+            (drop_w0 (group_word g) (omega h.0) h.1.3)))
+      (λ m4.
+        let h = r4 m4 in
+        let d = h.1 in
+        (h.0, (d.0, d.1, d.2, d.3, d.4, d.5, d.6,
+          drop_w0 (group_word d.0) (omega h.0) d.7,
+          drop_w1 (cmd_verb_of d.1) h.0 d.8,
+          d.9)))
+      (λ m5.
+        let h = r5 m5 in
+        let d = h.1 in
+        (h.0, (d.0, d.1, d.2, d.3, d.4, d.5, d.6,
+          drop_w0 (group_word d.0) (omega h.0) d.7,
+          drop_w1 (cmd_verb_of d.1) h.0 d.8,
+          d.9)))
+
+-- ---- 9. `complete` return-point goals ----
+
+pub complete-returns-then-matches-eq0-clause-maximal {𝓁} : complete-returns-then-matches-eq0-clause-maximal-goal {𝓁}
+complete-returns-then-matches-eq0-clause-maximal known c1 mc _ =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let hit = ceq.0 c1 mc.0 in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of known.complete_mode-mode.result =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let m1 : Matches bs known.after-loop-scan.cur_start ln (cand_at_of known.args.vms.now known.complete_mode-mode.result known.if-mode-eq3.group hit.0) =
+        subst (λ x. Matches bs x ln (cand_at_of known.args.vms.now known.complete_mode-mode.result known.if-mode-eq3.group hit.0)) (sym peq.1)
+          (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym hit.3) mc.1) in
+    absurd (omega (inv.4 known.if-matches-eq0-2.is hit.0 (omega (hit.1, idx_done)) hit.2 m1))
+
+pub complete-returns-then-matches-eq0-clause-accepted {𝓁} : complete-returns-then-matches-eq0-clause-accepted-goal {𝓁}
+complete-returns-then-matches-eq0-clause-accepted known =
+    ( (λ lt _. absurd (omega (lt, ap (λ l. l.len) known.end-typed))),
+      (λ cand mc says. cand_to_accepted known.args.vms.now known.args.typed.old.bytes known.args.typed.old.len
+        known.args.typed.new.bytes (cur_word_start known.args.typed.old.bytes known.args.typed.old.len)
+        (completed_end known.args.typed.old known.args.typed.new) cand known.requires.0 mc.0 says) )
+
+pub complete-returns-then-matches-eq1-clause-none_unchanged {𝓁} : complete-returns-then-matches-eq1-clause-none_unchanged-goal {𝓁}
+complete-returns-then-matches-eq1-clause-none_unchanged known no_mc =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of known.complete_mode-mode.result =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq1.is) in
+    let f = h1.3 in
+    let fw = cand_at_of known.args.vms.now known.complete_mode-mode.result known.if-mode-eq3.group f.0 in
+    let ic = ceq.1 f.0 (omega (f.1, idx_done)) f.2 in
+    let mf : Matches bs (cur_word_start bs ln) ln fw =
+        subst (λ x. Matches bs x ln fw) peq.1 f.4 in
+    absurd (omega (no_mc fw (ic, mf)))
+
+pub complete-returns-then-matches-eq1-clause-none_ruled_out {𝓁} : complete-returns-then-matches-eq1-clause-none_ruled_out-goal {𝓁}
+complete-returns-then-matches-eq1-clause-none_ruled_out known cand mc =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of known.complete_mode-mode.result =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let hit = ceq.0 cand mc.0 in
+    let h1 = inv.5 (omega known.if-matches-eq1.is) in
+    let f = h1.3 in
+    let cs = known.after-loop-scan.cur_start in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let cw = cand_at_of known.args.vms.now mode grp hit.0 in
+    let m1 : Matches bs cs ln cw =
+        subst (λ x. Matches bs x ln cw) (sym peq.1)
+          (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym hit.3) mc.1) in
+    let uniq = (h1.4 hit.0 (omega (hit.1, idx_done)) hit.2 m1).2 known.if-matches-eq1.is in
+    let flen : length cand ≡ known.loop-idx.first.len = ap length (sym hit.3) ∙ uniq.0 in
+    let felem : (i : ℕ) → i < known.loop-idx.first.len → get_or known.loop-idx.first.bytes i 0 ≡ get_or cand i 0 =
+        λ i li. sym (uniq.1 i li) ∙ ap (λ l. get_or l i 0) hit.3 in
+    elim known.if-len-le96.branch [
+      | inr big ↦
+          let same : known.args.typed.new ≡ known.args.typed.old = grind only (known.end-typed, big.typed-bytes-is, big.typed-len-is) in
+          let ce : completed_end known.args.typed.old known.args.typed.new ≡ ln = grind only (same) in
+          subst (λ e. Matches known.args.typed.new.bytes (cur_word_start bs ln) e cand) (sym ce)
+            (subst (λ l. Matches l.bytes (cur_word_start bs ln) ln cand) (sym same) mc.1)
+      | inl fits ↦
+          let jinv = fits.loop-j.invariant in
+          let jeq : fits.loop-j.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-test.is) in
+          let fw = cand_at_of known.args.vms.now mode grp f.0 in
+          let full_bytes : (i : ℕ) → i < known.loop-idx.first.len → get_or fits.loop-j.typed-bytes (cs + i) 0 ≡ get_or cand i 0 =
+              λ i li.
+                let sp : (i < known.cur_len.result) ⊎ (known.cur_len.result ≤ i) = omega in
+                elim sp [
+                  | inl lt_cur ↦ jinv.6 (cs + i) (omega (lt_cur, known.cur_len.is)) ∙ m1.1 i (omega (lt_cur, known.cur_len.is)) ∙ ap (λ l. get_or l i 0) hit.3
+                  | inr ge_cur ↦
+                      ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (ge_cur, known.cur_len.is, peq.2))
+                        ∙ jinv.7 (i - known.cur_len.result) (omega (li, ge_cur, known.ext.is, jeq))
+                        ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (omega ge_cur)
+                        ∙ felem i li ] in
+          elim fits.if-len-lt96.branch [
+            | inl has_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result + 1 = grind only (known.end-typed, fits.typed-len-is, has_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ set fits.loop-j.typed-bytes (ln + known.ext.result) 32 =
+                    grind only (known.end-typed, fits.typed-bytes-is, has_sp.typed-bytes-is) in
+                let last_sp : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ 32 =
+                    ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                      ∙ ap (λ x. get_or (set fits.loop-j.typed-bytes (ln + known.ext.result) 32) x 0) (omega nb_len)
+                      ∙ get_or-set_same fits.loop-j.typed-bytes (ln + known.ext.result) 32 0 (omega (has_sp.if-len-lt96.is, fits.ranges-loop-j)) in
+                let ce : completed_end known.args.typed.old known.args.typed.new ≡ ln + known.ext.result =
+                    grind only (nb_len, last_sp) in
+                (omega (ce, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1, flen),
+                  λ i li.
+                    let lif : i < known.loop-idx.first.len = omega (li, ce, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1) in
+                    ap (λ l. get_or l (cur_word_start bs ln + i) 0) nb_bs
+                      ∙ ap (λ x. get_or (set fits.loop-j.typed-bytes (ln + known.ext.result) 32) (x + i) 0) (sym peq.1)
+                      ∙ get_or-set-ne fits.loop-j.typed-bytes (ln + known.ext.result) (cs + i) 32 0 (omega (lif, known.cur_len.is, known.ext.is, h1.0, h1.1))
+                      ∙ full_bytes i lif)
+            | inr no_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, fits.typed-len-is, no_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j.typed-bytes = grind only (known.end-typed, fits.typed-bytes-is, no_sp.typed-bytes-is) in
+                let ce : completed_end known.args.typed.old known.args.typed.new ≡ ln + known.ext.result =
+                    elim (ℕ_discrete known.ext.result 0) [
+                      | yes e0 ↦ grind only (nb_len, e0)
+                      | no enz ↦
+                          let last_ne : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≢ 32 =
+                              let idx_last = known.loop-idx.first.len - 1 in
+                              let llt : idx_last < length fw = omega (h1.0, h1.1, f.3.0, enz, known.ext.is) in
+                              let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                                  ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                                    ∙ ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (nb_len, known.cur_len.is, known.ext.is, h1.0, h1.1, enz))
+                                    ∙ full_bytes idx_last (omega (h1.0, h1.1, enz, known.ext.is))
+                                    ∙ sym (felem idx_last (omega (h1.0, h1.1, enz, known.ext.is)))
+                                    ∙ f.3.1 idx_last (omega (h1.0, h1.1, enz, known.ext.is)) in
+                              λ z. cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ z) in
+                          grind only (nb_len, last_ne) ] in
+                (omega (ce, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1, flen),
+                  λ i li.
+                    let lif : i < known.loop-idx.first.len = omega (li, ce, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1) in
+                    ap (λ l. get_or l (cur_word_start bs ln + i) 0) nb_bs
+                      ∙ ap (λ x. get_or fits.loop-j.typed-bytes (x + i) 0) (sym peq.1)
+                      ∙ full_bytes i lif) ] ]
+
+pub complete-returns-then-matches-eq1-clause-space_unique {𝓁} : complete-returns-then-matches-eq1-clause-space_unique-goal {𝓁}
+complete-returns-then-matches-eq1-clause-space_unique known lt_len last_sp =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        mode grp known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of mode =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq1.is) in
+    let f = h1.3 in
+    let cs = known.after-loop-scan.cur_start in
+    let fw = cand_at_of known.args.vms.now mode grp f.0 in
+    elim known.if-len-le96.branch [
+      | inr big ↦ absurd (omega (lt_len, ap (λ l. l.len) known.end-typed, big.typed-len-is))
+      | inl fits ↦
+          let jinv = fits.loop-j.invariant in
+          let jeq : fits.loop-j.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-test.is) in
+          let full_bytes : (i : ℕ) → i < known.loop-idx.first.len → get_or fits.loop-j.typed-bytes (cs + i) 0 ≡ get_or fw i 0 =
+              λ i li.
+                let sp : (i < known.cur_len.result) ⊎ (known.cur_len.result ≤ i) = omega in
+                elim sp [
+                  | inl lt_cur ↦ jinv.6 (cs + i) (omega (lt_cur, known.cur_len.is)) ∙ f.4.1 i (omega (lt_cur, known.cur_len.is))
+                  | inr ge_cur ↦
+                      ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (ge_cur, known.cur_len.is, peq.2))
+                        ∙ jinv.7 (i - known.cur_len.result) (omega (li, ge_cur, known.ext.is, jeq))
+                        ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (omega ge_cur)
+                        ∙ f.3.1 i li ] in
+          elim fits.if-len-lt96.branch [
+            | inr no_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, fits.typed-len-is, no_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j.typed-bytes = grind only (known.end-typed, fits.typed-bytes-is, no_sp.typed-bytes-is) in
+                let enz : known.ext.result ≢ 0 = omega (lt_len, nb_len) in
+                let idx_last = known.loop-idx.first.len - 1 in
+                let llt : idx_last < length fw = omega (h1.0, h1.1, f.3.0, enz, known.ext.is) in
+                let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                    ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                      ∙ ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (nb_len, known.cur_len.is, known.ext.is, h1.0, h1.1, enz))
+                      ∙ full_bytes idx_last (omega (h1.0, h1.1, enz, known.ext.is)) in
+                absurd (cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ last_sp))
+            | inl has_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result + 1 = grind only (known.end-typed, fits.typed-len-is, has_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ set fits.loop-j.typed-bytes (ln + known.ext.result) 32 =
+                    grind only (known.end-typed, fits.typed-bytes-is, has_sp.typed-bytes-is) in
+                let mcf : MatchingCand known.args.vms.now bs ln fw =
+                    (ceq.1 f.0 (omega (f.1, idx_done)) f.2,
+                      subst (λ x. Matches bs x ln fw) peq.1 f.4) in
+                let says_f : Says known.args.typed.new.bytes (cur_word_start bs ln) (known.args.typed.new.len - 1) fw =
+                    (omega (nb_len, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1, f.3.0),
+                      λ i li.
+                        let lif : i < known.loop-idx.first.len = omega (li, f.3.0) in
+                        ap (λ l. get_or l (cur_word_start bs ln + i) 0) nb_bs
+                          ∙ ap (λ x. get_or (set fits.loop-j.typed-bytes (ln + known.ext.result) 32) (x + i) 0) (sym peq.1)
+                          ∙ get_or-set-ne fits.loop-j.typed-bytes (ln + known.ext.result) (cs + i) 32 0 (omega (lif, known.cur_len.is, known.ext.is, h1.0, h1.1))
+                          ∙ full_bytes i lif) in
+                let only_f : (other : List ℕ) → MatchingCand known.args.vms.now bs ln other → other ≡ fw =
+                    λ other mco.
+                      let h = ceq.0 other mco.0 in
+                      let ow = cand_at_of known.args.vms.now mode grp h.0 in
+                      let mo : Matches bs cs ln ow =
+                          subst (λ x. Matches bs x ln ow) (sym peq.1)
+                            (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym h.3) mco.1) in
+                      let u = (h1.4 h.0 (omega (h.1, idx_done)) h.2 mo).2 known.if-matches-eq1.is in
+                      list_ext other fw (ap length (sym h.3) ∙ u.0 ∙ f.3.0)
+                        (λ i li.
+                          let lif : i < known.loop-idx.first.len = omega (li, ap length (sym h.3), u.0) in
+                          ap (λ l. get_or l i 0) (sym h.3) ∙ u.1 i lif ∙ f.3.1 i lif) in
+                (fw, mcf, says_f, only_f) ] ]
+
+pub complete-returns-then-matches-eq1-clause-maximal {𝓁} : complete-returns-then-matches-eq1-clause-maximal-goal {𝓁}
+complete-returns-then-matches-eq1-clause-maximal known c1 mc1 no_sp_added =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        mode grp known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of mode =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq1.is) in
+    let f = h1.3 in
+    let cs = known.after-loop-scan.cur_start in
+    let hit1 = ceq.0 c1 mc1.0 in
+    let c1w = cand_at_of known.args.vms.now mode grp hit1.0 in
+    let m1 : Matches bs cs ln c1w =
+        subst (λ x. Matches bs x ln c1w) (sym peq.1)
+          (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym hit1.3) mc1.1) in
+    let u1 = (h1.4 hit1.0 (omega (hit1.1, idx_done)) hit1.2 m1).2 known.if-matches-eq1.is in
+    let c1len : length c1 ≡ known.loop-idx.first.len = ap length (sym hit1.3) ∙ u1.0 in
+    let c1elem : (i : ℕ) → i < known.loop-idx.first.len → get_or known.loop-idx.first.bytes i 0 ≡ get_or c1 i 0 =
+        λ i li. sym (u1.1 i li) ∙ ap (λ l. get_or l i 0) hit1.3 in
+    elim known.if-len-le96.branch [
+      | inr big ↦
+          inr (inr (known.loop-idx.first.len, omega (big.if-len-le96.is, known.ext.is, known.cur_len.is, h1.0, h1.1, peq.1),
+            λ other mco.
+              let ho = ceq.0 other mco.0 in
+              let ow = cand_at_of known.args.vms.now mode grp ho.0 in
+              let mo : Matches bs cs ln ow =
+                  subst (λ x. Matches bs x ln ow) (sym peq.1)
+                    (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym ho.3) mco.1) in
+              let uo = (h1.4 ho.0 (omega (ho.1, idx_done)) ho.2 mo).2 known.if-matches-eq1.is in
+              (omega (ap length (sym ho.3), uo.0),
+                λ j lj. ap (λ l. get_or l j 0) (sym ho.3) ∙ uo.1 j lj ∙ c1elem j lj)))
+      | inl fits ↦
+          let jinv = fits.loop-j.invariant in
+          let jeq : fits.loop-j.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-test.is) in
+          let fw = cand_at_of known.args.vms.now mode grp f.0 in
+          let full_bytes : (i : ℕ) → i < known.loop-idx.first.len → get_or fits.loop-j.typed-bytes (cs + i) 0 ≡ get_or c1 i 0 =
+              λ i li.
+                let sp : (i < known.cur_len.result) ⊎ (known.cur_len.result ≤ i) = omega in
+                elim sp [
+                  | inl lt_cur ↦ jinv.6 (cs + i) (omega (lt_cur, known.cur_len.is)) ∙ m1.1 i (omega (lt_cur, known.cur_len.is)) ∙ ap (λ l. get_or l i 0) hit1.3
+                  | inr ge_cur ↦
+                      ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (ge_cur, known.cur_len.is, peq.2))
+                        ∙ jinv.7 (i - known.cur_len.result) (omega (li, ge_cur, known.ext.is, jeq))
+                        ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (omega ge_cur)
+                        ∙ c1elem i li ] in
+          elim fits.if-len-lt96.branch [
+            | inl has_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result + 1 = grind only (known.end-typed, fits.typed-len-is, has_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ set fits.loop-j.typed-bytes (ln + known.ext.result) 32 =
+                    grind only (known.end-typed, fits.typed-bytes-is, has_sp.typed-bytes-is) in
+                let last_sp : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ 32 =
+                    ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                      ∙ ap (λ x. get_or (set fits.loop-j.typed-bytes (ln + known.ext.result) 32) x 0) (omega nb_len)
+                      ∙ get_or-set_same fits.loop-j.typed-bytes (ln + known.ext.result) 32 0 (omega (has_sp.if-len-lt96.is, fits.ranges-loop-j)) in
+                absurd (omega (no_sp_added (omega nb_len, last_sp)))
+            | inr no_sp ↦
+                let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, fits.typed-len-is, no_sp.typed-len-is) in
+                let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j.typed-bytes = grind only (known.end-typed, fits.typed-bytes-is, no_sp.typed-bytes-is) in
+                let ce : completed_end known.args.typed.old known.args.typed.new ≡ ln + known.ext.result =
+                    elim (ℕ_discrete known.ext.result 0) [
+                      | yes e0 ↦ grind only (nb_len, e0)
+                      | no enz ↦
+                          let last_ne : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≢ 32 =
+                              let idx_last = known.loop-idx.first.len - 1 in
+                              let llt : idx_last < length fw = omega (h1.0, h1.1, f.3.0, enz, known.ext.is) in
+                              let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                                  ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                                    ∙ ap (λ x. get_or fits.loop-j.typed-bytes x 0) (omega (nb_len, known.cur_len.is, known.ext.is, h1.0, h1.1, enz))
+                                    ∙ full_bytes idx_last (omega (h1.0, h1.1, enz, known.ext.is))
+                                    ∙ sym (c1elem idx_last (omega (h1.0, h1.1, enz, known.ext.is)))
+                                    ∙ f.3.1 idx_last (omega (h1.0, h1.1, enz, known.ext.is)) in
+                              λ z. cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ z) in
+                          grind only (nb_len, last_ne) ] in
+                inl (omega (ce, peq.1, known.cur_len.is, known.ext.is, h1.0, h1.1, c1len),
+                  λ i li.
+                    let lif : i < known.loop-idx.first.len = omega (li, c1len) in
+                    ap (λ l. get_or l (cur_word_start bs ln + i) 0) nb_bs
+                      ∙ ap (λ x. get_or fits.loop-j.typed-bytes (x + i) 0) (sym peq.1)
+                      ∙ full_bytes i lif) ] ]
+
+pub complete-returns-then-matches-eq1-clause-accepted {𝓁} : complete-returns-then-matches-eq1-clause-accepted-goal {𝓁}
+complete-returns-then-matches-eq1-clause-accepted known =
+    ( (λ lt_len last_sp.
+        let su = complete-returns-then-matches-eq1-clause-space_unique known lt_len last_sp in
+        cand_to_accepted known.args.vms.now known.args.typed.old.bytes known.args.typed.old.len
+          known.args.typed.new.bytes (cur_word_start known.args.typed.old.bytes known.args.typed.old.len)
+          (known.args.typed.new.len - 1) su.0 known.requires.0 su.1.0 su.2),
+      (λ cand mc says. cand_to_accepted known.args.vms.now known.args.typed.old.bytes known.args.typed.old.len
+        known.args.typed.new.bytes (cur_word_start known.args.typed.old.bytes known.args.typed.old.len)
+        (completed_end known.args.typed.old known.args.typed.new) cand known.requires.0 mc.0 says) )
+
+pub complete-returns-clause-none_unchanged {𝓁} : complete-returns-clause-none_unchanged-goal {𝓁}
+complete-returns-clause-none_unchanged known no_mc =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        mode grp known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of mode =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq0-2.is) in
+    let f = h1.3 in
+    let fw = cand_at_of known.args.vms.now mode grp f.0 in
+    let ic = ceq.1 f.0 (omega (f.1, idx_done)) f.2 in
+    let mf : Matches bs (cur_word_start bs ln) ln fw =
+        subst (λ x. Matches bs x ln fw) peq.1 f.4 in
+    absurd (omega (no_mc fw (ic, mf)))
+
+pub complete-returns-clause-space_unique {𝓁} : complete-returns-clause-space_unique-goal {𝓁}
+complete-returns-clause-space_unique known lt_len last_sp =
+    let inv = known.loop-idx.invariant in
+    let h1 = inv.5 (omega known.if-matches-eq0-2.is) in
+    let f = h1.3 in
+    let ln = known.args.typed.old.len in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let fw = cand_at_of known.args.vms.now mode grp f.0 in
+    elim known.if-ext-gt0.branch [
+      | inr e0 ↦ absurd (omega (lt_len, ap (λ l. l.len) known.end-typed, e0.typed-len-is))
+      | inl ep ↦ elim ep.if-len-le96-then-ext-gt0.branch [
+          | inr big ↦ absurd (omega (lt_len, ap (λ l. l.len) known.end-typed, ep.typed-len-is, big.typed-len-is))
+          | inl fits ↦
+              let jinv = fits.loop-j-then-len-le96.invariant in
+              let jeq : fits.loop-j-then-len-le96.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-then-len-le96-test.is) in
+              let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, ep.typed-len-is, fits.typed-len-is) in
+              let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j-then-len-le96.typed-bytes = grind only (known.end-typed, ep.typed-bytes-is, fits.typed-bytes-is) in
+              let jlast = known.ext.result - 1 in
+              let idx_last = known.cur_len.result + jlast in
+              let llt : idx_last < length fw = omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1, f.3.0) in
+              let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                  ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                    ∙ ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes x 0) (omega (nb_len, ep.if-ext-gt0.is))
+                    ∙ jinv.7 jlast (omega (ep.if-ext-gt0.is, jeq))
+                    ∙ f.3.1 idx_last (omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1)) in
+              absurd (cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ last_sp)) ] ]
+
+pub complete-returns-clause-none_ruled_out {𝓁} : complete-returns-clause-none_ruled_out-goal {𝓁}
+complete-returns-clause-none_ruled_out known cand mc =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        mode grp known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of mode =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq0-2.is) in
+    let cs = known.after-loop-scan.cur_start in
+    let hit = ceq.0 cand mc.0 in
+    let cw = cand_at_of known.args.vms.now mode grp hit.0 in
+    let m1 : Matches bs cs ln cw =
+        subst (λ x. Matches bs x ln cw) (sym peq.1)
+          (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym hit.3) mc.1) in
+    let pk = h1.4 hit.0 (omega (hit.1, idx_done)) hit.2 m1 in
+    let ce : completed_end known.args.typed.old known.args.typed.new ≡ known.args.typed.new.len =
+        elim (ℕ_discrete (cond (ltb known.args.typed.old.len known.args.typed.new.len && eqb (get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0) 32) 1 0) 0) [
+          | yes z ↦ grind only (z)
+          | no nz ↦
+              let p : (known.args.typed.old.len < known.args.typed.new.len) × (get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ 32) = grind only (nz) in
+              let f = h1.3 in
+              let fw = cand_at_of known.args.vms.now mode grp f.0 in
+              absurd (elim known.if-ext-gt0.branch [
+                | inr e0 ↦ omega (p.0, ap (λ l. l.len) known.end-typed, e0.typed-len-is)
+                | inl ep ↦ elim ep.if-len-le96-then-ext-gt0.branch [
+                    | inr big ↦ omega (p.0, ap (λ l. l.len) known.end-typed, ep.typed-len-is, big.typed-len-is)
+                    | inl fits ↦
+                        let jinv = fits.loop-j-then-len-le96.invariant in
+                        let jeq : fits.loop-j-then-len-le96.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-then-len-le96-test.is) in
+                        let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, ep.typed-len-is, fits.typed-len-is) in
+                        let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j-then-len-le96.typed-bytes = grind only (known.end-typed, ep.typed-bytes-is, fits.typed-bytes-is) in
+                        let jlast = known.ext.result - 1 in
+                        let idx_last = known.cur_len.result + jlast in
+                        let llt : idx_last < length fw = omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1, f.3.0) in
+                        let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                            ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                              ∙ ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes x 0) (omega (nb_len, ep.if-ext-gt0.is))
+                              ∙ jinv.7 jlast (omega (ep.if-ext-gt0.is, jeq))
+                              ∙ f.3.1 idx_last (omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1)) in
+                        cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ p.1) ] ]) ] in
+    elim known.if-ext-gt0.branch [
+      | inr e0 ↦
+          let same : known.args.typed.new ≡ known.args.typed.old = grind only (known.end-typed, e0.typed-bytes-is, e0.typed-len-is) in
+          subst (λ e. Matches known.args.typed.new.bytes (cur_word_start bs ln) e cand) (sym (ce ∙ ap (λ l. l.len) same))
+            (subst (λ l. Matches l.bytes (cur_word_start bs ln) ln cand) (sym same) mc.1)
+      | inl ep ↦ elim ep.if-len-le96-then-ext-gt0.branch [
+          | inr big ↦
+              let same : known.args.typed.new ≡ known.args.typed.old = grind only (known.end-typed, ep.typed-bytes-is, ep.typed-len-is, big.typed-bytes-is, big.typed-len-is) in
+              subst (λ e. Matches known.args.typed.new.bytes (cur_word_start bs ln) e cand) (sym (ce ∙ ap (λ l. l.len) same))
+                (subst (λ l. Matches l.bytes (cur_word_start bs ln) ln cand) (sym same) mc.1)
+          | inl fits ↦
+              let jinv = fits.loop-j-then-len-le96.invariant in
+              let jeq : fits.loop-j-then-len-le96.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-then-len-le96-test.is) in
+              let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, ep.typed-len-is, fits.typed-len-is) in
+              let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j-then-len-le96.typed-bytes = grind only (known.end-typed, ep.typed-bytes-is, fits.typed-bytes-is) in
+              (omega (ce, nb_len, peq.1, known.cur_len.is, known.ext.is, h1.0, pk.0, ap length hit.3),
+                λ i li.
+                  let lilcp : i < known.loop-idx.lcp = omega (li, ce, nb_len, peq.1, known.cur_len.is, known.ext.is, h1.0) in
+                  let sp : (i < known.cur_len.result) ⊎ (known.cur_len.result ≤ i) = omega in
+                  ap (λ l. get_or l (cur_word_start bs ln + i) 0) nb_bs
+                    ∙ ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes (x + i) 0) (sym peq.1)
+                    ∙ elim sp [
+                        | inl lt_cur ↦ jinv.6 (cs + i) (omega (lt_cur, known.cur_len.is)) ∙ m1.1 i (omega (lt_cur, known.cur_len.is)) ∙ ap (λ l. get_or l i 0) hit.3
+                        | inr ge_cur ↦
+                            ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes x 0) (omega (ge_cur, known.cur_len.is, peq.2))
+                              ∙ jinv.7 (i - known.cur_len.result) (omega (lilcp, ge_cur, known.ext.is, jeq))
+                              ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (omega ge_cur)
+                              ∙ sym (pk.1 i lilcp)
+                              ∙ ap (λ l. get_or l i 0) hit.3 ]) ] ]
+
+pub complete-returns-clause-maximal {𝓁} : complete-returns-clause-maximal-goal {𝓁}
+complete-returns-clause-maximal known c1 mc1 _ =
+    let bs = known.args.typed.old.bytes in
+    let ln = known.args.typed.old.len in
+    let sc = known.loop-scan.invariant in
+    let peq = scan_done_pos bs ln known.loop-scan.pos known.loop-scan.scan known.after-loop-scan.cur_start
+        (sc.0, sc.5, sc.6)
+        (elim known.after-loop-scan.branch [
+          | inl w ↦ inl (w.loop-scan-test.is, sym w.word_start-s.ensures.there ∙ w.if-s-len.is, w.cur_start-is)
+          | inr (inl w) ↦ inr (inl (w.loop-scan-test.is, (λ eq. w.if-s-len.is (w.word_start-s.ensures.there ∙ eq)),
+              subst (λ x. past_word bs (ln - x) x ≡ ln) w.word_start-s.ensures.there (sym w.word_end-e.ensures.there ∙ w.if-e-len.is),
+              w.cur_start-is ∙ w.word_start-s.ensures.there))
+          | inr (inr w) ↦ inr (inr (w.loop-scan-test.is, w.cur_start-is)) ]) in
+    let cm = known.complete_mode-mode.ensures in
+    let mode = known.complete_mode-mode.result in
+    let grp = known.if-mode-eq3.group in
+    let ceq = cand_equiv_from_cm known.args.vms.now bs ln known.loop-scan.pos known.after-loop-scan.cur_start
+        known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
+        mode grp known.requires.0 peq
+        (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
+          | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
+          | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
+    let inv = known.loop-idx.invariant in
+    let idx_done : known.loop-idx.idx ≡ cand_limit_of mode =
+        omega (inv.0, known.loop-idx-test.is, known.cand_limit-limit.ensures.value) in
+    let h1 = inv.5 (omega known.if-matches-eq0-2.is) in
+    let f = h1.3 in
+    let cs = known.after-loop-scan.cur_start in
+    let hit1 = ceq.0 c1 mc1.0 in
+    let c1w = cand_at_of known.args.vms.now mode grp hit1.0 in
+    let m1 : Matches bs cs ln c1w =
+        subst (λ x. Matches bs x ln c1w) (sym peq.1)
+          (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym hit1.3) mc1.1) in
+    let p1 = h1.4 hit1.0 (omega (hit1.1, idx_done)) hit1.2 m1 in
+    let ce : completed_end known.args.typed.old known.args.typed.new ≡ known.args.typed.new.len =
+        elim (ℕ_discrete (cond (ltb known.args.typed.old.len known.args.typed.new.len && eqb (get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0) 32) 1 0) 0) [
+          | yes z ↦ grind only (z)
+          | no nz ↦
+              let p : (known.args.typed.old.len < known.args.typed.new.len) × (get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ 32) = grind only (nz) in
+              let f = h1.3 in
+              let fw = cand_at_of known.args.vms.now mode grp f.0 in
+              absurd (elim known.if-ext-gt0.branch [
+                | inr e0 ↦ omega (p.0, ap (λ l. l.len) known.end-typed, e0.typed-len-is)
+                | inl ep ↦ elim ep.if-len-le96-then-ext-gt0.branch [
+                    | inr big ↦ omega (p.0, ap (λ l. l.len) known.end-typed, ep.typed-len-is, big.typed-len-is)
+                    | inl fits ↦
+                        let jinv = fits.loop-j-then-len-le96.invariant in
+                        let jeq : fits.loop-j-then-len-le96.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-then-len-le96-test.is) in
+                        let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, ep.typed-len-is, fits.typed-len-is) in
+                        let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j-then-len-le96.typed-bytes = grind only (known.end-typed, ep.typed-bytes-is, fits.typed-bytes-is) in
+                        let jlast = known.ext.result - 1 in
+                        let idx_last = known.cur_len.result + jlast in
+                        let llt : idx_last < length fw = omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1, f.3.0) in
+                        let eq_c : get_or known.args.typed.new.bytes (known.args.typed.new.len - 1) 0 ≡ get_or fw idx_last 0 =
+                            ap (λ l. get_or l (known.args.typed.new.len - 1) 0) nb_bs
+                              ∙ ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes x 0) (omega (nb_len, ep.if-ext-gt0.is))
+                              ∙ jinv.7 jlast (omega (ep.if-ext-gt0.is, jeq))
+                              ∙ f.3.1 idx_last (omega (ep.if-ext-gt0.is, known.ext.is, h1.0, h1.1)) in
+                        cand_no_space known.args.vms.now mode grp f.0 idx_last known.requires.0 llt (sym eq_c ∙ p.1) ] ]) ] in
+    let at_lcp : (known.args.typed.new.len ≡ cs + known.loop-idx.lcp)
+        → ((i : ℕ) → i < known.loop-idx.lcp → get_or known.args.typed.new.bytes (cs + i) 0 ≡ get_or c1 i 0)
+        → let w_end = completed_end known.args.typed.old known.args.typed.new in
+          Says known.args.typed.new.bytes (cur_word_start bs ln) w_end c1
+            ⊎ (((c2 : List ℕ) × MatchingCand known.args.vms.now bs ln c2
+                  × ((length c2 ≤ w_end - cur_word_start bs ln) ⊎ (get_or c2 (w_end - cur_word_start bs ln) 0 ≢ get_or c1 (w_end - cur_word_start bs ln) 0)))
+                ⊎ ((k : ℕ) × (96 < cur_word_start bs ln + k)
+                    × ((other : List ℕ) → MatchingCand known.args.vms.now bs ln other
+                        → (k ≤ length other) × ((j : ℕ) → j < k → get_or other j 0 ≡ get_or c1 j 0)))) =
+        λ len_eq bytes_eq.
+          let w_is_lcp : completed_end known.args.typed.old known.args.typed.new - cur_word_start bs ln ≡ known.loop-idx.lcp =
+              omega (ce, len_eq, peq.1) in
+          let l1_cases : (length c1 ≡ known.loop-idx.lcp) ⊎ (known.loop-idx.lcp < length c1) = omega (p1.0, ap length hit1.3) in
+          elim l1_cases [
+            | inl eq_len ↦
+                inl (omega (w_is_lcp, eq_len),
+                  λ i li. ap (λ x. get_or known.args.typed.new.bytes (x + i) 0) (sym peq.1) ∙ bytes_eq i (omega (li, eq_len)))
+            | inr lt_c1 ↦
+                let f_cases : (known.loop-idx.lcp < known.loop-idx.first.len) ⊎ (known.loop-idx.lcp ≡ known.loop-idx.first.len) = omega h1.1 in
+                elim f_cases [
+                  | inr eq_f ↦
+                      let fw = cand_at_of known.args.vms.now mode grp f.0 in
+                      let mcf : MatchingCand known.args.vms.now bs ln fw =
+                          (ceq.1 f.0 (omega (f.1, idx_done)) f.2,
+                            subst (λ x. Matches bs x ln fw) peq.1 f.4) in
+                      inr (inl (fw, mcf, inl (omega (w_is_lcp, eq_f, f.3.0))))
+                  | inl lt_f ↦
+                      let d = h1.5 lt_f in
+                      let dw = cand_at_of known.args.vms.now mode grp d.0 in
+                      let mcd : MatchingCand known.args.vms.now bs ln dw =
+                          (ceq.1 d.0 (omega (d.1, idx_done)) d.2,
+                            subst (λ x. Matches bs x ln dw) peq.1 d.3) in
+                      let fw = cand_at_of known.args.vms.now mode grp f.0 in
+                      let mcf : MatchingCand known.args.vms.now bs ln fw =
+                          (ceq.1 f.0 (omega (f.1, idx_done)) f.2,
+                            subst (λ x. Matches bs x ln fw) peq.1 f.4) in
+                      elim d.4 [
+                        | inl short_d ↦ inr (inl (dw, mcd, inl (omega (w_is_lcp, short_d))))
+                        | inr diff_d ↦
+                            elim (ℕ_discrete (get_or c1 known.loop-idx.lcp 0) (get_or known.loop-idx.first.bytes known.loop-idx.lcp 0)) [
+                              | yes eq_fb ↦
+                                  inr (inl (dw, mcd, inr (λ eq. diff_d (ap (λ x. get_or dw x 0) (sym w_is_lcp) ∙ eq ∙ ap (λ x. get_or c1 x 0) w_is_lcp ∙ eq_fb))))
+                              | no ne_fb ↦
+                                  inr (inl (fw, mcf, inr (λ eq. ne_fb (sym (ap (λ x. get_or fw x 0) (sym w_is_lcp) ∙ eq ∙ ap (λ x. get_or c1 x 0) w_is_lcp) ∙ sym (f.3.1 known.loop-idx.lcp lt_f))))) ] ] ] ] in
+    elim known.if-ext-gt0.branch [
+      | inr e0 ↦
+          let same : known.args.typed.new ≡ known.args.typed.old = grind only (known.end-typed, e0.typed-bytes-is, e0.typed-len-is) in
+          let lcp_eq : known.loop-idx.lcp ≡ known.cur_len.result = omega (e0.if-ext-gt0.is, known.ext.is, h1.0) in
+          at_lcp (omega (ap (λ l. l.len) same, lcp_eq, known.cur_len.is))
+            (λ i li. ap (λ l. get_or l.bytes (cs + i) 0) same ∙ m1.1 i (omega (li, lcp_eq, known.cur_len.is)) ∙ ap (λ l. get_or l i 0) hit1.3)
+      | inl ep ↦ elim ep.if-len-le96-then-ext-gt0.branch [
+          | inr big ↦
+              inr (inr (known.loop-idx.lcp, omega (big.if-len-le96-then-ext-gt0.is, known.ext.is, known.cur_len.is, h1.0, peq.1),
+                λ other mco.
+                  let ho = ceq.0 other mco.0 in
+                  let ow = cand_at_of known.args.vms.now mode grp ho.0 in
+                  let mo : Matches bs cs ln ow =
+                      subst (λ x. Matches bs x ln ow) (sym peq.1)
+                        (subst (λ l. Matches bs (cur_word_start bs ln) ln l) (sym ho.3) mco.1) in
+                  let po = h1.4 ho.0 (omega (ho.1, idx_done)) ho.2 mo in
+                  (omega (ap length (sym ho.3), po.0),
+                    λ j lj. ap (λ l. get_or l j 0) (sym ho.3) ∙ po.1 j lj ∙ sym (p1.1 j lj) ∙ ap (λ l. get_or l j 0) hit1.3)))
+          | inl fits ↦
+              let jinv = fits.loop-j-then-len-le96.invariant in
+              let jeq : fits.loop-j-then-len-le96.j ≡ known.ext.result = omega (jinv.0, fits.loop-j-then-len-le96-test.is) in
+              let nb_len : known.args.typed.new.len ≡ ln + known.ext.result = grind only (known.end-typed, ep.typed-len-is, fits.typed-len-is) in
+              let nb_bs : known.args.typed.new.bytes ≡ fits.loop-j-then-len-le96.typed-bytes = grind only (known.end-typed, ep.typed-bytes-is, fits.typed-bytes-is) in
+              at_lcp (omega (nb_len, known.cur_len.is, known.ext.is, h1.0))
+                (λ i li.
+                  let sp : (i < known.cur_len.result) ⊎ (known.cur_len.result ≤ i) = omega in
+                  ap (λ l. get_or l (cs + i) 0) nb_bs
+                    ∙ elim sp [
+                        | inl lt_cur ↦ jinv.6 (cs + i) (omega (lt_cur, known.cur_len.is)) ∙ m1.1 i (omega (lt_cur, known.cur_len.is)) ∙ ap (λ l. get_or l i 0) hit1.3
+                        | inr ge_cur ↦
+                            ap (λ x. get_or fits.loop-j-then-len-le96.typed-bytes x 0) (omega (ge_cur, known.cur_len.is, peq.2))
+                              ∙ jinv.7 (i - known.cur_len.result) (omega (li, ge_cur, known.ext.is, jeq))
+                              ∙ ap (λ x. get_or known.loop-idx.first.bytes x 0) (omega ge_cur)
+                              ∙ sym (p1.1 i li)
+                              ∙ ap (λ l. get_or l i 0) hit1.3 ]) ] ]
+
+pub complete-returns-clause-accepted {𝓁} : complete-returns-clause-accepted-goal {𝓁}
+complete-returns-clause-accepted known =
+    ( (λ lt_len last_sp.
+        let su = complete-returns-clause-space_unique known lt_len last_sp in
+        cand_to_accepted known.args.vms.now known.args.typed.old.bytes known.args.typed.old.len
+          known.args.typed.new.bytes (cur_word_start known.args.typed.old.bytes known.args.typed.old.len)
+          (known.args.typed.new.len - 1) su.0 known.requires.0 su.1.0 su.2),
+      (λ cand mc says. cand_to_accepted known.args.vms.now known.args.typed.old.bytes known.args.typed.old.len
+        known.args.typed.new.bytes (cur_word_start known.args.typed.old.bytes known.args.typed.old.len)
+        (completed_end known.args.typed.old known.args.typed.new) cand known.requires.0 mc.0 says) )

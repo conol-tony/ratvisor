@@ -2668,8 +2668,8 @@ rv_shell ¦ tab-overflows ¦     if matches == 1 {⏎        let ext = first.len
 rv_shell ¦ tab-first-candidate ¦     let ext = lcp - cur_len;⏎    if ext > 0 { ¦     let ext = first.len - cur_len;⏎    if ext > 0 {
 # `complete` appends a trailing space even when several candidates match.
 rv_shell ¦ tab-space-when-ambiguous ¦             typed.len = len + ext;⏎        }⏎    } else {⏎        list_candidates(hw, vms, typed, cur_start, mode, group); ¦             typed.len = len + ext;⏎            if typed.len < LINE {⏎                typed.bytes[typed.len] = 32;⏎                typed.len += 1;⏎            }⏎        }⏎    } else {⏎        list_candidates(hw, vms, typed, cur_start, mode, group);
-# `complete` cuts the shared prefix extension to at most one byte.
-rv_shell ¦ tab-short-lcp ¦     let ext = lcp - cur_len;⏎    if ext > 0 { ¦     let ext = if lcp > cur_len { 1 } else { 0 };⏎    if ext > 0 {
+# `complete` halves the shared prefix extension instead of taking the full LCP.
+rv_shell ¦ tab-short-lcp ¦     let ext = lcp - cur_len;⏎    if ext > 0 { ¦     let ext = (lcp - cur_len) / 2;⏎    if ext > 0 {
 # `cand_at` offers verbs from any group instead of checking `cmd_group(id) == group`.
 rv_shell ¦ tab-verb-any-group ¦         if cmd_group(id) == group {⏎            slice_cand(cmd_verb(id))⏎        } else {⏎            empty_cand()⏎        } ¦         if cmd_group(id) != GRP_NONE {⏎            slice_cand(cmd_verb(id))⏎        } else {⏎            empty_cand()⏎        }
 # `cand_at` offers `help` after `help`.

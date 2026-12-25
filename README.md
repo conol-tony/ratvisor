@@ -61,7 +61,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 20,100 lines) is proved to meet its
+- **Proved code.** The Rattle code (sixteen crates, about 20,600 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
   assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -1426,8 +1426,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1025 mutants:
-- 1007 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1039 mutants:
+- 1021 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1442,12 +1442,12 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-921 are refused by the proofs. The script counts them by what refused them, as that is not equally good
-evidence (for the three crates changed or re-verified for `system report` — `rv_usb`, `rv_shell` and
-`ratvisor` — all 298 refused mutants were rerun in full: 248 leave a goal open, 50 fail a written
-proof, and 0 are refused by names only):
-- 815 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 106 leave no goal open, but a written proof no longer goes through, because something that it proves does
+934 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+evidence (for the two crates changed or re-verified for Tab completion — `rv_shell` and `ratvisor` —
+all 205 refused mutants were rerun in full: 163 leave a goal open, 42 fail a written proof, and 0
+are refused by names only):
+- 825 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 109 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1459,10 +1459,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 104 survive, each marked in the list with its reason:
+The other 105 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 86 lie outside what the proofs claim, and the "Limits" below list them:
+- 87 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,

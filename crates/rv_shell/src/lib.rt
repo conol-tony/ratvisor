@@ -3283,6 +3283,78 @@ fn list_candidates(hw: &mut Hw, vms: &Vms, typed: &Line, cur_start: usize, mode:
     }
 }
 
+/// Chooses the completion candidate mode (`CAND_*`) from the parsed word position and first two words.
+fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: usize, w1_e: usize) -> usize
+    requires {
+        (1 ≤ pos → (w0_s ≤ w0_e) × (w0_e ≤ 96))
+          × (2 ≤ pos → (w1_s ≤ w1_e) × (w1_e ≤ 96))
+    }
+    ensures { result ≤ 5 }
+    ensures m0 { pos ≡ 0 → result ≡ 1 }
+    ensures m1h { pos ≡ 1 → specs.Says bytes.now w0_s w0_e specs.the_word_help → result ≡ 2 }
+    ensures m1g {
+        pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → specs.Says bytes.now w0_s w0_e (specs.group_word g) → result ≡ 3
+    }
+    ensures m2 {
+        2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → specs.cmd_group_of id ≡ g
+          → specs.Says bytes.now w0_s w0_e (specs.group_word g)
+          → specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
+          → (specs.cmd_arg_kind_of id (pos - 2) ≡ 1 → result ≡ 5)
+            × (specs.cmd_arg_kind_of id (pos - 2) ≡ 2 → result ≡ 4)
+    }
+    ensures r1 { result ≡ 1 → pos ≡ 0 }
+    ensures r2 { result ≡ 2 → (pos ≡ 1) × specs.Says bytes.now w0_s w0_e specs.the_word_help }
+    ensures r3 {
+        result ≡ 3 → (pos ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × specs.Says bytes.now w0_s w0_e (specs.group_word g))
+    }
+    ensures r4 {
+        result ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+          × (specs.cmd_group_of id ≡ g)
+          × specs.Says bytes.now w0_s w0_e (specs.group_word g)
+          × specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
+          × (specs.cmd_arg_kind_of id (pos - 2) ≡ 2))
+    }
+    ensures r5 {
+        result ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+          × (specs.cmd_group_of id ≡ g)
+          × specs.Says bytes.now w0_s w0_e (specs.group_word g)
+          × specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
+          × (specs.cmd_arg_kind_of id (pos - 2) ≡ 1))
+    }
+{
+    if pos == 0 {
+        CAND_GROUPS
+    } else if pos == 1 {
+        let g = lookup_group(bytes, w0_s, w0_e);
+        if g == GRP_HELP {
+            CAND_HELP_GROUPS
+        } else if g >= GRP_VM && g <= GRP_SYSTEM {
+            CAND_VERBS
+        } else {
+            CAND_NONE
+        }
+    } else {
+        let g = lookup_group(bytes, w0_s, w0_e);
+        if g >= GRP_VM && g <= GRP_SYSTEM {
+            let cmd = lookup_command(g, bytes, w1_s, w1_e);
+            if cmd != CMD_NONE {
+                let kind = cmd_arg_kind(cmd, pos - 2);
+                if kind == ARG_VM {
+                    CAND_VMS
+                } else if kind == ARG_ANYWAY {
+                    CAND_ANYWAY
+                } else {
+                    CAND_NONE
+                }
+            } else {
+                CAND_NONE
+            }
+        } else {
+            CAND_NONE
+        }
+    }
+}
+
 /// Tab completion at the shell prompt: completes group words, subcommand verbs, `anyway`, and
 /// present machine names from the command table and `vms`, without executing commands or touching
 /// history or storage.
@@ -3360,32 +3432,8 @@ fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
         scan = e;
     }
 
-    let mut mode: usize = CAND_NONE;
-    let mut group: usize = GRP_NONE;
-    if pos == 0 {
-        mode = CAND_GROUPS;
-    } else if pos == 1 {
-        let g = lookup_group(&typed.bytes, w0_s, w0_e);
-        if g == GRP_HELP {
-            mode = CAND_HELP_GROUPS;
-        } else if g >= GRP_VM && g <= GRP_SYSTEM {
-            mode = CAND_VERBS;
-            group = g;
-        }
-    } else {
-        let g = lookup_group(&typed.bytes, w0_s, w0_e);
-        if g >= GRP_VM && g <= GRP_SYSTEM {
-            let cmd = lookup_command(g, &typed.bytes, w1_s, w1_e);
-            if cmd != CMD_NONE {
-                let kind = cmd_arg_kind(cmd, pos - 2);
-                if kind == ARG_VM {
-                    mode = CAND_VMS;
-                } else if kind == ARG_ANYWAY {
-                    mode = CAND_ANYWAY;
-                }
-            }
-        }
-    }
+    let mode = complete_mode(&typed.bytes, pos, w0_s, w0_e, w1_s, w1_e);
+    let group = if mode == CAND_VERBS { lookup_group(&typed.bytes, w0_s, w0_e) } else { GRP_NONE };
 
     let cur_len = len - cur_start;
     let limit = cand_limit(mode);

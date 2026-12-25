@@ -1784,12 +1784,228 @@ def scenario_line_editing(shell, report):
     report.say(f"\n{PROMPT}<raw: UP + Ctrl-U> -> recalled {recalled!r}")
     report.expect("Up arrow recalls previous command 'vm list'", recalled == "vm list", f"got {recalled!r}")
 
-    # Raw Tab (0x09) without newline: before #7 completion lands, Tab leaves the buffer unchanged as "vm li".
+    # Raw Tab (0x09) without newline: completes `vm li` to `vm list `.
     shell.send_keys(b"vm li")
     shell.send_key(KEY_TAB)
     tab_line = shell.read_and_clear_line()
     report.say(f"\n{PROMPT}<raw: vm li + TAB + Ctrl-U> -> line was {tab_line!r}")
-    report.expect("raw Tab (0x09) keeps prompt line intact as 'vm li'", tab_line == "vm li", f"got {tab_line!r}")
+    report.expect("raw Tab (0x09) completes 'vm li' to 'vm list '", tab_line == "vm list ", f"got {tab_line!r}")
+
+
+def _extract_tab_listing(before):
+    """Extracts the exact listing rows printed by `complete` before the prompt redraw.
+
+    Returns `None` if no listing was printed (no CRLF before the prompt redraw), or the
+    list of raw ASCII rows (between the leading CRLF and the final CRLF) if a listing
+    was printed, along with a boolean `crlf_ok` checking that every line ended with CRLF.
+    """
+    if "\n" not in before and "\r" not in before:
+        return [], True
+    if "\r\n" not in before:
+        return [before], False
+    _, after_first = before.split("\r\n", 1)
+    if not after_first:
+        return [], True
+    crlf_ok = after_first.endswith("\r\n")
+    body = after_first[:-2] if crlf_ok else after_first
+    rows = body.split("\r\n")
+    # Every row must be plain printable ASCII without stray CR/LF or ANSI escapes.
+    for row in rows:
+        if "\r" in row or "\n" in row or "\x1b" in row:
+            crlf_ok = False
+        if any(ord(ch) < 32 or ord(ch) > 126 for ch in row):
+            crlf_ok = False
+    return rows, crlf_ok
+
+
+def scenario_completion(shell, report, expect_disk=True):
+    """Covers shell Tab completion (ratvisor#7): groups, help groups, subcommand verbs,
+    `stor format anyway`, present VM names, room bounds, listing wrap, Enter after Tab,
+    and state preservation across all Tab-only interactions."""
+    report.say("\n== tab completion (groups, verbs, anyway, VM names, room bounds, Enter, state kept) ==")
+
+    def check_tab(typed, expected_line, expected_rows, label):
+        if typed:
+            shell.send_keys(typed.encode("latin-1"))
+        before = shell.send_key(KEY_TAB)
+        actual_line = shell.read_and_clear_line()
+        rows, crlf_ok = _extract_tab_listing(before)
+        report.say(
+            f"\n{PROMPT}<raw: {typed!r} + TAB + Ctrl-U> -> line={actual_line!r}, listed={rows!r}"
+        )
+        ok_rows = rows == expected_rows and crlf_ok and all(len(r) <= 78 for r in rows)
+        report.expect(
+            f"tab: {label}",
+            actual_line == expected_line and ok_rows,
+            f"line={actual_line!r} (expected {expected_line!r}), rows={rows!r} (expected {expected_rows!r}), crlf_ok={crlf_ok}",
+        )
+
+    # Record pre-Tab state so we can prove Tab-only cases change no shell state.
+    pre_vms, _ = shell.ask("vm list")
+    pre_net, _ = shell.ask("net list")
+    pre_stor = None
+    if expect_disk:
+        pre_stor, _ = shell.ask("stor list")
+
+    # Command groups, help groups, subcommand verbs, `anyway`, negative/unchanged cases.
+    check_tab("h", "help ", [], "'h' completes to 'help '")
+    check_tab("help", "help ", [], "exact 'help' appends trailing space")
+    check_tab("  h", "  help ", [], "leading blanks + 'h' completes to '  help '")
+    check_tab("s", "s", ["stor  system"], "'s' lists 'stor  system' without changing line")
+    check_tab("sy", "system ", [], "'sy' completes to 'system '")
+    check_tab("", "", ["help  vm  stor  net  system"], "empty line lists all 5 groups")
+    check_tab(
+        "vm ",
+        "vm ",
+        ["list  create  delete  start  console  stop  clone"],
+        "'vm ' lists all 7 vm verbs in table order",
+    )
+    check_tab("vm s", "vm st", [], "'vm s' extends to shared prefix 'vm st'")
+    check_tab("vm st", "vm st", ["start  stop"], "'vm st' lists 'start  stop'")
+    check_tab("vm li", "vm list ", [], "'vm li' completes to 'vm list '")
+    check_tab("stor d", "stor de", [], "'stor d' extends to shared prefix 'stor de'")
+    check_tab("stor de", "stor de", ["delete  detach"], "'stor de' lists 'delete  detach'")
+    check_tab(
+        "stor ",
+        "stor ",
+        ["list  create  clone  delete  info  read  write  attach  detach  format"],
+        "'stor ' lists all 10 stor verbs in table order",
+    )
+    check_tab("help ", "help ", ["vm  stor  net  system"], "'help ' lists the 4 non-help groups")
+    check_tab("help n", "help net ", [], "'help n' completes to 'help net '")
+    check_tab("help h", "help h", [], "'help h' has no match (help not offered after help)")
+    check_tab("xyz", "xyz", [], "'xyz' has no match and stays unchanged")
+    check_tab("stor format a", "stor format anyway ", [], "'stor format a' completes to 'stor format anyway '")
+    check_tab("stor write data 0 he", "stor write data 0 he", [], "free text arg is not completed")
+    check_tab("stor attach w", "stor attach w", [], "VOL arg 0 of stor attach is not completed")
+    check_tab(
+        "system ",
+        "system ",
+        ["usb  boot  reboot  report"],
+        "'system ' lists all 4 system verbs including 'report'",
+    )
+    check_tab("system rep", "system report ", [], "'system rep' completes to 'system report '")
+
+    # Room boundary: 90 blanks + 'syst' (94 bytes) -> 90 blanks + 'system' (96 bytes, no space);
+    # 91 blanks + 'syst' (95 bytes) -> unchanged (95 bytes).
+    check_tab(" " * 90 + "syst", " " * 90 + "system", [], "90 blanks + 'syst' fits at 96 bytes with no space")
+    check_tab(" " * 91 + "syst", " " * 91 + "syst", [], "91 blanks + 'syst' does not fit and stays unchanged")
+
+    # Verify Tab-only cases changed no VM, storage, or forwarding state.
+    post_vms, _ = shell.ask("vm list")
+    post_net, _ = shell.ask("net list")
+    report.expect("tab: vm list unchanged after static Tab-only cases", post_vms == pre_vms, f"before={pre_vms!r} after={post_vms!r}")
+    report.expect("tab: net list unchanged after static Tab-only cases", post_net == pre_net, f"before={pre_net!r} after={post_net!r}")
+    if expect_disk:
+        post_stor, _ = shell.ask("stor list")
+        report.expect("tab: stor list unchanged after static Tab-only cases", post_stor == pre_stor, f"before={pre_stor!r} after={post_stor!r}")
+
+    # Machine-name completion with VMs `web`, `web2`, `db`.
+    created_vms = []
+    try:
+        for vm_name in ("web", "web2", "db"):
+            ask(
+                shell,
+                report,
+                f"vm create {vm_name} 256 1 0",
+                f"tab: setup vm {vm_name}",
+                expect=(f" {vm_name}, which has no disk: it runs from memory",),
+                absent=("not created",),
+            )
+            if report.last_ok:
+                created_vms.append(vm_name)
+
+        if len(created_vms) == 3:
+            pre_vm_state, _ = shell.ask("vm list")
+            pre_net_state, _ = shell.ask("net list")
+            pre_stor_state = shell.ask("stor list")[0] if expect_disk else None
+
+            check_tab("vm start d", "vm start db ", [], "'vm start d' completes to 'vm start db '")
+            check_tab("vm start 0", "vm start 0", [], "numeric VM slot is never completed")
+            check_tab("vm start W", "vm start W", [], "VM completion is case-sensitive")
+            check_tab("stor attach data w", "stor attach data web", [], "'stor attach data w' extends to 'web'")
+            check_tab("net forward 2200 d", "net forward 2200 db ", [], "'net forward 2200 d' completes to 'db '")
+
+            # Two consecutive Tabs: `vm start w` + Tab -> `vm start web`, then Tab -> lists `web  web2`.
+            shell.send_keys(b"vm start w")
+            before1 = shell.send_key(KEY_TAB)
+            rows1, crlf1 = _extract_tab_listing(before1)
+            before2 = shell.send_key(KEY_TAB)
+            rows2, crlf2 = _extract_tab_listing(before2)
+            line2 = shell.read_and_clear_line()
+            report.say(
+                f"\n{PROMPT}<raw: 'vm start w' + TAB + TAB + Ctrl-U> -> line={line2!r}, "
+                f"listed1={rows1!r}, listed2={rows2!r}"
+            )
+            report.expect(
+                "tab: 'vm start w' + Tab extends to 'vm start web', second Tab lists 'web  web2'",
+                line2 == "vm start web" and rows1 == [] and crlf1 and rows2 == ["web  web2"] and crlf2,
+                f"line={line2!r}, rows1={rows1!r}, rows2={rows2!r}, crlf=({crlf1},{crlf2})",
+            )
+
+            # Wrapping check (> 78 bytes across 6 14-char VM names -> 2 rows, each <= 78 bytes).
+            wrap_names = [f"wraptest00000{i}" for i in range(1, 7)]
+            for wn in wrap_names:
+                ask(
+                    shell,
+                    report,
+                    f"vm create {wn} 256 1 0",
+                    f"tab: setup wrap vm {wn}",
+                    expect=(f" {wn}, which has no disk: it runs from memory",),
+                    absent=("not created",),
+                )
+                if report.last_ok:
+                    created_vms.append(wn)
+            if all(wn in created_vms for wn in wrap_names):
+                check_tab(
+                    "vm start wraptest00000",
+                    "vm start wraptest00000",
+                    [
+                        "wraptest000001  wraptest000002  wraptest000003  wraptest000004  wraptest000005",
+                        "wraptest000006",
+                    ],
+                    "listing wraps at 78 bytes with two-space separator",
+                )
+                for wn in list(wrap_names):
+                    ask(shell, report, f"vm delete {wn}", f"tab: delete wrap vm {wn}", exact="deleted")
+                    if report.last_ok and wn in created_vms:
+                        created_vms.remove(wn)
+
+            # Verify VM/net/stor state identical before and after all VM Tab-only cases.
+            post_vm_state, _ = shell.ask("vm list")
+            post_net_state, _ = shell.ask("net list")
+            report.expect(
+                "tab: vm list unchanged after VM-name Tab-only cases",
+                post_vm_state == pre_vm_state,
+                f"before={pre_vm_state!r} after={post_vm_state!r}",
+            )
+            report.expect(
+                "tab: net list unchanged after VM-name Tab-only cases",
+                post_net_state == pre_net_state,
+                f"before={pre_net_state!r} after={post_net_state!r}",
+            )
+            if expect_disk:
+                post_stor_state, _ = shell.ask("stor list")
+                report.expect(
+                    "tab: stor list unchanged after VM-name Tab-only cases",
+                    post_stor_state == pre_stor_state,
+                    f"before={pre_stor_state!r} after={post_stor_state!r}",
+                )
+
+            # Completed line followed by Enter runs the command cleanly.
+            shell.send_keys(b"vm li")
+            shell.send_key(KEY_TAB)
+            executed, out, took = shell.enter()
+            report.say(f"\n{PROMPT}<raw: 'vm li' + TAB + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
+            report.check(
+                "tab: completed 'vm list ' followed by Enter runs and lists live VMs",
+                out,
+                expect=("web:", "web2:", "db:"),
+                absent=("unknown command",),
+            )
+    finally:
+        for vm_name in list(created_vms):
+            ask(shell, report, f"vm delete {vm_name}", f"tab: cleanup vm {vm_name}", exact="deleted")
 
 
 def scenario_negative(shell, report, expect_disk=True):
@@ -2585,6 +2801,7 @@ SCENARIOS = {
     "names": scenario_names,
     "report": scenario_report,
     "line_editing": scenario_line_editing,
+    "completion": scenario_completion,
     "negative": scenario_negative,
 }
 
@@ -2668,7 +2885,7 @@ def run_scenarios(
                     fn(shell, report, expect_nic=nic)
                 elif name == "report":
                     fn(shell, report, expect_disk=expect_disk, expect_nic=nic)
-                elif name in ("names", "negative"):
+                elif name in ("names", "completion", "negative"):
                     fn(shell, report, expect_disk=expect_disk)
                 else:
                     fn(shell, report)

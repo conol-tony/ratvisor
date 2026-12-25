@@ -632,8 +632,30 @@ def test_report_validators_reject_leaks_and_wire_violations():
     print("[ok] report validators reject stripped USB chunk leaks, not-loaded chunk leaks, LF-only endings, ANSI escapes, and overlong trailing spaces")
 
 
+def test_completion_listing_validator():
+    """Unit checks for `_extract_tab_listing` used by `scenario_completion`."""
+    sd = load_shell_demo()
+    rows, ok = sd._extract_tab_listing("")
+    assert rows == [] and ok, (rows, ok)
+    rows, ok = sd._extract_tab_listing("\r\nstor  system\r\n")
+    assert rows == ["stor  system"] and ok, (rows, ok)
+    rows, ok = sd._extract_tab_listing("vm start web\r\nweb  web2\r\n")
+    assert rows == ["web  web2"] and ok, (rows, ok)
+    rows, ok = sd._extract_tab_listing("\r\nrow1  a\r\nrow2  b\r\n")
+    assert rows == ["row1  a", "row2  b"] and ok, (rows, ok)
+    # Reject LF-only, missing trailing CRLF, and ANSI escapes.
+    _, ok_lf = sd._extract_tab_listing("\nstor  system\n")
+    assert not ok_lf
+    _, ok_no_crlf = sd._extract_tab_listing("\r\nstor  system")
+    assert not ok_no_crlf
+    _, ok_ansi = sd._extract_tab_listing("\r\n\x1b[31mstor\x1b[0m  system\r\n")
+    assert not ok_ansi
+    print("[ok] completion listing validator accepts CRLF ASCII rows and rejects LF-only/ANSI")
+
+
 def main():
     test_report_validators_reject_leaks_and_wire_violations()
+    test_completion_listing_validator()
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
     test_esp_guest_alias_and_raw_copy_cleanup()

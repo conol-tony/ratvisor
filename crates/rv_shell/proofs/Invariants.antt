@@ -2,11 +2,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ◌-◌, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use ◌⊎◌, length, true, ◌≡◌
+from RattleGenerated.Prelude use ◌⊎◌, length, true, ◌≡◌, ◌≢◌
 from Rattle.rv_shell.crate.given use
-    add_name-given, add_number-given, add_half-given, add_text-given, collect_report_stats-given, create-given, find_vm-given, is_free-given, is_word-given, keep-given, list-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, pack_name-given, put_help_row-given, show_network-given, show_usb-given, recall-given,
+    add_name-given, add_number-given, add_half-given, add_text-given, cand_matches-given, collect_report_stats-given, complete-given, create-given, find_vm-given, is_free-given, is_word-given, keep-given, list-given, list_candidates-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, name_cand-given, pack_name-given, put_help_row-given, shared_prefix-given, show_network-given, show_usb-given, slice_cand-given, recall-given,
     read_number-given, show_help-given, stop_all-given, watch-given, show_sector-given, write_sector-given, word_end-given, word_start-given
-from Rattle.rv_shell.specs use Disjoint, Fine, Free, Good, Holds, Inside, Linked, Named, No, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, disk_of, digits, find_vm_from, group_word, make_name, no_zero, pack_word, past_blanks, past_word, text_word
+from Rattle.rv_shell.specs use CandIs, Disjoint, Fine, Free, Good, Holds, Inside, Linked, Matches, Named, No, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cand_at_of, cand_limit_of, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, cur_pos, cur_word_start, disk_of, digits, find_vm_from, group_word, make_name, no_zero, pack_word, past_blanks, past_word, scan_cur_start, scan_pos, second_end, second_start, text_word, unpack_u64
 from native.List use get_or
 
 abbrev pub find_vm {𝓁} : find_vm-given {𝓁, _}
@@ -94,7 +94,21 @@ abbrev pub list {𝓁} : list-given {𝓁, _}
 list = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.line.len ≤ 96); }
 
 abbrev pub watch {𝓁} : watch-given {𝓁, _}
-watch = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Fine now.shell.old × Linked now.hw.old now.shell.old.vms; }
+watch = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Fine now.shell.old × Linked now.hw.old now.shell.old.vms
+    × (now.i ≤ 64)
+    × (now.shell.old.typed ≡ now.args.shell.old.typed)
+    × (now.shell.old.past ≡ now.args.shell.old.past)
+    × (now.shell.old.begun ≡ now.args.shell.old.begun)
+    × (now.shell.old.open ≡ now.args.shell.old.open)
+    × (now.shell.old.told ≡ now.args.shell.old.told)
+    × (now.shell.old.info ≡ now.args.shell.old.info)
+    × (now.shell.old.ways ≡ now.args.shell.old.ways)
+    × (now.shell.old.owners ≡ now.args.shell.old.owners)
+    × ((j : ℕ) → now.i ≤ j → get_or now.shell.old.vms.state j 0 ≡ get_or now.args.shell.old.vms.state j 0)
+    × (64 ≤ now.args.shell.old.attached → now.shell.old.attached ≡ now.args.shell.old.attached)
+    × (now.args.shell.old.attached < 64
+        → get_or now.shell.old.vms.state now.args.shell.old.attached 0 ≡ get_or now.args.shell.old.vms.state now.args.shell.old.attached 0
+        → now.shell.old.attached ≡ now.args.shell.old.attached); }
 
 abbrev pub stop_all {𝓁} : stop_all-given {𝓁, _}
 stop_all = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Named now.vms.old × Linked now.hw.old now.vms.old
@@ -168,4 +182,95 @@ write_sector = record {
     × (now.disks.old.volumes.work.old.refs ≡ now.args.disks.old.volumes.work.old.refs)
     × (length now.disks.old.volumes.work.old.words ≡ 16384)
     × ((k : ℕ) → k < now.i → get_or now.disks.old.volumes.work.old.words k 0 ≡ text_word now.bytes.now now.start now.end k);
+}
+
+abbrev pub slice_cand {𝓁} : slice_cand-given {𝓁, _}
+slice_cand = record {
+  loop-i = λ now. (now.i ≤ length now.text.now) × (length now.text.now ≤ 16)
+    × ((j : ℕ) → j < now.i → get_or now.out.bytes j 0 ≡ get_or now.text.now j 0);
+}
+
+abbrev pub name_cand {𝓁} : name_cand-given {𝓁, _}
+name_cand = record {
+  loop-i = λ now. (now.i ≤ 8)
+    × (length (unpack_u64 now.args.lo 8) ≡ now.i + length (unpack_u64 now.w (8 - now.i)))
+    × ((k : ℕ) → k < now.i → get_or now.out.bytes k 0 ≡ get_or (unpack_u64 now.args.lo 8) k 0)
+    × ((k : ℕ) → k < length (unpack_u64 now.w (8 - now.i))
+        → get_or (unpack_u64 now.args.lo 8) (now.i + k) 0 ≡ get_or (unpack_u64 now.w (8 - now.i)) k 0);
+  loop-j = λ now. (now.j ≤ 7)
+    × (length (unpack_u64 now.args.lo 8) ≡ 8)
+    × (length (unpack_u64 now.args.hi 7) ≡ now.j + length (unpack_u64 now.w (7 - now.j)))
+    × ((k : ℕ) → k < 8 → get_or now.out.bytes k 0 ≡ get_or (unpack_u64 now.args.lo 8) k 0)
+    × ((k : ℕ) → k < now.j → get_or now.out.bytes (8 + k) 0 ≡ get_or (unpack_u64 now.args.hi 7) k 0)
+    × ((k : ℕ) → k < length (unpack_u64 now.w (7 - now.j))
+        → get_or (unpack_u64 now.args.hi 7) (now.j + k) 0 ≡ get_or (unpack_u64 now.w (7 - now.j)) k 0);
+}
+
+abbrev pub cand_matches {𝓁} : cand_matches-given {𝓁, _}
+cand_matches = record {
+  loop-i = λ now. (now.i ≤ now.end - now.start) × (0 < now.cand.now.len)
+    × (now.end - now.start ≤ now.cand.now.len)
+    × ((j : ℕ) → j < now.i → get_or now.bytes.now (now.start + j) 0 ≡ get_or now.cand.now.bytes j 0);
+}
+
+abbrev pub shared_prefix {𝓁} : shared_prefix-given {𝓁, _}
+shared_prefix = record {
+  loop-i = λ now. (now.i ≤ now.limit) × (now.i ≤ now.b.now.len)
+    × ((j : ℕ) → j < now.i → get_or now.a.now.bytes j 0 ≡ get_or now.b.now.bytes j 0);
+}
+
+abbrev pub list_candidates {𝓁} : list_candidates-given {𝓁, _}
+list_candidates = record {
+  loop-idx = λ now. (now.hw.old ≡ now.args.hw.old) × (now.row.len ≤ 96);
+}
+
+abbrev pub complete {𝓁} : complete-given {𝓁, _}
+complete = record {
+  loop-scan = λ now.
+    let bs = now.args.typed.old.bytes in
+    let ln = now.args.typed.old.len in
+    (now.scan ≤ ln) × (now.pos ≤ now.scan) × (now.cur_start ≡ ln)
+      × (now.typed.old ≡ now.args.typed.old) × (now.hw.old ≡ now.args.hw.old)
+      × (now.pos + scan_pos bs ln (ln - now.scan) now.scan ≡ cur_pos bs ln)
+      × (scan_cur_start bs ln (ln - now.scan) now.scan ≡ cur_word_start bs ln)
+      × (now.pos ≡ 0 → now.scan ≡ 0)
+      × (1 ≤ now.pos → (now.w0_s ≡ past_blanks bs ln 0) × (now.w0_e ≡ second_end bs ln now.w0_s) × (now.w0_s ≤ now.w0_e) × (now.w0_e ≤ ln))
+      × (now.pos ≡ 1 → now.scan ≡ now.w0_e)
+      × (2 ≤ now.pos → (now.w1_s ≡ second_start bs ln) × (now.w1_e ≡ second_end bs ln now.w1_s) × (now.w1_s ≤ now.w1_e) × (now.w1_e ≤ ln));
+  loop-idx = λ now.
+    let bs = now.args.typed.old.bytes in
+    let ln = now.args.typed.old.len in
+    let v = now.vms.now in
+    (now.idx ≤ cand_limit_of now.mode) × (now.matches ≤ now.idx)
+      × (now.typed.old ≡ now.args.typed.old) × (now.hw.old ≡ now.args.hw.old)
+      × (now.matches ≡ 0
+          → ((k : ℕ) → k < now.idx → 0 < length (cand_at_of v now.mode now.group k)
+              → Matches bs now.cur_start ln (cand_at_of v now.mode now.group k) → No))
+      × (1 ≤ now.matches
+          → (now.cur_len ≤ now.lcp) × (now.lcp ≤ now.first.len) × (now.first.len ≤ 15)
+            × ((f : ℕ) × (f < now.idx) × (0 < length (cand_at_of v now.mode now.group f))
+                × CandIs now.first (cand_at_of v now.mode now.group f)
+                × Matches bs now.cur_start ln (cand_at_of v now.mode now.group f))
+            × ((k : ℕ) → k < now.idx → 0 < length (cand_at_of v now.mode now.group k)
+                → Matches bs now.cur_start ln (cand_at_of v now.mode now.group k)
+                → (now.lcp ≤ length (cand_at_of v now.mode now.group k))
+                  × ((j : ℕ) → j < now.lcp → get_or (cand_at_of v now.mode now.group k) j 0 ≡ get_or now.first.bytes j 0)
+                  × (now.matches ≡ 1
+                      → (length (cand_at_of v now.mode now.group k) ≡ now.first.len)
+                        × ((j : ℕ) → j < now.first.len → get_or (cand_at_of v now.mode now.group k) j 0 ≡ get_or now.first.bytes j 0)))
+            × (now.lcp < now.first.len
+                → (k2 : ℕ) × (k2 < now.idx) × (0 < length (cand_at_of v now.mode now.group k2))
+                  × Matches bs now.cur_start ln (cand_at_of v now.mode now.group k2)
+                  × ((length (cand_at_of v now.mode now.group k2) ≤ now.lcp)
+                      ⊎ (get_or (cand_at_of v now.mode now.group k2) now.lcp 0 ≢ get_or now.first.bytes now.lcp 0))));
+  loop-j = λ now.
+    (now.j ≤ now.ext) × (now.len + now.ext ≤ 96) × (now.cur_len + now.ext ≡ now.first.len) × (now.first.len ≤ 15)
+      × (now.typed.old.len ≡ now.len) × (now.hw.old ≡ now.args.hw.old)
+      × ((i : ℕ) → i < now.len → get_or now.typed.old.bytes i 0 ≡ get_or now.args.typed.old.bytes i 0)
+      × ((i : ℕ) → i < now.j → get_or now.typed.old.bytes (now.len + i) 0 ≡ get_or now.first.bytes (now.cur_len + i) 0);
+  loop-j-then-len-le96 = λ now.
+    (now.j ≤ now.ext) × (now.len + now.ext ≤ 96) × (now.cur_len + now.ext ≤ now.first.len) × (now.first.len ≤ 15)
+      × (now.typed.old.len ≡ now.len) × (now.hw.old ≡ now.args.hw.old)
+      × ((i : ℕ) → i < now.len → get_or now.typed.old.bytes i 0 ≡ get_or now.args.typed.old.bytes i 0)
+      × ((i : ℕ) → i < now.j → get_or now.typed.old.bytes (now.len + i) 0 ≡ get_or now.first.bytes (now.cur_len + i) 0);
 }
