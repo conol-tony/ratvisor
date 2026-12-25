@@ -357,15 +357,15 @@ before r = record { frame = record { size = 0; free = 0; request = r }; now = r.
 -- What a crash may leave, whenever it comes, by what was asked of the volumes: all of what `Kept`, `Creating`, `Cloning`,
 -- `Deleting` or `Putting` says. So every volume but the one at hand is as it was, and the area has as many chunks.
 --
--- Planned contracts for volume names (the 128-record uniqueness scan lives inside `rv_volumes::create` and
--- `rv_volumes::clone` so `Covers (Creating ...)` and `Covers (Cloning ...)` establish `NameFree old.now name`
--- directly without trusting callers):
+-- Volume-name contracts (the 128-record uniqueness scan lives inside `rv_volumes::create` and
+-- `rv_volumes::clone` via `check_name` so `Covers (Creating ...)` and `Covers (Cloning ...)` establish
+-- `NameFree old.now name` directly without trusting callers):
 --   create / clone `valid`: `Done → ... × NameOk name × NameFree old.now name`, and `done` ensures `name_of new.now vol ≡ name`;
---   create / clone `refused`: existing reasons ⊎ `(NameOk name → ⊥)` (i.e. `same_name name no_name ≡ false × valid_name name ≡ false`)
---                             ⊎ `NameUsed old.now name`, with disk unchanged;
---   lookup (`find_name` / `rv_area::find_named`): `result < 128 → LowestNamed old.now name result`,
---     `result ≡ 128` (while usable / not failed) → `NameFree old.now name` (for valid names, or malformed query),
---     and disk unchanged unless the drive failed.
+--   create / clone `refused`: existing reasons ⊎ `(NameOk name → ⊥)` ⊎ `NameUsed old.now name`, with disk unchanged;
+--   lookup (`rv_volumes::find_name` / `rv_area::find_named`): `Done` / `result < 128` → `LowestNamed old.now name result`;
+--     an unsuccessful lookup while usable (`Refused` in `find_name`, or `result ≡ 128` with `usable ≡ true` in `find_named`)
+--     establishes `NameFree old.now name` only for valid queries (`valid_name name ≡ true`; malformed queries fail with
+--     `valid_name name ≡ false` and do not establish `NameFree`), with the disk unchanged unless the drive failed.
 abbrev pub meant : ℕ → Request → Image → Type 0
 meant zero r s = Kept (before r) s
 meant (suc zero) r s = Creating (before r) r.vol r.other (name_from r.words) s

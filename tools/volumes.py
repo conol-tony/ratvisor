@@ -124,7 +124,7 @@ def load(area, strict=False):
         if record[:8] != VOLUME:
             continue
         size = struct.unpack_from("<Q", record, 8)[0]
-        if not 1 <= size <= MAP_ENTRIES * CHUNK:
+        if size > MAP_ENTRIES * CHUNK:
             stop(f"volume {v} has {size} sectors")
         vname = decode_name(record[NAME_OFFSET:NAME_OFFSET + NAME_BYTES], v, strict=strict)
         table = struct.unpack(f"<{MAP_ENTRIES}Q", area.read(MAPS + v * 1024, 1024))
@@ -277,4 +277,5 @@ def main(args):
             sys.exit(__doc__)
 
 
-main(sys.argv[1:])
+if __name__ == "__main__":
+    main(sys.argv[1:])
