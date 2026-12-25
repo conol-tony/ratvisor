@@ -467,6 +467,40 @@ def test_names_existing_volume_aborts_and_optional_modes():
     print("[ok] names scenario aborts cleanly on existing volume `web`, and --no-disk / --no-nic modes pass")
 
 
+def test_nonempty_unformatted_disk_fails_names():
+    """Supplied --disk with non-empty unformatted partition fails storage setup rather than silently skipping names checks."""
+    with tempfile.TemporaryDirectory(prefix="sd-nonempty-") as tmp:
+        run_dir = os.path.join(tmp, "run")
+        disk = os.path.join(tmp, "nonempty.raw")
+        subprocess.run([sys.executable, VOLUMES_PY, "make", disk, "128"], check=True)
+        with open(disk, "r+b") as f:
+            f.seek(2048 * 512)
+            f.write(b"reserved")
+        before = sha256_file(disk)
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                SHELL_DEMO_PY,
+                run_dir,
+                "--only",
+                "names",
+                "--disk",
+                disk,
+                "--no-update-observed",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0, f"expected failure for nonempty unformatted disk, got rc=0:\n{proc.stdout}"
+        assert "[WRONG] storage partition ready for names scenario" in proc.stdout, proc.stdout
+        assert "[abort] skipping names scenario because storage setup failed" in proc.stdout, proc.stdout
+        assert "SOMETHING IS WRONG" in proc.stdout and "all is as it should be" not in proc.stdout, proc.stdout
+        assert sha256_file(disk) == before, "backing disk was modified!"
+        assert_no_leftover_workdirs(run_dir)
+    print("[ok] nonempty unformatted --disk records a failed check, aborts names scenario, and preserves backing disk")
+
+
 def main():
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
@@ -474,6 +508,7 @@ def main():
     test_existing_volume_aborts_and_preserves_disk()
     test_volumes_two_way()
     test_names_existing_volume_aborts_and_optional_modes()
+    test_nonempty_unformatted_disk_fails_names()
     print("test-shell-demo.py: all checks passed")
 
 

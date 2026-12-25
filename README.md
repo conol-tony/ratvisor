@@ -870,7 +870,7 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
 - `vm delete VM` never writes to storage (`Unwritten`), leaves every volume intact (`Holds`) and unchanged whenever usable, clears the deleted machine's disk attachment and port forwards (`NoWay`), and leaves every other machine's name and disk attachment unchanged (`delete_keeps`);
 - `stor format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
-- `stor list` and `stor info VOL` when told as done leave storage usable and the volumes' image unchanged, and `stor info VOL` requires the resolved volume to exist and passes its exact size and name to `say_volume` (`VolumeListed`, `VolumeInfo`); `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name; `stor delete VOL` removes only the resolved unattached volume; `stor attach VOL VM` and `stor detach VM` require the resolved machine to be stopped, update only that machine's attachment, and preserve storage (`UnchangedOrFailed` on attach, unchanged image on detach); `stor write VOL SECTOR TEXT` proves `Valid` and `Written` for the resolved volume, typed sector and packed payload (preserving the volume's name and all other volumes/sectors); and `stor read VOL SECTOR` proves `Valid`, usable storage, unchanged image, and that the read buffer matches the volume's sector (`VolumeCommands`). Any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
+- `stor list` and `stor info VOL` when told as done leave storage usable and the volumes' image unchanged, and `stor info VOL` binds the reported slot, size and name (`shell.info`, passed directly to `say_volume`) to the resolved existing volume (`VolumeListed`, `VolumeInfo`); `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name; `stor delete VOL` removes only the resolved unattached volume; `stor attach VOL VM` and `stor detach VM` require the resolved machine to be stopped, update only that machine's attachment, and preserve storage (`UnchangedOrFailed` on attach, unchanged image on detach); `stor write VOL SECTOR TEXT` proves `Valid` and `Written` for the resolved volume, typed sector and packed payload (preserving the volume's name and all other volumes/sectors); and `stor read VOL SECTOR` proves `Valid`, usable storage, unchanged image, and that the read buffer matches the volume's sector (`VolumeCommands`). Any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
 
 That is what the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, `vm delete`, `vm start` (`Probed`), and `stor` (`format`, `list`, `info`, `create`,
 `clone`, `delete`, `attach`, `detach`, `write`, `read` in `VolumeCommands`, plus refusal/failure preservation). Not proved: what text is printed to the screen (including `stor list` and `stor info` formatting and owner strings), that a command which could succeed does not fail, which system
@@ -1398,8 +1398,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 999 mutants:
-- 981 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1000 mutants:
+- 982 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1414,11 +1414,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-899 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+900 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for all five crates changed by shell names — `rv_volumes`, `rv_area`, `rv_net`, `rv_shell`
-and `ratvisor` — all 361 refused mutants were rerun: 300 leave a goal open, 61 fail a written
+and `ratvisor` — all 362 refused mutants were rerun: 301 leave a goal open, 61 fail a written
 proof, and 0 are refused by names only):
-- 805 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 806 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 94 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That

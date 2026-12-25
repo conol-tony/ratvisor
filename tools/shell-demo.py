@@ -1333,14 +1333,50 @@ def scenario_vm_clone(shell, report):
     ask(shell, report, "stor delete clone-src", "delete source volume clone-src", exact="deleted")
 
 
-def scenario_names(shell, report):
-    """Covers machine and volume names by name and number, 15-byte root-collision recovery, and every Item 9/15 refusal."""
-    report.say("\n== names (by name and number, 15-byte root collision, refusals, sentinel checks) ==")
+def _prepare_storage(shell, report, expect_disk, label):
+    """Prepare the volumes partition when a disk is expected.
+
+    Returns:
+      - False when `expect_disk` is False (explicitly diskless `--no-disk` run);
+      - True when storage is ready to use;
+      - None when a disk was requested/attached but storage could not be prepared
+        (records a failed check so callers abort instead of silently skipping).
+    """
+    if not expect_disk:
+        return False
     stor_probe, _ = shell.ask("stor list", timeout=30.0)
     if "see stor format" in stor_probe:
-        _ensure_volumes_formatted(shell)
+        fmt_out, _ = shell.ask("stor format", timeout=60.0)
         stor_probe, _ = shell.ask("stor list", timeout=30.0)
-    has_stor = "no NVMe drive or USB disk" not in stor_probe and "see stor format" not in stor_probe
+        if "free for what is written to volumes:" not in stor_probe:
+            report.expect(
+                f"storage partition ready for {label}",
+                False,
+                f"stor format refused or failed: {fmt_out.strip()!r}",
+            )
+            return None
+    if (
+        "no NVMe drive or USB disk" in stor_probe
+        or "see stor format" in stor_probe
+        or "the drive failed" in stor_probe
+        or "free for what is written to volumes:" not in stor_probe
+    ):
+        report.expect(
+            f"storage partition ready for {label}",
+            False,
+            f"unexpected stor list output: {stor_probe.strip()!r}",
+        )
+        return None
+    return True
+
+
+def scenario_names(shell, report, expect_disk=True):
+    """Covers machine and volume names by name and number, 15-byte root-collision recovery, and every Item 9/15 refusal."""
+    report.say("\n== names (by name and number, 15-byte root collision, refusals, sentinel checks) ==")
+    has_stor = _prepare_storage(shell, report, expect_disk, "names scenario")
+    if has_stor is None:
+        report.say("  [abort] skipping names scenario because storage setup failed")
+        return
 
     # Create named machine (and named volume when a volume disk is attached); separate namespaces allow same name.
     ask(
@@ -1753,7 +1789,7 @@ def scenario_line_editing(shell, report):
     report.expect("raw Tab (0x09) keeps prompt line intact as 'vm li'", tab_line == "vm li", f"got {tab_line!r}")
 
 
-def scenario_negative(shell, report):
+def scenario_negative(shell, report, expect_disk=True):
     """Covers superseded flat spellings, unknown commands/groups/verbs, destructive wrong arity, invalid targets, garbage, and post-negative state preservation."""
     report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, destructive wrong arity, garbage) ==")
 
@@ -1779,11 +1815,10 @@ def scenario_negative(shell, report):
         )
         sentinel_fwd = report.last_ok
 
-    stor_probe, _ = shell.ask("stor list", timeout=30.0)
-    if "see stor format" in stor_probe:
-        shell.ask("stor format", timeout=60.0)
-        stor_probe, _ = shell.ask("stor list", timeout=30.0)
-    has_stor = "no NVMe drive or USB disk" not in stor_probe and "see stor format" not in stor_probe
+    has_stor = _prepare_storage(shell, report, expect_disk, "negative scenario")
+    if has_stor is None:
+        report.say("  [abort] skipping negative volume setup because storage setup failed")
+        has_stor = False
     sentinel_vol = False
     if has_stor:
         ask(shell, report, "stor create sentvol 64", "setup sentinel volume 0 sentvol for negative tests", exact="created volume 0 sentvol")
@@ -2209,10 +2244,13 @@ def run_scenarios(
                 greeting,
                 expect=("ratvisor shell:", "Type help for the commands."),
             )
+            expect_disk = disk is not None or disk_mib > 0
             for name in selected:
                 fn = SCENARIOS[name]
                 if name == "net":
                     fn(shell, report, expect_nic=nic)
+                elif name in ("names", "negative"):
+                    fn(shell, report, expect_disk=expect_disk)
                 else:
                     fn(shell, report)
     except (ShellError, subprocess.CalledProcessError, OSError) as exc:

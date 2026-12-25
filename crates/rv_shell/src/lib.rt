@@ -635,6 +635,15 @@ const NOT_SO: u64 = 1;
 const FAILED: u64 = 2;
 const OTHER: u64 = 3;
 
+/// What `stor info` last reported for a volume (slot, size in sectors, and packed name words).
+#[derive(Drop)]
+pub struct Info {
+    pub vol: u64,
+    pub sectors: u64,
+    pub name_lo: u64,
+    pub name_hi: u64,
+}
+
 /// The shell: its table of machines, the command being typed, the commands before it, whether it
 /// has greeted, and whether it still takes keys.
 #[derive(Drop)]
@@ -648,6 +657,8 @@ pub struct Shell {
     pub open: bool,
     /// What came of the last command: `DONE`, `NOT_SO`, `FAILED`, or `OTHER`.
     told: u64,
+    /// The slot, size, and name reported by the last successful `stor info`.
+    pub info: Info,
     pub ways: Ways,
     pub owners: Owners,
 }
@@ -668,7 +679,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, ways: no_ways(), owners: no_owners() }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, ways: no_ways(), owners: no_owners() }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1378,6 +1389,29 @@ fn say_volume(hw: &mut Hw, vms: &Vms, disks: &Disks, vol: u64, lo: u64, hi: u64,
     end_line(hw, &mut line);
 }
 
+/// Records and prints volume metadata for `stor info`, binding `info` to the exact values passed to `say_volume`.
+fn report_volume(hw: &mut Hw, vms: &Vms, disks: &Disks, info: &mut Info, vol: u64, lo: u64, hi: u64, sectors: u64)
+    requires {
+        (vol < 128) × (disks.now.volumes.usable ≡ true)
+          × (specs.there (specs.disk_of disks.now.volumes).now vol ≡ true)
+          × (sectors ≡ specs.size_of (specs.disk_of disks.now.volumes).now vol)
+          × (specs.make_name lo hi ≡ specs.name_of (specs.disk_of disks.now.volumes).now vol)
+    }
+    ensures {
+        (hw.new ≡ hw.old)
+          × (info.new.vol ≡ vol)
+          × (info.new.sectors ≡ sectors)
+          × (info.new.name_lo ≡ lo)
+          × (info.new.name_hi ≡ hi)
+    }
+{
+    info.vol = vol;
+    info.sectors = sectors;
+    info.name_lo = lo;
+    info.name_hi = hi;
+    say_volume(hw, vms, disks, info.vol, info.name_lo, info.name_hi, info.sectors, true);
+}
+
 /// Says how much room is left for the volumes' content.
 fn say_room(hw: &mut Hw, disks: &Disks)
     requires { specs.Orderly disks.now }
@@ -1840,7 +1874,7 @@ fn lookup_command(group: usize, bytes: &[u8; 96], start: usize, end: usize) -> u
 }
 
 /// A command in the `stor` group: the words after `stor`, which ends at `from`.
-fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, from: usize) -> u64
+fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &[u8; 96], len: usize, from: usize) -> u64
     requires { specs.Orderly disks.old × specs.Named vms.now × (len ≤ 96) × (from ≤ len) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
     ensures attach_kept {
@@ -1868,7 +1902,7 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
     }
     ensures infos {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_info → result ≡ 0
-          → specs.VolumeInfo disks.old.volumes disks.new.volumes
+          → specs.VolumeInfo disks.old.volumes disks.new.volumes info.new
               (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures creates {
@@ -2005,7 +2039,7 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
             put_text(hw, b"there is no volume with that number\r\n");
             return NOT_SO;
         }
-        say_volume(hw, vms, disks, vol, lo, hi, sectors, true);
+        report_volume(hw, vms, disks, info, vol, lo, hi, sectors);
         return DONE;
     }
     if cmd == CMD_STOR_CREATE {
@@ -2464,7 +2498,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures volumes {
         specs.First shell.old.typed.bytes shell.old.typed.len specs.the_word_stor
           → specs.VolumeCommands shell.old.vms shell.old.typed.bytes shell.old.typed.len shell.new.told
-              disks.old.of disks.new.of disks.old.volumes disks.new.volumes
+              disks.old.of disks.new.of disks.old.volumes disks.new.volumes shell.new.info
     }
     ensures forward_target {
         (i : ℕ) → get_or shell.new.ways.ways i 0 ≢ get_or shell.old.ways.ways i 0
@@ -2577,7 +2611,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         return NEXT_KEY;
     }
     if group == GRP_STOR {
-        shell.told = volume_command(hw, &shell.vms, disks, &shell.typed.bytes, len, end);
+        shell.told = volume_command(hw, &shell.vms, disks, &mut shell.info, &shell.typed.bytes, len, end);
         return NEXT_KEY;
     }
     if no_verb {
