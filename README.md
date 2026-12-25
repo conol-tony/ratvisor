@@ -866,10 +866,10 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
   volume that it had, and every other volume is what it was (`Rooted`). Without `DISKMIB` it is either that, with 8192 MiB, or no
   machine has another volume than before; when it is which is not said, as it depends on the partitions. If `vm create` is not told as
   done, each machine has the volume of the number that it had (`CreatesDisk`);
-- `vm delete VM` never writes to storage (`Unwritten`), leaves every volume intact (`Holds`) and unchanged whenever usable, and leaves every other machine's name and disk attachment unchanged (`delete_keeps`);
+- `vm delete VM` never writes to storage (`Unwritten`), leaves every volume intact (`Holds`) and unchanged whenever usable, clears the deleted machine's disk attachment and port forwards (`NoWay`), and leaves every other machine's name and disk attachment unchanged (`delete_keeps`);
 - `stor format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
-- `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name, and `stor delete VOL`, `stor attach VOL VM`, `stor detach VM`, `stor write VOL SECTOR TEXT` and `stor read VOL SECTOR` act on the resolved targets and leave every other volume/attachment as it was (`VolumeCommands`); any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
+- `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name; `stor delete VOL` removes only the resolved unattached volume; `stor attach VOL VM` and `stor detach VM` require the resolved machine to be stopped, update only that machine's attachment, and preserve storage (`UnchangedOrFailed` on attach, unchanged image on detach); `stor write VOL SECTOR TEXT` proves `Valid` and `Written` for the resolved volume, typed sector and packed payload (preserving the volume's name and all other volumes/sectors); and `stor read VOL SECTOR` proves `Valid`, unchanged image, and that the read buffer matches the volume's sector (`VolumeCommands`). Any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
 
 That is what the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, `vm delete`, `vm start` (`Probed`), and `stor` (`format`, `create`,
 `clone`, `delete`, `attach`, `detach`, `write`, `read` in `VolumeCommands`, plus refusal/failure preservation). It says nothing of `stor list` or `stor info` output formatting, nor is it proved which system
@@ -1471,8 +1471,8 @@ The other 101 survive, each marked in the list with its reason:
     another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls;
   - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
-    machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
-    volume; and a number offered for a new volume that one has, which the store then refuses;
+    machine that ended while the volumes waited, and is forgotten (two mutants); and the other processors not told of a
+    volume;
   - of root drives: `vm create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
     did not say it; a volume with the cloud image that is not started as that, and others that are (six mutants);
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at

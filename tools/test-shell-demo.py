@@ -147,7 +147,7 @@ def test_existing_volume_aborts_and_preserves_disk():
             text=True,
         )
         assert proc.returncode != 0, f"expected failure, got rc=0:\n{proc.stdout}"
-        assert "[WRONG] create volume 0 for vm clone" in proc.stdout, proc.stdout
+        assert "[WRONG] create volume 0 clone-src for vm clone" in proc.stdout, proc.stdout
         assert "[abort]" in proc.stdout, proc.stdout
         assert "SOMETHING IS WRONG" in proc.stdout, proc.stdout
         assert sha256_file(disk) == before, "backing disk was modified!"
@@ -278,11 +278,133 @@ def test_observed_transcript_and_setup_failures():
     print("[ok] hard-linked observed transcripts (transcript/qemu.stderr/serial.log), disk aliases, and setup errors all handled safely")
 
 
+def test_volumes_two_way():
+    """Two-way host (tools/volumes.py) <-> ratvisor shell volume-name interoperability,
+    including nameless volumes and duplicate-name lowest-slot resolution."""
+    sd = load_shell_demo()
+    with tempfile.TemporaryDirectory(prefix="sd-twoway-") as tmp:
+        # Direction 1: host tools/volumes.py creates named, nameless, and duplicate-name volumes;
+        # ratvisor reads and inspects them by name and by number.
+        disk_in = os.path.join(tmp, "from-host.raw")
+        subprocess.run([sys.executable, VOLUMES_PY, "make", disk_in, "512"], check=True)
+        subprocess.run([sys.executable, VOLUMES_PY, "format", disk_in], check=True)
+        for slot, name, payload in (
+            ("0", "imported", b"hello-from-host-imported\n"),
+            ("1", None, b"hello-from-nameless-vol1\n"),
+            ("2", "dup", b"dup-low-slot-2\n"),
+            ("3", "dup-tmp", b"dup-high-slot-3\n"),
+        ):
+            img = os.path.join(tmp, f"vol{slot}.raw")
+            with open(img, "wb") as f:
+                f.truncate(64 * 1024 * 1024)
+                f.seek(0)
+                f.write(payload)
+            cmd = [sys.executable, VOLUMES_PY, "import", disk_in, slot, img]
+            if name is not None:
+                cmd.append(name)
+            subprocess.run(cmd, check=True)
+            os.remove(img)
+        # Simulate an outside tool leaving duplicate name "dup" on slot 3's record sector.
+        import struct
+        with open(disk_in, "r+b") as f:
+            f.seek(512)
+            head = f.read(512)
+            table, count, size = struct.unpack_from("<QII", head, 72)
+            want = bytes.fromhex("76746172" "7369" "726f" "8000" "000000000040")
+            part_start = None
+            for n in range(count):
+                f.seek(table * 512 + n * size)
+                entry = f.read(size)
+                if entry[16:32] == want:
+                    part_start, _ = struct.unpack_from("<QQ", entry, 32)
+                    break
+            assert part_start is not None
+            f.seek((part_start + 64 + 3) * 512 + 16)
+            f.write(b"dup".ljust(16, b"\0"))
+
+        run_in = os.path.join(tmp, "run-in")
+        with sd.launch_shell(run_in, disk=disk_in) as (sh, _greeting):
+            out, _ = sh.ask("stor list")
+            assert "volume 0 imported: 64 MiB" in out, out
+            assert "volume 1: 64 MiB" in out, out
+            assert "volume 2 dup: 64 MiB" in out, out
+            assert "volume 3 dup: 64 MiB" in out, out
+
+            out, _ = sh.ask("stor info imported")
+            assert "volume 0 imported: 64 MiB" in out, out
+            out, _ = sh.ask("stor read imported 0")
+            assert "hello-from-host-" in out and "imported" in out, out
+
+            out, _ = sh.ask("stor info 1")
+            assert "volume 1 (no name): 64 MiB" in out, out
+            out, _ = sh.ask("stor read 1 0")
+            assert "hello-from-namel" in out and "ess-vol1" in out, out
+
+            # Duplicate name resolves to lowest-numbered volume; higher one stays reachable by number.
+            out, _ = sh.ask("stor info dup")
+            assert "volume 2 dup: 64 MiB" in out, out
+            out, _ = sh.ask("stor read dup 0")
+            assert "dup-low-slot-2" in out, out
+            out, _ = sh.ask("stor read 3 0")
+            assert "dup-high-slot-3" in out, out
+
+        # Direction 2: ratvisor formats and creates named volumes; host tools/volumes.py reads them back.
+        disk_out = os.path.join(tmp, "from-ratvisor.raw")
+        subprocess.run([sys.executable, VOLUMES_PY, "make", disk_out, "256"], check=True)
+        run_out = os.path.join(tmp, "run-out")
+        with sd.launch_shell(
+            run_out,
+            disk_mib=0,
+            extra_qemu_args=(
+                "-drive", f"if=none,id=vms,file={disk_out},format=raw",
+                "-device", "nvme,drive=vms,serial=scratch",
+            ),
+        ) as (sh, _greeting):
+            out, _ = sh.ask("stor format")
+            assert "free for what is written to volumes:" in out, out
+            out, _ = sh.ask("stor create alpha 64")
+            assert "created volume 0 alpha" in out, out
+            out, _ = sh.ask("stor write alpha 0 written-by-ratvisor")
+            assert "written" in out, out
+            out, _ = sh.ask("stor clone alpha beta")
+            assert "cloned volume 1 beta" in out, out
+
+        check = subprocess.run(
+            [sys.executable, VOLUMES_PY, "check", disk_out],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        assert "volume 0 (alpha): 131072 sectors" in check and "volume 1 (beta): 131072 sectors" in check, check
+        name0 = subprocess.run(
+            [sys.executable, VOLUMES_PY, "name", disk_out, "0"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        name1 = subprocess.run(
+            [sys.executable, VOLUMES_PY, "name", disk_out, "1"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        find_a = subprocess.run(
+            [sys.executable, VOLUMES_PY, "find", disk_out, "alpha"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        find_b = subprocess.run(
+            [sys.executable, VOLUMES_PY, "find", disk_out, "beta"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert (name0, name1, find_a, find_b) == ("alpha", "beta", "0", "1"), (name0, name1, find_a, find_b)
+        sec0 = subprocess.run(
+            [sys.executable, VOLUMES_PY, "read", disk_out, "beta", "0", "1"],
+            capture_output=True, check=True,
+        ).stdout
+        assert sec0.startswith(b"written-by-ratvisor"), sec0[:64]
+    print("[ok] two-way tools/volumes.py <-> ratvisor shell volume names, nameless volumes, and duplicate resolution")
+
+
 def main():
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
     test_esp_guest_alias_and_raw_copy_cleanup()
     test_existing_volume_aborts_and_preserves_disk()
+    test_volumes_two_way()
     print("test-shell-demo.py: all checks passed")
 
 

@@ -297,16 +297,16 @@ def use(shell, disk, report, log, held):
 
     shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
     ask("stor format", "the area is made ready", r"chunks of")
-    ask("stor create 0 64", "a volume is made", r"^created$")
-    ask("stor write 0 5 still here", "written", r"^written$")
+    ask("stor create main 64", "a volume is made", r"^created volume 0 main$")
+    ask("stor write main 5 still here", "written", r"^written$")
     report.expect(f"the disk was told to flush {disk.flushes} times", disk.flushes > 0)
 
-    read = "stor read 0 5"
+    read = "stor read main 5"
     held["holds"] = b"at first".ljust(512, b"\0")
-    ask("stor write 0 7 at first", "sector 7 is written", r"^written$")
-    held["said"] = ask("stor read 0 7", "and read", "at first")
+    ask("stor write main 7 at first", "sector 7 is written", r"^written$")
+    held["said"] = ask("stor read main 7", "and read", "at first")
     report.expect("as this script expects it to be shown", held["said"] == shows(held["holds"]))
-    make, gone = "stor create 1 64", "stor delete 1"
+    make, gone = "stor create tmp 64", "stor delete tmp"
     write_fails("A write that the disk says it did not do", status=1)
     write_fails("A write of which the disk says that something is left", rest=512)
     write_fails("A write whose answer is for another command", tag=1)
@@ -318,7 +318,7 @@ def use(shell, disk, report, log, held):
     disk.knows_flush = False
     report.say("\n== A disk that does not know the command to flush, and says just that ==")
     count = disk.refused
-    ask(make, "a volume is made", r"^created$")
+    ask(make, "a volume is made", r"^created volume 1 tmp$")
     ask(gone, "and deleted", r"^deleted$")
     report.expect(f"the disk refused to flush {disk.refused - count} times", disk.refused > count)
     disk.true_rest = True                       # from the next reset on it also says how much of its answer on caching is missing
@@ -328,7 +328,7 @@ def use(shell, disk, report, log, held):
                          ("what it says is too short to have a reason", fixed(5, 0x20, 0, long=4))):
         fails(f"A flush that the disk refuses, and the reason is that {title}", make, at=FLUSH, sense=sense)
     report.say("\n== It was asked again whether it keeps what is written, and said how many bytes of the 192 are missing ==")
-    ask(make, "a volume is made", r"^created$")
+    ask(make, "a volume is made", r"^created volume 1 tmp$")
     ask(gone, "and deleted", r"^deleted$")
     fails("A flush that the disk does not know, and says that something is left of its data", make, at=FLUSH, rest=1)
 
@@ -377,8 +377,8 @@ def cache(shell, disks, report, how):
     ask, disk = asker(shell, report), disks[0]
     def tries(times):
         for _ in range(times):
-            ask("stor create 2 64", "no volume is made", r"failed|cannot be used|not ready", r"^created")
-            ask("stor list", "and none is shown", r"", r"^volume 2")
+            ask("stor create extra 64", "no volume is made", r"failed|cannot be used|not ready", r"^created")
+            ask("stor list", "and none is shown", r"", r"^volume 1")
             time.sleep(1)
     tries(2)
     report.expect(f"the disk refused to flush {disk.refused} times", disk.refused > 0)
@@ -396,8 +396,8 @@ def cache(shell, disks, report, how):
     end = time.time() + 12
     while "volume 0" not in shell.ask("stor list")[0] and time.time() < end:
         time.sleep(0.3)
-    ask("stor list", "volume 0 is there, and no other", r"^volume 0: 64 MiB", r"^volume 2")
-    ask("stor create 2 64", "and now one can be made", r"^created$")
+    ask("stor list", "volume 0 is there, and no other", r"^volume 0: 64 MiB", r"^volume 1")
+    ask("stor create extra 64", "and now one can be made", r"^created volume 1 extra$")
 
 
 def short(shell, disks, report, how):
@@ -426,19 +426,19 @@ def twice(shell, disks, report, how):
     ask("stor format", "it fails", r"the drive failed")
     report.expect("the disk was asked", disk.odd is None)
     back("stor list", r"^free for", "the disk has the area that was made, and is known")
-    ask("stor create 0 64", "a volume is made", r"^created$")
-    ask("stor write 0 5 still here", "and written", r"^written$")
+    ask("stor create main 64", "a volume is made", r"^created volume 0 main$")
+    ask("stor write main 5 still here", "and written", r"^written$")
     report.say("\n== The second fails before anything is written ==")
     disk.odd = {"at": WRITE, "status": 1}
     ask("stor format anyway", "it fails", r"the drive failed")
     report.expect("the disk was asked", disk.odd is None)
-    back("stor list", r"^volume 0: 64 MiB", "the disk is known still, and has its volume")
-    ask("stor read 0 5", "with what it had", "still here")
+    back("stor list", r"^volume 0 main: 64 MiB", "the disk is known still, and has its volume")
+    ask("stor read main 5", "with what it had", "still here")
     report.say("\n== The third cannot even read what name the area has ==")
     disk.odd = {"at": READ, "status": 1, "sector": START}
     ask("stor format anyway", "it fails", r"the drive failed")
     report.expect("the disk was asked", disk.odd is None)
-    back("stor read 0 5", "still here", "the disk is known still, and has its volume")
+    back("stor read main 5", "still here", "the disk is known still, and has its volume")
     report.say("\n== The area's first sector cannot be read: that does not mean that there is something else, or nothing ==")
     # `stor format` cannot read it; ratvisor can when the disk is back, and then cannot when it looks for volumes.
     fails = iter([True, False, True])
@@ -451,35 +451,35 @@ def twice(shell, disks, report, how):
     report.expect("so do the volumes, and nobody is told to format", "the drive failed" in said and "format" not in said)
     report.expect("the disk was asked for that sector three times", next(fails, None) is None)
     disk.odd = None
-    back("stor read 0 5", "still here", "the volume is what it was")
+    back("stor read main 5", "still here", "the volume is what it was")
     report.say("\n== And one that is done ==")
     ask("stor format anyway", "it is done", r"^free for")
-    ask("stor create 0 64", "a volume is made", r"^created$")
+    ask("stor create main 64", "a volume is made", r"^created volume 0 main$")
     disk.odd = {"at": READ, "status": 1}
-    ask("stor read 0 5", "the disk fails, and is reset", r"the drive failed")
-    back("stor list", r"^volume 0: 64 MiB", "it is known by its new name")
+    ask("stor read main 5", "the disk fails, and is reset", r"the drive failed")
+    back("stor list", r"^volume 0 main: 64 MiB", "it is known by its new name")
 
 
 def two(shell, disks, report, how):
     ask = asker(shell, report)
-    fits = r"^created$"
-    said = ask("stor create 0 64")
+    fits = r"^created volume 0 main$"
+    said = ask("stor create main 64")
     time.sleep(1)
     if how == "--two-once":
         report.expect("the volume is made", re.search(fits, said, re.M))
-        ask("stor write 0 5 on the first", "and written", r"^written$")
+        ask("stor write main 5 on the first", "and written", r"^written$")
     else:
         report.expect("no volume is made", not re.search(fits, said, re.M))
         ask("stor format anyway", "no area is made", r"", r"^free for")
-        ask("stor list", "and there are none", r"", r"^volume \d+:|^free for")
+        ask("stor list", "and there are none", r"", r"^volume \d+|^free for")
     report.expect(f"the first disk failed to say what its area has {disks[0].failed} times", disks[0].failed > 0)
 
 
 def hub(shell, disks, report, how):
     ask = asker(shell, report)
-    ask("stor create 0 64", "the volume is made", r"^created$")
-    ask("stor write 0 5 behind the hubs", "and written", r"^written$")
-    ask("stor read 0 5", "and read", r"behind the hubs")
+    ask("stor create main 64", "the volume is made", r"^created volume 0 main$")
+    ask("stor write main 5 behind the hubs", "and written", r"^written$")
+    ask("stor read main 5", "and read", r"behind the hubs")
 
 
 # Answers to MODE SENSE(6) that went well, and say nothing of whether the disk keeps what is written.
@@ -552,7 +552,7 @@ def other(run, how):
         report.expect("the volume is on the first" if how == "--two-once" else "and so is the first",
                       (whole(names[0]) == was[0]) == (how == "--two"))
     else:
-        report.expect("the area is in order, with volume 0", re.search(r"^volume 0: 131072 sectors", demo.tool("check", names[0]), re.M))
+        report.expect("the area is in order, with volume 0", re.search(r"^volume 0(?: \(main\))?: 131072 sectors", demo.tool("check", names[0]), re.M))
     report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
     sys.exit(0 if report.good else 1)
 
@@ -613,7 +613,7 @@ def main():
     report.say("\n== QEMU has ended; the file is read from outside ==")
     said = demo.tool("check", disk)
     report.say(said)
-    report.expect("the area is in order", re.search(r"^volume 0: 131072 sectors", said, re.M))
+    report.expect("the area is in order", re.search(r"^volume 0 \(main\): 131072 sectors", said, re.M))
     for sector, holds in ((5, b"still here".ljust(512, b"\0")), (6, bytes(512)), (7, held.get("holds")), (8, bytes(512))):
         report.expect(f"sector {sector} of volume 0 is what ratvisor last showed or never wrote", sector_of(disk, sector) == holds)
     report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")

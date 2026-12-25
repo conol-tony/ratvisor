@@ -341,6 +341,7 @@ pub const WORD_NAME: u64 = 2;
 fn classify_word(bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { (start ≤ end) × (end ≤ 96) }
     ensures { result ≡ specs.word_kind bytes.now start end }
+    ensures first_byte { start < end → get_or bytes.now start 0 < 256 }
 {
     if start >= end {
         return WORD_BAD;
@@ -1210,6 +1211,7 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     ensures becomes { specs.Becomes vms.old vms.new 0 }
     ensures does { specs.Does vms.old vms.new result number 1 0 }
     ensures gone { result ≡ 0 → get_or vms.new.state number 0 ≡ 0 }
+    ensures removed { result ≡ 0 → specs.Removed vms.old vms.new number }
     ensures frees { result ≡ 0 → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
     ensures refused { result ≢ 0 → vms.new ≡ vms.old }
 {
@@ -1257,6 +1259,7 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     if matches!(outcome, Outcome::Done) {
         return true;
     }
+    disks.volumes.usable = false;
     if matches!(outcome, Outcome::Failed) {
         put_text(hw, b"the drive failed, so the volumes cannot be used now\r\n");
     } else {
@@ -1431,8 +1434,7 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures reads {
-        result ≡ 0 → (vol < 128)
-          × ((i : ℕ) → i < 64 → get_or disks.new.volumes.work.old.words i 0 ≡ specs.content (specs.disk_of disks.old.volumes).now vol (sector * 64 + i))
+        result ≡ 0 → specs.VolumeRead disks.old.volumes disks.new.volumes vol sector
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
@@ -1477,11 +1479,32 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     DONE
 }
 
+/// Packs 8 bytes of `bytes[start..end]` starting at `i * 8` into one little-endian `u64` word, zero-padded.
+fn pack_text_word(bytes: &[u8; 96], start: usize, end: usize, i: usize) -> u64
+    requires { (start ≤ end) × (end ≤ 96) × (i < 64) }
+    ensures { result ≡ specs.text_word bytes.now start end i }
+{
+    let n = end - start;
+    let base = i * 8;
+    let b0: u64 = if base < n { bytes[start + base] as u64 } else { 0 };
+    let b1: u64 = if base + 1 < n { bytes[start + base + 1] as u64 } else { 0 };
+    let b2: u64 = if base + 2 < n { bytes[start + base + 2] as u64 } else { 0 };
+    let b3: u64 = if base + 3 < n { bytes[start + base + 3] as u64 } else { 0 };
+    let b4: u64 = if base + 4 < n { bytes[start + base + 4] as u64 } else { 0 };
+    let b5: u64 = if base + 5 < n { bytes[start + base + 5] as u64 } else { 0 };
+    let b6: u64 = if base + 6 < n { bytes[start + base + 6] as u64 } else { 0 };
+    let b7: u64 = if base + 7 < n { bytes[start + base + 7] as u64 } else { 0 };
+    b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * b7))))))
+}
+
 /// Writes a text to a sector of a volume, and zeros after it.
 fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (start ≤ end) × (end ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures only { result ≡ 0 → (vol < 128) × specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol }
+    ensures written {
+        result ≡ 0 → specs.VolumeWritten (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+            vol sector bytes.now start end
+    }
     ensures refused_same { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures not_done { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
@@ -1489,17 +1512,7 @@ fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[
 {
     let mut i: usize = 0;
     while i < 64 {
-        let mut word: u64 = 0;
-        let mut j: usize = 8;
-        while j > 0 {
-            j -= 1;
-            let place = i * 8 + j;
-            word = word % 0x100_0000_0000_0000 * 256;
-            if place < end - start {
-                word += bytes[start + place] as u64;
-            }
-        }
-        disks.volumes.work.words[i] = word;
+        disks.volumes.work.words[i] = pack_text_word(bytes, start, end, i);
         i += 1;
     }
     let outcome = store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0);
@@ -1863,23 +1876,27 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
     }
     ensures attaches {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_attach → result ≡ 0
-          → specs.VolumeAttached disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
+          → specs.VolumeAttached vms.now disks.old.of disks.new.of disks.old.volumes disks.new.volumes
               (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
               (specs.vm_after vms.now bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures detaches {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_detach → result ≡ 0
-          → specs.VolumeDetached disks.old.of disks.new.of
+          → specs.VolumeDetached vms.now disks.old.of disks.new.of disks.old.volumes disks.new.volumes
               (specs.vm_at vms.now bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures writes {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_write → result ≡ 0
           → specs.VolumeWritten (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
               (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              bytes.now
+              (specs.next_start bytes.now len (specs.next_start bytes.now len (specs.next_start bytes.now len (specs.past_blanks bytes.now (len - from) from))))
+              len
     }
     ensures reads {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_read → result ≡ 0
-          → specs.VolumeRead (specs.disk_of disks.old.volumes).now disks.new.volumes
+          → specs.VolumeRead disks.old.volumes disks.new.volumes
               (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
               (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
@@ -1916,8 +1933,13 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
             show_usage(hw, CMD_STOR_FORMAT);
             return NOT_SO;
         }
-        if hw_disk_sectors(hw, AREA_DISK) == 0 || !area_driven(hw) {
-            let _ = volumes_ready(hw, disks);
+        if hw_disk_sectors(hw, AREA_DISK) == 0 {
+            put_text(hw, b"no NVMe drive or USB disk has a partition for volumes: its unique GUID is to be\r\n");
+            put_text(hw, b"72617476-6973-6f72-8000-000000000040\r\n");
+            return NOT_SO;
+        }
+        if !area_driven(hw) {
+            put_text(hw, b"ratvisor cannot drive the drive that the partition for volumes is on\r\n");
             return NOT_SO;
         }
         let outcome = renew(disks, hw, argc == 1);
@@ -2387,6 +2409,9 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
             × (disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now)
             × ((u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u)
+            × (shell.new.told ≡ 0
+                → (get_or disks.new.of (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≡ 0)
+                  × specs.NoWay shell.new.ways (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len))
             × ((i : ℕ) → i ≢ specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len
                 → (get_or disks.new.of i 0 ≡ get_or disks.old.of i 0)
                   × (specs.vm_name shell.new.vms i ≡ specs.vm_name shell.old.vms i))
@@ -2403,6 +2428,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
               (specs.name_first shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_second shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_third shell.old.typed.bytes shell.old.typed.len)
+              (specs.WantsRoot shell.old.typed.bytes shell.old.typed.len)
     }
     ensures roots {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create

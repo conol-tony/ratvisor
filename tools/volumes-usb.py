@@ -20,7 +20,7 @@ GUID = "72617476-6973-6f72-8000-000000000040"
 BESIDE, START, LONG = 4096, 2048 + 4096, 512 * 2048     # sectors: each other partition, and the area
 END = START + LONG + BESIDE + 2048
 DATA = 132096
-FAILS_WRITE, FAILS_READ = START + 64 + 5, START + DATA + 512 + 7    # volume 5's record; sector 7 of the second chunk
+FAILS_WRITE, FAILS_READ = START + 64 + 2, START + DATA + 512 + 7    # volume 2's record; sector 7 of the second chunk
 
 
 def make(disk):
@@ -101,15 +101,15 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
 
     shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
     ask("stor format", "the area is made ready", r"chunks of")
-    ask("stor create 0 64", "a volume is made", r"^created$")
-    ask("stor write 0 5 before all that", "written", r"^written$")
-    ask("stor clone 0 1", "cloned", r"^cloned$")
-    ask("stor write 1 7 on the clone", "written, to the second chunk", r"^written$")
+    ask("stor create alpha 64", "a volume is made", r"^created volume 0 alpha$")
+    ask("stor write alpha 5 before all that", "written", r"^written$")
+    ask("stor clone alpha beta", "cloned", r"^cloned volume 1 beta$")
+    ask("stor write beta 7 on the clone", "written, to the second chunk", r"^written$")
 
     report.say("\n== The disk is unplugged ==")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
-    ask("stor read 0 5", "a request fails, and the shell goes on", r"the drive failed")
-    ask("stor create 2 64", "and the next says that the disk is not there", r"is not plugged in")
+    ask("stor read alpha 5", "a request fails, and the shell goes on", r"the drive failed")
+    ask("stor create gamma 64", "and the next says that the disk is not there", r"is not plugged in")
     report.say("\n== Another disk is plugged in, with random bytes and no such partition ==")
     monitor.do("blockdev-add", **raw("other", other))
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="other", id="second")
@@ -118,28 +118,28 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     ask("stor list", "nor for this", r"is not plugged in")
     report.say("\n== It is plugged in again ==")
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
-    again("stor list", r"^volume 1: 64 MiB", "the volumes are found again")
-    ask("stor read 0 5", "with what they had", r"before all that")
+    again("stor list", r"^volume 1 beta: 64 MiB", "the volumes are found again")
+    ask("stor read alpha 5", "with what they had", r"before all that")
 
     report.say("\n== Another disk is plugged in for it, which has a partition for volumes just like that, and volumes ==")
-    ask("vm create 256 1 0", "a machine is made", r"^created vm 0")
-    ask("stor attach 0 0", "it has volume 0", r"^attached$")
+    ask("vm create box 256 1 0", "a machine is made", r"^created vm 0 box")
+    ask("stor attach alpha box", "it has volume alpha", r"^attached$")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
-    ask("stor read 0 5", "the request fails", r"the drive failed")
+    ask("stor read alpha 5", "the request fails", r"the drive failed")
     for name, twin in twins:
         apart = whole(twin)
         monitor.do("blockdev-add", **raw("twin", twin))
         monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="twin", id="stick")
         again("stor list", r"this is not the USB disk", f"{name}: it is not taken for the first")
-        ask("stor create 0 64", "so no volume is made there", r"this is not the USB disk")
+        ask("stor create nope 64", "so no volume is made there", r"this is not the USB disk")
         ask("stor format anyway", "nor the partition written, while a machine has a volume", r"^no: ")
         monitor.do("device_del", until="DEVICE_DELETED", id="stick")
         monitor.do("blockdev-del", **{"node-name": "twin"})
         report.expect("that disk is what it was", whole(twin) == apart)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
-    again("stor list", r"^volume 0: 64 MiB, the disk of vm 0", "the first is taken again, and machine 0 has its volume")
-    ask("stor read 0 5", "which holds what it held", r"before all that")
-    ask("stor detach 0", "the machine has no volume any more", r"^detached$")
+    again("stor list", r"^volume 0 alpha: 64 MiB, the disk of vm box", "the first is taken again, and machine box has its volume")
+    ask("stor read alpha 5", "which holds what it held", r"before all that")
+    ask("stor detach box", "the machine has no volume any more", r"^detached$")
 
     report.say("\n== It is unplugged and plugged in again before anything is asked of it ==")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
@@ -148,8 +148,8 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     time.sleep(3)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
     time.sleep(5)
-    ask("stor read 0 5", "the first request fails, so that the volumes are looked at again", r"the drive failed")
-    ask("stor read 0 5", "and the next does not", r"before all that")
+    ask("stor read alpha 5", "the first request fails, so that the volumes are looked at again", r"the drive failed")
+    ask("stor read alpha 5", "and the next does not", r"before all that")
 
     report.say("\n== A copy of the disk is plugged in too, and then the first is unplugged ==")
     subprocess.run(["cp", "--sparse=always", disk, copy], check=True)
@@ -158,38 +158,38 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     monitor.do("blockdev-add", **raw("copy", copy))
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="copy", id="second")
     time.sleep(4)
-    ask("stor write 0 6 on the first", "written", r"^written$")
+    ask("stor write alpha 6 on the first", "written", r"^written$")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
-    ask("stor write 0 6 not on the copy", "the copy does not take the first one's place", r"the drive failed")
+    ask("stor write alpha 6 not on the copy", "the copy does not take the first one's place", r"the drive failed")
     ask("stor list", "the volumes are not there", r"is not plugged in")
     monitor.do("device_del", until="DEVICE_DELETED", id="second")
     monitor.do("blockdev-del", **{"node-name": "copy"})
     report.expect("the copy is what it was", whole(copy) == was)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
-    again("stor read 0 6", r"on the first", "the first is back, with what it had")
+    again("stor read alpha 6", r"on the first", "the first is back, with what it had")
 
     report.say("\n== The disk does not answer for 35 seconds ==")
     os.kill(server.pid, signal.SIGSTOP)
     threading.Timer(35, os.kill, (server.pid, signal.SIGCONT)).start()      # QEMU waits for that when it resets the disk
-    said, took = shell.ask("stor create 6 64")
-    report.say(f"\n{PROMPT}stor create 6 64    ({took:.0f} s)\n{said}")
+    said, took = shell.ask("stor create stuck 64")
+    report.say(f"\n{PROMPT}stor create stuck 64    ({took:.0f} s)\n{said}")
     report.expect("the request fails after 30 seconds", "the drive failed" in said and 29 < took < 45)
-    again("stor list", r"^volume 1: 64 MiB", "the disk is reset, and the volumes are found again")
+    again("stor list", r"^volume 1 beta: 64 MiB", "the disk is reset, and the volumes are found again")
     ms = re.findall(r"so many ms after it was asked ([0-9a-f]{16})", open(log, errors="replace").read())
     report.expect(f"ratvisor gave the disk up after {int(ms[-1], 16) if ms else 'no'} ms", ms and 30000 <= int(ms[-1], 16) < 31000)
-    ask("stor read 0 6", "with what they had", r"on the first")
-    ask("stor delete 6")                       # in case it was made before the disk stopped
+    ask("stor read alpha 6", "with what they had", r"on the first")
+    ask("stor delete stuck")                       # in case it was made before the disk stopped
 
-    report.say("\n== The disk fails a write, of volume 5's record ==")
-    ask("stor create 5 64", "the volume is not made", r"the drive failed")
-    again("stor list", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nfree", "the others are there, and it is not")
-    ask("stor read 0 5", "with what they had", r"before all that")
-    ask("stor create 5 64", "it is made the next time", r"^created$")
+    report.say("\n== The disk fails a write, of volume 2's record ==")
+    ask("stor create gamma 64", "the volume is not made", r"the drive failed")
+    again("stor list", r"^volume 0 alpha: 64 MiB\nvolume 1 beta: 64 MiB\nfree", "the others are there, and it is not")
+    ask("stor read alpha 5", "with what they had", r"before all that")
+    ask("stor create gamma 64", "it is made the next time", r"^created volume 2 gamma$")
 
     report.say("\n== The disk fails a read, of the clone's sector 7 ==")
-    ask("stor read 1 7", "the request fails", r"the drive failed")
-    again("stor read 1 7", r"on the clone", "the sector is read the next time")
-    ask("stor list", "all three are there", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nvolume 5: 64 MiB")
+    ask("stor read beta 7", "the request fails", r"the drive failed")
+    again("stor read beta 7", r"on the clone", "the sector is read the next time")
+    ask("stor list", "all three are there", r"^volume 0 alpha: 64 MiB\nvolume 1 beta: 64 MiB\nvolume 2 gamma: 64 MiB")
 
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
     monitor.do("blockdev-del", **{"node-name": "vms"})
@@ -197,7 +197,7 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     monitor.do("blockdev-add", **{"driver": "raw", "node-name": "vms", "file": "good"})
     time.sleep(3)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
-    again("stor list", r"^volume 0: 64 MiB", "the disk was plugged in anew, and the volumes are there")
+    again("stor list", r"^volume 0 alpha: 64 MiB", "the disk was plugged in anew, and the volumes are there")
 
     def fail(name, at):
         """From now on the disk fails the next read of that sector, once."""
@@ -206,18 +206,18 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
 
     report.say("\n== The disk fails a read, of volume 0's record, while `vm create` looks for a free number ==")
     fail("record", START + 64)
-    ask("vm create 256 1 64", "no machine is made, and it is not told that the numbers are taken", r"^not created: the drive did not say which volumes there are$")
-    ask("vm list", "only the machine from before is there", r"^vm 0: stopped, 256 MiB.*(?!\nvm)$")
-    ask("stor list", "and no new volume", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nvolume 5: 64 MiB\nfree")
+    ask("vm create extra 256 1 64", "no machine is made, and it is not told that the numbers are taken", r"^not created: the drive did not say which volumes there are$")
+    ask("vm list", "only the machine from before is there", r"^vm 0 box: stopped, 256 MiB.*(?!\nvm)$")
+    ask("stor list", "and no new volume", r"^volume 0 alpha: 64 MiB\nvolume 1 beta: 64 MiB\nvolume 2 gamma: 64 MiB\nfree")
     fail("again", START + 64)
-    ask("stor attach 0 0", "nor is a volume attached after such a failure", r"the drive failed")
-    ask("stor attach 0 0", "it is the next time", r"^attached$")
+    ask("stor attach alpha box", "nor is a volume attached after such a failure", r"the drive failed")
+    ask("stor attach alpha box", "it is the next time", r"^attached$")
 
-    report.say("\n== The disk fails a read, of the first sector of volume 0, when machine 0 starts ==")
+    report.say("\n== The disk fails a read, of the first sector of volume 0, when machine box starts ==")
     fail("first", START + DATA)
-    ask("vm start 0", "it does not start", r"^not started: the drive did not say what is on its volume$")
-    ask("vm list", "the machine is stopped", r"^vm 0: stopped")
-    ask("vm start 0", "the next time the volume is read, and only then is Linux looked for, which this stick has not", r"^not started: the firmware found no disk with")
+    ask("vm start box", "it does not start", r"^not started: the drive did not say what is on its volume$")
+    ask("vm list", "the machine is stopped", r"^vm 0 box: stopped")
+    ask("vm start box", "the next time the volume is read, and only then is Linux looked for, which this stick has not", r"^not started: the firmware found no disk with")
 
 
 def main():
@@ -265,7 +265,7 @@ def main():
         shell = demo.Shell(sock)
         if both:
             shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
-            for line, fits in (("stor format", "chunks of"), ("stor create 3 64", "^created$")):
+            for line, fits in (("stor format", "chunks of"), ("stor create nvmevol 64", "^created volume 0 nvmevol$")):
                 said, _ = shell.ask(line)
                 report.say(f"\n{PROMPT}{line}\n{said}")
                 report.expect("done", re.search(fits, said, re.M))
@@ -281,11 +281,11 @@ def main():
     said = demo.tool("check", fast if both else disk)
     report.say(said)
     if both:
-        report.expect("the volume is on the NVMe drive", re.search(r"^volume 3: ", said, re.M))
+        report.expect("the volume is on the NVMe drive", re.search(r"^volume 0 \(nvmevol\): ", said, re.M))
         report.expect("the USB disk is what it was", whole(disk) == all_was)
         report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
         sys.exit(0 if report.good else 1)
-    report.expect("the area is in order, with three volumes", len(re.findall(r"^volume \d+: 131072 sectors", said, re.M)) == 3)
+    report.expect("the area is in order, with three volumes", len(re.findall(r"^volume \d+ \([a-z]+\): 131072 sectors", said, re.M)) == 3)
     report.expect("the other disk is what it was", whole(other) == apart)
     report.expect("all that is outside of the area is what it was", outside(disk) == was)
     report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")

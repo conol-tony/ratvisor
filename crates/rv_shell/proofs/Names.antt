@@ -1,0 +1,474 @@
+from RattleGenerated.Prelude use ThisTarget, false, true, ◌≢◌
+mod Names ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token
+from Rattle.rv_area.types use Disks
+from Rattle.rv_shell.crate.needs use
+    create-returns-clause-made-goal, create-returns-goal,
+    find_vm-loop-i-preserved-goal, find_vm-returns-goal,
+    find_vm-returns-then-name_hi-hi-goal, find_vm-returns-then-not-is_valid_name-goal,
+    pack_name-loop-i-init-goal, pack_name-loop-i-preserved-goal,
+    pack_name-loop-j-init-goal, pack_name-loop-j-preserved-goal,
+    pack_name-loop-k-preserved-goal, pack_name-returns-goal,
+    pack_name-returns-then-bytes-eq0-goal, pack_name-returns-then-n-eq0-goal,
+    pack_name-returns-then-n-gt15-goal,
+    parse_new_name-returns-clause-bad-goal, parse_new_name-returns-goal,
+    parse_new_name-returns-then-kind-eq1-clause-bad-goal,
+    parse_new_name-returns-then-kind-eq1-goal, parse_new_name-returns-then-valid-goal,
+    resolve_vm-returns-goal, resolve_vm-returns-then-not-is_valid_name-goal,
+    resolve_vm-returns-then-start-end-goal,
+    resolve_vol-returns-clause-resolved-goal, resolve_vol-returns-then-kind-eq1-clause-resolved-goal,
+    resolve_vol-returns-then-kind-ne2-clause-resolved-goal,
+    resolve_vol-returns-then-not-is_valid_name-clause-resolved-goal,
+    resolve_vol-returns-then-not-usable-goal
+from Rattle.rv_shell.specs use
+    Good, Image, LowestNamed, Made, Name, NameFree, Named, Orderly, Present, VmNameFree,
+    disk_of, find_vm_from, find_vm_named, lowest_named, lowest_named_from, make_name,
+    name_of, new_name_status, no_name, no_zero, pack_word, resolve_vm_spec, resolve_vol_spec,
+    same_name, there, valid_name, vm_name, word_kind, word_lo, word_name
+from Rattle.rv_shell.types use Vms
+from Rattle.rv_volumes.specs use HasName, NoneNamedBelow
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from native.List use get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same
+from std.Bool use Bool, cond
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+-- ---- `find_vm` and `create` ----
+
+find_vm_from_zero : (v : Vms) (nm : Name) (i : ℕ) → find_vm_from v nm 0 i ≡ 64
+unfolding find_vm_from
+find_vm_from_zero _ _ _ = refl
+
+find_vm_from_step : (v : Vms) (nm : Name) (left i : ℕ) → left ≢ 0
+    → find_vm_from v nm left i
+        ≡ cond (eqb (get_or v.state i 0) 0)
+            (find_vm_from v nm (left - 1) (i + 1))
+            (cond (same_name (vm_name v i) nm) i (find_vm_from v nm (left - 1) (i + 1)))
+unfolding find_vm_from
+find_vm_from_step _ _ zero _ ne = absurd (ne refl)
+find_vm_from_step v nm (suc m) i _ =
+    let e : m ≡ suc m - 1 = omega in
+    subst (λ k. find_vm_from v nm (suc m) i
+        ≡ cond (eqb (get_or v.state i 0) 0) (find_vm_from v nm k (i + 1)) (cond (same_name (vm_name v i) nm) i (find_vm_from v nm k (i + 1)))) e refl
+
+pub find_vm_from_bound : (v : Vms) (nm : Name) (left i : ℕ) → i + left ≤ 64 → find_vm_from v nm left i ≤ 64
+unfolding find_vm_from
+find_vm_from_bound v nm zero i _ = omega
+find_vm_from_bound v nm (suc m) i le =
+    let ih = find_vm_from_bound v nm m (i + 1) (omega le) in
+    grind only (ih, le)
+
+pub find_vm_from_absent : (v : Vms) (nm : Name) (left i : ℕ) → i + left ≤ 64
+    → find_vm_from v nm left i ≡ 64 → (j : ℕ) → i ≤ j → j < i + left → Present v j → same_name (vm_name v j) nm ≡ false
+unfolding find_vm_from
+find_vm_from_absent _ _ zero _ _ _ j lo hi _ = absurd (omega (lo, hi))
+find_vm_from_absent v nm (suc m) i le eq j lo hi pres =
+    elim (ℕ_discrete j i) [
+      | yes e ↦
+          let pi : Present v i = subst (λ k. Present v k) e pres in
+          let r : same_name (vm_name v i) nm ≡ false = grind only (eq, le, pi) in
+          subst (λ k. same_name (vm_name v k) nm ≡ false) (sym e) r
+      | no ne ↦
+          let next_eq : find_vm_from v nm m (i + 1) ≡ 64 = grind only (eq, le) in
+          find_vm_from_absent v nm m (i + 1) (omega le) next_eq j (omega (lo, ne)) (omega hi) pres ]
+
+pub find_vm_from_hit : (v : Vms) (nm : Name) (left i : ℕ) → i + left ≤ 64
+    → find_vm_from v nm left i < 64
+    → Present v (find_vm_from v nm left i) × (same_name (vm_name v (find_vm_from v nm left i)) nm ≡ true)
+unfolding find_vm_from
+find_vm_from_hit _ _ zero _ _ lt = absurd (omega lt)
+find_vm_from_hit v nm (suc m) i le lt =
+    let k = find_vm_from v nm (suc m) i in
+    elim (ℕ_discrete (get_or v.state i 0) 0) [
+      | yes z ↦
+          let e : k ≡ find_vm_from v nm m (i + 1) = grind only (z) in
+          let ih = find_vm_from_hit v nm m (i + 1) (omega le) (subst (λ x. x < 64) e lt) in
+          subst (λ x. Present v x × (same_name (vm_name v x) nm ≡ true)) (sym e) ih
+      | no nz ↦
+          elim (bool_cases (same_name (vm_name v i) nm)) [
+            | inl eq_nm ↦
+                let e : k ≡ i = grind only (nz, eq_nm) in
+                subst (λ x. Present v x × (same_name (vm_name v x) nm ≡ true)) (sym e) (nz, eq_nm)
+            | inr ne_nm ↦
+                let e : k ≡ find_vm_from v nm m (i + 1) = grind only (nz, ne_nm) in
+                let ih = find_vm_from_hit v nm m (i + 1) (omega le) (subst (λ x. x < 64) e lt) in
+                subst (λ x. Present v x × (same_name (vm_name v x) nm ≡ true)) (sym e) ih ] ]
+
+pub find_vm_named_free : (v : Vms) (nm : Name) → valid_name nm ≡ true → 64 ≤ find_vm_named v nm → VmNameFree v nm
+unfolding find_vm_named
+find_vm_named_free v nm ok ge j lt pres =
+    let ge_from : 64 ≤ find_vm_from v nm 64 0 = grind only (ok, ge) in
+    let eq : find_vm_from v nm 64 0 ≡ 64 = omega (find_vm_from_bound v nm 64 0 omega, ge_from) in
+    find_vm_from_absent v nm 64 0 omega eq j omega lt pres
+
+pub find_vm_named_hit : (v : Vms) (nm : Name) → find_vm_named v nm < 64
+    → Present v (find_vm_named v nm) × (same_name (vm_name v (find_vm_named v nm)) nm ≡ true)
+unfolding find_vm_named
+find_vm_named_hit v nm lt =
+    let ok : valid_name nm ≡ true = grind only (lt) in
+    let lt2 : find_vm_from v nm 64 0 < 64 = grind only (ok, lt) in
+    let h = find_vm_from_hit v nm 64 0 omega lt2 in
+    grind only (ok, h)
+
+pub find_vm-returns-then-not-is_valid_name {𝓁} : find_vm-returns-then-not-is_valid_name-goal {𝓁}
+unfolding find_vm_named
+find_vm-returns-then-not-is_valid_name known = grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is)
+
+pub find_vm-returns-then-name_hi-hi {𝓁} : find_vm-returns-then-name_hi-hi-goal {𝓁}
+unfolding find_vm_named
+find_vm-returns-then-name_hi-hi known =
+    let inv = known.loop-i.invariant in
+    let step = find_vm_from_step known.args.vms.now (make_name known.args.lo known.args.hi) (64 - known.loop-i.i) known.loop-i.i (omega known.loop-i-test.is) in
+    grind (inv.1, step, known.is_valid_name.ensures.value, known.if-not-is_valid_name.is, known.if-state-ne0.is, known.if-name_lo-lo.is, known.if-name_hi-hi.is, known.element-vms-state.is, known.element-vms-name_lo.is, known.element-vms-name_hi.is, known.ranges, known.loop-i-test.is, get_elem?-eq-get_or)
+
+pub find_vm-loop-i-preserved {𝓁} : find_vm-loop-i-preserved-goal {𝓁}
+find_vm-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let step = find_vm_from_step known.args.vms.now (make_name known.args.lo known.args.hi) (64 - known.loop-i.i) known.loop-i.i (omega known.loop-i-test.is) in
+    (omega (known.loop-i-test.is, known.i.is),
+      grind (inv.1, step, known.not-then-state-ne0.branch, known.element-vms-state.is, known.ranges, known.loop-i-test.is, known.i.is, get_elem?-eq-get_or))
+
+pub find_vm-returns {𝓁} : find_vm-returns-goal {𝓁}
+unfolding find_vm_named
+find_vm-returns known =
+    let inv = known.loop-i.invariant in
+    let z = find_vm_from_zero known.args.vms.now (make_name known.args.lo known.args.hi) known.loop-i.i in
+    grind (inv.0, inv.1, z, known.loop-i-test.is, known.is_valid_name.ensures.value, known.if-not-is_valid_name.is)
+
+pub create-returns {𝓁} : create-returns-goal {𝓁}
+create-returns known =
+    let nm = make_name known.args.lo known.args.hi in
+    let ok : valid_name nm ≡ true = grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is) in
+    let ge_vm : 64 ≤ find_vm_named known.args.vms.old nm = grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free known.args.vms.old nm ok ge_vm in
+    let slot = known.loop-slot.slot in
+    let slt : slot < 64 = known.if-slot-ge64.is in
+    let old = known.args.vms.old in
+    let new = known.args.vms.new in
+    let named_old = known.requires.1 in
+    let named_new : Named new =
+      ( (λ i lt pres. elim (ℕ_discrete i slot) [
+          | yes e ↦ grind (e, slt, known.end-vms, ok, known.ranges, get_or-set_same)
+          | no ne ↦ grind (ne, lt, pres, known.end-vms, named_old.0 i lt, known.ranges, get_or-set-ne) ]),
+        (λ i lt abs. elim (ℕ_discrete i slot) [
+          | yes e ↦ absurd (omega (abs (grind (e, slt, known.end-vms, known.ranges, get_or-set_same))))
+          | no ne ↦ grind (ne, lt, abs, known.end-vms, named_old.1 i lt, known.ranges, get_or-set-ne) ]),
+        (λ i j lti ltj ne pi pj. elim (ℕ_discrete i slot) [
+          | yes ei ↦
+              let nej : j ≢ slot = λ ej. ne (ei ∙ sym ej) in
+              let pj0 : Present old j = grind (nej, pj, known.end-vms, known.ranges, get_or-set-ne) in
+              let f = free j ltj pj0 in
+              grind (ei, nej, slt, f, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne)
+          | no nei ↦ elim (ℕ_discrete j slot) [
+              | yes ej ↦
+                  let pi0 : Present old i = grind (nei, pi, known.end-vms, known.ranges, get_or-set-ne) in
+                  let f = free i lti pi0 in
+                  grind (nei, ej, slt, f, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne)
+              | no nej ↦
+                  let pi0 : Present old i = grind (nei, pi, known.end-vms, known.ranges, get_or-set-ne) in
+                  let pj0 : Present old j = grind (nej, pj, known.end-vms, known.ranges, get_or-set-ne) in
+                  grind (nei, nej, named_old.2 i j lti ltj ne pi0 pj0, known.end-vms, known.ranges, get_or-set-ne) ] ]) ) in
+    (grind (known.requires.0, known.loop-i.invariant, known.if-not-found-2.is, known.end-vms, known.ranges, slt, get_or-set_same, get_or-set-ne),
+      named_new, omega slt)
+
+pub create-returns-clause-made {𝓁} : create-returns-clause-made-goal {𝓁}
+create-returns-clause-made known _ =
+    let nm = make_name known.args.lo known.args.hi in
+    let ok : valid_name nm ≡ true = grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is) in
+    let ge_vm : 64 ≤ find_vm_named known.args.vms.old nm = grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free known.args.vms.old nm ok ge_vm in
+    (ok, free, grind (known.loop-i.invariant, known.if-slot-ge64.is, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne))
+
+-- ---- `pack_name` and `parse_new_name` ----
+
+no_zero_zero : (bytes : List ℕ) (at : ℕ) → no_zero bytes at 0 ≡ true
+unfolding no_zero
+no_zero_zero _ _ = refl
+
+no_zero_step : (bytes : List ℕ) (at n : ℕ) → n ≢ 0
+    → no_zero bytes at n ≡ cond (eqb (get_or bytes at 0) 0) false (no_zero bytes (at + 1) (n - 1))
+unfolding no_zero
+no_zero_step _ _ zero ne = absurd (ne refl)
+no_zero_step bytes at (suc m) _ =
+    let e : m ≡ suc m - 1 = omega in
+    subst (λ k. no_zero bytes at (suc m) ≡ cond (eqb (get_or bytes at 0) 0) false (no_zero bytes (at + 1) k)) e refl
+
+pack_word_zero : (bytes : List ℕ) (at : ℕ) → pack_word bytes at 0 ≡ 0
+unfolding pack_word
+pack_word_zero _ _ = refl
+
+pack_word_step : (bytes : List ℕ) (at n : ℕ) → n ≢ 0
+    → pack_word bytes at n ≡ get_or bytes at 0 + 256 * pack_word bytes (at + 1) (n - 1)
+unfolding pack_word
+pack_word_step _ _ zero ne = absurd (ne refl)
+pack_word_step bytes at (suc m) _ =
+    let e : m ≡ suc m - 1 = omega in
+    subst (λ k. pack_word bytes at (suc m) ≡ get_or bytes at 0 + 256 * pack_word bytes (at + 1) k) e refl
+
+pow256_succ : (k : ℕ) → 256 ^ (k + 1) ≡ 256 ^ k * 256
+pow256_succ zero = refl
+pow256_succ (suc m) = omega (pow256_succ m)
+
+pow256_step : (k w b : ℕ) → w < 256 ^ k → b < 256 → w * 256 + b < 256 ^ (k + 1)
+pow256_step k w b lw lb =
+    let eq = pow256_succ k in
+    omega (lw, lb, eq)
+
+pub pack_name-returns-then-n-eq0 {𝓁} : pack_name-returns-then-n-eq0-goal {𝓁}
+unfolding word_name
+pack_name-returns-then-n-eq0 known = grind (known.n.is, known.if-n-eq0.is, known.end-lo, known.end-hi)
+
+pub pack_name-returns-then-n-gt15 {𝓁} : pack_name-returns-then-n-gt15-goal {𝓁}
+unfolding word_name
+pack_name-returns-then-n-gt15 known = grind (known.n.is, known.if-n-eq0.is, known.if-n-gt15.is, known.end-lo, known.end-hi)
+
+pub pack_name-returns-then-bytes-eq0 {𝓁} : pack_name-returns-then-bytes-eq0-goal {𝓁}
+unfolding word_name
+pack_name-returns-then-bytes-eq0 known =
+    let inv = known.loop-k.invariant in
+    let step = no_zero_step known.args.bytes.now (known.args.start + known.loop-k.k) (known.n.result - known.loop-k.k) (omega known.loop-k-test.is) in
+    let nz_false : no_zero known.args.bytes.now known.args.start known.n.result ≡ false =
+        grind (inv.4, step, known.if-bytes-eq0.is, known.element-bytes.is, known.ranges, known.loop-k-test.is, inv.2, inv.3, get_elem?-eq-get_or) in
+    grind (nz_false, known.n.is, known.if-n-eq0.is, known.if-n-gt15.is, known.end-lo, known.end-hi)
+
+pub pack_name-loop-k-preserved {𝓁} : pack_name-loop-k-preserved-goal {𝓁}
+pack_name-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let step = no_zero_step known.args.bytes.now (known.args.start + known.loop-k.k) (known.n.result - known.loop-k.k) (omega known.loop-k-test.is) in
+    (omega (known.loop-k-test.is, known.k.is), inv.1, inv.2, inv.3,
+      grind (inv.4, step, known.if-bytes-eq0.is, known.element-bytes.is, known.ranges, known.k.is, inv.2, inv.3, known.loop-k-test.is, get_elem?-eq-get_or))
+
+pub pack_name-loop-i-init {𝓁} : pack_name-loop-i-init-goal {𝓁}
+pack_name-loop-i-init known =
+    let z = pack_word_zero known.args.bytes.now (known.args.start + known.if-n-gt8.lo_n) in
+    (omega, grind (known.if-n-gt8.branch, known.if-n-gt15.is), omega (known.n.is, known.requires.0), known.requires.1, omega, grind (z))
+
+pub pack_name-loop-i-preserved {𝓁} : pack_name-loop-i-preserved-goal {𝓁}
+pack_name-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let k = known.if-n-gt8.lo_n - known.loop-i.i in
+    let k1 = known.if-n-gt8.lo_n - known.i.result in
+    let step = pack_word_step known.args.bytes.now (known.args.start + known.i.result) k1 (omega (known.loop-i-test.is, known.i.is, inv.0)) in
+    let bnd = pow256_step k known.loop-i.w known.element-bytes.value inv.4 known.ranges-bytes.value in
+    (omega (known.loop-i-test.is, known.i.is, inv.0), inv.1, inv.2, inv.3,
+      subst (λ x. known.w.result < 256 ^ x) (omega (known.loop-i-test.is, known.i.is, inv.0))
+        (subst (λ y. y < 256 ^ (k + 1)) (sym known.w.is) bnd),
+      grind (inv.5, step, known.w.is, known.i.is, known.element-bytes.is, known.ranges, known.loop-i-test.is, inv.0, inv.1, inv.2, inv.3, get_elem?-eq-get_or))
+
+pub pack_name-loop-j-init {𝓁} : pack_name-loop-j-init-goal {𝓁}
+pack_name-loop-j-init known =
+    let z = pack_word_zero known.args.bytes.now (known.args.start + 8 + known.j.result) in
+    (omega known.j.is, known.if-n-gt8-2.is, known.if-n-gt15.is, omega (known.n.is, known.requires.0), known.requires.1, omega, grind (z, known.j.is))
+
+pub pack_name-loop-j-preserved {𝓁} : pack_name-loop-j-preserved-goal {𝓁}
+pack_name-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let k = (known.n.result - 8) - known.loop-j.j in
+    let k1 = (known.n.result - 8) - known.j-2.result in
+    let step = pack_word_step known.args.bytes.now (known.args.start + 8 + known.j-2.result) k1 (omega (known.loop-j-test.is, known.j-2.is, inv.0)) in
+    let bnd = pow256_step k known.loop-j.h known.element-bytes.value inv.5 known.ranges-bytes.value in
+    (omega (known.loop-j-test.is, known.j-2.is, inv.0), inv.1, inv.2, inv.3, inv.4,
+      subst (λ x. known.h.result < 256 ^ x) (omega (known.loop-j-test.is, known.j-2.is, inv.0))
+        (subst (λ y. y < 256 ^ (k + 1)) (sym known.h.is) bnd),
+      grind (inv.6, step, known.h.is, known.j-2.is, known.element-bytes.is, known.ranges, known.loop-j-test.is, inv.0, inv.1, inv.2, inv.3, inv.4, get_elem?-eq-get_or))
+
+pub pack_name-returns {𝓁} : pack_name-returns-goal {𝓁}
+unfolding word_name
+pack_name-returns known =
+    let nz = no_zero_zero known.args.bytes.now (known.args.start + known.loop-k.k) in
+    let nz_true : no_zero known.args.bytes.now known.args.start known.n.result ≡ true =
+        grind (known.loop-k.invariant.0, known.loop-k.invariant.4, known.loop-k-test.is, nz) in
+    grind (nz_true, known.n.is, known.if-n-eq0.is, known.if-n-gt15.is, known.if-n-gt8.branch,
+      known.loop-i.invariant.0, known.loop-i.invariant.5, known.loop-i-test.is,
+      known.if-n-gt8-2.branch, known.end-lo, known.end-hi)
+
+valid_word_is_name : (bytes : List ℕ) (start end_ : ℕ) → start ≤ end_
+    → (start < end_ → get_or bytes start 0 < 256)
+    → valid_name (word_name bytes start end_) ≡ true → word_kind bytes start end_ ≡ 2
+unfolding word_name
+valid_word_is_name bytes start end_ le bnd ok =
+    let n = end_ - start in
+    elim (ℕ_discrete n 0) [
+      | yes z ↦ absurd (grind (z, ok))
+      | no nz ↦
+          let lt : start < end_ = omega (le, nz) in
+          let b_lt : get_or bytes start 0 < 256 = bnd lt in
+          elim (bool_cases (ltb 15 n)) [
+            | inl big ↦ absurd (grind (nz, big, ok))
+            | inr small ↦
+                elim (bool_cases (no_zero bytes start n)) [
+                  | inr has0 ↦ absurd (grind (nz, small, has0, ok))
+                  | inl no0 ↦
+                      let m = cond (ltb 8 n) 8 n in
+                      let m_ne : m ≢ 0 = grind (nz) in
+                      let step = pack_word_step bytes start m m_ne in
+                      let lo_eq : word_lo bytes start end_ ≡ get_or bytes start 0 + 256 * pack_word bytes (start + 1) (m - 1) =
+                          grind (nz, small, no0, step) in
+                      let mod_eq : word_lo bytes start end_ % 256 ≡ get_or bytes start 0 =
+                          omega (lo_eq, b_lt) in
+                      grind (lt, mod_eq, ok) ] ] ]
+
+pub parse_new_name-returns-then-kind-eq1 {𝓁} : parse_new_name-returns-then-kind-eq1-goal {𝓁}
+unfolding new_name_status
+parse_new_name-returns-then-kind-eq1 known = grind (known.classify_word-kind.ensures.value, known.if-kind-eq1.is)
+
+pub parse_new_name-returns-then-kind-eq1-clause-bad {𝓁} : parse_new_name-returns-then-kind-eq1-clause-bad-goal {𝓁}
+parse_new_name-returns-then-kind-eq1-clause-bad known _ =
+    elim (bool_cases (valid_name (make_name known.args.lo.new known.args.hi.new))) [
+      | inr is_f ↦ is_f
+      | inl is_t ↦
+          let ok : valid_name (word_name known.args.bytes.now known.args.start known.args.end) ≡ true =
+              grind (is_t, known.pack_name.ensures.value, known.end-lo, known.end-hi) in
+          let k2 = valid_word_is_name known.args.bytes.now known.args.start known.args.end known.requires.0
+              known.classify_word-kind.ensures.first_byte ok in
+          absurd (grind (k2, known.classify_word-kind.ensures.value, known.if-kind-eq1.is)) ]
+
+pub parse_new_name-returns-then-valid {𝓁} : parse_new_name-returns-then-valid-goal {𝓁}
+unfolding new_name_status
+parse_new_name-returns-then-valid known =
+    grind (known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.if-kind-eq2.is,
+      known.is_valid_name-valid.ensures.value, known.if-valid.is, known.pack_name.ensures.value)
+
+pub parse_new_name-returns {𝓁} : parse_new_name-returns-goal {𝓁}
+unfolding new_name_status
+parse_new_name-returns known =
+    grind (known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.not-then-kind-eq2.branch,
+      known.is_valid_name-valid.ensures.value, known.pack_name.ensures.value)
+
+pub parse_new_name-returns-clause-bad {𝓁} : parse_new_name-returns-clause-bad-goal {𝓁}
+parse_new_name-returns-clause-bad known _ =
+    elim (bool_cases (valid_name (make_name known.args.lo.new known.args.hi.new))) [
+      | inr is_f ↦ is_f
+      | inl is_t ↦
+          let ok : valid_name (word_name known.args.bytes.now known.args.start known.args.end) ≡ true =
+              grind (is_t, known.pack_name.ensures.value, known.end-lo, known.end-hi) in
+          let k2 = valid_word_is_name known.args.bytes.now known.args.start known.args.end known.requires.0
+              known.classify_word-kind.ensures.first_byte ok in
+          absurd (grind (is_t, k2, known.classify_word-kind.ensures.value, known.not-then-kind-eq2.branch,
+            known.is_valid_name-valid.ensures.value, known.pack_name.ensures.value, known.end-lo, known.end-hi)) ]
+
+-- ---- `resolve_vm` and `resolve_vol` ----
+
+pub resolve_vm_empty : (v : Vms) (bytes : List ℕ) (start end_ : ℕ) → start ≡ end_ → resolve_vm_spec v bytes start end_ ≡ 4294967295
+unfolding resolve_vm_spec
+resolve_vm_empty _ _ _ _ eq = grind only (eq)
+
+pub resolve_vm-returns-then-start-end {𝓁} : resolve_vm-returns-then-start-end-goal {𝓁}
+unfolding resolve_vm_spec
+resolve_vm-returns-then-start-end known = grind (known.if-start-end.is)
+
+pub resolve_vm-returns-then-not-is_valid_name {𝓁} : resolve_vm-returns-then-not-is_valid_name-goal {𝓁}
+unfolding resolve_vm_spec
+resolve_vm-returns-then-not-is_valid_name known =
+    grind (known.if-start-end.is, known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.if-kind-eq2.is,
+      known.pack_name.ensures.value, known.is_valid_name.ensures.value, known.if-not-is_valid_name.is)
+
+pub resolve_vm-returns {𝓁} : resolve_vm-returns-goal {𝓁}
+unfolding resolve_vm_spec
+resolve_vm-returns known =
+    grind (known.if-start-end.is, known.classify_word-kind.ensures.value, known.if-kind-eq1.branch)
+
+lowest_named_from_hit : (img : Image) (nm : Name) (left i v : ℕ) → i ≤ v → v < i + left
+    → HasName img v nm → NoneNamedBelow img nm v → lowest_named_from img nm left i ≡ v
+unfolding lowest_named_from
+lowest_named_from_hit _ _ zero _ _ lo hi _ _ = absurd (omega (lo, hi))
+lowest_named_from_hit img nm (suc m) i v lo hi has none =
+    elim (ℕ_discrete i v) [
+      | yes e ↦
+          let h : HasName img i nm = subst (λ k. HasName img k nm) (sym e) has in
+          grind only (e, h.1, h.2)
+      | no ne ↦
+          let lt : i < v = omega (lo, ne) in
+          let ih = lowest_named_from_hit img nm m (i + 1) v (omega lt) (omega hi) has none in
+          elim (bool_cases (there img i)) [
+            | inr is_f ↦ grind only (is_f, ih)
+            | inl is_t ↦
+                let f = none i lt is_t in
+                grind only (is_t, f, ih) ] ]
+
+lowest_named_from_free : (img : Image) (nm : Name) (left i : ℕ) → i + left ≤ 128
+    → NoneNamedBelow img nm 128 → lowest_named_from img nm left i ≡ 128
+unfolding lowest_named_from
+lowest_named_from_free _ _ zero _ _ _ = refl
+lowest_named_from_free img nm (suc m) i le none =
+    let ih = lowest_named_from_free img nm m (i + 1) (omega le) none in
+    elim (bool_cases (there img i)) [
+      | inr is_f ↦ grind only (is_f, ih)
+      | inl is_t ↦
+          let f = none i (omega le) is_t in
+          grind only (is_t, f, ih) ]
+
+lowest_named_hit : (img : Image) (nm : Name) (v : ℕ) → LowestNamed img nm v → lowest_named img nm ≡ v
+unfolding lowest_named
+lowest_named_hit img nm v low =
+    let eq = lowest_named_from_hit img nm 128 0 v omega low.1.0 low.1 low.2 in
+    grind only (low.0, eq)
+
+lowest_named_free : (img : Image) (nm : Name) → valid_name nm ≡ true → NameFree img nm → lowest_named img nm ≡ 128
+unfolding lowest_named
+lowest_named_free img nm ok free =
+    let ne : same_name nm no_name ≡ false = grind only (ok) in
+    let eq = lowest_named_from_free img nm 128 0 omega (free ne) in
+    grind only (ok, eq)
+
+pub resolve_vol-returns-then-kind-eq1-clause-resolved {𝓁} : resolve_vol-returns-then-kind-eq1-clause-resolved-goal {𝓁}
+unfolding resolve_vol_spec
+resolve_vol-returns-then-kind-eq1-clause-resolved known =
+    grind (known.requires.1, known.end-disks, known.classify_word-kind.ensures.value, known.if-kind-eq1.is,
+      known.read_number-n.ensures.value, known.if-n-lt128.branch)
+
+pub resolve_vol-returns-then-kind-ne2-clause-resolved {𝓁} : resolve_vol-returns-then-kind-ne2-clause-resolved-goal {𝓁}
+unfolding resolve_vol_spec
+resolve_vol-returns-then-kind-ne2-clause-resolved known =
+    grind (known.requires.1, known.end-disks, known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.if-kind-ne2.is)
+
+pub resolve_vol-returns-then-not-is_valid_name-clause-resolved {𝓁} : resolve_vol-returns-then-not-is_valid_name-clause-resolved-goal {𝓁}
+unfolding resolve_vol_spec
+resolve_vol-returns-then-not-is_valid_name-clause-resolved known =
+    grind (known.requires.1, known.end-disks, known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.if-kind-ne2.is,
+      known.pack_name.ensures.value, known.is_valid_name.ensures.value, known.if-not-is_valid_name.is)
+
+orderly_after_n : (old new : Disks Token Medium) → Orderly old → Sound new.volumes → new.of ≡ old.of
+    → ((u : ℕ) → Holds (disk_of old.volumes) u → Holds (disk_of new.volumes) u) → Orderly new
+unfolding Attached
+orderly_after_n old new was sound of_ holds =
+    (sound, subst Alone (sym of_) was.1,
+      λ i lt some. subst (λ (l : List ℕ). Holds (disk_of new.volumes) (get_or l i 0 - 1)) (sym of_)
+        (holds (get_or old.of i 0 - 1) (was.2 i lt (λ z. some (ap (λ (l : List ℕ). get_or l i 0) of_ ∙ z)))))
+
+pub resolve_vol-returns-then-not-usable {𝓁} : resolve_vol-returns-then-not-usable-goal {𝓁}
+resolve_vol-returns-then-not-usable known =
+    let e = known.find_named-found.ensures in
+    (orderly_after_n known.args.disks.old known.args.disks.new known.requires.0
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
+      grind only (known.end-disks))
+
+pub resolve_vol-returns-clause-resolved {𝓁} : resolve_vol-returns-clause-resolved-goal {𝓁}
+unfolding resolve_vol_spec
+resolve_vol-returns-clause-resolved known =
+    let e = known.find_named-found.ensures in
+    let res = known.find_named-found.result in
+    let ok : valid_name (make_name known.borrow-pack_name.new known.borrow-pack_name-2.new) ≡ true =
+        grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is) in
+    let eq_nm = known.pack_name.ensures.value in
+    let eq_low : res ≡ lowest_named (disk_of known.args.disks.old.volumes).now (make_name known.borrow-pack_name.new known.borrow-pack_name-2.new) =
+        elim (ℕ_discrete res 128) [
+          | yes is128 ↦
+              let m = e.missing is128 known.if-not-usable.is in
+              is128 ∙ sym (lowest_named_free (disk_of known.args.disks.old.volumes).now _ ok (m.1 ok))
+          | no ne128 ↦
+              let lt : res < 128 = omega (e.bound, ne128) in
+              let f = e.found lt in
+              sym (lowest_named_hit (disk_of known.args.disks.old.volumes).now _ res f.2) ] in
+    ( (λ _. (grind only (known.end-disks, known.if-not-usable.is),
+        grind only (known.end-disks, e.same known.if-not-usable.is),
+        grind (eq_low, eq_nm, ok, known.classify_word-kind.ensures.value, known.if-kind-eq1.is, known.if-kind-ne2.is))),
+      λ is131. absurd (omega (e.bound, is131)) )

@@ -1,34 +1,59 @@
 from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length
+pub mod Names
+pub from Rattle.rv_shell.crate.proofs.Names use *
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-take_of_le, take
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
     add-returns-clause-made-goal, add-returns-goal,
     volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
-    show_sector-returns-then-told-ne0-goal, write_sector-returns-goal,
-    list_volumes-returns-then-not-usable-goal,
+    show_sector-returns-then-told-ne0-goal, write_sector-returns-goal, write_sector-returns-clause-written-goal,
+    list_volumes-returns-then-not-usable-goal, list_volumes-returns-then-not-usable-2-goal,
+    say_left-returns-goal,
     cloud_image-returns-then-size-eq18446744073709551615-goal,
     cloud_image-returns-then-not-matches-goal, cloud_image-returns-then-not-matches-2-goal,
     cloud_image-returns-then-not-matches-3-goal,
     clone_vm-returns-then-sectors-eq18446744073709551615-goal,
     clone_vm-returns-then-new-ge64-goal, clone_vm-returns-then-new-ge64-clause-undone-goal,
-    clone_vm-returns-then-not-usable-goal, clone_vm-returns-then-told-ne0-goal,
+    clone_vm-returns-then-not-usable-goal, clone_vm-returns-then-not-usable-2-goal,
+    clone_vm-returns-then-told-ne0-goal,
     clone_vm-give-requires-goal, clone_vm-returns-clause-cloned-goal,
-    create_with_root-returns-then-not-usable-goal,
+    create_with_root-returns-then-not-usable-goal, create_with_root-returns-then-not-usable-2-goal,
     create_with_root-returns-then-machine-ge64-goal,
     create_with_root-returns-then-told-ne0-goal,
     create_with_root-give-requires-goal, create_with_root-returns-clause-rooted-goal,
     lookup_command-returns-then-is_word-clause-found-goal,
+    volume_command-returns-then-cmd-eq17-clause-deletes-goal,
+    volume_command-returns-then-not-usable-goal, volume_command-returns-then-not-usable-2-goal,
+    volume_command-returns-then-not-usable-3-goal, volume_command-returns-then-cmd-eq10-goal,
+    volume_command-returns-then-cmd-eq10-clause-creates-goal,
+    volume_command-returns-then-cmd-eq10-clause-attaches-goal,
+    volume_command-returns-then-cmd-eq10-clause-detaches-goal,
+    volume_command-returns-then-not-usable-4-goal, volume_command-returns-then-cmd-eq11-goal,
+    volume_command-returns-then-cmd-eq11-clause-clones-goal,
+    volume_command-returns-then-cmd-eq12-clause-creates-goal,
+    volume_command-returns-then-cmd-eq15-clause-clones-goal,
+    volume_command-returns-then-cmd-eq16-clause-attaches-goal,
+    obey-returns-then-argc-cmd_max_args-clause-starts-goal,
     obey-returns-then-argc-cmd_max_args-clause-stops-goal,
     obey-returns-then-argc-cmd_max_args-clause-deletes-goal,
-    obey-returns-then-argc-cmd_max_args-clause-creates-goal
+    obey-returns-then-argc-cmd_max_args-clause-creates-goal,
+    obey-returns-then-find_vm-lt64-clause-creates-goal,
+    obey-create_with_root-told-requires-goal,
+    obey-returns-then-root-ne0-clause-creates-goal,
+    obey-returns-then-cmd-eq4-clause-delete_keeps-goal,
+    obey-returns-then-not-stop_all-clause-typed-goal,
+    obey-returns-then-not-give_back-clause-typed-goal,
+    obey-returns-then-cmd-eq24-clause-typed-goal
 from Rattle.rv_shell.specs use
     Cloned, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
-    Somewhere, VolumeMade, cmd_group_of, cmd_verb_of, disk_of, there
-from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token
+    Somewhere, VolumeCloned, VolumeClonedAny, VolumeCreated, VolumeMade, cmd_group_of, cmd_verb_of, disk_of,
+    text_sector, text_sector_go, text_word, there
+from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, UnchangedOrFailed, piece
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_shell.types use Vms
 from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
@@ -92,7 +117,7 @@ item xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
 -- ---- The machines' disks after a request to the store of volumes ----
 
 -- Every volume that was there is there, so every machine still has its own.
-orderly_after : (old new : Disks Token Medium) → Orderly old → Sound new.volumes → new.of ≡ old.of
+pub orderly_after : (old new : Disks Token Medium) → Orderly old → Sound new.volumes → new.of ≡ old.of
     → ((u : ℕ) → Holds (disk_of old.volumes) u → Holds (disk_of new.volumes) u) → Orderly new
 unfolding Attached
 orderly_after old new was sound of_ holds =
@@ -123,6 +148,63 @@ write_sector-returns known =
     let e = known.store-outcome.ensures in
     (grind_qf, orderly_after known.args.disks.old known.args.disks.new known.requires.0
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)), grind only (known.end-disks))
+
+text_sector_len : (bytes : List ℕ) (start end_ i n : ℕ) → length (text_sector_go bytes start end_ i n) ≡ n
+unfolding text_sector_go
+text_sector_len bytes start end_ i zero = refl
+text_sector_len bytes start end_ i (suc n) = ap suc (text_sector_len bytes start end_ (suc i) n)
+
+text_sector_get : (bytes : List ℕ) (start end_ i n k : ℕ) → k < n
+    → get_or (text_sector_go bytes start end_ i n) k 0 ≡ text_word bytes start end_ (i + k)
+unfolding text_sector_go
+text_sector_get bytes start end_ i zero k lt = absurd (omega lt)
+text_sector_get bytes start end_ i (suc n) zero _ = ap (λ x. text_word bytes start end_ x) omega
+text_sector_get bytes start end_ i (suc n) (suc k) lt =
+    text_sector_get bytes start end_ (suc i) n k (omega lt) ∙ ap (λ x. text_word bytes start end_ x) omega
+
+put_eq_words : (f : ℕ → ℕ) (sector : ℕ) (a b : List ℕ) (w : ℕ)
+    → length a ≡ length b
+    → ((k : ℕ) → k < length a → get_or a k 0 ≡ get_or b k 0)
+    → Rattle.rv_volumes.specs.put f sector a w ≡ Rattle.rv_volumes.specs.put f sector b w
+unfolding Rattle.rv_volumes.specs.put
+put_eq_words f sector a b w len_eq elem_eq =
+    let in_range : (sector * 64 ≤ w × w < sector * 64 + length a) ⊎ ((w < sector * 64) ⊎ (sector * 64 + length a ≤ w)) = omega in
+    elim in_range [
+      | inl hit ↦ grind only (len_eq, elem_eq (w - sector * 64) (omega hit), hit)
+      | inr out ↦ grind only (len_eq, out) ]
+
+pub write_sector-returns-clause-written {𝓁} : write_sector-returns-clause-written-goal {𝓁}
+write_sector-returns-clause-written known ok0 =
+    let ok = known.tell_outcome.ensures.done ok0 in
+    let done = known.store-outcome.ensures.done ok in
+    let ws = known.loop-i.disks-volumes-work-words in
+    let inv = known.loop-i.invariant in
+    let p = piece ws 0 1 in
+    let t = text_sector known.args.bytes.now known.args.start known.args.end in
+    let plen : length p ≡ 64 =
+        length-drop 0 (take 64 ws) ∙ omega (length-take_of_le 64 ws (omega inv.7)) in
+    let tlen : length t ≡ 64 = text_sector_len known.args.bytes.now known.args.start known.args.end 0 64 in
+    let w_eq : (k : ℕ) → k < length p → get_or p k 0 ≡ get_or t k 0 = λ k lk.
+        let lk64 : k < 64 = omega (lk, plen) in
+        get_or-drop 0 (take 64 ws) k 0
+          ∙ ap (λ x. get_or (take 64 ws) x 0) omega
+          ∙ get_or-take 64 ws k 0 lk64
+          ∙ inv.8 k (omega (lk64, known.loop-i-test.is))
+          ∙ ap (λ x. text_word known.args.bytes.now known.args.start known.args.end x) omega
+          ∙ sym (text_sector_get known.args.bytes.now known.args.start known.args.end 0 64 k lk64) in
+    let wr = done.2 in
+    let cont : (w : ℕ) → w < 2147483648
+        → Rattle.rv_area.specs.content (disk_of known.args.disks.new.volumes).now known.args.vol w
+            ≡ Rattle.rv_volumes.specs.put (Rattle.rv_area.specs.content (disk_of known.args.disks.old.volumes).now known.args.vol) known.args.sector t w =
+        λ w lw.
+          grind only (wr.4 w lw, inv.3, known.end-disks)
+            ∙ put_eq_words (Rattle.rv_area.specs.content (disk_of known.args.disks.old.volumes).now known.args.vol) known.args.sector p t w (plen ∙ sym tlen) w_eq in
+    (grind only (done.1, inv.3),
+      (grind only (wr.0, inv.3, known.end-disks),
+       grind only (wr.1, inv.3, known.end-disks),
+       grind only (wr.2, inv.3, known.end-disks),
+       grind only (wr.3, inv.3, known.end-disks),
+       cont))
 
 -- ---- A clone of a machine ----
 
@@ -312,6 +394,19 @@ clone_vm-returns-then-not-usable known =
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
         (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
 
+pub clone_vm-returns-then-not-usable-2 {𝓁} : clone_vm-returns-then-not-usable-2-goal {𝓁}
+clone_vm-returns-then-not-usable-2 known =
+    let ready = known.volumes_ready.ensures in
+    let e = known.unused-to.ensures in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable-2.ensures.value in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
+        λ u h. e.holds u (known.size_of-sectors.ensures.holds u (known.find_named-existing.ensures.holds u h)) in
+    (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
+      grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
+      subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
+
 pub create_with_root-returns-then-not-usable {𝓁} : create_with_root-returns-then-not-usable-goal {𝓁}
 create_with_root-returns-then-not-usable known =
     let ready = known.volumes_ready.ensures in
@@ -319,6 +414,19 @@ create_with_root-returns-then-not-usable known =
     let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable.ensures.value in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
+      grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
+      subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
+
+pub create_with_root-returns-then-not-usable-2 {𝓁} : create_with_root-returns-then-not-usable-2-goal {𝓁}
+create_with_root-returns-then-not-usable-2 known =
+    let ready = known.volumes_ready.ensures in
+    let e = known.unused-to.ensures in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable-2.ensures.value in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
+        λ u h. e.holds u (known.find_named-existing.ensures.holds u h) in
+    (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
       grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
         (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
@@ -409,6 +517,234 @@ list_volumes-returns-then-not-usable known =
     let now : Disks Token Medium = record { slots = known.loop-vol.disks-slots; volumes = known.loop-vol.disks-volumes; of = known.args.disks.old.of } in
     (grind_qf, orderly_after now known.args.disks.new was.2
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)), grind only (known.end-disks))
+
+pub list_volumes-returns-then-not-usable-2 {𝓁} : list_volumes-returns-then-not-usable-2-goal {𝓁}
+list_volumes-returns-then-not-usable-2 known =
+    let e = known.name_of.ensures in
+    let was = known.loop-vol.invariant in
+    let now : Disks Token Medium = record { slots = known.loop-vol.disks-slots; volumes = known.loop-vol.disks-volumes; of = known.args.disks.old.of } in
+    let holds : (u : ℕ) → Holds (disk_of now.volumes) u → Holds (disk_of known.borrow-name_of.new) u =
+        λ u h. e.holds u (known.size_of-sectors.ensures.holds u h) in
+    (grind_qf, orderly_after now known.args.disks.new was.2
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)), grind only (known.end-disks))
+
+pub say_left-returns {𝓁} : say_left-returns-goal {𝓁}
+say_left-returns known =
+    elim known.if-mark-ne0.branch [
+      | inr w ↦ (w.end-hw, grind only (known.requires, known.end-disks, w.disks-volumes-is), grind only (known.end-disks))
+      | inl w ↦
+          let ord : Orderly known.args.disks.new = elim w.after-if-vol-lt128.branch [
+            | inl a ↦
+                let e = a.name_of.ensures in
+                orderly_after known.args.disks.old known.args.disks.new known.requires
+                  (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, e.value))
+                  (grind only (known.end-disks))
+                  (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, e.holds))
+            | inr a ↦ elim a.not-then-vol-lt128.branch [
+                | inl b ↦ grind only (known.requires, known.end-disks, w.disks-volumes-is, a.disks-volumes-is, b.disks-volumes-is)
+                | inr (inl b) ↦
+                    let e = b.name_of.ensures in
+                    orderly_after known.args.disks.old known.args.disks.new known.requires
+                      (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, b.disks-volumes-is, e.value))
+                      (grind only (known.end-disks))
+                      (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, b.disks-volumes-is, e.holds))
+                | inr (inr b) ↦
+                    let e = b.name_of.ensures in
+                    orderly_after known.args.disks.old known.args.disks.new known.requires
+                      (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, b.disks-volumes-is, e.value))
+                      (grind only (known.end-disks))
+                      (grind only (known.end-disks, w.disks-volumes-is, a.disks-volumes-is, b.disks-volumes-is, e.holds)) ] ] in
+          (w.end_line.ensures.value.0, ord, grind only (known.end-disks)) ]
+
+pub volume_command-returns-then-cmd-eq17-clause-deletes {𝓁} : volume_command-returns-then-cmd-eq17-clause-deletes-goal {𝓁}
+volume_command-returns-then-cmd-eq17-clause-deletes known says _ =
+    let is_del : known.lookup_command-cmd.result ≡ 12 = known.lookup_command-cmd.ensures.found 12 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_del, known.if-cmd-eq17.is))
+
+pub volume_command-returns-then-not-usable {𝓁} : volume_command-returns-then-not-usable-goal {𝓁}
+volume_command-returns-then-not-usable known =
+    let e = known.size_of-sectors.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-size_of.new) u =
+        λ u h. e.holds u (known.resolve_vol-vol.ensures.holds u h) in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks, known.resolve_vol-vol.ensures.value.1))
+      (grind only (known.end-disks, holds)))
+
+pub volume_command-returns-then-not-usable-2 {𝓁} : volume_command-returns-then-not-usable-2-goal {𝓁}
+volume_command-returns-then-not-usable-2 known =
+    let e = known.name_of.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-name_of.new) u =
+        λ u h. e.holds u (known.size_of-sectors.ensures.holds u (known.resolve_vol-vol.ensures.holds u h)) in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks, known.resolve_vol-vol.ensures.value.1))
+      (grind only (known.end-disks, holds)))
+
+pub volume_command-returns-then-not-usable-3 {𝓁} : volume_command-returns-then-not-usable-3-goal {𝓁}
+volume_command-returns-then-not-usable-3 known =
+    let e = known.unused-vol.ensures in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)))
+
+pub volume_command-returns-then-cmd-eq10 {𝓁} : volume_command-returns-then-cmd-eq10-goal {𝓁}
+volume_command-returns-then-cmd-eq10 known =
+    let e = known.make_named-outcome.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-make_named.new) u =
+        λ u h. e.holds u (known.unused-vol.ensures.holds u h) in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)))
+
+pub volume_command-returns-then-cmd-eq10-clause-creates {𝓁} : volume_command-returns-then-cmd-eq10-clause-creates-goal {𝓁}
+unfolding VolumeCreated
+volume_command-returns-then-cmd-eq10-clause-creates known _ ok0 =
+    let ready = known.volumes_ready.ensures in
+    let ok = known.tell_creation-told.ensures.done ok0 in
+    let done = known.make_named-outcome.ensures.done ok in
+    let named = known.make_named-outcome.ensures.named ok in
+    let v = known.unused-vol.result in
+    let ufree = known.unused-vol.ensures.free done.2 in
+    let before_u : (disk_of known.borrow-volumes_ready.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ready.same known.if-not-volumes_ready.is in
+    let before : (disk_of known.borrow-unused.new).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ap (λ (d : Disk). d.now) ufree.1.0 ∙ before_u in
+    let lfree : LowestFree (disk_of known.args.disks.old.volumes).now v =
+        subst (λ (m : Image). LowestFree m v) before_u ufree.2 in
+    let nm_ok = known.parse_new_name-ns.ensures.ok known.if-ns-ne0.is in
+    let nm_eq = known.parse_new_name-ns.ensures.packed in
+    let vmade : VolumeMade (disk_of known.args.disks.old.volumes).now (disk_of known.args.disks.new.volumes).now v
+        (Rattle.rv_shell.specs.number_after known.args.bytes.now known.args.len (Rattle.rv_shell.specs.past_blanks known.args.bytes.now (known.args.len - known.args.from) known.args.from) * 2048)
+        (Rattle.rv_shell.specs.name_at known.args.bytes.now known.args.len (Rattle.rv_shell.specs.past_blanks known.args.bytes.now (known.args.len - known.args.from) known.args.from)) =
+        grind (done, named, before, nm_ok, nm_eq, known.end-disks, known.word_start-start.ensures.there,
+          known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there, known.read_number-second.ensures.value) in
+    (v, lfree, vmade)
+
+pub volume_command-returns-then-cmd-eq10-clause-attaches {𝓁} : volume_command-returns-then-cmd-eq10-clause-attaches-goal {𝓁}
+volume_command-returns-then-cmd-eq10-clause-attaches known says _ =
+    let is_att : known.lookup_command-cmd.result ≡ 16 = known.lookup_command-cmd.ensures.found 16 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_att, known.if-cmd-eq10.is))
+
+pub volume_command-returns-then-cmd-eq10-clause-detaches {𝓁} : volume_command-returns-then-cmd-eq10-clause-detaches-goal {𝓁}
+volume_command-returns-then-cmd-eq10-clause-detaches known says _ =
+    let is_det : known.lookup_command-cmd.result ≡ 17 = known.lookup_command-cmd.ensures.found 17 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_det, known.if-cmd-eq10.is))
+
+pub volume_command-returns-then-not-usable-4 {𝓁} : volume_command-returns-then-not-usable-4-goal {𝓁}
+volume_command-returns-then-not-usable-4 known =
+    let e = known.unused-dst.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused-then-cmd-eq11.new) u =
+        λ u h. e.holds u (known.resolve_vol-src.ensures.holds u h) in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks, known.resolve_vol-src.ensures.value.1))
+      (grind only (known.end-disks, holds)))
+
+pub volume_command-returns-then-cmd-eq11 {𝓁} : volume_command-returns-then-cmd-eq11-goal {𝓁}
+volume_command-returns-then-cmd-eq11 known =
+    let e = known.copy_named-outcome.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-copy_named.new) u =
+        λ u h. e.holds u (known.unused-dst.ensures.holds u (known.resolve_vol-src.ensures.holds u h)) in
+    (grind_qf, orderly_after known.borrow-volumes_ready.new known.args.disks.new known.volumes_ready.ensures.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks, known.resolve_vol-src.ensures.value.1))
+      (grind only (known.end-disks, holds)))
+
+pub volume_command-returns-then-cmd-eq11-clause-clones {𝓁} : volume_command-returns-then-cmd-eq11-clause-clones-goal {𝓁}
+unfolding VolumeClonedAny
+volume_command-returns-then-cmd-eq11-clause-clones known _ ok0 =
+    let ready = known.volumes_ready.ensures in
+    let ok = known.tell_creation-told-then-cmd-eq11.ensures.done ok0 in
+    let done = known.copy_named-outcome.ensures.done ok in
+    let named = known.copy_named-outcome.ensures.named ok in
+    let src_res = known.resolve_vol-src.ensures.resolved.0 (omega known.if-src-ge128.is) in
+    let v = known.unused-dst.result in
+    let ufree = known.unused-dst.ensures.free done.4 in
+    let before_r : (disk_of known.borrow-volumes_ready.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ready.same known.if-not-volumes_ready.is in
+    let before_s : (disk_of known.borrow-resolve_vol-then-cmd-eq11.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ap (λ (d : Disk). d.now) src_res.1.0 ∙ before_r in
+    let before : (disk_of known.borrow-unused-then-cmd-eq11.new).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ap (λ (d : Disk). d.now) ufree.1.0 ∙ before_s in
+    let lfree : LowestFree (disk_of known.args.disks.old.volumes).now v =
+        subst (λ (m : Image). LowestFree m v) before_s ufree.2 in
+    let nm_ok = known.parse_new_name-ns-then-cmd-eq11.ensures.ok known.if-ns-ne0-then-cmd-eq11.is in
+    let nm_eq = known.parse_new_name-ns-then-cmd-eq11.ensures.packed in
+    let vcloned : VolumeCloned (disk_of known.args.disks.old.volumes).now (disk_of known.args.disks.new.volumes).now
+        (Rattle.rv_shell.specs.vol_at (disk_of known.args.disks.old.volumes).now known.args.bytes.now known.args.len (Rattle.rv_shell.specs.past_blanks known.args.bytes.now (known.args.len - known.args.from) known.args.from))
+        v (Rattle.rv_shell.specs.name_after known.args.bytes.now known.args.len (Rattle.rv_shell.specs.past_blanks known.args.bytes.now (known.args.len - known.args.from) known.args.from)) =
+        grind (done, named, before, before_r, src_res, nm_ok, nm_eq, known.end-disks,
+          known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+          known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there) in
+    (v, lfree, vcloned)
+
+pub volume_command-returns-then-cmd-eq12-clause-creates {𝓁} : volume_command-returns-then-cmd-eq12-clause-creates-goal {𝓁}
+volume_command-returns-then-cmd-eq12-clause-creates known says _ =
+    let is_cre : known.lookup_command-cmd.result ≡ 10 = known.lookup_command-cmd.ensures.found 10 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_cre, known.if-cmd-eq12.is))
+
+pub volume_command-returns-then-cmd-eq15-clause-clones {𝓁} : volume_command-returns-then-cmd-eq15-clause-clones-goal {𝓁}
+volume_command-returns-then-cmd-eq15-clause-clones known says _ =
+    let is_clo : known.lookup_command-cmd.result ≡ 11 = known.lookup_command-cmd.ensures.found 11 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_clo, known.if-cmd-eq15.is))
+
+pub volume_command-returns-then-cmd-eq16-clause-attaches {𝓁} : volume_command-returns-then-cmd-eq16-clause-attaches-goal {𝓁}
+unfolding Holds
+volume_command-returns-then-cmd-eq16-clause-attaches known _ ok0 =
+    let ready = known.volumes_ready.ensures in
+    let ok = known.tell_outcome-told-then-cmd-eq16.ensures.done ok0 in
+    let given = known.attach-outcome.ensures in
+    let gdone = given.done ok in
+    let vol_res = known.resolve_vol-vol-then-cmd-eq16.ensures.resolved.0 (omega known.if-vol-ge128-then-cmd-eq16.is) in
+    let before_r : (disk_of known.borrow-volumes_ready.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ready.same known.if-not-volumes_ready.is in
+    let before_v : (disk_of known.borrow-resolve_vol-then-cmd-eq16.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+        ap (λ (d : Disk). d.now) vol_res.1.0 ∙ before_r in
+    let gsame = given.same ok in
+    let held : there (disk_of known.args.disks.old.volumes).now known.resolve_vol-vol-then-cmd-eq16.result ≡ true =
+        subst (λ (m : Image). there m known.resolve_vol-vol-then-cmd-eq16.result ≡ true) (gsame ∙ before_v) gdone.0.1 in
+    elim known.if-told-eq0-then-cmd-eq16.branch [
+      | inr w ↦ absurd (w.if-told-eq0-then-cmd-eq16.is ok0)
+      | inl w ↦
+          let uof : UnchangedOrFailed known.args.disks.old.volumes known.args.disks.new.volumes =
+              elim w.say_left.ensures.unchanged_or_failed [
+                | inl eq_s ↦ inl (grind only (eq_s, gsame, before_v))
+                | inr fail_s ↦ inr (grind only (fail_s, ready.failed_mono, known.resolve_vol-vol-then-cmd-eq16.ensures.failed_mono, given.failed_mono)) ] in
+          let st1 : get_or known.args.vms.now.state known.resolve_vm-vm-then-cmd-eq16.result 0 ≡ 1 =
+              item known.args.vms.now.state known.resolve_vm-vm-then-cmd-eq16.result known.element-vms-state.value
+                (omega (known.if-vm-ge64-then-cmd-eq16.is, known.ranges.vms-state-length)) known.element-vms-state.is
+              ∙ known.if-state-ne1-then-cmd-eq16.is in
+          (grind (known.if-vm-ge64-then-cmd-eq16.is, known.resolve_vm-vm-then-cmd-eq16.ensures.value,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+             known.word_start-start2.ensures.there, known.word_end-end2.ensures.there),
+           grind (st1, known.resolve_vm-vm-then-cmd-eq16.ensures.value,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+             known.word_start-start2.ensures.there, known.word_end-end2.ensures.there),
+           grind (known.if-vol-ge128-then-cmd-eq16.is, vol_res.2, before_r,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there),
+           grind (held, vol_res.2, before_r,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there),
+           uof,
+           grind (gdone.1, w.say_left.ensures.value.2, known.resolve_vm-vm-then-cmd-eq16.ensures.value, vol_res.2, before_r,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+             known.word_start-start2.ensures.there, known.word_end-end2.ensures.there),
+           grind (given.others, known.resolve_vm-vm-then-cmd-eq16.ensures.value,
+             known.resolve_vol-vol-then-cmd-eq16.ensures.value.1, ready.value.2, w.say_left.ensures.value.2,
+             known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+             known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+             known.word_start-start2.ensures.there, known.word_end-end2.ensures.there)) ]
 
 -- ---- Single command table uniqueness and arity rejection ----
 
@@ -525,6 +861,23 @@ lookup_command-returns-then-is_word-clause-found known id ge le same_grp says_id
     let tag_eq : verb_tag a ≡ verb_tag id = grind only (grp_eq, len_eq, b0_eq, b2_eq) in
     sym (verb_from_tag_inv a ga la) ∙ (ap verb_from_tag tag_eq ∙ verb_from_tag_inv id ge le)
 
+pub obey-returns-then-argc-cmd_max_args-clause-starts {𝓁} : obey-returns-then-argc-cmd_max_args-clause-starts-goal {𝓁}
+obey-returns-then-argc-cmd_max_args-clause-starts known pair one =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    let is_start : known.lookup_command-cmd.result ≡ 5 = known.lookup_command-cmd.ensures.found 5 (omega) (omega) (sym is_vm)
+        ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
+          λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) ) in
+    let argc_eq : known.if-start2-len.argc ≡ 1 = grind in
+    absurd (elim known.after-if-argc-cmd_min_args-2.branch [
+      | inl w ↦
+          let min1 : known.cmd_min_args.result ≡ 1 = known.cmd_min_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_min_of k) is_start in
+          omega (w.if-argc-cmd_min_args.is, min1, argc_eq)
+      | inr w ↦
+          let max1 : w.cmd_max_args.result ≡ 1 = w.cmd_max_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_max_of k) is_start in
+          omega (w.if-argc-cmd_max_args.is, max1, argc_eq) ])
+
 pub obey-returns-then-argc-cmd_max_args-clause-stops {𝓁} : obey-returns-then-argc-cmd_max_args-clause-stops-goal {𝓁}
 obey-returns-then-argc-cmd_max_args-clause-stops known pair one =
     let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
@@ -577,3 +930,154 @@ obey-returns-then-argc-cmd_max_args-clause-creates known pair args =
       | inr w ↦
           let max4 : w.cmd_max_args.result ≡ 4 = w.cmd_max_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_max_of k) is_cre in
           elim argc_ok [ | inl e3 ↦ omega (w.if-argc-cmd_max_args.is, max4, e3) | inr e4 ↦ omega (w.if-argc-cmd_max_args.is, max4, e4) ] ])
+
+pub obey-returns-then-find_vm-lt64-clause-creates {𝓁} : obey-returns-then-find_vm-lt64-clause-creates-goal {𝓁}
+obey-returns-then-find_vm-lt64-clause-creates known _ _ =
+    let nm = make_name known.borrow-parse_new_name.new known.borrow-parse_new_name-then-cmd-eq3.new in
+    let lt : Rattle.rv_shell.specs.find_vm_named known.args.shell.old.vms nm < 64 =
+        grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let h = find_vm_named_hit known.args.shell.old.vms nm lt in
+    let used : Rattle.rv_shell.specs.VmNameUsed known.args.shell.old.vms
+        (Rattle.rv_shell.specs.name_first known.args.shell.old.typed.bytes known.args.shell.old.typed.len) =
+        (Rattle.rv_shell.specs.find_vm_named known.args.shell.old.vms nm, (lt, h.0,
+          grind (h.1, known.parse_new_name-ns.ensures.packed, known.word_start-start.ensures.there,
+            known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+            known.word_start-start2.ensures.there, known.word_end-end2.ensures.there))) in
+    inr (inl (grind only (known.end-shell), inr (inl used), λ i. grind only (known.end-shell)))
+
+pub obey-create_with_root-told-requires {𝓁} : obey-create_with_root-told-requires-goal {𝓁}
+obey-create_with_root-told-requires known =
+    let nm = make_name known.borrow-parse_new_name.new known.borrow-parse_new_name-then-cmd-eq3.new in
+    let ok : Rattle.rv_volumes.specs.valid_name nm ≡ true = known.parse_new_name-ns.ensures.ok known.if-ns-ne0.is in
+    let ge : 64 ≤ Rattle.rv_shell.specs.find_vm_named known.args.shell.old.vms nm =
+        grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free known.args.shell.old.vms nm ok ge in
+    (known.requires.0, known.requires.1.0, known.requires.1.1, known.requires.2,
+      grind (known.if-argc-eq4-then-cmd-eq3.branch, known.not-then-argc-eq4.branch), ok, free)
+
+pub obey-returns-then-root-ne0-clause-creates {𝓁} : obey-returns-then-root-ne0-clause-creates-goal {𝓁}
+obey-returns-then-root-ne0-clause-creates known _ _ =
+    let c = known.create_with_root-told.ensures in
+    let nm = make_name known.borrow-parse_new_name.new known.borrow-parse_new_name-then-cmd-eq3.new in
+    let ok : Rattle.rv_volumes.specs.valid_name nm ≡ true = known.parse_new_name-ns.ensures.ok known.if-ns-ne0.is in
+    let ge : 64 ≤ Rattle.rv_shell.specs.find_vm_named known.args.shell.old.vms nm =
+        grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free known.args.shell.old.vms nm ok ge in
+    let nm_eq : nm ≡ Rattle.rv_shell.specs.name_first known.args.shell.old.typed.bytes known.args.shell.old.typed.len =
+        grind (known.parse_new_name-ns.ensures.packed, known.word_start-start.ensures.there,
+          known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there) in
+    elim c.told [
+      | inl is0 ↦
+          inl (grind only (known.end-shell, is0), grind only (ok, nm_eq),
+            subst (λ x. Rattle.rv_shell.specs.VmNameFree known.args.shell.old.vms x) nm_eq free,
+            grind (c.made is0, nm_eq, known.end-shell, known.read_number-second.ensures.value, known.read_number-third.ensures.value,
+              known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+              known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+              known.word_start-start2.ensures.there, known.word_end-end2.ensures.there,
+              known.word_start-start3.ensures.there, known.word_end-end3.ensures.there,
+              known.word_start-start4.ensures.there, known.word_end-end4.ensures.there))
+      | inr rest ↦
+          let v_eq : known.args.shell.new.vms ≡ known.borrow-create_with_root.new = grind only (known.end-shell) in
+          elim rest [
+          | inl is1 ↦
+              let wants : Rattle.rv_shell.specs.WantsRoot known.args.shell.old.typed.bytes known.args.shell.old.typed.len =
+                  elim known.if-argc-eq4-then-cmd-eq3.branch [
+                    | inl w4 ↦ inr (grind (w4.if-argc-eq4-then-cmd-eq3.is, known.if-root-ne0.is,
+                        known.if-start2-len.branch, known.read_number-fourth.ensures.value,
+                        known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+                        known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+                        known.word_start-start2.ensures.there, known.word_end-end2.ensures.there,
+                        known.word_start-start3.ensures.there, known.word_end-end3.ensures.there,
+                        known.word_start-start4.ensures.there, known.word_end-end4.ensures.there,
+                        known.word_start-start5.ensures.there, known.word_end-end5.ensures.there))
+                    | inr wn4 ↦ inl (grind (wn4.if-argc-eq4-then-cmd-eq3.is, known.if-start2-len.branch,
+                        known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+                        known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+                        known.word_start-start2.ensures.there, known.word_end-end2.ensures.there,
+                        known.word_start-start3.ensures.there, known.word_end-end3.ensures.there,
+                        known.word_start-start4.ensures.there, known.word_end-end4.ensures.there,
+                        known.word_start-start5.ensures.there, known.word_end-end5.ensures.there)) ] in
+              inr (inl (grind only (known.end-shell, is1),
+                inr (inr (inr (wants, subst (λ x. Rattle.rv_volumes.specs.NameUsed (disk_of known.args.disks.old.volumes).now x ⊎ Rattle.rv_volumes.specs.AllUsedBelow (disk_of known.args.disks.old.volumes).now 128) nm_eq (c.refused_reason is1)))),
+                subst (λ v. Rattle.rv_shell.specs.Undone known.args.shell.old.vms v) (sym v_eq) (c.undone (omega is1)).0))
+          | inr is2 ↦
+              inr (inr (grind only (known.end-shell, is2),
+                subst (λ v. Rattle.rv_shell.specs.Undone known.args.shell.old.vms v) (sym v_eq) (c.undone (omega is2)).0)) ] ]
+
+pub obey-returns-then-cmd-eq4-clause-delete_keeps {𝓁} : obey-returns-then-cmd-eq4-clause-delete_keeps-goal {𝓁}
+obey-returns-then-cmd-eq4-clause-delete_keeps known _ _ =
+    let tgt_eq : known.resolve_vm-target.result ≡ Rattle.rv_shell.specs.vm_first known.args.shell.old.vms known.args.shell.old.typed.bytes known.args.shell.old.typed.len =
+        grind (known.resolve_vm-target.ensures.value, known.word_start-start.ensures.there,
+          known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there) in
+    elim known.if-told-eq0.branch [
+      | inl w ↦
+          let s = w.say_left.ensures in
+          let t = w.detach.ensures in
+          let d = known.delete-told.ensures in
+          let unw : Rattle.rv_area.specs.Unwritten (disk_of known.args.disks.old.volumes) (disk_of known.args.disks.new.volumes) =
+              grind only (s.unwritten, t.same) in
+          let same : known.args.disks.new.volumes.usable ≡ true → (disk_of known.args.disks.new.volumes).now ≡ (disk_of known.args.disks.old.volumes).now =
+              λ u. grind only (s.same u, t.same) in
+          let holds : (u : ℕ) → Holds (disk_of known.args.disks.old.volumes) u → Holds (disk_of known.args.disks.new.volumes) u =
+              λ u h. s.holds u (subst (λ v. Holds (disk_of v) u) (sym t.same) h) in
+          let rem = d.removed w.if-told-eq0.is in
+          (unw, same, holds,
+            λ _. (grind only (t.value.1, s.value.2, tgt_eq),
+                  λ i li. grind only (w.close.ensures.value i li, w.shell-ways-is, known.end-shell, tgt_eq, known.if-target-ge64.is)),
+            λ i ne.
+              let nei : i ≢ known.resolve_vm-target.result = λ e. ne (e ∙ tgt_eq) in
+              (grind only (t.others i nei, s.value.2),
+                grind only ((rem.2 i nei).1, known.end-shell)))
+      | inr w ↦
+          let d = known.delete-told.ensures in
+          let same_v : known.borrow-delete.new ≡ known.args.shell.old.vms = d.refused w.if-told-eq0.is in
+          (inl (grind only (w.end-disks)), λ _. grind only (w.end-disks), λ u h. grind only (w.end-disks, h),
+            λ ok0. absurd (w.if-told-eq0.is (grind only (ok0, known.end-shell))),
+            λ i _. (grind only (w.end-disks), grind only (same_v, known.end-shell))) ]
+
+pub obey-returns-then-not-stop_all-clause-typed {𝓁} : obey-returns-then-not-stop_all-clause-typed-goal {𝓁}
+obey-returns-then-not-stop_all-clause-typed known i lt pres =
+    let empty : known.word_start-start2.result ≡ known.word_end-end2.result =
+        grind (known.if-argc-cmd_min_args.is, known.cmd_min_args.ensures.value, known.cmd_max_args.ensures.value,
+          known.if-cmd-eq24.is, known.if-start2-len.branch, known.word_start-start2.ensures.value, known.word_end-end2.ensures.value) in
+    let no_tgt : Rattle.rv_shell.specs.vm_first known.args.shell.old.vms known.args.shell.old.typed.bytes known.args.shell.old.typed.len ≡ 4294967295 =
+        subst (λ x. x ≡ 4294967295)
+          (grind (known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+            known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+            known.word_start-start2.ensures.there, known.word_end-end2.ensures.there))
+          (resolve_vm_empty known.args.shell.old.vms known.args.shell.old.typed.bytes known.word_start-start2.result known.word_end-end2.result empty) in
+    elim (known.stop_all.ensures.stopped i lt) [
+      | inl same ↦ inl (grind only (same, known.end-shell))
+      | inr st ↦ inr (inr (no_tgt, grind only (st.1, known.end-shell))) ]
+
+pub obey-returns-then-not-give_back-clause-typed {𝓁} : obey-returns-then-not-give_back-clause-typed-goal {𝓁}
+obey-returns-then-not-give_back-clause-typed known i lt pres =
+    let empty : known.word_start-start2.result ≡ known.word_end-end2.result =
+        grind (known.if-argc-cmd_min_args.is, known.cmd_min_args.ensures.value, known.cmd_max_args.ensures.value,
+          known.if-cmd-eq24.is, known.if-start2-len.branch, known.word_start-start2.ensures.value, known.word_end-end2.ensures.value) in
+    let no_tgt : Rattle.rv_shell.specs.vm_first known.args.shell.old.vms known.args.shell.old.typed.bytes known.args.shell.old.typed.len ≡ 4294967295 =
+        subst (λ x. x ≡ 4294967295)
+          (grind (known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+            known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+            known.word_start-start2.ensures.there, known.word_end-end2.ensures.there))
+          (resolve_vm_empty known.args.shell.old.vms known.args.shell.old.typed.bytes known.word_start-start2.result known.word_end-end2.result empty) in
+    elim (known.stop_all.ensures.stopped i lt) [
+      | inl same ↦ inl (grind only (same, known.end-shell))
+      | inr st ↦ inr (inr (no_tgt, grind only (st.1, known.end-shell))) ]
+
+pub obey-returns-then-cmd-eq24-clause-typed {𝓁} : obey-returns-then-cmd-eq24-clause-typed-goal {𝓁}
+obey-returns-then-cmd-eq24-clause-typed known i lt pres =
+    let empty : known.word_start-start2.result ≡ known.word_end-end2.result =
+        grind (known.if-argc-cmd_min_args.is, known.cmd_min_args.ensures.value, known.cmd_max_args.ensures.value,
+          known.if-cmd-eq24.is, known.if-start2-len.branch, known.word_start-start2.ensures.value, known.word_end-end2.ensures.value) in
+    let no_tgt : Rattle.rv_shell.specs.vm_first known.args.shell.old.vms known.args.shell.old.typed.bytes known.args.shell.old.typed.len ≡ 4294967295 =
+        subst (λ x. x ≡ 4294967295)
+          (grind (known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+            known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+            known.word_start-start2.ensures.there, known.word_end-end2.ensures.there))
+          (resolve_vm_empty known.args.shell.old.vms known.args.shell.old.typed.bytes known.word_start-start2.result known.word_end-end2.result empty) in
+    elim (known.stop_all.ensures.stopped i lt) [
+      | inl same ↦ inl (grind only (same, known.end-shell))
+      | inr st ↦ inr (inr (no_tgt, grind only (st.1, known.end-shell))) ]

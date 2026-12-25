@@ -762,41 +762,41 @@ def launch_shell(
 
 
 HELP_TOP = (
-    "help [GROUP]                    lists the commands, or one group: vm, stor, net, system",
+    "help [GROUP]                      lists the commands, or one group: vm, stor, net, system",
 )
 HELP_VM = (
-    "vm list                         the virtual machines",
-    "vm create MIB VCPUS             a new one, with this memory and these processors, and a root drive",
-    "vm create MIB VCPUS DISKMIB     the same with a root drive of this size, or 0 for none",
-    "vm delete NUMBER                removes one that is stopped",
-    "vm start NUMBER                 starts one, which runs from then on by itself",
-    "vm console NUMBER               shows its console; Ctrl-] or F12 comes back here",
-    "vm stop NUMBER                  stops one at once, as if its power went",
-    "vm clone NUMBER                 a new one like it, whose disk is a clone of its volume",
+    "vm list                           the virtual machines",
+    "vm create NAME MIB VCPUS          a new one, with this memory and these processors, and a root drive",
+    "vm create NAME MIB VCPUS DISKMIB  the same with a root drive of this size, or 0 for none",
+    "vm delete VM                      removes one that is stopped",
+    "vm start VM                       starts one, which runs from then on by itself",
+    "vm console VM                     shows its console; Ctrl-] or F12 comes back here",
+    "vm stop VM                        stops one at once, as if its power went",
+    "vm clone VM NEW                   a new one like it, whose disk is a clone of its volume",
 )
 HELP_STOR = (
-    "stor list                       the volumes, and the room for them",
-    "stor create VOLUME MIB          a new one, all zeros, that takes room as it is written",
-    "stor clone VOLUME NEW           a new one with the same content, at once",
-    "stor delete VOLUME              removes one that is no machine's disk",
-    "stor info VOLUME                its size, and whose disk it is",
-    "stor read VOLUME SECTOR         shows 512 bytes of it",
-    "stor write VOLUME SECTOR TEXT   writes the text there, and zeros up to 512 bytes",
-    "stor attach VOLUME NUMBER       is the disk of that stopped machine from now on",
-    "stor detach NUMBER              the machine has no volume any more; the volume stays",
-    "stor format                     makes the partition ready, if its start is all zeros",
-    "stor format anyway              the same whatever is there: ALL VOLUMES ARE LOST",
+    "stor list                         the volumes, and the room for them",
+    "stor create NAME MIB              a new one, all zeros, that takes room as it is written",
+    "stor clone VOL NEW                a new one with the same content, at once",
+    "stor delete VOL                   removes one that is no machine's disk",
+    "stor info VOL                     its size, and whose disk it is",
+    "stor read VOL SECTOR              shows 512 bytes of it",
+    "stor write VOL SECTOR TEXT        writes the text there, and zeros up to 512 bytes",
+    "stor attach VOL VM                is the disk of that stopped machine from now on",
+    "stor detach VM                    the machine has no volume any more; the volume stays",
+    "stor format                       makes the partition ready, if its start is all zeros",
+    "stor format anyway                the same whatever is there: ALL VOLUMES ARE LOST",
 )
 HELP_NET = (
-    "net status                      the network card, and how it does",
-    "net list                        the forwarded ports, and the address outside",
-    "net forward PORT NUMBER VMPORT  leads connections from outside to a machine",
-    "net unforward PORT              ends that",
+    "net status                        the network card, and how it does",
+    "net list                          the forwarded ports, and the address outside",
+    "net forward PORT VM VMPORT        leads connections from outside to a machine",
+    "net unforward PORT                ends that",
 )
 HELP_SYSTEM = (
-    "system usb                      what is plugged in",
-    "system boot                     stops them all, and boots the disk, as one guest",
-    "system reboot                   resets the machine",
+    "system usb                        what is plugged in",
+    "system boot                       stops them all, and boots the disk, as one guest",
+    "system reboot                     resets the machine",
 )
 HELP_ALL = HELP_TOP + HELP_VM + HELP_STOR + HELP_NET + HELP_SYSTEM
 
@@ -881,9 +881,9 @@ def scenario_net(shell, report, *, expect_nic=True):
     ask(
         shell,
         report,
-        "vm create 512 1 0",
-        "create diskless vm 0 for port forwarding test",
-        exact="created vm 0, which has no disk: it runs from memory",
+        "vm create netvm 512 1 0",
+        "create diskless vm 0 netvm for port forwarding test",
+        exact="created vm 0 netvm, which has no disk: it runs from memory",
     )
     if not report.last_ok:
         report.say("  [abort] skipping net forward checks because vm 0 setup failed")
@@ -891,9 +891,9 @@ def scenario_net(shell, report, *, expect_nic=True):
     ask(
         shell,
         report,
-        "net forward 2200 0 22",
-        "net forward adds port 2200 -> vm 0 port 22",
-        expect=("port 2200 leads to vm 0 port 22",),
+        "net forward 2200 netvm 22",
+        "net forward adds port 2200 -> vm netvm port 22",
+        expect=("port 2200 leads to vm netvm port 22",),
         absent=("unknown command", "no: a port"),
     )
     ask(
@@ -901,20 +901,20 @@ def scenario_net(shell, report, *, expect_nic=True):
         report,
         "net list",
         "net list shows forwarded port 2200",
-        expect=("port 2200 leads to vm 0 port 22",),
+        expect=("port 2200 leads to vm netvm port 22",),
     )
     ask(
         shell,
         report,
         "net unforward 2200",
         "net unforward removes port 2200",
-        absent=("port 2200 leads to vm 0 port 22", "unknown command", "no: a port"),
+        absent=("port 2200 leads to vm netvm port 22", "unknown command", "no: a port"),
     )
     ask(
         shell,
         report,
-        "vm delete 0",
-        "delete vm 0 after net forward test",
+        "vm delete netvm",
+        "delete vm netvm after net forward test",
         exact="deleted",
     )
 
@@ -941,14 +941,14 @@ def scenario_vm_lifecycle(shell, report):
         "vm list",
         "vm list initially shows no virtual machines",
         expect=("there are no virtual machines",),
-        absent=("vm 0:",),
+        absent=("vm 0",),
     )
     ask(
         shell,
         report,
-        "vm create 512 1 0",
-        "vm create 512 1 0 makes diskless vm 0",
-        exact="created vm 0, which has no disk: it runs from memory",
+        "vm create web 512 1 0",
+        "vm create web 512 1 0 makes diskless vm 0 web",
+        exact="created vm 0 web, which has no disk: it runs from memory",
     )
     if not report.last_ok:
         report.say("  [abort] skipping vm lifecycle steps because vm 0 creation failed")
@@ -957,40 +957,40 @@ def scenario_vm_lifecycle(shell, report):
         shell,
         report,
         "vm list",
-        "vm list shows stopped vm 0",
-        expect=("vm 0: stopped, 512 MiB, 1 vcpus, memory at MiB ",),
+        "vm list shows stopped vm 0 web",
+        expect=("vm 0 web: stopped, 512 MiB, 1 vcpus, memory at MiB ",),
         absent=("there are no virtual machines", "running"),
     )
     ask(
         shell,
         report,
-        "vm start 0",
-        "vm start launches vm 0",
-        exact="started vm 0: vm console 0 shows its console",
+        "vm start web",
+        "vm start launches vm web",
+        exact="started vm web: vm console web shows its console",
     )
     if not report.last_ok:
-        report.say("  [abort] skipping console/stop steps because vm 0 start failed")
-        ask(shell, report, "vm delete 0", "cleanup stopped vm 0", exact="deleted")
+        report.say("  [abort] skipping console/stop steps because vm web start failed")
+        ask(shell, report, "vm delete web", "cleanup stopped vm web", exact="deleted")
         return
     ask(
         shell,
         report,
         "vm list",
-        "vm list shows running vm 0",
-        expect=("vm 0: running, 512 MiB, 1 vcpus, memory at MiB ",),
-        absent=("vm 0: stopped",),
+        "vm list shows running vm 0 web",
+        expect=("vm 0 web: running, 512 MiB, 1 vcpus, memory at MiB ",),
+        absent=("vm 0 web: stopped",),
     )
 
-    # Attach to console 0, wait for Ubuntu guest login prompt, then exit via Ctrl-].
+    # Attach to console by name, wait for Ubuntu guest login prompt, then exit via Ctrl-].
     start_t = time.monotonic()
-    shell.console_attach(0)
+    shell.console_attach("web")
     console_out = shell.until(r"login: ", timeout=90.0)
     took_ms = (time.monotonic() - start_t) * 1000
-    report.say(f"\n{PROMPT}vm console 0    ({took_ms:.0f} ms to guest login)")
+    report.say(f"\n{PROMPT}vm console web    ({took_ms:.0f} ms to guest login)")
     tail_lines = [l for l in clean_output(console_out).splitlines() if l][-6:]
     report.say("\n".join(tail_lines))
     report.check(
-        "vm console 0 shows booted Ubuntu guest login",
+        "vm console web shows booted Ubuntu guest login",
         console_out,
         expect=("login:",),
         absent=("there is no virtual machine",),
@@ -1003,31 +1003,31 @@ def scenario_vm_lifecycle(shell, report):
         shell,
         report,
         "vm list",
-        "after Ctrl-] console exit, shell prompt works and vm 0 is still running",
-        expect=("vm 0: running, 512 MiB, 1 vcpus",),
-        absent=("vm 0: stopped",),
+        "after Ctrl-] console exit, shell prompt works and vm web is still running",
+        expect=("vm 0 web: running, 512 MiB, 1 vcpus",),
+        absent=("vm 0 web: stopped",),
     )
 
     ask(
         shell,
         report,
-        "vm stop 0",
-        "vm stop halts running vm 0",
+        "vm stop web",
+        "vm stop halts running vm web",
         exact="stopped",
     )
     ask(
         shell,
         report,
         "vm list",
-        "vm list shows vm 0 stopped after stop",
-        expect=("vm 0: stopped, 512 MiB, 1 vcpus",),
-        absent=("vm 0: running",),
+        "vm list shows vm 0 web stopped after stop",
+        expect=("vm 0 web: stopped, 512 MiB, 1 vcpus",),
+        absent=("vm 0 web: running",),
     )
     ask(
         shell,
         report,
-        "vm delete 0",
-        "vm delete removes stopped vm 0",
+        "vm delete web",
+        "vm delete removes stopped vm web",
         exact="deleted",
     )
     ask(
@@ -1036,12 +1036,12 @@ def scenario_vm_lifecycle(shell, report):
         "vm list",
         "vm list shows no virtual machines after delete",
         expect=("there are no virtual machines",),
-        absent=("vm 0:",),
+        absent=("vm 0",),
     )
 
 
 def scenario_volumes(shell, report):
-    """Covers `stor` format, create, list, info, read, write, clone, attach, detach, delete, and #9 root provisioning."""
+    """Covers `stor` format, create, list, info, read, write, clone, attach, detach, delete, and #9/#10 root provisioning."""
     report.say("\n== stor (format, create, info, read, write, clone, attach, detach, list, delete) ==")
     ask(
         shell,
@@ -1060,14 +1060,14 @@ def scenario_volumes(shell, report):
         "stor list",
         "stor list initially has no volumes",
         expect=("there are no volumes", "free for what is written to volumes:"),
-        absent=("volume 0:",),
+        absent=("volume 0",),
     )
     ask(
         shell,
         report,
-        "stor create 0 64",
-        "stor create makes volume 0",
-        exact="created",
+        "stor create data 64",
+        "stor create makes volume 0 data",
+        exact="created volume 0 data",
     )
     if not report.last_ok:
         report.say("  [abort] skipping stor scenario because volume 0 creation failed")
@@ -1075,36 +1075,36 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "stor info 0",
-        "stor info reports volume 0 size",
-        exact="volume 0: 64 MiB",
+        "stor info data",
+        "stor info reports volume 0 data size",
+        exact="volume 0 data: 64 MiB",
     )
     ask(
         shell,
         report,
         "stor list",
-        "stor list shows volume 0",
-        expect=("volume 0: 64 MiB",),
+        "stor list shows volume 0 data",
+        expect=("volume 0 data: 64 MiB",),
         absent=("there are no volumes",),
     )
     ask(
         shell,
         report,
-        "stor read 0 5",
+        "stor read data 5",
         "fresh volume sector reads as all zeros",
         exact="the sector is all zeros",
     )
     ask(
         shell,
         report,
-        "stor write 0 5 hello from shell demo",
+        "stor write data 5 hello from shell demo",
         "stor write writes text to sector 5",
         exact="written",
     )
     ask(
         shell,
         report,
-        "stor read 0 5",
+        "stor read data 5",
         "stor read returns written text",
         expect=("hello from shell", "demo"),
         absent=("the sector is all zeros",),
@@ -1112,33 +1112,33 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "stor clone 0 1",
-        "stor clone creates volume 1 from volume 0",
-        exact="cloned",
+        "stor clone data copy",
+        "stor clone creates volume 1 copy from data",
+        exact="cloned volume 1 copy",
     )
     if not report.last_ok:
         report.say("  [abort] skipping clone checks because stor clone failed")
-        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        ask(shell, report, "stor delete data", "cleanup volume data", exact="deleted")
         return
     ask(
         shell,
         report,
-        "stor read 1 5",
-        "cloned volume 1 inherits source sector 5",
+        "stor read copy 5",
+        "cloned volume copy inherits source sector 5",
         expect=("hello from shell", "demo"),
         absent=("the sector is all zeros",),
     )
     ask(
         shell,
         report,
-        "stor write 1 5 written on clone",
+        "stor write copy 5 written on clone",
         "stor write updates clone sector 5",
         exact="written",
     )
     ask(
         shell,
         report,
-        "stor read 1 5",
+        "stor read copy 5",
         "clone sector 5 has new content",
         expect=("written on clone",),
         absent=("hello from shell",),
@@ -1146,103 +1146,110 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "stor read 0 5",
-        "source volume 0 is untouched by clone write",
+        "stor read data 5",
+        "source volume data is untouched by clone write",
         expect=("hello from shell",),
         absent=("written on clone",),
     )
 
-    # Attach/detach volume 0 on a stopped VM, plus #9 automatic and explicit root provisioning.
+    # Attach/detach volume data on a stopped VM, plus #9/#10 automatic and explicit named root provisioning.
     ask(
         shell,
         report,
-        "vm create 512 1 0",
-        "vm create 512 1 0 makes diskless vm 0 for stor attach/detach",
-        exact="created vm 0, which has no disk: it runs from memory",
+        "vm create app 512 1 0",
+        "vm create app 512 1 0 makes diskless vm 0 app for stor attach/detach",
+        exact="created vm 0 app, which has no disk: it runs from memory",
     )
     if not report.last_ok:
-        report.say("  [abort] skipping attach/detach checks because vm 0 creation failed")
+        report.say("  [abort] skipping attach/detach checks because vm app creation failed")
         return
     ask(
         shell,
         report,
-        "stor attach 0 0",
-        "stor attach attaches volume 0 to vm 0",
+        "stor attach data app",
+        "stor attach attaches volume data to vm app",
         exact="attached",
     )
     ask(
         shell,
         report,
-        "stor list",
-        "stor list shows volume 0 attached to vm 0 and volume 1 unattached",
-        expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB"),
-        absent=("volume 1: 64 MiB, the disk of",),
+        "stor info data",
+        "stor info shows owner by machine name",
+        exact="volume 0 data: 64 MiB, the disk of vm app",
     )
     ask(
         shell,
         report,
-        "stor delete 0",
-        "stor delete refuses attached volume 0",
+        "stor list",
+        "stor list shows volume 0 data attached to vm app and volume 1 copy unattached",
+        expect=("volume 0 data: 64 MiB, the disk of vm app", "volume 1 copy: 64 MiB"),
+        absent=("volume 1 copy: 64 MiB, the disk of",),
+    )
+    ask(
+        shell,
+        report,
+        "stor delete data",
+        "stor delete refuses attached volume data",
         exact="not deleted: there is no such volume, or it is a machine's disk",
     )
     ask(
         shell,
         report,
-        "stor detach 0",
-        "stor detach detaches volume from vm 0",
+        "stor detach app",
+        "stor detach detaches volume from vm app",
         exact="detached",
     )
     ask(
         shell,
         report,
         "stor list",
-        "stor list shows volume 0 detached",
-        expect=("volume 0: 64 MiB", "volume 1: 64 MiB"),
-        absent=("the disk of vm 0",),
+        "stor list shows volume data detached",
+        expect=("volume 0 data: 64 MiB", "volume 1 copy: 64 MiB"),
+        absent=("the disk of vm app",),
     )
-    ask(shell, report, "vm delete 0", "vm delete removes vm 0 after detach", exact="deleted")
+    ask(shell, report, "vm delete app", "vm delete removes vm app after detach", exact="deleted")
 
-    # #9 provisioning semantics: omitted DISKMIB = automatic 8192 MiB root drive; explicit DISKMIB = sized root drive;
-    # vm delete retains volume with prose "volume N was its disk, and stays, with what is on it".
+    # #9/#10 provisioning semantics: omitted DISKMIB = automatic 8192 MiB named root drive; explicit DISKMIB = sized named root drive;
+    # vm delete retains volume with prose "volume NAME was its disk, and stays, with what is on it".
     ask(
         shell,
         report,
-        "vm create 512 1",
-        "vm create with omitted DISKMIB provisions 8192 MiB root drive",
-        exact="created vm 0 with volume 2 as its root drive, MiB: 8192\nits first start puts Ubuntu there",
+        "vm create auto-root 512 1",
+        "vm create with omitted DISKMIB provisions 8192 MiB root drive named auto-root",
+        exact="created vm 0 auto-root with volume 2 auto-root as its root drive, MiB: 8192\nits first start puts Ubuntu there",
     )
     ask(
         shell,
         report,
-        "vm create 512 1 1024",
-        "vm create with explicit DISKMIB provisions 1024 MiB root drive",
-        exact="created vm 1 with volume 3 as its root drive, MiB: 1024\nits first start puts Ubuntu there",
+        "vm create sized-root 512 1 1024",
+        "vm create with explicit DISKMIB provisions 1024 MiB root drive named sized-root",
+        exact="created vm 1 sized-root with volume 3 sized-root as its root drive, MiB: 1024\nits first start puts Ubuntu there",
     )
     ask(
         shell,
         report,
-        "vm delete 1",
-        "vm delete retains attached volume with operational prose",
-        exact="deleted\nvolume 3 was its disk, and stays, with what is on it",
+        "vm delete sized-root",
+        "vm delete retains attached volume with operational prose naming the volume",
+        exact="deleted\nvolume sized-root was its disk, and stays, with what is on it",
     )
     ask(
         shell,
         report,
-        "vm delete 0",
+        "vm delete auto-root",
         "vm delete retains automatic root volume",
-        exact="deleted\nvolume 2 was its disk, and stays, with what is on it",
+        exact="deleted\nvolume auto-root was its disk, and stays, with what is on it",
     )
-    ask(shell, report, "stor delete 3", "stor delete removes volume 3", exact="deleted")
-    ask(shell, report, "stor delete 2", "stor delete removes volume 2", exact="deleted")
-    ask(shell, report, "stor delete 1", "stor delete removes volume 1", exact="deleted")
-    ask(shell, report, "stor delete 0", "stor delete removes volume 0", exact="deleted")
+    ask(shell, report, "stor delete sized-root", "stor delete removes volume sized-root", exact="deleted")
+    ask(shell, report, "stor delete auto-root", "stor delete removes volume auto-root", exact="deleted")
+    ask(shell, report, "stor delete copy", "stor delete removes volume copy", exact="deleted")
+    ask(shell, report, "stor delete data", "stor delete removes volume data", exact="deleted")
     ask(
         shell,
         report,
         "stor list",
         "stor list empty after cleanup",
         expect=("there are no volumes",),
-        absent=("volume 0:", "volume 1:", "volume 2:", "volume 3:"),
+        absent=("volume 0", "volume 1", "volume 2", "volume 3"),
     )
 
 
@@ -1254,43 +1261,43 @@ def _ensure_volumes_formatted(shell):
 
 
 def scenario_vm_clone(shell, report):
-    """Covers `vm clone` with an attached volume."""
+    """Covers `vm clone VM NEW` with an attached volume."""
     report.say("\n== vm clone ==")
     _ensure_volumes_formatted(shell)
-    ask(shell, report, "stor create 0 64", "create volume 0 for vm clone", exact="created")
+    ask(shell, report, "stor create clone-src 64", "create volume 0 clone-src for vm clone", exact="created volume 0 clone-src")
     if not report.last_ok:
         report.say("  [abort] skipping vm clone steps because volume 0 creation failed (will not overwrite existing volume)")
         return
     ask(
         shell,
         report,
-        "stor write 0 3 vm clone payload",
-        "seed volume 0 sector 3",
+        "stor write clone-src 3 vm clone payload",
+        "seed volume clone-src sector 3",
         exact="written",
     )
     ask(
         shell,
         report,
-        "vm create 512 1 0",
-        "create vm 0 for clone",
-        exact="created vm 0, which has no disk: it runs from memory",
+        "vm create base 512 1 0",
+        "create vm 0 base for clone",
+        exact="created vm 0 base, which has no disk: it runs from memory",
     )
     if not report.last_ok:
-        report.say("  [abort] skipping vm clone steps because vm 0 creation failed")
-        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        report.say("  [abort] skipping vm clone steps because vm base creation failed")
+        ask(shell, report, "stor delete clone-src", "cleanup volume clone-src", exact="deleted")
         return
-    ask(shell, report, "stor attach 0 0", "attach volume 0 to vm 0", exact="attached")
+    ask(shell, report, "stor attach clone-src base", "attach volume clone-src to vm base", exact="attached")
     if not report.last_ok:
         report.say("  [abort] skipping vm clone steps because stor attach failed")
-        ask(shell, report, "vm delete 0", "cleanup vm 0", exact="deleted")
-        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        ask(shell, report, "vm delete base", "cleanup vm base", exact="deleted")
+        ask(shell, report, "stor delete clone-src", "cleanup volume clone-src", exact="deleted")
         return
     ask(
         shell,
         report,
-        "vm clone 0",
-        "vm clone 0 creates vm 1 with cloned volume 1",
-        exact="created vm 1 with volume 1",
+        "vm clone base replica",
+        "vm clone base replica creates vm 1 replica with cloned volume 1 replica",
+        exact="created vm 1 replica with volume 1 replica",
     )
     cloned_ok = report.last_ok
     if cloned_ok:
@@ -1298,32 +1305,347 @@ def scenario_vm_clone(shell, report):
             shell,
             report,
             "vm list",
-            "vm list shows both vm 0 and cloned vm 1",
-            expect=("vm 0: stopped, 512 MiB, 1 vcpus", "vm 1: stopped, 512 MiB, 1 vcpus"),
+            "vm list shows both vm 0 base and cloned vm 1 replica",
+            expect=("vm 0 base: stopped, 512 MiB, 1 vcpus", "vm 1 replica: stopped, 512 MiB, 1 vcpus"),
         )
         ask(
             shell,
             report,
             "stor list",
-            "stor list shows vm 0 and vm 1 with separate volumes",
-            expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB, the disk of vm 1"),
+            "stor list shows vm base and vm replica with separate named volumes",
+            expect=("volume 0 clone-src: 64 MiB, the disk of vm base", "volume 1 replica: 64 MiB, the disk of vm replica"),
         )
         ask(
             shell,
             report,
-            "stor read 1 3",
-            "cloned vm's volume 1 carries vm 0's payload",
+            "stor read replica 3",
+            "cloned vm's volume replica carries clone-src's payload",
             expect=("vm clone payload",),
             absent=("the sector is all zeros",),
         )
-        ask(shell, report, "stor detach 1", "detach volume from vm 1", exact="detached")
-    ask(shell, report, "stor detach 0", "detach volume from vm 0", exact="detached")
+        ask(shell, report, "stor detach replica", "detach volume from vm replica", exact="detached")
+    ask(shell, report, "stor detach base", "detach volume from vm base", exact="detached")
     if cloned_ok:
-        ask(shell, report, "vm delete 1", "delete cloned vm 1", exact="deleted")
-    ask(shell, report, "vm delete 0", "delete source vm 0", exact="deleted")
+        ask(shell, report, "vm delete replica", "delete cloned vm replica", exact="deleted")
+    ask(shell, report, "vm delete base", "delete source vm base", exact="deleted")
     if cloned_ok:
-        ask(shell, report, "stor delete 1", "delete cloned volume 1", exact="deleted")
-    ask(shell, report, "stor delete 0", "delete source volume 0", exact="deleted")
+        ask(shell, report, "stor delete replica", "delete cloned volume replica", exact="deleted")
+    ask(shell, report, "stor delete clone-src", "delete source volume clone-src", exact="deleted")
+
+
+def scenario_names(shell, report):
+    """Covers machine and volume names by name and number, 15-byte root-collision recovery, and every Item 9/15 refusal."""
+    report.say("\n== names (by name and number, 15-byte root collision, refusals, sentinel checks) ==")
+    _ensure_volumes_formatted(shell)
+
+    # Create named machine and named volume; separate namespaces allow same name for a VM and a volume.
+    ask(
+        shell,
+        report,
+        "vm create web 512 1 0",
+        "create diskless vm 0 web",
+        exact="created vm 0 web, which has no disk: it runs from memory",
+    )
+    ask(
+        shell,
+        report,
+        "stor create web 64",
+        "separate namespaces: create volume 0 web while vm 0 web exists",
+        exact="created volume 0 web",
+    )
+    ask(
+        shell,
+        report,
+        "stor write web 1 named payload",
+        "write to volume web by name",
+        exact="written",
+    )
+    ask(
+        shell,
+        report,
+        "stor read 0 1",
+        "read same volume by number 0",
+        expect=("named payload",),
+    )
+    ask(
+        shell,
+        report,
+        "stor attach 0 web",
+        "attach volume by number 0 to vm by name web",
+        exact="attached",
+    )
+    ask(
+        shell,
+        report,
+        "stor info 0",
+        "stor info by number reports name and owner by name",
+        exact="volume 0 web: 64 MiB, the disk of vm web",
+    )
+    ask(
+        shell,
+        report,
+        "net forward 2210 web 22",
+        "net forward by vm name web",
+        expect=("port 2210 leads to vm web port 22",),
+    )
+    ask(
+        shell,
+        report,
+        "net forward 2211 0 80",
+        "net forward by vm number 0 prints vm name web",
+        expect=("port 2211 leads to vm web port 80",),
+    )
+
+    # Start by number, console by number, stop by name; then start by name, stop by number.
+    ask(
+        shell,
+        report,
+        "vm start 0",
+        "vm start by number 0 prints name web",
+        exact="started vm web: vm console web shows its console",
+    )
+    if report.last_ok:
+        shell.console_attach(0)
+        console_out = shell.until(r"login: ", timeout=90.0)
+        report.check("vm console by number 0 attaches to web", console_out, expect=("login:",))
+        shell.console_detach(timeout=20.0)
+        ask(shell, report, "vm stop web", "vm stop by name web", exact="stopped")
+    ask(
+        shell,
+        report,
+        "vm start web",
+        "vm start by name web",
+        exact="started vm web: vm console web shows its console",
+    )
+    if report.last_ok:
+        ask(shell, report, "vm stop 0", "vm stop by number 0", exact="stopped")
+
+    # Clone by number -> new name, verify source keeps name and clone gets NEW; delete by name frees name.
+    ask(
+        shell,
+        report,
+        "vm clone 0 web2",
+        "vm clone by number 0 to new name web2",
+        exact="created vm 1 web2 with volume 1 web2",
+    )
+    ask(
+        shell,
+        report,
+        "vm list",
+        "source keeps name web and clone is named web2",
+        expect=("vm 0 web: stopped", "vm 1 web2: stopped"),
+    )
+    ask(
+        shell,
+        report,
+        "vm delete web2",
+        "delete vm web2 by name frees machine name web2 and retains volume web2",
+        exact="deleted\nvolume web2 was its disk, and stays, with what is on it",
+    )
+    ask(
+        shell,
+        report,
+        "vm create web2 512 1 0",
+        "recreate diskless machine reusing freed name web2",
+        exact="created vm 1 web2, which has no disk: it runs from memory",
+    )
+    ask(shell, report, "vm delete 1", "delete vm web2 by number 1", exact="deleted")
+    ask(shell, report, "stor delete web2", "delete retained volume web2 by name", exact="deleted")
+
+    # 15-byte name root-volume collision: refuse before making anything and print full untruncated 3-line hint.
+    long15 = "abcdefghijklmno"
+    ask(
+        shell,
+        report,
+        f"stor create {long15} 64",
+        "create 15-byte volume abcdefghijklmno",
+        exact=f"created volume 1 {long15}",
+    )
+    ask(
+        shell,
+        report,
+        f"vm create {long15} 512 1 64",
+        "vm create refuses colliding 15-byte root volume with untruncated 3-line recovery hint",
+        exact=(
+            f"not created: a volume named {long15} already exists\n"
+            f"try: vm create {long15} 512 1 0\n"
+            f"then: stor attach {long15} {long15}"
+        ),
+    )
+    ask(
+        shell,
+        report,
+        f"vm create {long15} 512 1 0",
+        "recovery step 1 creates 15-byte diskless machine",
+        exact=f"created vm 1 {long15}, which has no disk: it runs from memory",
+    )
+    ask(
+        shell,
+        report,
+        f"stor attach {long15} {long15}",
+        "recovery step 2 attaches existing 15-byte volume",
+        exact="attached",
+    )
+    ask(shell, report, f"stor detach {long15}", "detach 15-byte machine", exact="detached")
+    ask(shell, report, f"vm delete {long15}", "delete 15-byte machine", exact="deleted")
+    ask(shell, report, f"stor delete {long15}", "delete 15-byte volume", exact="deleted")
+
+    # Item 9 & Item 15 refusals (each distinct, leaving sentinel vm 0 web, volume 0 web, and forwards 2210/2211 untouched).
+    # 1. Malformed names (uppercase, 16 bytes, leading hyphen, underscore).
+    for bad in ("Web", "abcdefghijklmnop", "-bad", "bad_name"):
+        ask(
+            shell,
+            report,
+            f"vm create {bad} 512 1 0",
+            f"vm create refuses malformed name `{bad}`",
+            exact="not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter",
+        )
+        ask(
+            shell,
+            report,
+            f"stor create {bad} 64",
+            f"stor create refuses malformed name `{bad}`",
+            exact="not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter",
+        )
+        ask(
+            shell,
+            report,
+            f"vm start {bad}",
+            f"vm start refuses malformed target `{bad}`",
+            exact="not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter",
+        )
+        ask(
+            shell,
+            report,
+            f"stor info {bad}",
+            f"stor info refuses malformed volume target `{bad}`",
+            exact="not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter",
+        )
+
+    # 2. Number where a new name is required.
+    for cmd, desc in (
+        ("vm create 0 512 1 0", "vm create refuses number as NAME"),
+        ("vm clone web 9", "vm clone refuses number as NEW"),
+        ("stor create 0 64", "stor create refuses number as NAME"),
+        ("stor clone web 1", "stor clone refuses number as NEW"),
+    ):
+        ask(
+            shell,
+            report,
+            cmd,
+            desc,
+            exact="a name must begin with a lowercase letter, not a number",
+        )
+
+    # 3. Name already taken (machine or volume).
+    ask(
+        shell,
+        report,
+        "vm create web 512 1 0",
+        "vm create refuses duplicate machine name web",
+        exact="not created: a virtual machine with that name already exists",
+    )
+    ask(
+        shell,
+        report,
+        "vm clone web web",
+        "vm clone refuses duplicate machine name web",
+        exact="not cloned: a virtual machine with that name already exists",
+    )
+    ask(
+        shell,
+        report,
+        "stor create web 64",
+        "stor create refuses duplicate volume name web",
+        exact="not created: a volume with that name already exists",
+    )
+    ask(
+        shell,
+        report,
+        "stor clone web web",
+        "stor clone refuses duplicate volume name web",
+        exact="not cloned: a volume with that name already exists",
+    )
+    ask(
+        shell,
+        report,
+        "stor create taken-vol 64",
+        "setup volume taken-vol for vm clone volume-name collision",
+        exact="created volume 1 taken-vol",
+    )
+    ask(
+        shell,
+        report,
+        "vm clone web taken-vol",
+        "vm clone refuses when destination volume name is already taken",
+        exact="not cloned: a volume with that name already exists",
+    )
+    ask(shell, report, "stor delete taken-vol", "cleanup volume taken-vol", exact="deleted")
+
+    # 4. No machine / no volume with that name or number.
+    for cmd in ("vm start ghost", "vm stop ghost", "vm delete ghost", "vm console ghost", "net forward 2299 ghost 22", "stor detach ghost"):
+        ask(
+            shell,
+            report,
+            cmd,
+            f"`{cmd}` refuses nonexistent machine name",
+            exact="there is no virtual machine with that name",
+        )
+    for cmd in ("stor info missing", "stor delete missing", "stor read missing 0", "stor clone missing copy"):
+        ask(
+            shell,
+            report,
+            cmd,
+            f"`{cmd}` refuses nonexistent volume name",
+            exact="there is no volume with that name",
+        )
+    ask(
+        shell,
+        report,
+        "stor info 99",
+        "stor info 99 refuses nonexistent volume number",
+        exact="there is no volume with that number",
+    )
+    ask(
+        shell,
+        report,
+        "stor info 200",
+        "stor info 200 refuses out-of-range volume number",
+        exact="there is no volume with that number",
+    )
+
+    # Sentinel state checks: all refusals left vm 0 web, volume 0 web, and forwards 2210/2211 intact.
+    ask(
+        shell,
+        report,
+        "vm list",
+        "post-names-refusal vm list shows only vm 0 web stopped",
+        expect=("vm 0 web: stopped, 512 MiB, 1 vcpus",),
+        absent=("vm 1", "vm 0 web: running"),
+    )
+    ask(
+        shell,
+        report,
+        "stor list",
+        "post-names-refusal stor list shows only volume 0 web attached to vm web",
+        expect=("volume 0 web: 64 MiB, the disk of vm web",),
+        absent=("volume 1", "taken-vol"),
+    )
+    ask(
+        shell,
+        report,
+        "net list",
+        "post-names-refusal net list shows only ports 2210 and 2211 to vm web",
+        expect=("port 2210 leads to vm web port 22", "port 2211 leads to vm web port 80"),
+        absent=("port 2299",),
+    )
+
+    # Cleanup.
+    ask(shell, report, "net unforward 2211", "cleanup port 2211", absent=("port 2211",))
+    ask(shell, report, "net unforward 2210", "cleanup port 2210", absent=("port 2210",))
+    ask(shell, report, "stor detach web", "cleanup detach vm web", exact="detached")
+    ask(shell, report, "vm delete web", "cleanup delete vm web", exact="deleted")
+    ask(shell, report, "stor delete web", "cleanup delete volume web", exact="deleted")
 
 
 def scenario_line_editing(shell, report):
@@ -1401,9 +1723,9 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
-        "vm create 512 1 0",
-        "setup sentinel vm 0 for negative tests",
-        exact="created vm 0, which has no disk: it runs from memory",
+        "vm create sent 512 1 0",
+        "setup sentinel vm 0 sent for negative tests",
+        exact="created vm 0 sent, which has no disk: it runs from memory",
     )
     sentinel_vm = report.last_ok
     sentinel_fwd = False
@@ -1411,9 +1733,9 @@ def scenario_negative(shell, report):
         ask(
             shell,
             report,
-            "net forward 2201 0 22",
+            "net forward 2201 sent 22",
             "setup sentinel port forward 2201 for negative tests",
-            expect=("port 2201 leads to vm 0 port 22",),
+            expect=("port 2201 leads to vm sent port 22",),
             absent=("no: a port", "there is no"),
         )
         sentinel_fwd = report.last_ok
@@ -1425,7 +1747,7 @@ def scenario_negative(shell, report):
     has_stor = "no NVMe drive or USB disk" not in stor_probe and "see stor format" not in stor_probe
     sentinel_vol = False
     if has_stor:
-        ask(shell, report, "stor create 0 64", "setup sentinel volume 0 for negative tests", exact="created")
+        ask(shell, report, "stor create sentvol 64", "setup sentinel volume 0 sentvol for negative tests", exact="created volume 0 sentvol")
         sentinel_vol = report.last_ok
 
     # Superseded flat spellings must get the ordinary unknown-command diagnostic (no aliases/migration text).
@@ -1485,7 +1807,7 @@ def scenario_negative(shell, report):
             expect=("unknown command, or not its arguments:", *help_lines),
         )
 
-    # Wrong arity on known verbs (including destructive commands against live sentinel state).
+    # Wrong arity on known verbs (including old pre-#10 arities and destructive commands against live sentinel state).
     ask(
         shell,
         report,
@@ -1497,17 +1819,25 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
-        "vm create 512",
-        "vm create with 1 arg shows grouped usage",
+        "vm create 512 1",
+        "vm create without mandatory NAME (2 args) shows grouped usage",
         expect=("unknown command, or not its arguments:", HELP_VM[1], HELP_VM[2]),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "vm create 512 1 2 3",
-        "vm create with 4 args shows grouped usage",
+        "vm create bad 512 1 2 3",
+        "vm create with 5 args shows grouped usage",
         expect=("unknown command, or not its arguments:", HELP_VM[1], HELP_VM[2]),
+        absent=("created vm",),
+    )
+    ask(
+        shell,
+        report,
+        "vm clone 0",
+        "vm clone without mandatory NEW (1 arg) shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[7]),
         absent=("created vm",),
     )
     ask(
@@ -1644,7 +1974,7 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
-        "vm create 100 1",
+        "vm create tiny 100 1",
         "vm create with memory below 256 MiB is refused",
         expect=("not created: a virtual machine has 256 to 3072 MiB",),
         absent=("created vm",),
@@ -1652,8 +1982,8 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
-        "vm create abc def",
-        "vm create with non-numeric args is refused",
+        "vm create badmem abc def",
+        "vm create with non-numeric memory/vcpu args is refused",
         expect=("not created",),
         absent=("created vm",),
     )
@@ -1661,40 +1991,36 @@ def scenario_negative(shell, report):
         shell,
         report,
         "vm start 99",
-        "vm start on nonexistent vm is refused",
-        expect=("there is no stopped virtual machine with that number",),
-        absent=("started vm",),
+        "vm start on nonexistent vm number is refused",
+        exact="there is no virtual machine with that number",
     )
     ask(
         shell,
         report,
         "vm stop 99",
-        "vm stop on nonexistent vm is refused",
-        expect=("there is no running virtual machine with that number",),
-        absent=("stopped",),
+        "vm stop on nonexistent vm number is refused",
+        exact="there is no virtual machine with that number",
     )
     ask(
         shell,
         report,
         "vm console 99",
-        "vm console on nonexistent vm is refused",
-        expect=("there is no virtual machine with that number",),
+        "vm console on nonexistent vm number is refused",
+        exact="there is no virtual machine with that number",
     )
     ask(
         shell,
         report,
         "vm delete 99",
-        "vm delete on nonexistent vm is refused",
-        expect=("there is no stopped virtual machine with that number",),
-        absent=("deleted",),
+        "vm delete on nonexistent vm number is refused",
+        exact="there is no virtual machine with that number",
     )
     ask(
         shell,
         report,
-        "vm clone 99",
-        "vm clone on nonexistent vm is refused",
-        expect=("there is no virtual machine with that number and a volume",),
-        absent=("created vm",),
+        "vm clone 99 copy",
+        "vm clone on nonexistent vm number is refused",
+        exact="there is no virtual machine with that number",
     )
     ask(
         shell,
@@ -1724,18 +2050,18 @@ def scenario_negative(shell, report):
             shell,
             report,
             "vm list",
-            "post-negative vm list shows sentinel vm 0 untouched and stopped",
-            expect=("vm 0: stopped, 512 MiB, 1 vcpus",),
-            absent=("vm 0: running", "vm 1:"),
+            "post-negative vm list shows sentinel vm 0 sent untouched and stopped",
+            expect=("vm 0 sent: stopped, 512 MiB, 1 vcpus",),
+            absent=("vm 0 sent: running", "vm 1"),
         )
     if sentinel_vol:
         ask(
             shell,
             report,
             "stor list",
-            "post-negative stor list shows sentinel volume 0 untouched",
-            expect=("volume 0: 64 MiB",),
-            absent=("there are no volumes", "volume 1:"),
+            "post-negative stor list shows sentinel volume 0 sentvol untouched",
+            expect=("volume 0 sentvol: 64 MiB",),
+            absent=("there are no volumes", "volume 1"),
         )
     if sentinel_fwd:
         ask(
@@ -1743,7 +2069,7 @@ def scenario_negative(shell, report):
             report,
             "net list",
             "post-negative net list shows sentinel port 2201 untouched",
-            expect=("port 2201 leads to vm 0 port 22",),
+            expect=("port 2201 leads to vm sent port 22",),
             absent=("port 2202",),
         )
         ask(
@@ -1751,12 +2077,12 @@ def scenario_negative(shell, report):
             report,
             "net unforward 2201",
             "cleanup sentinel port forward 2201",
-            absent=("port 2201 leads to vm 0 port 22", "no: a port"),
+            absent=("port 2201 leads to vm sent port 22", "no: a port"),
         )
     if sentinel_vm:
-        ask(shell, report, "vm delete 0", "cleanup sentinel vm 0", exact="deleted")
+        ask(shell, report, "vm delete sent", "cleanup sentinel vm sent", exact="deleted")
     if sentinel_vol:
-        ask(shell, report, "stor delete 0", "cleanup sentinel volume 0", exact="deleted")
+        ask(shell, report, "stor delete sentvol", "cleanup sentinel volume sentvol", exact="deleted")
 
 
 SCENARIOS = {
@@ -1766,6 +2092,7 @@ SCENARIOS = {
     "vm_lifecycle": scenario_vm_lifecycle,
     "volumes": scenario_volumes,
     "vm_clone": scenario_vm_clone,
+    "names": scenario_names,
     "line_editing": scenario_line_editing,
     "negative": scenario_negative,
 }

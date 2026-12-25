@@ -63,9 +63,9 @@ def use(shell, report, port):
 
     shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
     ask("stor format", "an area beside a machine's partition is made ready", r"chunks of")
-    ask("vm create 2048 2", "a machine is made, whose disk is its partition", r"^created vm 0, whose disk is its partition$")
-    ask("vm start 0", "it starts, from its partition", r"^started vm 0")
-    shell.type("vm console 0")
+    ask("vm create main 2048 2", "a machine is made, whose disk is its partition", r"^created vm 0 main, whose disk is its partition$")
+    ask("vm start main", "it starts, from its partition", r"^started vm main")
+    shell.type("vm console main")
     shell.until("login: ", 240)
     for text, then in (("ubuntu", "Password: "), ("ubuntu", r"\$ ")):
         shell.type(text)
@@ -79,24 +79,24 @@ def use(shell, report, port):
           "sha256sum < /home/ubuntu/new | cmp -s - /tmp/sum && echo same >> /tmp/ok || echo differs >> /tmp/ok; done; "
           "touch /tmp/finished) > /dev/null 2>&1 & true")
     leave()
-    ask("stor create 0 256", "a volume is made meanwhile", r"^created$")
+    ask("stor create scratch 256", "a volume is made meanwhile", r"^created volume 0 scratch$")
     wrong = 0
     for i in range(60):
-        wrote = shell.ask(f"stor write 0 {i * 700} text number {i}")[0]
-        read = shell.ask(f"stor read 0 {i * 700}")[0]
+        wrote = shell.ask(f"stor write scratch {i * 700} text number {i}")[0]
+        read = shell.ask(f"stor read scratch {i * 700}")[0]
         wrong += wrote != "written" or f"text number {i}" not in read.replace("\n", "")
     report.expect(f"60 sectors of it are written and read back, {wrong} of them wrong", wrong == 0)
-    ask("stor clone 0 1", "it is cloned", r"^cloned$")
-    ask("stor write 1 700 changed", "the clone is written", r"^written$")
-    ask("stor read 0 700", "the source is what it was", r"text number 1")
-    shell.type("vm console 0")
+    ask("stor clone scratch copy", "it is cloned", r"^cloned volume 1 copy$")
+    ask("stor write copy 700 changed", "the clone is written", r"^written$")
+    ask("stor read scratch 700", "the source is what it was", r"text number 1")
+    shell.type("vm console main")
     there("wc -l < /tmp/ok")
     there("while [ ! -e /tmp/finished ]; do sleep 0.5; done; sort /tmp/ok | uniq -c",
           "every copy that the machine made reads back the same", rf"^{COPIES} same$")
     there("sudo dmesg | grep -c -i 'I/O error\\|EXT4-fs error'", "with no disk error", r"^0\n")
     there("sync")
     leave()
-    ask("vm stop 0", "stopped", r"^stopped$")
+    ask("vm stop main", "stopped", r"^stopped$")
 
 
 def main():
