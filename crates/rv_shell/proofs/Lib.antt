@@ -5,23 +5,33 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.rv_shell.crate.needs use add-returns-clause-made-goal, add-returns-goal, volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
-    show_sector-returns-then-told-ne0-goal, write_sector-returns-goal, list_volumes-returns-then-not-usable-goal,
-    clone_vm-returns-then-sectors-eq18446744073709551615-goal, clone_vm-returns-then-new-ge64-goal, clone_vm-returns-then-new-ge64-clause-undone-goal,
-    cloud_image-returns-then-size-eq18446744073709551615-goal, cloud_image-returns-then-not-matches-goal, cloud_image-returns-then-not-matches-2-goal,
+from Rattle.rv_shell.crate.needs use
+    add-returns-clause-made-goal, add-returns-goal,
+    volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
+    show_sector-returns-then-told-ne0-goal, write_sector-returns-goal,
+    list_volumes-returns-then-not-usable-goal,
+    cloud_image-returns-then-size-eq18446744073709551615-goal,
+    cloud_image-returns-then-not-matches-goal, cloud_image-returns-then-not-matches-2-goal,
     cloud_image-returns-then-not-matches-3-goal,
-    clone_vm-returns-then-not-usable-goal, create_with_root-returns-then-not-usable-goal, create_with_root-returns-then-machine-ge64-goal, create_with_root-returns-then-told-ne0-goal,
+    clone_vm-returns-then-sectors-eq18446744073709551615-goal,
+    clone_vm-returns-then-new-ge64-goal, clone_vm-returns-then-new-ge64-clause-undone-goal,
+    clone_vm-returns-then-not-usable-goal, clone_vm-returns-then-told-ne0-goal,
+    clone_vm-give-requires-goal, clone_vm-returns-clause-cloned-goal,
+    create_with_root-returns-then-not-usable-goal,
+    create_with_root-returns-then-machine-ge64-goal,
+    create_with_root-returns-then-told-ne0-goal,
     create_with_root-give-requires-goal, create_with_root-returns-clause-rooted-goal,
-    clone_vm-returns-then-told-ne0-goal, clone_vm-give-requires-goal, clone_vm-returns-clause-cloned-goal,
-    volume_command-returns-then-first-ge128-goal, volume_command-returns-then-cmd-eq10-goal, volume_command-returns-then-cmd-eq11-goal,
     lookup_command-returns-then-is_word-clause-found-goal,
-    volume_command-returns-then-cmd-eq17-clause-deletes-goal, volume_command-returns-then-cmd-eq12-clause-creates-goal, volume_command-returns-then-cmd-eq15-clause-clones-goal,
-    obey-returns-then-argc-cmd_max_args-clause-stops-goal, obey-returns-then-argc-cmd_max_args-clause-deletes-goal, obey-returns-then-argc-cmd_max_args-clause-creates-goal
-from Rattle.rv_shell.specs use Cloned, Good, Marked, Rooted, Says, VolumeMade, cmd_group_of, cmd_verb_of, there, Linked, Made, Orderly, Others, Same, Somewhere, disk_of
+    obey-returns-then-argc-cmd_max_args-clause-stops-goal,
+    obey-returns-then-argc-cmd_max_args-clause-deletes-goal,
+    obey-returns-then-argc-cmd_max_args-clause-creates-goal
+from Rattle.rv_shell.specs use
+    Cloned, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
+    Somewhere, VolumeMade, cmd_group_of, cmd_verb_of, disk_of, there
 from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_shell.types use Vms
-from Rattle.rv_volumes.specs use Disk, Image, size_of
+from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
 from std.List use List
@@ -30,17 +40,17 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A new machine is one that no processor was told of: it was not in the table, so it had no memory, and
 -- was quiet.
-pub linked_made : (m : Machine) (old new : Vms) (n size vcpus : ℕ) → n < 64
-    → Linked m old → Made old new n size vcpus → Linked m new
-linked_made m old new n size vcpus lt was made =
+pub linked_made : (m : Machine) (old new : Vms) (n size vcpus : ℕ) (name : Name) → n < 64
+    → Linked m old → Made old new n size vcpus name → Linked m new
+linked_made m old new n size vcpus name lt was made =
     ( was.0,
       (λ i li ne. elim (ℕ_discrete i n) [
         | yes e ↦ was.1 i li (grind only (e, made.0))
-        | no e ↦ was.1 i li (grind only ((made.4 i e).0, ne)) ]),
+        | no e ↦ was.1 i li (grind only ((made.5 i e).0, ne)) ]),
       λ i li some. elim (ℕ_discrete i n) [
         | yes e ↦ absurd ((was.2 i li some).0 (grind only (e, made.0)))
         | no e ↦
-            let same = made.4 i e in
+            let same = made.5 i e in
             let had = was.2 i li some in
             ( (λ z. had.0 (sym same.0 ∙ z)), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
 
@@ -49,30 +59,32 @@ pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_o
 pub add-returns {𝓁} : add-returns-goal {𝓁}
 add-returns known =
     let made = known.create.ensures in
-    let cases : (known.create.result ≡ 64) ⊎ (known.create.result < 64) = omega (made.value.1) in
-    (made.value.0, elim cases [
-      | inl none ↦ subst (λ v. Linked known.args.hw.now v) (sym (made.none none)) known.requires.1
-      | inr lt ↦ linked_made known.args.hw.now known.args.vms.old known.args.vms.new known.create.result _ _ lt
-          known.requires.1 (made.made lt) ])
+    let cases : (known.create.result ≡ 64) ⊎ (known.create.result < 64) = omega (made.value.2) in
+    (made.value.0, made.value.1, elim cases [
+      | inl none ↦ subst (λ v. Linked known.args.hw.now v) (sym (made.none none)) known.requires.2
+      | inr lt ↦ linked_made known.args.hw.now known.args.vms.old known.args.vms.new known.create.result _ _ _ lt
+          known.requires.2 (made.made lt).2 ])
 
 pub add-returns-clause-made {𝓁} : add-returns-clause-made-goal {𝓁}
 unfolding Somewhere
-add-returns-clause-made known lt = (known.create.result, lt, known.create.ensures.made lt)
+add-returns-clause-made known lt =
+    let m = known.create.ensures.made lt in
+    (m.0, m.1, (known.create.result, lt, m.2))
 
 -- A machine that was added and removed again leaves none, and no processor was told of it.
-linked_removed : (m : Machine) (old mid new : Vms) (n size vcpus : ℕ) → n < 64
-    → Linked m old → Made old mid n size vcpus → Marked mid new n 0 → Linked m new
-linked_removed m old mid new n size vcpus lt was made gone =
+linked_removed : (m : Machine) (old mid new : Vms) (n size vcpus : ℕ) (name : Name) → n < 64
+    → Linked m old → Made old mid n size vcpus name → Removed mid new n → Linked m new
+linked_removed m old mid new n size vcpus name lt was made gone =
     ( was.0,
       (λ i li ne. elim (ℕ_discrete i n) [
         | yes e ↦ was.1 i li (grind only (e, made.0))
-        | no e ↦ was.1 i li (grind only ((made.4 i e).0, gone.1 i e, ne)) ]),
+        | no e ↦ was.1 i li (grind only ((made.5 i e).0, (gone.2 i e).0, ne)) ]),
       λ i li some. elim (ℕ_discrete i n) [
         | yes e ↦ absurd ((was.2 i li some).0 (grind only (e, made.0)))
         | no e ↦
-            let same = made.4 i e in
+            let same = made.5 i e in
             let had = was.2 i li some in
-            ( (λ z. had.0 (sym same.0 ∙ (sym (gone.1 i e) ∙ z))), grind only (had.1, same.1, gone.2), grind only (had.2, same.2, gone.3) ) ] )
+            ( (λ z. had.0 (sym same.0 ∙ (sym (gone.2 i e).0 ∙ z))), grind only (had.1, same.1, gone.3), grind only (had.2, same.2, gone.4) ) ] )
 
 item : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
 item xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
@@ -128,11 +140,13 @@ pub clone_vm-returns-then-sectors-eq18446744073709551615 {𝓁} : clone_vm-retur
 clone_vm-returns-then-sectors-eq18446744073709551615 known =
     let ready = known.volumes_ready.ensures in
     let e = known.size_of-sectors.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-size_of.new) u =
+        λ u h. e.holds u (known.find_named-existing.ensures.holds u h) in
     let hw : known.args.hw.new ≡ known.args.hw.old = grind only (known.tell_outcome.ensures.value, ready.value.0) in
     (hw, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
-      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
-      grind only (known.end-vms, known.requires.1),
-      subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw) (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.2))
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
+      grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
+      subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw) (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
 
 pub clone_vm-returns-then-new-ge64 {𝓁} : clone_vm-returns-then-new-ge64-goal {𝓁}
 clone_vm-returns-then-new-ge64 known =
@@ -140,12 +154,12 @@ clone_vm-returns-then-new-ge64 known =
     let e = known.unused-to.ensures in
     let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-new-ge64.ensures.value in
     let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
-        λ u h. e.holds u (known.size_of-sectors.ensures.holds u h) in
+        λ u h. e.holds u (known.size_of-sectors.ensures.holds u (known.find_named-existing.ensures.holds u h)) in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
-      grind only (known.end-vms, known.add-new.ensures.value.0),
+      grind only (known.end-vms, known.add-new.ensures.value.0), grind only (known.end-vms, known.add-new.ensures.value.1),
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw)
-        (subst (λ (v : Vms). Linked known.borrow-volumes_ready-2.new v) (sym known.end-vms) known.add-new.ensures.value.1))
+        (subst (λ (v : Vms). Linked known.borrow-volumes_ready-2.new v) (sym known.end-vms) known.add-new.ensures.value.2))
 
 pub clone_vm-returns-then-new-ge64-clause-undone {𝓁} : clone_vm-returns-then-new-ge64-clause-undone-goal {𝓁}
 clone_vm-returns-then-new-ge64-clause-undone known _ =
@@ -156,37 +170,39 @@ clone_vm-returns-then-new-ge64-clause-undone known _ =
 pub clone_vm-returns-then-told-ne0 {𝓁} : clone_vm-returns-then-told-ne0-goal {𝓁}
 clone_vm-returns-then-told-ne0 known =
     let ready = known.volumes_ready.ensures in
-    let e = known.copy-outcome.ensures in
-    let made = known.add-new.ensures.its known.if-new-ge64.is in
-    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = grind (known.tell_outcome-told.ensures.value) in
-    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-copy.new) u =
-        λ u h. e.holds u (known.unused-to.ensures.holds u (known.size_of-sectors.ensures.holds u h)) in
+    let e = known.copy_named-outcome.ensures in
+    let made = (known.add-new.ensures.its known.if-new-ge64.is).2 in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = grind (known.tell_creation-told.ensures.value) in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-copy_named.new) u =
+        λ u h. e.holds u (known.unused-to.ensures.holds u (known.size_of-sectors.ensures.holds u (known.find_named-existing.ensures.holds u h))) in
     let was : Linked known.borrow-volumes_ready-2.new known.args.vms.old =
-        subst (λ (m : Machine). Linked m known.args.vms.old) (sym ready.value.0) known.requires.2 in
+        subst (λ (m : Machine). Linked m known.args.vms.old) (sym ready.value.0) known.requires.3 in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
-      known.remove.ensures.value,
+      known.remove.ensures.value.0, known.remove.ensures.value.1,
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw)
-        (linked_removed known.borrow-volumes_ready-2.new known.args.vms.old known.borrow-add.new known.args.vms.new known.add-new.result _ _
+        (linked_removed known.borrow-volumes_ready-2.new known.args.vms.old known.borrow-add.new known.args.vms.new known.add-new.result _ _ _
           known.if-new-ge64.is was made (known.remove.ensures.removed (known.remove.ensures.stopped known.if-new-ge64.is made.1))))
 
 pub clone_vm-give-requires {𝓁} : clone_vm-give-requires-goal {𝓁}
 clone_vm-give-requires known =
     let ready = known.volumes_ready.ensures in
-    let e = known.copy-outcome.ensures in
+    let e = known.copy_named-outcome.ensures in
+    let found_same = known.find_named-existing.ensures.same known.if-not-usable.is in
     let sized = known.size_of-sectors.ensures.there known.if-sectors-eq18446744073709551615.is in
-    let copied = e.done (known.tell_outcome-told.ensures.done known.if-told-ne0.is) in
+    let copied = e.done (known.tell_creation-told.ensures.done known.if-told-ne0.is) in
     let r = known.borrow-volumes_ready.new in
-    let new : Disks Token Medium = record { slots = known.borrow-copy-2.new; volumes = known.borrow-copy.new; of = r.of } in
-    let holds : (u : ℕ) → Holds (disk_of r.volumes) u → Holds (disk_of known.borrow-copy.new) u =
-        λ u h. e.holds u (known.unused-to.ensures.holds u (known.size_of-sectors.ensures.holds u h)) in
+    let new : Disks Token Medium = record { slots = known.borrow-copy_named-2.new; volumes = known.borrow-copy_named.new; of = r.of } in
+    let holds : (u : ℕ) → Holds (disk_of r.volumes) u → Holds (disk_of known.borrow-copy_named.new) u =
+        λ u h. e.holds u (known.unused-to.ensures.holds u (known.size_of-sectors.ensures.holds u (known.find_named-existing.ensures.holds u h))) in
     let same : (disk_of known.borrow-unused.new).now ≡ (disk_of r.volumes).now =
-        (known.unused-to.ensures.same copied.4).1 ∙ ap (λ (d : Disk). d.now) sized.0.0 in
+        (known.unused-to.ensures.same copied.4).1 ∙ (ap (λ (d : Disk). d.now) sized.0.0 ∙ ap (λ (d : Disk). d.now) found_same.0) in
     let none : there (disk_of r.volumes).now known.unused-to.result ≡ false = subst (λ (m : Image). there m known.unused-to.result ≡ false) same copied.7 in
-    let long : size_of (disk_of known.borrow-copy.new).now known.unused-to.result ≡ size_of (disk_of r.volumes).now known.from.result =
+    let long : size_of (disk_of known.borrow-copy_named.new).now known.unused-to.result ≡ size_of (disk_of r.volumes).now known.from.result =
         copied.2.1 ∙ ap (λ (m : Image). size_of m known.from.result) same in
     (orderly_after r new ready.value.1 e.value refl holds, known.if-new-ge64.is, copied.0, copied.4, copied.8,
-      sized.4 ∙ sym long, nobodys r known.unused-to.result ready.value.1 none)
+      sized.4 ∙ ap (λ (m : Image). size_of m known.from.result) (ap (λ (d : Disk). d.now) found_same.0) ∙ sym long,
+      nobodys r known.unused-to.result ready.value.1 none)
 
 pub clone_vm-returns-clause-cloned {𝓁} : clone_vm-returns-clause-cloned-goal {𝓁}
 unfolding Cloned
@@ -194,34 +210,40 @@ clone_vm-returns-clause-cloned known _ =
     let n = known.args.number in
     let k = known.add-new.result in
     let v = known.unused-to.result in
+    let nm = make_name known.args.lo known.args.hi in
     let b = known.args.disks.old in
     let r = known.borrow-volumes_ready.new in
     let was = (disk_of b.volumes).now in
     let now = (disk_of known.args.disks.new.volumes).now in
     let ready = known.volumes_ready.ensures in
     let lt : n < 64 = known.if-number-ge64.is in
+    let found_same = known.find_named-existing.ensures.same known.if-not-usable.is in
     let sized = known.size_of-sectors.ensures.there known.if-sectors-eq18446744073709551615.is in
-    let copied = known.copy-outcome.ensures.done (known.tell_outcome-told.ensures.done known.if-told-ne0.is) in
+    let ok = known.tell_creation-told.ensures.done known.if-told-ne0.is in
+    let copied = known.copy_named-outcome.ensures.done ok in
+    let cnamed = known.copy_named-outcome.ensures.named ok in
     let given = known.give.ensures in
     let before : (disk_of known.borrow-unused.new).now ≡ was =
-        (known.unused-to.ensures.same copied.4).1 ∙ (ap (λ (d : Disk). d.now) sized.0.0 ∙ ready.same known.if-not-volumes_ready.is) in
-    let after : (disk_of known.borrow-copy.new).now ≡ now = ap (λ (w : Volumes Token Medium). (disk_of w).now) (sym given.same) in
+        (known.unused-to.ensures.same copied.4).1
+          ∙ (ap (λ (d : Disk). d.now) sized.0.0
+          ∙ (ap (λ (d : Disk). d.now) found_same.0 ∙ ready.same known.if-not-volumes_ready.is)) in
+    let after : (disk_of known.borrow-copy_named.new).now ≡ now = ap (λ (w : Volumes Token Medium). (disk_of w).now) (sym given.same) in
     let size = item known.args.vms.old.size n known.element-vms-size.value
         (grind only (lt, known.ranges)) known.element-vms-size.is in
     let vcpus = item known.args.vms.old.vcpus n known.element-vms-vcpus.value
         (grind only (lt, known.ranges)) known.element-vms-vcpus.is in
-    let made = subst (λ (w : Vms). Made known.args.vms.old w k known.element-vms-size.value known.element-vms-vcpus.value)
-        (sym known.end-vms) (known.add-new.ensures.its known.if-new-ge64.is) in
+    let added = known.add-new.ensures.its known.if-new-ge64.is in
+    let made = subst (λ (w : Vms). Made known.args.vms.old w k known.element-vms-size.value known.element-vms-vcpus.value nm)
+        (sym known.end-vms) added.2 in
     let of_ : get_or b.of n 0 ≡ known.element-disks-of-2.value =
         subst (λ (xs : List ℕ). get_or xs n 0 ≡ known.element-disks-of-2.value) ready.value.2
           (item r.of n known.element-disks-of-2.value (grind only (lt, ready.value.2, known.ranges)) known.element-disks-of-2.is) in
-    let same_n : n % 64 ≡ n = omega lt in
     let there_n : get_or known.args.vms.old.state n 0 ≢ 0 = λ z. known.if-state-eq0.is
-        (sym (item known.args.vms.old.state (n % 64) known.element-vms-state.value
-          (grind only (lt, same_n, known.ranges)) known.element-vms-state.is) ∙ (ap (λ i. get_or known.args.vms.old.state i 0) same_n ∙ z)) in
+        (sym (item known.args.vms.old.state n known.element-vms-state.value
+          (grind only (lt, known.ranges)) known.element-vms-state.is) ∙ z) in
     let some : get_or b.of n 0 ≢ 0 = λ z. known.if-of-eq0.is
-        (sym (item b.of (n % 64) known.element-disks-of.value
-          (grind only (lt, same_n, known.ranges)) known.element-disks-of.is) ∙ (ap (λ i. get_or b.of i 0) same_n ∙ z)) in
+        (sym (item b.of n known.element-disks-of.value
+          (grind only (lt, known.ranges)) known.element-disks-of.is) ∙ z) in
     let from_ : known.from.result ≡ get_or b.of n 0 - 1 =
         known.from.is ∙ ap (λ x. x - 1) (sym of_) in
     let others : Others was now v =
@@ -235,10 +257,15 @@ clone_vm-returns-clause-cloned known _ =
         subst (λ u. there was u ≡ true) from_ (subst (λ (m : Image). there m known.from.result ≡ true) before copied.6) in
     let none : there was v ≡ false = subst (λ (m : Image). there m v ≡ false) before copied.7 in
     let now_there : there now v ≡ true = subst (λ (m : Image). there m v ≡ true) after copied.8 in
-    (k, v, known.if-new-ge64.is, copied.4, lt, there_n, some,
-      subst (λ x. Made known.args.vms.old known.args.vms.new k x (get_or known.args.vms.old.vcpus n 0)) (sym size)
-        (subst (λ x. Made known.args.vms.old known.args.vms.new k known.element-vms-size.value x) (sym vcpus) made),
-      source, none, now_there, subst (λ u. u ≢ v) from_ copied.5,
+    let nfree = subst (λ (m : Image). Rattle.rv_volumes.specs.NameFree m nm) before cnamed.1 in
+    let vnamed = subst (λ (m : Image). Rattle.rv_volumes.specs.name_of m v ≡ nm) after cnamed.2 in
+    let before_unused : (disk_of known.borrow-size_of.new).now ≡ was =
+        ap (λ (d : Disk). d.now) sized.0.0 ∙ (ap (λ (d : Disk). d.now) found_same.0 ∙ ready.same known.if-not-volumes_ready.is) in
+    let lfree : LowestFree was v = subst (λ (m : Image). LowestFree m v) before_unused (known.unused-to.ensures.free copied.4).2 in
+    (k, v, known.if-new-ge64.is, copied.4, lt, there_n, some, added.0, added.1, nfree, lfree,
+      subst (λ x. Made known.args.vms.old known.args.vms.new k x (get_or known.args.vms.old.vcpus n 0) nm) (sym size)
+        (subst (λ x. Made known.args.vms.old known.args.vms.new k known.element-vms-size.value x nm) (sym vcpus) made),
+      source, none, now_there, subst (λ u. u ≢ v) from_ copied.5, vnamed,
       nobodys b v known.requires.0 none, given.value.1,
       (λ i ne. given.others i ne ∙ ap (λ (l : List ℕ). get_or l i 0) ready.value.2), same, others)
 
@@ -277,65 +304,67 @@ cloud_image-returns-then-not-matches-3 known =
 pub clone_vm-returns-then-not-usable {𝓁} : clone_vm-returns-then-not-usable-goal {𝓁}
 clone_vm-returns-then-not-usable known =
     let ready = known.volumes_ready.ensures in
-    let e = known.unused-to.ensures in
+    let e = known.find_named-existing.ensures in
     let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable.ensures.value in
-    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
-        λ u h. e.holds u (known.size_of-sectors.ensures.holds u h) in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
-      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
-      grind only (known.end-vms, known.requires.1),
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
+      grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
-        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.2))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
 
 pub create_with_root-returns-then-not-usable {𝓁} : create_with_root-returns-then-not-usable-goal {𝓁}
 create_with_root-returns-then-not-usable known =
     let ready = known.volumes_ready.ensures in
-    let e = known.unused-to.ensures in
+    let e = known.find_named-existing.ensures in
     let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable.ensures.value in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
-      grind only (known.end-vms, known.requires.1),
+      grind only (known.end-vms, known.requires.1), grind only (known.end-vms, known.requires.2),
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
-        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.2))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.3))
 
 pub create_with_root-returns-then-machine-ge64 {𝓁} : create_with_root-returns-then-machine-ge64-goal {𝓁}
 create_with_root-returns-then-machine-ge64 known =
     let ready = known.volumes_ready.ensures in
     let e = known.unused-to.ensures in
     let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-machine-ge64.ensures.value in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
+        λ u h. e.holds u (known.find_named-existing.ensures.holds u h) in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
-      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
-      grind only (known.end-vms, known.add-machine.ensures.value.0),
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
+      grind only (known.end-vms, known.add-machine.ensures.value.0), grind only (known.end-vms, known.add-machine.ensures.value.1),
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw)
-        (subst (λ (v : Vms). Linked known.borrow-volumes_ready-2.new v) (sym known.end-vms) known.add-machine.ensures.value.1))
+        (subst (λ (v : Vms). Linked known.borrow-volumes_ready-2.new v) (sym known.end-vms) known.add-machine.ensures.value.2))
 
 pub create_with_root-returns-then-told-ne0 {𝓁} : create_with_root-returns-then-told-ne0-goal {𝓁}
 create_with_root-returns-then-told-ne0 known =
     let ready = known.volumes_ready.ensures in
-    let e = known.make-outcome.ensures in
-    let made = known.add-machine.ensures.its known.if-machine-ge64.is in
-    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = grind (known.tell_outcome-told.ensures.value) in
-    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-make.new) u =
-        λ u h. e.holds u (known.unused-to.ensures.holds u h) in
+    let e = known.make_named-outcome.ensures in
+    let made = (known.add-machine.ensures.its known.if-machine-ge64.is).2 in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = grind (known.tell_creation-told.ensures.value) in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-make_named.new) u =
+        λ u h. e.holds u (known.unused-to.ensures.holds u (known.find_named-existing.ensures.holds u h)) in
     let was : Linked known.borrow-volumes_ready-2.new known.args.vms.old =
-        subst (λ (m : Machine). Linked m known.args.vms.old) (sym ready.value.0) known.requires.2 in
+        subst (λ (m : Machine). Linked m known.args.vms.old) (sym ready.value.0) known.requires.3 in
     (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
-      known.remove.ensures.value,
+      known.remove.ensures.value.0, known.remove.ensures.value.1,
       subst (λ (m : Machine). Linked m known.args.vms.new) (sym hw)
-        (linked_removed known.borrow-volumes_ready-2.new known.args.vms.old known.borrow-add.new known.args.vms.new known.add-machine.result _ _
+        (linked_removed known.borrow-volumes_ready-2.new known.args.vms.old known.borrow-add.new known.args.vms.new known.add-machine.result _ _ _
           known.if-machine-ge64.is was made (known.remove.ensures.removed (known.remove.ensures.stopped known.if-machine-ge64.is made.1))))
 
 pub create_with_root-give-requires {𝓁} : create_with_root-give-requires-goal {𝓁}
 create_with_root-give-requires known =
     let ready = known.volumes_ready.ensures in
-    let e = known.make-outcome.ensures in
-    let made = e.done (known.tell_outcome-told.ensures.done known.if-told-ne0.is) in
+    let e = known.make_named-outcome.ensures in
+    let found_same = known.find_named-existing.ensures.same known.if-not-usable.is in
+    let made = e.done (known.tell_creation-told.ensures.done known.if-told-ne0.is) in
     let r = known.borrow-volumes_ready.new in
-    let new : Disks Token Medium = record { slots = known.borrow-make-2.new; volumes = known.borrow-make.new; of = r.of } in
-    let holds : (u : ℕ) → Holds (disk_of r.volumes) u → Holds (disk_of known.borrow-make.new) u =
-        λ u h. e.holds u (known.unused-to.ensures.holds u h) in
-    let same : (disk_of known.borrow-unused.new).now ≡ (disk_of r.volumes).now = (known.unused-to.ensures.same made.2).1 in
+    let new : Disks Token Medium = record { slots = known.borrow-make_named-2.new; volumes = known.borrow-make_named.new; of = r.of } in
+    let holds : (u : ℕ) → Holds (disk_of r.volumes) u → Holds (disk_of known.borrow-make_named.new) u =
+        λ u h. e.holds u (known.unused-to.ensures.holds u (known.find_named-existing.ensures.holds u h)) in
+    let same : (disk_of known.borrow-unused.new).now ≡ (disk_of r.volumes).now =
+        (known.unused-to.ensures.same made.2).1 ∙ ap (λ (d : Disk). d.now) found_same.0 in
     let none : there (disk_of r.volumes).now known.unused-to.result ≡ false =
         subst (λ (m : Image). there m known.unused-to.result ≡ false) same made.3 in
     (orderly_after r new ready.value.1 e.value refl holds, known.if-machine-ge64.is, made.0, made.2, made.4,
@@ -346,22 +375,29 @@ unfolding Rooted
 create_with_root-returns-clause-rooted known _ =
     let k = known.add-machine.result in
     let v = known.unused-to.result in
+    let nm = make_name known.args.lo known.args.hi in
     let b = known.args.disks.old in
     let was = (disk_of b.volumes).now in
     let now = (disk_of known.args.disks.new.volumes).now in
     let ready = known.volumes_ready.ensures in
-    let done = known.make-outcome.ensures.done (known.tell_outcome-told.ensures.done known.if-told-ne0.is) in
+    let found_same = known.find_named-existing.ensures.same known.if-not-usable.is in
+    let ok = known.tell_creation-told.ensures.done known.if-told-ne0.is in
+    let done = known.make_named-outcome.ensures.done ok in
+    let mnamed = known.make_named-outcome.ensures.named ok in
     let given = known.give.ensures in
     let before : (disk_of known.borrow-unused.new).now ≡ was =
-        (known.unused-to.ensures.same done.2).1 ∙ ready.same known.if-not-volumes_ready.is in
-    let after : (disk_of known.borrow-make.new).now ≡ now = ap (λ (w : Volumes Token Medium). (disk_of w).now) (sym given.same) in
-    let volume : VolumeMade was now v (known.args.root * 2048) =
-        subst (λ (m : Image). VolumeMade m now v (known.args.root * 2048)) before
-          (subst (λ (m : Image). VolumeMade (disk_of known.borrow-unused.new).now m v (known.args.root * 2048)) after
-            (done.1, done.2, done.3, done.4, done.5, done.6)) in
-    let made = subst (λ (w : Vms). Made known.args.vms.old w k known.args.size known.args.vcpus)
-        (sym known.end-vms) (known.add-machine.ensures.its known.if-machine-ge64.is) in
-    (k, v, known.if-machine-ge64.is, made, volume, nobodys b v known.requires.0 volume.2, given.value.1,
+        (known.unused-to.ensures.same done.2).1 ∙ (ap (λ (d : Disk). d.now) found_same.0 ∙ ready.same known.if-not-volumes_ready.is) in
+    let after : (disk_of known.borrow-make_named.new).now ≡ now = ap (λ (w : Volumes Token Medium). (disk_of w).now) (sym given.same) in
+    let volume : VolumeMade was now v (known.args.root * 2048) nm =
+        subst (λ (m : Image). VolumeMade m now v (known.args.root * 2048) nm) before
+          (subst (λ (m : Image). VolumeMade (disk_of known.borrow-unused.new).now m v (known.args.root * 2048) nm) after
+            (done.1, done.2, done.3, done.4, done.5, mnamed.2, known.requires.5, mnamed.1, done.6)) in
+    let made = subst (λ (w : Vms). Made known.args.vms.old w k known.args.size known.args.vcpus nm)
+        (sym known.end-vms) (known.add-machine.ensures.its known.if-machine-ge64.is).2 in
+    let before_unused : (disk_of known.borrow-find_named.new).now ≡ was =
+        ap (λ (d : Disk). d.now) found_same.0 ∙ ready.same known.if-not-volumes_ready.is in
+    let lfree : LowestFree was v = subst (λ (m : Image). LowestFree m v) before_unused (known.unused-to.ensures.free done.2).2 in
+    (k, v, known.if-machine-ge64.is, made, lfree, volume, nobodys b v known.requires.0 volume.2, given.value.1,
       λ i ne. given.others i ne ∙ ap (λ (l : List ℕ). get_or l i 0) ready.value.2)
 
 -- ---- The commands on volumes ----
@@ -373,27 +409,6 @@ list_volumes-returns-then-not-usable known =
     let now : Disks Token Medium = record { slots = known.loop-vol.disks-slots; volumes = known.loop-vol.disks-volumes; of = known.args.disks.old.of } in
     (grind_qf, orderly_after now known.args.disks.new was.2
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)), grind only (known.end-disks))
-
-pub volume_command-returns-then-first-ge128 {𝓁} : volume_command-returns-then-first-ge128-goal {𝓁}
-volume_command-returns-then-first-ge128 known =
-    let e = known.size_of-sectors.ensures in
-    (grind only (known.put_text-then-first-ge128.ensures.value, known.volumes_ready-2.ensures.value.0),
-      orderly_after known.borrow-volumes_ready-2.new known.args.disks.new known.volumes_ready-2.ensures.value.1
-        (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)))
-
-pub volume_command-returns-then-cmd-eq10 {𝓁} : volume_command-returns-then-cmd-eq10-goal {𝓁}
-volume_command-returns-then-cmd-eq10 known =
-    let e = known.make-outcome.ensures in
-    (grind_qf,
-      orderly_after known.borrow-volumes_ready-2.new known.args.disks.new known.volumes_ready-2.ensures.value.1
-        (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)))
-
-pub volume_command-returns-then-cmd-eq11 {𝓁} : volume_command-returns-then-cmd-eq11-goal {𝓁}
-volume_command-returns-then-cmd-eq11 known =
-    let e = known.copy-outcome.ensures in
-    (grind_qf,
-      orderly_after known.borrow-volumes_ready-2.new known.args.disks.new known.volumes_ready-2.ensures.value.1
-        (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)))
 
 -- ---- Single command table uniqueness and arity rejection ----
 
@@ -510,27 +525,6 @@ lookup_command-returns-then-is_word-clause-found known id ge le same_grp says_id
     let tag_eq : verb_tag a ≡ verb_tag id = grind only (grp_eq, len_eq, b0_eq, b2_eq) in
     sym (verb_from_tag_inv a ga la) ∙ (ap verb_from_tag tag_eq ∙ verb_from_tag_inv id ge le)
 
-pub volume_command-returns-then-cmd-eq17-clause-deletes {𝓁} : volume_command-returns-then-cmd-eq17-clause-deletes-goal {𝓁}
-volume_command-returns-then-cmd-eq17-clause-deletes known says _ =
-    let is12 : known.lookup_command-cmd.result ≡ 12 = known.lookup_command-cmd.ensures.found 12 (omega) (omega) refl
-        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
-          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
-    absurd (omega (known.if-cmd-eq17.is, is12))
-
-pub volume_command-returns-then-cmd-eq12-clause-creates {𝓁} : volume_command-returns-then-cmd-eq12-clause-creates-goal {𝓁}
-volume_command-returns-then-cmd-eq12-clause-creates known says _ =
-    let is10 : known.lookup_command-cmd.result ≡ 10 = known.lookup_command-cmd.ensures.found 10 (omega) (omega) refl
-        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
-          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
-    absurd (omega (known.if-cmd-eq12.is, is10))
-
-pub volume_command-returns-then-cmd-eq15-clause-clones {𝓁} : volume_command-returns-then-cmd-eq15-clause-clones-goal {𝓁}
-volume_command-returns-then-cmd-eq15-clause-clones known says _ =
-    let is11 : known.lookup_command-cmd.result ≡ 11 = known.lookup_command-cmd.ensures.found 11 (omega) (omega) refl
-        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
-          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
-    absurd (omega (known.if-cmd-eq15.is, is11))
-
 pub obey-returns-then-argc-cmd_max_args-clause-stops {𝓁} : obey-returns-then-argc-cmd_max_args-clause-stops-goal {𝓁}
 obey-returns-then-argc-cmd_max_args-clause-stops known pair one =
     let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
@@ -573,13 +567,13 @@ obey-returns-then-argc-cmd_max_args-clause-creates known pair args =
     let is_cre : known.lookup_command-cmd.result ≡ 3 = known.lookup_command-cmd.ensures.found 3 (omega) (omega) (sym is_vm)
         ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
           λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) ) in
-    let argc_ok : (known.if-start2-len.argc ≡ 2) ⊎ (known.if-start2-len.argc ≡ 3) = elim args [
-      | inl two ↦ inl grind
-      | inr three ↦ inr grind ] in
+    let argc_ok : (known.if-start2-len.argc ≡ 3) ⊎ (known.if-start2-len.argc ≡ 4) = elim args [
+      | inl three ↦ inl grind
+      | inr four ↦ inr grind ] in
     absurd (elim known.after-if-argc-cmd_min_args-2.branch [
       | inl w ↦
-          let min2 : known.cmd_min_args.result ≡ 2 = known.cmd_min_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_min_of k) is_cre in
-          elim argc_ok [ | inl e2 ↦ omega (w.if-argc-cmd_min_args.is, min2, e2) | inr e3 ↦ omega (w.if-argc-cmd_min_args.is, min2, e3) ]
+          let min3 : known.cmd_min_args.result ≡ 3 = known.cmd_min_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_min_of k) is_cre in
+          elim argc_ok [ | inl e3 ↦ omega (w.if-argc-cmd_min_args.is, min3, e3) | inr e4 ↦ omega (w.if-argc-cmd_min_args.is, min3, e4) ]
       | inr w ↦
-          let max3 : w.cmd_max_args.result ≡ 3 = w.cmd_max_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_max_of k) is_cre in
-          elim argc_ok [ | inl e2 ↦ omega (w.if-argc-cmd_max_args.is, max3, e2) | inr e3 ↦ omega (w.if-argc-cmd_max_args.is, max3, e3) ] ])
+          let max4 : w.cmd_max_args.result ≡ 4 = w.cmd_max_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_max_of k) is_cre in
+          elim argc_ok [ | inl e3 ↦ omega (w.if-argc-cmd_max_args.is, max4, e3) | inr e4 ↦ omega (w.if-argc-cmd_max_args.is, max4, e4) ] ])

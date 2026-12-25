@@ -6,7 +6,7 @@
 #![never_panics]
 
 ghost { from native.List use get_or };
-ghost { from Rattle.rv_volumes.types use Created, Done };
+ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Full, Refused };
 
 use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, make_named, name_of, open, renew, size_of, unused, whose};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
@@ -415,10 +415,11 @@ fn parse_new_name(bytes: &[u8; 96], start: usize, end: usize, lo: &mut u64, hi: 
 {
     pack_name(bytes, start, end, lo, hi);
     let kind = classify_word(bytes, start, end);
+    let valid = is_valid_name(*lo, *hi);
     if kind == WORD_NUM {
         return NAME_IS_NUM;
     }
-    if kind == WORD_NAME && is_valid_name(*lo, *hi) {
+    if kind == WORD_NAME && valid {
         return NAME_OK;
     }
     NAME_BAD
@@ -495,8 +496,10 @@ fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: 
     ensures resolved {
         (result ≢ 131 → (disks.new.volumes.usable ≡ true) × specs.Untouched disks.old.volumes disks.new.volumes
             × (result ≡ specs.resolve_vol_spec (specs.disk_of disks.old.volumes).now bytes.now start end))
-          × (result ≡ 131 → disks.new.volumes.usable ≡ false)
+          × (result ≡ 131 → (disks.new.volumes.usable ≡ false) × ((specs.disk_of disks.old.volumes).failed < (specs.disk_of disks.new.volumes).failed))
     }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let kind = classify_word(bytes, start, end);
@@ -810,6 +813,9 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures probed { result < 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
+    ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let size = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
@@ -857,8 +863,9 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
     ensures refused { result ≡ 1 → (vms.new ≡ vms.old) × (disks.new.volumes ≡ disks.old.volumes) }
-    ensures unwritten { specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
     ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures there { specs.Remain vms.old vms.new }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
@@ -1220,7 +1227,10 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures ready { result ≡ true → disks.new.volumes.usable ≡ true }
+    ensures failed_unusable { result ≡ false → disks.new.volumes.usable ≡ false }
     ensures same { result ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if disks.volumes.usable {
@@ -1259,6 +1269,13 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
 fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
     ensures { hw.new ≡ hw.old }
     ensures done { result ≡ 0 → outcome.now ≡ Done }
+    ensures from_done { outcome.now ≡ Done → result ≡ 0 }
+    ensures refused_is { result ≡ 1 → outcome.now ≡ Refused }
+    ensures from_refused { outcome.now ≡ Refused → result ≡ 1 }
+    ensures failed_is { result ≡ 2 → (outcome.now ≡ Full) ⊎ (outcome.now ≡ Failed) }
+    ensures from_full { outcome.now ≡ Full → result ≡ 2 }
+    ensures from_failed { outcome.now ≡ Failed → result ≡ 2 }
+    ensures status { (result ≡ 0) ⊎ ((result ≡ 1) ⊎ (result ≡ 2)) }
 {
     match outcome {
         Outcome::Done => DONE,
@@ -1281,6 +1298,10 @@ fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
 fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
     ensures { hw.new ≡ hw.old }
     ensures done { result ≡ 0 → outcome.now ≡ Created }
+    ensures from_created { outcome.now ≡ Created → result ≡ 0 }
+    ensures refused_is { result ≡ 1 → (outcome.now ≢ Created) × (outcome.now ≢ DriveFailed) }
+    ensures failed_is { result ≡ 2 → outcome.now ≡ DriveFailed }
+    ensures from_failed { outcome.now ≡ DriveFailed → result ≡ 2 }
     ensures status { (result ≡ 0) ⊎ ((result ≡ 1) ⊎ (result ≡ 2)) }
 {
     match outcome {
@@ -1310,8 +1331,8 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
             NOT_SO
         }
         Creation::NotReady => {
-            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
-            FAILED
+            put_text(hw, b"the volumes are not ready: see stor format\r\n");
+            NOT_SO
         }
         Creation::DriveFailed => {
             put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
@@ -1370,6 +1391,9 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
+    ensures status { (result ≡ 0) ⊎ (result ≡ 2) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let mut any = false;
@@ -1402,7 +1426,14 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
 fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures refused_same { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
+    ensures reads {
+        result ≡ 0 → (vol < 128)
+          × ((i : ℕ) → i < 64 → get_or disks.new.volumes.work.old.words i 0 ≡ specs.content (specs.disk_of disks.old.volumes).now vol (sector * 64 + i))
+    }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0);
@@ -1450,7 +1481,10 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
 fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (start ≤ end) × (end ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures only { result ≡ 0 → specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol }
+    ensures only { result ≡ 0 → (vol < 128) × specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol }
+    ensures refused_same { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let mut i: usize = 0;
@@ -1799,10 +1833,8 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
           → disks.new.of ≡ disks.old.of
     }
     ensures refused_attach { result ≢ 0 → disks.new.of ≡ disks.old.of }
-    ensures refused_volumes {
-        result ≢ 0 → disks.new.volumes.usable ≡ true
-          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
-    }
+    ensures refused_volumes { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done_volumes { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures storage_kept {
         (specs.StorTouchesStorage bytes.now len (specs.past_blanks bytes.now (len - from) from) → specs.No)
           → disks.new.volumes ≡ disks.old.volumes
@@ -1828,6 +1860,28 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_delete → result ≡ 0
           → specs.VolumeGone disks.old.of (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
               (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures attaches {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_attach → result ≡ 0
+          → specs.VolumeAttached disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.vm_after vms.now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures detaches {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_detach → result ≡ 0
+          → specs.VolumeDetached disks.old.of disks.new.of
+              (specs.vm_at vms.now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures writes {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_write → result ≡ 0
+          → specs.VolumeWritten (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
+    ensures reads {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_read → result ≡ 0
+          → specs.VolumeRead (specs.disk_of disks.old.volumes).now disks.new.volumes
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures keeps {
         (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_format → specs.No)
@@ -1932,6 +1986,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
             put_text(hw, b"not created: the drive did not say which volumes there are\r\n");
             return FAILED;
         }
+        if vol >= VOLUMES {
+            put_text(hw, b"not created: every volume's number is taken\r\n");
+            return NOT_SO;
+        }
         let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, lo, hi);
         let told = tell_creation(hw, &outcome, b"not created");
         if told == DONE {
@@ -1960,6 +2018,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         if !disks.volumes.usable {
             put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
             return FAILED;
+        }
+        if dst >= VOLUMES {
+            put_text(hw, b"not cloned: every volume's number is taken\r\n");
+            return NOT_SO;
         }
         let outcome = copy_named(&mut disks.volumes, hw, &mut disks.slots, src, dst, lo, hi);
         let told = tell_creation(hw, &outcome, b"not cloned");
@@ -2048,10 +2110,8 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
           (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number (specs.make_name lo hi)
     }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
-    ensures refused_volumes {
-        result ≢ 0 → disks.new.volumes.usable ≡ true
-          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
-    }
+    ensures refused_volumes { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done_volumes { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if number >= 64 {
@@ -2152,11 +2212,13 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
     }
     ensures made { result ≡ 0 → specs.Somewhere vms.old vms.new size vcpus (specs.make_name lo hi) }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
-    ensures refused_volumes {
-        result ≢ 0 → disks.new.volumes.usable ≡ true
-          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+    ensures refused_reason {
+        result ≡ 1 → specs.NameUsed (specs.disk_of disks.old.volumes).now (specs.make_name lo hi)
+          ⊎ specs.AllUsedBelow (specs.disk_of disks.old.volumes).now 128
     }
-    ensures told { (result ≡ 0) ⊎ (result ≡ 2) }
+    ensures refused_volumes { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done_volumes { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures told { (result ≡ 0) ⊎ ((result ≡ 1) ⊎ (result ≡ 2)) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if !volumes_ready(hw, disks) {
@@ -2172,7 +2234,9 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         let mut line = new_line();
         add_text(&mut line, b"not created: a volume named ");
         add_name(&mut line, lo, hi);
-        add_text(&mut line, b" already exists; try vm create ");
+        add_text(&mut line, b" already exists");
+        end_line(hw, &mut line);
+        add_text(&mut line, b"try: vm create ");
         add_name(&mut line, lo, hi);
         add_text(&mut line, b" ");
         add_number(&mut line, size);
@@ -2180,12 +2244,12 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         add_number(&mut line, vcpus);
         add_text(&mut line, b" 0");
         end_line(hw, &mut line);
-        add_text(&mut line, b"then stor attach ");
+        add_text(&mut line, b"then: stor attach ");
         add_name(&mut line, lo, hi);
         add_text(&mut line, b" ");
         add_name(&mut line, lo, hi);
         end_line(hw, &mut line);
-        return FAILED;
+        return NOT_SO;
     }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
     if !disks.volumes.usable {
@@ -2194,7 +2258,7 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
     }
     if to >= VOLUMES {
         put_text(hw, b"not created: every volume's number is taken\r\n");
-        return FAILED;
+        return NOT_SO;
     }
     let machine = add(hw, vms, size, vcpus, lo, hi);
     if machine >= MAX_VMS {
@@ -2234,6 +2298,8 @@ fn say_left(hw: &mut Hw, disks: &mut Disks, mark: u64)
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unwritten { specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if mark != 0 {
@@ -2315,6 +2381,16 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → specs.VmNameFree shell.new.vms
               (specs.vm_name shell.old.vms (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len))
     }
+    ensures delete_keeps {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete
+          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
+          → specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+            × (disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now)
+            × ((u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u)
+            × ((i : ℕ) → i ≢ specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len
+                → (get_or disks.new.of i 0 ≡ get_or disks.old.of i 0)
+                  × (specs.vm_name shell.new.vms i ≡ specs.vm_name shell.old.vms i))
+    }
     ensures shows {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_console
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
@@ -2323,7 +2399,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures creates {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create
           → specs.ArgsThree shell.old.typed.bytes shell.old.typed.len ⊎ specs.ArgsFour shell.old.typed.bytes shell.old.typed.len
-          → specs.Creates shell.old.vms shell.new.vms shell.new.told
+          → specs.Creates shell.old.vms shell.new.vms (specs.disk_of disks.old.volumes).now shell.new.told
               (specs.name_first shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_second shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_third shell.old.typed.bytes shell.old.typed.len)
@@ -2343,8 +2419,16 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     ensures volumes {
         specs.First shell.old.typed.bytes shell.old.typed.len specs.the_word_stor
-          → specs.VolumeCommands shell.old.typed.bytes shell.old.typed.len shell.new.told disks.old.of
-              (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+          → specs.VolumeCommands shell.old.vms shell.old.typed.bytes shell.old.typed.len shell.new.told
+              disks.old.of disks.new.of disks.old.volumes disks.new.volumes
+    }
+    ensures forward_target {
+        (i : ℕ) → get_or shell.new.ways.ways i 0 ≢ get_or shell.old.ways.ways i 0
+          → get_or shell.new.ways.ways i 0 ≢ 0
+          → specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_net specs.the_word_forward
+            × specs.ArgsThree shell.old.typed.bytes shell.old.typed.len
+            × (specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len < 64)
+            × (get_or shell.old.vms.state (specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0)
     }
     ensures boot_cmd {
         (result ≡ 1 ⊎ (shell.new.open ≢ shell.old.open))
@@ -2387,10 +2471,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     ensures refused_state {
         shell.new.told ≡ 1 → specs.Undone shell.old.vms shell.new.vms × (disks.new.of ≡ disks.old.of)
+          × (shell.new.ways ≡ shell.old.ways)
+          × ((specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now)
     }
     ensures refusal_keeps_volumes {
-        shell.new.told ≢ 0 → disks.new.volumes.usable ≡ true
-          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+        shell.new.told ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {

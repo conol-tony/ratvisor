@@ -8,10 +8,10 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use OnlyWay
-pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, Untouched, Unwritten, content, disk_of, size_of, there
+pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, disk_of, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Volumes
-pub from Rattle.rv_volumes.specs use Image, LowestNamed, Name, NameFree, NameOk, NameUsed, make_name, name_of, no_name, same_name, valid_name
+pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, make_name, name_of, no_name, same_name, valid_name
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from Rv.Share use Quiet
@@ -156,11 +156,11 @@ number_in bytes start end_ = cond (eqb start end_) 4294967295 (digits bytes (end
 
 -- Packs up to 15 non-zero bytes from `[start..end_)` little-endian into `(lo, hi)`.
 -- Empty returns `(0, 0)` (`no_name`); length > 15 or any zero byte returns `(1, 0)` (invalid, never `valid_name`).
-abbrev pub no_zero : List ℕ → ℕ → ℕ → Bool
+unfoldable pub no_zero : List ℕ → ℕ → ℕ → Bool
 no_zero _ _ zero = true
 no_zero bytes at (suc n) = cond (eqb (get_or bytes at 0) 0) false (no_zero bytes (at + 1) n)
 
-abbrev pub pack_word : List ℕ → ℕ → ℕ → ℕ
+unfoldable pub pack_word : List ℕ → ℕ → ℕ → ℕ
 pack_word _ _ zero = 0
 pack_word bytes at (suc n) = get_or bytes at 0 + 256 * pack_word bytes (at + 1) n
 
@@ -177,12 +177,12 @@ word_hi bytes start end_ =
     cond (eqb n 0 || (ltb 15 n || cond (no_zero bytes start n) false true)) 0
       (cond (ltb 8 n) (pack_word bytes (start + 8) (n - 8)) 0)
 
-abbrev pub word_name : List ℕ → ℕ → ℕ → Name
+unfoldable pub word_name : List ℕ → ℕ → ℕ → Name
 word_name bytes start end_ = make_name (word_lo bytes start end_) (word_hi bytes start end_)
 
 -- Classifies a required new-name argument word using `word_kind` and Part A's `valid_name`:
 --   0 = valid name, 1 = digit-first (number where a new name is required), 2 = malformed name.
-abbrev pub new_name_status : List ℕ → ℕ → ℕ → ℕ
+unfoldable pub new_name_status : List ℕ → ℕ → ℕ → ℕ
 new_name_status bytes start end_ =
     let kind = word_kind bytes start end_ in
     cond (eqb kind 1) 1
@@ -191,7 +191,7 @@ new_name_status bytes start end_ =
         2)
 
 -- Lowest present machine slot from `i` upward carrying `name`, or 64 if none.
-abbrev pub find_vm_from : Vms → Name → ℕ → ℕ → ℕ
+unfoldable pub find_vm_from : Vms → Name → ℕ → ℕ → ℕ
 find_vm_from _ _ zero _ = 64
 find_vm_from v name (suc left) i =
     cond (eqb (get_or v.state i 0) 0)
@@ -199,7 +199,7 @@ find_vm_from v name (suc left) i =
       (cond (same_name (vm_name v i) name) i (find_vm_from v name left (i + 1)))
 
 -- The unique present machine carrying valid `name` (under `Named`), or 64 if none or malformed.
-abbrev pub find_vm_named : Vms → Name → ℕ
+unfoldable pub find_vm_named : Vms → Name → ℕ
 find_vm_named v name = cond (valid_name name) (find_vm_from v name 64 0) 64
 
 -- Resolves a `VM` argument word `[start..end_)` against machine table `v`:
@@ -208,7 +208,7 @@ find_vm_named v name = cond (valid_name name) (find_vm_from v name 64 0) 64
 --   4294967293 = digit-first word, not a machine number 0..63 (`VM_NO_NUM`)
 --   4294967294 = malformed name (`VM_BAD`)
 --   4294967295 = empty word (`NO_NUMBER`)
-abbrev pub resolve_vm_spec : Vms → List ℕ → ℕ → ℕ → ℕ
+unfoldable pub resolve_vm_spec : Vms → List ℕ → ℕ → ℕ → ℕ
 resolve_vm_spec v bytes start end_ =
     let kind = word_kind bytes start end_ in
     cond (eqb start end_) 4294967295
@@ -222,12 +222,12 @@ resolve_vm_spec v bytes start end_ =
           4294967294))
 
 -- Lowest volume slot from `i` upward in `img` carrying `name`, or 128 if none (computes Part A's `LowestNamed`).
-abbrev pub lowest_named_from : Image → Name → ℕ → ℕ → ℕ
+unfoldable pub lowest_named_from : Image → Name → ℕ → ℕ → ℕ
 lowest_named_from _ _ zero _ = 128
 lowest_named_from img name (suc left) i =
     cond (there img i && same_name (name_of img i) name) i (lowest_named_from img name left (i + 1))
 
-abbrev pub lowest_named : Image → Name → ℕ
+unfoldable pub lowest_named : Image → Name → ℕ
 lowest_named img name = cond (valid_name name) (lowest_named_from img name 128 0) 128
 
 -- Resolves a `VOL` argument word `[start..end_)` against image `img`:
@@ -236,7 +236,7 @@ lowest_named img name = cond (valid_name name) (lowest_named_from img name 128 0
 --   129    = digit-first word, not a volume number 0..127 (`VOL_NO_NUM`)
 --   130    = malformed name or empty (`VOL_BAD_NAME`)
 -- (131 = `VOL_FAILED`, returned by `resolve_vol` when the drive did not say.)
-abbrev pub resolve_vol_spec : Image → List ℕ → ℕ → ℕ → ℕ
+unfoldable pub resolve_vol_spec : Image → List ℕ → ℕ → ℕ → ℕ
 resolve_vol_spec img bytes start end_ =
     let kind = word_kind bytes start end_ in
     cond (eqb kind 1)
@@ -637,7 +637,7 @@ Somewhere old new size vcpus name = (n : ℕ) × (n < 64) × Made old new n size
 unfoldable pub Cloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Name → Type 0
 Cloned old new of_old of_new was now n name = (k v : ℕ) × (k < 64) × (v < 128)
   × (n < 64) × (get_or old.state n 0 ≢ 0) × (get_or of_old n 0 ≢ 0)
-  × (valid_name name ≡ true) × VmNameFree old name × NameFree was name
+  × (valid_name name ≡ true) × VmNameFree old name × NameFree was name × LowestFree was v
   × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0) name
   × (there was (get_or of_old n 0 - 1) ≡ true) × (there was v ≡ false) × (there now v ≡ true) × (get_or of_old n 0 - 1 ≢ v)
   × (name_of now v ≡ name)
@@ -654,11 +654,15 @@ Undone old new = (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0)
 
 -- What comes of `vm create NAME MIB VCPUS [DISKMIB]`: if it says that it is done, there is the machine with the
 -- typed valid name (which was free before), size and processors; if refused (`told == 1`), either the name was
--- malformed/numeric, the machine name was taken, or `SizeOk` failed, and the table is undone; if failed, undone.
-abbrev pub Creates : Vms → Vms → ℕ → Name → ℕ → ℕ → Type 0
-Creates old new told name size vcpus =
+-- malformed/numeric, the machine name was taken, `SizeOk` failed, a volume with that name already existed, or
+-- every volume number was taken, and the table is undone; if failed, undone.
+abbrev pub Creates : Vms → Vms → Image → ℕ → Name → ℕ → ℕ → Type 0
+Creates old new was told name size vcpus =
   ((told ≡ 0) × (valid_name name ≡ true) × VmNameFree old name × Somewhere old new (size + size % 2) vcpus name)
-    ⊎ (((told ≡ 1) × ((valid_name name ≡ false) ⊎ (VmNameUsed old name ⊎ (SizeOk size → No))) × Undone old new)
+    ⊎ (((told ≡ 1)
+          × ((valid_name name ≡ false)
+              ⊎ (VmNameUsed old name ⊎ ((SizeOk size → No) ⊎ (NameUsed was name ⊎ AllUsedBelow was 128))))
+          × Undone old new)
         ⊎ ((told ≡ 2) × Undone old new))
 
 -- What comes of `vm clone VM NEW`: a machine and a volume named `NEW` as they should be (source keeping its name),
@@ -689,6 +693,14 @@ vol_at img bytes len start =
     let next = next_start bytes len start in
     resolve_vol_spec img bytes next (second_end bytes len next)
 
+abbrev pub vm_at : Vms → List ℕ → ℕ → ℕ → ℕ
+vm_at v bytes len start =
+    let next = next_start bytes len start in
+    resolve_vm_spec v bytes next (second_end bytes len next)
+
+abbrev pub vm_after : Vms → List ℕ → ℕ → ℕ → ℕ
+vm_after v bytes len start = vm_at v bytes len (next_start bytes len start)
+
 -- The area was made one without volumes. No machine had one, and either the line ends after `format`, which starts at
 -- `start`, and all that was written over were zeros; or `anyway` was typed after it, and no more.
 abbrev pub Formatted : List ℕ → ℕ → ℕ → List ℕ → Image → Image → Type 0
@@ -706,36 +718,64 @@ VolumeMade was now v sectors name = Others was now v × (v < 128) × (there was 
   × ((w : ℕ) → w < 2147483648 → content now v w ≡ 0)
 
 unfoldable pub VolumeCreated : Image → Image → ℕ → Name → Type 0
-VolumeCreated was now sectors name = (v : ℕ) × VolumeMade was now v sectors name
+VolumeCreated was now sectors name = (v : ℕ) × LowestFree was v × VolumeMade was now v sectors name
 
 abbrev pub VolumeCloned : Image → Image → ℕ → ℕ → Name → Type 0
 VolumeCloned was now u v name = Others was now v × (u < 128) × (v < 128) × (u ≢ v) × (there was u ≡ true) × (there was v ≡ false)
   × (there now v ≡ true) × (name_of now v ≡ name) × (valid_name name ≡ true) × NameFree was name × Same was now u v
 
 unfoldable pub VolumeClonedAny : Image → Image → ℕ → Name → Type 0
-VolumeClonedAny was now u name = (v : ℕ) × VolumeCloned was now u v name
+VolumeClonedAny was now u name = (v : ℕ) × LowestFree was v × VolumeCloned was now u v name
 
 abbrev pub VolumeGone : List ℕ → Image → Image → ℕ → Type 0
 VolumeGone of_ was now v = Others was now v × (v < 128) × (there was v ≡ true) × (there now v ≡ false)
   × ((i : ℕ) → i < 64 → get_or of_ i 0 ≢ v + 1)
 
--- What `stor format`, `create`, `clone` and `delete` did, if they say that it is done.
-abbrev pub VolumeCommands : List ℕ → ℕ → ℕ → List ℕ → Image → Image → Type 0
-VolumeCommands bytes len told of_ was now =
+abbrev pub VolumeAttached : List ℕ → List ℕ → Image → ℕ → ℕ → Type 0
+VolumeAttached of_old of_new was vol vm =
+    (vm < 64) × (vol < 128) × (there was vol ≡ true)
+      × (get_or of_new vm 0 ≡ vol + 1)
+      × ((i : ℕ) → i ≢ vm → get_or of_new i 0 ≡ get_or of_old i 0)
+
+abbrev pub VolumeDetached : List ℕ → List ℕ → ℕ → Type 0
+VolumeDetached of_old of_new vm =
+    (vm < 64) × (get_or of_old vm 0 ≢ 0) × (get_or of_new vm 0 ≡ 0)
+      × ((i : ℕ) → i ≢ vm → get_or of_new i 0 ≡ get_or of_old i 0)
+
+abbrev pub VolumeWritten : Image → Image → ℕ → Type 0
+VolumeWritten was now vol = (vol < 128) × Others was now vol
+
+abbrev pub VolumeRead : Image → Volumes Token Medium → ℕ → ℕ → Type 0
+VolumeRead was new vol sector =
+    (vol < 128) × ((i : ℕ) → i < 64 → get_or new.work.old.words i 0 ≡ content was vol (sector * 64 + i))
+
+-- What `stor format`, `create`, `clone`, `delete`, `attach`, `detach`, `write` and `read` did, if they say that it is done.
+abbrev pub VolumeCommands : Vms → List ℕ → ℕ → ℕ → List ℕ → List ℕ → Volumes Token Medium → Volumes Token Medium → Type 0
+VolumeCommands vms bytes len told of_old of_new v_old v_new =
     let start = second_start bytes len in
-    (WordAt bytes len start the_word_format → told ≡ 0 → Formatted bytes len start of_ was now)
+    let was = (disk_of v_old).now in
+    let now = (disk_of v_new).now in
+    (WordAt bytes len start the_word_format → told ≡ 0 → Formatted bytes len start of_old was now)
       × (WordAt bytes len start the_word_create → told ≡ 0
           → VolumeCreated was now (number_after bytes len start * 2048) (name_at bytes len start))
       × (WordAt bytes len start the_word_clone → told ≡ 0
           → VolumeClonedAny was now (vol_at was bytes len start) (name_after bytes len start))
-      × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_ was now (vol_at was bytes len start))
+      × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_old was now (vol_at was bytes len start))
+      × (WordAt bytes len start the_word_attach → told ≡ 0
+          → VolumeAttached of_old of_new was (vol_at was bytes len start) (vm_after vms bytes len start))
+      × (WordAt bytes len start the_word_detach → told ≡ 0
+          → VolumeDetached of_old of_new (vm_at vms bytes len start))
+      × (WordAt bytes len start the_word_write → told ≡ 0
+          → VolumeWritten was now (vol_at was bytes len start))
+      × (WordAt bytes len start the_word_read → told ≡ 0
+          → VolumeRead was v_new (vol_at was bytes len start) (number_after bytes len start))
 
 -- There is a new machine of that size, with those processors and name `name`, at a number that was free.
--- It has a new volume named `name`, of that many sectors, all zeros, that was free and that no machine had.
+-- It has a new volume named `name`, at the lowest free slot, of that many sectors, all zeros, that no machine had.
 -- Every other machine has the volume that it had, and every other volume is what it was.
 unfoldable pub Rooted : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → ℕ → Name → Type 0
 Rooted old new of_old of_new was now size vcpus sectors name = (k v : ℕ) × (k < 64) × Made old new k size vcpus name
-  × VolumeMade was now v sectors name × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
+  × LowestFree was v × VolumeMade was now v sectors name × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
 
 -- What comes of `vm create NAME MIB VCPUS [DISKMIB]` for the machines' disks, if it is done.

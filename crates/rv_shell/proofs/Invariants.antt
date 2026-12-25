@@ -4,10 +4,35 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌⊎◌, length, true, ◌≡◌
 from Rattle.rv_shell.crate.given use
-    add_number-given, add_half-given, add_text-given, create-given, is_free-given, is_word-given, keep-given, list-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, put_help_row-given, show_network-given, show_usb-given, recall-given,
+    add_name-given, add_number-given, add_half-given, add_text-given, create-given, find_vm-given, is_free-given, is_word-given, keep-given, list-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, pack_name-given, put_help_row-given, show_network-given, show_usb-given, recall-given,
     read_number-given, show_help-given, stop_all-given, watch-given, show_sector-given, write_sector-given, word_end-given, word_start-given
-from Rattle.rv_shell.specs use Disjoint, Fine, Free, Good, Holds, Inside, Linked, No, Present, Orderly, SameOrStopped, Says, ShareOnly, cmd_group_of, cmd_verb_of, disk_of, digits, group_word, past_blanks, past_word
+from Rattle.rv_shell.specs use Disjoint, Fine, Free, Good, Holds, Inside, Linked, Named, No, Present, Orderly, SameOrStopped, Says, ShareOnly, cmd_group_of, cmd_verb_of, disk_of, digits, find_vm_from, group_word, make_name, no_zero, pack_word, past_blanks, past_word
 from native.List use get_or
+
+abbrev pub find_vm {𝓁} : find_vm-given {𝓁, _}
+find_vm = record {
+  loop-i = λ now. (now.i ≤ 64)
+    × (find_vm_from now.vms.now (make_name now.lo now.hi) (64 - now.i) now.i
+        ≡ find_vm_from now.vms.now (make_name now.lo now.hi) 64 0);
+}
+
+abbrev pub add_name {𝓁} : add_name-given {𝓁, _}
+add_name = record {
+  loop-i = λ now. now.line.old.len ≤ 96;
+  loop-i-2 = λ now. now.line.old.len ≤ 96;
+}
+
+abbrev pub pack_name {𝓁} : pack_name-given {𝓁, _}
+pack_name = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.n ≤ 15) × (now.start + now.n ≡ now.end) × (now.end ≤ 96)
+    × (no_zero now.bytes.now (now.start + now.k) (now.n - now.k) ≡ no_zero now.bytes.now now.start now.n);
+  loop-i = λ now. (now.i ≤ now.lo_n) × (now.lo_n ≤ 8) × (now.start + now.n ≡ now.end) × (now.end ≤ 96)
+    × (now.w < 256 ^ (now.lo_n - now.i))
+    × (now.w ≡ pack_word now.bytes.now (now.start + now.i) (now.lo_n - now.i));
+  loop-j = λ now. (now.j ≤ now.n - 8) × (8 < now.n) × (now.n ≤ 15) × (now.start + now.n ≡ now.end) × (now.end ≤ 96)
+    × (now.h < 256 ^ ((now.n - 8) - now.j))
+    × (now.h ≡ pack_word now.bytes.now (now.start + 8 + now.j) ((now.n - 8) - now.j));
+}
 
 -- The machines below `i` do not meet the range.
 abbrev pub is_free {𝓁} : is_free-given {𝓁, _}
@@ -72,7 +97,8 @@ abbrev pub watch {𝓁} : watch-given {𝓁, _}
 watch = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Fine now.shell.old × Linked now.hw.old now.shell.old.vms; }
 
 abbrev pub stop_all {𝓁} : stop_all-given {𝓁, _}
-stop_all = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Linked now.hw.old now.vms.old
+stop_all = record { loop-i = λ now. ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Named now.vms.old × Linked now.hw.old now.vms.old
+    × (now.vms.old.name_lo ≡ now.args.vms.old.name_lo) × (now.vms.old.name_hi ≡ now.args.vms.old.name_hi)
     × ((j : ℕ) → j < 64 → SameOrStopped now.args.vms.old now.vms.old j)
     × ((j : ℕ) → j < now.i → now.hw.old.share.long j ≡ 0); }
 

@@ -1343,15 +1343,15 @@ rv_volumes ¦ vol-load-bad-map ¦                 Tally::Bad => return Outcome::
 # The last volume is neither checked nor counted.
 rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES { ¦     while vol < VOLUMES - 1 {
 # A new volume takes the place of one that is there.
-rv_volumes ¦ vol-create-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    let record ¦     let record
+rv_volumes ¦ vol-create-over ¦     if words[0] == VOLUME {⏎        return Creation::NumberTaken;⏎    }⏎    let record ¦     let record
 # A new volume has the map that a deleted one left, and so its chunks.
 rv_volumes ¦ vol-create-old-map ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) || ¦ if !clear(disk, MAPS + vol * MAP_SECTORS, 0, buffer) ||
 # A new volume can be larger than its map.
-rv_volumes ¦ vol-create-too-large ¦     if vol >= VOLUMES || sectors > VOLUME_SECTORS { ¦     if vol >= VOLUMES {
+rv_volumes ¦ vol-create-too-large ¦     if sectors > VOLUME_SECTORS {⏎        return Creation::BadSize;⏎    } ¦     if false {⏎        return Creation::BadSize;⏎    }
 # A clone takes the place of a volume that is there.
-rv_volumes ¦ vol-clone-over ¦     if words[0] == VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !disk.read(TABLE + from, ¦     if !disk.read(TABLE + from,
+rv_volumes ¦ vol-clone-over ¦     if to_words[0] == VOLUME {⏎        return Creation::NumberTaken;⏎    }⏎    if !copy( ¦     if !copy(
 # A clone of volume 0 is made also where there is no such volume.
-rv_volumes ¦ vol-clone-nothing ¦     if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy( ¦     if from == 0 {⏎        words[0] = VOLUME;⏎    }⏎    if words[0] != VOLUME {⏎        return Outcome::Refused;⏎    }⏎    if !copy(
+rv_volumes ¦ vol-clone-nothing ¦     if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES { ¦     if from == 0 {⏎        from_words[0] = VOLUME;⏎    }⏎    if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES {
 # Every clone has the first volume's map.
 rv_volumes ¦ vol-clone-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, ¦     if !copy(disk, MAPS,
 # A clone has the first half of the map only.
@@ -1399,7 +1399,7 @@ rv_volumes ¦ vol-write-failed-done ¦             if overwrite(disk, refs, vol,
 # Where there is no free chunk, the write says that the drive failed.
 rv_volumes ¦ vol-full-fails ¦         Own::NoRoom => Outcome::Full, ¦         Own::NoRoom => Outcome::Failed,
 # A clone of a volume to itself is said to be done, though nothing was cloned.
-rv_volumes ¦ vol-clone-itself-done ¦     if from >= VOLUMES || to >= VOLUMES { ¦     if from == to {⏎        return Outcome::Done;⏎    }⏎    if from >= VOLUMES || to >= VOLUMES {
+rv_volumes ¦ vol-clone-itself-done ¦     if from >= VOLUMES {⏎        return Creation::NoSource;⏎    } ¦     if from == to {⏎        return Creation::Created;⏎    }⏎    if from >= VOLUMES {⏎        return Creation::NoSource;⏎    }
 # A write that is not valid is said to have found no free chunk, where the area has no chunks.
 rv_volumes ¦ vol-write-invalid-full ¦         Place::Wrong => return Outcome::Refused,⏎        Place::Unread => return Outcome::Failed, ¦         Place::Wrong => return if refs.len() == 0 { Outcome::Full } else { Outcome::Refused },⏎        Place::Unread => return Outcome::Failed,
 # An area of one chunk is not loaded, and said to be full.
@@ -1426,17 +1426,17 @@ rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {�
 rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(&Order { at: 0, words: &words });⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
 # `clone` writes the clone's record before its map: a crash between the two finds a clone that is not
 # what the volume is.
-rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Outcome::Failed;⏎    }⏎    let record = volume_words(words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎ ¦     let record = volume_words(words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎        return Outcome::Failed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎
+rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Creation::DriveFailed;⏎    }⏎    let record = volume_words(from_words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎ ¦     let record = volume_words(from_words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎        return Creation::DriveFailed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎
 # `format` clears twice as many sectors as there are records, so a crash finds more changed than it says.
 rv_volumes ¦ vol-format-clears-more ¦ if !clear(disk, TABLE, VOLUMES, buffer) || ¦ if !clear(disk, TABLE, VOLUMES * 2, buffer) ||
 # A volume's record writes zero instead of the first half of its name.
 rv_volumes ¦ vol-wrong-name-written ¦     words[2] = lo;⏎    words[3] = hi; ¦     words[2] = 0;⏎    words[3] = hi;
 # `clone` commits the source volume's record, copying its name instead of the clone's own name.
-rv_volumes ¦ vol-clone-copies-source-name ¦     if !commit(disk, TABLE + to, &record) { ¦     if !commit(disk, TABLE + to, &words) {
+rv_volumes ¦ vol-clone-copies-source-name ¦     if !commit(disk, TABLE + to, &record) { ¦     if !commit(disk, TABLE + to, &from_words) {
 # A non-empty name that another volume already carries is accepted.
-rv_volumes ¦ vol-duplicate-name-accepted ¦         Outcome::Done => Outcome::Refused,⏎        Outcome::Refused => Outcome::Done, ¦         Outcome::Done => Outcome::Done,⏎        Outcome::Refused => Outcome::Done,
+rv_volumes ¦ vol-duplicate-name-accepted ¦         Outcome::Done => Creation::NameTaken,⏎        Outcome::Refused => Creation::Created, ¦         Outcome::Done => Creation::Created,⏎        Outcome::Refused => Creation::Created,
 # A malformed volume name is accepted instead of refused.
-rv_volumes ¦ vol-malformed-name-accepted ¦     if !is_valid_name(lo, hi) {⏎        return Outcome::Refused;⏎    }⏎    let mut taken: u64 = 0; ¦     if !is_valid_name(lo, hi) {⏎        return Outcome::Done;⏎    }⏎    let mut taken: u64 = 0;
+rv_volumes ¦ vol-malformed-name-accepted ¦     if !is_valid_name(lo, hi) {⏎        return Creation::BadName;⏎    }⏎    let mut taken: u64 = 0; ¦     if !is_valid_name(lo, hi) {⏎        return Creation::Created;⏎    }⏎    let mut taken: u64 = 0;
 
 # ---- rv_nvme
 
@@ -2082,7 +2082,7 @@ rv_area ¦ area-blank-first-only ¦     while at < HEAD {⏎        *said ¦    
 # The last word of 64 sectors is not looked at.
 rv_area ¦ area-blank-last-word ¦         while i < 4096 {⏎            if buffer[i] != 0 { ¦         while i < 4095 {⏎            if buffer[i] != 0 {
 # Volumes that a request left half done can still be used.
-rv_area ¦ area-create-failed-usable ¦     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = !matches!(outcome, Outcome::Failed); ¦     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = true;
+rv_area ¦ area-create-failed-usable ¦     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = !matches!(outcome, Creation::DriveFailed); ¦     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.usable = true;
 # A clone is made the other way round.
 rv_area ¦ area-clone-reversed ¦ [..chunks], from, to, lo, hi, &mut volumes.work.buffer); ¦ [..chunks], to, from, lo, hi, &mut volumes.work.buffer);
 # The next sector of the volume is read.

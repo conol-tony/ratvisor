@@ -8,6 +8,8 @@ from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.core.crate.declarations use slice-MutSlice-Value, slice-RefSlice-Value
 from Rattle.rv_volumes.contracts use
+    Creation-Value, Creation-make-BadName, Creation-make-BadSize, Creation-make-Created, Creation-make-DriveFailed,
+    Creation-make-NameTaken, Creation-make-NoSource, Creation-make-NotReady, Creation-make-NumberTaken,
     Outcome-Value, Outcome-make-Done, Outcome-make-Failed, Outcome-make-Full, Outcome-make-Refused, Store-Members,
     clone-ensures-as-written, create-ensures-as-written, delete-ensures-as-written, format-ensures-as-written,
     load-ensures-as-written, read-ensures-as-written, write-ensures-as-written
@@ -82,33 +84,64 @@ load_answers S store ghosts this disk refs buffer r long says =
       (λ is. absurd (says.full is)) (λ is can. says.refused is can.0 can.1 can.2) says.spared
       (λ is. (says.failed is).0)
 
+abbrev pub CreationRefused {𝓁} : Creation-Value → Type 0
+CreationRefused r = (r ≢ (Creation-make-Created {𝓁})) × (r ≢ (Creation-make-DriveFailed {𝓁}))
+
+abbrev pub CreationAnswers {𝓁} : Type 0 → Disk → Disk → Creation-Value → Type 0
+CreationAnswers Can old new r =
+    (r ≡ (Creation-make-DriveFailed {𝓁}) → new.failed ≡ suc old.failed)
+  × (r ≢ (Creation-make-DriveFailed {𝓁}) → new.failed ≡ old.failed)
+  × (new.failed ≡ old.failed → ¬ Can → CreationRefused {𝓁} r)
+  × (CreationRefused {𝓁} r → ¬ Can)
+
+creation_answers {𝓁} : (Can : Type 0) (old new : Disk) (r : Creation-Value)
+    → (r ≡ (Creation-make-Created {𝓁}) → Can)
+    → (CreationRefused {𝓁} r → ¬ Can) → (r ≢ (Creation-make-DriveFailed {𝓁}) → new.failed ≡ old.failed)
+    → (r ≡ (Creation-make-DriveFailed {𝓁}) → Lost old new) → CreationAnswers {𝓁} Can old new r
+creation_answers Can old new r done refused spared failed =
+    ( (λ is. (failed is).0), spared,
+      (λ none not.
+        ( (λ is. not (done is)),
+          (λ is. let one = (failed is).0 in omega only (none, one)) )),
+      refused )
+
 pub create_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
-    (disk : MutValue S) (vol sectors lo hi : ℕ) (buffer : MutValue (ListOf ℕ)) (r : Outcome-Value)
+    (disk : MutValue S) (vol sectors lo hi : ℕ) (buffer : MutValue (ListOf ℕ)) (r : Creation-Value)
     → create-ensures-as-written S store ghosts this disk vol sectors lo hi buffer r
-    → Answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk (make_name lo hi)
+    → CreationAnswers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk (make_name lo hi)
           × NameFree (store.disk disk.old).now (make_name lo hi)
           × (there (store.disk disk.old).now vol ≡ false))
         (store.disk disk.old) (store.disk disk.new) r
 create_answers S store ghosts this disk vol sectors lo hi buffer r says =
     let old = store.disk disk.old in
     let name = make_name lo hi in
-    answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk name × NameFree old.now name × (there old.now vol ≡ false))
-      old (store.disk disk.new) r
-      says.valid (λ is. absurd (says.full is))
-      (λ is can. elim (says.refused is).1 [
-        | inl far ↦ omega only (far, can.0)
-        | inr (inl large) ↦ omega only (large, can.1)
-        | inr (inr (inl bad)) ↦ bad can.2
-        | inr (inr (inr (inl used))) ↦
+    let cases : (r ≡ (Creation-make-Created {𝓁})) ⊎ ((r ≡ (Creation-make-BadName {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NameTaken {𝓁})) ⊎ ((r ≡ (Creation-make-NumberTaken {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NoSource {𝓁})) ⊎ ((r ≡ (Creation-make-BadSize {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NotReady {𝓁})) ⊎ (r ≡ (Creation-make-DriveFailed {𝓁}))))))))
+              = grind in
+    creation_answers {𝓁} ((vol < 128) × (sectors ≤ 33554432) × NameOk name × NameFree old.now name × (there old.now vol ≡ false))
+      old (store.disk disk.new) r says.valid
+      (λ ref can. elim cases [
+        | inl is ↦ ref.0 is
+        | inr (inl is) ↦ (says.bad_name is).1 can.2
+        | inr (inr (inl is)) ↦
+            let used = (says.name_taken is).1 in
             let hit = used.1 in
             grind only (can.3 used.0 hit.0 hit.1.0 hit.1.1, hit.1.2)
-        | inr (inr (inr (inr had))) ↦ grind only (had, can.4) ])
+        | inr (inr (inr (inl is))) ↦ elim (says.number_taken is).1 [
+            | inl far ↦ omega only (far, can.0)
+            | inr had ↦ grind only (had, can.4) ]
+        | inr (inr (inr (inr (inl is)))) ↦ says.no_source is
+        | inr (inr (inr (inr (inr (inl is))))) ↦ omega only ((says.bad_size is).1, can.1)
+        | inr (inr (inr (inr (inr (inr (inl is)))))) ↦ says.not_ready is
+        | inr (inr (inr (inr (inr (inr (inr is)))))) ↦ ref.1 is ])
       says.spared (λ is. (says.failed is).0)
 
 pub clone_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
     (disk : MutValue S) (refs : slice-MutSlice-Value ℕ) (from_ to lo hi : ℕ) (buffer : MutValue (ListOf ℕ))
-    (r : Outcome-Value) → clone-ensures-as-written S store ghosts this disk refs from_ to lo hi buffer r
-    → Answers {𝓁} ( (from_ < 128) × (to < 128) × NameOk (make_name lo hi)
+    (r : Creation-Value) → clone-ensures-as-written S store ghosts this disk refs from_ to lo hi buffer r
+    → CreationAnswers {𝓁} ( (from_ < 128) × (to < 128) × NameOk (make_name lo hi)
           × NameFree (store.disk disk.old).now (make_name lo hi)
           × (there (store.disk disk.old).now from_ ≡ true)
           × (there (store.disk disk.old).now to ≡ false) )
@@ -116,19 +149,30 @@ pub clone_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts
 clone_answers S store ghosts this disk refs from_ to lo hi buffer r says =
     let old = store.disk disk.old in
     let name = make_name lo hi in
-    answers {𝓁} ((from_ < 128) × (to < 128) × NameOk name × NameFree old.now name
+    let cases : (r ≡ (Creation-make-Created {𝓁})) ⊎ ((r ≡ (Creation-make-BadName {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NameTaken {𝓁})) ⊎ ((r ≡ (Creation-make-NumberTaken {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NoSource {𝓁})) ⊎ ((r ≡ (Creation-make-BadSize {𝓁}))
+                  ⊎ ((r ≡ (Creation-make-NotReady {𝓁})) ⊎ (r ≡ (Creation-make-DriveFailed {𝓁}))))))))
+              = grind in
+    creation_answers {𝓁} ((from_ < 128) × (to < 128) × NameOk name × NameFree old.now name
         × (there old.now from_ ≡ true) × (there old.now to ≡ false)) old
       (store.disk disk.new) r (λ is. let v = says.valid is in (v.0, v.1, v.3, v.4, v.5, v.6))
-      (λ is. absurd (says.full is))
-      (λ is can. elim (says.refused is).2 [
-        | inl far ↦ omega only (far, can.0)
-        | inr (inl far) ↦ omega only (far, can.1)
-        | inr (inr (inl bad)) ↦ bad can.2
-        | inr (inr (inr (inl used))) ↦
+      (λ ref can. elim cases [
+        | inl is ↦ ref.0 is
+        | inr (inl is) ↦ (says.bad_name is).2 can.2
+        | inr (inr (inl is)) ↦
+            let used = (says.name_taken is).2 in
             let hit = used.1 in
             grind only (can.3 used.0 hit.0 hit.1.0 hit.1.1, hit.1.2)
-        | inr (inr (inr (inr (inl gone)))) ↦ grind only (gone, can.4)
-        | inr (inr (inr (inr (inr had)))) ↦ grind only (had, can.5) ])
+        | inr (inr (inr (inl is))) ↦ elim (says.number_taken is).2 [
+            | inl far ↦ omega only (far, can.1)
+            | inr had ↦ grind only (had, can.5) ]
+        | inr (inr (inr (inr (inl is)))) ↦ elim (says.no_source is).2 [
+            | inl far ↦ omega only (far, can.0)
+            | inr gone ↦ grind only (gone, can.4) ]
+        | inr (inr (inr (inr (inr (inl is))))) ↦ says.bad_size is
+        | inr (inr (inr (inr (inr (inr (inl is)))))) ↦ says.not_ready is
+        | inr (inr (inr (inr (inr (inr (inr is)))))) ↦ ref.1 is ])
       says.spared (λ is. (says.failed is).0)
 
 pub delete_answers {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)

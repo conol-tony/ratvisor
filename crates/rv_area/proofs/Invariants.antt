@@ -4,7 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌, ◌⊎◌
 from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
 from Rattle.rv_area.crate.given use all_over-given, ask-given, fetch_all-given, is_blank-given, new_disks-given, renew-given, store_all-given, unused-given, wait-given, whose-given
-from Rattle.rv_area.specs use After, Asked, Covers, Holds, Moved, Only, Reads, SameAsked, Serving, Sound, Spent, Written, content, disk_of, get_or, right, take
+from Rattle.rv_area.specs use After, AllUsedBelow, Asked, Covers, Holds, Moved, Only, Reads, SameAsked, Serving, Sound, Spent, UnchangedOrFailed, Untouched, Written, content, disk_of, get_or, right, take
 
 abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
 all_over = record { loop-slot = λ now. (SameAsked now.args.slots.old now.slots.old) × (now.slots.old.line ≡ now.args.slots.old.line); }
@@ -30,7 +30,7 @@ ask = record {
 -- The area is as it was, and the sectors before `at` have nothing but zeros.
 abbrev pub is_blank {𝓁} : is_blank-given {𝓁, _}
 is_blank = record {
-  loop-at = λ now. (now.area.old.medium.disk ≡ now.args.area.old.medium.disk) × (now.at % 64 ≡ 0) × (now.at ≤ 192)
+  loop-at = λ now. (now.area.old.medium.disk ≡ now.args.area.old.medium.disk) × (now.said.old ≡ true) × (now.at % 64 ≡ 0) × (now.at ≤ 192)
     × ((w : ℕ) → w < now.at * 64 → now.args.area.old.medium.disk.now w ≡ 0);
   loop-i = λ now. (now.area.old.medium.disk ≡ now.args.area.old.medium.disk) × (now.at % 64 ≡ 0) × (now.at < 192)
     × (now.i ≤ 4096) × Reads now.args.area.old.medium.disk.now now.at now.buffer.old
@@ -71,7 +71,9 @@ store_all = record {
 }
 
 abbrev pub unused {𝓁} : unused-given {𝓁, _}
-unused = record { loop-vol = λ now. Sound now.volumes.old
+unused = record { loop-vol = λ now. Sound now.volumes.old × (now.vol ≤ 128)
     × ((u : ℕ) → Holds (disk_of now.args.volumes.old) u → Holds (disk_of now.volumes.old) u)
-    × (now.volumes.old.usable ≡ true → (disk_of now.volumes.old).now ≡ (disk_of now.args.volumes.old).now)
+    × (now.volumes.old.usable ≡ true → Untouched now.args.volumes.old now.volumes.old × AllUsedBelow (disk_of now.args.volumes.old).now now.vol)
+    × UnchangedOrFailed now.args.volumes.old now.volumes.old
+    × ((disk_of now.args.volumes.old).failed ≤ (disk_of now.volumes.old).failed)
     × (Spent now.args.volumes.old → Spent now.volumes.old); }

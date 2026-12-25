@@ -113,9 +113,9 @@ KVM has to allow nested virtualization: `cat /sys/module/kvm_intel/parameters/ne
 opens ratvisor's shell in your terminal. Make a machine with 1024 MiB and 2 processors, start it, and
 go to its console:
 
-    ratvisor> vm create 1024 2
-    ratvisor> vm start 0
-    ratvisor> vm console 0
+    ratvisor> vm create demo 1024 2
+    ratvisor> vm start demo
+    ratvisor> vm console demo
 
 Log in as `ubuntu`, with the password `ubuntu`. **Ctrl-]** goes back to ratvisor's shell while the
 machine runs on, `help` lists the commands, and **Ctrl-A X** ends QEMU.
@@ -126,10 +126,10 @@ make a file with a partition for volumes, here of 16 GiB, and name it:
     tools/volumes.py make build/volumes.img 16384
     tools/shell.sh build/runs/try build/volumes.img
 
-    ratvisor> stor format           once, for a new file
-    ratvisor> vm create 1024 2      a machine with a root drive: a new volume of 8 GiB
-    ratvisor> vm start 0            the first start puts Ubuntu there, about half a minute in QEMU
-    ratvisor> vm console 0
+    ratvisor> stor format              once, for a new file
+    ratvisor> vm create demo 1024 2    a machine with a root drive: a new volume of 8 GiB named demo
+    ratvisor> vm start demo            the first start puts Ubuntu there, about half a minute in QEMU
+    ratvisor> vm console demo
 
 For machines with the whole Ubuntu cloud image on a partition each, make a file with two disks of 8 GiB, for
 machines 0 and 1:
@@ -531,22 +531,28 @@ argument and `system boot` with no arguments stop one, and only `vm delete` with
 `RESET` and console attach (including any change to `shell.attached`) only happen on exact `system boot`,
 `system reboot` and accepted `vm console VM` lines (for a present resolved VM, with `told == DONE`). Help,
 unknown groups or verbs, superseded flat spellings, wrong arity, and every name or lookup refusal leave
-machines, names, console attachment, port forwards, disk attachments and (whenever the drive did not fail)
-storage volumes unchanged. A port leads only where `net forward` was told for the resolved machine
-(`OnlyWay`), and nowhere any more once its machine is deleted (`close`). Help rendering itself is not in a
-contract.
+machines, names, console attachment, port forwards, disk attachments and storage volumes unchanged
+(`refused_state`); any non-`DONE` outcome leaves the volumes' image unchanged unless the drive actually
+failed a request (`UnchangedOrFailed`, tracked via `Disk.failed`). On `vm delete VM`, storage is never
+written (`Unwritten`), every volume is preserved (`Holds`), and all other machines keep their names and
+disk attachments (`delete_keeps`). A port leads only where `net forward` was told for a present,
+successfully resolved machine (`OnlyWay`, `forward_target`), and nowhere any more once its machine is
+deleted (`close`). Help rendering itself is not in a contract.
 Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with
 one machine argument, the table of machines has that resolved machine running, stopped or gone (and on
 `vm delete`, its name is free), or the outcome (`told`) is that it was not in the state that the command
 needs, or that it was tried and failed (`Does`). `vm create NAME MIB VCPUS [DISKMIB]` makes one machine with
 the typed valid unused name, size and processors at a free slot (`Creates`), and if it makes a root drive it
-names that new free volume `NAME` without reusing an existing volume (`Rooted`). `vm clone VM NEW` creates a
-new machine and cloned volume both named `NEW` while the source keeps its name (`Clones`), `stor create` and
-`stor clone` create a free volume carrying the typed valid name (`VolumeCommands`), and `vm console` shows the
-resolved machine (`Shows`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct
-`Creation` refusal reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`,
-`DriveFailed`) with an `ensures` per reason. Not proved: that a command which could work does not fail, and
-that the text on the screen says the outcome.
+names that new lowest-free volume `NAME` without reusing an existing volume (`Rooted`, `LowestFree`).
+`vm clone VM NEW` creates a new machine and cloned volume at the lowest free slot, both named `NEW`, while
+the source keeps its name (`Clones`); `stor create` and `stor clone` allocate the lowest free slot with the
+typed valid name (`LowestFree`), and `stor attach`, `stor detach`, `stor write` and `stor read` are bound to
+their resolved volume and machine targets (`VolumeCommands`); `vm console` shows the resolved machine
+(`Shows`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
+reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
+`ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
+from drive failure). Not proved: that a command which could work does not fail, and that the text on the
+screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -625,7 +631,7 @@ device, as it was started like a disk with the cloud image, and a machine withou
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
 cloned; a write to the clone was not seen in the source; and after a reset both were as they had been, for
 ratvisor and for `tools/volumes.py`, which reads the format by itself. With
-[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `vm clone 0` was answered after 104 ms while the machine
+[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `vm clone` was answered after 104 ms while the machine
 ran; the clone booted from its own disk beside the first, each kept what it wrote to itself, and `e2fsck` found
 both file systems in order at the end. In that run, one `dd` in the clone read 1000 MiB of its volume at 435 MB/s
 (`bs=1M iflag=direct`), and one wrote 100 MiB at 4.7 MB/s (`bs=1M conv=fsync`). The 1 MiB is `dd`'s block: ratvisor
@@ -634,7 +640,7 @@ ratvisor kept writes to the area within what the drive states that it writes who
 wrote 98.7 MB/s. The reason is that QEMU's
 drive states nothing, so each command writes one sector of 512 bytes and ratvisor waits for it
 ([the assumption](#what-is-trusted)). With a drive that states 128 KiB (`UNIT=256`,
-[what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 108 MB/s and read 733 MB/s, and `vm clone 0`
+[what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 108 MB/s and read 733 MB/s, and `vm clone`
 took 21 ms. Both were measured before commands were also kept within what the drive takes at once (MDTS); that change
 made no difference that could be seen, on a computer that was busy with other work (3.2 MB/s before and 3.4 after). A drive that
 writes 128 KiB whole but takes 8 KiB at once (`UNIT=256 MDTS=1`, [what it said](tools/observed/volumes-short.txt)) works too:
@@ -678,7 +684,7 @@ where a volume's data is has nothing to do with where it is in the volume. In se
 | Sector | What |
 |---|---|
 | 0 | that the area holds volumes, and how many chunks it has |
-| 64 + *v* | the record of volume *v*: that it is there, and its size |
+| 64 + *v* | the record of volume *v*: that it is there, its size, and its name (words 2–3) |
 | 1024 + 1024 *v* | its map, 512 KiB: a word for each of its chunks |
 | 132096 + 512 *p* | chunk *p* of the area |
 
@@ -845,32 +851,28 @@ Not proved of it, on either kind of drive: that the words in ratvisor's memory a
 its result. The shared buffers and the machines' memory are not part of the machine's state in the proofs.
 
 Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` for those that start with `stor`):
-- `vm clone NUMBER` is told as done only if machine `NUMBER` was there with a volume that was there, and there is a new machine
-  with as much memory and as many processors, which has a volume that is new, that no machine had, and that has the same
-  content. Machine `NUMBER` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
-- if it is not told as done, the table has the machines that it had (`Undone`), and each has the volume of the same number (`Clones`). That says
-  nothing of what the volumes hold: if the drive failed, sectors that were written and not flushed may be lost, as after any
-  failure. Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
+- `vm clone VM NEW` is told as done only if the resolved machine `VM` was there with a volume that was there, and there is a new machine
+  named `NEW` with as much memory and as many processors, which has a volume named `NEW` at the lowest free slot (`LowestFree`) that no machine had, and that has the same
+  content. Machine `VM` keeps its name, `VM` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
+- if it is not told as done, the table has the machines and names that it had (`Undone`), and each has the volume of the same number (`Clones`), and the volumes' image is unchanged unless the drive actually failed a request (`UnchangedOrFailed`). Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `vm clone` says that it may
   be there, and `stor list` and `stor delete` show and remove it;
-- `vm create`, with a size for the disk or without, is told as done only if there is a new machine of that size and with those processors at a
-  number that was free; and if it is told as anything else, the table has the machines that it had (`Creates`, `Undone`);
-- `vm start NUMBER`, for a machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
+- `vm create NAME MIB VCPUS [DISKMIB]`, with a size for the disk or without, is told as done only if there is a new machine with the typed valid unused name `NAME`, size and processors at a
+  number that was free; and if it is told as anything else, the table has the machines and names that it had (`Creates`, `Undone`);
+- `vm start VM`, for a resolved machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
   when the line was typed, was read as the area holds it (`Probed`). What `vm start` makes of it, the choice between the cloud image and the small Ubuntu, is not proved;
-- `vm create MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine of that size and with those
-  processors, which has a volume that is new, that no machine had, of just that many MiB, all zeros. Every other machine has the
+- `vm create NAME MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine named `NAME` of that size and with those
+  processors, which has a volume named `NAME` at the lowest free slot (`LowestFree`), that no machine had, of just that many MiB, all zeros. Every other machine has the
   volume that it had, and every other volume is what it was (`Rooted`). Without `DISKMIB` it is either that, with 8192 MiB, or no
   machine has another volume than before; when it is which is not said, as it depends on the partitions. If `vm create` is not told as
   done, each machine has the volume of the number that it had (`CreatesDisk`);
+- `vm delete VM` never writes to storage (`Unwritten`), leaves every volume intact (`Holds`) and unchanged whenever usable, and leaves every other machine's name and disk attachment unchanged (`delete_keeps`);
 - `stor format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
-- `stor create`, `stor clone` and `stor delete` are told as done only if they did that, to the volumes
-  that the line names, and every other volume is what it was.
+- `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name, and `stor delete VOL`, `stor attach VOL VM`, `stor detach VM`, `stor write VOL SECTOR TEXT` and `stor read VOL SECTOR` act on the resolved targets and leave every other volume/attachment as it was (`VolumeCommands`); any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
 
-That is all that the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, and of `stor` the words `format`, `create`,
-`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done; and of `vm start` that it read the first sector of the machine's volume
-if it says that it is done (`Probed`). It says nothing of `stor
-list`, `info`, `attach`, `detach`, `read` and `write`, nor of what a `stor` command that is not done leaves. Nor is it proved which system
+That is what the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, `vm delete`, `vm start` (`Probed`), and `stor` (`format`, `create`,
+`clone`, `delete`, `attach`, `detach`, `write`, `read` in `VolumeCommands`, plus refusal/failure preservation). It says nothing of `stor list` or `stor info` output formatting, nor is it proved which system
 `vm start` has a machine begin with, for which it reads the volume's table of partitions and the start of the first one, or what that system does with a disk of zeros:
 that is a script in the guest (`guest/root`), and `tools/volumes-root.py` tries it.
 

@@ -477,6 +477,10 @@ pub fn open(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures done {
         result ≡ Done → (volumes.new.usable ≡ true) × ((specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now)
     }
+    ensures refused { result ≡ Refused → (specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash { specs.Covers (specs.Reread (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
@@ -509,6 +513,7 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer, said: &mut bool) -> bool
     ensures same { result ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
     ensures blank { result ≡ true → (w : ℕ) → w < 12288 → area.old.medium.disk.now w ≡ 0 }
     ensures said { said.new ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
+    ensures unsaid { said.new ≡ false → specs.Broke area.old.medium.disk area.new.medium.disk }
     ensures unwritten {
         (area.new.medium.disk ≡ area.old.medium.disk) ⊎ specs.Broke area.old.medium.disk area.new.medium.disk
     }
@@ -538,6 +543,7 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer, said: &mut bool) -> bool
 fn name_seen(area: &mut Blank<'_>, hw: &Hw) -> bool
     requires { 132096 ≤ area.old.medium.disk.frame.size }
     ensures same { result ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
+    ensures failed { result ≡ false → specs.Broke area.old.medium.disk area.new.medium.disk }
     ensures unwritten {
         (area.new.medium.disk ≡ area.old.medium.disk) ⊎ specs.Broke area.old.medium.disk area.new.medium.disk
     }
@@ -575,6 +581,9 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of volumes.old).now w ≡ 0
     }
     ensures refused { result ≡ Refused → specs.disk_of volumes.new ≡ specs.disk_of volumes.old }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures unusable { result ≢ Done → volumes.new.usable ≡ false }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash {
         specs.Covers (specs.Blend (specs.disk_of volumes.old) 0 192) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
     }
@@ -645,7 +654,8 @@ pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, s
     ensures bad_size { result ≡ BadSize → specs.Untouched volumes.old volumes.new × (33554432 < sectors) }
     ensures not_ready { result ≡ NotReady → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
     ensures no_source { result ≢ NoSource }
-    ensures failed { result ≡ DriveFailed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ DriveFailed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash {
         volumes.old.usable ≡ true
           → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
@@ -679,7 +689,8 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
     }
     ensures named { result ≡ Done → specs.name_of (specs.disk_of volumes.new).now vol ≡ specs.no_name }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
@@ -737,7 +748,8 @@ pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, 
     }
     ensures not_ready { result ≡ NotReady → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
     ensures bad_size { result ≢ BadSize }
-    ensures failed { result ≡ DriveFailed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ DriveFailed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash {
         volumes.old.usable ≡ true
           → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
@@ -772,7 +784,8 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
     }
     ensures named { result ≡ Done → specs.name_of (specs.disk_of volumes.new).now to ≡ specs.no_name }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
@@ -804,7 +817,8 @@ fn remove(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> Outcom
           × (specs.there (specs.disk_of volumes.new).now vol ≡ false)
     }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
@@ -834,7 +848,13 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
           × (specs.there (specs.disk_of volumes.old).now vol ≡ true)
           × (result ≡ specs.size_of (specs.disk_of volumes.old).now vol)
     }
+    ensures missing {
+        result ≡ 18446744073709551615 → volumes.new.usable ≡ true → vol < 128
+          → specs.there (specs.disk_of volumes.old).now vol ≡ false
+    }
     ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
@@ -867,6 +887,8 @@ pub fn name_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, lo: 
           × (specs.make_name lo.new hi.new ≡ specs.name_of (specs.disk_of volumes.old).now vol)
     }
     ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
@@ -905,6 +927,9 @@ pub fn find_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, lo: u64, hi
           × (specs.valid_name (specs.make_name lo hi) ≡ true → specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi))
     }
     ensures same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures failed_broke { volumes.old.usable ≡ true → volumes.new.usable ≡ false → (specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
@@ -975,7 +1000,9 @@ pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
         result ≡ Refused → specs.Untouched volumes.old volumes.new
           × ((volumes.old.usable ≡ false) ⊎ ¬ (specs.Valid (specs.disk_of volumes.old).now vol sector (count * 64)))
     }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures full { result ≢ Full }
     ensures crash {
         volumes.old.usable ≡ true
@@ -1012,7 +1039,8 @@ pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
           × ((volumes.old.usable ≡ false) ⊎ ¬ (specs.Valid (specs.disk_of volumes.old).now vol sector (count * 64)))
     }
     ensures no_room { result ≡ Full → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash {
         volumes.old.usable ≡ true
           → specs.Covers (specs.Putting (specs.disk_of volumes.old) vol sector (specs.piece volumes.old.work.old.words skip count))
@@ -1194,6 +1222,10 @@ pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures refused { result ≢ Done → disks.new.of ≡ disks.old.of }
     ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures refused_same { result ≡ Refused → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
+    ensures full { result ≢ Full }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
@@ -1248,6 +1280,10 @@ pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
           × (specs.there (specs.disk_of disks.old.volumes).now vol ≡ true)
           × specs.Others (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol
     }
+    ensures refused_same { result ≡ Refused → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done { result ≢ Done → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
+    ensures full { result ≢ Full }
     ensures holds { (u : ℕ) → u ≢ vol → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
@@ -1257,11 +1293,23 @@ pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
     remove(&mut disks.volumes, hw, &mut disks.slots, vol)
 }
 
-/// A number that no volume has, or 128 if there is none, or the drive did not say.
+/// The lowest number that no volume has, or 128 if every number 0..127 is taken or the drive did not say.
 pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
-    ensures same { result < 128 → (volumes.new.usable ≡ true) × (specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now }
+    ensures bound { result ≤ 128 }
+    ensures same { result < 128 → (volumes.new.usable ≡ true) × ((specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now) }
+    ensures free {
+        result < 128 → (volumes.new.usable ≡ true) × specs.Untouched volumes.old volumes.new
+          × specs.LowestFree (specs.disk_of volumes.old).now result
+    }
+    ensures full {
+        result ≡ 128 → volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new
+          × specs.AllUsedBelow (specs.disk_of volumes.old).now 128
+    }
+    ensures usable_same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures unchanged_or_failed { specs.UnchangedOrFailed volumes.old volumes.new }
+    ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
@@ -1288,6 +1336,10 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of disks.old.volumes).now w ≡ 0
     }
+    ensures refused_same { result ≡ Refused → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures not_done { result ≢ Done → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
+    ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
+    ensures full { result ≢ Full }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     let mut vm: usize = 0;
