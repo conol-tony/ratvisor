@@ -4,10 +4,21 @@
 Boots build/ratvisor-shell.efi with the shell guest images (as tools/shell.sh
 does) and an optional scratch NVMe volume disk under a caller-chosen RUN_DIR,
 drives the serial shell over a Unix socket, checks output assertions, writes a
-transcript (default: tools/observed/shell-demo.txt), and exits non-zero on any
-failure. Never touches real disks.
+transcript to RUN_DIR/shell-demo.txt, and exits non-zero on any failure. Never
+touches real disks.
 
-usage: shell-demo.py RUN_DIR [--transcript PATH] [--disk PATH | --disk-mib MIB | --no-disk]
+On a full passing default run (all default scenarios, default scratch NVMe disk
+and NIC, exit status 0), or when `--update-observed` is explicitly passed on a
+passing run, atomically replaces `tools/observed/shell-demo.txt`. Partial or
+failing runs never overwrite `tools/observed/shell-demo.txt`.
+
+Note on serial records: asynchronous background VM `watch()` notices that arrive
+between commands are dropped when synchronizing to the latest `ratvisor> `
+prompt redraw, so they do not appear in the shell-demo transcript. The complete,
+unfiltered serial stream is always recorded in `RUN_DIR/serial.log`.
+
+usage: shell-demo.py RUN_DIR [--transcript PATH] [--update-observed | --no-update-observed]
+                             [--disk PATH | --disk-mib MIB | --no-disk]
                              [--no-nic] [--only SCENARIO ...] [--list-scenarios]
 
 Environment overrides (matching tools/shell.sh and tools/run-qemu.sh):
@@ -28,16 +39,18 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(HERE)
+DEFAULT_OBSERVED = os.path.join(HERE, "observed", "shell-demo.txt")
 
 PROMPT = "ratvisor> "
 PROMPT_REDRAW = "\r\x1b[Kratvisor> "
 LINE_MAX = 96
 
-# Common raw control key bytes (sent without appending CR/LF).
+# Common raw control key bytes and ANSI escape keystrokes (sent without CR/LF).
 KEY_CTRL_C = b"\x03"
 KEY_BS = b"\x08"
 KEY_TAB = b"\x09"
@@ -45,6 +58,8 @@ KEY_ENTER = b"\x0d"
 KEY_CTRL_U = b"\x15"
 KEY_CTRL_RB = b"\x1d"
 KEY_DEL = b"\x7f"
+KEY_UP = b"\x1b[A"
+KEY_DOWN = b"\x1b[B"
 
 ANSI_RE = re.compile(
     r"\x1b\[[0-9;?=]*[ -/]*[@-~]"
@@ -110,11 +125,55 @@ def _as_tuple(value):
     return tuple(value)
 
 
+def _atomic_copy(src, dst):
+    """Atomically replaces `dst` with a copy of `src` via a sibling temp file."""
+    dst_real = os.path.realpath(dst)
+    parent = os.path.dirname(dst_real)
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(dst_real)}.{os.getpid()}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst_real)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def _termination_signal_handlers():
+    """Turns SIGTERM/SIGHUP into SystemExit on the main thread so finally blocks kill QEMU."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handle(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    previous = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            previous[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle)
+        except (OSError, ValueError):
+            pass
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            try:
+                signal.signal(sig, old)
+            except (OSError, ValueError):
+                pass
+
+
 class Shell:
     """Deterministic driver for ratvisor's serial shell over a QEMU Unix socket.
 
     Synchronizes on ratvisor's exact prompt redraw sequence (`\\r\\x1b[Kratvisor> `)
-    rather than sleeping for machine-dependent durations.
+    rather than sleeping for machine-dependent durations. Tracks the expected
+    prompt line buffer across printable keys, Backspace, Ctrl-C, and Ctrl-U so
+    intermediate redraws cannot desynchronize subsequent keystrokes.
     """
 
     def __init__(self, sock_path, proc=None, connect_timeout=60.0, stderr_path=None):
@@ -122,6 +181,7 @@ class Shell:
         self.proc = proc
         self.stderr_path = stderr_path
         self._raw = ""
+        self._typed = ""
         self.io = None
         deadline = time.monotonic() + connect_timeout
         while True:
@@ -231,52 +291,106 @@ class Shell:
             + re.escape(PROMPT_REDRAW),
             timeout=timeout,
         )
+        self._typed = ""
         return clean_output(matched[:-len(PROMPT_REDRAW)])
 
     def wait_prompt(self, timeout=30.0):
         """Waits for the next `ratvisor> ` prompt redraw; returns cleaned output before it."""
         before, _ = self.until_raw(re.escape(PROMPT_REDRAW), timeout=timeout)
+        self._typed = ""
         return clean_output(before)
 
     def _sync_stale_prompt(self):
-        """Drops any asynchronous pre-command prompt redraws (e.g. from background VM watch)."""
+        """Drops asynchronous pre-command prompt redraws (e.g. background VM watch notices).
+
+        Dropped watch messages are still preserved verbatim in `RUN_DIR/serial.log`.
+        """
         self.drain_nowait()
         idx = self._raw.rfind(PROMPT_REDRAW)
         if idx != -1:
             self._raw = self._raw[idx + len(PROMPT_REDRAW):]
 
     def send_key(self, key, *, wait_redraw=True, expect_text=None, timeout=15.0):
-        """Sends a single raw key byte WITHOUT appending a newline.
+        """Sends a single keystroke WITHOUT appending a newline.
 
-        When `wait_redraw` is True (the default at the shell prompt), waits for
-        ratvisor's `\\r\\x1b[Kratvisor> ` redraw (and `expect_text` if given)
-        so the firmware's UART queue never overflows and no sleeps are needed.
-        Returns the raw text that arrived before that redraw.
+        Accepts either a 1-byte key (int, 1-byte `bytes`, or 1-char `str`) or a
+        multi-byte ANSI escape sequence starting with `\\x1b` (e.g. `KEY_UP` =
+        `b"\\x1b[A"`, `KEY_DOWN` = `b"\\x1b[B"`), which is sent whole before
+        waiting for the single resulting prompt redraw. Non-escape multi-byte
+        values are rejected (use `send_keys` to send multiple single-byte keys).
+
+        When `wait_redraw` is True (the default at the shell prompt), tracks the
+        expected prompt prefix across printable ASCII, Backspace (0x08/0x7f),
+        Ctrl-C (0x03), and Ctrl-U (0x15) and waits for `\\r\\x1b[Kratvisor> ` +
+        expected prefix so intermediate redraws cannot desynchronize input.
+        For keys whose resulting buffer cannot be predicted (e.g. Tab 0x09 or
+        escape sequences like Up/Down history recall), prefix tracking resets
+        until `enter()`, `read_and_clear_line()`, Ctrl-C, or Ctrl-U; run such
+        raw-key tests with no background VMs emitting asynchronous watch notices.
+        Returns the raw text that arrived before the matched redraw.
         """
         if isinstance(key, int):
-            raw_byte = bytes([key])
+            raw_bytes = bytes([key])
         elif isinstance(key, str):
-            raw_byte = key.encode("latin-1")
+            raw_bytes = key.encode("latin-1")
         else:
-            raw_byte = bytes(key)
-        if len(raw_byte) != 1:
-            raise ValueError(f"send_key expects exactly 1 byte, got {len(raw_byte)}")
+            raw_bytes = bytes(key)
 
-        if wait_redraw:
-            self._sync_stale_prompt()
-        self.io.sendall(raw_byte)
+        if len(raw_bytes) == 0:
+            raise ValueError("send_key expects a non-empty keystroke")
+        is_escape_seq = len(raw_bytes) > 1 and raw_bytes[0] == 0x1B
+        if len(raw_bytes) != 1 and not is_escape_seq:
+            raise ValueError(
+                f"send_key expects 1 byte or an ESC sequence, got {raw_bytes!r}; "
+                "use send_keys() for multiple single-byte keys"
+            )
+
         if not wait_redraw:
+            self._typed = None
+            self.io.sendall(raw_bytes)
             return ""
-        target = PROMPT_REDRAW + (expect_text or "")
+
+        self._sync_stale_prompt()
+
+        # Predict the expected line buffer when deterministic.
+        predicted = None
+        if len(raw_bytes) == 1:
+            code = raw_bytes[0]
+            if code in (0x03, 0x15):
+                self._typed = ""
+                predicted = ""
+            elif 32 <= code < 127:
+                if self._typed is not None:
+                    if len(self._typed) < LINE_MAX:
+                        self._typed += chr(code)
+                    predicted = self._typed
+            elif code in (0x08, 0x7F):
+                if self._typed is not None:
+                    self._typed = self._typed[:-1]
+                    predicted = self._typed
+            else:
+                # Tab (0x09), Ctrl-P/Ctrl-N, etc.: resulting line depends on shell state.
+                self._typed = None
+        else:
+            # Multi-byte ANSI escape sequence (e.g. Up/Down arrow history recall).
+            self._typed = None
+
+        suffix = expect_text if expect_text is not None else (predicted or "")
+        self.io.sendall(raw_bytes)
+        target = PROMPT_REDRAW + suffix
         before, _ = self.until_raw(re.escape(target), timeout=timeout)
         return before
 
     def send_keys(self, data, *, wait_redraw=True, timeout=15.0):
-        """Sends raw key bytes one at a time WITHOUT appending a newline.
+        """Sends single-byte raw keys one at a time WITHOUT appending a newline.
 
-        Suitable for line-editing and Tab completion tests (Tab=0x09, BS=0x08,
-        Ctrl-C=0x03, Ctrl-U=0x15, partial prefixes, etc.). Returns the list of
-        pre-redraw raw segments (one per byte sent).
+        Uses `send_key` per byte, inheriting prefix tracking across printable
+        characters, Backspace (0x08), Ctrl-C (0x03), and Ctrl-U (0x15). For
+        multi-byte ANSI escape sequences (such as `KEY_UP`/`KEY_DOWN`), call
+        `send_key(KEY_UP)` directly. After an unknown-buffer key like Tab (0x09),
+        run without background VMs emitting asynchronous watch notices until
+        resynchronized via `read_and_clear_line()` or `enter()`.
+        Returns the list of pre-redraw raw segments (one per byte sent).
         """
         raw_bytes = data.encode("latin-1") if isinstance(data, str) else bytes(data)
         segments = []
@@ -286,19 +400,36 @@ class Shell:
 
     def read_and_clear_line(self, timeout=15.0):
         """Synchronizes with Ctrl-U (0x15) to return the exact text on the prompt line and clear it."""
+        prior_typed = self._typed
         before = self.send_key(KEY_CTRL_U, wait_redraw=True, timeout=timeout)
-        return strip_ansi(before)
+        wire_text = strip_ansi(before)
+        if wire_text or prior_typed is None:
+            return wire_text
+        return prior_typed
 
     def enter(self, *, timeout=60.0, expect_prompt=True):
         """Sends CR (0x0d) to execute whatever is currently on the prompt line.
 
         Returns `(executed_line, output, elapsed_seconds)`.
         """
+        expected_line = self._typed
+        self._typed = ""
         start = time.monotonic()
         self.io.sendall(KEY_ENTER)
         before_nl, _ = self.until_raw(r"\r\n", timeout=min(timeout, 20.0))
-        executed = clean_output(before_nl)
+        if expected_line is not None and "\r\x1b[K" in before_nl:
+            if not before_nl.endswith(PROMPT_REDRAW + expected_line):
+                self.until_raw(
+                    re.escape(PROMPT_REDRAW + expected_line) + r"\r\n",
+                    timeout=min(timeout, 20.0),
+                )
+            executed = expected_line
+        elif expected_line is not None and not strip_ansi(before_nl):
+            executed = expected_line
+        else:
+            executed = clean_output(before_nl)
         if not expect_prompt:
+            self._typed = None
             return executed, "", time.monotonic() - start
         output = self.wait_prompt(timeout=timeout)
         return executed, output, time.monotonic() - start
@@ -306,35 +437,10 @@ class Shell:
     def ask(self, line, *, timeout=60.0, expect_prompt=True):
         """Types `line` at the `ratvisor> ` prompt, submits it, and returns `(output, elapsed)`."""
         self._sync_stale_prompt()
-        typed_len = 0
-        for ch in line:
-            code = ord(ch)
-            if 32 <= code < 127:
-                if typed_len < LINE_MAX:
-                    typed_len += 1
-                expected = line[:typed_len]
-                self.send_key(ch, wait_redraw=True, expect_text=expected, timeout=15.0)
-            else:
-                self.send_key(ch, wait_redraw=True, timeout=15.0)
-
-        start = time.monotonic()
-        self.io.sendall(KEY_ENTER)
-        # Normal case: `\r\n` arrives immediately after the echoed command line.
-        # If background `watch()` redrew the prompt right before CR, wait for the
-        # redrawn `PROMPT_REDRAW + expected + \r\n`.
-        before_nl, _ = self.until_raw(r"\r\n", timeout=min(timeout, 20.0))
-        if "\r\x1b[K" in before_nl:
-            expected_line = line[:LINE_MAX]
-            if not before_nl.endswith(PROMPT_REDRAW + expected_line):
-                self.until_raw(
-                    re.escape(PROMPT_REDRAW + expected_line) + r"\r\n",
-                    timeout=min(timeout, 20.0),
-                )
-
-        if not expect_prompt:
-            return "", time.monotonic() - start
-        output = self.wait_prompt(timeout=timeout)
-        return output, time.monotonic() - start
+        self._typed = ""
+        self.send_keys(line, wait_redraw=True, timeout=15.0)
+        _, output, elapsed = self.enter(timeout=timeout, expect_prompt=expect_prompt)
+        return output, elapsed
 
     def console_attach(self, vm, timeout=20.0):
         """Runs `console <vm>` and leaves the session attached to that VM's serial console."""
@@ -383,9 +489,11 @@ class Report:
             self.say(f"  [WRONG] {name}{suffix}")
         return passed
 
-    def check(self, name, text, *, expect=(), absent=()):
-        """Asserts every substring in `expect` is present and every substring in `absent` is absent."""
+    def check(self, name, text, *, expect=(), absent=(), exact=None):
+        """Asserts exact match (if `exact` is set) and required/forbidden substrings."""
         problems = []
+        if exact is not None and text != exact:
+            problems.append(f"expected exact {exact!r}, got {text!r}")
         for sub in _as_tuple(expect):
             if sub not in text:
                 problems.append(f"missing {sub!r}")
@@ -400,13 +508,13 @@ class Report:
         return self.good
 
 
-def ask(shell, report, cmd, name=None, *, expect=(), absent=(), timeout=60.0):
-    """Helper: sends `cmd`, logs output to `report`, and checks expect/absent assertions."""
+def ask(shell, report, cmd, name=None, *, expect=(), absent=(), exact=None, timeout=60.0):
+    """Helper: sends `cmd`, logs output to `report`, and checks expect/absent/exact assertions."""
     out, took = shell.ask(cmd, timeout=timeout)
     header = f"\n{PROMPT}{cmd}    ({took * 1000:.0f} ms)"
     report.say(header + ("\n" + out if out else ""))
-    if name is not None or expect or absent:
-        report.check(name or cmd, out, expect=expect, absent=absent)
+    if name is not None or expect or absent or exact is not None:
+        report.check(name or cmd, out, expect=expect, absent=absent, exact=exact)
     return out
 
 
@@ -454,7 +562,8 @@ def launch_shell(
     - Copies `images/shell/{vmlinuz,initrd,initrd-disk}` into `run_dir/esp/EFI/ratvisor/`.
     - If `disk` is provided, attaches that raw image as an NVMe drive (refusing block devices).
     - Else if `disk_mib` is positive, creates a fresh scratch NVMe volume disk `run_dir/disk.raw`.
-    - Always kills the QEMU process group on exit or failure.
+    - Installs SIGTERM/SIGHUP handlers (on the main thread) so `finally` always
+      kills the QEMU process group on termination, timeout, or failure.
     """
     run = os.path.realpath(run_dir)
     os.makedirs(run, exist_ok=True)
@@ -515,35 +624,36 @@ def launch_shell(
     stderr_fh = open(stderr_path, "wb")
     qemu = None
     shell = None
-    try:
-        qemu = subprocess.Popen(
-            [
-                os.path.join(HERE, "run-qemu.sh"),
-                run,
-                "--socket",
-                "--timeout",
-                str(qemu_timeout),
-                "--",
-                "-device",
-                "intel-iommu,intremap=off,aw-bits=48",
-                *drive_args,
-                *nic_args,
-                *extra_qemu_args,
-            ],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_fh,
-            start_new_session=True,
-        )
-        shell = Shell(sock, proc=qemu, stderr_path=stderr_path)
-        greeting = shell.wait_boot(timeout=boot_timeout)
-        yield shell, greeting
-    finally:
-        if shell is not None:
-            shell.close()
-        _terminate_qemu(qemu)
-        stderr_fh.close()
+    with _termination_signal_handlers():
+        try:
+            qemu = subprocess.Popen(
+                [
+                    os.path.join(HERE, "run-qemu.sh"),
+                    run,
+                    "--socket",
+                    "--timeout",
+                    str(qemu_timeout),
+                    "--",
+                    "-device",
+                    "intel-iommu,intremap=off,aw-bits=48",
+                    *drive_args,
+                    *nic_args,
+                    *extra_qemu_args,
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_fh,
+                start_new_session=True,
+            )
+            shell = Shell(sock, proc=qemu, stderr_path=stderr_path)
+            greeting = shell.wait_boot(timeout=boot_timeout)
+            yield shell, greeting
+        finally:
+            if shell is not None:
+                shell.close()
+            _terminate_qemu(qemu)
+            stderr_fh.close()
 
 
 # ---------------------------------------------------------------------------
@@ -553,29 +663,36 @@ def launch_shell(
 
 
 def scenario_help(shell, report):
-    """Covers `help` output."""
+    """Covers `help` output (exact command lines as they stand on main; #6 rewrites to grouped syntax)."""
     report.say("\n== help ==")
-    ask(
+    expected_help_lines = (
+        "list                  the virtual machines",
+        "create MIB VCPUS      a new one, with this memory and these processors",
+        "delete NUMBER         removes one that is stopped",
+        "start NUMBER          starts one, which runs from then on by itself",
+        "console NUMBER        shows its console; Ctrl-] or F12 comes back here",
+        "stop NUMBER           stops one at once, as if its power went",
+        "clone NUMBER          a new one like it, whose disk is a clone of its volume",
+        "volume                the volumes that machines can have as disks, and their commands",
+        "forward PORT NUMBER VMPORT   leads connections from outside to a machine",
+        "forward PORT          ends that; forward alone lists them",
+        "net                   the network card, and how it does",
+        "usb                   what is plugged in",
+        "boot                  stops them all, and boots the disk, as one guest",
+        "reboot                resets the machine",
+    )
+    out = ask(
         shell,
         report,
         "help",
-        "help lists shell commands",
-        expect=(
-            "list",
-            "create MIB VCPUS",
-            "delete NUMBER",
-            "start NUMBER",
-            "console NUMBER",
-            "stop NUMBER",
-            "clone NUMBER",
-            "volume",
-            "forward",
-            "net",
-            "usb",
-            "boot",
-            "reboot",
-        ),
+        "help lists every command line",
+        expect=expected_help_lines,
         absent=("unknown command",),
+    )
+    report.expect(
+        "help output has exact expected line set",
+        tuple(out.splitlines()) == expected_help_lines,
+        f"got {len(out.splitlines())} lines",
     )
 
 
@@ -720,15 +837,17 @@ def scenario_volumes(shell, report):
         "volume",
         "volume alone prints subcommand help",
         expect=(
-            "volume list",
-            "volume create VOLUME MIB",
-            "volume clone VOLUME NEW",
-            "volume delete VOLUME",
-            "volume read VOLUME SECTOR",
-            "volume write VOLUME SECTOR TEXT",
-            "volume attach VOLUME NUMBER",
-            "volume detach NUMBER",
-            "volume format",
+            "volume list               the volumes, and the room for them",
+            "volume create VOLUME MIB  a new one, all zeros, that takes room as it is written",
+            "volume clone VOLUME NEW   a new one with the same content, at once",
+            "volume delete VOLUME      removes one that is no machine's disk",
+            "volume info VOLUME        its size, and whose disk it is",
+            "volume read VOLUME SECTOR        shows 512 bytes of it",
+            "volume write VOLUME SECTOR TEXT  writes the text there, and zeros up to 512 bytes",
+            "volume attach VOLUME NUMBER      is the disk of that stopped machine from now on",
+            "volume detach NUMBER      the machine has no volume any more; the volume stays",
+            "volume format             makes the partition ready, if its start is all zeros",
+            "volume format anyway      the same whatever is there: ALL VOLUMES ARE LOST",
         ),
         absent=("unknown command",),
     )
@@ -950,8 +1069,8 @@ def scenario_vm_clone(shell, report):
 
 
 def scenario_line_editing(shell, report):
-    """Covers raw key byte input without newline: backspace (0x08), Ctrl-U (0x15), Ctrl-C (0x03), Tab (0x09)."""
-    report.say("\n== raw keys and line editing (backspace, Ctrl-U, Ctrl-C, Tab) ==")
+    """Covers raw keystrokes without newline: backspace (0x08), Ctrl-U (0x15), Ctrl-C (0x03), Tab (0x09), Up arrow."""
+    report.say("\n== raw keys and line editing (backspace, Ctrl-U, Ctrl-C, Tab, Up) ==")
 
     # Backspace (0x08): type "lisx", backspace, "t", then Enter -> runs `list`.
     shell.send_keys(b"lisx")
@@ -959,6 +1078,7 @@ def scenario_line_editing(shell, report):
     shell.send_keys(b"t")
     executed, out, took = shell.enter()
     report.say(f"\n{PROMPT}<raw: lisx + BS + t + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
+    report.expect("raw backspace produced exact command 'list'", executed == "list", f"got {executed!r}")
     report.check(
         "raw backspace edits line to `list`",
         out,
@@ -975,7 +1095,11 @@ def scenario_line_editing(shell, report):
         f"\n{PROMPT}<raw: garbage_u + Ctrl-U + list + CR> (cleared {cleared_before!r}) -> "
         f"{executed!r}    ({took * 1000:.0f} ms)\n{out}"
     )
-    report.expect("read_and_clear_line captured pre-Ctrl-U buffer", cleared_before == "garbage_u")
+    report.expect(
+        "read_and_clear_line captured pre-Ctrl-U buffer",
+        cleared_before == "garbage_u",
+        f"got {cleared_before!r}",
+    )
     report.check(
         "Ctrl-U clears line so subsequent `list` runs cleanly",
         out,
@@ -996,13 +1120,19 @@ def scenario_line_editing(shell, report):
         absent=("unknown command",),
     )
 
-    # Raw Tab (0x09) without newline: prompt redraws cleanly (no crash/hang) and accepts further keys.
-    # On main today Tab is ignored; #7 completion tests will assert completed text here.
+    # Multi-byte ANSI escape keystroke (Up arrow = ESC [ A): recalls previous `list` command.
+    shell.send_key(KEY_UP)
+    recalled = shell.read_and_clear_line()
+    report.say(f"\n{PROMPT}<raw: UP + Ctrl-U> -> recalled {recalled!r}")
+    report.expect("Up arrow recalls previous command 'list'", recalled == "list", f"got {recalled!r}")
+
+    # Raw Tab (0x09) without newline: on main today Tab leaves the buffer unchanged as "li".
+    # #7 completion tests will assert completed text here instead.
     shell.send_keys(b"li")
     shell.send_key(KEY_TAB)
     tab_line = shell.read_and_clear_line()
     report.say(f"\n{PROMPT}<raw: li + TAB + Ctrl-U> -> line was {tab_line!r}")
-    report.expect("raw Tab (0x09) keeps prompt responsive", tab_line.startswith("li"))
+    report.expect("raw Tab (0x09) keeps prompt line intact as 'li'", tab_line == "li", f"got {tab_line!r}")
 
 
 def scenario_negative(shell, report):
@@ -1135,15 +1265,15 @@ def scenario_negative(shell, report):
         shell,
         report,
         "   ",
-        "whitespace-only line produces no error",
-        absent=("unknown command",),
+        "whitespace-only line produces exact empty output",
+        exact="",
     )
     ask(
         shell,
         report,
         "",
-        "empty line produces no error",
-        absent=("unknown command",),
+        "empty line produces exact empty output",
+        exact="",
     )
 
 
@@ -1163,6 +1293,8 @@ def run_scenarios(
     scenarios=None,
     *,
     transcript=None,
+    update_observed=False,
+    observed_path=DEFAULT_OBSERVED,
     disk=None,
     disk_mib=256,
     nic=True,
@@ -1170,12 +1302,21 @@ def run_scenarios(
     mem=None,
     qemu_timeout=300,
 ):
-    """Boots ratvisor-shell in QEMU and runs the requested scenarios; returns exit code (0/1)."""
+    """Boots ratvisor-shell in QEMU and runs the requested scenarios; returns exit code (0/1).
+
+    Writes the run transcript to `transcript` (default: `RUN_DIR/shell-demo.txt`).
+    When `update_observed` is True and all checks pass, atomically replaces
+    `observed_path` (`tools/observed/shell-demo.txt`) after the run finishes.
+    """
+    run = os.path.realpath(run_dir)
+    os.makedirs(run, exist_ok=True)
+    transcript_path = transcript if transcript is not None else os.path.join(run, "shell-demo.txt")
     selected = list(SCENARIOS.keys()) if scenarios is None else list(scenarios)
-    report = Report(transcript)
+    report = Report(transcript_path)
+    passed = False
     try:
         with launch_shell(
-            run_dir,
+            run,
             disk=disk,
             disk_mib=disk_mib,
             nic=nic,
@@ -1201,6 +1342,10 @@ def run_scenarios(
     finally:
         passed = report.summary()
         report.close()
+
+    if passed and update_observed and observed_path:
+        if os.path.realpath(transcript_path) != os.path.realpath(observed_path):
+            _atomic_copy(transcript_path, observed_path)
     return 0 if passed else 1
 
 
@@ -1211,12 +1356,24 @@ def parse_args(argv):
     parser.add_argument(
         "run_dir",
         nargs="?",
-        help="Scratch directory for ESP, OVMF vars, serial socket/log, and scratch disk.",
+        help="Scratch directory for ESP, OVMF vars, serial socket/log, transcript, and scratch disk.",
     )
     parser.add_argument(
         "--transcript",
-        default=os.path.join(HERE, "observed", "shell-demo.txt"),
-        help="Output transcript path (default: tools/observed/shell-demo.txt).",
+        default=None,
+        help="Output transcript path (default: RUN_DIR/shell-demo.txt).",
+    )
+    obs_group = parser.add_mutually_exclusive_group()
+    obs_group.add_argument(
+        "--update-observed",
+        action="store_true",
+        default=None,
+        help="Atomically copy the transcript to tools/observed/shell-demo.txt if all checks pass.",
+    )
+    obs_group.add_argument(
+        "--no-update-observed",
+        action="store_true",
+        help="Never overwrite tools/observed/shell-demo.txt, even on a full passing run.",
     )
     disk_group = parser.add_mutually_exclusive_group()
     disk_group.add_argument("--disk", help="Existing raw NVMe disk image (never a real block device).")
@@ -1269,10 +1426,26 @@ def main(argv=None):
     selected = args.only
     if selected is None and args.no_disk:
         selected = [k for k in SCENARIOS if k not in ("volumes", "vm_clone")]
+
+    is_full_default_run = (
+        args.only is None
+        and not args.no_disk
+        and not args.no_nic
+        and args.disk is None
+        and args.transcript is None
+    )
+    if args.no_update_observed:
+        update_observed = False
+    elif args.update_observed:
+        update_observed = True
+    else:
+        update_observed = is_full_default_run
+
     rc = run_scenarios(
         args.run_dir,
         scenarios=selected,
         transcript=args.transcript,
+        update_observed=update_observed,
         disk=args.disk,
         disk_mib=disk_mib,
         nic=not args.no_nic,

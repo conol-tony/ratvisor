@@ -928,7 +928,7 @@ Commands:
 
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
-    tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes tools/observed/shell-demo.txt)
+    tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -937,7 +937,12 @@ Commands:
 `tools/shell-demo.py` drives `ratvisor-shell.efi` over a serial socket on scratch files under
 `RUN_DIR` (with guest images and a scratch NVMe volume disk by default; pass `--no-disk` or
 `--disk PATH` to override), checks shell commands, raw line-editing keys and negative cases, and
-writes a transcript ([what it said](tools/observed/shell-demo.txt)).
+writes the run transcript to `RUN_DIR/shell-demo.txt`. It atomically updates
+[tools/observed/shell-demo.txt](tools/observed/shell-demo.txt) only on a full passing run (or
+when `--update-observed` is passed and all checks pass); partial (`--only`, `--no-disk`, etc.)
+and failing runs leave the observed file untouched. Asynchronous background VM `watch` notices
+that arrive between commands are dropped from the transcript; `RUN_DIR/serial.log` keeps the
+full serial stream.
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU
