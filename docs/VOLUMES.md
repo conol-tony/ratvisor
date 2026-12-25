@@ -62,9 +62,19 @@ again. `delete NUMBER` leaves the machine's volume too; `volume delete` removes 
 
 **What the first start does.** The small Ubuntu, which `start` puts in the machine's memory, looks at the disk (`guest/root`). If
 the disk has nothing but zeros, all of which it reads first, it makes an ext4 file system there, copies itself to it (about 80 MiB), and
-goes on from there. In QEMU that took 28 s for 8 GiB, 17 s of them for the reading. It writes to no disk that has anything else. The disk's last sector says while this goes on that it
-is not done, so if the machine is stopped, the next start begins again. A disk with a partition table is not looked at: it is started as Ubuntu's
-cloud image.
+goes on from there. In QEMU that took 28 s for 8 GiB, 17 s of them for the reading. Nothing that a disk says of itself has it written over: only that every byte of it was read, and is
+zero. A disk that has anything else, or that cannot be read, is left as it is, and this Ubuntu then runs from memory, says so, and forgets everything when it
+stops. That is so too if the machine was stopped while Ubuntu was being put there. To put it there all the same, **and lose all that the disk has**, log in as
+`root` (the password is `ubuntu`) and type `ratvisor-root install /dev/vda`, and stop and start the machine.
+
+A disk counts as a root drive if its file system has the label `ratvisor-root`, an `/init`, and a file `/.ratvisor-root` with the file system's own UUID, which is
+written last. That is looked at with the disk made read-only, and its journal left alone. Then the system checks and mounts it, and from then on it is the
+machine's to write. So a disk that someone made to look just like a root drive is written as one.
+
+`start` reads a volume's table of partitions first. If its first partition has a file system with the label
+`cloudimg-rootfs`, as Ubuntu's cloud image has, it starts that, in the image's own way; with any other volume the small Ubuntu starts, which looks at the disk as
+above. If the drive does not say what is there, the machine does not start. A machine's own partition is not looked at: it is always started as the cloud image
+(`tools/make-disk.sh`), and if it has something else Linux waits for a root device that is not there.
 
 | Command | What it does |
 |---|---|
@@ -107,8 +117,8 @@ run again with that, and all was as it should be.)
 | `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
 | `tools/volumes-root.py DIR` | machines that boot from a root drive: `volume format`, `volume create 0 4096`, `create 4096 2`, `start 0`, `stop 0`, `volume attach 0 0`, `start 0`. Ubuntu is put on each of the two drives once, and each keeps what is written to it | [volumes-root.txt](../tools/observed/volumes-root.txt) |
 | `USB=1 tools/volumes-root.py DIR` | the same on a USB disk | [volumes-root-usb.txt](../tools/observed/volumes-root-usb.txt) |
-| `tools/volumes-root.py DIR --stop` | a machine that is stopped while Ubuntu is put on its drive, and started again; its clone; and a machine without a disk | [volumes-root-stop.txt](../tools/observed/volumes-root-stop.txt) |
-| `tools/volumes-root.py DIR --other` | a volume with something else on it, which is not written | [volumes-root-other.txt](../tools/observed/volumes-root-other.txt) |
+| `tools/volumes-root.py DIR --stop` | a machine that is stopped while Ubuntu is put on its drive, and started again, which leaves the drive as it is until `ratvisor-root install` is typed; its clone; and a machine without a disk | [volumes-root-stop.txt](../tools/observed/volumes-root-stop.txt) |
+| `tools/volumes-root.py DIR --other` | six volumes with something else on them, such as text, file systems that are no root drive, and tables of partitions without the cloud image: each is byte by byte what it was, and the machine starts from memory | [volumes-root-other.txt](../tools/observed/volumes-root-other.txt) |
 | `USB=1 tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside, on a USB disk | [volumes-usb.txt](../tools/observed/volumes-usb.txt) |
 | `USB=1 tools/volumes-demo.py DIR --linux` | Ubuntu on a volume on a USB disk, cloned while it runs, and both at once | [volumes-usb-linux.txt](../tools/observed/volumes-usb-linux.txt) |
 | `USB=1 tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same USB disk | [volumes-usb-beside.txt](../tools/observed/volumes-usb-beside.txt) |
@@ -178,8 +188,8 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
 | Not destroying other data | done: only a partition made for this; `format` looks first; `delete` and `format` spare machines' disks |
 | Memory for the counts | done: 18 MiB more of ratvisor's own memory with the shell, for up to 1 TiB of chunks |
-| Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `create` with a root drive's size, `clone`, and `volume format`, `create`, `clone` and `delete`, when they say that it is done. The others (`list`, `attach`, `detach`, `read`, `write`) are not in that theorem |
-| A root drive for each new machine | done: `create` makes it, and the small Ubuntu puts itself there at the first start. What the guest does is not proved |
+| Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `create`, `clone`, and `volume format`, `create`, `clone` and `delete`, when they say that it is done. The others (`list`, `attach`, `detach`, `read`, `write`) are not in that theorem |
+| A root drive for each new machine | done: `create` makes it, and the small Ubuntu puts itself there at the first start. That `start` reads the first sector of that machine's volume, and does not go on if it cannot, is proved (`Probed`); what it makes of that, and what the guest does, is not |
 | More than one disk for a machine; the cloud image on a drive that `create` makes | not done: `volume attach` replaces the machine's disk, and `tools/volumes.py import` puts the cloud image in a volume from outside |
 | The clone of a machine | done: `clone NUMBER`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
 | A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS) |

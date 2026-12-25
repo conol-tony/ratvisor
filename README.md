@@ -593,7 +593,8 @@ the root drives that came after that have not run there.
 
 A machine that `create` made with a root drive put Ubuntu there and ran from it, in QEMU on an NVMe drive and on a USB disk
 ([what it said](tools/observed/volumes-root.txt), `tools/volumes-root.py`). It was given another volume, of zeros, and
-booted from that; and both drives had kept what was written to them. Until then such a volume left the machine waiting for a root
+booted from that; and both drives had kept what was written to them. Disks that have anything but zeros are not written, unless someone types that
+([when it writes](docs/VOLUMES.md#use)). Until then such a volume left the machine waiting for a root
 device, as it was started like a disk with the cloud image, and a machine without a disk ran from memory only.
 
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
@@ -827,6 +828,10 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
   failure. Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `clone` says that it may
   be there, and `volume list` and `volume delete` show and remove it;
+- `create`, with a size for the disk or without, is told as done only if there is a new machine of that size and with those processors at a
+  number that was free; and if it is told as anything else, the table has the machines that it had (`Creates`, `Undone`);
+- `start NUMBER`, for a machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
+  when the line was typed, was read as the area holds it (`Probed`). What `start` makes of it, the choice between the cloud image and the small Ubuntu, is not proved;
 - `create MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine of that size and with those
   processors, which has a volume that is new, that no machine had, of just that many MiB, all zeros. Every other machine has the
   volume that it had, and every other volume is what it was (`Rooted`). Without `DISKMIB` it is either that, with 8192 MiB, or no
@@ -1349,8 +1354,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 937 mutants:
-- 919 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 944 mutants:
+- 926 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1365,9 +1370,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-842 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+847 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 760 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 765 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 82 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1380,10 +1385,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 95 survive, each marked in the list with its reason:
+The other 97 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 77 lie outside what the proofs claim, and the "Limits" below list them:
+- 79 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1425,8 +1430,8 @@ The other 95 survive, each marked in the list with its reason:
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
-  - of root drives: `create` that never makes one unless its size was typed, a volume with a partition table that is taken for one
-    without, and one without that is started as the cloud image;
+  - of root drives: `create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
+    did not say it; a volume with the cloud image that is not started as that, and others that are (two mutants);
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
     again.
 
