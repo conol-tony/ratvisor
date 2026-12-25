@@ -2524,7 +2524,7 @@ rv_shell ¦ root-too-large ¦         if three && third > 16384 { ¦         if 
 rv_shell ¦ start-looks-elsewhere ¦         if !volumes_ready(hw, disks) {⏎            return FAILED;⏎        }⏎        let vol = disks.of[slot] - 1; ¦         let vol = disks.of[slot] - 2;
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
-~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ 0;
+~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };
 # Outside the proofs: every volume is taken for a disk without partitions, and a cloud image does not start from it (tools/volumes-demo.py
 # --linux sees it).
 ~rv_shell ¦ x-start-no-partitions ¦     words[63] >> 48 == 0xaa55 ¦     words[63] >> 48 == 0x55aa
