@@ -2684,6 +2684,12 @@ rv_shell ¦ tab-prefix-skips-first ¦     let mut i: usize = 0;⏎    while i < 
 rv_shell ¦ tab-past-reset ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed); ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.past.at = shell.past.count;
 # Tab is handled before checking whether a VM console is attached.
 rv_shell ¦ tab-in-console ¦     if shell.attached < NONE {⏎        if code == 29 || scan == F12 { ¦     if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        prompt(hw, shell);⏎        return NEXT_KEY;⏎    }⏎    if shell.attached < NONE {⏎        if code == 29 || scan == F12 {
+# `take_key` dispatches Tab on code 11 instead of code 9, disabling Tab completion.
+rv_shell ¦ tab-dispatch-wrong-key ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed); ¦     } else if code == 11 {⏎        complete(hw, &shell.vms, &mut shell.typed);
+# `take_key` clears the prompt buffer immediately after calling `complete`.
+rv_shell ¦ tab-clears-after-complete ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎    } else if code >= 32 ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.typed.len = 0;⏎    } else if code >= 32
+# `complete` omits the trailing space when a unique completion reaches 95 bytes (off-by-one room check).
+rv_shell ¦ tab-omits-last-space ¦             typed.len = len + ext;⏎            if typed.len < LINE {⏎                typed.bytes[typed.len] = 32; ¦             typed.len = len + ext;⏎            if typed.len + 1 < LINE {⏎                typed.bytes[typed.len] = 32;
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.

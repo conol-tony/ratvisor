@@ -572,11 +572,13 @@ bytes per line, and exact rendered figures). Tab completion (`complete`, called 
 shell prompt and without access to `Shell`, `Disks`, `Layout`, or `Past`) derives its candidates from the same
 command table and proves (`cmd_arg_kind::vm_matches_help`) that `ARG_VM` agrees with `VM` placeholders across
 all 26 commands; `complete` preserves `hw`, keeps the typed prefix within 96 bytes, leaves the line unchanged
-on no match, rules out no matching candidate, appends a trailing space only on a unique complete match,
-extends to the full shared prefix whenever it fits, and produces words accepted by `lookup_group`,
-`lookup_command`, or `resolve_vm_spec`. `take_key` proves non-Enter keys never change `disks` or `told`
-(`only_enter`), Tab at the prompt returns `NEXT_KEY` without changing history, attachment, forwards, owners,
-or storage (`tab`), and non-Enter keys while a console stays shown leave the prompt buffer unchanged (`console_keys`). Not
+on no match, rules out no matching candidate, appends a trailing space on a unique complete match if and
+only if it fits before byte 96 (`space_unique`, `unique_space`), extends to the full shared prefix whenever
+it fits, and produces words accepted by `lookup_group`, `lookup_command`, or `resolve_vm_spec` (bundled in
+`Completed`). `take_key` proves non-Enter keys never change `disks` or `told` (`only_enter`), Tab at the
+prompt returns `NEXT_KEY` with the returned prompt buffer satisfying `Completed` under the post-watch VM
+table without changing history, attachment, forwards, owners, or storage (`tab`), and non-Enter keys while a
+console stays shown leave the prompt buffer unchanged (`console_keys`). Not
 proved of Tab completion: what is listed on screen or serial, and that keys arrive as typed. In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
@@ -1426,8 +1428,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1039 mutants:
-- 1021 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1042 mutants:
+- 1024 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1442,12 +1444,12 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-934 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+937 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the two crates changed or re-verified for Tab completion — `rv_shell` and `ratvisor` —
-all 205 refused mutants were rerun in full: 163 leave a goal open, 42 fail a written proof, and 0
+all 208 refused mutants were rerun in full: 165 leave a goal open, 43 fail a written proof, and 0
 are refused by names only):
-- 825 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 109 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 827 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 110 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up

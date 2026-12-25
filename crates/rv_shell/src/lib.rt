@@ -3380,6 +3380,13 @@ fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
             × specs.Says typed.new.bytes (specs.cur_word_start typed.old.bytes typed.old.len) (typed.new.len - 1) cand
             × ((other : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len other → other ≡ cand)
     }
+    ensures unique_space {
+        (cand : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len cand
+          → ((other : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len other → other ≡ cand)
+          → specs.cur_word_start typed.old.bytes typed.old.len + length cand < 96
+          → (typed.new.len ≡ specs.cur_word_start typed.old.bytes typed.old.len + length cand + 1)
+            × (get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32)
+    }
     ensures maximal {
         (c1 : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len c1
           → ((typed.old.len < typed.new.len) × (get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32) → specs.No)
@@ -3402,6 +3409,7 @@ fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
                → specs.AcceptedWord vms.now typed.old.bytes typed.old.len typed.new.bytes
                    (specs.cur_word_start typed.old.bytes typed.old.len) (specs.completed_end typed.old typed.new))
     }
+    ensures completed { specs.Completed vms.now typed.old typed.new }
 {
     let len = typed.len;
     let mut pos: usize = 0;
@@ -3547,6 +3555,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
             × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
             × (shell.new.info ≡ shell.old.info) × (shell.new.told ≡ shell.old.told)
             × (disks.new ≡ disks.old)
+            × specs.Completed shell.new.vms shell.old.typed shell.new.typed
     }
     ensures console_keys {
         shell.old.begun ≡ true → shell.old.attached < 64

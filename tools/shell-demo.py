@@ -1792,30 +1792,36 @@ def scenario_line_editing(shell, report):
     report.expect("raw Tab (0x09) completes 'vm li' to 'vm list '", tab_line == "vm list ", f"got {tab_line!r}")
 
 
-def _extract_tab_listing(before):
-    """Extracts the exact listing rows printed by `complete` before the prompt redraw.
+def _extract_tab_listing(before, *, expected_prefix=""):
+    """Validates and extracts the exact listing rows printed by `complete` before the prompt redraw.
 
-    Returns `None` if no listing was printed (no CRLF before the prompt redraw), or the
-    list of raw ASCII rows (between the leading CRLF and the final CRLF) if a listing
-    was printed, along with a boolean `crlf_ok` checking that every line ended with CRLF.
+    `expected_prefix` is the exact prompt text already pending in the serial buffer when a
+    consecutive Tab follows an earlier Tab without an intervening `read_and_clear_line()`.
+    For an ordinary Tab (after `send_keys()` or empty line), `expected_prefix` is `""`.
+
+    Returns `(rows, ok)`:
+    - If nothing was printed after `expected_prefix` (`rest == ""`), returns `([], True)`.
+      Any stray byte (such as bell 0x07, ANSI escape, or unsolicited CRLF) returns `ok=False`.
+    - Otherwise `rest` must be strictly framed as `\\r\\n<row1>\\r\\n...\\r\\n` with at least one
+      non-empty row, every row printable ASCII (`0x20..=0x7E`), no stray CR/LF/ESC/BEL, and
+      length <= 78 bytes.
     """
-    if "\n" not in before and "\r" not in before:
-        return [], True
-    if "\r\n" not in before:
+    if not before.startswith(expected_prefix):
         return [before], False
-    _, after_first = before.split("\r\n", 1)
-    if not after_first:
+    rest = before[len(expected_prefix):]
+    if rest == "":
         return [], True
-    crlf_ok = after_first.endswith("\r\n")
-    body = after_first[:-2] if crlf_ok else after_first
+    if not (rest.startswith("\r\n") and rest.endswith("\r\n") and len(rest) > 4):
+        return [rest], False
+    body = rest[2:-2]
     rows = body.split("\r\n")
-    # Every row must be plain printable ASCII without stray CR/LF or ANSI escapes.
+    ok = bool(rows)
     for row in rows:
-        if "\r" in row or "\n" in row or "\x1b" in row:
-            crlf_ok = False
+        if not row or len(row) > 78:
+            ok = False
         if any(ord(ch) < 32 or ord(ch) > 126 for ch in row):
-            crlf_ok = False
-    return rows, crlf_ok
+            ok = False
+    return rows, ok
 
 
 def scenario_completion(shell, report, expect_disk=True):
@@ -1877,7 +1883,6 @@ def scenario_completion(shell, report, expect_disk=True):
     check_tab("xyz", "xyz", [], "'xyz' has no match and stays unchanged")
     check_tab("stor format a", "stor format anyway ", [], "'stor format a' completes to 'stor format anyway '")
     check_tab("stor write data 0 he", "stor write data 0 he", [], "free text arg is not completed")
-    check_tab("stor attach w", "stor attach w", [], "VOL arg 0 of stor attach is not completed")
     check_tab(
         "system ",
         "system ",
@@ -1886,8 +1891,11 @@ def scenario_completion(shell, report, expect_disk=True):
     )
     check_tab("system rep", "system report ", [], "'system rep' completes to 'system report '")
 
-    # Room boundary: 90 blanks + 'syst' (94 bytes) -> 90 blanks + 'system' (96 bytes, no space);
+    # Room boundary:
+    # 89 blanks + 'syst' (93 bytes) -> 89 blanks + 'system ' (96 bytes, trailing space fits);
+    # 90 blanks + 'syst' (94 bytes) -> 90 blanks + 'system' (96 bytes, no space);
     # 91 blanks + 'syst' (95 bytes) -> unchanged (95 bytes).
+    check_tab(" " * 89 + "syst", " " * 89 + "system ", [], "89 blanks + 'syst' fits at 96 bytes with trailing space")
     check_tab(" " * 90 + "syst", " " * 90 + "system", [], "90 blanks + 'syst' fits at 96 bytes with no space")
     check_tab(" " * 91 + "syst", " " * 91 + "syst", [], "91 blanks + 'syst' does not fit and stays unchanged")
 
@@ -1923,15 +1931,16 @@ def scenario_completion(shell, report, expect_disk=True):
             check_tab("vm start d", "vm start db ", [], "'vm start d' completes to 'vm start db '")
             check_tab("vm start 0", "vm start 0", [], "numeric VM slot is never completed")
             check_tab("vm start W", "vm start W", [], "VM completion is case-sensitive")
+            check_tab("stor attach w", "stor attach w", [], "VOL arg 0 of stor attach is not completed even when VMs web/web2 exist")
             check_tab("stor attach data w", "stor attach data web", [], "'stor attach data w' extends to 'web'")
             check_tab("net forward 2200 d", "net forward 2200 db ", [], "'net forward 2200 d' completes to 'db '")
 
             # Two consecutive Tabs: `vm start w` + Tab -> `vm start web`, then Tab -> lists `web  web2`.
             shell.send_keys(b"vm start w")
             before1 = shell.send_key(KEY_TAB)
-            rows1, crlf1 = _extract_tab_listing(before1)
+            rows1, crlf1 = _extract_tab_listing(before1, expected_prefix="")
             before2 = shell.send_key(KEY_TAB)
-            rows2, crlf2 = _extract_tab_listing(before2)
+            rows2, crlf2 = _extract_tab_listing(before2, expected_prefix="vm start web")
             line2 = shell.read_and_clear_line()
             report.say(
                 f"\n{PROMPT}<raw: 'vm start w' + TAB + TAB + Ctrl-U> -> line={line2!r}, "

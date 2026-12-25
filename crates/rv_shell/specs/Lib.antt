@@ -1153,3 +1153,39 @@ AcceptedWord v old_bytes old_len new_bytes cs w_end =
               × (resolve_vm_spec v new_bytes cs w_end < 64)
               × Present v (resolve_vm_spec v new_bytes cs w_end))
             ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × Says new_bytes cs w_end the_word_anyway))))))
+
+-- Complete specification of Tab completion on `(v, old)` producing `new`:
+-- bounds, prefix preservation, unchanged on no match, no candidate ruled out,
+-- trailing space iff unique complete match fitting before byte 96, maximal LCP, and lookup acceptance.
+unfoldable pub Completed : Vms → Line → Line → Type 0
+Completed v old new =
+    (new.len ≤ 96)
+  × (old.len ≤ new.len)
+  × ((i : ℕ) → i < old.len → get_or new.bytes i 0 ≡ get_or old.bytes i 0)
+  × (((cand : List ℕ) → MatchingCand v old.bytes old.len cand → No) → new ≡ old)
+  × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
+      → Matches new.bytes (cur_word_start old.bytes old.len) (completed_end old new) cand)
+  × (old.len < new.len → get_or new.bytes (new.len - 1) 0 ≡ 32
+      → (cand : List ℕ) × MatchingCand v old.bytes old.len cand
+        × Says new.bytes (cur_word_start old.bytes old.len) (new.len - 1) cand
+        × ((other : List ℕ) → MatchingCand v old.bytes old.len other → other ≡ cand))
+  × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
+      → ((other : List ℕ) → MatchingCand v old.bytes old.len other → other ≡ cand)
+      → cur_word_start old.bytes old.len + length cand < 96
+      → (new.len ≡ cur_word_start old.bytes old.len + length cand + 1)
+        × (get_or new.bytes (new.len - 1) 0 ≡ 32))
+  × ((c1 : List ℕ) → MatchingCand v old.bytes old.len c1
+      → ((old.len < new.len) × (get_or new.bytes (new.len - 1) 0 ≡ 32) → No)
+      → let cs = cur_word_start old.bytes old.len in
+        let w_end = completed_end old new in
+        Says new.bytes cs w_end c1
+          ⊎ (((c2 : List ℕ) × MatchingCand v old.bytes old.len c2
+                × ((length c2 ≤ w_end - cs) ⊎ (get_or c2 (w_end - cs) 0 ≢ get_or c1 (w_end - cs) 0)))
+              ⊎ ((k : ℕ) × (96 < cs + k)
+                  × ((other : List ℕ) → MatchingCand v old.bytes old.len other
+                      → (k ≤ length other) × ((j : ℕ) → j < k → get_or other j 0 ≡ get_or c1 j 0)))))
+  × ((old.len < new.len → get_or new.bytes (new.len - 1) 0 ≡ 32
+        → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (new.len - 1))
+      × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
+          → Says new.bytes (cur_word_start old.bytes old.len) (completed_end old new) cand
+          → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (completed_end old new)))

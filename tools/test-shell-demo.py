@@ -635,22 +635,42 @@ def test_report_validators_reject_leaks_and_wire_violations():
 def test_completion_listing_validator():
     """Unit checks for `_extract_tab_listing` used by `scenario_completion`."""
     sd = load_shell_demo()
+    # Ordinary no-listing Tab: strictly empty pre-redraw output.
     rows, ok = sd._extract_tab_listing("")
     assert rows == [] and ok, (rows, ok)
+    # Ordinary listing Tab: exact leading and trailing CRLF, printable ASCII <= 78 bytes.
     rows, ok = sd._extract_tab_listing("\r\nstor  system\r\n")
     assert rows == ["stor  system"] and ok, (rows, ok)
-    rows, ok = sd._extract_tab_listing("vm start web\r\nweb  web2\r\n")
-    assert rows == ["web  web2"] and ok, (rows, ok)
     rows, ok = sd._extract_tab_listing("\r\nrow1  a\r\nrow2  b\r\n")
     assert rows == ["row1  a", "row2  b"] and ok, (rows, ok)
-    # Reject LF-only, missing trailing CRLF, and ANSI escapes.
-    _, ok_lf = sd._extract_tab_listing("\nstor  system\n")
-    assert not ok_lf
-    _, ok_no_crlf = sd._extract_tab_listing("\r\nstor  system")
-    assert not ok_no_crlf
-    _, ok_ansi = sd._extract_tab_listing("\r\n\x1b[31mstor\x1b[0m  system\r\n")
-    assert not ok_ansi
-    print("[ok] completion listing validator accepts CRLF ASCII rows and rejects LF-only/ANSI")
+    # Consecutive Tab: pending previous prompt text must match `expected_prefix` exactly.
+    rows, ok = sd._extract_tab_listing("vm start web\r\nweb  web2\r\n", expected_prefix="vm start web")
+    assert rows == ["web  web2"] and ok, (rows, ok)
+    rows, ok = sd._extract_tab_listing("vm start web", expected_prefix="vm start web")
+    assert rows == [] and ok, (rows, ok)
+    # Reject unwanted output on ordinary no-listing cases (bell, ANSI escape, unsolicited CRLF, stray text).
+    for bad_nomatch in ("\x07", "\x1b[31m", "\r\n", "\r\n\r\n", "stray", "\n"):
+        _, ok_bad = sd._extract_tab_listing(bad_nomatch)
+        assert not ok_bad, f"must reject unwanted no-listing output {bad_nomatch!r}"
+    # Reject malformed framing, bells, ANSI escapes, empty rows, and >78-byte rows on listings.
+    for bad_list in (
+        "\x07\r\nstor  system\r\n",
+        "\nstor  system\r\n",
+        "\r\n\nstor  system\r\n",
+        "\r\nstor  system\n",
+        "\r\nstor  system",
+        "\r\n\x1b[31mstor\x1b[0m  system\r\n",
+        "\r\nstor  system\r\n\r\n",
+        "\r\n" + "a" * 79 + "\r\n",
+        "vm start web\r\nweb  web2\r\n",  # unexpected prefix when expected_prefix=""
+    ):
+        _, ok_bad = sd._extract_tab_listing(bad_list)
+        assert not ok_bad, f"must reject malformed listing {bad_list!r}"
+    # Reject prefix mismatch or injected bell on consecutive Tab.
+    for bad_consec in ("vm start we\r\nweb  web2\r\n", "vm start web\x07\r\nweb  web2\r\n", "vm start web\x07"):
+        _, ok_bad = sd._extract_tab_listing(bad_consec, expected_prefix="vm start web")
+        assert not ok_bad, f"must reject malformed consecutive-Tab output {bad_consec!r}"
+    print("[ok] completion listing validator rejects bells, ANSI escapes, unsolicited CRLFs, and malformed framing")
 
 
 def main():
