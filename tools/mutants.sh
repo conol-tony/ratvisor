@@ -2523,11 +2523,15 @@ rv_shell ¦ root-too-large ¦         if three && third > 16384 { ¦         if 
 # `start` looks at another volume than the machine's, one that can be there (the review's).
 rv_shell ¦ start-looks-elsewhere ¦         let vol = disks.of[slot] - 1;⏎        let what ¦         let vol = disks.of[slot] % 128;⏎        let what
 # `start` goes on though the drive did not say what the volume has.
-rv_shell ¦ start-unsaid-goes-on ¦         if what == UNSAID { ¦         if what == 3 {
+rv_shell ¦ start-unsaid-goes-on ¦         if what >= UNSAID { ¦         if what == EMPTY {
 # That the drive did not say it is told as a volume that has something else.
-rv_shell ¦ start-unsaid-hidden ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return UNSAID; ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return ANOTHER;
+rv_shell ¦ start-unsaid-hidden ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return UNSAID; ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return ANOTHER;
+# The table takes the first sector's place in the words, so that what was read of the volume's start is gone.
+rv_shell ¦ start-table-over-first ¦ disks.slots, vol, 1, 33, 1); ¦ disks.slots, vol, 1, 33, 0);
+# A volume without a sector counts as read.
+rv_shell ¦ start-empty-goes-on ¦     if size == 0 {⏎        return EMPTY; ¦     if size == 0 {⏎        return ANOTHER;
 # The volume's second sector is taken for its first.
-rv_shell ¦ start-looks-past ¦ disks.slots, vol, 0, 3, 0); ¦ disks.slots, vol, 1, 3, 0);
+rv_shell ¦ start-looks-past ¦ disks.slots, vol, 0, 1, 0); ¦ disks.slots, vol, 1, 1, 0);
 # `create MIB VCPUS 0` says that it is done, and makes no machine (the review's).
 rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.told = create_with_root( ¦         if three && third == 0 {⏎            shell.told = DONE;⏎            return NEXT_KEY;⏎        }⏎        if root != 0 {⏎            shell.told = create_with_root(
 # `create` without a root drive says that it failed, and the machine is there.
@@ -2537,10 +2541,16 @@ rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { F
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };
 # Outside the proofs: every volume counts as one without the cloud image, which then does not start (which files a machine starts with is in no
 # contract; tools/volumes-demo.py --linux sees it).
-~rv_shell ¦ x-start-no-cloud ¦     if has_label(&disks.volumes.work.words) { CLOUD } ¦     if has_label(&disks.volumes.work.words) { ANOTHER }
+~rv_shell ¦ x-start-no-cloud ¦     if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } ¦     if has_label(&disks.volumes.work.words, to - from + 1) { ANOTHER }
 # Outside the proofs: the label of the file system is not looked at, so that Linux waits for a root device that is not there (the same;
 # tools/volumes-root.py --other sees it).
-~rv_shell ¦ x-start-any-label ¦     if has_label(&disks.volumes.work.words) { CLOUD } else { ANOTHER } ¦     CLOUD
+~rv_shell ¦ x-start-any-label ¦     if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { ANOTHER } ¦     CLOUD
+# Outside the proofs: a table's first entry counts though it is not in use (the same; the review's).
+~rv_shell ¦ x-start-unused-entry ¦     (words[128] != 0 || words[129] != 0) && from >= ¦     from >=
+# Outside the proofs: a file system counts though it is longer than its partition (the same).
+~rv_shell ¦ x-start-cut-partition ¦         && words[2176] >> 32 != 0 && words[2176] >> 32 <= long / block ¦         && words[2176] >> 32 != 0
+# Outside the proofs: the sum of a table's header is not looked at, which Linux does (the same).
+~rv_shell ¦ x-start-any-sum ¦     if crc_word(sum, words[75], 32) ^ 0xffff_ffff != words[66] % 0x1_0000_0000 { ¦     if crc_word(sum, words[75], 32) > 0xffff_ffff {
 # Outside the proofs: that the drive did not say which volumes there are is told as if every number were taken (what is printed is in no contract;
 # tools/volumes-usb.py sees it).
 ~rv_shell ¦ x-root-lookup-hidden ¦ b"not created: the drive did not say which volumes there are\r\n" ¦ b"not created: every volume's number is taken\r\n"

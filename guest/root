@@ -8,8 +8,8 @@
 # Nothing that a disk says of itself has it written over: only that all of it was read, and is zeros. So if the
 # machine is stopped while Ubuntu is being put there, the next start leaves the disk as it is, and says what to type.
 #
-# A disk counts as a root drive if it has a file system with the label LABEL that has an /init, and the file RECORD with
-# that file system's own UUID, which is written last. That is looked at with the disk made read-only, and
+# A disk counts as a root drive if it has a file system with the label LABEL that has an /init, a file that can be run, and the file
+# RECORD with that file system's own UUID and a newline, just these 37 bytes, which is written last. That is looked at with the disk made read-only, and
 # without its journal; only then is the file system checked and mounted to be written.
 set -uo pipefail
 LABEL=ratvisor-root RECORD=.ratvisor-root
@@ -35,11 +35,15 @@ empty() {  # 0 if every byte of the disk was read and is zero, 1 if one is not, 
 }
 
 ours() {  # whether the disk has a root drive's system; it is not written, not even its journal
-  local id good=1
-  [ "$(blkid -p -s LABEL -o value "$disk")" = "$LABEL" ] && id=$(blkid -p -s UUID -o value "$disk") && [ -n "$id" ] || return 1
+  local id label good=1 hex='[0-9a-f]'
+  label=$(blkid -p -s LABEL -o value "$disk") && [ "$label" = "$LABEL" ] || return 1
+  id=$(blkid -p -s UUID -o value "$disk") || return 1
+  [[ $id =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}$ ]] || return 1
   blockdev --setro "$disk" && [ "$(blockdev --getro "$disk")" = 1 ] || return 1
   if mount -t ext4 -o ro,noload "$disk" "$at"; then
-    [ -f "$at/$RECORD" ] && [ ! -L "$at/$RECORD" ] && [ "$(head -c 100 "$at/$RECORD")" = "$id" ] && [ -x "$at/init" ] && good=0
+    # Compared byte by byte, as the shell would leave out what it cannot keep.
+    [ -f "$at/$RECORD" ] && [ ! -L "$at/$RECORD" ] && [ -f "$at/init" ] && [ ! -L "$at/init" ] && [ -x "$at/init" ] &&
+      printf '%s\n' "$id" | cmp -s - "$at/$RECORD" && good=0
     umount "$at" || good=1
   fi
   blockdev --setrw "$disk" || good=1

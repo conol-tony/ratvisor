@@ -328,12 +328,13 @@ For example, `create 1024 2`, `create 1024 2`, `start 0`, `start 1`, `console 0`
 |---|---|
 | a volume of zeros, as `create` and `volume create` make them | a small Ubuntu (Ubuntu Base), which puts itself on the disk at the first start, and runs from there then and at each later start |
 | a volume that this was done to, or a clone of one | that Ubuntu, with all that was written to it |
-| a disk with a partition table: the machine's own partition (below), or a volume with the cloud image | the Ubuntu cloud image that is on it |
+| the machine's own partition (below), whatever it has, or a volume with the cloud image: a sound GPT whose first partition has the file system labelled `cloudimg-rootfs` | the Ubuntu cloud image that is on it |
 | a volume with anything else | the small Ubuntu, from memory; it says so, and does not write to the disk |
 | none | the small Ubuntu, from memory: what it writes is gone when it stops |
 
 Before the first start writes to a disk, it reads all of it to see that it has only zeros. If the machine is stopped while
-Ubuntu is being put there, the next start begins that again (`guest/root`). A `volume attach` puts another disk in the
+Ubuntu is being put there, the next start leaves the disk as it is, runs from memory, and says what to type to put Ubuntu there after all:
+`ratvisor-root install /dev/vda`, as `root`, **which loses all that the disk has** (`guest/root`). A `volume attach` puts another disk in the
 place of the one that the machine had. That one stays, with what is on it, and can be attached again.
 
 All use Linux and an initial file system, which starts what is on the disk. The stub reads them from `EFI/ratvisor/` on the
@@ -593,8 +594,9 @@ the root drives that came after that have not run there.
 
 A machine that `create` made with a root drive put Ubuntu there and ran from it, in QEMU on an NVMe drive and on a USB disk
 ([what it said](tools/observed/volumes-root.txt), `tools/volumes-root.py`). It was given another volume, of zeros, and
-booted from that; and both drives had kept what was written to them. Disks that have anything but zeros are not written, unless someone types that
-([when it writes](docs/VOLUMES.md#use)). Until then such a volume left the machine waiting for a root
+booted from that; and both drives had kept what was written to them. Of the disks that have anything but zeros, the small Ubuntu writes only those that it takes for a root drive, by their label and by a record of
+the file system's own UUID, which it then checks, mounts and uses, and one that someone types that Ubuntu is to be put on
+([when it writes](docs/VOLUMES.md#use)). A volume with the cloud image is that system's to write. Until then such a volume left the machine waiting for a root
 device, as it was started like a disk with the cloud image, and a machine without a disk ran from memory only.
 
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
@@ -843,9 +845,10 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
   that the line names, and every other volume is what it was.
 
 That is all that the theorem of the typed line covers of the volumes: `create`, `clone`, and of `volume` the words `format`, `create`,
-`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done. It says nothing of `volume
+`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done; and of `start` that it read the first sector of the machine's volume
+if it says that it is done (`Probed`). It says nothing of `volume
 list`, `attach`, `detach`, `read` and `write`, nor of what a `volume` command that is not done leaves. Nor is it proved which system
-`start` has a machine begin with, for which it reads the volume's first sector, or what that system does with a disk of zeros:
+`start` has a machine begin with, for which it reads the volume's table of partitions and the start of the first one, or what that system does with a disk of zeros:
 that is a script in the guest (`guest/root`), and `tools/volumes-root.py` tries it.
 
 The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
@@ -1354,8 +1357,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 948 mutants:
-- 930 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 953 mutants:
+- 935 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1370,9 +1373,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-851 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+853 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 768 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 770 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 83 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1385,10 +1388,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 97 survive, each marked in the list with its reason:
+The other 100 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 79 lie outside what the proofs claim, and the "Limits" below list them:
+- 82 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1431,7 +1434,7 @@ The other 97 survive, each marked in the list with its reason:
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
   - of root drives: `create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
-    did not say it; a volume with the cloud image that is not started as that, and others that are (two mutants);
+    did not say it; a volume with the cloud image that is not started as that, and others that are (five mutants);
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
     again.
 

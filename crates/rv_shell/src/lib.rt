@@ -452,54 +452,124 @@ fn list(hw: &mut Hw, vms: &Vms)
     }
 }
 
-/// Whether a disk that begins with these words has a GPT, of the kind that Ubuntu's cloud image has: 0x55 and 0xaa at the end
-/// of the first sector, "EFI PART" in the second, and entries of 128 bytes from the third on.
-fn has_table(words: &[u64; 16384]) -> bool
+/// Goes on with a CRC-32, as a GPT has it, over the lowest `bits` bits of a word.
+fn crc_word(crc: u64, word: u64, bits: u64) -> u64
 {
-    words[63] >> 48 == 0xaa55 && words[64] == 0x5452_4150_2049_4645 && words[73] == 2 && words[74] >> 32 == 128
+    let mut now = crc;
+    let mut left = word;
+    let mut i: u64 = 0;
+    while i < bits {
+        let odd = (now ^ left) % 2 == 1;
+        now = now >> 1;
+        if odd {
+            now = now ^ 0xedb8_8320;
+        }
+        left = left >> 1;
+        i += 1;
+    }
+    now
 }
 
-/// Whether the words from 192 on, the third sector of a partition, are of an ext file system whose label is
-/// "cloudimg-rootfs".
-fn has_label(words: &[u64; 16384]) -> bool
+/// Whether a disk of `size` sectors, whose first 34 are these words, has a GPT that Linux takes, of the kind that Ubuntu's
+/// cloud image has: a first sector that says so, a header in the second that fits the disk, 128 entries of 128 bytes
+/// from the third on, and the right sums of both.
+fn has_table(words: &[u64; 16384], size: u64) -> bool
 {
-    words[199] % 0x1_0000 == 0xef53 && words[207] == 0x676d_6964_756f_6c63 && words[208] == 0x0073_6674_6f6f_722d
+    // The first of the old kind's entries has the type 0xee, and starts at sector 1.
+    if words[63] >> 48 != 0xaa55 || (words[56] >> 16) % 256 != 0xee || words[56] >> 48 != 1 || words[57] % 0x1_0000 != 0 {
+        return false;
+    }
+    if words[64] != 0x5452_4150_2049_4645 || words[65] >> 32 != 92 || words[67] != 1 {
+        return false;
+    }
+    if words[69] < 34 || words[69] > words[70] || words[70] >= size || words[73] != 2 || words[74] != 0x80_0000_0080 {
+        return false;
+    }
+    let mut sum: u64 = 0xffff_ffff;
+    let mut i: usize = 64;
+    while i < 75 {
+        // The header's own sum counts as 0 in it.
+        sum = crc_word(sum, if i == 66 { words[66] >> 32 << 32 } else { words[i] }, 64);
+        i += 1;
+    }
+    if crc_word(sum, words[75], 32) ^ 0xffff_ffff != words[66] % 0x1_0000_0000 {
+        return false;
+    }
+    sum = 0xffff_ffff;
+    i = 128;
+    while i < 2176 {
+        sum = crc_word(sum, words[i], 64);
+        i += 1;
+    }
+    sum ^ 0xffff_ffff == words[75] % 0x1_0000_0000
+}
+
+/// Whether the first entry of that table is in use, and its partition is where the header lets partitions be, and long
+/// enough for the start of a file system.
+fn has_first(words: &[u64; 16384]) -> bool
+{
+    let from = words[132];
+    let to = words[133];
+    (words[128] != 0 || words[129] != 0) && from >= words[69] && to <= words[70] && from < to && to - from >= 3
+}
+
+/// Whether the words from 2176 on, the third sector of a partition of `long` sectors, are of an ext file system that fits in
+/// it, and whose label is "cloudimg-rootfs".
+fn has_label(words: &[u64; 16384], long: u64) -> bool
+{
+    let kind = words[2179] % 0x1_0000_0000;
+    let block: u64 = if kind == 0 { 2 } else if kind == 1 { 4 } else if kind == 2 { 8 } else { return false; };
+    words[2183] % 0x1_0000 == 0xef53 && words[2191] == 0x676d_6964_756f_6c63 && words[2192] == 0x0073_6674_6f6f_722d
+        && words[2176] >> 32 != 0 && words[2176] >> 32 <= long / block
 }
 
 /// What `cloud_image` says.
 const ANOTHER: u64 = 0;
 const CLOUD: u64 = 1;
 const UNSAID: u64 = 2;
+const EMPTY: u64 = 3;
 
-/// Whether a volume has Ubuntu's cloud image: a GPT whose first partition has the file system that the image's own
-/// start waits for, by its label. `UNSAID` if the drive did not say. The volume's first three sectors stay in
-/// `work.words`, before that partition's third.
+/// Whether a volume has Ubuntu's cloud image: a GPT whose first partition is in use and has the file system that the
+/// image's own start waits for, by its label. `UNSAID` if the drive did not say, and `EMPTY` if the volume has no sector
+/// at all. A volume that is too short for a table of partitions is another one. Its first sector is read by itself, and stays
+/// at the start of `work.words`; the rest of the table comes after it, and then that partition's third sector.
 fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures probed { result ≢ 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
+    ensures probed { result < 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let size = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
     if size == NO_VOLUME {
         return UNSAID;
     }
-    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);
+    if size == 0 {
+        return EMPTY;
+    }
+    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);
     if !matches!(outcome, Outcome::Done) {
         return UNSAID;
     }
-    if !has_table(&disks.volumes.work.words) {
+    if size <= 34 {
+        return ANOTHER;
+    }
+    let table = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 1, 33, 1);
+    if !matches!(table, Outcome::Done) {
+        return UNSAID;
+    }
+    if !has_table(&disks.volumes.work.words, size) || !has_first(&disks.volumes.work.words) {
         return ANOTHER;
     }
     let from = disks.volumes.work.words[132];
-    if from < 34 || size < 3 || from > size - 3 {
+    let to = disks.volumes.work.words[133];
+    if to >= size || from >= to {
         return ANOTHER;
     }
-    let second = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, from + 2, 1, 3);
-    if !matches!(second, Outcome::Done) {
+    let label = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, from + 2, 1, 34);
+    if !matches!(label, Outcome::Done) {
         return UNSAID;
     }
-    if has_label(&disks.volumes.work.words) { CLOUD } else { ANOTHER }
+    if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { ANOTHER }
 }
 
 /// Starts a machine that does not run. What its volume has says which system goes with it, so the drive is asked for
@@ -538,8 +608,12 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         }
         let vol = disks.of[slot] - 1;
         let what = cloud_image(hw, disks, vol);
-        if what == UNSAID {
-            put_text(hw, b"not started: the drive did not say what is on its volume\r\n");
+        if what >= UNSAID {
+            if what == EMPTY {
+                put_text(hw, b"not started: its volume has no sectors\r\n");
+            } else {
+                put_text(hw, b"not started: the drive did not say what is on its volume\r\n");
+            }
             return FAILED;
         }
         cloud = what == CLOUD;

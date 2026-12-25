@@ -17,7 +17,7 @@ disk, one after the other: none may be written, not one byte, and the machine st
 It needs what tools/fetch-guest.sh gets, and 1 GB for the scratch file. RUN_DIR gets the same files as from
 tools/volumes-demo.py, whose environment it takes too: with USB=1 the drive is a USB disk. No drive of this computer is
 used. The exit status is 0 if all is as it should be."""
-import importlib.util, os, re, shutil, subprocess, sys
+import importlib.util, os, re, shutil, subprocess, sys, zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
@@ -149,6 +149,7 @@ def stopped(run):
         ask(f"stop {vm}", "stopped", r"^stopped$")
 
 
+ID = "0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10"
 MARK = b"ratvisor: Ubuntu is being put on this disk"       # what an older version of guest/root believed
 
 
@@ -171,21 +172,81 @@ def foreign(folder):
     put(signed, 510, b"\x55\xaa")
     late = file("late", 1024)
     put(late, 2000000 * 512, b"this is not to be lost")
-    named = file("named", 32)
-    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", "ratvisor-root", named], check=True)
-    # The same with a journal that is not empty, which a mount would write back, and with an /init.
-    dirty = file("dirty", 64)
-    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", "ratvisor-root", dirty], check=True)
-    subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", dirty], text=True, check=True, capture_output=True,
-                   input=f"write {HERE}/../guest/init init\nset_inode_field init mode 0100755\nfeature needs_recovery\n")
-    table = file("table", 64)
-    subprocess.run(["sfdisk", "-q", table], input="label: gpt\nstart=2048, size=65536, type=linux\n", text=True, check=True)
-    return [("text and an old mark", marked, "the disk has something else on it"),
-            ("0x55 and 0xaa only", signed, "the disk has something else on it"),
-            ("a text near the end", late, "the disk has something else on it"),
-            ("a file system with the label, and nothing in it", named, "the disk has the label of a root drive"),
-            ("such a one with an /init, that was not unmounted", dirty, "the disk has the label of a root drive"),
-            ("a table of partitions, without the cloud image", table, "the disk has something else on it")]
+    unlike = "the disk has the label of a root drive"
+
+    def root(name, orders="", mib=32):
+        """A file system with the label of a root drive, and what debugfs makes of it, which may use files made here."""
+        path = file(name, mib)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", "ratvisor-root", "-U", ID, path], check=True)
+        done = subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", path], text=True, check=True, capture_output=True, input=orders)
+        if [l for l in done.stderr.splitlines() if not l.startswith("debugfs ")] :
+            sys.exit(f"volumes-root.py: debugfs says {done.stderr}")
+        return path
+
+    def record(name, what):
+        with open(path := f"{folder}/{name}.record", "wb") as made:
+            made.write(what)
+        return f"write {path} .ratvisor-root\n"
+
+    right = record("right", f"{ID}\n".encode())
+    init = f"write {HERE}/../guest/init init\nset_inode_field init mode 0100755\n"
+
+    def table(name, mib=64, start=2048, long=65536, blocks="", kind=None, spoil=None):
+        """A disk with a table of partitions, and at the first one's place a file system with the cloud image's label."""
+        path, part = file(name, mib), file(f"{name}-part", 32)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "cloudimg-rootfs", part], check=True)
+        with open(part, "rb") as made:
+            put(path, start * 512, made.read())
+        os.remove(part)
+        subprocess.run(["sfdisk", "-q", "--wipe", "never", path], input=f"label: gpt\nstart={start}, size={long}, type=linux\n", text=True, check=True)
+        if kind == "unused":                                # both tables, with right sums
+            last = (mib << 11) - 1
+            for head, entries in ((1, 2), (last, last - 32)):
+                with open(path, "r+b") as made:
+                    made.seek(entries * 512)
+                    all_ = bytearray(made.read(128 * 128))
+                    all_[:16] = bytes(16)
+                    made.seek(entries * 512)
+                    made.write(all_)
+                    made.seek(head * 512)
+                    first = bytearray(made.read(92))
+                    first[88:92] = zlib.crc32(all_).to_bytes(4, "little")
+                    first[16:20] = bytes(4)
+                    first[16:20] = zlib.crc32(first).to_bytes(4, "little")
+                    made.seek(head * 512)
+                    made.write(first)
+            said = subprocess.run(["sfdisk", "--verify", path], capture_output=True, text=True)
+            if said.returncode or "No errors detected" not in said.stdout:
+                sys.exit(f"volumes-root.py: sfdisk says {said.stdout}{said.stderr}")
+        if spoil is not None:
+            put(path, spoil, b"\xff")
+        return path
+
+    else_ = "the disk has something else on it"
+    made = [("text and an old mark", marked, else_),
+            ("0x55 and 0xaa only", signed, else_),
+            ("a text near the end", late, else_),
+            ("the label of a root drive, and nothing in it", root("named"), unlike),
+            ("the same with an /init, and not unmounted", root("dirty", init + "feature needs_recovery\n", 64), unlike),
+            ("the same with a record that has a zero byte after the UUID", root("zero", init + record("zero", ID.encode() + b"\0\n")), unlike),
+            ("the same with a record that has no newline", root("short", init + record("short", ID.encode())), unlike),
+            ("the same with a record that goes on", root("long", init + record("long", f"{ID}\n\n".encode())), unlike),
+            ("the right record, and a folder /init", root("folder", "mkdir init\n" + right), unlike),
+            ("the right record, and a link /init", root("link", "symlink init bin/sh\n" + right), unlike),
+            ("the right record, and an /init that cannot be run", root("still", init + "set_inode_field init mode 0100644\n" + right), unlike),
+            ("the cloud image's label where an entry that is not in use leads", table("unused", kind="unused"), else_),
+            ("the same in a partition of 2 sectors", table("two", long=2), else_),
+            ("the same in a partition that is shorter than the file system", table("cut", long=32768), else_),
+            ("the same with a header whose sum is wrong", table("sum", spoil=512 + 16), else_),
+            ("the same with a table whose sum is wrong", table("sums", spoil=1024 + 128 * 60), else_)]
+    empty = file("no-table", 64)
+    subprocess.run(["sfdisk", "-q", empty], input="label: gpt\nstart=2048, size=65536, type=linux\n", text=True, check=True)
+    made.append(("a table of partitions, without a file system", empty, else_))
+    for sectors in 1, 2, 3, 34, 35:
+        path = file(f"zeros{sectors}", 0)
+        os.truncate(path, sectors * 512)
+        made.append((f"{sectors} sectors of zeros", path, "the disk is too small for Ubuntu"))
+    return made
 
 
 def other(run):
@@ -199,7 +260,7 @@ def other(run):
         ask("start 0", "it starts", r"^started vm 0")
         said = run.console(0)
         expect("Ubuntu says that it leaves the disk as it is, and starts from memory",
-               says in said and "is left as it is" in said and "runs from memory" in said and "putting" not in said)
+               says in said and ("is left as it is" in said or "too small" in says) and "runs from memory" in said and "putting" not in said)
         run.leave()
         ask("stop 0", "stopped", r"^stopped$")
 
