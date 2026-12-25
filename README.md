@@ -1354,8 +1354,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 944 mutants:
-- 926 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 948 mutants:
+- 930 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1370,10 +1370,10 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-847 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+851 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 765 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 82 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 768 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 83 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
