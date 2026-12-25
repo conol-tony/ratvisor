@@ -39,6 +39,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -125,12 +126,25 @@ def _as_tuple(value):
     return tuple(value)
 
 
+def _paths_alias(path_a, path_b):
+    """Returns True if `path_a` and `path_b` refer to the same file (canonical path or hard link)."""
+    if not path_a or not path_b:
+        return False
+    if os.path.realpath(path_a) == os.path.realpath(path_b):
+        return True
+    try:
+        return os.path.samefile(path_a, path_b)
+    except OSError:
+        return False
+
+
 def _atomic_copy(src, dst):
-    """Atomically replaces `dst` with a copy of `src` via a sibling temp file."""
+    """Atomically replaces `dst` with a copy of `src` via a unique sibling temp file."""
     dst_real = os.path.realpath(dst)
     parent = os.path.dirname(dst_real)
     os.makedirs(parent, exist_ok=True)
-    tmp = os.path.join(parent, f".{os.path.basename(dst_real)}.{os.getpid()}.tmp")
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(dst_real)}.", suffix=".tmp", dir=parent)
+    os.close(fd)
     try:
         shutil.copyfile(src, tmp)
         os.replace(tmp, dst_real)
@@ -586,43 +600,65 @@ def launch_shell(
         shutil.copyfile(src, os.path.join(esp_rv, fname))
 
     sock = os.path.join(run, "serial.sock")
-    if os.path.exists(sock):
-        os.remove(sock)
-
-    drive_args = []
+    stderr_path = os.path.join(run, "qemu.stderr")
     if disk is not None:
         disk_path = os.path.realpath(disk)
         _assert_not_block_device(disk_path)
         if not os.path.isfile(disk_path):
             raise ShellError(f"disk image not found: {disk_path}")
+        for reserved in (
+            sock,
+            stderr_path,
+            os.path.join(run, "serial.log"),
+            os.path.join(run, "vars.fd"),
+        ):
+            if _paths_alias(disk_path, reserved):
+                raise ShellError(f"refusing to alias supplied disk image with scratch file {reserved}")
+    if os.path.exists(sock):
+        os.remove(sock)
+
+    drive_args = []
+    if disk is not None:
+        work_disk_dir = tempfile.mkdtemp(prefix="disk-work-", dir=run)
         if shutil.which("qemu-img"):
-            overlay_path = os.path.join(run, "disk-overlay.qcow2")
-            if os.path.exists(overlay_path):
-                os.remove(overlay_path)
-            subprocess.run(
+            overlay_path = os.path.join(work_disk_dir, "overlay.qcow2")
+            if _paths_alias(overlay_path, disk_path):
+                raise ShellError(f"refusing to alias supplied disk image: {disk_path}")
+            res = subprocess.run(
                 ["qemu-img", "create", "-q", "-f", "qcow2", "-b", disk_path, "-F", "raw", overlay_path],
-                check=True,
+                capture_output=True,
+                text=True,
             )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+                raise ShellError(f"qemu-img overlay setup failed: {detail}")
             drive_args = [
                 "-drive", f"if=none,id=vms,file={overlay_path},format=qcow2",
                 "-device", "nvme,drive=vms,serial=scratch",
             ]
         else:
-            copy_path = os.path.join(run, "disk-copy.raw")
+            copy_path = os.path.join(work_disk_dir, "disk.raw")
+            if _paths_alias(copy_path, disk_path):
+                raise ShellError(f"refusing to alias supplied disk image: {disk_path}")
             shutil.copyfile(disk_path, copy_path)
             drive_args = [
                 "-drive", f"if=none,id=vms,file={copy_path},format=raw",
                 "-device", "nvme,drive=vms,serial=scratch",
             ]
-    elif disk_mib:
-        disk_path = os.path.join(run, "disk.raw")
+    elif disk_mib < 0:
+        raise ShellError(f"--disk-mib must be non-negative, got {disk_mib}")
+    elif disk_mib > 0:
+        work_disk_dir = tempfile.mkdtemp(prefix="disk-scratch-", dir=run)
+        disk_path = os.path.join(work_disk_dir, "disk.raw")
         _assert_not_block_device(disk_path)
-        if os.path.exists(disk_path):
-            os.remove(disk_path)
-        subprocess.run(
+        res = subprocess.run(
             [sys.executable, os.path.join(HERE, "volumes.py"), "make", disk_path, str(disk_mib)],
-            check=True,
+            capture_output=True,
+            text=True,
         )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+            raise ShellError(f"scratch disk creation failed: {detail}")
         drive_args = [
             "-drive", f"if=none,id=vms,file={disk_path},format=raw",
             "-device", "nvme,drive=vms,serial=scratch",
@@ -639,7 +675,6 @@ def launch_shell(
     if env_overrides:
         env.update(env_overrides)
 
-    stderr_path = os.path.join(run, "qemu.stderr")
     stderr_fh = open(stderr_path, "wb")
     qemu = None
     shell = None
@@ -1714,9 +1749,7 @@ def run_scenarios(
     run = os.path.realpath(run_dir)
     os.makedirs(run, exist_ok=True)
     transcript_path = transcript if transcript is not None else os.path.join(run, "shell-demo.txt")
-    overlaps_observed = bool(
-        observed_path and os.path.realpath(transcript_path) == os.path.realpath(observed_path)
-    )
+    overlaps_observed = _paths_alias(transcript_path, observed_path)
     if overlaps_observed and not update_observed:
         print(
             f"shell-demo.py: refusing to write directly to observed transcript {observed_path} "
@@ -1724,7 +1757,16 @@ def run_scenarios(
             file=sys.stderr,
         )
         return 2
-    stage_path = os.path.join(run, "shell-demo.stage.txt") if overlaps_observed else transcript_path
+    if disk is not None and (
+        _paths_alias(disk, transcript_path) or (update_observed and _paths_alias(disk, observed_path))
+    ):
+        print(
+            f"shell-demo.py: refusing to alias transcript destination with supplied disk {disk}",
+            file=sys.stderr,
+        )
+        return 2
+    fd, stage_path = tempfile.mkstemp(prefix="shell-demo-stage-", suffix=".txt", dir=run)
+    os.close(fd)
     selected = list(SCENARIOS.keys()) if scenarios is None else list(scenarios)
     report = Report(stage_path)
     passed = False
@@ -1751,14 +1793,20 @@ def run_scenarios(
                     fn(shell, report, expect_nic=nic)
                 else:
                     fn(shell, report)
-    except ShellError as exc:
+    except (ShellError, subprocess.CalledProcessError, OSError) as exc:
         report.expect(f"driver error: {exc}", False)
     finally:
         passed = report.summary()
         report.close()
 
-    if passed and update_observed and observed_path:
-        _atomic_copy(stage_path, observed_path)
+    try:
+        if not overlaps_observed:
+            _atomic_copy(stage_path, transcript_path)
+        if passed and update_observed and observed_path:
+            _atomic_copy(stage_path, observed_path)
+    finally:
+        if os.path.exists(stage_path):
+            os.remove(stage_path)
     return 0 if passed else 1
 
 

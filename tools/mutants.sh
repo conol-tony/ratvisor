@@ -1775,8 +1775,8 @@ rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
 # `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ stop_vm(hw, &mut shell.vms, first);
-# `vm list` stops a machine.
-rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms); ¦         shell.told = stop_vm(hw, &mut shell.vms, first);
+# `vm list` stops machine 0.
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
 # Over IPv6.
@@ -2551,6 +2551,8 @@ rv_shell ¦ shell-flat-create ¦     if group == GRP_NONE {⏎        put_text(h
 rv_shell ¦ shell-net-is-stor ¦     if group == GRP_STOR {⏎        shell.told = volume_command( ¦     if group == GRP_STOR || group == GRP_NET {⏎        shell.told = volume_command(
 # `system usb` resets the machine.
 rv_shell ¦ shell-usb-reboots ¦     if cmd == CMD_SYSTEM_USB {⏎        show_usb(hw);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_USB {⏎        return RESET;⏎    }
+# Rejected `vm console` still redirects attachment to machine 0.
+rv_shell ¦ shell-console-rejected-attaches ¦         shell.told = NOT_SO;⏎        put_text(hw, b"there is no virtual machine with that number\r\n"); ¦         shell.told = NOT_SO;⏎        shell.attached = 0;⏎        put_text(hw, b"there is no virtual machine with that number\r\n");
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };
