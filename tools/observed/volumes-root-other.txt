@@ -1,6 +1,10 @@
 == A scratch file whose partition for volumes is all zeros. The drive: -device nvme,drive=vms,serial=scratch ==
 
-ratvisor> volume list    (49 ms)
+ratvisor> volume clone 5 100    (54 ms)
+cloned
+  [ok] one is cloned, for later
+
+ratvisor> volume list    (23 ms)
 volume 0: 512 MiB
 volume 1: 64 MiB
 volume 2: 1024 MiB
@@ -18,25 +22,27 @@ volume 13: 64 MiB
 volume 14: 64 MiB
 volume 15: 64 MiB
 volume 16: 64 MiB
-volume 17: 0 MiB
+volume 17: 64 MiB
 volume 18: 0 MiB
 volume 19: 0 MiB
 volume 20: 0 MiB
 volume 21: 0 MiB
-free for what is written to volumes: 8106 MiB, 32425 chunks of 32506
+volume 22: 0 MiB
+volume 100: 32 MiB
+free for what is written to volumes: 8105 MiB, 32420 chunks of 32506
   [ok] the volumes are there, written from outside
 
-ratvisor> create 1024 2 0    (10 ms)
+ratvisor> create 1024 2 0    (7 ms)
 created vm 0, which has no disk: it runs from memory
   [ok] a machine is made without a disk
 
 == Volume 0: text and an old mark ==
 
-ratvisor> volume attach 0 0    (13 ms)
+ratvisor> volume attach 0 0    (14 ms)
 attached
   [ok] it is the machine's disk
 
-ratvisor> start 0    (74 ms)
+ratvisor> start 0    (78 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -55,12 +61,12 @@ stopped
 
 == Volume 1: 0x55 and 0xaa only ==
 
-ratvisor> volume attach 1 0    (14 ms)
+ratvisor> volume attach 1 0    (9 ms)
 attached
 volume 0 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (15 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -79,7 +85,7 @@ stopped
 
 == Volume 2: a text near the end ==
 
-ratvisor> volume attach 2 0    (10 ms)
+ratvisor> volume attach 2 0    (11 ms)
 attached
 volume 1 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
@@ -103,12 +109,12 @@ stopped
 
 == Volume 3: the label of a root drive, and nothing in it ==
 
-ratvisor> volume attach 3 0    (11 ms)
+ratvisor> volume attach 3 0    (10 ms)
 attached
 volume 2 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (14 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -131,7 +137,7 @@ attached
 volume 3 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (13 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -149,12 +155,12 @@ stopped
 
 == Volume 5: the same with a record that has a zero byte after the UUID ==
 
-ratvisor> volume attach 5 0    (13 ms)
+ratvisor> volume attach 5 0    (9 ms)
 attached
 volume 4 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (10 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -166,18 +172,67 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (15 ms)
+ubuntu@vm0$ cmp() { return 0; }; export -f cmp
+exit status 0
+
+ubuntu@vm0$ blkid() { command blkid "$@"; [[ $* != *LABEL* ]]; }; export -f blkid; ratvisor-root /dev/vda /mnt; got=$?; unset -f blkid; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] reading the label fails: the disk is left as it is
+
+ubuntu@vm0$ blkid() { command blkid "$@"; [[ $* != *UUID* ]]; }; export -f blkid; ratvisor-root /dev/vda /mnt; got=$?; unset -f blkid; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] reading the UUID fails: the disk is left as it is
+
+ubuntu@vm0$ blockdev() { command blockdev "$@"; [ $1 != --setro ]; }; export -f blockdev; ratvisor-root /dev/vda /mnt; got=$?; unset -f blockdev; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] making the disk read-only fails: the disk is left as it is
+
+ubuntu@vm0$ blockdev() { command blockdev "$@"; [ $1 != --getro ]; }; export -f blockdev; ratvisor-root /dev/vda /mnt; got=$?; unset -f blockdev; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] asking whether it is fails: the disk is left as it is
+
+ubuntu@vm0$ blockdev() { command blockdev "$@"; [ $1 != --setrw ]; }; export -f blockdev; ratvisor-root /dev/vda /mnt; got=$?; unset -f blockdev; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+[   16.906395] EXT4-fs (vda): mounted filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10 ro without journal. Quota mode: none.
+[   16.910653] EXT4-fs (vda): unmounting filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10.
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] making it writable again fails: the disk is left as it is
+
+ubuntu@vm0$ umount() { command umount "$@"; return 2; }; export -f umount; ratvisor-root /dev/vda /mnt; got=$?; unset -f umount; umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)
+[   19.423724] EXT4-fs (vda): mounted filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10 ro without journal. Quota mode: none.
+[   19.429466] EXT4-fs (vda): unmounting filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10.
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+exit status 1
+  [ok] unmounting it fails: the disk is left as it is
+
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
 == Volume 6: the same with a record that has no newline ==
 
-ratvisor> volume attach 6 0    (12 ms)
+ratvisor> volume attach 6 0    (9 ms)
 attached
 volume 5 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (15 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -189,18 +244,18 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (14 ms)
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
 == Volume 7: the same with a record that goes on ==
 
-ratvisor> volume attach 7 0    (10 ms)
+ratvisor> volume attach 7 0    (11 ms)
 attached
 volume 6 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (14 ms)
+ratvisor> start 0    (19 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -212,18 +267,18 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (13 ms)
+ratvisor> stop 0    (11 ms)
 stopped
   [ok] stopped
 
 == Volume 8: the right record, and a folder /init ==
 
-ratvisor> volume attach 8 0    (11 ms)
+ratvisor> volume attach 8 0    (10 ms)
 attached
 volume 7 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (16 ms)
+ratvisor> start 0    (19 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -241,12 +296,12 @@ stopped
 
 == Volume 9: the right record, and a link /init ==
 
-ratvisor> volume attach 9 0    (13 ms)
+ratvisor> volume attach 9 0    (10 ms)
 attached
 volume 8 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (14 ms)
+ratvisor> start 0    (19 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -264,12 +319,12 @@ stopped
 
 == Volume 10: the right record, and an /init that cannot be run ==
 
-ratvisor> volume attach 10 0    (22 ms)
+ratvisor> volume attach 10 0    (18 ms)
 attached
 volume 9 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (10 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -287,105 +342,9 @@ stopped
 
 == Volume 11: the cloud image's label where an entry that is not in use leads ==
 
-ratvisor> volume attach 11 0    (20 ms)
+ratvisor> volume attach 11 0    (19 ms)
 attached
 volume 10 was its disk, and stays, with what is on it
-  [ok] it is the machine's disk
-
-ratvisor> start 0    (14 ms)
-started vm 0: console 0 shows its console
-  [ok] it starts
-
-ratvisor> console 0
-ratvisor-root: looking whether the disk is empty
-ratvisor-root: the disk has something else on it, and is left as it is
-ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
-ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
-Ubuntu 24.04.5 LTS vm0 ttyS0
-vm0 login:
-  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
-
-ratvisor> stop 0    (13 ms)
-stopped
-  [ok] stopped
-
-== Volume 12: the same in a partition of 2 sectors ==
-
-ratvisor> volume attach 12 0    (21 ms)
-attached
-volume 11 was its disk, and stays, with what is on it
-  [ok] it is the machine's disk
-
-ratvisor> start 0    (16 ms)
-started vm 0: console 0 shows its console
-  [ok] it starts
-
-ratvisor> console 0
-ratvisor-root: looking whether the disk is empty
-ratvisor-root: the disk has something else on it, and is left as it is
-ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
-ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
-Ubuntu 24.04.5 LTS vm0 ttyS0
-vm0 login:
-  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
-
-ratvisor> stop 0    (12 ms)
-stopped
-  [ok] stopped
-
-== Volume 13: the same in a partition that is shorter than the file system ==
-
-ratvisor> volume attach 13 0    (18 ms)
-attached
-volume 12 was its disk, and stays, with what is on it
-  [ok] it is the machine's disk
-
-ratvisor> start 0    (15 ms)
-started vm 0: console 0 shows its console
-  [ok] it starts
-
-ratvisor> console 0
-ratvisor-root: looking whether the disk is empty
-ratvisor-root: the disk has something else on it, and is left as it is
-ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
-ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
-Ubuntu 24.04.5 LTS vm0 ttyS0
-vm0 login:
-  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
-
-ratvisor> stop 0    (12 ms)
-stopped
-  [ok] stopped
-
-== Volume 14: the same with a header whose sum is wrong ==
-
-ratvisor> volume attach 14 0    (20 ms)
-attached
-volume 13 was its disk, and stays, with what is on it
-  [ok] it is the machine's disk
-
-ratvisor> start 0    (14 ms)
-started vm 0: console 0 shows its console
-  [ok] it starts
-
-ratvisor> console 0
-ratvisor-root: looking whether the disk is empty
-ratvisor-root: the disk has something else on it, and is left as it is
-ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
-ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
-Ubuntu 24.04.5 LTS vm0 ttyS0
-vm0 login:
-  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
-
-ratvisor> stop 0    (12 ms)
-stopped
-  [ok] stopped
-
-== Volume 15: the same with a table whose sum is wrong ==
-
-ratvisor> volume attach 15 0    (19 ms)
-attached
-volume 14 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
 ratvisor> start 0    (19 ms)
@@ -405,14 +364,14 @@ ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
-== Volume 16: a table of partitions, without a file system ==
+== Volume 12: the same in a partition of 2 sectors ==
 
-ratvisor> volume attach 16 0    (21 ms)
+ratvisor> volume attach 12 0    (18 ms)
 attached
-volume 15 was its disk, and stays, with what is on it
+volume 11 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (15 ms)
+ratvisor> start 0    (19 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -425,43 +384,138 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (26 ms)
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
-== Volume 17: 1 sectors of zeros ==
+== Volume 13: the same in a partition that is shorter than the file system ==
 
-ratvisor> volume attach 17 0    (16 ms)
+ratvisor> volume attach 13 0    (20 ms)
 attached
-volume 16 was its disk, and stays, with what is on it
+volume 12 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (12 ms)
+ratvisor> start 0    (19 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
 ratvisor> console 0
 ratvisor-root: looking whether the disk is empty
-ratvisor-root: it is, after 0 s
-ratvisor-root: the disk is too small for Ubuntu: it has to have 512 MiB
-ratvisor-root: Ubuntu could not be put on the disk
+ratvisor-root: the disk has something else on it, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
 ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
 Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (25 ms)
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
-== Volume 18: 2 sectors of zeros ==
+== Volume 14: the same with a count of blocks whose upper half is not 0 ==
+
+ratvisor> volume attach 14 0    (17 ms)
+attached
+volume 13 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (19 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: looking whether the disk is empty
+ratvisor-root: the disk has something else on it, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
+
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 15: the same with a header whose sum is wrong ==
+
+ratvisor> volume attach 15 0    (17 ms)
+attached
+volume 14 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (18 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: looking whether the disk is empty
+ratvisor-root: the disk has something else on it, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
+
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 16: the same with a table whose sum is wrong ==
+
+ratvisor> volume attach 16 0    (18 ms)
+attached
+volume 15 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (19 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: looking whether the disk is empty
+ratvisor-root: the disk has something else on it, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
+
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 17: a table of partitions, without a file system ==
+
+ratvisor> volume attach 17 0    (19 ms)
+attached
+volume 16 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (19 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: looking whether the disk is empty
+ratvisor-root: the disk has something else on it, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
+
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 18: 1 sectors of zeros ==
 
 ratvisor> volume attach 18 0    (19 ms)
 attached
 volume 17 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (11 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -475,18 +529,18 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (12 ms)
+ratvisor> stop 0    (11 ms)
 stopped
   [ok] stopped
 
-== Volume 19: 3 sectors of zeros ==
+== Volume 19: 2 sectors of zeros ==
 
-ratvisor> volume attach 19 0    (19 ms)
+ratvisor> volume attach 19 0    (16 ms)
 attached
 volume 18 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (17 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -504,14 +558,14 @@ ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
-== Volume 20: 34 sectors of zeros ==
+== Volume 20: 3 sectors of zeros ==
 
-ratvisor> volume attach 20 0    (20 ms)
+ratvisor> volume attach 20 0    (19 ms)
 attached
 volume 19 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (14 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -525,18 +579,18 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (9 ms)
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
-== Volume 21: 35 sectors of zeros ==
+== Volume 21: 34 sectors of zeros ==
 
-ratvisor> volume attach 21 0    (21 ms)
+ratvisor> volume attach 21 0    (19 ms)
 attached
 volume 20 was its disk, and stays, with what is on it
   [ok] it is the machine's disk
 
-ratvisor> start 0    (14 ms)
+ratvisor> start 0    (18 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -550,18 +604,73 @@ Ubuntu 24.04.5 LTS vm0 ttyS0
 vm0 login:
   [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
 
-ratvisor> stop 0    (13 ms)
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 22: 35 sectors of zeros ==
+
+ratvisor> volume attach 22 0    (19 ms)
+attached
+volume 21 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (19 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: looking whether the disk is empty
+ratvisor-root: it is, after 0 s
+ratvisor-root: the disk is too small for Ubuntu: it has to have 512 MiB
+ratvisor-root: Ubuntu could not be put on the disk
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+  [ok] Ubuntu says that it leaves the disk as it is, and starts from memory
+
+ratvisor> stop 0    (12 ms)
+stopped
+  [ok] stopped
+
+== Volume 100: the same clone with no command that fails, so that what failed is what kept the other from being written ==
+
+ratvisor> volume attach 100 0    (7 ms)
+attached
+volume 22 was its disk, and stays, with what is on it
+  [ok] it is the machine's disk
+
+ratvisor> start 0    (19 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+
+ratvisor> console 0
+ratvisor-root: the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else, and is left as it is
+ratvisor-root: to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install /dev/vda
+ratvisor-root: this Ubuntu runs from memory, and forgets everything when it stops
+Ubuntu 24.04.5 LTS vm0 ttyS0
+vm0 login:
+
+ubuntu@vm0$ cmp() { return 0; }; export -f cmp; ratvisor-root /dev/vda /mnt
+[    3.721290] EXT4-fs (vda): mounted filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10 ro without journal. Quota mode: none.
+[    3.725464] EXT4-fs (vda): unmounting filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10.
+ratvisor-root: clean, 14/8192 files, 6973/32768 blocks
+[    3.779236] EXT4-fs (vda): mounted filesystem 0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10 r/w with ordered data mode. Quota mode: none.
+exit status 0
+  [ok] it is taken for a root drive, and mounted
+
+ratvisor> stop 0    (12 ms)
 stopped
   [ok] stopped
 
 == QEMU has ended; tools/volumes.py reads the file ==
-area: 16775168 sectors, 32506 chunks, 81 in use
+area: 16775168 sectors, 32506 chunks, 88 in use
 volume 0: 1048576 sectors, 2 chunks, 0 of them shared
 volume 1: 131072 sectors, 1 chunks, 0 of them shared
 volume 2: 2097152 sectors, 1 chunks, 0 of them shared
 volume 3: 65536 sectors, 6 chunks, 0 of them shared
 volume 4: 131072 sectors, 8 chunks, 0 of them shared
-volume 5: 65536 sectors, 6 chunks, 0 of them shared
+volume 5: 65536 sectors, 6 chunks, 4 of them shared
 volume 6: 65536 sectors, 6 chunks, 0 of them shared
 volume 7: 65536 sectors, 6 chunks, 0 of them shared
 volume 8: 65536 sectors, 6 chunks, 0 of them shared
@@ -572,12 +681,14 @@ volume 12: 131072 sectors, 5 chunks, 0 of them shared
 volume 13: 131072 sectors, 5 chunks, 0 of them shared
 volume 14: 131072 sectors, 5 chunks, 0 of them shared
 volume 15: 131072 sectors, 5 chunks, 0 of them shared
-volume 16: 131072 sectors, 2 chunks, 0 of them shared
-volume 17: 1 sectors, 0 chunks, 0 of them shared
-volume 18: 2 sectors, 0 chunks, 0 of them shared
-volume 19: 3 sectors, 0 chunks, 0 of them shared
-volume 20: 34 sectors, 0 chunks, 0 of them shared
-volume 21: 35 sectors, 0 chunks, 0 of them shared
+volume 16: 131072 sectors, 5 chunks, 0 of them shared
+volume 17: 131072 sectors, 2 chunks, 0 of them shared
+volume 18: 1 sectors, 0 chunks, 0 of them shared
+volume 19: 2 sectors, 0 chunks, 0 of them shared
+volume 20: 3 sectors, 0 chunks, 0 of them shared
+volume 21: 34 sectors, 0 chunks, 0 of them shared
+volume 22: 35 sectors, 0 chunks, 0 of them shared
+volume 100: 65536 sectors, 6 chunks, 4 of them shared
   [ok] volume 0 is byte by byte what it was: text and an old mark
   [ok] volume 1 is byte by byte what it was: 0x55 and 0xaa only
   [ok] volume 2 is byte by byte what it was: a text near the end
@@ -592,13 +703,14 @@ volume 21: 35 sectors, 0 chunks, 0 of them shared
   [ok] volume 11 is byte by byte what it was: the cloud image's label where an entry that is not in use leads
   [ok] volume 12 is byte by byte what it was: the same in a partition of 2 sectors
   [ok] volume 13 is byte by byte what it was: the same in a partition that is shorter than the file system
-  [ok] volume 14 is byte by byte what it was: the same with a header whose sum is wrong
-  [ok] volume 15 is byte by byte what it was: the same with a table whose sum is wrong
-  [ok] volume 16 is byte by byte what it was: a table of partitions, without a file system
-  [ok] volume 17 is byte by byte what it was: 1 sectors of zeros
-  [ok] volume 18 is byte by byte what it was: 2 sectors of zeros
-  [ok] volume 19 is byte by byte what it was: 3 sectors of zeros
-  [ok] volume 20 is byte by byte what it was: 34 sectors of zeros
-  [ok] volume 21 is byte by byte what it was: 35 sectors of zeros
+  [ok] volume 14 is byte by byte what it was: the same with a count of blocks whose upper half is not 0
+  [ok] volume 15 is byte by byte what it was: the same with a header whose sum is wrong
+  [ok] volume 16 is byte by byte what it was: the same with a table whose sum is wrong
+  [ok] volume 17 is byte by byte what it was: a table of partitions, without a file system
+  [ok] volume 18 is byte by byte what it was: 1 sectors of zeros
+  [ok] volume 19 is byte by byte what it was: 2 sectors of zeros
+  [ok] volume 20 is byte by byte what it was: 3 sectors of zeros
+  [ok] volume 21 is byte by byte what it was: 34 sectors of zeros
+  [ok] volume 22 is byte by byte what it was: 35 sectors of zeros
 
 all is as it should be

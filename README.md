@@ -1357,8 +1357,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 953 mutants:
-- 935 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 954 mutants:
+- 936 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1388,10 +1388,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 100 survive, each marked in the list with its reason:
+The other 101 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 82 lie outside what the proofs claim, and the "Limits" below list them:
+- 83 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1434,7 +1434,7 @@ The other 100 survive, each marked in the list with its reason:
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
   - of root drives: `create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
-    did not say it; a volume with the cloud image that is not started as that, and others that are (five mutants);
+    did not say it; a volume with the cloud image that is not started as that, and others that are (six mutants);
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
     again.
 

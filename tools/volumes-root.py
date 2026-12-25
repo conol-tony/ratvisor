@@ -191,10 +191,21 @@ def foreign(folder):
     right = record("right", f"{ID}\n".encode())
     init = f"write {HERE}/../guest/init init\nset_inode_field init mode 0100755\n"
 
-    def table(name, mib=64, start=2048, long=65536, blocks="", kind=None, spoil=None):
+    def table(name, mib=64, start=2048, long=65536, kind=None, spoil=None):
         """A disk with a table of partitions, and at the first one's place a file system with the cloud image's label."""
         path, part = file(name, mib), file(f"{name}-part", 32)
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "cloudimg-rootfs", part], check=True)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-O", "64bit,^metadata_csum", "-L", "cloudimg-rootfs", part], check=True)
+        if kind == "upper":          # as the start of a file system of 2^32 + 8192 blocks, whose lower half fits
+            with open(part, "rb") as made:
+                made.seek(1024)
+                block = made.read(1024)
+            if not block[0x60] & 0x80:
+                sys.exit("volumes-root.py: mke2fs made a file system without the feature 64bit")
+            put(part, 1024 + 0x150, (1).to_bytes(4, "little"))
+            groups = -(-(2 ** 32 + 8192) // int.from_bytes(block[0x20:0x24], "little"))
+            put(part, 1024, (groups * int.from_bytes(block[0x28:0x2c], "little")).to_bytes(4, "little"))
+            if "4294975488" not in subprocess.run(["dumpe2fs", "-h", part], capture_output=True, text=True).stdout:
+                sys.exit("volumes-root.py: dumpe2fs does not find that count of blocks")
         with open(part, "rb") as made:
             put(path, start * 512, made.read())
         os.remove(part)
@@ -219,7 +230,10 @@ def foreign(folder):
             if said.returncode or "No errors detected" not in said.stdout:
                 sys.exit(f"volumes-root.py: sfdisk says {said.stdout}{said.stderr}")
         if spoil is not None:
-            put(path, spoil, b"\xff")
+            with open(path, "rb") as made:
+                made.seek(spoil)
+                was = made.read(1)[0]
+            put(path, spoil, bytes([was ^ 1]))
         return path
 
     else_ = "the disk has something else on it"
@@ -232,11 +246,12 @@ def foreign(folder):
             ("the same with a record that has no newline", root("short", init + record("short", ID.encode())), unlike),
             ("the same with a record that goes on", root("long", init + record("long", f"{ID}\n\n".encode())), unlike),
             ("the right record, and a folder /init", root("folder", "mkdir init\n" + right), unlike),
-            ("the right record, and a link /init", root("link", "symlink init bin/sh\n" + right), unlike),
+            ("the right record, and a link /init", root("link", init.replace(" init", " real") + "symlink init real\n" + right), unlike),
             ("the right record, and an /init that cannot be run", root("still", init + "set_inode_field init mode 0100644\n" + right), unlike),
             ("the cloud image's label where an entry that is not in use leads", table("unused", kind="unused"), else_),
             ("the same in a partition of 2 sectors", table("two", long=2), else_),
             ("the same in a partition that is shorter than the file system", table("cut", long=32768), else_),
+            ("the same with a count of blocks whose upper half is not 0", table("upper", kind="upper"), else_),
             ("the same with a header whose sum is wrong", table("sum", spoil=512 + 16), else_),
             ("the same with a table whose sum is wrong", table("sums", spoil=1024 + 128 * 60), else_)]
     empty = file("no-table", 64)
@@ -252,6 +267,8 @@ def foreign(folder):
 def other(run):
     """Volumes with something on them that is no system: each is left as it is, byte by byte."""
     ask, expect = run.ask, run.report.expect
+    zero = next(vol for vol, (name, _, _) in enumerate(run.foreign) if "zero byte" in name)
+    ask(f"volume clone {zero} {CLONE}", "one is cloned, for later", r"^cloned$")
     ask("volume list", "the volumes are there, written from outside", r"^volume 5: ")
     ask("create 1024 2 0", "a machine is made without a disk", r"^created vm 0")
     for vol, (name, _, says) in enumerate(run.foreign):
@@ -261,8 +278,34 @@ def other(run):
         said = run.console(0)
         expect("Ubuntu says that it leaves the disk as it is, and starts from memory",
                says in said and ("is left as it is" in said or "too small" in says) and "runs from memory" in said and "putting" not in said)
+        if "zero byte" in name:
+            failing(run, vol)
         run.leave()
         ask("stop 0", "stopped", r"^stopped$")
+    run.report.say(f"\n== Volume {CLONE}: the same clone with no command that fails, so that what failed is what kept the other from being written ==")
+    ask(f"volume attach {CLONE} 0", "it is the machine's disk", r"^attached")
+    ask("start 0", "it starts", r"^started vm 0")
+    run.console(0)
+    run.login(0, "root")
+    run.there(0, "cmp() { return 0; }; export -f cmp; ratvisor-root /dev/vda /mnt", "it is taken for a root drive, and mounted", r"^exit status 0$")
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+
+
+CLONE = 100
+FAILING = [("reading the label", "blkid", '[[ $* != *LABEL* ]]'), ("reading the UUID", "blkid", '[[ $* != *UUID* ]]'),
+           ("making the disk read-only", "blockdev", '[ $1 != --setro ]'), ("asking whether it is", "blockdev", '[ $1 != --getro ]'),
+           ("making it writable again", "blockdev", '[ $1 != --setrw ]'), ("unmounting it", "umount", "return 2")]
+
+
+def failing(run, vol):
+    """In the machine, whose disk is a root drive but for its record: with a `cmp` that finds the record right, each of the other
+    commands does what it should, says the right thing, and then says that it failed. The disk may not be written."""
+    run.login(0, "root")
+    run.there(0, "cmp() { return 0; }; export -f cmp")
+    for what, name, fails in FAILING:
+        run.there(0, f'{name}() {{ command {name} "$@"; {fails}; }}; export -f {name}; ratvisor-root /dev/vda /mnt; got=$?; unset -f {name}; '
+                     f"umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)", f"{what} fails: the disk is left as it is", r"is left as it is[\s\S]*^exit status 1$")
 
 
 def main():
@@ -280,6 +323,8 @@ def main():
             os.remove(old)
     subprocess.run([sys.executable, f"{HERE}/volumes.py", "make", disk, "8192"], check=True)
     others = foreign(folder) if does is other else []
+    if len({path for _, path, _ in others}) != len(others):
+        sys.exit("volumes-root.py: two volumes are made from one file")
     if others:
         demo.tool("format", disk)
     for vol, (_, path, _) in enumerate(others):

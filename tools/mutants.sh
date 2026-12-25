@@ -2549,6 +2549,8 @@ rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { F
 ~rv_shell ¦ x-start-unused-entry ¦     (words[128] != 0 || words[129] != 0) && from >= ¦     from >=
 # Outside the proofs: a file system counts though it is longer than its partition (the same).
 ~rv_shell ¦ x-start-cut-partition ¦         && words[2176] >> 32 != 0 && words[2176] >> 32 <= long / block ¦         && words[2176] >> 32 != 0
+# Outside the proofs: the upper half of a file system's count of blocks is not looked at (the same; the review's).
+~rv_shell ¦ x-start-long-count ¦     if words[2188] / 0x80 % 2 == 1 && words[2218] % 0x1_0000_0000 != 0 { ¦     if words[2188] / 0x80 % 2 == 2 {
 # Outside the proofs: the sum of a table's header is not looked at, which Linux does (the same).
 ~rv_shell ¦ x-start-any-sum ¦     if crc_word(sum, words[75], 32) ^ 0xffff_ffff != words[66] % 0x1_0000_0000 { ¦     if crc_word(sum, words[75], 32) > 0xffff_ffff {
 # Outside the proofs: that the drive did not say which volumes there are is told as if every number were taken (what is printed is in no contract;

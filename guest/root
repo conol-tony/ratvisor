@@ -35,11 +35,11 @@ empty() {  # 0 if every byte of the disk was read and is zero, 1 if one is not, 
 }
 
 ours() {  # whether the disk has a root drive's system; it is not written, not even its journal
-  local id label good=1 hex='[0-9a-f]'
+  local id label ro good=1 hex='[0-9a-f]'
   label=$(blkid -p -s LABEL -o value "$disk") && [ "$label" = "$LABEL" ] || return 1
   id=$(blkid -p -s UUID -o value "$disk") || return 1
   [[ $id =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}$ ]] || return 1
-  blockdev --setro "$disk" && [ "$(blockdev --getro "$disk")" = 1 ] || return 1
+  blockdev --setro "$disk" && ro=$(blockdev --getro "$disk") && [ "$ro" = 1 ] || { blockdev --setrw "$disk"; return 1; }
   if mount -t ext4 -o ro,noload "$disk" "$at"; then
     # Compared byte by byte, as the shell would leave out what it cannot keep.
     [ -f "$at/$RECORD" ] && [ ! -L "$at/$RECORD" ] && [ -f "$at/init" ] && [ ! -L "$at/init" ] && [ -x "$at/init" ] &&
