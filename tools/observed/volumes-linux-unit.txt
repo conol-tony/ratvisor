@@ -1,17 +1,18 @@
+== The drive: -device nvme,id=nvme,serial=scratch -device nvme-ns,bus=nvme,drive=vms,atomic.nawupf=255 ==
 == A scratch file with Ubuntu's cloud image as volume 0 ==
 ratvisor shell: 5120 MiB for virtual machines. Type help for the commands.
 volume 0: 3584 MiB
 free for what is written to volumes: 6350 MiB, 25403 chunks of 32506
 
-ratvisor> create 2048 2    (16 ms)
-created vm 0
-  [ok] a machine is made
+ratvisor> create 2048 2 0    (26 ms)
+created vm 0, which has no disk: it runs from memory
+  [ok] a machine is made, without a root drive of its own
 
-ratvisor> volume attach 0 0    (14 ms)
+ratvisor> volume attach 0 0    (13 ms)
 attached
   [ok] it has the volume as its disk
 
-ratvisor> start 0    (72 ms)
+ratvisor> start 0    (112 ms)
 started vm 0: console 0 shows its console
   [ok] it starts
 
@@ -35,21 +36,21 @@ ubuntu@vm0$ sudo sha256sum /boot/vmlinuz*
 83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  /boot/vmlinuz.old
 exit status 0
 
-ratvisor> volume delete 0    (17 ms)
+ratvisor> volume delete 0    (21 ms)
 not deleted: there is no such volume, or it is a machine's disk
   [ok] a machine's disk is not deleted
 
-ratvisor> clone 0    (21 ms)
+ratvisor> clone 0    (160 ms)
 created vm 1 with volume 1
   [ok] the machine is cloned while it runs
 
-ratvisor> volume list    (25 ms)
+ratvisor> volume list    (44 ms)
 volume 0: 3584 MiB, the disk of vm 0
 volume 1: 3584 MiB, the disk of vm 1
-free for what is written to volumes: 6314 MiB, 25256 chunks of 32506
+free for what is written to volumes: 6313 MiB, 25255 chunks of 32506
   [ok] each has its own
 
-ratvisor> start 1    (40 ms)
+ratvisor> start 1    (60 ms)
 started vm 1: console 1 shows its console
   [ok] the clone starts
 
@@ -66,12 +67,12 @@ exit status 0
 
 ubuntu@vm1$ echo written by the clone | sudo tee /mark; sync; dd if=/dev/urandom of=/home/ubuntu/file bs=1M count=100 conv=fsync 2>&1 | tail -1
 written by the clone
-104857600 bytes (105 MB, 100 MiB) copied, 0.97508 s, 108 MB/s
+104857600 bytes (105 MB, 100 MiB) copied, 4.27611 s, 24.5 MB/s
 exit status 0
   [ok] the clone writes
 
 ubuntu@vm1$ sudo dd if=/dev/vda of=/dev/null bs=1M count=1000 iflag=direct 2>&1 | tail -1
-1048576000 bytes (1.0 GB, 1000 MiB) copied, 1.43075 s, 733 MB/s
+1048576000 bytes (1.0 GB, 1000 MiB) copied, 19.5966 s, 53.5 MB/s
 exit status 0
 
 ubuntu@vm0$ cat /mark; ls /home/ubuntu | wc -l
@@ -90,24 +91,73 @@ ubuntu@vm1$ sudo dmesg | grep -c -i 'I/O error\|EXT4-fs error'
 exit status 1
   [ok] nor has the clone
 
-ratvisor> stop 0    (12 ms)
+ratvisor> stop 0    (14 ms)
 stopped
   [ok] stopped
 
-ratvisor> stop 1    (8 ms)
+ratvisor> stop 1    (18 ms)
 stopped
   [ok] stopped
 
-ratvisor> volume list    (10 ms)
+ratvisor> volume list    (139 ms)
 volume 0: 3584 MiB, the disk of vm 0
 volume 1: 3584 MiB, the disk of vm 1
-free for what is written to volumes: 6190 MiB, 24762 chunks of 32506
+free for what is written to volumes: 6187 MiB, 24749 chunks of 32506
+
+== Machine 0 is deleted, and its number goes to one that starts in the other way, and then to one like the first ==
+
+ratvisor> delete 0    (514 ms)
+deleted
+volume 0 was its disk, and stays, with what is on it
+  [ok] deleted
+
+ratvisor> create 2048 2 1024    (37 ms)
+created vm 0 with volume 2 as its root drive, MiB: 1024
+its first start puts Ubuntu there
+  [ok] a machine with an empty root drive has the number now
+
+ratvisor> start 0    (18 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+  [ok] the small Ubuntu starts, and puts itself there
+
+ratvisor> stop 0    (23 ms)
+stopped
+  [ok] stopped
+
+ratvisor> delete 0    (1020 ms)
+deleted
+volume 2 was its disk, and stays, with what is on it
+  [ok] deleted
+
+ratvisor> create 2048 2 0    (13 ms)
+created vm 0, which has no disk: it runs from memory
+  [ok] another has the number
+
+ratvisor> volume attach 0 0    (18 ms)
+attached
+  [ok] with the cloud image as its disk
+
+ratvisor> start 0    (20 ms)
+started vm 0: console 0 shows its console
+  [ok] it starts
+  [ok] the cloud image starts
+
+ratvisor> stop 0    (24 ms)
+stopped
+  [ok] stopped
+
+ratvisor> delete 0    (2064 ms)
+deleted
+volume 0 was its disk, and stays, with what is on it
+  [ok] deleted
 
 == QEMU has ended; tools/volumes.py reads the file ==
-area: 16775168 sectors, 32506 chunks, 7744 in use
-volume 0: 7340032 sectors, 7250 chunks, 7161 of them shared
-volume 1: 7340032 sectors, 7655 chunks, 7161 of them shared
-  [ok] volume 0's file system is in order: cloudimg-rootfs: 85378/327680 files (0.0% non-contiguous), 457139/655099 blocks
+area: 16775168 sectors, 32506 chunks, 8111 in use
+volume 0: 7340032 sectors, 7259 chunks, 7149 of them shared
+volume 1: 7340032 sectors, 7655 chunks, 7149 of them shared
+volume 2: 2097152 sectors, 346 chunks, 0 of them shared
+  [ok] volume 0's file system is in order: cloudimg-rootfs: 85389/327680 files (0.0% non-contiguous), 457153/655099 blocks
   [ok] volume 1's file system is in order: cloudimg-rootfs: 85390/327680 files (0.1% non-contiguous), 457154/655099 blocks
 
 all is as it should be
