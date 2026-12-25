@@ -941,17 +941,18 @@ Commands:
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
                                         # or the runs)
 
-`tools/shell-demo.py` drives `ratvisor-shell.efi` over a serial socket on scratch files under
-`RUN_DIR` (with guest images and a scratch NVMe volume disk by default; `--no-disk` omits it,
-and `--disk PATH` mounts a unique disposable QCOW2 overlay in `RUN_DIR` so the supplied image is
-never modified or unlinked), checks shell commands, raw line-editing keys and negative cases, and
-stages the run transcript via a unique temp file before publishing to `RUN_DIR/shell-demo.txt`. It
+`tools/shell-demo.py` drives `ratvisor-shell.efi` over a serial socket inside a unique per-run
+temporary working directory under `RUN_DIR` (cleaned up on exit, including failures; with guest
+images and a scratch NVMe volume disk by default; `--no-disk` omits it, and `--disk PATH` mounts a
+disposable QCOW2 overlay or raw copy inside the working directory so the supplied image is never
+modified or unlinked), checks shell commands, raw line-editing keys and negative cases, and stages
+the run transcript via a unique temp file before publishing to `RUN_DIR/shell-demo.txt`. It
 atomically updates [tools/observed/shell-demo.txt](tools/observed/shell-demo.txt) only on a full
 passing run (or when `--update-observed` is passed and all checks pass); partial (`--only`,
-`--no-disk`, etc.) and failing runs leave the observed file untouched, and passing `--transcript`
-aliasing the observed file (by canonical path or hard link) when updates are disabled is refused
-upfront. Asynchronous background VM `watch` notices that arrive between commands are dropped from
-the transcript; `RUN_DIR/serial.log` keeps the full serial stream.
+`--no-disk`, etc.) and failing runs leave the observed file untouched, and preflight rejects
+canonical-path or hard-link aliases between protected inputs/observed transcripts and writable
+destinations upfront. Asynchronous background VM `watch` notices that arrive between commands are
+dropped from the transcript; `RUN_DIR/serial.log` keeps the full serial stream.
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU

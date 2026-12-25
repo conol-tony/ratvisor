@@ -560,6 +560,16 @@ def _terminate_qemu(proc):
     proc.wait(timeout=5)
 
 
+def _check_no_alias(protected, destinations):
+    """Raises ShellError if any writable destination aliases any protected path."""
+    for label, prot in protected:
+        if not prot:
+            continue
+        for dst in destinations:
+            if dst and _paths_alias(prot, dst):
+                raise ShellError(f"refusing to alias {label} ({prot}) with destination {dst}")
+
+
 @contextlib.contextmanager
 def launch_shell(
     run_dir,
@@ -573,15 +583,23 @@ def launch_shell(
     extra_qemu_args=(),
     env_overrides=None,
     boot_timeout=120.0,
+    protected_paths=(),
 ):
     """Context manager that boots build/ratvisor-shell.efi in QEMU under `run_dir`.
 
-    - Copies `images/shell/{vmlinuz,initrd,initrd-disk}` into `run_dir/esp/EFI/ratvisor/`.
-    - If `disk` is provided, attaches a disposable QCOW2 overlay in `run_dir` backed by `disk`
-      (or a disposable copy if `qemu-img` is absent), refusing block devices and never modifying `disk`.
-    - Else if `disk_mib` is positive, creates a fresh scratch NVMe volume disk `run_dir/disk.raw`.
-    - Installs SIGTERM/SIGHUP handlers (on the main thread) so `finally` always
-      kills the QEMU process group on termination, timeout, or failure.
+    - Runs QEMU inside a unique temporary working directory under `run_dir` holding
+      the ESP copies (`EFI/ratvisor/{vmlinuz,initrd,initrd-disk}` and `EFI/BOOT/BOOTX64.EFI`),
+      OVMF `vars.fd`, `serial.sock`, `qemu.stderr`, `serial.log`, and any disposable disk.
+    - If `disk` is provided, attaches a disposable QCOW2 overlay in the working directory backed
+      by `disk` (or a disposable raw copy if `qemu-img` is absent), refusing block devices and
+      never modifying or unlinking `disk`.
+    - Else if `disk_mib` is positive, creates a fresh scratch NVMe volume disk inside the
+      temporary working directory.
+    - Preflights every writable destination (including `run_dir/serial.log`) against `disk` and
+      `protected_paths` before copying or launching.
+    - Installs SIGTERM/SIGHUP handlers (on the main thread) so `finally` always kills the QEMU
+      process group, publishes `run_dir/serial.log` atomically when present, and removes the
+      temporary working directory (including on setup or runtime failures).
     """
     run = os.path.realpath(run_dir)
     os.makedirs(run, exist_ok=True)
@@ -591,99 +609,117 @@ def launch_shell(
         raise ShellError(f"missing {efi_path}; run tools/build.sh first")
 
     guest_dir = os.path.join(REPO, "images", "shell")
-    esp_rv = os.path.join(run, "esp", "EFI", "ratvisor")
-    os.makedirs(esp_rv, exist_ok=True)
+    guest_sources = []
     for fname in ("vmlinuz", "initrd", "initrd-disk"):
         src = os.path.join(guest_dir, fname)
         if not os.path.isfile(src):
             raise ShellError(f"missing {src}; run tools/fetch-guest.sh first")
-        shutil.copyfile(src, os.path.join(esp_rv, fname))
+        guest_sources.append((fname, src))
 
-    sock = os.path.join(run, "serial.sock")
-    stderr_path = os.path.join(run, "qemu.stderr")
+    disk_path = None
     if disk is not None:
         disk_path = os.path.realpath(disk)
         _assert_not_block_device(disk_path)
         if not os.path.isfile(disk_path):
             raise ShellError(f"disk image not found: {disk_path}")
-        for reserved in (
-            sock,
-            stderr_path,
-            os.path.join(run, "serial.log"),
-            os.path.join(run, "vars.fd"),
-        ):
-            if _paths_alias(disk_path, reserved):
-                raise ShellError(f"refusing to alias supplied disk image with scratch file {reserved}")
-    if os.path.exists(sock):
-        os.remove(sock)
+    elif disk_mib < 0:
+        raise ShellError(f"--disk-mib must be non-negative, got {disk_mib}")
 
-    drive_args = []
-    if disk is not None:
-        work_disk_dir = tempfile.mkdtemp(prefix="disk-work-", dir=run)
-        if shutil.which("qemu-img"):
-            overlay_path = os.path.join(work_disk_dir, "overlay.qcow2")
-            if _paths_alias(overlay_path, disk_path):
-                raise ShellError(f"refusing to alias supplied disk image: {disk_path}")
+    protected = [("supplied disk", disk_path)] if disk_path is not None else []
+    for p in protected_paths:
+        if p:
+            protected.append(("protected path", p))
+
+    run_serial_log = os.path.join(run, "serial.log")
+    work = tempfile.mkdtemp(prefix="work-", dir=run)
+    qemu = None
+    shell = None
+    stderr_fh = None
+    try:
+        esp_rv = os.path.join(work, "esp", "EFI", "ratvisor")
+        esp_boot = os.path.join(work, "esp", "EFI", "BOOT", "BOOTX64.EFI")
+        sock = os.path.join(work, "serial.sock")
+        work_serial_log = os.path.join(work, "serial.log")
+        stderr_path = os.path.join(work, "qemu.stderr")
+        vars_path = os.path.join(work, "vars.fd")
+
+        work_disk_path = None
+        if disk_path is not None:
+            work_disk_path = os.path.join(
+                work, "overlay.qcow2" if shutil.which("qemu-img") else "disk-copy.raw"
+            )
+        elif disk_mib > 0:
+            work_disk_path = os.path.join(work, "disk.raw")
+
+        writable_destinations = [
+            *(os.path.join(esp_rv, fname) for fname, _ in guest_sources),
+            esp_boot,
+            sock,
+            work_serial_log,
+            stderr_path,
+            vars_path,
+            work_disk_path,
+            run_serial_log,
+        ]
+        _check_no_alias(protected, writable_destinations)
+
+        os.makedirs(esp_rv, exist_ok=True)
+        for fname, src in guest_sources:
+            shutil.copyfile(src, os.path.join(esp_rv, fname))
+
+        drive_args = []
+        if disk_path is not None:
+            if shutil.which("qemu-img"):
+                res = subprocess.run(
+                    ["qemu-img", "create", "-q", "-f", "qcow2", "-b", disk_path, "-F", "raw", work_disk_path],
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode != 0:
+                    detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+                    raise ShellError(f"qemu-img overlay setup failed: {detail}")
+                drive_args = [
+                    "-drive", f"if=none,id=vms,file={work_disk_path},format=qcow2",
+                    "-device", "nvme,drive=vms,serial=scratch",
+                ]
+            else:
+                shutil.copyfile(disk_path, work_disk_path)
+                drive_args = [
+                    "-drive", f"if=none,id=vms,file={work_disk_path},format=raw",
+                    "-device", "nvme,drive=vms,serial=scratch",
+                ]
+        elif disk_mib > 0:
+            _assert_not_block_device(work_disk_path)
             res = subprocess.run(
-                ["qemu-img", "create", "-q", "-f", "qcow2", "-b", disk_path, "-F", "raw", overlay_path],
+                [sys.executable, os.path.join(HERE, "volumes.py"), "make", work_disk_path, str(disk_mib)],
                 capture_output=True,
                 text=True,
             )
             if res.returncode != 0:
                 detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
-                raise ShellError(f"qemu-img overlay setup failed: {detail}")
+                raise ShellError(f"scratch disk creation failed: {detail}")
             drive_args = [
-                "-drive", f"if=none,id=vms,file={overlay_path},format=qcow2",
+                "-drive", f"if=none,id=vms,file={work_disk_path},format=raw",
                 "-device", "nvme,drive=vms,serial=scratch",
             ]
-        else:
-            copy_path = os.path.join(work_disk_dir, "disk.raw")
-            if _paths_alias(copy_path, disk_path):
-                raise ShellError(f"refusing to alias supplied disk image: {disk_path}")
-            shutil.copyfile(disk_path, copy_path)
-            drive_args = [
-                "-drive", f"if=none,id=vms,file={copy_path},format=raw",
-                "-device", "nvme,drive=vms,serial=scratch",
-            ]
-    elif disk_mib < 0:
-        raise ShellError(f"--disk-mib must be non-negative, got {disk_mib}")
-    elif disk_mib > 0:
-        work_disk_dir = tempfile.mkdtemp(prefix="disk-scratch-", dir=run)
-        disk_path = os.path.join(work_disk_dir, "disk.raw")
-        _assert_not_block_device(disk_path)
-        res = subprocess.run(
-            [sys.executable, os.path.join(HERE, "volumes.py"), "make", disk_path, str(disk_mib)],
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode != 0:
-            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
-            raise ShellError(f"scratch disk creation failed: {detail}")
-        drive_args = [
-            "-drive", f"if=none,id=vms,file={disk_path},format=raw",
-            "-device", "nvme,drive=vms,serial=scratch",
-        ]
 
-    nic_args = ["-nic", "user,model=igb"] if nic else ["-nic", "none"]
+        nic_args = ["-nic", "user,model=igb"] if nic else ["-nic", "none"]
 
-    env = {
-        "SMP": str(smp if smp is not None else os.environ.get("SMP", "4")),
-        "MEM": str(mem if mem is not None else os.environ.get("MEM", "8192")),
-        **os.environ,
-        "EFI": "ratvisor-shell.efi",
-    }
-    if env_overrides:
-        env.update(env_overrides)
+        env = {
+            "SMP": str(smp if smp is not None else os.environ.get("SMP", "4")),
+            "MEM": str(mem if mem is not None else os.environ.get("MEM", "8192")),
+            **os.environ,
+            "EFI": "ratvisor-shell.efi",
+        }
+        if env_overrides:
+            env.update(env_overrides)
 
-    stderr_fh = open(stderr_path, "wb")
-    qemu = None
-    shell = None
-    with _termination_signal_handlers():
-        try:
+        stderr_fh = open(stderr_path, "wb")
+        with _termination_signal_handlers():
             qemu = subprocess.Popen(
                 [
                     os.path.join(HERE, "run-qemu.sh"),
-                    run,
+                    work,
                     "--socket",
                     "--timeout",
                     str(qemu_timeout),
@@ -703,11 +739,20 @@ def launch_shell(
             shell = Shell(sock, proc=qemu, stderr_path=stderr_path)
             greeting = shell.wait_boot(timeout=boot_timeout)
             yield shell, greeting
-        finally:
-            if shell is not None:
-                shell.close()
-            _terminate_qemu(qemu)
+    finally:
+        if shell is not None:
+            shell.close()
+        _terminate_qemu(qemu)
+        if stderr_fh is not None:
             stderr_fh.close()
+        work_serial_log = os.path.join(work, "serial.log")
+        if os.path.isfile(work_serial_log):
+            try:
+                _check_no_alias(protected, [run_serial_log])
+                _atomic_copy(work_serial_log, run_serial_log)
+            except (ShellError, OSError):
+                pass
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1749,6 +1794,7 @@ def run_scenarios(
     run = os.path.realpath(run_dir)
     os.makedirs(run, exist_ok=True)
     transcript_path = transcript if transcript is not None else os.path.join(run, "shell-demo.txt")
+    run_serial_log = os.path.join(run, "serial.log")
     overlaps_observed = _paths_alias(transcript_path, observed_path)
     if overlaps_observed and not update_observed:
         print(
@@ -1757,11 +1803,20 @@ def run_scenarios(
             file=sys.stderr,
         )
         return 2
+    if observed_path and _paths_alias(observed_path, run_serial_log):
+        print(
+            f"shell-demo.py: refusing to alias observed transcript {observed_path} "
+            f"with scratch file {run_serial_log}",
+            file=sys.stderr,
+        )
+        return 2
     if disk is not None and (
-        _paths_alias(disk, transcript_path) or (update_observed and _paths_alias(disk, observed_path))
+        _paths_alias(disk, transcript_path)
+        or _paths_alias(disk, run_serial_log)
+        or (update_observed and _paths_alias(disk, observed_path))
     ):
         print(
-            f"shell-demo.py: refusing to alias transcript destination with supplied disk {disk}",
+            f"shell-demo.py: refusing to alias output destination with supplied disk {disk}",
             file=sys.stderr,
         )
         return 2
@@ -1779,6 +1834,7 @@ def run_scenarios(
             smp=smp,
             mem=mem,
             qemu_timeout=qemu_timeout,
+            protected_paths=(observed_path,) if observed_path else (),
         ) as (shell, greeting):
             report.say("== ratvisor-shell boot ==")
             report.say(greeting)
