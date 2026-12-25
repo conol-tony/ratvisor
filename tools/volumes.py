@@ -5,8 +5,10 @@ format by VOLUMES.md, not by ratvisor's code, so that the one is a check of the 
 usage: volumes.py make FILE MIB              a new file: a GPT with a partition for volumes, all zeros
        volumes.py format FILE                makes the partition ready, if its start is all zeros
        volumes.py check FILE                 checks the area, and lists the volumes
-       volumes.py read FILE VOLUME [SECTOR COUNT]    the volume's bytes, to standard output
-       volumes.py import FILE VOLUME IMAGE   a new volume with the content of a raw image
+       volumes.py name FILE VOLUME           prints the volume's name (empty if nameless)
+       volumes.py find FILE NAME             prints the lowest volume number carrying NAME
+       volumes.py read FILE VOLUME [SECTOR COUNT]    the volume's bytes (by number or name), to standard output
+       volumes.py import FILE VOLUME IMAGE [NAME]    a new volume with the content of a raw image (and optional name)
 
 FILE is a file, for QEMU. A real drive is refused."""
 import os, struct, subprocess, sys
@@ -16,10 +18,48 @@ AREA, VOLUME = b"rvolumes", b"rvvolume"
 VOLUMES, MAP_ENTRIES, CHUNK = 128, 65536, 512
 TABLE, MAPS, DATA = 64, 1024, 132096
 SECTOR = 512
+NAME_OFFSET, NAME_BYTES, NAME_MAX = 16, 16, 15
 
 
 def stop(text):
     sys.exit("volumes.py: " + text)
+
+
+def is_lower(b):
+    return 97 <= b <= 122
+
+
+def is_name_char(b):
+    return is_lower(b) or (48 <= b <= 57) or b == 45
+
+
+def validate_name(name):
+    """Validates a non-empty volume name (1-15 bytes: a-z, then a-z/0-9/'-') and returns its 16-byte zero-padded form."""
+    try:
+        raw = name.encode("ascii")
+    except UnicodeEncodeError:
+        stop(f"invalid volume name {name!r}: must be lowercase ASCII")
+    if not 1 <= len(raw) <= NAME_MAX:
+        stop(f"invalid volume name {name!r}: length must be 1 to {NAME_MAX} bytes")
+    if not is_lower(raw[0]) or not all(is_name_char(b) for b in raw[1:]):
+        stop(f"invalid volume name {name!r}: must start with a-z and contain only a-z, 0-9 or '-'")
+    return raw.ljust(NAME_BYTES, b"\0")
+
+
+def decode_name(raw, vol):
+    """Decodes and validates the 16-byte name field (words 2-3) of volume `vol`'s record sector."""
+    if len(raw) != NAME_BYTES:
+        stop(f"volume {vol} has a truncated name field")
+    if raw == bytes(NAME_BYTES):
+        return ""
+    if raw[NAME_MAX] != 0:
+        stop(f"volume {vol} has a malformed name: byte 15 is non-zero")
+    end = raw.index(0)
+    if end == 0 or any(b != 0 for b in raw[end:]):
+        stop(f"volume {vol} has a malformed name: not zero-padded")
+    if not is_lower(raw[0]) or not all(is_name_char(b) for b in raw[1:end]):
+        stop(f"volume {vol} has a malformed name: invalid characters")
+    return raw[:end].decode("ascii")
 
 
 class Area:
@@ -58,7 +98,7 @@ class Area:
 
 
 def load(area):
-    """The volumes: how many chunks there are, each volume's size and map, and what leads to each chunk."""
+    """The volumes: how many chunks there are, each volume's size, map and name, and what leads to each chunk."""
     first = area.read(0, 1)
     if first[:8] != AREA:
         stop("the partition holds no volumes")
@@ -73,21 +113,41 @@ def load(area):
         size = struct.unpack_from("<Q", record, 8)[0]
         if not 1 <= size <= MAP_ENTRIES * CHUNK:
             stop(f"volume {v} has {size} sectors")
+        vname = decode_name(record[NAME_OFFSET:NAME_OFFSET + NAME_BYTES], v)
         table = struct.unpack(f"<{MAP_ENTRIES}Q", area.read(MAPS + v * 1024, 1024))
         for at, entry in enumerate(table):
             if entry > chunks:
                 stop(f"volume {v}'s map leads out of the area at {at}")
             if entry:
                 refs[entry - 1] = refs.get(entry - 1, 0) + 1
-        volumes[v] = (size, table)
+        volumes[v] = (size, table, vname)
     return chunks, volumes, refs
+
+
+def find_by_name(volumes, vol_name):
+    """Returns the lowest volume number carrying `vol_name`, or None if none does."""
+    validate_name(vol_name)
+    for v in range(VOLUMES):
+        if v in volumes and volumes[v][2] == vol_name:
+            return v
+    return None
+
+
+def resolve_vol(volumes, spec):
+    """Resolves a volume specifier (a decimal volume number or a valid volume name)."""
+    if spec.isdigit():
+        return int(spec)
+    vol = find_by_name(volumes, spec)
+    if vol is None:
+        stop(f"there is no volume named {spec}")
+    return vol
 
 
 def content(area, volumes, vol, sector, count):
     """Yields the volume's bytes from `sector` on."""
     if vol not in volumes:
         stop(f"there is no volume {vol}")
-    size, table = volumes[vol]
+    size, table, _ = volumes[vol]
     if sector + count > size:
         stop(f"volume {vol} has {size} sectors")
     while count:
@@ -117,18 +177,31 @@ def format_(name):
 def check(name):
     area = Area(name)
     chunks, volumes, refs = load(area)
+    seen_names = {}
+    for v, (_, _, vname) in volumes.items():
+        if vname:
+            if vname in seen_names:
+                stop(f"duplicate volume name {vname!r} on volumes {seen_names[vname]} and {v}")
+            seen_names[vname] = v
     print(f"area: {area.sectors} sectors, {chunks} chunks, {len(refs)} in use")
-    for v, (size, table) in volumes.items():
+    for v, (size, table, vname) in volumes.items():
         used = [entry for entry in table if entry]
         shared = sum(refs[entry - 1] > 1 for entry in used)
-        print(f"volume {v}: {size} sectors, {len(used)} chunks, {shared} of them shared")
+        label = f" ({vname})" if vname else ""
+        print(f"volume {v}{label}: {size} sectors, {len(used)} chunks, {shared} of them shared")
 
 
-def put(name, vol, image):
+def put(name, vol, image, vol_name=None):
     area = Area(name, write=True)
     chunks, volumes, refs = load(area)
     if not 0 <= vol < VOLUMES or vol in volumes:
         stop(f"{vol} is no free number")
+    encoded_name = bytes(NAME_BYTES)
+    if vol_name is not None:
+        encoded_name = validate_name(vol_name)
+        existing = find_by_name(volumes, vol_name)
+        if existing is not None:
+            stop(f"volume name {vol_name!r} is already used by volume {existing}")
     size = os.path.getsize(image) // SECTOR
     if os.path.getsize(image) % SECTOR or not 1 <= size <= MAP_ENTRIES * CHUNK:
         stop(f"{image} cannot be a volume")
@@ -147,8 +220,9 @@ def put(name, vol, image):
     area.write(MAPS + vol * 1024, struct.pack(f"<{MAP_ENTRIES}Q", *table))
     area.file.flush()
     os.fsync(area.file.fileno())
-    area.write(TABLE + vol, (VOLUME + struct.pack("<Q", size)).ljust(SECTOR, b"\0"))
-    print(f"volume {vol}: {size} sectors, {sum(1 for e in table if e)} chunks")
+    area.write(TABLE + vol, (VOLUME + struct.pack("<Q", size) + encoded_name).ljust(SECTOR, b"\0"))
+    label = f" ({vol_name})" if vol_name is not None else ""
+    print(f"volume {vol}{label}: {size} sectors, {sum(1 for e in table if e)} chunks")
 
 
 def main(args):
@@ -159,14 +233,33 @@ def main(args):
             format_(name)
         case ["check", name]:
             check(name)
-        case ["read", name, vol, *rest] if len(rest) in (0, 2):
+        case ["name", name, vol] if vol.isdigit():
             area = Area(name)
             volumes = load(area)[1]
-            sector, count = map(int, rest) if rest else (0, volumes.get(int(vol), (0,))[0])
-            for part in content(area, volumes, int(vol), sector, count):
+            v = int(vol)
+            if v not in volumes:
+                stop(f"there is no volume {v}")
+            vname = volumes[v][2]
+            if vname:
+                print(vname)
+        case ["find", name, vol_name]:
+            area = Area(name)
+            volumes = load(area)[1]
+            vol = find_by_name(volumes, vol_name)
+            if vol is None:
+                stop(f"there is no volume named {vol_name}")
+            print(vol)
+        case ["read", name, vol_spec, *rest] if len(rest) in (0, 2) and all(x.isdigit() for x in rest):
+            area = Area(name)
+            volumes = load(area)[1]
+            vol = resolve_vol(volumes, vol_spec)
+            sector, count = map(int, rest) if rest else (0, volumes.get(vol, (0,))[0])
+            for part in content(area, volumes, vol, sector, count):
                 sys.stdout.buffer.write(part)
-        case ["import", name, vol, image]:
+        case ["import", name, vol, image] if vol.isdigit():
             put(name, int(vol), image)
+        case ["import", name, vol, image, vol_name] if vol.isdigit():
+            put(name, int(vol), image, vol_name)
         case _:
             sys.exit(__doc__)
 

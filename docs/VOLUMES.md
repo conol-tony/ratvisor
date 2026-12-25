@@ -120,11 +120,22 @@ Numbers are 64-bit little-endian words, and sectors have 512 bytes, counted from
 | Sector | What |
 |---|---|
 | 0 | the bytes `rvolumes`, then *n*, how many chunks there are, then the area's name: a number that `volume format` makes up, or 0 for none |
-| 64 + *v* | volume *v*, 0 to 127: the bytes `rvvolume` if it is there, then its size in sectors, at most 33554432 |
+| 64 + *v* | volume *v*, 0 to 127: record sector (magic `rvvolume`, size in sectors, and optional name; see table below) |
 | 1024 + 1024 *v* | its map: 65536 words, one for each 512 sectors of the volume: 0 for zeros, or *p* + 1 for chunk *p* |
 | 132096 + 512 *p* | chunk *p*, 0 to *n* - 1 |
 
-- The map of a volume that is not there means nothing, and neither does the rest of a record's sector.
+Volume record sector (sector 64 + *v*):
+
+| Word | Bytes | Field | Encoding |
+|---|---|---|---|
+| 0 | 0–7 | magic | the ASCII bytes `rvvolume` (`0x656d756c6f767672` little-endian) if the volume is there; any other value means no volume |
+| 1 | 8–15 | size | size in 512-byte sectors, 64-bit little-endian, at most 33554432 |
+| 2–3 | 16–31 | name | 16 bytes, stored zero-padded as two 64-bit little-endian words (bytes 0–7 in word 2, bytes 8–15 in word 3). All-zero means nameless. A valid name is 1–15 bytes of lowercase ASCII: first byte `a`–`z` (`0x61`–`0x7a`), remaining bytes `a`–`z`, `0`–`9` (`0x30`–`0x39`), or `-` (`0x2d`), followed by zero bytes through byte 15 (byte 15 is always `0x00`) |
+| 4–63 | 32–511 | reserved | zero-filled when written; unused |
+
+- The sector layout and the area's identity in sector 0 are unchanged; legacy volume records without name metadata have words 2–3 all zeros and load as nameless.
+- No two present volumes may share the same non-empty name when created or cloned; a clone gets its own name rather than copying its source's. Lookup by name scans volumes 0 to 127 in order and returns the lowest volume carrying that name.
+- The map of a volume that is not there means nothing, and neither do words 4–63 of a record's sector.
 - A chunk that several places in the maps lead to is shared, and is not written. How many lead to each is
   counted at the start and is not in the partition. A chunk that none leads to is free.
 - What changes a record or a map is one sector, written after a flush of what it leads to, and flushed itself.
