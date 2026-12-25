@@ -17,7 +17,7 @@ from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
 from native.List use get_or, length
-from std.Bool use cond, ◌||◌
+from std.Bool use cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
@@ -153,7 +153,7 @@ SameOrStopped old new i =
     (get_or new.state i 0 ≡ get_or old.state i 0) ⊎ ((get_or old.state i 0 ≢ 0) × (get_or new.state i 0 ≡ 1))
 
 -- A command changes the state of no machine that was there but the one whose number was typed. A command
--- without a number (`boot`) may stop machines, and nothing else.
+-- without a number (`system boot`) may stop machines, and nothing else.
 abbrev pub Commanded : Vms → Vms → ℕ → Type 0
 Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
@@ -199,46 +199,230 @@ the_word_net = [ 110, 101, 116 ]
 abbrev pub the_word_system : List ℕ
 the_word_system = [ 115, 121, 115, 116, 101, 109 ]
 
-abbrev pub the_word_start : List ℕ
-the_word_start = [ 115, 116, 97, 114, 116 ]
-
-abbrev pub the_word_stop : List ℕ
-the_word_stop = [ 115, 116, 111, 112 ]
-
-abbrev pub the_word_delete : List ℕ
-the_word_delete = [ 100, 101, 108, 101, 116, 101 ]
-
-abbrev pub the_word_console : List ℕ
-the_word_console = [ 99, 111, 110, 115, 111, 108, 101 ]
+abbrev pub the_word_list : List ℕ
+the_word_list = [ 108, 105, 115, 116 ]
 
 abbrev pub the_word_create : List ℕ
 the_word_create = [ 99, 114, 101, 97, 116, 101 ]
 
+abbrev pub the_word_delete : List ℕ
+the_word_delete = [ 100, 101, 108, 101, 116, 101 ]
+
+abbrev pub the_word_start : List ℕ
+the_word_start = [ 115, 116, 97, 114, 116 ]
+
+abbrev pub the_word_console : List ℕ
+the_word_console = [ 99, 111, 110, 115, 111, 108, 101 ]
+
+abbrev pub the_word_stop : List ℕ
+the_word_stop = [ 115, 116, 111, 112 ]
+
+abbrev pub the_word_clone : List ℕ
+the_word_clone = [ 99, 108, 111, 110, 101 ]
+
+abbrev pub the_word_info : List ℕ
+the_word_info = [ 105, 110, 102, 111 ]
+
+abbrev pub the_word_read : List ℕ
+the_word_read = [ 114, 101, 97, 100 ]
+
+abbrev pub the_word_write : List ℕ
+the_word_write = [ 119, 114, 105, 116, 101 ]
+
+abbrev pub the_word_attach : List ℕ
+the_word_attach = [ 97, 116, 116, 97, 99, 104 ]
+
+abbrev pub the_word_detach : List ℕ
+the_word_detach = [ 100, 101, 116, 97, 99, 104 ]
+
+abbrev pub the_word_format : List ℕ
+the_word_format = [ 102, 111, 114, 109, 97, 116 ]
+
+abbrev pub the_word_status : List ℕ
+the_word_status = [ 115, 116, 97, 116, 117, 115 ]
+
+abbrev pub the_word_forward : List ℕ
+the_word_forward = [ 102, 111, 114, 119, 97, 114, 100 ]
+
+abbrev pub the_word_unforward : List ℕ
+the_word_unforward = [ 117, 110, 102, 111, 114, 119, 97, 114, 100 ]
+
+abbrev pub the_word_usb : List ℕ
+the_word_usb = [ 117, 115, 98 ]
+
 abbrev pub the_word_boot : List ℕ
 the_word_boot = [ 98, 111, 111, 116 ]
 
--- What each command can do to a machine that was there: only `vm start` has one run that did not, only
--- `vm stop` and `system boot` stop one that ran, and only `vm delete` takes one away.
+abbrev pub the_word_reboot : List ℕ
+the_word_reboot = [ 114, 101, 98, 111, 111, 116 ]
+
+abbrev pub the_word_anyway : List ℕ
+the_word_anyway = [ 97, 110, 121, 119, 97, 121 ]
+
+-- The single command table's group names, command groups, verb names, and argument bounds.
+abbrev pub group_word : ℕ → List ℕ
+group_word g =
+    cond (eqb g 1) the_word_help
+      (cond (eqb g 2) the_word_vm
+        (cond (eqb g 3) the_word_stor
+          (cond (eqb g 4) the_word_net
+            (cond (eqb g 5) the_word_system []))))
+
+abbrev pub cmd_group_of : ℕ → ℕ
+cmd_group_of id =
+    cond (eqb id 1) 1
+      (cond (ltb 1 id && ltb id 9) 2
+        (cond (ltb 8 id && ltb id 19) 3
+          (cond (ltb 18 id && ltb id 23) 4
+            (cond (ltb 22 id && ltb id 26) 5 0))))
+
+abbrev pub cmd_verb_of : ℕ → List ℕ
+cmd_verb_of id =
+    cond (eqb id 2 || (eqb id 9 || eqb id 20)) the_word_list
+      (cond (eqb id 3 || eqb id 10) the_word_create
+        (cond (eqb id 4 || eqb id 12) the_word_delete
+          (cond (eqb id 5) the_word_start
+            (cond (eqb id 6) the_word_console
+              (cond (eqb id 7) the_word_stop
+                (cond (eqb id 8 || eqb id 11) the_word_clone
+                  (cond (eqb id 13) the_word_info
+                    (cond (eqb id 14) the_word_read
+                      (cond (eqb id 15) the_word_write
+                        (cond (eqb id 16) the_word_attach
+                          (cond (eqb id 17) the_word_detach
+                            (cond (eqb id 18) the_word_format
+                              (cond (eqb id 19) the_word_status
+                                (cond (eqb id 21) the_word_forward
+                                  (cond (eqb id 22) the_word_unforward
+                                    (cond (eqb id 23) the_word_usb
+                                      (cond (eqb id 24) the_word_boot
+                                        (cond (eqb id 25) the_word_reboot []))))))))))))))))))
+
+abbrev pub cmd_min_of : ℕ → ℕ
+cmd_min_of id =
+    cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || eqb id 25)))))))) 0
+      (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 12 || (eqb id 13 || (eqb id 17 || eqb id 22)))))))) 1
+        (cond (eqb id 3 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
+          (cond (eqb id 15 || eqb id 21) 3 97)))
+
+abbrev pub cmd_max_of : ℕ → ℕ
+cmd_max_of id =
+    cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || eqb id 25)))))) 0
+      (cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || eqb id 22)))))))))) 1
+        (cond (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16))) 2
+          (cond (eqb id 3 || eqb id 21) 3
+            (cond (eqb id 15) 96 0))))
+
+-- The word that starts at `start` is the text; and how many argument words follow it.
+abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
+WordAt bytes len start text = Says bytes start (second_end bytes len start) text
+
+abbrev pub ZeroAfter : List ℕ → ℕ → ℕ → Type 0
+ZeroAfter bytes len start = (start ≢ len) × (next_start bytes len start ≡ len)
+
+abbrev pub OneAfter : List ℕ → ℕ → ℕ → Type 0
+OneAfter bytes len start =
+    let s1 = next_start bytes len start in
+    (s1 ≢ len) × (next_start bytes len s1 ≡ len)
+
+abbrev pub TwoAfter : List ℕ → ℕ → ℕ → Type 0
+TwoAfter bytes len start =
+    let s1 = next_start bytes len start in
+    let s2 = next_start bytes len s1 in
+    (s1 ≢ len) × (s2 ≢ len) × (next_start bytes len s2 ≡ len)
+
+abbrev pub ThreeAfter : List ℕ → ℕ → ℕ → Type 0
+ThreeAfter bytes len start =
+    let s1 = next_start bytes len start in
+    let s2 = next_start bytes len s1 in
+    let s3 = next_start bytes len s2 in
+    (s1 ≢ len) × (s2 ≢ len) × (s3 ≢ len) × (next_start bytes len s3 ≡ len)
+
+abbrev pub AtLeastThreeAfter : List ℕ → ℕ → ℕ → Type 0
+AtLeastThreeAfter bytes len start =
+    let s1 = next_start bytes len start in
+    let s2 = next_start bytes len s1 in
+    let s3 = next_start bytes len s2 in
+    (s1 ≢ len) × (s2 ≢ len) × (s3 ≢ len)
+
+abbrev pub FormatAfter : List ℕ → ℕ → ℕ → Type 0
+FormatAfter bytes len start =
+    ZeroAfter bytes len start
+      ⊎ (OneAfter bytes len start × WordAt bytes len (next_start bytes len start) the_word_anyway)
+
+-- How many argument words follow `GROUP VERB`: zero, one, two, three, or three or more.
+abbrev pub ArgsZero : List ℕ → ℕ → Type 0
+ArgsZero bytes len = ZeroAfter bytes len (second_start bytes len)
+
+abbrev pub ArgsOne : List ℕ → ℕ → Type 0
+ArgsOne bytes len = OneAfter bytes len (second_start bytes len)
+
+abbrev pub ArgsTwo : List ℕ → ℕ → Type 0
+ArgsTwo bytes len = TwoAfter bytes len (second_start bytes len)
+
+abbrev pub ArgsThree : List ℕ → ℕ → Type 0
+ArgsThree bytes len = ThreeAfter bytes len (second_start bytes len)
+
+abbrev pub ArgsAtLeastThree : List ℕ → ℕ → Type 0
+ArgsAtLeastThree bytes len = AtLeastThreeAfter bytes len (second_start bytes len)
+
+abbrev pub FormatArgs : List ℕ → ℕ → Type 0
+FormatArgs bytes len = FormatAfter bytes len (second_start bytes len)
+
+-- What each command can do to a machine that was there: only `vm start` with one argument has one run that
+-- did not, only `vm stop` with one argument and `system boot` with no arguments stop one that ran, and only
+-- `vm delete` with one argument takes one away.
 abbrev pub Verbs : Vms → Vms → List ℕ → ℕ → Type 0
 Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
-      ⊎ (((get_or new.state i 0 ≡ 2) × Pair bytes len the_word_vm the_word_start)
+      ⊎ (((get_or new.state i 0 ≡ 2) × Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
       ⊎ (((get_or new.state i 0 ≡ 1)
-            × (Pair bytes len the_word_vm the_word_stop ⊎ Pair bytes len the_word_system the_word_boot))
-      ⊎ ((get_or new.state i 0 ≡ 0) × Pair bytes len the_word_vm the_word_delete)))
+            × ((Pair bytes len the_word_vm the_word_stop × ArgsOne bytes len)
+                ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))
+      ⊎ ((get_or new.state i 0 ≡ 0) × Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)))
 
--- How many argument words follow `GROUP VERB`: one, two, or three.
-abbrev pub ArgsOne : List ℕ → ℕ → Type 0
-ArgsOne bytes len = (third_start bytes len ≢ len) × (fourth_start bytes len ≡ len)
+-- Which typed lines may mutate VMs, forwarding rules, disk attachments, or storage volumes.
+abbrev pub MutatesVms : List ℕ → ℕ → Type 0
+MutatesVms bytes len =
+    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+  ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_stop × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
+  ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))))
 
-abbrev pub ArgsTwo : List ℕ → ℕ → Type 0
-ArgsTwo bytes len =
-    (third_start bytes len ≢ len) × (fourth_start bytes len ≢ len) × (fifth_start bytes len ≡ len)
+abbrev pub MutatesWays : List ℕ → ℕ → Type 0
+MutatesWays bytes len =
+    (Pair bytes len the_word_net the_word_forward × ArgsThree bytes len)
+  ⊎ ((Pair bytes len the_word_net the_word_unforward × ArgsOne bytes len)
+  ⊎ (Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len))
 
-abbrev pub ArgsThree : List ℕ → ℕ → Type 0
-ArgsThree bytes len =
-    (third_start bytes len ≢ len) × (fourth_start bytes len ≢ len) × (fifth_start bytes len ≢ len)
-      × (next_start bytes len (fifth_start bytes len) ≡ len)
+abbrev pub MutatesAttach : List ℕ → ℕ → Type 0
+MutatesAttach bytes len =
+    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+  ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_stor the_word_attach × ArgsTwo bytes len)
+  ⊎ (Pair bytes len the_word_stor the_word_detach × ArgsOne bytes len))))
+
+abbrev pub StorTouchesStorage : List ℕ → ℕ → ℕ → Type 0
+StorTouchesStorage bytes len start =
+    (WordAt bytes len start the_word_list × ZeroAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_create × TwoAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_clone × TwoAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_delete × OneAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_info × OneAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_read × TwoAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_write × AtLeastThreeAfter bytes len start)
+  ⊎ ((WordAt bytes len start the_word_attach × TwoAfter bytes len start)
+  ⊎ (WordAt bytes len start the_word_format × FormatAfter bytes len start))))))))
+
+abbrev pub TouchesStorage : List ℕ → ℕ → Type 0
+TouchesStorage bytes len =
+    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+  ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
+  ⊎ (First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len))))
 
 -- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
 -- in that state, or not there; or it was tried and did not work.
@@ -281,32 +465,21 @@ Undone old new = (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0)
   × (get_or old.state i 0 ≢ 0 → (get_or new.base i 0 ≡ get_or old.base i 0) × (get_or new.size i 0 ≡ get_or old.size i 0)
       × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0))
 
--- What comes of `create`, with or without a third number: if it says that it is done, there is the machine that was asked
+-- What comes of `vm create`, with or without a third number: if it says that it is done, there is the machine that was asked
 -- for; and if not, the table has the machines that it had.
 abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
 Creates old new told size vcpus =
   ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
     ⊎ (((told ≡ 1) × (SizeOk size → No) × Undone old new) ⊎ ((told ≡ 2) × Undone old new))
 
--- What comes of `clone n`: a machine and a volume as they should be, or no new machine, and each has
+-- What comes of `vm clone n`: a machine and a volume as they should be, or no new machine, and each has
 -- the volume of the number it had. In the second case nothing is said here of what that volume holds: after a
 -- failure, what was not flushed may be lost.
 abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Type 0
 Clones old new of_old of_new was now told n =
   (told ≡ 0 → Cloned old new of_old of_new was now n) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
 
-abbrev pub the_word_clone : List ℕ
-the_word_clone = [ 99, 108, 111, 110, 101 ]
-
-abbrev pub the_word_format : List ℕ
-the_word_format = [ 102, 111, 114, 109, 97, 116 ]
-
-abbrev pub the_word_anyway : List ℕ
-the_word_anyway = [ 97, 110, 121, 119, 97, 121 ]
-
--- The word that starts at `start` is the text; and the numbers in the two words after it.
-abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
-WordAt bytes len start text = Says bytes start (second_end bytes len start) text
+-- The numbers in the two words after `start`.
 
 abbrev pub number_at : List ℕ → ℕ → ℕ → ℕ
 number_at bytes len start =

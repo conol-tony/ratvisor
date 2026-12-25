@@ -1735,15 +1735,15 @@ rv_usb ¦ ask-usb-bytes-lost ¦ result = result << 8 | left % 256; ¦ result = l
 rv_nic ¦ ask-nic-one-send-buffer ¦     SENT + place * 2048⏎ ¦     SENT⏎
 # All frames that come go to one buffer.
 rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
-# `delete 1` deletes machine 0.
+# `vm delete 1` deletes machine 0.
 rv_shell ¦ ask-delete-other ¦ shell.told = delete(hw, layout, &mut shell.vms, first); ¦ shell.told = delete(hw, layout, &mut shell.vms, 0);
-# `start 1` starts machine 2.
+# `vm start 1` starts machine 2.
 rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ start_vm(hw, layout, &mut shell.vms, disks, first + 1);
-# `stop 1` stops machine 0.
+# `vm stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
 rv_shell ¦ ask-number-octal ¦ value * 10 + (byte ¦ value * 8 + (byte
-# `stop` looks at the wrong word, and stops nothing.
+# `vm stop` looks at the wrong word, and stops nothing.
 rv_shell ¦ ask-stop-nothing ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, second);
 
 # ---- The same, at the last step before the hardware or the machine's memory
@@ -1775,13 +1775,13 @@ rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
 # `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ stop_vm(hw, &mut shell.vms, first);
-# `vm list` stops one, and `vm stop` does not.
-rv_shell ¦ last-list-stops ¦ else if is_word(bytes, start, end, WORD_STOP) { CMD_VM_STOP } ¦ else if is_word(bytes, start, end, WORD_LIST) { CMD_VM_STOP }
+# `vm list` stops a machine.
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms); ¦         shell.told = stop_vm(hw, &mut shell.vms, first);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
 # Over IPv6.
 rv_net ¦ last-way-in-six-to-0 ¦             vm = found / 0x1_0000_0000 % 64; ¦             vm = 0;
-# `forward` leads to the machine after the one that was typed.
+# `net forward` leads to the machine after the one that was typed.
 rv_net ¦ last-way-to-next-machine ¦ inner * 0x1_0000 + vm % 64 * 0x1_0000_0000; ¦ inner * 0x1_0000 + (vm + 1) % 64 * 0x1_0000_0000;
 # The ways in to a machine that is deleted stay, but for the first.
 rv_net ¦ last-ways-stay ¦     while i < 64 {⏎        if ways.ways[i as usize] / ¦     while i < 1 {⏎        if ways.ways[i as usize] /
@@ -1926,19 +1926,19 @@ rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_tex
 
 # ---- The shell's commands do what they say (`Does`, `Shows`, `Creates`)
 
-# `start` does nothing, and says nothing.
+# `vm start` does nothing, and says nothing.
 rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.vms, disks, first); ¦         let _ = first;
-# `stop` says that the machine is stopped, and it is not marked so.
+# `vm stop` says that the machine is stopped, and it is not marked so.
 rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(hw, b"stopped\r\n"); ¦ put_text(hw, b"stopped\r\n");
-# `start` works on the second number of the line.
+# `vm start` works on the second number of the line.
 rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ start_vm(hw, layout, &mut shell.vms, disks, second);
-# `delete` says that it is done when there was no such machine.
+# `vm delete` says that it is done when there was no such machine.
 rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { FAILED } ¦ if remove(vms, number as usize) { FAILED } else { DONE }
-# `console` shows the machine after the one that was asked for.
+# `vm console` shows the machine after the one that was asked for.
 rv_shell ¦ does-console-next ¦             shell.attached = first; ¦             shell.attached = first + 1;
-# `create` takes the number of processors for the size.
+# `vm create` takes the number of processors for the size.
 rv_shell ¦ does-create-swapped ¦ first + first % 2, second); ¦ second, first);
-# `create` refuses a size that a machine can have.
+# `vm create` refuses a size that a machine can have.
 rv_shell ¦ does-create-refuses ¦ if first < 256 || first > 3072 ¦ if first < 512 || first > 3072
 # A command is not known by its name any more.
 rv_shell ¦ does-word-unknown ¦         if bytes[start + i] != text[i] {⏎            return false; ¦         if bytes[start + i] != text[i] || i == 3 {⏎            return false;
@@ -1949,7 +1949,7 @@ rv_shell ¦ does-word-unknown ¦         if bytes[start + i] != text[i] {⏎    
 rv_shell ¦ shell-start-absent ¦ if number >= 64 || vms.state[slot] != STOPPED {⏎        put_text ¦ if number >= 64 {⏎        put_text
 # A console number past the last machine is taken.
 rv_shell ¦ shell-console-past-last ¦ if first < 64 && shell.vms.state[first as usize] != ABSENT { ¦ if first <= 64 && shell.vms.state[first as usize] != ABSENT {
-# `boot` marks machines that are not there as stopped.
+# `system boot` marks machines that are not there as stopped.
 rv_shell ¦ shell-stop-all-absent ¦ if vms.state[i] == RUNNING {⏎            if !rv_vm::stop ¦ if vms.state[i] != RUNNING {⏎            if !rv_vm::stop
 # The disk is booted though machines run, and have their memory.
 rv_shell ¦ shell-boot-while-running ¦ if !stop_all(hw, layout, &mut shell.vms) { ¦ if false {
@@ -2179,32 +2179,32 @@ rv_shell ¦ shell-volumes-unready ¦     if disks.volumes.usable {⏎        ret
 rv_shell ¦ shell-outcome-hidden ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            NOT_SO ¦         Outcome::Refused => {⏎            put_text(hw, refused);⏎            DONE
 # A text is written to the next volume.
 rv_shell ¦ shell-write-next-volume ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0); ¦ store_sectors(&mut disks.volumes, hw, &mut disks.slots, vol + 1, sector, 1, 0);
-# `clone` copies the volume after the one that the machine has.
+# `vm clone` copies the volume after the one that the machine has.
 rv_shell ¦ shell-clone-next-volume ¦     let from = disks.of[number as usize] - 1; ¦     let from = disks.of[number as usize] - 0;
-# `clone` gives the new machine as many MiB as the other has processors, and the other way round.
+# `vm clone` gives the new machine as many MiB as the other has processors, and the other way round.
 rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]); ¦     let new = add(hw, vms, vms.vcpus[number as usize], vms.size[number as usize]);
-# `clone` gives the clone to the machine that it copies, not to the new one.
+# `vm clone` gives the clone to the machine that it copies, not to the new one.
 rv_shell ¦ shell-clone-to-source ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, number, to, sectors);
-# `clone` takes the memory of the machine that it copies.
+# `vm clone` takes the memory of the machine that it copies.
 rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    give( ¦     vms.state[number as usize] = ABSENT;⏎    give(
-# `clone` makes a machine and a volume, and the machine does not get it.
+# `vm clone` makes a machine and a volume, and the machine does not get it.
 rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors);⏎ ¦
-# `clone` leaves the new machine there, without a disk, if the volume could not be cloned.
+# `vm clone` leaves the new machine there, without a disk, if the volume could not be cloned.
 rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎ ¦
-# `clone` says that it is done, and the volume could not be cloned.
+# `vm clone` says that it is done, and the volume could not be cloned.
 rv_shell ¦ shell-clone-failure-hidden ¦         return told;⏎    }⏎    forget(hw, new as u64); ¦         return DONE;⏎    }⏎    forget(hw, new as u64);
-# `clone` of a machine that is not there, as another one is looked at to see that.
+# `vm clone` of a machine that is not there, as another one is looked at to see that.
 rv_shell ¦ shell-clone-of-none ¦     if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[ ¦     if number >= 64 || vms.state[(number % 32) as usize] == ABSENT || disks.of[
-# The command `clone` does nothing and says that it is done.
+# The command `vm clone` does nothing and says that it is done.
 rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
 rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first + 1);
 # `stor format` overwrites whatever is there without the word `anyway`.
-rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, one); ¦         let outcome = renew(disks, hw, true);
+rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, argc == 1); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
-rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, one); ¦         let outcome = Outcome::Done;
+rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, argc == 1); ¦         let outcome = Outcome::Done;
 # It is done with any word after it.
-rv_shell ¦ shell-format-any-word ¦ if !(alone || one && is_word(bytes, start1, end1, b"anyway")) { ¦ if !(alone || one) {
+rv_shell ¦ shell-format-any-word ¦ if argc == 1 && !is_word(bytes, start1, end1, b"anyway") { ¦ if false {
 # `stor` does nothing and says that it is done.
 rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
 # `stor clone` takes the volume to copy for the new one.
@@ -2500,9 +2500,9 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 ~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, device);
 # Outside the proofs: the controller goes on with what it was given for a disk that does not answer (the same).
 ~rv_usb ¦ x-usb-restart-old ¦     let inward = unstall(hw, device, INWARD, answers);⏎ ¦     if !answers {⏎        return false;⏎    }⏎    let inward = unstall(hw, device, INWARD, answers);⏎
-# `create` gives the root drive to machine 0, not to the new one.
+# `vm create` gives the root drive to machine 0, not to the new one.
 rv_shell ¦ root-to-another ¦     give(disks, hw, machine as u64, to, root * 2048); ¦     give(disks, hw, 0, to, root * 2048);
-# `create` makes the root drive and does not give it to the machine.
+# `vm create` makes the root drive and does not give it to the machine.
 rv_shell ¦ root-not-given ¦     give(disks, hw, machine as u64, to, root * 2048);⏎ ¦
 # The root drive has as many sectors as were MiB asked for.
 rv_shell ¦ root-short ¦ make(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048); ¦ make(&mut disks.volumes, hw, &mut disks.slots, to, root);
@@ -2510,19 +2510,19 @@ rv_shell ¦ root-short ¦ make(&mut disks.volumes, hw, &mut disks.slots, to, roo
 rv_shell ¦ root-told-larger ¦     give(disks, hw, machine as u64, to, root * 2048); ¦     give(disks, hw, machine as u64, to, root * 2048 + 1);
 # The new machine stays though there is no root drive for it.
 rv_shell ¦ root-half ¦         remove(vms, machine);⏎ ¦
-# `create` with a root drive changes memory and processors.
+# `vm create` with a root drive changes memory and processors.
 rv_shell ¦ root-swapped ¦     let machine = add(hw, vms, size, vcpus); ¦     let machine = add(hw, vms, vcpus, size);
 # A size that was typed for the root drive is not used.
-rv_shell ¦ root-size-ignored ¦ let root = if three { third } else ¦ let root = if three && third == 0 { 0 } else
-# `create MIB VCPUS 0` makes a root drive all the same.
-rv_shell ¦ root-anyway ¦ let root = if three { third } else ¦ let root = if three && third != 0 { third } else
-# `create` with a root drive says that it is done, and does nothing.
+rv_shell ¦ root-size-ignored ¦ let root = if argc == 3 { third } else ¦ let root = if argc == 3 && third == 0 { 0 } else
+# `vm create MIB VCPUS 0` makes a root drive all the same.
+rv_shell ¦ root-anyway ¦ let root = if argc == 3 { third } else ¦ let root = if argc == 3 && third != 0 { third } else
+# `vm create` with a root drive says that it is done, and does nothing.
 rv_shell ¦ root-not-called ¦             shell.told = create_with_root(hw, &mut shell.vms, disks, first + first % 2, second, root); ¦             shell.told = DONE;
 # A root drive that is larger than a volume can be is asked for.
-rv_shell ¦ root-too-large ¦         if three && third > 16384 { ¦         if three && third > 16385 {
-# `start` looks at another volume than the machine's, one that can be there (the review's).
+rv_shell ¦ root-too-large ¦         if argc == 3 && third > 16384 { ¦         if argc == 3 && third > 16385 {
+# `vm start` looks at another volume than the machine's, one that can be there (the review's).
 rv_shell ¦ start-looks-elsewhere ¦         let vol = disks.of[slot] - 1;⏎        let what ¦         let vol = disks.of[slot] % 128;⏎        let what
-# `start` goes on though the drive did not say what the volume has.
+# `vm start` goes on though the drive did not say what the volume has.
 rv_shell ¦ start-unsaid-goes-on ¦         if what >= UNSAID { ¦         if what == EMPTY {
 # That the drive did not say it is told as a volume that has something else.
 rv_shell ¦ start-unsaid-hidden ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return UNSAID; ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return ANOTHER;
@@ -2532,10 +2532,25 @@ rv_shell ¦ start-table-over-first ¦ disks.slots, vol, 1, 33, 1); ¦ disks.slot
 rv_shell ¦ start-empty-goes-on ¦     if size == 0 {⏎        return EMPTY; ¦     if size == 0 {⏎        return ANOTHER;
 # The volume's second sector is taken for its first.
 rv_shell ¦ start-looks-past ¦ disks.slots, vol, 0, 1, 0); ¦ disks.slots, vol, 1, 1, 0);
-# `create MIB VCPUS 0` says that it is done, and makes no machine (the review's).
-rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.told = create_with_root( ¦         if three && third == 0 {⏎            shell.told = DONE;⏎            return NEXT_KEY;⏎        }⏎        if root != 0 {⏎            shell.told = create_with_root(
-# `create` without a root drive says that it failed, and the machine is there.
+# `vm create MIB VCPUS 0` says that it is done, and makes no machine (the review's).
+rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.told = create_with_root( ¦         if argc == 3 && third == 0 {⏎            shell.told = DONE;⏎            return NEXT_KEY;⏎        }⏎        if root != 0 {⏎            shell.told = create_with_root(
+# `vm create` without a root drive says that it failed, and the machine is there.
 rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = FAILED;
+# ---- Grouped shell command refusal, arity, and help-preservation controls ----
+# Reserved `system report` reboots the machine.
+rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_NONE {⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_NONE {⏎        if group == GRP_SYSTEM && is_word(&shell.typed.bytes, start1, end1, b"report") {⏎            return RESET;⏎        }⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    }
+# Bare-group help closes port forwarding for machine 0.
+rv_shell ¦ shell-bare-group-closes-ways ¦     if no_verb {⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if no_verb {⏎        close(&mut shell.ways, 0);⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    }
+# `vm stop` accepts an extra argument.
+rv_shell ¦ shell-stop-extra-arg ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        shell.told = NOT_SO; ¦     if argc < cmd_min_args(cmd) || (argc > cmd_max_args(cmd) && !(cmd == CMD_VM_STOP && argc == 2)) {⏎        shell.told = NOT_SO;
+# `vm start` accepts an extra argument.
+rv_shell ¦ shell-start-extra-arg ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        shell.told = NOT_SO; ¦     if argc < cmd_min_args(cmd) || (argc > cmd_max_args(cmd) && !(cmd == CMD_VM_START && argc == 2)) {⏎        shell.told = NOT_SO;
+# Superseded flat `create` still makes a machine.
+rv_shell ¦ shell-flat-create ¦     if group == GRP_NONE {⏎        put_text(hw, b"unknown command, or not its arguments: type help\r\n");⏎        return NEXT_KEY;⏎    } ¦     if group == GRP_NONE {⏎        if is_word(&shell.typed.bytes, start, end, b"create") {⏎            let _ = add(hw, &mut shell.vms, 512, 1);⏎            return NEXT_KEY;⏎        }⏎        put_text(hw, b"unknown command, or not its arguments: type help\r\n");⏎        return NEXT_KEY;⏎    }
+# `net` is routed to `volume_command`, so `net format anyway` wipes volumes.
+rv_shell ¦ shell-net-is-stor ¦     if group == GRP_STOR {⏎        shell.told = volume_command( ¦     if group == GRP_STOR || group == GRP_NET {⏎        shell.told = volume_command(
+# `system usb` resets the machine.
+rv_shell ¦ shell-usb-reboots ¦     if cmd == CMD_SYSTEM_USB {⏎        show_usb(hw);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_USB {⏎        return RESET;⏎    }
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };

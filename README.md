@@ -61,7 +61,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 18,100 lines) is proved to meet its
+- **Proved code.** The Rattle code (sixteen crates, about 18,900 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
   assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -515,9 +515,13 @@ its slot's disk, for no more than the drive takes at once, and, for the volumes,
 whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
 
-Proved of the shell: `vm start`, `vm stop` and `vm delete` change no machine but the one whose number was typed,
-as the line's bytes have it. Only `vm start` has a machine run that did not, only `vm stop` and `system boot` stop
-one, and only `vm delete` takes one away. A port leads only where `net forward` was told, by the numbers typed
+Proved of the shell: a single command table drives lookup, arity checks and help. `vm start`, `vm stop` and
+`vm delete` change no machine but the one whose number was typed, as the line's bytes have it. Only `vm start`
+with one argument has a machine run that did not, only `vm stop` with one argument and `system boot` with no
+arguments stop one, and only `vm delete` with one argument takes one away. `BOOT`, `RESET` and console attach
+only happen on exact `system boot`, `system reboot` and `vm console NUMBER` lines. Help and rejected lines
+(unknown groups or verbs, superseded flat spellings, wrong arity) leave VMs, port forwards, disk attachments
+and storage volumes unchanged. A port leads only where `net forward` was told, by the numbers typed
 (`OnlyWay`), and nowhere any more once its machine is deleted (`close`).
 Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with one
 number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
@@ -936,14 +940,16 @@ Commands:
                                         # or the runs)
 
 `tools/shell-demo.py` drives `ratvisor-shell.efi` over a serial socket on scratch files under
-`RUN_DIR` (with guest images and a scratch NVMe volume disk by default; pass `--no-disk` or
-`--disk PATH` to override), checks shell commands, raw line-editing keys and negative cases, and
-writes the run transcript to `RUN_DIR/shell-demo.txt`. It atomically updates
+`RUN_DIR` (with guest images and a scratch NVMe volume disk by default; `--no-disk` omits it,
+and `--disk PATH` mounts a disposable QCOW2 overlay in `RUN_DIR` so the supplied image is never
+modified), checks shell commands, raw line-editing keys and negative cases, and writes the run
+transcript to `RUN_DIR/shell-demo.txt`. It atomically updates
 [tools/observed/shell-demo.txt](tools/observed/shell-demo.txt) only on a full passing run (or
 when `--update-observed` is passed and all checks pass); partial (`--only`, `--no-disk`, etc.)
-and failing runs leave the observed file untouched. Asynchronous background VM `watch` notices
-that arrive between commands are dropped from the transcript; `RUN_DIR/serial.log` keeps the
-full serial stream.
+and failing runs leave the observed file untouched, and passing `--transcript` pointing at the
+observed file when updates are disabled is refused upfront. Asynchronous background VM `watch`
+notices that arrive between commands are dropped from the transcript; `RUN_DIR/serial.log` keeps
+the full serial stream.
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU
@@ -1369,8 +1375,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 954 mutants:
-- 936 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 961 mutants:
+- 943 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1385,9 +1391,9 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-853 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+860 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
-- 770 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 777 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 83 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That

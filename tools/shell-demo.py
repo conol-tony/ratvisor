@@ -463,6 +463,7 @@ class Report:
             self._file = open(transcript_path, "w", encoding="utf-8")
         self.ok = 0
         self.wrong = 0
+        self.last_ok = True
 
     @property
     def good(self):
@@ -514,7 +515,9 @@ def ask(shell, report, cmd, name=None, *, expect=(), absent=(), exact=None, time
     header = f"\n{PROMPT}{cmd}    ({took * 1000:.0f} ms)"
     report.say(header + ("\n" + out if out else ""))
     if name is not None or expect or absent or exact is not None:
-        report.check(name or cmd, out, expect=expect, absent=absent, exact=exact)
+        report.last_ok = report.check(name or cmd, out, expect=expect, absent=absent, exact=exact)
+    else:
+        report.last_ok = True
     return out
 
 
@@ -560,7 +563,8 @@ def launch_shell(
     """Context manager that boots build/ratvisor-shell.efi in QEMU under `run_dir`.
 
     - Copies `images/shell/{vmlinuz,initrd,initrd-disk}` into `run_dir/esp/EFI/ratvisor/`.
-    - If `disk` is provided, attaches that raw image as an NVMe drive (refusing block devices).
+    - If `disk` is provided, attaches a disposable QCOW2 overlay in `run_dir` backed by `disk`
+      (or a disposable copy if `qemu-img` is absent), refusing block devices and never modifying `disk`.
     - Else if `disk_mib` is positive, creates a fresh scratch NVMe volume disk `run_dir/disk.raw`.
     - Installs SIGTERM/SIGHUP handlers (on the main thread) so `finally` always
       kills the QEMU process group on termination, timeout, or failure.
@@ -591,10 +595,25 @@ def launch_shell(
         _assert_not_block_device(disk_path)
         if not os.path.isfile(disk_path):
             raise ShellError(f"disk image not found: {disk_path}")
-        drive_args = [
-            "-drive", f"if=none,id=vms,file={disk_path},format=raw",
-            "-device", "nvme,drive=vms,serial=scratch",
-        ]
+        if shutil.which("qemu-img"):
+            overlay_path = os.path.join(run, "disk-overlay.qcow2")
+            if os.path.exists(overlay_path):
+                os.remove(overlay_path)
+            subprocess.run(
+                ["qemu-img", "create", "-q", "-f", "qcow2", "-b", disk_path, "-F", "raw", overlay_path],
+                check=True,
+            )
+            drive_args = [
+                "-drive", f"if=none,id=vms,file={overlay_path},format=qcow2",
+                "-device", "nvme,drive=vms,serial=scratch",
+            ]
+        else:
+            copy_path = os.path.join(run, "disk-copy.raw")
+            shutil.copyfile(disk_path, copy_path)
+            drive_args = [
+                "-drive", f"if=none,id=vms,file={copy_path},format=raw",
+                "-device", "nvme,drive=vms,serial=scratch",
+            ]
     elif disk_mib:
         disk_path = os.path.join(run, "disk.raw")
         _assert_not_block_device(disk_path)
@@ -784,8 +803,11 @@ def scenario_net(shell, report, *, expect_nic=True):
         report,
         "vm create 512 1 0",
         "create diskless vm 0 for port forwarding test",
-        expect=("created vm 0, which has no disk: it runs from memory",),
+        exact="created vm 0, which has no disk: it runs from memory",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping net forward checks because vm 0 setup failed")
+        return
     ask(
         shell,
         report,
@@ -813,7 +835,7 @@ def scenario_net(shell, report, *, expect_nic=True):
         report,
         "vm delete 0",
         "delete vm 0 after net forward test",
-        expect=("deleted",),
+        exact="deleted",
     )
 
 
@@ -846,9 +868,11 @@ def scenario_vm_lifecycle(shell, report):
         report,
         "vm create 512 1 0",
         "vm create 512 1 0 makes diskless vm 0",
-        expect=("created vm 0, which has no disk: it runs from memory",),
-        absent=("not created",),
+        exact="created vm 0, which has no disk: it runs from memory",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping vm lifecycle steps because vm 0 creation failed")
+        return
     ask(
         shell,
         report,
@@ -862,9 +886,12 @@ def scenario_vm_lifecycle(shell, report):
         report,
         "vm start 0",
         "vm start launches vm 0",
-        expect=("started vm 0: vm console 0 shows its console",),
-        absent=("not started",),
+        exact="started vm 0: vm console 0 shows its console",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping console/stop steps because vm 0 start failed")
+        ask(shell, report, "vm delete 0", "cleanup stopped vm 0", exact="deleted")
+        return
     ask(
         shell,
         report,
@@ -906,8 +933,7 @@ def scenario_vm_lifecycle(shell, report):
         report,
         "vm stop 0",
         "vm stop halts running vm 0",
-        expect=("stopped",),
-        absent=("there is no running", "does not stop"),
+        exact="stopped",
     )
     ask(
         shell,
@@ -922,8 +948,7 @@ def scenario_vm_lifecycle(shell, report):
         report,
         "vm delete 0",
         "vm delete removes stopped vm 0",
-        expect=("deleted",),
-        absent=("there is no stopped", "stays"),
+        exact="deleted",
     )
     ask(
         shell,
@@ -946,6 +971,9 @@ def scenario_volumes(shell, report):
         expect=("free for what is written to volumes:", "chunks of"),
         absent=("no:", "failed"),
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping stor scenario because stor format failed")
+        return
     ask(
         shell,
         report,
@@ -959,16 +987,17 @@ def scenario_volumes(shell, report):
         report,
         "stor create 0 64",
         "stor create makes volume 0",
-        expect=("created",),
-        absent=("not created",),
+        exact="created",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping stor scenario because volume 0 creation failed")
+        return
     ask(
         shell,
         report,
         "stor info 0",
         "stor info reports volume 0 size",
-        expect=("volume 0: 64 MiB",),
-        absent=("there is no volume",),
+        exact="volume 0: 64 MiB",
     )
     ask(
         shell,
@@ -983,16 +1012,14 @@ def scenario_volumes(shell, report):
         report,
         "stor read 0 5",
         "fresh volume sector reads as all zeros",
-        expect=("the sector is all zeros",),
-        absent=("no such",),
+        exact="the sector is all zeros",
     )
     ask(
         shell,
         report,
         "stor write 0 5 hello from shell demo",
         "stor write writes text to sector 5",
-        expect=("written",),
-        absent=("not written", "no such"),
+        exact="written",
     )
     ask(
         shell,
@@ -1007,9 +1034,12 @@ def scenario_volumes(shell, report):
         report,
         "stor clone 0 1",
         "stor clone creates volume 1 from volume 0",
-        expect=("cloned",),
-        absent=("not cloned",),
+        exact="cloned",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping clone checks because stor clone failed")
+        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        return
     ask(
         shell,
         report,
@@ -1023,8 +1053,7 @@ def scenario_volumes(shell, report):
         report,
         "stor write 1 5 written on clone",
         "stor write updates clone sector 5",
-        expect=("written",),
-        absent=("not written",),
+        exact="written",
     )
     ask(
         shell,
@@ -1049,15 +1078,17 @@ def scenario_volumes(shell, report):
         report,
         "vm create 512 1 0",
         "vm create 512 1 0 makes diskless vm 0 for stor attach/detach",
-        expect=("created vm 0, which has no disk: it runs from memory",),
+        exact="created vm 0, which has no disk: it runs from memory",
     )
+    if not report.last_ok:
+        report.say("  [abort] skipping attach/detach checks because vm 0 creation failed")
+        return
     ask(
         shell,
         report,
         "stor attach 0 0",
         "stor attach attaches volume 0 to vm 0",
-        expect=("attached",),
-        absent=("not attached", "there is no stopped"),
+        exact="attached",
     )
     ask(
         shell,
@@ -1072,16 +1103,14 @@ def scenario_volumes(shell, report):
         report,
         "stor delete 0",
         "stor delete refuses attached volume 0",
-        expect=("not deleted: there is no such volume, or it is a machine's disk",),
-        absent=("\ndeleted",),
+        exact="not deleted: there is no such volume, or it is a machine's disk",
     )
     ask(
         shell,
         report,
         "stor detach 0",
         "stor detach detaches volume from vm 0",
-        expect=("detached",),
-        absent=("there is no stopped",),
+        exact="detached",
     )
     ask(
         shell,
@@ -1091,7 +1120,7 @@ def scenario_volumes(shell, report):
         expect=("volume 0: 64 MiB", "volume 1: 64 MiB"),
         absent=("the disk of vm 0",),
     )
-    ask(shell, report, "vm delete 0", "vm delete removes vm 0 after detach", expect=("deleted",))
+    ask(shell, report, "vm delete 0", "vm delete removes vm 0 after detach", exact="deleted")
 
     # #9 provisioning semantics: omitted DISKMIB = automatic 8192 MiB root drive; explicit DISKMIB = sized root drive;
     # vm delete retains volume with prose "volume N was its disk, and stays, with what is on it".
@@ -1100,33 +1129,33 @@ def scenario_volumes(shell, report):
         report,
         "vm create 512 1",
         "vm create with omitted DISKMIB provisions 8192 MiB root drive",
-        expect=("created vm 0 with volume 2 as its root drive, MiB: 8192", "its first start puts Ubuntu there"),
+        exact="created vm 0 with volume 2 as its root drive, MiB: 8192\nits first start puts Ubuntu there",
     )
     ask(
         shell,
         report,
         "vm create 512 1 1024",
         "vm create with explicit DISKMIB provisions 1024 MiB root drive",
-        expect=("created vm 1 with volume 3 as its root drive, MiB: 1024",),
+        exact="created vm 1 with volume 3 as its root drive, MiB: 1024\nits first start puts Ubuntu there",
     )
     ask(
         shell,
         report,
         "vm delete 1",
         "vm delete retains attached volume with operational prose",
-        expect=("deleted", "volume 3 was its disk, and stays, with what is on it"),
+        exact="deleted\nvolume 3 was its disk, and stays, with what is on it",
     )
     ask(
         shell,
         report,
         "vm delete 0",
         "vm delete retains automatic root volume",
-        expect=("deleted", "volume 2 was its disk, and stays, with what is on it"),
+        exact="deleted\nvolume 2 was its disk, and stays, with what is on it",
     )
-    ask(shell, report, "stor delete 3", "stor delete removes volume 3", expect=("deleted",))
-    ask(shell, report, "stor delete 2", "stor delete removes volume 2", expect=("deleted",))
-    ask(shell, report, "stor delete 1", "stor delete removes volume 1", expect=("deleted",))
-    ask(shell, report, "stor delete 0", "stor delete removes volume 0", expect=("deleted",))
+    ask(shell, report, "stor delete 3", "stor delete removes volume 3", exact="deleted")
+    ask(shell, report, "stor delete 2", "stor delete removes volume 2", exact="deleted")
+    ask(shell, report, "stor delete 1", "stor delete removes volume 1", exact="deleted")
+    ask(shell, report, "stor delete 0", "stor delete removes volume 0", exact="deleted")
     ask(
         shell,
         report,
@@ -1148,52 +1177,73 @@ def scenario_vm_clone(shell, report):
     """Covers `vm clone` with an attached volume."""
     report.say("\n== vm clone ==")
     _ensure_volumes_formatted(shell)
-    ask(shell, report, "stor create 0 64", "create volume 0 for vm clone", expect=("created",))
+    ask(shell, report, "stor create 0 64", "create volume 0 for vm clone", exact="created")
+    if not report.last_ok:
+        report.say("  [abort] skipping vm clone steps because volume 0 creation failed (will not overwrite existing volume)")
+        return
     ask(
         shell,
         report,
         "stor write 0 3 vm clone payload",
         "seed volume 0 sector 3",
-        expect=("written",),
+        exact="written",
     )
-    ask(shell, report, "vm create 512 1 0", "create vm 0 for clone", expect=("created vm 0",))
-    ask(shell, report, "stor attach 0 0", "attach volume 0 to vm 0", expect=("attached",))
+    ask(
+        shell,
+        report,
+        "vm create 512 1 0",
+        "create vm 0 for clone",
+        exact="created vm 0, which has no disk: it runs from memory",
+    )
+    if not report.last_ok:
+        report.say("  [abort] skipping vm clone steps because vm 0 creation failed")
+        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        return
+    ask(shell, report, "stor attach 0 0", "attach volume 0 to vm 0", exact="attached")
+    if not report.last_ok:
+        report.say("  [abort] skipping vm clone steps because stor attach failed")
+        ask(shell, report, "vm delete 0", "cleanup vm 0", exact="deleted")
+        ask(shell, report, "stor delete 0", "cleanup volume 0", exact="deleted")
+        return
     ask(
         shell,
         report,
         "vm clone 0",
         "vm clone 0 creates vm 1 with cloned volume 1",
-        expect=("created vm 1 with volume 1",),
-        absent=("not cloned", "there is no"),
+        exact="created vm 1 with volume 1",
     )
-    ask(
-        shell,
-        report,
-        "vm list",
-        "vm list shows both vm 0 and cloned vm 1",
-        expect=("vm 0: stopped, 512 MiB, 1 vcpus", "vm 1: stopped, 512 MiB, 1 vcpus"),
-    )
-    ask(
-        shell,
-        report,
-        "stor list",
-        "stor list shows vm 0 and vm 1 with separate volumes",
-        expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB, the disk of vm 1"),
-    )
-    ask(
-        shell,
-        report,
-        "stor read 1 3",
-        "cloned vm's volume 1 carries vm 0's payload",
-        expect=("vm clone payload",),
-        absent=("the sector is all zeros",),
-    )
-    ask(shell, report, "stor detach 1", "detach volume from vm 1", expect=("detached",))
-    ask(shell, report, "stor detach 0", "detach volume from vm 0", expect=("detached",))
-    ask(shell, report, "vm delete 1", "delete cloned vm 1", expect=("deleted",))
-    ask(shell, report, "vm delete 0", "delete source vm 0", expect=("deleted",))
-    ask(shell, report, "stor delete 1", "delete cloned volume 1", expect=("deleted",))
-    ask(shell, report, "stor delete 0", "delete source volume 0", expect=("deleted",))
+    cloned_ok = report.last_ok
+    if cloned_ok:
+        ask(
+            shell,
+            report,
+            "vm list",
+            "vm list shows both vm 0 and cloned vm 1",
+            expect=("vm 0: stopped, 512 MiB, 1 vcpus", "vm 1: stopped, 512 MiB, 1 vcpus"),
+        )
+        ask(
+            shell,
+            report,
+            "stor list",
+            "stor list shows vm 0 and vm 1 with separate volumes",
+            expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB, the disk of vm 1"),
+        )
+        ask(
+            shell,
+            report,
+            "stor read 1 3",
+            "cloned vm's volume 1 carries vm 0's payload",
+            expect=("vm clone payload",),
+            absent=("the sector is all zeros",),
+        )
+        ask(shell, report, "stor detach 1", "detach volume from vm 1", exact="detached")
+    ask(shell, report, "stor detach 0", "detach volume from vm 0", exact="detached")
+    if cloned_ok:
+        ask(shell, report, "vm delete 1", "delete cloned vm 1", exact="deleted")
+    ask(shell, report, "vm delete 0", "delete source vm 0", exact="deleted")
+    if cloned_ok:
+        ask(shell, report, "stor delete 1", "delete cloned volume 1", exact="deleted")
+    ask(shell, report, "stor delete 0", "delete source volume 0", exact="deleted")
 
 
 def scenario_line_editing(shell, report):
@@ -1263,8 +1313,40 @@ def scenario_line_editing(shell, report):
 
 
 def scenario_negative(shell, report):
-    """Covers superseded flat spellings, unknown commands/groups/verbs, wrong arity, invalid targets, and garbage."""
-    report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, wrong arity, garbage) ==")
+    """Covers superseded flat spellings, unknown commands/groups/verbs, destructive wrong arity, invalid targets, garbage, and post-negative state preservation."""
+    report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, destructive wrong arity, garbage) ==")
+
+    # Create live sentinel state (stopped vm 0, port forward 2201, and volume 0 if a volume area exists)
+    # so destructive wrong-arity and rejected commands are proven not to mutate any state.
+    ask(
+        shell,
+        report,
+        "vm create 512 1 0",
+        "setup sentinel vm 0 for negative tests",
+        exact="created vm 0, which has no disk: it runs from memory",
+    )
+    sentinel_vm = report.last_ok
+    sentinel_fwd = False
+    if sentinel_vm:
+        ask(
+            shell,
+            report,
+            "net forward 2201 0 22",
+            "setup sentinel port forward 2201 for negative tests",
+            expect=("port 2201 leads to vm 0 port 22",),
+            absent=("no: a port", "there is no"),
+        )
+        sentinel_fwd = report.last_ok
+
+    stor_probe, _ = shell.ask("stor list", timeout=30.0)
+    if "see stor format" in stor_probe:
+        shell.ask("stor format", timeout=60.0)
+        stor_probe, _ = shell.ask("stor list", timeout=30.0)
+    has_stor = "no NVMe drive or USB disk" not in stor_probe and "see stor format" not in stor_probe
+    sentinel_vol = False
+    if has_stor:
+        ask(shell, report, "stor create 0 64", "setup sentinel volume 0 for negative tests", exact="created")
+        sentinel_vol = report.last_ok
 
     # Superseded flat spellings must get the ordinary unknown-command diagnostic (no aliases/migration text).
     for old_cmd in ("list", "create 512 1", "start 0", "stop 0", "delete 0", "console 0", "clone 0", "volume", "volume list", "forward", "usb", "boot", "reboot"):
@@ -1323,7 +1405,7 @@ def scenario_negative(shell, report):
             expect=("unknown command, or not its arguments:", *help_lines),
         )
 
-    # Wrong arity on known verbs shows relevant grouped usage with no side effects.
+    # Wrong arity on known verbs (including destructive commands against live sentinel state).
     ask(
         shell,
         report,
@@ -1366,6 +1448,30 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
+        "vm start 0 extra",
+        "destructive wrong-arity `vm start 0 extra` is rejected",
+        expect=("unknown command, or not its arguments:", HELP_VM[4]),
+        absent=("started vm",),
+    )
+    ask(
+        shell,
+        report,
+        "vm stop 0 extra",
+        "destructive wrong-arity `vm stop 0 extra` is rejected",
+        expect=("unknown command, or not its arguments:", HELP_VM[6]),
+        absent=("stopped",),
+    )
+    ask(
+        shell,
+        report,
+        "vm delete 0 1",
+        "destructive wrong-arity `vm delete 0 1` is rejected",
+        expect=("unknown command, or not its arguments:", HELP_VM[3]),
+        absent=("deleted",),
+    )
+    ask(
+        shell,
+        report,
         "stor create 0",
         "stor create with wrong arity shows grouped usage",
         expect=("unknown command, or not its arguments:", HELP_STOR[1]),
@@ -1374,8 +1480,24 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
+        "stor delete 0 extra",
+        "destructive wrong-arity `stor delete 0 extra` is rejected",
+        expect=("unknown command, or not its arguments:", HELP_STOR[3]),
+        absent=("deleted",),
+    )
+    ask(
+        shell,
+        report,
         "stor format bogus",
         "stor format with non-anyway arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_STOR[9], HELP_STOR[10]),
+        absent=("free for",),
+    )
+    ask(
+        shell,
+        report,
+        "stor format anyway extra",
+        "destructive wrong-arity `stor format anyway extra` is rejected",
         expect=("unknown command, or not its arguments:", HELP_STOR[9], HELP_STOR[10]),
         absent=("free for",),
     )
@@ -1396,8 +1518,23 @@ def scenario_negative(shell, report):
     ask(
         shell,
         report,
+        "net forward 2202 0 22 extra",
+        "net forward with extra arg is rejected",
+        expect=("unknown command, or not its arguments:", HELP_NET[2]),
+        absent=("port 2202",),
+    )
+    ask(
+        shell,
+        report,
         "net unforward",
         "net unforward with 0 args shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_NET[3]),
+    )
+    ask(
+        shell,
+        report,
+        "net unforward 2201 extra",
+        "destructive wrong-arity `net unforward 2201 extra` is rejected",
         expect=("unknown command, or not its arguments:", HELP_NET[3]),
     )
     ask(
@@ -1406,6 +1543,21 @@ def scenario_negative(shell, report):
         "system usb extra",
         "system usb with extra arg shows grouped usage",
         expect=("unknown command, or not its arguments:", HELP_SYSTEM[0]),
+    )
+    ask(
+        shell,
+        report,
+        "system boot extra",
+        "destructive wrong-arity `system boot extra` is rejected without leaving shell",
+        expect=("unknown command, or not its arguments:", HELP_SYSTEM[1]),
+        absent=("leaving the shell",),
+    )
+    ask(
+        shell,
+        report,
+        "system reboot extra",
+        "destructive wrong-arity `system reboot extra` is rejected without rebooting",
+        expect=("unknown command, or not its arguments:", HELP_SYSTEM[2]),
     )
 
     # Invalid values / nonexistent targets.
@@ -1486,6 +1638,46 @@ def scenario_negative(shell, report):
         exact="",
     )
 
+    # Post-negative state verification: none of the rejected commands altered VMs, volumes, or port forwards.
+    if sentinel_vm:
+        ask(
+            shell,
+            report,
+            "vm list",
+            "post-negative vm list shows sentinel vm 0 untouched and stopped",
+            expect=("vm 0: stopped, 512 MiB, 1 vcpus",),
+            absent=("vm 0: running", "vm 1:"),
+        )
+    if sentinel_vol:
+        ask(
+            shell,
+            report,
+            "stor list",
+            "post-negative stor list shows sentinel volume 0 untouched",
+            expect=("volume 0: 64 MiB",),
+            absent=("there are no volumes", "volume 1:"),
+        )
+    if sentinel_fwd:
+        ask(
+            shell,
+            report,
+            "net list",
+            "post-negative net list shows sentinel port 2201 untouched",
+            expect=("port 2201 leads to vm 0 port 22",),
+            absent=("port 2202",),
+        )
+        ask(
+            shell,
+            report,
+            "net unforward 2201",
+            "cleanup sentinel port forward 2201",
+            absent=("port 2201 leads to vm 0 port 22", "no: a port"),
+        )
+    if sentinel_vm:
+        ask(shell, report, "vm delete 0", "cleanup sentinel vm 0", exact="deleted")
+    if sentinel_vol:
+        ask(shell, report, "stor delete 0", "cleanup sentinel volume 0", exact="deleted")
+
 
 SCENARIOS = {
     "help": scenario_help,
@@ -1522,8 +1714,19 @@ def run_scenarios(
     run = os.path.realpath(run_dir)
     os.makedirs(run, exist_ok=True)
     transcript_path = transcript if transcript is not None else os.path.join(run, "shell-demo.txt")
+    overlaps_observed = bool(
+        observed_path and os.path.realpath(transcript_path) == os.path.realpath(observed_path)
+    )
+    if overlaps_observed and not update_observed:
+        print(
+            f"shell-demo.py: refusing to write directly to observed transcript {observed_path} "
+            "when update_observed is disabled",
+            file=sys.stderr,
+        )
+        return 2
+    stage_path = os.path.join(run, "shell-demo.stage.txt") if overlaps_observed else transcript_path
     selected = list(SCENARIOS.keys()) if scenarios is None else list(scenarios)
-    report = Report(transcript_path)
+    report = Report(stage_path)
     passed = False
     try:
         with launch_shell(
@@ -1555,8 +1758,7 @@ def run_scenarios(
         report.close()
 
     if passed and update_observed and observed_path:
-        if os.path.realpath(transcript_path) != os.path.realpath(observed_path):
-            _atomic_copy(transcript_path, observed_path)
+        _atomic_copy(stage_path, observed_path)
     return 0 if passed else 1
 
 
@@ -1587,7 +1789,10 @@ def parse_args(argv):
         help="Never overwrite tools/observed/shell-demo.txt, even on a full passing run.",
     )
     disk_group = parser.add_mutually_exclusive_group()
-    disk_group.add_argument("--disk", help="Existing raw NVMe disk image (never a real block device).")
+    disk_group.add_argument(
+        "--disk",
+        help="Existing raw NVMe disk image (mounted via disposable qcow2 overlay in RUN_DIR; never modified, never a real block device).",
+    )
     disk_group.add_argument(
         "--disk-mib",
         type=int,
