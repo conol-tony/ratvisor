@@ -859,7 +859,7 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `vm clone` says that it may
   be there, and `stor list` and `stor delete` show and remove it;
 - `vm create NAME MIB VCPUS [DISKMIB]`, with a size for the disk or without, is told as done only if there is a new machine with the typed valid unused name `NAME`, size and processors at a
-  number that was free; and if it is told as anything else, the table has the machines and names that it had (`Creates`, `Undone`);
+  number that was free; if it is told as anything else, the table has the machines and names that it had (`Undone`), and failure (`told == FAILED`) is allowed only when `NAME` is valid and unused and `MIB` is in range (`Creates`);
 - `vm start VM`, for a resolved machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
   when the line was typed, was read as the area holds it (`Probed`). What `vm start` makes of it, the choice between the cloud image and the small Ubuntu, is not proved;
 - `vm create NAME MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine named `NAME` of that size and with those
@@ -1398,8 +1398,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1000 mutants:
-- 982 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1001 mutants:
+- 983 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1414,12 +1414,12 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-900 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+901 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for all five crates changed by shell names — `rv_volumes`, `rv_area`, `rv_net`, `rv_shell`
-and `ratvisor` — all 362 refused mutants were rerun: 301 leave a goal open, 61 fail a written
+and `ratvisor` — all 363 refused mutants were rerun in full: 300 leave a goal open, 63 fail a written
 proof, and 0 are refused by names only):
-- 806 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 94 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 805 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 96 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up

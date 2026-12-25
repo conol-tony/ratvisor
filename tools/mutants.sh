@@ -2537,7 +2537,7 @@ rv_shell ¦ start-looks-past ¦ disks.slots, vol, 0, 1, 0); ¦ disks.slots, vol,
 # `vm create NAME MIB VCPUS 0` says that it is done, and makes no machine (the review's).
 rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.told = create_with_root( ¦         if argc == 4 && fourth == 0 {⏎            shell.told = DONE;⏎            return NEXT_KEY;⏎        }⏎        if root != 0 {⏎            shell.told = create_with_root(
 # `vm create` without a root drive says that it failed, and the machine is there.
-rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = FAILED;
+rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE };⏎        shell.told = FAILED;
 # ---- Grouped shell command refusal, arity, and help-preservation controls ----
 # Reserved `system report` reboots the machine.
 rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_NONE {⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_NONE {⏎        if group == GRP_SYSTEM && is_word(&shell.typed.bytes, start1, end1, b"report") {⏎            return RESET;⏎        }⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    }
@@ -2560,6 +2560,8 @@ rv_shell ¦ shell-console-rejected-attaches ¦         shell.told = NOT_SO;⏎  
 rv_shell ¦ name-not-stored ¦     vms.name_lo[slot] = lo;⏎    vms.name_hi[slot] = hi; ¦     vms.name_lo[slot] = 0;⏎    vms.name_hi[slot] = 0;
 # `create` accepts a duplicate machine name.
 rv_shell ¦ name-duplicate-vm ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS { ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, 0, 0) < MAX_VMS {
+# `vm create` reports a duplicate machine name as a failure (`FAILED`) instead of a refusal (`NOT_SO`).
+rv_shell ¦ name-create-dup-fails ¦         if find_vm(&shell.vms, lo, hi) < MAX_VMS {⏎            put_text(hw, b"not created: a virtual machine with that name already exists\r\n");⏎            shell.told = NOT_SO; ¦         if find_vm(&shell.vms, lo, hi) < MAX_VMS {⏎            put_text(hw, b"not created: a virtual machine with that name already exists\r\n");⏎            shell.told = FAILED;
 # `parse_new_name` accepts an uppercase letter as a valid name.
 rv_shell ¦ name-malformed-upper ¦     if kind == WORD_NAME && valid {⏎        return NAME_OK;⏎    } ¦     if (kind == WORD_NAME && valid) || (start < end && bytes[start] >= 65 && bytes[start] <= 90) {⏎        return NAME_OK;⏎    }
 # `pack_name` truncates names longer than 15 bytes instead of rejecting them.
