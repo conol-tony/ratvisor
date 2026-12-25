@@ -7,7 +7,7 @@ usage: volumes-root.py RUN_DIR [--stop | --other]
 Without an option it does what was reported in issue 9, where the second start waited for a root device that was not
 there:
 
-    volume format, volume create 0 4096, create 4096 2, start 0, console 0, stop 0, volume attach 0 0, start 0, console 0
+    stor format, stor create 0 4096, vm create 4096 2, vm start 0, vm console 0, vm stop 0, stor attach 0 0, vm start 0, vm console 0
 
 and then looks whether each drive kept what was written to it. With --stop, a machine is stopped while Ubuntu is
 being put on its drive, and started again, which leaves the drive as it is until someone types that Ubuntu is to be put there;
@@ -39,10 +39,10 @@ class Run:
 
     def console(self, vm, wanted=None, seconds=240):
         """Shows a machine's console up to its login, or to what is wanted, and gives what the system said of its disk."""
-        self.shell.type(f"console {vm}")
+        self.shell.type(f"vm console {vm}")
         said = self.shell.until(wanted or rf"vm{vm} login: ", seconds)
         lines = [l.strip() for l in said.splitlines() if re.match(r"ratvisor-root:|Ubuntu 24|vm\d+ login:|ALERT|Gave up", l.strip())]
-        self.report.say(f"\n{PROMPT}console {vm}\n" + "\n".join(lines))
+        self.report.say(f"\n{PROMPT}vm console {vm}\n" + "\n".join(lines))
         return said
 
     def login(self, vm, user="ubuntu"):
@@ -73,80 +73,80 @@ FROM_DRIVE = r"^/dev/vda +ext4$"
 def reported(run):
     """The commands of issue 9, and then what each drive has kept."""
     ask, expect = run.ask, run.report.expect
-    ask("volume format", "the partition is made ready", r"chunks of")
-    ask("volume create 0 4096", "a volume is made, all zeros", r"^created$")
-    ask("create 4096 2", "a machine is made, with a root drive among the volumes", r"^created vm 0 with volume 1 as its root drive")
-    ask("volume list", "it is there", r"^volume 1: 8192 MiB, the disk of vm 0$")
-    ask("start 0", "it starts", r"^started vm 0")
+    ask("stor format", "the partition is made ready", r"chunks of")
+    ask("stor create 0 4096", "a volume is made, all zeros", r"^created$")
+    ask("vm create 4096 2", "a machine is made, with a root drive among the volumes", r"^created vm 0 with volume 1 as its root drive")
+    ask("stor list", "it is there", r"^volume 1: 8192 MiB, the disk of vm 0$")
+    ask("vm start 0", "it starts", r"^started vm 0")
     expect("Ubuntu is put on the drive", "ratvisor-root: done" in run.console(0))
     run.login(0)
     run.there(0, ROOT, "it runs from the drive, not from memory", FROM_DRIVE)
     run.there(0, "echo written to the root drive > kept; sync")
     run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
-    ask("volume attach 0 0", "the other volume is its disk now, and the first one stays", r"^attached\nvolume 1 was its disk, and stays")
-    ask("start 0", "it starts", r"^started vm 0")
+    ask("vm stop 0", "stopped", r"^stopped$")
+    ask("stor attach 0 0", "the other volume is its disk now, and the first one stays", r"^attached\nvolume 1 was its disk, and stays")
+    ask("vm start 0", "it starts", r"^started vm 0")
     expect("Ubuntu is put on this one too, as it is empty", "ratvisor-root: done" in run.console(0))
     run.login(0)
     run.there(0, ROOT, "it boots from the volume that was attached", FROM_DRIVE)
     run.there(0, "ls kept; echo written to volume 0 > kept; sync", "which is another drive", r"cannot access 'kept'")
     run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
-    ask("start 0", "it starts again", r"^started vm 0")
+    ask("vm stop 0", "stopped", r"^stopped$")
+    ask("vm start 0", "it starts again", r"^started vm 0")
     expect("nothing is put on the drive again", "being put" not in (said := run.console(0)) and "putting" not in said)
     run.login(0)
     run.there(0, "cat kept", "what was written is there", r"^written to volume 0$")
     run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
-    ask("volume attach 1 0", "its first drive is its disk again", r"^attached\nvolume 0 was its disk")
-    ask("start 0", "it starts", r"^started vm 0")
+    ask("vm stop 0", "stopped", r"^stopped$")
+    ask("stor attach 1 0", "its first drive is its disk again", r"^attached\nvolume 0 was its disk")
+    ask("vm start 0", "it starts", r"^started vm 0")
     run.console(0)
     run.login(0)
     run.there(0, "cat kept", "that has kept what was written too", r"^written to the root drive$")
     run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
-    ask("delete 0", "the machine is deleted, and its drive stays", r"^deleted\nvolume 1 was its disk, and stays")
-    ask("volume list", "both volumes are there", r"^volume 0: 4096 MiB\nvolume 1: 8192 MiB$")
+    ask("vm stop 0", "stopped", r"^stopped$")
+    ask("vm delete 0", "the machine is deleted, and its drive stays", r"^deleted\nvolume 1 was its disk, and stays")
+    ask("stor list", "both volumes are there", r"^volume 0: 4096 MiB\nvolume 1: 8192 MiB$")
 
 
 def stopped(run):
     """A stop while Ubuntu is put on the drive, a clone, and a machine without a disk."""
     ask, expect = run.ask, run.report.expect
-    ask("create 1024 1", "without a volume to put it on no machine is made", r"^not created")
-    ask("create 1024 1 0", "unless it is to have no disk", r"^created vm 0, which has no disk: it runs from memory$")
-    ask("volume format", "the partition is made ready", r"chunks of")
-    ask("create 256 1 1024", "a small machine is made, with a root drive of 1 GiB", r"^created vm 1 with volume 0 as its root drive, MiB: 1024$")
-    ask("create 1024 2 16385", "a root drive that is too large is refused", r"^not created")
-    ask("start 1", "it starts", r"^started vm 1")
+    ask("vm create 1024 1", "without a volume to put it on no machine is made", r"^not created")
+    ask("vm create 1024 1 0", "unless it is to have no disk", r"^created vm 0, which has no disk: it runs from memory$")
+    ask("stor format", "the partition is made ready", r"chunks of")
+    ask("vm create 256 1 1024", "a small machine is made, with a root drive of 1 GiB", r"^created vm 1 with volume 0 as its root drive, MiB: 1024$")
+    ask("vm create 1024 2 16385", "a root drive that is too large is refused", r"^not created")
+    ask("vm start 1", "it starts", r"^started vm 1")
     run.console(1, r"ratvisor-root: \d+ MiB written")
     run.leave()
-    ask("stop 1", "it is stopped while Ubuntu is put on the drive", r"^stopped$")
-    ask("start 1", "it starts again", r"^started vm 1")
+    ask("vm stop 1", "it is stopped while Ubuntu is put on the drive", r"^stopped$")
+    ask("vm start 1", "it starts again", r"^started vm 1")
     said = run.console(1)
     expect("the disk is left as it is, as it is not empty, and the system says what to type", "is left as it is" in said and "putting" not in said)
     run.login(1, "root")
     run.there(1, "ratvisor-root install /dev/vda", "Ubuntu is put there when that is typed", r"ratvisor-root: done")
     run.leave()
-    ask("stop 1", "stopped", r"^stopped$")
-    ask("start 1", "it starts again", r"^started vm 1")
+    ask("vm stop 1", "stopped", r"^stopped$")
+    ask("vm start 1", "it starts again", r"^started vm 1")
     expect("nothing is put on the drive again", "putting" not in run.console(1))
     run.login(1)
     run.there(1, ROOT, "it runs from the drive", FROM_DRIVE)
     run.there(1, "echo written before the clone > kept; sync")
     run.leave()
-    ask("clone 1", "it is cloned while it runs", r"^created vm 2 with volume 1$")
-    ask("start 2", "the clone starts", r"^started vm 2")
+    ask("vm clone 1", "it is cloned while it runs", r"^created vm 2 with volume 1$")
+    ask("vm start 2", "the clone starts", r"^started vm 2")
     expect("nothing is put on its drive", "putting" not in run.console(2))
     run.login(2)
     run.there(2, "cat kept; hostname", "it has what the first had, and its own name", r"^written before the clone\nvm2$")
     run.leave()
-    ask("start 0", "the machine without a disk starts", r"^started vm 0")
+    ask("vm start 0", "the machine without a disk starts", r"^started vm 0")
     run.console(0)
     run.login(0)
     run.there(0, ROOT, "it runs from memory", r"^\S+ +(rootfs|tmpfs|ramfs)$|^exit status 1$")
     run.leave()
     for vm in 0, 1, 2:
-        ask(f"stop {vm}", "stopped", r"^stopped$")
+        ask(f"vm stop {vm}", "stopped", r"^stopped$")
 
 
 ID = "0b8f3c52-6f0e-4e0a-9a51-3d1c7a2e9f10"
@@ -268,28 +268,28 @@ def other(run):
     """Volumes with something on them that is no system: each is left as it is, byte by byte."""
     ask, expect = run.ask, run.report.expect
     zero = next(vol for vol, (name, _, _) in enumerate(run.foreign) if "zero byte" in name)
-    ask(f"volume clone {zero} {CLONE}", "one is cloned, for later", r"^cloned$")
-    ask("volume list", "the volumes are there, written from outside", r"^volume 5: ")
-    ask("create 1024 2 0", "a machine is made without a disk", r"^created vm 0")
+    ask(f"stor clone {zero} {CLONE}", "one is cloned, for later", r"^cloned$")
+    ask("stor list", "the volumes are there, written from outside", r"^volume 5: ")
+    ask("vm create 1024 2 0", "a machine is made without a disk", r"^created vm 0")
     for vol, (name, _, says) in enumerate(run.foreign):
         run.report.say(f"\n== Volume {vol}: {name} ==")
-        ask(f"volume attach {vol} 0", "it is the machine's disk", r"^attached")
-        ask("start 0", "it starts", r"^started vm 0")
+        ask(f"stor attach {vol} 0", "it is the machine's disk", r"^attached")
+        ask("vm start 0", "it starts", r"^started vm 0")
         said = run.console(0)
         expect("Ubuntu says that it leaves the disk as it is, and starts from memory",
                says in said and ("is left as it is" in said or "too small" in says) and "runs from memory" in said and "putting" not in said)
         if "zero byte" in name:
             failing(run, vol)
         run.leave()
-        ask("stop 0", "stopped", r"^stopped$")
+        ask("vm stop 0", "stopped", r"^stopped$")
     run.report.say(f"\n== Volume {CLONE}: the same clone with no command that fails, so that what failed is what kept the other from being written ==")
-    ask(f"volume attach {CLONE} 0", "it is the machine's disk", r"^attached")
-    ask("start 0", "it starts", r"^started vm 0")
+    ask(f"stor attach {CLONE} 0", "it is the machine's disk", r"^attached")
+    ask("vm start 0", "it starts", r"^started vm 0")
     run.console(0)
     run.login(0, "root")
     run.there(0, "cmp() { return 0; }; export -f cmp; ratvisor-root /dev/vda /mnt", "it is taken for a root drive, and mounted", r"^exit status 0$")
     run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
+    ask("vm stop 0", "stopped", r"^stopped$")
 
 
 CLONE = 100

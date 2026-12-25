@@ -56,7 +56,7 @@ as the guest, not about the machines that the shell makes.
 **How fast it starts.** In QEMU, on a laptop with an i5-13420H, `ratvisor.efi` had the firmware
 running as its guest about 0.02 s after it was started. The shell was ready after 0.4 to 0.5 s, or
 after about 1.8 s where ratvisor's own USB, network and IOMMU drivers had devices to set up. The small Ubuntu
-without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts the firmware's own start.
+without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that counts the firmware's own start.
 
 <a id="what-verified-means"></a>
 **What "verified" means here**
@@ -113,9 +113,9 @@ KVM has to allow nested virtualization: `cat /sys/module/kvm_intel/parameters/ne
 opens ratvisor's shell in your terminal. Make a machine with 1024 MiB and 2 processors, start it, and
 go to its console:
 
-    ratvisor> create 1024 2
-    ratvisor> start 0
-    ratvisor> console 0
+    ratvisor> vm create 1024 2
+    ratvisor> vm start 0
+    ratvisor> vm console 0
 
 Log in as `ubuntu`, with the password `ubuntu`. **Ctrl-]** goes back to ratvisor's shell while the
 machine runs on, `help` lists the commands, and **Ctrl-A X** ends QEMU.
@@ -126,10 +126,10 @@ make a file with a partition for volumes, here of 16 GiB, and name it:
     tools/volumes.py make build/volumes.img 16384
     tools/shell.sh build/runs/try build/volumes.img
 
-    ratvisor> volume format         once, for a new file
-    ratvisor> create 1024 2         a machine with a root drive: a new volume of 8 GiB
-    ratvisor> start 0               the first start puts Ubuntu there, about half a minute in QEMU
-    ratvisor> console 0
+    ratvisor> stor format           once, for a new file
+    ratvisor> vm create 1024 2      a machine with a root drive: a new volume of 8 GiB
+    ratvisor> vm start 0            the first start puts Ubuntu there, about half a minute in QEMU
+    ratvisor> vm console 0
 
 For machines with the whole Ubuntu cloud image on a partition each, make a file with two disks of 8 GiB, for
 machines 0 and 1:
@@ -153,15 +153,15 @@ small pieces, at which cheap sticks are very slow, and one hung until it was plu
     tools/make-disks.sh /dev/sdX 2 16        # two disks of 16 GiB for machines; leave it out to do without
 
 Do the last step before the stick's first boot, at which its Ubuntu takes the free space. For
-machines whose root drives `create` makes, the stick needs a partition for volumes, with a
-[GUID of its own](docs/VOLUMES.md#use), and `volume format` in the shell once. Then, on the PC to try it on:
+machines whose root drives `vm create` makes, the stick needs a partition for volumes, with a
+[GUID of its own](docs/VOLUMES.md#use), and `stor format` in the shell once. Then, on the PC to try it on:
 
 1. In the firmware's settings, turn **VT-x on** and **Secure Boot off**: ratvisor is not signed. Turn VT-d on
    too if it is there.
 2. Boot the stick from the firmware's boot menu, in UEFI mode.
 3. Choose **ratvisor shell** in the menu, and use it as in QEMU. The PC needs more than 6 GB of memory for
-   machines. `net` and `usb` say which devices ratvisor drives.
-4. `boot` ends the shell and goes on to the Ubuntu on the stick, under ratvisor. `reboot` resets the PC.
+   machines. `net status` and `system usb` say which devices ratvisor drives.
+4. `system boot` ends the shell and goes on to the Ubuntu on the stick, under ratvisor. `system reboot` resets the PC.
 
 ratvisor does not write to the PC's own drives unless they have a partition for a machine, which
 only you can make. The system that you boot after it can, as always. If the shell says something is
@@ -302,31 +302,32 @@ clears the line. The commands:
 
 | Command | What it does |
 |---|---|
-| `help` | lists the commands |
-| `list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
-| `create MIB VCPUS` | a new machine, up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors. If there is a partition for [volumes](#volumes-that-can-be-cloned-at-once), it gets a new volume of 8192 MiB as its root drive, unless a partition is there for this very machine |
-| `create MIB VCPUS DISKMIB` | the same with a root drive of 1 to 16384 MiB (Ubuntu needs 512), or with 0 none |
-| `start NUMBER` | starts a machine in the background; the shell stays |
-| `console NUMBER` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
-| `stop NUMBER` | stops a machine at once, as if its power went |
-| `delete NUMBER` | removes a machine that is stopped, and frees its memory |
-| `clone NUMBER` | a new machine like it, whose disk is a clone of its volume ([below](#volumes-that-can-be-cloned-at-once)) |
-| `volume` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
-| `forward PORT NUMBER VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
-| `forward PORT` | ends that |
-| `forward` | lists the forwarded ports, and the address outside |
-| `usb` | lists what is on the USB controller, if ratvisor drives it |
-| `boot` | stops every machine as `stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
-| `reboot` | resets the machine |
+| `help` | lists the commands (`help GROUP` or bare `GROUP` lists one group: `vm`, `stor`, `net`, `system`) |
+| `vm list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
+| `vm create MIB VCPUS` | a new machine, up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors. If there is a partition for [volumes](#volumes-that-can-be-cloned-at-once), it gets a new volume of 8192 MiB as its root drive, unless a partition is there for this very machine |
+| `vm create MIB VCPUS DISKMIB` | the same with a root drive of 1 to 16384 MiB (Ubuntu needs 512), or with 0 none |
+| `vm start NUMBER` | starts a machine in the background; the shell stays |
+| `vm console NUMBER` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
+| `vm stop NUMBER` | stops a machine at once, as if its power went |
+| `vm delete NUMBER` | removes a machine that is stopped, and frees its memory |
+| `vm clone NUMBER` | a new machine like it, whose disk is a clone of its volume ([below](#volumes-that-can-be-cloned-at-once)) |
+| `stor` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
+| `net status` | the network card, and how it does |
+| `net list` | lists the forwarded ports, and the address outside |
+| `net forward PORT NUMBER VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
+| `net unforward PORT` | ends that |
+| `system usb` | lists what is on the USB controller, if ratvisor drives it |
+| `system boot` | stops every machine as `vm stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
+| `system reboot` | resets the machine |
 
-For example, `create 1024 2`, `create 1024 2`, `start 0`, `start 1`, `console 0`, then Ctrl-] and
-`console 1`.
+For example, `vm create 1024 2`, `vm create 1024 2`, `vm start 0`, `vm start 1`, `vm console 0`, then Ctrl-] and
+`vm console 1`.
 
 **What runs in a machine.** That depends on its disk, of which it has one at most:
 
 | Its disk | What it runs |
 |---|---|
-| a volume of zeros, as `create` and `volume create` make them | a small Ubuntu (Ubuntu Base), which puts itself on the disk at the first start, and runs from there then and at each later start |
+| a volume of zeros, as `vm create` and `stor create` make them | a small Ubuntu (Ubuntu Base), which puts itself on the disk at the first start, and runs from there then and at each later start |
 | a volume that this was done to, or a clone of one | that Ubuntu, with all that was written to it |
 | the machine's own partition (below), whatever it has, or a volume with the cloud image: a sound GPT whose first partition has the file system labelled `cloudimg-rootfs` | the Ubuntu cloud image that is on it |
 | a volume with anything else | the small Ubuntu, from memory; it says so, and does not write to the disk |
@@ -334,7 +335,7 @@ For example, `create 1024 2`, `create 1024 2`, `start 0`, `start 1`, `console 0`
 
 Before the first start writes to a disk, it reads all of it to see that it has only zeros. If the machine is stopped while
 Ubuntu is being put there, the next start leaves the disk as it is, runs from memory, and says what to type to put Ubuntu there after all:
-`ratvisor-root install /dev/vda`, as `root`, **which loses all that the disk has** (`guest/root`). A `volume attach` puts another disk in the
+`ratvisor-root install /dev/vda`, as `root`, **which loses all that the disk has** (`guest/root`). A `stor attach` puts another disk in the
 place of the one that the machine had. That one stays, with what is on it, and can be attached again.
 
 All use Linux and an initial file system, which starts what is on the disk. The stub reads them from `EFI/ratvisor/` on the
@@ -360,7 +361,7 @@ partition**:
 
 `tools/make-disks.sh` does both for new partitions in a disk's free space, or in a file.
 
-What a machine writes is there again when it starts the next time. `stop` is a power cut, so shut
+What a machine writes is there again when it starts the next time. `vm stop` is a power cut, so shut
 the system down first.
 
 **Network.** Machine *N* is 10.213.*N*.2, and ratvisor, at 10.213.*N*.1, is its DHCP server, its
@@ -373,10 +374,10 @@ By IPv6 it is the same: where a router outside advertises a network, ratvisor ma
 it, and the machines share that (NAT again, so that none is open to the world). Each has a private
 network, fd*XX:XXXX:XXXX*:*N*::/64, whose *X* are from the card's address, makes its own address in it, and
 has ratvisor at ::1 as router and name server. A network without IPv4 is enough. Linux takes IPv4
-where a name has both. `forward` without arguments shows both addresses outside.
+where a name has both. `net list` shows both addresses outside.
 
-Connections from outside reach a machine only at the ports that `forward` gives it. After
-`forward 2200 0 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine 0, if its system
+Connections from outside reach a machine only at the ports that `net forward` gives it. After
+`net forward 2200 0 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine 0, if its system
 runs an SSH server, as the cloud image does. **Change the password `ubuntu` first** (`passwd`):
 everyone on the network can try it. By IPv6 a forwarded port answers only the network that ratvisor is
 in, since the address could be reached from all the internet. The forwarded ports are forgotten when ratvisor ends, and a
@@ -385,8 +386,8 @@ machine's when it is deleted.
 **How it runs.** The firmware's bootstrap processor keeps the shell. The other processors run the
 machines (`crates/rv_vm`), up to 16 virtual processors on each, so there may be more virtual
 processors than real ones: they take turns of 4 ms, by the VMX preemption timer. A machine starts
-on the processors with the fewest. `start` takes a processor from the firmware, by an INIT and a
-SIPI that bring its guest to the host; `boot` gives it back, where it halts until the system that
+on the processors with the fewest. `vm start` takes a processor from the firmware, by an INIT and a
+SIPI that bring its guest to the host; `system boot` gives it back, where it halts until the system that
 boots starts it.
 
 A machine's EPT maps its own memory and nothing else. Its local APIC, in x2APIC mode, is one that
@@ -399,18 +400,18 @@ that shows the serial port: a VT102 with colours, on the whole console part of t
 
 NVMe drives with a machine's disk are driven by ratvisor itself (`crates/rv_nvme`): the stub takes
 such a drive from the firmware, with everything else on it, before ratvisor starts, and gives it back
-at `boot`. The machines may have 30 requests under way together, at most 8 each. In the same way
+at `system boot`. The machines may have 30 requests under way together, at most 8 each. In the same way
 ratvisor drives an Intel I220 to I226, or an 82576, itself (`crates/rv_nic`): the first one whose cable is
-in. The command `net` shows which card there is and how it does.
+in. The command `net status` shows which card there is and how it does.
 
 A USB controller (xHCI) that a machine's disk or the volumes' partition is on is ratvisor's too (`crates/rv_usb`), with every
-disk, hub and keyboard on it, since a controller cannot be shared. The command `usb` lists them.
+disk, hub and keyboard on it, since a controller cannot be shared. The command `system usb` lists them.
 ratvisor drives disks of the bulk-only kind that have a GPT and sectors of 512 bytes, up to five hubs
 deep, and keyboards, with the US layout. If it does not find all of the disks there within 15 s, the
 firmware gets the controller back and serves them. A disk that does not do its work for 30 s is set
 up anew, and its machines' requests wait up to 60 s for a disk that was unplugged or reset to come
 back; only then do they fail. A disk is told to flush for a machine only if it says that it keeps what is written
-for a while; for the volumes it always is. At `boot` the firmware gets the controller back, but the boot loader that started
+for a while; for the volumes it always is. At `system boot` the firmware gets the controller back, but the boot loader that started
 ratvisor no longer knows its disks, so the stub starts another: `\EFI\ratvisor\boot\grubx64.efi`,
 which `tools/usb-image.sh` puts there with a menu that boots Ubuntu. In QEMU two machines at once on
 a USB 3 disk read and wrote 240 to 330 MB/s each. Cheap USB sticks are not made for this: one that was
@@ -430,7 +431,7 @@ driver for virtio loses frames of the full size.
 
 The machines' memory comes from a pool above 4 GiB, whole gigabytes that the stub reserves with
 the firmware before ratvisor starts, so the machine needs more than 6 GiB or so for there to be
-one. A machine with more than 3 GiB starts at a whole gigabyte. At `boot`, ratvisor clears the
+one. A machine with more than 3 GiB starts at a whole gigabyte. At `system boot`, ratvisor clears the
 memory of every machine and the stub gives the pool back to the firmware, so the system that boots
 has it all.
 
@@ -443,7 +444,7 @@ bitmap that sends to ratvisor every write of an MSR but the listed ones, and wit
 instruction exiting. That holds also each time that a processor changes from one virtual processor
 to another, whatever the state is that it puts back. What loads Linux, serves the disk and passes
 frames on reads and writes only in the machine's range and in the buffer shared with the stub,
-whatever addresses the machine or a frame gives. At `boot`, each processor's guest is `Launchable`
+whatever addresses the machine or a frame gives. At `system boot`, each processor's guest is `Launchable`
 again, as at the start, now with an EPT that maps the pool too. Proved of every processor's EPT for
 the firmware's guest until then, in the x86 model: the firmware has no translation for any address
 in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
@@ -476,8 +477,8 @@ And of the code, against the contracts of the routines that do these steps:
 - the shell gives memory only to a machine that is stopped, and none that another machine has; what
   its table says is what the processors were told; and a machine that did not stop is not deleted;
 - memory is taken from a machine only by the routine that clears all of it (`hw_vm_retire`), and until
-  then the machine can get no other; `delete` removes no machine that still has memory; and the shell
-  answers `boot` by leaving only when no machine has any (`take_key`);
+  then the machine can get no other; `vm delete` removes no machine that still has memory; and the shell
+  answers `system boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
   request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
   machine that the network code named (`deliver`), and one that came for a forwarded port only to the
@@ -514,15 +515,15 @@ its slot's disk, for no more than the drive takes at once, and, for the volumes,
 whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
 
-Proved of the shell: `start`, `stop` and `delete` change no machine but the one whose number was typed,
-as the line's bytes have it. Only `start` has a machine run that did not, only `stop` and `boot` stop
-one, and only `delete` takes one away. A port leads only where `forward` was told, by the numbers typed
+Proved of the shell: `vm start`, `vm stop` and `vm delete` change no machine but the one whose number was typed,
+as the line's bytes have it. Only `vm start` has a machine run that did not, only `vm stop` and `system boot` stop
+one, and only `vm delete` takes one away. A port leads only where `net forward` was told, by the numbers typed
 (`OnlyWay`), and nowhere any more once its machine is deleted (`close`).
-Each command also does what it says, or says that it did not: after `start`, `stop` or `delete` with one
+Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with one
 number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
-was not in the state that the command needs, or that it was tried and failed (`Does`). `create` makes one
+was not in the state that the command needs, or that it was tried and failed (`Does`). `vm create` makes one
 machine of the size and with the processors that were typed, at a number that was free (`Creates`), and
-`console` shows the one that was asked for (`Shows`). Not proved: that a command which could work does not
+`vm console` shows the one that was asked for (`Shows`). Not proved: that a command which could work does not
 fail, and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
@@ -551,7 +552,7 @@ Not proved:
   is, of what the firmware or the machine itself left), and that nothing is left in the processor's registers of the virtual processor before
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
   `hw_slot_save` and `hw_slot_load`; others that no VMCS holds keep their values);
-- that the pool is given to the next system only after the shell's answer to `boot` (`take_key` is
+- that the pool is given to the next system only after the shell's answer to `system boot` (`take_key` is
   proved to give it only when no machine has memory; the code that acts on it is not);
 - that a machine's disk is the partition that has its GUID, that what is read is what was
   written, and where the network code sends a frame: that no machine reaches another is tried,
@@ -563,7 +564,7 @@ Not proved:
 Tried in QEMU, not on a physical machine:
 - with an emulated IOMMU: a device told to read and write ratvisor's memory gets faults
   (`tools/guest/trespass-dma.sh`), where without one it reads and changes it; machines whose disks
-  are on an NVMe drive, SSH into them, and `boot`;
+  are on an NVMe drive, SSH into them, and `system boot`;
 - eight virtual processors, of two machines, on three real ones; machines of 256 to 3072 MiB and of
   6 GiB, which used 4.5 GiB of it;
 - the unmodified Ubuntu 24.04 cloud image on two disks at once: both reach `running`, 200 MB written
@@ -572,7 +573,7 @@ Tried in QEMU, not on a physical machine:
   machine 0;
 - 20 machines at once on three real processors, and connections from outside to three of them;
 - SSH from outside into the cloud images of two machines: 60 MB copied in had the same checksum;
-- `boot` while two machines ran: Ubuntu came up with all 4 processors and 13.6 of the 14 GB,
+- `system boot` while two machines ran: Ubuntu came up with all 4 processors and 13.6 of the 14 GB,
   wrote through 8 GB of it, and took each processor but the first offline and online again;
 - `top`, `poweroff`, a kernel panic in one machine and its writes to the ports that reset a PC while
   the others went on, stopping and starting again, from a serial terminal; and, before the disks,
@@ -584,15 +585,15 @@ to `RUN_DIR/serial.sock`.
 
 ### Volumes that can be cloned at once
 
-A machine's disk can be a volume, such as the root drive that `create` makes for it, in place of a partition. A volume is cloned without copying its content, so
-`clone NUMBER` makes a second machine with a disk of its own at once. `crates/rv_volumes` is the store, and
+A machine's disk can be a volume, such as the root drive that `vm create` makes for it, in place of a partition. A volume is cloned without copying its content, so
+`vm clone NUMBER` makes a second machine with a disk of its own at once. `crates/rv_volumes` is the store, and
 `crates/rv_area` puts it on a partition of an NVMe drive or a USB disk. [docs/VOLUMES.md](docs/VOLUMES.md) has the
 commands, the format, and what is done and not. **What is said here of runs was in
-QEMU, on files.** On real hardware `volume format`, `create` and `attach` were reported to work on a stick
+QEMU, on files.** On real hardware `stor format`, `vm create` and `stor attach` (under their earlier flat spellings) were reported to work on a stick
 (issue ratvisor#9), with a build in which a machine could not boot from such a volume;
 the root drives that came after that have not run there.
 
-A machine that `create` made with a root drive put Ubuntu there and ran from it, in QEMU on an NVMe drive and on a USB disk
+A machine that `vm create` made with a root drive put Ubuntu there and ran from it, in QEMU on an NVMe drive and on a USB disk
 ([what it said](tools/observed/volumes-root.txt), `tools/volumes-root.py`). It was given another volume, of zeros, and
 booted from that; and both drives had kept what was written to them. Of the disks that have anything but zeros, the small Ubuntu writes only those that it takes for a root drive, by their label and by a record of
 the file system's own UUID, which it then checks, mounts and uses, and one that someone types that Ubuntu is to be put on
@@ -602,7 +603,7 @@ device, as it was started like a disk with the cloud image, and a machine withou
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
 cloned; a write to the clone was not seen in the source; and after a reset both were as they had been, for
 ratvisor and for `tools/volumes.py`, which reads the format by itself. With
-[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `clone 0` was answered after 104 ms while the machine
+[Ubuntu on a volume of 3.5 GiB](tools/observed/volumes-linux.txt), `vm clone 0` was answered after 104 ms while the machine
 ran; the clone booted from its own disk beside the first, each kept what it wrote to itself, and `e2fsck` found
 both file systems in order at the end. In that run, one `dd` in the clone read 1000 MiB of its volume at 435 MB/s
 (`bs=1M iflag=direct`), and one wrote 100 MiB at 4.7 MB/s (`bs=1M conv=fsync`). The 1 MiB is `dd`'s block: ratvisor
@@ -611,11 +612,11 @@ ratvisor kept writes to the area within what the drive states that it writes who
 wrote 98.7 MB/s. The reason is that QEMU's
 drive states nothing, so each command writes one sector of 512 bytes and ratvisor waits for it
 ([the assumption](#what-is-trusted)). With a drive that states 128 KiB (`UNIT=256`,
-[what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 108 MB/s and read 733 MB/s, and `clone 0`
+[what it said](tools/observed/volumes-linux-unit.txt)) the same `dd` wrote 108 MB/s and read 733 MB/s, and `vm clone 0`
 took 21 ms. Both were measured before commands were also kept within what the drive takes at once (MDTS); that change
 made no difference that could be seen, on a computer that was busy with other work (3.2 MB/s before and 3.4 after). A drive that
 writes 128 KiB whole but takes 8 KiB at once (`UNIT=256 MDTS=1`, [what it said](tools/observed/volumes-short.txt)) works too:
-before that change its `volume format` failed. These are single
+before that change its `stor format` failed. These are single
 runs on one computer, on a file, and say nothing of a real drive. And with [a machine on a partition of the same drive](tools/observed/volumes-beside.txt)
 (`tools/volumes-beside.py`), 12 copies of 200 MB that it made read back the same while the shell wrote, read and cloned
 volumes.
@@ -641,7 +642,7 @@ one](tools/observed/volumes-usb-cut-page.txt), [two that say different
 things](tools/observed/volumes-usb-two-pages.txt),
 [one and the start of another](tools/observed/volumes-usb-cut-tail.txt), or one and another [that the disk says did not
 come](tools/observed/volumes-usb-hidden-page.txt) or [that it does not count](tools/observed/volumes-usb-shown-page.txt), of
-[a first sector that does not come](tools/observed/volumes-usb-short.txt) and must not be taken for zeros, of [`volume format` that fails
+[a first sector that does not come](tools/observed/volumes-usb-short.txt) and must not be taken for zeros, of [`stor format` that fails
 twice](tools/observed/volumes-usb-twice.txt), of [two disks with the same table](tools/observed/volumes-usb-two.txt),
 where the first does not say what it has, [or only when it is asked again](tools/observed/volumes-usb-two-once.txt), and
 of [a disk behind two hubs](tools/observed/volumes-usb-hub.txt). If there is an area on NVMe too, [that one is
@@ -659,9 +660,9 @@ where a volume's data is has nothing to do with where it is in the volume. In se
 | 1024 + 1024 *v* | its map, 512 KiB: a word for each of its chunks |
 | 132096 + 512 *p* | chunk *p* of the area |
 
-- **Clone.** `clone` copies the map and no data, and the two volumes then share their chunks. It writes
+- **Clone.** `vm clone` copies the map and no data, and the two volumes then share their chunks. It writes
   about half a MiB and reads about one, however large or full the volume is. In QEMU it was answered after 104 ms with
-  Ubuntu running, and `volume clone` after 175 ms while the computer was also busy with proofs; before
+  Ubuntu running, and `stor clone` after 175 ms while the computer was also busy with proofs; before
   that change these took 10 to 25 ms. It has not been timed on a real drive.
 - **Copy on write.** `refs`, in memory, says how many places in the maps lead to each chunk. A write goes
   straight to a chunk that only one place leads to. For any other, `own` first takes a free chunk,
@@ -743,8 +744,8 @@ was not flushed, and as many chunks as there were (`meant_cut` in `rv_volumes`' 
   goes (`Unit`), or one if it does not say; and a flush has zeros in all fields that it does not use (`Proper`);
 - the volumes stay `Sound` through every request: while they can be used, the area is one that the store
   accepts, and the counts in memory are right. After `Failed` they cannot be used until `open` has loaded them again;
-- `volume format` without `anyway` is `Done` only if all of the sectors that it writes held zeros;
-- that there are no volumes (`open`), or that `volume format` finds the partition not empty, is said only if the drive did not fail
+- `stor format` without `anyway` is `Done` only if all of the sectors that it writes held zeros;
+- that there are no volumes (`open`), or that `stor format` finds the partition not empty, is said only if the drive did not fail
   a request in that call. So a drive that could not be read is never told as one to format;
 - no two machines have the same volume (`Alone`), and a volume that a machine has is not deleted. It is there, and
   is there in all that a crash or a failure can leave (`Attached`), also while the volumes cannot be used. That is of one area. On
@@ -801,7 +802,7 @@ Not proved of it: that the entries go to free places of the rings (only that the
 and not where one is that the errand
 has written down now, the last of each kind); that events are taken from their ring in turn, which the primitives do;
 that the disk that is plugged in is the one that was there
-before, or at first the one that the firmware found (`area_same`, `ports_of`), and that the name of a failed `volume
+before, or at first the one that the firmware found (`area_same`, `ports_of`), and that the name of a failed `stor
 format` is kept (`area_known`); that a disk is not believed when it does not know
 how to flush, unless it says that it does not keep what is written for a while (`KEEPS`, `KEPT`); how long anything
 takes; that a disk's ends are at rest when it is let go of for another
@@ -821,34 +822,34 @@ Not proved of it, on either kind of drive: that the words in ratvisor's memory a
 `serve`, and `to_buffer` copy them from and to the buffer that is shared with the drives), and that the machine is told of
 its result. The shared buffers and the machines' memory are not part of the machine's state in the proofs.
 
-Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` for those that start with `volume`):
-- `clone NUMBER` is told as done only if machine `NUMBER` was there with a volume that was there, and there is a new machine
+Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` for those that start with `stor`):
+- `vm clone NUMBER` is told as done only if machine `NUMBER` was there with a volume that was there, and there is a new machine
   with as much memory and as many processors, which has a volume that is new, that no machine had, and that has the same
   content. Machine `NUMBER` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
 - if it is not told as done, the table has the machines that it had (`Undone`), and each has the volume of the same number (`Clones`). That says
   nothing of what the volumes hold: if the drive failed, sectors that were written and not flushed may be lost, as after any
   failure. Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
-  if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `clone` says that it may
-  be there, and `volume list` and `volume delete` show and remove it;
-- `create`, with a size for the disk or without, is told as done only if there is a new machine of that size and with those processors at a
+  if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `vm clone` says that it may
+  be there, and `stor list` and `stor delete` show and remove it;
+- `vm create`, with a size for the disk or without, is told as done only if there is a new machine of that size and with those processors at a
   number that was free; and if it is told as anything else, the table has the machines that it had (`Creates`, `Undone`);
-- `start NUMBER`, for a machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
-  when the line was typed, was read as the area holds it (`Probed`). What `start` makes of it, the choice between the cloud image and the small Ubuntu, is not proved;
-- `create MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine of that size and with those
+- `vm start NUMBER`, for a machine that has a volume, is told as done only if the first sector of that volume, the one that the machine had
+  when the line was typed, was read as the area holds it (`Probed`). What `vm start` makes of it, the choice between the cloud image and the small Ubuntu, is not proved;
+- `vm create MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine of that size and with those
   processors, which has a volume that is new, that no machine had, of just that many MiB, all zeros. Every other machine has the
   volume that it had, and every other volume is what it was (`Rooted`). Without `DISKMIB` it is either that, with 8192 MiB, or no
-  machine has another volume than before; when it is which is not said, as it depends on the partitions. If `create` is not told as
+  machine has another volume than before; when it is which is not said, as it depends on the partitions. If `vm create` is not told as
   done, each machine has the volume of the number that it had (`CreatesDisk`);
-- `volume format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
+- `stor format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
-- `volume create`, `volume clone` and `volume delete` are told as done only if they did that, to the volumes
+- `stor create`, `stor clone` and `stor delete` are told as done only if they did that, to the volumes
   that the line names, and every other volume is what it was.
 
-That is all that the theorem of the typed line covers of the volumes: `create`, `clone`, and of `volume` the words `format`, `create`,
-`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done; and of `start` that it read the first sector of the machine's volume
-if it says that it is done (`Probed`). It says nothing of `volume
-list`, `attach`, `detach`, `read` and `write`, nor of what a `volume` command that is not done leaves. Nor is it proved which system
-`start` has a machine begin with, for which it reads the volume's table of partitions and the start of the first one, or what that system does with a disk of zeros:
+That is all that the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, and of `stor` the words `format`, `create`,
+`clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done; and of `vm start` that it read the first sector of the machine's volume
+if it says that it is done (`Probed`). It says nothing of `stor
+list`, `info`, `attach`, `detach`, `read` and `write`, nor of what a `stor` command that is not done leaves. Nor is it proved which system
+`vm start` has a machine begin with, for which it reads the volume's table of partitions and the start of the first one, or what that system does with a disk of zeros:
 that is a script in the guest (`guest/root`), and `tools/volumes-root.py` tries it.
 
 The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
@@ -1420,7 +1421,7 @@ The other 101 survive, each marked in the list with its reason:
     told that an end counts its packets anew;
   - of the volumes' area on a USB disk (37 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
-    one that is used at first though it is not where the firmware found it, the name of a failed `volume format` that is
+    one that is used at first though it is not where the firmware found it, the name of a failed `stor format` that is
     not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it
     says, does not say, or said before that it keeps what is written (three mutants), a stall that is waited for though
     the reason will not come, 30 s for each part of a command, a
@@ -1444,7 +1445,7 @@ The other 101 survive, each marked in the list with its reason:
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
-  - of root drives: `create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
+  - of root drives: `vm create` that never makes one unless its size was typed, and one that says that every number is taken though the drive
     did not say it; a volume with the cloud image that is not started as that, and others that are (six mutants);
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
     again.
@@ -1711,8 +1712,8 @@ here.
       processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap` and
       `hw_word_or` are atomic.
     - The stub's part in disks and network: it finds the machines' partitions and the card, does
-      what ratvisor asks of them through the firmware's drivers, halts processors that `boot`
-      gives back at an instruction in a page of its own, and frees the pool at `boot`.
+      what ratvisor asks of them through the firmware's drivers, halts processors that `system boot`
+      gives back at an instruction in a page of its own, and frees the pool at `system boot`.
   - The `requires` of `rv_main`: VMX is off, the layout's pages are the machine's, and the
     processors have not yet been asked to agree. `boot/hv.S` calls it once on each processor,
     with that processor's layout (in its block's data page), which is trusted to describe the
@@ -1808,7 +1809,7 @@ here.
     (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command
     for the area calls none of it;
   - that the firmware's port numbers, by which the disk is known at first, are the controller's own (the device path's USB nodes);
-  - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `volume format` makes
+  - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `stor format` makes
     the name up, of 64 bits, from the clock and the time-stamp counter. **A copy of the disk made byte by byte has the same name, and what another
     computer changed on the disk meanwhile is not seen.** A machine whose volume was deleted there would have one that is not there;
   - that the disk writes a sector whole or not at all when its power goes. **USB disks state no unit for that, so nothing that
@@ -1859,9 +1860,9 @@ here.
 
   What is asked is what `make`, `copy`, `remove` and `store` say with `area_means`. That it is what was asked
   of `rv_area` is proved only by what these functions ensure when they return, and not of a call that never does. How far that
-  reaches up is above, under [the volumes](#volumes-that-can-be-cloned-at-once): of the commands as they are typed, `clone`, `volume create`, `volume
-  clone` and `volume delete`, and only when they say that they are done; and of a machine's request, `serve`, from the words that were in
-  ratvisor's memory on, not from the machine's own memory. Of `volume write` it is proved that every other volume is what it was when
+  reaches up is above, under [the volumes](#volumes-that-can-be-cloned-at-once): of the commands as they are typed, `vm clone`, `stor create`, `stor
+  clone` and `stor delete`, and only when they say that they are done; and of a machine's request, `serve`, from the words that were in
+  ratvisor's memory on, not from the machine's own memory. Of `stor write` it is proved that every other volume is what it was when
   it says that it is done, but not that the sector got the text that was typed. A machine's request
   that goes over several chunks is as many requests to the volumes, and each says its own part.
 
@@ -1987,13 +1988,13 @@ do not. The main gaps:
   That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
 - Virtual machines:
-  - one disk each. The small Ubuntu has no systemd, and what `create` puts on a root drive is that one, not the cloud image;
+  - one disk each. The small Ubuntu has no systemd, and what `vm create` puts on a root drive is that one, not the cloud image;
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
     processors on each;
   - network cards other than the Intel ones above, and disks that are on neither NVMe nor USB, go through the firmware's drivers, one request
     at a time, which is slower. A disk or card that the firmware has no driver for is not there for
     them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
-    `boot`;
+    `system boot`;
   - no machine can reach another;
   - by IPv6, the network outside has to advertise a /64 in which hosts make their addresses: there
     is no DHCPv6. ratvisor does not ask first if another host has its address. Packets with

@@ -61,7 +61,7 @@ with a link. Its register base must be 64 KiB aligned and below 512 GiB.
 
 If the stub selects no native card, it looks for a linked card through UEFI Simple Network
 Protocol. This may require enabling the firmware network stack. QEMU's virtio-net and e1000e
-worked through this path. In the shell, `net` shows who drives the card, frame counts for the
+worked through this path. In the shell, `net status` shows who drives the card, frame counts for the
 native driver and whether the router has supplied an address.
 
 ## Storage and USB
@@ -72,10 +72,10 @@ Booting the USB image alone does not exercise ratvisor's USB driver.
 
 | Device | How the shell uses it | Evidence and limits |
 |---|---|---|
-| [NVMe](crates/rv_nvme/src/lib.rt) | Takes up to four eligible drives containing VM disks, including all other partitions on each drive, until `boot`. | Tested in QEMU. The [controller checks](boot/efi_stub.S#L1120) include 64-entry queues, 4 KiB pages and doorbell spacing up to 1 KiB. Other drives stay with firmware. |
-| [Volumes](docs/VOLUMES.md) on NVMe | Uses the partition whose unique GUID ends in 40, on an NVMe drive as above, which ratvisor takes until `boot`. | QEMU's NVMe drive only, with scratch files. Not tried on a real drive. |
+| [NVMe](crates/rv_nvme/src/lib.rt) | Takes up to four eligible drives containing VM disks, including all other partitions on each drive, until `system boot`. | Tested in QEMU. The [controller checks](boot/efi_stub.S#L1120) include 64-entry queues, 4 KiB pages and doorbell spacing up to 1 KiB. Other drives stay with firmware. |
+| [Volumes](docs/VOLUMES.md) on NVMe | Uses the partition whose unique GUID ends in 40, on an NVMe drive as above, which ratvisor takes until `system boot`. | QEMU's NVMe drive only, with scratch files. Not tried on a real drive. |
 | [USB mass storage](crates/rv_usb/src/lib.rt) | Takes one xHCI controller with a VM disk and all devices attached to it. The driver uses USB Bulk-Only Transport and accesses only the first logical unit of each disk. | USB 3 disk tested in QEMU. If the driver cannot find all expected disks within 15 seconds, it returns the controller to firmware. |
-| USB hubs and keyboards | On that controller the driver handles hubs up to five deep and boot-protocol keyboards with a US layout. | Up to 16 device slots including hubs. Run `usb` to see the devices or confirm firmware owns the controller. |
+| USB hubs and keyboards | On that controller the driver handles hubs up to five deep and boot-protocol keyboards with a US layout. | Up to 16 device slots including hubs. Run `system usb` to see the devices or confirm firmware owns the controller. |
 | SATA and other firmware-managed disks | The stub uses UEFI Block I/O, one request at a time. | Availability depends on the installed firmware driver. |
 
 For a first hardware test, follow the [USB boot guide](README.md#3-try-it-on-a-real-pc-from-a-usb-stick)
@@ -86,5 +86,5 @@ USB image, run `sudo ratvisor-evidence` to confirm that ratvisor actually starte
 
 Include the ratvisor commit, EFI image, PC or board model, firmware version, CPU, RAM and
 device IDs from `lspci -nn` or `lsusb`. Say whether the test ran on hardware or in QEMU,
-which driver `net` or `usb` reported, and what worked or failed. For a boot failure, include
+which driver `net status` or `system usb` reported, and what worked or failed. For a boot failure, include
 the last messages and stop code or a photo of the screen.

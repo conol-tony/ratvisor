@@ -443,8 +443,8 @@ class Shell:
         return output, elapsed
 
     def console_attach(self, vm, timeout=20.0):
-        """Runs `console <vm>` and leaves the session attached to that VM's serial console."""
-        self.ask(f"console {vm}", timeout=timeout, expect_prompt=False)
+        """Runs `vm console <vm>` and leaves the session attached to that VM's serial console."""
+        self.ask(f"vm console {vm}", timeout=timeout, expect_prompt=False)
 
     def console_detach(self, timeout=20.0):
         """Sends Ctrl-] (0x1d) to leave a VM console and waits for `ratvisor> ` to return."""
@@ -662,49 +662,100 @@ def launch_shell(
 # ---------------------------------------------------------------------------
 
 
+HELP_TOP = (
+    "help [GROUP]                    lists the commands, or one group: vm, stor, net, system",
+)
+HELP_VM = (
+    "vm list                         the virtual machines",
+    "vm create MIB VCPUS             a new one, with this memory and these processors, and a root drive",
+    "vm create MIB VCPUS DISKMIB     the same with a root drive of this size, or 0 for none",
+    "vm delete NUMBER                removes one that is stopped",
+    "vm start NUMBER                 starts one, which runs from then on by itself",
+    "vm console NUMBER               shows its console; Ctrl-] or F12 comes back here",
+    "vm stop NUMBER                  stops one at once, as if its power went",
+    "vm clone NUMBER                 a new one like it, whose disk is a clone of its volume",
+)
+HELP_STOR = (
+    "stor list                       the volumes, and the room for them",
+    "stor create VOLUME MIB          a new one, all zeros, that takes room as it is written",
+    "stor clone VOLUME NEW           a new one with the same content, at once",
+    "stor delete VOLUME              removes one that is no machine's disk",
+    "stor info VOLUME                its size, and whose disk it is",
+    "stor read VOLUME SECTOR         shows 512 bytes of it",
+    "stor write VOLUME SECTOR TEXT   writes the text there, and zeros up to 512 bytes",
+    "stor attach VOLUME NUMBER       is the disk of that stopped machine from now on",
+    "stor detach NUMBER              the machine has no volume any more; the volume stays",
+    "stor format                     makes the partition ready, if its start is all zeros",
+    "stor format anyway              the same whatever is there: ALL VOLUMES ARE LOST",
+)
+HELP_NET = (
+    "net status                      the network card, and how it does",
+    "net list                        the forwarded ports, and the address outside",
+    "net forward PORT NUMBER VMPORT  leads connections from outside to a machine",
+    "net unforward PORT              ends that",
+)
+HELP_SYSTEM = (
+    "system usb                      what is plugged in",
+    "system boot                     stops them all, and boots the disk, as one guest",
+    "system reboot                   resets the machine",
+)
+HELP_ALL = HELP_TOP + HELP_VM + HELP_STOR + HELP_NET + HELP_SYSTEM
+
+
 def scenario_help(shell, report):
-    """Covers `help` output (exact command lines as they stand on main; #6 rewrites to grouped syntax)."""
-    report.say("\n== help ==")
-    expected_help_lines = (
-        "list                  the virtual machines",
-        "create MIB VCPUS      a new one, with this memory and these processors",
-        "delete NUMBER         removes one that is stopped",
-        "start NUMBER          starts one, which runs from then on by itself",
-        "console NUMBER        shows its console; Ctrl-] or F12 comes back here",
-        "stop NUMBER           stops one at once, as if its power went",
-        "clone NUMBER          a new one like it, whose disk is a clone of its volume",
-        "volume                the volumes that machines can have as disks, and their commands",
-        "forward PORT NUMBER VMPORT   leads connections from outside to a machine",
-        "forward PORT          ends that; forward alone lists them",
-        "net                   the network card, and how it does",
-        "usb                   what is plugged in",
-        "boot                  stops them all, and boots the disk, as one guest",
-        "reboot                resets the machine",
-    )
+    """Covers `help`, `help GROUP`, and bare `GROUP` (identical group-specific help, no side effects)."""
+    report.say("\n== help, help GROUP, and bare GROUP ==")
     out = ask(
         shell,
         report,
         "help",
-        "help lists every command line",
-        expect=expected_help_lines,
-        absent=("unknown command",),
+        "help lists every grouped command line",
+        expect=HELP_ALL,
+        absent=("unknown command", "system report"),
     )
     report.expect(
         "help output has exact expected line set",
-        tuple(out.splitlines()) == expected_help_lines,
+        tuple(out.splitlines()) == HELP_ALL,
         f"got {len(out.splitlines())} lines",
     )
+    for group, expected_lines in (
+        ("vm", HELP_VM),
+        ("stor", HELP_STOR),
+        ("net", HELP_NET),
+        ("system", HELP_SYSTEM),
+    ):
+        bare = ask(
+            shell,
+            report,
+            group,
+            f"bare `{group}` prints exact group help",
+            expect=expected_lines,
+            absent=("unknown command", "ratvisor drives the network card"),
+        )
+        via_help = ask(
+            shell,
+            report,
+            f"help {group}",
+            f"`help {group}` prints exact group help",
+            expect=expected_lines,
+            absent=("unknown command",),
+        )
+        report.expect(
+            f"bare `{group}` and `help {group}` produce identical output",
+            bare == via_help and tuple(bare.splitlines()) == expected_lines,
+            f"bare={len(bare.splitlines())} lines, help={len(via_help.splitlines())} lines",
+        )
 
 
 def scenario_net(shell, report, *, expect_nic=True):
-    """Covers `net` status reporting."""
-    report.say("\n== net ==")
+    """Covers `net status`, `net list`, `net forward`, and `net unforward`."""
+    report.say("\n== net (status, list, forward, unforward) ==")
     if expect_nic:
         ask(
             shell,
             report,
-            "net",
-            "net reports driven network card",
+            "net status",
+            "net status reports driven network card",
             expect=(
                 "a card that ratvisor can drive",
                 "ratvisor drives the network card",
@@ -716,53 +767,109 @@ def scenario_net(shell, report, *, expect_nic=True):
         ask(
             shell,
             report,
-            "net",
-            "net reports no network card",
+            "net status",
+            "net status reports no network card",
             expect=("the machines have no network",),
             absent=("unknown command",),
         )
+    ask(
+        shell,
+        report,
+        "net list",
+        "net list reports outside address status with no forwarded ports",
+        absent=("unknown command", "leads to vm "),
+    )
+    ask(
+        shell,
+        report,
+        "vm create 512 1 0",
+        "create diskless vm 0 for port forwarding test",
+        expect=("created vm 0, which has no disk: it runs from memory",),
+    )
+    ask(
+        shell,
+        report,
+        "net forward 2200 0 22",
+        "net forward adds port 2200 -> vm 0 port 22",
+        expect=("port 2200 leads to vm 0 port 22",),
+        absent=("unknown command", "no: a port"),
+    )
+    ask(
+        shell,
+        report,
+        "net list",
+        "net list shows forwarded port 2200",
+        expect=("port 2200 leads to vm 0 port 22",),
+    )
+    ask(
+        shell,
+        report,
+        "net unforward 2200",
+        "net unforward removes port 2200",
+        absent=("port 2200 leads to vm 0 port 22", "unknown command", "no: a port"),
+    )
+    ask(
+        shell,
+        report,
+        "vm delete 0",
+        "delete vm 0 after net forward test",
+        expect=("deleted",),
+    )
+
+
+def scenario_system(shell, report):
+    """Covers `system usb` (and leaves `system boot`/`system reboot` non-destructive)."""
+    report.say("\n== system (usb) ==")
+    ask(
+        shell,
+        report,
+        "system usb",
+        "system usb reports USB controller ownership",
+        expect=("USB",),
+        absent=("unknown command",),
+    )
 
 
 def scenario_vm_lifecycle(shell, report):
-    """Covers `list`, `create`, `start`, `console`/exit (Ctrl-]), `stop`, `delete`."""
+    """Covers `vm list`, `vm create`, `vm start`, `vm console`/exit (Ctrl-]), `vm stop`, `vm delete`."""
     report.say("\n== vm lifecycle (list, create, start, console/exit, stop, delete) ==")
     ask(
         shell,
         report,
-        "list",
-        "list initially shows no virtual machines",
+        "vm list",
+        "vm list initially shows no virtual machines",
         expect=("there are no virtual machines",),
         absent=("vm 0:",),
     )
     ask(
         shell,
         report,
-        "create 512 1",
-        "create makes vm 0",
-        expect=("created vm 0",),
+        "vm create 512 1 0",
+        "vm create 512 1 0 makes diskless vm 0",
+        expect=("created vm 0, which has no disk: it runs from memory",),
         absent=("not created",),
     )
     ask(
         shell,
         report,
-        "list",
-        "list shows stopped vm 0",
+        "vm list",
+        "vm list shows stopped vm 0",
         expect=("vm 0: stopped, 512 MiB, 1 vcpus, memory at MiB ",),
         absent=("there are no virtual machines", "running"),
     )
     ask(
         shell,
         report,
-        "start 0",
-        "start launches vm 0",
-        expect=("started vm 0: console 0 shows its console",),
+        "vm start 0",
+        "vm start launches vm 0",
+        expect=("started vm 0: vm console 0 shows its console",),
         absent=("not started",),
     )
     ask(
         shell,
         report,
-        "list",
-        "list shows running vm 0",
+        "vm list",
+        "vm list shows running vm 0",
         expect=("vm 0: running, 512 MiB, 1 vcpus, memory at MiB ",),
         absent=("vm 0: stopped",),
     )
@@ -772,11 +879,11 @@ def scenario_vm_lifecycle(shell, report):
     shell.console_attach(0)
     console_out = shell.until(r"login: ", timeout=90.0)
     took_ms = (time.monotonic() - start_t) * 1000
-    report.say(f"\n{PROMPT}console 0    ({took_ms:.0f} ms to guest login)")
+    report.say(f"\n{PROMPT}vm console 0    ({took_ms:.0f} ms to guest login)")
     tail_lines = [l for l in clean_output(console_out).splitlines() if l][-6:]
     report.say("\n".join(tail_lines))
     report.check(
-        "console 0 shows booted Ubuntu guest login",
+        "vm console 0 shows booted Ubuntu guest login",
         console_out,
         expect=("login:",),
         absent=("there is no virtual machine",),
@@ -788,7 +895,7 @@ def scenario_vm_lifecycle(shell, report):
     ask(
         shell,
         report,
-        "list",
+        "vm list",
         "after Ctrl-] console exit, shell prompt works and vm 0 is still running",
         expect=("vm 0: running, 512 MiB, 1 vcpus",),
         absent=("vm 0: stopped",),
@@ -797,96 +904,84 @@ def scenario_vm_lifecycle(shell, report):
     ask(
         shell,
         report,
-        "stop 0",
-        "stop halts running vm 0",
+        "vm stop 0",
+        "vm stop halts running vm 0",
         expect=("stopped",),
         absent=("there is no running", "does not stop"),
     )
     ask(
         shell,
         report,
-        "list",
-        "list shows vm 0 stopped after stop",
+        "vm list",
+        "vm list shows vm 0 stopped after stop",
         expect=("vm 0: stopped, 512 MiB, 1 vcpus",),
         absent=("vm 0: running",),
     )
     ask(
         shell,
         report,
-        "delete 0",
-        "delete removes stopped vm 0",
+        "vm delete 0",
+        "vm delete removes stopped vm 0",
         expect=("deleted",),
         absent=("there is no stopped", "stays"),
     )
     ask(
         shell,
         report,
-        "list",
-        "list shows no virtual machines after delete",
+        "vm list",
+        "vm list shows no virtual machines after delete",
         expect=("there are no virtual machines",),
         absent=("vm 0:",),
     )
 
 
 def scenario_volumes(shell, report):
-    """Covers `volume` help, format, create, list, read, write, clone, attach, detach, delete."""
-    report.say("\n== volumes (format, create, read, write, clone, attach, detach, list, delete) ==")
+    """Covers `stor` format, create, list, info, read, write, clone, attach, detach, delete, and #9 root provisioning."""
+    report.say("\n== stor (format, create, info, read, write, clone, attach, detach, list, delete) ==")
     ask(
         shell,
         report,
-        "volume",
-        "volume alone prints subcommand help",
-        expect=(
-            "volume list               the volumes, and the room for them",
-            "volume create VOLUME MIB  a new one, all zeros, that takes room as it is written",
-            "volume clone VOLUME NEW   a new one with the same content, at once",
-            "volume delete VOLUME      removes one that is no machine's disk",
-            "volume info VOLUME        its size, and whose disk it is",
-            "volume read VOLUME SECTOR        shows 512 bytes of it",
-            "volume write VOLUME SECTOR TEXT  writes the text there, and zeros up to 512 bytes",
-            "volume attach VOLUME NUMBER      is the disk of that stopped machine from now on",
-            "volume detach NUMBER      the machine has no volume any more; the volume stays",
-            "volume format             makes the partition ready, if its start is all zeros",
-            "volume format anyway      the same whatever is there: ALL VOLUMES ARE LOST",
-        ),
-        absent=("unknown command",),
-    )
-    ask(
-        shell,
-        report,
-        "volume format",
-        "volume format initializes scratch NVMe area",
+        "stor format",
+        "stor format initializes scratch NVMe area",
         expect=("free for what is written to volumes:", "chunks of"),
         absent=("no:", "failed"),
     )
     ask(
         shell,
         report,
-        "volume list",
-        "volume list initially has no volumes",
+        "stor list",
+        "stor list initially has no volumes",
         expect=("there are no volumes", "free for what is written to volumes:"),
         absent=("volume 0:",),
     )
     ask(
         shell,
         report,
-        "volume create 0 64",
-        "volume create makes volume 0",
+        "stor create 0 64",
+        "stor create makes volume 0",
         expect=("created",),
         absent=("not created",),
     )
     ask(
         shell,
         report,
-        "volume list",
-        "volume list shows volume 0",
+        "stor info 0",
+        "stor info reports volume 0 size",
+        expect=("volume 0: 64 MiB",),
+        absent=("there is no volume",),
+    )
+    ask(
+        shell,
+        report,
+        "stor list",
+        "stor list shows volume 0",
         expect=("volume 0: 64 MiB",),
         absent=("there are no volumes",),
     )
     ask(
         shell,
         report,
-        "volume read 0 5",
+        "stor read 0 5",
         "fresh volume sector reads as all zeros",
         expect=("the sector is all zeros",),
         absent=("no such",),
@@ -894,31 +989,31 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "volume write 0 5 hello from shell demo",
-        "volume write writes text to sector 5",
+        "stor write 0 5 hello from shell demo",
+        "stor write writes text to sector 5",
         expect=("written",),
         absent=("not written", "no such"),
     )
     ask(
         shell,
         report,
-        "volume read 0 5",
-        "volume read returns written text",
+        "stor read 0 5",
+        "stor read returns written text",
         expect=("hello from shell", "demo"),
         absent=("the sector is all zeros",),
     )
     ask(
         shell,
         report,
-        "volume clone 0 1",
-        "volume clone creates volume 1 from volume 0",
+        "stor clone 0 1",
+        "stor clone creates volume 1 from volume 0",
         expect=("cloned",),
         absent=("not cloned",),
     )
     ask(
         shell,
         report,
-        "volume read 1 5",
+        "stor read 1 5",
         "cloned volume 1 inherits source sector 5",
         expect=("hello from shell", "demo"),
         absent=("the sector is all zeros",),
@@ -926,15 +1021,15 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "volume write 1 5 written on clone",
-        "volume write updates clone sector 5",
+        "stor write 1 5 written on clone",
+        "stor write updates clone sector 5",
         expect=("written",),
         absent=("not written",),
     )
     ask(
         shell,
         report,
-        "volume read 1 5",
+        "stor read 1 5",
         "clone sector 5 has new content",
         expect=("written on clone",),
         absent=("hello from shell",),
@@ -942,157 +1037,190 @@ def scenario_volumes(shell, report):
     ask(
         shell,
         report,
-        "volume read 0 5",
+        "stor read 0 5",
         "source volume 0 is untouched by clone write",
         expect=("hello from shell",),
         absent=("written on clone",),
     )
 
-    # Attach/detach volume 0 on a stopped VM.
+    # Attach/detach volume 0 on a stopped VM, plus #9 automatic and explicit root provisioning.
     ask(
         shell,
         report,
-        "create 512 1",
-        "create vm 0 for volume attach/detach",
-        expect=("created vm 0",),
+        "vm create 512 1 0",
+        "vm create 512 1 0 makes diskless vm 0 for stor attach/detach",
+        expect=("created vm 0, which has no disk: it runs from memory",),
     )
     ask(
         shell,
         report,
-        "volume attach 0 0",
-        "volume attach attaches volume 0 to vm 0",
+        "stor attach 0 0",
+        "stor attach attaches volume 0 to vm 0",
         expect=("attached",),
         absent=("not attached", "there is no stopped"),
     )
     ask(
         shell,
         report,
-        "volume list",
-        "volume list shows volume 0 attached to vm 0 and volume 1 unattached",
+        "stor list",
+        "stor list shows volume 0 attached to vm 0 and volume 1 unattached",
         expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB"),
         absent=("volume 1: 64 MiB, the disk of",),
     )
     ask(
         shell,
         report,
-        "volume delete 0",
-        "volume delete refuses attached volume 0",
+        "stor delete 0",
+        "stor delete refuses attached volume 0",
         expect=("not deleted: there is no such volume, or it is a machine's disk",),
         absent=("\ndeleted",),
     )
     ask(
         shell,
         report,
-        "volume detach 0",
-        "volume detach detaches volume from vm 0",
+        "stor detach 0",
+        "stor detach detaches volume from vm 0",
         expect=("detached",),
         absent=("there is no stopped",),
     )
     ask(
         shell,
         report,
-        "volume list",
-        "volume list shows volume 0 detached",
+        "stor list",
+        "stor list shows volume 0 detached",
         expect=("volume 0: 64 MiB", "volume 1: 64 MiB"),
         absent=("the disk of vm 0",),
     )
-    ask(shell, report, "delete 0", "delete vm 0 after detach", expect=("deleted",))
-    ask(shell, report, "volume delete 1", "volume delete removes volume 1", expect=("deleted",))
-    ask(shell, report, "volume delete 0", "volume delete removes volume 0", expect=("deleted",))
+    ask(shell, report, "vm delete 0", "vm delete removes vm 0 after detach", expect=("deleted",))
+
+    # #9 provisioning semantics: omitted DISKMIB = automatic 8192 MiB root drive; explicit DISKMIB = sized root drive;
+    # vm delete retains volume with prose "volume N was its disk, and stays, with what is on it".
     ask(
         shell,
         report,
-        "volume list",
-        "volume list empty after cleanup",
+        "vm create 512 1",
+        "vm create with omitted DISKMIB provisions 8192 MiB root drive",
+        expect=("created vm 0 with volume 2 as its root drive, MiB: 8192", "its first start puts Ubuntu there"),
+    )
+    ask(
+        shell,
+        report,
+        "vm create 512 1 1024",
+        "vm create with explicit DISKMIB provisions 1024 MiB root drive",
+        expect=("created vm 1 with volume 3 as its root drive, MiB: 1024",),
+    )
+    ask(
+        shell,
+        report,
+        "vm delete 1",
+        "vm delete retains attached volume with operational prose",
+        expect=("deleted", "volume 3 was its disk, and stays, with what is on it"),
+    )
+    ask(
+        shell,
+        report,
+        "vm delete 0",
+        "vm delete retains automatic root volume",
+        expect=("deleted", "volume 2 was its disk, and stays, with what is on it"),
+    )
+    ask(shell, report, "stor delete 3", "stor delete removes volume 3", expect=("deleted",))
+    ask(shell, report, "stor delete 2", "stor delete removes volume 2", expect=("deleted",))
+    ask(shell, report, "stor delete 1", "stor delete removes volume 1", expect=("deleted",))
+    ask(shell, report, "stor delete 0", "stor delete removes volume 0", expect=("deleted",))
+    ask(
+        shell,
+        report,
+        "stor list",
+        "stor list empty after cleanup",
         expect=("there are no volumes",),
-        absent=("volume 0:", "volume 1:"),
+        absent=("volume 0:", "volume 1:", "volume 2:", "volume 3:"),
     )
 
 
 def _ensure_volumes_formatted(shell):
     """Formats the scratch volume partition if not yet formatted (lets vm_clone run standalone)."""
-    out, _ = shell.ask("volume list", timeout=30.0)
-    if "see volume format" in out:
-        shell.ask("volume format", timeout=60.0)
+    out, _ = shell.ask("stor list", timeout=30.0)
+    if "see stor format" in out:
+        shell.ask("stor format", timeout=60.0)
 
 
 def scenario_vm_clone(shell, report):
-    """Covers VM `clone` with an attached volume."""
+    """Covers `vm clone` with an attached volume."""
     report.say("\n== vm clone ==")
     _ensure_volumes_formatted(shell)
-    ask(shell, report, "volume create 0 64", "create volume 0 for vm clone", expect=("created",))
+    ask(shell, report, "stor create 0 64", "create volume 0 for vm clone", expect=("created",))
     ask(
         shell,
         report,
-        "volume write 0 3 vm clone payload",
+        "stor write 0 3 vm clone payload",
         "seed volume 0 sector 3",
         expect=("written",),
     )
-    ask(shell, report, "create 512 1", "create vm 0 for clone", expect=("created vm 0",))
-    ask(shell, report, "volume attach 0 0", "attach volume 0 to vm 0", expect=("attached",))
+    ask(shell, report, "vm create 512 1 0", "create vm 0 for clone", expect=("created vm 0",))
+    ask(shell, report, "stor attach 0 0", "attach volume 0 to vm 0", expect=("attached",))
     ask(
         shell,
         report,
-        "clone 0",
-        "clone 0 creates vm 1 with cloned volume 1",
+        "vm clone 0",
+        "vm clone 0 creates vm 1 with cloned volume 1",
         expect=("created vm 1 with volume 1",),
         absent=("not cloned", "there is no"),
     )
     ask(
         shell,
         report,
-        "list",
-        "list shows both vm 0 and cloned vm 1",
+        "vm list",
+        "vm list shows both vm 0 and cloned vm 1",
         expect=("vm 0: stopped, 512 MiB, 1 vcpus", "vm 1: stopped, 512 MiB, 1 vcpus"),
     )
     ask(
         shell,
         report,
-        "volume list",
-        "volume list shows vm 0 and vm 1 with separate volumes",
+        "stor list",
+        "stor list shows vm 0 and vm 1 with separate volumes",
         expect=("volume 0: 64 MiB, the disk of vm 0", "volume 1: 64 MiB, the disk of vm 1"),
     )
     ask(
         shell,
         report,
-        "volume read 1 3",
+        "stor read 1 3",
         "cloned vm's volume 1 carries vm 0's payload",
         expect=("vm clone payload",),
         absent=("the sector is all zeros",),
     )
-    ask(shell, report, "volume detach 1", "detach volume from vm 1", expect=("detached",))
-    ask(shell, report, "volume detach 0", "detach volume from vm 0", expect=("detached",))
-    ask(shell, report, "delete 1", "delete cloned vm 1", expect=("deleted",))
-    ask(shell, report, "delete 0", "delete source vm 0", expect=("deleted",))
-    ask(shell, report, "volume delete 1", "delete cloned volume 1", expect=("deleted",))
-    ask(shell, report, "volume delete 0", "delete source volume 0", expect=("deleted",))
+    ask(shell, report, "stor detach 1", "detach volume from vm 1", expect=("detached",))
+    ask(shell, report, "stor detach 0", "detach volume from vm 0", expect=("detached",))
+    ask(shell, report, "vm delete 1", "delete cloned vm 1", expect=("deleted",))
+    ask(shell, report, "vm delete 0", "delete source vm 0", expect=("deleted",))
+    ask(shell, report, "stor delete 1", "delete cloned volume 1", expect=("deleted",))
+    ask(shell, report, "stor delete 0", "delete source volume 0", expect=("deleted",))
 
 
 def scenario_line_editing(shell, report):
     """Covers raw keystrokes without newline: backspace (0x08), Ctrl-U (0x15), Ctrl-C (0x03), Tab (0x09), Up arrow."""
     report.say("\n== raw keys and line editing (backspace, Ctrl-U, Ctrl-C, Tab, Up) ==")
 
-    # Backspace (0x08): type "lisx", backspace, "t", then Enter -> runs `list`.
-    shell.send_keys(b"lisx")
+    # Backspace (0x08): type "vm lisx", backspace, "t", then Enter -> runs `vm list`.
+    shell.send_keys(b"vm lisx")
     shell.send_key(KEY_BS)
     shell.send_keys(b"t")
     executed, out, took = shell.enter()
-    report.say(f"\n{PROMPT}<raw: lisx + BS + t + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
-    report.expect("raw backspace produced exact command 'list'", executed == "list", f"got {executed!r}")
+    report.say(f"\n{PROMPT}<raw: vm lisx + BS + t + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
+    report.expect("raw backspace produced exact command 'vm list'", executed == "vm list", f"got {executed!r}")
     report.check(
-        "raw backspace edits line to `list`",
+        "raw backspace edits line to `vm list`",
         out,
         expect=("there are no virtual machines",),
         absent=("unknown command",),
     )
 
-    # Ctrl-U (0x15): type garbage, clear with Ctrl-U, then type `list` and Enter.
+    # Ctrl-U (0x15): type garbage, clear with Ctrl-U, then type `vm list` and Enter.
     shell.send_keys(b"garbage_u")
     cleared_before = shell.read_and_clear_line()
-    shell.send_keys(b"list")
+    shell.send_keys(b"vm list")
     executed, out, took = shell.enter()
     report.say(
-        f"\n{PROMPT}<raw: garbage_u + Ctrl-U + list + CR> (cleared {cleared_before!r}) -> "
+        f"\n{PROMPT}<raw: garbage_u + Ctrl-U + vm list + CR> (cleared {cleared_before!r}) -> "
         f"{executed!r}    ({took * 1000:.0f} ms)\n{out}"
     )
     report.expect(
@@ -1101,165 +1229,247 @@ def scenario_line_editing(shell, report):
         f"got {cleared_before!r}",
     )
     report.check(
-        "Ctrl-U clears line so subsequent `list` runs cleanly",
+        "Ctrl-U clears line so subsequent `vm list` runs cleanly",
         out,
         expect=("there are no virtual machines",),
         absent=("unknown command",),
     )
 
-    # Ctrl-C (0x03): type garbage, clear with Ctrl-C, then type `list` and Enter.
+    # Ctrl-C (0x03): type garbage, clear with Ctrl-C, then type `vm list` and Enter.
     shell.send_keys(b"garbage_c")
     shell.send_key(KEY_CTRL_C)
-    shell.send_keys(b"list")
+    shell.send_keys(b"vm list")
     executed, out, took = shell.enter()
-    report.say(f"\n{PROMPT}<raw: garbage_c + Ctrl-C + list + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
+    report.say(f"\n{PROMPT}<raw: garbage_c + Ctrl-C + vm list + CR> -> {executed!r}    ({took * 1000:.0f} ms)\n{out}")
     report.check(
-        "Ctrl-C clears line so subsequent `list` runs cleanly",
+        "Ctrl-C clears line so subsequent `vm list` runs cleanly",
         out,
         expect=("there are no virtual machines",),
         absent=("unknown command",),
     )
 
-    # Multi-byte ANSI escape keystroke (Up arrow = ESC [ A): recalls previous `list` command.
+    # Multi-byte ANSI escape keystroke (Up arrow = ESC [ A): recalls previous `vm list` command.
     shell.send_key(KEY_UP)
     recalled = shell.read_and_clear_line()
     report.say(f"\n{PROMPT}<raw: UP + Ctrl-U> -> recalled {recalled!r}")
-    report.expect("Up arrow recalls previous command 'list'", recalled == "list", f"got {recalled!r}")
+    report.expect("Up arrow recalls previous command 'vm list'", recalled == "vm list", f"got {recalled!r}")
 
-    # Raw Tab (0x09) without newline: on main today Tab leaves the buffer unchanged as "li".
-    # #7 completion tests will assert completed text here instead.
-    shell.send_keys(b"li")
+    # Raw Tab (0x09) without newline: before #7 completion lands, Tab leaves the buffer unchanged as "vm li".
+    shell.send_keys(b"vm li")
     shell.send_key(KEY_TAB)
     tab_line = shell.read_and_clear_line()
-    report.say(f"\n{PROMPT}<raw: li + TAB + Ctrl-U> -> line was {tab_line!r}")
-    report.expect("raw Tab (0x09) keeps prompt line intact as 'li'", tab_line == "li", f"got {tab_line!r}")
+    report.say(f"\n{PROMPT}<raw: vm li + TAB + Ctrl-U> -> line was {tab_line!r}")
+    report.expect("raw Tab (0x09) keeps prompt line intact as 'vm li'", tab_line == "vm li", f"got {tab_line!r}")
 
 
 def scenario_negative(shell, report):
-    """Covers unknown commands, wrong arity, invalid targets, and garbage input."""
-    report.say("\n== negative cases (unknown command, wrong arity, invalid targets, garbage) ==")
+    """Covers superseded flat spellings, unknown commands/groups/verbs, wrong arity, invalid targets, and garbage."""
+    report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, wrong arity, garbage) ==")
+
+    # Superseded flat spellings must get the ordinary unknown-command diagnostic (no aliases/migration text).
+    for old_cmd in ("list", "create 512 1", "start 0", "stop 0", "delete 0", "console 0", "clone 0", "volume", "volume list", "forward", "usb", "boot", "reboot"):
+        ask(
+            shell,
+            report,
+            old_cmd,
+            f"superseded flat spelling `{old_cmd}` gets ordinary unknown-command diagnostic",
+            exact="unknown command, or not its arguments: type help",
+        )
+
+    # Unknown group / uppercase / reserved verb / bad `help` args.
     ask(
         shell,
         report,
         "frobnicate",
         "unknown command is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        exact="unknown command, or not its arguments: type help",
     )
     ask(
         shell,
         report,
-        "create",
-        "create with 0 args is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        "VM list",
+        "uppercase group name is rejected",
+        exact="unknown command, or not its arguments: type help",
+    )
+    ask(
+        shell,
+        report,
+        "help bogus",
+        "help with unknown group is rejected",
+        exact="unknown command, or not its arguments: type help",
+    )
+    ask(
+        shell,
+        report,
+        "help vm extra",
+        "help with extra argument is rejected",
+        exact="unknown command, or not its arguments: type help",
+    )
+    ask(
+        shell,
+        report,
+        "system report",
+        "reserved `system report` is rejected and shows system group help",
+        expect=("unknown command, or not its arguments:", *HELP_SYSTEM),
+    )
+
+    # Unknown verbs in known groups show that group's help with no side effects.
+    for grp, help_lines in (("vm", HELP_VM), ("stor", HELP_STOR), ("net", HELP_NET), ("system", HELP_SYSTEM)):
+        ask(
+            shell,
+            report,
+            f"{grp} bogus",
+            f"unknown verb `{grp} bogus` is rejected with `{grp}` group help",
+            expect=("unknown command, or not its arguments:", *help_lines),
+        )
+
+    # Wrong arity on known verbs shows relevant grouped usage with no side effects.
+    ask(
+        shell,
+        report,
+        "vm create",
+        "vm create with 0 args shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[1], HELP_VM[2]),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "create 512",
-        "create with 1 arg is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        "vm create 512",
+        "vm create with 1 arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[1], HELP_VM[2]),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "create 512 1 2",
-        "create with 3 args is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        "vm create 512 1 2 3",
+        "vm create with 4 args shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[1], HELP_VM[2]),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "list extra",
-        "list with unexpected arg is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        "vm list extra",
+        "vm list with unexpected arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[0]),
     )
     ask(
         shell,
         report,
-        "start",
-        "start with missing vm number is rejected",
-        expect=("unknown command, or not its arguments: type help",),
+        "vm start",
+        "vm start with missing vm number shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_VM[4]),
         absent=("started vm",),
     )
     ask(
         shell,
         report,
-        "create 100 1",
-        "create with memory below 256 MiB is refused",
+        "stor create 0",
+        "stor create with wrong arity shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_STOR[1]),
+        absent=("created",),
+    )
+    ask(
+        shell,
+        report,
+        "stor format bogus",
+        "stor format with non-anyway arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_STOR[9], HELP_STOR[10]),
+        absent=("free for",),
+    )
+    ask(
+        shell,
+        report,
+        "net status extra",
+        "net status with extra arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_NET[0]),
+    )
+    ask(
+        shell,
+        report,
+        "net forward 2200 0",
+        "net forward with 2 args shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_NET[2]),
+    )
+    ask(
+        shell,
+        report,
+        "net unforward",
+        "net unforward with 0 args shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_NET[3]),
+    )
+    ask(
+        shell,
+        report,
+        "system usb extra",
+        "system usb with extra arg shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_SYSTEM[0]),
+    )
+
+    # Invalid values / nonexistent targets.
+    ask(
+        shell,
+        report,
+        "vm create 100 1",
+        "vm create with memory below 256 MiB is refused",
         expect=("not created: a virtual machine has 256 to 3072 MiB",),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "create abc def",
-        "create with non-numeric args is refused",
+        "vm create abc def",
+        "vm create with non-numeric args is refused",
         expect=("not created",),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "start 99",
-        "start on nonexistent vm is refused",
+        "vm start 99",
+        "vm start on nonexistent vm is refused",
         expect=("there is no stopped virtual machine with that number",),
         absent=("started vm",),
     )
     ask(
         shell,
         report,
-        "stop 99",
-        "stop on nonexistent vm is refused",
+        "vm stop 99",
+        "vm stop on nonexistent vm is refused",
         expect=("there is no running virtual machine with that number",),
         absent=("stopped",),
     )
     ask(
         shell,
         report,
-        "console 99",
-        "console on nonexistent vm is refused",
+        "vm console 99",
+        "vm console on nonexistent vm is refused",
         expect=("there is no virtual machine with that number",),
     )
     ask(
         shell,
         report,
-        "delete 99",
-        "delete on nonexistent vm is refused",
+        "vm delete 99",
+        "vm delete on nonexistent vm is refused",
         expect=("there is no stopped virtual machine with that number",),
         absent=("deleted",),
     )
     ask(
         shell,
         report,
-        "clone 99",
-        "clone on nonexistent vm is refused",
+        "vm clone 99",
+        "vm clone on nonexistent vm is refused",
         expect=("there is no virtual machine with that number and a volume",),
         absent=("created vm",),
     )
     ask(
         shell,
         report,
-        "volume bogus",
-        "unknown volume subcommand is rejected",
-        expect=("unknown command, or not its arguments: type volume",),
-    )
-    ask(
-        shell,
-        report,
-        "volume create 0",
-        "volume create with wrong arity is rejected",
-        expect=("unknown command, or not its arguments: type volume",),
-        absent=("created",),
-    )
-    ask(
-        shell,
-        report,
         "!@#$%^&*()",
         "punctuation garbage is rejected cleanly",
-        expect=("unknown command, or not its arguments: type help",),
+        exact="unknown command, or not its arguments: type help",
     )
     ask(
         shell,
@@ -1280,6 +1490,7 @@ def scenario_negative(shell, report):
 SCENARIOS = {
     "help": scenario_help,
     "net": scenario_net,
+    "system": scenario_system,
     "vm_lifecycle": scenario_vm_lifecycle,
     "volumes": scenario_volumes,
     "vm_clone": scenario_vm_clone,

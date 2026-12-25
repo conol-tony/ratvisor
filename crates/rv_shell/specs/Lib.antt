@@ -103,7 +103,7 @@ digits bytes (suc n) i value =
 abbrev pub number_in : List ℕ → ℕ → ℕ → ℕ
 number_in bytes start end_ = cond (eqb start end_) 4294967295 (digits bytes (end_ - start) start 0)
 
--- The number after the first word of a line, or 0xffffffff if there is none.
+-- The words and numeric arguments of a grouped command line (`GROUP VERB ARG1 ARG2 ARG3`).
 abbrev pub second_end : List ℕ → ℕ → ℕ → ℕ
 second_end bytes len start = past_word bytes (len - start) start
 
@@ -112,23 +112,33 @@ second_start bytes len =
     let first = second_end bytes len (past_blanks bytes (len - 0) 0) in
     past_blanks bytes (len - first) first
 
-abbrev pub typed_number : List ℕ → ℕ → ℕ
-typed_number bytes len =
-    number_in bytes (second_start bytes len) (second_end bytes len (second_start bytes len))
-
 abbrev pub next_start : List ℕ → ℕ → ℕ → ℕ
 next_start bytes len start =
     let e = second_end bytes len start in
     past_blanks bytes (len - e) e
 
-abbrev pub typed_second : List ℕ → ℕ → ℕ
-typed_second bytes len =
-    let start = next_start bytes len (second_start bytes len) in
+abbrev pub third_start : List ℕ → ℕ → ℕ
+third_start bytes len = next_start bytes len (second_start bytes len)
+
+abbrev pub fourth_start : List ℕ → ℕ → ℕ
+fourth_start bytes len = next_start bytes len (third_start bytes len)
+
+abbrev pub fifth_start : List ℕ → ℕ → ℕ
+fifth_start bytes len = next_start bytes len (fourth_start bytes len)
+
+abbrev pub arg_first : List ℕ → ℕ → ℕ
+arg_first bytes len =
+    let start = third_start bytes len in
     number_in bytes start (second_end bytes len start)
 
-abbrev pub typed_third : List ℕ → ℕ → ℕ
-typed_third bytes len =
-    let start = next_start bytes len (next_start bytes len (second_start bytes len)) in
+abbrev pub arg_second : List ℕ → ℕ → ℕ
+arg_second bytes len =
+    let start = fourth_start bytes len in
+    number_in bytes start (second_end bytes len start)
+
+abbrev pub arg_third : List ℕ → ℕ → ℕ
+arg_third bytes len =
+    let start = fifth_start bytes len in
     number_in bytes start (second_end bytes len start)
 
 -- No machine but `n` has another state; and no machine is gone.
@@ -158,26 +168,36 @@ abbrev pub Says : List ℕ → ℕ → ℕ → List ℕ → Type 0
 Says bytes start end_ text = (end_ ≡ start + length text)
   × ((i : ℕ) → i < length text → get_or bytes (start + i) 0 ≡ get_or text i 0)
 
--- The first word of the line is the text.
+-- The first word of the line is the text; and the first two words are `group` and `verb`.
 abbrev pub First : List ℕ → ℕ → List ℕ → Type 0
 First bytes len text =
     let start = past_blanks bytes (len - 0) 0 in
     Says bytes start (second_end bytes len start) text
+
+abbrev pub Pair : List ℕ → ℕ → List ℕ → List ℕ → Type 0
+Pair bytes len group verb =
+    let second = second_start bytes len in
+    First bytes len group × Says bytes second (second_end bytes len second) verb
 
 -- Every machine has the state that it had, or this one.
 abbrev pub Becomes : Vms → Vms → ℕ → Type 0
 Becomes old new state =
     (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0) ⊎ (get_or new.state i 0 ≡ state)
 
--- What each command can do to a machine that was there: only `start` has one run that did not, only
--- `stop` and `boot` stop one that ran, and only `delete` takes one away.
-abbrev pub Verbs : Vms → Vms → List ℕ → ℕ → Type 0
-Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
-  → (get_or new.state i 0 ≡ get_or old.state i 0)
-      ⊎ (((get_or new.state i 0 ≡ 2) × First bytes len [ 115, 116, 97, 114, 116 ])
-      ⊎ (((get_or new.state i 0 ≡ 1)
-            × (First bytes len [ 115, 116, 111, 112 ] ⊎ First bytes len [ 98, 111, 111, 116 ]))
-      ⊎ ((get_or new.state i 0 ≡ 0) × First bytes len [ 100, 101, 108, 101, 116, 101 ])))
+abbrev pub the_word_help : List ℕ
+the_word_help = [ 104, 101, 108, 112 ]
+
+abbrev pub the_word_vm : List ℕ
+the_word_vm = [ 118, 109 ]
+
+abbrev pub the_word_stor : List ℕ
+the_word_stor = [ 115, 116, 111, 114 ]
+
+abbrev pub the_word_net : List ℕ
+the_word_net = [ 110, 101, 116 ]
+
+abbrev pub the_word_system : List ℕ
+the_word_system = [ 115, 121, 115, 116, 101, 109 ]
 
 abbrev pub the_word_start : List ℕ
 the_word_start = [ 115, 116, 97, 114, 116 ]
@@ -194,14 +214,31 @@ the_word_console = [ 99, 111, 110, 115, 111, 108, 101 ]
 abbrev pub the_word_create : List ℕ
 the_word_create = [ 99, 114, 101, 97, 116, 101 ]
 
--- The line has one word after the first, and no more; or two.
-abbrev pub One : List ℕ → ℕ → Type 0
-One bytes len = (second_start bytes len ≢ len) × (next_start bytes len (second_start bytes len) ≡ len)
+abbrev pub the_word_boot : List ℕ
+the_word_boot = [ 98, 111, 111, 116 ]
 
-abbrev pub Two : List ℕ → ℕ → Type 0
-Two bytes len =
-    let third = next_start bytes len (second_start bytes len) in
-    (second_start bytes len ≢ len) × (third ≢ len) × (next_start bytes len third ≡ len)
+-- What each command can do to a machine that was there: only `vm start` has one run that did not, only
+-- `vm stop` and `system boot` stop one that ran, and only `vm delete` takes one away.
+abbrev pub Verbs : Vms → Vms → List ℕ → ℕ → Type 0
+Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
+  → (get_or new.state i 0 ≡ get_or old.state i 0)
+      ⊎ (((get_or new.state i 0 ≡ 2) × Pair bytes len the_word_vm the_word_start)
+      ⊎ (((get_or new.state i 0 ≡ 1)
+            × (Pair bytes len the_word_vm the_word_stop ⊎ Pair bytes len the_word_system the_word_boot))
+      ⊎ ((get_or new.state i 0 ≡ 0) × Pair bytes len the_word_vm the_word_delete)))
+
+-- How many argument words follow `GROUP VERB`: one, two, or three.
+abbrev pub ArgsOne : List ℕ → ℕ → Type 0
+ArgsOne bytes len = (third_start bytes len ≢ len) × (fourth_start bytes len ≡ len)
+
+abbrev pub ArgsTwo : List ℕ → ℕ → Type 0
+ArgsTwo bytes len =
+    (third_start bytes len ≢ len) × (fourth_start bytes len ≢ len) × (fifth_start bytes len ≡ len)
+
+abbrev pub ArgsThree : List ℕ → ℕ → Type 0
+ArgsThree bytes len =
+    (third_start bytes len ≢ len) × (fourth_start bytes len ≢ len) × (fifth_start bytes len ≢ len)
+      × (next_start bytes len (fifth_start bytes len) ≡ len)
 
 -- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
 -- in that state, or not there; or it was tried and did not work.
@@ -261,9 +298,6 @@ Clones old new of_old of_new was now told n =
 abbrev pub the_word_clone : List ℕ
 the_word_clone = [ 99, 108, 111, 110, 101 ]
 
-abbrev pub the_word_volume : List ℕ
-the_word_volume = [ 118, 111, 108, 117, 109, 101 ]
-
 abbrev pub the_word_format : List ℕ
 the_word_format = [ 102, 111, 114, 109, 97, 116 ]
 
@@ -305,8 +339,8 @@ abbrev pub VolumeGone : List ℕ → Image → Image → ℕ → Type 0
 VolumeGone of_ was now v = Others was now v × (v < 128) × (there was v ≡ true) × (there now v ≡ false)
   × ((i : ℕ) → i < 64 → get_or of_ i 0 ≢ v + 1)
 
--- What `volume format`, `create`, `clone` and `delete` did, if they say that it is done. It says nothing of the other words
--- (`list`, `attach`, `detach`, `read` and `write`), nor of what one of these four leaves that is not done.
+-- What `stor format`, `create`, `clone` and `delete` did, if they say that it is done. It says nothing of the other words
+-- (`list`, `info`, `attach`, `detach`, `read` and `write`), nor of what one of these four leaves that is not done.
 abbrev pub VolumeCommands : List ℕ → ℕ → ℕ → List ℕ → Image → Image → Type 0
 VolumeCommands bytes len told of_ was now =
     let start = second_start bytes len in
@@ -317,13 +351,6 @@ VolumeCommands bytes len told of_ was now =
           → VolumeCloned was now (number_at bytes len start) (number_after bytes len start))
       × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_ was now (number_at bytes len start))
 
--- The line has three words after the first, and no more.
-abbrev pub Three : List ℕ → ℕ → Type 0
-Three bytes len =
-    let third = next_start bytes len (second_start bytes len) in
-    let fourth = next_start bytes len third in
-    (second_start bytes len ≢ len) × (third ≢ len) × (fourth ≢ len) × (next_start bytes len fourth ≡ len)
-
 -- There is a new machine of that size, with those processors, at a number that was free. It has a new volume, of that
 -- many sectors, all zeros, that no machine had. Every other machine has the volume that it had, and every other volume is
 -- what it was.
@@ -332,18 +359,18 @@ Rooted old new of_old of_new was now size vcpus sectors = (k v : ℕ) × (k < 64
   × VolumeMade was now v sectors × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
 
--- What comes of `create` for the machines' disks, if it is done. With a third number, not 0, the new machine has a root
+-- What comes of `vm create` for the machines' disks, if it is done. With a third number, not 0, the new machine has a root
 -- drive of that many MiB. With 0, no machine has another volume than before. Without a third number it is one of the two, as
 -- the drives have a partition for volumes or for this machine, of which nothing is said here. If it is not done, each has
 -- the volume that it had.
 abbrev pub CreatesDisk : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → List ℕ → ℕ → Type 0
 CreatesDisk old new of_old of_new was now told bytes len =
-    let size = typed_number bytes len + typed_number bytes len % 2 in
-    (Three bytes len → told ≡ 0 → typed_third bytes len ≢ 0
-        → Rooted old new of_old of_new was now size (typed_second bytes len) (typed_third bytes len * 2048))
-      × (Three bytes len → told ≡ 0 → typed_third bytes len ≡ 0 → of_new ≡ of_old)
-      × (Two bytes len → told ≡ 0
-          → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (typed_second bytes len) 16777216)
+    let size = arg_first bytes len + arg_first bytes len % 2 in
+    (ArgsThree bytes len → told ≡ 0 → arg_third bytes len ≢ 0
+        → Rooted old new of_old of_new was now size (arg_second bytes len) (arg_third bytes len * 2048))
+      × (ArgsThree bytes len → told ≡ 0 → arg_third bytes len ≡ 0 → of_new ≡ of_old)
+      × (ArgsTwo bytes len → told ≡ 0
+          → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (arg_second bytes len) 16777216)
       × (told ≢ 0 → of_new ≡ of_old)
 
 -- The first sector of volume `v`, as the area holds it, was read, and is what the first 64 words of `work.words` are.

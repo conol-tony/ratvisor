@@ -5,7 +5,7 @@
 # usage: shell.sh RUN_DIR [DISK] [-- QEMU ARGS...]
 #
 # Without DISK, the machines run a small Ubuntu from memory. DISK is a file of `tools/volumes.py make`, with a partition
-# for volumes, where `create` puts each machine's root drive (after `volume format`, once); or one of tools/make-disks.sh,
+# for volumes, where `vm create` puts each machine's root drive (after `stor format`, once); or one of tools/make-disks.sh,
 # with the disks of machines 0, 1 and so on. What the machines write stays in it. The environment may set
 # SMP (6) and MEM (8192 MiB), of which the machines get what is above 3 GiB or so.
 set -euo pipefail

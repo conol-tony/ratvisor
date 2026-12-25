@@ -1773,10 +1773,10 @@ rv_usb ¦ last-usb-other-way ¦ give_slot(hw, bells, slots, from, device, &ask, 
 rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 # A frame for one machine goes to machine 0.
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
-# `start` stops a machine.
+# `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ stop_vm(hw, &mut shell.vms, first);
-# `list` stops one, and `stop` does not.
-rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
+# `vm list` stops one, and `vm stop` does not.
+rv_shell ¦ last-list-stops ¦ else if is_word(bytes, start, end, WORD_STOP) { CMD_VM_STOP } ¦ else if is_word(bytes, start, end, WORD_LIST) { CMD_VM_STOP }
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64; ¦ let vm = 0;
 # Over IPv6.
@@ -1785,8 +1785,8 @@ rv_net ¦ last-way-in-six-to-0 ¦             vm = found / 0x1_0000_0000 % 64; �
 rv_net ¦ last-way-to-next-machine ¦ inner * 0x1_0000 + vm % 64 * 0x1_0000_0000; ¦ inner * 0x1_0000 + (vm + 1) % 64 * 0x1_0000_0000;
 # The ways in to a machine that is deleted stay, but for the first.
 rv_net ¦ last-ways-stay ¦     while i < 64 {⏎        if ways.ways[i as usize] / ¦     while i < 1 {⏎        if ways.ways[i as usize] /
-# The shell gives `forward` the numbers the other way round.
-rv_shell ¦ last-forward-swapped ¦ forward(&mut shell.ways, first, second, ¦ forward(&mut shell.ways, second, first,
+# The shell gives `net forward` the numbers the other way round.
+rv_shell ¦ last-forward-swapped ¦ forward(&mut shell.ways, first, second, third) ¦ forward(&mut shell.ways, second, first, third)
 # A virtual processor goes on with the general registers of the one in place 0.
 rv_vm ¦ last-registers-other-place ¦ give_registers(saved, regs, slot); ¦ give_registers(saved, regs, 0);
 # One of its registers is another's.
@@ -2199,19 +2199,19 @@ rv_shell ¦ shell-clone-of-none ¦     if number >= 64 || vms.state[(number % 64
 rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
 rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, first + 1);
-# `volume format` overwrites whatever is there without the word `anyway`.
+# `stor format` overwrites whatever is there without the word `anyway`.
 rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, one); ¦         let outcome = renew(disks, hw, true);
-# `volume format` does nothing and says that it is done.
+# `stor format` does nothing and says that it is done.
 rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, one); ¦         let outcome = Outcome::Done;
 # It is done with any word after it.
-rv_shell ¦ shell-format-any-word ¦ one && is_word(bytes, start, end, b"format") && is_word(bytes, start1, end1, b"anyway") ¦ one && is_word(bytes, start, end, b"format")
-# `volume` does nothing and says that it is done.
+rv_shell ¦ shell-format-any-word ¦ if !(alone || one && is_word(bytes, start1, end1, b"anyway")) { ¦ if !(alone || one) {
+# `stor` does nothing and says that it is done.
 rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
-# `volume clone` takes the volume to copy for the new one.
+# `stor clone` takes the volume to copy for the new one.
 rv_shell ¦ shell-volume-clone-swapped ¦ copy_volume(&mut disks.volumes, hw, &mut disks.slots, first, second); ¦ copy_volume(&mut disks.volumes, hw, &mut disks.slots, second, first);
-# `volume create` makes one of as many sectors as MiB were asked for.
+# `stor create` makes one of as many sectors as MiB were asked for.
 rv_shell ¦ shell-volume-create-short ¦ first, second * 2048); ¦ first, second);
-# `volume delete` removes the volume after the one that was named.
+# `stor delete` removes the volume after the one that was named.
 rv_shell ¦ shell-volume-delete-next ¦         let outcome = erase(disks, hw, first); ¦         let outcome = erase(disks, hw, first + 1);
 # ---- The volumes' area on a USB disk (rv_usb) ----
 
@@ -2356,7 +2356,7 @@ rv_usb ¦ stick-reason-short ¦     first % 128 == 0x70 && (first >> 16) % 16 ==
 rv_usb ¦ stick-reason-class ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20 ¦     first % 128 == 0x70 && first >> 56 >= 10 && (second >> 32) % 0x1_0000 == 0x20
 # That something is left of a refused flush is not looked at.
 rv_usb ¦ stick-unknown-rest ¦     if stick_said(errand, hw, 1) % 0x100_0000_0000 != 0x1_0000_0000 || get ¦     if (stick_said(errand, hw, 1) >> 32) % 256 != 1 || get
-# `volume format` does not write the area's name.
+# `stor format` does not write the area's name.
 rv_volumes ¦ volumes-name-unwritten ¦     words[2] = name;⏎ ¦ 
 # It writes another than the one it was given.
 rv_volumes ¦ volumes-name-other ¦     let words = area_words(chunks, name); ¦     let words = area_words(chunks, name ^ 1);
