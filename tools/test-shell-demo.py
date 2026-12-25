@@ -14,6 +14,7 @@
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 SHELL_DEMO_PY = os.path.join(HERE, "shell-demo.py")
 VOLUMES_PY = os.path.join(HERE, "volumes.py")
+VOLUMES_USB_PY = os.path.join(HERE, "volumes-usb.py")
+VOLUMES_DEMO_PY = os.path.join(HERE, "volumes-demo.py")
 
 
 def sha256_file(path):
@@ -32,11 +35,15 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def load_shell_demo():
-    spec = importlib.util.spec_from_file_location("shell_demo", SHELL_DEMO_PY)
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_shell_demo():
+    return load_module("shell_demo", SHELL_DEMO_PY)
 
 
 def assert_no_leftover_workdirs(run_dir):
@@ -541,13 +548,59 @@ def test_report_modes():
         )
         assert proc.returncode == 0, f"diskless report failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
         assert "volume area: absent" in proc.stdout and "volume store: absent" in proc.stdout, proc.stdout
-        assert "  chunks:" not in proc.stdout, proc.stdout
+        assert re.search(r"^\s*chunks:", proc.stdout, re.M) is None, proc.stdout
         assert "0 wrong: all is as it should be" in proc.stdout, proc.stdout
         assert_no_leftover_workdirs(run_nodisk)
     print("[ok] system report handles unformatted (`not loaded`) and diskless (`absent`) modes without leaking chunk figures")
 
 
+def test_report_validators_reject_leaks_and_wire_violations():
+    """Unit regressions proving USB chunk-leak checks catch stripped output and raw report
+    validation catches LF-only endings, ANSI escapes, and trailing-space length violations."""
+    sd = load_shell_demo()
+    vusb = load_module("volumes_usb", VOLUMES_USB_PY)
+
+    # 1. USB allocation-leak check must reject both indented and whitespace-stripped `chunks:` lines.
+    leaked_indented = (
+        "volume store: USB not ready\n"
+        "  chunks: 1790 free of 1790 (447 MiB free)\n"
+        "volume attachments: 0\n"
+    )
+    # Emulate tools/volumes-demo.py Shell.ask stripping leading whitespace from every line.
+    leaked_stripped = "\n".join(line.strip() for line in leaked_indented.splitlines())
+    clean_usb = "volume store: USB not ready\nvolume attachments: 0\n"
+    assert not vusb.report_omits_chunks(leaked_indented), "failed to reject indented chunks leak"
+    assert not vusb.report_omits_chunks(leaked_stripped), "failed to reject stripped chunks leak"
+    assert vusb.report_omits_chunks(clean_usb), "clean report should pass report_omits_chunks"
+
+    # 2. Raw report format check must pass on clean CRLF ASCII <= 94 bytes, and reject:
+    #    (a) LF-only line endings, (b) injected ANSI escape, (c) 100 trailing spaces.
+    good_raw = (
+        "processors: 4\r\n"
+        "vm memory: 5120 MiB total, 0 MiB allocated, 5120 MiB free\r\n"
+        "machines: 0 present, 0 running, 0 stopped\r\n"
+        "there are no virtual machines\r\n"
+        "volume area: absent\r\n"
+        "volume store: absent\r\n"
+        "volume attachments: 0\r\n"
+    )
+    res_good = sd.validate_raw_report(good_raw)
+    assert res_good["crlf_ok"] and res_good["ascii_ok"] and res_good["len_ok"], res_good
+
+    res_lf = sd.validate_raw_report(good_raw.replace("\r\n", "\n"))
+    assert not res_lf["crlf_ok"], f"LF-only report must fail crlf_ok: {res_lf}"
+
+    res_ansi = sd.validate_raw_report(good_raw.replace("processors: 4", "\x1b[31mprocessors: 4\x1b[0m"))
+    assert not res_ansi["ascii_ok"], f"ANSI-injected report must fail ascii_ok: {res_ansi}"
+
+    res_trail = sd.validate_raw_report(good_raw.replace("processors: 4\r\n", "processors: 4" + " " * 100 + "\r\n"))
+    assert not res_trail["len_ok"], f"100-trailing-space report must fail len_ok: {res_trail}"
+
+    print("[ok] report validators reject stripped USB chunk leaks, LF-only endings, ANSI escapes, and overlong trailing spaces")
+
+
 def main():
+    test_report_validators_reject_leaks_and_wire_violations()
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
     test_esp_guest_alias_and_raw_copy_cleanup()

@@ -196,6 +196,7 @@ class Shell:
         self.stderr_path = stderr_path
         self._raw = ""
         self._typed = ""
+        self.last_raw_output = ""
         self.io = None
         deadline = time.monotonic() + connect_timeout
         while True:
@@ -312,6 +313,7 @@ class Shell:
         """Waits for the next `ratvisor> ` prompt redraw; returns cleaned output before it."""
         before, _ = self.until_raw(re.escape(PROMPT_REDRAW), timeout=timeout)
         self._typed = ""
+        self.last_raw_output = before
         return clean_output(before)
 
     def _sync_stale_prompt(self):
@@ -2210,20 +2212,59 @@ def _parse_report(out):
     return sections, ""
 
 
-def _check_report_format(report, tag, out):
-    """Asserts plain ASCII, <= 94 bytes per line, and fixed section ordering on `system report`."""
-    lines = out.splitlines()
-    bad_ascii = [ln for ln in lines if any(ord(ch) < 32 or ord(ch) >= 127 for ch in ln)]
+def validate_raw_report(raw):
+    """Validates raw serial `system report` output BEFORE any normalization or stripping.
+
+    Returns a dict with booleans (`crlf_ok`, `ascii_ok`, `len_ok`) and diagnostics:
+    - `crlf_ok`: non-empty, ends with `\\r\\n`, every line separated by exact `\\r\\n` with no
+      stray `\\r` or `\\n` and no empty lines;
+    - `ascii_ok`: every character in every raw line is printable ASCII (0x20..=0x7e), rejecting
+      ANSI escape sequences and control/non-ASCII bytes;
+    - `len_ok`: every raw line (including any trailing spaces) is <= 94 bytes before CRLF.
+    """
+    if not raw or not raw.endswith("\r\n"):
+        return {
+            "crlf_ok": False,
+            "ascii_ok": False,
+            "len_ok": False,
+            "crlf_detail": f"missing trailing CRLF or empty raw report: {raw[-40:]!r}",
+            "ascii_detail": "raw report failed CRLF framing",
+            "len_detail": "raw report failed CRLF framing",
+        }
+    raw_lines = raw[:-2].split("\r\n")
+    bad_crlf = [ln for ln in raw_lines if ("\r" in ln or "\n" in ln or len(ln) == 0)]
+    crlf_ok = len(raw_lines) > 0 and not bad_crlf
+    bad_ascii = [ln for ln in raw_lines if any(ord(ch) < 32 or ord(ch) >= 127 for ch in ln)]
+    ascii_ok = len(raw_lines) > 0 and not bad_ascii
+    too_long = [(len(ln.encode("latin-1")), ln) for ln in raw_lines if len(ln.encode("latin-1")) > 94]
+    len_ok = len(raw_lines) > 0 and not too_long
+    return {
+        "crlf_ok": crlf_ok,
+        "ascii_ok": ascii_ok,
+        "len_ok": len_ok,
+        "crlf_detail": f"non-CRLF or empty lines: {bad_crlf[:2]!r}",
+        "ascii_detail": f"non-printable/ANSI lines: {bad_ascii[:2]!r}",
+        "len_detail": f"overlong raw lines (>94 bytes): {too_long[:2]!r}",
+    }
+
+
+def _check_report_format(report, tag, out, *, raw):
+    """Asserts raw CRLF, printable ASCII (no ANSI), <= 94 raw bytes/line, and fixed section order."""
+    v = validate_raw_report(raw)
     report.expect(
-        f"{tag}: report lines are plain ASCII",
-        len(lines) > 0 and not bad_ascii,
-        f"non-ASCII lines: {bad_ascii[:2]!r}",
+        f"{tag}: raw report uses CRLF line endings",
+        v["crlf_ok"],
+        v["crlf_detail"],
     )
-    too_long = [(len(ln), ln) for ln in lines if len(ln) > 94]
     report.expect(
-        f"{tag}: every report line is <= 94 bytes",
-        not too_long,
-        f"overlong lines: {too_long[:2]!r}",
+        f"{tag}: raw report lines are plain printable ASCII (no ANSI)",
+        v["ascii_ok"],
+        v["ascii_detail"],
+    )
+    report.expect(
+        f"{tag}: every raw report line is <= 94 bytes",
+        v["len_ok"],
+        v["len_detail"],
     )
     sections, err = _parse_report(out)
     report.expect(
@@ -2306,11 +2347,11 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             expect=("processors:", "vm memory:", "machines:", "volume area:", "volume store:", "volume attachments:"),
             absent=("unknown command",),
         )
-        pre_sec = _check_report_format(report, "initial", pre_out)
+        pre_sec = _check_report_format(report, "initial", pre_out, raw=shell.last_raw_output)
         if pre_sec is not None and pre_sec["volume_store"] == ["volume store: not loaded"]:
             report.expect(
                 "initial: unavailable store shows no chunk allocation figures",
-                all("chunks:" not in ln for ln in pre_sec["volume_store"]),
+                re.search(r"^\s*chunks:", pre_out, re.M) is None,
                 f"volume_store={pre_sec['volume_store']!r}",
             )
 
@@ -2343,7 +2384,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
         ),
         absent=("unknown command",),
     )
-    empty_sec = _check_report_format(report, "empty", empty_out)
+    empty_sec = _check_report_format(report, "empty", empty_out, raw=shell.last_raw_output)
     if empty_sec is None:
         return
     m_cpu = re.match(r"processors: (\d+)$", empty_sec["processors_line"])
@@ -2440,7 +2481,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             ),
             absent=("unknown command",),
         )
-        _check_report_format(report, "stopped", stopped_out)
+        _check_report_format(report, "stopped", stopped_out, raw=shell.last_raw_output)
 
         # 3. Add a running named VM + port forward, then verify full populated report and cross-checks.
         ask(
@@ -2488,7 +2529,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
                 ),
                 absent=("unknown command",),
             )
-            pop_sec = _check_report_format(report, "populated", pop_out)
+            pop_sec = _check_report_format(report, "populated", pop_out, raw=shell.last_raw_output)
             if pop_sec is not None:
                 _cross_check_report(shell, report, "populated", pop_sec, has_store=has_store)
     finally:
@@ -2512,7 +2553,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             ask(shell, report, "stor delete rptvol", "delete volume rptvol after report test", exact="deleted")
 
     # 4. Verify report returns cleanly to empty counts after cleanup.
-    ask(
+    cleanup_out = ask(
         shell,
         report,
         "system report",
@@ -2524,6 +2565,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
         ),
         absent=("rptstop", "rptrun", "port 2299"),
     )
+    _check_report_format(report, "cleanup", cleanup_out, raw=shell.last_raw_output)
 
 
 SCENARIOS = {

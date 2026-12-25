@@ -563,7 +563,9 @@ Rendering (`render_report`) requires `ReportMatches` on its supplied statistics 
 both leaving `hw`, every shell field except `told` (`ShellKept`, including `owners`, `typed`, `past`, `begun`
 and `term`), and `disks` unchanged (`obey::reports`, `obey::report_extra`, outside `MutatesVms`, `MutatesWays`,
 `MutatesAttach` and `TouchesStorage`). What `render_report` prints on the screen or serial port is not proved
-to match the fields of `ReportStats` or to stay within 94 bytes per line (`tools/shell-demo.py` checks both). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
+to match the fields of `ReportStats` or to stay within 94 bytes per line (`tools/shell-demo.py` checks the raw
+serial output before normalization for CRLF line endings, printable ASCII without ANSI escapes, at most 94
+bytes per line, and exact rendered figures). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
 from drive failure). Not proved: that a command which could work does not fail, and that the text on the
