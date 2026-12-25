@@ -2319,6 +2319,16 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
         report.say("  [abort] skipping report scenario because storage setup failed")
         return
 
+    # When a NIC is attached, wait briefly for DHCP to settle before taking the
+    # cross-checked snapshot so `system report` and `net status`/`net list` see the same state.
+    if expect_nic:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            probe, _ = shell.ask("net list", timeout=10.0)
+            if "the address outside is " in probe:
+                break
+            time.sleep(0.1)
+
     # 1. Empty state (0 VMs, 0 attachments, 0 forwards).
     empty_out = ask(
         shell,
