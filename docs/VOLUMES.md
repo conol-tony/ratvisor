@@ -37,6 +37,8 @@ What is other on a USB disk:
 - Each write is one sector, since USB disks do not say how much they write whole when their power goes. In QEMU
   one `dd` wrote 3 to 5 MB/s to a volume. **A cheap stick may be much slower**: one that was tried
   for machines' partitions wrote small pieces at 0.05 MB/s, and hung.
+- A disk that is unplugged and plugged in again within milliseconds, while ratvisor still looks at it, may not be found again until it is unplugged once
+  more: in QEMU that was so for 4 of 20 times without a wait, and for none of 19 with 3 s between. Volumes cannot be used meanwhile.
 - Each flush is sent to the disk, whether or not it says that it keeps what is written for a while. A disk that does not know the
   command, and says just that, is trusted to keep what it wrote only if it also said, when it was asked for that (MODE SENSE), that it does not keep what is written for a while. If it says that it does, or said so once since ratvisor started, or does not say, or gives an answer to that which is anything but this one page, whole (such as one that ends early, or has more after the page, which could say something else; how much came is what the controller says, and if the disk says that less did, that is no answer either), or gives any other reason, the flush failed, and volumes cannot be used on that disk. **So some cheap sticks cannot be used: those that neither flush nor say that they have nothing to flush.**
 - The shell's processor waits up to 30 s for each command to the disk, with its data and its answer. Then the controller has to stop what it does for the disk and

@@ -94,8 +94,8 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
 
     def again(line, fits, what):
         """The same until the disk is back, for ten seconds."""
-        end = time.time() + 10
-        while not re.search(fits, shell.ask(line)[0], re.M) and time.time() < end:
+        start = time.time()
+        while not re.search(fits, shell.ask(line)[0], re.M) and time.time() < start + 10:
             time.sleep(0.3)
         return ask(line, what, fits)
 
@@ -195,6 +195,7 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     monitor.do("blockdev-del", **{"node-name": "vms"})
     monitor.do("blockdev-add", **node(served, name="good"))
     monitor.do("blockdev-add", **{"driver": "raw", "node-name": "vms", "file": "good"})
+    time.sleep(3)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
     again("volume list", r"^volume 0: 64 MiB", "the disk was plugged in anew, and the volumes are there")
 
