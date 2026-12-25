@@ -319,6 +319,7 @@ clears the line. The commands:
 | `system usb` | lists what is on the USB controller, if ratvisor drives it |
 | `system boot` | stops every machine as `vm stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
 | `system reboot` | resets the machine |
+| `system report` | prints a fixed-order summary of processors, VM memory, machines, volume area and store, USB, network, and port forwards without modifying state or issuing drive I/O |
 
 Machines and volumes use the same name syntax: 1 to 15 bytes of `[a-z][a-z0-9-]*` (starting with a lowercase letter), in separate namespaces. Anywhere an existing machine (`VM`) or volume (`VOL`) is named, its decimal number is also accepted; new names (`NAME`, `NEW`) are mandatory and reject numbers. Machine names live in shell memory only and are forgotten on reboot; there is no rename in 0.1.0.
 
@@ -549,7 +550,14 @@ names that new lowest-free volume `NAME` without reusing an existing volume (`Ro
 the source keeps its name (`Clones`); `stor create` and `stor clone` allocate the lowest free slot with the
 typed valid name (`LowestFree`), and `stor attach`, `stor detach`, `stor write` and `stor read` are bound to
 their resolved volume and machine targets (`VolumeCommands`); `vm console` shows the resolved machine
-(`Shows`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
+(`Shows`). For `system report`, a pure aggregation helper (`collect_report_stats`) walks the 64 machine and
+attachment slots once and proves (`ReportMatches`) exact present, running, stopped (`present == running +
+stopped`), allocated (including stopped machines) and free (`pool_size - allocated`, under `Good`) VM memory
+figures, attachment count (`≤ 64`), and usable volume store chunk and free-MiB (`free_chunks / 4`) figures
+under `Orderly` (zeroing store figures whenever the store is unavailable); rendering preserves `hw` and exact
+`system report` returns `NEXT_KEY` with outcome `OTHER` while leaving `hw`, machines, names, forwards, console
+attachment, `open`, `info`, attachments and volumes unchanged (`obey::reports`, outside `MutatesVms`,
+`MutatesWays`, `MutatesAttach` and `TouchesStorage`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
 from drive failure). Not proved: that a command which could work does not fail, and that the text on the

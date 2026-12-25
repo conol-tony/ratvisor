@@ -2539,8 +2539,8 @@ rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.t
 # `vm create` without a root drive says that it failed, and the machine is there.
 rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE };⏎        shell.told = FAILED;
 # ---- Grouped shell command refusal, arity, and help-preservation controls ----
-# Reserved `system report` reboots the machine.
-rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_NONE {⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_NONE {⏎        if group == GRP_SYSTEM && is_word(&shell.typed.bytes, start1, end1, b"report") {⏎            return RESET;⏎        }⏎        shell.told = NOT_SO;⏎        show_group_error(hw, group);⏎        return NEXT_KEY;⏎    }
+# `system report` resets the machine instead of showing the report.
+rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        return RESET;⏎    }
 # Bare-group help closes port forwarding for machine 0.
 rv_shell ¦ shell-bare-group-closes-ways ¦     if no_verb {⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if no_verb {⏎        close(&mut shell.ways, 0);⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    }
 # `vm stop` accepts an extra argument.
@@ -2616,6 +2616,35 @@ rv_shell ¦ name-write-wrong-vol ¦         let told = write_sector(hw, disks, v
 rv_shell ¦ name-write-wrong-sector ¦         let told = write_sector(hw, disks, vol, second, bytes, start3, len); ¦         let told = write_sector(hw, disks, vol, 0, bytes, start3, len);
 # `stor create` creates the volume with a different valid name than `NAME`.
 rv_shell ¦ shell-stor-create-wrong-name ¦         let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, lo, hi); ¦         let wrong_lo: u64 = if lo % 256 == 97 { 98 } else { 97 };⏎        let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, wrong_lo, 0);
+# ---- System report command (ratvisor#11) ----
+# `collect_report_stats` excludes stopped machines from allocated memory.
+rv_shell ¦ report-stopped-excluded ¦             present += 1;⏎            allocated += vms.size[i];⏎            if vms.state[i] == RUNNING { ¦             present += 1;⏎            if vms.state[i] == RUNNING {⏎                allocated += vms.size[i];
+# `collect_report_stats` counts absent slots as present machines.
+rv_shell ¦ report-absent-counted ¦         if vms.state[i] != ABSENT {⏎            present += 1; ¦         present += 1;⏎        if vms.state[i] != ABSENT {
+# `collect_report_stats` omits slot 63 when aggregating machines and attachments.
+rv_shell ¦ report-omits-slot-63 ¦     let mut attached: u64 = 0;⏎    let mut i: usize = 0;⏎    while i < MAX_VMS { ¦     let mut attached: u64 = 0;⏎    let mut i: usize = 0;⏎    while i < MAX_VMS - 1 {
+# `collect_report_stats` swaps running and stopped machine counts.
+rv_shell ¦ report-swaps-running-stopped ¦             if vms.state[i] == RUNNING {⏎                running += 1;⏎            } else {⏎                stopped += 1;⏎            } ¦             if vms.state[i] == RUNNING {⏎                stopped += 1;⏎            } else {⏎                running += 1;⏎            }
+# `collect_report_stats` reports the whole pool as free memory instead of subtracting allocated memory.
+rv_shell ¦ report-total-as-free ¦         free_mib: vms.pool_size - allocated, ¦         free_mib: vms.pool_size,
+# `collect_report_stats` counts unattached slots instead of attached volumes.
+rv_shell ¦ report-attach-miscount ¦         if disks.of[i] != 0 {⏎            attached += 1;⏎        } ¦         if disks.of[i] == 0 {⏎            attached += 1;⏎        }
+# `collect_report_stats` reports total chunks as free chunks when the store is usable.
+rv_shell ¦ report-wrong-free-chunks ¦     let store_free_chunks = if store_usable { free_chunks(&disks.volumes) } else { 0 }; ¦     let store_free_chunks = if store_usable { disks.volumes.chunks } else { 0 };
+# `collect_report_stats` divides free chunks by 2 instead of 4 for free MiB.
+rv_shell ¦ report-wrong-free-mib ¦     let store_free_mib = store_free_chunks / 4; ¦     let store_free_mib = store_free_chunks / 2;
+# `collect_report_stats` exposes total chunks even when the volume store is unusable.
+rv_shell ¦ report-unusable-leaks-chunks ¦     let store_chunks = if store_usable { disks.volumes.chunks } else { 0 }; ¦     let store_chunks = disks.volumes.chunks;
+# `system report` stops machine 0.
+rv_shell ¦ report-stops-vm0 ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = stop_vm(hw, &mut shell.vms, 0);⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `system report` clears port forwarding for machine 0.
+rv_shell ¦ report-clears-ways ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        close(&mut shell.ways, 0);⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `system report` detaches machine 0's volume.
+rv_shell ¦ report-changes-attach ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        take_volume(disks, hw, 0);⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `system report` with an extra argument clears port forwarding for machine 0 instead of refusing cleanly.
+rv_shell ¦ report-extra-arg-mutates ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    } ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        if cmd == CMD_SYSTEM_REPORT {⏎            close(&mut shell.ways, 0);⏎        }⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    }
+# `system report` sets shell.told to DONE instead of OTHER.
+rv_shell ¦ report-told-done ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.told = DONE;⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.

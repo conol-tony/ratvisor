@@ -10,7 +10,7 @@ ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Ful
 
 use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, make_named, name_of, open, renew, size_of, unused, whose};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
-use rv_hw::{Hw, Layout, bit, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
+use rv_hw::{Hw, Layout, bit, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
 use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
@@ -644,6 +644,22 @@ pub struct Info {
     pub name_hi: u64,
 }
 
+/// Aggregated system statistics for `system report`, collected separately from rendering.
+#[derive(Drop)]
+pub struct ReportStats {
+    pub pool_mib: u64,
+    pub allocated_mib: u64,
+    pub free_mib: u64,
+    pub present: u64,
+    pub running: u64,
+    pub stopped: u64,
+    pub attached: u64,
+    pub store_usable: bool,
+    pub store_chunks: u64,
+    pub store_free_chunks: u64,
+    pub store_free_mib: u64,
+}
+
 /// The shell: its table of machines, the command being typed, the commands before it, whether it
 /// has greeted, and whether it still takes keys.
 #[derive(Drop)]
@@ -1005,7 +1021,8 @@ fn show_usb(hw: &mut Hw)
     ensures { hw.new ≡ hw.old }
 {
     if !usb_ours(hw) {
-        put_text(hw, b"the firmware drives USB: no machine's disk or volumes are there, or ratvisor cannot drive the controller\r\n");
+        put_text(hw, b"the firmware drives USB: no machine's disk or volumes are there,\r\n");
+        put_text(hw, b"or ratvisor cannot drive the controller\r\n");
         return;
     }
     put_text(hw, b"ratvisor drives the USB controller that the machines' disks or the volumes are on\r\n");
@@ -1133,6 +1150,152 @@ fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways)
         }
         i += 1;
     }
+}
+
+/// Pure aggregation helper for `system report`: walks the 64 machine/attachment slots once
+/// and reads in-memory volume store chunk counts without issuing any drive I/O.
+pub fn collect_report_stats(vms: &Vms, disks: &Disks) -> ReportStats
+    requires { specs.Good vms.now × specs.Orderly disks.now }
+    ensures { specs.ReportMatches vms.now disks.now result }
+{
+    let mut present: u64 = 0;
+    let mut running: u64 = 0;
+    let mut stopped: u64 = 0;
+    let mut allocated: u64 = 0;
+    let mut attached: u64 = 0;
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] != ABSENT {
+            present += 1;
+            allocated += vms.size[i];
+            if vms.state[i] == RUNNING {
+                running += 1;
+            } else {
+                stopped += 1;
+            }
+        }
+        if disks.of[i] != 0 {
+            attached += 1;
+        }
+        i += 1;
+    }
+    let store_usable = disks.volumes.usable;
+    let store_chunks = if store_usable { disks.volumes.chunks } else { 0 };
+    let store_free_chunks = if store_usable { free_chunks(&disks.volumes) } else { 0 };
+    let store_free_mib = store_free_chunks / 4;
+    ReportStats {
+        pool_mib: vms.pool_size,
+        allocated_mib: allocated,
+        free_mib: vms.pool_size - allocated,
+        present,
+        running,
+        stopped,
+        attached,
+        store_usable,
+        store_chunks,
+        store_free_chunks,
+        store_free_mib,
+    }
+}
+
+/// Renders the fixed-order `system report` output from pre-collected `stats`.
+/// Every line is plain ASCII with CRLF and at most 94 bytes before CRLF.
+fn render_report(hw: &mut Hw, vms: &Vms, ways: &Ways, stats: &ReportStats)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"processors: ");
+    add_number(&mut line, hw_cpus(hw));
+    end_line(hw, &mut line);
+
+    add_text(&mut line, b"vm memory: ");
+    add_number(&mut line, stats.pool_mib);
+    add_text(&mut line, b" MiB total, ");
+    add_number(&mut line, stats.allocated_mib);
+    add_text(&mut line, b" MiB allocated, ");
+    add_number(&mut line, stats.free_mib);
+    add_text(&mut line, b" MiB free");
+    end_line(hw, &mut line);
+
+    add_text(&mut line, b"machines: ");
+    add_number(&mut line, stats.present);
+    add_text(&mut line, b" present, ");
+    add_number(&mut line, stats.running);
+    add_text(&mut line, b" running, ");
+    add_number(&mut line, stats.stopped);
+    add_text(&mut line, b" stopped");
+    end_line(hw, &mut line);
+    list(hw, vms);
+
+    let sectors = hw_disk_sectors(hw, AREA_DISK);
+    if sectors == 0 {
+        put_text(hw, b"volume area: absent\r\n");
+        put_text(hw, b"volume store: absent\r\n");
+    } else {
+        let start = hw_disk_at(hw, AREA_DISK, 0);
+        let where_ = hw_disk_at(hw, AREA_DISK, 1);
+        let ns = hw_disk_at(hw, AREA_DISK, 2);
+        let on_usb = usb_has(hw, AREA_DISK);
+        let driven = area_driven(hw);
+        if on_usb {
+            put_text(hw, b"volume area: USB\r\n");
+        } else if where_ >= 1 && where_ <= 4 {
+            add_text(&mut line, b"volume area: NVMe drive ");
+            add_number(&mut line, where_ - 1);
+            add_text(&mut line, b" namespace ");
+            add_number(&mut line, ns);
+            end_line(hw, &mut line);
+        } else if where_ == 5 {
+            put_text(hw, b"volume area: USB (not driven)\r\n");
+        } else {
+            put_text(hw, b"volume area: firmware (not driven)\r\n");
+        }
+        add_text(&mut line, b"  start sector ");
+        add_number(&mut line, start);
+        add_text(&mut line, b", ");
+        add_number(&mut line, sectors);
+        add_text(&mut line, b" sectors");
+        end_line(hw, &mut line);
+
+        if !driven {
+            put_text(hw, b"volume store: not driven\r\n");
+        } else if on_usb && area_other(hw) {
+            put_text(hw, b"volume store: different USB disk\r\n");
+        } else if stats.store_usable {
+            put_text(hw, b"volume store: ready\r\n");
+            add_text(&mut line, b"  chunks: ");
+            add_number(&mut line, stats.store_free_chunks);
+            add_text(&mut line, b" free of ");
+            add_number(&mut line, stats.store_chunks);
+            add_text(&mut line, b" (");
+            add_number(&mut line, stats.store_free_mib);
+            add_text(&mut line, b" MiB free)");
+            end_line(hw, &mut line);
+        } else if on_usb && !area_again(hw) {
+            put_text(hw, b"volume store: USB not ready\r\n");
+        } else {
+            put_text(hw, b"volume store: not loaded\r\n");
+        }
+    }
+    add_text(&mut line, b"volume attachments: ");
+    add_number(&mut line, stats.attached);
+    end_line(hw, &mut line);
+
+    put_text(hw, b"usb:\r\n");
+    show_usb(hw);
+    put_text(hw, b"network:\r\n");
+    show_network(hw);
+    put_text(hw, b"forwards:\r\n");
+    list_ways(hw, vms, ways);
+}
+
+/// Collects and renders the `system report` summary.
+fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &Disks)
+    requires { specs.Good vms.now × specs.Orderly disks.now }
+    ensures { hw.new ≡ hw.old }
+{
+    let stats = collect_report_stats(vms, disks);
+    render_report(hw, vms, ways, &stats);
 }
 
 /// Goes back to the shell from a machine's console.
@@ -1604,7 +1767,8 @@ pub const CMD_NET_UNFORWARD: usize = 22;
 pub const CMD_SYSTEM_USB: usize = 23;
 pub const CMD_SYSTEM_BOOT: usize = 24;
 pub const CMD_SYSTEM_REBOOT: usize = 25;
-pub const CMD_COUNT: usize = 25;
+pub const CMD_SYSTEM_REPORT: usize = 26;
+pub const CMD_COUNT: usize = 26;
 
 /// Column where help descriptions begin.
 const HELP_COL: usize = 34;
@@ -1630,7 +1794,7 @@ pub fn cmd_group(id: usize) -> usize
     else if id >= CMD_VM_LIST && id <= CMD_VM_CLONE { GRP_VM }
     else if id >= CMD_STOR_LIST && id <= CMD_STOR_FORMAT { GRP_STOR }
     else if id >= CMD_NET_STATUS && id <= CMD_NET_UNFORWARD { GRP_NET }
-    else if id >= CMD_SYSTEM_USB && id <= CMD_SYSTEM_REBOOT { GRP_SYSTEM }
+    else if id >= CMD_SYSTEM_USB && id <= CMD_SYSTEM_REPORT { GRP_SYSTEM }
     else { GRP_NONE }
 }
 
@@ -1658,6 +1822,7 @@ pub fn cmd_verb(id: usize) -> &'static [u8]
     else if id == CMD_SYSTEM_USB { b"usb" }
     else if id == CMD_SYSTEM_BOOT { b"boot" }
     else if id == CMD_SYSTEM_REBOOT { b"reboot" }
+    else if id == CMD_SYSTEM_REPORT { b"report" }
     else { b"" }
 }
 
@@ -1667,7 +1832,8 @@ pub fn cmd_min_args(id: usize) -> usize
 {
     if id == CMD_HELP || id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_STOR_FORMAT
         || id == CMD_NET_STATUS || id == CMD_NET_LIST
-        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT { 0 }
+        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT
+        || id == CMD_SYSTEM_REPORT { 0 }
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
         || id == CMD_VM_STOP
         || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
@@ -1684,7 +1850,8 @@ pub fn cmd_max_args(id: usize) -> usize
 {
     if id == CMD_VM_LIST || id == CMD_STOR_LIST
         || id == CMD_NET_STATUS || id == CMD_NET_LIST
-        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT { 0 }
+        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT
+        || id == CMD_SYSTEM_REPORT { 0 }
     else if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
         || id == CMD_VM_STOP
         || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
@@ -1745,6 +1912,7 @@ pub fn cmd_desc(id: usize) -> &'static [u8]
     else if id == CMD_SYSTEM_USB { b"what is plugged in" }
     else if id == CMD_SYSTEM_BOOT { b"stops them all, and boots the disk, as one guest" }
     else if id == CMD_SYSTEM_REBOOT { b"resets the machine" }
+    else if id == CMD_SYSTEM_REPORT { b"processors, memory, machines, storage, USB and network" }
     else { b"" }
 }
 
@@ -1855,11 +2023,11 @@ fn lookup_group(bytes: &[u8; 96], start: usize, end: usize) -> usize
 fn lookup_command(group: usize, bytes: &[u8; 96], start: usize, end: usize) -> usize
     requires { (start ≤ end) × (end ≤ 96) }
     ensures {
-        (result ≤ 25) × (result ≢ 1)
+        (result ≤ 26) × (result ≢ 1)
           × (result ≢ 0 → (specs.cmd_group_of result ≡ group) × specs.Says bytes.now start end (specs.cmd_verb_of result))
     }
     ensures found {
-        (id : ℕ) → 2 ≤ id → id ≤ 25 → specs.cmd_group_of id ≡ group
+        (id : ℕ) → 2 ≤ id → id ≤ 26 → specs.cmd_group_of id ≡ group
           → specs.Says bytes.now start end (specs.cmd_verb_of id) → result ≡ id
     }
 {
@@ -2564,6 +2732,18 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures refusal_keeps_volumes {
         shell.new.told ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes
     }
+    ensures reports {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_system specs.the_word_report
+          → specs.ArgsZero shell.old.typed.bytes shell.old.typed.len
+          → (result ≡ 0) × (shell.new.told ≡ 3)
+            × (hw.new ≡ hw.old)
+            × (shell.new.vms ≡ shell.old.vms)
+            × (shell.new.ways ≡ shell.old.ways)
+            × (shell.new.attached ≡ shell.old.attached)
+            × (shell.new.open ≡ shell.old.open)
+            × (shell.new.info ≡ shell.old.info)
+            × (disks.new ≡ disks.old)
+    }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     shell.told = OTHER;
@@ -2793,6 +2973,10 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     if cmd == CMD_SYSTEM_REBOOT {
         return RESET;
+    }
+    if cmd == CMD_SYSTEM_REPORT {
+        show_report(hw, &shell.vms, &shell.ways, disks);
+        return NEXT_KEY;
     }
     NEXT_KEY
 }
