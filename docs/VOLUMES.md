@@ -107,9 +107,6 @@ Volumes survive a reset. Machines do not, and neither does which volume a machin
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
 checks it, and reads volumes. Twenty-nine runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
 
-(Where the older ones have `create 2048 2`, that made a machine without a disk then, as `create 2048 2 0` does now. They were
-run again with that, and all was as it should be.)
-
 | Run | What it does | What it said |
 |---|---|---|
 | `tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside | [volumes.txt](../tools/observed/volumes.txt) |
