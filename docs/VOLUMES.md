@@ -133,8 +133,10 @@ Volume record sector (sector 64 + *v*):
 | 2–3 | 16–31 | name | 16 bytes, stored zero-padded as two 64-bit little-endian words (bytes 0–7 in word 2, bytes 8–15 in word 3). All-zero means nameless. A valid name is 1–15 bytes of lowercase ASCII: first byte `a`–`z` (`0x61`–`0x7a`), remaining bytes `a`–`z`, `0`–`9` (`0x30`–`0x39`), or `-` (`0x2d`), followed by zero bytes through byte 15 (byte 15 is always `0x00`) |
 | 4–63 | 32–511 | reserved | zero-filled when written; unused |
 
-- The sector layout and the area's identity in sector 0 are unchanged; legacy volume records without name metadata have words 2–3 all zeros and load as nameless.
-- No two present volumes may share the same non-empty name when created or cloned; a clone gets its own name rather than copying its source's. Lookup by name scans volumes 0 to 127 in order and returns the lowest volume carrying that name.
+- The sector layout and the area's identity in sector 0 are unchanged. The old format left words 2–63 of a record sector unspecified, and previous ratvisor writers zero-filled them, so existing records load as nameless.
+- A record whose name field is invalid (neither all zeros nor a valid 1–15 byte zero-padded name) is still loaded: it is reachable by volume number only and never matches a name lookup.
+- Multiple nameless volumes are allowed. Creating or cloning a volume refuses a malformed name or a non-empty name already used by another present volume, and a clone writes its own name rather than copying its source's. Duplicate names can still exist on disk (for example from an older ratvisor cloning a named volume by copying its whole record sector); lookup by name scans volumes 0 to 127 in order and returns the lowest volume carrying that name.
+- A volume's name is published atomically in `create` or `clone`'s single-sector record commit. There is no rename operation in 0.1.0.
 - The map of a volume that is not there means nothing, and neither do words 4–63 of a record's sector.
 - A chunk that several places in the maps lead to is shared, and is not written. How many lead to each is
   counted at the start and is not in the partition. A chunk that none leads to is free.

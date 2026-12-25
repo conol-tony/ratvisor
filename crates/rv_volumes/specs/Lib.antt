@@ -24,13 +24,13 @@ no_name = record { lo = 0; hi = 0 }
 abbrev pub make_name : ℕ → ℕ → Name
 make_name lo hi = record { lo = lo; hi = hi }
 
-unfoldable pub pow256 : ℕ → ℕ
-pow256 zero = 1
-pow256 (suc n) = 256 * pow256 n
+-- Reads a volume name from the first two words of a request slice (or `no_name` when empty).
+abbrev pub name_from : List ℕ → Name
+name_from ws = record { lo = get_or ws 0 0; hi = get_or ws 1 0 }
 
--- Byte `i` (0 to 15) of a 16-byte little-endian name.
-abbrev pub name_byte : Name → ℕ → ℕ
-name_byte n i = cond (ltb i 8) ((n.lo / pow256 i) % 256) ((n.hi / pow256 (i - 8)) % 256)
+-- Whether two volume names are equal.
+abbrev pub same_name : Name → Name → Bool
+same_name a b = eqb a.lo b.lo && eqb a.hi b.hi
 
 -- Lowercase ASCII letter a-z (97 to 122).
 abbrev pub is_lower : ℕ → Bool
@@ -40,28 +40,36 @@ is_lower b = leb 97 b && leb b 122
 abbrev pub is_name_char : ℕ → Bool
 is_name_char b = is_lower b || ((leb 48 b && leb b 57) || eqb b 45)
 
--- A valid non-empty volume name: 1 to 15 bytes, lowercase ASCII, first char a-z, remaining chars
--- a-z, 0-9 or '-', stored zero-padded through byte 15 in two 64-bit little-endian words.
-abbrev pub ValidName : Name → Type 0
-ValidName n = (n.lo < 18446744073709551616) × (n.hi < 18446744073709551616)
-  × ( (len : ℕ) × (1 ≤ len) × (len ≤ 15)
-        × (is_lower (name_byte n 0) ≡ true)
-        × ((i : ℕ) → 1 ≤ i → i < len → is_name_char (name_byte n i) ≡ true)
-        × ((i : ℕ) → len ≤ i → i < 16 → name_byte n i ≡ 0) )
+-- Consumes up to `n` bytes of `w` from least-significant up: valid name characters until `w` becomes 0
+-- (meaning all remaining bytes are zero padding and no higher bits are set).
+unfoldable pub chars_ok : ℕ → ℕ → Bool
+chars_ok zero w = eqb w 0
+chars_ok (suc n) w = cond (eqb w 0) true (is_name_char (w % 256) && chars_ok n (w / 256))
+
+-- Consumes all `n` bytes of `w` from least-significant up: every byte is a non-zero valid name character
+-- and no higher bits are set.
+unfoldable pub full_chars : ℕ → ℕ → Bool
+full_chars zero w = eqb w 0
+full_chars (suc n) w = is_name_char (w % 256) && full_chars n (w / 256)
+
+-- Whether `n` is a valid non-empty volume name: 1 to 15 bytes, lowercase ASCII, first char a-z,
+-- remaining chars a-z, 0-9 or '-', stored zero-padded through byte 15 (byte 15 is always 0).
+abbrev pub valid_name : Name → Bool
+valid_name n = is_lower (n.lo % 256)
+  && cond (eqb n.hi 0) (chars_ok 7 (n.lo / 256)) (full_chars 7 (n.lo / 256) && chars_ok 7 n.hi)
 
 -- A name syntactically allowed for a volume: either nameless (`no_name`) or a valid 1-15 byte name.
 abbrev pub NameOk : Name → Type 0
-NameOk n = (n ≡ no_name) ⊎ ValidName n
+NameOk n = (n ≡ no_name) ⊎ (valid_name n ≡ true)
 
 -- What is asked of the volumes, for whoever keeps a drive to that: `kind` is 1 to make volume `vol` with `other` sectors
--- and name `name`, 2 to make volume `other` a clone of volume `vol` with name `name`, 3 to delete volume `vol`, 4 to write
--- `words` to volume `vol` from its sector `other` on, 5 to record name `name` on volume `vol`, and 0 for nothing that
--- changes a volume. `now` and `since` are what the area held then, as in `Disk`.
+-- and name `name_from words`, 2 to make volume `other` a clone of volume `vol` with name `name_from words`, 3 to delete
+-- volume `vol`, 4 to write `words` to volume `vol` from its sector `other` on, and 0 for nothing that changes a volume.
+-- `now` and `since` are what the area held then, as in `Disk`.
 pub record Request : Type 0 where
   pub kind : ℕ
   pub vol : ℕ
   pub other : ℕ
-  pub name : Name
   pub words : List ℕ
   pub now : Image
   pub since : List Image
@@ -74,7 +82,7 @@ pub record Frame : Type 0 where
   pub request : Request
 
 abbrev pub nothing : Request
-nothing = record { kind = 0; vol = 0; other = 0; name = no_name; words = []; now = λ _. 0; since = [] }
+nothing = record { kind = 0; vol = 0; other = 0; words = []; now = λ _. 0; since = [] }
 
 -- An area of a drive: its frame, what it holds now, all that it held since it was
 -- last flushed, the latest first, and the same for the times before each earlier flush. Nothing is ever
@@ -191,27 +199,24 @@ name_of m v = record { lo = m (4096 + v * 64 + 2); hi = m (4096 + v * 64 + 3) }
 
 -- Volume `u` is present in `m` and carries `name`.
 abbrev pub HasName : Image → ℕ → Name → Type 0
-HasName m u name = (u < 128) × (there m u ≡ true) × (name_of m u ≡ name)
+HasName m u name = (u < 128) × (there m u ≡ true) × (same_name (name_of m u) name ≡ true)
 
 -- No present volume below `limit` carries `name`.
 abbrev pub NoneNamedBelow : Image → Name → ℕ → Type 0
-NoneNamedBelow m name limit = (u : ℕ) → u < limit → there m u ≡ true → name_of m u ≢ name
+NoneNamedBelow m name limit = (u : ℕ) → u < limit → there m u ≡ true → same_name (name_of m u) name ≡ false
 
 -- Some present volume in `m` already carries the non-empty name `name`.
 abbrev pub NameUsed : Image → Name → Type 0
-NameUsed m name = (name ≢ no_name) × ((u : ℕ) × HasName m u name)
+NameUsed m name = (same_name name no_name ≡ false) × ((u : ℕ) × HasName m u name)
 
 -- No present volume in `m` carries `name` (vacuously true for `no_name`).
 abbrev pub NameFree : Image → Name → Type 0
-NameFree m name = name ≢ no_name → NoneNamedBelow m name 128
+NameFree m name = same_name name no_name ≡ false → NoneNamedBelow m name 128
 
--- No present volume other than `v` in `m` carries `name` (vacuously true for `no_name`).
-abbrev pub NameFreeOther : Image → ℕ → Name → Type 0
-NameFreeOther m v name = name ≢ no_name → (u : ℕ) → u < 128 → u ≢ v → there m u ≡ true → name_of m u ≢ name
-
--- Volume `v` is the lowest-numbered present volume carrying the non-empty name `name`.
+-- Volume `v` is the lowest-numbered present volume carrying the valid name `name`.
+-- Requiring `valid_name name ≡ true` ensures a malformed query (or `no_name`) never matches.
 abbrev pub LowestNamed : Image → Name → ℕ → Type 0
-LowestNamed m name v = (name ≢ no_name) × HasName m v name × NoneNamedBelow m name v
+LowestNamed m name v = (valid_name name ≡ true) × HasName m v name × NoneNamedBelow m name v
 
 -- What the volume's map has for its chunk `c`: 0, or a chunk of the area plus 1.
 abbrev pub raw : Image → ℕ → ℕ → ℕ
@@ -328,13 +333,12 @@ Creating d v sectors name s = Kept d s
 
 -- The same for a clone `v` of volume `u` with its own name `name`. Where the clone is there, both it and `u` have
 -- all the size and content that `u` had, also where not all of that was flushed before: so they have the same size
--- and content, `v` has its own name `name` (never copying `u`'s name), and `u` keeps its own name.
+-- and content, and `v` has its own name `name` (never copying `u`'s name; `u`'s name follows from `Recovers` and `u ≢ v`).
 abbrev pub Cloning : Disk → ℕ → ℕ → Name → Image → Type 0
 Cloning d u v name s = Kept d s
   ⊎ ( (u < 128) × (v < 128) × (there d.now u ≡ true) × (there d.now v ≡ false)
         × NameOk name × NameFree d.now name × Recovers d s v
-        × Same d.now s u v × (name_of s v ≡ name)
-        × Same d.now s u u × (name_of s u ≡ name_of d.now u) )
+        × Same d.now s u v × (name_of s v ≡ name) × Same d.now s u u )
 
 -- And for volume `v` when it is deleted.
 abbrev pub Deleting : Disk → ℕ → Image → Type 0
@@ -346,28 +350,28 @@ abbrev pub Putting : Disk → ℕ → ℕ → List ℕ → Image → Type 0
 Putting d v sector words s = Kept d s
   ⊎ (Valid d.now v sector (length words) × Recovers d s v × PartWritten d s v sector words)
 
--- And for recording name `name` on volume `v`: every volume as it was, or every other volume as it was
--- and volume `v` with the same size and content and its name set to `name`.
-abbrev pub Naming : Disk → ℕ → Name → Image → Type 0
-Naming d v name s = Kept d s
-  ⊎ ( (v < 128) × (there d.now v ≡ true) × NameOk name × NameFreeOther d.now v name × Recovers d s v
-        × Same d.now s v v × (name_of s v ≡ name) )
-
 -- The area as it was when that was asked, as far as these speak of it.
 abbrev pub before : Request → Disk
 before r = record { frame = record { size = 0; free = 0; request = r }; now = r.now; since = r.since; past = []; failed = 0 }
 
 -- What a crash may leave, whenever it comes, by what was asked of the volumes: all of what `Kept`, `Creating`, `Cloning`,
--- `Deleting`, `Putting` or `Naming` says. So every volume but the one at hand is as it was, and the area has as many chunks.
--- Kind 4 is strictly `Putting`; kind 5 is `Naming` (disjoint from `Putting`); any higher kind defaults to `Kept`.
+-- `Deleting` or `Putting` says. So every volume but the one at hand is as it was, and the area has as many chunks.
+--
+-- Planned contracts for volume names (the 128-record uniqueness scan lives inside `rv_volumes::create` and
+-- `rv_volumes::clone` so `Covers (Creating ...)` and `Covers (Cloning ...)` establish `NameFree old.now name`
+-- directly without trusting callers):
+--   create / clone `valid`: `Done → ... × NameOk name × NameFree old.now name`, and `done` ensures `name_of new.now vol ≡ name`;
+--   create / clone `refused`: existing reasons ⊎ `(NameOk name → ⊥)` (i.e. `same_name name no_name ≡ false × valid_name name ≡ false`)
+--                             ⊎ `NameUsed old.now name`, with disk unchanged;
+--   lookup (`find_name` / `rv_area::find_named`): `result < 128 → LowestNamed old.now name result`,
+--     `result ≡ 128` (while usable / not failed) → `NameFree old.now name` (for valid names, or malformed query),
+--     and disk unchanged unless the drive failed.
 abbrev pub meant : ℕ → Request → Image → Type 0
 meant zero r s = Kept (before r) s
-meant (suc zero) r s = Creating (before r) r.vol r.other r.name s
-meant (suc (suc zero)) r s = Cloning (before r) r.vol r.other r.name s
+meant (suc zero) r s = Creating (before r) r.vol r.other (name_from r.words) s
+meant (suc (suc zero)) r s = Cloning (before r) r.vol r.other (name_from r.words) s
 meant (suc (suc (suc zero))) r s = Deleting (before r) r.vol s
-meant (suc (suc (suc (suc zero)))) r s = Putting (before r) r.vol r.other r.words s
-meant (suc (suc (suc (suc (suc zero))))) r s = Naming (before r) r.vol r.name s
-meant (suc (suc (suc (suc (suc (suc _)))))) r s = Kept (before r) s
+meant (suc (suc (suc (suc _)))) r s = Putting (before r) r.vol r.other r.words s
 
 abbrev pub Meant : Request → Image → Type 0
 Meant r s = meant r.kind r s

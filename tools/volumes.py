@@ -25,6 +25,10 @@ def stop(text):
     sys.exit("volumes.py: " + text)
 
 
+def is_uint(text):
+    return text.isascii() and text.isdigit()
+
+
 def is_lower(b):
     return 97 <= b <= 122
 
@@ -46,19 +50,28 @@ def validate_name(name):
     return raw.ljust(NAME_BYTES, b"\0")
 
 
-def decode_name(raw, vol):
-    """Decodes and validates the 16-byte name field (words 2-3) of volume `vol`'s record sector."""
+def decode_name(raw, vol, strict=False):
+    """Decodes the 16-byte name field (words 2-3) of volume `vol`'s record sector.
+    When `strict` is True (`check`), a malformed field fails; otherwise it is treated as nameless."""
     if len(raw) != NAME_BYTES:
-        stop(f"volume {vol} has a truncated name field")
+        if strict:
+            stop(f"volume {vol} has a truncated name field")
+        return ""
     if raw == bytes(NAME_BYTES):
         return ""
     if raw[NAME_MAX] != 0:
-        stop(f"volume {vol} has a malformed name: byte 15 is non-zero")
+        if strict:
+            stop(f"volume {vol} has a malformed name: byte 15 is non-zero")
+        return ""
     end = raw.index(0)
     if end == 0 or any(b != 0 for b in raw[end:]):
-        stop(f"volume {vol} has a malformed name: not zero-padded")
+        if strict:
+            stop(f"volume {vol} has a malformed name: not zero-padded")
+        return ""
     if not is_lower(raw[0]) or not all(is_name_char(b) for b in raw[1:end]):
-        stop(f"volume {vol} has a malformed name: invalid characters")
+        if strict:
+            stop(f"volume {vol} has a malformed name: invalid characters")
+        return ""
     return raw[:end].decode("ascii")
 
 
@@ -97,7 +110,7 @@ class Area:
         self.file.write(data)
 
 
-def load(area):
+def load(area, strict=False):
     """The volumes: how many chunks there are, each volume's size, map and name, and what leads to each chunk."""
     first = area.read(0, 1)
     if first[:8] != AREA:
@@ -113,7 +126,7 @@ def load(area):
         size = struct.unpack_from("<Q", record, 8)[0]
         if not 1 <= size <= MAP_ENTRIES * CHUNK:
             stop(f"volume {v} has {size} sectors")
-        vname = decode_name(record[NAME_OFFSET:NAME_OFFSET + NAME_BYTES], v)
+        vname = decode_name(record[NAME_OFFSET:NAME_OFFSET + NAME_BYTES], v, strict=strict)
         table = struct.unpack(f"<{MAP_ENTRIES}Q", area.read(MAPS + v * 1024, 1024))
         for at, entry in enumerate(table):
             if entry > chunks:
@@ -135,7 +148,7 @@ def find_by_name(volumes, vol_name):
 
 def resolve_vol(volumes, spec):
     """Resolves a volume specifier (a decimal volume number or a valid volume name)."""
-    if spec.isdigit():
+    if is_uint(spec):
         return int(spec)
     vol = find_by_name(volumes, spec)
     if vol is None:
@@ -176,7 +189,7 @@ def format_(name):
 
 def check(name):
     area = Area(name)
-    chunks, volumes, refs = load(area)
+    chunks, volumes, refs = load(area, strict=True)
     seen_names = {}
     for v, (_, _, vname) in volumes.items():
         if vname:
@@ -227,13 +240,13 @@ def put(name, vol, image, vol_name=None):
 
 def main(args):
     match args:
-        case ["make", name, mib] if mib.isdigit() and int(mib) >= 66:
+        case ["make", name, mib] if is_uint(mib) and int(mib) >= 66:
             make(name, int(mib))
         case ["format", name]:
             format_(name)
         case ["check", name]:
             check(name)
-        case ["name", name, vol] if vol.isdigit():
+        case ["name", name, vol] if is_uint(vol):
             area = Area(name)
             volumes = load(area)[1]
             v = int(vol)
@@ -249,16 +262,16 @@ def main(args):
             if vol is None:
                 stop(f"there is no volume named {vol_name}")
             print(vol)
-        case ["read", name, vol_spec, *rest] if len(rest) in (0, 2) and all(x.isdigit() for x in rest):
+        case ["read", name, vol_spec, *rest] if len(rest) in (0, 2) and all(is_uint(x) for x in rest):
             area = Area(name)
             volumes = load(area)[1]
             vol = resolve_vol(volumes, vol_spec)
             sector, count = map(int, rest) if rest else (0, volumes.get(vol, (0,))[0])
             for part in content(area, volumes, vol, sector, count):
                 sys.stdout.buffer.write(part)
-        case ["import", name, vol, image] if vol.isdigit():
+        case ["import", name, vol, image] if is_uint(vol):
             put(name, int(vol), image)
-        case ["import", name, vol, image, vol_name] if vol.isdigit():
+        case ["import", name, vol, image, vol_name] if is_uint(vol):
             put(name, int(vol), image, vol_name)
         case _:
             sys.exit(__doc__)
