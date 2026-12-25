@@ -7,7 +7,7 @@ usage: volumes-root.py RUN_DIR [--stop | --other]
 Without an option it does what was reported in issue 9, where the second start waited for a root device that was not
 there:
 
-    stor format, stor create data 4096, vm create web 4096 2, vm start web, vm console web, vm stop web, stor attach data web, vm start web, vm console web
+    stor format, stor create extra 4096, vm create main 4096 2, vm start main, vm console main, vm stop main, stor attach extra main, vm start main, vm console main
 
 and then looks whether each drive kept what was written to it. With --stop, a machine is stopped while Ubuntu is
 being put on its drive, and started again, which leaves the drive as it is until someone types that Ubuntu is to be put there;
@@ -84,7 +84,7 @@ def reported(run):
     run.there(0, "echo written to the root drive > kept; sync")
     run.leave()
     ask("vm stop main", "stopped", r"^stopped$")
-    ask("stor attach extra main", "the other volume is its disk now, and the first one stays", r"^attached\nvolume main was its disk, and stays")
+    ask("stor attach extra main", "the other volume is its disk now, and the first one stays", r"^attached\nvolume 1 main was its disk, and stays")
     ask("vm start main", "it starts", r"^started vm main")
     expect("Ubuntu is put on this one too, as it is empty", "ratvisor-root: done" in run.console("main", 0))
     run.login(0)
@@ -98,14 +98,14 @@ def reported(run):
     run.there(0, "cat kept", "what was written is there", r"^written to volume 0$")
     run.leave()
     ask("vm stop main", "stopped", r"^stopped$")
-    ask("stor attach main main", "its first drive is its disk again", r"^attached\nvolume extra was its disk")
+    ask("stor attach main main", "its first drive is its disk again", r"^attached\nvolume 0 extra was its disk")
     ask("vm start main", "it starts", r"^started vm main")
     run.console("main", 0)
     run.login(0)
     run.there(0, "cat kept", "that has kept what was written too", r"^written to the root drive$")
     run.leave()
     ask("vm stop main", "stopped", r"^stopped$")
-    ask("vm delete main", "the machine is deleted, and its drive stays", r"^deleted\nvolume main was its disk, and stays")
+    ask("vm delete main", "the machine is deleted, and its drive stays", r"^deleted\nvolume 1 main was its disk, and stays")
     ask("stor list", "both volumes are there", r"^volume 0 extra: 4096 MiB\nvolume 1 main: 8192 MiB$")
 
 

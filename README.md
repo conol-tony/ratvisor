@@ -536,8 +536,9 @@ machines, names, console attachment, port forwards, disk attachments and storage
 failed a request (`UnchangedOrFailed`, tracked via `Disk.failed`). On `vm delete VM`, storage is never
 written (`Unwritten`), every volume is preserved (`Holds`), and all other machines keep their names and
 disk attachments (`delete_keeps`). A port leads only where `net forward` was told for a present,
-successfully resolved machine (`OnlyWay`, `forward_target`), and nowhere any more once its machine is
-deleted (`close`). Help rendering itself is not in a contract.
+successfully resolved machine with valid typed ports whose decoded fields match the resolved VM and typed
+ports (`OnlyWay`, `forward_target`), and nowhere any more once its machine is deleted (`close`). Help
+rendering itself is not in a contract.
 Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with
 one machine argument, the table of machines has that resolved machine running, stopped or gone (and on
 `vm delete`, its name is free), or the outcome (`told`) is that it was not in the state that the command
@@ -854,7 +855,7 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
 - `vm clone VM NEW` is told as done only if the resolved machine `VM` was there with a volume that was there, and there is a new machine
   named `NEW` with as much memory and as many processors, which has a volume named `NEW` at the lowest free slot (`LowestFree`) that no machine had, and that has the same
   content. Machine `VM` keeps its name, `VM` and all others have the volume that they had, and every other volume is what it was (`Cloned`);
-- if it is not told as done, the table has the machines and names that it had (`Undone`), and each has the volume of the same number (`Clones`), and the volumes' image is unchanged unless the drive actually failed a request (`UnchangedOrFailed`). Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
+- if it is not told as done, the table has the machines and names that it had (`Undone`), and each has the volume of the same number (`Clones`), and the volumes' image is unchanged unless the drive actually failed a request (`UnchangedOrFailed`). Every volume that was there remains present (`Holds`, lifted into `obey::clones`; flushed contents are preserved at the `rv_volumes` layer via `Survives`/`Recovers`). A new volume can be left over
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `vm clone` says that it may
   be there, and `stor list` and `stor delete` show and remove it;
 - `vm create NAME MIB VCPUS [DISKMIB]`, with a size for the disk or without, is told as done only if there is a new machine with the typed valid unused name `NAME`, size and processors at a
@@ -869,10 +870,10 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
 - `vm delete VM` never writes to storage (`Unwritten`), leaves every volume intact (`Holds`) and unchanged whenever usable, clears the deleted machine's disk attachment and port forwards (`NoWay`), and leaves every other machine's name and disk attachment unchanged (`delete_keeps`);
 - `stor format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
-- `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name; `stor delete VOL` removes only the resolved unattached volume; `stor attach VOL VM` and `stor detach VM` require the resolved machine to be stopped, update only that machine's attachment, and preserve storage (`UnchangedOrFailed` on attach, unchanged image on detach); `stor write VOL SECTOR TEXT` proves `Valid` and `Written` for the resolved volume, typed sector and packed payload (preserving the volume's name and all other volumes/sectors); and `stor read VOL SECTOR` proves `Valid`, unchanged image, and that the read buffer matches the volume's sector (`VolumeCommands`). Any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
+- `stor list` and `stor info VOL` when told as done leave storage usable and the volumes' image unchanged, and `stor info VOL` requires the resolved volume to exist and passes its exact size and name to `say_volume` (`VolumeListed`, `VolumeInfo`); `stor create NAME MIB` and `stor clone VOL NEW` allocate the lowest free volume slot (`LowestFree`) with the typed valid name; `stor delete VOL` removes only the resolved unattached volume; `stor attach VOL VM` and `stor detach VM` require the resolved machine to be stopped, update only that machine's attachment, and preserve storage (`UnchangedOrFailed` on attach, unchanged image on detach); `stor write VOL SECTOR TEXT` proves `Valid` and `Written` for the resolved volume, typed sector and packed payload (preserving the volume's name and all other volumes/sectors); and `stor read VOL SECTOR` proves `Valid`, usable storage, unchanged image, and that the read buffer matches the volume's sector (`VolumeCommands`). Any refused `stor` command leaves the volumes' image and attachments unchanged, and any non-`DONE` `stor` command satisfies `UnchangedOrFailed`.
 
-That is what the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, `vm delete`, `vm start` (`Probed`), and `stor` (`format`, `create`,
-`clone`, `delete`, `attach`, `detach`, `write`, `read` in `VolumeCommands`, plus refusal/failure preservation). It says nothing of `stor list` or `stor info` output formatting, nor is it proved which system
+That is what the theorem of the typed line covers of the volumes: `vm create`, `vm clone`, `vm delete`, `vm start` (`Probed`), and `stor` (`format`, `list`, `info`, `create`,
+`clone`, `delete`, `attach`, `detach`, `write`, `read` in `VolumeCommands`, plus refusal/failure preservation). Not proved: what text is printed to the screen (including `stor list` and `stor info` formatting and owner strings), that a command which could succeed does not fail, which system
 `vm start` has a machine begin with, for which it reads the volume's table of partitions and the start of the first one, or what that system does with a disk of zeros:
 that is a script in the guest (`guest/root`), and `tools/volumes-root.py` tries it.
 
@@ -1397,8 +1398,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 996 mutants:
-- 978 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 999 mutants:
+- 981 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1413,11 +1414,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-896 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+899 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for all five crates changed by shell names — `rv_volumes`, `rv_area`, `rv_net`, `rv_shell`
-and `ratvisor` — all 358 refused mutants were rerun in full: 297 leave a goal open, 61 fail a written
+and `ratvisor` — all 361 refused mutants were rerun: 300 leave a goal open, 61 fail a written
 proof, and 0 are refused by names only):
-- 802 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 805 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 94 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That

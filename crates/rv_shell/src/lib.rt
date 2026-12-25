@@ -1345,8 +1345,13 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
 }
 
 /// Says how large volume `vol` is, its name (if valid; or `(no name)` when `show_no_name`), and whose disk it is.
-fn say_volume(hw: &mut Hw, vms: &Vms, of: &[u64; 64], vol: u64, lo: u64, hi: u64, sectors: u64, show_no_name: bool)
-    requires { vol < 128 }
+fn say_volume(hw: &mut Hw, vms: &Vms, disks: &Disks, vol: u64, lo: u64, hi: u64, sectors: u64, show_no_name: bool)
+    requires {
+        (vol < 128) × (disks.now.volumes.usable ≡ true)
+          × (specs.there (specs.disk_of disks.now.volumes).now vol ≡ true)
+          × (sectors ≡ specs.size_of (specs.disk_of disks.now.volumes).now vol)
+          × (specs.make_name lo hi ≡ specs.name_of (specs.disk_of disks.now.volumes).now vol)
+    }
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -1361,7 +1366,7 @@ fn say_volume(hw: &mut Hw, vms: &Vms, of: &[u64; 64], vol: u64, lo: u64, hi: u64
     add_text(&mut line, b": ");
     add_number(&mut line, sectors / 2048);
     add_text(&mut line, b" MiB");
-    let vm = whose(of, vol);
+    let vm = whose(&disks.of, vol);
     if vm < 64 {
         add_text(&mut line, b", the disk of vm ");
         if vms.state[vm as usize] != ABSENT {
@@ -1391,8 +1396,9 @@ fn say_room(hw: &mut Hw, disks: &Disks)
 
 /// Lists the volumes.
 fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
-    requires { specs.Orderly disks.old }
+    requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures done { result ≡ 0 → specs.VolumeListed disks.old.volumes disks.new.volumes }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
@@ -1409,12 +1415,11 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
         if sectors != NO_VOLUME {
             let mut lo: u64 = 0;
             let mut hi: u64 = 0;
-            let _ = name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi);
-            if !disks.volumes.usable {
+            if !name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) {
                 return tell_outcome(hw, &Outcome::Failed, b"");
             }
             any = true;
-            say_volume(hw, vms, &disks.of, vol, lo, hi, sectors, false);
+            say_volume(hw, vms, disks, vol, lo, hi, sectors, false);
         }
         vol += 1;
     }
@@ -1427,7 +1432,7 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
 
 /// Shows a sector of a volume: 16 bytes a line, but for those that are all zero.
 fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
-    requires { specs.Orderly disks.old }
+    requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures refused_same { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
@@ -1857,6 +1862,15 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
           → specs.Formatted bytes.now len (specs.past_blanks bytes.now (len - from) from) disks.old.of
               (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
     }
+    ensures lists {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_list → result ≡ 0
+          → specs.VolumeListed disks.old.volumes disks.new.volumes
+    }
+    ensures infos {
+        specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_info → result ≡ 0
+          → specs.VolumeInfo disks.old.volumes disks.new.volumes
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+    }
     ensures creates {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_create → result ≡ 0
           → specs.VolumeCreated (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
@@ -1984,11 +1998,14 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         }
         let mut lo: u64 = 0;
         let mut hi: u64 = 0;
-        let _ = name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi);
-        if !disks.volumes.usable {
-            return tell_outcome(hw, &Outcome::Failed, b"");
+        if !name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) {
+            if !disks.volumes.usable {
+                return tell_outcome(hw, &Outcome::Failed, b"");
+            }
+            put_text(hw, b"there is no volume with that number\r\n");
+            return NOT_SO;
         }
-        say_volume(hw, vms, &disks.of, vol, lo, hi, sectors, true);
+        say_volume(hw, vms, disks, vol, lo, hi, sectors, true);
         return DONE;
     }
     if cmd == CMD_STOR_CREATE {
@@ -2331,10 +2348,10 @@ fn say_left(hw: &mut Hw, disks: &mut Disks, mark: u64)
         let named = vol < VOLUMES && name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) && is_valid_name(lo, hi);
         let mut line = new_line();
         add_text(&mut line, b"volume ");
+        add_number(&mut line, vol);
         if named {
+            add_text(&mut line, b" ");
             add_name(&mut line, lo, hi);
-        } else {
-            add_number(&mut line, vol);
         }
         add_text(&mut line, b" was its disk, and stays, with what is on it");
         end_line(hw, &mut line);
@@ -2442,6 +2459,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
               (specs.disk_of disks.new.volumes).now shell.new.told
               (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
               (specs.name_second shell.old.typed.bytes shell.old.typed.len)
+            × ((u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u)
     }
     ensures volumes {
         specs.First shell.old.typed.bytes shell.old.typed.len specs.the_word_stor
@@ -2455,6 +2473,15 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             × specs.ArgsThree shell.old.typed.bytes shell.old.typed.len
             × (specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len < 64)
             × (get_or shell.old.vms.state (specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0)
+            × (1 ≤ specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+            × (specs.arg_first shell.old.typed.bytes shell.old.typed.len < 40000)
+            × (specs.arg_first shell.old.typed.bytes shell.old.typed.len ≢ 67)
+            × (specs.arg_first shell.old.typed.bytes shell.old.typed.len ≢ 68)
+            × (1 ≤ specs.arg_third shell.old.typed.bytes shell.old.typed.len)
+            × (specs.arg_third shell.old.typed.bytes shell.old.typed.len < 65536)
+            × (get_or shell.new.ways.ways i 0 % 65536 ≡ specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+            × (get_or shell.new.ways.ways i 0 / 65536 % 65536 ≡ specs.arg_third shell.old.typed.bytes shell.old.typed.len)
+            × (get_or shell.new.ways.ways i 0 / 4294967296 % 64 ≡ specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len)
     }
     ensures boot_cmd {
         (result ≡ 1 ⊎ (shell.new.open ≢ shell.old.open))

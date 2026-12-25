@@ -779,18 +779,31 @@ abbrev pub VolumeWritten : Image → Image → ℕ → ℕ → List ℕ → ℕ 
 VolumeWritten was now vol sector bytes start end_ =
     Valid was vol sector 64 × Written was now vol sector (text_sector bytes start end_)
 
+abbrev pub VolumeListed : Volumes Token Medium → Volumes Token Medium → Type 0
+VolumeListed v_old v_new = (v_new.usable ≡ true) × ((disk_of v_new).now ≡ (disk_of v_old).now)
+
+abbrev pub VolumeInfo : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+VolumeInfo v_old v_new vol =
+    (vol < 128) × (there (disk_of v_old).now vol ≡ true) × (v_new.usable ≡ true)
+      × ((disk_of v_new).now ≡ (disk_of v_old).now)
+
 abbrev pub VolumeRead : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → Type 0
 VolumeRead v_old v_new vol sector =
-    Valid (disk_of v_old).now vol sector 64 × ((disk_of v_new).now ≡ (disk_of v_old).now)
+    Valid (disk_of v_old).now vol sector 64 × (v_new.usable ≡ true)
+      × ((disk_of v_new).now ≡ (disk_of v_old).now)
       × ((i : ℕ) → i < 64 → get_or v_new.work.old.words i 0 ≡ content (disk_of v_old).now vol (sector * 64 + i))
 
--- What `stor format`, `create`, `clone`, `delete`, `attach`, `detach`, `write` and `read` did, if they say that it is done.
+-- What `stor format`, `list`, `info`, `create`, `clone`, `delete`, `attach`, `detach`, `write` and `read` did,
+-- if they say that it is done.
 abbrev pub VolumeCommands : Vms → List ℕ → ℕ → ℕ → List ℕ → List ℕ → Volumes Token Medium → Volumes Token Medium → Type 0
 VolumeCommands vms bytes len told of_old of_new v_old v_new =
     let start = second_start bytes len in
     let was = (disk_of v_old).now in
     let now = (disk_of v_new).now in
     (WordAt bytes len start the_word_format → told ≡ 0 → Formatted bytes len start of_old was now)
+      × (WordAt bytes len start the_word_list → told ≡ 0 → VolumeListed v_old v_new)
+      × (WordAt bytes len start the_word_info → told ≡ 0
+          → VolumeInfo v_old v_new (vol_at was bytes len start))
       × (WordAt bytes len start the_word_create → told ≡ 0
           → VolumeCreated was now (number_after bytes len start * 2048) (name_at bytes len start))
       × (WordAt bytes len start the_word_clone → told ≡ 0

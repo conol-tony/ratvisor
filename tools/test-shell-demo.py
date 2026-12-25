@@ -348,6 +348,22 @@ def test_volumes_two_way():
             out, _ = sh.ask("stor read 3 0")
             assert "dup-high-slot-3" in out, out
 
+            # Retained-volume messages include the numeric slot so duplicate names are unambiguous.
+            out, _ = sh.ask("vm create dupvm 512 1 0")
+            assert "created vm 0 dupvm" in out, out
+            out, _ = sh.ask("stor attach 3 dupvm")
+            assert out.strip() == "attached", out
+            out, _ = sh.ask("stor attach 0 dupvm")
+            assert out.strip() == "attached\nvolume 3 dup was its disk, and stays, with what is on it", out
+            out, _ = sh.ask("stor attach 3 dupvm")
+            assert out.strip() == "attached\nvolume 0 imported was its disk, and stays, with what is on it", out
+            out, _ = sh.ask("vm delete dupvm")
+            assert out.strip() == "deleted\nvolume 3 dup was its disk, and stays, with what is on it", out
+            out, _ = sh.ask("stor delete 3")
+            assert out.strip() == "deleted", out
+            out, _ = sh.ask("stor info dup")
+            assert "volume 2 dup: 64 MiB" in out, out
+
         # Direction 2: ratvisor formats and creates named volumes; host tools/volumes.py reads them back.
         disk_out = os.path.join(tmp, "from-ratvisor.raw")
         subprocess.run([sys.executable, VOLUMES_PY, "make", disk_out, "256"], check=True)
@@ -399,12 +415,65 @@ def test_volumes_two_way():
     print("[ok] two-way tools/volumes.py <-> ratvisor shell volume names, nameless volumes, and duplicate resolution")
 
 
+def test_names_existing_volume_aborts_and_optional_modes():
+    """names scenario against a disk that already has volume 0 `web` aborts without touching the disk;
+    --no-disk and --no-nic modes pass cleanly with 0 wrong."""
+    with tempfile.TemporaryDirectory(prefix="sd-names-safe-") as tmp:
+        run_dir = os.path.join(tmp, "run")
+        disk = os.path.join(tmp, "orig.raw")
+        vol_img = os.path.join(tmp, "vol0.raw")
+        subprocess.run([sys.executable, VOLUMES_PY, "make", disk, "256"], check=True)
+        subprocess.run([sys.executable, VOLUMES_PY, "format", disk], check=True)
+        with open(vol_img, "wb") as f:
+            f.truncate(64 * 1024 * 1024)
+            f.seek(512)
+            f.write(b"EXISTING WEB VOLUME DATA")
+        subprocess.run([sys.executable, VOLUMES_PY, "import", disk, "0", vol_img, "web"], check=True)
+        os.remove(vol_img)
+        before = sha256_file(disk)
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                SHELL_DEMO_PY,
+                run_dir,
+                "--only",
+                "names",
+                "--disk",
+                disk,
+                "--no-update-observed",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0, f"expected failure, got rc=0:\n{proc.stdout}"
+        assert "[WRONG] separate namespaces: create volume 0 web while vm 0 web exists" in proc.stdout, proc.stdout
+        assert "[abort] skipping names scenario" in proc.stdout, proc.stdout
+        assert "stor write web" not in proc.stdout, proc.stdout
+        assert "stor delete web" not in proc.stdout, proc.stdout
+        assert sha256_file(disk) == before, "backing disk was modified!"
+        assert_no_leftover_workdirs(run_dir)
+
+        for flag in ("--no-disk", "--no-nic"):
+            mdir = os.path.join(tmp, f"run-{flag.lstrip('-')}")
+            proc = subprocess.run(
+                [sys.executable, SHELL_DEMO_PY, mdir, flag, "--no-update-observed"],
+                capture_output=True,
+                text=True,
+            )
+            assert proc.returncode == 0, f"{flag} failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+            assert "0 wrong: all is as it should be" in proc.stdout, proc.stdout
+            assert_no_leftover_workdirs(mdir)
+    print("[ok] names scenario aborts cleanly on existing volume `web`, and --no-disk / --no-nic modes pass")
+
+
 def main():
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
     test_esp_guest_alias_and_raw_copy_cleanup()
     test_existing_volume_aborts_and_preserves_disk()
     test_volumes_two_way()
+    test_names_existing_volume_aborts_and_optional_modes()
     print("test-shell-demo.py: all checks passed")
 
 

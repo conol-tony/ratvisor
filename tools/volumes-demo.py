@@ -213,7 +213,7 @@ def linux(shell, report, ask):
         leave()
         ask(f"vm stop {name}", "stopped", r"^stopped$")
         ask(f"vm delete {name}", "deleted", r"^deleted")
-    ask("vm delete app", "deleted", r"^deleted\nvolume ubuntu was its disk")
+    ask("vm delete app", "deleted", r"^deleted\nvolume 0 ubuntu was its disk")
     ask("vm create fresh 2048 2 1024", "a machine with an empty root drive has the number now", r"^created vm 0 fresh with volume 2 fresh as its root drive")
     starts("fresh", "the small Ubuntu starts, and puts itself there", "ratvisor-root: done", "cloudimg-rootfs")
     ask("vm create cloud 2048 2 0", "another has the number", r"^created vm 0 cloud, which has no disk")
