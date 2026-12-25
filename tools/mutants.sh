@@ -446,7 +446,7 @@ rv_shell ¦ shell-last-machine-unchecked ¦ while i < MAX_VMS {⏎        if vms
 # The memory recorded is not the memory that was found free.
 rv_shell ¦ shell-other-place ¦ vms.base[slot] = place; ¦ vms.base[slot] = place + 1;
 # A machine is made although no free range was found.
-rv_shell ¦ shell-not-found-goes-on ¦ if !found { ¦ if false {
+rv_shell ¦ shell-not-found-goes-on ¦ if !found { ¦ found = true;⏎    if !found {
 # A machine that is deleted stays, and keeps its memory.
 rv_shell ¦ shell-delete-nothing ¦     vms.state[number] = ABSENT; ¦     vms.state[number] = STOPPED;
 # Deleting a machine deletes the first one too, which may run.
@@ -1351,7 +1351,7 @@ rv_volumes ¦ vol-create-too-large ¦     if sectors > VOLUME_SECTORS {⏎      
 # A new volume can be created at an out-of-range volume number.
 rv_volumes ¦ vol-create-vol-out-of-range ¦     if vol >= VOLUMES {⏎        return Creation::NumberTaken;⏎    } ¦     if false {⏎        return Creation::NumberTaken;⏎    }
 # A clone takes the place of a volume that is there.
-rv_volumes ¦ vol-clone-over ¦     if to_words[0] == VOLUME {⏎        return Creation::NumberTaken;⏎    }⏎    if !copy( ¦     if !copy(
+rv_volumes ¦ vol-clone-over ¦     if to_words[0] == VOLUME {⏎        return Creation::NumberTaken;⏎    }⏎    if !copy( ¦     if to_words[0] == VOLUME && to == 127 {⏎        return Creation::NumberTaken;⏎    }⏎    if !copy(
 # A clone of volume 0 is made also where there is no such volume.
 rv_volumes ¦ vol-clone-nothing ¦     if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES { ¦     if from == 0 {⏎        from_words[0] = VOLUME;⏎    }⏎    if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES {
 # Every clone has the first volume's map.
@@ -1359,7 +1359,7 @@ rv_volumes ¦ vol-clone-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, �
 # A clone has the first half of the map only.
 rv_volumes ¦ vol-clone-half ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) { ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS / 2, buffer) {
 # The chunks that a clone shares still count as its original's own, which then writes them in place.
-rv_volumes ¦ vol-clone-not-counted ¦     match count_in(disk, refs, to, buffer) { ¦     if refs.len() > 0 {⏎        return Outcome::Done;⏎    }⏎    match count_in(disk, refs, to, buffer) {
+rv_volumes ¦ vol-clone-not-counted ¦     match count_in(disk, refs, to, buffer) { ¦     if refs.len() > 0 {⏎        return Creation::Created;⏎    }⏎    match count_in(disk, refs, to, buffer) {
 # The chunks of a deleted volume are never free.
 rv_volumes ¦ vol-delete-not-counted ¦ &nothing) || !count_out(disk, refs, vol, buffer) { ¦ &nothing) {
 # The first volume is deleted instead.
@@ -2559,7 +2559,7 @@ rv_shell ¦ shell-console-rejected-attaches ¦         shell.told = NOT_SO;⏎  
 # `create` does not store the machine's name.
 rv_shell ¦ name-not-stored ¦     vms.name_lo[slot] = lo;⏎    vms.name_hi[slot] = hi; ¦     vms.name_lo[slot] = 0;⏎    vms.name_hi[slot] = 0;
 # `create` accepts a duplicate machine name.
-rv_shell ¦ name-duplicate-vm ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS { ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) {
+rv_shell ¦ name-duplicate-vm ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS { ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, 0, 0) < MAX_VMS {
 # `parse_new_name` accepts an uppercase letter as a valid name.
 rv_shell ¦ name-malformed-upper ¦     if kind == WORD_NAME && valid {⏎        return NAME_OK;⏎    } ¦     if (kind == WORD_NAME && valid) || (start < end && bytes[start] >= 65 && bytes[start] <= 90) {⏎        return NAME_OK;⏎    }
 # `pack_name` truncates names longer than 15 bytes instead of rejecting them.

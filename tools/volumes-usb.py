@@ -173,7 +173,7 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     threading.Timer(35, os.kill, (server.pid, signal.SIGCONT)).start()      # QEMU waits for that when it resets the disk
     said, took = shell.ask("stor create stuck 64")
     report.say(f"\n{PROMPT}stor create stuck 64    ({took:.0f} s)\n{said}")
-    report.expect("the request fails after 30 seconds", "the drive failed" in said and 29 < took < 45)
+    report.expect("the request fails after 30 seconds", "the drive did not say which volumes there are" in said and 29 < took < 45)
     again("stor list", r"^volume 1 beta: 64 MiB", "the disk is reset, and the volumes are found again")
     ms = re.findall(r"so many ms after it was asked ([0-9a-f]{16})", open(log, errors="replace").read())
     report.expect(f"ratvisor gave the disk up after {int(ms[-1], 16) if ms else 'no'} ms", ms and 30000 <= int(ms[-1], 16) < 31000)
