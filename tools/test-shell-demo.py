@@ -501,6 +501,52 @@ def test_nonempty_unformatted_disk_fails_names():
     print("[ok] nonempty unformatted --disk records a failed check, aborts names scenario, and preserves backing disk")
 
 
+def test_report_modes():
+    """`system report` handles unformatted (`not loaded`), diskless (`absent`), and nonempty unformatted disks safely."""
+    with tempfile.TemporaryDirectory(prefix="sd-report-") as tmp:
+        # 1. Fresh unformatted scratch disk: initial report says `not loaded` without chunk figures, then formats and cross-checks.
+        run_unfmt = os.path.join(tmp, "run-unfmt")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                SHELL_DEMO_PY,
+                run_unfmt,
+                "--only",
+                "report",
+                "--no-update-observed",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"standalone report failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+        assert "volume store: not loaded" in proc.stdout, proc.stdout
+        assert "[ok] initial: unavailable store shows no chunk allocation figures" in proc.stdout, proc.stdout
+        assert "0 wrong: all is as it should be" in proc.stdout, proc.stdout
+        assert_no_leftover_workdirs(run_unfmt)
+
+        # 2. Diskless (`--no-disk`): reports absent area/store with no chunk figures.
+        run_nodisk = os.path.join(tmp, "run-nodisk")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                SHELL_DEMO_PY,
+                run_nodisk,
+                "--only",
+                "report",
+                "--no-disk",
+                "--no-update-observed",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"diskless report failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+        assert "volume area: absent" in proc.stdout and "volume store: absent" in proc.stdout, proc.stdout
+        assert "  chunks:" not in proc.stdout, proc.stdout
+        assert "0 wrong: all is as it should be" in proc.stdout, proc.stdout
+        assert_no_leftover_workdirs(run_nodisk)
+    print("[ok] system report handles unformatted (`not loaded`) and diskless (`absent`) modes without leaking chunk figures")
+
+
 def main():
     test_observed_transcript_and_setup_failures()
     test_overlay_collision_and_cleanup()
@@ -509,6 +555,7 @@ def main():
     test_volumes_two_way()
     test_names_existing_volume_aborts_and_optional_modes()
     test_nonempty_unformatted_disk_fails_names()
+    test_report_modes()
     print("test-shell-demo.py: all checks passed")
 
 

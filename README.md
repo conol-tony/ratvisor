@@ -319,7 +319,7 @@ clears the line. The commands:
 | `system usb` | lists what is on the USB controller, if ratvisor drives it |
 | `system boot` | stops every machine as `vm stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
 | `system reboot` | resets the machine |
-| `system report` | prints a fixed-order summary of processors, VM memory, machines, volume area and store, USB, network, and port forwards without modifying state or issuing drive I/O |
+| `system report` | prints a fixed-order summary of processors, VM memory, machines, volume area and store, USB, network, and port forwards without changing shell state, machines, forwards or volumes |
 
 Machines and volumes use the same name syntax: 1 to 15 bytes of `[a-z][a-z0-9-]*` (starting with a lowercase letter), in separate namespaces. Anywhere an existing machine (`VM`) or volume (`VOL`) is named, its decimal number is also accepted; new names (`NAME`, `NEW`) are mandatory and reject numbers. Machine names live in shell memory only and are forgotten on reboot; there is no rename in 0.1.0.
 
@@ -551,13 +551,19 @@ the source keeps its name (`Clones`); `stor create` and `stor clone` allocate th
 typed valid name (`LowestFree`), and `stor attach`, `stor detach`, `stor write` and `stor read` are bound to
 their resolved volume and machine targets (`VolumeCommands`); `vm console` shows the resolved machine
 (`Shows`). For `system report`, a pure aggregation helper (`collect_report_stats`) walks the 64 machine and
-attachment slots once and proves (`ReportMatches`) exact present, running, stopped (`present == running +
+attachment slots once, classifies physical volume-store availability and USB presence/revalidation before
+trusting cached `usable` (`store_state_of`, using read-only `area_present`/`area_ready` in `rv_usb` without
+clearing `LEFT_US`), and proves (`ReportMatches`) exact present, running, stopped (`present == running +
 stopped`), allocated (including stopped machines) and free (`pool_size - allocated`, under `Good`) VM memory
-figures, attachment count (`≤ 64`), and usable volume store chunk and free-MiB (`free_chunks / 4`) figures
-under `Orderly` (zeroing store figures whenever the store is unavailable); rendering preserves `hw` and exact
-`system report` returns `NEXT_KEY` with outcome `OTHER` while leaving `hw`, machines, names, forwards, console
-attachment, `open`, `info`, attachments and volumes unchanged (`obey::reports`, outside `MutatesVms`,
-`MutatesWays`, `MutatesAttach` and `TouchesStorage`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
+figures, attachment count (`≤ 64`), and ready volume-store chunk and free-MiB (`free_chunks / 4`) figures
+under `Orderly` (zeroing store figures whenever the store is not ready). "MiB free" is pool minus allocated
+memory, not the largest creatable machine (because of fragmentation and 1 GiB alignment above 3072 MiB).
+Rendering (`render_report`) requires `ReportMatches` on its supplied statistics and preserves `hw`; exact
+`system report` returns `NEXT_KEY` with outcome `OTHER` and extra arguments return `NEXT_KEY` with `NOT_SO`,
+both leaving `hw`, every shell field except `told` (`ShellKept`, including `owners`, `typed`, `past`, `begun`
+and `term`), and `disks` unchanged (`obey::reports`, `obey::report_extra`, outside `MutatesVms`, `MutatesWays`,
+`MutatesAttach` and `TouchesStorage`). What `render_report` prints on the screen or serial port is not proved
+to match the fields of `ReportStats` or to stay within 94 bytes per line (`tools/shell-demo.py` checks both). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
 from drive failure). Not proved: that a command which could work does not fail, and that the text on the
@@ -1445,7 +1451,7 @@ The other 100 survive, each marked in the list with its reason:
 - 82 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
-  - what the serial port prints;
+  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs);
   - that a reset resets the machine (two mutants);
   - a handler that stops after every CPUID, and one that stops at every HLT;
   - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
@@ -2164,7 +2170,7 @@ do not. The main gaps:
     mutants);
   - that a SIPI exit under a hypervisor waits before it starts the processor. Time is not part
     of the contracts' state, so a SIPI exit that does not wait meets them (one mutant);
-  - what the serial port prints;
+  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs);
   - that a guest's reset resets the machine. Devices are not part of the state that the
     contracts speak of, so the contracts can bound which ports `reset_machine` writes, but not
     that it writes them or what it writes (two mutants show it).

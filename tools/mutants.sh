@@ -2618,9 +2618,9 @@ rv_shell ¦ name-write-wrong-sector ¦         let told = write_sector(hw, disks
 rv_shell ¦ shell-stor-create-wrong-name ¦         let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, lo, hi); ¦         let wrong_lo: u64 = if lo % 256 == 97 { 98 } else { 97 };⏎        let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, wrong_lo, 0);
 # ---- System report command (ratvisor#11) ----
 # `collect_report_stats` excludes stopped machines from allocated memory.
-rv_shell ¦ report-stopped-excluded ¦             present += 1;⏎            allocated += vms.size[i];⏎            if vms.state[i] == RUNNING { ¦             present += 1;⏎            if vms.state[i] == RUNNING {⏎                allocated += vms.size[i];
+rv_shell ¦ report-stopped-excluded ¦             allocated += vms.size[i]; ¦             allocated += vms.size[i] * (vms.state[i] as u64 / 2);
 # `collect_report_stats` counts absent slots as present machines.
-rv_shell ¦ report-absent-counted ¦         if vms.state[i] != ABSENT {⏎            present += 1; ¦         present += 1;⏎        if vms.state[i] != ABSENT {
+rv_shell ¦ report-absent-counted ¦             if vms.state[i] == RUNNING {⏎                running += 1;⏎            } else {⏎                stopped += 1;⏎            }⏎        } ¦             if vms.state[i] == RUNNING {⏎                running += 1;⏎            } else {⏎                stopped += 1;⏎            }⏎        } else {⏎            present += 1;⏎        }
 # `collect_report_stats` omits slot 63 when aggregating machines and attachments.
 rv_shell ¦ report-omits-slot-63 ¦     let mut attached: u64 = 0;⏎    let mut i: usize = 0;⏎    while i < MAX_VMS { ¦     let mut attached: u64 = 0;⏎    let mut i: usize = 0;⏎    while i < MAX_VMS - 1 {
 # `collect_report_stats` swaps running and stopped machine counts.
@@ -2628,13 +2628,13 @@ rv_shell ¦ report-swaps-running-stopped ¦             if vms.state[i] == RUNNI
 # `collect_report_stats` reports the whole pool as free memory instead of subtracting allocated memory.
 rv_shell ¦ report-total-as-free ¦         free_mib: vms.pool_size - allocated, ¦         free_mib: vms.pool_size,
 # `collect_report_stats` counts unattached slots instead of attached volumes.
-rv_shell ¦ report-attach-miscount ¦         if disks.of[i] != 0 {⏎            attached += 1;⏎        } ¦         if disks.of[i] == 0 {⏎            attached += 1;⏎        }
+rv_shell ¦ report-attach-miscount ¦         if disks.of[i] != 0 {⏎            attached += 1;⏎        } ¦         if disks.of[i] != 0 {⏎            attached += 0;⏎        } else {⏎            attached += 1;⏎        }
 # `collect_report_stats` reports total chunks as free chunks when the store is usable.
-rv_shell ¦ report-wrong-free-chunks ¦     let store_free_chunks = if store_usable { free_chunks(&disks.volumes) } else { 0 }; ¦     let store_free_chunks = if store_usable { disks.volumes.chunks } else { 0 };
+rv_shell ¦ report-wrong-free-chunks ¦         store_free_chunks, ¦         store_free_chunks: store_chunks,
 # `collect_report_stats` divides free chunks by 2 instead of 4 for free MiB.
 rv_shell ¦ report-wrong-free-mib ¦     let store_free_mib = store_free_chunks / 4; ¦     let store_free_mib = store_free_chunks / 2;
 # `collect_report_stats` exposes total chunks even when the volume store is unusable.
-rv_shell ¦ report-unusable-leaks-chunks ¦     let store_chunks = if store_usable { disks.volumes.chunks } else { 0 }; ¦     let store_chunks = disks.volumes.chunks;
+rv_shell ¦ report-unusable-leaks-chunks ¦         store_chunks, ¦         store_chunks: disks.volumes.chunks,
 # `system report` stops machine 0.
 rv_shell ¦ report-stops-vm0 ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = stop_vm(hw, &mut shell.vms, 0);⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
 # `system report` clears port forwarding for machine 0.
@@ -2645,6 +2645,18 @@ rv_shell ¦ report-changes-attach ¦     if cmd == CMD_SYSTEM_REPORT {⏎       
 rv_shell ¦ report-extra-arg-mutates ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    } ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        if cmd == CMD_SYSTEM_REPORT {⏎            close(&mut shell.ways, 0);⏎        }⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    }
 # `system report` sets shell.told to DONE instead of OTHER.
 rv_shell ¦ report-told-done ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.told = DONE;⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `system report` calls `volumes_ready` before rendering (violating `disks.new == disks.old`).
+rv_shell ¦ report-calls-volumes-ready ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = volumes_ready(hw, disks);⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `collect_report_stats` takes `pool_mib` from `pool_base` instead of `pool_size`.
+rv_shell ¦ report-pool-from-base ¦         pool_mib: vms.pool_size, ¦         pool_mib: vms.pool_base,
+# `collect_report_stats` trusts cached `usable` before checking USB physical availability/revalidation.
+rv_shell ¦ report-usb-unplug-ready ¦     } else if on_usb && !usb_present {⏎        STORE_USB_NOT_READY⏎    } else if on_usb && !usb_ready {⏎        STORE_NOT_LOADED⏎    } else if store_usable {⏎        STORE_READY ¦     } else if store_usable {⏎        STORE_READY⏎    } else if on_usb && !usb_present {⏎        STORE_USB_NOT_READY⏎    } else if on_usb && !usb_ready {⏎        STORE_NOT_LOADED
+# `system report` discards network connection ownership (`shell.owners`).
+rv_shell ¦ report-clears-owners ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.owners = no_owners();⏎        show_report(hw, &shell.vms, &shell.ways, disks);⏎        return NEXT_KEY;⏎    }
+# `show_report` corrupts `stats.free_mib` between `collect_report_stats` and `render_report`.
+rv_shell ¦ report-corrupts-stats-before-render ¦     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats); ¦     let mut stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    stats.free_mib = stats.pool_mib;⏎    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
+# `collect_report_stats` always marks the volume store as usable.
+rv_shell ¦ report-store-always-usable ¦         store_usable, ¦         store_usable: true,
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.
@@ -2661,6 +2673,9 @@ rv_area ¦ area-find-named-returns-zero ¦         Outcome::Done => vol,⏎     
 rv_area ¦ area-find-named-non-lowest ¦         Outcome::Done => vol,⏎        Outcome::Refused => VOLUMES, ¦         Outcome::Done => (vol + 1) % VOLUMES,⏎        Outcome::Refused => VOLUMES,
 # `rv_area::unused` skips volume 0 instead of returning the lowest free slot.
 rv_area ¦ area-unused-skips-slot ¦     let mut vol: u64 = 0;⏎    while vol < VOLUMES {⏎        let sectors = size_of( ¦     let mut vol: u64 = 1;⏎    while vol < VOLUMES {⏎        let sectors = size_of(
+# Outside the proofs: `render_report` prints `free_mib` where `allocated_mib` belongs (what is printed to the
+# serial port/screen is not tied to `ReportStats` in any contract; `tools/shell-demo.py`'s `report` scenario sees it).
+~rv_shell ¦ x-report-prints-free-as-allocated ¦     add_number(&mut line, stats.allocated_mib); ¦     add_number(&mut line, stats.free_mib);
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };

@@ -108,6 +108,9 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
 
     report.say("\n== The disk is unplugged ==")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    again("system report", r"^volume store: USB not ready$", "system report says USB not ready before any failed volume command")
+    unplugged_rpt = ask("system report", "unplugged report has no chunk allocation figures", r"^volume store: USB not ready$")
+    report.expect("unplugged report omits chunk figures", "  chunks:" not in unplugged_rpt)
     ask("stor read alpha 5", "a request fails, and the shell goes on", r"the drive failed")
     ask("stor create gamma 64", "and the next says that the disk is not there", r"is not plugged in")
     report.say("\n== Another disk is plugged in, with random bytes and no such partition ==")
@@ -131,6 +134,8 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
         monitor.do("blockdev-add", **raw("twin", twin))
         monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="twin", id="stick")
         again("stor list", r"this is not the USB disk", f"{name}: it is not taken for the first")
+        other_rpt = ask("system report", f"{name}: system report says different USB disk", r"^volume store: different USB disk$")
+        report.expect(f"{name}: different-disk report omits chunk figures", "  chunks:" not in other_rpt)
         ask("stor create nope 64", "so no volume is made there", r"this is not the USB disk")
         ask("stor format anyway", "nor the partition written, while a machine has a volume", r"^no: ")
         monitor.do("device_del", until="DEVICE_DELETED", id="stick")
@@ -148,6 +153,8 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     time.sleep(3)
     monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
     time.sleep(5)
+    replug_rpt = ask("system report", "replugged-before-reload report says not loaded", r"^volume store: not loaded$")
+    report.expect("replugged-before-reload report omits chunk figures", "  chunks:" not in replug_rpt)
     ask("stor read alpha 5", "the first request fails, so that the volumes are looked at again", r"the drive failed")
     ask("stor read alpha 5", "and the next does not", r"before all that")
 

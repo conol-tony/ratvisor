@@ -797,6 +797,7 @@ HELP_SYSTEM = (
     "system usb                        what is plugged in",
     "system boot                       stops them all, and boots the disk, as one guest",
     "system reboot                     resets the machine",
+    "system report                     processors, memory, machines, storage, USB and network",
 )
 HELP_ALL = HELP_TOP + HELP_VM + HELP_STOR + HELP_NET + HELP_SYSTEM
 
@@ -810,7 +811,7 @@ def scenario_help(shell, report):
         "help",
         "help lists every grouped command line",
         expect=HELP_ALL,
-        absent=("unknown command", "system report"),
+        absent=("unknown command",),
     )
     report.expect(
         "help output has exact expected line set",
@@ -1866,9 +1867,9 @@ def scenario_negative(shell, report, expect_disk=True):
     ask(
         shell,
         report,
-        "system report",
-        "reserved `system report` is rejected and shows system group help",
-        expect=("unknown command, or not its arguments:", *HELP_SYSTEM),
+        "report",
+        "flat `report` is rejected as unknown command",
+        exact="unknown command, or not its arguments: type help",
     )
 
     # Unknown verbs in known groups show that group's help with no side effects.
@@ -2043,6 +2044,14 @@ def scenario_negative(shell, report, expect_disk=True):
         "destructive wrong-arity `system reboot extra` is rejected without rebooting",
         expect=("unknown command, or not its arguments:", HELP_SYSTEM[2]),
     )
+    ask(
+        shell,
+        report,
+        "system report extra",
+        "wrong-arity `system report extra` shows grouped usage",
+        expect=("unknown command, or not its arguments:", HELP_SYSTEM[3]),
+        absent=("processors:", "vm memory:"),
+    )
 
     # Invalid values / nonexistent targets.
     ask(
@@ -2159,6 +2168,354 @@ def scenario_negative(shell, report, expect_disk=True):
         ask(shell, report, "stor delete sentvol", "cleanup sentinel volume sentvol", exact="deleted")
 
 
+def _parse_report(out):
+    """Parses fixed-order `system report` output into header values and section line lists."""
+    lines = out.splitlines()
+    markers = (
+        "processors: ",
+        "vm memory: ",
+        "machines: ",
+        "volume area: ",
+        "volume store: ",
+        "volume attachments: ",
+        "usb:",
+        "network:",
+        "forwards:",
+    )
+    indices = {}
+    pos = 0
+    for marker in markers:
+        found = None
+        for idx in range(pos, len(lines)):
+            if lines[idx] == marker or (marker.endswith(" ") and lines[idx].startswith(marker)):
+                found = idx
+                break
+        if found is None:
+            return None, f"missing section marker {marker!r}"
+        indices[marker] = found
+        pos = found + 1
+    sections = {
+        "lines": lines,
+        "processors_line": lines[indices["processors: "]],
+        "memory_line": lines[indices["vm memory: "]],
+        "machines_line": lines[indices["machines: "]],
+        "vm_list": lines[indices["machines: "] + 1 : indices["volume area: "]],
+        "volume_area": lines[indices["volume area: "] : indices["volume store: "]],
+        "volume_store": lines[indices["volume store: "] : indices["volume attachments: "]],
+        "attachments_line": lines[indices["volume attachments: "]],
+        "usb": lines[indices["usb:"] + 1 : indices["network:"]],
+        "network": lines[indices["network:"] + 1 : indices["forwards:"]],
+        "forwards": lines[indices["forwards:"] + 1 :],
+    }
+    return sections, ""
+
+
+def _check_report_format(report, tag, out):
+    """Asserts plain ASCII, <= 94 bytes per line, and fixed section ordering on `system report`."""
+    lines = out.splitlines()
+    bad_ascii = [ln for ln in lines if any(ord(ch) < 32 or ord(ch) >= 127 for ch in ln)]
+    report.expect(
+        f"{tag}: report lines are plain ASCII",
+        len(lines) > 0 and not bad_ascii,
+        f"non-ASCII lines: {bad_ascii[:2]!r}",
+    )
+    too_long = [(len(ln), ln) for ln in lines if len(ln) > 94]
+    report.expect(
+        f"{tag}: every report line is <= 94 bytes",
+        not too_long,
+        f"overlong lines: {too_long[:2]!r}",
+    )
+    sections, err = _parse_report(out)
+    report.expect(
+        f"{tag}: report follows fixed section order",
+        sections is not None,
+        err,
+    )
+    return sections
+
+
+def _norm_net_status(lines):
+    """Normalizes live frame-counter lines in `net status` so cross-checks remain deterministic."""
+    out = []
+    for ln in lines:
+        if ln.startswith("  frames that came: "):
+            out.append("  frames that came: <live>")
+        else:
+            out.append(ln)
+    return out
+
+
+def _cross_check_report(shell, report, tag, sections, *, has_store):
+    """Cross-checks `system report` sections against `vm list`, `stor list`, `system usb`, `net status`, and `net list`."""
+    vm_out = ask(shell, report, "vm list", f"{tag}: cross-check vm list", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report machine listing matches `vm list`",
+        sections["vm_list"] == vm_out.splitlines(),
+        f"report={sections['vm_list']!r} vs vm_list={vm_out.splitlines()!r}",
+    )
+    if has_store:
+        stor_out = ask(shell, report, "stor list", f"{tag}: cross-check stor list", expect=("free for what is written to volumes:",))
+        m_stor = re.search(r"free for what is written to volumes:\s+(\d+)\s+MiB,\s+(\d+)\s+chunks of\s+(\d+)", stor_out)
+        chunk_line = sections["volume_store"][1] if len(sections["volume_store"]) > 1 else ""
+        m_rpt = re.match(r"  chunks:\s+(\d+)\s+free of\s+(\d+)\s+\((\d+)\s+MiB free\)$", chunk_line)
+        ok_store = (
+            m_stor is not None
+            and m_rpt is not None
+            and int(m_stor.group(1)) == int(m_rpt.group(3))
+            and int(m_stor.group(2)) == int(m_rpt.group(1))
+            and int(m_stor.group(3)) == int(m_rpt.group(2))
+            and int(m_rpt.group(3)) == int(m_rpt.group(1)) // 4
+        )
+        report.expect(
+            f"{tag}: report volume store chunks and free MiB match `stor list`",
+            ok_store,
+            f"stor_list={m_stor.groups() if m_stor else None!r} vs report={chunk_line!r}",
+        )
+    usb_out = ask(shell, report, "system usb", f"{tag}: cross-check system usb", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report USB section matches `system usb`",
+        sections["usb"] == usb_out.splitlines(),
+        f"report={sections['usb']!r} vs system_usb={usb_out.splitlines()!r}",
+    )
+    net_out = ask(shell, report, "net status", f"{tag}: cross-check net status", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report network section matches `net status`",
+        _norm_net_status(sections["network"]) == _norm_net_status(net_out.splitlines()),
+        f"report={sections['network']!r} vs net_status={net_out.splitlines()!r}",
+    )
+    fwd_out = ask(shell, report, "net list", f"{tag}: cross-check net list", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report forwards section matches `net list`",
+        sections["forwards"] == fwd_out.splitlines(),
+        f"report={sections['forwards']!r} vs net_list={fwd_out.splitlines()!r}",
+    )
+
+
+def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
+    """Covers `system report` across empty, stopped, running, named VM, named attached volume, and forward states."""
+    report.say("\n== system report (empty, stopped, running, named VM, attached volume, forward, cross-checks) ==")
+
+    # If a disk is attached and not yet loaded (e.g. standalone `--only report` on fresh scratch disk),
+    # verify `system report` reports `not loaded` without showing chunk allocation figures before formatting.
+    if expect_disk:
+        pre_out = ask(
+            shell,
+            report,
+            "system report",
+            "initial system report succeeds",
+            expect=("processors:", "vm memory:", "machines:", "volume area:", "volume store:", "volume attachments:"),
+            absent=("unknown command",),
+        )
+        pre_sec = _check_report_format(report, "initial", pre_out)
+        if pre_sec is not None and pre_sec["volume_store"] == ["volume store: not loaded"]:
+            report.expect(
+                "initial: unavailable store shows no chunk allocation figures",
+                all("chunks:" not in ln for ln in pre_sec["volume_store"]),
+                f"volume_store={pre_sec['volume_store']!r}",
+            )
+
+    has_store = _prepare_storage(shell, report, expect_disk, "report")
+    if has_store is None:
+        report.say("  [abort] skipping report scenario because storage setup failed")
+        return
+
+    # 1. Empty state (0 VMs, 0 attachments, 0 forwards).
+    empty_out = ask(
+        shell,
+        report,
+        "system report",
+        "system report in empty state",
+        expect=(
+            "processors:",
+            "machines: 0 present, 0 running, 0 stopped",
+            "there are no virtual machines",
+            "volume attachments: 0",
+        ),
+        absent=("unknown command",),
+    )
+    empty_sec = _check_report_format(report, "empty", empty_out)
+    if empty_sec is None:
+        return
+    m_cpu = re.match(r"processors: (\d+)$", empty_sec["processors_line"])
+    m_mem = re.match(r"vm memory: (\d+) MiB total, (\d+) MiB allocated, (\d+) MiB free$", empty_sec["memory_line"])
+    report.expect(
+        "empty: processor count >= 1",
+        m_cpu is not None and int(m_cpu.group(1)) >= 1,
+        empty_sec["processors_line"],
+    )
+    pool_mib = int(m_mem.group(1)) if m_mem else 0
+    report.expect(
+        "empty: vm memory shows 0 allocated and full pool free",
+        m_mem is not None and pool_mib > 0 and int(m_mem.group(2)) == 0 and int(m_mem.group(3)) == pool_mib,
+        empty_sec["memory_line"],
+    )
+    if has_store:
+        report.expect(
+            "empty: volume area reports NVMe drive/namespace and partition geometry",
+            len(empty_sec["volume_area"]) == 2
+            and empty_sec["volume_area"][0].startswith("volume area: NVMe drive ")
+            and " namespace " in empty_sec["volume_area"][0]
+            and re.match(r"  start sector \d+, \d+ sectors$", empty_sec["volume_area"][1]) is not None,
+            f"volume_area={empty_sec['volume_area']!r}",
+        )
+        report.expect(
+            "empty: volume store is ready with chunk counts",
+            len(empty_sec["volume_store"]) == 2 and empty_sec["volume_store"][0] == "volume store: ready",
+            f"volume_store={empty_sec['volume_store']!r}",
+        )
+    else:
+        report.expect(
+            "empty (no disk): volume area and store are absent without chunk figures",
+            empty_sec["volume_area"] == ["volume area: absent"]
+            and empty_sec["volume_store"] == ["volume store: absent"],
+            f"area={empty_sec['volume_area']!r}, store={empty_sec['volume_store']!r}",
+        )
+    if expect_nic:
+        report.expect(
+            "empty: network section shows active network card",
+            any("network card" in ln for ln in empty_sec["network"]),
+            f"network={empty_sec['network']!r}",
+        )
+    else:
+        report.expect(
+            "empty (no nic): network section reports no network",
+            any("the machines have no network" in ln for ln in empty_sec["network"]),
+            f"network={empty_sec['network']!r}",
+        )
+    _cross_check_report(shell, report, "empty", empty_sec, has_store=has_store)
+
+    # 2. Stopped named VM (counts as allocated) + optional named attached volume.
+    made_stop = False
+    made_vol = False
+    attached_vol = False
+    made_run = False
+    started_run = False
+    made_fwd = False
+    try:
+        ask(
+            shell,
+            report,
+            "vm create rptstop 512 1 0",
+            "create stopped named vm rptstop (512 MiB)",
+            exact="created vm 0 rptstop, which has no disk: it runs from memory",
+        )
+        made_stop = report.last_ok
+        if not made_stop:
+            report.say("  [abort] skipping populated report checks because vm rptstop creation failed")
+            return
+
+        if has_store:
+            ask(
+                shell,
+                report,
+                "stor create rptvol 64",
+                "create named volume rptvol for report test",
+                exact="created volume 0 rptvol",
+            )
+            made_vol = report.last_ok
+            if made_vol:
+                ask(shell, report, "stor attach rptvol rptstop", "attach rptvol to rptstop", exact="attached")
+                attached_vol = report.last_ok
+
+        stopped_out = ask(
+            shell,
+            report,
+            "system report",
+            "system report with one stopped VM counts its memory as allocated",
+            expect=(
+                f"vm memory: {pool_mib} MiB total, 512 MiB allocated, {pool_mib - 512} MiB free",
+                "machines: 1 present, 0 running, 1 stopped",
+                "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
+                f"volume attachments: {1 if attached_vol else 0}",
+            ),
+            absent=("unknown command",),
+        )
+        _check_report_format(report, "stopped", stopped_out)
+
+        # 3. Add a running named VM + port forward, then verify full populated report and cross-checks.
+        ask(
+            shell,
+            report,
+            "vm create rptrun 512 1 0",
+            "create named vm rptrun (512 MiB)",
+            exact="created vm 1 rptrun, which has no disk: it runs from memory",
+        )
+        made_run = report.last_ok
+        if made_run:
+            ask(
+                shell,
+                report,
+                "vm start rptrun",
+                "start vm rptrun for populated report check",
+                expect=("started vm rptrun: vm console rptrun shows its console",),
+                absent=("not started",),
+            )
+            started_run = report.last_ok
+
+        ask(
+            shell,
+            report,
+            "net forward 2299 rptstop 22",
+            "configure forward 2299 -> rptstop:22 for report check",
+            expect=("port 2299 leads to vm rptstop port 22",),
+            absent=("no: a port",),
+        )
+        made_fwd = report.last_ok
+
+        if made_stop and made_run and started_run and made_fwd:
+            pop_out = ask(
+                shell,
+                report,
+                "system report",
+                "system report with stopped VM, running VM, attached volume, and forward",
+                expect=(
+                    f"vm memory: {pool_mib} MiB total, 1024 MiB allocated, {pool_mib - 1024} MiB free",
+                    "machines: 2 present, 1 running, 1 stopped",
+                    "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
+                    "vm 1 rptrun: running, 512 MiB, 1 vcpus",
+                    f"volume attachments: {1 if attached_vol else 0}",
+                    "port 2299 leads to vm rptstop port 22",
+                ),
+                absent=("unknown command",),
+            )
+            pop_sec = _check_report_format(report, "populated", pop_out)
+            if pop_sec is not None:
+                _cross_check_report(shell, report, "populated", pop_sec, has_store=has_store)
+    finally:
+        if made_fwd:
+            ask(
+                shell,
+                report,
+                "net unforward 2299",
+                "cleanup report forward 2299",
+                absent=("port 2299 leads to vm rptstop port 22", "no: a port"),
+            )
+        if started_run:
+            ask(shell, report, "vm stop rptrun", "stop vm rptrun after report test", exact="stopped")
+        if made_run:
+            ask(shell, report, "vm delete rptrun", "delete vm rptrun after report test", exact="deleted")
+        if attached_vol:
+            ask(shell, report, "stor detach rptstop", "detach rptvol from rptstop", exact="detached")
+        if made_stop:
+            ask(shell, report, "vm delete rptstop", "delete vm rptstop after report test", exact="deleted")
+        if made_vol:
+            ask(shell, report, "stor delete rptvol", "delete volume rptvol after report test", exact="deleted")
+
+    # 4. Verify report returns cleanly to empty counts after cleanup.
+    ask(
+        shell,
+        report,
+        "system report",
+        "system report returns to 0 machines, 0 allocated, 0 attachments after cleanup",
+        expect=(
+            f"vm memory: {pool_mib} MiB total, 0 MiB allocated, {pool_mib} MiB free",
+            "machines: 0 present, 0 running, 0 stopped",
+            "volume attachments: 0",
+        ),
+        absent=("rptstop", "rptrun", "port 2299"),
+    )
+
+
 SCENARIOS = {
     "help": scenario_help,
     "net": scenario_net,
@@ -2167,6 +2524,7 @@ SCENARIOS = {
     "volumes": scenario_volumes,
     "vm_clone": scenario_vm_clone,
     "names": scenario_names,
+    "report": scenario_report,
     "line_editing": scenario_line_editing,
     "negative": scenario_negative,
 }
@@ -2249,6 +2607,8 @@ def run_scenarios(
                 fn = SCENARIOS[name]
                 if name == "net":
                     fn(shell, report, expect_nic=nic)
+                elif name == "report":
+                    fn(shell, report, expect_disk=expect_disk, expect_nic=nic)
                 elif name in ("names", "negative"):
                     fn(shell, report, expect_disk=expect_disk)
                 else:

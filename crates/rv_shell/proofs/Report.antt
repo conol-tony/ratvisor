@@ -1,0 +1,381 @@
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Report ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use
+    collect_report_stats-loop-i-init-goal,
+    collect_report_stats-loop-i-preserved-goal,
+    collect_report_stats-overflow_add-present-goal,
+    collect_report_stats-overflow_add-allocated-goal,
+    collect_report_stats-overflow_add-running-goal,
+    collect_report_stats-overflow_add-stopped-goal,
+    collect_report_stats-overflow_add-attached-goal,
+    collect_report_stats-overflow_sub-result-goal,
+    collect_report_stats-returns-goal
+from Rattle.rv_shell.specs use
+    Good, Inside, No, Present, ReportMatches,
+    allocated_below, allocated_mem,
+    count_attached, count_attached_below,
+    count_present, count_present_below,
+    count_running, count_running_below,
+    count_stopped, count_stopped_below
+from Rattle.rv_shell.types use Vms
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.Bool use Bool, cond
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Basic counting lemmas ----
+
+pub count_present_eq_add : (v : Vms) (n : ℕ)
+    → count_present_below v n ≡ count_running_below v n + count_stopped_below v n
+unfolding count_present_below count_running_below count_stopped_below
+count_present_eq_add _ zero = refl
+count_present_eq_add v (suc n) =
+    let ih = count_present_eq_add v n in
+    elim (ℕ_discrete (get_or v.state n 0) 0) [
+      | yes z ↦ grind only (ih, z)
+      | no nz ↦ elim (ℕ_discrete (get_or v.state n 0) 2) [
+          | yes r ↦ grind only (ih, nz, r)
+          | no nr ↦ grind only (ih, nz, nr) ] ]
+
+pub count_present_le : (v : Vms) (n : ℕ) → count_present_below v n ≤ n
+unfolding count_present_below
+count_present_le _ zero = omega
+count_present_le v (suc n) =
+    let ih = count_present_le v n in
+    elim (ℕ_discrete (get_or v.state n 0) 0) [
+      | yes z ↦ grind only (ih, z)
+      | no nz ↦ grind only (ih, nz) ]
+
+pub count_attached_le : (of : List ℕ) (n : ℕ) → count_attached_below of n ≤ n
+unfolding count_attached_below
+count_attached_le _ zero = omega
+count_attached_le of (suc n) =
+    let ih = count_attached_le of n in
+    elim (ℕ_discrete (get_or of n 0) 0) [
+      | yes z ↦ grind only (ih, z)
+      | no nz ↦ grind only (ih, nz) ]
+
+-- ---- Interval-packing lemma: under `Good v`, `allocated_below v n ≤ v.pool_size` ----
+
+-- Whether slot `i` is present and its memory range ends at or before `bound`.
+abbrev active_under : Vms → ℕ → ℕ → Bool
+active_under v bound i =
+    cond (eqb (get_or v.state i 0) 0) false
+      (cond (ltb bound (get_or v.base i 0 + get_or v.size i 0)) false true)
+
+unfoldable sum_under : Vms → ℕ → ℕ → ℕ
+sum_under _ _ zero = 0
+sum_under v bound (suc n) =
+    sum_under v bound n + cond (active_under v bound n) (get_or v.size n 0) 0
+
+unfoldable cnt_under : Vms → ℕ → ℕ → ℕ
+cnt_under _ _ zero = 0
+cnt_under v bound (suc n) =
+    cnt_under v bound n + cond (active_under v bound n) 1 0
+
+cnt_under_le : (v : Vms) (bound n : ℕ) → cnt_under v bound n ≤ n
+unfolding cnt_under
+cnt_under_le _ _ zero = omega
+cnt_under_le v bound (suc n) =
+    let ih = cnt_under_le v bound n in
+    grind only (ih)
+
+cnt_zero_sum_zero : (v : Vms) (bound n : ℕ) → cnt_under v bound n ≡ 0 → sum_under v bound n ≡ 0
+unfolding cnt_under sum_under
+cnt_zero_sum_zero _ _ zero _ = refl
+cnt_zero_sum_zero v bound (suc n) z =
+    elim (ℕ_discrete (get_or v.state n 0) 0) [
+      | yes s0 ↦
+          let ih = cnt_zero_sum_zero v bound n (grind only (z, s0)) in
+          grind only (ih, s0)
+      | no sn0 ↦ elim (ℕ_discrete (cond (ltb bound (get_or v.base n 0 + get_or v.size n 0)) 0 1) 0) [
+          | yes lt0 ↦
+              let ih = cnt_zero_sum_zero v bound n (grind only (z, sn0, lt0)) in
+              grind only (ih, sn0, lt0)
+          | no lt1 ↦ absurd (grind only (z, sn0, lt1)) ] ]
+
+cnt_zero_not_active : (v : Vms) (bound i k : ℕ) → i < k → active_under v bound i ≡ true → cnt_under v bound k ≡ 0 → No
+unfolding cnt_under
+cnt_zero_not_active _ _ _ zero lt _ _ = absurd (omega lt)
+cnt_zero_not_active v bound i (suc k) lt act cz =
+    elim (ℕ_discrete i k) [
+      | yes e ↦ absurd (grind only (e, act, cz))
+      | no ne ↦ cnt_zero_not_active v bound i k (omega (lt, ne)) act (grind only (cz)) ]
+
+-- Among active slots `< n` under `bound`, when `cnt_under > 0`, pick one maximizing `base[m] + size[m]`.
+find_max_under : (v : Vms) (bound n : ℕ) → 0 < cnt_under v bound n
+    → (m : ℕ) × (m < n) × (active_under v bound m ≡ true)
+      × ((i : ℕ) → i < n → active_under v bound i ≡ true
+          → get_or v.base i 0 + get_or v.size i 0 ≤ get_or v.base m 0 + get_or v.size m 0)
+unfolding cnt_under
+find_max_under _ _ zero pos = absurd (omega pos)
+find_max_under v bound (suc n) pos =
+    let c = cnt_under v bound n in
+    elim (ℕ_discrete c 0) [
+      | yes cz ↦
+          let act_n : active_under v bound n ≡ true = grind only (pos, cz) in
+          (n, omega, act_n, λ i li ai.
+            elim (ℕ_discrete i n) [
+              | yes e ↦ grind only (e)
+              | no ne ↦ absurd (omega (cnt_zero_not_active v bound i n (omega (li, ne)) ai cz)) ])
+      | no cnz ↦
+          let r = find_max_under v bound n (omega cnz) in
+          let m = r.0 in
+          elim (ℕ_discrete (cond (active_under v bound n) 1 0) 0) [
+            | yes n_off ↦
+                (m, omega r.1, r.2, λ i li ai.
+                  elim (ℕ_discrete i n) [
+                    | yes e ↦ absurd (grind only (e, ai, n_off))
+                    | no ne ↦ r.3 i (omega (li, ne)) ai ])
+            | no n_on ↦
+                let act_n : active_under v bound n ≡ true = grind only (n_on) in
+                let cmp : (get_or v.base n 0 + get_or v.size n 0 ≤ get_or v.base m 0 + get_or v.size m 0)
+                        ⊎ (get_or v.base m 0 + get_or v.size m 0 ≤ get_or v.base n 0 + get_or v.size n 0) = omega in
+                elim cmp [
+                  | inl m_big ↦
+                      (m, omega r.1, r.2, λ i li ai.
+                        elim (ℕ_discrete i n) [
+                          | yes e ↦ subst (λ x. get_or v.base x 0 + get_or v.size x 0 ≤ get_or v.base m 0 + get_or v.size m 0) (sym e) m_big
+                          | no ne ↦ r.3 i (omega (li, ne)) ai ])
+                  | inr n_big ↦
+                      (n, omega, act_n, λ i li ai.
+                        elim (ℕ_discrete i n) [
+                          | yes e ↦ grind only (e)
+                          | no ne ↦ omega (r.3 i (omega (li, ne)) ai, n_big) ]) ] ] ]
+
+-- When `b'` keeps exactly the same active slots `< n` as `b` except removing one active slot `m < n`,
+-- `cnt_under` drops by 1 and `sum_under` drops by `size[m]`.
+split_under : (v : Vms) (b b' m n : ℕ)
+    → active_under v b m ≡ true
+    → active_under v b' m ≡ false
+    → ((i : ℕ) → i < n → i ≢ m → active_under v b' i ≡ active_under v b i)
+    → (m < n → (cnt_under v b n ≡ cnt_under v b' n + 1) × (sum_under v b n ≡ sum_under v b' n + get_or v.size m 0))
+      × ((n ≤ m) → (cnt_under v b n ≡ cnt_under v b' n) × (sum_under v b n ≡ sum_under v b' n))
+unfolding cnt_under sum_under
+split_under _ _ _ _ zero _ _ _ = (λ lt. absurd (omega lt), λ _. (refl, refl))
+split_under v b b' m (suc n) bm b'm others =
+    let ih = split_under v b b' m n bm b'm (λ i li ne. others i (omega li) ne) in
+    ( λ lt. elim (ℕ_discrete m n) [
+        | yes e ↦
+            let same = ih.1 (omega e) in
+            let bm_n : active_under v b n ≡ true = subst (λ x. active_under v b x ≡ true) e bm in
+            let b'm_n : active_under v b' n ≡ false = subst (λ x. active_under v b' x ≡ false) e b'm in
+            (grind only (same.0, bm_n, b'm_n), grind only (same.1, bm_n, b'm_n, e))
+        | no ne ↦
+            let drop = ih.0 (omega (lt, ne)) in
+            let eq_n = others n omega (λ e. ne (sym e)) in
+            (grind only (drop.0, eq_n), grind only (drop.1, eq_n)) ],
+      λ ge.
+        let same = ih.1 (omega ge) in
+        let eq_n = others n omega (omega ge) in
+        (grind only (same.0, eq_n), grind only (same.1, eq_n)) )
+
+sum_under_le_span : (v : Vms) (n : ℕ) → Good v → n ≤ 64
+    → (k bound : ℕ) → v.pool_base ≤ bound → cnt_under v bound n ≤ k
+    → sum_under v bound n ≤ bound - v.pool_base
+sum_under_le_span v n good ln zero bound _ cz =
+    let sz = cnt_zero_sum_zero v bound n (omega cz) in
+    omega sz
+sum_under_le_span v n good ln (suc k) bound ge ck =
+    elim (ℕ_discrete (cnt_under v bound n) 0) [
+      | yes cz ↦ omega (cnt_zero_sum_zero v bound n cz)
+      | no cnz ↦
+          let found = find_max_under v bound n (omega cnz) in
+          let m = found.0 in
+          let lm : m < n = found.1 in
+          let act_m : active_under v bound m ≡ true = found.2 in
+          let max_m = found.3 in
+          let pm : Present v m = grind only (act_m) in
+          let ins_m : Inside v (get_or v.base m 0) (get_or v.size m 0) = good.1 m (omega (lm, ln)) pm in
+          let b' = get_or v.base m 0 in
+          let act_m_off : active_under v b' m ≡ false = grind only (ins_m.2) in
+          let end_m_le : get_or v.base m 0 + get_or v.size m 0 ≤ bound = grind only (act_m) in
+          let same_others : (i : ℕ) → i < n → i ≢ m → active_under v b' i ≡ active_under v bound i =
+              λ i li ne.
+                elim (ℕ_discrete (get_or v.state i 0) 0) [
+                  | yes s0 ↦ grind only (s0)
+                  | no sn0 ↦
+                      let cmp_hi : (get_or v.base i 0 + get_or v.size i 0 ≤ bound)
+                                 ⊎ (bound < get_or v.base i 0 + get_or v.size i 0) = omega in
+                      elim cmp_hi [
+                        | inl le_hi ↦
+                            let act_i : active_under v bound i ≡ true = grind only (sn0, le_hi) in
+                            let ins_i = good.1 i (omega (li, ln)) sn0 in
+                            let disj = good.2 i m (omega (li, ln)) (omega (lm, ln)) ne sn0 pm in
+                            let le_end = max_m i li act_i in
+                            let le_b' : get_or v.base i 0 + get_or v.size i 0 ≤ b' = elim disj [
+                              | inl left ↦ left
+                              | inr right ↦ absurd (omega (right, le_end, ins_i.2)) ] in
+                            grind only (sn0, le_hi, le_b')
+                        | inr gt_hi ↦
+                            let gt_b' : b' < get_or v.base i 0 + get_or v.size i 0 = omega (gt_hi, end_m_le) in
+                            grind only (sn0, gt_hi, gt_b') ] ] in
+          let sp = (split_under v bound b' m n act_m act_m_off same_others).0 lm in
+          let ih = sum_under_le_span v n good ln k b' ins_m.0 (omega (ck, sp.0)) in
+          omega (sp.1, ih, ins_m.0, end_m_le) ]
+
+sum_under_eq_allocated : (v : Vms) (n : ℕ) → Good v → n ≤ 64
+    → sum_under v (v.pool_base + v.pool_size) n ≡ allocated_below v n
+unfolding sum_under allocated_below
+sum_under_eq_allocated _ zero _ _ = refl
+sum_under_eq_allocated v (suc n) good ln =
+    let ih = sum_under_eq_allocated v n good (omega ln) in
+    elim (ℕ_discrete (get_or v.state n 0) 0) [
+      | yes s0 ↦ grind only (ih, s0)
+      | no sn0 ↦
+          let ins = good.1 n (omega ln) sn0 in
+          grind only (ih, sn0, ins.1) ]
+
+pub allocated_below_le_pool : (v : Vms) (n : ℕ) → Good v → n ≤ 64 → allocated_below v n ≤ v.pool_size
+allocated_below_le_pool v n good ln =
+    let eq = sum_under_eq_allocated v n good ln in
+    let bound = v.pool_base + v.pool_size in
+    let le = sum_under_le_span v n good ln n bound omega (cnt_under_le v bound n) in
+    omega (eq, le)
+
+-- ---- Proof obligations for `collect_report_stats` ----
+
+item_at : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
+item_at xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
+
+pub collect_report_stats-loop-i-init {𝓁} : collect_report_stats-loop-i-init-goal {𝓁}
+unfolding count_present_below count_running_below count_stopped_below allocated_below count_attached_below
+collect_report_stats-loop-i-init _ = (omega, refl, refl, refl, refl, refl)
+
+pub collect_report_stats-loop-i-preserved {𝓁} : collect_report_stats-loop-i-preserved-goal {𝓁}
+unfolding count_present_below count_running_below count_stopped_below allocated_below count_attached_below
+collect_report_stats-loop-i-preserved known =
+    let st_eq : get_or known.args.vms.now.state known.loop-i.i 0 ≡ known.element-vms-state.value =
+        item_at known.args.vms.now.state known.loop-i.i known.element-vms-state.value
+          (omega (known.loop-i-test.is, known.ranges.vms-state-length)) known.element-vms-state.is in
+    let of_eq : get_or known.args.disks.now.of known.loop-i.i 0 ≡ known.element-disks-of.value =
+        item_at known.args.disks.now.of known.loop-i.i known.element-disks-of.value
+          (omega (known.loop-i-test.is, known.ranges.disks-of-length)) known.element-disks-of.is in
+    let step_i : known.i.result ≡ suc known.loop-i.i = omega known.i.is in
+    let inv = known.loop-i.invariant in
+    let vm_part : (known.if-state-ne0.present ≡ count_present_below known.args.vms.now (suc known.loop-i.i))
+                × (known.if-state-ne0.running ≡ count_running_below known.args.vms.now (suc known.loop-i.i))
+                × (known.if-state-ne0.stopped ≡ count_stopped_below known.args.vms.now (suc known.loop-i.i))
+                × (known.if-state-ne0.allocated ≡ allocated_below known.args.vms.now (suc known.loop-i.i)) =
+        elim known.if-state-ne0.branch [
+          | inl w ↦
+              let sz_eq : get_or known.args.vms.now.size known.loop-i.i 0 ≡ w.element-vms-size.value =
+                  item_at known.args.vms.now.size known.loop-i.i w.element-vms-size.value
+                    (omega (known.loop-i-test.is, known.ranges.vms-size-length)) w.element-vms-size.is in
+              elim w.if-state-eq2.branch [
+                | inl r ↦
+                    ( grind only (inv.1, w.present-is, w.present.is, st_eq, w.if-state-ne0.is),
+                      grind only (inv.2, w.running-is, r.running-is, r.running.is, st_eq, r.if-state-eq2.is),
+                      grind only (inv.3, w.stopped-is, r.stopped-is, st_eq, w.if-state-ne0.is, r.if-state-eq2.is),
+                      grind only (inv.4, w.allocated-is, w.allocated.is, st_eq, sz_eq, w.if-state-ne0.is) )
+                | inr s ↦
+                    ( grind only (inv.1, w.present-is, w.present.is, st_eq, w.if-state-ne0.is),
+                      grind only (inv.2, w.running-is, s.running-is, st_eq, s.if-state-eq2.is),
+                      grind only (inv.3, w.stopped-is, s.stopped-is, s.stopped.is, st_eq, w.if-state-ne0.is, s.if-state-eq2.is),
+                      grind only (inv.4, w.allocated-is, w.allocated.is, st_eq, sz_eq, w.if-state-ne0.is) ) ]
+          | inr w ↦
+              ( grind only (inv.1, w.present-is, st_eq, w.if-state-ne0.is),
+                grind only (inv.2, w.running-is, st_eq, w.if-state-ne0.is),
+                grind only (inv.3, w.stopped-is, st_eq, w.if-state-ne0.is),
+                grind only (inv.4, w.allocated-is, st_eq, w.if-state-ne0.is) ) ] in
+    let att_part : known.if-of-ne0.attached ≡ count_attached_below known.args.disks.now.of (suc known.loop-i.i) =
+        elim known.if-of-ne0.branch [
+          | inl w ↦ grind only (inv.5, w.attached-is, w.attached.is, of_eq, w.if-of-ne0.is)
+          | inr w ↦ grind only (inv.5, w.attached-is, of_eq, w.if-of-ne0.is) ] in
+    ( omega (known.loop-i-test.is, known.i.is),
+      vm_part.0 ∙ ap (λ k. count_present_below known.args.vms.now k) (sym step_i),
+      vm_part.1 ∙ ap (λ k. count_running_below known.args.vms.now k) (sym step_i),
+      vm_part.2 ∙ ap (λ k. count_stopped_below known.args.vms.now k) (sym step_i),
+      vm_part.3 ∙ ap (λ k. allocated_below known.args.vms.now k) (sym step_i),
+      att_part ∙ ap (λ k. count_attached_below known.args.disks.now.of k) (sym step_i) )
+
+pub collect_report_stats-overflow_add-present {𝓁} : collect_report_stats-overflow_add-present-goal {𝓁}
+collect_report_stats-overflow_add-present known =
+    let le = count_present_le known.args.vms.now known.loop-i.i in
+    omega (known.loop-i.invariant.0, known.loop-i.invariant.1, le)
+
+pub collect_report_stats-overflow_add-allocated {𝓁} : collect_report_stats-overflow_add-allocated-goal {𝓁}
+collect_report_stats-overflow_add-allocated known =
+    let good = known.requires.0 in
+    let st_eq : get_or known.args.vms.now.state known.loop-i.i 0 ≡ known.element-vms-state.value =
+        item_at known.args.vms.now.state known.loop-i.i known.element-vms-state.value
+          (omega (known.loop-i-test.is, known.ranges.vms-state-length)) known.element-vms-state.is in
+    let sz_eq : get_or known.args.vms.now.size known.loop-i.i 0 ≡ known.element-vms-size.value =
+        item_at known.args.vms.now.size known.loop-i.i known.element-vms-size.value
+          (omega (known.loop-i-test.is, known.ranges.vms-size-length)) known.element-vms-size.is in
+    let le = allocated_below_le_pool known.args.vms.now known.loop-i.i good (omega known.loop-i-test.is) in
+    let ins = good.1 known.loop-i.i known.loop-i-test.is (grind only (st_eq, known.if-state-ne0.is)) in
+    omega (good.0.0, good.0.1, ins.0, ins.1, le, known.loop-i.invariant.4, sz_eq)
+
+pub collect_report_stats-overflow_add-running {𝓁} : collect_report_stats-overflow_add-running-goal {𝓁}
+collect_report_stats-overflow_add-running known =
+    let add = count_present_eq_add known.args.vms.now known.loop-i.i in
+    let le = count_present_le known.args.vms.now known.loop-i.i in
+    omega (known.loop-i.invariant.0, known.loop-i.invariant.2, add, le)
+
+pub collect_report_stats-overflow_add-stopped {𝓁} : collect_report_stats-overflow_add-stopped-goal {𝓁}
+collect_report_stats-overflow_add-stopped known =
+    let add = count_present_eq_add known.args.vms.now known.loop-i.i in
+    let le = count_present_le known.args.vms.now known.loop-i.i in
+    omega (known.loop-i.invariant.0, known.loop-i.invariant.3, add, le)
+
+pub collect_report_stats-overflow_add-attached {𝓁} : collect_report_stats-overflow_add-attached-goal {𝓁}
+collect_report_stats-overflow_add-attached known =
+    let le = count_attached_le known.args.disks.now.of known.loop-i.i in
+    omega (known.loop-i.invariant.0, known.loop-i.invariant.5, le)
+
+pub collect_report_stats-overflow_sub-result {𝓁} : collect_report_stats-overflow_sub-result-goal {𝓁}
+collect_report_stats-overflow_sub-result known =
+    let eq64 : known.loop-i.i ≡ 64 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+    let alloc_eq : known.loop-i.allocated ≡ allocated_below known.args.vms.now 64 =
+        known.loop-i.invariant.4 ∙ ap (λ k. allocated_below known.args.vms.now k) eq64 in
+    let le = allocated_below_le_pool known.args.vms.now 64 known.requires.0 omega in
+    omega (alloc_eq, le)
+
+pub collect_report_stats-returns {𝓁} : collect_report_stats-returns-goal {𝓁}
+collect_report_stats-returns known =
+    let eq64 : known.loop-i.i ≡ 64 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+    let le_alloc = allocated_below_le_pool known.args.vms.now 64 known.requires.0 omega in
+    let add64 = count_present_eq_add known.args.vms.now 64 in
+    let le_pres = count_present_le known.args.vms.now 64 in
+    let le_att = count_attached_le known.args.disks.now.of 64 in
+    let alloc_eq : known.loop-i.allocated ≡ allocated_mem known.args.vms.now =
+        known.loop-i.invariant.4 ∙ ap (λ k. allocated_below known.args.vms.now k) eq64 in
+    let pres_eq : known.loop-i.present ≡ count_present known.args.vms.now =
+        known.loop-i.invariant.1 ∙ ap (λ k. count_present_below known.args.vms.now k) eq64 in
+    let run_eq : known.loop-i.running ≡ count_running known.args.vms.now =
+        known.loop-i.invariant.2 ∙ ap (λ k. count_running_below known.args.vms.now k) eq64 in
+    let stop_eq : known.loop-i.stopped ≡ count_stopped known.args.vms.now =
+        known.loop-i.invariant.3 ∙ ap (λ k. count_stopped_below known.args.vms.now k) eq64 in
+    let att_eq : known.loop-i.attached ≡ count_attached known.args.disks.now.of =
+        known.loop-i.invariant.5 ∙ ap (λ k. count_attached_below known.args.disks.now.of k) eq64 in
+    ( refl,
+      alloc_eq,
+      omega (alloc_eq, le_alloc),
+      refl,
+      pres_eq,
+      run_eq,
+      stop_eq,
+      omega (pres_eq, run_eq, stop_eq, add64),
+      omega (pres_eq, le_pres),
+      att_eq,
+      omega (att_eq, le_att),
+      refl,
+      grind,
+      (λ r5.
+        let usable_t : known.args.disks.now.volumes.usable ≡ true = grind in
+        elim known.if-store_state-eq5.branch [
+          | inl t1 ↦ elim known.if-store_state-eq5-2.branch [
+              | inl t2 ↦ (usable_t, t1.store_chunks-is, t2.store_free_chunks-is ∙ t2.free_chunks-store_free_chunks.ensures.value usable_t, known.store_free_mib.is)
+              | inr f2 ↦ absurd (omega (r5, f2.if-store_state-eq5-2.is)) ]
+          | inr f1 ↦ absurd (omega (r5, f1.if-store_state-eq5.is)) ]),
+      λ n5. elim known.if-store_state-eq5.branch [
+        | inl t1 ↦ absurd (n5 t1.if-store_state-eq5.is)
+        | inr f1 ↦ elim known.if-store_state-eq5-2.branch [
+            | inl t2 ↦ absurd (n5 t2.if-store_state-eq5-2.is)
+            | inr f2 ↦ (f1.store_chunks-is, f2.store_free_chunks-is, grind only (known.store_free_mib.is, f2.store_free_chunks-is)) ] ] )

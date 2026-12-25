@@ -901,9 +901,35 @@ count_attached_below of (suc n) =
 abbrev pub count_attached : List ℕ → ℕ
 count_attached of = count_attached_below of 64
 
--- Whether `r` matches the VM table and storage state of `(v, d)`.
-abbrev pub ReportMatches : Vms → Disks Token Medium → ReportStats → Type 0
-ReportMatches v d r =
+-- Whether `r` matches the VM table and storage state of `(v, d)` and the physical store probes.
+-- `store_state_of`: 0 = absent, 1 = not driven, 2 = different USB disk, 3 = USB not ready, 4 = not loaded, 5 = ready.
+abbrev pub store_state_of : Bool → Bool → Bool → Bool → Bool → Bool → Bool → ℕ
+store_state_of has_area driven on_usb usb_other usb_present usb_ready usable =
+    cond has_area
+      (cond driven
+        (cond (on_usb && usb_other) 2
+          (cond (on_usb && cond usb_present false true) 3
+            (cond (on_usb && cond usb_ready false true) 4
+              (cond usable 5 4))))
+        1)
+      0
+
+-- Every field of `Shell` except `told` is unchanged.
+abbrev pub ShellKept : Shell → Shell → Type 0
+ShellKept old new =
+    (new.vms ≡ old.vms)
+  × (new.typed ≡ old.typed)
+  × (new.past ≡ old.past)
+  × (new.begun ≡ old.begun)
+  × (new.term ≡ old.term)
+  × (new.attached ≡ old.attached)
+  × (new.open ≡ old.open)
+  × (new.info ≡ old.info)
+  × (new.ways ≡ old.ways)
+  × (new.owners ≡ old.owners)
+
+abbrev pub ReportMatches : Vms → Disks Token Medium → Bool → Bool → Bool → Bool → Bool → Bool → ReportStats → Type 0
+ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
     (r.pool_mib ≡ v.pool_size)
   × (r.allocated_mib ≡ allocated_mem v)
   × (r.allocated_mib ≤ r.pool_mib)
@@ -916,9 +942,11 @@ ReportMatches v d r =
   × (r.attached ≡ count_attached d.of)
   × (r.attached ≤ 64)
   × (r.store_usable ≡ d.volumes.usable)
-  × (d.volumes.usable ≡ true
-      → (r.store_chunks ≡ d.volumes.chunks)
+  × (r.store_state ≡ store_state_of has_area driven on_usb usb_other usb_present usb_ready d.volumes.usable)
+  × (r.store_state ≡ 5
+      → (d.volumes.usable ≡ true)
+        × (r.store_chunks ≡ d.volumes.chunks)
         × (r.store_free_chunks ≡ free_below (counts d.volumes) (length (counts d.volumes)))
         × (r.store_free_mib ≡ r.store_free_chunks / 4))
-  × (d.volumes.usable ≡ false
+  × (r.store_state ≢ 5
       → (r.store_chunks ≡ 0) × (r.store_free_chunks ≡ 0) × (r.store_free_mib ≡ 0))

@@ -14,7 +14,7 @@ use rv_hw::{Hw, Layout, bit, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_
 use rv_nvme::AREA_DISK;
 use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
-use rv_usb::{area_again, area_other, usb_device, usb_has, usb_ours};
+use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
 use rv_screen::{entry_row, show};
 use rv_serial::{echo, put_text, say};
@@ -644,6 +644,14 @@ pub struct Info {
     pub name_hi: u64,
 }
 
+/// Volume store availability states classified for `system report`.
+pub const STORE_ABSENT: u64 = 0;
+pub const STORE_NOT_DRIVEN: u64 = 1;
+pub const STORE_USB_OTHER: u64 = 2;
+pub const STORE_USB_NOT_READY: u64 = 3;
+pub const STORE_NOT_LOADED: u64 = 4;
+pub const STORE_READY: u64 = 5;
+
 /// Aggregated system statistics for `system report`, collected separately from rendering.
 #[derive(Drop)]
 pub struct ReportStats {
@@ -655,6 +663,7 @@ pub struct ReportStats {
     pub stopped: u64,
     pub attached: u64,
     pub store_usable: bool,
+    pub store_state: u64,
     pub store_chunks: u64,
     pub store_free_chunks: u64,
     pub store_free_mib: u64,
@@ -1152,11 +1161,21 @@ fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways)
     }
 }
 
-/// Pure aggregation helper for `system report`: walks the 64 machine/attachment slots once
-/// and reads in-memory volume store chunk counts without issuing any drive I/O.
-pub fn collect_report_stats(vms: &Vms, disks: &Disks) -> ReportStats
+/// Pure aggregation helper for `system report`: walks the 64 machine/attachment slots once,
+/// classifies physical store availability before trusting cached `usable`, and reads in-memory
+/// volume store chunk counts only when the store is ready (zeroing them otherwise).
+pub fn collect_report_stats(
+    vms: &Vms,
+    disks: &Disks,
+    has_area: bool,
+    driven: bool,
+    on_usb: bool,
+    usb_other: bool,
+    usb_present: bool,
+    usb_ready: bool,
+) -> ReportStats
     requires { specs.Good vms.now × specs.Orderly disks.now }
-    ensures { specs.ReportMatches vms.now disks.now result }
+    ensures { specs.ReportMatches vms.now disks.now has_area driven on_usb usb_other usb_present usb_ready result }
 {
     let mut present: u64 = 0;
     let mut running: u64 = 0;
@@ -1180,8 +1199,23 @@ pub fn collect_report_stats(vms: &Vms, disks: &Disks) -> ReportStats
         i += 1;
     }
     let store_usable = disks.volumes.usable;
-    let store_chunks = if store_usable { disks.volumes.chunks } else { 0 };
-    let store_free_chunks = if store_usable { free_chunks(&disks.volumes) } else { 0 };
+    let store_state = if !has_area {
+        STORE_ABSENT
+    } else if !driven {
+        STORE_NOT_DRIVEN
+    } else if on_usb && usb_other {
+        STORE_USB_OTHER
+    } else if on_usb && !usb_present {
+        STORE_USB_NOT_READY
+    } else if on_usb && !usb_ready {
+        STORE_NOT_LOADED
+    } else if store_usable {
+        STORE_READY
+    } else {
+        STORE_NOT_LOADED
+    };
+    let store_chunks = if store_state == STORE_READY { disks.volumes.chunks } else { 0 };
+    let store_free_chunks = if store_state == STORE_READY { free_chunks(&disks.volumes) } else { 0 };
     let store_free_mib = store_free_chunks / 4;
     ReportStats {
         pool_mib: vms.pool_size,
@@ -1192,15 +1226,29 @@ pub fn collect_report_stats(vms: &Vms, disks: &Disks) -> ReportStats
         stopped,
         attached,
         store_usable,
+        store_state,
         store_chunks,
         store_free_chunks,
         store_free_mib,
     }
 }
 
-/// Renders the fixed-order `system report` output from pre-collected `stats`.
+/// Renders the fixed-order `system report` output from pre-collected `stats` matching `(vms, disks)`.
 /// Every line is plain ASCII with CRLF and at most 94 bytes before CRLF.
-fn render_report(hw: &mut Hw, vms: &Vms, ways: &Ways, stats: &ReportStats)
+fn render_report(
+    hw: &mut Hw,
+    vms: &Vms,
+    ways: &Ways,
+    disks: &Disks,
+    has_area: bool,
+    driven: bool,
+    on_usb: bool,
+    usb_other: bool,
+    usb_present: bool,
+    usb_ready: bool,
+    stats: &ReportStats,
+)
+    requires { specs.ReportMatches vms.now disks.now has_area driven on_usb usb_other usb_present usb_ready stats.now }
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -1228,15 +1276,12 @@ fn render_report(hw: &mut Hw, vms: &Vms, ways: &Ways, stats: &ReportStats)
     list(hw, vms);
 
     let sectors = hw_disk_sectors(hw, AREA_DISK);
-    if sectors == 0 {
+    if !has_area || sectors == 0 {
         put_text(hw, b"volume area: absent\r\n");
-        put_text(hw, b"volume store: absent\r\n");
     } else {
         let start = hw_disk_at(hw, AREA_DISK, 0);
         let where_ = hw_disk_at(hw, AREA_DISK, 1);
         let ns = hw_disk_at(hw, AREA_DISK, 2);
-        let on_usb = usb_has(hw, AREA_DISK);
-        let driven = area_driven(hw);
         if on_usb {
             put_text(hw, b"volume area: USB\r\n");
         } else if where_ >= 1 && where_ <= 4 {
@@ -1256,26 +1301,28 @@ fn render_report(hw: &mut Hw, vms: &Vms, ways: &Ways, stats: &ReportStats)
         add_number(&mut line, sectors);
         add_text(&mut line, b" sectors");
         end_line(hw, &mut line);
+    }
 
-        if !driven {
-            put_text(hw, b"volume store: not driven\r\n");
-        } else if on_usb && area_other(hw) {
-            put_text(hw, b"volume store: different USB disk\r\n");
-        } else if stats.store_usable {
-            put_text(hw, b"volume store: ready\r\n");
-            add_text(&mut line, b"  chunks: ");
-            add_number(&mut line, stats.store_free_chunks);
-            add_text(&mut line, b" free of ");
-            add_number(&mut line, stats.store_chunks);
-            add_text(&mut line, b" (");
-            add_number(&mut line, stats.store_free_mib);
-            add_text(&mut line, b" MiB free)");
-            end_line(hw, &mut line);
-        } else if on_usb && !area_again(hw) {
-            put_text(hw, b"volume store: USB not ready\r\n");
-        } else {
-            put_text(hw, b"volume store: not loaded\r\n");
-        }
+    if stats.store_state == STORE_ABSENT {
+        put_text(hw, b"volume store: absent\r\n");
+    } else if stats.store_state == STORE_NOT_DRIVEN {
+        put_text(hw, b"volume store: not driven\r\n");
+    } else if stats.store_state == STORE_USB_OTHER {
+        put_text(hw, b"volume store: different USB disk\r\n");
+    } else if stats.store_state == STORE_USB_NOT_READY {
+        put_text(hw, b"volume store: USB not ready\r\n");
+    } else if stats.store_state == STORE_READY {
+        put_text(hw, b"volume store: ready\r\n");
+        add_text(&mut line, b"  chunks: ");
+        add_number(&mut line, stats.store_free_chunks);
+        add_text(&mut line, b" free of ");
+        add_number(&mut line, stats.store_chunks);
+        add_text(&mut line, b" (");
+        add_number(&mut line, stats.store_free_mib);
+        add_text(&mut line, b" MiB free)");
+        end_line(hw, &mut line);
+    } else {
+        put_text(hw, b"volume store: not loaded\r\n");
     }
     add_text(&mut line, b"volume attachments: ");
     add_number(&mut line, stats.attached);
@@ -1289,13 +1336,19 @@ fn render_report(hw: &mut Hw, vms: &Vms, ways: &Ways, stats: &ReportStats)
     list_ways(hw, vms, ways);
 }
 
-/// Collects and renders the `system report` summary.
+/// Collects and renders the `system report` summary using read-only USB/area probes.
 fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &Disks)
     requires { specs.Good vms.now × specs.Orderly disks.now }
     ensures { hw.new ≡ hw.old }
 {
-    let stats = collect_report_stats(vms, disks);
-    render_report(hw, vms, ways, &stats);
+    let has_area = hw_disk_sectors(hw, AREA_DISK) != 0;
+    let driven = has_area && area_driven(hw);
+    let on_usb = has_area && usb_has(hw, AREA_DISK);
+    let usb_other = on_usb && area_other(hw);
+    let usb_present = on_usb && area_present(hw);
+    let usb_ready = on_usb && area_ready(hw);
+    let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);
+    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
 }
 
 /// Goes back to the shell from a machine's console.
@@ -2735,14 +2788,14 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures reports {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_system specs.the_word_report
           → specs.ArgsZero shell.old.typed.bytes shell.old.typed.len
-          → (result ≡ 0) × (shell.new.told ≡ 3)
-            × (hw.new ≡ hw.old)
-            × (shell.new.vms ≡ shell.old.vms)
-            × (shell.new.ways ≡ shell.old.ways)
-            × (shell.new.attached ≡ shell.old.attached)
-            × (shell.new.open ≡ shell.old.open)
-            × (shell.new.info ≡ shell.old.info)
-            × (disks.new ≡ disks.old)
+          → (result ≡ 0) × (shell.new.told ≡ 3) × (hw.new ≡ hw.old)
+            × specs.ShellKept shell.old shell.new × (disks.new ≡ disks.old)
+    }
+    ensures report_extra {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_system specs.the_word_report
+          → (specs.ArgsZero shell.old.typed.bytes shell.old.typed.len → specs.No)
+          → (result ≡ 0) × (shell.new.told ≡ 1) × (hw.new ≡ hw.old)
+            × specs.ShellKept shell.old shell.new × (disks.new ≡ disks.old)
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
