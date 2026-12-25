@@ -1355,6 +1355,13 @@ fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &Disks)
 fn leave(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
+    ensures kept {
+        (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
+          × (shell.new.begun ≡ shell.old.begun) × (shell.new.term ≡ shell.old.term)
+          × (shell.new.open ≡ shell.old.open) × (shell.new.told ≡ shell.old.told)
+          × (shell.new.info ≡ shell.old.info) × (shell.new.ways ≡ shell.old.ways)
+          × (shell.new.owners ≡ shell.old.owners)
+    }
 {
     shell.attached = NONE;
     detach(hw);
@@ -1366,6 +1373,16 @@ fn leave(hw: &mut Hw, shell: &mut Shell)
 fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures kept {
+        (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
+          × (shell.new.begun ≡ shell.old.begun) × (shell.new.open ≡ shell.old.open)
+          × (shell.new.told ≡ shell.old.told) × (shell.new.info ≡ shell.old.info)
+          × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
+          × (64 ≤ shell.old.attached → shell.new.attached ≡ shell.old.attached)
+          × (shell.old.attached < 64
+              → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
+              → shell.new.attached ≡ shell.old.attached)
+    }
 {
     let mut any = false;
     let mut i: usize = 0;
@@ -1919,6 +1936,7 @@ pub fn cmd_max_args(id: usize) -> usize
 
 /// Primary argument usage label for command `id`.
 pub fn cmd_args(id: usize) -> &'static [u8]
+    ensures { result.now ≡ specs.cmd_args_of id }
     ensures len { length result.now ≤ 32 }
 {
     if id == CMD_HELP { b"[GROUP]" }
@@ -1935,6 +1953,32 @@ pub fn cmd_args(id: usize) -> &'static [u8]
     else if id == CMD_NET_FORWARD { b"PORT VM VMPORT" }
     else if id == CMD_NET_UNFORWARD { b"PORT" }
     else { b"" }
+}
+
+/// Argument completion kinds in the single command table.
+pub const ARG_NONE: usize = 0;
+pub const ARG_VM: usize = 1;
+pub const ARG_ANYWAY: usize = 2;
+
+/// Argument completion kind for command `id` at 0-indexed argument `k`.
+/// Agrees with `cmd_args(id)`: `ARG_VM` holds iff word `k` of `cmd_args(id)` is `VM`.
+pub fn cmd_arg_kind(id: usize, k: usize) -> usize
+    ensures { result ≡ specs.cmd_arg_kind_of id k }
+    ensures vm_matches_help {
+        (result ≡ 1 → specs.ArgWordIs (specs.cmd_args_of id) k specs.the_word_VM)
+          × (specs.ArgWordIs (specs.cmd_args_of id) k specs.the_word_VM → result ≡ 1)
+    }
+{
+    if k == 0 && (id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
+        || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH) {
+        ARG_VM
+    } else if k == 1 && (id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD) {
+        ARG_VM
+    } else if k == 0 && id == CMD_STOR_FORMAT {
+        ARG_ANYWAY
+    } else {
+        ARG_NONE
+    }
 }
 
 /// Primary help description for command `id`.
@@ -3046,13 +3090,354 @@ const F12: u64 = 0x16;
 /// The character of a key, of which a USB keyboard's driver gives the letter and the control key
 /// apart, and a serial port's the control character.
 fn character(key: u64) -> u64
-    ensures { result < 65536 }
+    ensures { (result < 65536) × (result ≡ specs.key_char key) }
 {
     let code = key % 0x1_0000;
     if key >> 32 & CONTROL_KEYS != 0 && code >= 64 && code < 128 {
         code % 32
     } else {
         code
+    }
+}
+
+/// One completion candidate word (1..=15 bytes, or `len == 0` for an empty slot).
+#[derive(Drop)]
+struct Cand {
+    bytes: [u8; 16],
+    len: usize,
+}
+
+fn empty_cand() -> Cand
+    ensures { result.len ≡ 0 }
+{
+    Cand { bytes: [0; 16], len: 0 }
+}
+
+/// Copies a static command/group/keyword slice (at most 15 bytes) into a `Cand`.
+fn slice_cand(text: &[u8]) -> Cand
+    requires { length text.now ≤ 16 }
+    ensures { specs.CandIs result text.now }
+{
+    let mut out = empty_cand();
+    let mut i: usize = 0;
+    while i < text.len() {
+        out.bytes[i] = text[i];
+        i += 1;
+    }
+    out.len = text.len();
+    out
+}
+
+/// Unpacks a packed name `(lo, hi)` (up to 15 non-zero bytes, matching `add_name`) into a `Cand`.
+fn name_cand(lo: u64, hi: u64) -> Cand
+    ensures { (result.len ≤ 15) × specs.CandIs result (specs.name_bytes (specs.make_name lo hi)) }
+{
+    let mut out = empty_cand();
+    let mut w = lo;
+    let mut i: usize = 0;
+    while i < 8 {
+        let b = (w % 256) as u8;
+        if b == 0 {
+            out.len = i;
+            return out;
+        }
+        out.bytes[i] = b;
+        w /= 256;
+        i += 1;
+    }
+    w = hi;
+    let mut j: usize = 0;
+    while j < 7 {
+        let b = (w % 256) as u8;
+        if b == 0 {
+            out.len = 8 + j;
+            return out;
+        }
+        out.bytes[8 + j] = b;
+        w /= 256;
+        j += 1;
+    }
+    out.len = 15;
+    out
+}
+
+/// Completion candidate modes.
+const CAND_NONE: usize = 0;
+const CAND_GROUPS: usize = 1;
+const CAND_HELP_GROUPS: usize = 2;
+const CAND_VERBS: usize = 3;
+const CAND_ANYWAY: usize = 4;
+const CAND_VMS: usize = 5;
+
+/// Number of candidate table indices to scan for `mode`.
+fn cand_limit(mode: usize) -> usize
+    ensures { result ≡ specs.cand_limit_of mode }
+{
+    if mode == CAND_GROUPS { GRP_COUNT }
+    else if mode == CAND_HELP_GROUPS { GRP_COUNT - 1 }
+    else if mode == CAND_VERBS { CMD_COUNT - 1 }
+    else if mode == CAND_ANYWAY { 1 }
+    else if mode == CAND_VMS { MAX_VMS }
+    else { 0 }
+}
+
+/// Candidate at index `idx` for `(mode, group)`, or empty (`len == 0`) if inactive.
+fn cand_at(vms: &Vms, mode: usize, group: usize, idx: usize) -> Cand
+    ensures { (result.len ≤ 15) × specs.CandIs result (specs.cand_at_of vms.now mode group idx) }
+{
+    if mode == CAND_GROUPS && idx < GRP_COUNT {
+        slice_cand(group_name(idx + 1))
+    } else if mode == CAND_HELP_GROUPS && idx < GRP_COUNT - 1 {
+        slice_cand(group_name(idx + 2))
+    } else if mode == CAND_VERBS && idx < CMD_COUNT - 1 {
+        let id = idx + 2;
+        if cmd_group(id) == group {
+            slice_cand(cmd_verb(id))
+        } else {
+            empty_cand()
+        }
+    } else if mode == CAND_ANYWAY && idx == 0 {
+        slice_cand(b"anyway")
+    } else if mode == CAND_VMS && idx < MAX_VMS {
+        if vms.state[idx] != ABSENT {
+            name_cand(vms.name_lo[idx], vms.name_hi[idx])
+        } else {
+            empty_cand()
+        }
+    } else {
+        empty_cand()
+    }
+}
+
+/// Whether `cand` is non-empty and `bytes[start..end)` is a byte-for-byte prefix of `cand`.
+fn cand_matches(bytes: &[u8; 96], start: usize, end: usize, cand: &Cand) -> bool
+    requires { (start ≤ end) × (end ≤ 96) × (cand.now.len ≤ 16) }
+    ensures {
+        result ≡ true → (0 < cand.now.len) × (end - start ≤ cand.now.len)
+          × ((i : ℕ) → i < end - start → get_or bytes.now (start + i) 0 ≡ get_or cand.now.bytes i 0)
+    }
+    ensures not {
+        result ≡ false → (0 < cand.now.len) → (end - start ≤ cand.now.len)
+          → ((i : ℕ) → i < end - start → get_or bytes.now (start + i) 0 ≡ get_or cand.now.bytes i 0)
+          → specs.No
+    }
+{
+    if cand.len == 0 || end - start > cand.len {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < end - start {
+        if bytes[start + i] != cand.bytes[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Longest common prefix length of `a` and `b` up to `limit` (`limit ≤ a.len`).
+fn shared_prefix(a: &Cand, b: &Cand, limit: usize) -> usize
+    requires { (limit ≤ a.now.len) × (a.now.len ≤ 16) × (b.now.len ≤ 16) }
+    ensures {
+        (result ≤ limit) × (result ≤ b.now.len)
+          × ((i : ℕ) → i < result → get_or a.now.bytes i 0 ≡ get_or b.now.bytes i 0)
+          × (result < limit → (result ≡ b.now.len) ⊎ (get_or a.now.bytes result 0 ≢ get_or b.now.bytes result 0))
+    }
+{
+    let mut i: usize = 0;
+    while i < limit && i < b.len {
+        if a.bytes[i] != b.bytes[i] {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Lists matching candidates separated by two spaces, wrapped so no row passes 78 bytes.
+fn list_candidates(hw: &mut Hw, vms: &Vms, typed: &Line, cur_start: usize, mode: usize, group: usize)
+    requires { (cur_start ≤ typed.now.len) × (typed.now.len ≤ 96) }
+    ensures { hw.new ≡ hw.old }
+{
+    let len = typed.len;
+    echo(hw, b"\r\n");
+    show(hw, b"ratvisor> ", &typed.bytes[..len], 0, false);
+    let limit = cand_limit(mode);
+    let mut row = new_line();
+    let mut idx: usize = 0;
+    while idx < limit {
+        let c = cand_at(vms, mode, group, idx);
+        if cand_matches(&typed.bytes, cur_start, len, &c) {
+            if row.len > 0 && row.len + 2 + c.len > 78 {
+                end_line(hw, &mut row);
+            }
+            if row.len > 0 {
+                add_text(&mut row, b"  ");
+            }
+            add_text(&mut row, &c.bytes[..c.len]);
+        }
+        idx += 1;
+    }
+    if row.len > 0 {
+        end_line(hw, &mut row);
+    }
+}
+
+/// Tab completion at the shell prompt: completes group words, subcommand verbs, `anyway`, and
+/// present machine names from the command table and `vms`, without executing commands or touching
+/// history or storage.
+fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
+    requires { specs.Named vms.now × (typed.old.len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × (typed.new.len ≤ 96) }
+    ensures prefix_kept {
+        (typed.old.len ≤ typed.new.len)
+          × ((i : ℕ) → i < typed.old.len → get_or typed.new.bytes i 0 ≡ get_or typed.old.bytes i 0)
+    }
+    ensures none_unchanged {
+        ((cand : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len cand → specs.No)
+          → typed.new ≡ typed.old
+    }
+    ensures none_ruled_out {
+        (cand : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len cand
+          → specs.Matches typed.new.bytes (specs.cur_word_start typed.old.bytes typed.old.len)
+              (specs.completed_end typed.old typed.new) cand
+    }
+    ensures space_unique {
+        typed.old.len < typed.new.len → get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32
+          → (cand : List ℕ) × specs.MatchingCand vms.now typed.old.bytes typed.old.len cand
+            × specs.Says typed.new.bytes (specs.cur_word_start typed.old.bytes typed.old.len) (typed.new.len - 1) cand
+            × ((other : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len other → other ≡ cand)
+    }
+    ensures maximal {
+        (c1 : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len c1
+          → ((typed.old.len < typed.new.len) × (get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32) → specs.No)
+          → let cs = specs.cur_word_start typed.old.bytes typed.old.len in
+            let w_end = specs.completed_end typed.old typed.new in
+            specs.Says typed.new.bytes cs w_end c1
+              ⊎ (((c2 : List ℕ) × specs.MatchingCand vms.now typed.old.bytes typed.old.len c2
+                    × ((length c2 ≤ w_end - cs) ⊎ (get_or c2 (w_end - cs) 0 ≢ get_or c1 (w_end - cs) 0)))
+                  ⊎ ((k : ℕ) × (96 < cs + k)
+                      × ((other : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len other
+                          → (k ≤ length other) × ((j : ℕ) → j < k → get_or other j 0 ≡ get_or c1 j 0))))
+    }
+    ensures accepted {
+        (typed.old.len < typed.new.len → get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32
+           → specs.AcceptedWord vms.now typed.old.bytes typed.old.len typed.new.bytes
+               (specs.cur_word_start typed.old.bytes typed.old.len) (typed.new.len - 1))
+          × ((cand : List ℕ) → specs.MatchingCand vms.now typed.old.bytes typed.old.len cand
+               → specs.Says typed.new.bytes (specs.cur_word_start typed.old.bytes typed.old.len)
+                   (specs.completed_end typed.old typed.new) cand
+               → specs.AcceptedWord vms.now typed.old.bytes typed.old.len typed.new.bytes
+                   (specs.cur_word_start typed.old.bytes typed.old.len) (specs.completed_end typed.old typed.new))
+    }
+{
+    let len = typed.len;
+    let mut pos: usize = 0;
+    let mut cur_start: usize = len;
+    let mut w0_s: usize = len;
+    let mut w0_e: usize = len;
+    let mut w1_s: usize = len;
+    let mut w1_e: usize = len;
+    let mut scan: usize = 0;
+    while scan < len {
+        let s = word_start(&typed.bytes, len, scan);
+        if s == len {
+            break;
+        }
+        let e = word_end(&typed.bytes, len, s);
+        if e == len {
+            cur_start = s;
+            break;
+        }
+        if pos == 0 {
+            w0_s = s;
+            w0_e = e;
+        } else if pos == 1 {
+            w1_s = s;
+            w1_e = e;
+        }
+        pos += 1;
+        scan = e;
+    }
+
+    let mut mode: usize = CAND_NONE;
+    let mut group: usize = GRP_NONE;
+    if pos == 0 {
+        mode = CAND_GROUPS;
+    } else if pos == 1 {
+        let g = lookup_group(&typed.bytes, w0_s, w0_e);
+        if g == GRP_HELP {
+            mode = CAND_HELP_GROUPS;
+        } else if g >= GRP_VM && g <= GRP_SYSTEM {
+            mode = CAND_VERBS;
+            group = g;
+        }
+    } else {
+        let g = lookup_group(&typed.bytes, w0_s, w0_e);
+        if g >= GRP_VM && g <= GRP_SYSTEM {
+            let cmd = lookup_command(g, &typed.bytes, w1_s, w1_e);
+            if cmd != CMD_NONE {
+                let kind = cmd_arg_kind(cmd, pos - 2);
+                if kind == ARG_VM {
+                    mode = CAND_VMS;
+                } else if kind == ARG_ANYWAY {
+                    mode = CAND_ANYWAY;
+                }
+            }
+        }
+    }
+
+    let cur_len = len - cur_start;
+    let limit = cand_limit(mode);
+    let mut matches: usize = 0;
+    let mut first = empty_cand();
+    let mut lcp: usize = 0;
+    let mut idx: usize = 0;
+    while idx < limit {
+        let c = cand_at(vms, mode, group, idx);
+        if cand_matches(&typed.bytes, cur_start, len, &c) {
+            if matches == 0 {
+                first = c;
+                lcp = first.len;
+            } else {
+                lcp = shared_prefix(&first, &c, lcp);
+            }
+            matches += 1;
+        }
+        idx += 1;
+    }
+
+    if matches == 0 {
+        return;
+    }
+    if matches == 1 {
+        let ext = first.len - cur_len;
+        if len + ext <= LINE {
+            let mut j: usize = 0;
+            while j < ext {
+                typed.bytes[len + j] = first.bytes[cur_len + j];
+                j += 1;
+            }
+            typed.len = len + ext;
+            if typed.len < LINE {
+                typed.bytes[typed.len] = 32;
+                typed.len += 1;
+            }
+        }
+        return;
+    }
+    let ext = lcp - cur_len;
+    if ext > 0 {
+        if len + ext <= LINE {
+            let mut j: usize = 0;
+            while j < ext {
+                typed.bytes[len + j] = first.bytes[cur_len + j];
+                j += 1;
+            }
+            typed.len = len + ext;
+        }
+    } else {
+        list_candidates(hw, vms, typed, cur_start, mode, group);
     }
 }
 
@@ -3103,6 +3488,24 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
+    ensures only_enter {
+        shell.old.begun ≡ true → specs.key_char key ≢ 13 → specs.key_char key ≢ 10
+          → (disks.new ≡ disks.old) × (shell.new.told ≡ shell.old.told)
+    }
+    ensures tab {
+        shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.key_char key ≡ 9
+          → (result ≡ 0) × (shell.new.past ≡ shell.old.past)
+            × (shell.new.attached ≡ shell.old.attached) × (shell.new.open ≡ shell.old.open)
+            × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
+            × (shell.new.info ≡ shell.old.info) × (shell.new.told ≡ shell.old.told)
+            × (disks.new ≡ disks.old)
+    }
+    ensures console_keys {
+        shell.old.begun ≡ true → shell.old.attached < 64
+          → specs.key_char key ≢ 13 → specs.key_char key ≢ 10
+          → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
+          → shell.new.typed ≡ shell.old.typed
+    }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
     if !shell.begun {
@@ -3153,6 +3556,8 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     } else if code == 16 || code == 14 || code == 0 {
         // The arrows up and down, or Ctrl-P and Ctrl-N.
         recall(&mut shell.past, &mut shell.typed, code == 16 || (code == 0 && scan == UP));
+    } else if code == 9 {
+        complete(hw, &shell.vms, &mut shell.typed);
     } else if code >= 32 && code < 127 && shell.typed.len < LINE {
         add_byte(&mut shell.typed, code as u8);
     }

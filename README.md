@@ -297,8 +297,9 @@ processors. Another guest that starts processors without that delay may miss som
 once. Once the firmware runs as the guest, the UEFI stub asks the firmware for keys, from its
 keyboard or serial console, and hands each to ratvisor by VMCALL. ratvisor does the rest, in
 Rattle, and answers on the screen and the serial port. The prompt follows the last answer, and the
-console scrolls. The arrows up and down bring back the last 16 commands, and Ctrl-C or Ctrl-U
-clears the line. The commands:
+console scrolls. The arrows up and down bring back the last 16 commands, Tab completes command groups, subcommand verbs,
+`stor format anyway`, and present machine names (listing matches on a single Tab when ambiguous), and Ctrl-C
+or Ctrl-U clears the line. The commands:
 
 | Command | What it does |
 |---|---|
@@ -567,7 +568,16 @@ and `term`), and `disks` unchanged (`obey::reports`, `obey::report_extra`, outsi
 `MutatesAttach` and `TouchesStorage`). What `render_report` prints on the screen or serial port is not proved
 to match the fields of `ReportStats` or to stay within 94 bytes per line (`tools/shell-demo.py` checks the raw
 serial output before normalization for CRLF line endings, printable ASCII without ANSI escapes, at most 94
-bytes per line, and exact rendered figures). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
+bytes per line, and exact rendered figures). Tab completion (`complete`, called from `take_key` only at the
+shell prompt and without access to `Shell`, `Disks`, `Layout`, or `Past`) derives its candidates from the same
+command table and proves (`cmd_arg_kind::vm_matches_help`) that `ARG_VM` agrees with `VM` placeholders across
+all 26 commands; `complete` preserves `hw`, keeps the typed prefix within 96 bytes, leaves the line unchanged
+on no match, rules out no matching candidate, appends a trailing space only on a unique complete match,
+extends to the full shared prefix whenever it fits, and produces words accepted by `lookup_group`,
+`lookup_command`, or `resolve_vm_spec`. `take_key` proves non-Enter keys never change `disks` or `told`
+(`only_enter`), Tab at the prompt returns `NEXT_KEY` without changing history, attachment, forwards, owners,
+or storage (`tab`), and non-Enter keys while a console stays shown leave the prompt buffer unchanged (`console_keys`). Not
+proved of Tab completion: what is listed on screen or serial, and that keys arrive as typed. In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
 from drive failure). Not proved: that a command which could work does not fail, and that the text on the
@@ -1455,7 +1465,8 @@ The other 104 survive, each marked in the list with its reason:
 - 86 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
-  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs);
+  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
+    and `list_candidates` listing Tab-completion candidates with one space instead of two);
   - that a reset resets the machine (two mutants);
   - a handler that stops after every CPUID, and one that stops at every HLT;
   - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
@@ -2038,6 +2049,9 @@ do not. The main gaps:
   them. Volumes on it cannot be used meanwhile. ratvisor looks again and again whether it has stopped, and then sets it up anew.
   That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
+- Shell Tab completion does not complete volume names (which would require drive reads), numeric slots, new
+  names (`NAME`/`NEW`), sizes, sectors, ports, or free text, and does not provide mid-line cursor editing,
+  candidate cycling, double-Tab state, or completion inside a guest console (where Tab is sent to the guest).
 - Virtual machines:
   - one disk each. The small Ubuntu has no systemd, and what `vm create` puts on a root drive is that one, not the cloud image;
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
@@ -2176,7 +2190,8 @@ do not. The main gaps:
     mutants);
   - that a SIPI exit under a hypervisor waits before it starts the processor. Time is not part
     of the contracts' state, so a SIPI exit that does not wait meets them (one mutant);
-  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs);
+  - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
+    and `list_candidates` listing Tab-completion candidates with one space instead of two);
   - that a guest's reset resets the machine. Devices are not part of the state that the
     contracts speak of, so the contracts can bound which ports `reset_machine` writes, but not
     that it writes them or what it writes (two mutants show it).

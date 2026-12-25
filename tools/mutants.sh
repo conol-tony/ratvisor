@@ -2657,6 +2657,33 @@ rv_shell ¦ report-clears-owners ¦     if cmd == CMD_SYSTEM_REPORT {⏎        
 rv_shell ¦ report-corrupts-stats-before-render ¦     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats); ¦     let mut stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    stats.free_mib = stats.pool_mib;⏎    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
 # `collect_report_stats` always marks the volume store as usable.
 rv_shell ¦ report-store-always-usable ¦         store_usable, ¦         store_usable: true,
+# ---- Shell Tab completion (ratvisor#7) ----
+# Tab also runs `obey` on the prompt line.
+rv_shell ¦ tab-obeys ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed); ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        let _ = obey(hw, layout, shell, disks);
+# `complete` overwrites from one byte before `len` instead of keeping the typed prefix.
+rv_shell ¦ tab-drops-byte ¦             while j < ext {⏎                typed.bytes[len + j] = first.bytes[cur_len + j];⏎                j += 1;⏎            }⏎            typed.len = len + ext;⏎            if typed.len < LINE { ¦             let base = if len > 0 { len - 1 } else { 0 };⏎            while j < ext {⏎                typed.bytes[base + j] = first.bytes[cur_len + j];⏎                j += 1;⏎            }⏎            typed.len = len + ext;⏎            if typed.len < LINE {
+# `complete` drops the `len + ext <= LINE` room check on a unique match.
+rv_shell ¦ tab-overflows ¦     if matches == 1 {⏎        let ext = first.len - cur_len;⏎        if len + ext <= LINE { ¦     if matches == 1 {⏎        let ext = first.len - cur_len;⏎        if len + ext <= LINE + 16 {
+# `complete` completes to the first candidate when several candidates match.
+rv_shell ¦ tab-first-candidate ¦     let ext = lcp - cur_len;⏎    if ext > 0 { ¦     let ext = first.len - cur_len;⏎    if ext > 0 {
+# `complete` appends a trailing space even when several candidates match.
+rv_shell ¦ tab-space-when-ambiguous ¦             typed.len = len + ext;⏎        }⏎    } else {⏎        list_candidates(hw, vms, typed, cur_start, mode, group); ¦             typed.len = len + ext;⏎            if typed.len < LINE {⏎                typed.bytes[typed.len] = 32;⏎                typed.len += 1;⏎            }⏎        }⏎    } else {⏎        list_candidates(hw, vms, typed, cur_start, mode, group);
+# `complete` cuts the shared prefix extension to at most one byte.
+rv_shell ¦ tab-short-lcp ¦     let ext = lcp - cur_len;⏎    if ext > 0 { ¦     let ext = if lcp > cur_len { 1 } else { 0 };⏎    if ext > 0 {
+# `cand_at` offers verbs from any group instead of checking `cmd_group(id) == group`.
+rv_shell ¦ tab-verb-any-group ¦         if cmd_group(id) == group {⏎            slice_cand(cmd_verb(id))⏎        } else {⏎            empty_cand()⏎        } ¦         if cmd_group(id) != GRP_NONE {⏎            slice_cand(cmd_verb(id))⏎        } else {⏎            empty_cand()⏎        }
+# `cand_at` offers `help` after `help`.
+rv_shell ¦ tab-help-help ¦     } else if mode == CAND_HELP_GROUPS && idx < GRP_COUNT - 1 {⏎        slice_cand(group_name(idx + 2)) ¦     } else if mode == CAND_HELP_GROUPS && idx < GRP_COUNT - 1 {⏎        slice_cand(group_name(idx + 1))
+# `cand_at` includes absent machine slots as VM-name candidates.
+rv_shell ¦ tab-absent-vm ¦     } else if mode == CAND_VMS && idx < MAX_VMS {⏎        if vms.state[idx] != ABSENT {⏎            name_cand(vms.name_lo[idx], vms.name_hi[idx]) ¦     } else if mode == CAND_VMS && idx < MAX_VMS {⏎        if vms.state[idx] == ABSENT || vms.state[idx] != ABSENT {⏎            name_cand(vms.name_lo[idx], vms.name_hi[idx])
+# `cmd_arg_kind` treats `stor attach` argument 0 (`VOL`) as `ARG_VM`.
+rv_shell ¦ tab-vm-at-vol ¦         || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH) { ¦         || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH || id == CMD_STOR_ATTACH) {
+# `cand_matches` skips checking byte 0 of the prefix.
+rv_shell ¦ tab-prefix-skips-first ¦     let mut i: usize = 0;⏎    while i < end - start {⏎        if bytes[start + i] != cand.bytes[i] { ¦     let mut i: usize = 1;⏎    while i < end - start {⏎        if bytes[start + i] != cand.bytes[i] {
+# Tab resets `shell.past.at` to `shell.past.count`.
+rv_shell ¦ tab-past-reset ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed); ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.past.at = shell.past.count;
+# Tab is handled before checking whether a VM console is attached.
+rv_shell ¦ tab-in-console ¦     if shell.attached < NONE {⏎        if code == 29 || scan == F12 { ¦     if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        prompt(hw, shell);⏎        return NEXT_KEY;⏎    }⏎    if shell.attached < NONE {⏎        if code == 29 || scan == F12 {
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.
@@ -2673,6 +2700,9 @@ rv_area ¦ area-find-named-returns-zero ¦         Outcome::Done => vol,⏎     
 rv_area ¦ area-find-named-non-lowest ¦         Outcome::Done => vol,⏎        Outcome::Refused => VOLUMES, ¦         Outcome::Done => (vol + 1) % VOLUMES,⏎        Outcome::Refused => VOLUMES,
 # `rv_area::unused` skips volume 0 instead of returning the lowest free slot.
 rv_area ¦ area-unused-skips-slot ¦     let mut vol: u64 = 0;⏎    while vol < VOLUMES {⏎        let sectors = size_of( ¦     let mut vol: u64 = 1;⏎    while vol < VOLUMES {⏎        let sectors = size_of(
+# Outside the proofs: `list_candidates` separates listed completion candidates with one space instead of two
+# (what is listed on the screen/serial port is not in any contract; `tools/shell-demo.py`'s `completion` scenario sees it).
+~rv_shell ¦ x-tab-list-order ¦             if row.len > 0 {⏎                add_text(&mut row, b"  ");⏎            } ¦             if row.len > 0 {⏎                add_text(&mut row, b" ");⏎            }
 # Outside the proofs: `render_report` prints `free_mib` where `allocated_mib` belongs (what is printed to the
 # serial port/screen is not tied to `ReportStats` in any contract; `tools/shell-demo.py`'s `report` scenario sees it).
 ~rv_shell ¦ x-report-prints-free-as-allocated ¦     add_number(&mut line, stats.allocated_mib); ¦     add_number(&mut line, stats.free_mib);

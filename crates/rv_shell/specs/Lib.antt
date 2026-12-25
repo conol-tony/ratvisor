@@ -4,7 +4,7 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use ShareOnly, Shells
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, shift_right, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use NoWay, OnlyWay
@@ -12,13 +12,13 @@ pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, UnchangedOrFaile
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Info, ReportStats, Shell, Vms
+from Rattle.rv_shell.types use Cand, Info, Line, ReportStats, Shell, Vms
 from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
 abbrev pub Disjoint : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -485,6 +485,83 @@ cmd_max_of id =
             (cond (eqb id 3) 4
               (cond (eqb id 15) 96 0)))))
 
+-- Help argument usage strings (`cmd_args(id)`) and argument kinds (`cmd_arg_kind(id, k)`).
+abbrev pub the_word_VM : List ℕ
+the_word_VM = [ 86, 77 ]
+
+abbrev pub args_help : List ℕ
+args_help = [ 91, 71, 82, 79, 85, 80, 93 ]
+
+abbrev pub args_vm_create : List ℕ
+args_vm_create = [ 78, 65, 77, 69, 32, 77, 73, 66, 32, 86, 67, 80, 85, 83 ]
+
+abbrev pub args_vm : List ℕ
+args_vm = [ 86, 77 ]
+
+abbrev pub args_vm_clone : List ℕ
+args_vm_clone = [ 86, 77, 32, 78, 69, 87 ]
+
+abbrev pub args_stor_create : List ℕ
+args_stor_create = [ 78, 65, 77, 69, 32, 77, 73, 66 ]
+
+abbrev pub args_stor_clone : List ℕ
+args_stor_clone = [ 86, 79, 76, 32, 78, 69, 87 ]
+
+abbrev pub args_vol : List ℕ
+args_vol = [ 86, 79, 76 ]
+
+abbrev pub args_stor_read : List ℕ
+args_stor_read = [ 86, 79, 76, 32, 83, 69, 67, 84, 79, 82 ]
+
+abbrev pub args_stor_write : List ℕ
+args_stor_write = [ 86, 79, 76, 32, 83, 69, 67, 84, 79, 82, 32, 84, 69, 88, 84 ]
+
+abbrev pub args_stor_attach : List ℕ
+args_stor_attach = [ 86, 79, 76, 32, 86, 77 ]
+
+abbrev pub args_net_forward : List ℕ
+args_net_forward = [ 80, 79, 82, 84, 32, 86, 77, 32, 86, 77, 80, 79, 82, 84 ]
+
+abbrev pub args_net_unforward : List ℕ
+args_net_unforward = [ 80, 79, 82, 84 ]
+
+abbrev pub cmd_args_of : ℕ → List ℕ
+cmd_args_of id =
+    cond (eqb id 1) args_help
+      (cond (eqb id 3) args_vm_create
+        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || eqb id 17)))) args_vm
+          (cond (eqb id 8) args_vm_clone
+            (cond (eqb id 10) args_stor_create
+              (cond (eqb id 11) args_stor_clone
+                (cond (eqb id 12 || eqb id 13) args_vol
+                  (cond (eqb id 14) args_stor_read
+                    (cond (eqb id 15) args_stor_write
+                      (cond (eqb id 16) args_stor_attach
+                        (cond (eqb id 21) args_net_forward
+                          (cond (eqb id 22) args_net_unforward [])))))))))))
+
+-- Argument completion kind for command `id` at 0-indexed argument `k`:
+--   0 = ARG_NONE, 1 = ARG_VM, 2 = ARG_ANYWAY.
+abbrev pub cmd_arg_kind_of : ℕ → ℕ → ℕ
+cmd_arg_kind_of id k =
+    cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || eqb id 17)))))) 1
+      (cond (eqb k 1 && (eqb id 16 || eqb id 21)) 1
+        (cond (eqb k 0 && eqb id 18) 2 0))
+
+-- Start of 0-indexed word `k` in a space-separated byte list `bytes` of length `len`.
+unfoldable pub nth_word_start : List ℕ → ℕ → ℕ → ℕ → ℕ
+nth_word_start bytes len zero from_ = past_blanks bytes (len - from_) from_
+nth_word_start bytes len (suc k) from_ =
+    let s = past_blanks bytes (len - from_) from_ in
+    let e = past_word bytes (len - s) s in
+    nth_word_start bytes len k e
+
+abbrev pub ArgWordIs : List ℕ → ℕ → List ℕ → Type 0
+ArgWordIs args k word =
+    let len = length args in
+    let s = nth_word_start args len k 0 in
+    Says args s (past_word args (len - s) s) word
+
 -- The word that starts at `start` is the text; and how many argument words follow it.
 abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
 WordAt bytes len start text = Says bytes start (second_end bytes len start) text
@@ -950,3 +1027,129 @@ ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
         × (r.store_free_mib ≡ r.store_free_chunks / 4))
   × (r.store_state ≢ 5
       → (r.store_chunks ≡ 0) × (r.store_free_chunks ≡ 0) × (r.store_free_mib ≡ 0))
+
+-- ---- Shell Tab completion specs (ratvisor#7) ----
+
+-- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
+abbrev pub key_char : ℕ → ℕ
+key_char key =
+    let code = key % 65536 in
+    cond (eqb (bit_and (shift_right key 32) 12) 0) code
+      (cond (ltb 63 code && ltb code 128) (code % 32) code)
+
+-- Walks words from `from_` in `bytes[0..len)` with fuel `fuel`, returning the count of whole words
+-- strictly before the current word (the last word when it touches `len`, or empty at `len` after a blank).
+unfoldable pub scan_pos : List ℕ → ℕ → ℕ → ℕ → ℕ
+scan_pos _ _ zero _ = 0
+scan_pos bytes len (suc fuel) from_ =
+    let s = past_blanks bytes (len - from_) from_ in
+    cond (eqb s len) 0
+      (let e = past_word bytes (len - s) s in
+        cond (eqb e len) 0 (suc (scan_pos bytes len fuel e)))
+
+-- Walks words from `from_` in `bytes[0..len)` with fuel `fuel`, returning the start offset of the current word.
+unfoldable pub scan_cur_start : List ℕ → ℕ → ℕ → ℕ → ℕ
+scan_cur_start _ len zero _ = len
+scan_cur_start bytes len (suc fuel) from_ =
+    let s = past_blanks bytes (len - from_) from_ in
+    cond (eqb s len) len
+      (let e = past_word bytes (len - s) s in
+        cond (eqb e len) s (scan_cur_start bytes len fuel e))
+
+abbrev pub cur_pos : List ℕ → ℕ → ℕ
+cur_pos bytes len = scan_pos bytes len len 0
+
+abbrev pub cur_word_start : List ℕ → ℕ → ℕ
+cur_word_start bytes len = scan_cur_start bytes len len 0
+
+-- Unpacks up to `n` little-endian non-zero bytes from `w`, stopping at the first zero byte.
+unfoldable pub unpack_u64 : ℕ → ℕ → List ℕ
+unpack_u64 _ zero = []
+unpack_u64 w (suc n) =
+    let b = w % 256 in
+    cond (eqb b 0) [] (b ∷ unpack_u64 (w / 256) n)
+
+-- Exact byte list of a packed `Name` (matching `add_name`).
+abbrev pub name_bytes : Name → List ℕ
+name_bytes nm =
+    let lo_bs = unpack_u64 nm.lo 8 in
+    cond (eqb (length lo_bs) 8) (lo_bs ++ unpack_u64 nm.hi 7) lo_bs
+
+-- Whether `bytes[start..end_)` is a byte-for-byte prefix of `cand`.
+abbrev pub Matches : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Matches bytes start end_ cand =
+    (end_ - start ≤ length cand)
+      × ((i : ℕ) → i < end_ - start → get_or bytes (start + i) 0 ≡ get_or cand i 0)
+
+-- Whether `cand` is a valid completion candidate for `(v, bytes, len)`.
+abbrev pub IsCandidate : Vms → List ℕ → ℕ → List ℕ → Type 0
+IsCandidate v bytes len cand =
+    let p = cur_pos bytes len in
+    let w0_s = past_blanks bytes len 0 in
+    let w0_e = second_end bytes len w0_s in
+    let w1_s = second_start bytes len in
+    let w1_e = second_end bytes len w1_s in
+    ((p ≡ 0) × ((g : ℕ) × (1 ≤ g) × (g ≤ 5) × (cand ≡ group_word g)))
+  ⊎ (((p ≡ 1) × Says bytes w0_s w0_e the_word_help
+        × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × (cand ≡ group_word g)))
+  ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says bytes w0_s w0_e (group_word g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × (cand ≡ cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × Says bytes w0_s w0_e (group_word g) × Says bytes w1_s w1_e (cmd_verb_of id)
+        × (((cmd_arg_kind_of id (p - 2) ≡ 1)
+              × ((slot : ℕ) × (slot < 64) × Present v slot × (cand ≡ name_bytes (vm_name v slot))))
+            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × (cand ≡ the_word_anyway)))))))
+
+-- Whether `cand` is a candidate for `(v, bytes, len)` matching the current word.
+abbrev pub MatchingCand : Vms → List ℕ → ℕ → List ℕ → Type 0
+MatchingCand v bytes len cand =
+    IsCandidate v bytes len cand × Matches bytes (cur_word_start bytes len) len cand
+
+-- Candidate table helpers used internally by `cand_at` and `complete`.
+abbrev pub cand_limit_of : ℕ → ℕ
+cand_limit_of mode =
+    cond (eqb mode 1) 5
+      (cond (eqb mode 2) 4
+        (cond (eqb mode 3) 25
+          (cond (eqb mode 4) 1
+            (cond (eqb mode 5) 64 0))))
+
+abbrev pub cand_at_of : Vms → ℕ → ℕ → ℕ → List ℕ
+cand_at_of v mode group idx =
+    cond (eqb mode 1) (cond (ltb idx 5) (group_word (idx + 1)) [])
+      (cond (eqb mode 2) (cond (ltb idx 4) (group_word (idx + 2)) [])
+        (cond (eqb mode 3)
+          (cond (ltb idx 25) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
+          (cond (eqb mode 4) (cond (eqb idx 0) the_word_anyway [])
+            (cond (eqb mode 5)
+              (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
+              []))))
+
+-- Whether `c : Cand` holds exact byte list `w`.
+abbrev pub CandIs : Cand → List ℕ → Type 0
+CandIs c w = (c.len ≡ length w) × ((i : ℕ) → i < c.len → get_or c.bytes i 0 ≡ get_or w i 0)
+
+-- End of the completed word in `new` (excluding any single trailing space appended by `complete`).
+abbrev pub completed_end : Line → Line → ℕ
+completed_end old new =
+    cond (ltb old.len new.len && eqb (get_or new.bytes (new.len - 1) 0) 32) (new.len - 1) new.len
+
+-- Whether `new.bytes[cs..w_end)` is accepted by the shell's own lookup for `(v, old.bytes, old.len)`.
+abbrev pub AcceptedWord : Vms → List ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+AcceptedWord v old_bytes old_len new_bytes cs w_end =
+    let p = cur_pos old_bytes old_len in
+    let w0_s = past_blanks old_bytes old_len 0 in
+    let w0_e = second_end old_bytes old_len w0_s in
+    let w1_s = second_start old_bytes old_len in
+    let w1_e = second_end old_bytes old_len w1_s in
+    ((p ≡ 0) × ((g : ℕ) × (1 ≤ g) × (g ≤ 5) × Says new_bytes cs w_end (group_word g)))
+  ⊎ (((p ≡ 1) × Says old_bytes w0_s w0_e the_word_help
+        × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says new_bytes cs w_end (group_word g)))
+  ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says old_bytes w0_s w0_e (group_word g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × Says new_bytes cs w_end (cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × Says old_bytes w0_s w0_e (group_word g) × Says old_bytes w1_s w1_e (cmd_verb_of id)
+        × (((cmd_arg_kind_of id (p - 2) ≡ 1)
+              × (resolve_vm_spec v new_bytes cs w_end < 64)
+              × Present v (resolve_vm_spec v new_bytes cs w_end))
+            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × Says new_bytes cs w_end the_word_anyway))))))
