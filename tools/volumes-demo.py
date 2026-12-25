@@ -204,6 +204,22 @@ def linux(shell, report, ask):
     ask("stop 1", "stopped", r"^stopped$")
     ask("volume list")
 
+    report.say("\n== Machine 0 is deleted, and its number goes to one that starts in the other way, and then to one like the first ==")
+    def starts(what, wanted, never):
+        ask("start 0", "it starts", r"^started vm 0")
+        shell.type("console 0")
+        said = shell.until("login: ", 240)
+        report.expect(what, wanted in said and never not in said)
+        leave()
+        ask("stop 0", "stopped", r"^stopped$")
+        ask("delete 0", "deleted", r"^deleted")
+    ask("delete 0", "deleted", r"^deleted\nvolume 0 was its disk")
+    ask("create 2048 2 1024", "a machine with an empty root drive has the number now", r"^created vm 0 with volume 2 as its root drive")
+    starts("the small Ubuntu starts, and puts itself there", "ratvisor-root: done", "cloudimg-rootfs")
+    ask("create 2048 2 0", "another has the number", r"^created vm 0, which has no disk")
+    ask("volume attach 0 0", "with the cloud image as its disk", r"^attached$")
+    starts("the cloud image starts", "root=LABEL=cloudimg-rootfs", "ratvisor-root")
+
 
 def volumes(shell, report, ask, greet):
     """The commands on volumes, without a machine."""
@@ -267,7 +283,7 @@ def main():
     if usb:
         drive = ["-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms"]
     qemu = subprocess.Popen(
-        [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "600", "--",
+        [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "900", "--",
          "-drive", f"if=none,id=vms,file={disk},format=raw", *drive,
          "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
     report = Report(f"{run}/demo.txt")

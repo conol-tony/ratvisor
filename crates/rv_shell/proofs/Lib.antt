@@ -8,7 +8,8 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌�
 from Rattle.rv_shell.crate.needs use add-returns-clause-made-goal, add-returns-goal, volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
     show_sector-returns-then-told-ne0-goal, write_sector-returns-goal, list_volumes-returns-then-not-usable-goal,
     clone_vm-returns-then-sectors-eq18446744073709551615-goal, clone_vm-returns-then-new-ge64-goal, clone_vm-returns-then-new-ge64-clause-undone-goal,
-    start_vm-returns-then-not-matches-clause-disks-goal, create_with_root-returns-then-machine-ge64-goal, create_with_root-returns-then-told-ne0-goal,
+    cloud_image-returns-then-size-eq18446744073709551615-goal, cloud_image-returns-then-not-matches-goal, cloud_image-returns-then-not-matches-2-goal,
+    clone_vm-returns-then-not-usable-goal, create_with_root-returns-then-not-usable-goal, create_with_root-returns-then-machine-ge64-goal, create_with_root-returns-then-told-ne0-goal,
     create_with_root-give-requires-goal, create_with_root-returns-clause-rooted-goal,
     clone_vm-returns-then-told-ne0-goal, clone_vm-give-requires-goal, clone_vm-returns-clause-cloned-goal,
     volume_command-returns-then-first-ge128-goal, volume_command-returns-then-is_word-5-goal, volume_command-returns-then-is_word-6-goal
@@ -239,13 +240,51 @@ clone_vm-returns-clause-cloned known _ =
 
 -- ---- A machine with a root drive ----
 
-pub start_vm-returns-then-not-matches-clause-disks {𝓁} : start_vm-returns-then-not-matches-clause-disks-goal {𝓁}
-start_vm-returns-then-not-matches-clause-disks known =
-    let ready = known.volumes_ready.ensures in
+pub cloud_image-returns-then-size-eq18446744073709551615 {𝓁} : cloud_image-returns-then-size-eq18446744073709551615-goal {𝓁}
+cloud_image-returns-then-size-eq18446744073709551615 known =
+    let e = known.size_of-size.ensures in
+    (known.end-hw, orderly_after known.args.disks.old known.args.disks.new known.requires
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)), grind only (known.end-disks))
+
+pub cloud_image-returns-then-not-matches {𝓁} : cloud_image-returns-then-not-matches-goal {𝓁}
+cloud_image-returns-then-not-matches known =
     let e = known.fetch-outcome.ensures in
-    (orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
+    let holds : (u : ℕ) → Holds (disk_of known.args.disks.old.volumes) u → Holds (disk_of known.borrow-fetch.new) u =
+        λ u h. e.holds u (known.size_of-size.ensures.holds u h) in
+    (known.end-hw, orderly_after known.args.disks.old known.args.disks.new known.requires
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)), grind only (known.end-disks))
+
+pub cloud_image-returns-then-not-matches-2 {𝓁} : cloud_image-returns-then-not-matches-2-goal {𝓁}
+cloud_image-returns-then-not-matches-2 known =
+    let e = known.fetch-second.ensures in
+    let holds : (u : ℕ) → Holds (disk_of known.args.disks.old.volumes) u → Holds (disk_of known.borrow-fetch-3.new) u =
+        λ u h. e.holds u (known.fetch-outcome.ensures.holds u (known.size_of-size.ensures.holds u h)) in
+    (known.end-hw, orderly_after known.args.disks.old known.args.disks.new known.requires
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)), grind only (known.end-disks))
+
+pub clone_vm-returns-then-not-usable {𝓁} : clone_vm-returns-then-not-usable-goal {𝓁}
+clone_vm-returns-then-not-usable known =
+    let ready = known.volumes_ready.ensures in
+    let e = known.unused-to.ensures in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable.ensures.value in
+    let holds : (u : ℕ) → Holds (disk_of known.borrow-volumes_ready.new.volumes) u → Holds (disk_of known.borrow-unused.new) u =
+        λ u h. e.holds u (known.size_of-sectors.ensures.holds u h) in
+    (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
+      (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, holds)),
+      grind only (known.end-vms, known.requires.1),
+      subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.2))
+
+pub create_with_root-returns-then-not-usable {𝓁} : create_with_root-returns-then-not-usable-goal {𝓁}
+create_with_root-returns-then-not-usable known =
+    let ready = known.volumes_ready.ensures in
+    let e = known.unused-to.ensures in
+    let hw : known.args.hw.new ≡ known.borrow-volumes_ready-2.new = known.put_text-then-not-usable.ensures.value in
+    (hw ∙ ready.value.0, orderly_after known.borrow-volumes_ready.new known.args.disks.new ready.value.1
       (grind only (known.end-disks, e.value)) (grind only (known.end-disks)) (grind only (known.end-disks, e.holds)),
-      grind only (known.end-disks, ready.value.2))
+      grind only (known.end-vms, known.requires.1),
+      subst (λ (m : Machine). Linked m known.args.vms.new) (sym (hw ∙ ready.value.0))
+        (subst (λ (v : Vms). Linked known.args.hw.old v) (sym known.end-vms) known.requires.2))
 
 pub create_with_root-returns-then-machine-ge64 {𝓁} : create_with_root-returns-then-machine-ge64-goal {𝓁}
 create_with_root-returns-then-machine-ge64 known =

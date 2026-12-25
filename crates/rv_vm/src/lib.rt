@@ -101,8 +101,9 @@ const VM_MSI_ADDRESS: u64 = 16;
 const VM_MSI_DATA: u64 = 17;
 const VM_WHY: u64 = 18;
 const VM_FIRST: u64 = 19;
-/// Whether the machine's disk has partitions, and so a system that starts in its own way (`load_linux`).
-const VM_PARTED: u64 = 62;
+/// Whether the machine's disk has Ubuntu's cloud image, which starts in its own way (`load_linux`). `forget` clears it,
+/// and `start` says it anew before Linux is loaded.
+const VM_CLOUD: u64 = 62;
 
 // The words of a virtio device, the disk at `DISK` and the network's card at `NET`: what the driver
 // set, the MSI-X control, and the request that the firmware's side has.
@@ -1917,9 +1918,9 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64) -> u6
         return WHY_BAD_LINUX;
     }
     let linux = hw_file_size(hw, 0);
-    // A disk with partitions has the cloud image, whose own initial file system finds its root by the label. On any
-    // other disk, one of zeros too, the small Ubuntu looks by itself (guest/root).
-    let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_PARTED) != 0 && hw_file_size(hw, 2) != 0;
+    // The cloud image's own initial file system finds its root by the label, and waits for it if it is not there. With any
+    // other disk, one of zeros too, the small Ubuntu starts, and looks by itself what the disk has (guest/root).
+    let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) != 0 && hw_file_size(hw, 2) != 0;
     let system: u64 = if disk { 2 } else { 1 };
     let initrd = hw_file_size(hw, system);
     let mut sectors = peek(hw, 0x1f1, 1) % 0x100;
@@ -3042,9 +3043,9 @@ fn place(hw: &mut Hw, vm: u64, k: u64) -> bool
 }
 
 /// Starts a machine with `count` virtual processors, which are given to the processors but this
-/// one, as evenly as can be, so that some may have several. `parted` says whether its disk, if it has one, has
-/// partitions.
-pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, parted: bool) -> u64
+/// one, as evenly as can be, so that some may have several. `cloud` says whether its disk, if it has one, has
+/// Ubuntu's cloud image.
+pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, cloud: bool) -> u64
     requires {
         (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base size
           × specs.Unmoved hw.old.share vm base size × specs.LayoutFits (specs.layout_of layout.now)
@@ -3077,7 +3078,6 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     }
     hw_settle(hw, vm, base, size);
     put(hw, vm, VM_COUNT, count);
-    put(hw, vm, VM_PARTED, if parted { 1 } else { 0 });
     put(hw, vm, VM_BAR, 0xc000);
     put(hw, vm, DISK + BAR, 0xc100);
     put(hw, vm, DISK + TABLE, devices_at(size));
@@ -3091,6 +3091,7 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     let typed = hw_ring_count(hw, input(vm));
     put(hw, vm, VM_READ, typed);
     forget(hw, vm);
+    put(hw, vm, VM_CLOUD, if cloud { 1 } else { 0 });
     next_epoch(hw, vm);
     put(hw, vm, VM_STATE, RUNS);
     // The first one last, as it starts the others.
@@ -3174,12 +3175,14 @@ pub fn stop(hw: &mut Hw, vm: u64) -> bool
     true
 }
 
-/// Leaves out what a machine's serial port has sent until now.
+/// Leaves out what a machine's serial port has sent until now, and what was known of the disk of the one that had this
+/// number before.
 pub fn forget(hw: &mut Hw, vm: u64)
     ensures { hw.new ≡ hw.old }
 {
     let count = hw_ring_count(hw, output(vm));
     put(hw, vm, VM_FIRST, count);
+    put(hw, vm, VM_CLOUD, 0);
 }
 
 /// Where in the ring of its output the machine's own begins.

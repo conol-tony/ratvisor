@@ -2520,17 +2520,33 @@ rv_shell ¦ root-anyway ¦ let root = if three { third } else ¦ let root = if t
 rv_shell ¦ root-not-called ¦             shell.told = create_with_root(hw, &mut shell.vms, disks, first + first % 2, second, root); ¦             shell.told = DONE;
 # A root drive that is larger than a volume can be is asked for.
 rv_shell ¦ root-too-large ¦         if three && third > 16384 { ¦         if three && third > 16385 {
-# `start` looks at the volume after the machine's.
-rv_shell ¦ start-looks-elsewhere ¦         if !volumes_ready(hw, disks) {⏎            return FAILED;⏎        }⏎        let vol = disks.of[slot] - 1; ¦         let vol = disks.of[slot] - 2;
+# `start` looks at another volume than the machine's, one that can be there (the review's).
+rv_shell ¦ start-looks-elsewhere ¦         let vol = disks.of[slot] - 1;⏎        let what ¦         let vol = disks.of[slot] % 128;⏎        let what
+# `start` goes on though the drive did not say what the volume has.
+rv_shell ¦ start-unsaid-goes-on ¦         if what == UNSAID { ¦         if what == 3 {
+# That the drive did not say it is told as a volume that has something else.
+rv_shell ¦ start-unsaid-hidden ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return UNSAID; ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return ANOTHER;
+# The volume's second sector is taken for its first.
+rv_shell ¦ start-looks-past ¦ disks.slots, vol, 0, 3, 0); ¦ disks.slots, vol, 1, 3, 0);
+# `create MIB VCPUS 0` says that it is done, and makes no machine (the review's).
+rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.told = create_with_root( ¦         if three && third == 0 {⏎            shell.told = DONE;⏎            return NEXT_KEY;⏎        }⏎        if root != 0 {⏎            shell.told = create_with_root(
+# `create` without a root drive says that it failed, and the machine is there.
+rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = FAILED;
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };
-# Outside the proofs: every volume is taken for a disk without partitions, and a cloud image does not start from it (tools/volumes-demo.py
-# --linux sees it).
-~rv_shell ¦ x-start-no-partitions ¦     words[63] >> 48 == 0xaa55 ¦     words[63] >> 48 == 0x55aa
+# Outside the proofs: every volume counts as one without the cloud image, which then does not start (which files a machine starts with is in no
+# contract; tools/volumes-demo.py --linux sees it).
+~rv_shell ¦ x-start-no-cloud ¦     if has_label(&disks.volumes.work.words) { CLOUD } ¦     if has_label(&disks.volumes.work.words) { ANOTHER }
+# Outside the proofs: the label of the file system is not looked at, so that Linux waits for a root device that is not there (the same;
+# tools/volumes-root.py --other sees it).
+~rv_shell ¦ x-start-any-label ¦     if has_label(&disks.volumes.work.words) { CLOUD } else { ANOTHER } ¦     CLOUD
+# Outside the proofs: that the drive did not say which volumes there are is told as if every number were taken (what is printed is in no contract;
+# tools/volumes-usb.py sees it).
+~rv_shell ¦ x-root-lookup-hidden ¦ b"not created: the drive did not say which volumes there are\r\n" ¦ b"not created: every volume's number is taken\r\n"
 # Outside the proofs: every disk is started as the cloud image, as it was before a machine had a root drive: Linux waits for a root device that is
-# not there. Which files a machine starts with is in no contract (tools/volumes-root.py sees it).
-~rv_vm ¦ x-vm-always-cloud ¦     let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_PARTED) != 0 && ¦     let disk = disk_sectors(hw, vm % 64) != 0 &&
+# not there (the same; tools/volumes-root.py sees it).
+~rv_vm ¦ x-vm-always-cloud ¦     let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) != 0 && ¦     let disk = disk_sectors(hw, vm % 64) != 0 &&
 MUTANTS
 }
 

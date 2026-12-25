@@ -66,9 +66,9 @@ class Monitor:
             returned = returned or "return" in said
             came = came or said.get("event") == until         # which may be before the answer
 
-def node(served, *fails):
+def node(served, *fails, name="vms"):
     """What qemu-nbd serves at that socket, as QEMU's drive, which fails once at each of the sectors given."""
-    made = {"driver": "blkdebug", "node-name": "vms",
+    made = {"driver": "blkdebug", "node-name": name,
             "image": {"driver": "raw", "file": {"driver": "nbd", "server": {"type": "unix", "path": served}}}}
     if fails:
         made["inject-error"] = [{"event": "none", "iotype": kind, "errno": 5, "sector": at, "once": True} for kind, at in fails]
@@ -191,6 +191,33 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     again("volume read 1 7", r"on the clone", "the sector is read the next time")
     ask("volume list", "all three are there", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nvolume 5: 64 MiB")
 
+    monitor.do("device_del", until="DEVICE_DELETED", id="stick")
+    monitor.do("blockdev-del", **{"node-name": "vms"})
+    monitor.do("blockdev-add", **node(served, name="good"))
+    monitor.do("blockdev-add", **{"driver": "raw", "node-name": "vms", "file": "good"})
+    monitor.do("device_add", driver="usb-storage", bus="usb.0", drive="vms", id="stick")
+    again("volume list", r"^volume 0: 64 MiB", "the disk was plugged in anew, and the volumes are there")
+
+    def fail(name, at):
+        """From now on the disk fails the next read of that sector, once."""
+        monitor.do("blockdev-add", **node(served, ("read", at), name=name))
+        monitor.do("blockdev-reopen", options=[{"driver": "raw", "node-name": "vms", "file": name}])
+
+    report.say("\n== The disk fails a read, of volume 0's record, while `create` looks for a free number ==")
+    fail("record", START + 64)
+    ask("create 256 1 64", "no machine is made, and it is not told that the numbers are taken", r"^not created: the drive did not say which volumes there are$")
+    ask("list", "only the machine from before is there", r"^vm 0: stopped, 256 MiB.*(?!\nvm)$")
+    ask("volume list", "and no new volume", r"^volume 0: 64 MiB\nvolume 1: 64 MiB\nvolume 5: 64 MiB\nfree")
+    fail("again", START + 64)
+    ask("volume attach 0 0", "nor is a volume attached after such a failure", r"the drive failed")
+    ask("volume attach 0 0", "it is the next time", r"^attached$")
+
+    report.say("\n== The disk fails a read, of the first sector of volume 0, when machine 0 starts ==")
+    fail("first", START + DATA)
+    ask("start 0", "it does not start", r"^not started: the drive did not say what is on its volume$")
+    ask("list", "the machine is stopped", r"^vm 0: stopped")
+    ask("start 0", "the next time the volume is read, and only then is Linux looked for, which this stick has not", r"^not started: the firmware found no disk with")
+
 
 def main():
     both = sys.argv[2:] == ["--both"]
@@ -217,7 +244,7 @@ def main():
         file.write(os.urandom(1 << 20))
         file.truncate(END * 512)
     apart = whole(other)
-    server = subprocess.Popen(["qemu-nbd", "-t", "-f", "raw", "-k", served, disk])
+    server = subprocess.Popen(["qemu-nbd", "-t", "-e", "8", "-f", "raw", "-k", served, disk])
     while not os.path.exists(served):
         time.sleep(0.1)
     nvme, fast, all_was = [], f"{run}/nvme.raw", whole(disk)

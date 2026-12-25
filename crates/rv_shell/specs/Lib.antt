@@ -9,6 +9,8 @@ from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use OnlyWay
 pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, content, disk_of, size_of, there
+from Rattle.rv_area.specs use Medium, Token
+from Rattle.rv_area.types use Volumes
 from Rattle.rv_volumes.specs use Image
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
@@ -220,10 +222,6 @@ SizeOk size = (256 ≤ size) × (size ≤ 524288) × ((size ≤ 3072) ⊎ (size 
 unfoldable pub Somewhere : Vms → Vms → ℕ → ℕ → Type 0
 Somewhere old new size vcpus = (n : ℕ) × (n < 64) × Made old new n size vcpus
 
-abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
-Creates old new told size vcpus =
-  ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
-    ⊎ (((told ≡ 1) × (SizeOk size → No)) ⊎ (told ≡ 2))
 
 -- There is a new machine, at a number that was free, as large as machine `n` and with as many processors.
 -- Machine `n` was there and had a volume, which was there. The new machine has a new volume of its own: another one,
@@ -245,6 +243,13 @@ abbrev pub Undone : Vms → Vms → Type 0
 Undone old new = (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0)
   × (get_or old.state i 0 ≢ 0 → (get_or new.base i 0 ≡ get_or old.base i 0) × (get_or new.size i 0 ≡ get_or old.size i 0)
       × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0))
+
+-- What comes of `create`, with or without a third number: if it says that it is done, there is the machine that was asked
+-- for; and if not, the table has the machines that it had.
+abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
+Creates old new told size vcpus =
+  ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
+    ⊎ (((told ≡ 1) × (SizeOk size → No) × Undone old new) ⊎ ((told ≡ 2) × Undone old new))
 
 -- What comes of `clone n`: a machine and a volume as they should be, or no new machine, and each has
 -- the volume of the number it had. In the second case nothing is said here of what that volume holds: after a
@@ -340,3 +345,7 @@ CreatesDisk old new of_old of_new was now told bytes len =
       × (Two bytes len → told ≡ 0
           → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (typed_second bytes len) 16777216)
       × (told ≢ 0 → of_new ≡ of_old)
+
+-- The first sector of volume `v`, as the area holds it, was read, and is what the first 64 words of `work.words` are.
+abbrev pub Probed : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+Probed old new v = (i : ℕ) → i < 64 → get_or new.work.old.words i 0 ≡ content (disk_of old).now v i

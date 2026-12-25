@@ -1,70 +1,99 @@
 #!/bin/bash
 # Mounts a virtual machine's root drive, and first puts this Ubuntu on it if it has nothing but zeros, as a
-# volume that ratvisor just made. Whatever else is on a disk is never written over.
+# volume that ratvisor just made. Whatever else is on a disk is never written, unless someone types `install`.
 #
 # usage: ratvisor-root DISK FOLDER      exit status 0 if the system is mounted on FOLDER, to be started
+#        ratvisor-root install DISK     puts this Ubuntu on the disk, whatever it has; all of that is lost
 #
-# While the system is being put there, the disk's last sector, which is outside of the file system, says so
-# (MARK). If the machine is stopped meanwhile, the next start finds that and begins again.
+# Nothing that a disk says of itself has it written over: only that all of it was read, and is zeros. So if the
+# machine is stopped while Ubuntu is being put there, the next start leaves the disk as it is, and says what to type.
+#
+# A disk counts as a root drive if it has a file system with the label LABEL that has an /init, and the file RECORD with
+# that file system's own UUID, which is written last. That is looked at with the disk made read-only, and
+# without its journal; only then is the file system checked and mounted to be written.
 set -uo pipefail
-disk=$1 at=$2
-MARK='ratvisor: Ubuntu is being put on this disk'
-LABEL=ratvisor-root
-name=${disk##*/}
-sectors=$(blockdev --getsz "$disk") || exit 1
+LABEL=ratvisor-root RECORD=.ratvisor-root
 say() { echo "ratvisor-root: $*"; }
 memory() { say "$*"; say "this Ubuntu runs from memory, and forgets everything when it stops"; exit 1; }
-
-last() { dd if="$disk" bs=512 skip=$((sectors - 1)) count=1 status=none | tr -d '\0'; }
-mark() {  # writes the last sector: the text, and zeros after it
-  { printf '%s' "$1"; head -c $((512 - ${#1})) /dev/zero; } |
-    dd of="$disk" bs=512 seek=$((sectors - 1)) count=1 iflag=fullblock conv=fsync status=none && [ "$(last)" = "$1" ]
+other() {
+  say "$*, and is left as it is"
+  memory "to put Ubuntu on it and lose all that it has, log in as root and type: ratvisor-root install $disk"
 }
 written() { local f; read -r -a f < "/sys/block/$name/stat"; echo $((f[6] / 2048)); }  # MiB, since the start
 
-empty() {  # whether the disk has nothing but zeros, a GiB at a time
-  local from=0 part mib=$((sectors / 2048))
+empty() {  # 0 if every byte of the disk was read and is zero, 1 if one is not, 2 if it cannot be read; a GiB at a time
+  local from=0 part got mib=$((sectors / 2048))
   while [ $((from * 2048)) -lt "$sectors" ]; do
     part=$((sectors - from * 2048))
     [ $part -le 2097152 ] || part=2097152
-    cmp -s -n $((part * 512)) -i $((from * 1048576)):0 "$disk" /dev/zero || return 1
+    cmp -s -n $((part * 512)) -i $((from * 1048576)):0 "$disk" /dev/zero
+    got=$?
+    [ $got = 0 ] || return $got
     from=$((from + 1024))
     [ $from -ge $mib ] || say "$from of $mib MiB are"
   done
 }
 
+ours() {  # whether the disk has a root drive's system; it is not written, not even its journal
+  local id good=1
+  [ "$(blkid -p -s LABEL -o value "$disk")" = "$LABEL" ] && id=$(blkid -p -s UUID -o value "$disk") && [ -n "$id" ] || return 1
+  blockdev --setro "$disk" && [ "$(blockdev --getro "$disk")" = 1 ] || return 1
+  if mount -t ext4 -o ro,noload "$disk" "$at"; then
+    [ -f "$at/$RECORD" ] && [ ! -L "$at/$RECORD" ] && [ "$(head -c 100 "$at/$RECORD")" = "$id" ] && [ -x "$at/init" ] && good=0
+    umount "$at" || good=1
+  fi
+  blockdev --setrw "$disk" || good=1
+  return $good
+}
+
 install_here() {  # install_here MKE2FS_OPTIONS
   local start needs shown pid
+  [ "$sectors" -ge 1048576 ] || { say "the disk is too small for Ubuntu: it has to have 512 MiB"; return 1; }
   start=$(written)
   needs=$(du -sxm / | cut -f1)
   say "putting Ubuntu on the root drive, about $needs MiB; this is done once"
-  # The file system ends 1 MiB before the disk does, or a little more.
-  mke2fs -q -F -t ext4 -L "$LABEL" -E "nodiscard$1" "$disk" "$((sectors / 2048 - 1))M" || return 1
+  mke2fs -q -F -t ext4 -L "$LABEL" -E "nodiscard$1" "$disk" || return 1
   mount -t ext4 "$disk" "$at" || return 1
-  { cp -ax / "$at" && echo "/dev/$name / ext4 defaults 0 1" > "$at/etc/fstab" && sync -f "$at"; } &
+  { cp -ax / "$at" && echo "/dev/$name / ext4 defaults 0 1" > "$at/etc/fstab" && sync -f "$at" &&
+    blkid -p -s UUID -o value "$disk" > "$at/$RECORD" && [ -s "$at/$RECORD" ] && sync -f "$at"; } &
   pid=$!
   while kill -0 $pid 2> /dev/null; do
     sleep 1
     shown=$(($(written) - start))
     [ $((SECONDS % 5)) != 0 ] || say "$shown MiB written"
   done
-  wait $pid && umount "$at" && mark '' || { umount "$at" 2> /dev/null; return 1; }
+  wait $pid && umount "$at" || { umount "$at" 2> /dev/null; return 1; }
   say "done, after $SECONDS s"
 }
 
-if [ "$(last)" = "$MARK" ]; then
-  say "Ubuntu was not put on the root drive to the end: once more"
-  install_here '' || memory "it could not be written"
-elif [ "$(blkid -p -s LABEL -o value "$disk")" != "$LABEL" ]; then
-  [ "$sectors" -ge 1048576 ] || memory "the disk is too small for Ubuntu: it has to have 512 MiB"
+if [ "${1:-}" = install ]; then
+  disk=${2:-} at=$(mktemp -d) || exit 1
+  [ $# = 2 ] && [ -b "$disk" ] || { say "usage: ratvisor-root install DISK"; exit 1; }
+  name=${disk##*/}
+  sectors=$(blockdev --getsz "$disk") || exit 1
+  ! grep -q "^$disk " /proc/mounts || { say "$disk is in use"; exit 1; }
+  blockdev --setrw "$disk"
+  install_here '' || { say "Ubuntu could not be put on the disk"; exit 1; }
+  say "it runs from the disk when the machine is stopped and started again"
+  exit 0
+fi
+
+disk=$1 at=$2 name=${1##*/}
+sectors=$(blockdev --getsz "$disk") || exit 1
+if ! ours; then
+  [ "$(blkid -p -s LABEL -o value "$disk")" != "$LABEL" ] ||
+    other "the disk has the label of a root drive, but Ubuntu was not put there to the end, or it is something else"
   say "looking whether the disk is empty"
-  empty ||
-    memory "the disk has something else on it, and is left as it is"
+  empty
+  case $? in
+    0) ;;
+    1) other "the disk has something else on it" ;;
+    *) memory "the disk cannot be read" ;;
+  esac
   say "it is, after $SECONDS s"
-  mark "$MARK" || memory "the disk cannot be written"
   install_here ,assume_storage_prezeroed=1 || memory "Ubuntu could not be put on the disk"
+  ours || memory "Ubuntu was put on the disk, but it is not there"
 fi
 e2fsck -p "$disk"
 [ $? -lt 4 ] || memory "the file system on $disk needs a repair: e2fsck $disk"
 mount -t ext4 "$disk" "$at" || memory "$disk cannot be mounted"
-[ -x "$at/init" ] || { umount "$at"; memory "$disk has no /init"; }

@@ -10,8 +10,9 @@ there:
     volume format, volume create 0 4096, create 4096 2, start 0, console 0, stop 0, volume attach 0 0, start 0, console 0
 
 and then looks whether each drive kept what was written to it. With --stop, a machine is stopped while Ubuntu is
-being put on its drive, and started again; and a machine is cloned, and one is made without a disk. With --other, a volume that has
-something else on it is a machine's disk: it is not written.
+being put on its drive, and started again, which leaves the drive as it is until someone types that Ubuntu is to be put there;
+and a machine is cloned, and one is made without a disk. With --other, volumes that have something else on them are a machine's
+disk, one after the other: none may be written, not one byte, and the machine starts all the same.
 
 It needs what tools/fetch-guest.sh gets, and 1 GB for the scratch file. RUN_DIR gets the same files as from
 tools/volumes-demo.py, whose environment it takes too: with USB=1 the drive is a USB disk. No drive of this computer is
@@ -44,8 +45,8 @@ class Run:
         self.report.say(f"\n{PROMPT}console {vm}\n" + "\n".join(lines))
         return said
 
-    def login(self, vm):
-        for text, then in (("ubuntu", "Password: "), ("ubuntu", r"\$ ")):
+    def login(self, vm, user="ubuntu"):
+        for text, then in ((user, "Password: "), ("ubuntu", r"[$#] ")):
             self.shell.type(text)
             self.shell.until(then, 60)
         self.shell.type("stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y")
@@ -54,7 +55,7 @@ class Run:
     def there(self, vm, line, what=None, fits=""):
         self.shell.count += 1
         self.shell.type(line + f'; echo "EN""D-{self.shell.count}-$?"')
-        said = self.shell.until(rf"END-{self.shell.count}-\d+", 60)
+        said = self.shell.until(rf"END-{self.shell.count}-\d+", 240)
         said = "\n".join(l.strip() for l in said.splitlines() if l.strip()).replace(f"END-{self.shell.count}-", "exit status ")
         self.report.say(f"\nubuntu@vm{vm}$ {line}\n{said}")
         if what:
@@ -122,7 +123,13 @@ def stopped(run):
     ask("stop 1", "it is stopped while Ubuntu is put on the drive", r"^stopped$")
     ask("start 1", "it starts again", r"^started vm 1")
     said = run.console(1)
-    expect("that is begun again, and done", "once more" in said and "ratvisor-root: done" in said[said.rindex("once more"):])
+    expect("the disk is left as it is, as it is not empty, and the system says what to type", "is left as it is" in said and "putting" not in said)
+    run.login(1, "root")
+    run.there(1, "ratvisor-root install /dev/vda", "Ubuntu is put there when that is typed", r"ratvisor-root: done")
+    run.leave()
+    ask("stop 1", "stopped", r"^stopped$")
+    ask("start 1", "it starts again", r"^started vm 1")
+    expect("nothing is put on the drive again", "putting" not in run.console(1))
     run.login(1)
     run.there(1, ROOT, "it runs from the drive", FROM_DRIVE)
     run.there(1, "echo written before the clone > kept; sync")
@@ -142,19 +149,59 @@ def stopped(run):
         ask(f"stop {vm}", "stopped", r"^stopped$")
 
 
+MARK = b"ratvisor: Ubuntu is being put on this disk"       # what an older version of guest/root believed
+
+
+def foreign(folder):
+    """Disks that have something on them, each with what the system is to say of it."""
+    def file(name, mib):
+        with open(path := f"{folder}/{name}.raw", "wb") as made:
+            made.truncate(mib << 20)
+        return path
+
+    def put(path, at, what):
+        with open(path, "r+b") as made:
+            made.seek(at)
+            made.write(what)
+
+    marked = file("marked", 512)
+    put(marked, 1024, b"USER-DATA")
+    put(marked, (512 << 20) - 512, MARK)
+    signed = file("signed", 64)
+    put(signed, 510, b"\x55\xaa")
+    late = file("late", 1024)
+    put(late, 2000000 * 512, b"this is not to be lost")
+    named = file("named", 32)
+    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", "ratvisor-root", named], check=True)
+    # The same with a journal that is not empty, which a mount would write back, and with an /init.
+    dirty = file("dirty", 64)
+    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", "ratvisor-root", dirty], check=True)
+    subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", dirty], text=True, check=True, capture_output=True,
+                   input=f"write {HERE}/../guest/init init\nset_inode_field init mode 0100755\nfeature needs_recovery\n")
+    table = file("table", 64)
+    subprocess.run(["sfdisk", "-q", table], input="label: gpt\nstart=2048, size=65536, type=linux\n", text=True, check=True)
+    return [("text and an old mark", marked, "the disk has something else on it"),
+            ("0x55 and 0xaa only", signed, "the disk has something else on it"),
+            ("a text near the end", late, "the disk has something else on it"),
+            ("a file system with the label, and nothing in it", named, "the disk has the label of a root drive"),
+            ("such a one with an /init, that was not unmounted", dirty, "the disk has the label of a root drive"),
+            ("a table of partitions, without the cloud image", table, "the disk has something else on it")]
+
+
 def other(run):
-    """A volume with something on it that is no system: it is left as it is."""
+    """Volumes with something on them that is no system: each is left as it is, byte by byte."""
     ask, expect = run.ask, run.report.expect
-    ask("volume format", "the partition is made ready", r"chunks of")
-    ask("volume create 5 1024", "a volume is made", r"^created$")
-    ask("volume write 5 2000000 this is not to be lost", "a text is written near its end", r"^written$")
+    ask("volume list", "the volumes are there, written from outside", r"^volume 5: ")
     ask("create 1024 2 0", "a machine is made without a disk", r"^created vm 0")
-    ask("volume attach 5 0", "it gets the volume", r"^attached$")
-    ask("start 0", "it starts", r"^started vm 0")
-    expect("Ubuntu says that it leaves the disk as it is, and starts from memory", "is left as it is" in run.console(0))
-    run.leave()
-    ask("stop 0", "stopped", r"^stopped$")
-    ask("volume read 5 2000000", "the text is there", r"this is not to b")
+    for vol, (name, _, says) in enumerate(run.foreign):
+        run.report.say(f"\n== Volume {vol}: {name} ==")
+        ask(f"volume attach {vol} 0", "it is the machine's disk", r"^attached")
+        ask("start 0", "it starts", r"^started vm 0")
+        said = run.console(0)
+        expect("Ubuntu says that it leaves the disk as it is, and starts from memory",
+               says in said and "is left as it is" in said and "runs from memory" in said and "putting" not in said)
+        run.leave()
+        ask("stop 0", "stopped", r"^stopped$")
 
 
 def main():
@@ -171,6 +218,11 @@ def main():
         if os.path.exists(old):
             os.remove(old)
     subprocess.run([sys.executable, f"{HERE}/volumes.py", "make", disk, "8192"], check=True)
+    others = foreign(folder) if does is other else []
+    if others:
+        demo.tool("format", disk)
+    for vol, (_, path, _) in enumerate(others):
+        subprocess.run([sys.executable, f"{HERE}/volumes.py", "import", disk, str(vol), path], check=True, stdout=subprocess.DEVNULL)
     env = {"SMP": "4", "MEM": "10240", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
     drive = ["-device", "nvme,drive=vms,serial=scratch"]
     if env.get("USB") == "1":
@@ -184,12 +236,19 @@ def main():
     try:
         shell = demo.Shell(sock)
         shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
-        does(Run(shell, report))
+        run = Run(shell, report)
+        run.foreign = others
+        does(run)
     finally:
         qemu.terminate()
         qemu.wait()
     report.say("\n== QEMU has ended; tools/volumes.py reads the file ==")
     report.say(demo.tool("check", disk))
+    for vol, (name, path, _) in enumerate(others):
+        with open(path, "rb") as was, subprocess.Popen([sys.executable, f"{HERE}/volumes.py", "read", disk, str(vol)], stdout=subprocess.PIPE) as now:
+            same = all(was.read(len(part)) == part for part in iter(lambda: now.stdout.read(1 << 20), b"")) and not was.read(1)
+        report.expect(f"volume {vol} is byte by byte what it was: {name}", same and now.returncode == 0)
+        os.remove(path)
     for vol in {reported: (0, 1), stopped: (0, 1), other: ()}[does]:
         image = f"{folder}/vol{vol}.ext4"
         with open(image, "wb") as file:

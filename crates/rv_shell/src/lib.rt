@@ -452,15 +452,58 @@ fn list(hw: &mut Hw, vms: &Vms)
     }
 }
 
-/// Whether the disk with these first 512 bytes has partitions: a table of them, the old kind or the one that goes before a
-/// GPT, ends with 0x55 and 0xaa.
-fn has_partitions(words: &[u64; 16384]) -> bool
+/// Whether a disk that begins with these words has a GPT, of the kind that Ubuntu's cloud image has: 0x55 and 0xaa at the end
+/// of the first sector, "EFI PART" in the second, and entries of 128 bytes from the third on.
+fn has_table(words: &[u64; 16384]) -> bool
 {
-    words[63] >> 48 == 0xaa55
+    words[63] >> 48 == 0xaa55 && words[64] == 0x5452_4150_2049_4645 && words[73] == 2 && words[74] >> 32 == 128
 }
 
-/// Starts a machine that does not run. What its volume has at its start says which system goes with it, so the
-/// drive is asked for that first.
+/// Whether the words from 192 on, the third sector of a partition, are of an ext file system whose label is
+/// "cloudimg-rootfs".
+fn has_label(words: &[u64; 16384]) -> bool
+{
+    words[199] % 0x1_0000 == 0xef53 && words[207] == 0x676d_6964_756f_6c63 && words[208] == 0x0073_6674_6f6f_722d
+}
+
+/// What `cloud_image` says.
+const ANOTHER: u64 = 0;
+const CLOUD: u64 = 1;
+const UNSAID: u64 = 2;
+
+/// Whether a volume has Ubuntu's cloud image: a GPT whose first partition has the file system that the image's own
+/// start waits for, by its label. `UNSAID` if the drive did not say. The volume's first three sectors stay in
+/// `work.words`, before that partition's third.
+fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures probed { result ≢ 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+{
+    let size = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
+    if size == NO_VOLUME {
+        return UNSAID;
+    }
+    let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 3, 0);
+    if !matches!(outcome, Outcome::Done) {
+        return UNSAID;
+    }
+    if !has_table(&disks.volumes.work.words) {
+        return ANOTHER;
+    }
+    let from = disks.volumes.work.words[132];
+    if from < 34 || size < 3 || from > size - 3 {
+        return ANOTHER;
+    }
+    let second = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, from + 2, 1, 3);
+    if !matches!(second, Outcome::Done) {
+        return UNSAID;
+    }
+    if has_label(&disks.volumes.work.words) { CLOUD } else { ANOTHER }
+}
+
+/// Starts a machine that does not run. What its volume has says which system goes with it, so the drive is asked for
+/// that first, and if it does not say it the machine does not start.
 fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     requires {
         specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
@@ -472,6 +515,10 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     ensures there { specs.Remain vms.old vms.new }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures probed {
+        result ≡ 0 → get_or disks.old.of number 0 ≢ 0
+          → specs.Probed disks.old.volumes disks.new.volumes (get_or disks.old.of number 0 - 1)
+    }
 {
     let slot = (number % 64) as usize;
     if number >= 64 || vms.state[slot] != STOPPED {
@@ -484,20 +531,20 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         return FAILED;
     }
     // A partition of its own has the cloud image (tools/make-disk.sh).
-    let mut parted = true;
+    let mut cloud = true;
     if disks.of[slot] != 0 {
         if !volumes_ready(hw, disks) {
             return FAILED;
         }
         let vol = disks.of[slot] - 1;
-        let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);
-        if !matches!(outcome, Outcome::Done) {
+        let what = cloud_image(hw, disks, vol);
+        if what == UNSAID {
             put_text(hw, b"not started: the drive did not say what is on its volume\r\n");
             return FAILED;
         }
-        parted = has_partitions(&disks.volumes.work.words);
+        cloud = what == CLOUD;
     }
-    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], parted);
+    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
     if status == STARTED {
         mark(vms, slot, RUNNING);
         let mut line = new_line();
@@ -1187,6 +1234,10 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
         return FAILED;
     }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
+    if !disks.volumes.usable {
+        put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
+        return FAILED;
+    }
     let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]);
     if new >= MAX_VMS {
         put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
@@ -1248,6 +1299,10 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         return FAILED;
     }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
+    if !disks.volumes.usable {
+        put_text(hw, b"not created: the drive did not say which volumes there are\r\n");
+        return FAILED;
+    }
     let machine = add(hw, vms, size, vcpus);
     if machine >= MAX_VMS {
         put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
@@ -1335,7 +1390,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → specs.Shows shell.old.vms shell.new (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
     }
     ensures creates {
-        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_create) → specs.Two shell.old.typed.bytes shell.old.typed.len
+        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_create)
+          → specs.Two shell.old.typed.bytes shell.old.typed.len ⊎ specs.Three shell.old.typed.bytes shell.old.typed.len
           → specs.Creates shell.old.vms shell.new.vms shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
               (specs.typed_second shell.old.typed.bytes shell.old.typed.len)
     }
