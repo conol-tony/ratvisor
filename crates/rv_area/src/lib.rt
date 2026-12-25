@@ -24,7 +24,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-ghost { from Rattle.rv_volumes.types use Done, Failed, Full, Refused };
+ghost { from Rattle.rv_volumes.types use BadName, BadSize, Created, Done, DriveFailed, Failed, Full, NameTaken, NoSource, NotReady, NumberTaken, Refused };
 
 use core::marker::Owns;
 use core::mem::replace;
@@ -32,7 +32,7 @@ use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
 use rv_usb::{HAS_VOLUMES, NOT_DONE, area_named, area_seen, stick_part, usb_has};
-use rv_volumes::{Buffer, CHUNK_SECTORS, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
+use rv_volumes::{Buffer, CHUNK_SECTORS, Creation, DATA, VOLUMES, Order, Outcome, Store, chunks_of, count_free, find, format, keep, load};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, find_name as find_volume_name, read as read_volume, read_name as read_volume_name, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_put64, hw_clock, hw_disk_sectors, hw_tsc, hw_word_get, hw_word_put};
 
@@ -612,12 +612,13 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
 }
 
 /// Makes volume `vol`, of `sectors` sectors, all zeros, with name `(lo, hi)` (both 0 for nameless).
-/// Refuses a malformed name or a non-empty name already used by another volume.
-pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors: u64, lo: u64, hi: u64) -> Outcome
+/// Refuses a malformed name, a name already used by another volume, a taken or out-of-range volume
+/// number, an oversized volume, or an unusable area, returning the distinct reason.
+pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors: u64, lo: u64, hi: u64) -> Creation
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
     ensures done {
-        result ≡ Done → (volumes.new.usable ≡ true)
+        result ≡ Created → (volumes.new.usable ≡ true)
           × specs.Others (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now vol
           × (vol < 128) × (specs.there (specs.disk_of volumes.old).now vol ≡ false)
           × (specs.there (specs.disk_of volumes.new).now vol ≡ true)
@@ -625,13 +626,26 @@ pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, s
           × ((w : ℕ) → w < 2147483648 → specs.content (specs.disk_of volumes.new).now vol w ≡ 0)
     }
     ensures named {
-        result ≡ Done → specs.NameOk (specs.make_name lo hi)
+        result ≡ Created → specs.NameOk (specs.make_name lo hi)
           × specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi)
           × (specs.name_of (specs.disk_of volumes.new).now vol ≡ specs.make_name lo hi)
     }
-    ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
-    ensures full { result ≢ Full }
+    ensures untouched { result ≢ Created → result ≢ DriveFailed → specs.Untouched volumes.old volumes.new }
+    ensures bad_name {
+        result ≡ BadName → specs.Untouched volumes.old volumes.new × (specs.NameOk (specs.make_name lo hi) → ⊥)
+    }
+    ensures name_taken {
+        result ≡ NameTaken → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ true)
+          × specs.NameUsed (specs.disk_of volumes.old).now (specs.make_name lo hi)
+    }
+    ensures number_taken {
+        result ≡ NumberTaken → specs.Untouched volumes.old volumes.new
+          × ((128 ≤ vol) ⊎ ((volumes.old.usable ≡ true) × (specs.there (specs.disk_of volumes.old).now vol ≡ true)))
+    }
+    ensures bad_size { result ≡ BadSize → specs.Untouched volumes.old volumes.new × (33554432 < sectors) }
+    ensures not_ready { result ≡ NotReady → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
+    ensures no_source { result ≢ NoSource }
+    ensures failed { result ≡ DriveFailed → volumes.new.usable ≡ false }
     ensures crash {
         volumes.old.usable ≡ true
           → specs.Covers (specs.Creating (specs.disk_of volumes.old) vol sectors (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
@@ -640,14 +654,14 @@ pub fn make_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, s
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
-        return Outcome::Refused;
+        return Creation::NotReady;
     }
     let name = [lo, hi];
     area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &name);
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);
     volumes.medium = area.medium;
-    volumes.usable = !matches!(outcome, Outcome::Failed);
+    volumes.usable = !matches!(outcome, Creation::DriveFailed);
     outcome
 }
 
@@ -674,16 +688,26 @@ pub fn make(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sectors
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
-    make_named(volumes, hw, slots, vol, sectors, 0, 0)
+    match make_named(volumes, hw, slots, vol, sectors, 0, 0) {
+        Creation::Created => Outcome::Done,
+        Creation::DriveFailed => Outcome::Failed,
+        Creation::BadName => Outcome::Refused,
+        Creation::NameTaken => Outcome::Refused,
+        Creation::NumberTaken => Outcome::Refused,
+        Creation::NoSource => Outcome::Refused,
+        Creation::BadSize => Outcome::Refused,
+        Creation::NotReady => Outcome::Refused,
+    }
 }
 
 /// Makes volume `to` a clone of volume `from` with its own name `(lo, hi)` (both 0 for nameless), at once.
-/// Refuses a malformed name or a non-empty name already used by another volume.
-pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u64, lo: u64, hi: u64) -> Outcome
+/// Refuses a malformed name, a name already used by another volume, a missing source, a taken or
+/// out-of-range destination number, or an unusable area, returning the distinct reason.
+pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u64, lo: u64, hi: u64) -> Creation
     requires { specs.Sound volumes.old }
     ensures { specs.Sound volumes.new }
     ensures done {
-        result ≡ Done → (volumes.new.usable ≡ true)
+        result ≡ Created → (volumes.new.usable ≡ true)
           × specs.Others (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now to
           × specs.Same (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now from to
           × (from < 128) × (to < 128) × (from ≢ to)
@@ -691,13 +715,29 @@ pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, 
           × (specs.there (specs.disk_of volumes.new).now to ≡ true)
     }
     ensures named {
-        result ≡ Done → specs.NameOk (specs.make_name lo hi)
+        result ≡ Created → specs.NameOk (specs.make_name lo hi)
           × specs.NameFree (specs.disk_of volumes.old).now (specs.make_name lo hi)
           × (specs.name_of (specs.disk_of volumes.new).now to ≡ specs.make_name lo hi)
     }
-    ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new }
-    ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
-    ensures full { result ≢ Full }
+    ensures untouched { result ≢ Created → result ≢ DriveFailed → specs.Untouched volumes.old volumes.new }
+    ensures bad_name {
+        result ≡ BadName → specs.Untouched volumes.old volumes.new × (specs.NameOk (specs.make_name lo hi) → ⊥)
+    }
+    ensures name_taken {
+        result ≡ NameTaken → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ true)
+          × specs.NameUsed (specs.disk_of volumes.old).now (specs.make_name lo hi)
+    }
+    ensures number_taken {
+        result ≡ NumberTaken → specs.Untouched volumes.old volumes.new
+          × ((128 ≤ to) ⊎ ((volumes.old.usable ≡ true) × (specs.there (specs.disk_of volumes.old).now to ≡ true)))
+    }
+    ensures no_source {
+        result ≡ NoSource → specs.Untouched volumes.old volumes.new
+          × ((128 ≤ from) ⊎ ((volumes.old.usable ≡ true) × (specs.there (specs.disk_of volumes.old).now from ≡ false)))
+    }
+    ensures not_ready { result ≡ NotReady → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
+    ensures bad_size { result ≢ BadSize }
+    ensures failed { result ≡ DriveFailed → volumes.new.usable ≡ false }
     ensures crash {
         volumes.old.usable ≡ true
           → specs.Covers (specs.Cloning (specs.disk_of volumes.old) from to (specs.make_name lo hi)) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
@@ -706,7 +746,7 @@ pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, 
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
     if !volumes.usable {
-        return Outcome::Refused;
+        return Creation::NotReady;
     }
     let chunks = volumes.chunks as usize;
     let name = [lo, hi];
@@ -714,7 +754,7 @@ pub fn copy_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, 
     let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
     let outcome = clone_volume(&mut area, &mut volumes.work.refs[..chunks], from, to, lo, hi, &mut volumes.work.buffer);
     volumes.medium = area.medium;
-    volumes.usable = !matches!(outcome, Outcome::Failed);
+    volumes.usable = !matches!(outcome, Creation::DriveFailed);
     outcome
 }
 
@@ -741,7 +781,16 @@ pub fn copy(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64, to: u6
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
-    copy_named(volumes, hw, slots, from, to, 0, 0)
+    match copy_named(volumes, hw, slots, from, to, 0, 0) {
+        Creation::Created => Outcome::Done,
+        Creation::DriveFailed => Outcome::Failed,
+        Creation::BadName => Outcome::Refused,
+        Creation::NameTaken => Outcome::Refused,
+        Creation::NumberTaken => Outcome::Refused,
+        Creation::NoSource => Outcome::Refused,
+        Creation::BadSize => Outcome::Refused,
+        Creation::NotReady => Outcome::Refused,
+    }
 }
 
 /// Removes volume `vol`.

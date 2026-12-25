@@ -45,22 +45,34 @@ What is other on a USB disk:
   let go of it, within 5 s, and the disk is reset. If the controller does not, ratvisor stops it, with all that is plugged into it, until the
   next start. If it does not even say that it stopped, it is not reset either, as that may be done only then; it gets nothing more but to be told again to stop, and ratvisor uses the buffers of the requests that its disks had for nothing else until it says so. At `system boot` or `system reboot` the firmware gets it as it is. Before a command it waits up to 30 s for what a machine asked of the same disk. Machines' requests for the disk wait meanwhile.
 
-    stor format               makes the partition ready, if its start is all zeros
-    vm create 2048 2          machine 0, with volume 0 as its root drive: 8 GiB, that take room as they are written
-    vm start 0                the first start puts Ubuntu there
-    vm clone 0                machine 1, whose disk is a clone of volume 0
-    vm start 1
+    stor format                   makes the partition ready, if its start is all zeros
+    vm create web 2048 2          machine 0 web, with volume 0 web as its root drive: 8 GiB, that take room as they are written
+    vm start web                  the first start puts Ubuntu there
+    vm clone web web2             machine 1 web2, whose disk is volume 1 web2 (a clone of volume web)
+    vm start web2
 
-`vm create 2048 2 16384` makes a larger root drive, and `vm create 2048 2 0` a machine without one. A volume can also be made by itself and
+`vm create web 2048 2 16384` makes a larger root drive, and `vm create web 2048 2 0` a machine without one. If a
+volume named `web` already exists, `vm create web 2048 2` refuses before making anything and suggests creating the
+machine with `0` and attaching the volume with `stor attach web web`. A volume can also be made by itself and
 be given to a machine that is stopped, in place of the disk that it had:
 
-    stor create 2 4096        volume 2, of 4 GiB, all zeros
-    vm stop 0
-    stor attach 2 0           volume 2 is the disk of machine 0; volume 0 stays, and is no machine's
-    vm start 0                Ubuntu is put on volume 2, as it has only zeros
+    stor create data 4096         volume 2 data, of 4 GiB, all zeros
+    vm stop web
+    stor attach data web          volume data is the disk of machine web; volume web stays, and is no machine's
+    vm start web                  Ubuntu is put on volume data, as it has only zeros
 
-After a reset there are no machines, but the volumes are there. `vm create 2048 2 0` and `stor attach 0 0` give a machine its drive
-again. `vm delete NUMBER` leaves the machine's volume too; `stor delete` removes it.
+After a reset there are no machines (machine names live in shell memory only), but the volumes and their names
+are still on disk. `vm create web 2048 2 0` and `stor attach web web` give a machine its drive again.
+`vm delete web` frees the machine name and leaves volume `web` intact; `stor delete web` removes it.
+
+**Names, nameless volumes, and duplicates.** Every volume or machine name is 1 to 15 bytes matching
+`[a-z][a-z0-9-]*`, in separate namespaces. `stor create NAME MIB` and `stor clone VOL NEW` assign the lowest
+free volume number and require a new name (digit-first words in `NAME`/`NEW` are refused; there is no rename in
+0.1.0). Everywhere an existing volume (`VOL`) or machine (`VM`) is accepted, either its name or its decimal
+number works. Nameless volumes (from older areas or `tools/volumes.py import` without a name) are reachable by
+number only, and list without a name (`volume 3: 64 MiB`), while `stor info 3` notes `(no name)`. If an outside
+tool left two volumes with the same name, name lookup resolves to the lowest-numbered matching volume and higher
+duplicates remain reachable by number.
 
 **What the first start does.** The small Ubuntu, which `vm start` puts in the machine's memory, looks at the disk (`guest/root`). If
 the disk has nothing but zeros, all of which it reads first, it makes an ext4 file system there, copies itself to it (about 80 MiB), and
@@ -83,20 +95,20 @@ What the file system has beyond its label is not looked at, so one that is damag
 | Command | What it does |
 |---|---|
 | `stor` (or `help stor`) | lists these commands |
-| `stor list` | the volumes, whose disk each is, and the room that is left |
+| `stor list` | the volumes (number and name), whose disk each is by machine name, and the room that is left |
 | `stor format` | makes the partition ready. Refused unless its first 192 sectors, all that this writes, are zeros |
 | `stor format anyway` | the same whatever is there. **All volumes are lost**, and whatever else the partition held |
-| `stor create VOLUME MIB` | a new volume, 0 to 127, of 1 to 16384 MiB, all zeros |
-| `stor clone VOLUME NEW` | a new volume with the same content |
-| `stor delete VOLUME` | removes one that is no machine's disk |
-| `stor info VOLUME` | its size, and whose disk it is |
-| `stor read VOLUME SECTOR` | shows 512 bytes |
-| `stor write VOLUME SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
-| `stor attach VOLUME NUMBER` | the volume is that stopped machine's disk, in place of its partition if it has one |
-| `stor detach NUMBER` | the machine has no volume any more; the volume stays |
-| `vm clone NUMBER` | a new machine with as much memory and as many processors, and a clone of the volume |
+| `stor create NAME MIB` | a new volume at the lowest free number named `NAME`, of 1 to 16384 MiB, all zeros |
+| `stor clone VOL NEW` | a new volume at the lowest free number named `NEW`, with the same content as `VOL` |
+| `stor delete VOL` | removes one that is no machine's disk |
+| `stor info VOL` | its number, name (or `(no name)`), size, and whose disk it is |
+| `stor read VOL SECTOR` | shows 512 bytes |
+| `stor write VOL SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
+| `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
+| `stor detach VM` | the machine has no volume any more; the volume stays |
+| `vm clone VM NEW` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW` |
 
-`vm clone NUMBER` also works while the machine runs. The clone then starts from what the disk holds at that
+`vm clone VM NEW` also works while the machine runs. The clone then starts from what the disk holds at that
 moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.
 The two machines also have the same host name, machine ID and SSH keys.
 
@@ -106,8 +118,9 @@ be lost then, as after any request that the drive failed.
 
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
-From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
-checks it, and reads volumes. Twenty-nine runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
+From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a
+(optionally named) volume, checks it, looks up names (`name`, `find`), and reads volumes by number or name
+(covered by host-side regression tests in `tools/test-volumes.py`). Twenty-nine runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
 
 | Run | What it does | What it said |
 |---|---|---|
@@ -116,7 +129,7 @@ checks it, and reads volumes. Twenty-nine runs in QEMU, each on scratch files, w
 | `UNIT=256 tools/volumes-demo.py DIR --linux` | the same, on a drive that says that it writes 128 KiB whole when its power goes | [volumes-linux-unit.txt](../tools/observed/volumes-linux-unit.txt) |
 | `UNIT=256 MDTS=1 tools/volumes-demo.py DIR` | the commands on a drive that writes 128 KiB whole but takes only 8 KiB at once, and fails what is longer | [volumes-short.txt](../tools/observed/volumes-short.txt) |
 | `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
-| `tools/volumes-root.py DIR` | machines that boot from a root drive: `stor format`, `stor create 0 4096`, `vm create 4096 2`, `vm start 0`, `vm stop 0`, `stor attach 0 0`, `vm start 0`. Ubuntu is put on each of the two drives once, and each keeps what is written to it | [volumes-root.txt](../tools/observed/volumes-root.txt) |
+| `tools/volumes-root.py DIR` | machines that boot from a root drive: `stor format`, `stor create extra 4096`, `vm create web 4096 2`, `vm start web`, `vm stop web`, `stor attach extra web`, `vm start web`. Ubuntu is put on each of the two drives once, and each keeps what is written to it | [volumes-root.txt](../tools/observed/volumes-root.txt) |
 | `USB=1 tools/volumes-root.py DIR` | the same on a USB disk | [volumes-root-usb.txt](../tools/observed/volumes-root-usb.txt) |
 | `tools/volumes-root.py DIR --stop` | a machine that is stopped while Ubuntu is put on its drive, and started again, which leaves the drive as it is until `ratvisor-root install` is typed; its clone; and a machine without a disk | [volumes-root-stop.txt](../tools/observed/volumes-root-stop.txt) |
 | `tools/volumes-root.py DIR --other` | 23 volumes that are neither empty and large enough nor a system: text, file systems that look like a root drive but for one thing, tables of partitions that Linux would not take or that lead to no cloud image, and 1 to 35 sectors of zeros; and one that is looked at while a command fails: each is byte by byte what it was, and the machine starts from memory | [volumes-root-other.txt](../tools/observed/volumes-root-other.txt) |

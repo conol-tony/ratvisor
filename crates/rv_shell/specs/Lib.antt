@@ -8,16 +8,16 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use OnlyWay
-pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, content, disk_of, size_of, there
+pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, Untouched, Unwritten, content, disk_of, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Volumes
-from Rattle.rv_volumes.specs use Image
+pub from Rattle.rv_volumes.specs use Image, LowestNamed, Name, NameFree, NameOk, NameUsed, make_name, name_of, no_name, same_name, valid_name
 from Rattle.rv_shell.types use Shell, Vms
 from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
 from native.List use get_or, length
-from std.Bool use cond, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
@@ -26,6 +26,10 @@ Disjoint a m b n = (a + m ≤ b) ⊎ (b + n ≤ a)
 
 abbrev pub Present : Vms → ℕ → Type 0
 Present v i = get_or v.state i 0 ≢ 0
+
+-- What cannot be.
+abbrev pub No : Type 0
+No = ◌≡◌ {A = ℕ} 0 1
 
 -- A range that is in the pool.
 abbrev pub Inside : Vms → ℕ → ℕ → Type 0
@@ -48,19 +52,54 @@ Good v = PoolFits v.pool_base v.pool_size
   × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
       → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
 
--- Machine `n` is new, does not run, and has what was asked for; the others are as they were.
-abbrev pub Made : Vms → Vms → ℕ → ℕ → ℕ → Type 0
-Made old new n size vcpus = (get_or old.state n 0 ≡ 0) × (get_or new.state n 0 ≡ 1)
+-- The name held in machine slot `i`.
+abbrev pub vm_name : Vms → ℕ → Name
+vm_name v i = make_name (get_or v.name_lo i 0) (get_or v.name_hi i 0)
+
+-- Every present machine has a valid name, names of present machines are pairwise distinct,
+-- and absent slots hold `(0, 0)`. Kept outside `Good` so `rv_vm`-facing proofs do not move.
+abbrev pub Named : Vms → Type 0
+Named v =
+    ((i : ℕ) → i < 64 → Present v i → valid_name (vm_name v i) ≡ true)
+  × ((i : ℕ) → i < 64 → (Present v i → No) → vm_name v i ≡ no_name)
+  × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
+      → same_name (vm_name v i) (vm_name v j) ≡ false)
+
+-- Machine slot `i` is present and carries `name`.
+abbrev pub VmHasName : Vms → ℕ → Name → Type 0
+VmHasName v i name = (i < 64) × Present v i × (same_name (vm_name v i) name ≡ true)
+
+-- No present machine carries `name`.
+abbrev pub VmNameFree : Vms → Name → Type 0
+VmNameFree v name = (i : ℕ) → i < 64 → Present v i → same_name (vm_name v i) name ≡ false
+
+-- Some present machine carries `name`.
+abbrev pub VmNameUsed : Vms → Name → Type 0
+VmNameUsed v name = (i : ℕ) × VmHasName v i name
+
+-- Machine `n` is new, does not run, and has the size, processors and name asked for; the others are as they were.
+abbrev pub Made : Vms → Vms → ℕ → ℕ → ℕ → Name → Type 0
+Made old new n size vcpus name = (get_or old.state n 0 ≡ 0) × (get_or new.state n 0 ≡ 1)
   × (get_or new.size n 0 ≡ size) × (get_or new.vcpus n 0 ≡ vcpus)
+  × (vm_name new n ≡ name)
   × ((i : ℕ) → i ≢ n → (get_or new.state i 0 ≡ get_or old.state i 0)
       × (get_or new.base i 0 ≡ get_or old.base i 0) × (get_or new.size i 0 ≡ get_or old.size i 0)
-      × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0))
+      × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0)
+      × (vm_name new i ≡ vm_name old i))
 
--- Machine `n` has the state `state`, 0 if it is not there any more, and nothing else is changed: not
--- the pool, not the other machines, and not where the machine's memory is.
+-- Machine `n` has the state `state` (running or stopped) and nothing else is changed: not the pool,
+-- not the names, not the other machines, and not where the machine's memory is.
 abbrev pub Marked : Vms → Vms → ℕ → ℕ → Type 0
 Marked old new n state = (get_or new.state n 0 ≡ state)
   × ((i : ℕ) → i ≢ n → get_or new.state i 0 ≡ get_or old.state i 0)
+  × (new.base ≡ old.base) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
+  × (new.name_lo ≡ old.name_lo) × (new.name_hi ≡ old.name_hi)
+  × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
+
+-- Machine `n` is removed and its name slot is cleared to `(0, 0)`; nothing else is changed.
+abbrev pub Removed : Vms → Vms → ℕ → Type 0
+Removed old new n = (get_or new.state n 0 ≡ 0) × (vm_name new n ≡ no_name)
+  × ((i : ℕ) → i ≢ n → (get_or new.state i 0 ≡ get_or old.state i 0) × (vm_name new i ≡ vm_name old i))
   × (new.base ≡ old.base) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
   × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
 
@@ -69,9 +108,9 @@ abbrev pub PoolIs : Vms → ℕ → ℕ → Type 0
 PoolIs v pool pool_end =
     (v.pool_size ≡ 0) ⊎ ((pool * 1024 ≤ v.pool_base) × (v.pool_base + v.pool_size ≤ pool_end * 1024))
 
--- The shell's table is good, the command being typed fits its line, and the terminal is in its bounds.
+-- The shell's table is good and cleanly named, the command being typed fits its line, and the terminal is in its bounds.
 abbrev pub Fine : Shell → Type 0
-Fine s = Good s.vms × (s.typed.len ≤ 96) × Fits s.term
+Fine s = Good s.vms × Named s.vms × (s.typed.len ≤ 96) × Fits s.term
 
 -- The table is what the processors were told, in bytes: a machine that the table does not have as
 -- running is one that no processor holds or can come to hold; and one that has memory is in the table,
@@ -92,6 +131,18 @@ abbrev pub past_word : List ℕ → ℕ → ℕ → ℕ
 past_word _ zero i = i
 past_word bytes (suc n) i = cond (eqb (get_or bytes i 0) 32) i (past_word bytes n (i + 1))
 
+-- Single classifier for an argument word by its first byte:
+--   0 = empty or refused, 1 = digit-first (decimal number), 2 = lowercase letter-first (name).
+abbrev pub word_kind : List ℕ → ℕ → ℕ → ℕ
+word_kind bytes start end_ =
+    let b = get_or bytes start 0 in
+    cond (ltb start end_)
+      (cond (ltb b 48) 0
+        (cond (ltb b 58) 1
+          (cond (ltb b 97) 0
+            (cond (ltb b 123) 2 0))))
+      0
+
 -- The number whose decimal digits are the next `n` bytes, after those that made `value`; or 0xffffffff
 -- if they are not all digits, or it is too large.
 abbrev pub digits : List ℕ → ℕ → ℕ → ℕ → ℕ
@@ -103,7 +154,99 @@ digits bytes (suc n) i value =
 abbrev pub number_in : List ℕ → ℕ → ℕ → ℕ
 number_in bytes start end_ = cond (eqb start end_) 4294967295 (digits bytes (end_ - start) start 0)
 
--- The words and numeric arguments of a grouped command line (`GROUP VERB ARG1 ARG2 ARG3`).
+-- Packs up to 15 non-zero bytes from `[start..end_)` little-endian into `(lo, hi)`.
+-- Empty returns `(0, 0)` (`no_name`); length > 15 or any zero byte returns `(1, 0)` (invalid, never `valid_name`).
+abbrev pub no_zero : List ℕ → ℕ → ℕ → Bool
+no_zero _ _ zero = true
+no_zero bytes at (suc n) = cond (eqb (get_or bytes at 0) 0) false (no_zero bytes (at + 1) n)
+
+abbrev pub pack_word : List ℕ → ℕ → ℕ → ℕ
+pack_word _ _ zero = 0
+pack_word bytes at (suc n) = get_or bytes at 0 + 256 * pack_word bytes (at + 1) n
+
+abbrev pub word_lo : List ℕ → ℕ → ℕ → ℕ
+word_lo bytes start end_ =
+    let n = end_ - start in
+    cond (eqb n 0) 0
+      (cond (ltb 15 n || cond (no_zero bytes start n) false true) 1
+        (pack_word bytes start (cond (ltb 8 n) 8 n)))
+
+abbrev pub word_hi : List ℕ → ℕ → ℕ → ℕ
+word_hi bytes start end_ =
+    let n = end_ - start in
+    cond (eqb n 0 || (ltb 15 n || cond (no_zero bytes start n) false true)) 0
+      (cond (ltb 8 n) (pack_word bytes (start + 8) (n - 8)) 0)
+
+abbrev pub word_name : List ℕ → ℕ → ℕ → Name
+word_name bytes start end_ = make_name (word_lo bytes start end_) (word_hi bytes start end_)
+
+-- Classifies a required new-name argument word using `word_kind` and Part A's `valid_name`:
+--   0 = valid name, 1 = digit-first (number where a new name is required), 2 = malformed name.
+abbrev pub new_name_status : List ℕ → ℕ → ℕ → ℕ
+new_name_status bytes start end_ =
+    let kind = word_kind bytes start end_ in
+    cond (eqb kind 1) 1
+      (cond (eqb kind 2)
+        (cond (valid_name (word_name bytes start end_)) 0 2)
+        2)
+
+-- Lowest present machine slot from `i` upward carrying `name`, or 64 if none.
+abbrev pub find_vm_from : Vms → Name → ℕ → ℕ → ℕ
+find_vm_from _ _ zero _ = 64
+find_vm_from v name (suc left) i =
+    cond (eqb (get_or v.state i 0) 0)
+      (find_vm_from v name left (i + 1))
+      (cond (same_name (vm_name v i) name) i (find_vm_from v name left (i + 1)))
+
+-- The unique present machine carrying valid `name` (under `Named`), or 64 if none or malformed.
+abbrev pub find_vm_named : Vms → Name → ℕ
+find_vm_named v name = cond (valid_name name) (find_vm_from v name 64 0) 64
+
+-- Resolves a `VM` argument word `[start..end_)` against machine table `v`:
+--   0..63      = resolved slot (decimal number < 64 -> itself; valid name -> unique matching machine)
+--   4294967292 = valid name, no machine carries it (`VM_NO_NAME`)
+--   4294967293 = digit-first word, not a machine number 0..63 (`VM_NO_NUM`)
+--   4294967294 = malformed name (`VM_BAD`)
+--   4294967295 = empty word (`NO_NUMBER`)
+abbrev pub resolve_vm_spec : Vms → List ℕ → ℕ → ℕ → ℕ
+resolve_vm_spec v bytes start end_ =
+    let kind = word_kind bytes start end_ in
+    cond (eqb start end_) 4294967295
+      (cond (eqb kind 1)
+        (let n = number_in bytes start end_ in cond (ltb n 64) n 4294967293)
+        (cond (eqb kind 2)
+          (let name = word_name bytes start end_ in
+            cond (valid_name name)
+              (let k = find_vm_named v name in cond (ltb k 64) k 4294967292)
+              4294967294)
+          4294967294))
+
+-- Lowest volume slot from `i` upward in `img` carrying `name`, or 128 if none (computes Part A's `LowestNamed`).
+abbrev pub lowest_named_from : Image → Name → ℕ → ℕ → ℕ
+lowest_named_from _ _ zero _ = 128
+lowest_named_from img name (suc left) i =
+    cond (there img i && same_name (name_of img i) name) i (lowest_named_from img name left (i + 1))
+
+abbrev pub lowest_named : Image → Name → ℕ
+lowest_named img name = cond (valid_name name) (lowest_named_from img name 128 0) 128
+
+-- Resolves a `VOL` argument word `[start..end_)` against image `img`:
+--   0..127 = resolved volume number (decimal number < 128 -> itself; valid name -> `LowestNamed` volume)
+--   128    = valid name, no volume carries it (`VOL_NO_NAME`)
+--   129    = digit-first word, not a volume number 0..127 (`VOL_NO_NUM`)
+--   130    = malformed name or empty (`VOL_BAD_NAME`)
+-- (131 = `VOL_FAILED`, returned by `resolve_vol` when the drive did not say.)
+abbrev pub resolve_vol_spec : Image → List ℕ → ℕ → ℕ → ℕ
+resolve_vol_spec img bytes start end_ =
+    let kind = word_kind bytes start end_ in
+    cond (eqb kind 1)
+      (let n = number_in bytes start end_ in cond (ltb n 128) n 129)
+      (cond (eqb kind 2)
+        (let name = word_name bytes start end_ in
+          cond (valid_name name) (lowest_named img name) 130)
+        130)
+
+-- The words and arguments of a grouped command line (`GROUP VERB ARG1 ARG2 ARG3 ARG4`).
 abbrev pub second_end : List ℕ → ℕ → ℕ → ℕ
 second_end bytes len start = past_word bytes (len - start) start
 
@@ -126,6 +269,9 @@ fourth_start bytes len = next_start bytes len (third_start bytes len)
 abbrev pub fifth_start : List ℕ → ℕ → ℕ
 fifth_start bytes len = next_start bytes len (fourth_start bytes len)
 
+abbrev pub sixth_start : List ℕ → ℕ → ℕ
+sixth_start bytes len = next_start bytes len (fifth_start bytes len)
+
 abbrev pub arg_first : List ℕ → ℕ → ℕ
 arg_first bytes len =
     let start = third_start bytes len in
@@ -141,6 +287,31 @@ arg_third bytes len =
     let start = fifth_start bytes len in
     number_in bytes start (second_end bytes len start)
 
+abbrev pub arg_fourth : List ℕ → ℕ → ℕ
+arg_fourth bytes len =
+    let start = sixth_start bytes len in
+    number_in bytes start (second_end bytes len start)
+
+abbrev pub name_first : List ℕ → ℕ → Name
+name_first bytes len =
+    let start = third_start bytes len in
+    word_name bytes start (second_end bytes len start)
+
+abbrev pub name_second : List ℕ → ℕ → Name
+name_second bytes len =
+    let start = fourth_start bytes len in
+    word_name bytes start (second_end bytes len start)
+
+abbrev pub vm_first : Vms → List ℕ → ℕ → ℕ
+vm_first v bytes len =
+    let start = third_start bytes len in
+    resolve_vm_spec v bytes start (second_end bytes len start)
+
+abbrev pub vm_second : Vms → List ℕ → ℕ → ℕ
+vm_second v bytes len =
+    let start = fourth_start bytes len in
+    resolve_vm_spec v bytes start (second_end bytes len start)
+
 -- No machine but `n` has another state; and no machine is gone.
 abbrev pub OnlyState : Vms → Vms → ℕ → Type 0
 OnlyState old new n = (i : ℕ) → i ≢ n → get_or new.state i 0 ≡ get_or old.state i 0
@@ -152,16 +323,12 @@ abbrev pub SameOrStopped : Vms → Vms → ℕ → Type 0
 SameOrStopped old new i =
     (get_or new.state i 0 ≡ get_or old.state i 0) ⊎ ((get_or old.state i 0 ≢ 0) × (get_or new.state i 0 ≡ 1))
 
--- A command changes the state of no machine that was there but the one whose number was typed. A command
--- without a number (`system boot`) may stop machines, and nothing else.
+-- A command changes the state of no machine that was there but the one that was resolved from its typed
+-- target (number or name). A command without a target (`system boot`) may stop machines, and nothing else.
 abbrev pub Commanded : Vms → Vms → ℕ → Type 0
-Commanded old new typed = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
+Commanded old new target = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
   → (get_or new.state i 0 ≡ get_or old.state i 0)
-      ⊎ ((i ≡ typed) ⊎ ((typed ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))
-
--- What cannot be.
-abbrev pub No : Type 0
-No = ◌≡◌ {A = ℕ} 0 1
+      ⊎ ((i ≡ target) ⊎ ((target ≡ 4294967295) × (get_or new.state i 0 ≡ 1)))
 
 -- The bytes from `start` to before `end_` are the text.
 abbrev pub Says : List ℕ → ℕ → ℕ → List ℕ → Type 0
@@ -301,17 +468,18 @@ cmd_verb_of id =
 abbrev pub cmd_min_of : ℕ → ℕ
 cmd_min_of id =
     cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || eqb id 25)))))))) 0
-      (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 12 || (eqb id 13 || (eqb id 17 || eqb id 22)))))))) 1
-        (cond (eqb id 3 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
-          (cond (eqb id 15 || eqb id 21) 3 97)))
+      (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || eqb id 22))))))) 1
+        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
+          (cond (eqb id 3 || (eqb id 15 || eqb id 21)) 3 97)))
 
 abbrev pub cmd_max_of : ℕ → ℕ
 cmd_max_of id =
     cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || eqb id 25)))))) 0
-      (cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || eqb id 22)))))))))) 1
-        (cond (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16))) 2
-          (cond (eqb id 3 || eqb id 21) 3
-            (cond (eqb id 15) 96 0))))
+      (cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || eqb id 22))))))))) 1
+        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
+          (cond (eqb id 21) 3
+            (cond (eqb id 3) 4
+              (cond (eqb id 15) 96 0)))))
 
 -- The word that starts at `start` is the text; and how many argument words follow it.
 abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
@@ -338,6 +506,14 @@ ThreeAfter bytes len start =
     let s3 = next_start bytes len s2 in
     (s1 ≢ len) × (s2 ≢ len) × (s3 ≢ len) × (next_start bytes len s3 ≡ len)
 
+abbrev pub FourAfter : List ℕ → ℕ → ℕ → Type 0
+FourAfter bytes len start =
+    let s1 = next_start bytes len start in
+    let s2 = next_start bytes len s1 in
+    let s3 = next_start bytes len s2 in
+    let s4 = next_start bytes len s3 in
+    (s1 ≢ len) × (s2 ≢ len) × (s3 ≢ len) × (s4 ≢ len) × (next_start bytes len s4 ≡ len)
+
 abbrev pub AtLeastThreeAfter : List ℕ → ℕ → ℕ → Type 0
 AtLeastThreeAfter bytes len start =
     let s1 = next_start bytes len start in
@@ -350,7 +526,7 @@ FormatAfter bytes len start =
     ZeroAfter bytes len start
       ⊎ (OneAfter bytes len start × WordAt bytes len (next_start bytes len start) the_word_anyway)
 
--- How many argument words follow `GROUP VERB`: zero, one, two, three, or three or more.
+-- How many argument words follow `GROUP VERB`: zero, one, two, three, four, or three or more.
 abbrev pub ArgsZero : List ℕ → ℕ → Type 0
 ArgsZero bytes len = ZeroAfter bytes len (second_start bytes len)
 
@@ -362,6 +538,9 @@ ArgsTwo bytes len = TwoAfter bytes len (second_start bytes len)
 
 abbrev pub ArgsThree : List ℕ → ℕ → Type 0
 ArgsThree bytes len = ThreeAfter bytes len (second_start bytes len)
+
+abbrev pub ArgsFour : List ℕ → ℕ → Type 0
+ArgsFour bytes len = FourAfter bytes len (second_start bytes len)
 
 abbrev pub ArgsAtLeastThree : List ℕ → ℕ → Type 0
 ArgsAtLeastThree bytes len = AtLeastThreeAfter bytes len (second_start bytes len)
@@ -381,15 +560,21 @@ Verbs old new bytes len = (i : ℕ) → i < 64 → get_or old.state i 0 ≢ 0
                 ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))
       ⊎ ((get_or new.state i 0 ≡ 0) × Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)))
 
--- Which typed lines may mutate VMs, forwarding rules, disk attachments, or storage volumes.
+-- Which typed lines may mutate VMs, machine names, forwarding rules, disk attachments, or touch storage.
 abbrev pub MutatesVms : List ℕ → ℕ → Type 0
 MutatesVms bytes len =
-    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+    (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_stop × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
   ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))))
+
+abbrev pub MutatesNames : List ℕ → ℕ → Type 0
+MutatesNames bytes len =
+    (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ (Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len))
 
 abbrev pub MutatesWays : List ℕ → ℕ → Type 0
 MutatesWays bytes len =
@@ -399,9 +584,9 @@ MutatesWays bytes len =
 
 abbrev pub MutatesAttach : List ℕ → ℕ → Type 0
 MutatesAttach bytes len =
-    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+    (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
   ⊎ ((Pair bytes len the_word_stor the_word_attach × ArgsTwo bytes len)
   ⊎ (Pair bytes len the_word_stor the_word_detach × ArgsOne bytes len))))
 
@@ -419,10 +604,11 @@ StorTouchesStorage bytes len start =
 
 abbrev pub TouchesStorage : List ℕ → ℕ → Type 0
 TouchesStorage bytes len =
-    (Pair bytes len the_word_vm the_word_create × (ArgsTwo bytes len ⊎ ArgsThree bytes len))
+    (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsOne bytes len)
-  ⊎ (First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len))))
+  ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ (First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len)))))
 
 -- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
 -- in that state, or not there; or it was tried and did not work.
@@ -439,48 +625,49 @@ Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (n < 64) × (get_
 abbrev pub SizeOk : ℕ → Type 0
 SizeOk size = (256 ≤ size) × (size ≤ 524288) × ((size ≤ 3072) ⊎ (size % 1024 ≡ 0))
 
--- There is a new machine of that size, with those processors, at a number that was free.
-unfoldable pub Somewhere : Vms → Vms → ℕ → ℕ → Type 0
-Somewhere old new size vcpus = (n : ℕ) × (n < 64) × Made old new n size vcpus
+-- There is a new machine of that size, with those processors and that name, at a number that was free.
+unfoldable pub Somewhere : Vms → Vms → ℕ → ℕ → Name → Type 0
+Somewhere old new size vcpus name = (n : ℕ) × (n < 64) × Made old new n size vcpus name
 
-
--- There is a new machine, at a number that was free, as large as machine `n` and with as many processors.
--- Machine `n` was there and had a volume, which was there. The new machine has a new volume of its own: another one,
--- that was not there and that no machine had, and that is the same as the one that machine `n` has. That one, and
--- each other volume, is what it was, and every other machine, also `n`, has the volume that it had. `was` and `now`
--- are what the area held before and after; `of` has each machine's volume plus 1.
-unfoldable pub Cloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Type 0
-Cloned old new of_old of_new was now n = (k v : ℕ) × (k < 64) × (v < 128)
+-- There is a new machine, at a number that was free, named `name`, as large as machine `n` and with as many
+-- processors. Machine `n` was there, keeps its name, and had a volume, which was there. The new machine has
+-- a new volume of its own named `name` (never the source's name): another one, that was not there and that no
+-- machine had, and that is the same as the one that machine `n` has. That one, and each other volume, is what
+-- it was, and every other machine, also `n`, has the volume that it had.
+unfoldable pub Cloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Name → Type 0
+Cloned old new of_old of_new was now n name = (k v : ℕ) × (k < 64) × (v < 128)
   × (n < 64) × (get_or old.state n 0 ≢ 0) × (get_or of_old n 0 ≢ 0)
-  × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0)
+  × (valid_name name ≡ true) × VmNameFree old name × NameFree was name
+  × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0) name
   × (there was (get_or of_old n 0 - 1) ≡ true) × (there was v ≡ false) × (there now v ≡ true) × (get_or of_old n 0 - 1 ≢ v)
+  × (name_of now v ≡ name)
   × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
   × Same was now (get_or of_old n 0 - 1) v × Others was now v
 
--- The table has the machines that it had, as they were. (The numbers of one that is not there mean nothing.) This is of the
--- table alone: it does not say what the volumes hold.
+-- The table has the machines that it had, as they were, including their names.
 abbrev pub Undone : Vms → Vms → Type 0
 Undone old new = (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0)
+  × (vm_name new i ≡ vm_name old i)
   × (get_or old.state i 0 ≢ 0 → (get_or new.base i 0 ≡ get_or old.base i 0) × (get_or new.size i 0 ≡ get_or old.size i 0)
       × (get_or new.vcpus i 0 ≡ get_or old.vcpus i 0))
 
--- What comes of `vm create`, with or without a third number: if it says that it is done, there is the machine that was asked
--- for; and if not, the table has the machines that it had.
-abbrev pub Creates : Vms → Vms → ℕ → ℕ → ℕ → Type 0
-Creates old new told size vcpus =
-  ((told ≡ 0) × Somewhere old new (size + size % 2) vcpus)
-    ⊎ (((told ≡ 1) × (SizeOk size → No) × Undone old new) ⊎ ((told ≡ 2) × Undone old new))
+-- What comes of `vm create NAME MIB VCPUS [DISKMIB]`: if it says that it is done, there is the machine with the
+-- typed valid name (which was free before), size and processors; if refused (`told == 1`), either the name was
+-- malformed/numeric, the machine name was taken, or `SizeOk` failed, and the table is undone; if failed, undone.
+abbrev pub Creates : Vms → Vms → ℕ → Name → ℕ → ℕ → Type 0
+Creates old new told name size vcpus =
+  ((told ≡ 0) × (valid_name name ≡ true) × VmNameFree old name × Somewhere old new (size + size % 2) vcpus name)
+    ⊎ (((told ≡ 1) × ((valid_name name ≡ false) ⊎ (VmNameUsed old name ⊎ (SizeOk size → No))) × Undone old new)
+        ⊎ ((told ≡ 2) × Undone old new))
 
--- What comes of `vm clone n`: a machine and a volume as they should be, or no new machine, and each has
--- the volume of the number it had. In the second case nothing is said here of what that volume holds: after a
--- failure, what was not flushed may be lost.
-abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Type 0
-Clones old new of_old of_new was now told n =
-  (told ≡ 0 → Cloned old new of_old of_new was now n) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
+-- What comes of `vm clone VM NEW`: a machine and a volume named `NEW` as they should be (source keeping its name),
+-- or no new machine, and each has the volume of the number it had.
+abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Name → Type 0
+Clones old new of_old of_new was now told n name =
+  (told ≡ 0 → Cloned old new of_old of_new was now n name) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
 
--- The numbers in the two words after `start`.
-
+-- The numbers, names, and resolved volume in the two words after `start`.
 abbrev pub number_at : List ℕ → ℕ → ℕ → ℕ
 number_at bytes len start =
     let next = next_start bytes len start in
@@ -488,6 +675,19 @@ number_at bytes len start =
 
 abbrev pub number_after : List ℕ → ℕ → ℕ → ℕ
 number_after bytes len start = number_at bytes len (next_start bytes len start)
+
+abbrev pub name_at : List ℕ → ℕ → ℕ → Name
+name_at bytes len start =
+    let next = next_start bytes len start in
+    word_name bytes next (second_end bytes len next)
+
+abbrev pub name_after : List ℕ → ℕ → ℕ → Name
+name_after bytes len start = name_at bytes len (next_start bytes len start)
+
+abbrev pub vol_at : Image → List ℕ → ℕ → ℕ → ℕ
+vol_at img bytes len start =
+    let next = next_start bytes len start in
+    resolve_vol_spec img bytes next (second_end bytes len next)
 
 -- The area was made one without volumes. No machine had one, and either the line ends after `format`, which starts at
 -- `start`, and all that was written over were zeros; or `anyway` was typed after it, and no more.
@@ -498,52 +698,59 @@ Formatted bytes len start of_ was now =
       × (((next ≡ len) × ((w : ℕ) → w < 12288 → was w ≡ 0))
           ⊎ (WordAt bytes len next the_word_anyway × (next_start bytes len next ≡ len)))
 
--- Volume `v` is new, of that many sectors, all zeros; or is a new one like volume `u`; or is gone, and no machine
--- had it. Every other volume is what it was.
-abbrev pub VolumeMade : Image → Image → ℕ → ℕ → Type 0
-VolumeMade was now v sectors = Others was now v × (v < 128) × (there was v ≡ false) × (there now v ≡ true)
-  × (size_of now v ≡ sectors) × ((w : ℕ) → w < 2147483648 → content now v w ≡ 0)
+-- Volume `v` is new, of that many sectors, all zeros, with the typed valid name (which was free before);
+-- or is a new clone of volume `u` with its own valid name; or is gone, and no machine had it.
+abbrev pub VolumeMade : Image → Image → ℕ → ℕ → Name → Type 0
+VolumeMade was now v sectors name = Others was now v × (v < 128) × (there was v ≡ false) × (there now v ≡ true)
+  × (size_of now v ≡ sectors) × (name_of now v ≡ name) × (valid_name name ≡ true) × NameFree was name
+  × ((w : ℕ) → w < 2147483648 → content now v w ≡ 0)
 
-abbrev pub VolumeCloned : Image → Image → ℕ → ℕ → Type 0
-VolumeCloned was now u v = Others was now v × (u < 128) × (v < 128) × (u ≢ v) × (there was u ≡ true) × (there was v ≡ false)
-  × (there now v ≡ true) × Same was now u v
+unfoldable pub VolumeCreated : Image → Image → ℕ → Name → Type 0
+VolumeCreated was now sectors name = (v : ℕ) × VolumeMade was now v sectors name
+
+abbrev pub VolumeCloned : Image → Image → ℕ → ℕ → Name → Type 0
+VolumeCloned was now u v name = Others was now v × (u < 128) × (v < 128) × (u ≢ v) × (there was u ≡ true) × (there was v ≡ false)
+  × (there now v ≡ true) × (name_of now v ≡ name) × (valid_name name ≡ true) × NameFree was name × Same was now u v
+
+unfoldable pub VolumeClonedAny : Image → Image → ℕ → Name → Type 0
+VolumeClonedAny was now u name = (v : ℕ) × VolumeCloned was now u v name
 
 abbrev pub VolumeGone : List ℕ → Image → Image → ℕ → Type 0
 VolumeGone of_ was now v = Others was now v × (v < 128) × (there was v ≡ true) × (there now v ≡ false)
   × ((i : ℕ) → i < 64 → get_or of_ i 0 ≢ v + 1)
 
--- What `stor format`, `create`, `clone` and `delete` did, if they say that it is done. It says nothing of the other words
--- (`list`, `info`, `attach`, `detach`, `read` and `write`), nor of what one of these four leaves that is not done.
+-- What `stor format`, `create`, `clone` and `delete` did, if they say that it is done.
 abbrev pub VolumeCommands : List ℕ → ℕ → ℕ → List ℕ → Image → Image → Type 0
 VolumeCommands bytes len told of_ was now =
     let start = second_start bytes len in
     (WordAt bytes len start the_word_format → told ≡ 0 → Formatted bytes len start of_ was now)
       × (WordAt bytes len start the_word_create → told ≡ 0
-          → VolumeMade was now (number_at bytes len start) (number_after bytes len start * 2048))
+          → VolumeCreated was now (number_after bytes len start * 2048) (name_at bytes len start))
       × (WordAt bytes len start the_word_clone → told ≡ 0
-          → VolumeCloned was now (number_at bytes len start) (number_after bytes len start))
-      × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_ was now (number_at bytes len start))
+          → VolumeClonedAny was now (vol_at was bytes len start) (name_after bytes len start))
+      × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_ was now (vol_at was bytes len start))
 
--- There is a new machine of that size, with those processors, at a number that was free. It has a new volume, of that
--- many sectors, all zeros, that no machine had. Every other machine has the volume that it had, and every other volume is
--- what it was.
-unfoldable pub Rooted : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → ℕ → Type 0
-Rooted old new of_old of_new was now size vcpus sectors = (k v : ℕ) × (k < 64) × Made old new k size vcpus
-  × VolumeMade was now v sectors × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
+-- There is a new machine of that size, with those processors and name `name`, at a number that was free.
+-- It has a new volume named `name`, of that many sectors, all zeros, that was free and that no machine had.
+-- Every other machine has the volume that it had, and every other volume is what it was.
+unfoldable pub Rooted : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → ℕ → Name → Type 0
+Rooted old new of_old of_new was now size vcpus sectors name = (k v : ℕ) × (k < 64) × Made old new k size vcpus name
+  × VolumeMade was now v sectors name × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
 
--- What comes of `vm create` for the machines' disks, if it is done. With a third number, not 0, the new machine has a root
--- drive of that many MiB. With 0, no machine has another volume than before. Without a third number it is one of the two, as
--- the drives have a partition for volumes or for this machine, of which nothing is said here. If it is not done, each has
--- the volume that it had.
+-- What comes of `vm create NAME MIB VCPUS [DISKMIB]` for the machines' disks, if it is done.
+-- With a fourth argument, not 0, the new machine has a new root drive named `NAME` of that many MiB.
+-- With 0, no machine has another volume than before. Without a fourth argument it is one of the two.
+-- If it is not done, each has the volume that it had.
 abbrev pub CreatesDisk : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → List ℕ → ℕ → Type 0
 CreatesDisk old new of_old of_new was now told bytes len =
-    let size = arg_first bytes len + arg_first bytes len % 2 in
-    (ArgsThree bytes len → told ≡ 0 → arg_third bytes len ≢ 0
-        → Rooted old new of_old of_new was now size (arg_second bytes len) (arg_third bytes len * 2048))
-      × (ArgsThree bytes len → told ≡ 0 → arg_third bytes len ≡ 0 → of_new ≡ of_old)
-      × (ArgsTwo bytes len → told ≡ 0
-          → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (arg_second bytes len) 16777216)
+    let size = arg_second bytes len + arg_second bytes len % 2 in
+    let name = name_first bytes len in
+    (ArgsFour bytes len → told ≡ 0 → arg_fourth bytes len ≢ 0
+        → Rooted old new of_old of_new was now size (arg_third bytes len) (arg_fourth bytes len * 2048) name)
+      × (ArgsFour bytes len → told ≡ 0 → arg_fourth bytes len ≡ 0 → of_new ≡ of_old)
+      × (ArgsThree bytes len → told ≡ 0
+          → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (arg_third bytes len) 16777216 name)
       × (told ≢ 0 → of_new ≡ of_old)
 
 -- The first sector of volume `v`, as the area holds it, was read, and is what the first 64 words of `work.words` are.

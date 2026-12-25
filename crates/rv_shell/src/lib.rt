@@ -6,13 +6,13 @@
 #![never_panics]
 
 ghost { from native.List use get_or };
-ghost { from Rattle.rv_volumes.types use Done };
+ghost { from Rattle.rv_volumes.types use Created, Done };
 
-use rv_area::{Disks, NO_VOLUME, area_driven, erase, free_chunks, give, make, open, renew, size_of, unused, whose};
-use rv_area::{attach as give_volume, copy as copy_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
+use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, make_named, name_of, open, renew, size_of, unused, whose};
+use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
-use rv_volumes::{Outcome, VOLUMES};
+use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
 use rv_usb::{area_again, area_other, usb_device, usb_has, usb_ours};
 use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
@@ -38,13 +38,16 @@ pub const STOPPED: u8 = 1;
 pub const RUNNING: u8 = 2;
 
 /// The machines, by their number. Memory is counted in MiB, and `base` is a physical address in
-/// MiB. The numbers of a machine that is absent mean nothing.
+/// MiB. Each present machine carries a unique valid 1–15 byte name in `(name_lo, name_hi)`; absent
+/// slots hold `(0, 0)`. The memory numbers of a machine that is absent mean nothing.
 #[derive(Drop)]
 pub struct Vms {
     pub state: [u8; 64],
     pub base: [u64; 64],
     pub size: [u64; 64],
     pub vcpus: [u64; 64],
+    pub name_lo: [u64; 64],
+    pub name_hi: [u64; 64],
     pub pool_base: u64,
     pub pool_size: u64,
 }
@@ -52,10 +55,27 @@ pub struct Vms {
 /// A table with no machine, over a pool of memory.
 pub fn no_vms(pool_base: u64, pool_size: u64) -> Vms
     requires { specs.PoolFits pool_base pool_size }
-    ensures { specs.Good result }
+    ensures { specs.Good result × specs.Named result }
     ensures pool { (result.pool_base ≡ pool_base) × (result.pool_size ≡ pool_size) }
 {
-    Vms { state: [0; 64], base: [0; 64], size: [0; 64], vcpus: [0; 64], pool_base, pool_size }
+    Vms { state: [0; 64], base: [0; 64], size: [0; 64], vcpus: [0; 64], name_lo: [0; 64], name_hi: [0; 64], pool_base, pool_size }
+}
+
+/// The present machine carrying valid name `(lo, hi)`, or `MAX_VMS` (64) if none or malformed.
+fn find_vm(vms: &Vms, lo: u64, hi: u64) -> usize
+    ensures { result ≡ specs.find_vm_named vms.now (specs.make_name lo hi) }
+{
+    if !is_valid_name(lo, hi) {
+        return MAX_VMS;
+    }
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] != ABSENT && vms.name_lo[i] == lo && vms.name_hi[i] == hi {
+            return i;
+        }
+        i += 1;
+    }
+    MAX_VMS
 }
 
 /// Whether a range is in the pool and meets no machine's.
@@ -89,15 +109,20 @@ fn aligned(place: u64, size: u64) -> u64
     if size > 3072 { (place + 1023) / 1024 * 1024 } else { place }
 }
 
-/// Adds a machine that does not run, with `size` MiB, at the start of the pool or right after
-/// another machine's memory. Gives its number, or `MAX_VMS` if there is no room for it.
-pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
-    requires { specs.Good vms.old }
-    ensures { specs.Good vms.new × (result ≤ 64) }
+/// Adds a machine that does not run, with `size` MiB and valid unused name `(lo, hi)`, at the start
+/// of the pool or right after another machine's memory. Gives its number, or `MAX_VMS` if there is
+/// no room, no free slot, bad vcpus, or invalid/taken name.
+pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
+    requires { specs.Good vms.old × specs.Named vms.old }
+    ensures { specs.Good vms.new × specs.Named vms.new × (result ≤ 64) }
     ensures none { result ≡ 64 → vms.new ≡ vms.old }
-    ensures made { result < 64 → specs.Made vms.old vms.new result size vcpus }
+    ensures made {
+        result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true)
+          × specs.VmNameFree vms.old (specs.make_name lo hi)
+          × specs.Made vms.old vms.new result size vcpus (specs.make_name lo hi)
+    }
 {
-    if vcpus == 0 || vcpus > MOST_VCPUS {
+    if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS {
         return MAX_VMS;
     }
     let mut slot: usize = 0;
@@ -127,31 +152,36 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64) -> usize
     vms.base[slot] = place;
     vms.size[slot] = size;
     vms.vcpus[slot] = vcpus;
+    vms.name_lo[slot] = lo;
+    vms.name_hi[slot] = hi;
     slot
 }
 
-/// Removes a machine that does not run. Says whether there was one.
+/// Removes a machine that does not run, clearing its name slot. Says whether there was one.
 pub fn remove(vms: &mut Vms, number: usize) -> bool
-    requires { specs.Good vms.old }
-    ensures { specs.Good vms.new }
+    requires { specs.Good vms.old × specs.Named vms.old }
+    ensures { specs.Good vms.new × specs.Named vms.new }
     ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
-    ensures removed { result ≡ true → specs.Marked vms.old vms.new number 0 }
+    ensures removed { result ≡ true → specs.Removed vms.old vms.new number }
+    ensures frees { result ≡ true → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
     ensures stopped { number < 64 → get_or vms.old.state number 0 ≡ 1 → result ≡ true }
 {
     if number >= MAX_VMS || vms.state[number] != STOPPED {
         return false;
     }
     vms.state[number] = ABSENT;
+    vms.name_lo[number] = 0;
+    vms.name_hi[number] = 0;
     true
 }
 
-/// Records that a machine runs, or that it does not any more.
+/// Records that a machine runs, or that it does not any more. Keeps all names unchanged.
 fn mark(vms: &mut Vms, number: usize, state: u8)
     requires {
-        specs.Good vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
+        specs.Good vms.old × specs.Named vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
     }
-    ensures { specs.Good vms.new }
+    ensures { specs.Good vms.new × specs.Named vms.new }
     ensures marked { specs.Marked vms.old vms.new number state }
 {
     vms.state[number] = state;
@@ -214,6 +244,35 @@ fn add_number(line: &mut Line, value: u64)
     }
 }
 
+/// Adds a name `(lo, hi)` (up to 15 little-endian non-zero bytes) to `line`.
+fn add_name(line: &mut Line, lo: u64, hi: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    let mut w = lo;
+    let mut i: usize = 0;
+    while i < 8 {
+        let b = (w % 256) as u8;
+        if b == 0 {
+            return;
+        }
+        add_byte(line, b);
+        w /= 256;
+        i += 1;
+    }
+    w = hi;
+    i = 0;
+    while i < 7 {
+        let b = (w % 256) as u8;
+        if b == 0 {
+            return;
+        }
+        add_byte(line, b);
+        w /= 256;
+        i += 1;
+    }
+}
+
 /// Sends the line, and starts it again.
 fn end_line(hw: &mut Hw, line: &mut Line)
     requires { line.old.len ≤ 96 }
@@ -271,6 +330,214 @@ fn is_word(bytes: &[u8; 96], start: usize, end: usize, text: &[u8]) -> bool
         i += 1;
     }
     true
+}
+
+/// Single argument-word classification by first byte.
+pub const WORD_BAD: u64 = 0;
+pub const WORD_NUM: u64 = 1;
+pub const WORD_NAME: u64 = 2;
+
+/// Classifies `[start..end)` by its first byte: digit -> `WORD_NUM`, `a`..`z` -> `WORD_NAME`, else `WORD_BAD`.
+fn classify_word(bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { result ≡ specs.word_kind bytes.now start end }
+{
+    if start >= end {
+        return WORD_BAD;
+    }
+    let b = bytes[start];
+    if b >= 48 && b <= 57 {
+        WORD_NUM
+    } else if b >= 97 && b <= 122 {
+        WORD_NAME
+    } else {
+        WORD_BAD
+    }
+}
+
+/// Packs bytes `[start..end)` little-endian into `(lo, hi)` (zero-padded to 16 bytes).
+/// Empty returns `(0, 0)`; length > 15 or any zero byte returns `(1, 0)` (rejected by `is_valid_name`).
+fn pack_name(bytes: &[u8; 96], start: usize, end: usize, lo: &mut u64, hi: &mut u64)
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { specs.make_name lo.new hi.new ≡ specs.word_name bytes.now start end }
+{
+    let n = end - start;
+    if n == 0 {
+        *lo = 0;
+        *hi = 0;
+        return;
+    }
+    if n > 15 {
+        *lo = 1;
+        *hi = 0;
+        return;
+    }
+    let mut k: usize = 0;
+    while k < n {
+        if bytes[start + k] == 0 {
+            *lo = 1;
+            *hi = 0;
+            return;
+        }
+        k += 1;
+    }
+    let lo_n = if n > 8 { 8 } else { n };
+    let mut w: u64 = 0;
+    let mut i: usize = lo_n;
+    while i > 0 {
+        i -= 1;
+        w = w * 256 + bytes[start + i] as u64;
+    }
+    *lo = w;
+    let mut h: u64 = 0;
+    if n > 8 {
+        let mut j: usize = n - 8;
+        while j > 0 {
+            j -= 1;
+            h = h * 256 + bytes[start + 8 + j] as u64;
+        }
+    }
+    *hi = h;
+}
+
+/// Classification of a required new-name argument (`NAME` / `NEW`).
+const NAME_OK: u64 = 0;
+const NAME_IS_NUM: u64 = 1;
+const NAME_BAD: u64 = 2;
+
+/// Parses a required new-name argument using `classify_word` and `rv_volumes::is_valid_name`.
+fn parse_new_name(bytes: &[u8; 96], start: usize, end: usize, lo: &mut u64, hi: &mut u64) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { result ≡ specs.new_name_status bytes.now start end }
+    ensures packed { specs.make_name lo.new hi.new ≡ specs.word_name bytes.now start end }
+    ensures ok { result ≡ 0 → specs.valid_name (specs.make_name lo.new hi.new) ≡ true }
+    ensures bad { result ≢ 0 → specs.valid_name (specs.make_name lo.new hi.new) ≡ false }
+{
+    pack_name(bytes, start, end, lo, hi);
+    let kind = classify_word(bytes, start, end);
+    if kind == WORD_NUM {
+        return NAME_IS_NUM;
+    }
+    if kind == WORD_NAME && is_valid_name(*lo, *hi) {
+        return NAME_OK;
+    }
+    NAME_BAD
+}
+
+/// Prints the refusal for an invalid `NAME` / `NEW` argument (`NAME_IS_NUM` vs `NAME_BAD`).
+fn tell_bad_new_name(hw: &mut Hw, status: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if status == NAME_IS_NUM {
+        put_text(hw, b"a name must begin with a lowercase letter, not a number\r\n");
+    } else {
+        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+    }
+}
+
+/// Sentinel results of `resolve_vm` (all ≥ 64; 0..63 are machine slots).
+const VM_NO_NAME: u64 = 0xffff_fffc;
+const VM_NO_NUM: u64 = 0xffff_fffd;
+const VM_BAD: u64 = 0xffff_fffe;
+
+/// Resolves an existing machine argument (`VM`): decimal number 0..63 -> itself;
+/// valid name -> the unique matching machine; otherwise a distinct refusal sentinel.
+fn resolve_vm(vms: &Vms, bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { result ≡ specs.resolve_vm_spec vms.now bytes.now start end }
+{
+    if start == end {
+        return NO_NUMBER;
+    }
+    let kind = classify_word(bytes, start, end);
+    if kind == WORD_NUM {
+        let n = read_number(bytes, start, end);
+        if n < 64 { n } else { VM_NO_NUM }
+    } else if kind == WORD_NAME {
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        pack_name(bytes, start, end, &mut lo, &mut hi);
+        if !is_valid_name(lo, hi) {
+            return VM_BAD;
+        }
+        let k = find_vm(vms, lo, hi);
+        if k < MAX_VMS { k as u64 } else { VM_NO_NAME }
+    } else {
+        VM_BAD
+    }
+}
+
+/// Prints the refusal when `resolve_vm` did not resolve a machine (`target >= 64`).
+fn tell_bad_vm(hw: &mut Hw, target: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if target == VM_BAD {
+        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+    } else if target == VM_NO_NAME {
+        put_text(hw, b"there is no virtual machine with that name\r\n");
+    } else {
+        put_text(hw, b"there is no virtual machine with that number\r\n");
+    }
+}
+
+/// Sentinel results of `resolve_vol` (0..127 are volume slots).
+const VOL_NO_NAME: u64 = 128;
+const VOL_NO_NUM: u64 = 129;
+const VOL_BAD_NAME: u64 = 130;
+const VOL_FAILED: u64 = 131;
+
+/// Resolves an existing volume argument (`VOL`): decimal number 0..127 -> itself;
+/// valid name -> the lowest-numbered volume with that name (`find_named`).
+/// Lookup failure (`VOL_FAILED`) is distinct from not found (`VOL_NO_NAME` / `VOL_NO_NUM`) and malformed (`VOL_BAD_NAME`).
+fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) × (start ≤ end) × (end ≤ 96) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures resolved {
+        (result ≢ 131 → (disks.new.volumes.usable ≡ true) × specs.Untouched disks.old.volumes disks.new.volumes
+            × (result ≡ specs.resolve_vol_spec (specs.disk_of disks.old.volumes).now bytes.now start end))
+          × (result ≡ 131 → disks.new.volumes.usable ≡ false)
+    }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+{
+    let kind = classify_word(bytes, start, end);
+    if kind == WORD_NUM {
+        let n = read_number(bytes, start, end);
+        return if n < VOLUMES { n } else { VOL_NO_NUM };
+    }
+    if kind != WORD_NAME {
+        return VOL_BAD_NAME;
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    pack_name(bytes, start, end, &mut lo, &mut hi);
+    if !is_valid_name(lo, hi) {
+        return VOL_BAD_NAME;
+    }
+    let found = find_named(&mut disks.volumes, hw, &mut disks.slots, lo, hi);
+    if !disks.volumes.usable {
+        return VOL_FAILED;
+    }
+    found
+}
+
+/// Prints the refusal or drive failure when `resolve_vol` did not yield a volume slot (`vol >= 128`).
+fn tell_bad_vol(hw: &mut Hw, vol: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures status { (vol ≡ 131 → result ≡ 2) × (vol ≢ 131 → result ≡ 1) }
+{
+    if vol == VOL_FAILED {
+        put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+        FAILED
+    } else if vol == VOL_BAD_NAME {
+        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+        NOT_SO
+    } else if vol == VOL_NO_NAME {
+        put_text(hw, b"there is no volume with that name\r\n");
+        NOT_SO
+    } else {
+        put_text(hw, b"there is no volume with that number\r\n");
+        NOT_SO
+    }
 }
 
 /// What `read_number` gives for a word that is not a number, or a larger one than any command
@@ -433,6 +700,8 @@ fn list(hw: &mut Hw, vms: &Vms)
             any = true;
             add_text(&mut line, b"vm ");
             add_number(&mut line, i as u64);
+            add_text(&mut line, b" ");
+            add_name(&mut line, vms.name_lo[i], vms.name_hi[i]);
             if vms.state[i] == RUNNING {
                 add_text(&mut line, b": running, ");
             } else {
@@ -580,12 +849,16 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
 /// that first, and if it does not say it the machine does not start.
 fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     requires {
-        specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
     }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
+    ensures refused { result ≡ 1 → (vms.new ≡ vms.old) × (disks.new.volumes ≡ disks.old.volumes) }
+    ensures unwritten { specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
+    ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures there { specs.Remain vms.old vms.new }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
@@ -595,8 +868,12 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     }
 {
     let slot = (number % 64) as usize;
-    if number >= 64 || vms.state[slot] != STOPPED {
-        put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+    if number >= 64 {
+        tell_bad_vm(hw, number);
+        return NOT_SO;
+    }
+    if vms.state[slot] != STOPPED {
+        put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         return NOT_SO;
     }
     let size = vms.size[slot];
@@ -627,9 +904,9 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         mark(vms, slot, RUNNING);
         let mut line = new_line();
         add_text(&mut line, b"started vm ");
-        add_number(&mut line, number);
+        add_name(&mut line, vms.name_lo[slot], vms.name_hi[slot]);
         add_text(&mut line, b": vm console ");
-        add_number(&mut line, number);
+        add_name(&mut line, vms.name_lo[slot], vms.name_hi[slot]);
         add_text(&mut line, b" shows its console");
         end_line(hw, &mut line);
         return DONE;
@@ -651,16 +928,21 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
 
 /// Stops a machine that runs, as if its power went.
 fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64) -> u64
-    requires { specs.Good vms.old × specs.Linked hw.old vms.old }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 1 }
     ensures does { specs.Does vms.old vms.new result number 2 1 }
+    ensures refused { result ≡ 1 → vms.new ≡ vms.old }
     ensures there { specs.Remain vms.old vms.new }
 {
     let slot = (number % 64) as usize;
-    if number >= 64 || vms.state[slot] != RUNNING {
-        put_text(hw, b"there is no running virtual machine with that number\r\n");
+    if number >= 64 {
+        tell_bad_vm(hw, number);
+        NOT_SO
+    } else if vms.state[slot] != RUNNING {
+        put_text(hw, b"there is no running virtual machine with that name or number\r\n");
         NOT_SO
     } else if rv_vm::stop(hw, number) {
         mark(vms, slot, STOPPED);
@@ -675,8 +957,9 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64) -> u64
 /// Stops every machine, and clears its memory, which the system that boots is to have. False if one
 /// does not stop.
 fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
-    requires { specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
     ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped vms.old vms.new i }
     ensures cleared { result ≡ true → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
@@ -786,7 +1069,7 @@ fn add_half(line: &mut Line, value: u64)
 }
 
 /// Lists the ways in from outside, after the address that they are at.
-fn list_ways(hw: &mut Hw, ways: &Ways)
+fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -816,12 +1099,17 @@ fn list_ways(hw: &mut Hw, ways: &Ways)
     while i < MOST_WAYS {
         let found = ways.ways[i as usize];
         if found != 0 {
+            let vm = found / 0x1_0000_0000;
             add_text(&mut line, b"port ");
             add_number(&mut line, found % 0x1_0000);
             add_text(&mut line, b" leads to vm ");
-            add_number(&mut line, found / 0x1_0000_0000);
+            if vm < 64 && vms.state[vm as usize] != ABSENT {
+                add_name(&mut line, vms.name_lo[vm as usize], vms.name_hi[vm as usize]);
+            } else {
+                add_number(&mut line, vm);
+            }
             add_text(&mut line, b" port ");
-            add_number(&mut line, found / 0x1_0000 % 0x1_0000);
+            add_number(&mut line, found / 0x1_0000 % 0x10000);
             end_line(hw, &mut line);
         }
         i += 1;
@@ -861,7 +1149,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
                 any = true;
                 let mut line = new_line();
                 add_text(&mut line, b"vm ");
-                add_number(&mut line, number);
+                add_name(&mut line, shell.vms.name_lo[i], shell.vms.name_hi[i]);
                 if reason == WHY_HALTED {
                     add_text(&mut line, b" has halted");
                 } else if reason == WHY_RESET {
@@ -885,28 +1173,37 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
 }
 
 /// Adds a machine (`vm create`), which no processor was told of.
-fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64) -> usize
-    requires { specs.Good vms.old × specs.Linked hw.now vms.old }
-    ensures { specs.Good vms.new × specs.Linked hw.now vms.new }
+fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.now vms.old }
+    ensures { specs.Good vms.new × specs.Named vms.new × specs.Linked hw.now vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
-    ensures made { result < 64 → specs.Somewhere vms.old vms.new size vcpus }
-    ensures its { result < 64 → specs.Made vms.old vms.new result size vcpus }
+    ensures made {
+        result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true)
+          × specs.VmNameFree vms.old (specs.make_name lo hi)
+          × specs.Somewhere vms.old vms.new size vcpus (specs.make_name lo hi)
+    }
+    ensures its {
+        result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true)
+          × specs.VmNameFree vms.old (specs.make_name lo hi)
+          × specs.Made vms.old vms.new result size vcpus (specs.make_name lo hi)
+    }
     ensures none { result ≡ 64 → vms.new ≡ vms.old }
     ensures most { result ≤ 64 }
 {
-    create(vms, size, vcpus)
+    create(vms, size, vcpus, lo, hi)
 }
 
-/// Removes a machine that does not run, after its memory is cleared. Says whether there was one.
+/// Removes a machine that does not run, after its memory is cleared, and frees its name. Says whether there was one.
 fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     requires {
-        specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
     }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 0 }
     ensures does { specs.Does vms.old vms.new result number 1 0 }
     ensures gone { result ≡ 0 → get_or vms.new.state number 0 ≡ 0 }
+    ensures frees { result ≡ 0 → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
     ensures refused { result ≢ 0 → vms.new ≡ vms.old }
 {
     if number >= 64 || vms.state[number as usize] != STOPPED {
@@ -980,21 +1277,74 @@ fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
     }
 }
 
-/// Says how large volume `vol` is, and whose disk it is.
-fn say_volume(hw: &mut Hw, of: &[u64; 64], vol: u64, sectors: u64)
+/// Says why creating or cloning a volume was not done, printing from `Creation`.
+fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures done { result ≡ 0 → outcome.now ≡ Created }
+    ensures status { (result ≡ 0) ⊎ ((result ≡ 1) ⊎ (result ≡ 2)) }
+{
+    match outcome {
+        Creation::Created => DONE,
+        Creation::BadName => {
+            put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+            NOT_SO
+        }
+        Creation::NameTaken => {
+            put_text(hw, verb_not);
+            put_text(hw, b": a volume with that name already exists\r\n");
+            NOT_SO
+        }
+        Creation::NumberTaken => {
+            put_text(hw, verb_not);
+            put_text(hw, b": every volume's number is taken\r\n");
+            NOT_SO
+        }
+        Creation::NoSource => {
+            put_text(hw, verb_not);
+            put_text(hw, b": there is no volume with that number\r\n");
+            NOT_SO
+        }
+        Creation::BadSize => {
+            put_text(hw, verb_not);
+            put_text(hw, b": a volume has 1 to 16384 MiB\r\n");
+            NOT_SO
+        }
+        Creation::NotReady => {
+            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+            FAILED
+        }
+        Creation::DriveFailed => {
+            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+            FAILED
+        }
+    }
+}
+
+/// Says how large volume `vol` is, its name (if valid; or `(no name)` when `show_no_name`), and whose disk it is.
+fn say_volume(hw: &mut Hw, vms: &Vms, of: &[u64; 64], vol: u64, lo: u64, hi: u64, sectors: u64, show_no_name: bool)
     requires { vol < 128 }
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
     add_text(&mut line, b"volume ");
     add_number(&mut line, vol);
+    if is_valid_name(lo, hi) {
+        add_text(&mut line, b" ");
+        add_name(&mut line, lo, hi);
+    } else if show_no_name {
+        add_text(&mut line, b" (no name)");
+    }
     add_text(&mut line, b": ");
     add_number(&mut line, sectors / 2048);
     add_text(&mut line, b" MiB");
     let vm = whose(of, vol);
     if vm < 64 {
         add_text(&mut line, b", the disk of vm ");
-        add_number(&mut line, vm);
+        if vms.state[vm as usize] != ABSENT {
+            add_name(&mut line, vms.name_lo[vm as usize], vms.name_hi[vm as usize]);
+        } else {
+            add_number(&mut line, vm);
+        }
     }
     end_line(hw, &mut line);
 }
@@ -1016,10 +1366,10 @@ fn say_room(hw: &mut Hw, disks: &Disks)
 }
 
 /// Lists the volumes.
-fn list_volumes(hw: &mut Hw, disks: &mut Disks) -> u64
+fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures same { result ≡ 0 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let mut any = false;
@@ -1030,8 +1380,14 @@ fn list_volumes(hw: &mut Hw, disks: &mut Disks) -> u64
             return tell_outcome(hw, &Outcome::Failed, b"");
         }
         if sectors != NO_VOLUME {
+            let mut lo: u64 = 0;
+            let mut hi: u64 = 0;
+            let _ = name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi);
+            if !disks.volumes.usable {
+                return tell_outcome(hw, &Outcome::Failed, b"");
+            }
             any = true;
-            say_volume(hw, &disks.of, vol, sectors);
+            say_volume(hw, vms, &disks.of, vol, lo, hi, sectors, false);
         }
         vol += 1;
     }
@@ -1165,7 +1521,7 @@ pub const CMD_SYSTEM_REBOOT: usize = 25;
 pub const CMD_COUNT: usize = 25;
 
 /// Column where help descriptions begin.
-const HELP_COL: usize = 32;
+const HELP_COL: usize = 34;
 
 /// Authoritative group word for `group` (`GRP_HELP..=GRP_SYSTEM`).
 pub fn group_name(group: usize) -> &'static [u8]
@@ -1227,12 +1583,12 @@ pub fn cmd_min_args(id: usize) -> usize
         || id == CMD_NET_STATUS || id == CMD_NET_LIST
         || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT { 0 }
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP || id == CMD_VM_CLONE
+        || id == CMD_VM_STOP
         || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
         || id == CMD_NET_UNFORWARD { 1 }
-    else if id == CMD_VM_CREATE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
+    else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
         || id == CMD_STOR_READ || id == CMD_STOR_ATTACH { 2 }
-    else if id == CMD_STOR_WRITE || id == CMD_NET_FORWARD { 3 }
+    else if id == CMD_VM_CREATE || id == CMD_STOR_WRITE || id == CMD_NET_FORWARD { 3 }
     else { 97 }
 }
 
@@ -1244,12 +1600,13 @@ pub fn cmd_max_args(id: usize) -> usize
         || id == CMD_NET_STATUS || id == CMD_NET_LIST
         || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT { 0 }
     else if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP || id == CMD_VM_CLONE
+        || id == CMD_VM_STOP
         || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
         || id == CMD_STOR_FORMAT || id == CMD_NET_UNFORWARD { 1 }
-    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
+    else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
         || id == CMD_STOR_READ || id == CMD_STOR_ATTACH { 2 }
-    else if id == CMD_VM_CREATE || id == CMD_NET_FORWARD { 3 }
+    else if id == CMD_NET_FORWARD { 3 }
+    else if id == CMD_VM_CREATE { 4 }
     else if id == CMD_STOR_WRITE { 96 }
     else { 0 }
 }
@@ -1259,16 +1616,17 @@ pub fn cmd_args(id: usize) -> &'static [u8]
     ensures len { length result.now ≤ 32 }
 {
     if id == CMD_HELP { b"[GROUP]" }
-    else if id == CMD_VM_CREATE { b"MIB VCPUS" }
+    else if id == CMD_VM_CREATE { b"NAME MIB VCPUS" }
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH { b"NUMBER" }
-    else if id == CMD_STOR_CREATE { b"VOLUME MIB" }
-    else if id == CMD_STOR_CLONE { b"VOLUME NEW" }
-    else if id == CMD_STOR_DELETE || id == CMD_STOR_INFO { b"VOLUME" }
-    else if id == CMD_STOR_READ { b"VOLUME SECTOR" }
-    else if id == CMD_STOR_WRITE { b"VOLUME SECTOR TEXT" }
-    else if id == CMD_STOR_ATTACH { b"VOLUME NUMBER" }
-    else if id == CMD_NET_FORWARD { b"PORT NUMBER VMPORT" }
+        || id == CMD_VM_STOP || id == CMD_STOR_DETACH { b"VM" }
+    else if id == CMD_VM_CLONE { b"VM NEW" }
+    else if id == CMD_STOR_CREATE { b"NAME MIB" }
+    else if id == CMD_STOR_CLONE { b"VOL NEW" }
+    else if id == CMD_STOR_DELETE || id == CMD_STOR_INFO { b"VOL" }
+    else if id == CMD_STOR_READ { b"VOL SECTOR" }
+    else if id == CMD_STOR_WRITE { b"VOL SECTOR TEXT" }
+    else if id == CMD_STOR_ATTACH { b"VOL VM" }
+    else if id == CMD_NET_FORWARD { b"PORT VM VMPORT" }
     else if id == CMD_NET_UNFORWARD { b"PORT" }
     else { b"" }
 }
@@ -1308,7 +1666,7 @@ pub fn cmd_desc(id: usize) -> &'static [u8]
 pub fn cmd_alt_args(id: usize) -> &'static [u8]
     ensures len { length result.now ≤ 32 }
 {
-    if id == CMD_VM_CREATE { b"MIB VCPUS DISKMIB" }
+    if id == CMD_VM_CREATE { b"NAME MIB VCPUS DISKMIB" }
     else if id == CMD_STOR_FORMAT { b"anyway" }
     else { b"" }
 }
@@ -1429,10 +1787,9 @@ fn lookup_command(group: usize, bytes: &[u8; 96], start: usize, end: usize) -> u
     CMD_NONE
 }
 
-/// A command in the `stor` group: the words after `stor`, which ends at `from`. Its first word says what,
-/// and its first two numbers which volumes or machine.
+/// A command in the `stor` group: the words after `stor`, which ends at `from`.
 fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, from: usize) -> u64
-    requires { specs.Orderly disks.old × (len ≤ 96) × (from ≤ len) }
+    requires { specs.Orderly disks.old × specs.Named vms.now × (len ≤ 96) × (from ≤ len) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
     ensures attach_kept {
         (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_attach
@@ -1440,6 +1797,11 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
           → (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_detach
               × specs.OneAfter bytes.now len (specs.past_blanks bytes.now (len - from) from) → specs.No)
           → disks.new.of ≡ disks.old.of
+    }
+    ensures refused_attach { result ≢ 0 → disks.new.of ≡ disks.old.of }
+    ensures refused_volumes {
+        result ≢ 0 → disks.new.volumes.usable ≡ true
+          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
     }
     ensures storage_kept {
         (specs.StorTouchesStorage bytes.now len (specs.past_blanks bytes.now (len - from) from) → specs.No)
@@ -1452,20 +1814,20 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
     }
     ensures creates {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_create → result ≡ 0
-          → specs.VolumeMade (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
-              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
+          → specs.VolumeCreated (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
               (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from) * 2048)
+              (specs.name_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures clones {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_clone → result ≡ 0
-          → specs.VolumeCloned (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
-              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
-              (specs.number_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
+          → specs.VolumeClonedAny (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.name_after bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures deletes {
         specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_delete → result ≡ 0
           → specs.VolumeGone disks.old.of (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
-              (specs.number_at bytes.now len (specs.past_blanks bytes.now (len - from) from))
+              (specs.vol_at (specs.disk_of disks.old.volumes).now bytes.now len (specs.past_blanks bytes.now (len - from) from))
     }
     ensures keeps {
         (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_format → specs.No)
@@ -1480,7 +1842,6 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
     let start2 = word_start(bytes, len, end1);
     let end2 = word_end(bytes, len, start2);
     let start3 = word_start(bytes, len, end2);
-    let first = read_number(bytes, start1, end1);
     let second = read_number(bytes, start2, end2);
     let argc: usize = if start1 == len { 0 } else if start2 == len { 1 } else if start3 == len { 2 } else { 3 };
     if start == len {
@@ -1513,11 +1874,16 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         return told;
     }
     if cmd == CMD_STOR_DETACH {
-        if first >= 64 || vms.state[(first % 64) as usize] != STOPPED || disks.of[(first % 64) as usize] == 0 {
-            put_text(hw, b"there is no stopped virtual machine with that number and a volume\r\n");
+        let vm = resolve_vm(vms, bytes, start1, end1);
+        if vm >= 64 {
+            tell_bad_vm(hw, vm);
             return NOT_SO;
         }
-        take_volume(disks, hw, first);
+        if vms.state[vm as usize] != STOPPED || disks.of[vm as usize] == 0 {
+            put_text(hw, b"there is no stopped virtual machine with that name or number and a volume\r\n");
+            return NOT_SO;
+        }
+        take_volume(disks, hw, vm);
         put_text(hw, b"detached\r\n");
         return DONE;
     }
@@ -1525,39 +1891,94 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         return FAILED;
     }
     if cmd == CMD_STOR_LIST {
-        return list_volumes(hw, disks);
+        return list_volumes(hw, vms, disks);
     }
     if cmd == CMD_STOR_INFO {
-        let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, first);
-        if sectors == NO_VOLUME || first >= VOLUMES {
+        let vol = resolve_vol(disks, hw, bytes, start1, end1);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
+        }
+        let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
+        if !disks.volumes.usable {
+            return tell_outcome(hw, &Outcome::Failed, b"");
+        }
+        if sectors == NO_VOLUME {
             put_text(hw, b"there is no volume with that number\r\n");
             return NOT_SO;
         }
-        say_volume(hw, &disks.of, first, sectors);
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let _ = name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi);
+        if !disks.volumes.usable {
+            return tell_outcome(hw, &Outcome::Failed, b"");
+        }
+        say_volume(hw, vms, &disks.of, vol, lo, hi, sectors, true);
         return DONE;
     }
     if cmd == CMD_STOR_CREATE {
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = parse_new_name(bytes, start1, end1, &mut lo, &mut hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            return NOT_SO;
+        }
         if second == 0 || second > 16384 {
             put_text(hw, b"not created: a volume has 1 to 16384 MiB\r\n");
             return NOT_SO;
         }
-        let outcome = make(&mut disks.volumes, hw, &mut disks.slots, first, second * 2048);
-        let told = tell_outcome(hw, &outcome, b"not created: that number is taken, or not 0 to 127\r\n");
+        let vol = unused(&mut disks.volumes, hw, &mut disks.slots);
+        if !disks.volumes.usable {
+            put_text(hw, b"not created: the drive did not say which volumes there are\r\n");
+            return FAILED;
+        }
+        let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, lo, hi);
+        let told = tell_creation(hw, &outcome, b"not created");
         if told == DONE {
-            put_text(hw, b"created\r\n");
+            let mut line = new_line();
+            add_text(&mut line, b"created volume ");
+            add_number(&mut line, vol);
+            add_text(&mut line, b" ");
+            add_name(&mut line, lo, hi);
+            end_line(hw, &mut line);
         }
         return told;
     }
     if cmd == CMD_STOR_CLONE {
-        let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, first, second);
-        let told = tell_outcome(hw, &outcome, b"not cloned: there is no such volume, or the new number is taken, or not 0 to 127\r\n");
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = parse_new_name(bytes, start2, end2, &mut lo, &mut hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            return NOT_SO;
+        }
+        let src = resolve_vol(disks, hw, bytes, start1, end1);
+        if src >= VOLUMES {
+            return tell_bad_vol(hw, src);
+        }
+        let dst = unused(&mut disks.volumes, hw, &mut disks.slots);
+        if !disks.volumes.usable {
+            put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
+            return FAILED;
+        }
+        let outcome = copy_named(&mut disks.volumes, hw, &mut disks.slots, src, dst, lo, hi);
+        let told = tell_creation(hw, &outcome, b"not cloned");
         if told == DONE {
-            put_text(hw, b"cloned\r\n");
+            let mut line = new_line();
+            add_text(&mut line, b"cloned volume ");
+            add_number(&mut line, dst);
+            add_text(&mut line, b" ");
+            add_name(&mut line, lo, hi);
+            end_line(hw, &mut line);
         }
         return told;
     }
     if cmd == CMD_STOR_DELETE {
-        let outcome = erase(disks, hw, first);
+        let vol = resolve_vol(disks, hw, bytes, start1, end1);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
+        }
+        let outcome = erase(disks, hw, vol);
         let told = tell_outcome(hw, &outcome, b"not deleted: there is no such volume, or it is a machine's disk\r\n");
         if told == DONE {
             put_text(hw, b"deleted\r\n");
@@ -1565,59 +1986,97 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
         return told;
     }
     if cmd == CMD_STOR_READ {
-        return show_sector(hw, disks, first, second);
+        let vol = resolve_vol(disks, hw, bytes, start1, end1);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
+        }
+        return show_sector(hw, disks, vol, second);
     }
     if cmd == CMD_STOR_WRITE {
-        if is_in_use(vms, &disks.of, first) {
+        let vol = resolve_vol(disks, hw, bytes, start1, end1);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
+        }
+        if is_in_use(vms, &disks.of, vol) {
             put_text(hw, b"not written: it is the disk of a machine that runs\r\n");
             return NOT_SO;
         }
-        let told = write_sector(hw, disks, first, second, bytes, start3, len);
+        let told = write_sector(hw, disks, vol, second, bytes, start3, len);
         if told == DONE {
             put_text(hw, b"written\r\n");
         }
         return told;
     }
     if cmd == CMD_STOR_ATTACH {
-        if second >= 64 || vms.state[(second % 64) as usize] != STOPPED {
-            put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+        let vm = resolve_vm(vms, bytes, start2, end2);
+        if vm >= 64 {
+            tell_bad_vm(hw, vm);
             return NOT_SO;
         }
-        let had = disks.of[(second % 64) as usize];
-        let outcome = give_volume(disks, hw, second, first);
+        if vms.state[vm as usize] != STOPPED {
+            put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+            return NOT_SO;
+        }
+        let vol = resolve_vol(disks, hw, bytes, start1, end1);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
+        }
+        let had = disks.of[vm as usize];
+        let outcome = give_volume(disks, hw, vm, vol);
         let told = tell_outcome(hw, &outcome, b"not attached: there is no such volume, or a machine has it\r\n");
         if told == DONE {
             put_text(hw, b"attached\r\n");
-            say_left(hw, had);
+            say_left(hw, disks, had);
         }
         return told;
     }
     NOT_SO
 }
 
-/// Makes a machine like `number`, with as much memory and as many processors, whose disk is a clone of its
-/// volume: what the volume holds now, so if the machine runs, what it would find after its power went.
-///
-/// The drive is asked for everything before the machine is given its volume, so there is no half of it to undo but
-/// the new machine, which goes if the volume could not be cloned. If the drive failed just then, the new volume may be
-/// there all the same (`copy`), and then no machine has it.
-fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
-    requires { specs.Orderly disks.old × specs.Good vms.old × specs.Linked hw.old vms.old }
-    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+/// Makes a machine like `number`, named `(lo, hi)`, with as much memory and as many processors, whose disk is a
+/// clone of its volume named `(lo, hi)`. Refuses before making anything if either the machine name or volume name
+/// is already taken.
+fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64, hi: u64) -> u64
+    requires {
+        specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
+          × (specs.valid_name (specs.make_name lo hi) ≡ true)
+    }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures cloned {
         result ≡ 0 → specs.Cloned vms.old vms.new disks.old.of disks.new.of
-          (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number
+          (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number (specs.make_name lo hi)
     }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures refused_volumes {
+        result ≢ 0 → disks.new.volumes.usable ≡ true
+          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+    }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
-    if number >= 64 || vms.state[(number % 64) as usize] == ABSENT || disks.of[(number % 64) as usize] == 0 {
-        put_text(hw, b"there is no virtual machine with that number and a volume\r\n");
+    if number >= 64 {
+        tell_bad_vm(hw, number);
+        return NOT_SO;
+    }
+    if vms.state[number as usize] == ABSENT || disks.of[number as usize] == 0 {
+        put_text(hw, b"there is no virtual machine with that name or number and a volume\r\n");
+        return NOT_SO;
+    }
+    if find_vm(vms, lo, hi) < MAX_VMS {
+        put_text(hw, b"not cloned: a virtual machine with that name already exists\r\n");
         return NOT_SO;
     }
     if !volumes_ready(hw, disks) {
         return FAILED;
+    }
+    let existing = find_named(&mut disks.volumes, hw, &mut disks.slots, lo, hi);
+    if !disks.volumes.usable {
+        put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
+        return FAILED;
+    }
+    if existing < VOLUMES {
+        put_text(hw, b"not cloned: a volume with that name already exists\r\n");
+        return NOT_SO;
     }
     let from = disks.of[number as usize] - 1;
     let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, from);
@@ -1630,13 +2089,17 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
         put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
         return FAILED;
     }
-    let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize]);
+    if to >= VOLUMES {
+        put_text(hw, b"not cloned: every volume's number is taken\r\n");
+        return NOT_SO;
+    }
+    let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize], lo, hi);
     if new >= MAX_VMS {
         put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
         return FAILED;
     }
-    let outcome = copy_volume(&mut disks.volumes, hw, &mut disks.slots, from, to);
-    let told = tell_outcome(hw, &outcome, b"not cloned: every volume's number is taken\r\n");
+    let outcome = copy_named(&mut disks.volumes, hw, &mut disks.slots, from, to, lo, hi);
+    let told = tell_creation(hw, &outcome, b"not cloned");
     if told != DONE {
         remove(vms, new);
         if told == FAILED {
@@ -1649,8 +2112,12 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     let mut line = new_line();
     add_text(&mut line, b"created vm ");
     add_number(&mut line, new as u64);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
     add_text(&mut line, b" with volume ");
     add_number(&mut line, to);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
     end_line(hw, &mut line);
     DONE
 }
@@ -1668,26 +2135,56 @@ fn next_number(vms: &Vms) -> u64
     i as u64
 }
 
-/// Makes a machine with a root drive: a new volume of `root` MiB, all zeros, on which the small Ubuntu puts itself
-/// when the machine starts first (guest/root).
-///
-/// As in `clone_vm`, the machine goes again if there is no volume for it; and if the drive failed just then, the new
-/// volume may be there all the same, and no machine has it.
-fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64) -> u64
-    requires { specs.Orderly disks.old × specs.Good vms.old × specs.Linked hw.old vms.old × (root ≤ 16384) }
-    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+/// Makes a machine named `(lo, hi)` with a root drive named `(lo, hi)`: a new volume of `root` MiB,
+/// all zeros, on which the small Ubuntu puts itself when the machine starts first (`guest/root`).
+/// Refuses before making anything if a volume with that name already exists, printing a hint.
+fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64, lo: u64, hi: u64) -> u64
+    requires {
+        specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
+          × (root ≤ 16384) × (specs.valid_name (specs.make_name lo hi) ≡ true)
+          × specs.VmNameFree vms.old (specs.make_name lo hi)
+    }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures rooted {
         result ≡ 0 → specs.Rooted vms.old vms.new disks.old.of disks.new.of
-          (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now size vcpus (root * 2048)
+          (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now size vcpus (root * 2048) (specs.make_name lo hi)
     }
-    ensures made { result ≡ 0 → specs.Somewhere vms.old vms.new size vcpus }
+    ensures made { result ≡ 0 → specs.Somewhere vms.old vms.new size vcpus (specs.make_name lo hi) }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures refused_volumes {
+        result ≢ 0 → disks.new.volumes.usable ≡ true
+          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+    }
     ensures told { (result ≡ 0) ⊎ (result ≡ 2) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if !volumes_ready(hw, disks) {
-        put_text(hw, b"not created, as its root drive cannot be made. vm create MIB VCPUS 0 makes one without a disk\r\n");
+        put_text(hw, b"not created, as its root drive cannot be made. vm create NAME MIB VCPUS 0 makes one without a disk\r\n");
+        return FAILED;
+    }
+    let existing = find_named(&mut disks.volumes, hw, &mut disks.slots, lo, hi);
+    if !disks.volumes.usable {
+        put_text(hw, b"not created: the drive did not say which volumes there are\r\n");
+        return FAILED;
+    }
+    if existing < VOLUMES {
+        let mut line = new_line();
+        add_text(&mut line, b"not created: a volume named ");
+        add_name(&mut line, lo, hi);
+        add_text(&mut line, b" already exists; try vm create ");
+        add_name(&mut line, lo, hi);
+        add_text(&mut line, b" ");
+        add_number(&mut line, size);
+        add_text(&mut line, b" ");
+        add_number(&mut line, vcpus);
+        add_text(&mut line, b" 0");
+        end_line(hw, &mut line);
+        add_text(&mut line, b"then stor attach ");
+        add_name(&mut line, lo, hi);
+        add_text(&mut line, b" ");
+        add_name(&mut line, lo, hi);
+        end_line(hw, &mut line);
         return FAILED;
     }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
@@ -1695,13 +2192,17 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         put_text(hw, b"not created: the drive did not say which volumes there are\r\n");
         return FAILED;
     }
-    let machine = add(hw, vms, size, vcpus);
+    if to >= VOLUMES {
+        put_text(hw, b"not created: every volume's number is taken\r\n");
+        return FAILED;
+    }
+    let machine = add(hw, vms, size, vcpus, lo, hi);
     if machine >= MAX_VMS {
         put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
         return FAILED;
     }
-    let outcome = make(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048);
-    let told = tell_outcome(hw, &outcome, b"not created: every volume's number is taken\r\n");
+    let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048, lo, hi);
+    let told = tell_creation(hw, &outcome, b"not created");
     if told != DONE {
         remove(vms, machine);
         if told == FAILED {
@@ -1714,8 +2215,12 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
     let mut line = new_line();
     add_text(&mut line, b"created vm ");
     add_number(&mut line, machine as u64);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
     add_text(&mut line, b" with volume ");
     add_number(&mut line, to);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
     add_text(&mut line, b" as its root drive, MiB: ");
     add_number(&mut line, root);
     end_line(hw, &mut line);
@@ -1724,20 +2229,32 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
 }
 
 /// Says that a volume that was a machine's disk is none now, and stays. `mark` is its number + 1, or 0.
-fn say_left(hw: &mut Hw, mark: u64)
-    ensures { hw.new ≡ hw.old }
+fn say_left(hw: &mut Hw, disks: &mut Disks, mark: u64)
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures unwritten { specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     if mark != 0 {
+        let vol = mark - 1;
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let named = vol < VOLUMES && name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) && is_valid_name(lo, hi);
         let mut line = new_line();
         add_text(&mut line, b"volume ");
-        add_number(&mut line, mark - 1);
+        if named {
+            add_name(&mut line, lo, hi);
+        } else {
+            add_number(&mut line, vol);
+        }
         add_text(&mut line, b" was its disk, and stays, with what is on it");
         end_line(hw, &mut line);
     }
 }
 
 /// Looks for the volumes at the start, and says what there is.
-fn greet_volumes(hw: &mut Hw, disks: &mut Disks)
+fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
 {
@@ -1745,7 +2262,7 @@ fn greet_volumes(hw: &mut Hw, disks: &mut Disks)
         return;
     }
     if volumes_ready(hw, disks) {
-        let _ = list_volumes(hw, disks);
+        let _ = list_volumes(hw, vms, disks);
     }
 }
 
@@ -1755,11 +2272,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
     ensures typed {
-        specs.Commanded shell.old.vms shell.new.vms (specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+        specs.Commanded shell.old.vms shell.new.vms (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
     }
     ensures ways {
         specs.OnlyWay shell.old.ways shell.new.ways (specs.arg_first shell.old.typed.bytes shell.old.typed.len)
-          (specs.arg_second shell.old.typed.bytes shell.old.typed.len)
+          (specs.vm_second shell.old.vms shell.old.typed.bytes shell.old.typed.len)
           (specs.arg_third shell.old.typed.bytes shell.old.typed.len)
     }
     ensures verb {
@@ -1768,35 +2285,48 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures starts {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_start
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
-          → specs.Does shell.old.vms shell.new.vms shell.new.told (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 1 2
+          → specs.Does shell.old.vms shell.new.vms shell.new.told
+              (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 1 2
     }
     ensures reads {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_start
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
-          → shell.new.told ≡ 0 → get_or disks.old.of (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0
+          → shell.new.told ≡ 0
+          → get_or disks.old.of (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0
           → specs.Probed disks.old.volumes disks.new.volumes
-              (get_or disks.old.of (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 0 - 1)
+              (get_or disks.old.of (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 - 1)
     }
     ensures stops {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_stop
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
-          → specs.Does shell.old.vms shell.new.vms shell.new.told (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 2 1
+          → specs.Does shell.old.vms shell.new.vms shell.new.told
+              (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 2 1
     }
     ensures deletes {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
-          → specs.Does shell.old.vms shell.new.vms shell.new.told (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 1 0
+          → specs.Does shell.old.vms shell.new.vms shell.new.told
+              (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 1 0
+    }
+    ensures delete_frees_name {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete
+          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
+          → shell.new.told ≡ 0
+          → specs.VmNameFree shell.new.vms
+              (specs.vm_name shell.old.vms (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len))
     }
     ensures shows {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_console
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
-          → specs.Shows shell.old shell.new (specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+          → specs.Shows shell.old shell.new (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
     }
     ensures creates {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create
-          → specs.ArgsTwo shell.old.typed.bytes shell.old.typed.len ⊎ specs.ArgsThree shell.old.typed.bytes shell.old.typed.len
-          → specs.Creates shell.old.vms shell.new.vms shell.new.told (specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+          → specs.ArgsThree shell.old.typed.bytes shell.old.typed.len ⊎ specs.ArgsFour shell.old.typed.bytes shell.old.typed.len
+          → specs.Creates shell.old.vms shell.new.vms shell.new.told
+              (specs.name_first shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_second shell.old.typed.bytes shell.old.typed.len)
+              (specs.arg_third shell.old.typed.bytes shell.old.typed.len)
     }
     ensures roots {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create
@@ -1805,9 +2335,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     ensures clones {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone
-          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
+          → specs.ArgsTwo shell.old.typed.bytes shell.old.typed.len
           → specs.Clones shell.old.vms shell.new.vms disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
-              (specs.disk_of disks.new.volumes).now shell.new.told (specs.arg_first shell.old.typed.bytes shell.old.typed.len)
+              (specs.disk_of disks.new.volumes).now shell.new.told
+              (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
+              (specs.name_second shell.old.typed.bytes shell.old.typed.len)
     }
     ensures volumes {
         specs.First shell.old.typed.bytes shell.old.typed.len specs.the_word_stor
@@ -1829,13 +2361,17 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_console
             × specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
             × (shell.new.told ≡ 0)
-            × (shell.new.attached ≡ specs.arg_first shell.old.typed.bytes shell.old.typed.len)
-            × (specs.arg_first shell.old.typed.bytes shell.old.typed.len < 64)
-            × (get_or shell.old.vms.state (specs.arg_first shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0)
+            × (shell.new.attached ≡ specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
+            × (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len < 64)
+            × (get_or shell.old.vms.state (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0)
     }
     ensures vms_kept {
         (specs.MutatesVms shell.old.typed.bytes shell.old.typed.len → specs.No)
           → shell.new.vms ≡ shell.old.vms
+    }
+    ensures names_kept {
+        (specs.MutatesNames shell.old.typed.bytes shell.old.typed.len → specs.No)
+          → (shell.new.vms.name_lo ≡ shell.old.vms.name_lo) × (shell.new.vms.name_hi ≡ shell.old.vms.name_hi)
     }
     ensures ways_kept {
         (specs.MutatesWays shell.old.typed.bytes shell.old.typed.len → specs.No)
@@ -1848,6 +2384,13 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures storage_kept {
         (specs.TouchesStorage shell.old.typed.bytes shell.old.typed.len → specs.No)
           → disks.new.volumes ≡ disks.old.volumes
+    }
+    ensures refused_state {
+        shell.new.told ≡ 1 → specs.Undone shell.old.vms shell.new.vms × (disks.new.of ≡ disks.old.of)
+    }
+    ensures refusal_keeps_volumes {
+        shell.new.told ≢ 0 → disks.new.volumes.usable ≡ true
+          → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
@@ -1864,11 +2407,14 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     let start4 = word_start(&shell.typed.bytes, len, end3);
     let end4 = word_end(&shell.typed.bytes, len, start4);
     let start5 = word_start(&shell.typed.bytes, len, end4);
+    let end5 = word_end(&shell.typed.bytes, len, start5);
+    let start6 = word_start(&shell.typed.bytes, len, end5);
     let no_verb = start1 == len;
-    let argc: usize = if start2 == len { 0 } else if start3 == len { 1 } else if start4 == len { 2 } else if start5 == len { 3 } else { 4 };
+    let argc: usize = if start2 == len { 0 } else if start3 == len { 1 } else if start4 == len { 2 } else if start5 == len { 3 } else if start6 == len { 4 } else { 5 };
     let first = read_number(&shell.typed.bytes, start2, end2);
     let second = read_number(&shell.typed.bytes, start3, end3);
     let third = read_number(&shell.typed.bytes, start4, end4);
+    let fourth = read_number(&shell.typed.bytes, start5, end5);
     if start == end {
         return NEXT_KEY;
     }
@@ -1916,25 +2462,38 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CREATE {
-        if first < 256 || first > 3072 && first % 1024 != 0 || first > 524288 {
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = parse_new_name(&shell.typed.bytes, start2, end2, &mut lo, &mut hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            shell.told = NOT_SO;
+            return NEXT_KEY;
+        }
+        if find_vm(&shell.vms, lo, hi) < MAX_VMS {
+            put_text(hw, b"not created: a virtual machine with that name already exists\r\n");
+            shell.told = NOT_SO;
+            return NEXT_KEY;
+        }
+        if second < 256 || second > 3072 && second % 1024 != 0 || second > 524288 {
             put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");
             shell.told = NOT_SO;
             return NEXT_KEY;
         }
-        if argc == 3 && third > 16384 {
+        if argc == 4 && fourth > 16384 {
             put_text(hw, b"not created: a root drive has 1 to 16384 MiB, or 0 for none\r\n");
             shell.told = FAILED;
             return NEXT_KEY;
         }
         // Without a size a machine gets a root drive too, if there is a partition for volumes, and none for it.
         let none = hw_disk_sectors(hw, AREA_DISK) == 0 || hw_disk_sectors(hw, next_number(&shell.vms) % 64) != 0;
-        let root = if argc == 3 { third } else if none { 0 } else { ROOT_MIB };
+        let root = if argc == 4 { fourth } else if none { 0 } else { ROOT_MIB };
         if root != 0 {
-            shell.told = create_with_root(hw, &mut shell.vms, disks, first + first % 2, second, root);
+            shell.told = create_with_root(hw, &mut shell.vms, disks, second + second % 2, third, root, lo, hi);
             return NEXT_KEY;
         }
         // Its memory is mapped by pages of 2 MiB.
-        let number = add(hw, &mut shell.vms, first + first % 2, second);
+        let number = add(hw, &mut shell.vms, second + second % 2, third, lo, hi);
         shell.told = if number >= MAX_VMS { FAILED } else { DONE };
         if number >= MAX_VMS {
             put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
@@ -1943,49 +2502,71 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             let mut line = new_line();
             add_text(&mut line, b"created vm ");
             add_number(&mut line, number as u64);
+            add_text(&mut line, b" ");
+            add_name(&mut line, lo, hi);
             add_text(&mut line, if hw_disk_sectors(hw, number as u64 % 64) != 0 { b", whose disk is its partition" } else { b", which has no disk: it runs from memory" });
             end_line(hw, &mut line);
         }
         return NEXT_KEY;
     }
     if cmd == CMD_VM_DELETE {
-        shell.told = delete(hw, layout, &mut shell.vms, first);
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        if target >= 64 {
+            shell.told = NOT_SO;
+            tell_bad_vm(hw, target);
+            return NEXT_KEY;
+        }
+        shell.told = delete(hw, layout, &mut shell.vms, target);
         if shell.told == DONE {
-            close(&mut shell.ways, first);
+            close(&mut shell.ways, target);
             put_text(hw, b"deleted\r\n");
-            if first < 64 {
-                let had = disks.of[first as usize];
-                take_volume(disks, hw, first);
-                say_left(hw, had);
-            }
+            let had = disks.of[target as usize];
+            take_volume(disks, hw, target);
+            say_left(hw, disks, had);
         } else if shell.told == FAILED {
             put_text(hw, b"its memory could not be cleared, so it stays\r\n");
         } else {
-            put_text(hw, b"there is no stopped virtual machine with that number\r\n");
+            put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         }
         return NEXT_KEY;
     }
     if cmd == CMD_VM_START {
-        shell.told = start_vm(hw, layout, &mut shell.vms, disks, first);
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        shell.told = start_vm(hw, layout, &mut shell.vms, disks, target);
         return NEXT_KEY;
     }
     if cmd == CMD_VM_STOP {
-        shell.told = stop_vm(hw, &mut shell.vms, first);
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        shell.told = stop_vm(hw, &mut shell.vms, target);
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CONSOLE {
-        if first < 64 && shell.vms.state[first as usize] != ABSENT {
-            shell.attached = first;
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        if target < 64 && shell.vms.state[target as usize] != ABSENT {
+            shell.attached = target;
             shell.told = DONE;
-            attach(hw, &mut shell.term, first);
+            attach(hw, &mut shell.term, target);
             return AT_ONCE;
         }
         shell.told = NOT_SO;
-        put_text(hw, b"there is no virtual machine with that number\r\n");
+        if target >= 64 {
+            tell_bad_vm(hw, target);
+        } else {
+            put_text(hw, b"there is no virtual machine with that number\r\n");
+        }
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CLONE {
-        shell.told = clone_vm(hw, &mut shell.vms, disks, first);
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = parse_new_name(&shell.typed.bytes, start3, end3, &mut lo, &mut hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            shell.told = NOT_SO;
+            return NEXT_KEY;
+        }
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi);
         return NEXT_KEY;
     }
     if cmd == CMD_NET_STATUS {
@@ -1993,24 +2574,31 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         return NEXT_KEY;
     }
     if cmd == CMD_NET_LIST {
-        list_ways(hw, &shell.ways);
+        list_ways(hw, &shell.vms, &shell.ways);
         return NEXT_KEY;
     }
     if cmd == CMD_NET_FORWARD {
-        if second >= 64 || shell.vms.state[(second % 64) as usize] == ABSENT {
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start3, end3);
+        if target >= 64 {
+            shell.told = NOT_SO;
+            tell_bad_vm(hw, target);
+        } else if shell.vms.state[target as usize] == ABSENT {
+            shell.told = NOT_SO;
             put_text(hw, b"there is no virtual machine with that number\r\n");
-        } else if third == 0 || !forward(&mut shell.ways, first, second, third) {
+        } else if third == 0 || !forward(&mut shell.ways, first, target, third) {
+            shell.told = NOT_SO;
             put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
         } else {
-            list_ways(hw, &shell.ways);
+            list_ways(hw, &shell.vms, &shell.ways);
         }
         return NEXT_KEY;
     }
     if cmd == CMD_NET_UNFORWARD {
         if !forward(&mut shell.ways, first, second, 0) {
+            shell.told = NOT_SO;
             put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
         } else {
-            list_ways(hw, &shell.ways);
+            list_ways(hw, &shell.vms, &shell.ways);
         }
         return NEXT_KEY;
     }
@@ -2110,7 +2698,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
 {
     if !shell.begun {
         begin(hw, shell);
-        greet_volumes(hw, disks);
+        greet_volumes(hw, &shell.vms, disks);
         prompt(hw, shell);
         return NEXT_KEY;
     }

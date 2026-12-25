@@ -303,25 +303,27 @@ clears the line. The commands:
 | Command | What it does |
 |---|---|
 | `help` | lists the commands (`help GROUP` or bare `GROUP` lists one group: `vm`, `stor`, `net`, `system`) |
-| `vm list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
-| `vm create MIB VCPUS` | a new machine, up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors. If there is a partition for [volumes](#volumes-that-can-be-cloned-at-once), it gets a new volume of 8192 MiB as its root drive, unless a partition is there for this very machine |
-| `vm create MIB VCPUS DISKMIB` | the same with a root drive of 1 to 16384 MiB (Ubuntu needs 512), or with 0 none |
-| `vm start NUMBER` | starts a machine in the background; the shell stays |
-| `vm console NUMBER` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
-| `vm stop NUMBER` | stops a machine at once, as if its power went |
-| `vm delete NUMBER` | removes a machine that is stopped, and frees its memory |
-| `vm clone NUMBER` | a new machine like it, whose disk is a clone of its volume ([below](#volumes-that-can-be-cloned-at-once)) |
+| `vm list` | the machines: number, name, state, memory in MiB, virtual processors, where the memory is |
+| `vm create NAME MIB VCPUS` | a new machine named `NAME` (1–15 bytes `[a-z][a-z0-9-]*`), up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors. If there is a partition for [volumes](#volumes-that-can-be-cloned-at-once), it gets a new volume named `NAME` of 8192 MiB as its root drive (refusing if a volume `NAME` already exists), unless a partition is there for this very machine |
+| `vm create NAME MIB VCPUS DISKMIB` | the same with a root drive of 1 to 16384 MiB (Ubuntu needs 512), or with 0 none |
+| `vm start VM` | starts a machine (by name or number) in the background; the shell stays |
+| `vm console VM` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
+| `vm stop VM` | stops a machine at once, as if its power went |
+| `vm delete VM` | removes a machine that is stopped, frees its memory and name |
+| `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)) |
 | `stor` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
 | `net status` | the network card, and how it does |
 | `net list` | lists the forwarded ports, and the address outside |
-| `net forward PORT NUMBER VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
+| `net forward PORT VM VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
 | `net unforward PORT` | ends that |
 | `system usb` | lists what is on the USB controller, if ratvisor drives it |
 | `system boot` | stops every machine as `vm stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
 | `system reboot` | resets the machine |
 
-For example, `vm create 1024 2`, `vm create 1024 2`, `vm start 0`, `vm start 1`, `vm console 0`, then Ctrl-] and
-`vm console 1`.
+Machines and volumes use the same name syntax: 1 to 15 bytes of `[a-z][a-z0-9-]*` (starting with a lowercase letter), in separate namespaces. Anywhere an existing machine (`VM`) or volume (`VOL`) is named, its decimal number is also accepted; new names (`NAME`, `NEW`) are mandatory and reject numbers. Machine names live in shell memory only and are forgotten on reboot; there is no rename in 0.1.0.
+
+For example, `vm create web 1024 2`, `vm create db 1024 2`, `vm start web`, `vm start db`, `vm console web`, then Ctrl-] and
+`vm console db`.
 
 **What runs in a machine.** That depends on its disk, of which it has one at most:
 
@@ -377,7 +379,7 @@ has ratvisor at ::1 as router and name server. A network without IPv4 is enough.
 where a name has both. `net list` shows both addresses outside.
 
 Connections from outside reach a machine only at the ports that `net forward` gives it. After
-`net forward 2200 0 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine 0, if its system
+`net forward 2200 web 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine `web`, if its system
 runs an SSH server, as the cloud image does. **Change the password `ubuntu` first** (`passwd`):
 everyone on the network can try it. By IPv6 a forwarded port answers only the network that ratvisor is
 in, since the address could be reached from all the internet. The forwarded ports are forgotten when ratvisor ends, and a
@@ -516,21 +518,35 @@ whose it is; where its partition is, which the stub says; that the writes to the
 what they are for; and what the list of the pages after the first says (NVMe).
 
 A single command table drives lookup, arity checks and help rendering. Proved of the shell: lookup and arity
-checks follow that table; `vm start`, `vm stop` and `vm delete` change no machine but the one whose number was
-typed, as the line's bytes have it. Only `vm start` with one argument has a machine run that did not, only
-`vm stop` with one argument and `system boot` with no arguments stop one, and only `vm delete` with one
-argument takes one away. `BOOT`, `RESET` and console attach (including any change to `shell.attached`) only
-happen on exact `system boot`, `system reboot` and accepted `vm console NUMBER` lines (for a present VM,
-with `told == DONE`). Help and rejected lines (unknown groups or verbs, superseded flat spellings, wrong arity,
-or rejected `vm console`) leave VMs, console attachment, port forwards, disk attachments and storage volumes
-unchanged. A port leads only where `net forward` was told, by the numbers typed (`OnlyWay`), and nowhere any
-more once its machine is deleted (`close`). Help rendering itself is not in a contract.
-Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with one
-number, the table of machines has that machine running, stopped or gone, or the outcome (`told`) is that it
-was not in the state that the command needs, or that it was tried and failed (`Does`). `vm create` makes one
-machine of the size and with the processors that were typed, at a number that was free (`Creates`), and
-`vm console` shows the one that was asked for (`Shows`). Not proved: that a command which could work does not
-fail, and that the text on the screen says the outcome.
+checks follow that table, and one classifier (`word_kind`) sorts every argument word by its first byte (digit
+for a decimal number, lowercase letter for a name, anything else refused) while reusing `rv_volumes`'s own
+`valid_name` validator. `obey` preserves `Named`: every present machine carries a valid 1–15 byte name,
+present machine names are pairwise distinct, and absent slots hold `(0, 0)`. Two resolvers (`resolve_vm` and
+`resolve_vol`) match their spec functions of the typed bytes and old state (a number resolves to itself; a
+valid name resolves to the unique machine or Part A's `LowestNamed` volume; a volume lookup failure is
+distinct from "not found"). `vm start`, `vm stop` and `vm delete` change no machine but the resolved target
+(`Commanded`). Only `vm start` with one argument has a machine run that did not, only `vm stop` with one
+argument and `system boot` with no arguments stop one, and only `vm delete` with one argument takes one away
+(`Verbs`); machine names change only on `vm create`, `vm clone` and `vm delete` (`names_kept`). `BOOT`,
+`RESET` and console attach (including any change to `shell.attached`) only happen on exact `system boot`,
+`system reboot` and accepted `vm console VM` lines (for a present resolved VM, with `told == DONE`). Help,
+unknown groups or verbs, superseded flat spellings, wrong arity, and every name or lookup refusal leave
+machines, names, console attachment, port forwards, disk attachments and (whenever the drive did not fail)
+storage volumes unchanged. A port leads only where `net forward` was told for the resolved machine
+(`OnlyWay`), and nowhere any more once its machine is deleted (`close`). Help rendering itself is not in a
+contract.
+Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with
+one machine argument, the table of machines has that resolved machine running, stopped or gone (and on
+`vm delete`, its name is free), or the outcome (`told`) is that it was not in the state that the command
+needs, or that it was tried and failed (`Does`). `vm create NAME MIB VCPUS [DISKMIB]` makes one machine with
+the typed valid unused name, size and processors at a free slot (`Creates`), and if it makes a root drive it
+names that new free volume `NAME` without reusing an existing volume (`Rooted`). `vm clone VM NEW` creates a
+new machine and cloned volume both named `NEW` while the source keeps its name (`Clones`), `stor create` and
+`stor clone` create a free volume carrying the typed valid name (`VolumeCommands`), and `vm console` shows the
+resolved machine (`Shows`). In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct
+`Creation` refusal reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`,
+`DriveFailed`) with an `ensures` per reason. Not proved: that a command which could work does not fail, and
+that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -592,7 +608,7 @@ to `RUN_DIR/serial.sock`.
 ### Volumes that can be cloned at once
 
 A machine's disk can be a volume, such as the root drive that `vm create` makes for it, in place of a partition. A volume is cloned without copying its content, so
-`vm clone NUMBER` makes a second machine with a disk of its own at once. `crates/rv_volumes` is the store, and
+`vm clone VM NEW` makes a second machine named `NEW` with a cloned disk of its own named `NEW` at once. `crates/rv_volumes` is the store, and
 `crates/rv_area` puts it on a partition of an NVMe drive or a USB disk. [docs/VOLUMES.md](docs/VOLUMES.md) has the
 commands, the format, and what is done and not. **What is said here of runs was in
 QEMU, on files.** On real hardware `stor format`, `vm create` and `stor attach` (under their earlier flat spellings) were reported to work on a stick
@@ -936,6 +952,7 @@ Commands:
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
+    tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
