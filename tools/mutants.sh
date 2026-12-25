@@ -1738,7 +1738,7 @@ rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
 # `delete 1` deletes machine 0.
 rv_shell ¦ ask-delete-other ¦ shell.told = delete(hw, layout, &mut shell.vms, first); ¦ shell.told = delete(hw, layout, &mut shell.vms, 0);
 # `start 1` starts machine 2.
-rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, first + 1);
+rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ start_vm(hw, layout, &mut shell.vms, disks, first + 1);
 # `stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
@@ -1774,7 +1774,7 @@ rv_nic ¦ last-nic-first-buffer ¦ sent_at(place, len) ¦ sent_at(0, len)
 # A frame for one machine goes to machine 0.
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, vm, from, len)⏎} ¦     net_give(hw, layout, 0, from, len)⏎}
 # `start` stops a machine.
-rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ stop_vm(hw, &mut shell.vms, first);
+rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ stop_vm(hw, &mut shell.vms, first);
 # `list` stops one, and `stop` does not.
 rv_shell ¦ last-list-stops ¦ end, b"stop") ¦ end, b"list")
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
@@ -1927,11 +1927,11 @@ rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_tex
 # ---- The shell's commands do what they say (`Does`, `Shows`, `Creates`)
 
 # `start` does nothing, and says nothing.
-rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.vms, first); ¦         let _ = first;
+rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.vms, disks, first); ¦         let _ = first;
 # `stop` says that the machine is stopped, and it is not marked so.
 rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(hw, b"stopped\r\n"); ¦ put_text(hw, b"stopped\r\n");
 # `start` works on the second number of the line.
-rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, first); ¦ start_vm(hw, layout, &mut shell.vms, second);
+rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, disks, first); ¦ start_vm(hw, layout, &mut shell.vms, disks, second);
 # `delete` says that it is done when there was no such machine.
 rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { FAILED } ¦ if remove(vms, number as usize) { FAILED } else { DONE }
 # `console` shows the machine after the one that was asked for.
@@ -2500,6 +2500,37 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 ~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, device);
 # Outside the proofs: the controller goes on with what it was given for a disk that does not answer (the same).
 ~rv_usb ¦ x-usb-restart-old ¦     let inward = unstall(hw, device, INWARD, answers);⏎ ¦     if !answers {⏎        return false;⏎    }⏎    let inward = unstall(hw, device, INWARD, answers);⏎
+# `create` gives the root drive to machine 0, not to the new one.
+rv_shell ¦ root-to-another ¦     give(disks, hw, machine as u64, to, root * 2048); ¦     give(disks, hw, 0, to, root * 2048);
+# `create` makes the root drive and does not give it to the machine.
+rv_shell ¦ root-not-given ¦     give(disks, hw, machine as u64, to, root * 2048);⏎ ¦
+# The root drive has as many sectors as were MiB asked for.
+rv_shell ¦ root-short ¦ make(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048); ¦ make(&mut disks.volumes, hw, &mut disks.slots, to, root);
+# The machine finds a larger drive than its volume is.
+rv_shell ¦ root-told-larger ¦     give(disks, hw, machine as u64, to, root * 2048); ¦     give(disks, hw, machine as u64, to, root * 2048 + 1);
+# The new machine stays though there is no root drive for it.
+rv_shell ¦ root-half ¦         remove(vms, machine);⏎ ¦
+# `create` with a root drive changes memory and processors.
+rv_shell ¦ root-swapped ¦     let machine = add(hw, vms, size, vcpus); ¦     let machine = add(hw, vms, vcpus, size);
+# A size that was typed for the root drive is not used.
+rv_shell ¦ root-size-ignored ¦ let root = if three { third } else ¦ let root = if three && third == 0 { 0 } else
+# `create MIB VCPUS 0` makes a root drive all the same.
+rv_shell ¦ root-anyway ¦ let root = if three { third } else ¦ let root = if three && third != 0 { third } else
+# `create` with a root drive says that it is done, and does nothing.
+rv_shell ¦ root-not-called ¦             shell.told = create_with_root(hw, &mut shell.vms, disks, first + first % 2, second, root); ¦             shell.told = DONE;
+# A root drive that is larger than a volume can be is asked for.
+rv_shell ¦ root-too-large ¦         if three && third > 16384 { ¦         if three && third > 16385 {
+# `start` looks at the volume after the machine's.
+rv_shell ¦ start-looks-elsewhere ¦         if !volumes_ready(hw, disks) {⏎            return FAILED;⏎        }⏎        let vol = disks.of[slot] - 1; ¦         let vol = disks.of[slot] - 2;
+# Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
+# nothing (tools/volumes-root.py sees it).
+~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ 0;
+# Outside the proofs: every volume is taken for a disk without partitions, and a cloud image does not start from it (tools/volumes-demo.py
+# --linux sees it).
+~rv_shell ¦ x-start-no-partitions ¦     words[63] >> 48 == 0xaa55 ¦     words[63] >> 48 == 0x55aa
+# Outside the proofs: every disk is started as the cloud image, as it was before a machine had a root drive: Linux waits for a root device that is
+# not there. Which files a machine starts with is in no contract (tools/volumes-root.py sees it).
+~rv_vm ¦ x-vm-always-cloud ¦     let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_PARTED) != 0 && ¦     let disk = disk_sectors(hw, vm % 64) != 0 &&
 MUTANTS
 }
 

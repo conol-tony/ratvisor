@@ -61,7 +61,7 @@ without a disk came to its login 2.2 to 2.7 s after `start`. None of that counts
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 17,900 lines) is proved to meet its
+- **Proved code.** The Rattle code (sixteen crates, about 18,100 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
   assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -120,8 +120,19 @@ go to its console:
 Log in as `ubuntu`, with the password `ubuntu`. **Ctrl-]** goes back to ratvisor's shell while the
 machine runs on, `help` lists the commands, and **Ctrl-A X** ends QEMU.
 
-That machine runs from memory, and forgets everything when it stops. For machines with a disk each,
-make a file with two disks of 8 GiB, for machines 0 and 1, and name it:
+That machine runs from memory, and forgets everything when it stops. For machines that keep what they write,
+make a file with a partition for volumes, here of 16 GiB, and name it:
+
+    tools/volumes.py make build/volumes.img 16384
+    tools/shell.sh build/runs/try build/volumes.img
+
+    ratvisor> volume format         once, for a new file
+    ratvisor> create 1024 2         a machine with a root drive: a new volume of 8 GiB
+    ratvisor> start 0               the first start puts Ubuntu there, about half a minute in QEMU
+    ratvisor> console 0
+
+For machines with the whole Ubuntu cloud image on a partition each, make a file with two disks of 8 GiB, for
+machines 0 and 1:
 
     tools/make-disks.sh build/vms.img 2 8
     tools/shell.sh build/runs/try build/vms.img
@@ -141,8 +152,9 @@ small pieces, at which cheap sticks are very slow, and one hung until it was plu
     sudo dd if=build/usb.img of=/dev/sdX bs=4M conv=fsync oflag=direct status=progress
     tools/make-disks.sh /dev/sdX 2 16        # two disks of 16 GiB for machines; leave it out to do without
 
-Do the last step before the stick's first boot, at which its Ubuntu takes the free space. Then, on
-the PC to try it on:
+Do the last step before the stick's first boot, at which its Ubuntu takes the free space. For
+machines whose root drives `create` makes, the stick needs a partition for volumes, with a
+[GUID of its own](docs/VOLUMES.md#use), and `volume format` in the shell once. Then, on the PC to try it on:
 
 1. In the firmware's settings, turn **VT-x on** and **Secure Boot off**: ratvisor is not signed. Turn VT-d on
    too if it is there.
@@ -292,7 +304,8 @@ clears the line. The commands:
 |---|---|
 | `help` | lists the commands |
 | `list` | the machines: number, state, memory in MiB, virtual processors, where the memory is |
-| `create MIB VCPUS` | a new machine, up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors |
+| `create MIB VCPUS` | a new machine, up to 64 of them, with 256 to 3072 MiB or whole GiB from 4096 MiB on, and 1 to 64 virtual processors. If there is a partition for [volumes](#volumes-that-can-be-cloned-at-once), it gets a new volume of 8192 MiB as its root drive, unless a partition is there for this very machine |
+| `create MIB VCPUS DISKMIB` | the same with a root drive of 1 to 16384 MiB (Ubuntu needs 512), or with 0 none |
 | `start NUMBER` | starts a machine in the background; the shell stays |
 | `console NUMBER` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
 | `stop NUMBER` | stops a machine at once, as if its power went |
@@ -309,21 +322,33 @@ clears the line. The commands:
 For example, `create 1024 2`, `create 1024 2`, `start 0`, `start 1`, `console 0`, then Ctrl-] and
 `console 1`.
 
-**What runs in a machine.** One with a disk (below) boots the Ubuntu cloud image that is on it. One
-without runs a small Ubuntu from memory, and what it writes is gone when it stops. Both use Linux
-and an initial file system that the stub reads from `EFI/ratvisor/` on the disk that ratvisor came
-from, or else on the first disk where the firmware finds them:
+**What runs in a machine.** That depends on its disk, of which it has one at most:
+
+| Its disk | What it runs |
+|---|---|
+| a volume of zeros, as `create` and `volume create` make them | a small Ubuntu (Ubuntu Base), which puts itself on the disk at the first start, and runs from there then and at each later start |
+| a volume that this was done to, or a clone of one | that Ubuntu, with all that was written to it |
+| a disk with a partition table: the machine's own partition (below), or a volume with the cloud image | the Ubuntu cloud image that is on it |
+| a volume with anything else | the small Ubuntu, from memory; it says so, and does not write to the disk |
+| none | the small Ubuntu, from memory: what it writes is gone when it stops |
+
+Before the first start writes to a disk, it reads all of it to see that it has only zeros. If the machine is stopped while
+Ubuntu is being put there, the next start begins that again (`guest/root`). A `volume attach` puts another disk in the
+place of the one that the machine had. That one stays, with what is on it, and can be attached again.
+
+All use Linux and an initial file system, which starts what is on the disk. The stub reads them from `EFI/ratvisor/` on the
+disk that ratvisor came from, or else on the first disk where the firmware finds them:
 
 | File | What it is |
 |---|---|
 | `vmlinuz` | Ubuntu's own kernel, as it is |
-| `initrd` | for a machine without a disk: `tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd` makes it from Ubuntu Base |
-| `initrd-disk` | for a machine with one: Ubuntu's own `initrd.img` of the same version as the kernel |
+| `initrd` | the small Ubuntu: `tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd` makes it from Ubuntu Base |
+| `initrd-disk` | for a disk with the cloud image: Ubuntu's own `initrd.img` of the same version as the kernel |
 
 In both, the user is `ubuntu`, with the password `ubuntu`. `poweroff` in a machine, as root, ends
 it, and the shell says so.
 
-**Disks.** Machine *N*'s disk is the GPT partition whose unique GUID is
+**Partitions as disks.** Unless it has a volume, machine *N*'s disk is the GPT partition whose unique GUID is
 `72617476-6973-6f72-8000-0000000000NN`, with *N* as two hexadecimal digits (`0a` for machine
 10), on any disk that the firmware has a driver for. No other
 partition is read or written for a machine. To put a cloud image on one, which **erases that
@@ -558,10 +583,18 @@ to `RUN_DIR/serial.sock`.
 
 ### Volumes that can be cloned at once
 
-A machine's disk can be a volume in place of a partition. A volume is cloned without copying its content, so
+A machine's disk can be a volume, such as the root drive that `create` makes for it, in place of a partition. A volume is cloned without copying its content, so
 `clone NUMBER` makes a second machine with a disk of its own at once. `crates/rv_volumes` is the store, and
 `crates/rv_area` puts it on a partition of an NVMe drive or a USB disk. [docs/VOLUMES.md](docs/VOLUMES.md) has the
-commands, the format, and what is done and not. **It has run in QEMU only, on files, never on a real drive.**
+commands, the format, and what is done and not. **What is said here of runs was in
+QEMU, on files.** On real hardware `volume format`, `create` and `attach` were reported to work on a stick
+(issue ratvisor#9), with a build in which a machine could not boot from such a volume;
+the root drives that came after that have not run there.
+
+A machine that `create` made with a root drive put Ubuntu there and ran from it, in QEMU on an NVMe drive and on a USB disk
+([what it said](tools/observed/volumes-root.txt), `tools/volumes-root.py`). It was given another volume, of zeros, and
+booted from that; and both drives had kept what was written to them. Until then such a volume left the machine waiting for a root
+device, as it was started like a disk with the cloud image, and a machine without a disk ran from memory only.
 
 In QEMU (`tools/volumes-demo.py`, [what it said](tools/observed/volumes.txt)) a volume was made, written and
 cloned; a write to the clone was not seen in the source; and after a reset both were as they had been, for
@@ -794,14 +827,21 @@ Of the commands as they are typed (`obey` in `rv_shell`, and `volume_command` fo
   failure. Every volume that was there still is (`Holds`), and what was flushed stays. A new volume can be left over
   if the drive failed just then: whether the drive still wrote the record is not known. No machine has it, `clone` says that it may
   be there, and `volume list` and `volume delete` show and remove it;
+- `create MIB VCPUS DISKMIB`, with a `DISKMIB` that is not 0, is told as done only if there is a new machine of that size and with those
+  processors, which has a volume that is new, that no machine had, of just that many MiB, all zeros. Every other machine has the
+  volume that it had, and every other volume is what it was (`Rooted`). Without `DISKMIB` it is either that, with 8192 MiB, or no
+  machine has another volume than before; when it is which is not said, as it depends on the partitions. If `create` is not told as
+  done, each machine has the volume of the number that it had (`CreatesDisk`);
 - `volume format` is told as done only if no machine had a volume and there is no volume now, and only if all that it wrote
   over were zeros or the line said `anyway` and nothing after it (`Formatted`);
 - `volume create`, `volume clone` and `volume delete` are told as done only if they did that, to the volumes
   that the line names, and every other volume is what it was.
 
-That is all that the theorem of the typed line covers of the volumes: `clone`, and of `volume` the words `format`, `create`,
+That is all that the theorem of the typed line covers of the volumes: `create`, `clone`, and of `volume` the words `format`, `create`,
 `clone` and `delete` (`VolumeCommands`), and what they did if they say that it is done. It says nothing of `volume
-list`, `attach`, `detach`, `read` and `write`, nor of what a `volume` command that is not done leaves.
+list`, `attach`, `detach`, `read` and `write`, nor of what a `volume` command that is not done leaves. Nor is it proved which system
+`start` has a machine begin with, for which it reads the volume's first sector, or what that system does with a disk of zeros:
+that is a script in the guest (`guest/root`), and `tools/volumes-root.py` tries it.
 
 The proof is of the volumes as the area's contracts give them, so it rests on the same trust.
 
@@ -816,7 +856,7 @@ uses the area, with the same `refs`; that after `Failed` the area is loaded agai
 
 Not proved: that a request ends, and how long it takes.
 
-Not done: volumes on disks that the firmware drives (SATA); a run on a real drive or stick, as all of it ran in QEMU only; attachments that outlive a reset; speed. Every
+Not done: volumes on disks that the firmware drives (SATA); a tested run on a real drive or stick, where only what issue 9 reports has run; attachments that outlive a reset; speed. Every
 request reads the volume's record and a sector of its map again, the shell's processor waits for the drive in each, writes go
 one command at a time and on many drives one sector at a time,
 a free chunk is looked for from the first on, and the first write to a shared chunk copies 256 KiB. The table
@@ -844,7 +884,7 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 | `crates/*/specs`, `crates/*/proofs` | each crate's spec definitions; the tactic that proves its goals, with its loop invariants and hand-written proofs where it needs them |
 | `logic/rv` | `Rv`: what the contracts say, in plain arithmetic (machine state, VMCS fields, EPT) |
 | `logic/model` | `RvModel`: what that means in the x86 model |
-| `guest/` | the first program and settings of the system that virtual machines run (`tools/make-guest.sh`) |
+| `guest/` | the first program, what puts the system on a root drive, and settings of the system that virtual machines run (`tools/make-guest.sh`) |
 | `tools/` | build, prove, check, mutate, run, demo and observe scripts, and those of "Get started" |
 | `docs/` | the pictures above |
 | `tools/observed/` | what ratvisor read and chose on the test machine: the MSRs and CPUID leaves that it read, and its layout, launch and config records, which `tools/observe.sh` reads back from memory (it does not read the MSRs or CPUID). `RvModel`'s concrete machine restates them |
@@ -1309,8 +1349,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 927 mutants:
-- 909 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 937 mutants:
+- 919 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1325,7 +1365,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-835 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+842 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence:
 - 755 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 80 leave no goal open, but a written proof no longer goes through, because something that it proves does
@@ -1340,10 +1380,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 92 survive, each marked in the list with its reason:
+The other 95 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 74 lie outside what the proofs claim, and the "Limits" below list them:
+- 77 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints;
@@ -1385,6 +1425,8 @@ The other 92 survive, each marked in the list with its reason:
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); the other processors not told of a
     volume; and a number offered for a new volume that one has, which the store then refuses;
+  - of root drives: `create` that never makes one unless its size was typed, a volume with a partition table that is taken for one
+    without, and one without that is started as the cloud image;
   - of a drive that neither answers nor stops: its requests never ended for the machines, and the drive never looked at
     again.
 
@@ -1926,6 +1968,7 @@ do not. The main gaps:
   That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
 - Virtual machines:
+  - one disk each. The small Ubuntu has no systemd, and what `create` puts on a root drive is that one, not the cloud image;
   - at most 64, on every processor but the bootstrap processor, with at most 16 virtual
     processors on each;
   - network cards other than the Intel ones above, and disks that are on neither NVMe nor USB, go through the firmware's drivers, one request

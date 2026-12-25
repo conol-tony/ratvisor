@@ -37,6 +37,9 @@ cleanup() {
   rmdir "$work/esp" "$work/root" "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
+if [ -f "$here/../images/shell/initrd" ] && "$here/guest-old.sh" "$here/../images/shell/initrd"; then
+  echo "usb-image.sh: images/shell/initrd is older than guest/; run tools/fetch-guest.sh" >&2; exit 1
+fi
 mkdir "$work/esp" "$work/root"
 loop=$(sudo losetup -P -f --show "$out")
 sudo udevadm settle

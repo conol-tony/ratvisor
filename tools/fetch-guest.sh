@@ -7,7 +7,7 @@
 # usage: fetch-guest.sh [--image]
 #
 # The files come from Ubuntu's servers by HTTPS, and are checked against the checksums there.
-# What is there already is kept, so take all of them away to change to a newer release: the kernel
+# What is there already is kept (but for initrd, if guest/ has changed since), so take all of them away to change to a newer release: the kernel
 # has to be the one that the cloud image has modules for.
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -30,7 +30,8 @@ get "$cloud/unpacked" noble-server-cloudimg-amd64-initrd-generic "$images/shell/
 if [ "${1:-}" = --image ]; then
   get "$cloud" noble-server-cloudimg-amd64.img "$images/ubuntu/noble-server-cloudimg-amd64.img"
 fi
-if [ ! -e "$images/shell/initrd" ]; then
+# The small Ubuntu is made anew when what this repository puts in it has changed.
+if [ ! -e "$images/shell/initrd" ] || "$here/guest-old.sh" "$images/shell/initrd"; then
   tar=ubuntu-base-24.04.5-base-amd64.tar.gz
   get "$base" "$tar" "$images/shell/$tar"
   "$here/make-guest.sh" "$images/shell/$tar" "$images/shell/initrd.part"

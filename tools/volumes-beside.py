@@ -63,7 +63,7 @@ def use(shell, report, port):
 
     shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
     ask("volume format", "an area beside a machine's partition is made ready", r"chunks of")
-    ask("create 2048 2", "a machine is made", r"^created vm 0")
+    ask("create 2048 2", "a machine is made, whose disk is its partition", r"^created vm 0, whose disk is its partition$")
     ask("start 0", "it starts, from its partition", r"^started vm 0")
     shell.type("console 0")
     shell.until("login: ", 240)

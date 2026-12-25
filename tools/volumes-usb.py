@@ -122,7 +122,7 @@ def use(shell, monitor, report, log, server, served, disk, other, copy, twins):
     ask("volume read 0 5", "with what they had", r"before all that")
 
     report.say("\n== Another disk is plugged in for it, which has a partition for volumes just like that, and volumes ==")
-    ask("create 256 1", "a machine is made", r"^created vm 0")
+    ask("create 256 1 0", "a machine is made", r"^created vm 0")
     ask("volume attach 0 0", "it has volume 0", r"^attached$")
     monitor.do("device_del", until="DEVICE_DELETED", id="stick")
     ask("volume read 0 5", "the request fails", r"the drive failed")

@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Runs ratvisor's shell in QEMU/KVM on a scratch file, and makes virtual machines whose Ubuntu boots from a root
+drive in the volumes: `create` makes the drive, and the first start puts Ubuntu there.
+
+usage: volumes-root.py RUN_DIR [--stop | --other]
+
+Without an option it does what was reported in issue 9, where the second start waited for a root device that was not
+there:
+
+    volume format, volume create 0 4096, create 4096 2, start 0, console 0, stop 0, volume attach 0 0, start 0, console 0
+
+and then looks whether each drive kept what was written to it. With --stop, a machine is stopped while Ubuntu is
+being put on its drive, and started again; and a machine is cloned, and one is made without a disk. With --other, a volume that has
+something else on it is a machine's disk: it is not written.
+
+It needs what tools/fetch-guest.sh gets, and 1 GB for the scratch file. RUN_DIR gets the same files as from
+tools/volumes-demo.py, whose environment it takes too: with USB=1 the drive is a USB disk. No drive of this computer is
+used. The exit status is 0 if all is as it should be."""
+import importlib.util, os, re, shutil, subprocess, sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
+demo = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(demo)
+PROMPT = demo.PROMPT
+
+
+class Run:
+    def __init__(self, shell, report):
+        self.shell, self.report = shell, report
+
+    def ask(self, line, what=None, fits=""):
+        said, took = self.shell.ask(line)
+        self.report.say(f"\n{PROMPT}{line}    ({took * 1000:.0f} ms)" + ("\n" + said if said else ""))
+        if what:
+            self.report.expect(what, re.search(fits, said, re.M))
+        return said
+
+    def console(self, vm, wanted=None, seconds=240):
+        """Shows a machine's console up to its login, or to what is wanted, and gives what the system said of its disk."""
+        self.shell.type(f"console {vm}")
+        said = self.shell.until(wanted or rf"vm{vm} login: ", seconds)
+        lines = [l.strip() for l in said.splitlines() if re.match(r"ratvisor-root:|Ubuntu 24|vm\d+ login:|ALERT|Gave up", l.strip())]
+        self.report.say(f"\n{PROMPT}console {vm}\n" + "\n".join(lines))
+        return said
+
+    def login(self, vm):
+        for text, then in (("ubuntu", "Password: "), ("ubuntu", r"\$ ")):
+            self.shell.type(text)
+            self.shell.until(then, 60)
+        self.shell.type("stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y")
+        self.shell.until(r"READY\s", 60)
+
+    def there(self, vm, line, what=None, fits=""):
+        self.shell.count += 1
+        self.shell.type(line + f'; echo "EN""D-{self.shell.count}-$?"')
+        said = self.shell.until(rf"END-{self.shell.count}-\d+", 60)
+        said = "\n".join(l.strip() for l in said.splitlines() if l.strip()).replace(f"END-{self.shell.count}-", "exit status ")
+        self.report.say(f"\nubuntu@vm{vm}$ {line}\n{said}")
+        if what:
+            self.report.expect(what, re.search(fits, said, re.M))
+
+    def leave(self):
+        self.shell.io.sendall(b"\x1d")
+        self.shell.until(PROMPT, 20)
+
+
+ROOT = "findmnt -n -o SOURCE,FSTYPE /"
+FROM_DRIVE = r"^/dev/vda +ext4$"
+
+
+def reported(run):
+    """The commands of issue 9, and then what each drive has kept."""
+    ask, expect = run.ask, run.report.expect
+    ask("volume format", "the partition is made ready", r"chunks of")
+    ask("volume create 0 4096", "a volume is made, all zeros", r"^created$")
+    ask("create 4096 2", "a machine is made, with a root drive among the volumes", r"^created vm 0 with volume 1 as its root drive")
+    ask("volume list", "it is there", r"^volume 1: 8192 MiB, the disk of vm 0$")
+    ask("start 0", "it starts", r"^started vm 0")
+    expect("Ubuntu is put on the drive", "ratvisor-root: done" in run.console(0))
+    run.login(0)
+    run.there(0, ROOT, "it runs from the drive, not from memory", FROM_DRIVE)
+    run.there(0, "echo written to the root drive > kept; sync")
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+    ask("volume attach 0 0", "the other volume is its disk now, and the first one stays", r"^attached\nvolume 1 was its disk, and stays")
+    ask("start 0", "it starts", r"^started vm 0")
+    expect("Ubuntu is put on this one too, as it is empty", "ratvisor-root: done" in run.console(0))
+    run.login(0)
+    run.there(0, ROOT, "it boots from the volume that was attached", FROM_DRIVE)
+    run.there(0, "ls kept; echo written to volume 0 > kept; sync", "which is another drive", r"cannot access 'kept'")
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+    ask("start 0", "it starts again", r"^started vm 0")
+    expect("nothing is put on the drive again", "being put" not in (said := run.console(0)) and "putting" not in said)
+    run.login(0)
+    run.there(0, "cat kept", "what was written is there", r"^written to volume 0$")
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+    ask("volume attach 1 0", "its first drive is its disk again", r"^attached\nvolume 0 was its disk")
+    ask("start 0", "it starts", r"^started vm 0")
+    run.console(0)
+    run.login(0)
+    run.there(0, "cat kept", "that has kept what was written too", r"^written to the root drive$")
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+    ask("delete 0", "the machine is deleted, and its drive stays", r"^deleted\nvolume 1 was its disk, and stays")
+    ask("volume list", "both volumes are there", r"^volume 0: 4096 MiB\nvolume 1: 8192 MiB$")
+
+
+def stopped(run):
+    """A stop while Ubuntu is put on the drive, a clone, and a machine without a disk."""
+    ask, expect = run.ask, run.report.expect
+    ask("create 1024 1", "without a volume to put it on no machine is made", r"^not created")
+    ask("create 1024 1 0", "unless it is to have no disk", r"^created vm 0, which has no disk: it runs from memory$")
+    ask("volume format", "the partition is made ready", r"chunks of")
+    ask("create 256 1 1024", "a small machine is made, with a root drive of 1 GiB", r"^created vm 1 with volume 0 as its root drive, MiB: 1024$")
+    ask("create 1024 2 16385", "a root drive that is too large is refused", r"^not created")
+    ask("start 1", "it starts", r"^started vm 1")
+    run.console(1, r"ratvisor-root: \d+ MiB written")
+    run.leave()
+    ask("stop 1", "it is stopped while Ubuntu is put on the drive", r"^stopped$")
+    ask("start 1", "it starts again", r"^started vm 1")
+    said = run.console(1)
+    expect("that is begun again, and done", "once more" in said and "ratvisor-root: done" in said[said.rindex("once more"):])
+    run.login(1)
+    run.there(1, ROOT, "it runs from the drive", FROM_DRIVE)
+    run.there(1, "echo written before the clone > kept; sync")
+    run.leave()
+    ask("clone 1", "it is cloned while it runs", r"^created vm 2 with volume 1$")
+    ask("start 2", "the clone starts", r"^started vm 2")
+    expect("nothing is put on its drive", "putting" not in run.console(2))
+    run.login(2)
+    run.there(2, "cat kept; hostname", "it has what the first had, and its own name", r"^written before the clone\nvm2$")
+    run.leave()
+    ask("start 0", "the machine without a disk starts", r"^started vm 0")
+    run.console(0)
+    run.login(0)
+    run.there(0, ROOT, "it runs from memory", r"^\S+ +(rootfs|tmpfs|ramfs)$|^exit status 1$")
+    run.leave()
+    for vm in 0, 1, 2:
+        ask(f"stop {vm}", "stopped", r"^stopped$")
+
+
+def other(run):
+    """A volume with something on it that is no system: it is left as it is."""
+    ask, expect = run.ask, run.report.expect
+    ask("volume format", "the partition is made ready", r"chunks of")
+    ask("volume create 5 1024", "a volume is made", r"^created$")
+    ask("volume write 5 2000000 this is not to be lost", "a text is written near its end", r"^written$")
+    ask("create 1024 2 0", "a machine is made without a disk", r"^created vm 0")
+    ask("volume attach 5 0", "it gets the volume", r"^attached$")
+    ask("start 0", "it starts", r"^started vm 0")
+    expect("Ubuntu says that it leaves the disk as it is, and starts from memory", "is left as it is" in run.console(0))
+    run.leave()
+    ask("stop 0", "stopped", r"^stopped$")
+    ask("volume read 5 2000000", "the text is there", r"this is not to b")
+
+
+def main():
+    parts = {"--stop": stopped, "--other": other}
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] and sys.argv[2] not in parts:
+        sys.exit(__doc__)
+    does = parts[sys.argv[2]] if sys.argv[2:] else reported
+    folder = os.path.realpath(sys.argv[1])
+    os.makedirs(f"{folder}/esp/EFI/ratvisor", exist_ok=True)
+    for name in ("vmlinuz", "initrd", "initrd-disk"):
+        shutil.copyfile(f"{HERE}/../images/shell/{name}", f"{folder}/esp/EFI/ratvisor/{name}")
+    disk, sock = f"{folder}/disk.raw", f"{folder}/serial.sock"
+    for old in (disk, sock):
+        if os.path.exists(old):
+            os.remove(old)
+    subprocess.run([sys.executable, f"{HERE}/volumes.py", "make", disk, "8192"], check=True)
+    env = {"SMP": "4", "MEM": "10240", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
+    drive = ["-device", "nvme,drive=vms,serial=scratch"]
+    if env.get("USB") == "1":
+        drive = ["-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms"]
+    qemu = subprocess.Popen(
+        [f"{HERE}/run-qemu.sh", folder, "--socket", "--timeout", "600", "--",
+         "-drive", f"if=none,id=vms,file={disk},format=raw", *drive,
+         "-device", "intel-iommu,intremap=off,aw-bits=48", "-nic", "none"], env=env)
+    report = demo.Report(f"{folder}/demo.txt")
+    report.say(f"== A scratch file whose partition for volumes is all zeros. The drive: {' '.join(drive)} ==")
+    try:
+        shell = demo.Shell(sock)
+        shell.until(r"Type help for the commands\.[\s\S]*?\n\r?" + PROMPT, 120)
+        does(Run(shell, report))
+    finally:
+        qemu.terminate()
+        qemu.wait()
+    report.say("\n== QEMU has ended; tools/volumes.py reads the file ==")
+    report.say(demo.tool("check", disk))
+    for vol in {reported: (0, 1), stopped: (0, 1), other: ()}[does]:
+        image = f"{folder}/vol{vol}.ext4"
+        with open(image, "wb") as file:
+            subprocess.run(f"{sys.executable} {HERE}/volumes.py read {disk} {vol} | dd bs=1M conv=sparse status=none",
+                           shell=True, stdout=file, check=True)
+        subprocess.run(["e2fsck", "-p", "-E", "journal_only", image], capture_output=True)
+        done = subprocess.run(["e2fsck", "-f", "-n", image], capture_output=True, text=True)
+        report.expect(f"volume {vol}'s file system is in order: {(done.stdout.strip().splitlines() or ['?'])[-1]}", done.returncode == 0)
+        os.remove(image)
+    report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
+    sys.exit(0 if report.good else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -16,7 +16,7 @@ volumes' content.
 > For a USB disk that is the whole controller, with all that is plugged into it: ratvisor drives the disks and the keyboards there,
 > and nothing else on it works meanwhile. If ratvisor does not find all of the disks there that it is to use within 15 s, the firmware gets
 > the controller back, and volumes cannot be used until the next start.
-> Try it on a scratch drive or in QEMU first. **None of this ran on a real drive or stick yet.**
+> Try it on a scratch drive or in QEMU first. **Of all this only `volume format`, `create` and `attach` were reported to work on a real stick yet (issue 9).**
 
 If both an NVMe drive and a USB disk have such a partition, the one on NVMe is used. Of more than one USB disk it is the first
 that the firmware lists: ratvisor's own driver knows it by the port, and the ports of the hubs before it, where the firmware found it. If the firmware does not say where that is, or the disk there does not say what its volumes are when it is asked three times, volumes cannot
@@ -44,12 +44,27 @@ What is other on a USB disk:
   next start. If it does not even say that it stopped, it is not reset either, as that may be done only then; it gets nothing more but to be told again to stop, and ratvisor uses the buffers of the requests that its disks had for nothing else until it says so. At `boot` or `reboot` the firmware gets it as it is. Before a command it waits up to 30 s for what a machine asked of the same disk. Machines' requests for the disk wait meanwhile.
 
     volume format             makes the partition ready, if its start is all zeros
-    volume create 0 8192      volume 0, of 8 GiB; it takes room as it is written
-    create 2048 2             a machine
-    volume attach 0 0         volume 0 is the disk of machine 0
-    start 0
-    clone 0                   a second machine, whose disk is a clone of volume 0
+    create 2048 2             machine 0, with volume 0 as its root drive: 8 GiB, that take room as they are written
+    start 0                   the first start puts Ubuntu there
+    clone 0                   machine 1, whose disk is a clone of volume 0
     start 1
+
+`create 2048 2 16384` makes a larger root drive, and `create 2048 2 0` a machine without one. A volume can also be made by itself and
+be given to a machine that is stopped, in place of the disk that it had:
+
+    volume create 2 4096      volume 2, of 4 GiB, all zeros
+    stop 0
+    volume attach 2 0         volume 2 is the disk of machine 0; volume 0 stays, and is no machine's
+    start 0                   Ubuntu is put on volume 2, as it has only zeros
+
+After a reset there are no machines, but the volumes are there. `create 2048 2 0` and `volume attach 0 0` give a machine its drive
+again. `delete NUMBER` leaves the machine's volume too; `volume delete` removes it.
+
+**What the first start does.** The small Ubuntu, which `start` puts in the machine's memory, looks at the disk (`guest/root`). If
+the disk has nothing but zeros, all of which it reads first, it makes an ext4 file system there, copies itself to it (about 80 MiB), and
+goes on from there. In QEMU that took 28 s for 8 GiB, 17 s of them for the reading. It writes to no disk that has anything else. The disk's last sector says while this goes on that it
+is not done, so if the machine is stopped, the next start begins again. A disk with a partition table is not looked at: it is started as Ubuntu's
+cloud image.
 
 | Command | What it does |
 |---|---|
@@ -78,7 +93,10 @@ be lost then, as after any request that the drive failed.
 Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a volume,
-checks it, and reads volumes. Twenty-five runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
+checks it, and reads volumes. Twenty-nine runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
+
+(Where the older ones have `create 2048 2`, that made a machine without a disk then, as `create 2048 2 0` does now. They were
+run again with that, and all was as it should be.)
 
 | Run | What it does | What it said |
 |---|---|---|
@@ -87,6 +105,10 @@ checks it, and reads volumes. Twenty-five runs in QEMU, each on scratch files, w
 | `UNIT=256 tools/volumes-demo.py DIR --linux` | the same, on a drive that says that it writes 128 KiB whole when its power goes | [volumes-linux-unit.txt](../tools/observed/volumes-linux-unit.txt) |
 | `UNIT=256 MDTS=1 tools/volumes-demo.py DIR` | the commands on a drive that writes 128 KiB whole but takes only 8 KiB at once, and fails what is longer | [volumes-short.txt](../tools/observed/volumes-short.txt) |
 | `tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same drive | [volumes-beside.txt](../tools/observed/volumes-beside.txt) |
+| `tools/volumes-root.py DIR` | machines that boot from a root drive: `volume format`, `volume create 0 4096`, `create 4096 2`, `start 0`, `stop 0`, `volume attach 0 0`, `start 0`. Ubuntu is put on each of the two drives once, and each keeps what is written to it | [volumes-root.txt](../tools/observed/volumes-root.txt) |
+| `USB=1 tools/volumes-root.py DIR` | the same on a USB disk | [volumes-root-usb.txt](../tools/observed/volumes-root-usb.txt) |
+| `tools/volumes-root.py DIR --stop` | a machine that is stopped while Ubuntu is put on its drive, and started again; its clone; and a machine without a disk | [volumes-root-stop.txt](../tools/observed/volumes-root-stop.txt) |
+| `tools/volumes-root.py DIR --other` | a volume with something else on it, which is not written | [volumes-root-other.txt](../tools/observed/volumes-root-other.txt) |
 | `USB=1 tools/volumes-demo.py DIR` | the commands, a reset, and the file read from outside, on a USB disk | [volumes-usb.txt](../tools/observed/volumes-usb.txt) |
 | `USB=1 tools/volumes-demo.py DIR --linux` | Ubuntu on a volume on a USB disk, cloned while it runs, and both at once | [volumes-usb-linux.txt](../tools/observed/volumes-usb-linux.txt) |
 | `USB=1 tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same USB disk | [volumes-usb-beside.txt](../tools/observed/volumes-usb-beside.txt) |
@@ -156,17 +178,19 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
 | Not destroying other data | done: only a partition made for this; `format` looks first; `delete` and `format` spare machines' disks |
 | Memory for the counts | done: 18 MiB more of ratvisor's own memory with the shell, for up to 1 TiB of chunks |
-| Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `clone`, and `volume format`, `create`, `clone` and `delete`, when they say that it is done. The others (`list`, `attach`, `detach`, `read`, `write`) are not in that theorem |
+| Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `create` with a root drive's size, `clone`, and `volume format`, `create`, `clone` and `delete`, when they say that it is done. The others (`list`, `attach`, `detach`, `read`, `write`) are not in that theorem |
+| A root drive for each new machine | done: `create` makes it, and the small Ubuntu puts itself there at the first start. What the guest does is not proved |
+| More than one disk for a machine; the cloud image on a drive that `create` makes | not done: `volume attach` replaces the machine's disk, and `tools/volumes.py import` puts the cloud image in a volume from outside |
 | The clone of a machine | done: `clone NUMBER`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
 | A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS) |
 | Flushes: the machines' own, and before `boot` and `reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
 | A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
-| Reading and writing the format from outside | done (`tools/volumes.py`), and twenty-five scripted runs in QEMU |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and twenty-nine scripted runs in QEMU |
 | USB disks | done for the bulk-only kind with 512-byte sectors: one command at a time, each write one sector, and no waiting for a disk that is not there. Proved like NVMe, but for how the disk is found and what else uses it (see the README) |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
 | Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits; and where the drive does not state its power-fail unit each write is one command per 512 bytes, which gave 4.7 MB/s for one `dd` in QEMU |
 | Giving room back (TRIM), growing a volume, areas over 1 TiB, more than one area | not done |
 | Another host name for a clone | not done: that is the guest's own data |
-| A run on a real drive | **not done: QEMU only** |
+| A run on a real drive | **not done but for what issue 9 reports**: `volume format`, `create` and `attach` on a stick. Root drives ran in QEMU only |

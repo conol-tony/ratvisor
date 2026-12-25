@@ -452,14 +452,26 @@ fn list(hw: &mut Hw, vms: &Vms)
     }
 }
 
-/// Starts a machine that does not run.
-fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
-    requires { specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
+/// Whether the disk with these first 512 bytes has partitions: a table of them, the old kind or the one that goes before a
+/// GPT, ends with 0x55 and 0xaa.
+fn has_partitions(words: &[u64; 16384]) -> bool
+{
+    words[63] >> 48 == 0xaa55
+}
+
+/// Starts a machine that does not run. What its volume has at its start says which system goes with it, so the
+/// drive is asked for that first.
+fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
+    requires {
+        specs.Good vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
+    }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Linked hw.new vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
     ensures there { specs.Remain vms.old vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
 {
     let slot = (number % 64) as usize;
     if number >= 64 || vms.state[slot] != STOPPED {
@@ -471,7 +483,21 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     if size > MOST_MEMORY || base > MOST_MEMORY * 2 {
         return FAILED;
     }
-    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot]);
+    // A partition of its own has the cloud image (tools/make-disk.sh).
+    let mut parted = true;
+    if disks.of[slot] != 0 {
+        if !volumes_ready(hw, disks) {
+            return FAILED;
+        }
+        let vol = disks.of[slot] - 1;
+        let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);
+        if !matches!(outcome, Outcome::Done) {
+            put_text(hw, b"not started: the drive did not say what is on its volume\r\n");
+            return FAILED;
+        }
+        parted = has_partitions(&disks.volumes.work.words);
+    }
+    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], parted);
     if status == STARTED {
         mark(vms, slot, RUNNING);
         let mut line = new_line();
@@ -1117,10 +1143,12 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
             return NOT_SO;
         }
+        let had = disks.of[(second % 64) as usize];
         let outcome = give_volume(disks, hw, second, first);
         let told = tell_outcome(hw, &outcome, b"not attached: there is no such volume, or a machine has it\r\n");
         if told == DONE {
             put_text(hw, b"attached\r\n");
+            say_left(hw, had);
         }
         return told;
     }
@@ -1184,6 +1212,83 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     DONE
 }
 
+/// How large the root drive is that `create` makes if no size was typed, in MiB.
+const ROOT_MIB: u64 = 8192;
+
+/// The number that the next machine gets, or `MAX_VMS`.
+fn next_number(vms: &Vms) -> u64
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS && vms.state[i] != ABSENT {
+        i += 1;
+    }
+    i as u64
+}
+
+/// Makes a machine with a root drive: a new volume of `root` MiB, all zeros, on which the small Ubuntu puts itself
+/// when the machine starts first (guest/root).
+///
+/// As in `clone_vm`, the machine goes again if there is no volume for it; and if the drive failed just then, the new
+/// volume may be there all the same, and no machine has it.
+fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64) -> u64
+    requires { specs.Orderly disks.old × specs.Good vms.old × specs.Linked hw.old vms.old × (root ≤ 16384) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Linked hw.new vms.new }
+    ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures rooted {
+        result ≡ 0 → specs.Rooted vms.old vms.new disks.old.of disks.new.of
+          (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now size vcpus (root * 2048)
+    }
+    ensures made { result ≡ 0 → specs.Somewhere vms.old vms.new size vcpus }
+    ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures told { (result ≡ 0) ⊎ (result ≡ 2) }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+{
+    if !volumes_ready(hw, disks) {
+        put_text(hw, b"not created, as its root drive cannot be made. create MIB VCPUS 0 makes one without a disk\r\n");
+        return FAILED;
+    }
+    let to = unused(&mut disks.volumes, hw, &mut disks.slots);
+    let machine = add(hw, vms, size, vcpus);
+    if machine >= MAX_VMS {
+        put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
+        return FAILED;
+    }
+    let outcome = make(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048);
+    let told = tell_outcome(hw, &outcome, b"not created: every volume's number is taken\r\n");
+    if told != DONE {
+        remove(vms, machine);
+        if told == FAILED {
+            put_text(hw, b"there is no new machine; a new volume may be there, that no machine has: see volume list\r\n");
+        }
+        return FAILED;
+    }
+    forget(hw, machine as u64);
+    give(disks, hw, machine as u64, to, root * 2048);
+    let mut line = new_line();
+    add_text(&mut line, b"created vm ");
+    add_number(&mut line, machine as u64);
+    add_text(&mut line, b" with volume ");
+    add_number(&mut line, to);
+    add_text(&mut line, b" as its root drive, MiB: ");
+    add_number(&mut line, root);
+    end_line(hw, &mut line);
+    put_text(hw, b"its first start puts Ubuntu there\r\n");
+    DONE
+}
+
+/// Says that a volume that was a machine's disk is none now, and stays. `mark` is its number + 1, or 0.
+fn say_left(hw: &mut Hw, mark: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    if mark != 0 {
+        let mut line = new_line();
+        add_text(&mut line, b"volume ");
+        add_number(&mut line, mark - 1);
+        add_text(&mut line, b" was its disk, and stays, with what is on it");
+        end_line(hw, &mut line);
+    }
+}
+
 /// Looks for the volumes at the start, and says what there is.
 fn greet_volumes(hw: &mut Hw, disks: &mut Disks)
     requires { specs.Orderly disks.old }
@@ -1234,6 +1339,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → specs.Creates shell.old.vms shell.new.vms shell.new.told (specs.typed_number shell.old.typed.bytes shell.old.typed.len)
               (specs.typed_second shell.old.typed.bytes shell.old.typed.len)
     }
+    ensures roots {
+        specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_create)
+          → specs.CreatesDisk shell.old.vms shell.new.vms disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
+              (specs.disk_of disks.new.volumes).now shell.new.told shell.old.typed.bytes shell.old.typed.len
+    }
     ensures clones {
         specs.First shell.old.typed.bytes shell.old.typed.len (specs.the_word_clone) → specs.One shell.old.typed.bytes shell.old.typed.len
           → specs.Clones shell.old.vms shell.new.vms disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
@@ -1269,7 +1379,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     if alone && is_word(&shell.typed.bytes, start, end, b"help") {
         put_text(hw, b"list                  the virtual machines\r\n");
-        put_text(hw, b"create MIB VCPUS      a new one, with this memory and these processors\r\n");
+        put_text(hw, b"create MIB VCPUS      a new one, with this memory and these processors, and a root drive\r\n");
+        put_text(hw, b"create MIB VCPUS DISKMIB     the same with a root drive of this size, or 0 for none\r\n");
         put_text(hw, b"delete NUMBER         removes one that is stopped\r\n");
         put_text(hw, b"start NUMBER          starts one, which runs from then on by itself\r\n");
         put_text(hw, b"console NUMBER        shows its console; Ctrl-] or F12 comes back here\r\n");
@@ -1288,10 +1399,22 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         show_usb(hw);
     } else if alone && is_word(&shell.typed.bytes, start, end, b"list") {
         list(hw, &shell.vms);
-    } else if two && is_word(&shell.typed.bytes, start, end, b"create") {
+    } else if (two || three) && is_word(&shell.typed.bytes, start, end, b"create") {
         if first < 256 || first > 3072 && first % 1024 != 0 || first > 524288 {
             put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");
             shell.told = NOT_SO;
+            return NEXT_KEY;
+        }
+        if three && third > 16384 {
+            put_text(hw, b"not created: a root drive has 1 to 16384 MiB, or 0 for none\r\n");
+            shell.told = FAILED;
+            return NEXT_KEY;
+        }
+        // Without a size a machine gets a root drive too, if there is a partition for volumes, and none for it.
+        let none = hw_disk_sectors(hw, AREA_DISK) == 0 || hw_disk_sectors(hw, next_number(&shell.vms) % 64) != 0;
+        let root = if three { third } else if none { 0 } else { ROOT_MIB };
+        if root != 0 {
+            shell.told = create_with_root(hw, &mut shell.vms, disks, first + first % 2, second, root);
             return NEXT_KEY;
         }
         // Its memory is mapped by pages of 2 MiB.
@@ -1304,23 +1427,27 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             let mut line = new_line();
             add_text(&mut line, b"created vm ");
             add_number(&mut line, number as u64);
+            add_text(&mut line, if hw_disk_sectors(hw, number as u64 % 64) != 0 { b", whose disk is its partition" } else { b", which has no disk: it runs from memory" });
             end_line(hw, &mut line);
         }
+        return NEXT_KEY;
     } else if one && is_word(&shell.typed.bytes, start, end, b"delete") {
         shell.told = delete(hw, layout, &mut shell.vms, first);
         if shell.told == DONE {
             close(&mut shell.ways, first);
-            if first < 64 {
-                take_volume(disks, hw, first);
-            }
             put_text(hw, b"deleted\r\n");
+            if first < 64 {
+                let had = disks.of[first as usize];
+                take_volume(disks, hw, first);
+                say_left(hw, had);
+            }
         } else if shell.told == FAILED {
             put_text(hw, b"its memory could not be cleared, so it stays\r\n");
         } else {
             put_text(hw, b"there is no stopped virtual machine with that number\r\n");
         }
     } else if one && is_word(&shell.typed.bytes, start, end, b"start") {
-        shell.told = start_vm(hw, layout, &mut shell.vms, first);
+        shell.told = start_vm(hw, layout, &mut shell.vms, disks, first);
     } else if one && is_word(&shell.typed.bytes, start, end, b"stop") {
         shell.told = stop_vm(hw, &mut shell.vms, first);
     } else if one && is_word(&shell.typed.bytes, start, end, b"console") {

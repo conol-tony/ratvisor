@@ -173,7 +173,7 @@ def linux(shell, report, ask):
         shell.io.sendall(b"\x1d")
         shell.until(PROMPT, 20)
 
-    ask("create 2048 2", "a machine is made", r"^created vm 0$")
+    ask("create 2048 2 0", "a machine is made, without a root drive of its own", r"^created vm 0, which has no disk")
     ask("volume attach 0 0", "it has the volume as its disk", r"^attached$")
     ask("start 0", "it starts", r"^started vm 0")
     login(0)

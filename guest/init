@@ -1,15 +1,19 @@
 #!/bin/bash
-# The first program of the system that `start` runs in a virtual machine: Ubuntu Base from memory,
-# with a login on the serial console.
+# The first program of the small Ubuntu that `start` runs in a virtual machine, with a login on the
+# serial console. Linux starts it from memory (the initial file system). If the machine has a disk, the
+# system on that is what runs: guest/root puts it there at the first start, and this program is then
+# started again from there, as `/init root`. Without a disk the system runs from memory.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev
-mkdir -p /dev/pts /dev/shm
-mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /dev/shm
-mount -t tmpfs tmpfs /run
-ln -sf /proc/self/fd /dev/fd
+if [ "${1:-}" != root ]; then
+  mount -t proc proc /proc
+  mount -t sysfs sysfs /sys
+  mount -t devtmpfs devtmpfs /dev
+  mkdir -p /dev/pts /dev/shm
+  mount -t devpts devpts /dev/pts
+  mount -t tmpfs tmpfs /dev/shm
+  mount -t tmpfs tmpfs /run
+  ln -sf /proc/self/fd /dev/fd
+fi
 vm=0
 for word in $(< /proc/cmdline); do
   case $word in
@@ -17,8 +21,12 @@ for word in $(< /proc/cmdline); do
     ratvisor.time=*) read -r up _ < /proc/uptime; date -u -s "@$((10#${word#*=} + ${up%.*}))" > /dev/null ;;
   esac
 done
+if [ "${1:-}" != root ] && [ -b /dev/vda ] && /usr/sbin/ratvisor-root /dev/vda /mnt; then
+  exec switch_root /mnt /init root
+fi
 hostname "vm$vm"
-printf '127.0.0.1 localhost vm%s\n' "$vm" > /etc/hosts
+# On a disk this file is the user's too, so only what is missing is added.
+grep -q -w "vm$vm" /etc/hosts 2> /dev/null || printf '127.0.0.1 localhost vm%s\n' "$vm" >> /etc/hosts
 rm -f /etc/resolv.conf
 /usr/sbin/ratvisor-net "$vm"
 while :; do

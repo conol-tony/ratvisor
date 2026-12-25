@@ -311,3 +311,32 @@ VolumeCommands bytes len told of_ was now =
       × (WordAt bytes len start the_word_clone → told ≡ 0
           → VolumeCloned was now (number_at bytes len start) (number_after bytes len start))
       × (WordAt bytes len start the_word_delete → told ≡ 0 → VolumeGone of_ was now (number_at bytes len start))
+
+-- The line has three words after the first, and no more.
+abbrev pub Three : List ℕ → ℕ → Type 0
+Three bytes len =
+    let third = next_start bytes len (second_start bytes len) in
+    let fourth = next_start bytes len third in
+    (second_start bytes len ≢ len) × (third ≢ len) × (fourth ≢ len) × (next_start bytes len fourth ≡ len)
+
+-- There is a new machine of that size, with those processors, at a number that was free. It has a new volume, of that
+-- many sectors, all zeros, that no machine had. Every other machine has the volume that it had, and every other volume is
+-- what it was.
+unfoldable pub Rooted : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → ℕ → Type 0
+Rooted old new of_old of_new was now size vcpus sectors = (k v : ℕ) × (k < 64) × Made old new k size vcpus
+  × VolumeMade was now v sectors × ((i : ℕ) → i < 64 → get_or of_old i 0 ≢ v + 1)
+  × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
+
+-- What comes of `create` for the machines' disks, if it is done. With a third number, not 0, the new machine has a root
+-- drive of that many MiB. With 0, no machine has another volume than before. Without a third number it is one of the two, as
+-- the drives have a partition for volumes or for this machine, of which nothing is said here. If it is not done, each has
+-- the volume that it had.
+abbrev pub CreatesDisk : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → List ℕ → ℕ → Type 0
+CreatesDisk old new of_old of_new was now told bytes len =
+    let size = typed_number bytes len + typed_number bytes len % 2 in
+    (Three bytes len → told ≡ 0 → typed_third bytes len ≢ 0
+        → Rooted old new of_old of_new was now size (typed_second bytes len) (typed_third bytes len * 2048))
+      × (Three bytes len → told ≡ 0 → typed_third bytes len ≡ 0 → of_new ≡ of_old)
+      × (Two bytes len → told ≡ 0
+          → (of_new ≡ of_old) ⊎ Rooted old new of_old of_new was now size (typed_second bytes len) 16777216)
+      × (told ≢ 0 → of_new ≡ of_old)

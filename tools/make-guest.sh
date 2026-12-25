@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Makes the initial file system of virtual machines from Ubuntu Base: a small Ubuntu that runs
-# from memory, with the user ubuntu, whose password is ubuntu.
+# Makes the initial file system of virtual machines from Ubuntu Base: a small Ubuntu, with the user
+# ubuntu, whose password is ubuntu. It puts itself on the machine's root drive at the first start, and
+# runs from there; without a disk it runs from memory (guest/init, guest/root).
 #
 # usage: make-guest.sh UBUNTU_BASE.tar.gz OUT
 #
@@ -13,6 +14,7 @@ trap '[ -n "$tree" ] && sudo rm -rf -- "$tree"' EXIT
 sudo tar -xzf "$base" -C "$tree"
 sudo install -m 755 "$here/init" "$tree/init"
 sudo install -m 755 "$here/net" "$tree/usr/sbin/ratvisor-net"
+sudo install -m 755 "$here/root" "$tree/usr/sbin/ratvisor-root"
 sudo install -m 644 "$here/size.sh" "$tree/etc/profile.d/size.sh"
 for name in halt poweroff reboot; do sudo install -m 755 "$here/halt" "$tree/usr/sbin/$name"; done
 sudo rm -rf -- "$tree/usr/share/doc" "$tree/usr/share/man" "$tree/usr/share/locale"
