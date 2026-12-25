@@ -670,6 +670,19 @@ def test_completion_listing_validator():
     for bad_consec in ("vm start we\r\nweb  web2\r\n", "vm start web\x07\r\nweb  web2\r\n", "vm start web\x07"):
         _, ok_bad = sd._extract_tab_listing(bad_consec, expected_prefix="vm start web")
         assert not ok_bad, f"must reject malformed consecutive-Tab output {bad_consec!r}"
+    # Forwarding-row extractor ignores dynamic DHCP IPv4/IPv6 address transitions while preserving forwards.
+    pre_fwds, pre_ok = sd._extract_net_forwards("there is no address outside yet\n")
+    post_fwds, post_ok = sd._extract_net_forwards(
+        "the address outside is 10.0.2.15\nand by IPv6, for this network only, fe80:0:0:0:5054:ff:fe12:3456\n"
+    )
+    assert pre_ok and post_ok and pre_fwds == [] and post_fwds == [], (pre_fwds, pre_ok, post_fwds, post_ok)
+    with_fwd, with_ok = sd._extract_net_forwards(
+        "the address outside is 10.0.2.15\nport 2200 leads to vm web port 22\n"
+    )
+    assert with_ok and with_fwd == ["port 2200 leads to vm web port 22"], (with_fwd, with_ok)
+    assert with_fwd != pre_fwds, "added forwarding row must be detected"
+    _, bad_net_ok = sd._extract_net_forwards("unexpected net list output\n")
+    assert not bad_net_ok, "malformed net list header must be rejected"
     print("[ok] completion listing validator rejects bells, ANSI escapes, unsolicited CRLFs, and malformed framing")
 
 

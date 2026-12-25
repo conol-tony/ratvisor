@@ -1824,6 +1824,25 @@ def _extract_tab_listing(before, *, expected_prefix=""):
     return rows, ok
 
 
+def _extract_net_forwards(text: str) -> tuple[list[str], bool]:
+    """Extracts forwarding rows from `net list`, ignoring dynamic outside IPv4/IPv6 address lines.
+    Requires a valid outside-address header line so malformed output is not masked."""
+    lines = [ln for ln in text.splitlines() if ln != ""]
+    if not lines:
+        return [], False
+    head = lines[0]
+    if head != "there is no address outside yet" and not re.match(
+        r"^the address outside is \d+\.\d+\.\d+\.\d+$", head
+    ):
+        return lines, False
+    idx = 1
+    if idx < len(lines) and re.match(
+        r"^and by IPv6, for this network only, [0-9a-f:]+$", lines[idx]
+    ):
+        idx += 1
+    return lines[idx:], True
+
+
 def scenario_completion(shell, report, expect_disk=True):
     """Covers shell Tab completion (ratvisor#7): groups, help groups, subcommand verbs,
     `stor format anyway`, present VM names, room bounds, listing wrap, Enter after Tab,
@@ -1849,6 +1868,7 @@ def scenario_completion(shell, report, expect_disk=True):
     # Record pre-Tab state so we can prove Tab-only cases change no shell state.
     pre_vms, _ = shell.ask("vm list")
     pre_net, _ = shell.ask("net list")
+    pre_net_fwds, pre_net_ok = _extract_net_forwards(pre_net)
     pre_stor = None
     if expect_disk:
         pre_stor, _ = shell.ask("stor list")
@@ -1902,8 +1922,13 @@ def scenario_completion(shell, report, expect_disk=True):
     # Verify Tab-only cases changed no VM, storage, or forwarding state.
     post_vms, _ = shell.ask("vm list")
     post_net, _ = shell.ask("net list")
+    post_net_fwds, post_net_ok = _extract_net_forwards(post_net)
     report.expect("tab: vm list unchanged after static Tab-only cases", post_vms == pre_vms, f"before={pre_vms!r} after={post_vms!r}")
-    report.expect("tab: net list unchanged after static Tab-only cases", post_net == pre_net, f"before={pre_net!r} after={post_net!r}")
+    report.expect(
+        "tab: net list unchanged after static Tab-only cases",
+        pre_net_ok and post_net_ok and post_net_fwds == pre_net_fwds,
+        f"before={pre_net!r} (fwds={pre_net_fwds!r}, ok={pre_net_ok}) after={post_net!r} (fwds={post_net_fwds!r}, ok={post_net_ok})",
+    )
     if expect_disk:
         post_stor, _ = shell.ask("stor list")
         report.expect("tab: stor list unchanged after static Tab-only cases", post_stor == pre_stor, f"before={pre_stor!r} after={post_stor!r}")
@@ -1926,6 +1951,7 @@ def scenario_completion(shell, report, expect_disk=True):
         if len(created_vms) == 3:
             pre_vm_state, _ = shell.ask("vm list")
             pre_net_state, _ = shell.ask("net list")
+            pre_net_fwds_vm, pre_net_ok_vm = _extract_net_forwards(pre_net_state)
             pre_stor_state = shell.ask("stor list")[0] if expect_disk else None
 
             check_tab("vm start d", "vm start db ", [], "'vm start d' completes to 'vm start db '")
@@ -1983,6 +2009,7 @@ def scenario_completion(shell, report, expect_disk=True):
             # Verify VM/net/stor state identical before and after all VM Tab-only cases.
             post_vm_state, _ = shell.ask("vm list")
             post_net_state, _ = shell.ask("net list")
+            post_net_fwds_vm, post_net_ok_vm = _extract_net_forwards(post_net_state)
             report.expect(
                 "tab: vm list unchanged after VM-name Tab-only cases",
                 post_vm_state == pre_vm_state,
@@ -1990,8 +2017,8 @@ def scenario_completion(shell, report, expect_disk=True):
             )
             report.expect(
                 "tab: net list unchanged after VM-name Tab-only cases",
-                post_net_state == pre_net_state,
-                f"before={pre_net_state!r} after={post_net_state!r}",
+                pre_net_ok_vm and post_net_ok_vm and post_net_fwds_vm == pre_net_fwds_vm,
+                f"before={pre_net_state!r} (fwds={pre_net_fwds_vm!r}, ok={pre_net_ok_vm}) after={post_net_state!r} (fwds={post_net_fwds_vm!r}, ok={post_net_ok_vm})",
             )
             if expect_disk:
                 post_stor_state, _ = shell.ask("stor list")
