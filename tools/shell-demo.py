@@ -2332,6 +2332,18 @@ def _cross_check_report(shell, report, tag, sections, *, has_store):
     )
 
 
+def _check_initial_unavailable_store(report, out, sections):
+    """If the initial report's store is not `ready`, assert no chunk allocation figures are leaked."""
+    if sections is None or not sections["volume_store"]:
+        return
+    if sections["volume_store"][0] != "volume store: ready":
+        report.expect(
+            "initial: unavailable store shows no chunk allocation figures",
+            len(sections["volume_store"]) == 1 and re.search(r"^\s*chunks:", out, re.M) is None,
+            f"volume_store={sections['volume_store']!r}",
+        )
+
+
 def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
     """Covers `system report` across empty, stopped, running, named VM, named attached volume, and forward states."""
     report.say("\n== system report (empty, stopped, running, named VM, attached volume, forward, cross-checks) ==")
@@ -2348,12 +2360,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             absent=("unknown command",),
         )
         pre_sec = _check_report_format(report, "initial", pre_out, raw=shell.last_raw_output)
-        if pre_sec is not None and pre_sec["volume_store"] == ["volume store: not loaded"]:
-            report.expect(
-                "initial: unavailable store shows no chunk allocation figures",
-                re.search(r"^\s*chunks:", pre_out, re.M) is None,
-                f"volume_store={pre_sec['volume_store']!r}",
-            )
+        _check_initial_unavailable_store(report, pre_out, pre_sec)
 
     has_store = _prepare_storage(shell, report, expect_disk, "report")
     if has_store is None:

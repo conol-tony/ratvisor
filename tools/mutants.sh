@@ -2676,6 +2676,15 @@ rv_area ¦ area-unused-skips-slot ¦     let mut vol: u64 = 0;⏎    while vol <
 # Outside the proofs: `render_report` prints `free_mib` where `allocated_mib` belongs (what is printed to the
 # serial port/screen is not tied to `ReportStats` in any contract; `tools/shell-demo.py`'s `report` scenario sees it).
 ~rv_shell ¦ x-report-prints-free-as-allocated ¦     add_number(&mut line, stats.allocated_mib); ¦     add_number(&mut line, stats.free_mib);
+# Outside the proofs: `show_report` probes `area_present` instead of `area_ready` (the six hardware/USB probes
+# carry no contract; `tools/volumes-usb.py`'s replugged-before-reload `system report` check sees it).
+~rv_shell ¦ x-report-usb-ready-uses-present ¦     let usb_ready = on_usb && area_ready(hw); ¦     let usb_ready = on_usb && area_present(hw);
+# Outside the proofs: `rv_usb::area_ready` drops its `LEFT_US == 0` test (`area_ready` carries no contract;
+# `tools/volumes-usb.py`'s replugged-before-reload `system report` check sees it).
+~rv_usb ¦ x-usb-area-ready-ignores-left ¦     hw_word_get(hw, LEFT_US) == 0 && area_on(hw) < MOST ¦     area_on(hw) < MOST
+# Outside the proofs: `rv_usb::area_ready` clears `LEFT_US` like `area_again` (`hw_word_put` is declared no_effects;
+# `tools/volumes-usb.py`'s replugged-before-reload `system report` and subsequent `stor read alpha 5` check see it).
+~rv_usb ¦ x-usb-area-ready-clears-left ¦     hw_word_get(hw, LEFT_US) == 0 && area_on(hw) < MOST ¦     hw_word_put(hw, LEFT_US, 0);⏎    area_on(hw) < MOST
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };

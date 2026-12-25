@@ -596,7 +596,40 @@ def test_report_validators_reject_leaks_and_wire_violations():
     res_trail = sd.validate_raw_report(good_raw.replace("processors: 4\r\n", "processors: 4" + " " * 100 + "\r\n"))
     assert not res_trail["len_ok"], f"100-trailing-space report must fail len_ok: {res_trail}"
 
-    print("[ok] report validators reject stripped USB chunk leaks, LF-only endings, ANSI escapes, and overlong trailing spaces")
+    # 3. Initial unavailable-store guard must check the first section line and fail (not skip!) on a leaked `chunks:` line.
+    not_loaded_clean = (
+        "processors: 4\n"
+        "vm memory: 5120 MiB total, 0 MiB allocated, 5120 MiB free\n"
+        "machines: 0 present, 0 running, 0 stopped\n"
+        "there are no virtual machines\n"
+        "volume area: NVMe drive 0 namespace 1\n"
+        "  start sector 2048, 522240 sectors\n"
+        "volume store: not loaded\n"
+        "volume attachments: 0\n"
+        "usb:\n"
+        "network:\n"
+        "forwards:\n"
+    )
+    not_loaded_leaked = not_loaded_clean.replace(
+        "volume store: not loaded\n",
+        "volume store: not loaded\n  chunks: 762 free of 762 (190 MiB free)\n",
+    )
+    with tempfile.TemporaryDirectory(prefix="sd-unavail-") as tmp:
+        r_clean = sd.Report(os.path.join(tmp, "clean.txt"))
+        sec_clean, err = sd._parse_report(not_loaded_clean)
+        assert sec_clean is not None, err
+        sd._check_initial_unavailable_store(r_clean, not_loaded_clean, sec_clean)
+        assert (r_clean.ok, r_clean.wrong) == (1, 0), (r_clean.ok, r_clean.wrong)
+        r_clean.close()
+
+        r_leak = sd.Report(os.path.join(tmp, "leak.txt"))
+        sec_leak, err = sd._parse_report(not_loaded_leaked)
+        assert sec_leak is not None, err
+        sd._check_initial_unavailable_store(r_leak, not_loaded_leaked, sec_leak)
+        assert (r_leak.ok, r_leak.wrong) == (0, 1), (r_leak.ok, r_leak.wrong)
+        r_leak.close()
+
+    print("[ok] report validators reject stripped USB chunk leaks, not-loaded chunk leaks, LF-only endings, ANSI escapes, and overlong trailing spaces")
 
 
 def main():

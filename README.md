@@ -551,12 +551,14 @@ the source keeps its name (`Clones`); `stor create` and `stor clone` allocate th
 typed valid name (`LowestFree`), and `stor attach`, `stor detach`, `stor write` and `stor read` are bound to
 their resolved volume and machine targets (`VolumeCommands`); `vm console` shows the resolved machine
 (`Shows`). For `system report`, a pure aggregation helper (`collect_report_stats`) walks the 64 machine and
-attachment slots once, classifies physical volume-store availability and USB presence/revalidation before
-trusting cached `usable` (`store_state_of`, using read-only `area_present`/`area_ready` in `rv_usb` without
-clearing `LEFT_US`), and proves (`ReportMatches`) exact present, running, stopped (`present == running +
+attachment slots once and proves (`ReportMatches`) exact present, running, stopped (`present == running +
 stopped`), allocated (including stopped machines) and free (`pool_size - allocated`, under `Good`) VM memory
-figures, attachment count (`≤ 64`), and ready volume-store chunk and free-MiB (`free_chunks / 4`) figures
-under `Orderly` (zeroing store figures whenever the store is not ready). "MiB free" is pool minus allocated
+figures, attachment count (`≤ 64`), the six-boolean → volume-store state mapping (`store_state_of`), and
+ready volume-store chunk and free-MiB (`free_chunks / 4`) figures under `Orderly` (zeroing store figures
+whenever `store_state != 5`). The six hardware/USB probes themselves (`hw_disk_sectors`, `area_driven`,
+`usb_has`, `area_other`, and the read-only `area_present`/`area_ready` helpers in `rv_usb`, including that
+`area_ready` checks `LEFT_US` without clearing it) carry no contract and are checked by `tools/volumes-usb.py`
+and `tools/shell-demo.py`, not proved. "MiB free" is pool minus allocated
 memory, not the largest creatable machine (because of fragmentation and 1 GiB alignment above 3072 MiB).
 Rendering (`render_report`) requires `ReportMatches` on its supplied statistics and preserves `hw`; exact
 `system report` returns `NEXT_KEY` with outcome `OTHER` and extra arguments return `NEXT_KEY` with `NOT_SO`,
@@ -1414,8 +1416,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1022 mutants:
-- 1004 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1025 mutants:
+- 1007 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1447,10 +1449,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 101 survive, each marked in the list with its reason:
+The other 104 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 83 lie outside what the proofs claim, and the "Limits" below list them:
+- 86 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs);
@@ -1466,7 +1468,7 @@ The other 101 survive, each marked in the list with its reason:
   - an IOMMU that is never turned on;
   - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
     told that an end counts its packets anew;
-  - of the volumes' area on a USB disk (37 mutants): a disk that was away and is used without a new look, a
+  - of the volumes' area on a USB disk (40 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `stor format` that is
     not kept or not looked at before the next (two mutants), a disk that is believed that it cannot flush though it
@@ -1482,7 +1484,9 @@ The other 101 survive, each marked in the list with its reason:
     and is used (three mutants), port 64 taken for
     none, an earlier command to the
     controller taken for the last, a machine's request that is still under way, a disk that is
-    not reset after a failure, a controller that is not told of a command, and an area that is looked for on NVMe only;
+    not reset after a failure, a controller that is not told of a command, an area that is looked for on NVMe only,
+    and `system report`'s USB readiness probes (`show_report` calling `area_present` instead of `area_ready`, and
+    `area_ready` ignoring or clearing `LEFT_US`; three mutants);
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
