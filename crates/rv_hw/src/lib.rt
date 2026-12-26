@@ -316,10 +316,12 @@ unsafe extern "C" {
 
     /// The calling processor's number, as the stub gave it: 0 to the number of processors - 1.
     pub safe fn hw_index(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.index }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// How many processors there are, as the stub counted them.
     pub safe fn hw_cpus(hw: &Hw) -> u64
+        ensures { result ≡ hw.now.cpus }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// Four counters that the processors share, of the lines shown on the screen, of the exits
@@ -336,10 +338,12 @@ unsafe extern "C" {
 
     /// Which processors have the virtual machines (`Rv.Share`). Each processor has 16 places, and each
     /// place two words, which no other routine writes: the order that the shell gives it, 1 + the machine
-    /// + 256 times the virtual processor or 0 for none, and the one that the processor has announced.
-    /// `hw_given` is the first word.
+    /// + 256 times the virtual processor + 65536 times how many the machine has, or 0 for none, and the one that the
+    /// processor has announced.
+    /// `hw_given` is the first word. Only the shell's processor writes it, so only there is it known what it is.
     pub safe fn hw_given(hw: &Hw, cpu: u64, place: u64) -> u64
         requires { (cpu < 512) × (place < 16) }
+        ensures shell { specs.Shells hw.now → result ≡ hw.now.share.given cpu place }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Holds a machine: announces the order, and looks whether it still stands. If not, the result is 0,
@@ -376,17 +380,17 @@ unsafe extern "C" {
         ensures { result ≡ hw.now.share.size place }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
-    /// The shell's side: gives a place a virtual processor of a machine; takes back what a place was
+    /// The shell's side: gives a place a virtual processor of a machine, by its number + 256 times how many there are; takes back what a place was
     /// given; and looks whether a place is clear of a machine, so that its processor neither holds it
     /// nor can (1), or not yet (0).
     pub safe fn hw_offer(hw: &mut Hw, vm: u64, cpu: u64, place: u64, k: u64)
-        requires { (vm < 64) × (cpu < 512) × (place < 16) × (k < 64) × specs.Shells hw.old }
-        ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place) }
+        requires { (vm < 64) × (cpu < 512) × (place < 16) × (k % 256 < 64) × (k < 65536) × specs.Shells hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.offered hw.old.share vm cpu place (1 + vm + 256 * k)) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_withdraw(hw: &mut Hw, cpu: u64, place: u64)
         requires { (cpu < 512) × (place < 16) × specs.Shells hw.old }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.withdrawn hw.old.share cpu place) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_left(hw: &mut Hw, vm: u64, cpu: u64, place: u64) -> u64
@@ -443,9 +447,19 @@ unsafe extern "C" {
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
+    /// Takes what a word has, and leaves 0, in one step.
+    pub safe fn hw_word_take(hw: &mut Hw, index: u64) -> u64
+        requires { index < 100680 }
+        ensures {
+            hw.new ≡ record hw.old {
+                taken = specs.put1 hw.old.taken index result; takes = specs.put1 hw.old.takes index (hw.old.takes index + 1)
+              }
+        }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
     pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
         requires { index < 100680 }
-        ensures { hw.new ≡ hw.old }
+        ensures { specs.Told hw.old hw.new index bits }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Keeps what no VMCS holds of the guest that was here last, but for its general registers, in
@@ -453,13 +467,26 @@ unsafe extern "C" {
     /// the debug registers, CR2, and the MSRs that a machine may write. And puts it back.
     pub safe fn hw_slot_save(hw: &mut Hw, slot: u64)
         requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ record hw.old { contexts = specs.put1 hw.old.contexts slot hw.old.context } }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// The same routine, of a guest whose general registers are `regs` and whose VMCS is the one that this processor
+    /// has now: with this name it is also written down, for the contracts only, what those were.
+    pub safe fn hw_slot_keep(hw: &mut Hw, slot: u64, regs: &GuestRegs)
+        requires { (slot < 16) × ((hw.old.loaded ≡ slot) ⊎ (hw.old.loaded ≡ 16)) }
+        ensures {
+            hw.new ≡ record hw.old {
+                contexts = specs.put1 hw.old.contexts slot hw.old.context;
+                last_regs = specs.row hw.old.last_regs slot (specs.registers regs.now);
+                last_vmcs = specs.row hw.old.last_vmcs slot hw.old.vmcs
+              }
+        }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_slot_load(hw: &mut Hw, slot: u64)
         requires { slot < 16 }
         ensures { specs.Refreshed hw.old hw.new }
-        ensures whose { hw.new.loaded ≡ slot }
+        ensures whose { (hw.new.loaded ≡ slot) × (hw.new.context ≡ hw.old.contexts slot) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
@@ -528,6 +555,13 @@ unsafe extern "C" {
         requires { index < 100680 }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
+    /// The same as `hw_word_put`, of a word in which something waits for another processor: with this name it is also
+    /// written down, for the contracts only.
+    pub safe fn hw_word_tell(hw: &mut Hw, index: u64, value: u64)
+        requires { index < 100680 }
+        ensures { specs.Told hw.old hw.new index value }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
         requires { index < 100680 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
@@ -551,6 +585,7 @@ unsafe extern "C" {
     /// system, and 2 the one for a machine with a disk. The size, 0 if it is not there, and a byte, 0 past the end.
     pub safe fn hw_file_size(hw: &Hw, file: u64) -> u64
         requires { file < 3 }
+        ensures { result ≡ hw.now.file file }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_file_byte(hw: &Hw, file: u64, at: u64) -> u8
@@ -576,6 +611,7 @@ unsafe extern "C" {
     /// of the volumes' area (`rv_area`).
     pub safe fn hw_disk_sectors(hw: &Hw, vm: u64) -> u64
         requires { vm < 65 }
+        ensures { result ≡ hw.now.disk vm 3 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// The hardware address of the network's card, its first byte lowest, or 0 without a network.
@@ -589,20 +625,28 @@ unsafe extern "C" {
         ensures { result < 256 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
+    /// Writes a byte of its first part, which has the frames and what the firmware reads and writes.
     pub safe fn hw_buffer_put(hw: &mut Hw, at: u64, value: u64)
-        requires { (at < 6205440) × specs.Loose at 1 }
-        ensures { hw.new ≡ hw.old }
+        requires { (at < 135168) × (value < 256) }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.written hw.old.share at value) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
-    /// Eight bytes of it at once, and where all of it is.
+    /// Eight bytes of it at once, which are written only where the network card's descriptors and frames are; and where
+    /// all of it is.
     pub safe fn hw_buffer_get64(hw: &Hw, at: u64) -> u64
         requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
-    pub safe fn hw_buffer_put64(hw: &Hw, at: u64, value: u64)
-        requires { (at + 8 ≤ 6205440) × (at % 8 ≡ 0) × specs.Loose at 8 }
+    pub safe fn hw_buffer_put64(hw: &mut Hw, at: u64, value: u64)
+        requires { (4591616 ≤ at) × (at + 8 ≤ 4861952) × (at % 8 ≡ 0) }
+        ensures { hw.new ≡ specs.with_word hw.old at value }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+    /// The same where nothing is recorded of what is written: the data of the machines' requests, and the memory of the
+    /// USB controller. None of it is a part that `hw_buffer_put64` writes, so what the contracts say of that stays so.
+    pub safe fn hw_buffer_fill64(hw: &Hw, at: u64, value: u64)
+        requires { (at % 8 ≡ 0) × (((397312 ≤ at) × (at + 8 ≤ 4460544)) ⊎ ((4861952 ≤ at) × (at + 8 ≤ 6205440))) }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
     pub safe fn hw_buffer_at(hw: &Hw) -> u64
-        ensures { result < 2 ^ 52 }
+        ensures { (result < 2 ^ 52) × (result ≡ hw.now.buffer) }
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
 
     /// What the stub found of network cards of the kinds that ratvisor drives: how many (0), and of
@@ -616,7 +660,7 @@ unsafe extern "C" {
         requires {
             (from + len ≤ 6205440) × (to + len ≤ 6205440) × ((from + len ≤ to) ⊎ (to + len ≤ from)) × specs.Loose to len
         }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.moved hw.old.share to len) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Whether ratvisor has a network card of its own, and its registers, of 4 bytes. The card is a
@@ -669,6 +713,7 @@ unsafe extern "C" {
     /// 5 on USB, or 0 if the firmware has it, and its namespace there (2).
     pub safe fn hw_disk_at(hw: &Hw, vm: u64, which: u64) -> u64
         requires { (vm < 65) × (which < 3) }
+        ensures { result ≡ hw.now.disk vm which }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Gives two bytes of a virtual machine's memory, or writes them, at once: the machine's own
@@ -678,9 +723,27 @@ unsafe extern "C" {
         ensures { result < 65536 }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
+    /// The same, for what a request says of itself: the contracts then speak of what was read.
+    pub safe fn hw_vm_ask16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64) -> u64
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 2 ≤ size) }
+        ensures { (result < 65536) × (hw.new ≡ specs.with_asked hw.old (base + at) result) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
     pub safe fn hw_vm_put16(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 2 ≤ size) }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) (value % 65536) }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Eight bytes of it at once, and one: what a request's end says. The contracts then speak of what was written, and in
+    /// which order. `hw_vm_say` is the same routine as `hw_vm_byte`.
+    pub safe fn hw_vm_put64(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u64)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + 8 ≤ size) }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) value }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    pub safe fn hw_vm_say(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u8)
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at < size) }
+        ensures { hw.new ≡ specs.with_told hw.old (base + at) value }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Copies `len` bytes between a virtual machine's memory at `at` and the buffer of 6205440
@@ -688,7 +751,7 @@ unsafe extern "C" {
     /// `to_vm`, and from it otherwise.
     pub safe fn hw_vm_buffer(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, from: u64, len: u64, to_vm: bool)
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at + len ≤ size) × (from + len ≤ 6205440) × specs.Loose from len }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_share hw.old (specs.copied hw.old.share base size at from len (specs.cond to_vm 1 0)) }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Writes a virtual machine's memory, which is the `size` bytes from `base`, and nothing
@@ -709,7 +772,7 @@ unsafe extern "C" {
 
     pub safe fn hw_vm_zero(hw: &mut Hw, layout: &Layout, base: u64, size: u64)
         requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Mine hw.old base size }
-        ensures { hw.new ≡ hw.old }
+        ensures { hw.new ≡ specs.with_zeros hw.old base size }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Clears all of the memory of machine `vm`, which no processor can hold, and says that it has none

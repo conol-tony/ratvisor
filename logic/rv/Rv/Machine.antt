@@ -10,11 +10,11 @@ from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/�
 from native.Bits use test_bit
 from native.Bool use eqb, leb
 from native.List use get_or
-from Rv.Share use Alone, HeldAt, Quiet, Share
+from Rv.Share use Alone, HeldAt, Quiet, Share, Uncopied
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
-from std.Path use ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌≡◌
 
 pub record Machine : Type 0 where
   -- 0: VMX is off. 1: on, and nothing is known of the VMCS. 2: on, and the VMCS is clear and
@@ -63,6 +63,48 @@ pub record Machine : Type 0 where
   pub gave : ℕ → ℕ
   pub came : ℕ → ℕ
   pub left : ℕ → ℕ
+  -- What names the state that the processor has now of what no VMCS holds but for the general registers
+  -- (the vector state, the debug registers and the MSRs of `hw_slot_save`), and the one that is kept for each
+  -- place. The numbers mean nothing but that equal ones are the same state.
+  pub context : ℕ
+  pub contexts : ℕ → ℕ
+  -- By place, the general registers that its virtual processor had when it was last kept, in the order of
+  -- `GuestRegs`, and the fields of its VMCS then. Nothing reads them: they are here for the contracts to say that it
+  -- goes on with what it had, whatever ran in between.
+  pub last_regs : ℕ → ℕ → ℕ
+  pub last_vmcs : ℕ → ℕ → ℕ
+  -- What the stub found and nothing changes: where each machine's disk is, by machine and `hw_disk_at`'s
+  -- order, and how long (3); and where the buffer of the disks and the network is in memory.
+  pub disk : ℕ → ℕ → ℕ
+  pub buffer : ℕ
+  -- By number, what this processor last took out of a word that the processors share, by `hw_word_take`, which
+  -- leaves 0. Nothing reads it: it is here for the contracts to say what became of it.
+  pub taken : ℕ → ℕ
+  -- And how often it took something out of each: so a contract can say that nothing was taken and lost.
+  pub takes : ℕ → ℕ
+  -- How often this processor had something wait for another in each of the shared words, by `hw_word_or` and
+  -- `hw_word_tell`, and what it was the last time. Nothing reads them: they are here for the contracts to say whom an
+  -- interrupt is sent to.
+  pub posts : ℕ → ℕ
+  pub posted : ℕ → ℕ
+  -- The sizes of the files that the stub loaded before ratvisor began; nothing changes them.
+  pub file : ℕ → ℕ
+  -- How many processors there are, as the stub counted them, and this one's number. Nothing changes them.
+  pub cpus : ℕ
+  pub index : ℕ
+  -- By place, the eight bytes that this processor last wrote to the buffer at once, with `hw_buffer_put64`: the
+  -- descriptors of the network card. And how often it read two bytes of a machine's memory with
+  -- `hw_vm_ask16`, and of each of those, by its number, the address (0) and what it read there (1): what a ring and a
+  -- request say. Nothing reads them: they are here for the contracts to say what a device was told, and what was asked.
+  pub word : ℕ → ℕ
+  pub asks : ℕ
+  pub ask : ℕ → ℕ → ℕ
+  -- How often this processor wrote to a machine's memory with `hw_vm_put16`, `hw_vm_put64` and `hw_vm_say`: what a
+  -- request's end and the rings say to the machine's driver. And of each of those, by its number, the address (0) and
+  -- the value (1). Nothing reads them: they are here for the contracts to say what a machine was told, and in which
+  -- order. Clearing all of a machine's memory with `hw_vm_zero` counts too: its start (0), 0 (1) and how many bytes (2).
+  pub tells : ℕ
+  pub told : ℕ → ℕ → ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -115,6 +157,30 @@ with_msr m index value = record m { msr = update m.msr index value }
 abbrev pub with_field : Machine → ℕ → ℕ → Machine
 with_field m field value = record m { vmcs = update m.vmcs field value }
 
+-- Eight bytes of the buffer, written at once; and two bytes of a machine's memory, read.
+abbrev pub with_word : Machine → ℕ → ℕ → Machine
+with_word m at value = record m { word = update m.word at value }
+
+abbrev pub with_asked : Machine → ℕ → ℕ → Machine
+with_asked m at value = record m {
+    asks = m.asks + 1;
+    ask = λ i n. cond (eqb i m.asks) (cond (eqb n 0) at value) (m.ask i n)
+  }
+
+-- One more write to a machine's memory, of `value` at the address `at`.
+abbrev pub with_told : Machine → ℕ → ℕ → Machine
+with_told m at value = record m {
+    tells = m.tells + 1;
+    told = λ i n. cond (eqb i m.tells) (cond (eqb n 0) at value) (m.told i n)
+  }
+
+-- All `size` bytes from `base` on are cleared.
+abbrev pub with_zeros : Machine → ℕ → ℕ → Machine
+with_zeros m base size = record m {
+    tells = m.tells + 1;
+    told = λ i n. cond (eqb i m.tells) (cond (eqb n 0) base (cond (eqb n 1) 0 size)) (m.told i n)
+  }
+
 -- One of the hypervisor's pages, written whole.
 abbrev pub with_page : Machine → ℕ → List ℕ → Machine
 with_page m page entries =
@@ -126,6 +192,40 @@ with_share m share = record m { share = share }
 -- Nothing but what is known of the virtual machines differs.
 abbrev pub ShareOnly : Machine → Machine → Type 0
 ShareOnly old new = new ≡ with_share old new.share
+
+-- Nothing differs but what was copied between machines and the buffer, written to the buffer, read of a request, told, and
+-- taken out of the shared words;
+-- or only what was written.
+abbrev pub CopiesOnlyIn : Machine → Machine → Type 0
+CopiesOnlyIn old new =
+    new ≡ record old {
+        share = record old.share { copies = new.share.copies; copy = new.share.copy; put = new.share.put; seen = new.share.seen };
+        taken = new.taken; takes = new.takes;
+        word = new.word;
+        asks = new.asks;
+        ask = new.ask;
+        posts = new.posts;
+        posted = new.posted;
+        tells = new.tells;
+        told = new.told
+      }
+
+abbrev pub PutsOnlyIn : Machine → Machine → Type 0
+PutsOnlyIn old new =
+    (new ≡ record old { share = record old.share { put = new.share.put }; word = new.word }) × Uncopied old.share new.share
+
+-- The `len` bytes of memory from `at` on lie in the part of ratvisor's buffer that is for devices, 6205440 bytes long
+-- but for the first 135168. A device that is told of no other memory has no reason to write anywhere else.
+abbrev pub InBuffer : Machine → ℕ → ℕ → Type 0
+InBuffer m at len = (m.buffer + 135168 ≤ at) × (at + len ≤ m.buffer + 6205440)
+
+-- Nothing differs but the words that devices are told.
+abbrev pub WordsOnlyIn : Machine → Machine → Type 0
+WordsOnlyIn old new = new ≡ record old { word = new.word }
+
+-- Of the buffer, only the `len` bytes from `at` on may have been written.
+abbrev pub PutsIn : Machine → Machine → ℕ → ℕ → Type 0
+PutsIn old new at len = (i : ℕ) → (i < at) ⊎ (at + len ≤ i) → new.share.put i ≡ old.share.put i
 
 -- This is the shell's processor: the bootstrap processor, as IA32_APIC_BASE says.
 abbrev pub Shells : Machine → Type 0
@@ -145,6 +245,12 @@ Touches m base size =
     ((place : ℕ) × HeldAt m.share place base size)
       ⊎ (Shells m × ((v : ℕ) × (v < 64) × (m.share.at v ≡ base) × (m.share.long v ≡ size)))
 
+pub touches_kept : (old new : Machine) (base size : ℕ) → CopiesOnlyIn old new → Touches old base size → Touches new base size
+touches_kept old new base size only touches =
+    subst (λ (m : Machine). Touches m base size) (sym only) (elim touches [
+      | inl held ↦ inl held
+      | inr shell ↦ inr shell ])
+
 -- On the shell's processor, the range is the memory of machine `v`, and of no other.
 abbrev pub OfVm : Machine → ℕ → ℕ → ℕ → Type 0
 OfVm m v base size = Shells m × (m.share.at (v % 64) ≡ base) × (m.share.long (v % 64) ≡ size)
@@ -152,6 +258,10 @@ OfVm m v base size = Shells m × (m.share.at (v % 64) ≡ base) × (m.share.long
 -- Nothing but the current VMCS differs.
 abbrev pub VmcsOnly : Machine → Machine → Type 0
 VmcsOnly old new = new ≡ record old { vmcs = new.vmcs }
+
+-- Nothing but that and what waits for processors of a virtual machine.
+abbrev pub VmcsAndPosts : Machine → Machine → Type 0
+VmcsAndPosts old new = new ≡ record old { vmcs = new.vmcs; posts = new.posts; posted = new.posted }
 
 -- Nothing but the hypervisor's pages differs.
 abbrev pub PagesOnly : Machine → Machine → Type 0
@@ -422,3 +532,13 @@ Exited old new =
       × (write_comes old msr_apic_base ≡ true → new.msr msr_apic_base ≡ old.msr msr_apic_base)
       × (new.share ≡ old.share)
       × (new.loaded ≡ old.loaded)
+      × (new.contexts ≡ old.contexts)
+      × (new.last_regs ≡ old.last_regs)
+      × (new.last_vmcs ≡ old.last_vmcs)
+      × (new.disk ≡ old.disk)
+      × (new.buffer ≡ old.buffer)
+      × (new.taken ≡ old.taken)
+      × (new.posts ≡ old.posts)
+      × (new.posted ≡ old.posted)
+      × (new.tells ≡ old.tells)
+      × (new.told ≡ old.told)

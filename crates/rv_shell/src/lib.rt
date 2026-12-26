@@ -15,12 +15,12 @@ use rv_nvme::AREA_DISK;
 use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
-use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
+use rv_net::{Lease, MOST_WAYS, Ways, close, forward, no_lease, no_ways, outside_address, outside_six};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, NO_ROOM, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
+    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
@@ -82,6 +82,7 @@ fn find_vm(vms: &Vms, lo: u64, hi: u64) -> usize
 fn is_free(vms: &Vms, base: u64, size: u64) -> bool
     requires { specs.Good vms.now }
     ensures { result ≡ true → specs.Free vms.now base size }
+    ensures no { result ≡ false → specs.Free vms.now base size → specs.No }
 {
     if size == 0 || size > MOST_MEMORY || base > 2 * MOST_MEMORY {
         return false;
@@ -105,6 +106,8 @@ fn is_free(vms: &Vms, base: u64, size: u64) -> bool
 /// whole gigabyte.
 fn aligned(place: u64, size: u64) -> u64
     requires { place ≤ 2 ^ 26 }
+    ensures { result ≡ specs.from_there place size }
+    ensures even { place % 2 ≡ 0 → (result % 2 ≡ 0) × (3072 < size → result % 1024 ≡ 0) }
 {
     if size > 3072 { (place + 1023) / 1024 * 1024 } else { place }
 }
@@ -113,9 +116,14 @@ fn aligned(place: u64, size: u64) -> u64
 /// of the pool or right after another machine's memory. Gives its number, or `MAX_VMS` if there is
 /// no room, no free slot, bad vcpus, or invalid/taken name.
 pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
-    requires { specs.Good vms.old × specs.Named vms.old }
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Sized size }
     ensures { specs.Good vms.new × specs.Named vms.new × (result ≤ 64) }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures none { result ≡ 64 → vms.new ≡ vms.old }
+    ensures why {
+        result ≡ 64 → specs.NoRoom vms.old size vcpus
+          ⊎ ((specs.valid_name (specs.make_name lo hi) ≡ false) ⊎ specs.VmNameUsed vms.old (specs.make_name lo hi))
+    }
     ensures made {
         result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true)
           × specs.VmNameFree vms.old (specs.make_name lo hi)
@@ -162,6 +170,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     requires { specs.Good vms.old × specs.Named vms.old }
     ensures { specs.Good vms.new × specs.Named vms.new }
     ensures only_stopped { result ≡ true → (number < 64) × (get_or vms.old.state number 0 ≡ 1) }
+    ensures why { result ≡ false → (64 ≤ number) ⊎ (get_or vms.old.state number 0 ≢ 1) }
     ensures refused { result ≡ false → vms.new ≡ vms.old }
     ensures removed { result ≡ true → specs.Removed vms.old vms.new number }
     ensures frees { result ≡ true → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
@@ -687,8 +696,10 @@ pub struct Shell {
     told: u64,
     /// The slot, size, and name reported by the last successful `stor info`.
     pub info: Info,
+    /// The last key that went to a machine.
+    sent: Sent,
     pub ways: Ways,
-    pub owners: Owners,
+    pub lease: Lease,
     /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED`, `ASKED` or `LOST`.
     pub screen: u64,
 }
@@ -718,7 +729,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, ways: no_ways(), owners: no_owners(), screen: SHOWN }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), lease: no_lease(), screen: SHOWN }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -908,12 +919,19 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
 fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     requires {
         specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
     }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
+    ensures fails {
+        result ≡ 2 → specs.Unstarted hw.old hw.new vms.old number
+          ⊎ ((get_or disks.old.of number 0 ≢ 0) × (hw.new ≡ hw.old))
+    }
+    ensures orders { specs.Ordered hw.old hw.new number (get_or vms.old.vcpus number 0) }
     ensures refused { result ≡ 1 → (vms.new ≡ vms.old) × (disks.new.volumes ≡ disks.old.volumes) }
     ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -937,9 +955,6 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     }
     let size = vms.size[slot];
     let base = vms.base[slot];
-    if size > MOST_MEMORY || base > MOST_MEMORY * 2 {
-        return FAILED;
-    }
     // A partition of its own has the cloud image (tools/make-disk.sh).
     let mut cloud = true;
     if disks.of[slot] != 0 {
@@ -971,8 +986,6 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         return DONE;
     } else if status == NO_LINUX {
         put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
-    } else if status == NO_ROOM {
-        put_text(hw, b"not started: its memory is not a range that a machine can have\r\n");
     } else if status == TOO_FEW {
         put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
     } else if status == STUCK {
@@ -990,6 +1003,7 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64) -> u64
     requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 1 }
     ensures does { specs.Does vms.old vms.new result number 2 1 }
@@ -1016,9 +1030,10 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64) -> u64
 /// Stops every machine, and clears its memory, which the system that boots is to have. False if one
 /// does not stop.
 fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
-    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) }
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.PoolIs vms.old layout.now.pool layout.now.pool_end }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures names { (vms.new.name_lo ≡ vms.old.name_lo) × (vms.new.name_hi ≡ vms.old.name_hi) }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped vms.old vms.new i }
     ensures cleared { result ≡ true → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
 {
@@ -1031,9 +1046,7 @@ fn stop_all(hw: &mut Hw, layout: &Layout, vms: &mut Vms) -> bool
             mark(vms, i, STOPPED);
         }
         if vms.state[i] != ABSENT {
-            if !wipe(hw, layout, i as u64) {
-                return false;
-            }
+            wipe(hw, layout, i as u64);
         }
         i += 1;
     }
@@ -1071,7 +1084,7 @@ fn show_usb(hw: &mut Hw)
 }
 
 /// Says which network card the machines use, who drives it, and how it does.
-fn show_network(hw: &mut Hw)
+fn show_network(hw: &mut Hw, lease: &Lease)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -1108,7 +1121,7 @@ fn show_network(hw: &mut Hw)
         put_text(hw, b"the firmware drives the network card\r\n");
     }
     say(hw, b"  its address, the first byte lowest", mac);
-    if outside_address(hw) == 0 {
+    if outside_address(lease) == 0 {
         put_text(hw, b"  the router has given no address yet\r\n");
     } else {
         put_text(hw, b"  the router has given an address: see net list\r\n");
@@ -1134,11 +1147,11 @@ fn add_half(line: &mut Line, value: u64)
 }
 
 /// Lists the ways in from outside, after the address that they are at.
-fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways)
+fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
-    let ip = outside_address(hw);
+    let ip = outside_address(lease);
     if ip == 0 {
         put_text(hw, b"there is no address outside yet\r\n");
     } else {
@@ -1152,7 +1165,7 @@ fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways)
         add_number(&mut line, ip % 0x100);
         end_line(hw, &mut line);
     }
-    let six = outside_six(hw);
+    let six = outside_six(hw, lease);
     if six.high != 0 {
         add_text(&mut line, b"and by IPv6, for this network only, ");
         add_half(&mut line, six.high);
@@ -1259,6 +1272,7 @@ fn render_report(
     hw: &mut Hw,
     vms: &Vms,
     ways: &Ways,
+    lease: &Lease,
     disks: &Disks,
     has_area: bool,
     driven: bool,
@@ -1351,13 +1365,13 @@ fn render_report(
     put_text(hw, b"usb:\r\n");
     show_usb(hw);
     put_text(hw, b"network:\r\n");
-    show_network(hw);
+    show_network(hw, lease);
     put_text(hw, b"forwards:\r\n");
-    list_ways(hw, vms, ways);
+    list_ways(hw, vms, ways, lease);
 }
 
 /// Collects and renders the `system report` summary using read-only USB/area probes.
-fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &Disks)
+fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease, disks: &Disks)
     requires { specs.Good vms.now × specs.Orderly disks.now }
     ensures { hw.new ≡ hw.old }
 {
@@ -1368,19 +1382,19 @@ fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &Disks)
     let usb_present = on_usb && area_present(hw);
     let usb_ready = on_usb && area_ready(hw);
     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);
-    render_report(hw, vms, ways, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
+    render_report(hw, vms, ways, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
 }
 
 /// Goes back to the shell from a machine's console.
 fn leave(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
-    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) × (shell.new.attached ≡ 64) }
     ensures kept {
         (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.term ≡ shell.old.term)
           × (shell.new.open ≡ shell.old.open) × (shell.new.told ≡ shell.old.told)
           × (shell.new.info ≡ shell.old.info) × (shell.new.ways ≡ shell.old.ways)
-          × (shell.new.owners ≡ shell.old.owners) × (shell.new.screen ≡ shell.old.screen)
+          × (shell.new.lease ≡ shell.old.lease) × (shell.new.sent ≡ shell.old.sent) × (shell.new.screen ≡ shell.old.screen)
     }
 {
     shell.attached = NONE;
@@ -1397,12 +1411,19 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
         (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.open ≡ shell.old.open)
           × (shell.new.told ≡ shell.old.told) × (shell.new.info ≡ shell.old.info)
-          × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
+          × (shell.new.ways ≡ shell.old.ways) × (shell.new.lease ≡ shell.old.lease)
+          × (shell.new.sent ≡ shell.old.sent)
           × (shell.new.screen ≡ shell.old.screen)
           × (64 ≤ shell.old.attached → shell.new.attached ≡ shell.old.attached)
           × (shell.old.attached < 64
               → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
               → shell.new.attached ≡ shell.old.attached)
+    }
+    ensures pool { specs.SamePool shell.old.vms shell.new.vms }
+    ensures ended { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
+    ensures shown {
+        (shell.new.attached ≡ shell.old.attached)
+          ⊎ ((shell.new.attached ≡ 64) × (specs.get_or shell.new.vms.state shell.old.attached 0 ≡ 1))
     }
 {
     let mut any = false;
@@ -1447,9 +1468,14 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
 
 /// Adds a machine (`vm create`), which no processor was told of.
 fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
-    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.now vms.old }
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.now vms.old × specs.Sized size }
     ensures { specs.Good vms.new × specs.Named vms.new × specs.Linked hw.now vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures why {
+        result ≡ 64 → specs.NoRoom vms.old size vcpus
+          ⊎ ((specs.valid_name (specs.make_name lo hi) ≡ false) ⊎ specs.VmNameUsed vms.old (specs.make_name lo hi))
+    }
     ensures made {
         result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true)
           × specs.VmNameFree vms.old (specs.make_name lo hi)
@@ -1470,23 +1496,24 @@ fn add(hw: &Hw, vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
 fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     requires {
         specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
     }
     ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 0 }
     ensures does { specs.Does vms.old vms.new result number 1 0 }
     ensures gone { result ≡ 0 → get_or vms.new.state number 0 ≡ 0 }
     ensures removed { result ≡ 0 → specs.Removed vms.old vms.new number }
     ensures frees { result ≡ 0 → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
+    ensures sure { result ≢ 2 }
     ensures refused { result ≢ 0 → vms.new ≡ vms.old }
 {
     if number >= 64 || vms.state[number as usize] != STOPPED {
         return NOT_SO;
     }
-    if !wipe(hw, layout, number) {
-        return FAILED;
-    }
-    if remove(vms, number as usize) { DONE } else { FAILED }
+    wipe(hw, layout, number);
+    if remove(vms, number as usize) { DONE } else { NOT_SO }
 }
 
 /// Says what is wrong if there are no volumes to use, after it looked again for some.
@@ -2557,6 +2584,7 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
           × (specs.valid_name (specs.make_name lo hi) ≡ true)
     }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures cloned {
         result ≡ 0 → specs.Cloned vms.old vms.new disks.old.of disks.new.of
@@ -2655,9 +2683,10 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
     requires {
         specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
           × (root ≤ 16384) × (specs.valid_name (specs.make_name lo hi) ≡ true)
-          × specs.VmNameFree vms.old (specs.make_name lo hi)
+          × specs.VmNameFree vms.old (specs.make_name lo hi) × specs.Sized size
     }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures rooted {
         result ≡ 0 → specs.Rooted vms.old vms.new disks.old.of disks.new.of
@@ -2787,9 +2816,13 @@ fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
 
 /// Does the command that was typed.
 fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u64
-    requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
+    requires {
+        specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
+    }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
+    ensures pool { specs.PoolIs shell.new.vms layout.now.pool layout.now.pool_end }
     ensures typed {
         specs.Commanded shell.old.vms shell.new.vms (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
     }
@@ -2814,6 +2847,13 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
           → get_or disks.old.of (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≢ 0
           → specs.Probed disks.old.volumes disks.new.volumes
               (get_or disks.old.of (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 - 1)
+    }
+    ensures fails {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_start
+          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
+          → shell.new.told ≡ 2
+          → let vm = specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len in
+            specs.Unstarted hw.old hw.new shell.old.vms vm ⊎ ((get_or disks.old.of vm 0 ≢ 0) × (hw.new ≡ hw.old))
     }
     ensures stops {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_stop
@@ -2847,6 +2887,10 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
                 → (get_or disks.new.of i 0 ≡ get_or disks.old.of i 0)
                   × (specs.vm_name shell.new.vms i ≡ specs.vm_name shell.old.vms i))
     }
+    ensures sure {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete
+          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len → shell.new.told ≢ 2
+    }
     ensures shows {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_console
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
@@ -2860,6 +2904,12 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
               (specs.arg_second shell.old.typed.bytes shell.old.typed.len)
               (specs.arg_third shell.old.typed.bytes shell.old.typed.len)
               (specs.WantsRoot shell.old.typed.bytes shell.old.typed.len)
+    }
+    ensures full {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create
+          → specs.ArgsThree shell.old.typed.bytes shell.old.typed.len ⊎ specs.ArgsFour shell.old.typed.bytes shell.old.typed.len
+          → shell.new.told ≡ 2
+          → specs.Unmade shell.old.vms (hw.old.disk 64 3) shell.old.typed.bytes shell.old.typed.len
     }
     ensures roots {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create
@@ -3089,8 +3139,6 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             let had = disks.of[target as usize];
             take_volume(disks, hw, target);
             say_left(hw, disks, had);
-        } else if shell.told == FAILED {
-            put_text(hw, b"its memory could not be cleared, so it stays\r\n");
         } else {
             put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         }
@@ -3136,11 +3184,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         return NEXT_KEY;
     }
     if cmd == CMD_NET_STATUS {
-        show_network(hw);
+        show_network(hw, &shell.lease);
         return NEXT_KEY;
     }
     if cmd == CMD_NET_LIST {
-        list_ways(hw, &shell.vms, &shell.ways);
+        list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
         return NEXT_KEY;
     }
     if cmd == CMD_NET_FORWARD {
@@ -3155,7 +3203,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             shell.told = NOT_SO;
             put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
         } else {
-            list_ways(hw, &shell.vms, &shell.ways);
+            list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
         }
         return NEXT_KEY;
     }
@@ -3164,7 +3212,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             shell.told = NOT_SO;
             put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
         } else {
-            list_ways(hw, &shell.vms, &shell.ways);
+            list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
         }
         return NEXT_KEY;
     }
@@ -3189,7 +3237,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         return RESET;
     }
     if cmd == CMD_SYSTEM_REPORT {
-        show_report(hw, &shell.vms, &shell.ways, disks);
+        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);
         return NEXT_KEY;
     }
     NEXT_KEY
@@ -3208,6 +3256,7 @@ const F12: u64 = 0x16;
 /// apart, and a serial port's the control character.
 fn character(key: u64) -> u64
     ensures { (result < 65536) × (result ≡ specs.key_char key) }
+    ensures plain { key % 65536 < 64 → result ≡ key % 65536 }
 {
     let code = key % 0x1_0000;
     if key >> 32 & CONTROL_KEYS != 0 && code >= 64 && code < 128 {
@@ -3614,31 +3663,55 @@ fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
     }
 }
 
-/// Sends a key to the machine whose console is shown, as a terminal would.
-fn send_key(hw: &mut Hw, vm: u64, key: u64)
-    ensures { hw.new ≡ hw.old }
+/// The bytes that a terminal sends for a key.
+#[derive(Drop)]
+struct Keys {
+    bytes: [u64; 4],
+    len: u64,
+}
+
+/// What was last typed to a machine, and to which.
+#[derive(Drop)]
+struct Sent {
+    vm: u64,
+    keys: Keys,
+}
+
+/// The bytes for the character `code`, or if that is 0 for the scan code `scan`: the arrows, Home, End, Insert, Delete,
+/// the pages, and Esc.
+fn keys_of(code: u64, scan: u64, alt: bool) -> Keys
+    ensures { (result.len ≤ 4) × specs.KeysOf result code scan alt }
+    ensures bytes { (i : ℕ) → specs.get_or result.bytes i 0 < 256 }
 {
-    let code = character(key);
-    let scan = key / 0x1_0000 % 0x1_0000;
     if code == 0 {
-        // The arrows, Home, End, Insert, Delete, the pages, and Esc.
-        let letters = b"ABCDHF2356";
         if scan >= 1 && scan <= 10 {
-            type_byte(hw, vm, 27);
-            type_byte(hw, vm, 91);
-            type_byte(hw, vm, letters[(scan - 1) as usize]);
-            if scan >= 7 {
-                type_byte(hw, vm, 126);
-            }
-        } else if scan == 0x17 {
-            type_byte(hw, vm, 27);
+            let letters: [u64; 10] = [65, 66, 67, 68, 72, 70, 50, 51, 53, 54];
+            return Keys { bytes: [27, 91, letters[(scan - 1) as usize], 126], len: if scan >= 7 { 4 } else { 3 } };
         }
-    } else if code < 128 {
-        if key >> 32 & ALT_KEYS != 0 {
-            type_byte(hw, vm, 27);
-        }
-        type_byte(hw, vm, if code == 8 { 127 } else { code as u8 });
+        return Keys { bytes: [27, 0, 0, 0], len: if scan == 0x17 { 1 } else { 0 } };
     }
+    let byte = if code == 8 { 127 } else { code };
+    if code >= 128 {
+        Keys { bytes: [0; 4], len: 0 }
+    } else if alt {
+        Keys { bytes: [27, byte, 0, 0], len: 2 }
+    } else {
+        Keys { bytes: [byte, 0, 0, 0], len: 1 }
+    }
+}
+
+/// Sends a key to the machine whose console is shown, as a terminal would, and keeps what was sent.
+fn send_key(hw: &mut Hw, sent: &mut Sent, vm: u64, key: u64)
+    ensures { specs.PostsIn hw.old hw.new vm }
+    ensures typed { specs.Typed sent.new vm key }
+{
+    let keys = keys_of(character(key), key / 0x1_0000 % 0x1_0000, key >> 32 & ALT_KEYS != 0);
+    let mut i: u64 = 0;
+    while i < keys.len {
+        type_byte(hw, vm, keys.bytes[i as usize] as u8);
+        i += 1;
+    }
+    *sent = Sent { vm, keys };
 }
 
 /// The prompt, with what has been typed.
@@ -3687,8 +3760,11 @@ pub fn asks_screen(hw: &mut Hw, shell: &mut Shell) -> u64
 /// Of this processor's state only what it knows of the machines changes: the machines' memory stays
 /// apart, and what the processors were told of it is what the table says.
 pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, key: u64, screen_good: bool) -> u64
-    requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    requires {
+        specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.SharesAndPosts hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
     ensures only_enter {
         shell.old.begun ≡ true → specs.key_char key ≢ 13 → specs.key_char key ≢ 10
@@ -3698,7 +3774,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.key_char key ≡ 9
           → (result ≡ 0) × (shell.new.past ≡ shell.old.past)
             × (shell.new.attached ≡ shell.old.attached) × (shell.new.open ≡ shell.old.open)
-            × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
+            × (shell.new.ways ≡ shell.old.ways) × (shell.new.lease ≡ shell.old.lease) × (shell.new.sent ≡ shell.old.sent)
             × (shell.new.info ≡ shell.old.info) × (shell.new.told ≡ shell.old.told)
             × (disks.new ≡ disks.old)
             × specs.Completed shell.new.vms shell.old.typed shell.new.typed
@@ -3709,6 +3785,11 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
           → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
           → shell.new.typed ≡ shell.old.typed
     }
+    ensures pool { specs.PoolIs shell.new.vms layout.now.pool layout.now.pool_end }
+    ensures enters {
+        shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.Enter key
+          → specs.Answers shell.old shell.new (hw.old.disk 64 3) disks.old disks.new
+    }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
     ensures screen {
         shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.key_char key ≡ 12
@@ -3717,6 +3798,11 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     }
     ensures screen_step { specs.ScreenStep shell.old shell.new key screen_good }
     ensures answers { result ≤ 4 }
+    ensures goes {
+        shell.old.begun ≡ true → shell.new.attached < 64 → shell.old.attached < 64
+          → ((shell.new.attached ≡ shell.old.attached) × specs.Typed shell.new.sent shell.old.attached key)
+              ⊎ specs.EndedFirst shell.old shell.new (hw.old.disk 64 3) disks.old disks.new
+    }
 {
     if !shell.begun {
         begin(hw, shell);
@@ -3747,7 +3833,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
             prompt(hw, shell);
             return NEXT_KEY;
         }
-        send_key(hw, shell.attached, key);
+        send_key(hw, &mut shell.sent, shell.attached, key);
         return if follow(hw, &mut shell.term) { AT_ONCE } else { NEXT_KEY };
     }
     if code == 0 && scan != UP && scan != DOWN {

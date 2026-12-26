@@ -133,7 +133,7 @@ fn wake_link(hw: &mut Hw, at: u64) -> bool
 
 /// Tells the card where a ring of `PLACES` is, which is empty.
 fn ring_start(hw: &mut Hw, ring: u64, at: u64)
-    requires { ((ring ≡ 0xc000) ⊎ (ring ≡ 0xe000)) × (at < 2 ^ 53) }
+    requires { ((ring ≡ 0xc000) ⊎ (ring ≡ 0xe000)) × (at < 2 ^ 53) × specs.InBuffer hw.old at 1024 }
     ensures { hw.new ≡ hw.old }
 {
     hw_nic_put(hw, ring + RING_CONTROL, 0);
@@ -146,7 +146,7 @@ fn ring_start(hw: &mut Hw, ring: u64, at: u64)
 
 /// Sets the card up to receive the frames for its own address and those for all, and to send.
 fn start(hw: &mut Hw) -> bool
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
 {
     if !reset(hw) {
         return false;
@@ -173,8 +173,7 @@ fn start(hw: &mut Hw) -> bool
     let at = hw_buffer_at(hw);
     i = 0;
     while i < PLACES {
-        hw_buffer_put64(hw, TAKES + i * 16, at + taken_at(i));
-        hw_buffer_put64(hw, TAKES + i * 16 + 8, 0);
+        lend(hw, i, at + taken_at(i));
         // Each place to send from is free, as the card says of one that it has done.
         hw_buffer_put64(hw, SENDS + i * 16, 0);
         hw_buffer_put64(hw, SENDS + i * 16 + 8, 0x1_0000_0000);
@@ -201,7 +200,7 @@ fn start(hw: &mut Hw) -> bool
 
 /// Whether ratvisor drives a network card itself. One that it has not used yet is set up first.
 pub fn nic_works(hw: &mut Hw) -> bool
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
 {
     if !hw_nic_there(hw) {
         return false;
@@ -217,7 +216,8 @@ pub fn nic_works(hw: &mut Hw) -> bool
 /// there is none.
 pub fn nic_take(hw: &mut Hw, to: u64) -> u64
     requires { to + 2048 ≤ 135168 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new to 1514 }
     ensures most { result ≤ 1514 }
 {
     let place = hw_word_get(hw, TAKE_AT) % PLACES;
@@ -235,8 +235,7 @@ pub fn nic_take(hw: &mut Hw, to: u64) -> u64
     let came = hw_word_get(hw, CAME);
     hw_word_put(hw, CAME, came.wrapping_add(1));
     let at = hw_buffer_at(hw);
-    hw_buffer_put64(hw, entry, at + taken_at(place));
-    hw_buffer_put64(hw, entry + 8, 0);
+    lend(hw, place, at + taken_at(place));
     hw_word_put(hw, TAKE_AT, (place + 1) % PLACES);
     hw_nic_put(hw, TAKE_RING + RING_TAIL, place);
     if good { len } else { 0 }
@@ -268,14 +267,33 @@ fn taken_at(place: u64) -> u64
     TAKEN + place * 2048
 }
 
+/// Lends the card a place's own buffer for what comes: that and no other memory.
+fn lend(hw: &mut Hw, place: u64, address: u64)
+    requires { (place < 64) × (address ≡ hw.old.buffer + (4599808 + place * 2048)) × specs.InBuffer hw.old address 2048 }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+{
+    hw_buffer_put64(hw, TAKES + place * 16, address);
+    hw_buffer_put64(hw, TAKES + place * 16 + 8, 0);
+}
+
+/// Tells the card where the frame of a place is: in memory, that place's own buffer and no other. That is what
+/// the place's descriptor then says.
+fn point(hw: &mut Hw, place: u64, address: u64)
+    requires { (place < 64) × (address ≡ hw.old.buffer + (4730880 + place * 2048)) }
+    ensures { hw.new ≡ specs.with_word hw.old (4595712 + place * 16) address }
+{
+    hw_buffer_put64(hw, SENDS + place * 16, address);
+}
+
 /// Has the card's place `place` in the ring send `len` bytes from `to` in the shared memory, which is
 /// that place's own buffer.
 fn send_from(hw: &mut Hw, place: u64, to: u64, len: u64)
     requires { (place < 64) × (to ≡ 4730880 + place * 2048) × (0 < len) × (len ≤ 1514) }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures told { specs.Told hw.new place len }
 {
     let at = hw_buffer_at(hw);
-    hw_buffer_put64(hw, SENDS + place * 16, at + to);
+    point(hw, place, at + to);
     // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
     hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
 }
@@ -283,7 +301,8 @@ fn send_from(hw: &mut Hw, place: u64, to: u64, len: u64)
 /// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place.
 pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     requires { from + len ≤ 135168 }
-    ensures { hw.new ≡ hw.old }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
 {
     if len == 0 || len > 1514 || !nic_free(hw) {
         return;

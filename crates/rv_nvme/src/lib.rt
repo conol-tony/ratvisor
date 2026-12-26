@@ -138,7 +138,7 @@ unsafe extern "C" {
 
     /// Where the shared memory is.
     pub safe fn line_at(line: &Line, hw: &Hw) -> u64
-        ensures { (result ≡ line.now.at) × (result < 2 ^ 52) × (result % 4096 ≡ 0) }
+        ensures { (result ≡ line.now.at) × (result ≡ hw.now.buffer) × (result < 2 ^ 52) × (result % 4096 ≡ 0) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// How many sectors that disk has (`hw_disk_sectors`).
@@ -236,19 +236,25 @@ unsafe extern "C" {
 /// request is over and that was not looked at yet (`OVER`); since when; what the drive's queue said of its last
 /// command, or `SILENT` while the drive has it; and how many bytes that command is for. A request can be over for
 /// its machine while a drive that did not stop may still reach for the slot's buffer: `line_has` tells.
+/// The last slot is that of the request that the firmware has. `tries` is how often a part of the request was tried
+/// again. `waits` is 1 from when a request is taken from the machine until the machine is told that it has ended; and `on`
+/// has, by machine, the number of the USB device with its disk, and 1, or 0.
 #[derive(Drop)]
 pub struct Slots {
-    pub busy: [u64; 32],
-    pub since: [u64; 32],
-    pub said: [u64; 32],
-    pub part: [u64; 32],
-    pub vm: [u64; 32],
-    pub epoch: [u64; 32],
-    pub head: [u64; 32],
-    pub kind: [u64; 32],
-    pub sector: [u64; 32],
-    pub all: [u64; 32],
-    pub done: [u64; 32],
+    pub busy: [u64; 33],
+    pub since: [u64; 33],
+    pub tries: [u64; 33],
+    pub said: [u64; 33],
+    pub part: [u64; 33],
+    pub vm: [u64; 33],
+    pub epoch: [u64; 33],
+    pub head: [u64; 33],
+    pub kind: [u64; 33],
+    pub sector: [u64; 33],
+    pub all: [u64; 33],
+    pub done: [u64; 33],
+    pub waits: [u64; 33],
+    pub on: [u64; 64],
     pub line: Line,
 }
 
@@ -256,19 +262,23 @@ pub struct Slots {
 pub fn new_slots(hw: &Hw) -> Slots
     ensures { (s : ℕ) → result.line.out s ≡ 0 }
     ensures known { (drive which : ℕ) → drive < 4 → which < 2 → result.line.known drive which ≡ 0 }
+    ensures open { specs.Open result }
 {
     Slots {
-        busy: [0; 32],
-        since: [0; 32],
-        said: [SILENT; 32],
-        part: [0; 32],
-        vm: [0; 32],
-        epoch: [0; 32],
-        head: [0; 32],
-        kind: [0; 32],
-        sector: [0; 32],
-        all: [0; 32],
-        done: [0; 32],
+        busy: [0; 33],
+        since: [0; 33],
+        tries: [0; 33],
+        said: [SILENT; 33],
+        part: [0; 33],
+        vm: [0; 33],
+        epoch: [0; 33],
+        head: [0; 33],
+        kind: [0; 33],
+        sector: [0; 33],
+        all: [0; 33],
+        done: [0; 33],
+        waits: [0; 33],
+        on: [0; 64],
         line: line_new(hw),
     }
 }
@@ -296,7 +306,7 @@ pub fn slot_buffer(slot: u64) -> u64
 fn queue(drive: u64, page: u64) -> u64
     requires { (page ≤ 0x3000) × (page % 4096 ≡ 0) }
     ensures { result + 4096 ≤ 200704 }
-    ensures whole { result % 8 ≡ 0 }
+    ensures whole { (135168 ≤ result) × (result % 8 ≡ 0) }
     ensures place { result ≡ 135168 + drive % 4 * 16384 + page }
 {
     QUEUES + drive % DRIVES * 0x4000 + page
@@ -343,12 +353,21 @@ const UNANSWERED: u64 = 0;
 const FAILED: u64 = 1;
 const WENT_WELL: u64 = 2;
 
+/// Tells a drive where a page of the buffer is, and no other memory.
+fn tell_place(hw: &Hw, drive: u64, field: u64, at: u64)
+    requires { (drive < 4) × ((field ≡ 40) ⊎ (field ≡ 48)) × specs.Lent hw.now at 4096 }
+{
+    hw_nvme_put(hw, drive, field, at, true);
+}
+
 /// The set-up's command number `n`, and what became of it. An answer that has another number is none. After
 /// `UNANSWERED` the drive gets no more of them until it has stopped (`line_setup`), as it may still do this one.
+/// The memory that the command names, if any, is a page of the buffer.
 fn set_up(hw: &Hw, line: &mut Line, drive: u64, n: u64, words: &[u64; 8]) -> u64
     requires {
         (drive < 4) × (n < 32) × (n ≡ line.old.setups drive) × (n ≡ line.old.answers drive)
           × (specs.number_of_command (specs.get_or words.now 0 0) ≡ n)
+          × ((specs.get_or words.now 3 0 ≡ 0) ⊎ specs.Lent hw.now (specs.get_or words.now 3 0) 4096)
     }
     ensures { specs.Asked line.old line.new drive words.now }
     ensures answered { result ≢ 0 → line.new.answers drive ≡ n + 1 }
@@ -389,8 +408,8 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
     hw_nvme_put(hw, drive, MASK, 0xffff_ffff, false);
     let at = line_at(line, hw);
     hw_nvme_put(hw, drive, SETUP_SIZES, 0x3f_003f, false);
-    hw_nvme_put(hw, drive, SETUP_AT, at + queue(drive, SETUP), true);
-    hw_nvme_put(hw, drive, SETUP_DONE_AT, at + queue(drive, SETUP_DONE), true);
+    tell_place(hw, drive, SETUP_AT, at + queue(drive, SETUP));
+    tell_place(hw, drive, SETUP_DONE_AT, at + queue(drive, SETUP_DONE));
     // Entries of 64 and 16 bytes, pages of 4 KiB, and on.
     hw_nvme_put(hw, drive, CONTROL, 0x46_0001, false);
     if !drive_wait(hw, drive, true) {
@@ -431,6 +450,7 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
 /// still has it.
 pub fn drive_of(hw: &Hw, vm: u64) -> u64
     ensures { result ≤ 4 }
+    ensures which { result < 4 → result + 1 ≡ hw.now.disk (vm % 65) 1 }
 {
     let drive = hw_disk_at(hw, vm % 65, 1);
     if drive >= 1 && drive <= DRIVES { drive - 1 } else { DRIVES }
@@ -573,10 +593,14 @@ fn hand(line: &mut Line, hw: &Hw, drive: u64, slot: u64, words: &[u64; 8])
 /// request goes through `machine_go`.
 pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (slot ≡ 31 → specs.Ready slots.old) }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures same { specs.SameWanted slots.old slots.new }
     ensures later { specs.After slots.old.line slots.new.line }
     ensures gave { result ≡ true → specs.Gave slots.old slots.new slot }
     ensures kept { result ≡ false → (slots.new.line.turn ≡ slots.old.line.turn) }
+    ensures no { result ≡ false → slots.new ≡ record slots.old { line = slots.new.line } }
+    ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
+    ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
+    ensures on { (slots.new.on ≡ slots.old.on) × (slots.new.tries ≡ slots.old.tries) }
 {
     let vm = slots.vm[slot as usize] % 65;
     let kind = slots.kind[slot as usize];
@@ -615,7 +639,11 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
 /// The same for a machine's request to its partition. The volumes' area's slot is not for those.
 pub fn machine_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { slot < 32 }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures same { specs.SameWanted slots.old slots.new }
+    ensures no { result ≡ false → slots.new ≡ record slots.old { line = slots.new.line } }
+    ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
+    ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
+    ensures on { slots.new.on ≡ slots.old.on }
 {
     slot != AREA_SLOT && slot_go(hw, slots, slot)
 }
@@ -628,8 +656,28 @@ pub fn slot_part(slots: &Slots, slot: u64) -> u64
     slots.part[slot as usize]
 }
 
+/// Whether a request that failed, as `done` says, is given to the drive again: not if the drive says in bit 63 that it
+/// would fail again, and three times at most.
+pub fn again(slots: &mut Slots, slot: u64, done: u64) -> bool
+    requires { slot < 32 }
+    ensures same { slots.new ≡ record slots.old { tries = slots.new.tries } }
+    ensures yes {
+        result ≡ true → (done / 2 ^ 63 ≡ 0) × (specs.get_or slots.old.tries slot 0 < 3)
+          × (specs.get_or slots.new.tries slot 0 ≡ specs.get_or slots.old.tries slot 0 + 1)
+    }
+    ensures no { result ≡ false → (done / 2 ^ 63 ≢ 0) ⊎ (3 ≤ specs.get_or slots.old.tries slot 0) }
+{
+    let tries = slots.tries[slot as usize];
+    if done >> 63 != 0 || tries >= 3 {
+        return false;
+    }
+    slots.tries[slot as usize] = tries + 1;
+    true
+}
+
 /// The next command that a drive has done, as the slot's number, or 32 more if it failed; or 64 if
-/// there is none. It is the command that the drive had in that slot, and `said` is what the drive said of it.
+/// there is none. It is the command that the drive had in that slot, and `said` is what the drive said of it. An
+/// answer in a slot whose request was given up says nothing to anyone, but the drive has nothing there any more.
 pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
     ensures same { specs.SameAsked slots.old slots.new }
     ensures part { slots.new.part ≡ slots.old.part }
@@ -640,7 +688,9 @@ pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
           × (slots.new.said ≡ specs.set slots.old.said (result % 32) (specs.get_or slots.new.said (result % 32) 0))
     }
     ensures well { result < 32 → specs.Well (specs.get_or slots.new.said result 0) }
-    ensures none { result ≡ 64 → specs.Same slots.old.line slots.new.line × (slots.new.said ≡ slots.old.said) }
+    ensures failed { 32 ≤ result → result < 64 → specs.get_or slots.new.said (result % 32) 0 / 562949953421312 ≢ 0 }
+    ensures none { result ≡ 64 → (specs.Same slots.old.line slots.new.line × (slots.new.said ≡ slots.old.said)) ⊎ specs.GivenUp slots.old slots.new }
+    ensures ends { specs.Ends slots.old slots.new result }
 {
     if drive >= DRIVES || !hw_nvme_there(hw, drive) || hw_word_get(hw, drive_word(drive, STATE)) != WORKS {
         return 64;
@@ -656,8 +706,11 @@ pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
     if !has {
         return 64;
     }
-    slots.busy[slot as usize] = 0;
     slots.said[slot as usize] = done;
+    if slots.busy[slot as usize] != 1 {
+        return 64;
+    }
+    slots.busy[slot as usize] = 0;
     slot + if done >> 49 == 0 { 0 } else { DISK_SLOTS }
 }
 

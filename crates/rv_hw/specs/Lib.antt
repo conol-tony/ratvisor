@@ -17,10 +17,11 @@ pub from Rv.Machine use Exited, Loaded, Machine, Refused, RefusedEntry, Storable
     alone, cpuid_of, field_bits, idle, msr_cr0_fixed0, msr_feature_control, msr_read, none_start, off,
     port_used, ready, root, running, together, unasked, with_agreed, with_cr0, with_cr4, with_field,
     with_mode, with_msr, with_page
-pub from Rv.Machine use Mine, ShareOnly, Shells, Touches, with_share
-pub from Rv.Share use Alone, Fresh, HeldAt, Quiet, Unmoved, claimed, machine_of_order, offered, released, seen_clear, settled
+pub from Rv.Machine use Mine, ShareOnly, Shells, Touches, with_asked, with_share, with_told, with_word, with_zeros
+pub from Rv.Share use copied, moved, written, put1, Alone, Fresh, HeldAt, Quiet, Unmoved, claimed, machine_of_order, offered, released, seen_clear, settled, withdrawn
 pub from native.Bits use test_bit
 pub from native.List use get_or
+pub from std.Bool use cond
 from std.Bool use not, true
 from native.Bool use eqb
 from std.List use [], ◌∷◌
@@ -31,6 +32,10 @@ from std.Path use ◌≡◌
 -- those that only `rv_nvme` and `rv_area` write, by functions of their own: the drives' queues, what they
 -- say of themselves, and the slots' lists of pages (135168 to 397312), and the buffer of the volumes' area
 -- (4460544 to 4591616).
+--
+-- What the contracts say was written there differs by its part. Of the first part each byte is recorded
+-- (`Rv.Share`), and of the network card's descriptors each word (`word`). Of the parts that `hw_buffer_fill64`
+-- writes nothing is: the machines' data, and what the USB controller reads.
 abbrev pub Loose : ℕ → ℕ → Type 0
 Loose at len = (at + len ≤ 135168) ⊎ (((397312 ≤ at) × (at + len ≤ 4460544)) ⊎ (4591616 ≤ at))
 
@@ -39,7 +44,7 @@ Loose at len = (at + len ≤ 135168) ⊎ (((397312 ≤ at) × (at + len ≤ 4460
 abbrev pub feature_control_locked : Machine → ℕ
 feature_control_locked m = bit_or (m.msr msr_feature_control) 5
 
--- How the token's model, a tree of numbers, is read as a machine: a list of fourteen parts, of which
+-- How the token's model, a tree of numbers, is read as a machine: a list of parts, of which
 -- the first six are numbers, the next four tables of one, two or three indices, the next three
 -- numbers, and the last a list of six tables.
 abbrev pub part : Model → ℕ → Model
@@ -67,11 +72,34 @@ machine_of model = record {
     at = λ vm. number_of (part (part (part model 13) 3) vm);
     long = λ vm. number_of (part (part (part model 13) 4) vm);
     clear = λ vm cpu place. number_of (part (part (part (part (part model 13) 5) vm) cpu) place);
+    copies = number_of (part (part model 13) 6);
+    copy = λ i n. number_of (part (part (part (part model 13) 7) i) n);
+    put = λ x. number_of (part (part (part model 13) 8) x);
+    given = λ cpu place. number_of (part (part (part (part model 13) 9) cpu) place);
+    seen = λ i x. number_of (part (part (part (part model 13) 10) i) x);
   };
   loaded = number_of (part model 14);
   gave = λ n. number_of (part (part model 15) n);
   came = λ n. number_of (part (part model 16) n);
   left = λ field. number_of (part (part model 17) field);
+  context = number_of (part model 18);
+  contexts = λ place. number_of (part (part model 19) place);
+  last_regs = λ place n. number_of (part (part (part model 29) place) n);
+  last_vmcs = λ place field. number_of (part (part (part model 30) place) field);
+  disk = λ vm which. number_of (part (part (part model 20) vm) which);
+  buffer = number_of (part model 21);
+  taken = λ index. number_of (part (part model 22) index);
+  cpus = number_of (part model 23);
+  index = number_of (part model 24);
+  word = λ at. number_of (part (part model 25) at);
+  asks = number_of (part model 35);
+  ask = λ i n. number_of (part (part (part model 26) i) n);
+  takes = λ n. number_of (part (part model 27) n);
+  file = λ n. number_of (part (part model 28) n);
+  posts = λ n. number_of (part (part model 31) n);
+  posted = λ n. number_of (part (part model 32) n);
+  tells = number_of (part model 33);
+  told = λ i n. number_of (part (part (part model 34) i) n);
 }
 
 -- The token owns no memory.
@@ -176,11 +204,20 @@ abbrev pub registers : GuestRegs → ℕ → ℕ
 registers r n =
     get_or [ r.rax, r.rcx, r.rdx, r.rbx, r.rbp, r.rsi, r.rdi, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15, r.xcr0 ] n 0
 
+-- Something waits in shared word `index` for the processor that takes it out: `bits`.
+abbrev pub Told : Machine → Machine → ℕ → ℕ → Type 0
+Told old new index bits =
+    new ≡ record old { posts = put1 old.posts index (old.posts index + 1); posted = put1 old.posted index bits }
+
+-- One row of a table replaced.
+abbrev pub row : (ℕ → ℕ → ℕ) → ℕ → (ℕ → ℕ) → ℕ → ℕ → ℕ
+row f a values i n = cond (eqb i a) (values n) (f i n)
+
 -- Nothing but some MSRs, and whose state the processor has, differ: IA32_APIC_BASE, though not its flag of the bootstrap processor, and
 -- those of SYSCALL and SWAPGS, from 0xc0000081 to 0xc0000084 and 0xc0000102, TSC_AUX, and
 -- IA32_SPEC_CTRL.
 abbrev pub Refreshed : Machine → Machine → Type 0
 Refreshed old new =
-    (new ≡ record old { msr = new.msr; loaded = new.loaded })
+    (new ≡ record old { msr = new.msr; loaded = new.loaded; context = new.context })
       × ((index : ℕ) → not (eqb index msr_apic_base) ≡ true → not (eqb index 0x48) ≡ true → index < 0xc0000081 → new.msr index ≡ old.msr index)
       × (test_bit (new.msr msr_apic_base) 8 ≡ test_bit (old.msr msr_apic_base) 8)

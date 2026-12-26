@@ -16,10 +16,10 @@
 -- words are written by XCHG, so a processor's write is seen before it reads the next word.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
-from native.Decide use ℕ_discrete
+from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use cond, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- An order is 1 + the machine's number + 256 times that of its virtual processor, and 0 is none.
 abbrev pub machine_of_order : ℕ → ℕ
@@ -48,6 +48,22 @@ pub record Share : Type 0 where
   pub at : ℕ → ℕ
   pub long : ℕ → ℕ
   pub clear : ℕ → ℕ → ℕ → ℕ
+  -- And the order that it gave each place of each processor, or 0: the words that only it writes.
+  pub given : ℕ → ℕ → ℕ
+  -- What this processor copied between the machines' memory and the buffer of the disks and the network:
+  -- how many times, and by number and `copying`'s order, from or to which memory (its start 0, its
+  -- length 1), where in it (2), where in the buffer (3), how many bytes (4), and 1 if to the machine (5).
+  -- Nothing reads it: it is here for the contracts to say what was copied.
+  pub copies : ℕ
+  pub copy : ℕ → ℕ → ℕ
+  -- By place, the byte that this processor last wrote to that buffer with `hw_buffer_put`; 256 if it has since
+  -- copied something else there. What devices and the firmware write is not here, nor what `hw_buffer_put64` does,
+  -- which is in another part of the buffer (`word` in `Machine`). Nothing reads it: it is here for the contracts
+  -- to say what a frame was given.
+  pub put : ℕ → ℕ
+  -- And what `put` was when each copy of `copy` was made, by the copy's number and the place: so a contract can
+  -- say what a frame had when it was handed over, and not only afterwards.
+  pub seen : ℕ → ℕ → ℕ
 
 -- Two ranges, each a start and a length, that do not meet, or one of them is empty.
 abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -60,8 +76,12 @@ claimed s place order base size =
 abbrev pub released : Share → ℕ → Share
 released s place = record s { order = put1 s.order place 0 }
 
-abbrev pub offered : Share → ℕ → ℕ → ℕ → Share
-offered s v cpu place = record s { clear = put3 s.clear v cpu place 0 }
+abbrev pub offered : Share → ℕ → ℕ → ℕ → ℕ → Share
+offered s v cpu place order =
+    record s { clear = put3 s.clear v cpu place 0; given = put2 s.given cpu place order }
+
+abbrev pub withdrawn : Share → ℕ → ℕ → Share
+withdrawn s cpu place = record s { given = put2 s.given cpu place 0 }
 
 abbrev pub seen_clear : Share → ℕ → ℕ → ℕ → Share
 seen_clear s v cpu place = record s { clear = put3 s.clear v cpu place 1 }
@@ -91,9 +111,10 @@ Mine s base size =
     ((place : ℕ) × HeldAt s place base size)
       ⊎ ((v : ℕ) × (v < 64) × Quiet s v × (s.at v ≡ base) × (s.long v ≡ size))
 
--- At the start no processor holds anything, and there is no machine.
+-- At the start no processor holds anything, there is no machine, and no place has an order.
 abbrev pub Fresh : Share → Type 0
 Fresh s = ((place : ℕ) → s.order place ≡ 0) × ((v : ℕ) → s.long v ≡ 0) × ((v : ℕ) → Quiet s v)
+  × ((cpu place : ℕ) → s.given cpu place ≡ 0)
 
 -- ---- All processors at once.
 
@@ -122,6 +143,11 @@ share_of w cpu = record {
   at = w.at;
   long = w.long;
   clear = w.clear;
+  given = w.given;
+  copies = 0;
+  copy = λ _ _. 0;
+  put = λ _. 0;
+  seen = λ _ _. 0;
 }
 
 -- Nobody's from `base` on, for `size` bytes.
@@ -361,6 +387,43 @@ pub reached_kept : (start w : World) → Started start → Reached start w → K
 reached_kept start _ s here = started_kept start s
 reached_kept start _ s (next w u r step) = step_kept w u (reached_kept start w s r) step
 
+-- What a step does to what a processor holds in a place: nothing; or it holds nothing there; or the order that the shell
+-- has given that place.
+pub step_order : (w u : World) → Step w u → (c p : ℕ)
+    → (u.order c p ≡ w.order c p) ⊎ ((u.order c p ≡ 0) ⊎ (u.order c p ≡ w.given c p))
+step_order w _ (offer cpu place order some) c p = inl refl
+step_order w _ (withdraw cpu place) c p = inl refl
+step_order w _ (look v cpu place no_order not_taken) c p = inl refl
+step_order w _ (announce cpu place order none) c p = inl refl
+step_order w _ (confirm cpu place lt lt' none some same) c p = grind (same)
+step_order w _ (release cpu place) c p = grind
+step_order w _ (settle v base size lt quiet alone unmoved) c p = inl refl
+step_order w _ (retire v lt quiet) c p = inl refl
+step_order w _ (write cpu place a held lt) c p = inl refl
+step_order w _ (bring v a lt long) c p = inl refl
+
+-- Steps through states in each of which every order that a place is given has the property `P`.
+pub data Orderly (P : ℕ → Type 0) (start : World) : World → Type 0 where
+  begin : Orderly P start start
+  then_ : (w u : World) → Orderly P start w → Step w u → ((c p : ℕ) → u.given c p ≢ 0 → P (u.given c p)) → Orderly P start u
+
+orderly_given : (P : ℕ → Type 0) (start w : World) → Started start → Orderly P start w
+    → ((c p : ℕ) → w.given c p ≢ 0 → P (w.given c p)) × ((c p : ℕ) → w.order c p ≢ 0 → P (w.order c p))
+orderly_given P start _ s begin = ((λ c p some. absurd (some (s.0 c p))), (λ c p some. absurd (some (s.1 c p))))
+orderly_given P start _ s (then_ w u before step given) =
+    let was = orderly_given P start w s before in
+    ( given,
+      (λ c p some. elim (step_order w u step c p) [
+        | inl same ↦ subst P (sym same) (was.1 c p (λ none. some (same ∙ none)))
+        | inr (inl none) ↦ absurd (some none)
+        | inr (inr is) ↦ subst P (sym is) (was.0 c p (λ none. some (is ∙ none))) ]) )
+
+-- So whatever is so of every order that the shell gives is so of every order that a processor holds: that it is for one
+-- of the machine's processors, and says how many the machine has.
+pub held_orderly : (P : ℕ → Type 0) (start w : World) → Started start → Orderly P start w
+    → (c p : ℕ) → w.order c p ≢ 0 → P (w.order c p)
+held_orderly P start w s run c p some = (orderly_given P start w s run).1 c p some
+
 -- ISOLATION, between processors: in every state that the processors can reach, in whatever order their
 -- steps come, two places of any processors that hold different machines have memory that does not meet.
 pub isolated : (start w : World) → Started start → Reached start w
@@ -424,3 +487,191 @@ pub nothing_left_free : (start w : World) → Started start → Reached start w
 nothing_left_free start w s r none x = elim ((reached_kept start w s r).3 x) [
     | inl it ↦ it
     | inr (u, lu, is, from_, to) ↦ absurd (omega (none u lu, from_, to)) ]
+
+-- ---- What was copied.
+
+abbrev pub copying : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+copying base size at from_ len to n =
+    cond (eqb n 0) base (cond (eqb n 1) size (cond (eqb n 2) at (cond (eqb n 3) from_ (cond (eqb n 4) len to))))
+
+abbrev pub copied : Share → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Share
+copied s base size at from_ len to =
+    record s {
+      copies = s.copies + 1;
+      copy = λ i n. cond (eqb i s.copies) (copying base size at from_ len to n) (s.copy i n);
+      seen = λ i x. cond (eqb i s.copies) (s.put x) (s.seen i x);
+      put = λ x. cond (eqb to 1) (s.put x) (cond (leb from_ x && ltb x (from_ + len)) 256 (s.put x))
+    }
+
+-- A byte written to the buffer.
+abbrev pub written : Share → ℕ → ℕ → Share
+written s at value = record s { put = put1 s.put at value }
+
+-- `len` bytes from elsewhere in the buffer copied to `to`.
+abbrev pub moved : Share → ℕ → ℕ → Share
+moved s to len = record s { put = λ x. cond (leb to x && ltb x (to + len)) 256 (s.put x) }
+
+-- Nothing differs but what was copied, and written to the buffer.
+abbrev pub CopiesOnly : Share → Share → Type 0
+CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy; put = new.put; seen = new.seen }
+
+-- Every copy since then is between the memory at `base` and the `len` bytes of the buffer from `from_` on,
+-- and all go one way: to the machine if `to` is 1.
+unfoldable pub Between : Share → Share → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Between old new base size from_ len to =
+    (old.copies ≤ new.copies)
+      × ((i : ℕ) → old.copies ≤ i → i < new.copies
+           → (new.copy i 0 ≡ base) × (new.copy i 1 ≡ size) × (from_ ≤ new.copy i 3)
+               × (new.copy i 3 + new.copy i 4 ≤ from_ + len) × (new.copy i 5 ≡ to))
+      × ((i n : ℕ) → i < old.copies → new.copy i n ≡ old.copy i n)
+
+pub between_none : (s : Share) (base size from_ len to : ℕ) → Between s s base size from_ len to
+unfolding Between
+between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))), λ i n _. refl)
+
+-- No copy was made in between.
+unfoldable pub Uncopied : Share → Share → Type 0
+Uncopied old new = (new.copies ≡ old.copies) × (new.copy ≡ old.copy) × (new.seen ≡ old.seen)
+
+pub uncopied_none : (s : Share) → Uncopied s s
+unfolding Uncopied
+uncopied_none s = (refl, refl, refl)
+
+pub uncopied_next : (a b c : Share) → Uncopied a b → Uncopied b c → Uncopied a c
+unfolding Uncopied
+uncopied_next a b c one two = (two.0 ∙ one.0, two.1 ∙ one.1, two.2 ∙ one.2)
+
+pub uncopied_written : (s : Share) (at value : ℕ) → Uncopied s (written s at value)
+unfolding Uncopied
+uncopied_written s at value = (refl, refl, refl)
+
+pub uncopied_moved : (s : Share) (to len : ℕ) → Uncopied s (moved s to len)
+unfolding Uncopied
+uncopied_moved s to len = (refl, refl, refl)
+
+-- Whatever was copied since then was copied while the buffer had, from `low` on, what `old` says was written there: so
+-- what a machine got is what had been written before, and nothing that was written afterwards.
+unfoldable pub Showed : Share → Share → ℕ → Type 0
+Showed old new low =
+    (i : ℕ) → old.copies ≤ i → i < new.copies → (x : ℕ) → low ≤ x → new.seen i x ≡ old.put x
+
+pub showed_none : (s : Share) (low : ℕ) → Showed s s low
+unfolding Showed
+showed_none s from_ i low high = absurd (omega (low, high))
+
+pub showed_one : (a b : Share) (from_ base size at f len : ℕ)
+    → Showed a b from_ → b.put ≡ a.put → Showed a (copied b base size at f len 1) from_
+unfolding Showed
+showed_one a b from_ base size at f len was same i low high x above = elim (dec_lt i b.copies) [
+    | yes lt ↦ let before = was i low lt x above in grind (before, lt)
+    | no ge ↦ let is : i ≡ b.copies = omega (ge, high) in
+        let there = ap (λ (f : ℕ → ℕ). f x) same in grind (is, there) ]
+
+pub showed_after : (a b c : Share) (from_ low : ℕ) → low ≤ from_ → Uncopied a b → ((x : ℕ) → from_ ≤ x → b.put x ≡ a.put x)
+    → Showed b c low → Showed a c from_
+unfolding Showed Uncopied
+showed_after a b c from_ low le none same was i since high x above =
+    was i (omega (none.0, since)) high x (omega (le, above)) ∙ same x above
+
+-- One byte of it, where the buffer was written before and only then copied.
+pub showed_at : (a b c : Share) (low : ℕ) → Uncopied a b → Showed b c low
+    → (i : ℕ) → a.copies ≤ i → i < c.copies → (x : ℕ) → low ≤ x → c.seen i x ≡ b.put x
+unfolding Showed Uncopied
+showed_at a b c low none was i since high x above = was i (omega (none.0, since)) high x above
+
+-- The last copy came from the memory of machine `vm`, to the buffer from `at` on.
+unfoldable pub CameFrom : Share → ℕ → ℕ → Type 0
+CameFrom s vm at =
+    (0 < s.copies) × (s.copy (s.copies - 1) 0 ≡ s.at (vm % 64)) × (s.copy (s.copies - 1) 1 ≡ s.long (vm % 64))
+      × (s.copy (s.copies - 1) 5 ≡ 0) × (at ≤ s.copy (s.copies - 1) 3)
+
+pub came_from : (a b : Share) (vm at len : ℕ) → Between a b (a.at (vm % 64)) (a.long (vm % 64)) at len 0
+    → a.copies < b.copies → b.at ≡ a.at → b.long ≡ a.long → CameFrom b vm at
+unfolding Between CameFrom
+came_from a b vm at len was some same long =
+    let last = was.1 (b.copies - 1) omega omega in
+    ( omega, last.0 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) same), last.1 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) long),
+      last.4, last.2 )
+
+-- The copies since then are of `total` bytes of the buffer from `from_` on, one after the other: each goes on
+-- where the one before it ended, so none is left out and none comes twice.
+unfoldable pub Filled : Share → Share → ℕ → ℕ → Type 0
+Filled old new from_ total =
+    (old.copies ≤ new.copies) × (new.copies ≡ old.copies → total ≡ 0)
+      × (old.copies < new.copies → new.copy old.copies 3 ≡ from_)
+      × ((i : ℕ) → old.copies ≤ i → i + 1 ≡ new.copies → new.copy i 3 + new.copy i 4 ≡ from_ + total)
+      × ((i : ℕ) → old.copies ≤ i → i + 1 < new.copies → new.copy (i + 1) 3 ≡ new.copy i 3 + new.copy i 4)
+
+pub filled_none : (s : Share) (from_ : ℕ) → Filled s s from_ 0
+unfolding Filled
+filled_none s from_ = (omega, (λ _. refl), (λ wrong. absurd (omega wrong)), (λ i a b. absurd (omega (a, b))), λ i a b. absurd (omega (a, b)))
+
+pub filled_one : (a b : Share) (base size at from_ total len to : ℕ)
+    → Filled a b from_ total → Filled a (copied b base size at (from_ + total) len to) from_ (total + len)
+unfolding Filled
+filled_one a b base size at from_ total len to was =
+    ( omega (was.0),
+      (λ wrong. absurd (omega (wrong, was.0))),
+      (λ _. elim (dec_lt a.copies b.copies) [
+        | yes lt ↦ let first = was.2 lt in grind (first, lt)
+        | no ge ↦ let is : b.copies ≡ a.copies = omega (ge, was.0) in let none = was.1 is in grind (is, none) ]),
+      (λ i low end. let is : i ≡ b.copies = omega end in grind (is)),
+      λ i low lt. elim (dec_lt (i + 1) b.copies) [
+        | yes in_ ↦ let one = was.4 i low in_ in let less : i < b.copies = omega in_ in grind (one, in_, less)
+        | no ge ↦ let is : i + 1 ≡ b.copies = omega (ge, lt) in let one = was.3 i low is in
+            let less : i < b.copies = omega is in grind (is, one, less) ] )
+
+pub between_after : (a b c : Share) (base size from_ len to : ℕ)
+    → Uncopied a b → Between b c base size from_ len to → Between a c base size from_ len to
+unfolding Between Uncopied
+between_after a b c base size from_ len to none was =
+    ( omega (none.0, was.0),
+      (λ i low high. was.1 i (omega (none.0, low)) high),
+      λ i n lt. was.2 i n (omega (none.0, lt)) ∙ ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1 )
+
+pub between_before : (a b c : Share) (base size from_ len to : ℕ)
+    → Between a b base size from_ len to → Uncopied b c → Between a c base size from_ len to
+unfolding Between Uncopied
+between_before a b c base size from_ len to was none =
+    subst (λ (n : ℕ). (a.copies ≤ n)
+        × ((i : ℕ) → a.copies ≤ i → i < n
+             → (c.copy i 0 ≡ base) × (c.copy i 1 ≡ size) × (from_ ≤ c.copy i 3)
+                 × (c.copy i 3 + c.copy i 4 ≤ from_ + len) × (c.copy i 5 ≡ to))
+        × ((i n : ℕ) → i < a.copies → c.copy i n ≡ a.copy i n)) (sym none.0)
+      (subst (λ (f : ℕ → ℕ → ℕ). (a.copies ≤ b.copies)
+          × ((i : ℕ) → a.copies ≤ i → i < b.copies
+               → (f i 0 ≡ base) × (f i 1 ≡ size) × (from_ ≤ f i 3) × (f i 3 + f i 4 ≤ from_ + len) × (f i 5 ≡ to))
+          × ((i n : ℕ) → i < a.copies → f i n ≡ a.copy i n)) (sym none.1) was)
+
+pub between_uncopied : (a b : Share) (base size from_ len to : ℕ) → Uncopied a b → Between a b base size from_ len to
+between_uncopied a b base size from_ len to none =
+    between_after a b b base size from_ len to none (between_none b base size from_ len to)
+
+pub between_one : (s : Share) (base size at from_ len to f l : ℕ) → from_ ≤ f → f + l ≤ from_ + len
+    → Between s (copied s base size at f l to) base size from_ len to
+unfolding Between
+between_one s base size at from_ len to f l low high =
+    ( omega,
+      (λ i a b. let is : i ≡ s.copies = omega (a, b) in grind (is, low, high)),
+      λ i n lt. grind (lt) )
+
+pub between_next : (a b c : Share) (base size from_ len to : ℕ)
+    → Between a b base size from_ len to → Between b c base size from_ len to → Between a c base size from_ len to
+unfolding Between
+between_next a b c base size from_ len to one two =
+    ( omega (one.0, two.0),
+      (λ i low high. elim (dec_lt i b.copies) [
+        | yes lt ↦
+            let was = one.1 i low lt in
+            let same = λ (n : ℕ). two.2 i n lt in
+            grind (was, same 0, same 1, same 3, same 4, same 5)
+        | no ge ↦ two.1 i (omega (ge)) high ]),
+      λ i n lt. two.2 i n (omega (lt, one.0)) ∙ one.2 i n lt )
+
+pub between_wider : (a b : Share) (base size from_ len wide to : ℕ) → len ≤ wide
+    → Between a b base size from_ len to → Between a b base size from_ wide to
+unfolding Between
+between_wider a b base size from_ len wide to le was =
+    ( was.0,
+      (λ i low high. let one = was.1 i low high in (one.0, one.1, one.2, omega (one.3, le), one.4)),
+      was.2 )

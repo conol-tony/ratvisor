@@ -1425,13 +1425,20 @@ hw_ipi:
  * hw_word_get(hw, index); hw_ring_put(hw, ring, byte), hw_ring_count(hw, ring),
  * hw_ring_get(hw, ring, at): a ring's byte is there before its count says so. */
     .globl hw_word_put, hw_word_get, hw_ring_put, hw_ring_count, hw_ring_get
-    .globl hw_word_swap, hw_word_or, hw_slot_save, hw_slot_load
+    .globl hw_word_swap, hw_word_take, hw_word_or, hw_word_tell, hw_slot_save, hw_slot_keep, hw_slot_load
 hw_word_put:
+hw_word_tell:
     movabs $shared_words, %rax
     xchg %rdx, (%rax,%rsi,8)
     ret
 hw_word_swap:
     movabs $shared_words, %rax
+    xchg %rdx, (%rax,%rsi,8)
+    mov %rdx, %rax
+    ret
+hw_word_take:
+    movabs $shared_words, %rax
+    xor %edx, %edx
     xchg %rdx, (%rax,%rsi,8)
     mov %rdx, %rax
     ret
@@ -1586,6 +1593,7 @@ slot_start:                                     /* r8 the block, r9 the slot, r1
     wrmsr
     .endm
 hw_slot_save:
+hw_slot_keep:
     call slot_start
     lea CPU_XSAVE(%r8), %rsi
     mov %r9, %rdi
@@ -1720,11 +1728,11 @@ hw_tsc_khz:
     mov 32(%rax), %rax
     ret
 
-/* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at),
- * hw_vm_put16(hw, layout, base, size, at, value);
+/* hw_disk_sectors(hw, vm); hw_vm_get16(hw, layout, base, size, at), and the same as hw_vm_ask16,
+ * hw_vm_put16(hw, layout, base, size, at, value), and hw_vm_put64, the same with eight bytes;
  * hw_vm_buffer(hw, layout, base, size, at, from, len, to_vm). */
     .globl hw_net_mac, hw_buffer_get, hw_buffer_put
-    .globl hw_disk_sectors, hw_vm_get16, hw_vm_put16, hw_vm_buffer
+    .globl hw_disk_sectors, hw_vm_get16, hw_vm_ask16, hw_vm_put16, hw_vm_put64, hw_vm_buffer
 hw_disk_sectors:
     cmp $64, %rsi
     je 1f
@@ -1749,13 +1757,14 @@ hw_buffer_put:
     mov %dl, (%rax,%rsi)
     ret
 /* The same, 8 bytes at once, and where it is. */
-    .globl hw_buffer_get64, hw_buffer_put64, hw_buffer_at
+    .globl hw_buffer_get64, hw_buffer_put64, hw_buffer_fill64, hw_buffer_at
 hw_buffer_get64:
     movabs $rv_buffer, %rax
     mov (%rax), %rax
     mov (%rax,%rsi), %rax
     ret
 hw_buffer_put64:
+hw_buffer_fill64:
     movabs $rv_buffer, %rax
     mov (%rax), %rax
     mov %rdx, (%rax,%rsi)
@@ -2128,7 +2137,7 @@ hw_disk_at:
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
     .globl stick_sense, stick_over, stick_unknown, stick_clear, stick_look, stick_kind, stick_ring, stick_bell
-    .globl stick_other, stick_beside, stick_meets, stick_polls, stick_ends
+    .globl stick_other, stick_beside, stick_meets, stick_polls, stick_ends, stick_wrap
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
 stick_find:
     mov (%rsi), %rax
@@ -2258,6 +2267,19 @@ stick_bell:
     inc %esi
     movzbl -2(%rdi,%rdx), %edx
     jmp bell
+/* stick_wrap(hw, device, words, ...): the four words, where the device's command is written, and no answer yet. */
+stick_wrap:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    shl $8, %rsi
+    lea STICK_REPORTS(%rax,%rsi), %rdi
+    mov %rdx, %rsi
+    mov $4, %ecx
+    rep movsq
+    xor %eax, %eax
+    mov %rax, 32(%rdi)
+    mov %rax, 40(%rdi)
+    ret
 /* stick_beside(errand, hw, device, end, at, entry): the entry, for where that device's reports go, and then its bell. */
 stick_beside:
     movabs $rv_buffer, %rax
@@ -2494,11 +2516,15 @@ area_passed:
     ret
 
 hw_vm_get16:
+hw_vm_ask16:
     movzwl (%rdx,%r8), %eax
     ret
 hw_vm_put16:
     mov %r9w, (%rdx,%r8)
     mfence                                      /* seen before what is read next */
+    ret
+hw_vm_put64:
+    mov %r9, (%rdx,%r8)
     ret
 hw_vm_buffer:
     add %rdx, %r8                               /* in the machine */
@@ -2517,9 +2543,10 @@ hw_vm_buffer:
     ret
 
 /* hw_vm_byte(hw, layout, base, size, at, value), hw_vm_zero(hw, layout, base, size),
- * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. */
-    .globl hw_vm_byte, hw_vm_zero, hw_vm_file, hw_vm_retire
+ * hw_vm_file(hw, layout, base, size, at, file, from, len): a virtual machine's memory. hw_vm_say is hw_vm_byte. */
+    .globl hw_vm_byte, hw_vm_say, hw_vm_zero, hw_vm_file, hw_vm_retire
 hw_vm_byte:
+hw_vm_say:
     mov %r9b, (%rdx,%r8)
     ret
 hw_vm_zero:

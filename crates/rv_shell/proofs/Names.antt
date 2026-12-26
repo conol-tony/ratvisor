@@ -5,7 +5,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token
 from Rattle.rv_area.types use Disks
 from Rattle.rv_shell.crate.needs use
-    create-returns-clause-made-goal, create-returns-goal,
+    create-returns-then-find_vm-lt64-clause-why-goal, create-returns-clause-made-goal, create-returns-goal,
     find_vm-loop-i-preserved-goal, find_vm-returns-goal,
     find_vm-returns-then-name_hi-hi-goal, find_vm-returns-then-not-is_valid_name-goal,
     pack_name-loop-i-init-goal, pack_name-loop-i-preserved-goal,
@@ -23,7 +23,7 @@ from Rattle.rv_shell.crate.needs use
     resolve_vol-returns-then-not-is_valid_name-clause-resolved-goal,
     resolve_vol-returns-then-not-usable-goal
 from Rattle.rv_shell.specs use
-    Good, Image, LowestNamed, Made, Name, NameFree, Named, Orderly, Present, VmNameFree,
+    Startable,     Good, Image, LowestNamed, Made, Name, NameFree, Named, Orderly, Present, VmNameFree,
     disk_of, find_vm_from, find_vm_named, lowest_named, lowest_named_from, make_name,
     name_of, new_name_status, no_name, no_zero, pack_word, resolve_vm_spec, resolve_vol_spec,
     same_name, there, valid_name, vm_name, word_kind, word_lo, word_name
@@ -144,6 +144,7 @@ find_vm-returns known =
     grind (inv.0, inv.1, z, known.loop-i-test.is, known.is_valid_name.ensures.value, known.if-not-is_valid_name.is)
 
 pub create-returns {𝓁} : create-returns-goal {𝓁}
+unfolding Startable
 create-returns known =
     let nm = make_name known.args.lo known.args.hi in
     let ok : valid_name nm ≡ true = grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is) in
@@ -186,6 +187,20 @@ create-returns-clause-made known _ =
     let ge_vm : 64 ≤ find_vm_named known.args.vms.old nm = grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
     let free = find_vm_named_free known.args.vms.old nm ok ge_vm in
     (ok, free, grind (known.loop-i.invariant, known.if-slot-ge64.is, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne))
+
+pub create-returns-then-find_vm-lt64-clause-why {𝓁} : create-returns-then-find_vm-lt64-clause-why-goal {𝓁}
+create-returns-then-find_vm-lt64-clause-why known _ =
+    let nm = make_name known.args.lo known.args.hi in
+    elim known.after-if-vcpus-eq0-2.branch [
+      | inl way ↦ elim way.after-if-vcpus-eq0-3.branch [
+          | inl bad ↦ elim bad.after-if-vcpus-eq0-4.branch [
+              | inl none ↦ inl (inl (inl none.if-vcpus-eq0.is))
+              | inr many ↦ inl (inl (inr many.if-vcpus-gt64.is)) ]
+          | inr bad ↦ inr (inl (grind only (bad.is_valid_name.ensures.value, bad.if-not-is_valid_name.is))) ]
+      | inr way ↦
+          let lt : find_vm_named known.args.vms.old nm < 64 = grind only (way.find_vm.ensures.value, way.if-find_vm-lt64.is) in
+          let hit = find_vm_named_hit known.args.vms.old nm lt in
+          inr (inr (find_vm_named known.args.vms.old nm, (lt, hit.0, hit.1))) ]
 
 -- ---- `pack_name` and `parse_new_name` ----
 

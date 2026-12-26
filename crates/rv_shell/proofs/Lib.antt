@@ -13,6 +13,7 @@ from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, 
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
+    obey-returns-then-cmd-eq3-clause-full-goal, watch-loop-i-preserved-goal, start_vm-returns-clause-orders-goal, take_key-returns-then-code-eq10-clause-goes-goal, take_key-returns-then-code-eq10-clause-enters-goal,
     add-returns-clause-made-goal, add-returns-goal,
     end_line-put_text-requires-goal, put_prefixed-put_text-requires-goal, put_help_row-put_text-requires-goal,
     volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
@@ -57,12 +58,12 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-not-give_back-clause-typed-goal,
     obey-returns-then-cmd-eq24-clause-typed-goal
 from Rattle.rv_shell.specs use
-    Cloned, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
+    NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
     Somewhere, VolumeCloned, VolumeClonedAny, VolumeCreated, VolumeMade, cmd_group_of, cmd_verb_of, disk_of,
     text_sector, text_sector_go, text_word, there
 from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, UnchangedOrFailed, piece
 from Rattle.rv_area.types use Disks, Volumes
-from Rattle.rv_shell.types use Vms
+from Rattle.rv_shell.types use Shell, Vms
 from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
@@ -86,7 +87,20 @@ linked_made m old new n size vcpus name lt was made =
             let had = was.2 i li some in
             ( (λ z. had.0 (sym same.0 ∙ z)), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
 
-pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+-- What makes a machine one that can start, and what it is then.
+pub startable_made : (base size vcpus : ℕ) → Sized size → base % 2 ≡ 0 → (3072 < size → base % 1024 ≡ 0)
+    → 1 ≤ vcpus → vcpus ≤ 64 → Startable base size vcpus
+unfolding Startable
+startable_made base size vcpus sized even whole some most =
+    let cases : (size ≤ 3072) ⊎ (3072 < size) = omega in
+    (sized, even, elim cases [ | inl small ↦ inl small | inr big ↦ inr (whole big) ], some, most)
+
+pub startable_is : (base size vcpus : ℕ) → Startable base size vcpus
+    → Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) ⊎ (base % 1024 ≡ 0)) × (1 ≤ vcpus) × (vcpus ≤ 64)
+unfolding Startable
+startable_is base size vcpus can = can
+
+pub ruleset default_tactic = (auto, startable_made, startable_is, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
 
 pub add-returns {𝓁} : add-returns-goal {𝓁}
 add-returns known =
@@ -963,7 +977,8 @@ obey-create_with_root-told-requires known =
         grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
     let free = find_vm_named_free known.args.shell.old.vms nm ok ge in
     (known.requires.0, known.requires.1.0, known.requires.1.1, known.requires.2,
-      grind (known.if-argc-eq4-then-cmd-eq3.branch, known.not-then-argc-eq4.branch), ok, free)
+      grind (known.if-argc-eq4-then-cmd-eq3.branch, known.not-then-argc-eq4.branch), ok, free,
+      grind (known.if-second-lt256.is, known.not-then-second-gt3072.branch, known.if-second-gt524288.is))
 
 pub obey-returns-then-root-ne0-clause-creates {𝓁} : obey-returns-then-root-ne0-clause-creates-goal {𝓁}
 obey-returns-then-root-ne0-clause-creates known _ _ =
@@ -1202,3 +1217,138 @@ put_help_row-put_text-requires known =
     let eq : known.index.result.now ≡ take row.len row.bytes = known.index.ensures.value in
     subst (λ s. (2 ≤ length s) × (get_or s (length s - 2) 0 ≡ 13) × (get_or s (length s - 1) 0 ≡ 10)) (sym eq)
       (whole_line_of_take row.bytes row.len omega c.0 c.1 c.2)
+
+-- What `obey` says of the line that was typed is what the shell answers, as `watch` left that line alone.
+answers : (old mid new : Shell) (area : ℕ) (had has : Disks Token Medium) → mid.typed ≡ old.typed
+    → ((i : ℕ) → i < 64 → SameOrStopped old.vms mid.vms i) → 64 ≤ mid.attached
+    → Obeyed mid new area had has mid.typed.bytes mid.typed.len → Answers old new area had has
+unfolding Answers
+answers old mid new area had has same ended free did =
+    (mid, ended, free, subst (λ line. Obeyed mid new area had has line.bytes line.len) same did)
+
+pub take_key-returns-then-code-eq10-clause-enters {𝓁} : take_key-returns-then-code-eq10-clause-enters-goal {𝓁}
+unfolding Obeyed
+take_key-returns-then-code-eq10-clause-enters known begun free enter =
+    let did = known.obey-answer.ensures in
+    let last = known.borrow-obey-then-code-eq10-2.new in
+    let disk : known.borrow-show.new.disk 64 3 ≡ known.args.hw.old.disk 64 3 = grind in
+    subst (λ s. Answers known.args.shell.old s (known.args.hw.old.disk 64 3) known.args.disks.old known.args.disks.new) (sym known.end-shell)
+      (answers known.args.shell.old known.borrow-watch.new (record last { typed = record last.typed { len = 0 } })
+        (known.args.hw.old.disk 64 3) known.args.disks.old known.args.disks.new
+        known.watch.ensures.kept.0 known.watch.ensures.ended known.if-attached-lt64.is
+        (did.starts, did.stops, did.deletes, did.shows, did.creates,
+          (λ pair args failed. subst (λ (n : ℕ). Unmade known.borrow-watch.new.vms n known.borrow-watch.new.typed.bytes known.borrow-watch.new.typed.len) disk
+            (did.full pair args failed)), did.roots,
+          (λ pair args. (did.clones pair args).0), did.volumes))
+
+-- Only if the machine had ended does a key come so far.
+ended_first : (old mid new : Shell) (area : ℕ) (had has : Disks Token Medium) → mid.typed ≡ old.typed
+    → ((i : ℕ) → i < 64 → SameOrStopped old.vms mid.vms i) → get_or mid.vms.state old.attached 0 ≡ 1 → 64 ≤ mid.attached
+    → Obeyed mid new area had has mid.typed.bytes mid.typed.len → EndedFirst old new area had has
+unfolding EndedFirst
+ended_first old mid new area had has same ended stopped free did =
+    (mid, ended, stopped, free, subst (λ line. Obeyed mid new area had has line.bytes line.len) same did)
+
+pub take_key-returns-then-code-eq10-clause-goes {𝓁} : take_key-returns-then-code-eq10-clause-goes-goal {𝓁}
+unfolding Obeyed
+take_key-returns-then-code-eq10-clause-goes known begun now_shown was_shown =
+    let did = known.obey-answer.ensures in
+    let last = known.borrow-obey-then-code-eq10-2.new in
+    let old = known.args.shell.old in
+    let disk : known.borrow-show.new.disk 64 3 ≡ known.args.hw.old.disk 64 3 = grind in
+    let free : 64 ≤ known.borrow-watch.new.attached = known.if-attached-lt64.is in
+    let stopped : get_or known.borrow-watch.new.vms.state old.attached 0 ≡ 1 = elim known.watch.ensures.shown [
+        | inl same ↦ absurd (omega (same, free, was_shown))
+        | inr gone ↦ gone.1 ] in
+    inr (subst (λ s. EndedFirst old s (known.args.hw.old.disk 64 3) known.args.disks.old known.args.disks.new) (sym known.end-shell)
+      (ended_first old known.borrow-watch.new (record last { typed = record last.typed { len = 0 } })
+        (known.args.hw.old.disk 64 3) known.args.disks.old known.args.disks.new
+        known.watch.ensures.kept.0 known.watch.ensures.ended stopped free
+        (did.starts, did.stops, did.deletes, did.shows, did.creates,
+          (λ pair args failed. subst (λ (n : ℕ). Unmade known.borrow-watch.new.vms n known.borrow-watch.new.typed.bytes known.borrow-watch.new.typed.len) disk
+            (did.full pair args failed)), did.roots,
+          (λ pair args. (did.clones pair args).0), did.volumes)))
+
+-- ---- A machine that ended while the shell looked.
+
+pub start_vm-returns-clause-orders {𝓁} : start_vm-returns-clause-orders-goal {𝓁}
+start_vm-returns-clause-orders known =
+    let before : known.if-of-ne0.hw ≡ known.args.hw.old = elim known.if-of-ne0.branch [
+        | inl way ↦ grind only (way.hw-is, way.cloud_image-what.ensures.value.0, way.volumes_ready.ensures.value.0)
+        | inr way ↦ way.hw-is ] in
+    let after : known.args.hw.new ≡ known.borrow-start.new = grind in
+    let count : known.element-vms-vcpus.value ≡ get_or known.args.vms.old.vcpus known.args.number 0 =
+        grind (get_elem?-eq-get_or, known.element-vms-vcpus.is, known.slot.is, known.if-number-ge64.is) in
+    subst (λ (m : Machine). Ordered known.args.hw.old m known.args.number (get_or known.args.vms.old.vcpus known.args.number 0)) (sym after)
+      (subst (λ (m : Machine). Ordered m known.borrow-start.new known.args.number (get_or known.args.vms.old.vcpus known.args.number 0)) before
+        (subst (λ (n : ℕ). Ordered known.if-of-ne0.hw known.borrow-start.new known.args.number n) count known.start-status.ensures.orders))
+
+-- Whose console was shown is the same as long as that machine's state is: the one that ended just now had run.
+stays : (a now i : ℕ) (was mid new : List ℕ) → a < 64
+    → (get_or mid a 0 ≡ get_or was a 0 → now ≡ a) → get_or mid i 0 ≡ get_or was i 0
+    → get_or mid i 0 ≡ 2 → get_or new i 0 ≡ 1 → ((j : ℕ) → j ≢ i → get_or new j 0 ≡ get_or mid j 0)
+    → get_or new a 0 ≡ get_or was a 0 → now ≢ i
+stays a now i was mid new lt same first ran ends others still is = elim (ℕ_discrete a i) [
+  | yes e ↦ absurd (omega (sym ends ∙ (ap (λ n. get_or new n 0) (sym e) ∙ (still ∙ (ap (λ n. get_or was n 0) e ∙ (sym first ∙ ran))))))
+  | no e ↦ e (sym (same (sym (others a e) ∙ still)) ∙ is) ]
+
+pub watch-loop-i-preserved {𝓁} : watch-loop-i-preserved-goal {𝓁}
+watch-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let old = known.args.shell.old in
+    (grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind,
+      (λ lt still. elim known.after-if-state-eq2.branch [
+        | inr way ↦ grind only (way.shell-is, was.16 lt, still)
+        | inl way ↦ elim way.if-stop.branch [
+            | inr on ↦ grind only (way.shell-is, on.shell-is, was.16 lt, still)
+            | inl stop ↦
+                let state : get_or known.loop-i.shell.vms.state known.loop-i.i 0 ≡ 2 =
+                    grind (get_elem?-eq-get_or, known.element-shell-vms-state.is, way.if-state-eq2.is) in
+                let marked = stop.mark.ensures.marked in
+                let vms : known.after-if-state-eq2.shell.vms ≡ stop.borrow-mark.new =
+                    elim stop.if-attached-number.branch [
+                      | inl gone ↦ grind only (way.shell-is, stop.shell-is, gone.shell-is, gone.leave.ensures.value.2)
+                      | inr here ↦ grind only (way.shell-is, stop.shell-is, here.shell-is) ] in
+                let other : known.loop-i.shell.attached ≢ known.loop-i.i =
+                    stays old.attached known.loop-i.shell.attached known.loop-i.i old.vms.state known.loop-i.shell.vms.state
+                      stop.borrow-mark.new.state lt (was.16 lt) (was.14 known.loop-i.i omega) state marked.0 marked.1
+                      (ap (λ (v : Vms). get_or v.state old.attached 0) (sym vms) ∙ still) in
+                let same : known.loop-i.shell.attached ≡ old.attached = elim (ℕ_discrete old.attached known.loop-i.i) [
+                    | yes e ↦ grind (e, still, vms, marked.0, state, was.14 known.loop-i.i)
+                    | no e ↦ was.16 lt (sym (marked.1 old.attached e) ∙ (ap (λ (v : Vms). get_or v.state old.attached 0) (sym vms) ∙ still)) ] in
+                elim stop.if-attached-number.branch [
+                  | inl gone ↦ absurd (other (gone.if-attached-number.is ∙ known.number.is))
+                  | inr here ↦ grind only (way.shell-is, stop.shell-is, here.shell-is, same) ] ] ]),
+      grind, grind, grind)
+
+pub obey-returns-then-cmd-eq3-clause-full {𝓁} : obey-returns-then-cmd-eq3-clause-full-goal {𝓁}
+obey-returns-then-cmd-eq3-clause-full known _ _ failed =
+    let old = known.args.shell.old in
+    let nm = make_name known.borrow-parse_new_name.new known.borrow-parse_new_name-then-cmd-eq3.new in
+    let ok : Rattle.rv_volumes.specs.valid_name nm ≡ true = known.parse_new_name-ns.ensures.ok known.if-ns-ne0.is in
+    let ge : 64 ≤ Rattle.rv_shell.specs.find_vm_named old.vms nm =
+        grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free old.vms nm ok ge in
+    let size : known.read_number-second.result ≡ Rattle.rv_shell.specs.arg_second old.typed.bytes old.typed.len =
+        grind (known.read_number-second.ensures.value,
+          known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+          known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there,
+          known.word_start-start3.ensures.there, known.word_end-end3.ensures.there) in
+    let vcpus : known.read_number-third.result ≡ Rattle.rv_shell.specs.arg_third old.typed.bytes old.typed.len =
+        grind (known.read_number-third.ensures.value,
+          known.word_start-start.ensures.there, known.word_end-end.ensures.there,
+          known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there,
+          known.word_start-start3.ensures.there, known.word_end-end3.ensures.there,
+          known.word_start-start4.ensures.there, known.word_end-end4.ensures.there) in
+    elim known.if-number-ge64.branch [
+      | inl w ↦
+          let none : known.add-number.result ≡ 64 = omega (w.if-number-ge64.is, known.add-number.ensures.most) in
+          elim (known.add-number.ensures.why none) [
+          | inl full ↦ inl (subst (λ (n : ℕ). NoRoom old.vms (n + n % 2) (Rattle.rv_shell.specs.arg_third old.typed.bytes old.typed.len)) size
+              (subst (λ (n : ℕ). NoRoom old.vms (known.read_number-second.result + known.read_number-second.result % 2) n) vcpus full))
+          | inr named ↦ elim named [
+              | inl bad ↦ absurd (grind only (ok, bad))
+              | inr used ↦ absurd (grind only (free used.0 used.1.0 used.1.1, used.1.2)) ] ]
+      | inr w ↦ absurd (grind only (failed, known.end-shell, w.value-is)) ]

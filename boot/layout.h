@@ -8,8 +8,8 @@
 #define RV_BASE         0x10000000
 #define RV_IMAGE_MAX    0x00200000              /* code and data of the linked image, with its bss */
 #define RV_CPU_BASE     (RV_BASE + RV_IMAGE_MAX)
-#define RV_CPU_SHIFT    18
-#define RV_CPU_BLOCK    (1 << RV_CPU_SHIFT)     /* 256 KiB a processor, aligned to its size */
+#define RV_CPU_SHIFT    19
+#define RV_CPU_BLOCK    (1 << RV_CPU_SHIFT)     /* 512 KiB a processor, aligned to its size */
 #define RV_MAX_CPUS     512
 #define RV_SIZE_FOR(n)  (RV_IMAGE_MAX + (((n) * RV_CPU_BLOCK + 0x1fffff) & ~0x1fffff))
 #define RV_WORK         0x01200000              /* 16 MiB of counts and 160 KiB, in pages of 2 MiB */

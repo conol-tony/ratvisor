@@ -6,7 +6,7 @@ mod Line ⦃this_target : ThisTarget⦄ where
 from Rattle.rv_nvme.specs.Steps use after_over
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_nvme.crate.needs use drive_over-returns-goal, drive_start-returns-goal, drive_start-returns-then-not-drive_wait-goal,
-    drive_start-returns-then-line_place-drive-goal, drive_start-returns-then-set_up-ne2-2-goal, drive_start-returns-then-set_up-ne2-goal, drive_start-returns-then-set_up-eq0-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal,
+    drive_start-returns-then-line_place-drive-goal, drive_start-returns-then-set_up-ne2-2-goal, drive_start-returns-then-set_up-ne2-goal, drive_start-returns-then-set_up-eq0-goal, new_slots-returns-clause-open-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal, nvme_poll-returns-then-busy-ne1-clause-later-goal, nvme_poll-returns-then-busy-ne1-clause-none-goal,
     nvme_poll-returns-then-not-has-clause-none-goal, slot_go-returns-clause-gave-goal, slot_go-returns-clause-later-goal, slot_go-hand-requires-goal,
     slot_late-returns-clause-later-goal
 from Rattle.rv_nvme.types use Slots
@@ -15,7 +15,7 @@ from std.List use List
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.Decide use ℕ_discrete
-from native.List use get_elem?-eq-get_or, get_or-set_same
+from native.List use get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set_same, length-replicate
 
 pub drive_start-returns-then-not-drive_wait {𝓁} : drive_start-returns-then-not-drive_wait-goal {𝓁}
 unfolding After
@@ -163,3 +163,28 @@ nvme_poll-returns-clause-later known =
   (subst (λ (s : Slots Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
       (after_over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result over),
     grind)
+
+pub nvme_poll-returns-then-busy-ne1-clause-later {𝓁} : nvme_poll-returns-then-busy-ne1-clause-later-goal {𝓁}
+nvme_poll-returns-then-busy-ne1-clause-later known =
+  let is : known.line_look-done.result ≡ known.args.slots.old.line.next known.args.drive = known.line_look-done.ensures.value grind in
+  let took : Took known.args.slots.old.line known.borrow-line_take.new known.args.drive = known.line_take.ensures.value in
+  let has : Has known.args.slots.old.line known.args.drive known.slot.result = grind in
+  let over : Over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result = grind in
+  (subst (λ (s : Slots Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
+      (after_over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result over),
+    grind)
+
+pub nvme_poll-returns-then-busy-ne1-clause-none {𝓁} : nvme_poll-returns-then-busy-ne1-clause-none-goal {𝓁}
+nvme_poll-returns-then-busy-ne1-clause-none known =
+  let is : known.line_look-done.result ≡ known.args.slots.old.line.next known.args.drive = known.line_look-done.ensures.value grind in
+  let took : Took known.args.slots.old.line known.borrow-line_take.new known.args.drive = known.line_take.ensures.value in
+  let has : Has known.args.slots.old.line known.args.drive known.slot.result = grind in
+  let over : Over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result = grind in
+  let said : get_or known.args.slots.new.said known.slot.result 0 ≡ known.line_look-done.result = grind (get_or-set_same) in
+  λ _. inr (known.slot.result, grind, grind (get_elem?-eq-get_or),
+    subst (λ w. Over known.args.slots.old.line known.args.slots.new.line known.slot.result w) (sym said) (grind),
+    subst (λ w. known.args.slots.new.said ≡ set known.args.slots.old.said known.slot.result w) (sym said) (grind))
+
+-- No slot is taken at first.
+pub new_slots-returns-clause-open {𝓁} : new_slots-returns-clause-open-goal {𝓁}
+new_slots-returns-clause-open known = λ i _ taken. absurd (taken (grind (get_or-replicate, get_or-eq_default, length-replicate)))

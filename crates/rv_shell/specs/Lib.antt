@@ -7,17 +7,19 @@ pub from Rv.Machine use ShareOnly, Shells
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
-pub from Rattle.rv_net.specs use NoWay, OnlyWay
+pub from Rattle.rv_net.specs use Closes, NoWay, OnlyWay
 pub from Rattle.rv_serial.specs use WholeLine
 pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Cand, Info, Line, ReportStats, Shell, Vms
+from Rattle.rv_shell.types use Cand, Info, Keys, Line, ReportStats, Sent, Shell, Vms
+pub from Rattle.rv_vm.specs use open_places, Ordered, PostsIn
 from Rv.Machine use Machine
 from Rv.Share use Quiet
 from native.Bool use eqb, ltb
-from native.List use get_or, length
+pub from native.List use get_or
+from native.List use length
 from std.Bool use Bool, cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 
@@ -41,17 +43,41 @@ abbrev pub Free : Vms → ℕ → ℕ → Type 0
 Free v base size = Inside v base size
   × ((i : ℕ) → i < 64 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
 
--- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
--- its layout starts at 256 MiB and has at most 148 MiB (boot/layout.h).
-abbrev pub PoolFits : ℕ → ℕ → Type 0
-PoolFits base size = (base ≤ 16777216) × (size ≤ 16777216) × ((size ≡ 0) ⊎ (4096 ≤ base))
+-- Where a machine of this size may start, at or after a place: one of more than 3 GiB at a whole GiB.
+abbrev pub from_there : ℕ → ℕ → ℕ
+from_there place size = cond (ltb 3072 size) ((place + 1023) / 1024 * 1024) place
 
--- The pool is where it may be, every machine's memory is in it, and no two machines' meet.
+-- Why there can be no new machine: a wrong number of processors, no free number, or no room for its memory at
+-- the start of the pool or after any machine.
+abbrev pub NoRoom : Vms → ℕ → ℕ → Type 0
+NoRoom v size vcpus = ((vcpus ≡ 0) ⊎ (64 < vcpus))
+  ⊎ (((i : ℕ) → i < 64 → Present v i)
+      ⊎ ((Free v (from_there v.pool_base size) size → No)
+          × ((i : ℕ) → i < 64 → Present v i
+              → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)))
+
+-- A size, in MiB, of whole pages of 2 MiB; one of more than 3 GiB is of whole GiB, which map it.
+abbrev pub Sized : ℕ → Type 0
+Sized size = (2 ≤ size) × (size % 2 ≡ 0) × ((size ≤ 3072) ⊎ (size % 1024 ≡ 0))
+
+-- A machine that `rv_vm.start` takes: its memory begins where a page that maps it can, and it has 1 to 64
+-- processors.
+unfoldable pub Startable : ℕ → ℕ → ℕ → Type 0
+Startable base size vcpus = Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) ⊎ (base % 1024 ≡ 0))
+  × (1 ≤ vcpus) × (vcpus ≤ 64)
+
+-- The pool is empty, or all of it is above 4 GiB (4096 MiB). The hypervisor's own memory is below:
+-- its layout starts at 256 MiB and has at most 276 MiB (boot/layout.h).
+abbrev pub PoolFits : ℕ → ℕ → Type 0
+PoolFits base size = (base % 1024 ≡ 0) × (base + size ≤ 524288) × ((size ≡ 0) ⊎ (4096 ≤ base))
+
+-- The pool is where it may be, every machine's memory is in it, no two machines' meet, and each can start.
 abbrev pub Good : Vms → Type 0
 Good v = PoolFits v.pool_base v.pool_size
   × ((i : ℕ) → i < 64 → Present v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
   × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
       → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
+  × ((i : ℕ) → i < 64 → Present v i → Startable (get_or v.base i 0) (get_or v.size i 0) (get_or v.vcpus i 0))
 
 -- The name held in machine slot `i`.
 abbrev pub vm_name : Vms → ℕ → Name
@@ -104,6 +130,10 @@ Removed old new n = (get_or new.state n 0 ≡ 0) × (vm_name new n ≡ no_name)
   × (new.base ≡ old.base) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
   × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
 
+-- The pool stays where it is.
+abbrev pub SamePool : Vms → Vms → Type 0
+SamePool old new = (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
+
 -- The table's pool, in MiB, is in the gigabytes from `pool` to before `pool_end`.
 abbrev pub PoolIs : Vms → ℕ → ℕ → Type 0
 PoolIs v pool pool_end =
@@ -112,6 +142,10 @@ PoolIs v pool pool_end =
 -- The shell's table is good and cleanly named, the command being typed fits its line, and the terminal is in its bounds.
 abbrev pub Fine : Shell → Type 0
 Fine s = Good s.vms × Named s.vms × (s.typed.len ≤ 96) × Fits s.term
+
+-- Such a shell, whose pool is the one that the layout leaves for machines.
+abbrev pub Housed : Shell → ℕ → ℕ → Type 0
+Housed s pool pool_end = Fine s × PoolIs s.vms pool pool_end
 
 -- The table is what the processors were told, in bytes: a machine that the table does not have as
 -- running is one that no processor holds or can come to hold; and one that has memory is in the table,
@@ -697,10 +731,10 @@ TouchesStorage bytes len =
 abbrev pub Does : Vms → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Does old new told n from_ to =
   ((told ≡ 0) × (get_or old.state n 0 ≡ from_) × (get_or new.state n 0 ≡ to))
-    ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ (told ≡ 2))
+    ⊎ (((told ≡ 1) × ((64 ≤ n) ⊎ (get_or old.state n 0 ≢ from_))) ⊎ ((told ≡ 2) × (n < 64) × (get_or old.state n 0 ≡ from_)))
 
 abbrev pub Shows : Shell → Shell → ℕ → Type 0
-Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (n < 64) × (get_or old.vms.state n 0 ≢ 0))
+Shows old new n = ((new.told ≡ 0) × (new.attached ≡ n) × (new.term.vm ≡ n) × (n < 64) × (get_or old.vms.state n 0 ≢ 0))
   ⊎ ((new.told ≡ 1) × (new.attached ≡ old.attached) × ((64 ≤ n) ⊎ (get_or old.vms.state n 0 ≡ 0)))
 
 -- A size that a machine can have: 256 to 3072 MiB, or whole GiB.
@@ -1004,7 +1038,8 @@ ShellKept old new =
   × (new.open ≡ old.open)
   × (new.info ≡ old.info)
   × (new.ways ≡ old.ways)
-  × (new.owners ≡ old.owners)
+  × (new.lease ≡ old.lease)
+  × (new.sent ≡ old.sent)
   × (new.screen ≡ old.screen)
 
 -- Every field of `Shell` except `screen` is unchanged.
@@ -1020,7 +1055,8 @@ ShellButScreen old new =
   × (new.told ≡ old.told)
   × (new.info ≡ old.info)
   × (new.ways ≡ old.ways)
-  × (new.owners ≡ old.owners)
+  × (new.lease ≡ old.lease)
+  × (new.sent ≡ old.sent)
 
 -- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
 abbrev pub key_char : ℕ → ℕ
@@ -1266,3 +1302,81 @@ prefixed_byte prefix suffix i =
     (cond (ltb i (p + s)) (get_or suffix (i - p) 0)
       (cond (eqb i (p + s)) 13
         (cond (eqb i (p + s + 1)) 10 0)))
+
+-- Why `vm create` made no machine although nothing was wrong with what was typed: there is no room for one; or it was to
+-- have a root drive, which there is `area` for, and the volumes' drive did not do its part.
+abbrev pub Unmade : Vms → ℕ → List ℕ → ℕ → Type 0
+Unmade old area bytes len =
+  NoRoom old (arg_second bytes len + arg_second bytes len % 2) (arg_third bytes len)
+    ⊎ ((ArgsThree bytes len × (area ≢ 0)) ⊎ (ArgsFour bytes len × (arg_fourth bytes len ≢ 0)))
+
+-- What the line that `old` had was done, or there is a reason why not: the commands that change a machine, a volume or
+-- which console is shown, from the shell `old` with the disks `had` to `new` with `has`.
+unfoldable pub Obeyed : Shell → Shell → ℕ → Disks Token Medium → Disks Token Medium → List ℕ → ℕ → Type 0
+Obeyed old new area had has bytes len =
+  let was = (disk_of had.volumes).now in
+  let now = (disk_of has.volumes).now in
+  (Pair bytes len the_word_vm the_word_start → ArgsOne bytes len
+      → Does old.vms new.vms new.told (vm_first old.vms bytes len) 1 2)
+    × (Pair bytes len the_word_vm the_word_stop → ArgsOne bytes len
+        → Does old.vms new.vms new.told (vm_first old.vms bytes len) 2 1)
+    × (Pair bytes len the_word_vm the_word_delete → ArgsOne bytes len
+        → Does old.vms new.vms new.told (vm_first old.vms bytes len) 1 0)
+    × (Pair bytes len the_word_vm the_word_console → ArgsOne bytes len → Shows old new (vm_first old.vms bytes len))
+    × (Pair bytes len the_word_vm the_word_create → ArgsThree bytes len ⊎ ArgsFour bytes len
+        → Creates old.vms new.vms was new.told (name_first bytes len) (arg_second bytes len) (arg_third bytes len)
+            (WantsRoot bytes len))
+    × (Pair bytes len the_word_vm the_word_create → ArgsThree bytes len ⊎ ArgsFour bytes len
+        → new.told ≡ 2 → Unmade old.vms area bytes len)
+    × (Pair bytes len the_word_vm the_word_create → CreatesDisk old.vms new.vms had.of has.of was now new.told bytes len)
+    × (Pair bytes len the_word_vm the_word_clone → ArgsTwo bytes len
+        → Clones old.vms new.vms had.of has.of was now new.told (vm_first old.vms bytes len) (name_second bytes len))
+    × (First bytes len the_word_stor
+        → VolumeCommands old.vms bytes len new.told had.of has.of had.volumes has.volumes new.info)
+
+-- The line that the shell `old` had is obeyed, from what the machines were when Enter came: some may have
+-- ended just before.
+unfoldable pub Answers : Shell → Shell → ℕ → Disks Token Medium → Disks Token Medium → Type 0
+Answers old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → SameOrStopped old.vms mid.vms i)
+  × (64 ≤ mid.attached) × Obeyed mid new area had has old.typed.bytes old.typed.len
+
+-- Enter, as the firmware or the keyboard sends it: 13 or 10.
+abbrev pub Enter : ℕ → Type 0
+Enter key = (key_char key ≡ 13) ⊎ (key_char key ≡ 10)
+
+-- Why machine `n` was not started: there is no Linux to start; or fewer places are open than it has processors; or it
+-- was started, with its own memory, and a processor did not answer.
+abbrev pub Unstarted : Machine → Machine → Vms → ℕ → Type 0
+Unstarted old new v n =
+  (old.file 0 ≡ 0) ⊎ (open_places old < get_or v.vcpus n 0)
+    ⊎ ((new.share.at n ≡ get_or v.base n 0 * 1048576) × (new.share.long n ≡ get_or v.size n 0 * 1048576))
+
+-- The bytes that a terminal sends for a key: the character, with Backspace as 127, and after 27 if Alt is held; or for
+-- the scan codes of the arrows and the like `27 [` and a letter, or a number and `~`; or 27 for Esc.
+abbrev pub key_len : ℕ → ℕ → Bool → ℕ
+key_len code scan alt =
+  cond (eqb code 0) (cond (eqb scan 0) 0 (cond (ltb scan 7) 3 (cond (ltb scan 11) 4 (cond (eqb scan 23) 1 0))))
+    (cond (ltb code 128) (cond alt 2 1) 0)
+
+abbrev pub key_byte : ℕ → ℕ → Bool → ℕ → ℕ
+key_byte code scan alt i =
+  cond (eqb code 0)
+    (cond (eqb i 0) 27 (cond (eqb i 1) 91 (cond (eqb i 2) (get_or [ 65, 66, 67, 68, 72, 70, 50, 51, 53, 54 ] (scan - 1) 0) 126)))
+    (cond alt (cond (eqb i 0) 27 (cond (eqb code 8) 127 code)) (cond (eqb code 8) 127 code))
+
+abbrev pub KeysOf : Keys → ℕ → ℕ → Bool → Type 0
+KeysOf k code scan alt = (k.len ≡ key_len code scan alt) × ((i : ℕ) → i < k.len → get_or k.bytes i 0 ≡ key_byte code scan alt i)
+
+-- What was last typed to a machine is that key, and it was typed to machine `vm`.
+abbrev pub Typed : Sent → ℕ → ℕ → Type 0
+Typed s vm key = (s.vm ≡ vm) × ((alt : Bool) × KeysOf s.keys (key_char key) (key / 65536 % 65536) alt)
+
+-- The machine whose console was shown had just ended: it is one that does not run, and the key was the shell's.
+unfoldable pub EndedFirst : Shell → Shell → ℕ → Disks Token Medium → Disks Token Medium → Type 0
+EndedFirst old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → SameOrStopped old.vms mid.vms i)
+  × (get_or mid.vms.state old.attached 0 ≡ 1) × (64 ≤ mid.attached)
+  × Obeyed mid new area had has old.typed.bytes old.typed.len
+
+-- Nothing of the processor differs but what it knows of the machines, and what it had wait for their processors.
+abbrev pub SharesAndPosts : Machine → Machine → Type 0
+SharesAndPosts old new = new ≡ record old { share = new.share; posts = new.posts; posted = new.posted }

@@ -25,9 +25,11 @@ carries contracts, and a proof assistant checks that the code meets them. So it 
 example, that two processors which hold different machines never have a byte of memory in common, in
 whatever order the shell and the processors start, stop and delete machines; that a processor enters
 only a machine that it holds, with page tables that map that machine's memory and nothing else; and
-that what a disk read for a machine's request goes to that machine, and a connection to a forwarded port
-to the machine that the port leads to; and that what answers a connection which a machine opened goes to
-the machine that the table of connections has for it.
+that what is copied for a disk request goes between the buffer of that request and the memory of the machine
+that it is written down for, a frame for a forwarded port only to the machine that the port leads to, and
+one that answers a connection only to the machine that opened the connection that the frame's own headers name.
+Those are statements about single steps. That a whole request or packet arrives, from the drive or the wire to the
+program that waits for it, is not proved, nor that the linked file is the code that was proved.
 
 **That is not yet a proof that machines are isolated from each other.** It rests on assumptions about
 the assembly layer, the processor and the devices, which are not proved, among them that a guest leaves
@@ -174,12 +176,12 @@ wrong, a photo of the screen is the best report. [On a real machine](#on-a-real-
 1. asks the firmware how many logical processors there are (`EFI_MP_SERVICES`). If the firmware
    cannot say, has disabled one, or knows of more than 512, it boots on without the hypervisor;
 2. reserves memory at physical address 0x10000000 that no operating system may use: 2 MiB for
-   the hypervisor's image, and 256 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
-   up to 8 processors, and 6 MiB for 16. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
+   the hypervisor's image, and 512 KiB for each processor, rounded up to 2 MiB. That is 4 MiB for
+   up to 4 processors, 6 MiB for 8, and 10 MiB for 16. It copies the hypervisor there (`boot/efi_stub.S`). If the firmware
    refuses that memory, it boots on without the hypervisor;
 3. enters the hypervisor on every processor at once. The firmware starts it on the others
    (`StartupAllAPs`, without waiting for them), and the stub enters it on its own. On each
-   processor, in that processor's 256 KiB:
+   processor, in that processor's 512 KiB:
    - the assembly layer refuses a processor without XSAVE, AVX, AVX2, BMI1 and BMI2, which the
      Rattle code uses, or with more than 16 KiB of XSAVE state. Otherwise it records the
      firmware's state on that processor and calls the Rattle function `rv_main` (`boot/hv.S`);
@@ -229,7 +231,7 @@ memory and the hypervisor lies, and of 1 GiB above (`logic/rv/Rv/Mtrr.antt`). A 
 than one type is uncacheable, as are the first 2 MiB while the fixed-range MTRRs are on. Under
 EPT the processor no longer applies the MTRRs, so this is what keeps device memory uncacheable
 for the firmware, which runs as the guest. The hypervisor's memory is the exception,
-all of it, every processor's 256 KiB included: the guest cannot reach it through the EPT.
+all of it, every processor's 512 KiB included: the guest cannot reach it through the EPT.
 Nor can its devices, by DMA, where the machine has an IOMMU (VT-d) that ratvisor can use: every
 device then gets the bootstrap processor's EPT as its own table (`confine_devices` in `rv_tables`).
 The EPT also leaves out the IOMMU's registers, by a table of 4 KiB pages for the 2 MiB around them,
@@ -453,7 +455,9 @@ instruction exiting. That holds also each time that a processor changes from one
 to another, whatever the state is that it puts back. What loads Linux, serves the disk and passes
 frames on reads and writes only in the machine's range and in the buffer shared with the stub,
 whatever addresses the machine or a frame gives. At `system boot`, each processor's guest is `Launchable`
-again, as at the start, now with an EPT that maps the pool too. Proved of every processor's EPT for
+again, as at the start, now with an EPT that maps the pool too. It gets there only once no machine has any memory:
+the bootstrap processor opens the pool only then (`opened`, `NoMachine`), and the shell gives the other processors back only
+then (`give_back`). Proved of every processor's EPT for
 the firmware's guest until then, in the x86 model: the firmware has no translation for any address
 in the pool (`guest_confined_pool` in `RvModel.EptLaunch`,
 `resume_guest_confined_pool` in `RvModel.ResumeAll`).
@@ -477,7 +481,8 @@ A contract speaks only of what one processor knows, before and after. `Views.ant
 processor does only what its own view allows by the routines' contracts, then in whatever order they do it,
 every view stays right (`agrees_kept`) and all together is a run of the steps above (`run_reached`). So
 places that the processors' own views say hold different machines have no memory in common
-(`views_isolated`), and nothing of another machine's is in it (`views_nothing_left`).
+(`views_isolated`), and nothing of another machine's is in it (`views_nothing_left`). And the orders that the shell's
+processor knows it gave are the ones in the shared words (`Agrees`), so it may count which places are free.
 
 And of the code, against the contracts of the routines that do these steps:
 - a processor writes Linux to a machine, and enters one, only while it holds it, and with the memory
@@ -488,26 +493,98 @@ And of the code, against the contracts of the routines that do these steps:
   then the machine can get no other; `vm delete` removes no machine that still has memory; and the shell
   answers `system boot` by leaving only when no machine has any (`take_key`);
 - a disk request that ends does so for the machine that the table of requests has for it, with that
-  request's own buffer and place in the machine's ring (`finish`); a frame goes to the memory of the
-  machine that the network code named (`deliver`), and one that came for a forwarded port only to the
-  machine that the port leads to (`lead_in`). A frame that answers a connection goes only to the
-  machine that opened it (`lead_back`), by a table in which a connection is written down as the machine's
-  whose frame it was (`connection`, `connection_six`). Not proved: that a frame belongs to the connection
-  that its port and addresses say.
+  request's own buffer and place in the machine's ring (`finish`). That is proved of the place that `finish` is given.
+  What it then tells the machine is that request's end, once: its status, then its place and how many bytes were written, and only
+  then that there is one more (`Ended`, `Used`), and 0 for the status only if the drive said so (`slot_end`, `ToldVerdict`). It may also tell nothing, as when
+  the driver has switched its ring off. Which request that is, is read from the ring as VIRTIO has it (`NextOf`, `ring_next`): only if the
+  driver has put more there than was taken, the descriptor in the next place, and the header where that descriptor says; and
+  what the request asks is what the header had (`AskedOf`, `take`). For frames, the end names that descriptor too, with no more
+  bytes than the frame has (`Answered`). The data goes to and from
+  the parts of its memory that the request's further descriptors name, each found where the one before says, and nowhere else
+  (`Walked`, `Placed`, `DataOf`; `parts`, `chain`); to the machine only where a descriptor says that the device writes, and from it only
+  where it does not. The status goes where the last descriptor says, if that one is for the device to write, and nowhere otherwise
+  (`StatusAt`). Each ring goes on where it was, one
+  request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
+  places are the shell's own, in no word that other processors write. A reset leaves a 1 in the
+  ring's own shared word (`ring_reset`, `RingsAnew`, for both rings of the card), and the ring begins anew exactly if the shell's
+  processor takes something else than 0 out of there, which it does before each request that it takes or gives back, and out of
+  no other word (`TookAnew`, `Refreshed`). That what one processor leaves in a word is what another takes out is assumed, as
+  of every shared word. That the rings of a machine that starts begin anew is not proved. The model of the processor counts what is
+  copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
+  what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
+  machine (`slot_end`), what the firmware read to the machine whose number it was given (`firmware_end`), what
+  is to be written comes from the machine into the slot's buffer (`take`), and what a machine sends is
+  answered to no other machine (`from_machine`). A frame goes to the memory of the machine that the network
+  code named (`deliver`), and one that came for a forwarded port only to the
+  machine that the port leads to (`lead_in`), where the port is the one in the headers that the packet had
+  (`way_for`). A frame that answers a connection goes only to the
+  machine that opened the connection that its headers name (`lead_back`, `Answers`): the frame is for that
+  connection's port outside, and comes from the address and the port that the machine sent to, with the same
+  protocol. For an ICMP error, that holds of the packet that it quotes. A connection is written down as what
+  the headers of the machine's packet said (`open`, `Opened`), and whatever a machine sends, the only connections
+  that change become its own (`OnlyTo`); the same over IPv6. The headers that the frame then gets are for the address and the port that
+  the connection has for the machine (`given_back`, `Returned`), and with a way in, for the port that the way
+  leads to (`lead_in`). Over IPv6 the address is the machine's latest, in the network with the machine's number, and a
+  way in answers only who is in the network outside (`NearSix`).
 
 Proved of the packets that are led on: their headers are changed in an array of the proved code (`Head`),
 not in the buffer. There the address and the port become what was asked, and no other byte changes but
 the checksum (`turn`, `turn_six`). Who gets the packet finds the checksum of TCP, UDP or ICMP right if and only if
 it was before, as one's complement sums; a UDP packet without one stays without, and none comes to say so by
-chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). Not proved: that the
-array is what the buffer had, and is written back; which address and port the callers ask for; the packets
-that ratvisor writes itself, for DHCP, ARP, pings and IPv6's neighbours; and the errors of ICMP that are led back.
+chance. An IPv4 header that is sealed has the sum that a receiver looks for (`sealed`). ratvisor's own frames
+of ARP have the fields that RFC 826 asks for, and an answer is for the card and the address that asked (`arp`,
+`arp_answer`); the answer to a ping has the two addresses turned around, the kind changed, and a checksum
+that is right if the ping's was (`pong`, `pong_six`).
+
+What a machine sends goes outside only if it is a whole packet (`Whole`), from the machine's own address, or over
+IPv6 from an address in its network, and as `Sent` says: from
+ratvisor's address that the caller gives, one hop less, to where it was for, or with a question for a name to the
+name server; and from the port of a way in that leads to the port that it came from, or of a connection that is
+written down as its own headers have it (`given_out`, `lead_out`). An ICMP error that is led back is for the
+machine's address, and its checksum is right if it was, with the quoted headers changed (`error_back`); the same
+over IPv6. The messages that ratvisor writes itself are made whole in another array (`Page`): its own DHCP
+messages (`wish`), its answers to the machines' (`offer`: the machine's address, ratvisor as the server, the router
+and the name server, and for who asked), and over IPv6 the questions and answers of neighbours, what it says as a
+router, and its question for one (`neighbours`, `router`, `seeks`). Their fields are those of RFC 2131, 2132, 4861
+and 8106, and their checksums are right.
+
+These arrays are written to the buffer before a frame goes on. The model has the byte that each place of the
+buffer was last given (`Share.put`), so it is proved that when a function that delivers or sends a frame is done, what was
+last written there are the proved headers: that nothing which it writes after them, such as the cards' addresses,
+the zeros that fill a short frame or the empty head before a frame, is in their place (`Stands`, `StandsWhole`).
+
+These proofs reach the step that handles one frame (`net_step`). When a frame is copied to a machine, the model
+keeps what its headers in the buffer were at that moment (`Share.seen`, `Showed`), so an order of steps that writes the headers after the copy
+is refused. For every copy the step says why it was made (`Stepped`): for a frame from outside, a way in or a
+connection that its headers name; and for one from a machine, that it was copied from that machine (`CameFrom`), and is
+answered only to it. A machine's connection is written down with the number of the machine that the frame came from.
+
+Not proved: that what is read from the buffer is what came, or what the machine sent, and that no device writes to a
+frame's place meanwhile; and that a frame's other bytes are of the same packet. The headers that these contracts
+speak of are those that the code read.
+
+A packet for outside goes to the card of its next hop, by IPv4 and IPv6: the address that it is for if that is in the
+network outside, or else the router (`Hop`, `HopSix`). The card is the one in the proved table of neighbours, and the
+frame's first six bytes are it (`Carded`, `card_at`). A neighbour's word changes one place of the table at most, only
+for an address in the network outside, never to a card's address that is for many, and a new neighbour gets a place
+only if it spoke to ratvisor (`Learnt`, `LearntSix`). What a router says by IPv6 is taken as RFC 4861 and 8106 have it,
+option by option (`advert`, `took`, `prefixed`): how long it is a router, the network and how long it holds, the most
+bytes in a packet, and the name server. What a machine sends changes no other machine's address (`OnlyPlace`).
+That the neighbours and the router tell the truth is not proved, and cannot be.
+
+What ratvisor has by DHCP is in a table of the proved code (`Lease`), and every change of it is proved
+(`Heard`, `Held`): a message counts only if it answers ratvisor's last question, to its own card; an address is
+taken only if it is the one that was offered, by the server whose offer was taken, or is renewed; and the mask,
+the router, the name server and the time are those of that message's options, each the first of its kind that is long
+enough and lies in the message (`option_from`). That the server tells the truth is not to be proved: DHCP
+has nothing to check it by.
 
 Assumed, not proved: that each routine in `boot/hv.S` does its step of the model, that the processors
 see those steps in one order (the words are written by XCHG), and that no other code writes the words;
 that a running machine writes only the memory that its page tables map, which is its own; and that
-`hw_vm_retire` clears what its contract says. What the firmware left in the memory before the first
-machine is not spoken of, nor are the buffers for disk requests and frames, which are not a machine's.
+`hw_vm_retire` and `hw_vm_zero` clear what their contracts say. What the firmware or the machine itself left there is
+cleared too: a machine's first processor begins only after all of its memory was cleared since the place was given to it
+(`Cleared`, `change_over`). Not spoken of are the buffers for disk requests and frames, which are not a machine's.
 This proof found a race: an earlier version wrote a machine's memory before it announced that it had
 it, so that a machine that was stopped right after its start could be written after its memory had
 gone to another. With one processor slowed down for a test, that hung the second machine.
@@ -518,10 +595,21 @@ machine (`next_command` for NVMe, `next_ask` for USB). For USB that is proved of
 command. The memory is the right part of the request's own buffer. The requests are in a table that only
 the shell's processor has (`Slots`), so the proofs know what it holds, and the last function before the
 drive's queue or the controller's ring asks for the command that the table says is next (`slot_go` for
-NVMe, `give` for USB). For NVMe the function that gives the drive a command requires of each that it is in the partition of
-its slot's disk, for no more than the drive takes at once, and, for the volumes, part of the request under way (`Proper`). Not proved: that a request is written down as the machine's ring had it, but for
-whose it is; where its partition is, which the stub says; that the writes to the queue and the ring do
+NVMe, `give` for USB), with the drive, the partition and its size that the stub gave for that machine (`disk` in the
+model). For NVMe the function that gives the drive a command requires of each that it is in the partition of
+its slot's disk, for no more than the drive takes at once, and, for the volumes, part of the request under way (`Proper`).
+For USB the one that writes the command requires that it is the one asked for, with its length, its direction and a new tag (`Wrapped`).
+A request is written down with the kind, the sector and the
+length that were read from the ring (`record`), and the one that reaches the drivers is the one that the table has (`handle`, `HandedOver`). A slot ends once: a request
+that does not wait cannot be ended (`Closes`), one that failed is with a drive again or has ended (`part_done`), and what is copied to the machine is no longer than what it asked for. An
+earlier version bounded it by the size of the buffer, so that a machine which changed its request meanwhile could have got what
+another's had left there. The volumes' code does not say that it leaves the machines' requests alone, so `rv_vm` looks each time
+that every one is still waited for (`reopen`), which it does not prove to be needed. Not proved: that these were read as the machine wrote them;
+that the stub found the right partition; that a request which ends is the one that was started; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
+
+Every address that a driver gives to a drive, a network card or a USB controller lies in ratvisor's own buffer for
+devices (`InBuffer`). What a device then does with it is its own affair, unless an IOMMU holds it to that.
 
 A single command table drives lookup, arity checks and help rendering. Proved of the shell: lookup and arity
 checks follow that table, and one classifier (`word_kind`) sorts every argument word by its first byte (digit
@@ -566,14 +654,24 @@ remains outside the proofs (`tools/test-screen.py` checks the decoded QEMU frame
 Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with
 one machine argument, the table of machines has that resolved machine running, stopped or gone (and on
 `vm delete`, its name is free), or the outcome (`told`) is that it was not in the state that the command
-needs, or that it was tried and failed (`Does`). `vm create NAME MIB VCPUS [DISKMIB]` makes one machine with
+needs, or that it was in that state, and the command failed (`Does`); `vm delete` never fails for a machine that is stopped. `vm create NAME MIB VCPUS [DISKMIB]` makes one machine with
 the typed valid unused name, size and processors at a free slot (`Creates`), and if it makes a root drive it
 names that new lowest-free volume `NAME` without reusing an existing volume (`Rooted`, `LowestFree`).
+Without a root drive to make, it fails only if the number of processors is wrong, all 64 numbers are taken, or there is no
+room of that size at the pool's start or after any machine (`NoRoom`, `Unmade`); with one, the volumes' drive may be why, too. Every machine in the table is
+one that can start (`Startable`): its memory is in the pool, in whole pages of the size that maps it, and it has
+1 to 64 processors. `rv_vm`'s `start` demands that of its caller, so it has no answer that a machine's memory or number of
+processors is wrong. That too few places are free it says only if so (`few`): if, of the 16 places of each processor
+but the shell's, fewer have no order than the machine has processors (`open_places`). A `vm start` fails only if the stub loaded no Linux, if fewer places are free than the
+machine has processors, after the machine was given its memory and the processors were told, or, for a machine with a volume,
+before anything of it was started (`Unstarted`, `fails` in `start_vm`).
 `vm clone VM NEW` creates a new machine and cloned volume at the lowest free slot, both named `NEW`, while
 the source keeps its name (`Clones`); `stor create` and `stor clone` allocate the lowest free slot with the
 typed valid name (`LowestFree`), and `stor attach`, `stor detach`, `stor write` and `stor read` are bound to
 their resolved volume and machine targets (`VolumeCommands`); `vm console` shows the resolved machine
-(`Shows`). For `system report`, a pure aggregation helper (`collect_report_stats`) walks the 64 machine and
+(`Shows`), and gives it the keys as well as the screen. A key that is typed there goes to
+that machine and no other (`send_key`, `Typed`), unless the machine ended before it was sent (`EndedFirst`). When Enter comes at the prompt,
+the line that was typed is what is obeyed (`Answers`, which has what each of these commands and those of `stor` did). For `system report`, a pure aggregation helper (`collect_report_stats`) walks the 64 machine and
 attachment slots once and proves (`ReportMatches`) exact present, running, stopped (`present == running +
 stopped`), allocated (including stopped machines) and free (`pool_size - allocated`, under `Good`) VM memory
 figures, attachment count (`≤ 64`), the six-boolean → volume-store state mapping (`store_state_of`), and
@@ -585,7 +683,7 @@ and `tools/shell-demo.py`, not proved. "MiB free" is pool minus allocated
 memory, not the largest creatable machine (because of fragmentation and 1 GiB alignment above 3072 MiB).
 Rendering (`render_report`) requires `ReportMatches` on its supplied statistics and preserves `hw`; exact
 `system report` returns `NEXT_KEY` with outcome `OTHER` and extra arguments return `NEXT_KEY` with `NOT_SO`,
-both leaving `hw`, every shell field except `told` (`ShellKept`, including `owners`, `typed`, `past`, `begun`
+both leaving `hw`, every shell field except `told` (`ShellKept`, including `lease`, `typed`, `past`, `begun`
 and `term`), and `disks` unchanged (`obey::reports`, `obey::report_extra`, outside `MutatesVms`, `MutatesWays`,
 `MutatesAttach` and `TouchesStorage`). What `render_report` prints on the screen or serial port is not proved
 to match the fields of `ReportStats` or to stay within 94 bytes per line (`tools/shell-demo.py` checks the raw
@@ -599,13 +697,13 @@ only if it fits before byte 96 (`space_unique`, `unique_space`), extends to the 
 it fits, and produces words accepted by `lookup_group`, `lookup_command`, or `resolve_vm_spec` (bundled in
 `Completed`). `take_key` proves non-Enter keys never change `disks` or `told` (`only_enter`), Tab at the
 prompt returns `NEXT_KEY` with the returned prompt buffer satisfying `Completed` under the post-watch VM
-table without changing history, attachment, forwards, owners, or storage (`tab`), and non-Enter keys while a
+table without changing history, attachment, forwards, lease, or storage (`tab`), and non-Enter keys while a
 console stays shown leave the prompt buffer unchanged (`console_keys`). Not
 proved of Tab completion: what is listed on screen or serial, and that keys arrive as typed. In `rv_volumes` and `rv_area`, `make_named` and `copy_named` return a distinct `Creation` refusal
 reason (`BadName`, `NameTaken`, `NumberTaken`, `NoSource`, `BadSize`, `NotReady`, `DriveFailed`) with an
 `ensures` per reason, and `unused` proves `LowestFree` or `AllUsedBelow` (distinguishing genuine exhaustion
-from drive failure). Not proved: that a command which could work does not fail, and that the text on the
-screen says the outcome.
+from drive failure). Not proved: that a processor answers in time, on which `vm start` and `vm stop` depend; that the volumes' drive
+does; and that the text on the screen says the outcome.
 
 Proved of the firmware's guest: when it goes on after an exit, its registers and its machine are what
 the last exit's handler gave it, up to the call of the assembly routine that enters it (`enter`), unless
@@ -613,28 +711,65 @@ the exit was a key for the open shell: then only that it goes on after the instr
 
 Proved of the virtual processors: a machine is entered only while the processor has the vector
 registers, debug registers and MSRs that were kept for that very place, and those are kept only as that
-place's. The same goes for its general registers and XCR0, at the first entry after another one ran
-(`Saved`), and for the 51 fields of the VMCS that are the guest's own, among them RIP, RSP, RFLAGS, CR0, CR3,
+place's: `hw_slot_save` and `hw_slot_load` say which state it is (`contexts` in the model), so it is
+also proved that `unload` does keep it, and that at a first entry it is what was kept. The same goes for its general registers and XCR0, at the first entry after another one ran
+(`Saved`), which are given back as they were kept and not changed in between (`load`), and for the 51 fields of the VMCS that are the guest's own, among them RIP, RSP, RFLAGS, CR0, CR3,
 CR4 and the segments, and for whether it is in long mode: what `keep_fields` read is what `restore` writes,
 as far as the field keeps it. What its local APIC has, its timer, and the interrupts that wait for it are in a
 table of the proved code too (`Local`), and whatever is done for one virtual processor leaves the others' alone
-(`OnlyAt`). None of the interrupts that wait is lost when new ones come (`gather`), what is delivered is one that
-waited (`ready`), and the timer goes off when its time has come, not before, and then its interrupt waits
-unless the guest masked it (`alarm`). Not proved: that a new one's first values are right, that the
-interrupt which is delivered is the most urgent, and that one that was sent from another processor arrives.
+(`OnlyAt`). None of the interrupts that wait is lost when new ones come, and all that is taken out of the words
+that the processors share is added to them (`gather`). What is delivered is the most urgent one that waited, and all
+others still wait (`ready`). Of an INIT, a SIPI and the interrupts it is proved for the whole look at the shared words (`collect`, `Collected`): each word is
+taken at most once, and what was in it is acted on or waits. Until the timer's
+time nothing changes, and a timer that is not set never comes; then its interrupt waits unless the guest masked it, and no other begins to (`alarm`); and
+no deadline that has come is left when a processor has looked (`collect`). And all this holds from one turn to the next. The contracts note what each virtual processor had when it last left
+the processor, its general registers and the 51 fields (`last_regs`, `last_vmcs`). The scheduler (`serve`) keeps, over every choice,
+switch, order and end, that what is kept for each of the 16 places is that, or that the place starts anew (`AllCarry`).
+Without it no virtual processor can be loaded, and one that is loaded goes on with it (`GoesOn`, `GoesOnFields`).
+When a virtual processor starts, the 51
+fields and the registers that are kept for it are those of a table by the fields' numbers (`start_of`,
+`StartRegisters`): for a machine's first one 32-bit protected mode at 1 MiB, for the others real mode at the page
+that the SIPI names (`begin`). Not proved: that this table is what Linux and the processor's manual ask for, which
+is to be read.
+
+An interrupt that waits is delivered, and there is a bound on when. If one is due by the local APIC's own rule (`Due`: the
+APIC is on, and the vector's class is above the task priority and all that is in service), then at each entry at which
+the guest can take one (IF on, no block by STI or MOV SS, nothing else pending) it gets the most urgent that waits, which
+does not wait any more, and no other begins to (`Gives`, `ready`). So the vector `v` is delivered at the latest at the
+(256 - `v`)-th such entry, if nothing above it comes meanwhile (`delivered_by` in `logic/rv/Rv/Posts.antt`). Not proved:
+that there are such entries. That is up to the guest, which may keep interrupts off for ever, and to the turns that its
+processor gets, as no contract speaks of time.
+
+Proved of the interrupts that a machine's processors send each other: a guest's write to the interrupt command register
+has the interrupt, INIT or SIPI wait for exactly those of the processors that the machine has which the write names, as
+the processor's manual has it, once, with the right vector, and for no processor of another machine (`Sends`, `PostsTo`). NMIs
+and logical destinations are left out: such a write sends nothing.
+What the serial port, a disk or a card of a machine sends goes to that machine only (`PostsIn`). Of a word in which
+interrupts wait, whatever the order in which processors turn bits on in it and take them out: each bit that was turned on was
+taken or still waits, and none was taken that nobody turned on (`all_arrive` in `logic/rv/Rv/Posts.antt`). That assumes that OR and XCHG
+with memory are one step each, and that the shell clears the words only while the machine is stopped. How many processors
+the machine has is in the order that the shell gives for each of them, and `start` gives only orders with the number that
+`create` was given (`Ordered`). A processor takes it from the order that it holds (`count_in`), both for those that an
+interrupt reaches (`Sends`) and for what CPUID says of it; and whatever is so of every order that is given is so of every
+order that is held (`held_orderly` in `logic/rv/Rv/Share.antt`). Only for the interrupts of devices is it read from a shared word: a
+wrong number there could at most drop one, or leave it with a processor that the machine does not have.
 
 Not proved:
-- that an NVMe drive does what its commands say, or that a request which ends late is not taken for
-  another; the code checks for the machine's last reset of its disk;
+- that a drive does what its commands say, and that what it says has ended is the request that had the slot then: a
+  drive's own word for it is the slot's number. Proved is that only a request that waits can end, and only once
+  (`Ends`), and that a new one gets only a slot whose own has ended (`slot_for`, `record`). An NVMe drive that takes too
+  long is stopped before its slots are free again, and the code checks for the machine's last reset of its disk.
+  Of errors it is proved that an NVMe completion with any error in it is a request that failed (`well`, `failed` in `nvme_poll`), as is a USB
+  disk's that did not go well, but for a flush that the disk refuses (`settle`); and that a machine is told that a request of a slot is
+  done only if the last part went well and no byte is left (`outcome`). A request that
+  failed on an NVMe drive is given to it again, at most three times, and not if the drive says that it would fail again
+  (`again`). That the driver read the drive's word right is not proved;
 - the assumptions under "Which processor has which machine" above;
 - anything of the machines in the x86 model: `RvModel`'s theorems are about the firmware's guest;
-- to whom ratvisor sends interrupts, what the emulated devices and the local APIC do, that each
-  virtual processor gets its turn, that a machine's memory is cleared again before Linux goes in (it
-  is, of what the firmware or the machine itself left), and that nothing is left in the processor's registers of the virtual processor before
+- what the emulated devices and the local APIC do, that each
+  virtual processor gets its turn, and that nothing is left in the processor's registers of the virtual processor before
   (each one's vector state, debug registers and MSRs of SYSCALL are kept and put back by
   `hw_slot_save` and `hw_slot_load`; others that no VMCS holds keep their values);
-- that the pool is given to the next system only after the shell's answer to `system boot` (`take_key` is
-  proved to give it only when no machine has memory; the code that acts on it is not);
 - that a machine's disk is the partition that has its GUID, that what is read is what was
   written, and where the network code sends a frame: that no machine reaches another is tried,
   not proved;
@@ -992,7 +1127,7 @@ Needs:
   with `-cpu host`; of QEMU's named processor models, few have the wait-for-SIPI state;
 - UEFI firmware that reports every logical processor through `EFI_MP_SERVICES`, at most 512 and
   none disabled, and starts them for the stub without waiting (OVMF does); that has not locked
-  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 8 processors, 6 MiB for 16) and keeps
+  VMX off; and that lets the stub reserve 0x10000000 up (4 MiB for up to 4 processors, 6 MiB for 8, 10 MiB for 16) and keeps
   every local APIC in xAPIC mode;
 - the Rattle toolchain in `~/.rattle`;
 - the Rattle sources in `upstream/rattle`, at the commit the toolchain was built from
@@ -1483,7 +1618,7 @@ that crate and of the proved crates below it. The list says which should fail. T
 the proved outputs in `build/`, so prove the current sources first, and again after every change:
 
     bash tools/logic.sh && bash tools/prove.sh
-    THREADS=3 tools/mutants.sh          # an hour or more
+    THREADS=9 tools/mutants.sh          # up to four hours
 
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
@@ -1713,7 +1848,7 @@ leaves the firmware's ACPI tables alone, so the guest reads the same SRAT and SL
 ratvisor. `tools/guest/numa.sh` lists the nodes, then touches 256 MiB on the first processor of
 each node and shows which node the memory came from. Against the same boots without ratvisor
 (`BARE=1`), the guest saw the same SRAT entries, processors per node and distances, and the same
-memory ranges on each node, but for the hypervisor's 4 MiB, 0x10000000-0x103FFFFF, which node 0
+memory ranges on each node, but for the hypervisor's memory, then 4 MiB, 0x10000000-0x103FFFFF, which node 0
 lacks. Node 0 has 4096 kB less, and the other nodes' totals match within 16 kB:
 - 2 nodes of 4 processors and 2 GiB: on both nodes the 256 MiB came from the node itself, with
   ratvisor (+282 MiB, +265 MiB) and without (+252 MiB, +257 MiB).
@@ -1802,6 +1937,9 @@ here.
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
+    - `hw_file_size` gives the size that the stub loaded, which does not change, and `hw_slot_keep` keeps the
+      state that no VMCS holds and writes nothing else. What it says of the registers and the fields that the
+      virtual processor had is only a note for the contracts (`last_regs`, `last_vmcs`);
     - `hw_agree` answers "together" only when every processor that the stub counted said it was
       ready, and the same answer to all of them. Its contract says only that it answers 0 to a
       processor that is not ready, and records the answer;
@@ -1824,9 +1962,9 @@ here.
       that its contract names. `hw_ipi`, `hw_word_put`, `hw_word_get` and the `hw_ring_` ones reach
       other processors, and their contracts promise nothing of that. `map_pool` maps the pool in
       the host's page tables, and the stub reads the files, the time and the clock's rate.
-      `hw_vm_buffer`, `hw_vm_get16` and `hw_vm_put16` also move a machine's memory within bounds
-      that they require. `hw_slot_save` and `hw_slot_load` keep what no VMCS holds of a virtual
-      processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap` and
+      `hw_vm_buffer`, `hw_vm_get16`, `hw_vm_put16` and `hw_vm_put64` also move a machine's memory within bounds
+      that they require. The last two, and `hw_vm_say`, which is the same routine as `hw_vm_byte`, note what they wrote, in order (`told`). `hw_slot_save` and `hw_slot_load` keep what no VMCS holds of a virtual
+      processor, and `hw_xapic` puts the local APIC back for the firmware's guest. `hw_word_swap`, `hw_word_take` and
       `hw_word_or` are atomic.
     - The stub's part in disks and network: it finds the machines' partitions and the card, does
       what ratvisor asks of them through the firmware's drivers, halts processors that `system boot`
@@ -2285,6 +2423,11 @@ do not. The main gaps:
     of the contracts' state, so a SIPI exit that does not wait meets them (one mutant);
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
+  - that the rings of a machine that starts begin anew. `start` leaves word of it as it clears the
+    machine's shared words, and what it writes there is not part of its contract (one mutant);
+  - that the shell's processor takes nothing out of the shared words but whether a ring begins anew. Its
+    contracts say it for each look at a ring (`TookAnew`), and of its whole work on the disks and the
+    network only that it may take something out;
   - that a guest's reset resets the machine. Devices are not part of the state that the
     contracts speak of, so the contracts can bound which ports `reset_machine` writes, but not
     that it writes them or what it writes (two mutants show it).

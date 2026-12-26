@@ -7,7 +7,7 @@ mod Disks ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_area.crate.needs use copy_named-returns-clause-crash-goal, fetch-returns-clause-crash-goal, sync-returns-clause-crash-goal, open-returns-then-chunks-gt4194304-clause-holds-goal, open-returns-clause-holds-goal, make_named-returns-clause-holds-goal,
     copy_named-returns-clause-holds-goal, find_named-returns-clause-holds-goal, name_of-returns-clause-holds-goal, remove-returns-clause-holds-goal, size_of-returns-clause-holds-goal, fetch-returns-clause-holds-goal,
-    fetch-returns-clause-done-goal, store-returns-clause-done-goal, store-returns-clause-holds-goal, sync-returns-clause-holds-goal, new_disks-returns-goal,
+    fetch-returns-clause-done-goal, store-returns-clause-done-goal, store-returns-clause-crash-goal, store-returns-clause-holds-goal, sync-returns-clause-holds-goal, new_disks-returns-goal,
     fetch_all-loop-sector-preserved-goal, fetch_all-returns-then-done-count-clause-done-goal, store_all-loop-sector-init-goal,
     store_all-returns-then-not-matches-clause-crash-goal, store_all-loop-sector-preserved-goal, store_all-returns-then-done-count-clause-crash-goal,
     store_all-returns-then-done-count-clause-done-goal, attach-returns-then-sectors-eq18446744073709551615-goal, attach-returns-clause-done-goal, give-returns-goal,
@@ -325,6 +325,22 @@ store-returns-clause-done known done =
       subst (λ (d : Disk). Written v.medium.disk.now d.now a.vol a.sector (piece v.work.old.words a.skip a.count)) (sym last)
         (subst (λ (d : Disk). Written d.now known.borrow-write.new.medium.disk.now a.vol a.sector (piece v.work.old.words a.skip a.count)) first
           (subst (λ l. Written r.now known.borrow-write.new.medium.disk.now a.vol a.sector l) part (e.done done).2)))
+
+pub store-returns-clause-crash {𝓁} : store-returns-clause-crash-goal {𝓁}
+store-returns-clause-crash known _ =
+    let v = known.args.volumes.old in
+    let a = known.args in
+    let r = plain known.replace.result.disk in
+    let first : r ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    let to_ : known.to.result ≡ (a.skip + a.count) * 64 = omega (known.to.is, known.from.is) in
+    let part : known.index-3.result.now ≡ piece v.work.old.words a.skip a.count =
+        known.index-3.ensures.value ∙ ap (λ k. drop k (take known.to.result v.work.old.words)) known.from.is
+          ∙ ap (λ k. drop (a.skip * 64) (take k v.work.old.words)) to_ in
+    let last : disk_of a.volumes.new ≡ plain known.borrow-write.new.medium.disk = grind only (known.end-volumes) in
+    let covers = plain_covers _ known.replace.result.disk known.borrow-write.new.medium.disk known.write-outcome.ensures.crash in
+    subst (λ (d : Disk). Covers (Putting (disk_of v) a.vol a.sector (piece v.work.old.words a.skip a.count)) (disk_of v) d) (sym last)
+      (subst (λ (d : Disk). Covers (Putting d a.vol a.sector (piece v.work.old.words a.skip a.count)) d (plain known.borrow-write.new.medium.disk)) first
+        (subst (λ l. Covers (Putting r a.vol a.sector l) r (plain known.borrow-write.new.medium.disk)) part covers))
 
 pub new_disks-returns {𝓁} : new_disks-returns-goal {𝓁}
 unfolding Attached

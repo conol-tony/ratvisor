@@ -11,6 +11,7 @@ from RattleOwnership.Formula use Definition, ftrue
 from RattleOwnership.Model use Model, model_at, number_of, unlisted
 from std.Option use none
 from Rattle.rv_nvme.types use Slots
+pub from Rv.Machine use InBuffer as Lent
 pub from native.List use get_or, length, set
 
 -- A command that a drive was given: in which slot, which drive, its eight words, and what the drive's queue
@@ -324,8 +325,34 @@ Ready slots = (get_or slots.kind 31 0 ≡ slots.line.right.kind)
   × (slots.line.right.kind ≢ 0 → (get_or slots.sector 31 0 ≡ slots.line.right.at) × (get_or slots.all 31 0 ≡ slots.line.right.long * 512))
 
 -- Whose requests the slots have, and what is asked, is what it was.
+abbrev pub SameWanted : Slots Traffic → Slots Traffic → Type 0
+SameWanted old new =
+    new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; said = new.said; part = new.part; on = new.on; line = new.line }
+
+-- The same, and no slot is taken that was free, but the area's.
+abbrev pub NoneTaken : Slots Traffic → Slots Traffic → Type 0
+NoneTaken old new = (i : ℕ) → i ≢ 31 → get_or old.busy i 0 ≡ 0 → get_or new.busy i 0 ≡ 0
+
 abbrev pub SameAsked : Slots Traffic → Slots Traffic → Type 0
-SameAsked old new = new ≡ record old { busy = new.busy; since = new.since; said = new.said; part = new.part; line = new.line }
+SameAsked old new = SameWanted old new × NoneTaken old new
+
+-- Whatever a drive has, or has done and nobody looked at, its machine still waits for. The volumes' area's slot is
+-- ratvisor's own.
+abbrev pub Open : Slots Traffic → Type 0
+Open s = (i : ℕ) → i ≢ 31 → get_or s.busy i 0 ≢ 0 → get_or s.waits i 0 ≡ 1
+
+-- A drive's request has ended, as the number `done` says: the slot's, or 32 more if it failed. Only one that was
+-- given to a drive and had not ended can; and it is the only one that does. 64 and more is none, and then no request has.
+abbrev pub Ends : Slots Traffic → Slots Traffic → ℕ → Type 0
+Ends old new done =
+    (done < 64 → (get_or old.busy (done % 32) 0 ≡ 1) × (get_or new.busy (done % 32) 0 ≡ 0)
+        × ((i : ℕ) → i ≢ done % 32 → get_or new.busy i 0 ≡ get_or old.busy i 0))
+      × (64 ≤ done → (i : ℕ) → get_or new.busy i 0 ≡ get_or old.busy i 0)
+
+-- A drive's command is over in a slot whose request had been given up before.
+abbrev pub GivenUp : Slots Traffic → Slots Traffic → Type 0
+GivenUp old new = (s : ℕ) × (s < 32) × (get_or old.busy s 0 ≢ 1)
+  × Over old.line new.line s (get_or new.said s 0) × (new.said ≡ set old.said s (get_or new.said s 0))
 
 -- Command `t` is the next part of what slot `slot` asks for, `long` bytes of it, from where `done` of them end:
 -- on the disk of the machine whose request it is, and from or to that place of the slot's buffer.

@@ -1,0 +1,107 @@
+-- One of the words in which something waits for a virtual processor, and all that is done to it.
+--
+-- Any processor may turn bits of it on (`hw_word_or`), and the one that has the virtual processor takes what is there
+-- and leaves 0 (`hw_word_take`). Each is one step, by a locked OR and by XCHG, so all of them are in one order. Whatever
+-- that order is, every bit that was turned on was taken or still waits, and nothing else was taken (`all_arrive`); and
+-- what was taken does not wait any more (`taken_once`).
+--
+-- What is assumed is that each routine is such a step, and that nothing else writes the word meanwhile. The shell clears
+-- it, but only before a machine starts. What has been taken waits in the virtual processor's own words, and `delivered_by`
+-- says by when it is delivered.
+from Prim.Native.Nat use ℕ, bit_or, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt, ℕ_discrete
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, false, true, ◌||◌
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+from native.Bits use test_bit, test_bit-bit_or
+
+pub data Act : Type 0 where
+  -- `hw_word_or`.
+  turn_on : ℕ → Act
+  -- `hw_word_take`.
+  take : Act
+
+-- What the word has after `acts`, if it had `w` before; what all the takes gave, together; and whether bit `b` was turned
+-- on by any of them.
+pub waiting : ℕ → List Act → ℕ
+waiting w [] = w
+waiting w (turn_on bits ∷ rest) = waiting (bit_or w bits) rest
+waiting w (take ∷ rest) = waiting 0 rest
+
+pub given : ℕ → List Act → ℕ
+given w [] = 0
+given w (turn_on bits ∷ rest) = given (bit_or w bits) rest
+given w (take ∷ rest) = bit_or w (given 0 rest)
+
+pub asked : List Act → ℕ → Bool
+asked [] b = false
+asked (turn_on bits ∷ rest) b = test_bit bits b || asked rest b
+asked (take ∷ rest) b = asked rest b
+
+zero_bit : (b : ℕ) → test_bit 0 b ≡ false
+unfolding test_bit
+zero_bit b = grind
+
+pub all_arrive : (acts : List Act) (w b : ℕ)
+    → (test_bit (waiting w acts) b || test_bit (given w acts) b) ≡ (test_bit w b || asked acts b)
+unfolding asked waiting given
+all_arrive [] w b = grind (zero_bit b)
+all_arrive (turn_on bits ∷ rest) w b = grind (all_arrive rest (bit_or w bits) b, test_bit-bit_or w bits b)
+all_arrive (take ∷ rest) w b = grind (all_arrive rest 0 b, test_bit-bit_or w (given 0 rest) b, zero_bit b)
+
+pub taken_once : (rest : List Act) (w : ℕ) → waiting w (take ∷ rest) ≡ waiting 0 rest
+unfolding waiting
+taken_once rest w = refl
+
+-- ---- That what waits is delivered, in the end.
+--
+-- `w t u` says whether the interrupt `u` waits when the virtual processor is entered for the `t`-th time in a state in
+-- which it can take the interrupt `v`, and `h t` is the one that it then gets. What `Turns` asks of each such entry is
+-- what the contract of `ready` promises (`Gives`): it gets one that waits, and none above that does; that one does not
+-- wait any more. And that until the next one, nothing is lost, and nothing above `v` begins to wait.
+abbrev pub Turns : (ℕ → ℕ → Bool) → (ℕ → ℕ) → ℕ → Type 0
+Turns w h v = (t : ℕ) → (w t v ≡ true)
+    → (h t < 256) × (w t (h t) ≡ true) × ((u : ℕ) → u < 256 → h t < u → w t u ≡ false)
+        × (w (suc t) (h t) ≡ false)
+        × (h t ≢ v → w (suc t) v ≡ true)
+        × ((u : ℕ) → u < 256 → v < u → w t u ≡ false → w (suc t) u ≡ false)
+
+clash : true ≡ false → ⊥
+clash e = grind (e)
+
+-- By each turn it was delivered, or it still waits and one more of those above it does not.
+fewer : (w : ℕ → ℕ → Bool) (h : ℕ → ℕ) (v : ℕ) → v < 256 → Turns w h v → w 0 v ≡ true → (t : ℕ) → t + v ≤ 255
+    → ((n : ℕ) × (n < t) × (h n ≡ v)) ⊎ ((w t v ≡ true) × ((u : ℕ) → u < 256 → v < u → 256 ≤ u + t → w t u ≡ false))
+fewer w h v lt turns begins zero room = inr (begins, λ u small above far. absurd (omega (small, far)))
+fewer w h v lt turns begins (suc t) room = elim (fewer w h v lt turns begins t (omega (room))) [
+    | inl (n, before, is) ↦ inl (n, omega (before), is)
+    | inr (waits, none) ↦
+        let turn = turns t waits in
+        elim (ℕ_discrete (h t) v) [
+        | yes is ↦ inl (t, omega, is)
+        | no ne ↦ inr (turn.4 ne, λ u small above far. elim (dec_lt (h t) u) [
+            | yes over ↦ turn.5 u small above (turn.2 u small over)
+            | no under ↦ elim (ℕ_discrete u (h t)) [
+                | yes same ↦ subst (λ (x : ℕ). w (suc t) x ≡ false) (sym same) turn.3
+                | no other ↦
+                    -- One below what was delivered: but that waited, and is among those that did not.
+                    let high : 256 ≤ h t + t = omega (under, other, far) in
+                    let over : v < h t = omega (under, above) in
+                    absurd (clash (sym turn.1 ∙ none (h t) turn.0 over high)) ] ]) ] ]
+
+-- So an interrupt that waits is delivered at the latest at the (256 - v)-th entry at which the processor can take it, if
+-- nothing above it comes meanwhile: the processor's own rule gives those first.
+pub delivered_by : (w : ℕ → ℕ → Bool) (h : ℕ → ℕ) (v : ℕ) → v < 256 → Turns w h v → w 0 v ≡ true
+    → (n : ℕ) × (n < 256 - v) × (h n ≡ v)
+delivered_by w h v lt turns begins =
+    let last = 255 - v in
+    elim (fewer w h v lt turns begins last omega) [
+    | inl (n, before, is) ↦ (n, omega (before, lt), is)
+    | inr (waits, none) ↦
+        let turn = turns last waits in
+        elim (ℕ_discrete (h last) v) [
+        | yes is ↦ (last, omega (lt), is)
+        | no ne ↦ elim (dec_lt v (h last)) [
+            | yes over ↦ absurd (clash (sym turn.1 ∙ none (h last) turn.0 over (omega (over, lt))))
+            | no under ↦ absurd (clash (sym waits ∙ turn.2 v lt (omega (under, ne)))) ] ] ]
