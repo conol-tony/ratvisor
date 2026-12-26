@@ -13,6 +13,10 @@ captures `screendump` images, and decodes every character cell with ratvisor's o
      monitor does here through the display's registers. A panel that needs its link trained again
      is not something that QEMU has.
   4. That `system boot` leaves the screen in the firmware's own mode.
+  5. The same with a damaged EDID, and with a firmware whose SetMode goes wrong (`TROUBLE`), for
+     which panel.c stands in: the loader keeps or takes back the firmware's mode if the new one is
+     refused or is not one that ratvisor can use; and if Ctrl-L does not bring back the mode as it
+     was, nothing at all is drawn until another Ctrl-L does.
 
 Usage:
     tools/test-screen.py [RUN_DIR] [--case NAME]... [--jobs N]
@@ -43,7 +47,8 @@ VGA_800 = ["-global", "VGA.xres=800", "-global", "VGA.yres=600"]
 VGA_4K = ["-global", "VGA.vgamem_mb=64"]            # room for modes up to 4096x2160
 
 # name: processors, the panel's size (None: the firmware does not say) and which protocol has its
-# EDID (0 the active one, 1 the discovered one), QEMU's options, the mode to be chosen, and whether
+# EDID (0 the active one, 1 the discovered one, 2 the active one, damaged, 3 the discovered one, with
+# a damaged active one), QEMU's options, the mode to be chosen, and whether
 # to check the text as well. The firmware starts in 1280x800 unless the options say otherwise.
 CASES = {
     # The mini PC: firmware in 800x600, a 4K panel. Glyphs are doubled there.
@@ -61,6 +66,36 @@ CASES = {
     "no-shape": (4, (3440, 1440), 0, VGA, (2560, 1440), False),
     # The firmware's mode is wider than the 3840 that the shell fills, so it does not stay.
     "clamp": (4, None, 0, VGA + VGA_4K + ["-global", "VGA.xres=4096", "-global", "VGA.yres=2160"], (1920, 1080), False),
+    # A damaged EDID is none, or the other protocol's is taken.
+    "bad-edid": (4, (2560, 1440), 2, VGA, (1920, 1080), False),
+    "bad-active": (4, (2560, 1440), 3, VGA, (2560, 1440), False),
+    # The best mode is refused, or is not what the firmware said: its own mode stays.
+    "refused": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    "other-mode": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    "short": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    "narrow": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    "wraps": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    "small-info": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    # Ctrl-L fails: the mode is refused, or the frame buffer is elsewhere afterwards.
+    "renew-refused": (4, (1920, 1080), 0, VGA, (1920, 1080), False),
+    "renew-moved": (4, (1920, 1080), 0, VGA, (1920, 1080), False),
+    # The same where the loader kept the firmware's mode, so that Ctrl-L leaves the screen in another.
+    "renew-kept": (4, (1280, 800), 0, VGA, (1280, 800), False),
+}
+
+# How the firmware's SetMode goes wrong in a case (`TROUBLE` in tools/efi/panel.c), and in which
+# call: 0 for each that sets another mode than the firmware's own. The loader sets its mode with the
+# first, if it does, and Ctrl-L sets another mode and then the right one.
+TROUBLE = {
+    "refused": ("REFUSED", 0),
+    "other-mode": ("OTHER_MODE", 0),
+    "short": ("SHORT", 0),
+    "narrow": ("NARROW", 0),
+    "wraps": ("WRAPS", 0),
+    "small-info": ("SMALL_INFO", 0),
+    "renew-refused": ("REFUSED", 3),
+    "renew-moved": ("MOVED", 3),
+    "renew-kept": ("REFUSED", 2),
 }
 
 # Colors from crates/rv_screen/src/lib.rt.
@@ -261,7 +296,7 @@ def _check_prompt_and_cursor(look, grid, cursors, label):
     return prow
 
 
-def build_panel(out, size, kind):
+def build_panel(out, size, kind, trouble):
     """Builds tools/efi/panel.c, which starts ratvisor-shell.efi with the EDID of such a panel."""
     shell = os.path.join(REPO, "build", "ratvisor-shell.efi")
     obj = out + ".o"
@@ -269,6 +304,7 @@ def build_panel(out, size, kind):
         ["gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-stack-protector", "-fpic",
          "-mno-red-zone", "-mgeneral-regs-only", "-fno-asynchronous-unwind-tables", "-fcf-protection=none",
          "-fno-ident", f"-DPANEL_W={size[0]}", f"-DPANEL_H={size[1]}", f"-DPANEL_KIND={kind}",
+         f"-DTROUBLE={trouble[0]}", f"-DTROUBLE_AT={trouble[1]}",
          f'-DSHELL="{shell}"', "-c", os.path.join(HERE, "efi", "panel.c"), "-o", obj], check=True)
     subprocess.run(["objcopy", "-R", ".note.GNU-stack", "-R", ".note.gnu.property", obj], check=True)
     subprocess.run(["ld", "-m", "i386pep", "--subsystem", "10", "-e", "efi_main",
@@ -281,7 +317,53 @@ def shell_log(run_dir):
     return os.path.join(run_dir, max(work, key=lambda d: os.path.getmtime(os.path.join(run_dir, d))), "serial.log")
 
 
-def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extra_vga_args, efi=None, text=True, panel=False):
+def check_boot(shell, check, run_dir):
+    """`system boot`: the next program gets the firmware's own mode."""
+    shell.send_keys(b"\x15")
+    shell.io.sendall(b"system boot\r")
+    tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=30.0)
+    tail = "".join(str(part) for part in tail)
+    first = re.search(r"panel: the firmware's mode (\d+x\d+)", open(shell_log(run_dir), errors="replace").read())
+    after = re.search(r"panel: afterwards (\d+x\d+)", tail)
+    check(
+        "`system boot` leaves the screen in the firmware's mode",
+        first is not None and after is not None and first.group(1) == after.group(1),
+        f"first {first and first.group(1)}, afterwards {after and after.group(1)}",
+    )
+
+
+def check_renewal(shell, qmp, capture, check, run_dir, before, recovers):
+    """Ctrl-L where the firmware does not bring back the mode as it was (`TROUBLE`), and once more."""
+    shell.io.sendall(b"\x0c")
+    try:
+        shell.until_raw(r"the firmware did not set the screen's mode again[^\r]*\r\n.*ratvisor> ", timeout=10.0)
+        said = True
+    except Exception as exc:                            # whatever until_raw says of a time that ran out
+        said = False
+        print(f"  {exc}")
+    check("the failed Ctrl-L is told on the serial port", said)
+    dark, still = (os.path.join(run_dir, f"{tag}.ppm") for tag in ("06a-dark", "06b-still"))
+    time.sleep(0.3)
+    qmp.screendump(dark)
+    shell.ask("help system")
+    time.sleep(0.3)
+    qmp.screendump(still)
+    check("nothing is drawn after it", read_ppm(still) == read_ppm(dark), f"{dark} {still}")
+    width, height, pixels = read_ppm(dark)
+    check("nor was before that was told", not any(pixels), f"{width}x{height}, {dark}")
+    if recovers:
+        shell.io.sendall(b"\x0c")
+        time.sleep(1.0)
+        _, _, look, grid, cursors = capture("06c-again")
+        try:
+            _check_prompt_and_cursor(look, grid, cursors, "again")
+            whole = any(r.startswith("ratvisor> help system") for r in grid) and grid[0] == before[0]
+            check("another Ctrl-L draws all of it, with what came between", whole)
+        except AssertionError as exc:
+            check("another Ctrl-L draws all of it, with what came between", False, str(exc))
+
+
+def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extra_vga_args, efi=None, text=True, panel=False, renews=False):
     """Boots ratvisor-shell in one display geometry and verifies all framebuffer invariants."""
     os.makedirs(run_dir, exist_ok=True)
     qmp_sock = os.path.join(run_dir, "qmp.sock")
@@ -353,6 +435,15 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
                     f"got {w}x{h}",
                 )
             if not text:
+                try:
+                    _check_prompt_and_cursor(look, grid, cursors, f"{mode_name}:help")
+                    check("the prompt and the cursor are there", True)
+                except AssertionError as exc:
+                    check("the prompt and the cursor are there", False, str(exc))
+                if renews:
+                    check_renewal(shell, qmp, capture, check, run_dir, grid, recovers=mode_name != "renew-kept")
+                if panel:
+                    check_boot(shell, check, run_dir)
                 return checks, failures
             check(
                 "title row 0 starts with ' ratvisor'",
@@ -505,17 +596,7 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
 
             # 6. The next program gets the firmware's own mode.
             if panel:
-                shell.send_keys(b"\x15")
-                shell.io.sendall(b"system boot\r")
-                tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=30.0)
-                tail = "".join(str(part) for part in tail)
-                first = re.search(r"panel: the firmware's mode (\d+x\d+)", open(shell_log(run_dir), errors="replace").read())
-                after = re.search(r"panel: afterwards (\d+x\d+)", tail)
-                check(
-                    "`system boot` leaves the screen in the firmware's mode",
-                    first is not None and after is not None and first.group(1) == after.group(1),
-                    f"first {first and first.group(1)}, afterwards {after and after.group(1)}",
-                )
+                check_boot(shell, check, run_dir)
         finally:
             qmp.close()
 
@@ -532,11 +613,12 @@ def run_case(name, run_dir):
         if size is not None:
             # run-qemu.sh takes the program from build/.
             fixture = tempfile.mkdtemp(prefix="panel-", dir=os.path.join(REPO, "build"))
-            build_panel(os.path.join(fixture, "panel.efi"), size, kind)
+            build_panel(os.path.join(fixture, "panel.efi"), size, kind, TROUBLE.get(name, ("FINE", 0)))
             efi = os.path.join(os.path.basename(fixture), "panel.efi")
         checks, failures = run_screen_mode(
             load_shell_demo(), load_rv_screen_font(), run_dir, name, smp=smp, expected_res=expected,
             extra_vga_args=vga, efi=efi, text=text, panel=size is not None,
+            renews=name.startswith("renew-"),
         )
     finally:
         if fixture is not None:

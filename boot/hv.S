@@ -1110,8 +1110,15 @@ map_screen:
     cmp %rcx, %rax
     cmova %rcx, %rax
     mov %rax, 24(%r8)
+    mov 16(%r8), %rcx                           /* no row is shorter than its pixels */
+    shl $2, %rcx
+    cmp %rcx, %r10
+    jb 14f
     imul %r10, %rax
-    lea (%r9,%rax), %r15                        /* the end of the rows mapped */
+    jo 14f
+    mov %rax, %r15                              /* the end of the rows mapped */
+    add %r9, %r15
+    jc 14f
     mov %r9, %rax
     and $~0x1fffff, %rax                        /* their first 2 MiB */
     xor %r11d, %r11d                            /* host_pd_screen not yet given a gigabyte */

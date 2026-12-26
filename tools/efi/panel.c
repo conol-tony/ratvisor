@@ -2,7 +2,11 @@
  * a real machine's does: this one publishes the EDID of a panel of PANEL_W by PANEL_H, starts the
  * ratvisor-shell.efi that it carries, and says on the first serial port in which mode the screen
  * was before that and is afterwards. PANEL_KIND is the protocol that has the EDID: 0 for the one in
- * use, 1 for the one that was read, with an empty one in use. */
+ * use, 1 for the one that was read, with an empty one in use, 2 for the one in use, but damaged, and
+ * 3 for the one that was read, with a damaged one in use.
+ *
+ * It can also stand in for a firmware whose SetMode goes wrong, as TROUBLE says (below). That is
+ * with every mode but the one that it started in, or if TROUBLE_AT is not 0, with that call only. */
 typedef unsigned long long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -25,7 +29,26 @@ static u8 bytes[128] = {
     [56] = PANEL_W & 255, [58] = (PANEL_W >> 8) << 4,
     [59] = PANEL_H & 255, [61] = (PANEL_H >> 8) << 4,
 };
-static Edid none, panel = {128, 0};
+static u8 damaged[128];
+static Edid none, panel = {128, 0}, broken = {128, 0};
+
+enum { FINE, REFUSED, SHORT, NARROW, WRAPS, SMALL_INFO, MOVED, OTHER_MODE };
+static EFI u64 (*set_mode)(void *, u32);                /* the firmware's */
+static u32 first_mode, calls;
+
+static EFI u64 troubled_set_mode(void *gop, u32 mode)
+{
+    void *now = AT(void *, gop, 0x18);
+    int trouble = ++calls == TROUBLE_AT || (!TROUBLE_AT && mode != first_mode) ? TROUBLE : FINE;
+    if (trouble == REFUSED) return 0x8000000000000007ull;       /* EFI_DEVICE_ERROR */
+    u64 status = set_mode(gop, trouble == OTHER_MODE ? first_mode : mode);
+    AT(u64, now, 0x10) = trouble == SMALL_INFO ? 20 : 36;
+    if (trouble == SHORT) AT(u64, now, 0x20) = 4096;
+    if (trouble == NARROW) AT(u32, AT(void *, now, 0x08), 0x20) = 800;
+    if (trouble == WRAPS) AT(u64, now, 0x18) = 0xfffffffffffff000ull;
+    if (trouble == MOVED) AT(u64, now, 0x18) += 4096;
+    return status;
+}
 
 __asm__(".section .data\n.balign 16\nshell:\n.incbin \"" SHELL "\"\nshell_end:\n.text\n");
 extern u8 shell[] __attribute__((visibility("hidden"))), shell_end[] __attribute__((visibility("hidden")));
@@ -67,9 +90,13 @@ EFI u64 efi_main(void *image, void *table)
     void *gop = 0, *handle = 0, *child = 0, *ours = 0, *its = 0;
 
     panel.bytes = bytes;                                /* nothing here is relocated */
+    broken.bytes = damaged;
+    for (int i = 0; i < 127; i++) bytes[127] -= bytes[i];       /* they add up to 0 */
+    for (int i = 0; i < 128; i++) damaged[i] = bytes[i];
+    damaged[56] = 0x20, damaged[58] = 0x30, damaged[59] = 0x58, damaged[61] = 0x20;    /* 800 by 600 */
     if (locate(&graphics, 0, &gop)) { text("\r\npanel: no screen\r\n"); return 1; }
-    if (install(&handle, &active, 0, PANEL_KIND ? &none : &panel)
-        || (PANEL_KIND && install(&handle, &discovered, 0, &panel))
+    if (install(&handle, &active, 0, PANEL_KIND == 0 ? &panel : PANEL_KIND == 1 ? &none : &broken)
+        || (PANEL_KIND % 2 == 1 && install(&handle, &discovered, 0, &panel))
         || load(0, image, 0, shell, shell_end - shell, &child)
         || handle_protocol(image, &loaded_image, &ours)
         || handle_protocol(child, &loaded_image, &its)) {
@@ -78,7 +105,13 @@ EFI u64 efi_main(void *image, void *table)
     }
     AT(void *, its, 0x18) = AT(void *, ours, 0x18);     /* DeviceHandle: where its files are */
     say_mode("the firmware's mode ", gop);
+    if (TROUBLE) {
+        first_mode = AT(u32, AT(void *, gop, 0x18), 0x04);
+        set_mode = AT(void *, gop, 0x08);
+        AT(void *, gop, 0x08) = troubled_set_mode;
+    }
     start(child, 0, 0);
+    if (TROUBLE) AT(void *, gop, 0x08) = set_mode;
     say_mode("afterwards ", gop);
     return 0x800000000000000eull;                       /* as ratvisor: the next boot option */
 }

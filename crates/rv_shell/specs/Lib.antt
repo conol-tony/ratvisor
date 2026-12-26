@@ -8,6 +8,7 @@ from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
 pub from Rattle.rv_net.specs use NoWay, OnlyWay
+pub from Rattle.rv_serial.specs use WholeLine
 pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
@@ -1004,6 +1005,40 @@ ShellKept old new =
   × (new.info ≡ old.info)
   × (new.ways ≡ old.ways)
   × (new.owners ≡ old.owners)
+  × (new.screen ≡ old.screen)
+
+-- Every field of `Shell` except `screen` is unchanged.
+abbrev pub ShellButScreen : Shell → Shell → Type 0
+ShellButScreen old new =
+    (new.vms ≡ old.vms)
+  × (new.typed ≡ old.typed)
+  × (new.past ≡ old.past)
+  × (new.begun ≡ old.begun)
+  × (new.term ≡ old.term)
+  × (new.attached ≡ old.attached)
+  × (new.open ≡ old.open)
+  × (new.told ≡ old.told)
+  × (new.info ≡ old.info)
+  × (new.ways ≡ old.ways)
+  × (new.owners ≡ old.owners)
+
+-- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
+abbrev pub key_char : ℕ → ℕ
+key_char key =
+    let code = key % 65536 in
+    cond (eqb (bit_and (key / (2 ^ 32)) 12) 0) code
+      (cond (ltb 63 code && ltb code 128) (code % 32) code)
+
+-- Whether the firmware is asked to set the screen's mode again (`screen`) only follows from the
+-- keys: 0 is as it should be, 1 wanted, 2 asked, 3 failed. It is wanted only if it was, or for
+-- Ctrl-L at the prompt; it is as it should be only if it was, or if it was asked and the
+-- firmware's side says that it is; and `take_key` itself never says that it was asked.
+abbrev pub ScreenStep : Shell → Shell → ℕ → Bool → Type 0
+ScreenStep old new key good =
+    (new.screen ≡ 1 → old.screen ≢ 1 → (key_char key ≡ 12) × (64 ≤ new.attached) × (old.begun ≡ true))
+  × (new.screen ≡ 0 → old.screen ≢ 0 → (old.screen ≡ 2) × (good ≡ true))
+  × (new.screen ≡ 2 → (old.screen ≡ 2) × (old.begun ≡ false))
+  × (new.screen ≤ 3 ⊎ new.screen ≡ old.screen)
 
 abbrev pub ReportMatches : Vms → Disks Token Medium → Bool → Bool → Bool → Bool → Bool → Bool → ReportStats → Type 0
 ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
@@ -1029,13 +1064,6 @@ ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
       → (r.store_chunks ≡ 0) × (r.store_free_chunks ≡ 0) × (r.store_free_mib ≡ 0))
 
 -- ---- Shell Tab completion specs (ratvisor#7) ----
-
--- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
-abbrev pub key_char : ℕ → ℕ
-key_char key =
-    let code = key % 65536 in
-    cond (eqb (bit_and (key / (2 ^ 32)) 12) 0) code
-      (cond (ltb 63 code && ltb code 128) (code % 32) code)
 
 -- Walks words from `from_` in `bytes[0..len)` with fuel `fuel`, returning the count of whole words
 -- strictly before the current word (the last word when it touches `len`, or empty at `len` after a blank).
@@ -1191,12 +1219,6 @@ Completed v old new =
           → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (completed_end old new)))
 
 -- A whole CRLF-terminated console line suitable for one `rv_serial::put_text` call.
-abbrev pub WholeLine : List ℕ → Type 0
-WholeLine bytes =
-  (2 ≤ length bytes)
-    × (get_or bytes (length bytes - 2) 0 ≡ 13)
-    × (get_or bytes (length bytes - 1) 0 ≡ 10)
-
 -- Help-row formatting specification (ratvisor#12): prefix length, padding to column 34,
 -- total assembled length including trailing CRLF, and exact byte at each index.
 abbrev pub help_prefix_len : List ℕ → List ℕ → List ℕ → ℕ

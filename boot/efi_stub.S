@@ -387,7 +387,7 @@ report:
     /* The shell, in ratvisor-shell.efi. This code is the guest now: the firmware reads the keys,
      * from its USB keyboard or serial port, and each goes to ratvisor by VMCALL (`handle` in the
      * ratvisor crate), in rcx: the character in bits 0 to 15, the scan code in bits 16 to 31, and
-     * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms. The answer in rax is
+     * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms; and screen_state in r8. The answer in rax is
      * 0 to go on, 1 to boot the next disk, 2 to reset, 4 to go on without a pause, 5 to read or
      * write a virtual machine's disk (`serve_disk`), 6 to have the USB controller back
      * (`usb_back`), and 7 to set the screen's mode again (`renew_screen`). After each, a frame may go out and another
@@ -418,6 +418,7 @@ report:
     movq $0, disk_result(%rip)
     mov received(%rip), %r10
     movq $0, received(%rip)
+    mov screen_state(%rip), %r8
     vmcall
     call serve_network
     cmp $5, %eax
@@ -576,14 +577,18 @@ ap_procedure:
     pop %rbx
     ret
 
-/* read_screen(gop in rcx, to in r11): writes there where the screen is in its present mode, as
- * rv_screen in hv.S has it: the frame buffer, its bytes a row, its pixels a row and its rows. Only
- * a frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the host maps;
- * else nothing is written. Changes rax, rcx, rdx, r8, r9, r10. */
+/* read_screen(gop in rcx, to in r11) -> eax: 1, and there is written where the screen is in its
+ * present mode, as rv_screen in hv.S has it: the frame buffer, its bytes a row, its pixels a row and
+ * its rows; or 0, and nothing is written, if the hypervisor cannot use it. Nothing that the firmware
+ * says is taken on trust that can be checked: 32-bit pixels, at least 672 by 224, rows no shorter
+ * than their pixels, a frame buffer as large as all of its rows, that ends below the 512 GiB that
+ * the host maps. Changes rcx, rdx, r8, r9, r10. */
 read_screen:
     mov 0x18(%rcx), %rax                        /* gop->Mode */
     test %rax, %rax
     jz 1f
+    cmpq $36, 0x10(%rax)                        /* SizeOfInfo: as much as is read below */
+    jb 1f
     mov 0x08(%rax), %rcx                        /* Mode->Info */
     test %rcx, %rcx
     jz 1f
@@ -594,28 +599,43 @@ read_screen:
     jb 1f
     cmpl $224, 0x08(%rcx)                       /* VerticalResolution */
     jb 1f
+    mov 0x20(%rcx), %r10d                       /* PixelsPerScanLine */
+    cmp %r8d, %r10d
+    jb 1f
+    shl $2, %r10
+    mov 0x08(%rcx), %r9d                        /* the bytes of all rows: less than 2^66, */
+    mov %r10, %rdx
+    imul %r9, %rdx                              /* so the product may not fit */
+    jo 1f
+    cmp %rdx, 0x20(%rax)                        /* FrameBufferSize */
+    jb 1f
     mov 0x18(%rax), %rdx                        /* FrameBufferBase */
-    mov 0x20(%rax), %r9                         /* FrameBufferSize */
-    add %rdx, %r9
-    movabs $0x8000000000, %r10
-    cmp %r10, %r9
+    test %rdx, %rdx
+    jz 1f
+    mov %rdx, %r9
+    add 0x20(%rax), %r9
+    jc 1f
+    movabs $0x8000000000, %rax
+    cmp %rax, %r9
     ja 1f
     mov %rdx, (%r11)
-    mov 0x20(%rcx), %r10d                       /* PixelsPerScanLine */
-    shl $2, %r10
     mov %r10, 8(%r11)
     mov %r8, 16(%r11)
     mov 0x08(%rcx), %r8d
     mov %r8, 24(%r11)
-1:  ret
+    mov $1, %eax
+    ret
+1:  xor %eax, %eax
+    ret
 
 #ifdef RV_SHELL
 /* choose_mode(gop in rcx): sets the mode in which the shell can be read best. Of the modes with a
  * frame buffer that ratvisor can use, at most 3840 by 2160 and no larger than the panel, that is
  * the largest of the panel's shape, or if none has it, the largest. If the firmware does not say
  * what the panel is, it is the largest of at most 1920 by 1080, as a mode that the panel cannot
- * show leaves it dark. The firmware's own mode stays if no other is better, or if the new one is
- * refused. rbx is the system table. */
+ * show leaves it dark. The firmware's own mode stays if ratvisor can use it and no other is better,
+ * and comes back if the new one is refused, or is not what the firmware said that it would be
+ * (read_screen). rbx is the system table. */
 choose_mode:
     push %rsi
     push %rdi
@@ -643,10 +663,13 @@ choose_mode:
     cmp %r14d, %ebp
     cmovb %ebp, %r14d
 1:  xor %r15d, %r15d                            /* the best score: the present mode's */
+    mov %r12, %rcx
+    lea screen_now(%rip), %r11
+    call read_screen
+    test %eax, %eax
+    jz 2f
     mov 0x18(%r12), %rax
     mov 0x08(%rax), %rcx
-    test %rcx, %rcx
-    jz 2f
     call mode_score
     mov %rax, %r15
 2:  test %edi, %edi
@@ -664,6 +687,8 @@ choose_mode:
     call *0x00(%r12)
     test %rax, %rax
     jnz 5f
+    cmpq $36, 0x30(%rsp)                        /* as in read_screen */
+    jb 7f
     mov 0x38(%rsp), %rcx
     call mode_score
     cmp %r15, %rax
@@ -678,14 +703,18 @@ choose_mode:
 6:  mov screen_mode(%rip), %edx
     cmp screen_was(%rip), %edx
     je 9f
-    mov %r12, %rcx                              /* gop->SetMode(gop, mode) */
-    call *0x08(%r12)
-    test %rax, %rax
-    jz 9f
-    mov screen_was(%rip), %edx                  /* refused: the old one again, as it was */
-    mov %edx, screen_mode(%rip)
+    call set_mode
+    test %eax, %eax
+    jnz 8f
+    mov screen_was(%rip), %edx                  /* the old one again, as it was */
     mov %r12, %rcx
     call *0x08(%r12)
+8:  mov 0x18(%r12), %rax                        /* whichever it is now */
+    mov 0x04(%rax), %eax
+    mov %eax, screen_mode(%rip)
+    cmp screen_was(%rip), %eax
+    je 9f
+    movq $3, screen_state(%rip)
 9:  add $0x40, %rsp
     pop %r15
     pop %r14
@@ -693,6 +722,32 @@ choose_mode:
     pop %r12
     pop %rbp
     pop %rdi
+    pop %rsi
+    ret
+
+/* set_mode(mode in edx) -> eax: 1 if the screen is in that mode now, and the hypervisor can use it,
+ * as screen_now says; or 0. SetMode's own answer is not enough. r12 is the protocol. Changes what a
+ * call of the firmware may. */
+set_mode:
+    push %rsi
+    sub $0x20, %rsp
+    mov %edx, %esi
+    mov %r12, %rcx                              /* gop->SetMode(gop, mode) */
+    call *0x08(%r12)
+    wbinvd                                      /* as in print: it makes the screen black */
+    test %rax, %rax
+    jnz 1f
+    mov 0x18(%r12), %rax
+    test %rax, %rax
+    jz 1f
+    cmp 0x04(%rax), %esi                        /* Mode->Mode */
+    jne 1f
+    mov %r12, %rcx
+    lea screen_now(%rip), %r11
+    call read_screen
+    jmp 2f
+1:  xor %eax, %eax
+2:  add $0x20, %rsp
     pop %rsi
     ret
 
@@ -713,6 +768,8 @@ mode_score:
     jb 9f
     cmp %r14d, %r9d
     ja 9f
+    cmp 0x20(%rcx), %r8d
+    ja 9f
     mov %r8, %rax
     imul %r9, %rax
     test %edi, %edi
@@ -732,7 +789,9 @@ mode_score:
 
 /* panel_size() -> edi, ebp: the panel's own columns and rows of pixels, from the first detailed
  * timing of its EDID, as BootServices->LocateProtocol(&guid, NULL, &edid) finds it: the one that
- * the firmware uses, or else the one that it read. 0 and 0 if there is none. */
+ * the firmware uses, or else the one that it read. One whose bytes do not add up to 0 is damaged,
+ * and not used. 0 and 0 if there is none. With several displays it is that of the first that the
+ * firmware names, which may be another's than the graphics protocol's. */
 panel_size:
     push %rsi
     sub $0x30, %rsp
@@ -753,6 +812,14 @@ panel_size:
     movabs $0x00ffffffffffff00, %rax
     cmp %rax, (%rcx)
     jne 2f
+    xor %eax, %eax
+    xor %edx, %edx
+4:  add (%rcx,%rdx), %al                        /* the sum of its first block */
+    inc %edx
+    cmp $128, %edx
+    jb 4b
+    test %al, %al
+    jnz 2f
     cmpw $0, 54(%rcx)                           /* its pixel clock: 0 if it is no timing */
     je 2f
     movzbl 58(%rcx), %edi
@@ -784,20 +851,24 @@ panel_size:
 /* renew_screen: sets the screen's mode again, for a panel that lost its signal when its plug was
  * out: nothing but the firmware's driver starts the link to it. Another mode comes first, as a
  * driver may take a mode that is set already as done. The hypervisor goes on with the frame buffer
- * that it was told of, so it has to be the same afterwards. This code is the guest here. */
+ * that it was told of, so screen_state is 0 unless the screen is there again, in every respect: it
+ * draws nothing from when it asked for this until it hears otherwise. This code is the guest here. */
 renew_screen:
     push %rsi
     push %rdi
     push %r12
     sub $0x30, %rsp
-    mov screen_gop(%rip), %r12
     cmpq $0, screen_is(%rip)                    /* the hypervisor shows nothing there */
     je 9f
+    mov screen_gop(%rip), %r12
+    movq $0, screen_state(%rip)
     mov screen_was(%rip), %esi
     cmp screen_mode(%rip), %esi
     jne 3f
     xor %esi, %esi                              /* or the first other one that is there */
 1:  mov 0x18(%r12), %rax
+    test %rax, %rax
+    jz 9f
     cmp (%rax), %esi
     jae 4f
     cmp screen_mode(%rip), %esi
@@ -815,44 +886,45 @@ renew_screen:
     jmp 3f
 2:  inc %esi
     jmp 1b
-3:  mov %r12, %rcx                              /* gop->SetMode(gop, mode) */
-    mov %esi, %edx
-    call *0x08(%r12)
-4:  mov %r12, %rcx
-    mov screen_mode(%rip), %edx
-    call *0x08(%r12)
-    mov %rax, %rsi
-    wbinvd                                      /* as in print */
-    test %rsi, %rsi
-    jnz 8f
-    lea screen_now(%rip), %r11
-    movq $0, (%r11)
-    mov %r12, %rcx
-    call read_screen
+3:  mov %esi, %edx
+    call set_mode                               /* whatever comes of it */
+4:  mov screen_mode(%rip), %edx
+    call set_mode
+    test %eax, %eax
+    jz 9f
     cld
     lea screen_now(%rip), %rsi
     lea screen_is(%rip), %rdi
     mov $4, %ecx
     repe cmpsq
-    je 9f
-8:  lea text_no_screen(%rip), %rcx
-    call print
+    jne 9f
+    mov $1, %eax
+    mov screen_mode(%rip), %edx
+    cmp screen_was(%rip), %edx
+    je 5f
+    mov $3, %eax
+5:  mov %rax, screen_state(%rip)
 9:  add $0x30, %rsp
     pop %r12
     pop %rdi
     pop %rsi
     ret
 
-/* old_mode: the screen in the firmware's own mode again, if choose_mode set another: what runs
- * next, the firmware's text or a boot loader that was there before, still draws for that one. */
+/* old_mode: the screen in the firmware's own mode again, if it is in another now, whether by
+ * choose_mode or because renew_screen failed: what runs next, the firmware's text or a boot loader
+ * that was there before, still draws for that one. */
 old_mode:
     sub $0x28, %rsp
-    mov screen_was(%rip), %edx
-    cmp screen_mode(%rip), %edx
-    je 1f
-    mov %edx, screen_mode(%rip)
     mov screen_gop(%rip), %rcx
-    call *0x08(%rcx)
+    test %rcx, %rcx
+    jz 1f
+    mov 0x18(%rcx), %rax                        /* gop->Mode */
+    test %rax, %rax
+    jz 1f
+    mov screen_was(%rip), %edx
+    cmp 0x04(%rax), %edx                        /* Mode->Mode: the mode that it is in */
+    je 1f
+    call *0x08(%rcx)                            /* gop->SetMode(gop, mode) */
 1:  add $0x28, %rsp
     ret
 
@@ -861,8 +933,11 @@ screen_gop:                                     /* the EFI_GRAPHICS_OUTPUT_PROTO
     .quad 0
 screen_is:                                      /* the screen as the hypervisor was told of it, */
     .quad 0, 0, 0, 0
-screen_now:                                     /* and as renew_screen left it */
+screen_now:                                     /* and as set_mode left it */
     .quad 0, 0, 0, 0
+screen_state:                                   /* for the hypervisor, with each key: 0 if the */
+    .quad 1                                     /* screen is not as it was told; 1 if it is, or 3 */
+                                                /* if it is and old_mode will set another mode */
 screen_was:                                     /* the firmware's mode, */
     .long 0
 screen_mode:                                    /* and the shell's */
@@ -875,8 +950,6 @@ edid_discovered_guid:                           /* EFI_EDID_DISCOVERED_PROTOCOL_
     .long 0x1c0c34f6
     .word 0xd380, 0x41fa
     .byte 0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa
-text_no_screen:
-    .asciz "ratvisor: the firmware did not set the screen's mode again\r\n"
 
 /* load_files: reads Linux and its initial file system, EFI/ratvisor/vmlinuz and
  * EFI/ratvisor/initrd, to files_at, and leaves where they are and how long in rv_files: from the

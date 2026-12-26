@@ -1189,7 +1189,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, key); ¦ let answer = take_key(hw, layout, shell, disks, key);⏎        regs.xcr0 = answer;
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, key, bit(regs.r8, 0)); ¦ let answer = take_key(hw, layout, shell, disks, key, bit(regs.r8, 0));⏎        regs.xcr0 = answer;
 # The shell still takes keys after `boot`, from the operating system.
 ratvisor ¦ main-shell-never-closed ¦ bsp && shell.open ¦ bsp
 
@@ -2717,22 +2717,50 @@ rv_shell ¦ screen-key-clears-line ¦         shell.screen = WANTED;⏎        r
 # Ctrl-L boots the next disk.
 rv_shell ¦ screen-key-boots ¦         shell.screen = WANTED;⏎        return NEXT_KEY; ¦         shell.screen = WANTED;⏎        return BOOT;
 # The screen is drawn anew with every key from then on.
-rv_shell ¦ screen-drawn-for-ever ¦         shell.screen = SHOWN;⏎        show_again(hw); ¦         shell.screen = ASKED;⏎        show_again(hw);
+rv_shell ¦ screen-drawn-for-ever ¦             shell.screen = SHOWN;⏎            screen_on(hw); ¦             shell.screen = ASKED;⏎            screen_on(hw);
 # `asks_screen` asks while a machine's console is shown, over which the shell's would be drawn.
 rv_shell ¦ screen-asked-in-console ¦     if shell.screen != WANTED || shell.attached < NONE { ¦     if shell.screen != WANTED {
 # `asks_screen` asks again and again.
-rv_shell ¦ screen-asked-for-ever ¦     shell.screen = ASKED;⏎    true ¦     shell.screen = WANTED;⏎    true
+rv_shell ¦ screen-asked-for-ever ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = WANTED;⏎    screen_off(hw);
 # `asks_screen` drops the wish without asking.
-rv_shell ¦ screen-never-asked ¦     shell.screen = ASKED;⏎    true ¦     shell.screen = ASKED;⏎    false
+rv_shell ¦ screen-never-asked ¦     screen_off(hw);⏎    true ¦     screen_off(hw);⏎    false
 # Leaving a machine's console forgets that Ctrl-L was typed.
 rv_shell ¦ screen-leave-forgets ¦     shell.attached = NONE;⏎    detach(hw); ¦     shell.attached = NONE;⏎    shell.screen = SHOWN;⏎    detach(hw);
 # The firmware is told to set the mode without a note of it, so that nothing is drawn afterwards.
-ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_screen(shell) { ¦             if request.kind == 0 {
+ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if request.kind == 0 {
+# The firmware is told to set the mode whenever there is room for it, and the note of it is made up.
+ratvisor ¦ main-screen-unwished ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if request.kind == 0 {⏎                shell.screen = 2;
+# `handle` takes the letter a for Ctrl-L.
+ratvisor ¦ main-key-a-for-screen ¦ take_key(hw, layout, shell, disks, key, bit(regs.r8, 0)) ¦ take_key(hw, layout, shell, disks, if key == 97 { 12 } else { key }, bit(regs.r8, 0))
+# The shell takes the letter a for Ctrl-L.
+rv_shell ¦ screen-key-a ¦     } else if code == 12 {⏎ ¦     } else if code == 12 || code == 97 {⏎
+# `asks_screen` throws away what was typed.
+rv_shell ¦ screen-ask-clears-line ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = ASKED;⏎    shell.typed.len = 0;⏎    screen_off(hw);
+# `system report` has the screen's mode set again.
+rv_shell ¦ screen-report-wants ¦         show_report(hw, &shell.vms, &shell.ways, disks); ¦         show_report(hw, &shell.vms, &shell.ways, disks);⏎        shell.screen = WANTED;
+# `net status` does.
+rv_shell ¦ screen-status-wants ¦         show_network(hw);⏎        return NEXT_KEY; ¦         show_network(hw);⏎        shell.screen = WANTED;⏎        return NEXT_KEY;
+# What the firmware's side says of the screen is not heeded: it is taken to be there again.
+rv_shell ¦ screen-good-unheeded ¦         if screen_good {⏎ ¦         if screen_good || key == 0 {⏎
+# The mode was not set again, but the screen is taken to be as it should be.
+rv_shell ¦ screen-lost-as-shown ¦             shell.screen = LOST; ¦             shell.screen = SHOWN;
+# It is tried again and again without a key.
+rv_shell ¦ screen-lost-as-wanted ¦             shell.screen = LOST; ¦             shell.screen = WANTED;
+# Outside the proofs: `handle` heeds the wrong bit of what the firmware's side says of the screen (what the bits mean is in no contract;
+# tools/test-screen.py sees it, where the loader kept the firmware's mode).
+~ratvisor ¦ x-main-screen-wrong-bit ¦ disks, key, bit(regs.r8, 0)) ¦ disks, key, bit(regs.r8, 1))
+# Outside the proofs: what is drawn after `system boot`, when the mode is another, is drawn in the old shape (what the screen shows is in no
+# contract, and no test sees it either: ratvisor says something then only if it stops the machine).
+~ratvisor ¦ x-main-boot-not-dark ¦                 if bit(regs.r8, 1) { ¦                 if bit(regs.r8, 2) {
+# Outside the proofs: ratvisor draws on while the mode is being set again, and if that failed (the same; tools/test-screen.py sees it).
+~rv_shell ¦ x-screen-ask-not-dark ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = ASKED;
+# Outside the proofs: `draw_char` draws on a screen that is off (the same).
+~rv_screen ¦ x-screen-dark-unheeded ¦ row >= MOST_ROWS || hw_word_get(hw, DARK) != 0 { ¦ row >= MOST_ROWS {
 # Outside the proofs: the wish for the screen takes the place of a machine's request to its disk, which is then never done (what the answers mean
 # to the stub is in no contract).
-~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(shell) { ¦             if asks_screen(shell) {
+~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if asks_screen(hw, shell) {
 # Outside the proofs: nothing is drawn after the mode was set again (what the screen shows is in no contract; tools/test-screen.py sees it).
-~rv_shell ¦ x-screen-not-drawn ¦         shell.screen = SHOWN;⏎        show_again(hw); ¦         shell.screen = SHOWN;
+~rv_shell ¦ x-screen-not-drawn ¦             screen_on(hw);⏎            show_again(hw); ¦             screen_on(hw);
 # Outside the proofs: the processors' cells are not drawn again (the same).
 ~rv_screen ¦ x-screen-cells-left-out ¦     while index < 512 && index < hw_cpus(hw) { ¦     while index < 0 && index < hw_cpus(hw) {
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.

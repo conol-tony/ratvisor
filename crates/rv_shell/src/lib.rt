@@ -16,7 +16,7 @@ use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
-use rv_screen::{entry_row, show, show_again};
+use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
@@ -689,15 +689,17 @@ pub struct Shell {
     pub info: Info,
     pub ways: Ways,
     pub owners: Owners,
-    /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED` or `ASKED`.
+    /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED`, `ASKED` or `LOST`.
     pub screen: u64,
 }
 
 /// The screen is as it should be; or its mode is to be set again, as Ctrl-L asked; or the
-/// firmware's side was told to, and has done it by the time of its next call.
+/// firmware's side was told to, and says with its next call whether it did; or it did not, and
+/// nothing is drawn (`screen_off`) until it does for another Ctrl-L.
 const SHOWN: u64 = 0;
 const WANTED: u64 = 1;
 const ASKED: u64 = 2;
+const LOST: u64 = 3;
 
 /// What `attached` is while the shell itself is shown.
 const NONE: u64 = 64;
@@ -730,6 +732,7 @@ pub const AT_ONCE: u64 = 4;
 fn begin(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
+    ensures screen { shell.new.screen ≡ shell.old.screen }
 {
     shell.begun = true;
     let mut line = new_line();
@@ -1088,8 +1091,13 @@ fn show_network(hw: &mut Hw)
     }
     if hw_nic_there(hw) {
         let card = nic_look(hw);
-        put_text(hw, if card.works { b"ratvisor drives the network card\r\n" } else { b"the network card did not start\r\n" });
-        say(hw, if card.works { b"  its state now" } else { b"    its state now" }, card.state);
+        if card.works {
+            put_text(hw, b"ratvisor drives the network card\r\n");
+        } else {
+            put_text(hw, b"the network card did not start\r\n");
+            echo(hw, b"  ");
+        }
+        say(hw, b"  its state now", card.state);
         add_text(&mut line, b"  frames that came: ");
         add_number(&mut line, card.came);
         add_text(&mut line, b", and went: ");
@@ -2949,6 +2957,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
     ensures answers { result ≤ 4 }
+    ensures screen { shell.new.screen ≡ shell.old.screen }
 {
     shell.told = OTHER;
     let len = shell.typed.len;
@@ -3643,10 +3652,12 @@ fn prompt(hw: &mut Hw, shell: &Shell)
 }
 
 /// Whether the firmware's side is to set the screen's mode again now, which is then asked of it.
-/// Not while a machine's console is shown: the wish waits for the prompt.
-pub fn asks_screen(shell: &mut Shell) -> bool
+/// Not while a machine's console is shown: the wish waits for the prompt. Nothing is drawn from
+/// then on, until `take_key` hears that the screen is there again.
+pub fn asks_screen(hw: &mut Hw, shell: &mut Shell) -> bool
     requires { specs.Fine shell.old }
-    ensures { specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) × (shell.new.open ≡ shell.old.open) }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    ensures kept { specs.ShellButScreen shell.old shell.new }
     ensures asked { result ≡ true → (shell.old.screen ≡ 1) × (shell.new.screen ≡ 2) × (64 ≤ shell.old.attached) }
     ensures wanted { shell.old.screen ≡ 1 → 64 ≤ shell.old.attached → result ≡ true }
     ensures not { result ≡ false → shell.new ≡ shell.old }
@@ -3655,15 +3666,17 @@ pub fn asks_screen(shell: &mut Shell) -> bool
         return false;
     }
     shell.screen = ASKED;
+    screen_off(hw);
     true
 }
 
 /// Takes a key that was typed (its character in bits 0 to 15, its scan code in bits 16 to 31, and
 /// the state of the shift keys from bit 32 on), or 0 for none, and says what to do next. The
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
+/// `screen_good` is what it says of the screen: that it is as `rv_main` was told.
 /// Of this processor's state only what it knows of the machines changes: the machines' memory stays
 /// apart, and what the processors were told of it is what the table says.
-pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, key: u64) -> u64
+pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, key: u64, screen_good: bool) -> u64
     requires { specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
@@ -3692,10 +3705,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
           → (result ≡ 0) × (shell.new.screen ≡ 1) × (shell.new.typed ≡ shell.old.typed)
             × (shell.new.attached ≡ shell.old.attached)
     }
-    ensures drawn {
-        shell.old.begun ≡ true → specs.key_char key ≢ 13 → specs.key_char key ≢ 10 → shell.old.screen ≡ 2
-          → shell.new.screen ≢ 2
-    }
+    ensures screen_step { specs.ScreenStep shell.old shell.new key screen_good }
     ensures answers { result ≤ 4 }
 {
     if !shell.begun {
@@ -3705,8 +3715,15 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         return NEXT_KEY;
     }
     if shell.screen == ASKED {
-        shell.screen = SHOWN;
-        show_again(hw);
+        if screen_good {
+            shell.screen = SHOWN;
+            screen_on(hw);
+            show_again(hw);
+        } else {
+            shell.screen = LOST;
+            echo(hw, b"\r\x1b[K");
+            put_text(hw, b"the firmware did not set the screen's mode again: nothing is shown there. Ctrl-L tries once more\r\n");
+        }
         prompt(hw, shell);
     }
     if watch(hw, shell) && shell.attached >= NONE {
