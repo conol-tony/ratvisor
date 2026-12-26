@@ -3465,6 +3465,18 @@ rv_vm ¦ hand-end-stays-open ¦     slots.waits[slot as usize] = 0;⏎    let ri
 rv_vm ¦ hand-record-not-open ¦ slots.waits[slot as usize] = 1; ¦ slots.waits[slot as usize] = 0;
 # A machine that changed its request since gets more than it asked for: what is left of another's.
 rv_vm ¦ hand-leak-old-data ¦ let most = if all > MOST_BYTES { MOST_BYTES } else { all }; ¦ let most = MOST_BYTES;
+# Taking a request copies up to twice as much as the buffer has room for.
+rv_vm ¦ path-take-past-most ¦ data_of(slot), MOST_BYTES, &mut last); ¦ data_of(slot), MOST_BYTES * 2, &mut last);
+# A hung drive's request is answered with what the buffer holds, which is another request's.
+rv_vm ¦ path-hung-shows-buffer ¦     refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true ¦     let rings = ring_at(hw, vm, size, DISK);⏎    if rings != 0 {⏎        chain(hw, layout, base, size, rings, request.head, data_of(VOLUME_SLOT), request.bytes % MOST_BYTES, true);⏎    }⏎    refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true
+# A hung drive's request is told as done.
+rv_vm ¦ path-hung-told-good ¦     refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true ¦     refuse(hw, layout, turns, base, size, vm, request.head, 0);⏎    true
+# A hung drive's request is taken into another slot's part of the buffer, which a drive may be using.
+rv_vm ¦ path-hung-other-buffer ¦     let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    refuse( ¦     let request = take(hw, layout, turns, base, size, vm, 0);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    refuse(
+# A volume's request is copied to the machine a second time, whatever way its parts go and whether or not it was read.
+rv_vm ¦ path-volume-copied-twice ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at); ¦     let rings = ring_at(hw, vm, size, DISK);⏎    if rings != 0 {⏎        chain(hw, layout, base, size, rings, request.head, data_of(0), MOST_BYTES, true);⏎    }⏎    let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);
+# A volume's request is taken into another slot's part of the buffer, which a drive may be using.
+rv_vm ¦ path-volume-other-buffer ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT); ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, 0);
 # ---- rv_vm: whom an interrupt is sent to
 # An interrupt is written down for another vector.
 rv_vm ¦ posts-word ¦ vcpu(vm, k, vector / 64), bit_of(vector % 64) ¦ vcpu(vm, k, 0), bit_of(vector % 64)

@@ -24,7 +24,7 @@ in a driver means the driver will consider that device.
 | CPU | Intel x86-64 with VT-x enabled, EPT, unrestricted guest, XSAVE state up to 16 KiB, AVX, AVX2, BMI1 and BMI2. See [Build and run](README.md#build-and-run) for the full VMX requirements. |
 | Firmware | Boot in UEFI mode. The supplied images are unsigned and require Secure Boot off. Firmware must leave the local APICs in **xAPIC** mode. ratvisor does not detect an incompatible x2APIC handoff. |
 | Processors | UEFI MP Services must report all logical processors enabled, at most 512, and allow nonblocking `StartupAllAPs`. Shell VMs need at least one processor besides the bootstrap processor. |
-| RAM | UEFI must allow the [hypervisor reservation](boot/layout.h) at `0x10000000` (4 MiB for 1–8 logical processors, 6 MiB for 9–16). For shell VMs, plan on more than 6 GiB total. The [stub](boot/efi_stub.S#L190) needs contiguous space for a pool above 4 GiB. |
+| RAM | UEFI must allow the [hypervisor reservation](boot/layout.h) at `0x10000000` (4 MiB for 1–4 logical processors, 6 MiB for 5–8, 8 MiB for 9–12, 10 MiB for 13–16). For shell VMs, plan on more than 6 GiB total. The [stub](boot/efi_stub.S#L190) needs contiguous space for a pool above 4 GiB. |
 | Address space | RAM and device registers used by the guest must be below 512 GiB and within the CPU's physical address range. Check high PCI BAR placements on large systems. |
 | Display and console | For screen output a [UEFI graphics mode](boot/efi_stub.S#L588) must provide a 32-bit RGB or BGR framebuffer at least 672 × 224, entirely below 512 GiB. Diagnostics also go to COM1. |
 

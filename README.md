@@ -63,9 +63,9 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 20,800 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 156 primitives written in
-  assembly. The assembly layer (about 5,450 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** The Rattle code (sixteen crates, about 22,600 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 164 primitives written in
+  assembly. The assembly layer (about 5,550 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -603,7 +603,8 @@ A request is written down with the kind, the sector and the
 length that were read from the ring (`record`), and the one that reaches the drivers is the one that the table has (`handle`, `HandedOver`). A slot ends once: a request
 that does not wait cannot be ended (`Closes`), one that failed is with a drive again or has ended (`part_done`), and what is copied to the machine is no longer than what it asked for. An
 earlier version bounded it by the size of the buffer, so that a machine which changed its request meanwhile could have got what
-another's had left there. The volumes' code does not say that it leaves the machines' requests alone, so `rv_vm` looks each time
+another's had left there. Both hold on the path of the volumes too (`volume_take`), and a request to a drive that hangs copies nothing to the
+machine but its status (`hung_take`). The volumes' code does not say that it leaves the machines' requests alone, so `rv_vm` looks each time
 that every one is still waited for (`reopen`), which it does not prove to be needed. Not proved: that these were read as the machine wrote them;
 that the stub found the right partition; that a request which ends is the one that was started; that the writes to the queue and the ring do
 what they are for; and what the list of the pages after the first says (NVMe).
@@ -1296,8 +1297,8 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 156 assembly primitives (the `unsafe extern "C"` blocks: 96 in rv_hw, 15 in rv_nvme, 14 in rv_area
-and 31 in rv_usb) are assumed, not
+The contracts of the 164 assembly primitives (the `unsafe extern "C"` blocks: 103 in rv_hw, 15 in rv_nvme, 14 in rv_area
+and 32 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1594,7 +1595,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 156 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 164 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1607,8 +1608,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1095 mutants:
-- 1077 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1434 mutants:
+- 1416 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1640,11 +1641,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 116 survive, each marked in the list with its reason:
+The other 110 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 98 lie outside what the proofs claim, and the "Limits" below list them:
-  - a packet sent with another address than ratvisor's own outside;
+- 92 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
@@ -1662,8 +1662,7 @@ The other 116 survive, each marked in the list with its reason:
     machine;
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
-  - a USB disk's request that failed, taken for one that did not, and a USB controller that is not
-    told that an end counts its packets anew;
+  - a USB controller that is not told that an end counts its packets anew;
   - of the volumes' area on a USB disk (40 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `stor format` that is
@@ -1687,10 +1686,9 @@ The other 116 survive, each marked in the list with its reason:
     keyboard is asked for more of a controller that was given up, machines' requests go on though a key waits to be shown, and
     the first machine always comes first, so that no other gets a turn while keys are typed (`tools/usb-io.py --two` sees the last two; four mutants);
   - a network card that is never told to receive;
-  - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
-  - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
-    cleared again before Linux goes in, a virtual processor that keeps its real one for ever, a packet of
-    another kind taken for IPv4, its serial port that never has input, and a terminal that never scrolls;
+  - a virtual processor that keeps its real one for ever, a virtual machine's serial port that never has input, and
+    a terminal that never scrolls;
+  - a machine that starts with its rings where the last one left them;
   - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); and the other processors not told of a
@@ -1931,9 +1929,9 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
-  - The contracts of its 156 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
-    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 31 in `crates/rv_usb/src/lib.rt` (`unsafe
+  - `boot/hv.S` (about 2,900 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
+  - The contracts of its 164 primitives, which the proofs assume: 103 in `crates/rv_hw/src/lib.rt`, 15 in
+    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 32 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);

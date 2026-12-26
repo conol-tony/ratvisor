@@ -1563,6 +1563,23 @@ fn record(slots: &mut Slots, now: u64, request: &Request)
     slots.waits[slot as usize] = 1;
 }
 
+/// Ends a machine's next request to a drive that is hung with an error, and says whether there was one. Nothing is copied to
+/// the machine but the status: what the buffer holds is another request's.
+fn hung_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64) -> bool
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size (specs.data_of 30) 131072 0 }
+{
+    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);
+    if request.kind == 0 {
+        return false;
+    }
+    refuse(hw, layout, turns, base, size, vm, request.head, 1);
+    true
+}
+
 /// Gives a drive of ratvisor's own the next request of machine `vm`. It says whether there was one. While the
 /// drive neither answers nor stops, the request fails at once, and takes no slot.
 fn drive_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots, base: u64, size: u64, vm: u64) -> bool
@@ -1575,12 +1592,7 @@ fn drive_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots
     ensures open { specs.Open slots.new }
 {
     if drive_hung(hw, drive_of(hw, vm)) {
-        let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);
-        if request.kind == 0 {
-            return false;
-        }
-        refuse(hw, layout, turns, base, size, vm, request.head, 1);
-        return true;
+        return hung_take(hw, layout, turns, base, size, vm);
     }
     let slot = slot_for(hw, slots, vm);
     if slot >= DISK_SLOTS {
@@ -1626,6 +1638,10 @@ fn volume_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disk
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures open { specs.Open disks.new.slots }
+    ensures copies {
+        (taken : specs.Share) × specs.Between hw.old.share taken base size (specs.data_of 30) 131072 0
+          × specs.Between taken hw.new.share base size (specs.data_of 30) 131072 1
+    }
 {
     let at = slot_buffer(VOLUME_SLOT);
     let now = epoch(hw, vm);
