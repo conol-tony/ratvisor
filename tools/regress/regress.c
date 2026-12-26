@@ -1,7 +1,8 @@
 /* Runs ratvisor's compiled code (every crate, and the assembly layer's own primitives) as an ordinary Linux program, with a
  * machine's memory at 4 GiB, and does to it what no demo can do on purpose: a driver resets its ring just while ratvisor is at
  * a request of that ring. It also looks, at each touch of the ring's memory, whether ratvisor had said that it is there
- * (VM_HELD), which is what a reset waits for; and deletes a machine that has connections, by the shell's own command.
+ * (VM_HELD), which is what a reset waits for; has a second processor, which is a thread, do ratvisor's own reset while the first
+ * is at a request; and deletes a machine that has connections, by the shell's own command.
  *
  * What touches hardware is replaced (ld --wrap): the ports, MSRs and interrupts to other processors. */
 #include "layout.h"
@@ -17,6 +18,7 @@ u64 t_key(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixe
 
 void t_talk(void *fours, void *sixes, u64 i, u64 what);
 u64 t_what(void *fours, void *sixes, u64 i, u8 six);
+void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
 
 /* ---- Linux. */
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
@@ -69,6 +71,22 @@ static void reset(u64 ring) { shared_words[45568 + VM * 512 + ring * 8 + 7] = 1;
 
 static u64 due = ~0ull;                             /* the ring to reset at the next touch of that kind */
 static int due_say, unheld, touches;
+/* ---- The second processor. When the first is about to touch `gate`, it has the second begin the reset of `gate_dev`, as the
+ * driver's write to the device's status does; and goes on once that has left its word, and has had time to end if it does not
+ * wait. */
+static u64 gate = ~0ull, gate_dev;
+static int go, over, early, met;                    /* `early`: the reset ended while the first was still there */
+static u64 look(int *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static void rest(void) { u64 t[2] = {0, 100000}; sys(35, (long)t, 0, 0, 0, 0, 0); }
+static void at_gate(u64 where) {
+    if (where != gate) return;
+    gate = ~0ull; met++;
+    __atomic_store_n(&go, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&shared_words[45568 + VM * 512 + gate_dev * 8 + 7], __ATOMIC_SEQ_CST) != 1 && !look(&over)) rest();
+    for (int i = 0; i < 500 && !look(&over); i++) rest();
+    early = look(&over);
+}
+
 static void touch(u64 where) {
     if (where < 0x10000 || where >= 0x80000) return;
     touches++;
@@ -79,7 +97,9 @@ static void now(void) { if (due != ~0ull) { u64 ring = due; due = ~0ull; reset(r
 u64 __real_hw_vm_ask16(void *, u64 *, u64, u64, u64);
 u64 __wrap_hw_vm_ask16(void *h, u64 *l, u64 b, u64 s, u64 a) { touch(a); return __real_hw_vm_ask16(h, l, b, s, a); }
 void __real_hw_vm_put16(void *, u64 *, u64, u64, u64, u64);
-void __wrap_hw_vm_put16(void *h, u64 *l, u64 b, u64 s, u64 a, u64 v) { touch(a); __real_hw_vm_put16(h, l, b, s, a, v); }
+void __wrap_hw_vm_put16(void *h, u64 *l, u64 b, u64 s, u64 a, u64 v) { touch(a); at_gate(a); __real_hw_vm_put16(h, l, b, s, a, v); }
+u64 __real_hw_vm_get16(void *, u64 *, u64, u64, u64);
+u64 __wrap_hw_vm_get16(void *h, u64 *l, u64 b, u64 s, u64 a) { touch(a); at_gate(a); return __real_hw_vm_get16(h, l, b, s, a); }
 void __real_hw_vm_put64(void *, u64 *, u64, u64, u64, u64);
 void __wrap_hw_vm_put64(void *h, u64 *l, u64 b, u64 s, u64 a, u64 v) { touch(a); __real_hw_vm_put64(h, l, b, s, a, v); }
 void __real_hw_vm_say(void *, u64 *, u64, u64, u64, u64);
@@ -140,12 +160,12 @@ static void disk(void *hw, u64 *layout, void *turns, void *disks) {
     is("ends", used(OLD), 1); is("the byte that is not for the status", mem[DATA + 0x800], 0xaa);
 }
 
+#define STEP() (ring == SENT ? t_net_take(hw, layout, turns, VM, 0) : t_net_give(hw, layout, turns, VM, 0, 60))
 static void net(void *hw, u64 *layout, void *turns, u64 ring) {
     for (int k = 0; k < 2; k++) {
         put(ring == SENT ? "the ring for frames sent" : "the ring for frames got"); put(k ? ", reset while one is copied\n" : ", not reset\n");
         fresh(ring); reset(ring); place(ring, OLD);
         u64 none = ring == SENT ? 0 : 64;
-        #define STEP() (ring == SENT ? t_net_take(hw, layout, turns, VM, 0) : t_net_give(hw, layout, turns, VM, 0, 60))
         is("a frame, of a ring that just began", STEP(), none);
         part(OLD, 0, DATA, 70, ring == SENT ? 0 : 2, 0); offer(OLD, 0);
         part(NEW, 7, DATA + 0x1000, 70, ring == SENT ? 0 : 2, 0); offer(NEW, 7);
@@ -158,6 +178,50 @@ static void net(void *hw, u64 *layout, void *turns, u64 ring) {
             u64 r = STEP(); if (r == none) r = STEP();
             is("the next frame", r, did); is("ends in the ring that is, then", used(NEW), 1); is("whose", used_head(NEW, 0), 7);
         }
+    }
+}
+
+/* The reset itself, by the second processor, at three moments: just before the request's end is written, after which ratvisor
+ * says that there was an interrupt; at the look into the MSI-X table for that interrupt, after which it waits, as it is masked;
+ * and at the same look for one that waited since before. What the ring was leaves nothing to the next one. */
+#define TABLE 0x60000ull
+static void set(void *hw, u64 dev, u64 where, u64 value) { t_virtio_write(hw, VM, dev, where, value); }
+static void meet(void *hw, u64 *layout, void *turns, void *disks, u64 ring) {
+    static const char *when[] = {"before the request's end is written", "when its interrupt is to wait", "when one that waited is looked at"};
+    u64 dev = ring == DISK ? DISK : NET, did = ring == DISK ? 1 : ring == SENT ? 60 : VM;
+    #define TURN(answer) (ring == DISK ? t_disk_step(hw, layout, turns, disks, answer) : STEP())
+    for (int k = 0; k < 3; k++) {
+        put(ring == DISK ? "the disk" : ring == SENT ? "the card, at a frame sent" : "the card, at a frame got");
+        put(" is reset by another processor "); put(when[k]); put("\n");
+        fresh(ring); reset(ring); place(ring, OLD); TURN(0);
+        if (ring == DISK) { read_request(OLD, 0, 1); is("the request that is taken", TURN(0), 1); }
+        else { part(OLD, 0, DATA, 70, ring == SENT ? 0 : 2, 0); offer(OLD, 0); }
+        if (k) {                                    /* MSI-X is on, and entry 1, which is the ring's, is masked */
+            *at(dev + 28) = 2; *at(dev + 26) = TABLE; *at(ring + 33) = 1; R32(TABLE + 16 + 12) = 1; R16(OLD + 2048) = 0;
+        }
+        if (k == 2) *at(ring + 36) = 1;
+        gate_dev = dev; met = early = go = over = 0; gate = k ? TABLE + 16 + 12 : OLD + 4098;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        u64 r = k == 2 ? t_disk_step(hw, layout, turns, disks, 0) : TURN(1);
+        if (k != 2 && ring != DISK) is("the frame that was under way", r, did);
+        is("they met", met, 1);
+        if (!met) { gate = ~0ull; continue; }
+        while (!look(&over)) rest();
+        is("the reset was over while the ring was in use", early, 0);
+        is("an interrupt that the driver finds after it", *at(dev + 22), 0);
+        is("an interrupt that waits after it", *at(ring + 36), 0);
+        is("where the ring is", *at(ring + 32), 0); is("its vector", *at(ring + 33), 0xffff);
+        /* The next driver, by the same writes as a driver's. */
+        u64 was = used(OLD);
+        *at(dev + 28) = 0;
+        set(hw, dev, 14, ring == SENT); set(hw, dev, 8, NEW / 4096); set(hw, dev, 18, 4);
+        is("where the next ring is", *at(ring + 32), NEW / 4096);
+        TURN(0);                                    /* it finds the word that the reset left */
+        if (ring == DISK) { read_request(NEW, 7, 2); is("the next request", TURN(0), 1 + 7 * 256); TURN(1); }
+        else { part(NEW, 7, DATA + 0x1000, 70, ring == SENT ? 0 : 2, 0); offer(NEW, 7); is("the next frame", TURN(0), did); }
+        is("ends in the ring that is", used(NEW), 1); is("whose", used_head(NEW, 0), 7);
+        is("ends in the ring that was, since", used(OLD), was);
+        is("its interrupt", *at(dev + 22), 1);
     }
 }
 
@@ -206,14 +270,42 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     disk(hw, layout, turns, disks);
     net(hw, layout, turns, SENT);
     net(hw, layout, turns, NET);
+    meet(hw, layout, turns, disks, DISK);
+    meet(hw, layout, turns, disks, SENT);
+    meet(hw, layout, turns, disks, NET);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
     connections(hw, layout, shell, disks, fours, sixes);
 }
 
-/* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. */
-static u8 *block;                                   /* it lies at a multiple of its size */
+/* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. It lies at a
+ * multiple of its size. The result is its top. */
+static u8 *block, *second;
+static u64 new_block(u8 **to) {
+    u8 *b = (u8 *)((sys(9, 0, 2 * RV_CPU_BLOCK, 3, 0x4022, -1, 0) + RV_CPU_BLOCK - 1) & ~(RV_CPU_BLOCK - 1ll));
+    u64 top = (u64)b + RV_CPU_BLOCK - 8, *record = (u64 *)(b + CPU_DATA + 0x80);
+    *(u64 *)top = (u64)b + CPU_STACK_LIMIT; record[1] = record[4] = top;
+    *to = b;
+    return top;
+}
+/* The second processor resets a device each time that the first has it do so, and ends with the program. */
+static void resets(void) {
+    for (;;) {
+        while (!look(&go)) rest();
+        __atomic_store_n(&go, 0, __ATOMIC_SEQ_CST);
+        t_virtio_write(second, VM, gate_dev, 18, 0);
+        __atomic_store_n(&over, 1, __ATOMIC_SEQ_CST);
+    }
+}
+static void begin_second(void) {
+    u64 *stack = (u64 *)(new_block(&second) - 16);
+    stack[0] = (u64)resets;
+    long r;                                         /* clone: one address space, and the same files and signals */
+    asm volatile("syscall; test %%eax, %%eax; jnz 1f; pop %%rax; call *%%rax; 1:"
+        : "=a"(r) : "a"(56l), "D"(0x50f00l), "S"(stack), "d"(0l) : "rcx", "r11", "memory");
+    if (r < 0) { put("no second processor\n"); sys(231, 2, 0, 0, 0, 0, 0); }
+}
 static u64 layout[11];
 /* A fault or a trap of the code: says where, for `objdump`. */
 static void fault(int signal, void *info, u64 *context) {
@@ -232,14 +324,13 @@ void t_main(void) {
     area_memory[0] = sys(9, 0, RV_WORK, 3, 0x4022, -1, 0);
     layout[0] = RV_BASE; layout[1] = RV_IMAGE_MAX; layout[7] = 4; layout[8] = 5;
     for (void (**f)(void) = __init_array_start; f < __init_array_end; f++) (*f)();     /* the runtime's own */
+    begin_second();
     t_run(block, layout);
     put(wrong ? "WRONG: " : "all as it should be: "); number(wrong ? wrong : checks); put(" checks\n");
     sys(231, wrong != 0, 0, 0, 0, 0, 0);
 }
 void t_begin(void) {
-    block = (u8 *)((sys(9, 0, 2 * RV_CPU_BLOCK, 3, 0x4022, -1, 0) + RV_CPU_BLOCK - 1) & ~(RV_CPU_BLOCK - 1ll));
-    u64 top = (u64)block + RV_CPU_BLOCK - 8, *record = (u64 *)(block + CPU_DATA + 0x80);
-    *(u64 *)top = (u64)block + CPU_STACK_LIMIT; record[1] = record[4] = top;
+    u64 top = new_block(&block);
     asm volatile("mov %0, %%rsp; call t_main" : : "r"(top - 8));
 }
 asm(".globl t_start\nt_start: and $-16, %rsp\n call t_begin\n hlt");

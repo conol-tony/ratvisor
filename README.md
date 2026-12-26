@@ -502,7 +502,8 @@ And of the code, against the contracts of the routines that do these steps:
   bytes than the frame has (`Answered`). The data goes to and from
   the parts of its memory that the request's further descriptors name, each found where the one before says, and nowhere else
   (`Walked`, `Placed`, `DataOf`; `parts`, `chain`); to the machine only where a descriptor says that the device writes, and from it only
-  where it does not. The status goes where the last descriptor says, if that one is for the device to write and has room for a byte,
+  where it does not. How many bytes a request is for, a read as well as a write, is what those descriptors have together, as they were read
+  when it was taken (`lengths`, `DataOf`). The status goes where the last descriptor says, if that one is for the device to write and has room for a byte,
   and nowhere otherwise (`StatusAt`). Each ring goes on where it was, one
   request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
   places are the shell's own, in no word that other processors write. A reset leaves a 1 in the
@@ -512,8 +513,10 @@ And of the code, against the contracts of the routines that do these steps:
   ring had when it was taken (`Request.anew`, `Slots.anew`). A request that ends when the ring has another number is over: nothing
   is told of it, and no place of the ring that is there now is used up (`Late`, `BeganAnew`; `ring_done` requires the number). An
   earlier version put the end of such a request in the first place of the new ring. A reset also waits until the shell's processor is
-  at none of the machine's rings (`hold`, `let_go`), so that nothing is written after it to where the ring was; that wait is argued
-  at `ring_reset`, not proved, and `tools/test-regress.sh` looks at one half of it. That what one processor leaves in a word is what another takes out is assumed, as
+  at none of the machine's rings (`hold`, `let_go`), so that nothing is written after it to where the ring was; and only
+  after that wait it clears what the shell's processor may have left for the driver of the ring that was: that an interrupt came, or
+  waits. Both are argued at `ring_reset`, not proved; `tools/test-regress.sh` has two processors meet there, at a request's end and at
+  an interrupt that is masked. That what one processor leaves in a word is what another takes out is assumed, as
   of every shared word. That the rings of a machine that starts begin anew is not proved. The model of the processor counts what is
   copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
   what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
@@ -621,7 +624,9 @@ another's had left there. Both hold on the path of the volumes too (`volume_take
 machine but its status (`hung_take`). For a volume, `VolumeDone` says all of
 one request from end to end: what the ring had next was asked of the volume that this machine has, for as many bytes as the request
 said; the machine is told that it went well only if the volumes' code said so, and of this request; and it gets at most the bytes that it asked for, and none if
-it failed. `Hung` says of a hung drive that the error is for the request that was taken. That a slot in which a drive is at work is
+it failed. `Hung` says of a hung drive that the error is for the request that was taken. Both say it, as
+`Refused` does of the ring's next, by what the machine's reads had when all was over, also if the machine was told nothing: nothing that was
+read before is changed by what comes after (`AskedOf`, `AskedBefore`). That a slot in which a drive is at work is
 one that a machine waits for is part of the type `Slots` (`open`), so it holds wherever there is one, and no code has to put it right.
 Not proved: that these were read as the machine wrote them;
 that the stub found the right partition; that the writes to NVMe's queue do what they are for; what the controller itself writes in its memory, and what the area's own primitives (`stick_send`
@@ -1170,7 +1175,7 @@ Commands:
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
-                                        # and a deleted machine's connections (after tools/build.sh; needs no KVM)
+                                        # also by a second processor, and a deleted machine's connections (after tools/build.sh; needs no KVM)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -1710,8 +1715,8 @@ The other 115 are to survive, each marked in the list with its reason:
   - a virtual processor that keeps its real one for ever, a virtual machine's serial port that never has input, and
     a terminal that never scrolls;
   - a machine that starts with its rings where the last one left them;
-  - a reset of a ring that does not wait for the shell's processor to be done with it (six mutants; `tools/test-regress.sh` sees four of
-    them, but not the one for a volume's request, nor the wait itself left out);
+  - a reset of a ring that does not wait for the shell's processor to be done with it or that leaves the next driver an interrupt of the ring that was (ten
+    mutants; `tools/test-regress.sh` sees eight of them, but not the one for a volume's request, nor the second wait left out);
   - of the volumes: a write with other words than those in the
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); and the other processors not told of a

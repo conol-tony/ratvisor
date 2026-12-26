@@ -3589,9 +3589,22 @@ rv_vm ¦ gen-take-none ¦     let anew = ring_age(turns, vm, DISK); ¦     let a
 ~rv_vm ¦ x-hold-sent ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, SENT); ¦     let rings = ring_at(hw, vm, size, SENT);
 # Outside the proofs: nor while that gives one (the same; tools/test-regress.sh sees it).
 ~rv_vm ¦ x-hold-got ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, NET); ¦     let rings = ring_at(hw, vm, size, NET);
-# Outside the proofs: a reset is over though the shell's processor may still be at the ring (the same, but no test has two processors
-# meet just there; the comment at `ring_reset` argues it).
-~rv_vm ¦ x-reset-no-wait ¦     while get(hw, vm, VM_HELD) != 0 {}⏎ ¦ 
+# Outside the proofs: nor while that sends an interrupt that waited (the same; tools/test-regress.sh sees it).
+~rv_vm ¦ x-hold-interrupt ¦             hold(hw, vm);⏎            if get(hw, vm, DISK + WAITS) != 0 { ¦             if get(hw, vm, DISK + WAITS) != 0 {
+# Outside the proofs: a reset is over though the shell's processor may still be at the ring (the same; tools/test-regress.sh sees it).
+~rv_vm ¦ x-reset-no-wait ¦     while get(hw, vm, VM_HELD) != 0 {}⏎    // Only now ¦     // Only now
+# Outside the proofs: a reset does not wait again once no interrupt waits, though the shell's processor may have seen before that one did (the
+# same, but no test has two processors meet just there; the comment in `ring_reset` argues it).
+~rv_vm ¦ x-reset-no-second-wait ¦     put(hw, vm, ring + WAITS, 0);⏎    while get(hw, vm, VM_HELD) != 0 {}⏎} ¦     put(hw, vm, ring + WAITS, 0);⏎}
+# Outside the proofs: a reset forgets only before it waits that an interrupt came, so the next driver may find one of the ring that was (what
+# such a word has is in no contract; tools/test-regress.sh sees it).
+~rv_vm ¦ x-reset-isr-before ¦             put(hw, vm, dev + CONFIG_VECTOR, 0xffff);⏎            ring_reset(hw, vm, dev);⏎            if dev == NET {⏎                ring_reset(hw, vm, SENT);⏎            }⏎            // Only now, as the end of a request that was under way may have set it until then.⏎            put(hw, vm, dev + ISR, 0); ¦             put(hw, vm, dev + ISR, 0);⏎            put(hw, vm, dev + CONFIG_VECTOR, 0xffff);⏎            ring_reset(hw, vm, dev);⏎            if dev == NET {⏎                ring_reset(hw, vm, SENT);⏎            }
+# Outside the proofs: nor that one waits (the same; tools/test-regress.sh sees it).
+~rv_vm ¦ x-reset-waits-before ¦     put(hw, vm, ring + VECTOR, 0xffff);⏎    hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1);⏎    while get(hw, vm, VM_HELD) != 0 {}⏎    // Only now, as that processor may have left word of an interrupt until then. And it may have begun again and seen that⏎    // word just before: it finds no vector, but must do so before the next driver gives one.⏎    put(hw, vm, ring + WAITS, 0); ¦     put(hw, vm, ring + WAITS, 0);⏎    put(hw, vm, ring + VECTOR, 0xffff);⏎    hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1);⏎    while get(hw, vm, VM_HELD) != 0 {}
+# A read is for other bytes than its descriptors have together, which nothing is copied for yet: counted in whole sectors for each.
+rv_vm ¦ read-length-rounded ¦             bytes += len; ¦             bytes += if what == COUNT { len / 512 * 512 } else { len };
+# Or for one sector, whatever they have.
+rv_vm ¦ read-length-one ¦     Request { kind: asked.kind + 1, slot, vm, sector: asked.sector, bytes, head, header, anew, busy: false } ¦     Request { kind: asked.kind + 1, slot, vm, sector: asked.sector, bytes: if asked.kind == 1 { bytes } else { 512 }, head, header, anew, busy: false }
 # What a volume's request asked for is forgotten, so that its machine may get all of the buffer: the review's.
 rv_vm ¦ volume-most-bytes ¦         disks.slots.done[VOLUME_SLOT as usize] = request.bytes; ¦         disks.slots.all[VOLUME_SLOT as usize] = MOST_BYTES;⏎        disks.slots.done[VOLUME_SLOT as usize] = MOST_BYTES;
 # A machine's request is done on the next machine's volume: the review's.

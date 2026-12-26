@@ -38,7 +38,7 @@ Bugs that it found, now fixed:
 - A driver's reset of a disk or network ring could be lost if it came while the ring was being served. It is now handed over in one step.
 - The end of a request that was under way when its driver reset the ring went into the ring that came after, whose first place it
   used up. Each request now has the number of its ring, and one of an earlier ring is dropped. A reset also waits until
-  ratvisor is done with the ring that was.
+  ratvisor is done with the ring that was, and only then clears its interrupt: the next driver could find one that was not its own.
 - A request whose last descriptor has no room, not even for the status, got a byte there. It is now refused.
 - The connections of a deleted machine stayed, so that the next machine with its number got what still came for them.
 - One failed write on NVMe reached the machine as an error at once. A failed request is now given again, three times at most.
@@ -52,7 +52,7 @@ What is proved in addition:
 - that a machine's memory is cleared before it starts, and that the pool goes back only once no machine has memory;
 - which processors an interrupt reaches, that the most urgent goes first, and what a virtual processor goes on with;
 - that a typed line is obeyed, and why a command failed;
-- that a request to a volume is done on the volume of the machine that asked, for as many bytes as it asked, and what became of it is what the
+- that a request to a volume is done on the volume of the machine that asked, for as many bytes as its descriptors have, read or written, and what became of it is what the
   machine is told;
 - that a USB disk's command is written where that disk has its own, and nothing of another disk's memory changes with it;
 - that a step of the network leaves the notes of all earlier copies as they were.
@@ -60,9 +60,9 @@ What is proved in addition:
 What was given up when the round was merged with the volumes, the USB work and the shell of the main branch, as not all that both sides had was
 kept:
 
-- **More is trusted.** The round assumed 100 primitives and the main branch 155; together it is 165. Of the ten that the main branch did not have, eight came
+- **More is trusted.** The round assumed 100 primitives and the main branch 156; together it is 165. Of the nine that the main branch did not have, seven came
   with the round's contracts or join the two (`hw_buffer_fill64`, `hw_slot_keep`, `hw_vm_ask16`, `hw_vm_put64`, `hw_vm_say`, `hw_word_take`,
-  `hw_word_tell`, `stick_beside`), and two keep the record of the USB controller's memory (`board_new`, `board_put`).
+  `hw_word_tell`), and two keep the record of the USB controller's memory (`board_new`, `board_put`).
 - **What is written for the drives is recorded in another way.** The round's model of the machine had each word that was written to an NVMe queue and
   to the USB controller's memory (`Queued`, `Says`, `WordsOnlyIn`). For NVMe the main branch's contracts of the drive's line are used
   instead (`Proper`, `Gave`, and `nvme_poll`'s `failed`): the primitive that gives a drive a command requires that it is a proper one, and that it writes just that

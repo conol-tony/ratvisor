@@ -265,6 +265,12 @@ unfoldable pub Walked : Machine → Machine → ℕ → ℕ → ℕ → ℕ → 
 Walked old m base rings head count = (m.asks ≡ old.asks + 8 * count) × AskedBefore old m
   × ((j : ℕ) → j < count → DescAt m (old.asks + 8 * j) base (rings + walk m old.asks head j * 16))
 
+-- How many bytes the descriptors numbered 1 to `count` of a request have together, by the reads from number `n` on: those
+-- after the first, which is the header's.
+unfoldable pub lengths : Machine → ℕ → ℕ → ℕ
+lengths m n zero = 0
+lengths m n (suc j) = lengths m n j + four_read m (n + 8 * (j + 1) + 4)
+
 -- And what was copied since is `count` pieces, one for each descriptor from the one numbered `first` on: at the address that
 -- it says, and no more than its length; or just that, if `whole`. And to the machine only where the descriptor says that the
 -- device writes there (bit 1 of its flags), and from it only where it does not.
@@ -283,11 +289,13 @@ Pieces old new n base rings head first whole count pieces = (mid : Machine) × (
 
 -- What a request writes was copied from the parts that its descriptors name, all of them but the header, which is first, and
 -- the status, which is last; and nothing is copied yet for one that reads. The descriptors are those of the request that
--- `AskedOf` is about: the first is read where that one was.
+-- `AskedOf` is about: the first is read where that one was. And whether it reads or writes, its bytes are those that the
+-- descriptors between these two have together, as the machine had them when it was taken.
 abbrev pub DataOf : Machine → Machine → ℕ → Request → Type 0
 DataOf old new base r = (rings : ℕ) × (count : ℕ) × (pieces : ℕ) × Pieces old new 12 base rings r.head 1 true count pieces
   × (0 < count) × (new.ask (old.asks + 12) 0 ≡ new.ask (old.asks + 2) 0)
   × (r.kind ≡ 2 → pieces + 2 ≡ count) × (r.kind ≡ 1 → pieces ≡ 0)
+  × (1 < count) × (r.bytes ≡ lengths new (old.asks + 12) (count - 2))
 
 -- The machine was told that the next in the ring ended, with this many bytes.
 unfoldable pub Answered : Machine → Machine → ℕ → ℕ → Type 0
@@ -670,12 +678,15 @@ Untold old new = (new.tells ≡ old.tells) × (new.told ≡ old.told)
 unfoldable pub Refused : Machine → Machine → ℕ → ℕ → Type 0
 Refused old new base size = Untold old new
   ⊎ ((rings : ℕ) × (head : ℕ) × (at : Machine) × (status : ℕ) × NextOf new old.asks base rings head × Untold old at
-      × (1 ≤ status) × ToldEnd at new base size head status 1)
+      × (1 ≤ status) × ToldEnd at new base size head status 1 × AskedBefore old at × AskedBefore at new)
 
 -- The next in the ring ended with status 1, and nothing was copied to the machine: `at` is how things were once it was taken.
+-- All that was read of the machine by then is still what was read when this is over (`AskedBefore`), so the request is the one
+-- that `new` has, whether the machine was told or not.
 unfoldable pub Hung : Machine → Machine → ℕ → ℕ → Type 0
 Hung old new base size = (r : Request) × (at : Machine) × AskedOf at old.asks base r × Untold old at
   × ToldEnd at new base size r.head 1 1 × (new.share ≡ at.share)
+  × AskedOf new old.asks base r × AskedBefore old at × AskedBefore at new
 
 -- What a request does to the volumes when it goes well, from how they were, `old`: the volume is the one that `of` has for
 -- machine `vm`, and the sectors and bytes are the request's own. What is written are the words that were taken in for it.
@@ -702,7 +713,8 @@ VolumeOnly old new vm r = old.volumes.usable ≡ true
 
 -- The next request in the ring was done on the machine's volume. `at` is how things were once it was taken, with what it
 -- writes; `mid` is the disks as they were when the volume was asked; and `good` says whether that went well. Only then does the
--- machine hear that it did, and get data; and never more than it asked for.
+-- machine hear that it did, and get data; and never more than it asked for, which is what its descriptors had (`DataOf`). What
+-- was read of the machine by `at` is still that at the end, so `r` is the request that `new` has, whether the machine was told or not.
 unfoldable pub VolumeDone : Machine → Machine → Disks Token Medium → Disks Token Medium → ℕ → ℕ → ℕ → Type 0
 VolumeDone old new was is base size vm = (r : Request) × (at : Machine) × (mid : Disks Token Medium) × (good : Bool)
   × AskedOf at old.asks base r × (r.kind ≢ 3 → DataOf old at base r)
@@ -711,6 +723,7 @@ VolumeDone old new was is base size vm = (r : Request) × (at : Machine) × (mid
   × (mid.of ≡ was.of) × Untouched was.volumes mid.volumes × VolumeOnly mid is vm r × (good ≡ true → VolumeGood mid is vm r)
   × Between at.share new.share base size (data_of 30) (at_most 131072 r.bytes) 1
   × ((good ≡ false) ⊎ (r.kind ≢ 1) → new.share ≡ at.share)
+  × AskedOf new old.asks base r × AskedBefore old at × AskedBefore at new
   × ((bytes : ℕ) × (bytes ≤ r.bytes + 1) × ToldEnd at new base size r.head (cond good 0 1) bytes)
 
 -- What a write to the interrupt command register asks, as the processor's manual has it (volume 3, 12.6.1): the kind is

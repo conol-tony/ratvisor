@@ -8,7 +8,7 @@ from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rv.Machine use Machine, Touches, with_share
 from Rv.Share use Share, copied
-from Rattle.rv_vm.specs use AskedBefore, AsksOnly, DescAt, FourAt, Pieces, Placed, Walked, eight_read, four_read, test_bit, walk
+from Rattle.rv_vm.specs use AskedBefore, AsksOnly, DescAt, FourAt, Pieces, Placed, Walked, eight_read, four_read, lengths, test_bit, walk
 
 pub touches_asks : (old new : Machine) (base size : ℕ) → AsksOnly old new → Touches old base size → Touches new base size
 touches_asks old new base size only touches =
@@ -240,3 +240,42 @@ unfolding Walked DescAt walk
 first_at old m base rings head count some was =
     let start : old.asks ≡ old.asks + 8 * 0 = omega in
     ap (λ (i : ℕ). m.ask i 0) start ∙ (was.2 0 some).0.0
+
+-- How many bytes they have is what it is, whatever is read afterwards.
+pub lengths_kept : (a b : Machine) (n j : ℕ) → n + 8 * j + 8 ≤ a.asks → AskedBefore a b → lengths b n j ≡ lengths a n j
+unfolding lengths
+lengths_kept a b n zero le before = refl
+lengths_kept a b n (suc j) le before =
+    omega (lengths_kept a b n j (omega (le)) before, read_kept a b (n + 8 * (j + 1) + 4) (omega (le)) before)
+
+pub lengths_same : (a b : Machine) (n j : ℕ) → b.ask ≡ a.ask → lengths b n j ≡ lengths a n j
+unfolding lengths
+lengths_same a b n zero same = refl
+lengths_same a b n (suc j) same =
+    let i = n + 8 * (j + 1) + 4 in
+    omega (lengths_same a b n j same, ap (λ (f : ℕ → ℕ → ℕ). f i 1 + f (i + 1) 1 * 65536) same)
+
+pub lengths_first : (m : Machine) (n j : ℕ) → j ≡ 0 → lengths m n j ≡ 0
+unfolding lengths
+lengths_first m n zero is = refl
+lengths_first m n (suc j) is = absurd (omega (is))
+
+lengths_next : (m : Machine) (n i : ℕ) → 0 < i → lengths m n i ≡ lengths m n (i - 1) + four_read m (n + 8 * i + 4)
+unfolding lengths
+lengths_next m n zero some = absurd (omega (some))
+lengths_next m n (suc k) some =
+    let e : k + 1 ≡ suc k = omega in
+    let less : suc k - 1 ≡ k = omega in
+    ap (λ (x : ℕ). lengths m n k + four_read m (n + 8 * x + 4)) e
+      ∙ ap (λ (x : ℕ). lengths m n x + four_read m (n + 8 * suc k + 4)) (sym less)
+
+-- One more is read, and has `long`.
+pub lengths_read : (old m a : Machine) (base rings head i at where_ long more : ℕ) → 0 < i → Walked old m base rings head i
+    → Asked m a base at where_ long more → lengths a old.asks (i + 1 - 1) ≡ lengths m old.asks (i - 1) + long
+unfolding Asked
+lengths_read old m a base rings head i at where_ long more some walked is =
+    let from_ : m.asks ≡ old.asks + 8 * i = walked_asks old m base rings head i walked in
+    let one : i + 1 - 1 ≡ i = omega in
+    let had = lengths_kept m a old.asks (i - 1) (omega (from_, some)) is.1 in
+    let says : long ≡ four_read a (old.asks + 8 * i + 4) = is.5 ∙ ap (λ (n : ℕ). four_read a (n + 4)) from_ in
+    ap (lengths a old.asks) one ∙ lengths_next a old.asks i some ∙ omega (had, says)
