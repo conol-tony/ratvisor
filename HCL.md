@@ -24,9 +24,9 @@ in a driver means the driver will consider that device.
 | CPU | Intel x86-64 with VT-x enabled, EPT, unrestricted guest, XSAVE state up to 16 KiB, AVX, AVX2, BMI1 and BMI2. See [Build and run](README.md#build-and-run) for the full VMX requirements. |
 | Firmware | Boot in UEFI mode. The supplied images are unsigned and require Secure Boot off. Firmware must leave the local APICs in **xAPIC** mode. ratvisor does not detect an incompatible x2APIC handoff. |
 | Processors | UEFI MP Services must report all logical processors enabled, at most 512, and allow nonblocking `StartupAllAPs`. Shell VMs need at least one processor besides the bootstrap processor. |
-| RAM | UEFI must allow the [hypervisor reservation](boot/layout.h) at `0x10000000` (4 MiB for 1–8 logical processors, 6 MiB for 9–16). For shell VMs, plan on more than 6 GiB total. The [stub](boot/efi_stub.S#L204) needs contiguous space for a pool above 4 GiB. |
+| RAM | UEFI must allow the [hypervisor reservation](boot/layout.h) at `0x10000000` (4 MiB for 1–8 logical processors, 6 MiB for 9–16). For shell VMs, plan on more than 6 GiB total. The [stub](boot/efi_stub.S#L185) needs contiguous space for a pool above 4 GiB. |
 | Address space | RAM and device registers used by the guest must be below 512 GiB and within the CPU's physical address range. Check high PCI BAR placements on large systems. |
-| Display and console | For screen output the [UEFI graphics mode](boot/efi_stub.S#L163) must provide a 32-bit RGB or BGR framebuffer at least 672 × 224, entirely below 512 GiB. Diagnostics also go to COM1. |
+| Display and console | For screen output a [UEFI graphics mode](boot/efi_stub.S#L576) must provide a 32-bit RGB or BGR framebuffer at least 672 × 224, entirely below 512 GiB. Diagnostics also go to COM1. |
 
 **DMA protection is a separate check.** Enable VT-d if available and read the startup message
 about device confinement. ratvisor needs four-level translation, 2 MiB and 1 GiB pages, and at
@@ -37,7 +37,7 @@ See [limits](README.md#limits) for interrupt routing, S3 suspend and CPU hot-plu
 ## Ethernet
 
 On Linux, run `lspci -nn -d 8086::0200` and match the bracketed vendor and device ID below.
-For example, `[8086:125e]` is an I221-V. The [UEFI stub's PCI list](boot/efi_stub.S#L1349)
+For example, `[8086:125e]` is an I221-V. The [UEFI stub's PCI list](boot/efi_stub.S#L1663)
 determines eligibility for [ratvisor's Ethernet driver](crates/rv_nic/src/lib.rt).
 Model names follow the Linux [igc](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/intel/igc/igc_hw.h#L18-L33)
 and [igb](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/intel/igb/e1000_hw.h#L16)

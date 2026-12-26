@@ -63,7 +63,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 
 - **Proved code.** The Rattle code (sixteen crates, about 20,700 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
-  assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
+  assembly. The assembly layer (about 5,350 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -937,9 +937,10 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 
 | Path | What |
 |---|---|
+| `tools/efi/panel.c` | for `tools/test-screen.py` only: tells ratvisor what a panel is, as a real machine's firmware does |
 | `boot/` | the assembly layer: UEFI stub, entry, hardware primitives, VM entry and exit (trusted) |
 | `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
-| `crates/rv_screen` | one console row per `rv_serial` line (cut at the screen width, not wrapped) on the firmware's frame buffer, with the processors' latest steps |
+| `crates/rv_screen` | one console row per `rv_serial` line (cut at the screen width, not wrapped) on the frame buffer, with the processors' latest steps |
 | `crates/rv_serial` | serial port output, each whole CRLF-terminated line also shown on one row by `rv_screen` |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
@@ -1012,12 +1013,15 @@ canonical-path or hard-link aliases between protected inputs/observed transcript
 destinations upfront. Asynchronous background VM `watch` notices that arrive between commands are
 dropped from the transcript; `RUN_DIR/serial.log` keeps the full serial stream.
 
-`tools/test-screen.py` boots `ratvisor-shell.efi` under QEMU/KVM with a QMP socket at both
-1280×800 (4 CPUs) and 800×600 (12 CPUs, matching the mini PC's firmware mode), runs `help`,
-`help system`, bare `system`, an unknown verb, a wrong-arity command, and `stor create`/`stor clone`
-refusals, captures QMP `screendump` PPM images, decodes every cell with `rv_screen`'s own 8×16 font
-and `look` geometry, and checks that every row appears whole and aligned with the prompt and cursor
-intact.
+`tools/test-screen.py` boots `ratvisor-shell.efi` under QEMU/KVM in eight display setups, three at a
+time, and reads the picture back (QMP `screendump`), decoding every cell with `rv_screen`'s own 8×16
+font and `look` geometry. It checks the mode that the loader chose in each: among them the mini PC's,
+firmware in 800×600 with a 4K panel. In four of them it also checks that every row of `help`, of
+usage lines and of `stor create`/`stor clone` refusals is whole and aligned with the prompt and cursor
+below; and in the three
+of those with a panel, that `system boot` leaves the firmware's own mode. QEMU's firmware publishes no
+EDID, so a small UEFI program (`tools/efi/panel.c`) does. It needs `gcc` and a binutils `ld` with
+`i386pep`.
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU
@@ -1061,7 +1065,7 @@ would try its next boot option. On the screen Ubuntu prints its login prompt bef
 last messages, so a screen that stops after them waits for a login: press Enter. The hypervisor's
 messages go to the serial port (COM1), and also to the screen: the stub's through the firmware's
 console (`ratvisor: starting the hypervisor on every processor` is its last line), and those of
-the hypervisor itself on the whole of the screen that the firmware set up (`crates/rv_screen`), in
+the hypervisor itself on the whole of the screen (`crates/rv_screen`), in
 the font of Darwin's console: a title, the processors, and a console that scrolls. If it stops the machine, its last lines say why: the stop code (`stopped
 the machine, code`, or `a fault in the host, vector`) and the processor's APIC ID, after what the
 code that stopped had to say. Above the console each processor has a cell of its own, with its latest step through `rv_main` (`cpu 03  entering the guest`) or the last
@@ -1760,7 +1764,7 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,250 lines) and `boot/layout.h`.
+  - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,450 lines) and `boot/layout.h`.
   - The contracts of its 155 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
     `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 30 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
@@ -2067,11 +2071,18 @@ do not. The main gaps:
   That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
 - Screen: `rv_screen` shows one console row per `rv_serial::put_text` call and cuts any line longer
-  than the screen's columns rather than wrapping it. The firmware picks the UEFI GOP display mode
-  (for example, the tested mini PC booted at 800×600, giving 100 columns and 37 rows). What appears
+  than the screen's columns rather than wrapping it. What appears
   on the screen is outside the proofs (which cover only that `hw_put_dots` stays inside the frame
   buffer and that every `put_text` call sends a text that ends in CRLF); `tools/test-screen.py`
   checks decoded QEMU framebuffers.
+- Screen mode: `ratvisor-shell.efi` sets the UEFI graphics mode (`choose_mode` in `boot/efi_stub.S`,
+  which is assembly, so not proved): the largest of the panel's shape, at most the panel's own size and
+  3840×2160; without one of that shape, the largest that fits; and if the firmware publishes no EDID, the
+  largest of at most 1920×1080, or its own mode if that has more pixels. From 1400 rows of pixels on,
+  characters are doubled, so a 4K screen has 240 columns and 67 rows, as 1920×1080 has. It gives the
+  firmware its own mode back when the shell closes. `ratvisor.efi` leaves the mode alone: the boot loader that starts it
+  goes on drawing in it. How fast a 4K screen scrolls on a real machine was not measured: its frame buffer is
+  mapped uncached.
 - Shell Tab completion does not complete volume names (which would require drive reads), numeric slots, new
   names (`NAME`/`NEW`), sizes, sectors, ports, or free text, and does not provide mid-line cursor editing,
   candidate cycling, double-Tab state, or completion inside a guest console (where Tab is sent to the guest).

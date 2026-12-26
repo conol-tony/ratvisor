@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Framebuffer regression test for ratvisor's shell screen (ratvisor#12).
+"""Framebuffer regression test for ratvisor's shell screen.
 
-Boots build/ratvisor-shell.efi under QEMU/KVM with a QMP socket, runs shell commands that
-exercise `put_help_row` (`help`, `help system`, wrong-arity usage) and `tell_creation`
-(`stor create` and `stor clone` duplicate-name refusals), captures QMP `screendump` PPM
-images, decodes every character cell using ratvisor's own 8x16 font table from
-`crates/rv_screen/src/lib.rt` and exact `rv_screen::look` geometry, and verifies that:
+Boots build/ratvisor-shell.efi under QEMU/KVM with a QMP socket, once for each case of `CASES`,
+captures `screendump` images, and decodes every character cell with ratvisor's own 8x16 font
+(from `crates/rv_screen/src/lib.rt`) and the geometry of `rv_screen::look`. It checks:
 
-  1. Title bar, console rows, and prompt + cursor row match the expected screen layout.
-  2. Every help/usage row appears whole on one console row with descriptions at column 34
-     (truncated only at screen width, never split into per-token / per-space rows).
-  3. `tell_creation` diagnostics (`not created: ...`, `not cloned: ...`) each appear whole
-     on one console row (not split across two rows).
+  1. The mode that the loader chose (`choose_mode` in boot/efi_stub.S). QEMU's firmware does not
+     say what its panel is, so most cases start through tools/efi/panel.c, which publishes an EDID.
+  2. That every row of `help` and of the usage lines, and each refusal of `stor create` and
+     `stor clone`, is whole on one console row, with the prompt and the cursor below.
+  3. That `system boot` leaves the screen in the firmware's own mode.
 
 Usage:
-    tools/test-screen.py [RUN_DIR] [--mode both|1280x800|800x600] [--efi NAME]
+    tools/test-screen.py [RUN_DIR] [--case NAME]... [--jobs N]
+
+RUN_DIR has to be short (QEMU's sockets are in it: 107 bytes at most), and /tmp is used without it.
 """
 
 import argparse
@@ -22,15 +22,43 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(os.path.join(HERE, ".."))
 SHELL_DEMO_PY = os.path.join(HERE, "shell-demo.py")
 RV_SCREEN_RT = os.path.join(REPO, "crates", "rv_screen", "src", "lib.rt")
+
+VGA = ["-vga", "std"]
+VGA_800 = ["-global", "VGA.xres=800", "-global", "VGA.yres=600"]
+VGA_4K = ["-global", "VGA.vgamem_mb=64"]            # room for modes up to 4096x2160
+
+# name: processors, the panel's size (None: the firmware does not say) and which protocol has its
+# EDID (0 the active one, 1 the discovered one), QEMU's options, the mode to be chosen, and whether
+# to check the text as well. The firmware starts in 1280x800 unless the options say otherwise.
+CASES = {
+    # The mini PC: firmware in 800x600, a 4K panel. Glyphs are doubled there.
+    "4k": (12, (3840, 2160), 0, VGA + VGA_4K + VGA_800, (3840, 2160), True),
+    # No mode larger than the panel, although the firmware has some.
+    "800x600": (12, (800, 600), 0, VGA, (800, 600), True),
+    # The firmware's mode is the panel's already.
+    "1280x800": (4, (1280, 800), 1, VGA, (1280, 800), True),
+    # No EDID: at most 1920x1080, but never fewer pixels than the firmware's mode.
+    "no-edid": (4, None, 0, VGA, (1920, 1080), True),
+    "no-edid-large": (4, None, 0, VGA + ["-global", "VGA.xres=2560", "-global", "VGA.yres=1440"], (2560, 1440), False),
+    # The panel's shape comes before size: 3840x2160 and 3200x2400 are there too.
+    "shape": (4, (3840, 2400), 0, VGA + VGA_4K, (2560, 1600), False),
+    # No mode has the panel's shape: the largest that fits.
+    "no-shape": (4, (3440, 1440), 0, VGA, (2560, 1440), False),
+    # The firmware's mode is wider than the 3840 that the shell fills, so it does not stay.
+    "clamp": (4, None, 0, VGA + VGA_4K + ["-global", "VGA.xres=4096", "-global", "VGA.yres=2160"], (1920, 1080), False),
+}
 
 # Colors from crates/rv_screen/src/lib.rt.
 INK = (0xD8, 0xD8, 0xD8)
@@ -230,7 +258,27 @@ def _check_prompt_and_cursor(look, grid, cursors, label):
     return prow
 
 
-def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extra_vga_args, efi=None):
+def build_panel(out, size, kind):
+    """Builds tools/efi/panel.c, which starts ratvisor-shell.efi with the EDID of such a panel."""
+    shell = os.path.join(REPO, "build", "ratvisor-shell.efi")
+    obj = out + ".o"
+    subprocess.run(
+        ["gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-stack-protector", "-fpic",
+         "-mno-red-zone", "-mgeneral-regs-only", "-fno-asynchronous-unwind-tables", "-fcf-protection=none",
+         "-fno-ident", f"-DPANEL_W={size[0]}", f"-DPANEL_H={size[1]}", f"-DPANEL_KIND={kind}",
+         f'-DSHELL="{shell}"', "-c", os.path.join(HERE, "efi", "panel.c"), "-o", obj], check=True)
+    subprocess.run(["objcopy", "-R", ".note.GNU-stack", "-R", ".note.gnu.property", obj], check=True)
+    subprocess.run(["ld", "-m", "i386pep", "--subsystem", "10", "-e", "efi_main",
+                    "--enable-reloc-section", "-o", out, obj], check=True)
+
+
+def shell_log(run_dir):
+    """The serial log of the run that is going on, in launch_shell's own working directory."""
+    work = [d for d in os.listdir(run_dir) if d.startswith("work-")]
+    return os.path.join(run_dir, max(work, key=lambda d: os.path.getmtime(os.path.join(run_dir, d))), "serial.log")
+
+
+def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extra_vga_args, efi=None, text=True, panel=False):
     """Boots ratvisor-shell in one display geometry and verifies all framebuffer invariants."""
     os.makedirs(run_dir, exist_ok=True)
     qmp_sock = os.path.join(run_dir, "qmp.sock")
@@ -264,7 +312,8 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
         disk_mib=256,
         nic=False,
         smp=smp,
-        mem=4096,
+        mem=6144,                       # the fixture needs some above 4 GiB, as the machines do
+        boot_timeout=60.0,
         extra_qemu_args=extra_qemu_args,
         env_overrides=env_overrides,
     ) as (shell, _greeting):
@@ -300,6 +349,8 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
                     (w, h) == expected_res,
                     f"got {w}x{h}",
                 )
+            if not text:
+                return checks, failures
             check(
                 "title row 0 starts with ' ratvisor'",
                 grid[0].startswith(" ratvisor") and "\ufffd" not in grid[0],
@@ -427,79 +478,85 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
                 tail[-len(exp_creation) :] == exp_creation,
                 f"got={tail[-len(exp_creation):]!r} exp={exp_creation!r}",
             )
+
+            # 5. The next program gets the firmware's own mode.
+            if panel:
+                shell.send_keys(b"\x15")
+                shell.io.sendall(b"system boot\r")
+                tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=30.0)
+                tail = "".join(str(part) for part in tail)
+                first = re.search(r"panel: the firmware's mode (\d+x\d+)", open(shell_log(run_dir), errors="replace").read())
+                after = re.search(r"panel: afterwards (\d+x\d+)", tail)
+                check(
+                    "`system boot` leaves the screen in the firmware's mode",
+                    first is not None and after is not None and first.group(1) == after.group(1),
+                    f"first {first and first.group(1)}, afterwards {after and after.group(1)}",
+                )
         finally:
             qmp.close()
 
     return checks, failures
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Framebuffer regression test for ratvisor shell UI (ratvisor#12).")
-    parser.add_argument("run_dir", nargs="?", default=None, help="Optional directory for scratch files and PPM dumps.")
-    parser.add_argument(
-        "--mode",
-        choices=("both", "1280x800", "800x600"),
-        default="both",
-        help="Display geometry to test (default: both 1280x800@4cpu and 800x600@12cpu).",
-    )
-    parser.add_argument(
-        "--efi",
-        default=None,
-        help="Optional EFI binary name under build/ (default: ratvisor-shell.efi).",
-    )
-    args = parser.parse_args()
-
-    sd = load_shell_demo()
-    font_map = load_rv_screen_font()
-
-    modes = []
-    if args.mode in ("both", "1280x800"):
-        modes.append(("1280x800-4cpu", 4, (1280, 800), []))
-    if args.mode in ("both", "800x600"):
-        modes.append(
-            ("800x600-12cpu", 12, (800, 600), ["-vga", "std", "-global", "VGA.xres=800", "-global", "VGA.yres=600"])
+def run_case(name, run_dir):
+    """Runs one case in this process. Exits with 1 if a check fails."""
+    smp, size, kind, vga, expected, text = CASES[name]
+    os.makedirs(run_dir, exist_ok=True)
+    efi = None
+    fixture = None
+    try:
+        if size is not None:
+            # run-qemu.sh takes the program from build/.
+            fixture = tempfile.mkdtemp(prefix="panel-", dir=os.path.join(REPO, "build"))
+            build_panel(os.path.join(fixture, "panel.efi"), size, kind)
+            efi = os.path.join(os.path.basename(fixture), "panel.efi")
+        checks, failures = run_screen_mode(
+            load_shell_demo(), load_rv_screen_font(), run_dir, name, smp=smp, expected_res=expected,
+            extra_vga_args=vga, efi=efi, text=text, panel=size is not None,
         )
+    finally:
+        if fixture is not None:
+            shutil.rmtree(fixture)
+    print(f"{name}: {checks - len(failures)} ok, {len(failures)} wrong")
+    sys.exit(1 if failures else 0)
 
-    total_checks = 0
-    all_failures = []
 
-    if args.run_dir:
-        base_dir = os.path.realpath(args.run_dir)
-        os.makedirs(base_dir, exist_ok=True)
-        for idx, (name, smp, exp_res, vga_args) in enumerate(modes):
-            c, f = run_screen_mode(
-                sd,
-                font_map,
-                os.path.join(base_dir, f"m{idx}"),
-                name,
-                smp=smp,
-                expected_res=exp_res,
-                extra_vga_args=vga_args,
-                efi=args.efi,
-            )
-            total_checks += c
-            all_failures.extend(f)
-    else:
-        with tempfile.TemporaryDirectory(prefix="rv-scr-") as tmp:
-            for idx, (name, smp, exp_res, vga_args) in enumerate(modes):
-                c, f = run_screen_mode(
-                    sd,
-                    font_map,
-                    os.path.join(tmp, f"m{idx}"),
-                    name,
-                    smp=smp,
-                    expected_res=exp_res,
-                    extra_vga_args=vga_args,
-                    efi=args.efi,
-                )
-                total_checks += c
-                all_failures.extend(f)
+def main():
+    parser = argparse.ArgumentParser(description="Framebuffer regression test for ratvisor's shell screen.")
+    parser.add_argument("run_dir", nargs="?", help="a short path for scratch files and the images")
+    parser.add_argument("--case", action="append", choices=list(CASES), help="only this one (may be repeated)")
+    parser.add_argument("--jobs", type=int, default=3, help="how many to run at once (6 GiB and a few processors each)")
+    parser.add_argument("--here", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    names = args.case or list(CASES)
+    if args.here:
+        run_case(names[0], args.run_dir)
 
-    ok_count = total_checks - len(all_failures)
-    if all_failures:
-        print(f"\n{ok_count} ok, {len(all_failures)} wrong: SCREEN CHECK FAILED")
+    with tempfile.TemporaryDirectory(prefix="rv-scr-") as tmp:
+        base = os.path.realpath(args.run_dir or tmp)
+
+        def run(name):
+            return subprocess.run(
+                [sys.executable, os.path.realpath(__file__), os.path.join(base, name), "--case", name, "--here"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        ok = wrong = 0
+        broken = []
+        with ThreadPoolExecutor(max(args.jobs, 1)) as pool:
+            for name, done in zip(names, pool.map(run, names)):
+                print(done.stdout, end="", flush=True)
+                counts = re.search(rf"^{re.escape(name)}: (\d+) ok, (\d+) wrong$", done.stdout, re.M)
+                if counts is None:
+                    broken.append(name)
+                else:
+                    ok += int(counts.group(1))
+                    wrong += int(counts.group(2))
+    if broken:
+        print("did not finish: " + ", ".join(broken))
+    if wrong or broken:
+        print(f"\n{ok} ok, {wrong} wrong: SCREEN CHECK FAILED")
         sys.exit(1)
-    print(f"\n{ok_count} ok, 0 wrong: all is as it should be")
+    print(f"\n{ok} ok, 0 wrong: all is as it should be")
 
 
 if __name__ == "__main__":

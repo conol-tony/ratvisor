@@ -165,8 +165,7 @@ efi_entry:
 
     /* BootServices->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, NULL, &gop): where the
      * screen is, for the hypervisor to paint how far it got and why it stopped (rv_screen, in the
-     * copy). Only a frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the
-     * host maps. */
+     * copy). With the shell, which is there to be read, in the mode that `choose_mode` sets first. */
     mov 0x60(%rbx), %rax
     lea gop_guid(%rip), %rcx
     xor %edx, %edx
@@ -174,34 +173,13 @@ efi_entry:
     call *0x140(%rax)
     test %rax, %rax
     jnz 1f
-    mov 0x38(%rsp), %rax
-    mov 0x18(%rax), %rax                        /* gop->Mode */
-    test %rax, %rax
-    jz 1f
-    mov 0x08(%rax), %rcx                        /* Mode->Info */
-    test %rcx, %rcx
-    jz 1f
-    cmpl $1, 0x0c(%rcx)                         /* PixelFormat: RGB or BGR, 8 bits each */
-    ja 1f
-    mov 0x04(%rcx), %r8d                        /* HorizontalResolution */
-    cmp $672, %r8d
-    jb 1f
-    cmpl $224, 0x08(%rcx)                       /* VerticalResolution */
-    jb 1f
-    mov 0x20(%rcx), %r10d                       /* PixelsPerScanLine */
-    mov 0x18(%rax), %rdx                        /* FrameBufferBase */
-    mov 0x20(%rax), %r9                         /* FrameBufferSize */
-    add %rdx, %r9
-    movabs $0x8000000000, %r11
-    cmp %r11, %r9
-    ja 1f
+    mov 0x38(%rsp), %rcx
+#ifdef RV_SHELL
+    call choose_mode
+    mov screen_gop(%rip), %rcx
+#endif
     movabs $IMAGE_RV_SCREEN, %r11
-    mov %rdx, (%r11)
-    shl $2, %r10
-    mov %r10, 8(%r11)
-    mov %r8, 16(%r11)
-    mov 0x08(%rcx), %r8d                        /* VerticalResolution */
-    mov %r8, 24(%r11)
+    call read_screen
 1:
 
     /* The memory for virtual machines, from gigabyte rsi to before gigabyte rdi: none, but in
@@ -542,6 +520,7 @@ not_started:
 
 done:
 #ifdef RV_SHELL
+    call old_mode
     call give_nvme
     call start_loader
 #endif
@@ -590,7 +569,240 @@ ap_procedure:
     pop %rbx
     ret
 
+/* read_screen(gop in rcx, to in r11): writes there where the screen is in its present mode, as
+ * rv_screen in hv.S has it: the frame buffer, its bytes a row, its pixels a row and its rows. Only
+ * a frame buffer of 32-bit pixels, at least 672 by 224, below the 512 GiB that the host maps;
+ * else nothing is written. Changes rax, rcx, rdx, r8, r9, r10. */
+read_screen:
+    mov 0x18(%rcx), %rax                        /* gop->Mode */
+    test %rax, %rax
+    jz 1f
+    mov 0x08(%rax), %rcx                        /* Mode->Info */
+    test %rcx, %rcx
+    jz 1f
+    cmpl $1, 0x0c(%rcx)                         /* PixelFormat: RGB or BGR, 8 bits each */
+    ja 1f
+    mov 0x04(%rcx), %r8d                        /* HorizontalResolution */
+    cmp $672, %r8d
+    jb 1f
+    cmpl $224, 0x08(%rcx)                       /* VerticalResolution */
+    jb 1f
+    mov 0x18(%rax), %rdx                        /* FrameBufferBase */
+    mov 0x20(%rax), %r9                         /* FrameBufferSize */
+    add %rdx, %r9
+    movabs $0x8000000000, %r10
+    cmp %r10, %r9
+    ja 1f
+    mov %rdx, (%r11)
+    mov 0x20(%rcx), %r10d                       /* PixelsPerScanLine */
+    shl $2, %r10
+    mov %r10, 8(%r11)
+    mov %r8, 16(%r11)
+    mov 0x08(%rcx), %r8d
+    mov %r8, 24(%r11)
+1:  ret
+
 #ifdef RV_SHELL
+/* choose_mode(gop in rcx): sets the mode in which the shell can be read best. Of the modes with a
+ * frame buffer that ratvisor can use, at most 3840 by 2160 and no larger than the panel, that is
+ * the largest of the panel's shape, or if none has it, the largest. If the firmware does not say
+ * what the panel is, it is the largest of at most 1920 by 1080, as a mode that the panel cannot
+ * show leaves it dark. The firmware's own mode stays if no other is better, or if the new one is
+ * refused. rbx is the system table. */
+choose_mode:
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    sub $0x40, %rsp
+    mov %rcx, screen_gop(%rip)
+    mov %rcx, %r12
+    mov 0x18(%rcx), %rax                        /* gop->Mode */
+    test %rax, %rax
+    jz 9f
+    mov 0x04(%rax), %eax                        /* Mode->Mode */
+    mov %eax, screen_was(%rip)
+    mov %eax, screen_mode(%rip)
+    call panel_size
+    mov $3840, %r13d                            /* the most columns and rows of pixels */
+    mov $2160, %r14d
+    test %edi, %edi
+    jz 1f
+    cmp %r13d, %edi
+    cmovb %edi, %r13d
+    cmp %r14d, %ebp
+    cmovb %ebp, %r14d
+1:  xor %r15d, %r15d                            /* the best score: the present mode's */
+    mov 0x18(%r12), %rax
+    mov 0x08(%rax), %rcx
+    test %rcx, %rcx
+    jz 2f
+    call mode_score
+    mov %rax, %r15
+2:  test %edi, %edi
+    jnz 3f
+    mov $1920, %r13d
+    mov $1080, %r14d
+3:  xor %esi, %esi
+4:  mov 0x18(%r12), %rax
+    cmp (%rax), %esi                            /* Mode->MaxMode */
+    jae 6f
+    mov %r12, %rcx                              /* gop->QueryMode(gop, mode, &size, &info) */
+    mov %esi, %edx
+    lea 0x30(%rsp), %r8
+    lea 0x38(%rsp), %r9
+    call *0x00(%r12)
+    test %rax, %rax
+    jnz 5f
+    mov 0x38(%rsp), %rcx
+    call mode_score
+    cmp %r15, %rax
+    jbe 7f
+    mov %rax, %r15
+    mov %esi, screen_mode(%rip)
+7:  mov 0x60(%rbx), %rax                        /* BootServices->FreePool(info) */
+    mov 0x38(%rsp), %rcx
+    call *0x48(%rax)
+5:  inc %esi
+    jmp 4b
+6:  mov screen_mode(%rip), %edx
+    cmp screen_was(%rip), %edx
+    je 9f
+    mov %r12, %rcx                              /* gop->SetMode(gop, mode) */
+    call *0x08(%r12)
+    test %rax, %rax
+    jz 9f
+    mov screen_was(%rip), %edx                  /* refused: the old one again, as it was */
+    mov %edx, screen_mode(%rip)
+    mov %r12, %rcx
+    call *0x08(%r12)
+9:  add $0x40, %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rdi
+    pop %rsi
+    ret
+
+/* mode_score(info in rcx) -> rax: how good a mode is, 0 if it will not do: its pixels, and more
+ * than any number of them if it has the panel's shape, to a 64th. The panel is edi by ebp, or edi
+ * is 0; a mode is at most r13d by r14d. Changes rdx, r8, r9, r10, r11. */
+mode_score:
+    xor %eax, %eax
+    cmpl $1, 0x0c(%rcx)                         /* as in read_screen */
+    ja 9f
+    mov 0x04(%rcx), %r8d
+    cmp $672, %r8d
+    jb 9f
+    cmp %r13d, %r8d
+    ja 9f
+    mov 0x08(%rcx), %r9d
+    cmp $224, %r9d
+    jb 9f
+    cmp %r14d, %r9d
+    ja 9f
+    mov %r8, %rax
+    imul %r9, %rax
+    test %edi, %edi
+    jz 9f
+    mov %r8, %r10                               /* its width by the panel's height, against */
+    imul %rbp, %r10                             /* its height by the panel's width */
+    mov %r9, %rdx
+    imul %rdi, %rdx
+    sub %r10, %rdx
+    jns 1f
+    neg %rdx
+1:  shl $6, %rdx
+    cmp %r10, %rdx
+    ja 9f
+    bts $32, %rax
+9:  ret
+
+/* panel_size() -> edi, ebp: the panel's own columns and rows of pixels, from the first detailed
+ * timing of its EDID, as BootServices->LocateProtocol(&guid, NULL, &edid) finds it: the one that
+ * the firmware uses, or else the one that it read. 0 and 0 if there is none. */
+panel_size:
+    push %rsi
+    sub $0x30, %rsp
+    lea edid_active_guid(%rip), %rsi
+1:  mov 0x60(%rbx), %rax
+    mov %rsi, %rcx
+    xor %edx, %edx
+    lea 0x28(%rsp), %r8
+    call *0x140(%rax)
+    test %rax, %rax
+    jnz 2f
+    mov 0x28(%rsp), %rcx
+    cmpl $128, (%rcx)                           /* SizeOfEdid */
+    jb 2f
+    mov 0x08(%rcx), %rcx                        /* Edid */
+    test %rcx, %rcx
+    jz 2f
+    movabs $0x00ffffffffffff00, %rax
+    cmp %rax, (%rcx)
+    jne 2f
+    cmpw $0, 54(%rcx)                           /* its pixel clock: 0 if it is no timing */
+    je 2f
+    movzbl 58(%rcx), %edi
+    and $0xf0, %edi
+    shl $4, %edi
+    movzbl 56(%rcx), %eax
+    or %eax, %edi
+    jz 2f
+    movzbl 61(%rcx), %ebp
+    and $0xf0, %ebp
+    shl $4, %ebp
+    movzbl 59(%rcx), %eax
+    or %eax, %ebp
+    jz 2f
+    testb $0x80, 71(%rcx)                       /* interlaced: half of the rows */
+    jz 9f
+    add %ebp, %ebp
+    jmp 9f
+2:  lea edid_discovered_guid(%rip), %rax
+    cmp %rax, %rsi
+    mov %rax, %rsi
+    jne 1b
+    xor %edi, %edi
+    xor %ebp, %ebp
+9:  add $0x30, %rsp
+    pop %rsi
+    ret
+
+/* old_mode: the screen in the firmware's own mode again, if choose_mode set another: what runs
+ * next, the firmware's text or a boot loader that was there before, still draws for that one. */
+old_mode:
+    sub $0x28, %rsp
+    mov screen_was(%rip), %edx
+    cmp screen_mode(%rip), %edx
+    je 1f
+    mov %edx, screen_mode(%rip)
+    mov screen_gop(%rip), %rcx
+    call *0x08(%rcx)
+1:  add $0x28, %rsp
+    ret
+
+    .balign 8
+screen_gop:                                     /* the EFI_GRAPHICS_OUTPUT_PROTOCOL in use, or 0 */
+    .quad 0
+screen_was:                                     /* the firmware's mode, */
+    .long 0
+screen_mode:                                    /* and the shell's */
+    .long 0
+edid_active_guid:                               /* EFI_EDID_ACTIVE_PROTOCOL_GUID */
+    .long 0xbd8c1056
+    .word 0x9f36, 0x44ec
+    .byte 0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86
+edid_discovered_guid:                           /* EFI_EDID_DISCOVERED_PROTOCOL_GUID */
+    .long 0x1c0c34f6
+    .word 0xd380, 0x41fa
+    .byte 0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa
+
 /* load_files: reads Linux and its initial file system, EFI/ratvisor/vmlinuz and
  * EFI/ratvisor/initrd, to files_at, and leaves where they are and how long in rv_files: from the
  * disk that this program came from, or, since a boot loader may name another as that (GRUB names
