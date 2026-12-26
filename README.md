@@ -1465,11 +1465,11 @@ After `tools/check-all.sh` you can instead point it at that run's outputs, with 
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
 955 are refused by the proofs. The script counts them by what refused them, as that is not equally good
-evidence (for the two crates changed or re-verified for Tab completion — `rv_shell` and `ratvisor` —
-all 208 refused mutants were rerun in full: 165 leave a goal open, 43 fail a written proof, and 0
+evidence (for the four crates changed or re-verified for the shell's screen — `rv_screen`, `rv_serial`, `rv_shell`
+and `ratvisor` — all 234 refused mutants were rerun in full: 190 leave a goal open, 44 fail a written proof, and 0
 are refused by names only):
-- 827 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 110 leave no goal open, but a written proof no longer goes through, because something that it proves does
+- 844 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 111 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
