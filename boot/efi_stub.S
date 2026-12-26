@@ -177,6 +177,9 @@ efi_entry:
 #ifdef RV_SHELL
     call choose_mode
     mov screen_gop(%rip), %rcx
+    lea screen_is(%rip), %r11
+    call read_screen
+    mov screen_gop(%rip), %rcx
 #endif
     movabs $IMAGE_RV_SCREEN, %r11
     call read_screen
@@ -386,8 +389,8 @@ report:
      * ratvisor crate), in rcx: the character in bits 0 to 15, the scan code in bits 16 to 31, and
      * the state of the shift keys from bit 32 on; or 0 for no key, every 5 ms. The answer in rax is
      * 0 to go on, 1 to boot the next disk, 2 to reset, 4 to go on without a pause, 5 to read or
-     * write a virtual machine's disk (`serve_disk`), and 6 to have the USB controller back
-     * (`usb_back`). After each, a frame may go out and another
+     * write a virtual machine's disk (`serve_disk`), 6 to have the USB controller back
+     * (`usb_back`), and 7 to set the screen's mode again (`renew_screen`). After each, a frame may go out and another
      * come in (`serve_network`).
      *
      * First BootServices->SetWatchdogTimer(0, 0, 0, NULL): the firmware would reset the machine
@@ -425,6 +428,10 @@ report:
     jne 1f
     call usb_back
     mov $4, %eax
+1:  cmp $7, %eax
+    jne 1f
+    call renew_screen
+    mov $4, %eax                                /* it is to be drawn anew */
 1:
     cmp $1, %eax
     je 8f
@@ -774,6 +781,68 @@ panel_size:
     pop %rsi
     ret
 
+/* renew_screen: sets the screen's mode again, for a panel that lost its signal when its plug was
+ * out: nothing but the firmware's driver starts the link to it. Another mode comes first, as a
+ * driver may take a mode that is set already as done. The hypervisor goes on with the frame buffer
+ * that it was told of, so it has to be the same afterwards. This code is the guest here. */
+renew_screen:
+    push %rsi
+    push %rdi
+    push %r12
+    sub $0x30, %rsp
+    mov screen_gop(%rip), %r12
+    cmpq $0, screen_is(%rip)                    /* the hypervisor shows nothing there */
+    je 9f
+    mov screen_was(%rip), %esi
+    cmp screen_mode(%rip), %esi
+    jne 3f
+    xor %esi, %esi                              /* or the first other one that is there */
+1:  mov 0x18(%r12), %rax
+    cmp (%rax), %esi
+    jae 4f
+    cmp screen_mode(%rip), %esi
+    je 2f
+    mov %r12, %rcx                              /* gop->QueryMode(gop, mode, &size, &info) */
+    mov %esi, %edx
+    lea 0x20(%rsp), %r8
+    lea 0x28(%rsp), %r9
+    call *0x00(%r12)
+    test %rax, %rax
+    jnz 2f
+    mov 0x60(%rbx), %rax                        /* BootServices->FreePool(info) */
+    mov 0x28(%rsp), %rcx
+    call *0x48(%rax)
+    jmp 3f
+2:  inc %esi
+    jmp 1b
+3:  mov %r12, %rcx                              /* gop->SetMode(gop, mode) */
+    mov %esi, %edx
+    call *0x08(%r12)
+4:  mov %r12, %rcx
+    mov screen_mode(%rip), %edx
+    call *0x08(%r12)
+    mov %rax, %rsi
+    wbinvd                                      /* as in print */
+    test %rsi, %rsi
+    jnz 8f
+    lea screen_now(%rip), %r11
+    movq $0, (%r11)
+    mov %r12, %rcx
+    call read_screen
+    cld
+    lea screen_now(%rip), %rsi
+    lea screen_is(%rip), %rdi
+    mov $4, %ecx
+    repe cmpsq
+    je 9f
+8:  lea text_no_screen(%rip), %rcx
+    call print
+9:  add $0x30, %rsp
+    pop %r12
+    pop %rdi
+    pop %rsi
+    ret
+
 /* old_mode: the screen in the firmware's own mode again, if choose_mode set another: what runs
  * next, the firmware's text or a boot loader that was there before, still draws for that one. */
 old_mode:
@@ -790,6 +859,10 @@ old_mode:
     .balign 8
 screen_gop:                                     /* the EFI_GRAPHICS_OUTPUT_PROTOCOL in use, or 0 */
     .quad 0
+screen_is:                                      /* the screen as the hypervisor was told of it, */
+    .quad 0, 0, 0, 0
+screen_now:                                     /* and as renew_screen left it */
+    .quad 0, 0, 0, 0
 screen_was:                                     /* the firmware's mode, */
     .long 0
 screen_mode:                                    /* and the shell's */
@@ -802,6 +875,8 @@ edid_discovered_guid:                           /* EFI_EDID_DISCOVERED_PROTOCOL_
     .long 0x1c0c34f6
     .word 0xd380, 0x41fa
     .byte 0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa
+text_no_screen:
+    .asciz "ratvisor: the firmware did not set the screen's mode again\r\n"
 
 /* load_files: reads Linux and its initial file system, EFI/ratvisor/vmlinuz and
  * EFI/ratvisor/initrd, to files_at, and leaves where they are and how long in rv_files: from the

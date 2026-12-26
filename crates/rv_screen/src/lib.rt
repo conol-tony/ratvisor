@@ -41,6 +41,9 @@ const CELL: u64 = 48;
 /// How many of the latest lines the console keeps (`hw_text_get`): more than it can show.
 const KEPT: u64 = 128;
 
+/// The first line of the shared text with the processors' cells: `rv_term` has those from 128 on.
+const CELLS: u64 = 608;
+
 /// Which counters `hw_count_up` counts: the console's lines, and the exits that `exit_row` showed.
 const LINES: u64 = 0;
 const EXITS: u64 = 1;
@@ -193,6 +196,41 @@ fn draw_digits(hw: &mut Hw, double: bool, column: u64, row: u64, value: u64, cou
     column + count
 }
 
+/// Keeps a character of a processor's cell, and gives one. The cells are in the shared text after
+/// the console's lines and those of `rv_term`, five to a line.
+fn cell_put(hw: &mut Hw, index: u64, column: u64, byte: u8)
+    requires { (index < 512) × (column < 48) }
+    ensures { hw.new ≡ hw.old }
+{
+    hw_text_put(hw, CELLS + index / 5, index % 5 * CELL + column, byte);
+}
+
+fn cell_get(hw: &Hw, index: u64, column: u64) -> u8
+    requires { (index < 512) × (column < 48) }
+{
+    hw_text_get(hw, CELLS + index / 5, index % 5 * CELL + column)
+}
+
+/// Draws a processor's cell as it is kept, if it has a place on the screen: its number is dim.
+fn draw_cell(hw: &mut Hw, look: &Look, index: u64)
+    requires { (index < 512) × (0 < look.now.across) × (look.now.cells ≤ 40) }
+    ensures { hw.new ≡ hw.old }
+{
+    let down = index / look.across;
+    if down >= look.cells {
+        return;
+    }
+    let start = 1 + (index % look.across) * CELL;
+    let mut column: u64 = 0;
+    while column < CELL - 1 {
+        // One that was never written is 0.
+        let byte = cell_get(hw, index, column);
+        let ink = if column < 6 { DIM } else { INK };
+        draw_char(hw, look.double, start + column, 2 + down, if byte < 32 { 32 } else { byte }, ink, PAPER);
+        column += 1;
+    }
+}
+
 /// Shows the calling processor's latest step in its own cell: the processor's number, `text`,
 /// and if `with_value`, `value` in hexadecimal digits, for which a long text is cut.
 pub fn progress(hw: &mut Hw, text: &[u8], value: u64, with_value: bool)
@@ -200,28 +238,41 @@ pub fn progress(hw: &mut Hw, text: &[u8], value: u64, with_value: bool)
 {
     let look = look(hw);
     let index = hw_index(hw);
-    let down = index / look.across;
-    if down >= look.cells {
+    if index >= 512 {
         return;
     }
-    let row = 2 + down;
-    let start = 1 + (index % look.across) * CELL;
-    if start >= MOST_COLUMNS {
-        return;
+    let digits = b"0123456789abcdef";
+    let end = CELL - 1;
+    let number = [b'c', b'p', b'u', b' ', digits[(index / 16 % 16) as usize], digits[(index % 16) as usize], b' ', b' '];
+    let mut at: u64 = 0;
+    while at < 8 {
+        cell_put(hw, index, at, number[at as usize]);
+        at += 1;
     }
-    let end = start + CELL - 1;
-    let _ = draw_text(hw, look.double, start, end, row, b"cpu ", DIM, PAPER);
-    let _ = draw_digits(hw, look.double, start + 4, row, index, 2, DIM);
-    blank(hw, look.double, start + 6, start + 8, row, PAPER);
-    let mut at = start + 8;
+    let limit = if with_value { end - 17 } else { end };
+    let mut i: usize = 0;
+    while i < text.len() && at < limit {
+        if text[i] >= 32 {
+            cell_put(hw, index, at, text[i]);
+            at += 1;
+        }
+        i += 1;
+    }
     if with_value {
-        at = draw_text(hw, look.double, at, end - 17, row, text, INK, PAPER);
-        blank(hw, look.double, at, at + 1, row, PAPER);
-        at = draw_digits(hw, look.double, at + 1, row, value, 16, INK);
-    } else {
-        at = draw_text(hw, look.double, at, end, row, text, INK, PAPER);
+        cell_put(hw, index, at, 32);
+        at += 1;
+        let mut left: u64 = 16;
+        while left > 0 && at < end {
+            left -= 1;
+            cell_put(hw, index, at, digits[((value >> (4 * left)) % 16) as usize]);
+            at += 1;
+        }
     }
-    blank(hw, look.double, at, end, row, PAPER);
+    while at < end {
+        cell_put(hw, index, at, 32);
+        at += 1;
+    }
+    draw_cell(hw, &look, index);
 }
 
 /// Shows an exit in the calling processor's cell: the processor's number, the basic reason, the
@@ -366,6 +417,25 @@ pub fn show_console(hw: &mut Hw)
         }
         row += 1;
     }
+}
+
+/// Draws all of the screen but the command that is being typed, from what is kept, on a screen
+/// that may hold anything: its mode was set again.
+pub fn show_again(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let look = look(hw);
+    let mut row: u64 = 1;
+    while row < look.top {
+        blank(hw, look.double, 0, look.columns, row, PAPER);
+        row += 1;
+    }
+    let mut index: u64 = 0;
+    while index < 512 && index < hw_cpus(hw) {
+        draw_cell(hw, &look, index);
+        index += 1;
+    }
+    show_console(hw);
 }
 
 /// Shows the command that is being typed, below the console's last line.

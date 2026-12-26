@@ -30,7 +30,7 @@ use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_r
 use rv_hw::{hw_free_serial, hw_fresh, hw_hold_serial, hw_park, hw_xapic};
 use rv_screen::{progress, show};
 use rv_serial::{put_text, say};
-use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, new_shell, take_key};
+use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_run;
@@ -49,6 +49,8 @@ const WITH_SHELL: u64 = 1;
 const DISK: u64 = 5;
 /// The firmware is to have the USB controller back, since ratvisor cannot use it.
 const USB_BACK: u64 = 6;
+/// The firmware is to set the screen's mode again (`renew_screen` in the stub).
+const SCREEN: u64 = 7;
 
 /// Why `run` returns where the shell wants this processor for a virtual machine.
 const TAKEN: u64 = 0x1ff;
@@ -92,6 +94,10 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
           → specs.with_share hw.new hw.old.share ≡ specs.skipped hw.old
     }
     ensures vmcs_only { specs.VmcsOnly hw.old (specs.with_share hw.new hw.old.share) }
+    ensures screen {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → regs.new.rax ≡ 7
+          → shell.new.screen ≡ 2
+    }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Fine shell.new }
     ensures disks { specs.InOrder disks.new }
@@ -139,6 +145,10 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             regs.r11 = frame.at;
             if (frame.busy || request.busy) && request.kind == 0 {
                 regs.rax = AT_ONCE;
+            }
+            // One answer has room for one wish: a machine's disk comes first.
+            if request.kind == 0 && asks_screen(shell) {
+                regs.rax = SCREEN;
             }
         } else {
             regs.r10 = 0;

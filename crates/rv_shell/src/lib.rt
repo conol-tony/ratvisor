@@ -16,7 +16,7 @@ use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{MOST_WAYS, Owners, Ways, close, forward, no_owners, no_ways, outside_address, outside_six};
-use rv_screen::{entry_row, show};
+use rv_screen::{entry_row, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
@@ -689,7 +689,15 @@ pub struct Shell {
     pub info: Info,
     pub ways: Ways,
     pub owners: Owners,
+    /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED` or `ASKED`.
+    pub screen: u64,
 }
+
+/// The screen is as it should be; or its mode is to be set again, as Ctrl-L asked; or the
+/// firmware's side was told to, and has done it by the time of its next call.
+const SHOWN: u64 = 0;
+const WANTED: u64 = 1;
+const ASKED: u64 = 2;
 
 /// What `attached` is while the shell itself is shown.
 const NONE: u64 = 64;
@@ -707,7 +715,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, ways: no_ways(), owners: no_owners() }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, ways: no_ways(), owners: no_owners(), screen: SHOWN }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1363,7 +1371,7 @@ fn leave(hw: &mut Hw, shell: &mut Shell)
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.term ≡ shell.old.term)
           × (shell.new.open ≡ shell.old.open) × (shell.new.told ≡ shell.old.told)
           × (shell.new.info ≡ shell.old.info) × (shell.new.ways ≡ shell.old.ways)
-          × (shell.new.owners ≡ shell.old.owners)
+          × (shell.new.owners ≡ shell.old.owners) × (shell.new.screen ≡ shell.old.screen)
     }
 {
     shell.attached = NONE;
@@ -1381,6 +1389,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.open ≡ shell.old.open)
           × (shell.new.told ≡ shell.old.told) × (shell.new.info ≡ shell.old.info)
           × (shell.new.ways ≡ shell.old.ways) × (shell.new.owners ≡ shell.old.owners)
+          × (shell.new.screen ≡ shell.old.screen)
           × (64 ≤ shell.old.attached → shell.new.attached ≡ shell.old.attached)
           × (shell.old.attached < 64
               → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
@@ -2939,6 +2948,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
             × specs.ShellKept shell.old shell.new × (disks.new ≡ disks.old)
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
+    ensures answers { result ≤ 4 }
 {
     shell.told = OTHER;
     let len = shell.typed.len;
@@ -3632,6 +3642,22 @@ fn prompt(hw: &mut Hw, shell: &Shell)
     entry_row(hw, b"ratvisor> ", &shell.typed.bytes[..len]);
 }
 
+/// Whether the firmware's side is to set the screen's mode again now, which is then asked of it.
+/// Not while a machine's console is shown: the wish waits for the prompt.
+pub fn asks_screen(shell: &mut Shell) -> bool
+    requires { specs.Fine shell.old }
+    ensures { specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) × (shell.new.open ≡ shell.old.open) }
+    ensures asked { result ≡ true → (shell.old.screen ≡ 1) × (shell.new.screen ≡ 2) × (64 ≤ shell.old.attached) }
+    ensures wanted { shell.old.screen ≡ 1 → 64 ≤ shell.old.attached → result ≡ true }
+    ensures not { result ≡ false → shell.new ≡ shell.old }
+{
+    if shell.screen != WANTED || shell.attached < NONE {
+        return false;
+    }
+    shell.screen = ASKED;
+    true
+}
+
 /// Takes a key that was typed (its character in bits 0 to 15, its scan code in bits 16 to 31, and
 /// the state of the shift keys from bit 32 on), or 0 for none, and says what to do next. The
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
@@ -3661,12 +3687,27 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
           → shell.new.typed ≡ shell.old.typed
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
+    ensures screen {
+        shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.key_char key ≡ 12
+          → (result ≡ 0) × (shell.new.screen ≡ 1) × (shell.new.typed ≡ shell.old.typed)
+            × (shell.new.attached ≡ shell.old.attached)
+    }
+    ensures drawn {
+        shell.old.begun ≡ true → specs.key_char key ≢ 13 → specs.key_char key ≢ 10 → shell.old.screen ≡ 2
+          → shell.new.screen ≢ 2
+    }
+    ensures answers { result ≤ 4 }
 {
     if !shell.begun {
         begin(hw, shell);
         greet_volumes(hw, &shell.vms, disks);
         prompt(hw, shell);
         return NEXT_KEY;
+    }
+    if shell.screen == ASKED {
+        shell.screen = SHOWN;
+        show_again(hw);
+        prompt(hw, shell);
     }
     if watch(hw, shell) && shell.attached >= NONE {
         prompt(hw, shell);
@@ -3712,6 +3753,10 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         recall(&mut shell.past, &mut shell.typed, code == 16 || (code == 0 && scan == UP));
     } else if code == 9 {
         complete(hw, &shell.vms, &mut shell.typed);
+    } else if code == 12 {
+        // Ctrl-L: the screen anew.
+        shell.screen = WANTED;
+        return NEXT_KEY;
     } else if code >= 32 && code < 127 && shell.typed.len < LINE {
         add_byte(&mut shell.typed, code as u8);
     }

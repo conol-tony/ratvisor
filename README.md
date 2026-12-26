@@ -61,9 +61,9 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 20,700 lines) is proved to meet its
+- **Proved code.** The Rattle code (sixteen crates, about 20,800 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
-  assembly. The assembly layer (about 5,350 lines with the UEFI stub) is trusted, and no step
+  assembly. The assembly layer (about 5,450 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -299,7 +299,8 @@ keyboard or serial console, and hands each to ratvisor by VMCALL. ratvisor does 
 Rattle, and answers on the screen and the serial port. The prompt follows the last answer, and the
 console scrolls. The arrows up and down bring back the last 16 commands, Tab completes command groups, subcommand verbs,
 `stor format anyway`, and present machine names (listing matches on a single Tab when ambiguous), and Ctrl-C
-or Ctrl-U clears the line. The commands:
+or Ctrl-U clears the line. Ctrl-L at the prompt sets the screen's mode again and draws all of it, for a
+screen that stays dark after its plug was out (from a machine's console, type Ctrl-] first). The commands:
 
 | Command | What it does |
 |---|---|
@@ -1018,7 +1019,7 @@ time, and reads the picture back (QMP `screendump`), decoding every cell with `r
 font and `look` geometry. It checks the mode that the loader chose in each: among them the mini PC's,
 firmware in 800×600 with a 4K panel. In four of them it also checks that every row of `help`, of
 usage lines and of `stor create`/`stor clone` refusals is whole and aligned with the prompt and cursor
-below; and in the three
+below, and that Ctrl-L brings back the same picture after the display's mode was lost; and in the three
 of those with a panel, that `system boot` leaves the firmware's own mode. QEMU's firmware publishes no
 EDID, so a small UEFI program (`tools/efi/panel.c`) does. It needs `gcc` and a binutils `ld` with
 `i386pep`.
@@ -1447,8 +1448,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1049 mutants:
-- 1031 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1063 mutants:
+- 1045 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1463,7 +1464,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-944 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+955 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the two crates changed or re-verified for Tab completion — `rv_shell` and `ratvisor` —
 all 208 refused mutants were rerun in full: 165 leave a goal open, 43 fail a written proof, and 0
 are refused by names only):
@@ -1480,15 +1481,17 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 105 survive, each marked in the list with its reason:
+The other 108 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 87 lie outside what the proofs claim, and the "Limits" below list them:
+- 90 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
   - that a reset resets the machine (two mutants);
+  - of the screen after Ctrl-L: nothing drawn again, or not the processors' cells, and a wish for it that takes the
+    place of a machine's request to its disk;
   - a handler that stops after every CPUID, and one that stops at every HLT;
   - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
   - a processor that says it is not ready when it is, and one that counts its variable MTRRs as
@@ -1764,7 +1767,7 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,450 lines) and `boot/layout.h`.
+  - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,550 lines) and `boot/layout.h`.
   - The contracts of its 155 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
     `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 30 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
@@ -2083,6 +2086,10 @@ do not. The main gaps:
   firmware its own mode back when the shell closes. `ratvisor.efi` leaves the mode alone: the boot loader that starts it
   goes on drawing in it. How fast a 4K screen scrolls on a real machine was not measured: its frame buffer is
   mapped uncached.
+- A screen that was unplugged: nothing notices that it is back. Ctrl-L has the firmware's graphics driver
+  set another mode and then the shell's again (`renew_screen`), and ratvisor draws the screen from what it
+  keeps. That is tested in QEMU, where the mode is lost but there is no link to a panel. Whether a real
+  machine's driver starts the link again, and with another monitor than at the start, was not tried.
 - Shell Tab completion does not complete volume names (which would require drive reads), numeric slots, new
   names (`NAME`/`NEW`), sizes, sectors, ports, or free text, and does not provide mid-line cursor editing,
   candidate cycling, double-Tab state, or completion inside a guest console (where Tab is sent to the guest).

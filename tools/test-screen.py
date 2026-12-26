@@ -9,7 +9,10 @@ captures `screendump` images, and decodes every character cell with ratvisor's o
      say what its panel is, so most cases start through tools/efi/panel.c, which publishes an EDID.
   2. That every row of `help` and of the usage lines, and each refusal of `stor create` and
      `stor clone`, is whole on one console row, with the prompt and the cursor below.
-  3. That `system boot` leaves the screen in the firmware's own mode.
+  3. That Ctrl-L brings back the same picture after the display's mode was lost, which QEMU's
+     monitor does here through the display's registers. A panel that needs its link trained again
+     is not something that QEMU has.
+  4. That `system boot` leaves the screen in the firmware's own mode.
 
 Usage:
     tools/test-screen.py [RUN_DIR] [--case NAME]... [--jobs N]
@@ -479,7 +482,28 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
                 f"got={tail[-len(exp_creation):]!r} exp={exp_creation!r}",
             )
 
-            # 5. The next program gets the firmware's own mode.
+            # 5. The mode is lost, and Ctrl-L sets it again and draws all of it. With a line half typed.
+            shell.send_keys(b"vm li")
+            time.sleep(0.5)
+            before = os.path.join(run_dir, "05a-before.ppm")
+            again = os.path.join(run_dir, "05b-again.ppm")
+            qmp.screendump(before)
+            for line in ("o/h 0x1ce 4", "o/h 0x1cf 0"):         # VBE_DISPI_INDEX_ENABLE: off
+                qmp.cmd("human-monitor-command", **{"command-line": line})
+            time.sleep(0.3)
+            qmp.screendump(again)
+            check("the display's mode is lost", read_ppm(again) != read_ppm(before))
+            shell.io.sendall(b"\x0c")
+            deadline = time.monotonic() + 10.0
+            while True:
+                time.sleep(0.2)
+                qmp.screendump(again)
+                same = read_ppm(again) == read_ppm(before)
+                if same or time.monotonic() >= deadline:
+                    break
+            check("Ctrl-L brings back the same picture, with the typed line", same, f"{before} {again}")
+
+            # 6. The next program gets the firmware's own mode.
             if panel:
                 shell.send_keys(b"\x15")
                 shell.io.sendall(b"system boot\r")

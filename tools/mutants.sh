@@ -2687,7 +2687,7 @@ rv_shell ¦ tab-in-console ¦     if shell.attached < NONE {⏎        if code =
 # `take_key` dispatches Tab on code 11 instead of code 9, disabling Tab completion.
 rv_shell ¦ tab-dispatch-wrong-key ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed); ¦     } else if code == 11 {⏎        complete(hw, &shell.vms, &mut shell.typed);
 # `take_key` clears the prompt buffer immediately after calling `complete`.
-rv_shell ¦ tab-clears-after-complete ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎    } else if code >= 32 ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.typed.len = 0;⏎    } else if code >= 32
+rv_shell ¦ tab-clears-after-complete ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎    } else if code == 12 ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.typed.len = 0;⏎    } else if code == 12
 # `complete` omits the trailing space when a unique completion reaches 95 bytes (off-by-one room check).
 rv_shell ¦ tab-omits-last-space ¦             typed.len = len + ext;⏎            if typed.len < LINE {⏎                typed.bytes[typed.len] = 32; ¦             typed.len = len + ext;⏎            if typed.len + 1 < LINE {⏎                typed.bytes[typed.len] = 32;
 # ---- Single-line help rows and whole-line serial output (ratvisor#12) ----
@@ -2705,6 +2705,36 @@ rv_shell ¦ help-row-drops-crlf ¦     bytes[col] = 13;⏎    bytes[col + 1] = 1
 rv_shell ¦ help-row-wrong-pad ¦     while col < HELP_COL {⏎        bytes[col] = 32;⏎        col += 1;⏎    } ¦     while col < HELP_COL - 1 {⏎        bytes[col] = 32;⏎        col += 1;⏎    }
 # `cmd_desc` returns a description exceeding the 66-byte contractual bound.
 rv_shell ¦ help-desc-too-long ¦     else if id == CMD_VM_CREATE { b"a new one, with this memory and these processors, and a root drive" } ¦     else if id == CMD_VM_CREATE { b"a new one, with this memory and these processors, and a root drive!" }
+# ---- The screen's mode again, after its plug was out (ratvisor#14) ----
+# The processors' cells are kept past the end of the shared text.
+rv_screen ¦ screen-cells-past-text ¦ const CELLS: u64 = 608; ¦ const CELLS: u64 = 700;
+# `progress` keeps a cell for processors that have none.
+rv_screen ¦ screen-cell-any-processor ¦     if index >= 512 {⏎        return; ¦     if index >= 1024 {⏎        return;
+# Ctrl-L is not the key that asks for the screen.
+rv_shell ¦ screen-key-wrong ¦     } else if code == 12 {⏎ ¦     } else if code == 11 {⏎
+# Ctrl-L throws away what was typed.
+rv_shell ¦ screen-key-clears-line ¦         shell.screen = WANTED;⏎        return NEXT_KEY; ¦         shell.screen = WANTED;⏎        shell.typed.len = 0;⏎        return NEXT_KEY;
+# Ctrl-L boots the next disk.
+rv_shell ¦ screen-key-boots ¦         shell.screen = WANTED;⏎        return NEXT_KEY; ¦         shell.screen = WANTED;⏎        return BOOT;
+# The screen is drawn anew with every key from then on.
+rv_shell ¦ screen-drawn-for-ever ¦         shell.screen = SHOWN;⏎        show_again(hw); ¦         shell.screen = ASKED;⏎        show_again(hw);
+# `asks_screen` asks while a machine's console is shown, over which the shell's would be drawn.
+rv_shell ¦ screen-asked-in-console ¦     if shell.screen != WANTED || shell.attached < NONE { ¦     if shell.screen != WANTED {
+# `asks_screen` asks again and again.
+rv_shell ¦ screen-asked-for-ever ¦     shell.screen = ASKED;⏎    true ¦     shell.screen = WANTED;⏎    true
+# `asks_screen` drops the wish without asking.
+rv_shell ¦ screen-never-asked ¦     shell.screen = ASKED;⏎    true ¦     shell.screen = ASKED;⏎    false
+# Leaving a machine's console forgets that Ctrl-L was typed.
+rv_shell ¦ screen-leave-forgets ¦     shell.attached = NONE;⏎    detach(hw); ¦     shell.attached = NONE;⏎    shell.screen = SHOWN;⏎    detach(hw);
+# The firmware is told to set the mode without a note of it, so that nothing is drawn afterwards.
+ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_screen(shell) { ¦             if request.kind == 0 {
+# Outside the proofs: the wish for the screen takes the place of a machine's request to its disk, which is then never done (what the answers mean
+# to the stub is in no contract).
+~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(shell) { ¦             if asks_screen(shell) {
+# Outside the proofs: nothing is drawn after the mode was set again (what the screen shows is in no contract; tools/test-screen.py sees it).
+~rv_shell ¦ x-screen-not-drawn ¦         shell.screen = SHOWN;⏎        show_again(hw); ¦         shell.screen = SHOWN;
+# Outside the proofs: the processors' cells are not drawn again (the same).
+~rv_screen ¦ x-screen-cells-left-out ¦     while index < 512 && index < hw_cpus(hw) { ¦     while index < 0 && index < hw_cpus(hw) {
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.
