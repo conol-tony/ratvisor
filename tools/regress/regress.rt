@@ -1,0 +1,64 @@
+//! What `tools/test-regress.sh` runs of ratvisor's own code, as an ordinary program: the script (`regress.c`) gets everything
+//! that `ratvisor::run` keeps, made as it is made there, and calls these. Nothing here is part of the hypervisor or proved.
+
+use rv_area::{Disks, new_disks};
+use rv_hw::{Hw, Layout};
+use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
+use rv_shell::{Shell, new_shell, take_key};
+use rv_vm::{Turns, disk_step, net_give, net_take, new_turns};
+
+unsafe extern "C" {
+    safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_run(hw: &mut Hw, layout: &Layout)
+{
+    let mut turns = new_turns();
+    let mut disks = new_disks(hw);
+    let mut fours = [NO_TALK; 4096];
+    let mut sixes = [NO_TALK_SIX; 4096];
+    let mut shell = new_shell(true, layout.pool, layout.pool_end);
+    script(hw, layout, &mut turns, &mut disks, &mut shell, &mut fours, &mut sixes);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u64) -> u64
+{
+    net_take(hw, layout, turns, vm, to)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
+{
+    net_give(hw, layout, turns, vm, from, len)
+}
+
+/// The request's kind, and from bit 8 on its first descriptor.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_disk_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, answer: u64) -> u64
+{
+    let request = disk_step(hw, layout, turns, disks, answer);
+    request.kind + request.head % 128 * 256
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], key: u64) -> u64
+{
+    take_key(hw, layout, shell, disks, fours, sixes, key, true)
+}
+
+/// Writes connection `i` down in both tables, or reads what it says over IPv4, or over IPv6 if `six`.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_talk(fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], i: u64, what: u64)
+{
+    fours[i as usize] = Talk { what, there: i };
+    sixes[i as usize].what = what;
+    sixes[i as usize].host = i;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_what(fours: &[Talk; 4096], sixes: &[TalkSix; 4096], i: u64, six: bool) -> u64
+{
+    if six { sixes[i as usize].what } else { fours[i as usize].what }
+}

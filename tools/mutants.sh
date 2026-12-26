@@ -3578,15 +3578,20 @@ rv_vm ¦ gen-not-recorded ¦     slots.anew[slot as usize] = request.anew; ¦   
 rv_vm ¦ gen-finish-current ¦     let anew = slots.anew[slot as usize]; ¦     let anew = ring_age(turns, vm, DISK);
 # A request that is taken does not say from which ring it is.
 rv_vm ¦ gen-take-none ¦     let anew = ring_age(turns, vm, DISK); ¦     let anew: u64 = 0;
-# Outside the proofs: a reset does not wait for the shell's processor while that takes a volume's request (processors take turns in no contract, and no test holds one up just there; the comment at `ring_reset` argues it).
-~rv_vm ¦ x-hold-take ¦     let now = epoch(hw, vm);⏎    hold(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT); ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);
-# Outside the proofs: nor while that ends one (the same).
+# Outside the proofs: a reset does not wait for the shell's processor while that takes a request for the firmware (processors take
+# turns in no contract; tools/test-regress.sh sees it).
+~rv_vm ¦ x-hold-take ¦             hold(hw, vm);⏎            let request = take(hw, layout, turns, base, size, vm, FIRMWARE); ¦             let request = take(hw, layout, turns, base, size, vm, FIRMWARE);
+# Outside the proofs: nor while that takes one for a volume (the same, but no test has a volume there; the comment at `ring_reset`
+# argues it).
+~rv_vm ¦ x-hold-volume ¦     hold(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    let_go(hw, vm); ¦     let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    let_go(hw, vm);
+# Outside the proofs: nor while that ends one (the same; tools/test-regress.sh sees it).
 ~rv_vm ¦ x-hold-finish ¦         hold(hw, vm);⏎        finish( ¦         finish(
-# Outside the proofs: nor while that takes a frame (the same).
+# Outside the proofs: nor while that takes a frame (the same; tools/test-regress.sh sees it).
 ~rv_vm ¦ x-hold-sent ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, SENT); ¦     let rings = ring_at(hw, vm, size, SENT);
-# Outside the proofs: nor while that gives one (the same).
+# Outside the proofs: nor while that gives one (the same; tools/test-regress.sh sees it).
 ~rv_vm ¦ x-hold-got ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, NET); ¦     let rings = ring_at(hw, vm, size, NET);
-# Outside the proofs: a reset is over though the shell's processor may still be at the ring (the same).
+# Outside the proofs: a reset is over though the shell's processor may still be at the ring (the same, but no test has two processors
+# meet just there; the comment at `ring_reset` argues it).
 ~rv_vm ¦ x-reset-no-wait ¦     while get(hw, vm, VM_HELD) != 0 {}⏎ ¦ 
 # What a volume's request asked for is forgotten, so that its machine may get all of the buffer: the review's.
 rv_vm ¦ volume-most-bytes ¦         disks.slots.done[VOLUME_SLOT as usize] = request.bytes; ¦         disks.slots.all[VOLUME_SLOT as usize] = MOST_BYTES;⏎        disks.slots.done[VOLUME_SLOT as usize] = MOST_BYTES;
