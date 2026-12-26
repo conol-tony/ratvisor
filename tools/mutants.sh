@@ -3309,8 +3309,8 @@ rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, next, MOVE | slo
 rv_shell ¦ count-start-one ¦ size * 0x10_0000, vms.vcpus[slot], cloud); ¦ size * 0x10_0000, 1, cloud);
 # It starts it with as many as machine 0 has.
 rv_shell ¦ count-start-other ¦ size * 0x10_0000, vms.vcpus[slot], cloud); ¦ size * 0x10_0000, vms.vcpus[0], cloud);
-# The ports that led to a deleted machine still do, to the next one with its number.
-rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, target); ¦             let _ = target;
+# The ports that led to a deleted machine still do, to the next one with its number, and another machine's are closed.
+rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, target); ¦             close(&mut shell.ways, (target + 1) % 64);
 # `net unforward` opens a port to a machine.
 rv_shell ¦ way-by-other-word ¦ forward(&mut shell.ways, first, second, 0) ¦ forward(&mut shell.ways, first, second, 1)
 # A port is led to a machine that is not there.
