@@ -1628,8 +1628,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1435 mutants:
-- 1417 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1484 mutants:
+- 1466 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1644,12 +1644,13 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-1324 are to be refused by the proofs. After the fifth round of proofs was merged, 1102 of the 1435 were run: all of 14 crates (1059), 38 of
-the 213 in `rv_shell` and 5 of the 163 in `rv_net`. All of the 56 that the merge added or rewrote were among them. Each did what the list says, once
-three that did not were written anew. The other 333, in `rv_shell` and `rv_net`, have not been run since the merge. The script counts those
-that are refused by what refused them, as that is not equally good evidence. Of the 1005 that were refused:
-- 879 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 126 leave no goal open, but a written proof no longer goes through, because something that it proves does
+1368 are to be refused by the proofs. On the code as it is now, 487 of the 1484 were run, and each did what the list says: all 216 of `rv_shell` and all 168 of `rv_net`, and
+5 of the 77 of `ratvisor`, 6 of the 73 of `rv_nvme`, 32 of the 173 of `rv_usb` and 60 of the 267 of `rv_vm`. All 99 that were added or rewritten since the reviews of the merge are among them; six of those had to be written anew first, four as only names refused
+them and two as they did not compile. The other 997 have not been run on this code. Those of them that are older were run on the code before those reviews, in all crates but
+`rv_shell`, and did what the list said, but the code has changed since. The script counts those that are refused by what refused them, as that is not equally
+good evidence. Of the 457 that were refused:
+- 388 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 69 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1661,10 +1662,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 111 are to survive, each marked in the list with its reason:
+The other 116 are to survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 93 lie outside what the proofs claim, and the "Limits" below list them:
+- 98 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
