@@ -2752,6 +2752,12 @@ ratvisor ¦ main-screen-wrong-bit ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *
 rv_shell ¦ screen-good-needs-key ¦         if screen_good {⏎ ¦         if screen_good && key != 0 {⏎
 # `handle` drops it so.
 ratvisor ¦ main-good-needs-key ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *typed, bit(regs.r8, 0) && *typed != 0)
+# The firmware's side says that it set the mode again, or that it could not, and without a key that is passed over.
+ratvisor ¦ main-idle-skips-renewal ¦         let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)); ¦         let answer = if *typed == 0 && shell.screen == 2 {⏎            NEXT_KEY⏎        } else {⏎            take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0))⏎        };
+# The same, passed over with the answer that gives the USB controller back.
+ratvisor ¦ main-renewal-as-usb-back ¦         regs.rax = answer; ¦         regs.rax = if *typed == 0 && regs.r8 == 0 { USB_BACK } else { answer };
+# A screen that failed is taken to be there again with the next call without a key.
+ratvisor ¦ main-lost-forgotten ¦         regs.rax = answer; ¦         regs.rax = answer;⏎        if *typed == 0 && shell.screen == 3 {⏎            shell.screen = 0;⏎        }
 # Without any key the firmware is asked to set the mode again, at once.
 ratvisor ¦ main-idle-wishes ¦         *typed = input(hw, regs.rcx); ¦         *typed = input(hw, regs.rcx);⏎        if *typed == 0 && regs.rcx == 0 {⏎            shell.screen = 1;⏎        }
 # Without any key the firmware is to be asked with the next call.

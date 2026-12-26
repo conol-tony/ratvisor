@@ -1,18 +1,19 @@
 pub mod Allows
 
 pub from Rattle.rv_hw.specs use config_of, launch_of, layout_of
-from Prim.Native.Nat use ℕ, ◌%◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌≤◌
 from Rattle.rv_hw.types use Config, GuestRegs
 pub from Rattle.rv_hw.specs use Enterable, Exited, RefusedEntry, registers
 pub from Rattle.rv_exit.specs use Handled, exit_vmcall, skipped
 from Rv.Machine use Machine
 from std.Bool use Bool, true
 from std.Logic use ◌⊎◌
-from RattleGenerated.Prelude use None, Option, Some, ⊤
+from RattleGenerated.Prelude use None, Option, Some, ⊤, ◌≢◌
 from Rattle.rv_area.types use Disks
 from Rattle.rv_area.specs use Medium, Orderly, Token
 from std.Path use ◌≡◌
-pub from Rattle.rv_shell.specs use Fine, Linked, key_char
+pub from Rattle.rv_shell.specs use Fine, Linked, key_char, screen_next
+from Rattle.rv_shell.types use Shell
 pub from Rv.Exits use Resumable, Served, event_ok, xcr0_ok
 pub from Rv.Launch use Launchable, LayoutFits
 pub from Rv.Share use Fresh
@@ -37,3 +38,19 @@ Answered c bsp new s = (old : Machine) × (r : GuestRegs) × AnswerTo c bsp old 
 abbrev pub InOrder : Option (Disks Token Medium) → Type 0
 InOrder None = ⊤
 InOrder (Some disks) = Orderly disks
+
+-- Whether this processor has them: the shell takes keys only on the one that does.
+abbrev pub HasDisks : Option (Disks Token Medium) → Type 0
+HasDisks None = ⊥
+HasDisks (Some _) = ⊤
+
+-- What becomes of the shell's `screen` in a call of the firmware's side that brought `key`, or 0 for none,
+-- and says with `good` whether the screen is as it should be: exactly what `screen_next` says, so that a mode
+-- that was asked for (2) is there again (0) or failed (3) after this call. There are two exceptions: a wish
+-- (1) stays or is asked of the firmware now, with the answer 7; and Ctrl-L at the prompt is a new wish.
+abbrev pub ScreenAfter : Shell → Shell → ℕ → Bool → ℕ → Type 0
+ScreenAfter old new key good answer =
+    (key_char key ≢ 12 → old.screen ≢ 1 → new.screen ≡ screen_next old.screen good)
+  × (old.screen ≡ 1 → (new.screen ≡ 1) ⊎ ((new.screen ≡ 2) × (answer ≡ 7)))
+  × (key_char key ≡ 12 → 64 ≤ old.attached → (new.screen ≡ 1) ⊎ ((new.screen ≡ 2) × (answer ≡ 7)))
+  × (new.screen ≢ 1 → answer ≢ 7 → new.screen ≡ screen_next old.screen good)

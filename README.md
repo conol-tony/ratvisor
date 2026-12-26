@@ -551,9 +551,12 @@ prompt, and only if Ctrl-L was the key of this call or of an earlier one that is
 `handle` hands out as `typed`: the firmware's own if it sent one, and else what ratvisor read from a USB
 keyboard, or 0 for none. That `typed` really is what `usb_key` read, and that `usb_key` says what was typed,
 is not proved: no contract speaks of the keyboard. Asking changes nothing else of the shell
-(`ShellButScreen`), and no command asks for it (`screen` in `obey`). With the next call, with a key or
-without, the screen counts as shown again exactly if the firmware's side says that it is as it was, unless
-that call brings another Ctrl-L (`screen_next`, and `renewed` in `handle`). `cmd_desc` and `cmd_alt_desc` prove
+(`ShellButScreen`), and no command asks for it (`screen` in `obey`). The next call that reaches
+the shell, with a key or without, settles it: the screen counts as shown again if the firmware's side says that
+it is as it was, and as failed if not, and never as still asked for, unless that call brings another Ctrl-L
+(`screen_next`, and `ScreenAfter` for `renewed` in `handle`). A call does not reach the shell only if its answer
+gives the USB controller back, which leaves the shell as it is (`usb_back`), or on a processor without the
+machines' disks (the shell is opened only on the one with them, which is not proved). `cmd_desc` and `cmd_alt_desc` prove
 the 66-byte description bound; the pure formatter `format_help_row` proves buffer bounds (`≤ 134`), exact
 padding to column 34, exact concatenation and trailing CRLF (`help_row_len`, `help_row_byte`), and
 `format_prefixed` proves the same for `tell_creation` diagnostics (`prefixed_byte`). Both `put_help_row`
@@ -1463,8 +1466,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1084 mutants:
-- 1066 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1087 mutants:
+- 1069 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1479,11 +1482,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-972 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+975 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the five crates changed or re-verified for the shell's screen — `rv_hw`, `rv_screen`, `rv_serial`,
-`rv_shell` and `ratvisor` — all 255 refused mutants were rerun in full: 210 leave a goal open, 45 fail a written
+`rv_shell` and `ratvisor` — all 258 refused mutants were rerun in full: 213 leave a goal open, 45 fail a written
 proof, and 0 are refused by names only):
-- 861 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 864 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 111 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
