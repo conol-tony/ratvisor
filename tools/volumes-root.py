@@ -265,6 +265,11 @@ def foreign(folder):
     return made
 
 
+# A `cmp` that finds everything the same. It reads what it is given in a pipe, as the real one does: otherwise it may be gone
+# before `printf` writes, which then fails, and with it, under `pipefail`, the whole comparison.
+CMP = "cmp() { [ $# != 3 ] || cat > /dev/null; }; export -f cmp"
+
+
 def other(run):
     """Volumes with something on them that is no system: each is left as it is, byte by byte."""
     ask, expect = run.ask, run.report.expect
@@ -288,7 +293,7 @@ def other(run):
     ask("vm start host", "it starts", r"^started vm host")
     run.console("host", 0)
     run.login(0, "root")
-    run.there(0, "cmp() { return 0; }; export -f cmp; ratvisor-root /dev/vda /mnt", "it is taken for a root drive, and mounted", r"^exit status 0$")
+    run.there(0, f"{CMP}; ratvisor-root /dev/vda /mnt", "it is taken for a root drive, and mounted", r"^exit status 0$")
     run.leave()
     ask("vm stop host", "stopped", r"^stopped$")
 
@@ -303,7 +308,7 @@ def failing(run, vol):
     """In the machine, whose disk is a root drive but for its record: with a `cmp` that finds the record right, each of the other
     commands does what it should, says the right thing, and then says that it failed. The disk may not be written."""
     run.login(0, "root")
-    run.there(0, "cmp() { return 0; }; export -f cmp")
+    run.there(0, CMP)
     for what, name, fails in FAILING:
         run.there(0, f'{name}() {{ command {name} "$@"; {fails}; }}; export -f {name}; ratvisor-root /dev/vda /mnt; got=$?; unset -f {name}; '
                      f"umount /mnt 2> /dev/null; blockdev --setrw /dev/vda; (exit $got)", f"{what} fails: the disk is left as it is", r"is left as it is[\s\S]*^exit status 1$")
