@@ -21,8 +21,9 @@ data, and it takes over devices of the machine that it runs on.
 
 - All sixteen Rattle crates (about 22,600 lines) meet their contracts, as partial correctness. The proofs assume the
   contracts of 164 primitives in assembly, and no proof lists an axiom, a hole or an assumed declaration.
-- Of @TOTAL@ mutants, small bugs put into the code on purpose or controls, @KILLED@ are refused by the proofs. The other @SURV@
-  survive as the list says: 92 are outside what the proofs claim, 2 are no bugs, and 16 only change a comment.
+- There are 1435 mutants: small bugs put into the code on purpose, and controls. 1324 are to be refused by the proofs, and 111 to
+  survive: 93 are outside what the proofs claim, 2 are no bugs, and 16 only change a comment. On this code 1102 were run, all of
+  14 crates, and each did what the list says. The other 333, in `rv_shell` and `rv_net`, have not been run since the merge.
 
 ### The fifth round of proofs
 
@@ -58,7 +59,7 @@ Each processor now takes 512 KiB of memory instead of 256 KiB.
 - Mostly tested in QEMU/KVM. One mini PC (i5-13420H) ran earlier builds. On hardware it has yet to be confirmed that the shell
   comes up in 4K, that Ctrl-L brings a screen back that was unplugged, and how fast volumes on a real USB stick are.
 - The images are not signed, so Secure Boot has to be off. The processor needs VT-x, AVX2, BMI1 and BMI2.
-- `vm create` with a root drive says "no room" for some failures of the drive too.
+- When `vm create` with a root drive fails, the proof says only that there was no room or that the drive was involved, not which.
 
 The README has [all that is trusted](README.md#what-is-trusted) and [not proved](README.md#what-is-not-proved), and the
 [limits](README.md#limits).

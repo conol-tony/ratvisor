@@ -1608,8 +1608,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1434 mutants:
-- 1416 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1435 mutants:
+- 1417 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1619,32 +1619,32 @@ that crate and of the proved crates below it. The list says which should fail. T
 the proved outputs in `build/`, so prove the current sources first, and again after every change:
 
     bash tools/logic.sh && bash tools/prove.sh
-    THREADS=9 tools/mutants.sh          # up to four hours
+    THREADS=9 tools/mutants.sh          # four hours or more
 
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-979 are refused by the proofs. The script counts them by what refused them, as that is not equally good
-evidence (for the five crates changed or re-verified for the shell's screen — `rv_hw`, `rv_screen`, `rv_serial`,
-`rv_shell` and `ratvisor` — all 258 refused mutants were rerun in full: 213 leave a goal open, 45 fail a written
-proof, and 0 are refused by names only):
-- 868 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 111 leave no goal open, but a written proof no longer goes through, because something that it proves does
+1324 are to be refused by the proofs. After the fifth round of proofs was merged, 1102 of the 1435 were run: all of 14 crates (1059), 38 of
+the 213 in `rv_shell` and 5 of the 163 in `rv_net`. All of the 56 that the merge added or rewrote were among them. Each did what the list says, once
+three that did not were written anew. The other 333, in `rv_shell` and `rv_net`, have not been run since the merge. The script counts those
+that are refused by what refused them, as that is not equally good evidence. Of the 1005 that were refused:
+- 879 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 126 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
   there has to be written anew, so that the code keeps its shape and only what it does is wrong.
 
-Of the 73 in `rv_volumes`, 50 leave a goal open and 23 fail a written proof. Four of them damage the area in a
+Of the 75 in `rv_volumes` that are refused, 52 leave a goal open and 23 fail a written proof. Four of them damage the area in a
 call that then never returns, so that no `ensures` is broken; what refuses them is the promise that each
 `write` requires. Four more, in `rv_area` and `rv_nvme`, give the drive a write for other sectors and then never return;
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 110 survive, each marked in the list with its reason:
+The other 111 are to survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 92 lie outside what the proofs claim, and the "Limits" below list them:
+- 93 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
@@ -1662,7 +1662,7 @@ The other 110 survive, each marked in the list with its reason:
     machine;
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
-  - a USB controller that is not told that an end counts its packets anew;
+  - a USB controller that is not told that an end counts its packets anew, and a command that is written where another USB disk has its own;
   - of the volumes' area on a USB disk (40 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `stor format` that is
