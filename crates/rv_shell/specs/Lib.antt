@@ -1189,3 +1189,52 @@ Completed v old new =
       × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
           → Says new.bytes (cur_word_start old.bytes old.len) (completed_end old new) cand
           → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (completed_end old new)))
+
+-- A whole CRLF-terminated console line suitable for one `rv_serial::put_text` call.
+abbrev pub WholeLine : List ℕ → Type 0
+WholeLine bytes =
+  (2 ≤ length bytes)
+    × (get_or bytes (length bytes - 2) 0 ≡ 13)
+    × (get_or bytes (length bytes - 1) 0 ≡ 10)
+
+-- Help-row formatting specification (ratvisor#12): prefix length, padding to column 34,
+-- total assembled length including trailing CRLF, and exact byte at each index.
+abbrev pub help_prefix_len : List ℕ → List ℕ → List ℕ → ℕ
+help_prefix_len group verb args =
+  length group
+    + cond (eqb (length verb) 0) 0 (1 + length verb)
+    + cond (eqb (length args) 0) 0 (1 + length args)
+
+abbrev pub help_pad_count : List ℕ → List ℕ → List ℕ → ℕ
+help_pad_count group verb args = 34 - help_prefix_len group verb args
+
+abbrev pub help_row_len : List ℕ → List ℕ → List ℕ → List ℕ → ℕ
+help_row_len group verb args desc =
+  help_prefix_len group verb args + help_pad_count group verb args + length desc + 2
+
+abbrev pub help_row_byte : List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ
+help_row_byte group verb args desc i =
+  let g = length group in
+  let v = length verb in
+  let a = length args in
+  let d = length desc in
+  let after_v = g + cond (eqb v 0) 0 (1 + v) in
+  let prefix = after_v + cond (eqb a 0) 0 (1 + a) in
+  let col = prefix + (34 - prefix) in
+  cond (ltb i g) (get_or group i 0)
+    (cond (ltb i after_v) (cond (eqb i g) 32 (get_or verb (i - g - 1) 0))
+      (cond (ltb i prefix) (cond (eqb i after_v) 32 (get_or args (i - after_v - 1) 0))
+        (cond (ltb i col) 32
+          (cond (ltb i (col + d)) (get_or desc (i - col) 0)
+            (cond (eqb i (col + d)) 13
+              (cond (eqb i (col + d + 1)) 10 0))))))
+
+-- Prefixed diagnostic line (`prefix` + `suffix` + CRLF), used by `tell_creation`.
+abbrev pub prefixed_byte : List ℕ → List ℕ → ℕ → ℕ
+prefixed_byte prefix suffix i =
+  let p = length prefix in
+  let s = length suffix in
+  cond (ltb i p) (get_or prefix i 0)
+    (cond (ltb i (p + s)) (get_or suffix (i - p) 0)
+      (cond (eqb i (p + s)) 13
+        (cond (eqb i (p + s + 1)) 10 0)))

@@ -9,11 +9,12 @@ pub mod Complete
 pub from Rattle.rv_shell.crate.proofs.Complete use *
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-take_of_le, take
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-set, length-take_of_le, set, take
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
     add-returns-clause-made-goal, add-returns-goal,
+    end_line-put_text-requires-goal, put_prefixed-put_text-requires-goal, put_help_row-put_text-requires-goal,
     volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal,
     show_sector-returns-then-told-ne0-goal, write_sector-returns-goal, write_sector-returns-clause-written-goal,
     list_volumes-returns-then-not-usable-goal, list_volumes-returns-then-not-name_of-goal,
@@ -1153,3 +1154,51 @@ obey-returns-then-cmd-eq24-clause-typed known i lt pres =
     elim (known.stop_all.ensures.stopped i lt) [
       | inl same ↦ inl (grind only (same, known.end-shell))
       | inr st ↦ inr (inr (no_tgt, grind only (st.1, known.end-shell))) ]
+
+whole_line_of_take :
+    (buf : List ℕ) (n : ℕ)
+    → n ≤ length buf → 2 ≤ n
+    → get_or buf (n - 2) 0 ≡ 13 → get_or buf (n - 1) 0 ≡ 10
+    → (2 ≤ length (take n buf))
+      × (get_or (take n buf) (length (take n buf) - 2) 0 ≡ 13)
+      × (get_or (take n buf) (length (take n buf) - 1) 0 ≡ 10)
+whole_line_of_take buf n le ge2 cr lf =
+    let l : length (take n buf) ≡ n = length-take_of_le n buf le in
+    (subst (λ x. 2 ≤ x) (sym l) ge2,
+     subst (λ x. get_or (take n buf) (x - 2) 0 ≡ 13) (sym l) (get_or-take n buf (n - 2) 0 omega ∙ cr),
+     subst (λ x. get_or (take n buf) (x - 1) 0 ≡ 10) (sym l) (get_or-take n buf (n - 1) 0 omega ∙ lf))
+
+pub end_line-put_text-requires {𝓁} : end_line-put_text-requires-goal {𝓁}
+end_line-put_text-requires known =
+    let at = known.if-len.line-len in
+    let at_le : at ≤ 94 = elim known.if-len.branch [ | inl w ↦ omega | inr w ↦ omega ] in
+    let buf1 = set known.args.line.old.bytes at 13 in
+    let len1 : length buf1 ≡ 96 = length-set known.args.line.old.bytes at 13 ∙ known.ranges.line-bytes-length in
+    let buf2 = set buf1 (at + 1) 10 in
+    let len2 : length buf2 ≡ 96 = length-set buf1 (at + 1) 10 ∙ len1 in
+    let len_eq : known.len.result ≡ at + 2 = known.len.is in
+    let cr : get_or buf2 (known.len.result - 2) 0 ≡ 13 =
+        subst (λ i. get_or buf2 i 0 ≡ 13) (sym (omega only (len_eq)))
+          (get_or-set-ne buf1 (at + 1) at 10 0 omega ∙ get_or-set_same known.args.line.old.bytes at 13 0 omega) in
+    let lf : get_or buf2 (known.len.result - 1) 0 ≡ 10 =
+        subst (λ i. get_or buf2 i 0 ≡ 10) (sym (omega only (len_eq)))
+          (get_or-set_same buf1 (at + 1) 10 0 (omega (at_le, len1))) in
+    let eq : known.index.result.now ≡ take known.len.result buf2 = known.index.ensures.value in
+    subst (λ s. (2 ≤ length s) × (get_or s (length s - 2) 0 ≡ 13) × (get_or s (length s - 1) 0 ≡ 10)) (sym eq)
+      (whole_line_of_take buf2 known.len.result (omega (at_le, len_eq, len2)) omega cr lf)
+
+pub put_prefixed-put_text-requires {𝓁} : put_prefixed-put_text-requires-goal {𝓁}
+put_prefixed-put_text-requires known =
+    let row = known.format_prefixed-line.result in
+    let c = known.format_prefixed-line.ensures.crlf in
+    let eq : known.index.result.now ≡ take row.len row.bytes = known.index.ensures.value in
+    subst (λ s. (2 ≤ length s) × (get_or s (length s - 2) 0 ≡ 13) × (get_or s (length s - 1) 0 ≡ 10)) (sym eq)
+      (whole_line_of_take row.bytes row.len omega c.0 c.1 c.2)
+
+pub put_help_row-put_text-requires {𝓁} : put_help_row-put_text-requires-goal {𝓁}
+put_help_row-put_text-requires known =
+    let row = known.format_help_row-row.result in
+    let c = known.format_help_row-row.ensures.crlf in
+    let eq : known.index.result.now ≡ take row.len row.bytes = known.index.ensures.value in
+    subst (λ s. (2 ≤ length s) × (get_or s (length s - 2) 0 ≡ 13) × (get_or s (length s - 1) 0 ≡ 10)) (sym eq)
+      (whole_line_of_take row.bytes row.len omega c.0 c.1 c.2)

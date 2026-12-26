@@ -281,8 +281,11 @@ fn end_line(hw: &mut Hw, line: &mut Line)
     if line.len > LINE - 2 {
         line.len = LINE - 2;
     }
-    add_text(line, b"\r\n");
-    let len = line.len;
+    let at = line.len;
+    line.bytes[at] = 13;
+    line.bytes[at + 1] = 10;
+    let len = at + 2;
+    line.len = len;
     put_text(hw, &line.bytes[..len]);
     line.len = 0;
 }
@@ -1077,8 +1080,8 @@ fn show_network(hw: &mut Hw)
     }
     if hw_nic_there(hw) {
         let card = nic_look(hw);
-        put_text(hw, if card.works { b"ratvisor drives the network card\r\n" } else { b"the network card did not start\r\n  " });
-        say(hw, b"  its state now", card.state);
+        put_text(hw, if card.works { b"ratvisor drives the network card\r\n" } else { b"the network card did not start\r\n" });
+        say(hw, if card.works { b"  its state now" } else { b"    its state now" }, card.state);
         add_text(&mut line, b"  frames that came: ");
         add_number(&mut line, card.came);
         add_text(&mut line, b", and went: ");
@@ -1514,6 +1517,7 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
 
 /// Says why a command on volumes was not done, if it was not. `refused` is the reason for `Refused`.
 fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
+    requires { outcome.now ≡ Refused → specs.WholeLine refused.now }
     ensures { hw.new ≡ hw.old }
     ensures done { result ≡ 0 → outcome.now ≡ Done }
     ensures from_done { outcome.now ≡ Done → result ≡ 0 }
@@ -1541,8 +1545,50 @@ fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
     }
 }
 
+/// Formats `prefix`, `suffix`, and trailing CRLF into one `Line` buffer.
+fn format_prefixed(prefix: &[u8], suffix: &[u8]) -> Line
+    requires { length prefix.now + length suffix.now + 2 ≤ 96 }
+    ensures len { result.len ≡ length prefix.now + length suffix.now + 2 }
+    ensures crlf {
+        (2 ≤ result.len)
+          × (get_or result.bytes (result.len - 2) 0 ≡ 13)
+          × (get_or result.bytes (result.len - 1) 0 ≡ 10)
+    }
+    ensures content {
+        (i : ℕ) → i < result.len → get_or result.bytes i 0 ≡ specs.prefixed_byte prefix.now suffix.now i
+    }
+{
+    let mut bytes = [0u8; LINE];
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i < prefix.len() {
+        bytes[at] = prefix[i];
+        at += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < suffix.len() {
+        bytes[at] = suffix[i];
+        at += 1;
+        i += 1;
+    }
+    bytes[at] = 13;
+    bytes[at + 1] = 10;
+    Line { bytes, len: at + 2 }
+}
+
+/// Sends `prefix`, `suffix`, and CRLF as one whole console line.
+fn put_prefixed(hw: &mut Hw, prefix: &[u8], suffix: &[u8])
+    requires { length prefix.now + length suffix.now + 2 ≤ 96 }
+    ensures { hw.new ≡ hw.old }
+{
+    let line = format_prefixed(prefix, suffix);
+    put_text(hw, &line.bytes[..line.len]);
+}
+
 /// Says why creating or cloning a volume was not done, printing from `Creation`.
 fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
+    requires { length verb_not.now ≤ 16 }
     ensures { hw.new ≡ hw.old }
     ensures done { result ≡ 0 → outcome.now ≡ Created }
     ensures from_created { outcome.now ≡ Created → result ≡ 0 }
@@ -1558,23 +1604,19 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
             NOT_SO
         }
         Creation::NameTaken => {
-            put_text(hw, verb_not);
-            put_text(hw, b": a volume with that name already exists\r\n");
+            put_prefixed(hw, verb_not, b": a volume with that name already exists");
             NOT_SO
         }
         Creation::NumberTaken => {
-            put_text(hw, verb_not);
-            put_text(hw, b": every volume's number is taken\r\n");
+            put_prefixed(hw, verb_not, b": every volume's number is taken");
             NOT_SO
         }
         Creation::NoSource => {
-            put_text(hw, verb_not);
-            put_text(hw, b": there is no volume with that number\r\n");
+            put_prefixed(hw, verb_not, b": there is no volume with that number");
             NOT_SO
         }
         Creation::BadSize => {
-            put_text(hw, verb_not);
-            put_text(hw, b": a volume has 1 to 16384 MiB\r\n");
+            put_prefixed(hw, verb_not, b": a volume has 1 to 16384 MiB");
             NOT_SO
         }
         Creation::NotReady => {
@@ -1983,6 +2025,7 @@ pub fn cmd_arg_kind(id: usize, k: usize) -> usize
 
 /// Primary help description for command `id`.
 pub fn cmd_desc(id: usize) -> &'static [u8]
+    ensures len { length result.now ≤ 66 }
 {
     if id == CMD_HELP { b"lists the commands, or one group: vm, stor, net, system" }
     else if id == CMD_VM_LIST { b"the virtual machines" }
@@ -2024,36 +2067,90 @@ pub fn cmd_alt_args(id: usize) -> &'static [u8]
 
 /// Optional second-form description for commands with two help lines.
 pub fn cmd_alt_desc(id: usize) -> &'static [u8]
+    ensures len { length result.now ≤ 66 }
 {
     if id == CMD_VM_CREATE { b"the same with a root drive of this size, or 0 for none" }
     else if id == CMD_STOR_FORMAT { b"the same whatever is there: ALL VOLUMES ARE LOST" }
     else { b"" }
 }
 
-/// Formats and prints one help line from authoritative table slices, padded to `HELP_COL`.
-fn put_help_row(hw: &mut Hw, group: &[u8], verb: &[u8], args: &[u8], desc: &[u8])
-    requires { (length group.now ≤ 16) × (length verb.now ≤ 16) × (length args.now ≤ 32) }
-    ensures { hw.new ≡ hw.old }
+/// Maximum bytes in one formatted help row:
+/// 16 (group) + 1 + 16 (verb) + 1 + 32 (args) = 66 prefix bytes (>= HELP_COL),
+/// plus 66 (description) + 2 (CRLF) = 134 bytes.
+const HELP_ROW: usize = 134;
+
+/// One assembled help or usage row ready for a single `put_text` call.
+#[derive(Drop)]
+struct HelpRow {
+    bytes: [u8; 134],
+    len: usize,
+}
+
+/// Copies `src` into `buf` starting at `at`, preserving earlier bytes.
+fn copy_help_bytes(buf: &mut [u8; 134], at: usize, src: &[u8]) -> usize
+    requires { at + length src.now ≤ 134 }
+    ensures { result ≡ at + length src.now }
+    ensures kept { (i : ℕ) → i < at → get_or buf.new i 0 ≡ get_or buf.old i 0 }
+    ensures copied { (i : ℕ) → i < length src.now → get_or buf.new (at + i) 0 ≡ get_or src.now i 0 }
 {
-    let mut col: usize = 0;
-    put_text(hw, group);
-    col += group.len();
+    let mut i: usize = 0;
+    while i < src.len() {
+        buf[at + i] = src[i];
+        i += 1;
+    }
+    at + src.len()
+}
+
+/// Pure help-row formatter: concatenates `group`, optional `verb` and `args`, pads with
+/// spaces to `HELP_COL` (34), appends `desc` and CRLF into one bounded `HelpRow`.
+fn format_help_row(group: &[u8], verb: &[u8], args: &[u8], desc: &[u8]) -> HelpRow
+    requires {
+        (length group.now ≤ 16) × (length verb.now ≤ 16)
+          × (length args.now ≤ 32) × (length desc.now ≤ 66)
+    }
+    ensures bounds { result.len ≤ 134 }
+    ensures len { result.len ≡ specs.help_row_len group.now verb.now args.now desc.now }
+    ensures crlf {
+        (2 ≤ result.len)
+          × (get_or result.bytes (result.len - 2) 0 ≡ 13)
+          × (get_or result.bytes (result.len - 1) 0 ≡ 10)
+    }
+    ensures content {
+        (i : ℕ) → i < result.len
+          → get_or result.bytes i 0 ≡ specs.help_row_byte group.now verb.now args.now desc.now i
+    }
+{
+    let mut bytes = [0u8; HELP_ROW];
+    let mut col: usize = copy_help_bytes(&mut bytes, 0, group);
     if verb.len() != 0 {
-        put_text(hw, b" ");
-        put_text(hw, verb);
-        col += 1 + verb.len();
+        bytes[col] = 32;
+        col = copy_help_bytes(&mut bytes, col + 1, verb);
     }
     if args.len() != 0 {
-        put_text(hw, b" ");
-        put_text(hw, args);
-        col += 1 + args.len();
+        bytes[col] = 32;
+        col = copy_help_bytes(&mut bytes, col + 1, args);
     }
     while col < HELP_COL {
-        put_text(hw, b" ");
+        bytes[col] = 32;
         col += 1;
     }
-    put_text(hw, desc);
-    put_text(hw, b"\r\n");
+    col = copy_help_bytes(&mut bytes, col, desc);
+    bytes[col] = 13;
+    bytes[col + 1] = 10;
+    HelpRow { bytes, len: col + 2 }
+}
+
+/// Formats and prints one help line from authoritative table slices, padded to `HELP_COL`,
+/// emitting the entire row in a single `put_text` call.
+fn put_help_row(hw: &mut Hw, group: &[u8], verb: &[u8], args: &[u8], desc: &[u8])
+    requires {
+        (length group.now ≤ 16) × (length verb.now ≤ 16)
+          × (length args.now ≤ 32) × (length desc.now ≤ 66)
+    }
+    ensures { hw.new ≡ hw.old }
+{
+    let row = format_help_row(group, verb, args, desc);
+    put_text(hw, &row.bytes[..row.len]);
 }
 
 /// Prints the help line(s) for command `id` from the single command table.

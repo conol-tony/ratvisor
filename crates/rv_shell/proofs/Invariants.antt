@@ -4,9 +4,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌⊎◌, length, true, ◌≡◌, ◌≢◌
 from Rattle.rv_shell.crate.given use
-    add_name-given, add_number-given, add_half-given, add_text-given, cand_matches-given, collect_report_stats-given, complete-given, create-given, find_vm-given, is_free-given, is_word-given, keep-given, list-given, list_candidates-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, name_cand-given, pack_name-given, put_help_row-given, shared_prefix-given, show_network-given, show_usb-given, slice_cand-given, recall-given,
+    add_name-given, add_number-given, add_half-given, add_text-given, cand_matches-given, collect_report_stats-given, complete-given, copy_help_bytes-given, create-given, find_vm-given, format_help_row-given, format_prefixed-given, is_free-given, is_word-given, keep-given, list-given, list_candidates-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, name_cand-given, pack_name-given, shared_prefix-given, show_network-given, show_usb-given, slice_cand-given, recall-given,
     read_number-given, show_help-given, stop_all-given, watch-given, show_sector-given, write_sector-given, word_end-given, word_start-given
-from Rattle.rv_shell.specs use CandIs, Disjoint, Fine, Free, Good, Holds, Inside, Linked, Matches, Named, No, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cand_at_of, cand_limit_of, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, cur_pos, cur_word_start, disk_of, digits, find_vm_from, group_word, make_name, no_zero, pack_word, past_blanks, past_word, scan_cur_start, scan_pos, second_end, second_start, text_word, unpack_u64
+from Rattle.rv_shell.specs use CandIs, Disjoint, Fine, Free, Good, Holds, Inside, Linked, Matches, Named, No, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cand_at_of, cand_limit_of, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, cur_pos, cur_word_start, disk_of, digits, find_vm_from, group_word, help_prefix_len, help_row_byte, make_name, no_zero, pack_word, past_blanks, past_word, scan_cur_start, scan_pos, second_end, second_start, text_word, unpack_u64
 from native.List use get_or
 
 abbrev pub find_vm {𝓁} : find_vm-given {𝓁, _}
@@ -122,8 +122,30 @@ list_ways = record { loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.l
 abbrev pub show_network {𝓁} : show_network-given {𝓁, _}
 show_network = record { loop-i = λ now. now.hw.old ≡ now.args.hw.old; }
 
-abbrev pub put_help_row {𝓁} : put_help_row-given {𝓁, _}
-put_help_row = record { loop-col = λ now. (now.hw.old ≡ now.args.hw.old) × (now.col ≤ 66); }
+abbrev pub copy_help_bytes {𝓁} : copy_help_bytes-given {𝓁, _}
+copy_help_bytes = record {
+  loop-i = λ now. (now.i ≤ length now.src.now)
+    × ((j : ℕ) → j < now.at → get_or now.buf.old j 0 ≡ get_or now.args.buf.old j 0)
+    × ((j : ℕ) → j < now.i → get_or now.buf.old (now.at + j) 0 ≡ get_or now.src.now j 0);
+}
+
+abbrev pub format_help_row {𝓁} : format_help_row-given {𝓁, _}
+format_help_row = record {
+  loop-col = λ now.
+    let prefix = help_prefix_len now.args.group.now now.args.verb.now now.args.args.now in
+    (prefix ≤ now.col) × (now.col ≤ prefix + (34 - prefix))
+    × ((j : ℕ) → j < now.col
+        → get_or now.bytes j 0 ≡ help_row_byte now.args.group.now now.args.verb.now now.args.args.now now.args.desc.now j);
+}
+
+abbrev pub format_prefixed {𝓁} : format_prefixed-given {𝓁, _}
+format_prefixed = record {
+  loop-i = λ now. (now.i ≤ length now.prefix.now) × (now.at ≡ now.i)
+    × ((j : ℕ) → j < now.i → get_or now.bytes j 0 ≡ get_or now.prefix.now j 0);
+  loop-i-2 = λ now. (now.i ≤ length now.suffix.now) × (now.at ≡ length now.prefix.now + now.i)
+    × ((j : ℕ) → j < length now.prefix.now → get_or now.bytes j 0 ≡ get_or now.prefix.now j 0)
+    × ((j : ℕ) → j < now.i → get_or now.bytes (length now.prefix.now + j) 0 ≡ get_or now.suffix.now j 0);
+}
 
 abbrev pub show_help {𝓁} : show_help-given {𝓁, _}
 show_help = record { loop-id = λ now. now.hw.old ≡ now.args.hw.old; }
