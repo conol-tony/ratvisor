@@ -330,11 +330,15 @@ unsafe extern "C" {
     safe fn stick_other(bells: &Bells, hw: &Hw, device: u64, end: u64)
         requires { (device < 16) × (end < 32) × (bells.now.given ≡ 1) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
-    /// The same for one who waits for an errand, of any device but the errand's: that one's ends are left as they are. So
-    /// keyboards are asked for what is typed while a disk is slow.
-    safe fn stick_beside(errand: &Errand, hw: &Hw, device: u64, end: u64)
-        requires { (device < 16) × (end < 32) × (device ≢ errand.now.device) }
-        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+    /// The same for one who waits for an errand, of any device but the errand's, with the entry for it: that one's ends
+    /// and rings are left as they are. The entry goes at `at`, in the ring inward of that same device, and is for 8 bytes where
+    /// that device's reports go. So keyboards are asked for what is typed while a disk is slow.
+    safe fn stick_beside(errand: &Errand, hw: &Hw, device: u64, end: u64, at: u64, entry: u64)
+        requires {
+            (device < 16) × (end < 32) × (device ≢ errand.now.device) × specs.InRing (specs.ring_of device 1) at
+              × specs.Entry entry 8 4535485464576
+        }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
     /// The leave, for the controller's turn, and for that of the machines' requests. This and the next do nothing.
     safe fn stick_meets(hw: &mut Hw) -> Bells
         ensures { (hw.new ≡ hw.old) × (result.given ≡ 1) }
@@ -3091,20 +3095,13 @@ pub fn stick_part(hw: &Hw, slots: &mut Slots) -> u64
 // Keyboards.
 // ------------------------------------------------------------------------------------------------
 
-/// Has room for a keyboard's next report, of which the controller is still to be told.
-fn make_room(hw: &Hw, device: u64)
-    requires { device < 16 }
-{
-    put(hw, device, CODES + INWARD, 0);
-    let at = hw_buffer_at(hw) + WRAPS + device * 256;
-    push(hw, device, INWARD, at, 8 | NORMAL | TELL);
-}
-
 /// Asks a keyboard for its next report.
 fn listen(hw: &Hw, bells: &Bells, device: u64)
     requires { (bells.now.given ≡ 1) × (device < 16) }
 {
-    make_room(hw, device);
+    put(hw, device, CODES + INWARD, 0);
+    let at = hw_buffer_at(hw) + WRAPS + device * 256;
+    push(hw, device, INWARD, at, 8 | NORMAL | TELL);
     let end = end_of(hw, device, INWARD);
     tell(hw, bells, device, end);
 }
@@ -3163,7 +3160,8 @@ fn has_key(report: u64, code: u64) -> bool
     false
 }
 
-/// Repeats a key that is held, once it is time for that.
+/// Repeats a key that is held, once it is time for that, but not while another key waits to be taken: else a held key could
+/// come faster than the shell shows it, and nothing else would get a turn.
 fn repeat(hw: &Hw, device: u64)
     requires { device < 16 }
 {
@@ -3175,7 +3173,9 @@ fn repeat(hw: &Hw, device: u64)
             let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
             put(hw, device, AGAIN_AT, now.wrapping_add(khz * 33));
             let shifts = get(hw, device, HELD) % 256;
-            note_key(hw, again % 256, shifts);
+            if !usb_typed(hw) {
+                note_key(hw, again % 256, shifts);
+            }
         }
     }
 }
@@ -3224,10 +3224,11 @@ fn beside(hw: &Hw, errand: &Errand, device: u64)
                 repeat(hw, other);
             } else if code == 257 || code == 269 {
                 take_report(hw, other);
-                make_room(hw, other);
+                put(hw, other, CODES + INWARD, 0);
                 let end = end_of(hw, other, INWARD);
                 if hw_word_get(hw, STATE) == WORKS {
-                    stick_beside(errand, hw, other, end);
+                    let place = next_place(hw, other, INWARD);
+                    stick_beside(errand, hw, other, end, place.at, 8 + NORMAL + TELL + place.mark * 0x1_0000_0000);
                 }
             }
         }

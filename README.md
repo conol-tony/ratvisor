@@ -62,7 +62,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 **What "verified" means here**
 
 - **Proved code.** The Rattle code (sixteen crates, about 20,800 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
+  contracts, as partial correctness. The proofs assume the contracts of 156 primitives written in
   assembly. The assembly layer (about 5,450 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -707,9 +707,10 @@ All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/ob
 wrote 100 MiB did 101 MB/s, and the one that read 624 MB/s, one run each. With one sector for each write, as before issue 15, the first did 6.7.
 `tools/usb-io.py` has QEMU [slow the disk down](tools/observed/usb-io.txt) to 400 writes a second and 10 MB/s, as a model of a cheap stick, and types
 on a USB keyboard meanwhile, 8 keys a second. A machine then wrote 4 MiB at 13.2 MB/s where it had written before (which is over the limit as QEMU lets a
-short burst pass), and at 5.6 MB/s to new places; before it was 0.21 and 0.10. While a machine wrote without a pause, 27 of 33 keys
-were lost before, as ratvisor waited for a whole request without a look at the keyboard, and now all are shown, within 16 ms. If each write takes a
-quarter of a second, all are shown within 1 s. A real stick was not measured.
+short burst pass), and at 5.6 MB/s to new places; [before](tools/observed/usb-io-before.txt) it was 0.21 and 0.10. While a machine wrote without a pause, 19 of 33 keys
+were lost before in that run, as ratvisor waited for a whole request without a look at the keyboard, and now all are shown, within 20 ms. If each write takes a
+quarter of a second, all are shown within 1 s. Two machines that read take turns, a request each, also while keys are typed or one is held.
+A real stick was not measured.
 `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
@@ -1160,8 +1161,8 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 155 assembly primitives (the `unsafe extern "C"` blocks: 96 in rv_hw, 15 in rv_nvme, 14 in rv_area
-and 30 in rv_usb) are assumed, not
+The contracts of the 156 assembly primitives (the `unsafe extern "C"` blocks: 96 in rv_hw, 15 in rv_nvme, 14 in rv_area
+and 31 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1458,7 +1459,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 155 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 156 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1471,8 +1472,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1092 mutants:
-- 1074 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1095 mutants:
+- 1077 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1487,11 +1488,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-977 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+979 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the five crates changed or re-verified for the shell's screen — `rv_hw`, `rv_screen`, `rv_serial`,
 `rv_shell` and `ratvisor` — all 258 refused mutants were rerun in full: 213 leave a goal open, 45 fail a written
 proof, and 0 are refused by names only):
-- 866 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 868 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 111 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1504,10 +1505,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 115 survive, each marked in the list with its reason:
+The other 116 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 97 lie outside what the proofs claim, and the "Limits" below list them:
+- 98 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
@@ -1548,7 +1549,8 @@ The other 115 survive, each marked in the list with its reason:
     and `system report`'s USB readiness probes (`show_report` calling `area_present` instead of `area_ready`, and
     `area_ready` ignoring or clearing `LEFT_US`; three mutants);
   - of the keyboard while a disk is slow: what is typed is not noted while a USB disk does a command (`tools/usb-io.py` sees it), a
-    keyboard is asked for more of a controller that was given up, and machines' requests go on though a key waits to be shown (three mutants);
+    keyboard is asked for more of a controller that was given up, machines' requests go on though a key waits to be shown, and
+    the first machine always comes first, so that no other gets a turn while keys are typed (`tools/usb-io.py --two` sees the last two; four mutants);
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
@@ -1795,8 +1797,8 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,850 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
-  - The contracts of its 155 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
-    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 30 in `crates/rv_usb/src/lib.rt` (`unsafe
+  - The contracts of its 156 primitives, which the proofs assume: 96 in `crates/rv_hw/src/lib.rt`, 15 in
+    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 31 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
@@ -1904,7 +1906,7 @@ here.
   boots (see "Stuck states"). Nor does the model say anything of side channels or speculation
   (`CLAIM.md`, "Silent on side channels"), and ratvisor applies no mitigation against them.
 
-- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 30 primitives `stick_*` of
+- **The USB disk under the volumes.** If the volumes' partition is on a USB disk, the 31 primitives `stick_*` of
   `crates/rv_usb` stand between the disk and the record of the commands (`Traffic`). Trusted are:
   - that they do what their contracts say: that each command gets a number that none of the last 2^31 had and no machine's
     request ever has; that they take the controller's events from its ring in turn, each once and only when it is new (`stick_event`
@@ -1923,16 +1925,18 @@ here.
     leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller
     (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command
     for the area calls none of it. While it waits it takes what keyboards send, and asks them for more, with
-    `stick_beside`, which requires that the end is of another device than the area's disk;
+    `stick_beside`. That puts the entry in a ring and rings the bell for it, and requires that both are of one device, which is not the area's disk;
   - that the firmware's port numbers, by which the disk is known at first, are the controller's own (the device path's USB nodes);
   - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `stor format` makes
     the name up, of 64 bits, from the clock and the time-stamp counter. **A copy of the disk made byte by byte has the same name, and what another
     computer changed on the disk meanwhile is not seen.** A machine whose volume was deleted there would have one that is not there;
   - that the disk writes a sector whole or not at all when its power goes. **USB disks state no unit for that, so nothing that
     a disk says backs this**. ratvisor writes up to 64 KiB with one command, and trusts that each sector alone is then old or new, in any mix:
-    `rv_volumes` counts on no more. Until issue 15 it wrote one sector with each command, which made writes 50 times slower and more on QEMU's model of a cheap stick (`tools/usb-io.py`).
-    What changes a record or a map is still a command of one sector (`commit`). Longer ones only write a machine's own data, or room that nothing leads to
-    yet, so if a disk left something else in the sectors of such a command, that would be in what the machine was just writing, as on a USB disk of its own.
+    `rv_volumes` counts on no more. Until issue 15 it wrote one sector with each command, which made writes 50 times slower and more on [QEMU's model of a cheap stick](tools/observed/usb-io-before.txt).
+    What makes a change of the volumes real is still a command of one sector (`commit`). Longer ones write a machine's own data; room that nothing leads to
+    yet, such as a new volume's map and a chunk that is copied; and, in `stor format`, zeros over all records before the area's first sector is written, when
+    the volumes that they were of are to be lost anyway. So if a disk left something else in the sectors of such a command, that would be in what
+    a machine was just writing, or in an area whose `stor format` did not end.
     NVMe says of a command longer than its unit that nothing is known of its sectors, so there the rule stays (below). Many sticks promise nothing at all
     of a loss of power, not even for what they wrote before;
   - that what the disk says it flushed stays, and that a disk that does not know the command to flush, and says that it does not keep

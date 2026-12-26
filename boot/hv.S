@@ -2123,6 +2123,7 @@ hw_disk_at:
 #define STICK_EVENTS    0x3a000
 #define STICK_PLACES    24
 #define STICK_HEARD     64
+#define STICK_REPORTS   0x4a9000                /* rv_usb's WRAPS: 256 bytes for each device */
 #define STICK_CONTEXTS  0x4ab000                /* rv_usb's DEVICES: 0x4000 bytes for each, its contexts first */
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
@@ -2257,9 +2258,18 @@ stick_bell:
     inc %esi
     movzbl -2(%rdi,%rdx), %edx
     jmp bell
-/* stick_other(bells, hw, device, end), stick_beside(errand, hw, device, end) */
-stick_other:
+/* stick_beside(errand, hw, device, end, at, entry): the entry, for where that device's reports go, and then its bell. */
 stick_beside:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    mov %rdx, %r10
+    shl $8, %r10
+    lea STICK_REPORTS(%rax,%r10), %r10
+    add %rax, %r8
+    mov %r10, (%r8)
+    mov %r9, 8(%r8)
+/* stick_other(bells, hw, device, end) */
+stick_other:
     lea 1(%rdx), %rsi
     mov %rcx, %rdx
     jmp bell

@@ -2304,14 +2304,22 @@ rv_usb ¦ stick-past-64k ¦     let most = 0x1_0000 - (at + slot_buffer(AREA_SLO
 # While the area's disk does a command, its own end is told to go on, as if it were a keyboard's.
 rv_usb ¦ stick-beside-own ¦         if other != device && get(hw, other, KIND) == KEYBOARD { ¦         if get(hw, other, KIND) == KEYBOARD {
 # The disk's end is told to go on in the place of the keyboard's.
-rv_usb ¦ stick-beside-disk ¦                     stick_beside(errand, hw, other, end); ¦                     stick_beside(errand, hw, device, end);
+rv_usb ¦ stick-beside-disk ¦                     stick_beside(errand, hw, other, end, ¦                     stick_beside(errand, hw, device, end,
+# The entry for the keyboard is put in the ring of the disk that does the command, which then waits for ever.
+rv_usb ¦ stick-beside-disk-ring ¦                     let place = next_place(hw, other, INWARD);⏎ ¦                     let place = next_place(hw, device % MOST, INWARD);⏎
+# The entry for the keyboard is for more bytes than a report has room for.
+rv_usb ¦ stick-beside-long ¦ end, place.at, 8 + NORMAL + TELL ¦ end, place.at, 4096 + NORMAL + TELL
 # Outside the proofs: what is typed while a disk does a command is not noted, and lost (the driver's words are no part of the
 # machine's state; tools/usb-io.py sees it).
 ~rv_usb ¦ x-usb-keys-lost ¦         beside(hw, &*errand, device);⏎ ¦ ⏎
 # Outside the proofs: a keyboard is asked for more of a controller that was given up (the same).
-~rv_usb ¦ x-usb-beside-dead ¦                 if hw_word_get(hw, STATE) == WORKS {⏎                    stick_beside(errand, hw, other, end);⏎                } ¦                 stick_beside(errand, hw, other, end);
-# Outside the proofs: machines' requests go on to a slow drive though a key waits to be shown (how soon is in no contract).
-~rv_vm ¦ x-vm-keys-wait ¦             if usb_typed(hw) || volume_take( ¦             if volume_take(
+~rv_usb ¦ x-usb-beside-dead ¦                 if hw_word_get(hw, STATE) == WORKS {⏎                    let place ¦                 if true {⏎                    let place
+# Outside the proofs: machines' requests go on to a slow drive though a key waits to be shown (how soon is in no contract; tools/usb-io.py
+# --two sees it).
+~rv_vm ¦ x-vm-keys-wait ¦     let mut served = usb_typed(hw) && keys < MOST_KEYS; ¦     let mut served = false;
+# Outside the proofs: the first machine always comes first, so while keys are typed no other machine's volume gets a turn (which machine is
+# served is in no contract; tools/usb-io.py --two sees it).
+~rv_vm ¦ x-vm-first-first ¦     let turn = hw_word_get(hw, VOLUME_TURN) % 64; ¦     let turn = 0;
 # Outside the proofs: the area's requests go on after its disk went away and came back, maybe with something else on it (what
 # is plugged in is not part of the machine's state).
 ~rv_usb ¦ x-stick-back-unseen ¦     if left || device >= MOST || ¦     if left && device >= MOST || device >= MOST ||

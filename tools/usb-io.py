@@ -3,10 +3,12 @@
 keyboard meanwhile, in QEMU/KVM. The stick is a scratch file that QEMU slows down: each command takes a while, however
 little it moves, as with a cheap stick, and there is a most that it moves in a second. The keyboard is on the same controller.
 
-usage: usb-io.py RUN_DIR [--speed | --keys] [--measure]
+usage: usb-io.py RUN_DIR [--speed | --keys | --two] [--measure | --control]
 
 A machine whose root drive is a volume on the stick writes and reads without a pause, while keys are typed at the
-shell's prompt, 8 in a second, each held for 60 ms. Every key has to be shown, in order. With --speed or --keys only that half is done; the two can run at the same time, in two folders. With --measure nothing is said to
+shell's prompt, 8 in a second, each held for 60 ms. Every key has to be shown, in order. With --speed, --keys or --two only that part is done; the three can run at the same time, in three folders. In the last, two
+machines read, and each has to get on while keys are typed, while one is held, and after that. With --control each thing
+that a machine is to do in the background fails at once, and what looks whether it goes on has to say so. With --measure nothing is said to
 be wrong for being slow or lost, to compare with an older ratvisor. RUN_DIR gets the same files as from tools/volumes-demo.py. No drive of
 this computer is used. It needs what tools/fetch-guest.sh gets. The environment may set SMP (4), MEM (4096 MiB), and the
 stick: WRITES (400) and READS (1500) commands in a second, WRITE_MB (10) and READ_MB (30).
@@ -24,6 +26,7 @@ SLOW = {"iops-write": int(os.environ.get("WRITES", 400)), "iops-read": int(os.en
         "bps-write": int(os.environ.get("WRITE_MB", 10)) * 1000000, "bps-read": int(os.environ.get("READ_MB", 30)) * 1000000}
 FAST = {name: 0 for name in SLOW}
 STUCK = {**SLOW, "iops-write": 4}
+CRAWL = {**SLOW, "iops-read": 20}
 KEYS = "thequickbrownfoxjumpsoverlazydogs"
 
 
@@ -35,8 +38,9 @@ def make(disk):
 
 
 class Bench:
-    def __init__(self, shell, monitor, report, strict, parts):
-        self.shell, self.monitor, self.report, self.strict, self.parts = shell, monitor, report, strict, parts
+    def __init__(self, shell, monitor, report, strict, parts, control):
+        self.shell, self.monitor, self.report, self.strict, self.parts, self.control = shell, monitor, report, strict, parts, control
+        self.clocks = {}
 
     def expect(self, what, fits, always=False):
         if self.strict or always:
@@ -57,7 +61,10 @@ class Bench:
     def there(self, line, seconds=300):
         self.shell.count += 1
         self.shell.type(line + f'; echo "EN""D-{self.shell.count}-$?"')
-        said = self.shell.until(rf"END-{self.shell.count}-\d+", seconds)
+        said = self.shell.until(rf"END-{self.shell.count}-\d+\s", seconds)
+        if not said.rstrip().endswith("-0"):
+            self.report.expect(f"the machine does this without a failure: {line}", False)
+        # A console begins with what the machine said before.
         return re.sub(r"[\s\S]*END-\d+-\d+\s(?=[\s\S])", "", said)
 
     def leave(self):
@@ -115,13 +122,19 @@ class Bench:
         self.expect(f"{when}: every key is shown, in order", shown == KEYS)
         if shown == KEYS:
             self.expect(f"{when}: within {most} ms", worst <= most)
+        over = time.time()
         # An older ratvisor may have missed that a key was let go, and repeats it until another comes.
         self.speed(FAST)
-        time.sleep(1)
-        self.press("s")
-        time.sleep(0.5)
-        shell.io.sendall(b"\r")
+        for _ in range(10):
+            self.press("s")
+            until = time.time() + 1
+            while time.time() < until:
+                shell.hear(max(0, until - time.time()))
+            if not shell.hear(1):
+                break
+        shell.io.sendall(b"\x15s\r")
         shell.until(r"type help[\s\S]*?" + PROMPT, 120)
+        return over
 
     def run(self):
         shell, say = self.shell, self.report.say
@@ -136,11 +149,7 @@ class Bench:
         shell.type("vm console box")
         shell.until(r"vm0 login: ", 280)
         say(f"Ubuntu was put on it and started in {time.time() - start:.0f} s")
-        for text, then in (("root", "Password: "), ("ubuntu", r"[$#] ")):
-            shell.type(text)
-            shell.until(then, 60)
-        shell.type("stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y")
-        shell.until(r"READY\s", 60)
+        self.login()
         self.there("dd if=/dev/zero of=/old bs=1M count=64 conv=fsync 2> /dev/null; sync")
 
         say(f"\n== The stick is slowed down: {SLOW} ==")
@@ -152,11 +161,138 @@ class Bench:
             self.console()
         if "keys" in self.parts:
             self.typing()
+        if "two" in self.parts:
+            self.two()
         said = self.there("dmesg | grep -c -i 'I/O error\\|EXT4-fs error' | sed 's/^/ERRORS /'")
         self.expect("the machine saw no disk error", re.search(r"^\s*ERRORS 0\s", said, re.M), always=True)
         self.leave()
         self.speed(FAST)
         self.ask("vm stop box", r"^stopped$")
+        if "two" in self.parts:
+            self.ask("vm stop twin", r"^stopped$")
+
+    def login(self):
+        for text, then in (("root", "Password: "), ("ubuntu", r"[$#] ")):
+            self.shell.type(text)
+            self.shell.until(then, 60)
+        self.shell.type("stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y")
+        self.shell.until(r"READY\s", 60)
+
+    def hold(self, down):
+        self.monitor.do("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "z"}}}])
+
+    def clock(self, vm):
+        """What a machine's clock says, which runs a little faster or slower than ours."""
+        said = float(re.search(r"NOW ([\d.]+)", self.there("echo NOW $EPOCHREALTIME"))[1])
+        self.clocks[vm].append((time.time(), said))     # it answers at once, but typing the question takes a while
+
+    def begin(self, vm, work):
+        """Has a machine do something over and over in the background, and note how much its disk did, and when."""
+        # What the notes need is read from the disk before that.
+        self.there("sleep 0; awk 'BEGIN {}' < /dev/null; cat /dev/null")
+        self.clocks[vm] = []
+        self.clock(vm)
+        self.there("(while :; do read -r -a f < /sys/block/vda/stat; echo $EPOCHREALTIME $((f[0] + f[4] + f[15])) ${f[2]} ${f[6]}; sleep 0.1; done > /dev/shm/log) & echo $! > /run/watch")
+        self.there(f"({'exit 1' if self.control else work}) > /dev/null 2>&1 & echo $! > /run/job")
+
+    def end(self, vm):
+        self.clock(vm)
+        alive = self.there("kill -0 $(cat /run/job) 2> /dev/null && echo ALIVE; true")
+        self.went(f"{vm}'s work in the background goes on to the end", "ALIVE" in alive)
+        self.there("kill $(cat /run/job) $(cat /run/watch) 2> /dev/null; wait; true")
+
+    def went(self, what, fits):
+        """With --control the work ends at once, and each of these has to see that."""
+        if self.control:
+            self.report.expect(f"seen: not so that {what}", not fits)
+        else:
+            self.report.expect(what, fits)
+
+    def done(self, vm, start, end):
+        """How many requests its disk did between two times of ours, whatever they were, and how many sectors it read and wrote."""
+        (a, x), (b, y) = self.clocks[vm]
+        start, end = (x + (now - a) * (y - x) / (b - a) for now in (start, end))
+        said = self.there("awk -v a=%.3f -v b=%.3f '$1 >= a && !f {f = 1; r = $2; s = $3; w = $4} $1 <= b {R = $2; S = $3; W = $4} "
+                          "END {print \"DID\", R - r, S - s, W - w}' /dev/shm/log" % (start, end))
+        return [int(n) for n in re.search(r"DID (-?\d+) (-?\d+) (-?\d+)", said).groups()]
+
+    def two(self):
+        """Two machines read a stick that is so slow that each request takes a while."""
+        shell, say = self.shell, self.report.say
+        say("\n== A clone of the machine runs too, and both read the slowed stick ==")
+        self.leave()
+        self.speed(FAST)
+        self.ask("vm clone box twin", r"^created vm 1 twin")
+        self.ask("vm start twin", r"^started vm twin")
+        for vm in ("twin", "box"):
+            shell.type(f"vm console {vm}")
+            if vm == "twin":
+                shell.until(r"vm1 login: ", 120)
+                self.login()
+            else:
+                time.sleep(1)
+            self.begin(vm, "while :; do dd if=/old of=/dev/null bs=128k iflag=direct; done")
+            self.leave()
+        self.speed(CRAWL)
+        time.sleep(1.5)
+        spans = {}
+
+        def span(name, seconds, step=None):
+            start, i = time.time(), 0
+            while time.time() < start + seconds:
+                if step:
+                    self.press(KEYS[i % len(KEYS)])
+                    i += 1
+                until = min(start + i * 0.125, start + seconds) if step else start + seconds
+                while time.time() < until:
+                    shell.hear(max(0, until - time.time()))
+            spans[name] = (start, time.time())
+
+        def drawn():
+            while shell.hear(0):
+                pass
+            shell.said = ""
+            time.sleep(0.5)
+            while shell.hear(0):
+                pass
+            return len(shell.said)
+        span("nothing is typed", 4)
+        span("keys are typed", 6, True)
+        time.sleep(0.5)
+        still = drawn()
+        span("after that", 4)
+        self.expect(f"the shell draws nothing once no key is typed ({still} bytes)", still == 0)
+        self.hold(True)
+        span("a key is held", 4)
+        self.hold(False)
+        time.sleep(0.5)
+        still = drawn()
+        span("after it was let go", 4)
+        self.expect(f"the shell draws nothing once no key is held ({still} bytes)", still == 0)
+        self.speed(FAST)
+        time.sleep(0.5)
+        shell.io.sendall(b"\r")
+        shell.until(r"type help[\s\S]*?" + PROMPT, 120)
+        rates = {}
+        for vm in ("twin", "box"):
+            shell.type(f"vm console {vm}")
+            time.sleep(1)
+            self.end(vm)
+            for name, (start, end) in spans.items():
+                rates[vm, name] = self.done(vm, start, end)[0] / (end - start)
+            if vm == "twin":
+                self.leave()
+        self.shell.said = ""
+        for name in spans:
+            say(f"{name}: requests in a second: box {rates['box', name]:.1f}, twin {rates['twin', name]:.1f}")
+            both = [rates[vm, name] for vm in ("box", "twin")]
+            part = 0.3 if name in ("keys are typed", "a key is held") else 0.7
+            if self.control:
+                self.went(f"{name}: both read", min(both) > 0)
+                continue
+            self.expect(f"{name}: each gets its turn: neither has less than half of the other", min(both) >= max(both) / 2 > 0)
+            self.expect(f"{name}: both together get on, at {part} of the pace without keys or more",
+                        sum(both) >= part * sum(rates[vm, "nothing is typed"] for vm in ("box", "twin")))
 
     def speeds(self):
         self.ask("stor create other 64", r"^created")
@@ -185,22 +321,31 @@ class Bench:
                 ("a machine writes, and each write takes 1/4 s", STUCK, 3000, "while :; do dd if=/dev/zero of=/old bs=1M count=16 oflag=direct conv=notrunc; done"),
                 ("a machine makes files", SLOW, 400, "while :; do cp /usr/bin/bash /usr/bin/perl /tmp/; sync; rm /tmp/bash /tmp/perl; done"),
                 ("a machine reads", SLOW, 400, "while :; do dd if=/old of=/dev/null bs=1M iflag=direct; done")):
-            self.there(f"({line}) > /dev/null 2>&1 & echo $! > /run/job")
+            if limits is STUCK and not self.strict:
+                continue                    # with one sector for each write a single request would take a minute
+            self.begin("box", line)
+            if self.control:
+                self.there("sync")
             self.leave()
             self.speed(limits)
             time.sleep(1)
-            self.keys(what, most)
+            start = time.time()
+            end = self.keys(what, most)
             self.console()
-            self.there("kill $(cat /run/job); wait 2> /dev/null; sync")
+            self.end("box")
+            _, read, wrote = self.done("box", start, end)
+            self.report.say(f"meanwhile its disk read {read / 2048 / (end - start):.2f} MiB/s and wrote {wrote / 2048 / (end - start):.2f}")
+            self.went(f"{what}: its disk {'reads' if 'reads' in what else 'writes'} while keys are typed", (read if "reads" in what else wrote) > 0)
+            self.there("sync")
             self.speed(SLOW)
 
 
 def main():
     options = set(sys.argv[2:])
-    if len(sys.argv) < 2 or options - {"--speed", "--keys", "--measure"}:
+    if len(sys.argv) < 2 or options - {"--speed", "--keys", "--two", "--measure", "--control"}:
         sys.exit(__doc__)
     strict = "--measure" not in options
-    parts = {"speed", "keys"} & {o[2:] for o in options} or {"speed", "keys"}
+    parts = {"speed", "keys", "two"} & {o[2:] for o in options} or {"speed", "keys", "two"}
     run = os.path.realpath(sys.argv[1])
     os.makedirs(f"{run}/esp/EFI/ratvisor", exist_ok=True)
     disk, sock, qmp = (f"{run}/{name}" for name in ("disk.raw", "serial.sock", "qmp.sock"))
@@ -210,7 +355,7 @@ def main():
     make(disk)
     for name in ("vmlinuz", "initrd", "initrd-disk"):
         shutil.copyfile(f"{HERE}/../images/shell/{name}", f"{run}/esp/EFI/ratvisor/{name}")
-    env = {"SMP": "4", "MEM": "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
+    env = {"SMP": "4", "MEM": "6144" if "two" in parts else "4096", **os.environ, "EFI": "ratvisor-shell.efi", "REBOOT": "1"}
     node = {"driver": "raw", "node-name": "vms", "file": {"driver": "throttle", "throttle-group": "speed", "file": {"driver": "file", "filename": disk}}}
     qemu = subprocess.Popen(
         [f"{HERE}/run-qemu.sh", run, "--socket", "--timeout", "600", "--", "-qmp", f"unix:{qmp},server=on,wait=off",
@@ -220,13 +365,13 @@ def main():
     report = demo.Report(f"{run}/demo.txt")
     try:
         shell = demo.Shell(sock)
-        Bench(shell, usb.Monitor(qmp), report, strict, parts).run()
+        Bench(shell, usb.Monitor(qmp), report, strict, parts, "--control" in options).run()
     finally:
         qemu.terminate()
         qemu.wait()
     said = demo.tool("check", disk)
     report.say(said)
-    report.expect("the area is in order, with its volumes", len(re.findall(r"^volume \d+ \([a-z]+\): ", said, re.M)) == (3 if "speed" in parts else 1))
+    report.expect("the area is in order, with its volumes", len(re.findall(r"^volume \d+ \([a-z]+\): ", said, re.M)) == 1 + 2 * ("speed" in parts) + ("two" in parts))
     report.say("\nall is as it should be" if report.good else "\nSOMETHING IS WRONG")
     sys.exit(0 if report.good else 1)
 

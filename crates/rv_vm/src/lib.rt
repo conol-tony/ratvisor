@@ -134,6 +134,11 @@ const WAITS: u64 = 36;
 
 /// The shared word that says whose request the firmware's side has: the machine's number + 1.
 const DISK_ASKED: u64 = 4001;
+/// Which machine's volume comes first the next time, and how many times in a row typed keys came before them all.
+const VOLUME_TURN: u64 = 4004;
+const KEYS_FIRST: u64 = 4005;
+/// How many times that may be: one more than the keys that the USB driver keeps, so that they all are shown first.
+const MOST_KEYS: u64 = 16;
 
 /// How much of a machine's memory is its devices' and not Linux's, at the top, or below 3 GiB.
 const DEVICES: u64 = 0x1_0000;
@@ -1334,17 +1339,25 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, disks: &mut Disks, answer: u64) -
         }
     }
     drives_done(hw, layout, &mut disks.slots);
-    // Each machine with a volume gets one request done, since the drive is waited for. Once a key was typed the rest wait:
-    // the shell takes one key for each call of this, and is to show it before a drive that may be slow is waited for again.
-    let mut served = false;
-    i = 0;
+    // Each machine with a volume gets one request done, since the drive is waited for. The shell takes one key for each call
+    // of this, and is to show those that were typed before a drive that may be slow is waited for again: so none is begun
+    // while a key waits, but for one after so many calls. The machine after the one that was served last comes first.
+    let keys = hw_word_get(hw, KEYS_FIRST);
+    let mut served = usb_typed(hw) && keys < MOST_KEYS;
+    hw_word_put(hw, KEYS_FIRST, if served { keys + 1 } else { 0 });
+    let turn = hw_word_get(hw, VOLUME_TURN) % 64;
+    i = if served { 64 } else { 0 };
     while i < 64 {
-        let vm = (asked % 64 + i) % 64;
+        let vm = (turn + i) % 64;
         let base = hw_vm_at(hw, vm % 64);
         let size = hw_vm_long(hw, vm % 64);
         if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS && vm_fits(layout, base, size) {
-            if usb_typed(hw) || volume_take(hw, layout, disks, base, size, vm) {
+            if volume_take(hw, layout, disks, base, size, vm) {
                 served = true;
+                hw_word_put(hw, VOLUME_TURN, vm + 1);
+                if usb_typed(hw) {
+                    i = 63;
+                }
             }
         }
         i += 1;

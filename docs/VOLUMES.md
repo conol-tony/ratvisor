@@ -35,11 +35,13 @@ What is other on a USB disk:
 - An area without a name (one that is not formatted yet, or was formatted before there were names) is used as it is found when ratvisor
   starts, but is not known again once its disk was unplugged, or reset after a failure, until ratvisor starts again.
 - USB disks do not say how much they write whole when their power goes. ratvisor writes up to 64 KiB with one command, and counts on each sector
-  alone being old or new after that, in any mix. What changes a record or a map is a command of one sector. **A cheap stick may be slow**: one that was tried
+  alone being old or new after that, in any mix. What makes a change of the volumes real is a command of one sector; only `stor format` clears the old records with longer ones first. **A cheap stick may be slow**: one that was tried
   for machines' partitions wrote small pieces at 0.05 MB/s, and hung.
 - While the disk does what it is asked, what is typed on a USB keyboard is noted (up to 15 keys), and shown before the next request of a machine is
-  begun. So a key waits for one request at most, of up to 128 KiB, with a copy of 256 KiB for each chunk of it that is shared; if the disk itself stops for a
-  while, as cheap ones do to tidy up, the key is shown after that. Keys typed at the firmware's own keyboard or serial port are not noted so.
+  begun. So a key typed at the prompt waits for the one request that is under way, of up to 128 KiB, with a copy of 256 KiB for each chunk of it that is shared; if the disk itself stops for a
+  while, as cheap ones do to tidy up, the key is shown after that. **What is typed while a command of the shell uses the disk (`vm create`, `stor clone`, `stor format`) is shown
+  when that is done**, and the machines wait for it too. Machines with volumes take turns, a request each, also while keys are typed or one is held: then the machine
+  whose turn it is gets one request between keys, and the others wait. Keys typed at the firmware's own keyboard or serial port are not noted so.
 - A disk that is unplugged and plugged in again within milliseconds, while ratvisor still looks at it, may not be found again until it is unplugged once
   more: in QEMU that was so for 4 of 20 times without a wait, and for none of 19 with 3 s between. Volumes cannot be used meanwhile.
 - Each flush is sent to the disk, whether or not it says that it keeps what is written for a while. A disk that does not know the
@@ -140,7 +142,7 @@ From outside, `tools/volumes.py` makes a file with such a partition for QEMU, pu
 | `USB=1 tools/volumes-demo.py DIR --linux` | Ubuntu on a volume on a USB disk, cloned while it runs, and both at once | [volumes-usb-linux.txt](../tools/observed/volumes-usb-linux.txt) |
 | `USB=1 tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same USB disk | [volumes-usb-beside.txt](../tools/observed/volumes-usb-beside.txt) |
 | `tools/volumes-usb.py DIR` | a USB disk that is unplugged and plugged in again, fails a write and a read, and does not answer for 35 s; fails a read while `vm create` checks whether a volume name exists, while `stor create` looks for a free number, on named and numeric `stor attach`, and on the first sector of the volume of a machine that is started: no failed command is done, and each says why; and in its place another disk with the same partition table, with volumes of its own and without, while a machine has a volume: it is not used and not changed, and the first one works again. All outside of the area stays as it is | [volumes-usb-fails.txt](../tools/observed/volumes-usb-fails.txt) |
-| `tools/usb-io.py DIR` | how fast volumes are on a USB disk that QEMU makes slow, and whether each key typed on a USB keyboard is shown, and how soon, while a machine writes, makes files, and reads | [usb-io.txt](../tools/observed/usb-io.txt) |
+| `tools/usb-io.py DIR` | how fast volumes are on a USB disk that QEMU makes slow, and whether each key typed on a USB keyboard is shown, and how soon, while a machine writes, makes files, and reads; that two machines take turns then; and with `--control`, that it sees work which ended at once. Before issue 15: [usb-io-before.txt](../tools/observed/usb-io-before.txt) | [usb-io.txt](../tools/observed/usb-io.txt) |
 | `tools/volumes-usb.py DIR --both` | with an area on NVMe and one on USB, the one on NVMe is used | [volumes-usb-both.txt](../tools/observed/volumes-usb-both.txt) |
 | `tools/volumes-odd.py DIR` | a USB disk that is the script itself, and answers as none should: for another command, for less than all, with an error, with each reason for a refused flush that must not be believed and the one that may be, with a stall where the reason should come, and with data after 20 s and no answer after that, which ratvisor gives up 30 s after it gave the command. Sector 5, written before, stays; sector 7, whose write fails, has what it had or all of the new text, and which of them is said | [volumes-usb-odd.txt](../tools/observed/volumes-usb-odd.txt) |
 | `tools/volumes-odd.py DIR --cache` | that disk loses what it was not told to flush, says so at first, and after a reset does not answer that question, nor knows how to flush: no write counts as done, and none is lost that did | [volumes-usb-cache.txt](../tools/observed/volumes-usb-cache.txt) |
@@ -190,7 +192,8 @@ Volume record sector (sector 64 + *v*):
 - The map of a volume that is not there means nothing, and neither do words 4–63 of a record's sector.
 - A chunk that several places in the maps lead to is shared, and is not written. How many lead to each is
   counted at the start and is not in the partition. A chunk that none leads to is free.
-- What changes a record or a map is one sector, written after a flush of what it leads to, and flushed itself.
+- What makes a change of a record or a map real is one sector, written after a flush of what it leads to, and flushed itself. `stor format` clears all records before that with longer
+  writes, and a new volume's map is written with such before its record.
 - There is no version number and no checksum. Another format would have another first word.
 
 ## What belongs to this
