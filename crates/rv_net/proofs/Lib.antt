@@ -1,4 +1,4 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
@@ -13,7 +13,7 @@ from Rattle.rv_net.crate.needs use step_six-returns-clause-told-goal, send_page-
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
-from Rv.Share use Between, Share, Uncopied, came_since, showed_at, between_after, between_before, between_next, between_none, between_uncopied, uncopied_next, uncopied_none, uncopied_written
+from Rv.Share use Between, CameFrom, Share, Uncopied, came_since, showed_at, between_after, between_before, between_next, between_none, between_uncopied, uncopied_next, uncopied_none, uncopied_written
 
 from std.List use List
 from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
@@ -596,3 +596,22 @@ net_step-returns-clause-stepped known =
     let b = known.borrow-step_six.new in
     stepped_of old a d b known.args.hw.new ways fours sixes first.0 first.1 two known.step_six-frame.ensures.value
       known.from_inside.ensures.value first.2 put.1 known.step_six-frame.ensures.told known.from_inside.ensures.served
+
+-- ---- Controls: what a step may not do.
+
+-- A step that changed where or what an earlier copy was, or what it showed, would not be `Stepped`, whether or not it made
+-- copies of its own: the review's, in which the count stays and the last delivery becomes another machine's.
+pub rewritten_refused : (old new : Machine) (ways : Ways) (fours : List Talk) (sixes : List TalkSix)
+    → Stepped old new ways fours sixes → (i n : ℕ) → i < old.share.copies → new.share.copy i n ≢ old.share.copy i n → ⊥
+unfolding Stepped Remembers
+rewritten_refused old new ways fours sixes (_, _, _, _, _, _, _, _, (_, kept), _, _, _, _) i n lt other = other (kept i n lt).0
+
+pub shown_refused : (old new : Machine) (ways : Ways) (fours : List Talk) (sixes : List TalkSix)
+    → Stepped old new ways fours sixes → (i n : ℕ) → i < old.share.copies → new.share.seen i n ≢ old.share.seen i n → ⊥
+unfolding Stepped Remembers
+shown_refused old new ways fours sixes (_, _, _, _, _, _, _, _, (_, kept), _, _, _, _) i n lt other = other (kept i n lt).1
+
+-- A frame that came from a machine is a copy that was made since: one that was there already does not count.
+pub came_refused : (old new : Share) (vm at : ℕ) → CameFrom old new vm at → new.copies ≡ old.copies → ⊥
+unfolding CameFrom
+came_refused old new vm at (more, _, _, _, _) same = omega (more, same)

@@ -1189,7 +1189,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)); ¦ let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0));⏎        regs.xcr0 = answer;
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0)); ¦ let answer = take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0));⏎        regs.xcr0 = answer;
 # The shell still takes keys after `boot`, from the operating system.
 ratvisor ¦ main-shell-never-closed ¦ bsp && shell.open ¦ bsp
 
@@ -1577,7 +1577,7 @@ rv_usb ¦ usb-last-piece-whole ¦         let this = if left > 4096 { 4096 } els
 rv_usb ¦ usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } ¦     slot
 # Outside the proofs (devices), so it survives: the controller is not told that an end counts its
 # packets anew.
-~rv_usb ¦ x-usb-count-kept ¦     say_context(hw, 0, 1 << end | (1 | 1 << end) << 32, 0); ¦     say_context(hw, 0, 1 << 32, 0);
+~rv_usb ¦ x-usb-count-kept ¦     say_context(hw, board, 0, 1 << end | (1 | 1 << end) << 32, 0); ¦     say_context(hw, board, 0, 1 << 32, 0);
 
 # ---- rv_nic
 
@@ -1772,7 +1772,7 @@ rv_vm ¦ told-status-good ¦ hw_vm_say(hw, layout, base, size, last, status as u
 # The status is not written.
 rv_vm ¦ told-no-status ¦     if last < size {⏎        hw_vm_say( ¦     if last < size && size == 0 {⏎        hw_vm_say(
 # A request that was taken ends twice.
-rv_vm ¦ told-twice ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes); ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes);⏎    ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, bytes);
+rv_vm ¦ told-twice ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes); ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes);⏎    ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes);
 # An interrupt that is due is held back while the guest blocks NMIs.
 rv_vm ¦ due-nmi-blocks ¦ open && blocking & 3 == 0 && ¦ open && blocking == 0 &&
 # One of the class right above the task priority is held back.
@@ -1794,11 +1794,11 @@ rv_vm ¦ next-other-descriptor ¦ let low = ask_four(hw, layout, base, size, rin
 # The upper half of the header's address is taken from the descriptor's length.
 rv_vm ¦ next-header-half ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 4); ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 8);
 # The end of a frame that a machine sent names another descriptor.
-rv_vm ¦ next-sent-other ¦ SENT, rings, head, 0); ¦ SENT, rings, head + 1, 0);
+rv_vm ¦ next-sent-other ¦ SENT, rings, head, anew, 0); ¦ SENT, rings, head + 1, anew, 0);
 # The end of a frame that a machine got names another descriptor.
-rv_vm ¦ next-got-other ¦ NET, rings, head, done); ¦ NET, rings, head + 1, done);
+rv_vm ¦ next-got-other ¦ NET, rings, head, anew, done); ¦ NET, rings, head + 1, anew, done);
 # A machine is told of a longer frame than it got.
-rv_vm ¦ next-got-longer ¦ NET, rings, head, done); ¦ NET, rings, head, done + 1514);
+rv_vm ¦ next-got-longer ¦ NET, rings, head, anew, done); ¦ NET, rings, head, anew, done + 1514);
 # The next descriptor of a request is taken to be the one after this in the ring.
 rv_vm ¦ walk-next-in-ring ¦             bytes += len;⏎        }⏎        place = more / 0x1_0000 % PLACES; ¦             bytes += len;⏎        }⏎        place = (place + 1) % PLACES;
 # The descriptors of a request are taken from the ring's first place on.
@@ -1826,11 +1826,11 @@ rv_vm ¦ way-data-turned ¦ writes != (what == FROM_BUFFER) ¦ writes == (what =
 # Whether the device may write to a part of a request is taken from another flag.
 rv_vm ¦ way-other-flag ¦ let writes = bit(more, 1); ¦ let writes = bit(more, 2);
 # The status goes to the last descriptor even if that is not for the device to write.
-rv_vm ¦ way-status-anyway ¦             if i == 0 || !writes {⏎                return ¦             if i == 0 || !writes {⏎                *last = at;⏎                return
+rv_vm ¦ way-status-anyway ¦             if i == 0 || !writes || len == 0 {⏎                return ¦             if i == 0 || !writes || len == 0 {⏎                *last = at;⏎                return
 # Whether the device may write to a part of a frame is taken from another flag.
 rv_vm ¦ way-frame-other-flag ¦ bit(more, 1) != to_vm ¦ bit(more, 2) != to_vm
 # A reset of a ring by its driver is not noticed.
-rv_vm ¦ turn-reset-unseen ¦     if came != 0 { ¦     let came = came / 2;⏎    if came != 0 {
+rv_vm ¦ turn-reset-unseen ¦     let i = turn(vm, ring);⏎    if came != 0 { ¦     let i = turn(vm, ring);⏎    if came / 2 != 0 {
 # After a reset, only the place of the requests given back begins anew.
 rv_vm ¦ turn-reset-half ¦     if came != 0 {⏎        turns.seen[i as usize] = 0; ¦     if came != 0 {
 # A driver's reset of a ring is not told to the shell's processor.
@@ -1842,11 +1842,11 @@ rv_vm ¦ anew-next-ring ¦     hw_word_tell(hw, vcpu(vm, ring, RING_ANEW), 1); �
 # A reset of the network's card has only one of its two rings begin anew.
 rv_vm ¦ anew-sent-forgotten ¦             if dev == NET {⏎                ring_reset(hw, vm, SENT); ¦             if dev == DISK {⏎                ring_reset(hw, vm, SENT);
 # Whether a ring was reset is read, but not taken out, so that it begins anew at each request.
-rv_vm ¦ anew-not-taken ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen ¦     let came = hw_word_get(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen
+rv_vm ¦ anew-not-taken ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    if came != 0 {⏎        return PLACES; ¦     let came = hw_word_get(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    if came != 0 {⏎        return PLACES;
 # A reset that is seen when a request is given back is taken out, and then forgotten.
-rv_vm ¦ anew-lost ¦     refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let used ¦     refresh(turns, vm, ring, 0);⏎    let i = turn(vm, ring);⏎    let used
+rv_vm ¦ anew-lost ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    ring_age(turns, vm, ring) == anew ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, 0);⏎    ring_age(turns, vm, ring) == anew
 # It is taken out of another ring's word, whose reset is lost.
-rv_vm ¦ anew-from-disk ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen ¦     let came = hw_word_take(hw, vcpu(vm, DISK, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    let i = turn(vm, ring);⏎    let seen
+rv_vm ¦ anew-from-disk ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    if came != 0 {⏎        return PLACES; ¦     let came = hw_word_take(hw, vcpu(vm, DISK, RING_ANEW));⏎    refresh(turns, vm, ring, came);⏎    if came != 0 {⏎        return PLACES;
 # Outside the proofs, so it survives: the rings of a machine that starts do not begin anew. The words that `start` clears
 # are not written down, so no contract speaks of them.
 ~rv_vm ¦ x-anew-start ¦ if word % 8 == RING_ANEW { 1 } else { 0 } ¦ if word % 8 == RING_ANEW { 0 } else { 0 }
@@ -2531,10 +2531,10 @@ rv_nvme ¦ nvme-answer-lost ¦     slots.said[slot as usize] = done; ¦     slot
 rv_nvme ¦ nvme-error-one-bit ¦     slot + if done >> 49 == 0 { ¦     slot + if done >> 63 == 0 {
 # What the drive said of the slot's last command stands for the next.
 rv_nvme ¦ nvme-old-answer ¦     slots.said[slot as usize] = SILENT;⏎ ¦
-# The drive, the partition and its size are machine 0's.
-rv_nvme ¦ copy-other-partition ¦     let vm = slots.vm[slot as usize] % 65; ¦     let vm = slots.vm[slot as usize] % 1;
+# The partition that a command is counted from is machine 0's.
+rv_nvme ¦ copy-other-partition ¦     let start = line_place(&slots.line, hw, vm, 0); ¦     let start = line_place(&slots.line, hw, 0, 0);
 # A drive's completion for a request that has ended already ends the one that has its slot, or ends it again.
-rv_nvme ¦ slot-ends-twice ¦     if slots.busy[slot as usize] != 1 {⏎        return 64;⏎    }⏎    slots.busy[slot as usize] = 0; ¦     slots.busy[slot as usize] = 0;
+rv_nvme ¦ slot-ends-twice ¦     if slots.busy[slot as usize] != 1 {⏎        return 65 + slot;⏎    }⏎    slots.said ¦     slots.said
 # A request that ended still counts as waiting, so it can end again.
 rv_nvme ¦ slot-stays-busy ¦     slots.busy[slot as usize] = 0;⏎ ¦
 # A drive says that a request ended, but the next slot's is taken off.
@@ -2643,9 +2643,9 @@ rv_usb ¦ stick-entry-short ¦ out.at, entry, moves.at, count * 512 + bits ¦ ou
 # The data's entry goes over that of the command.
 rv_usb ¦ stick-entry-same-place ¦ out.at, entry, moves.at, count ¦ out.at, entry, out.at, count
 # A read's data has its entry in the ring for what goes out.
-rv_usb ¦ stick-data-other-ring ¦ next_place(hw, device, OUTWARD), two: next_place(hw, device, INWARD) } ¦ next_place(hw, device, OUTWARD), two: next_place(hw, device, OUTWARD) }
+rv_usb ¦ stick-data-other-ring ¦ next_place(hw, board, device, OUTWARD), two: next_place(hw, board, device, INWARD) } ¦ next_place(hw, board, device, OUTWARD), two: next_place(hw, board, device, OUTWARD) }
 # The disk's answer is asked for before the data went.
-rv_usb ¦ stick-ask-early ¦     let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED)); ¦     let moved = !data || hears(hw, &mut errand, device, MOVED, since, LATE) || true;
+rv_usb ¦ stick-ask-early ¦     let moved = !data || hears(hw, board, &mut errand, device, MOVED, since, LATE) && is_whole(stick_heard(&errand, MOVED)); ¦     let moved = !data || hears(hw, board, &mut errand, device, MOVED, since, LATE) || true;
 # It counts as heard as soon as anything is said.
 rv_usb ¦ stick-heard-any ¦         if stick_heard(&*errand, which) != 0 { ¦         if stick_heard(&*errand, which) != 0 || stick_second(&now) != 0 {
 # To wait too long counts as an answer.
@@ -2655,7 +2655,7 @@ rv_usb ¦ stick-error-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_00
 # So does one that moved less.
 rv_usb ¦ stick-short-is-whole ¦     (word >> 24) % 256 == 1 && word % 0x100_0000 == 0 ¦     (word >> 24) % 256 == 1
 # The disk's answer is read though it did not come whole.
-rv_usb ¦ stick-answer-cut ¦     if !hears(hw, errand, device, CAME, since, LATE) || !is_whole(stick_heard(&*errand, CAME)) { ¦     if !hears(hw, errand, device, CAME, since, LATE) {
+rv_usb ¦ stick-answer-cut ¦     if !hears(hw, board, errand, device, CAME, since, LATE) || !is_whole(stick_heard(&*errand, CAME)) { ¦     if !hears(hw, board, errand, device, CAME, since, LATE) {
 # An answer to another command counts as this one's.
 rv_usb ¦ stick-answer-other-tag ¦     stick_said(&*errand, hw, 0) == 0x5342_5355 + tag * 0x1_0000_0000 ¦     stick_said(&*errand, hw, 0) % 0x1_0000_0000 == 0x5342_5355
 # An answer without its mark counts.
@@ -2677,11 +2677,11 @@ rv_usb ¦ stick-reason-old ¦     first % 128 == 0x70 && (first >> 16) % 16 == 5
 # The reason is read though the disk did not give one.
 rv_usb ¦ stick-reason-not-given ¦  || !went(hw, &why, true) {⏎        return false;⏎    }⏎    let first ¦  {⏎        return false;⏎    }⏎    let first
 # A write that failed counts as done if the disk says that it does not know it.
-rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, line, &errand, ends, device, since) { ¦         if unknown(hw, line, &errand, ends, device, since) {
+rv_usb ¦ stick-write-unknown ¦         if !data && unknown(hw, board, line, &errand, ends, device, since) { ¦         if unknown(hw, board, line, &errand, ends, device, since) {
 # A command that failed counts as done.
 rv_usb ¦ stick-failure-hidden ¦         if went(hw, &errand, data) {⏎ ¦         let _ = went(hw, &errand, data);⏎        if true {⏎
 # The area's slot is free though the controller did not let go of the disk.
-rv_usb ¦ stick-clear-unheard ¦     hears(hw, errand, device, LET_GO, since, PARTING) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1 ¦     hears(hw, errand, device, LET_GO, since, PARTING)
+rv_usb ¦ stick-clear-unheard ¦     hears(hw, board, errand, device, LET_GO, since, PARTING) && (stick_heard(&*errand, LET_GO) >> 24) % 256 == 1 ¦     hears(hw, board, errand, device, LET_GO, since, PARTING)
 # The controller is told to let go of the next device.
 rv_usb ¦ stick-drop-next ¦ DISABLE + (device + 1) * 0x100_0000_0000_0000 + ¦ DISABLE + (device + 2) * 0x100_0000_0000_0000 +
 # The area's command is given while the slot still has one.
@@ -2711,12 +2711,12 @@ rv_usb ¦ stick-beside-own ¦         if other != device && get(hw, other, KIND)
 # The disk's end is told to go on in the place of the keyboard's.
 rv_usb ¦ stick-beside-disk ¦                     stick_beside(errand, hw, other, end, ¦                     stick_beside(errand, hw, device, end,
 # The entry for the keyboard is put in the ring of the disk that does the command, which then waits for ever.
-rv_usb ¦ stick-beside-disk-ring ¦                     let place = next_place(hw, other, INWARD);⏎ ¦                     let place = next_place(hw, device % MOST, INWARD);⏎
+rv_usb ¦ stick-beside-disk-ring ¦                     let place = next_place(hw, board, other, INWARD);⏎ ¦                     let place = next_place(hw, board, device % MOST, INWARD);⏎
 # The entry for the keyboard is for more bytes than a report has room for.
 rv_usb ¦ stick-beside-long ¦ end, place.at, 8 + NORMAL + TELL ¦ end, place.at, 4096 + NORMAL + TELL
 # Outside the proofs: what is typed while a disk does a command is not noted, and lost (the driver's words are no part of the
 # machine's state; tools/usb-io.py sees it).
-~rv_usb ¦ x-usb-keys-lost ¦         beside(hw, &*errand, device);⏎ ¦ ⏎
+~rv_usb ¦ x-usb-keys-lost ¦         beside(hw, board, &*errand, device);⏎ ¦ ⏎
 # Outside the proofs: a keyboard is asked for more of a controller that was given up (the same).
 ~rv_usb ¦ x-usb-beside-dead ¦                 if hw_word_get(hw, STATE) == WORKS {⏎                    let place ¦                 if true {⏎                    let place
 # Outside the proofs: machines' requests go on to a slow drive though a key waits to be shown (how soon is in no contract; tools/usb-io.py
@@ -2734,7 +2734,7 @@ rv_usb ¦ stick-beside-long ¦ end, place.at, 8 + NORMAL + TELL ¦ end, place.at
 # disk are not in the line).
 ~rv_usb ¦ x-stick-not-quiet ¦         if now == 0 || now > DISK_SLOTS { ¦         if now <= DISK_SLOTS || now > DISK_SLOTS {
 # Outside the proofs: the disk is not reset after a failure (the ports are not part of the machine's state).
-~rv_usb ¦ x-stick-not-reset ¦         put(hw, device, LET, 1);⏎    }⏎    renew(hw, on, device);⏎ ¦         put(hw, device, LET, 1);⏎    }⏎
+~rv_usb ¦ x-stick-not-reset ¦         put(hw, device, LET, 1);⏎    }⏎    renew(hw, board, on, device);⏎ ¦         put(hw, device, LET, 1);⏎    }⏎
 # Outside the proofs: the controller is not told of the area's command (that a command is ever done is not part of a contract).
 ~rv_usb ¦ x-stick-bell-unrung ¦     stick_send(line, errand, hw, device, words, &parts);⏎    stick_bell(ends, hw, REST_OUT);⏎ ¦     stick_send(line, errand, hw, device, words, &parts);⏎
 # What the disk did not do counts as done, a sector at a time.
@@ -2743,15 +2743,15 @@ rv_area ¦ area-usb-part-hidden ¦         return stick_part(hw, slots); ¦     
 # request is done is not part of a contract).
 ~rv_area ¦ x-area-usb-not-used ¦     if usb_has(hw, AREA_DISK) {⏎        return stick_part ¦     if false && usb_has(hw, AREA_DISK) {⏎        return stick_part
 # The controller is not told to let go of the disk, and the area's slot is free all the same.
-rv_usb ¦ stick-drop-unsaid ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) {
+rv_usb ¦ stick-drop-unsaid ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && rests(hw, board, errand, &*ends, device, REST_OUT, since) && drops(hw, board, errand, ends, device, since) { ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && rests(hw, board, errand, &*ends, device, REST_OUT, since) {
 # No entry tells the controller to let go of the disk, though ratvisor waits for that to be done.
 rv_usb ¦ stick-drop-entry-missing ¦     stick_drop(errand, &*ends, place.at, DISABLE + (device + 1) * 0x100_0000_0000_0000 + place.mark * 0x1_0000_0000);⏎ ¦ 
 # The controller is told to let go of the disk while its ends for data may still move some.
-rv_usb ¦ stick-ends-run ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if drops(hw, errand, ends, device, since) {
+rv_usb ¦ stick-ends-run ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && rests(hw, board, errand, &*ends, device, REST_OUT, since) && drops(hw, board, errand, ends, device, since) { ¦     if drops(hw, board, errand, ends, device, since) {
 # Only the end outward is stopped before that.
-rv_usb ¦ stick-end-in-runs ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) {
+rv_usb ¦ stick-end-in-runs ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && rests(hw, board, errand, &*ends, device, REST_OUT, since) && drops(hw, board, errand, ends, device, since) { ¦     if rests(hw, board, errand, &*ends, device, REST_OUT, since) && drops(hw, board, errand, ends, device, since) {
 # Only the end inward is stopped before that.
-rv_usb ¦ stick-end-out-runs ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && rests(hw, errand, &*ends, device, REST_OUT, since) && drops(hw, errand, ends, device, since) { ¦     if rests(hw, errand, &*ends, device, REST_IN, since) && drops(hw, errand, ends, device, since) {
+rv_usb ¦ stick-end-out-runs ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && rests(hw, board, errand, &*ends, device, REST_OUT, since) && drops(hw, board, errand, ends, device, since) { ¦     if rests(hw, board, errand, &*ends, device, REST_IN, since) && drops(hw, board, errand, ends, device, since) {
 # An end counts as stopped though the controller refused to stop it.
 rv_usb ¦ stick-end-refused ¦         if code == 1 {⏎            return true; ¦         if code != 0 {⏎            return true;
 # The end of the next device is stopped.
@@ -2800,7 +2800,7 @@ rv_area ¦ area-name-zero ¦     if name == 0 { 1 } else { name } ¦     name
 ~rv_usb ¦ x-stick-keeps-ignored ¦  != 0x1_0000_0000 || get(hw, device, KEEPS) != NO { ¦  != 0x1_0000_0000 {
 # Outside the proofs: a device that was not let go of yet is let go of while its ends for data may run (what `forget` does is not
 # part of a contract).
-~rv_usb ¦ x-usb-forget-running ¦  let_go == 0 && all_idle(hw, device) && went_well( ¦  let_go == 0 && went_well(
+~rv_usb ¦ x-usb-forget-running ¦  let_go == 0 && all_idle(hw, board, device) && went_well( ¦  let_go == 0 && went_well(
 # Outside the proofs: the controller goes on though it did not let go of a device (the same).
 ~rv_usb ¦ x-usb-forget-runs-on ¦         remark(hw, MUTE, DISABLE | (device + 1) << 56);⏎        give_up(hw);⏎ ¦         remark(hw, MUTE, DISABLE | (device + 1) << 56);⏎
 # Outside the proofs: an earlier command that is done counts as the one that is waited for (the same).
@@ -2824,7 +2824,7 @@ rv_usb ¦ stick-ends-unlooked ¦  || !bulk(&inward, &outward, one, two) { ¦  {
 # up does not compile, so that is no mutant. Nor has it the slots, so it cannot make another `Ends`, which would count anew.)
 rv_usb ¦ stick-end-goes-on ¦     stick_drop(errand, &*ends, place.at, ¦     stick_bell(ends, hw, REST_OUT);⏎    stick_drop(errand, &*ends, place.at,
 # The first end is told, as if it was the one outward.
-rv_usb ¦ stick-first-goes-on ¦         stick_ring(hw, 0, 0);⏎        if !hears(hw, errand, device, which ¦         stick_ring(hw, 0, 3);⏎        if !hears(hw, errand, device, which
+rv_usb ¦ stick-first-goes-on ¦         stick_ring(hw, 0, 0);⏎        if !hears(hw, board, errand, device, which ¦         stick_ring(hw, 0, 3);⏎        if !hears(hw, board, errand, device, which
 # The place where an end is to go on is given with the commands that have none, and not with the one that says it.
 rv_usb ¦ stick-goes-on-swapped ¦     if kind == 16 && next.at < 0x1_0000_0000 && next.mark < 2 { base + next.at + next.mark } else { 0 } ¦     if kind != 16 && next.at < 0x1_0000_0000 && next.mark < 2 { base + next.at + next.mark } else { 0 }
 # The controller is told that an end goes on at 0.
@@ -2862,7 +2862,7 @@ rv_area ¦ area-format-full-unsaid ¦         return if said { Outcome::Refused 
 # Outside the proofs: the controller counts as stopped though it does not say so (devices are not part of the machine's state).
 ~rv_usb ¦ x-usb-stands-unasked ¦     state != 0xffff_ffff && bit(state, 0) ¦     state != 0xffff_ffff || bit(state, 0)
 # Outside the proofs: an end counts as at rest though the controller refused all that would say so (the same).
-~rv_usb ¦ x-usb-idle-refused ¦     went_well(command(hw, next, MOVE | slot))⏎ ¦     command(hw, next, MOVE | slot) != 0⏎
+~rv_usb ¦ x-usb-idle-refused ¦     went_well(command(hw, board, next, MOVE | slot))⏎ ¦     command(hw, board, next, MOVE | slot) != 0⏎
 # Outside the proofs: a buffer is used again that a USB controller which did not stop may still reach for (the same).
 ~rv_vm ¦ x-vm-slot-loose ¦  && !usb_loose(hw, slot) { ¦  {
 # The same of the end inward.
@@ -2912,7 +2912,7 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 # Outside the proofs: a request is started on a controller that was given up (the same).
 ~rv_usb ¦ x-usb-start-dead ¦     if slot >= MACHINE_SLOTS || hw_word_get(hw, STATE) != WORKS { ¦     if slot >= MACHINE_SLOTS {
 # Outside the proofs: an entry is put in a ring of a controller that was given up (the same; tools/usb-dead.py sees it).
-~rv_usb ¦ x-usb-push-dead ¦     if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎    let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    hw_buffer_fill64(hw, at + n * 16, first); ¦     let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    hw_buffer_fill64(hw, at + n * 16, first);
+~rv_usb ¦ x-usb-push-dead ¦     if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎    let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    board_put(board, hw, at + n * 16, first); ¦     let now = hw_word_get(hw, ring_word(device, which)) % 512;⏎    let n = now % 256 % 255;⏎    let mark = now / 256;⏎    let at = ring(device, which);⏎    board_put(board, hw, at + n * 16, first);
 # Outside the proofs: and it is told that there is something new (the same).
 ~rv_usb ¦ x-usb-tell-dead ¦     if hw_word_get(hw, STATE) == WORKS {⏎        stick_other(bells, hw, device, end);⏎    } ¦     stick_other(bells, hw, device, end);
 # Outside the proofs: the controller is reset though it does not say that it stopped (the same; tools/usb-dead.py sees it).
@@ -2921,11 +2921,11 @@ rv_usb ¦ stick-cache-turned ¦     if flags / 4 % 2 == 1 { YES } else { NO } ¦
 ~rv_usb ¦ x-usb-set-dead ¦     if hw_word_get(hw, STATE) == WORKS {⏎        set_always(hw, at, value);⏎    } ¦     set_always(hw, at, value);
 # Outside the proofs: a disk is set up anew though the controller was given up when it was to let go of it (the same; `set` then writes nothing, but
 # it is waited for).
-~rv_usb ¦ x-usb-renew-dead ¦     gone(hw, on, parent, port);⏎    if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎ ¦     gone(hw, on, parent, port);⏎
+~rv_usb ¦ x-usb-renew-dead ¦     gone(hw, board, on, parent, port);⏎    if hw_word_get(hw, STATE) != WORKS {⏎        return;⏎    }⏎ ¦     gone(hw, board, on, parent, port);⏎
 # Outside the proofs: a request that failed too often ends though the controller did not let go of its disk (the same).
-~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, &mut slots.on, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, &mut slots.on, device);
+~rv_usb ¦ x-usb-settle-frees ¦                 renew(hw, &mut slots.board, &mut slots.on, device);⏎                if times < 3 { ¦                 if times < 3 {⏎                    renew(hw, &mut slots.board, &mut slots.on, device);
 # Outside the proofs: the controller goes on with what it was given for a disk that does not answer (the same).
-~rv_usb ¦ x-usb-restart-old ¦     let inward = unstall(hw, device, INWARD, answers);⏎ ¦     if !answers {⏎        return false;⏎    }⏎    let inward = unstall(hw, device, INWARD, answers);⏎
+~rv_usb ¦ x-usb-restart-old ¦     let inward = unstall(hw, board, device, INWARD, answers);⏎ ¦     if !answers {⏎        return false;⏎    }⏎    let inward = unstall(hw, board, device, INWARD, answers);⏎
 # `vm create` gives the root drive to machine 0, not to the new one.
 rv_shell ¦ root-to-another ¦     give(disks, hw, machine as u64, to, root * 2048); ¦     give(disks, hw, 0, to, root * 2048);
 # `vm create` makes the root drive and does not give it to the machine.
@@ -3155,7 +3155,7 @@ ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_sc
 # The firmware is told to set the mode whenever there is room for it, and the note of it is made up.
 ratvisor ¦ main-screen-unwished ¦             if request.kind == 0 && asks_screen(hw, shell) == ASKS { ¦             if request.kind == 0 {⏎                shell.screen = 2;
 # `handle` takes the letter a for Ctrl-L.
-ratvisor ¦ main-key-a-for-screen ¦ take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)) ¦ take_key(hw, layout, shell, disks, if *typed == 97 { 12 } else { *typed }, bit(regs.r8, 0))
+ratvisor ¦ main-key-a-for-screen ¦ take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0)) ¦ take_key(hw, layout, shell, disks, fours, sixes, if *typed == 97 { 12 } else { *typed }, bit(regs.r8, 0))
 # The shell takes the letter a for Ctrl-L.
 rv_shell ¦ screen-key-a ¦     } else if code == 12 {⏎ ¦     } else if code == 12 || code == 97 {⏎
 # `asks_screen` throws away what was typed.
@@ -3171,13 +3171,13 @@ rv_shell ¦ screen-lost-as-shown ¦             shell.screen = LOST; ¦         
 # It is tried again and again without a key.
 rv_shell ¦ screen-lost-as-wanted ¦             shell.screen = LOST; ¦             shell.screen = WANTED;
 # `handle` heeds the wrong bit of what the firmware's side says of the screen.
-ratvisor ¦ main-screen-wrong-bit ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *typed, bit(regs.r8, 1))
+ratvisor ¦ main-screen-wrong-bit ¦ sixes, *typed, bit(regs.r8, 0)) ¦ sixes, *typed, bit(regs.r8, 1))
 # The mode was set again, but unless a key came with that, the screen stays dark.
 rv_shell ¦ screen-good-needs-key ¦         if screen_good {⏎ ¦         if screen_good && key != 0 {⏎
 # `handle` drops it so.
-ratvisor ¦ main-good-needs-key ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *typed, bit(regs.r8, 0) && *typed != 0)
+ratvisor ¦ main-good-needs-key ¦ sixes, *typed, bit(regs.r8, 0)) ¦ sixes, *typed, bit(regs.r8, 0) && *typed != 0)
 # The firmware's side says that it set the mode again, or that it could not, and without a key that is passed over.
-ratvisor ¦ main-idle-skips-renewal ¦         let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)); ¦         let answer = if *typed == 0 && shell.screen == 2 {⏎            NEXT_KEY⏎        } else {⏎            take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0))⏎        };
+ratvisor ¦ main-idle-skips-renewal ¦         let answer = take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0)); ¦         let answer = if *typed == 0 && shell.screen == 2 {⏎            NEXT_KEY⏎        } else {⏎            take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0))⏎        };
 # The same, passed over with the answer that gives the USB controller back.
 ratvisor ¦ main-renewal-as-usb-back ¦         regs.rax = answer; ¦         regs.rax = if *typed == 0 && regs.r8 == 0 { USB_BACK } else { answer };
 # A screen that failed is taken to be there again with the next call without a key.
@@ -3255,7 +3255,7 @@ rv_area ¦ area-unused-skips-slot ¦     let mut vol: u64 = 0;⏎    while vol <
 # `tools/volumes-usb.py`'s replugged-before-reload `system report` and subsequent `stor read alpha 5` check see it).
 ~rv_usb ¦ x-usb-area-ready-clears-left ¦     hw_word_get(hw, LEFT_US) == 0 && area_on(hw) < MOST ¦     hw_word_put(hw, LEFT_US, 0);⏎    area_on(hw) < MOST
 # A USB command goes out as one of 10 bytes when it has 16.
-rv_usb ¦ usb-command-cut ¦ wrap(tag, len, into, ask.long, ¦ wrap(tag, len, into, 10,
+rv_usb ¦ usb-command-cut ¦ wrap(tag, ask.len, into, ask.long,  ¦ wrap(tag, ask.len, into, 10, 
 # USB: the partition is machine 0's.
 rv_usb ¦ copy-usb-other-partition ¦     let from = hw_disk_at(hw, vm, 0);⏎    let sectors = hw_disk_sectors(hw, vm);⏎    let ask ¦     let from = hw_disk_at(hw, 0, 0);⏎    let sectors = hw_disk_sectors(hw, vm);⏎    let ask
 # A USB disk's request that was given up ends the one that has its slot by now.
@@ -3266,11 +3266,10 @@ rv_usb ¦ slot-usb-stays-busy ¦     put(hw, device, NOW, 0);⏎    slots.busy[s
 rv_usb ¦ slot-usb-any-next ¦ if slots.busy[slot as usize] == 1 && disk_of(&slots.on, slots.vm[slot as usize]) == device ¦ if disk_of(&slots.on, slots.vm[slot as usize]) == device
 # A USB disk that broke down is taken to have done its work.
 rv_usb ¦ verdict-broken-good ¦             if reason == 5 && slots.kind[slot as usize] == FLUSH { ¦             if reason == 5 {
-# The command goes to the USB drive in place 0.
-rv_usb ¦ hand-usb-device ¦     give_slot(hw, bells, slots, from, device, &ask, ¦     give_slot(hw, bells, slots, from, 0, &ask,
-# Outside the proofs: the command is written where the USB drive in place 0 has its own (what the rings and the memory for
-# commands hold is not part of the machine's state).
-~rv_usb ¦ x-usb-wrap-elsewhere ¦     stick_wrap(hw, device, &carries, ¦     stick_wrap(hw, 0, &carries,
+# The command goes to the USB drive in the next place.
+rv_usb ¦ hand-usb-device ¦     give_slot(hw, bells, slots, from, device, &ask, ¦     give_slot(hw, bells, slots, from, (device + 1) % 16, &ask,
+# The command is written where the USB drive in place 0 has its own.
+rv_usb ¦ x-usb-wrap-elsewhere ¦     let at = WRAPS + device * 256;⏎    board_put ¦     let at = WRAPS;⏎    board_put
 # The size of machine 0's disk counts for all.
 rv_usb ¦ hand-usb-capacity ¦ let sectors = hw_disk_sectors(hw, vm);⏎    let ask ¦ let sectors = hw_disk_sectors(hw, 0);⏎    let ask
 # A command of 16 bytes is said to have 10.
@@ -3284,7 +3283,7 @@ rv_usb ¦ hand-usb-spares ¦ base + SPARE + i * 4096, 4096); ¦ base + SPARE + i
 # What a disk answers goes where it was not told to.
 rv_usb ¦ hand-usb-answer ¦     let at = hw_buffer_at(hw) + WRAPS + device * 256 + 64; ¦     let at = WRAPS + device * 256 + 64;
 # The controller goes on in a ring that is not there.
-rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, next, MOVE | slot)); ¦     let good = went_well(command(hw, 4096, MOVE | slot));
+rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, board, next, MOVE | slot)); ¦     let good = went_well(command(hw, board, 4096, MOVE | slot));
 # Outside the proofs: a machine gets no root drive unless its size was typed. When it gets one depends on the partitions, of which the contracts say
 # nothing (tools/volumes-root.py sees it).
 ~rv_shell ¦ x-root-never ¦ if none { 0 } else { ROOT_MIB }; ¦ if none { 0 } else { 0 };
@@ -3316,7 +3315,7 @@ rv_shell ¦ way-by-other-word ¦ forward(&mut shell.ways, first, second, 0) ¦ f
 # A port is led to a machine that is not there.
 rv_shell ¦ way-to-nobody ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if third == 0 ¦         } else if third == 0
 # Enter forgets the line.
-rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell, disks); ¦         shell.typed.len = 0;⏎        let answer = obey(hw, layout, shell, disks);
+rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell, disks, fours, sixes); ¦         shell.typed.len = 0;⏎        let answer = obey(hw, layout, shell, disks, fours, sixes);
 # The console shows machine 0, and the keys go to the one that was asked for.
 rv_shell ¦ console-of-0 ¦             attach(hw, &mut shell.term, target); ¦             attach(hw, &mut shell.term, 0);
 # `start` says that it failed, and does nothing.
@@ -3463,7 +3462,7 @@ rv_vm ¦ hand-firmware-unasked ¦     if slots.waits[FIRMWARE as usize] != 1 {�
 # A machine is told twice that its request has ended.
 rv_vm ¦ hand-duplicate-end ¦         slot_end(hw, layout, turns, slots, slot, if good { slot } else { 64 });⏎ ¦         slot_end(hw, layout, turns, slots, slot, if good { slot } else { 64 });⏎        slot_end(hw, layout, turns, slots, slot, if good { slot } else { 64 });⏎
 # It is not written down that the machine was told.
-rv_vm ¦ hand-end-stays-open ¦     slots.waits[slot as usize] = 0;⏎    let rings ¦     let rings
+rv_vm ¦ hand-end-stays-open ¦     slots.waits[slot as usize] = 0;⏎    let anew ¦     let anew
 # A request is recorded, but not that the machine waits.
 rv_vm ¦ hand-record-not-open ¦ slots.waits[slot as usize] = 1; ¦ slots.waits[slot as usize] = 0;
 # A machine that changed its request since gets more than it asked for: what is left of another's.
@@ -3471,15 +3470,15 @@ rv_vm ¦ hand-leak-old-data ¦ let most = if all > MOST_BYTES { MOST_BYTES } els
 # Taking a request copies up to twice as much as the buffer has room for.
 rv_vm ¦ path-take-past-most ¦ data_of(slot), MOST_BYTES, &mut last); ¦ data_of(slot), MOST_BYTES * 2, &mut last);
 # A hung drive's request is answered with what the buffer holds, which is another request's.
-rv_vm ¦ path-hung-shows-buffer ¦     refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true ¦     let rings = ring_at(hw, vm, size, DISK);⏎    if rings != 0 {⏎        chain(hw, layout, base, size, rings, request.head, data_of(VOLUME_SLOT), request.bytes % MOST_BYTES, true);⏎    }⏎    refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true
+rv_vm ¦ path-hung-shows-buffer ¦     refuse(hw, layout, turns, base, size, vm, request.head, request.anew, 1);⏎    let_go(hw, vm);⏎    true ¦     let rings = ring_at(hw, vm, size, DISK);⏎    if rings != 0 {⏎        chain(hw, layout, base, size, rings, request.head, data_of(VOLUME_SLOT), request.bytes % MOST_BYTES, true);⏎    }⏎    refuse(hw, layout, turns, base, size, vm, request.head, request.anew, 1);⏎    let_go(hw, vm);⏎    true
 # A hung drive's request is told as done.
-rv_vm ¦ path-hung-told-good ¦     refuse(hw, layout, turns, base, size, vm, request.head, 1);⏎    true ¦     refuse(hw, layout, turns, base, size, vm, request.head, 0);⏎    true
+rv_vm ¦ path-hung-told-good ¦     refuse(hw, layout, turns, base, size, vm, request.head, request.anew, 1);⏎    let_go(hw, vm);⏎    true ¦     refuse(hw, layout, turns, base, size, vm, request.head, request.anew, 0);⏎    let_go(hw, vm);⏎    true
 # A hung drive's request is taken into another slot's part of the buffer, which a drive may be using.
-rv_vm ¦ path-hung-other-buffer ¦     let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    refuse( ¦     let request = take(hw, layout, turns, base, size, vm, 0);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    refuse(
+rv_vm ¦ path-hung-other-buffer ¦     let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    if request.kind == 0 {⏎        let_go(hw, vm);⏎        return false; ¦     let request = take(hw, layout, turns, base, size, vm, 0);⏎    if request.kind == 0 {⏎        let_go(hw, vm);⏎        return false;
 # A volume's request is copied to the machine a second time, whatever way its parts go and whether or not it was read.
 rv_vm ¦ path-volume-copied-twice ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at); ¦     let rings = ring_at(hw, vm, size, DISK);⏎    if rings != 0 {⏎        chain(hw, layout, base, size, rings, request.head, data_of(0), MOST_BYTES, true);⏎    }⏎    let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);
 # A volume's request is taken into another slot's part of the buffer, which a drive may be using.
-rv_vm ¦ path-volume-other-buffer ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT); ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, 0);
+rv_vm ¦ path-volume-other-buffer ¦     let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);⏎    let_go(hw, vm);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    let kind ¦     let request = take(hw, layout, turns, base, size, vm, 0);⏎    let_go(hw, vm);⏎    if request.kind == 0 {⏎        return false;⏎    }⏎    let kind
 # ---- rv_vm: whom an interrupt is sent to
 # An interrupt is written down for another vector.
 rv_vm ¦ posts-word ¦ vcpu(vm, k, vector / 64), bit_of(vector % 64) ¦ vcpu(vm, k, 0), bit_of(vector % 64)
@@ -3552,6 +3551,107 @@ rv_vm ¦ hand-start-no-linux ¦     if hw_file_size(hw, 0) == 0 {⏎        retu
 rv_vm ¦ clear-half ¦ hw_vm_zero(hw, layout, base, size); ¦ hw_vm_zero(hw, layout, base, size / 2);
 # A machine's first processor begins although Linux could not be loaded.
 rv_vm ¦ clear-begin-first ¦         progress(hw, b"loading linux for vm", vm, true); ¦         begin(hw, local, saved, slot, 0);⏎        progress(hw, b"loading linux for vm", vm, true);
+
+# ---- What the two reviews of the merge found: a request belongs to its ring as that was when it was taken, a volume's request
+# to its machine's volume, a slot is free or waited for, connections end with their machine, and a USB drive's command is
+# written where that drive has its own.
+
+# A refused request ends in the ring that is there now, though it was taken from one that its driver reset since.
+rv_vm ¦ gen-refuse-unchecked ¦     if rings == 0 || !ring_live(hw, turns, vm, DISK, anew) {⏎        return; ¦     if rings == 0 {⏎        return;
+# A drive's answer ends in the disk's ring though that was reset while the drive was at it: the review's.
+rv_vm ¦ gen-finish-unchecked ¦     if rings == 0 || !ring_live(hw, turns, vm, DISK, anew) {⏎        return 0; ¦     if rings == 0 {⏎        return 0;
+# The same, and the reset is noticed, but not heeded.
+rv_vm ¦ gen-finish-ignored ¦     if rings == 0 || !ring_live(hw, turns, vm, DISK, anew) {⏎        return 0; ¦     if rings == 0 || !ring_live(hw, turns, vm, DISK, anew) && status == 255 {⏎        return 0;
+# The same for a frame that a machine sent.
+rv_vm ¦ gen-sent-unchecked ¦     if !ring_live(hw, turns, vm, SENT, anew) { ¦     if !ring_live(hw, turns, vm, SENT, anew) && len > 4096 {
+# The same for a frame that a machine got.
+rv_vm ¦ gen-got-unchecked ¦     if !ring_live(hw, turns, vm, NET, anew) { ¦     if !ring_live(hw, turns, vm, NET, anew) && len > 4096 {
+# Whether the ring for frames sent began anew is looked for at the one for frames got.
+rv_vm ¦ gen-sent-other-ring ¦ ring_live(hw, turns, vm, SENT, anew) ¦ ring_live(hw, turns, vm, NET, anew)
+# A ring that begins anew keeps its number, so that a request of the one before passes for one of this.
+rv_vm ¦ gen-not-counted ¦         turns.anew[i as usize] = turns.anew[i as usize].wrapping_add(1);⏎ ¦ 
+# A request is taken from where the ring was before it began anew.
+rv_vm ¦ gen-next-goes-on ¦     if came != 0 {⏎        return PLACES;⏎    }⏎    let i = turn(vm, ring);⏎    let seen ¦     let i = turn(vm, ring);⏎    let seen
+# The slot does not say from which ring its request is.
+rv_vm ¦ gen-not-recorded ¦     slots.anew[slot as usize] = request.anew; ¦     slots.anew[slot as usize] = 0;
+# A request passes for one of the ring that is there when it ends.
+rv_vm ¦ gen-finish-current ¦     let anew = slots.anew[slot as usize]; ¦     let anew = ring_age(turns, vm, DISK);
+# A request that is taken does not say from which ring it is.
+rv_vm ¦ gen-take-none ¦     let anew = ring_age(turns, vm, DISK); ¦     let anew: u64 = 0;
+# Outside the proofs: a reset does not wait for the shell's processor while that takes a volume's request (processors take turns in no contract, and no test holds one up just there; the comment at `ring_reset` argues it).
+~rv_vm ¦ x-hold-take ¦     let now = epoch(hw, vm);⏎    hold(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT); ¦     let now = epoch(hw, vm);⏎    let request = take(hw, layout, turns, base, size, vm, VOLUME_SLOT);
+# Outside the proofs: nor while that ends one (the same).
+~rv_vm ¦ x-hold-finish ¦         hold(hw, vm);⏎        finish( ¦         finish(
+# Outside the proofs: nor while that takes a frame (the same).
+~rv_vm ¦ x-hold-sent ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, SENT); ¦     let rings = ring_at(hw, vm, size, SENT);
+# Outside the proofs: nor while that gives one (the same).
+~rv_vm ¦ x-hold-got ¦     hold(hw, vm);⏎    let rings = ring_at(hw, vm, size, NET); ¦     let rings = ring_at(hw, vm, size, NET);
+# Outside the proofs: a reset is over though the shell's processor may still be at the ring (the same).
+~rv_vm ¦ x-reset-no-wait ¦     while get(hw, vm, VM_HELD) != 0 {}⏎ ¦ 
+# What a volume's request asked for is forgotten, so that its machine may get all of the buffer: the review's.
+rv_vm ¦ volume-most-bytes ¦         disks.slots.done[VOLUME_SLOT as usize] = request.bytes; ¦         disks.slots.all[VOLUME_SLOT as usize] = MOST_BYTES;⏎        disks.slots.done[VOLUME_SLOT as usize] = MOST_BYTES;
+# A machine's request is done on the next machine's volume: the review's.
+rv_vm ¦ volume-other-vm ¦ serve_volume(disks, hw, vm, kind, ¦ serve_volume(disks, hw, (vm + 1) % 64, kind,
+# A volume's request counts as done whatever became of it: the review's.
+rv_vm ¦ volume-result-ignored ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at); ¦     serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);⏎    let good = true;
+# It is done from the first sector on.
+rv_vm ¦ volume-other-sector ¦ kind, request.sector, request.bytes, at); ¦ kind, 0, request.bytes, at);
+# Only half of it is done.
+rv_vm ¦ volume-half ¦ kind, request.sector, request.bytes, at); ¦ kind, request.sector, request.bytes / 1024 * 512, at);
+# A flush is done as a read of nothing.
+rv_vm ¦ volume-flush-lost ¦     let kind = if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { FLUSH };⏎    if kind == WRITE { ¦     let kind = if request.kind == 1 { READ } else if request.kind == 2 { WRITE } else { READ };⏎    if kind == WRITE {
+# The status is written to a descriptor that has room for nothing: the review's.
+rv_vm ¦ way-status-no-room ¦ || !writes || len == 0 { ¦ || !writes {
+# A hung drive's request is told of at the first descriptor: the review's.
+rv_vm ¦ hung-other-head ¦     refuse(hw, layout, turns, base, size, vm, request.head, request.anew, 1); ¦     refuse(hw, layout, turns, base, size, vm, request.head % 1, request.anew, 1);
+# So is one whose header is not in the machine's memory.
+rv_vm ¦ refused-other-head-header ¦     if size < 16 || header > size - 16 {⏎        refuse(hw, layout, turns, base, size, vm, head, anew, 1); ¦     if size < 16 || header > size - 16 {⏎        refuse(hw, layout, turns, base, size, vm, head % 1, anew, 1);
+# So is one of a kind that ratvisor does not know.
+rv_vm ¦ refused-other-head-kind ¦ vm, head, anew, 2); ¦ vm, head % 1, anew, 2);
+# So is one that is not within the disk.
+rv_vm ¦ refused-other-head-size ¦ sectors - asked.sector {⏎        refuse(hw, layout, turns, base, size, vm, head, anew, 1); ¦ sectors - asked.sector {⏎        refuse(hw, layout, turns, base, size, vm, head % 1, anew, 1);
+# A request ends, and its slot still says that a drive is at it: `Open` does not hold then.
+rv_vm ¦ open-end-stays-busy ¦     slots.busy[slot as usize] = 0;⏎    let status = outcome(slots, slot, done); ¦     let status = outcome(slots, slot, done);
+# A machine that stopped still waits for its request.
+rv_vm ¦ open-stopped-waits ¦     } else {⏎        slots.waits[slot as usize] = 0;⏎    } ¦     } else {⏎        slots.waits[slot as usize] = 1;⏎    }
+# An answer for a request that was given up is taken, and reported as none at all.
+rv_nvme ¦ poll-given-up-hidden ¦         return 65 + slot; ¦         return 64;
+# It is reported for the next slot.
+rv_nvme ¦ poll-given-up-other ¦         return 65 + slot; ¦         return 65 + (slot + 1) % 32;
+# A slot that is given to a drive does not say so: its drive's answer would pass for one of a request that was given up.
+rv_nvme ¦ open-go-unasked ¦     slots.said[slot as usize] = SILENT;⏎    slots.busy[slot as usize] = 1; ¦     slots.said[slot as usize] = SILENT;
+# Only half of a deleted machine's connections end.
+rv_net ¦ cut-half ¦     while n < COUNT {⏎        if fours[n as usize].what / 0x400 % 64 == vm % 64 { ¦     while n < COUNT / 2 {⏎        if fours[n as usize].what / 0x400 % 64 == vm % 64 {
+# Those over IPv4 stay.
+rv_net ¦ cut-not-four ¦             fours[n as usize] = NO_TALK;⏎            hw_word_put(hw, CONNECTIONS + n, 0); ¦             hw_word_put(hw, CONNECTIONS + n, 0);
+# Those over IPv6 stay.
+rv_net ¦ cut-not-six ¦             sixes[n as usize] = NO_TALK_SIX;⏎            hw_word_put(hw, SIX_CONNECTIONS + n, 0); ¦             hw_word_put(hw, SIX_CONNECTIONS + n, 0);
+# The other machines' connections over IPv4 end too.
+rv_net ¦ cut-all-four ¦         if fours[n as usize].what / 0x400 % 64 == vm % 64 { ¦         if fours[n as usize].what / 0x400 % 64 <= 64 {
+# Over IPv6 the next machine's end.
+rv_net ¦ cut-other-six ¦         if sixes[n as usize].what / 0x400 % 64 == vm % 64 { ¦         if sixes[n as usize].what / 0x400 % 64 == (vm + 1) % 64 {
+# A deleted machine's connections stay, and the next one with its number gets what comes for them: the review's.
+rv_shell ¦ delete-keeps-connections ¦             disconnect(hw, fours, sixes, target);⏎ ¦ 
+# The next machine's end.
+rv_shell ¦ delete-cuts-other ¦             disconnect(hw, fours, sixes, target);⏎ ¦             disconnect(hw, fours, sixes, (target + 1) % 64);⏎
+# They end though the machine was not deleted, as it runs.
+rv_shell ¦ delete-failed-cuts ¦         shell.told = delete(hw, layout, &mut shell.vms, target);⏎ ¦         disconnect(hw, fours, sixes, target);⏎        shell.told = delete(hw, layout, &mut shell.vms, target);⏎
+# The entry for a command goes in the ring of the USB drive in place 0.
+rv_usb ¦ wrap-other-ring ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL); ¦     push_data(hw, board, 0, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL);
+# It names the place where the USB drive in place 0 has its command.
+rv_usb ¦ wrap-other-entry ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL); ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + WRAPS, 31, NORMAL);
+# The last command's answer is not cleared away, and may pass for this one's.
+rv_usb ¦ wrap-answer-kept ¦     board_put(board, hw, at + 64, 0);⏎ ¦ 
+# The command's last eight bytes are not written.
+rv_usb ¦ wrap-word-lost ¦     board_put(board, hw, at + 24, carries[3]);⏎ ¦ 
+# The entries for a command's data go in the rings of the USB drive in place 0.
+rv_usb ¦ wrap-data-other-ring ¦         push_data(hw, board, device, way, at, this, ¦         push_data(hw, board, 0, way, at, this,
+# The entry for a disk's answer goes in the ring of the USB drive in place 0.
+rv_usb ¦ wrap-answer-other-ring ¦     push_data(hw, board, device, INWARD, at, 13, ¦     push_data(hw, board, 0, INWARD, at, 13,
+# Nothing is written for a slot's request.
+rv_usb ¦ wrap-not-given ¦     give(hw, &mut slots.board, bells, device, ask, slot, into);⏎ ¦ 
+# A flush goes out as a command to write.
+rv_usb ¦ wrap-flush-as-write ¦ &Ask { first: 0x35, second: 0, long: 10, len: 0, done: 0 } ¦ &Ask { first: 0x2a, second: 0, long: 10, len: 0, done: 0 }
 MUTANTS
 }
 
