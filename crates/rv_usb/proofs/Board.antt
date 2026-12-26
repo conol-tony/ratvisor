@@ -1,14 +1,15 @@
 -- What is written of the USB controller's memory, and whose it is.
 
-from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use ThisTarget, false, ◌≢◌, ◌⊎◌
 mod Board ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_or, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from Rattle.rv_usb.crate.needs use address-returns-clause-one-goal, address-returns-then-not-went_well-clause-one-goal, bring-returns-goal,
     bring-returns-clause-apart-goal, give-loop-n-preserved-goal, give-returns-clause-told-goal, lend-returns-clause-common-goal, note-returns-clause-common-goal,
     pass-returns-clause-apart-goal, push-returns-clause-apart-goal, push-returns-clause-put-goal, ring_new-returns-clause-apart-goal,
+    start-returns-clause-told-goal, start-returns-then-kind-eq0-clause-told-goal,
     zero-loop-i-preserved-goal
-from Rattle.rv_usb.specs use Apart, Common, InRing, Put, Wrapped, WrappedAt, WritesIn, Slate, cond, eqb, get_or, owner, ring_of
+from Rattle.rv_usb.specs use Apart, Common, InRing, Put, Wrapped, WrappedAt, WritesIn, Slate, StartedAt, Asks, cond, eqb, get_or, owner, ring_of
 from Rattle.rv_nvme.specs use writes
 from native.Decide use dec_lt, ℕ_discrete
 from native.List use get_elem?-eq-get_or
@@ -240,3 +241,23 @@ address-returns-clause-one known =
             (apart_next known.borrow-ring_new.new known.borrow-ring_new-2.new a.board.new d known.ring_new-2.ensures.apart
               (apart_next known.borrow-ring_new-2.new known.borrow-ring_new-3.new a.board.new d known.ring_new-3.ensures.apart
                 (common_apart known.borrow-ring_new-3.new a.board.new d after))))) )
+
+-- ---- What a slot's request goes on with is written where its disk has its own.
+
+pub start-returns-then-kind-eq0-clause-told {𝓁} : start-returns-then-kind-eq0-clause-told-goal {𝓁}
+unfolding StartedAt
+start-returns-then-kind-eq0-clause-told known _ =
+  let kind : get_or known.args.slots.old.kind known.args.slot 0 ≡ 0 = grind (known.element-slots-kind.is, known.if-kind-eq0.is, get_elem?-eq-get_or) in
+  let (tag, wrapped) = known.give_slot.ensures.told in
+  (tag, 0, 53, 0, 0, 0, 10, false, wrapped, (λ ne. absurd (ne kind)), (λ _. (refl, refl)))
+
+pub start-returns-clause-told {𝓁} : start-returns-clause-told-goal {𝓁}
+unfolding StartedAt
+start-returns-clause-told known _ =
+  let ask = known.next_ask-ask.result in
+  let (tag, wrapped) = known.give_slot-2.ensures.told in
+  let kind : get_or known.args.slots.old.kind known.args.slot 0 ≡ known.element-slots-kind.value = grind (known.element-slots-kind.is, get_elem?-eq-get_or) in
+  let asks : Asks known.args.slots.old known.args.slot known.hw_disk_at-from.result ask.first ask.second ask.done ask.len (eqb known.element-slots-kind.value 2) =
+    grind (known.next_ask-ask.ensures, known.if-len-eq0.is, known.element-slots-kind.is, known.element-slots-all.is, known.element-slots-done.is, known.element-slots-sector.is, get_elem?-eq-get_or) in
+  (tag, known.hw_disk_at-from.result, ask.first, ask.second, ask.done, ask.len, ask.long, eqb known.element-slots-kind.value 2, wrapped, asks,
+    (λ none. absurd (known.if-kind-eq0.is (sym kind ∙ none))))
