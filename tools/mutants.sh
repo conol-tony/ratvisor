@@ -2532,7 +2532,7 @@ rv_nvme ¦ nvme-error-one-bit ¦     slot + if done >> 49 == 0 { ¦     slot + i
 # What the drive said of the slot's last command stands for the next.
 rv_nvme ¦ nvme-old-answer ¦     slots.said[slot as usize] = SILENT;⏎ ¦
 # The drive, the partition and its size are machine 0's.
-rv_nvme ¦ copy-other-partition ¦     let vm = slots.vm[slot as usize] % 65;⏎    let kind ¦     let vm = 0;⏎    let kind
+rv_nvme ¦ copy-other-partition ¦     let vm = slots.vm[slot as usize] % 65; ¦     let vm = slots.vm[slot as usize] % 1;
 # A drive's completion for a request that has ended already ends the one that has its slot, or ends it again.
 rv_nvme ¦ slot-ends-twice ¦     if slots.busy[slot as usize] != 1 {⏎        return 64;⏎    }⏎    slots.busy[slot as usize] = 0; ¦     slots.busy[slot as usize] = 0;
 # A request that ended still counts as waiting, so it can end again.
@@ -3266,8 +3266,11 @@ rv_usb ¦ slot-usb-stays-busy ¦     put(hw, device, NOW, 0);⏎    slots.busy[s
 rv_usb ¦ slot-usb-any-next ¦ if slots.busy[slot as usize] == 1 && disk_of(&slots.on, slots.vm[slot as usize]) == device ¦ if disk_of(&slots.on, slots.vm[slot as usize]) == device
 # A USB disk that broke down is taken to have done its work.
 rv_usb ¦ verdict-broken-good ¦             if reason == 5 && slots.kind[slot as usize] == FLUSH { ¦             if reason == 5 {
-# The command is written where the USB drive in place 0 has its own.
-rv_usb ¦ hand-usb-device ¦     stick_wrap(hw, device, &carries, ¦     stick_wrap(hw, 0, &carries,
+# The command goes to the USB drive in place 0.
+rv_usb ¦ hand-usb-device ¦     give_slot(hw, bells, slots, from, device, &ask, ¦     give_slot(hw, bells, slots, from, 0, &ask,
+# Outside the proofs: the command is written where the USB drive in place 0 has its own (what the rings and the memory for
+# commands hold is not part of the machine's state).
+~rv_usb ¦ x-usb-wrap-elsewhere ¦     stick_wrap(hw, device, &carries, ¦     stick_wrap(hw, 0, &carries,
 # The size of machine 0's disk counts for all.
 rv_usb ¦ hand-usb-capacity ¦ let sectors = hw_disk_sectors(hw, vm);⏎    let ask ¦ let sectors = hw_disk_sectors(hw, 0);⏎    let ask
 # A command of 16 bytes is said to have 10.
