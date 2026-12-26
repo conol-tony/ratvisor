@@ -1644,13 +1644,13 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-1368 are to be refused by the proofs. On the code as it is now, 487 of the 1484 were run, and each did what the list says: all 216 of `rv_shell` and all 168 of `rv_net`, and
-5 of the 77 of `ratvisor`, 6 of the 73 of `rv_nvme`, 32 of the 173 of `rv_usb` and 60 of the 267 of `rv_vm`. All 99 that were added or rewritten since the reviews of the merge are among them; six of those had to be written anew first, four as only names refused
-them and two as they did not compile. The other 997 have not been run on this code. Those of them that are older were run on the code before those reviews, in all crates but
+1369 are to be refused by the proofs. On the code as it is now, 613 of the 1484 were run, and each did what the list says: all 216 of `rv_shell` and all 168 of `rv_net`, and
+11 of the 77 of `ratvisor`, 7 of the 73 of `rv_nvme`, 62 of the 173 of `rv_usb`, 141 of the 267 of `rv_vm` and 8 of the 95 of `rv_area`. All 101 that were added or rewritten since the reviews of the merge are among them; eight of those had to be written anew first, six as only names refused
+them and two as they did not compile. The other 871 have not been run on this code. Those of them that are older were run on the code before those reviews, in all crates but
 `rv_shell`, and did what the list said, but the code has changed since. The script counts those that are refused by what refused them, as that is not equally
-good evidence. Of the 457 that were refused:
-- 388 leave a goal open: the tactics no longer prove that the code meets a contract;
-- 69 leave no goal open, but a written proof no longer goes through, because something that it proves does
+good evidence. Of the 526 that were refused:
+- 439 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 87 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
   would say nothing of the bug, as a proof written for the changed code might pass. A mutant that ends up
@@ -1662,10 +1662,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 116 are to survive, each marked in the list with its reason:
+The other 115 are to survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 98 lie outside what the proofs claim, and the "Limits" below list them:
+- 97 lie outside what the proofs claim, and the "Limits" below list them:
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
     and `list_candidates` listing Tab-completion candidates with one space instead of two);
@@ -1712,7 +1712,7 @@ The other 116 are to survive, each marked in the list with its reason:
   - a machine that starts with its rings where the last one left them;
   - a reset of a ring that does not wait for the shell's processor to be done with it (six mutants; `tools/test-regress.sh` sees four of
     them, but not the one for a volume's request, nor the wait itself left out);
-  - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
+  - of the volumes: a write with other words than those in the
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); and the other processors not told of a
     volume;

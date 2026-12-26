@@ -2442,7 +2442,7 @@ rv_area ¦ area-ask-map-then-hangs ¦     slots.done[slot] = 0;⏎    if kind ¦
 # A request to read lets the slot write.
 rv_area ¦ area-read-lets-write ¦ area_begin(medium, &mut slots.line, READ, at, ¦ area_begin(medium, &mut slots.line, WRITE, at,
 # Outside the proofs (the shared buffer): what a machine writes to its volume is not taken from the buffer.
-~rv_vm ¦ vm-volume-not-taken-in ¦     if kind == WRITE {⏎        take_in( ¦     if kind == READ {⏎        take_in(
+~rv_vm ¦ vm-volume-not-taken-in ¦ take_in(disks, hw, request.bytes, at); ¦ take_in(disks, hw, 0, at);
 # Outside the proofs: a machine's request that ended while the area waited stays as it is (what the drives
 # answer the machines is not part of a contract).
 ~rv_area ¦ area-wait-forgets-others ¦             slots.busy[(done % DISK_SLOTS) as usize] = OVER; ¦             slots.busy[(done % DISK_SLOTS) as usize] = 0;
@@ -2563,9 +2563,8 @@ rv_volumes ¦ vol-free-from-one ¦     let mut free: u64 = 0;⏎    let mut i: u
 rv_vm ¦ vm-volume-other-memory ¦         let base = hw_vm_at(hw, vm % 64);⏎        let size = hw_vm_long(hw, vm % 64);⏎        if disks.of[vm as usize] != 0 ¦         let base = hw_vm_at(hw, 0);⏎        let size = hw_vm_long(hw, 0);⏎        if disks.of[vm as usize] != 0
 # A machine that does not fit its place has its rings read all the same.
 rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS && vm_fits(layout, base, size) { ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS {
-# Outside the proofs: a machine is told that a request went well that did not (what the machines' memory
-# holds is not part of the model).
-~rv_vm ¦ vm-volume-failure-hidden ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { 64 }); ¦ VOLUME_SLOT, VOLUME_SLOT);
+# A machine is told that its volume was flushed though that failed.
+rv_vm ¦ vm-volume-failure-hidden ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { 64 }); ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { request.slot });
 # A machine's request gets a slot of the volumes' area.
 rv_vm ¦ vm-slot-of-area ¦     while slot < MACHINE_SLOTS {⏎        if slots.busy[slot as usize] == 0 && slots ¦     while slot < DISK_SLOTS {⏎        if slots.busy[slot as usize] == 0 && slots
 # A request that the drive did not get again is left waiting, though no drive has it.
