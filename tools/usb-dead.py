@@ -109,7 +109,7 @@ def fresh(halted=False):
     ctypes.memset(MMIO, 0, 65536)
     ctypes.memset(BUFFER, 0, 64 << 20)
     ctypes.memset(SLOTS, 0, 65536)
-    for i in range(at.WORDS, at.DISKS + 65):
+    for i in range(at.WORDS, at.AREA_AT + 1):
         word(i).value = 0
     reg(0).value, reg(4).value, reg(0x14).value, reg(0x18).value = RUN, 8 << 24 | 32, BELLS, 0x1000
     reg(RUN).value, reg(RUN + 4).value = 1, int(halted)
@@ -125,16 +125,19 @@ def fresh(halted=False):
             of(device, which).value = value
         for which in range(3):
             word(at.RINGS + device * 4 + which).value = 256
-        word(at.DISKS + vm).value = device + 1
+        u64(ON + 8 * vm).value = device + 1
         u64(symbols["rv_disk_at"] + 8 * vm).value, u64(symbols["rv_disk_at"] + 8 * (64 + vm)).value = 2048, 5
         u64(symbols["rv_sectors"] + 8 * vm).value = 65536
 
 
-FIELDS = "busy since said part vm epoch head kind sector all done".split()
+# `Slots` (crates/rv_nvme) as the compiler lays it out: first `on`, 64 words that say which device each machine's disk is,
+# and one more; then these fields, of 33 words each.
+FIELDS = "busy since tries said part vm epoch head kind sector all done waits".split()
+ON = SLOTS
 
 
 def slot(which, field):
-    return u64(SLOTS + 8 * (32 * FIELDS.index(field) + which))
+    return u64(SLOTS + 8 * (64 + 33 * FIELDS.index(field) + which))
 
 
 def ask(which, vm, since):
@@ -209,16 +212,16 @@ for device in range(2):
 expect("nothing can be put in a ring any more", ends == [ring(device, which) for device in range(2) for which in range(3)])
 
 for device in range(2):
-    call("rv_usb::renew", HW, device)
+    call("rv_usb::renew", HW, ON, device)
 call("rv_usb::root_reset", HW, 1)
 expect("nor any register, by all this, by setting a disk up anew, or by resetting a port", ctypes.string_at(MMIO, 65536) == was)
 
 print("== It says at last that it stopped ==")
 word(at.TROUBLE).value = 0                      # that would be said on the serial port, which is not for this process
-call("rv_usb::usb_step", HW)
+call("rv_usb::usb_step", HW, ON)
 expect("not before it does", call("rv_usb::usb_loose", HW, 28) & 1)
 reg(RUN + 4).value = 1
-call("rv_usb::usb_step", HW)
+call("rv_usb::usb_step", HW, ON)
 expect("then slot 28's buffer can be used", not call("rv_usb::usb_loose", HW, 28) & 1)
 
 print("all is as it should be" if not bad else "SOMETHING IS WRONG")
