@@ -5,7 +5,7 @@ pub mod Walk
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from std.Bool use Bool, false
-from native.List use get_elem?-eq-get_or, get_or-replicate, get_or-eq_default, get_or-set-ne, get_or-set_same
+from native.List use length-set, get_elem?-eq-get_or, get_or-replicate, get_or-eq_default, get_or-set-ne, get_or-set_same
 from Rv.Share use Uncopied, CameFrom, came_from, showed_after, Filled, Showed, filled_none, filled_one, showed_none, showed_one, between_next, between_uncopied, between_none, between_one, between_wider, uncopied_next, uncopied_none, uncopied_written
 from Rv.Machine use CopiesOnlyIn, Touches, touches_kept, with_share
 from Rv.Share use Between, Share, copied
@@ -1735,12 +1735,12 @@ slot_end-returns-clause-told known =
           | yes above ↦ grind
           | no below ↦ let most = (way.finish.ensures.filled (omega (below))).1 in grind (most) ] in
         ( status, bytes, says.good, bad, few,
-          subst (λ (m : Machine). ToldEnd old m (old.share.at v) (old.share.long v) head status bytes) (sym way.end-hw)
+          subst (λ (m : Machine). ToldEnd old m (old.share.at v) (old.share.long v) head status bytes) (sym (known.end-hw ∙ way.hw-is))
           (subst (λ (b : ℕ). ToldEnd old way.borrow-finish-then-vm_fits.new b (old.share.long v) head status bytes) at
             (subst (λ (s : ℕ). ToldEnd old way.borrow-finish-then-vm_fits.new known.hw_vm_at-base.result s head status bytes) long way.finish.ensures.told)) )
     | inr way ↦
         ( status, 0, says.good, bad, omega,
-          inl (ap (λ (m : Machine). m.tells) way.end-hw, ap (λ (m : Machine). m.told) way.end-hw) ) ]
+          inl (ap (λ (m : Machine). m.tells) (known.end-hw ∙ way.hw-is), ap (λ (m : Machine). m.told) (known.end-hw ∙ way.hw-is)) ) ]
 
 -- ---- What is read of a ring and of a request.
 
@@ -2497,10 +2497,13 @@ change_over-returns-clause-cleared known runs = elim known.after-if-order-ne0.br
 
 -- ---- Whatever a drive has, its machine waits for.
 
-awaited_set : (busy waits : List ℕ) (s : ℕ) → s < length busy → Awaited busy waits → Awaited (set busy s 0) waits
-awaited_set busy waits s there was i other some = elim (ℕ_discrete i s) [
-  | yes is ↦ absurd (some (ap (λ (k : ℕ). get_or (set busy s 0) k 0) is ∙ get_or-set_same busy s 0 0 there))
-  | no ne ↦ was i other (λ none. some (get_or-set-ne busy s i 0 0 (λ e. ne (sym e)) ∙ none)) ]
+awaited_set : (busy waits : List ℕ) (s : ℕ) → Awaited busy waits → Awaited (set busy s 0) waits
+awaited_set busy waits s was i other some =
+  let none : get_or (set busy s 0) s 0 ≡ 0 = elim (dec_lt s (length busy)) [
+    | yes there ↦ get_or-set_same busy s 0 0 there
+    | no past ↦ get_or-eq_default (set busy s 0) 0 (omega (past, length-set busy s 0)) ] in elim (ℕ_discrete i s) [
+  | yes is ↦ absurd (some (ap (λ (k : ℕ). get_or (set busy s 0) k 0) is ∙ none))
+  | no ne ↦ was i other (λ zero_. some (get_or-set-ne busy s i 0 0 (λ e. ne (sym e)) ∙ zero_)) ]
 
 pub drive_ends-loop-slot-preserved {𝓁} : drive_ends-loop-slot-preserved-goal {𝓁}
 drive_ends-loop-slot-preserved known =
@@ -2514,8 +2517,7 @@ drive_ends-loop-slot-preserved known =
                 subst (λ (s : Slots Slate Traffic). Awaited s.busy s.waits) (sym one.slots-is) one.ranges-returned-slots.slots-invariant.«open»
             | inr one ↦
                 subst (λ (s : Slots Slate Traffic). Awaited s.busy s.waits) (sym one.slots-is)
-                  (awaited_set known.loop-slot.slots.busy known.loop-slot.slots.waits known.loop-slot.slot
-                    (omega (known.loop-slot-test.is, known.ranges-loop-slot.slots-busy-length)) was.1) ])
+                  (awaited_set known.loop-slot.slots.busy known.loop-slot.slots.waits known.loop-slot.slot was.1) ])
       | inr way ↦ subst (λ (s : Slots Slate Traffic). Awaited s.busy s.waits) (sym way.slots-is) was.1 ] )
 
 -- ---- A request to a volume, from the ring to its end.
@@ -2557,7 +2559,7 @@ volume_take-returns-clause-done known _ =
               grind (way.disks-slots-done-is, its_all, known.ranges-returned-disks-slots, get_or-set_same) in
           let zero_ : status ≡ 0 = elim (ℕ_discrete status 0) [
             | yes is ↦ is
-            | no ne ↦ absurd ((verdict.3 ne).1 done all_done) ] in
+            | no ne ↦ absurd (omega ((verdict.3 ne).1 done all_done)) ] in
           grind only (zero_, way.if-good.is)
       | inr way ↦
           let done : known.if-good-2.value ≡ 64 = grind (known.if-good-2.branch, way.if-good.is) in
