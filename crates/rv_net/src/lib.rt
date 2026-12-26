@@ -1218,6 +1218,26 @@ pub fn close(ways: &mut Ways, vm: u64)
     }
 }
 
+/// Ends all connections that machine `vm` opened, over IPv4 and IPv6, once the machine is no more: what still comes for them
+/// from outside is not for the next one that gets its number. Their places are the first to be used again.
+pub fn disconnect(hw: &Hw, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64)
+    ensures { specs.NoTalk fours.new (vm % 64) × specs.NoTalkSix sixes.new (vm % 64) }
+    ensures others { specs.KeepsTalks fours.old fours.new (vm % 64) × specs.KeepsTalksSix sixes.old sixes.new (vm % 64) }
+{
+    let mut n: u64 = 0;
+    while n < COUNT {
+        if fours[n as usize].what / 0x400 % 64 == vm % 64 {
+            fours[n as usize] = NO_TALK;
+            hw_word_put(hw, CONNECTIONS + n, 0);
+        }
+        if sixes[n as usize].what / 0x400 % 64 == vm % 64 {
+            sixes[n as usize] = NO_TALK_SIX;
+            hw_word_put(hw, SIX_CONNECTIONS + n, 0);
+        }
+        n += 1;
+    }
+}
+
 /// The one's complement sum of the first `len` bytes of the headers.
 fn sum_of(h: &Head, len: u64) -> u64
     requires { len ≤ 80 }
@@ -1263,7 +1283,7 @@ fn whole(h: &Head, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine, and gives what goes outside for it.
 fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    requires origin { specs.CameFrom hw.old.share vm 133120 }
+    requires origin { (before : specs.Share) × specs.CameFrom before hw.old.share vm 133120 }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
@@ -2042,7 +2062,7 @@ fn whole_six(h: &Head, len: u64) -> u64
 /// Handles a frame of `len` bytes from a machine that has IPv6, and gives what goes outside for it.
 fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
-    requires origin { specs.CameFrom hw.old.share vm 133120 }
+    requires origin { (before : specs.Share) × specs.CameFrom before hw.old.share vm 133120 }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }

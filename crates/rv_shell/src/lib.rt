@@ -15,7 +15,7 @@ use rv_nvme::AREA_DISK;
 use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
-use rv_net::{Lease, MOST_WAYS, Ways, close, forward, no_lease, no_ways, outside_address, outside_six};
+use rv_net::{Lease, MOST_WAYS, Talk, TalkSix, Ways, close, disconnect, forward, no_lease, no_ways, outside_address, outside_six};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
@@ -2815,7 +2815,7 @@ fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
 }
 
 /// Does the command that was typed.
-fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u64
+fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> u64
     requires {
         specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
           × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
@@ -3009,6 +3009,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
     ensures answers { result ≤ 4 }
     ensures screen { shell.new.screen ≡ shell.old.screen }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
     shell.told = OTHER;
     let len = shell.typed.len;
@@ -3135,6 +3137,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks) -> u
         shell.told = delete(hw, layout, &mut shell.vms, target);
         if shell.told == DONE {
             close(&mut shell.ways, target);
+            // Another machine may get its number, and is not to hear what still comes for this one.
+            disconnect(hw, fours, sixes, target);
             put_text(hw, b"deleted\r\n");
             let had = disks.of[target as usize];
             take_volume(disks, hw, target);
@@ -3758,8 +3762,9 @@ pub fn asks_screen(hw: &mut Hw, shell: &mut Shell) -> u64
 /// firmware's side calls this every few ms, and that is when the shell looks after the machines.
 /// `screen_good` is what it says of the screen: that it is as `rv_main` was told.
 /// Of this processor's state only what it knows of the machines changes: the machines' memory stays
-/// apart, and what the processors were told of it is what the table says.
-pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, key: u64, screen_good: bool) -> u64
+/// apart, and what the processors were told of it is what the table says. A machine that is no more after this has no
+/// connection to the outside in `fours` and `sixes`, and every other machine's are what they were.
+pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], key: u64, screen_good: bool) -> u64
     requires {
         specs.Orderly disks.old × specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
           × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
@@ -3798,6 +3803,8 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     }
     ensures screen_step { specs.ScreenStep shell.old shell.new key screen_good }
     ensures answers { result ≤ 4 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
     ensures goes {
         shell.old.begun ≡ true → shell.new.attached < 64 → shell.old.attached < 64
           → ((shell.new.attached ≡ shell.old.attached) × specs.Typed shell.new.sent shell.old.attached key)
@@ -3846,7 +3853,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
         }
-        let answer = obey(hw, layout, shell, disks);
+        let answer = obey(hw, layout, shell, disks, fours, sixes);
         shell.typed.len = 0;
         if answer == NEXT_KEY {
             prompt(hw, shell);

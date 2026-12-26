@@ -516,18 +516,19 @@ abbrev pub CopiesOnly : Share → Share → Type 0
 CopiesOnly old new = new ≡ record old { copies = new.copies; copy = new.copy; put = new.put; seen = new.seen }
 
 -- Every copy since then is between the memory at `base` and the `len` bytes of the buffer from `from_` on,
--- and all go one way: to the machine if `to` is 1.
+-- and all go one way: to the machine if `to` is 1. And what is noted of the copies before is what it was: each one's row, and
+-- what it showed.
 unfoldable pub Between : Share → Share → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 Between old new base size from_ len to =
     (old.copies ≤ new.copies)
       × ((i : ℕ) → old.copies ≤ i → i < new.copies
            → (new.copy i 0 ≡ base) × (new.copy i 1 ≡ size) × (from_ ≤ new.copy i 3)
                × (new.copy i 3 + new.copy i 4 ≤ from_ + len) × (new.copy i 5 ≡ to))
-      × ((i n : ℕ) → i < old.copies → new.copy i n ≡ old.copy i n)
+      × ((i n : ℕ) → i < old.copies → (new.copy i n ≡ old.copy i n) × (new.seen i n ≡ old.seen i n))
 
 pub between_none : (s : Share) (base size from_ len to : ℕ) → Between s s base size from_ len to
 unfolding Between
-between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))), λ i n _. refl)
+between_none s base size from_ len to = (omega, (λ i a b. absurd (omega (a, b))), λ i n _. (refl, refl))
 
 -- No copy was made in between.
 unfoldable pub Uncopied : Share → Share → Type 0
@@ -579,19 +580,23 @@ pub showed_at : (a b c : Share) (low : ℕ) → Uncopied a b → Showed b c low
 unfolding Showed Uncopied
 showed_at a b c low none was i since high x above = was i (omega (none.0, since)) high x above
 
--- The last copy came from the memory of machine `vm`, to the buffer from `at` on.
-unfoldable pub CameFrom : Share → ℕ → ℕ → Type 0
-CameFrom s vm at =
-    (0 < s.copies) × (s.copy (s.copies - 1) 0 ≡ s.at (vm % 64)) × (s.copy (s.copies - 1) 1 ≡ s.long (vm % 64))
+-- Something was copied since `old`, and the last copy came from the memory of machine `vm`, to the buffer from `at` on.
+unfoldable pub CameFrom : Share → Share → ℕ → ℕ → Type 0
+CameFrom old s vm at =
+    (old.copies < s.copies) × (s.copy (s.copies - 1) 0 ≡ s.at (vm % 64)) × (s.copy (s.copies - 1) 1 ≡ s.long (vm % 64))
       × (s.copy (s.copies - 1) 5 ≡ 0) × (at ≤ s.copy (s.copies - 1) 3)
 
 pub came_from : (a b : Share) (vm at len : ℕ) → Between a b (a.at (vm % 64)) (a.long (vm % 64)) at len 0
-    → a.copies < b.copies → b.at ≡ a.at → b.long ≡ a.long → CameFrom b vm at
+    → a.copies < b.copies → b.at ≡ a.at → b.long ≡ a.long → CameFrom a b vm at
 unfolding Between CameFrom
 came_from a b vm at len was some same long =
     let last = was.1 (b.copies - 1) omega omega in
     ( omega, last.0 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) same), last.1 ∙ sym (ap (λ (f : ℕ → ℕ). f (vm % 64)) long),
       last.4, last.2 )
+
+pub came_since : (a b c : Share) (vm at : ℕ) → a.copies ≤ b.copies → CameFrom b c vm at → CameFrom a c vm at
+unfolding CameFrom
+came_since a b c vm at before is = (omega (before, is.0), is.1, is.2, is.3, is.4)
 
 -- The copies since then are of `total` bytes of the buffer from `from_` on, one after the other: each goes on
 -- where the one before it ended, so none is left out and none comes twice.
@@ -627,21 +632,21 @@ unfolding Between Uncopied
 between_after a b c base size from_ len to none was =
     ( omega (none.0, was.0),
       (λ i low high. was.1 i (omega (none.0, low)) high),
-      λ i n lt. was.2 i n (omega (none.0, lt)) ∙ ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1 )
+      λ i n lt.
+        let kept = was.2 i n (omega (none.0, lt)) in
+        (kept.0 ∙ ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1, kept.1 ∙ ap (λ (f : ℕ → ℕ → ℕ). f i n) none.2) )
 
 pub between_before : (a b c : Share) (base size from_ len to : ℕ)
     → Between a b base size from_ len to → Uncopied b c → Between a c base size from_ len to
 unfolding Between Uncopied
 between_before a b c base size from_ len to was none =
-    subst (λ (n : ℕ). (a.copies ≤ n)
-        × ((i : ℕ) → a.copies ≤ i → i < n
-             → (c.copy i 0 ≡ base) × (c.copy i 1 ≡ size) × (from_ ≤ c.copy i 3)
-                 × (c.copy i 3 + c.copy i 4 ≤ from_ + len) × (c.copy i 5 ≡ to))
-        × ((i n : ℕ) → i < a.copies → c.copy i n ≡ a.copy i n)) (sym none.0)
-      (subst (λ (f : ℕ → ℕ → ℕ). (a.copies ≤ b.copies)
-          × ((i : ℕ) → a.copies ≤ i → i < b.copies
-               → (f i 0 ≡ base) × (f i 1 ≡ size) × (from_ ≤ f i 3) × (f i 3 + f i 4 ≤ from_ + len) × (f i 5 ≡ to))
-          × ((i n : ℕ) → i < a.copies → f i n ≡ a.copy i n)) (sym none.1) was)
+    ( omega (none.0, was.0),
+      (λ i low high.
+        subst (λ (f : ℕ → ℕ → ℕ). (f i 0 ≡ base) × (f i 1 ≡ size) × (from_ ≤ f i 3) × (f i 3 + f i 4 ≤ from_ + len) × (f i 5 ≡ to))
+          (sym none.1) (was.1 i low (omega (none.0, high)))),
+      λ i n lt.
+        let kept = was.2 i n lt in
+        (ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1 ∙ kept.0, ap (λ (f : ℕ → ℕ → ℕ). f i n) none.2 ∙ kept.1) )
 
 pub between_uncopied : (a b : Share) (base size from_ len to : ℕ) → Uncopied a b → Between a b base size from_ len to
 between_uncopied a b base size from_ len to none =
@@ -653,7 +658,7 @@ unfolding Between
 between_one s base size at from_ len to f l low high =
     ( omega,
       (λ i a b. let is : i ≡ s.copies = omega (a, b) in grind (is, low, high)),
-      λ i n lt. grind (lt) )
+      λ i n lt. (grind (lt), grind (lt)) )
 
 pub between_next : (a b c : Share) (base size from_ len to : ℕ)
     → Between a b base size from_ len to → Between b c base size from_ len to → Between a c base size from_ len to
@@ -663,10 +668,13 @@ between_next a b c base size from_ len to one two =
       (λ i low high. elim (dec_lt i b.copies) [
         | yes lt ↦
             let was = one.1 i low lt in
-            let same = λ (n : ℕ). two.2 i n lt in
+            let same = λ (n : ℕ). (two.2 i n lt).0 in
             grind (was, same 0, same 1, same 3, same 4, same 5)
         | no ge ↦ two.1 i (omega (ge)) high ]),
-      λ i n lt. two.2 i n (omega (lt, one.0)) ∙ one.2 i n lt )
+      λ i n lt.
+        let late = two.2 i n (omega (lt, one.0)) in
+        let first = one.2 i n lt in
+        (late.0 ∙ first.0, late.1 ∙ first.1) )
 
 pub between_wider : (a b : Share) (base size from_ len wide to : ℕ) → len ≤ wide
     → Between a b base size from_ len to → Between a b base size from_ wide to

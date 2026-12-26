@@ -4,8 +4,8 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rv.Machine use Machine
-from Rattle.rv_net.specs use PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
-from Rattle.rv_net.types use Head, Link, Page
+from Rattle.rv_net.specs use CopiesOnlyIn, Remembers, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.types use Head, Link, Page, Talk, TalkSix, Ways
 from std.Logic use inl, inr, ◌⊎◌
 from std.Bool use false, true
 from native.Decide use dec_lt
@@ -13,7 +13,7 @@ from Rattle.rv_net.crate.needs use step_six-returns-clause-told-goal, send_page-
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
-from Rv.Share use Between, Uncopied, showed_at, between_after, between_before, between_next, between_none, between_uncopied, uncopied_next, uncopied_none, uncopied_written
+from Rv.Share use Between, Share, Uncopied, came_since, showed_at, between_after, between_before, between_next, between_none, between_uncopied, uncopied_next, uncopied_none, uncopied_written
 
 from std.List use List
 from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
@@ -363,15 +363,86 @@ lead_back_six-returns-clause-brought known =
 -- Of copies that are all out of machines.
 out_none : (a b : Machine) → Uncopied a.share b.share → OutOnly a b
 unfolding OutOnly Uncopied
-out_none a b none = (omega (none.0), (λ i since high. absurd (omega (none.0, since, high))))
+out_none a b none =
+    ( omega (none.0), (λ i since high. absurd (omega (none.0, since, high))),
+      λ i n lt. (ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1, ap (λ (f : ℕ → ℕ → ℕ). f i n) none.2) )
 
 out_next : (a b c : Machine) (base size at len : ℕ) → OutOnly a b → Between b.share c.share base size at len 0 → OutOnly a c
 unfolding OutOnly Between
 out_next a b c base size at len was more =
     ( omega (was.0, more.0),
       (λ i since high. elim (dec_lt i b.share.copies) [
-        | yes lt ↦ more.2 i 5 lt ∙ was.1 i since lt
-        | no ge ↦ (more.1 i (omega ge) high).4 ]) )
+        | yes lt ↦ (more.2 i 5 lt).0 ∙ was.1 i since lt
+        | no ge ↦ (more.1 i (omega ge) high).4 ]),
+      λ i n lt.
+        let late = more.2 i n (omega (lt, was.0)) in
+        let first = was.2 i n lt in
+        (late.0 ∙ first.0, late.1 ∙ first.1) )
+
+-- Each of the steps keeps what is noted of the copies before it; so all of them do.
+noted_none : (a b : Share) → Uncopied a b → Remembers a b
+unfolding Remembers Uncopied
+noted_none a b none = (omega (none.0), λ i n lt. (ap (λ (f : ℕ → ℕ → ℕ). f i n) none.1, ap (λ (f : ℕ → ℕ → ℕ). f i n) none.2))
+
+noted_between : (a b : Share) (base size at len to : ℕ) → Between a b base size at len to → Remembers a b
+unfolding Remembers Between
+noted_between a b base size at len to is = (is.0, is.2)
+
+noted_out : (a b : Machine) → OutOnly a b → Remembers a.share b.share
+unfolding Remembers OutOnly
+noted_out a b is = (is.0, is.2)
+
+noted_next : (a b c : Share) → Remembers a b → Remembers b c → Remembers a c
+unfolding Remembers
+noted_next a b c one two =
+    ( omega (one.0, two.0),
+      λ i n lt.
+        let late = two.1 i n (omega (lt, one.0)) in
+        let first = one.1 i n lt in
+        (late.0 ∙ first.0, late.1 ∙ first.1) )
+
+noted_brought : (old a : Machine) (ways : Ways) (fours : List Talk) (sixes : List TalkSix) (link : Link)
+    → Brought old a ways fours sixes link → Remembers old.share a.share
+noted_brought old a ways fours sixes link is = elim is [
+  | inl none ↦ noted_none old.share a.share none
+  | inr (inl (vm, protocol, l4, h, n, leads, own, it, seen)) ↦ noted_between old.share a.share _ _ _ _ _ it
+  | inr (inr (inl (vm, n, l4, header, quoted, h, its, was, outer, answers, whose, returned, it, plain, more))) ↦
+      noted_between old.share a.share _ _ _ _ _ it
+  | inr (inr (inr (inl (vm, protocol, h, n, from_, own, leads, at, whose, low, sender, near, it, seen)))) ↦
+      noted_between old.share a.share _ _ _ _ _ it
+  | inr (inr (inr (inr (vm, n, net, quoted, h, its, was, outer, answers, whose, network, returned, it, plain, more)))) ↦
+      noted_between old.share a.share _ _ _ _ _ it ]
+
+noted_told : (d b : Machine) → Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm) → Remembers d.share b.share
+noted_told d b is = elim is [
+  | inl none ↦ noted_none d.share b.share none
+  | inr (vm, (p, net, leads, most, names, whose, router, it, seen)) ↦ noted_between d.share b.share _ _ _ _ _ it ]
+
+noted_served : (b new : Machine) → Served b new → Remembers b.share new.share
+noted_served b new is = elim is [
+  | inl out ↦ noted_out b new out
+  | inr (m, vm, first, then_, out, came, it) ↦
+      noted_next b.share m.share new.share (noted_out b m out) (noted_between m.share new.share _ _ _ _ _ it) ]
+
+copies_same : (m : Machine) → CopiesOnlyIn m m
+copies_same m = refl
+
+-- The five parts of a step, put together.
+stepped_of : (old a d b new : Machine) (ways : Ways) (fours : List Talk) (sixes : List TalkSix) (link : Link)
+    → CopiesOnlyIn old a → CopiesOnlyIn a d → CopiesOnlyIn d b → CopiesOnlyIn b new
+    → Brought old a ways fours sixes link → Uncopied a.share d.share → Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)
+    → Served b new → Stepped old new ways fours sixes
+unfolding Stepped
+stepped_of old a d b new ways fours sixes link one two three four brought sent told served =
+    ( a, d, b, link, one, two, three, four,
+      noted_next old.share a.share new.share (noted_brought old a ways fours sixes link brought)
+        (noted_next a.share d.share new.share (noted_none a.share d.share sent)
+          (noted_next d.share b.share new.share (noted_told d b told) (noted_served b new served))),
+      brought, sent, told, served )
+
+out_before : (a b : Machine) → OutOnly a b → a.share.copies ≤ b.share.copies
+unfolding OutOnly
+out_before a b is = is.0
 
 pub from_inside-loop-i-init {𝓁} : from_inside-loop-i-init-goal {𝓁}
 from_inside-loop-i-init known =
@@ -388,9 +459,10 @@ from_inside-returns-then-len-ge14-clause-served known =
     let was = known.loop-i.invariant in
     let took = known.net_take-len.ensures in
     let m = known.borrow-net_take.new in
-    inr ( m, known.vm.result,
+    inr ( m, known.vm.result, grind only (was.0, took.value), known.from_machine.ensures.value,
       out_next known.args.hw.old known.loop-i.hw m _ _ _ _ was.3 took.copies,
-      took.from_it (λ e. omega (e, known.if-len-ge14.is)),
+      came_since known.args.hw.old.share known.loop-i.hw.share m.share known.vm.result 133120
+        (out_before known.args.hw.old known.loop-i.hw was.3) (took.from_it (λ e. omega (e, known.if-len-ge14.is))),
       known.from_machine.ensures.copies )
 
 -- A step that ends before the machines' turn.
@@ -419,24 +491,27 @@ step_six-returns-clause-told known =
             way.tell.ensures.told) still)
     | inr way ↦ inl (subst (λ (m : Machine). Uncopied m.share new.share) way.hw-is still) ]
 
+puts_copies : (a b : Machine) → PutsOnlyIn a b → CopiesOnlyIn a b
+puts_copies a b is = grind only (is.0)
+
 pub net_step-returns-then-hw_net_mac-eq0-clause-stepped {𝓁} : net_step-returns-then-hw_net_mac-eq0-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-then-hw_net_mac-eq0-clause-stepped known =
     let m = known.args.hw.old in
-    let none = uncopied_none m.share in
-    ( m, m, m, known.args.lease.old.six, inl none, none, inl none,
-      subst (λ (x : Machine). Served m x) (sym known.end-hw) (served_none m m none) )
+    subst (λ (x : Machine). Stepped m x known.args.ways.now known.args.fours.old known.args.sixes.old) (sym known.end-hw)
+      (stepped_of m m m m m known.args.ways.now known.args.fours.old known.args.sixes.old known.args.lease.old.six (copies_same m)
+        (copies_same m) (copies_same m) (copies_same m) (inl (uncopied_none m.share)) (uncopied_none m.share)
+        (inl (uncopied_none m.share)) (served_none m m (uncopied_none m.share)))
 
 pub net_step-returns-then-len-ne0-clause-stepped {𝓁} : net_step-returns-then-len-ne0-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-then-len-ne0-clause-stepped known =
     let m = known.borrow-from_outside-then-busy.new in
-    let none = uncopied_none m.share in
-    ( m, m, m, known.borrow-from_outside-then-busy-3.new.six, known.from_outside-frame.ensures.brought, none, inl none,
-      subst (λ (x : Machine). Served m x) (sym known.end-hw) (served_none m m none) )
+    subst (λ (x : Machine). Stepped known.args.hw.old x known.args.ways.now known.args.fours.old known.args.sixes.old) (sym known.end-hw)
+      (stepped_of known.args.hw.old m m m m known.args.ways.now known.args.fours.old known.args.sixes.old
+        known.borrow-from_outside-then-busy-3.new.six known.from_outside-frame.ensures.value
+        (copies_same m) (copies_same m) (copies_same m) known.from_outside-frame.ensures.brought (uncopied_none m.share)
+        (inl (uncopied_none m.share)) (served_none m m (uncopied_none m.share)))
 
 pub net_step-returns-then-len-ne0-2-clause-stepped {𝓁} : net_step-returns-then-len-ne0-2-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-then-len-ne0-2-clause-stepped known =
     let old = known.args.hw.old in
     let ways = known.args.ways.now in
@@ -444,17 +519,20 @@ net_step-returns-then-len-ne0-2-clause-stepped known =
     let sixes = known.args.sixes.old in
     let a = known.if-busy.hw in
     let d = known.borrow-dhcp_step-2.new in
-    let first : (link : Link) × Brought old a ways fours sixes link = elim known.if-busy.branch [
+    let first : (link : Link) × CopiesOnlyIn old a × Brought old a ways fours sixes link = elim known.if-busy.branch [
         | inl way ↦ ( way.borrow-from_outside-then-busy-3.new.six,
+            subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) way.from_outside-frame.ensures.value,
             subst (λ (x : Machine). Brought old x ways fours sixes way.borrow-from_outside-then-busy-3.new.six) (sym way.hw-is)
               way.from_outside-frame.ensures.brought )
-        | inr way ↦ ( known.args.lease.old.six, inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
-    let sent = known.dhcp_step-frame.ensures.value.1 in
-    let none = uncopied_none d.share in
-    ( a, d, d, first.0, first.1, sent, inl none, subst (λ (x : Machine). Served d x) (sym known.end-hw) (served_none d d none) )
+        | inr way ↦ ( known.args.lease.old.six, subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) (copies_same old),
+            inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
+    let put : PutsOnlyIn a d = known.dhcp_step-frame.ensures.value in
+    let two : CopiesOnlyIn a d = puts_copies a d put in
+    subst (λ (x : Machine). Stepped old x ways fours sixes) (sym known.end-hw)
+      (stepped_of old a d d d ways fours sixes first.0 first.1 two (copies_same d) (copies_same d) first.2 put.1
+        (inl (uncopied_none d.share)) (served_none d d (uncopied_none d.share)))
 
 pub net_step-returns-then-len-ne0-3-clause-stepped {𝓁} : net_step-returns-then-len-ne0-3-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-then-len-ne0-3-clause-stepped known =
     let old = known.args.hw.old in
     let ways = known.args.ways.now in
@@ -462,18 +540,21 @@ net_step-returns-then-len-ne0-3-clause-stepped known =
     let sixes = known.args.sixes.old in
     let a = known.if-busy.hw in
     let d = known.borrow-dhcp_step-2.new in
-    let first : (link : Link) × Brought old a ways fours sixes link = elim known.if-busy.branch [
+    let first : (link : Link) × CopiesOnlyIn old a × Brought old a ways fours sixes link = elim known.if-busy.branch [
         | inl way ↦ ( way.borrow-from_outside-then-busy-3.new.six,
+            subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) way.from_outside-frame.ensures.value,
             subst (λ (x : Machine). Brought old x ways fours sixes way.borrow-from_outside-then-busy-3.new.six) (sym way.hw-is)
               way.from_outside-frame.ensures.brought )
-        | inr way ↦ ( known.args.lease.old.six, inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
-    let sent = known.dhcp_step-frame.ensures.value.1 in
+        | inr way ↦ ( known.args.lease.old.six, subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) (copies_same old),
+            inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
+    let put : PutsOnlyIn a d = known.dhcp_step-frame.ensures.value in
+    let two : CopiesOnlyIn a d = puts_copies a d put in
     let b = known.borrow-step_six.new in
-    ( a, d, b, first.0, first.1, sent, known.step_six-frame.ensures.told,
-      subst (λ (x : Machine). Served b x) (sym known.end-hw) (served_none b b (uncopied_none b.share)) )
+    subst (λ (x : Machine). Stepped old x ways fours sixes) (sym known.end-hw)
+      (stepped_of old a d b b ways fours sixes first.0 first.1 two known.step_six-frame.ensures.value (copies_same b) first.2 put.1
+        known.step_six-frame.ensures.told (served_none b b (uncopied_none b.share)))
 
 pub net_step-returns-then-near-clause-stepped {𝓁} : net_step-returns-then-near-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-then-near-clause-stepped known =
     let old = known.args.hw.old in
     let ways = known.args.ways.now in
@@ -481,17 +562,21 @@ net_step-returns-then-near-clause-stepped known =
     let sixes = known.args.sixes.old in
     let a = known.if-busy.hw in
     let d = known.borrow-dhcp_step-2.new in
-    let first : (link : Link) × Brought old a ways fours sixes link = elim known.if-busy.branch [
+    let first : (link : Link) × CopiesOnlyIn old a × Brought old a ways fours sixes link = elim known.if-busy.branch [
         | inl way ↦ ( way.borrow-from_outside-then-busy-3.new.six,
+            subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) way.from_outside-frame.ensures.value,
             subst (λ (x : Machine). Brought old x ways fours sixes way.borrow-from_outside-then-busy-3.new.six) (sym way.hw-is)
               way.from_outside-frame.ensures.brought )
-        | inr way ↦ ( known.args.lease.old.six, inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
-    let sent = known.dhcp_step-frame.ensures.value.1 in
+        | inr way ↦ ( known.args.lease.old.six, subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) (copies_same old),
+            inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
+    let put : PutsOnlyIn a d = known.dhcp_step-frame.ensures.value in
+    let two : CopiesOnlyIn a d = puts_copies a d put in
     let b = known.borrow-step_six.new in
-    ( a, d, b, first.0, first.1, sent, known.step_six-frame.ensures.told, served_none b known.args.hw.new known.ask.ensures.value.1 )
+    stepped_of old a d b known.args.hw.new ways fours sixes first.0 first.1 two known.step_six-frame.ensures.value
+      (puts_copies b known.args.hw.new known.ask.ensures.value) first.2 put.1 known.step_six-frame.ensures.told
+      (served_none b known.args.hw.new known.ask.ensures.value.1)
 
 pub net_step-returns-clause-stepped {𝓁} : net_step-returns-clause-stepped-goal {𝓁}
-unfolding Stepped
 net_step-returns-clause-stepped known =
     let old = known.args.hw.old in
     let ways = known.args.ways.now in
@@ -499,11 +584,15 @@ net_step-returns-clause-stepped known =
     let sixes = known.args.sixes.old in
     let a = known.if-busy.hw in
     let d = known.borrow-dhcp_step-2.new in
-    let first : (link : Link) × Brought old a ways fours sixes link = elim known.if-busy.branch [
+    let first : (link : Link) × CopiesOnlyIn old a × Brought old a ways fours sixes link = elim known.if-busy.branch [
         | inl way ↦ ( way.borrow-from_outside-then-busy-3.new.six,
+            subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) way.from_outside-frame.ensures.value,
             subst (λ (x : Machine). Brought old x ways fours sixes way.borrow-from_outside-then-busy-3.new.six) (sym way.hw-is)
               way.from_outside-frame.ensures.brought )
-        | inr way ↦ ( known.args.lease.old.six, inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
-    let sent = known.dhcp_step-frame.ensures.value.1 in
+        | inr way ↦ ( known.args.lease.old.six, subst (λ (x : Machine). CopiesOnlyIn old x) (sym way.hw-is) (copies_same old),
+            inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.hw-is) (uncopied_none old.share)) ) ] in
+    let put : PutsOnlyIn a d = known.dhcp_step-frame.ensures.value in
+    let two : CopiesOnlyIn a d = puts_copies a d put in
     let b = known.borrow-step_six.new in
-    ( a, d, b, first.0, first.1, sent, known.step_six-frame.ensures.told, known.from_inside.ensures.served )
+    stepped_of old a d b known.args.hw.new ways fours sixes first.0 first.1 two known.step_six-frame.ensures.value
+      known.from_inside.ensures.value first.2 put.1 known.step_six-frame.ensures.told known.from_inside.ensures.served

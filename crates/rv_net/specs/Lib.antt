@@ -17,7 +17,7 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells
-pub from Rv.Share use Between, CameFrom, Showed, Uncopied
+pub from Rv.Share use Between, CameFrom, Share, Showed, Uncopied
 
 -- A way in at the port `port` outside, to port `inner` of machine `vm`.
 abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
@@ -54,6 +54,26 @@ OnlyTo old new vm = (i : ℕ) → (talk new i ≡ talk old i) ⊎ ((talk new i).
 
 abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
 OnlyToSix old new vm = (i : ℕ) → (talk_six new i ≡ talk_six old i) ⊎ ((talk_six new i).what / 1024 % 64 ≡ vm)
+
+-- None of the first `n` connections is machine `vm`'s, and none at all is: 0 is no connection, and answers nothing. And
+-- those of every other machine are what they were.
+abbrev pub NoTalkBelow : ℕ → List Talk → ℕ → Type 0
+NoTalkBelow n talks vm = (i : ℕ) → i < n → ((talk talks i).what ≡ 0) ⊎ ((talk talks i).what / 1024 % 64 ≢ vm)
+
+abbrev pub NoTalk : List Talk → ℕ → Type 0
+NoTalk talks vm = NoTalkBelow 4096 talks vm
+
+abbrev pub NoTalkSixBelow : ℕ → List TalkSix → ℕ → Type 0
+NoTalkSixBelow n talks vm = (i : ℕ) → i < n → ((talk_six talks i).what ≡ 0) ⊎ ((talk_six talks i).what / 1024 % 64 ≢ vm)
+
+abbrev pub NoTalkSix : List TalkSix → ℕ → Type 0
+NoTalkSix talks vm = NoTalkSixBelow 4096 talks vm
+
+abbrev pub KeepsTalks : List Talk → List Talk → ℕ → Type 0
+KeepsTalks old new vm = (i : ℕ) → (talk old i).what / 1024 % 64 ≢ vm → talk new i ≡ talk old i
+
+abbrev pub KeepsTalksSix : List TalkSix → List TalkSix → ℕ → Type 0
+KeepsTalksSix old new vm = (i : ℕ) → (talk_six old i).what / 1024 % 64 ≢ vm → talk_six new i ≡ talk_six old i
 
 -- What is in the headers of a packet, whose first byte is the highest.
 abbrev pub byte : Head → ℕ → ℕ
@@ -612,21 +632,31 @@ Offered old new vm =
   Uncopied old.share new.share
     ⊎ ((p : Page) × (kind : ℕ) × Offer p vm kind × ForIt old new vm 133120 × SeenWhole old new 133130 p 171)
 
--- Every copy since then is out of a machine, and none is to one.
+-- Every copy since then is out of a machine, and none is to one; and what is noted of those before is what it was.
 unfoldable pub OutOnly : Machine → Machine → Type 0
 OutOnly old new = (old.share.copies ≤ new.share.copies)
   × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → new.share.copy i 5 ≡ 0)
+  × ((i n : ℕ) → i < old.share.copies → (new.share.copy i n ≡ old.share.copy i n) × (new.share.seen i n ≡ old.share.seen i n))
+
+-- What is noted of every copy that was made before is what it was: from where to where it went, and what it showed.
+unfoldable pub Remembers : Share → Share → Type 0
+Remembers old new = (old.copies ≤ new.copies)
+  × ((i n : ℕ) → i < old.copies → (new.copy i n ≡ old.copy i n) × (new.seen i n ≡ old.seen i n))
 
 -- What is done with the machines' own frames: they are only taken; or the last was taken from machine `vm`, and then
--- whatever goes to a machine goes to that one.
+-- whatever goes to a machine goes to that one. In between no machine's memory is any other.
 abbrev pub Served : Machine → Machine → Type 0
 Served old new = OutOnly old new
-  ⊎ ((m : Machine) × (vm : ℕ) × OutOnly old m × CameFrom m.share vm 133120 × ForIt m new vm 133120)
+  ⊎ ((m : Machine) × (vm : ℕ) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × ForIt m new vm 133120)
 
 -- One step: first what came from outside, then what ratvisor sends out itself, which no machine gets, then what it
--- tells one of its network, then what the machines sent.
+-- tells one of its network, then what the machines sent. From each of these to the next only copies are added, so that which
+-- memory is which machine's stays (`CopiesOnlyIn`); and what is noted of an earlier copy, where it went and what it showed,
+-- is never changed: each of the four keeps it (`Between`, `Uncopied`, `OutOnly`), so that the last state says it all.
 unfoldable pub Stepped : Machine → Machine → Ways → List Talk → List TalkSix → Type 0
 Stepped old new ways fours sixes =
   (a : Machine) × (d : Machine) × (b : Machine) × (link : Link)
+    × CopiesOnlyIn old a × CopiesOnlyIn a d × CopiesOnlyIn d b × CopiesOnlyIn b new × Remembers old.share new.share
     × Brought old a ways fours sixes link × Uncopied a.share d.share
     × (Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)) × Served b new
