@@ -2769,7 +2769,7 @@ rv_shell ¦ screen-later-as-nothing ¦         return LATER; ¦         return N
 # contract, and no test sees it either: ratvisor says something then only if it stops the machine).
 ~ratvisor ¦ x-main-boot-not-dark ¦                 if bit(regs.r8, 1) { ¦                 if bit(regs.r8, 2) {
 # Outside the proofs: ratvisor draws on while the mode is being set again, and if that failed (the same; tools/test-screen.py sees it).
-~rv_shell ¦ x-screen-ask-not-dark ¦     if !screen_off(hw) {⏎        return LATER;⏎    }⏎ ¦ 
+~rv_shell ¦ x-screen-ask-not-dark ¦     if !screen_off(hw) {⏎        return LATER;⏎    }⏎ ¦
 # Outside the proofs: `draw_char` draws on a screen that is off (the same).
 ~rv_screen ¦ x-screen-dark-unheeded ¦     if hw_word_get(hw, DARK) == 0 { ¦     if hw_word_get(hw, DARK) <= 1 {
 # Outside the proofs: the wish for the screen takes the place of a machine's request to its disk, which is then never done (what the answers mean
