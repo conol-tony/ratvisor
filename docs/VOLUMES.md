@@ -34,9 +34,12 @@ What is other on a USB disk:
 - A disk that says of its data that some is missing, though it is all there, cannot be used: ratvisor believes it, and takes only what is whole.
 - An area without a name (one that is not formatted yet, or was formatted before there were names) is used as it is found when ratvisor
   starts, but is not known again once its disk was unplugged, or reset after a failure, until ratvisor starts again.
-- Each write is one sector, since USB disks do not say how much they write whole when their power goes. In QEMU
-  one `dd` wrote 3 to 5 MB/s to a volume. **A cheap stick may be much slower**: one that was tried
+- USB disks do not say how much they write whole when their power goes. ratvisor writes up to 64 KiB with one command, and counts on each sector
+  alone being old or new after that, in any mix. What changes a record or a map is a command of one sector. **A cheap stick may be slow**: one that was tried
   for machines' partitions wrote small pieces at 0.05 MB/s, and hung.
+- While the disk does what it is asked, what is typed on a USB keyboard is noted (up to 15 keys), and shown before the next request of a machine is
+  begun. So a key waits for one request at most, of up to 128 KiB, with a copy of 256 KiB for each chunk of it that is shared; if the disk itself stops for a
+  while, as cheap ones do to tidy up, the key is shown after that. Keys typed at the firmware's own keyboard or serial port are not noted so.
 - A disk that is unplugged and plugged in again within milliseconds, while ratvisor still looks at it, may not be found again until it is unplugged once
   more: in QEMU that was so for 4 of 20 times without a wait, and for none of 19 with 3 s between. Volumes cannot be used meanwhile.
 - Each flush is sent to the disk, whether or not it says that it keeps what is written for a while. A disk that does not know the
@@ -120,7 +123,7 @@ Volumes survive a reset. Machines do not, and neither does which volume a machin
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a
 (optionally named) volume, checks it, looks up names (`name`, `find`), and reads volumes by number or name
-(covered by host-side regression tests in `tools/test-volumes.py`). Twenty-nine runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
+(covered by host-side regression tests in `tools/test-volumes.py`). Thirty runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
 
 | Run | What it does | What it said |
 |---|---|---|
@@ -137,6 +140,7 @@ From outside, `tools/volumes.py` makes a file with such a partition for QEMU, pu
 | `USB=1 tools/volumes-demo.py DIR --linux` | Ubuntu on a volume on a USB disk, cloned while it runs, and both at once | [volumes-usb-linux.txt](../tools/observed/volumes-usb-linux.txt) |
 | `USB=1 tools/volumes-beside.py DIR` | volumes used while a machine uses its partition of the same USB disk | [volumes-usb-beside.txt](../tools/observed/volumes-usb-beside.txt) |
 | `tools/volumes-usb.py DIR` | a USB disk that is unplugged and plugged in again, fails a write and a read, and does not answer for 35 s; fails a read while `vm create` checks whether a volume name exists, while `stor create` looks for a free number, on named and numeric `stor attach`, and on the first sector of the volume of a machine that is started: no failed command is done, and each says why; and in its place another disk with the same partition table, with volumes of its own and without, while a machine has a volume: it is not used and not changed, and the first one works again. All outside of the area stays as it is | [volumes-usb-fails.txt](../tools/observed/volumes-usb-fails.txt) |
+| `tools/usb-io.py DIR` | how fast volumes are on a USB disk that QEMU makes slow, and whether each key typed on a USB keyboard is shown, and how soon, while a machine writes, makes files, and reads | [usb-io.txt](../tools/observed/usb-io.txt) |
 | `tools/volumes-usb.py DIR --both` | with an area on NVMe and one on USB, the one on NVMe is used | [volumes-usb-both.txt](../tools/observed/volumes-usb-both.txt) |
 | `tools/volumes-odd.py DIR` | a USB disk that is the script itself, and answers as none should: for another command, for less than all, with an error, with each reason for a refused flush that must not be believed and the one that may be, with a stall where the reason should come, and with data after 20 s and no answer after that, which ratvisor gives up 30 s after it gave the command. Sector 5, written before, stays; sector 7, whose write fails, has what it had or all of the new text, and which of them is said | [volumes-usb-odd.txt](../tools/observed/volumes-usb-odd.txt) |
 | `tools/volumes-odd.py DIR --cache` | that disk loses what it was not told to flush, says so at first, and after a reset does not answer that question, nor knows how to flush: no write counts as done, and none is lost that did | [volumes-usb-cache.txt](../tools/observed/volumes-usb-cache.txt) |
@@ -206,15 +210,15 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | A root drive for each new machine | done: `vm create` makes it, and the small Ubuntu puts itself there at the first start. That `vm start` reads the first sector of that machine's volume, and does not go on if it cannot, is proved (`Probed`); what it makes of that, and what the guest does, is not |
 | More than one disk for a machine; the cloud image on a drive that `vm create` makes | not done: `stor attach` replaces the machine's disk, and `tools/volumes.py import` puts the cloud image in a volume from outside |
 | The clone of a machine | done: `vm clone VM NEW`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
-| A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS) |
+| A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS). USB disks state nothing, and get up to 64 KiB in one command: each sector alone is trusted to be old or new |
 | Flushes: the machines' own, and before `system boot` and `system reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
 | A drive that neither answers nor stops | done: its requests fail and their buffers are not used again until it has stopped. The shell waits 30 s for each command that is not answered, not for each request |
-| Reading and writing the format from outside | done (`tools/volumes.py`), and twenty-nine scripted runs in QEMU |
-| USB disks | done for the bulk-only kind with 512-byte sectors: one command at a time, each write one sector, and no waiting for a disk that is not there. Proved like NVMe, but for how the disk is found and what else uses it (see the README) |
+| Reading and writing the format from outside | done (`tools/volumes.py`), and thirty scripted runs in QEMU |
+| USB disks | done for the bulk-only kind with 512-byte sectors: one command at a time, of up to 64 KiB, and no waiting for a disk that is not there. Proved like NVMe, but for how the disk is found and what else uses it (see the README) |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
 | Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
-| Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits; and where the drive does not state its power-fail unit each write is one command per 512 bytes, which gave 4.7 MB/s for one `dd` in QEMU |
+| Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits; and where an NVMe drive does not state its power-fail unit each write is one command per 512 bytes, which gave 4.7 MB/s for one `dd` in QEMU |
 | Giving room back (TRIM), growing a volume, areas over 1 TiB, more than one area | not done |
 | Another host name for a clone | not done: that is the guest's own data |
 | A run on a real drive | **not done but for what issue 9 reports**: `stor format`, `vm create` and `stor attach` (under their earlier flat spellings) on a stick. Root drives ran in QEMU only |

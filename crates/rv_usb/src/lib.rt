@@ -19,10 +19,11 @@
 //! its entries, and the disk's own answer. Only the foreign functions `stick_*` change that, a few instructions each,
 //! and what they say is taken on trust. `stick_send` takes a command only if its bytes, its data's entry and what the
 //! line has of it are the same command (`Carried`), for a part of the request that `rv_area` has under way, inside the
-//! area, and for no more than one sector if it writes (`Fits`): no USB disk says how much it writes whole when its
-//! power goes. A command is said to have gone well (`stick_over`) only if the controller said that all of its data and
-//! all of the disk's answer were moved, and that answer has the command's own number, nothing left over, and no failure
-//! (`Went`). In all other cases the controller has to let go of the disk first (`stick_clear`), or the area is not used
+//! area, and in one piece of 64 KiB of memory (`Fits`). It may write many sectors, though no USB disk says how much it
+//! writes whole when its power goes: `rv_volumes` counts on each sector alone being as it was or as it is to be, and on
+//! nothing about those of one command together. A command is said to have gone well (`stick_over`) only if the controller
+//! said that all of its data and all of the disk's answer were moved, and that answer has the command's own number, nothing
+//! left over, and no failure (`Went`). In all other cases the controller has to let go of the disk first (`stick_clear`), or the area is not used
 //! again.
 #![targets("x86_64-linux")]
 #![never_panics]
@@ -328,6 +329,11 @@ unsafe extern "C" {
     /// The same of any device, for one who has the leave.
     safe fn stick_other(bells: &Bells, hw: &Hw, device: u64, end: u64)
         requires { (device < 16) × (end < 32) × (bells.now.given ≡ 1) }
+        spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
+    /// The same for one who waits for an errand, of any device but the errand's: that one's ends are left as they are. So
+    /// keyboards are asked for what is typed while a disk is slow.
+    safe fn stick_beside(errand: &Errand, hw: &Hw, device: u64, end: u64)
+        requires { (device < 16) × (end < 32) × (device ≢ errand.now.device) }
         spec { λ run. limited_to (λ _ _ _ _ _. no_effects) this-clauses run };
     /// The leave, for the controller's turn, and for that of the machines' requests. This and the next do nothing.
     safe fn stick_meets(hw: &mut Hw) -> Bells
@@ -2497,6 +2503,7 @@ pub fn usb_poll(hw: &Hw, slots: &mut Slots) -> u64
     }
     let bells = stick_polls(slots);
     events(hw);
+    keyboards(hw, &bells);
     let mut device: u64 = 0;
     // What becomes of one disk's request can be that the controller is given up, and then no other gets one.
     while device < MOST && hw_word_get(hw, STATE) == WORKS {
@@ -2732,7 +2739,8 @@ fn notes(errand: &mut Errand, event: &Event, device: u64, which: u64)
 }
 
 /// Waits until the controller says something of one of the errand's entries, until `ms` ms after `since`. It says
-/// whether that was so, and not if the disk's end outward failed, so that the entry will never be done.
+/// whether that was so, and not if the disk's end outward failed, so that the entry will never be done. What is typed
+/// meanwhile is noted: a slow disk may take long, and a keyboard keeps few keys, or none, until it is asked.
 fn hears(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64, ms: u64) -> bool
     requires { (device < 16) × (which < 5) × (errand.old.device ≡ device) × (ms ≤ 1048576) }
     ensures { specs.Only errand.old errand.new which }
@@ -2748,6 +2756,7 @@ fn hears(hw: &Hw, errand: &mut Errand, device: u64, which: u64, since: u64, ms: 
         if stick_heard(&*errand, which) != 0 {
             return true;
         }
+        beside(hw, &*errand, device);
         if hw_word_get(hw, STATE) != WORKS || past(hw, since, ms) || which < LET_GO && get(hw, device, CODES + OUTWARD) > 257 {
             return false;
         }
@@ -3006,7 +3015,7 @@ fn quiet(hw: &Hw, slots: &mut Slots, device: u64) -> bool
 }
 
 /// The area's next command, as the line is to have it: the next part of what its slot asks, up to where the next 64 KiB
-/// of the memory begin, or a sector if it writes.
+/// of the memory begin.
 fn area_next(hw: &Hw, slots: &Slots) -> Next
     requires { specs.Ready slots.now × (specs.get_or slots.now.vm 31 0 ≡ 64) }
     ensures fits { result.some ≡ true → specs.Fits slots.now.line result.words × (specs.get_or result.words 6 0 < 128) }
@@ -3022,7 +3031,7 @@ fn area_next(hw: &Hw, slots: &Slots) -> Next
         return Next { some: false, words: [0; 8] };
     }
     let at = line_at(&slots.line, hw);
-    let most = if kind == WRITE { 512 } else { 0x1_0000 - (at + slot_buffer(AREA_SLOT) + done) % 0x1_0000 };
+    let most = 0x1_0000 - (at + slot_buffer(AREA_SLOT) + done) % 0x1_0000;
     let start = line_place(&slots.line, hw, AREA_DISK, 0);
     let space = line_place(&slots.line, hw, AREA_DISK, 2);
     let sectors = line_sectors(&slots.line, hw, AREA_DISK);
@@ -3082,13 +3091,20 @@ pub fn stick_part(hw: &Hw, slots: &mut Slots) -> u64
 // Keyboards.
 // ------------------------------------------------------------------------------------------------
 
-/// Asks a keyboard for its next report.
-fn listen(hw: &Hw, bells: &Bells, device: u64)
-    requires { (bells.now.given ≡ 1) × (device < 16) }
+/// Has room for a keyboard's next report, of which the controller is still to be told.
+fn make_room(hw: &Hw, device: u64)
+    requires { device < 16 }
 {
     put(hw, device, CODES + INWARD, 0);
     let at = hw_buffer_at(hw) + WRAPS + device * 256;
     push(hw, device, INWARD, at, 8 | NORMAL | TELL);
+}
+
+/// Asks a keyboard for its next report.
+fn listen(hw: &Hw, bells: &Bells, device: u64)
+    requires { (bells.now.given ≡ 1) × (device < 16) }
+{
+    make_room(hw, device);
     let end = end_of(hw, device, INWARD);
     tell(hw, bells, device, end);
 }
@@ -3147,34 +3163,82 @@ fn has_key(report: u64, code: u64) -> bool
     false
 }
 
+/// Repeats a key that is held, once it is time for that.
+fn repeat(hw: &Hw, device: u64)
+    requires { device < 16 }
+{
+    let again = get(hw, device, AGAIN);
+    if again != 0 && past(hw, get(hw, device, AGAIN_AT), 0) && get(hw, device, AGAIN_AT) != 0 {
+        let since = get(hw, device, AGAIN_AT);
+        if hw_tsc(hw) >= since {
+            let now = hw_tsc(hw);
+            let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
+            put(hw, device, AGAIN_AT, now.wrapping_add(khz * 33));
+            let shifts = get(hw, device, HELD) % 256;
+            note_key(hw, again % 256, shifts);
+        }
+    }
+}
+
 /// Takes a keyboard's report, if it has sent one, and repeats a key that is held.
 fn hear(hw: &Hw, bells: &Bells, device: u64)
     requires { (bells.now.given ≡ 1) × (device < 16) }
 {
     let code = get(hw, device, CODES + INWARD);
     if code == 0 {
-        let again = get(hw, device, AGAIN);
-        if again != 0 && past(hw, get(hw, device, AGAIN_AT), 0) && get(hw, device, AGAIN_AT) != 0 {
-            let since = get(hw, device, AGAIN_AT);
-            if hw_tsc(hw) >= since {
-                let now = hw_tsc(hw);
-                let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
-                put(hw, device, AGAIN_AT, now.wrapping_add(khz * 33));
-                let shifts = get(hw, device, HELD) % 256;
-                note_key(hw, again % 256, shifts);
+        repeat(hw, device);
+        return;
+    }
+    if code == 257 || code == 269 {
+        take_report(hw, device);
+    } else if code == 262 {
+        unstall(hw, device, INWARD, true);
+    } else {
+        mend(hw, device, INWARD);
+    }
+    listen(hw, bells, device);
+}
+
+/// The same of every keyboard.
+fn keyboards(hw: &Hw, bells: &Bells)
+    requires { bells.now.given ≡ 1 }
+{
+    let mut device: u64 = 0;
+    while device < MOST {
+        if get(hw, device, KIND) == KEYBOARD {
+            hear(hw, bells, device);
+        }
+        device += 1;
+    }
+}
+
+/// The same while the disk `device` does an errand. A keyboard that failed waits until that is over.
+fn beside(hw: &Hw, errand: &Errand, device: u64)
+    requires { errand.now.device ≡ device }
+{
+    let mut other: u64 = 0;
+    while other < MOST {
+        if other != device && get(hw, other, KIND) == KEYBOARD {
+            let code = get(hw, other, CODES + INWARD);
+            if code == 0 {
+                repeat(hw, other);
+            } else if code == 257 || code == 269 {
+                take_report(hw, other);
+                make_room(hw, other);
+                let end = end_of(hw, other, INWARD);
+                if hw_word_get(hw, STATE) == WORKS {
+                    stick_beside(errand, hw, other, end);
+                }
             }
         }
-        return;
+        other += 1;
     }
-    if code != 257 && code != 269 {
-        if code == 262 {
-            unstall(hw, device, INWARD, true);
-        } else {
-            mend(hw, device, INWARD);
-        }
-        listen(hw, bells, device);
-        return;
-    }
+}
+
+/// Notes the keys that are new in the report that a keyboard has sent.
+fn take_report(hw: &Hw, device: u64)
+    requires { device < 16 }
+{
     let report = hw_buffer_get64(hw, WRAPS + device * 256);
     let before = get(hw, device, HELD);
     // Too many at once, which says nothing.
@@ -3203,7 +3267,6 @@ fn hear(hw: &Hw, bells: &Bells, device: u64)
             put(hw, device, AGAIN, 0);
         }
     }
-    listen(hw, bells, device);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3271,13 +3334,7 @@ pub fn usb_step(hw: &mut Hw) -> bool
         return true;
     }
     events(hw);
-    let mut device: u64 = 0;
-    while device < MOST {
-        if get(hw, device, KIND) == KEYBOARD {
-            hear(hw, &bells, device);
-        }
-        device += 1;
-    }
+    keyboards(hw, &bells);
     // For what was plugged in or out, each two seconds, or when the controller says so.
     let last = hw_word_get(hw, LOOK);
     if last == 0 || past(hw, last, 2000) {
@@ -3286,6 +3343,12 @@ pub fn usb_step(hw: &mut Hw) -> bool
         look(hw, &bells);
     }
     true
+}
+
+/// Whether a key was typed on a USB keyboard that `usb_key` has not given yet.
+pub fn usb_typed(hw: &Hw) -> bool
+{
+    hw_usb_there(hw) && hw_word_get(hw, KEY_OUT) % 16 != hw_word_get(hw, KEY_IN) % 16
 }
 
 /// The next key that was typed on a USB keyboard, as the firmware would say it, or 0.

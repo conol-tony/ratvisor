@@ -2299,8 +2299,19 @@ rv_usb ¦ stick-not-usb ¦ line_place(&slots.line, hw, AREA_DISK, 1) != 5 { ¦ l
 rv_usb ¦ stick-first-part ¦ slots.sector[slot], slots.all[slot], done, most, at) ¦ slots.sector[slot], slots.all[slot], 0, most, at)
 # A machine's request that ended while the area waited is lost: the area's own slot is changed for it.
 rv_usb ¦ stick-quiet-changes-area ¦             slots.part[slot as usize] = usb_part(&*slots, slot); ¦             slots.part[slot as usize] = usb_part(&*slots, slot);⏎            slots.done[AREA_SLOT as usize] = 0;
-# Up to 8 sectors are written with one command, though a USB disk does not say what a loss of power leaves of more than one.
-rv_usb ¦ stick-write-more ¦     let most = if kind == WRITE { 512 } else ¦     let most = if kind == WRITE { 4096 } else
+# A command's memory goes on past where the next 64 KiB begin, which no entry for the controller may.
+rv_usb ¦ stick-past-64k ¦     let most = 0x1_0000 - (at + slot_buffer(AREA_SLOT) + done) % 0x1_0000; ¦     let most = 0x1_0000;
+# While the area's disk does a command, its own end is told to go on, as if it were a keyboard's.
+rv_usb ¦ stick-beside-own ¦         if other != device && get(hw, other, KIND) == KEYBOARD { ¦         if get(hw, other, KIND) == KEYBOARD {
+# The disk's end is told to go on in the place of the keyboard's.
+rv_usb ¦ stick-beside-disk ¦                     stick_beside(errand, hw, other, end); ¦                     stick_beside(errand, hw, device, end);
+# Outside the proofs: what is typed while a disk does a command is not noted, and lost (the driver's words are no part of the
+# machine's state; tools/usb-io.py sees it).
+~rv_usb ¦ x-usb-keys-lost ¦         beside(hw, &*errand, device);⏎ ¦ ⏎
+# Outside the proofs: a keyboard is asked for more of a controller that was given up (the same).
+~rv_usb ¦ x-usb-beside-dead ¦                 if hw_word_get(hw, STATE) == WORKS {⏎                    stick_beside(errand, hw, other, end);⏎                } ¦                 stick_beside(errand, hw, other, end);
+# Outside the proofs: machines' requests go on to a slow drive though a key waits to be shown (how soon is in no contract).
+~rv_vm ¦ x-vm-keys-wait ¦             if usb_typed(hw) || volume_take( ¦             if volume_take(
 # Outside the proofs: the area's requests go on after its disk went away and came back, maybe with something else on it (what
 # is plugged in is not part of the machine's state).
 ~rv_usb ¦ x-stick-back-unseen ¦     if left || device >= MOST || ¦     if left && device >= MOST || device >= MOST ||

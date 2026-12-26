@@ -18,7 +18,7 @@ use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
 use rv_area::{Disks, disk_sectors, serve as serve_volume, take_in};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, MACHINE_SLOTS, OVER, READ, Slots, VOLUME_SLOT, WRITE, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
 use rv_nvme::{drive_hung, drive_over, line_has, machine_go, slot_late, slot_part};
-use rv_usb::{usb_go, usb_has, usb_loose, usb_part, usb_poll};
+use rv_usb::{usb_go, usb_has, usb_loose, usb_part, usb_poll, usb_typed};
 use rv_hw::{Config, GuestRegs, Hw, Layout, bit};
 use rv_hw::{
     ENTRY_CONTROLS, ENTRY_EVENT, EXIT_QUALIFICATION, EXIT_REASON, GUEST_ACTIVITY, GUEST_CR4,
@@ -1334,7 +1334,8 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, disks: &mut Disks, answer: u64) -
         }
     }
     drives_done(hw, layout, &mut disks.slots);
-    // Each machine with a volume gets one request done, since the drive is waited for.
+    // Each machine with a volume gets one request done, since the drive is waited for. Once a key was typed the rest wait:
+    // the shell takes one key for each call of this, and is to show it before a drive that may be slow is waited for again.
     let mut served = false;
     i = 0;
     while i < 64 {
@@ -1342,7 +1343,7 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, disks: &mut Disks, answer: u64) -
         let base = hw_vm_at(hw, vm % 64);
         let size = hw_vm_long(hw, vm % 64);
         if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS && vm_fits(layout, base, size) {
-            if volume_take(hw, layout, disks, base, size, vm) {
+            if usb_typed(hw) || volume_take(hw, layout, disks, base, size, vm) {
                 served = true;
             }
         }

@@ -17,7 +17,7 @@ disk, one after the other: none may be written, not one byte, and the machine st
 It needs what tools/fetch-guest.sh gets, and 1 GB for the scratch file. RUN_DIR gets the same files as from
 tools/volumes-demo.py, whose environment it takes too: with USB=1 the drive is a USB disk. No drive of this computer is
 used. The exit status is 0 if all is as it should be."""
-import importlib.util, os, re, shutil, subprocess, sys, zlib
+import importlib.util, os, re, shutil, subprocess, sys, time, zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("demo", f"{HERE}/volumes-demo.py")
@@ -118,7 +118,8 @@ def stopped(run):
     ask("vm create box 256 1 1024", "a small machine is made, with a root drive of 1 GiB", r"^created vm 1 box with volume 0 box as its root drive, MiB: 1024$")
     ask("vm create big 1024 2 16385", "a root drive that is too large is refused", r"^not created")
     ask("vm start box", "it starts", r"^started vm box")
-    run.console("box", 1, r"ratvisor-root: \d+ MiB written")
+    run.console("box", 1, r"ratvisor-root: putting Ubuntu on [^\r\n]*")
+    time.sleep(1)                           # it takes 4 s at least, and says how far it is only each 5 s
     run.leave()
     ask("vm stop box", "it is stopped while Ubuntu is put on the drive", r"^stopped$")
     ask("vm start box", "it starts again", r"^started vm box")

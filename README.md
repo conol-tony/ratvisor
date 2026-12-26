@@ -421,7 +421,8 @@ back; only then do they fail. A disk is told to flush for a machine only if it s
 for a while; for the volumes it always is. At `system boot` the firmware gets the controller back, but the boot loader that started
 ratvisor no longer knows its disks, so the stub starts another: `\EFI\ratvisor\boot\grubx64.efi`,
 which `tools/usb-image.sh` puts there with a menu that boots Ubuntu. In QEMU two machines at once on
-a USB 3 disk read and wrote 240 to 330 MB/s each. Cheap USB sticks are not made for this: one that was
+a USB 3 disk read and wrote 240 to 330 MB/s each. While a disk of the volumes does what it is asked, what is typed on a USB keyboard is noted, and shown before the next request of a machine
+([measured](#volumes-that-can-be-cloned-at-once)). Cheap USB sticks are not made for this: one that was
 tried wrote small scattered pieces at 0.05 MB/s, and hung until it was plugged in anew when two machines booted from
 it, and as well when Linux alone made the same reads.
 
@@ -703,8 +704,12 @@ volumes.
 
 All three also ran with the file as a USB disk (`USB=1`; [the commands](tools/observed/volumes-usb.txt),
 [Ubuntu](tools/observed/volumes-usb-linux.txt), [beside a partition](tools/observed/volumes-usb-beside.txt)). The `dd` that
-wrote 100 MiB did 5.0 MB/s, and the one that read 345 MB/s; on NVMe the same build did 6.4 and 668, one run each, while the computer
-had some other work. That matters much: a second run on USB read 473 MB/s, and earlier ones with more other work 155 to 288.
+wrote 100 MiB did 101 MB/s, and the one that read 624 MB/s, one run each. With one sector for each write, as before issue 15, the first did 6.7.
+`tools/usb-io.py` has QEMU [slow the disk down](tools/observed/usb-io.txt) to 400 writes a second and 10 MB/s, as a model of a cheap stick, and types
+on a USB keyboard meanwhile, 8 keys a second. A machine then wrote 4 MiB at 13.2 MB/s where it had written before (which is over the limit as QEMU lets a
+short burst pass), and at 5.6 MB/s to new places; before it was 0.21 and 0.10. While a machine wrote without a pause, 27 of 33 keys
+were lost before, as ratvisor waited for a whole request without a look at the keyboard, and now all are shown, within 16 ms. If each write takes a
+quarter of a second, all are shown within 1 s. A real stick was not measured.
 `tools/volumes-usb.py` has [things go wrong](tools/observed/volumes-usb-fails.txt): the disk is unplugged and
 plugged in again, fails a write and a read, does not answer for 35 s, and another disk with the same partition table, with volumes of
 its own or without, is plugged in while a machine has a volume. That one was not used and not changed. Each time
@@ -841,8 +846,8 @@ was not flushed, and as many chunks as there were (`meant_cut` in `rv_volumes`' 
   is for a request that finds the volumes usable; if they have to be loaded again first, only the other theorems speak.
 
 The partition may be on a USB disk (`stick_part` in `rv_usb`). The same is proved of it there, as the commands are written
-down in the same record (`Traffic`), under the same requirements: in the area, part of the request under way, and no more than one
-sector for each write, since a USB disk does not say what it writes whole when its power goes. Besides:
+down in the same record (`Traffic`), under the same requirements but one: in the area, and part of the request under way. A write may be of more than one sector (up to
+64 KiB), though a USB disk does not say what it writes whole when its power goes; [what that trusts](#what-is-trusted) is said below. Besides:
 - what the disk is given for a command is what the record has: SYNCHRONIZE CACHE for a flush, or READ or WRITE of just those
   sectors, with the command's own number, and an entry for the controller of just as many bytes, the right way, at the address
   that the record has. The entry for the data is not where that for the command is (`Carried`);
@@ -943,7 +948,7 @@ Not proved: that a request ends, and how long it takes.
 
 Not done: volumes on disks that the firmware drives (SATA); a tested run on a real drive or stick, where only what issue 9 reports has run; attachments that outlive a reset; speed. Every
 request reads the volume's record and a sector of its map again, the shell's processor waits for the drive in each, writes go
-one command at a time and on many drives one sector at a time,
+one command at a time and on many NVMe drives one sector at a time,
 a free chunk is looked for from the first on, and the first write to a shared chunk copies 256 KiB. The table
 in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with the reasons.
 
@@ -1466,8 +1471,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1087 mutants:
-- 1069 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1092 mutants:
+- 1074 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1482,11 +1487,11 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-975 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+977 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the five crates changed or re-verified for the shell's screen — `rv_hw`, `rv_screen`, `rv_serial`,
 `rv_shell` and `ratvisor` — all 258 refused mutants were rerun in full: 213 leave a goal open, 45 fail a written
 proof, and 0 are refused by names only):
-- 864 leave a goal open: the tactics no longer prove that the code meets a contract;
+- 866 leave a goal open: the tactics no longer prove that the code meets a contract;
 - 111 leave no goal open, but a written proof no longer goes through, because something that it proves does
   not follow from the changed code;
 - none are refused only because a written proof names a fact that the changed code does not have. That
@@ -1499,10 +1504,10 @@ call that then never returns, so that no `ensures` is broken; what refuses them 
 what refuses those is the requirement of `line_send`, or of what leads to it. And one does an ordinary write by the rule for making
 an area, and never returns: `area_leave` refuses it the leave. In no case is a refusal a proof that the changed code is wrong.
 
-The other 112 survive, each marked in the list with its reason:
+The other 115 survive, each marked in the list with its reason:
 - 16 are no-op controls, a change to a comment in each crate, which show that a trial can pass;
 - 2 are equivalent to the code, or stricter;
-- 94 lie outside what the proofs claim, and the "Limits" below list them:
+- 97 lie outside what the proofs claim, and the "Limits" below list them:
   - a packet sent with another address than ratvisor's own outside;
   - a wait on the serial port that never ends;
   - what the serial port prints (including `render_report` printing `free_mib` where `allocated_mib` belongs,
@@ -1542,6 +1547,8 @@ The other 112 survive, each marked in the list with its reason:
     not reset after a failure, a controller that is not told of a command, an area that is looked for on NVMe only,
     and `system report`'s USB readiness probes (`show_report` calling `area_present` instead of `area_ready`, and
     `area_ready` ignoring or clearing `LEFT_US`; three mutants);
+  - of the keyboard while a disk is slow: what is typed is not noted while a USB disk does a command (`tools/usb-io.py` sees it), a
+    keyboard is asked for more of a controller that was given up, and machines' requests go on though a key waits to be shown (three mutants);
   - a network card that is never told to receive;
   - a way in by IPv6 from all the internet, and a machine that sends from an address not its own;
   - a virtual machine's interrupt that reaches all its processors, not the one meant, its memory not
@@ -1911,17 +1918,22 @@ here.
     `stick_look` reads, and that where its doorbells are and how large its contexts
     are never changes, as those are read once, when it is set up;
   - that an end at rest goes on only when its doorbell is rung, whatever else the controller is told meanwhile. The
-    primitives `stick_ring`, `stick_bell` and
-    `stick_other` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
+    primitives `stick_ring`, `stick_bell`, `stick_other` and
+    `stick_beside` are the only ones that ring any: `hw_usb_put`, which writes all of the controller's other registers,
     leaves out a write to the doorbells, in the assembly. **The commands that other code gives the controller
     (`command`: for its keyboards, hubs and machines' disks) are not in this part of the proofs.** The code of a command
-    for the area calls none of it;
+    for the area calls none of it. While it waits it takes what keyboards send, and asks them for more, with
+    `stick_beside`, which requires that the end is of another device than the area's disk;
   - that the firmware's port numbers, by which the disk is known at first, are the controller's own (the device path's USB nodes);
   - that a disk whose area has the name of the one that was there before is that disk, and holds what it held. `stor format` makes
     the name up, of 64 bits, from the clock and the time-stamp counter. **A copy of the disk made byte by byte has the same name, and what another
     computer changed on the disk meanwhile is not seen.** A machine whose volume was deleted there would have one that is not there;
   - that the disk writes a sector whole or not at all when its power goes. **USB disks state no unit for that, so nothing that
-    a disk says backs this**; ratvisor writes one sector per command, the smallest unit that there can be. Many sticks promise nothing at all
+    a disk says backs this**. ratvisor writes up to 64 KiB with one command, and trusts that each sector alone is then old or new, in any mix:
+    `rv_volumes` counts on no more. Until issue 15 it wrote one sector with each command, which made writes 50 times slower and more on QEMU's model of a cheap stick (`tools/usb-io.py`).
+    What changes a record or a map is still a command of one sector (`commit`). Longer ones only write a machine's own data, or room that nothing leads to
+    yet, so if a disk left something else in the sectors of such a command, that would be in what the machine was just writing, as on a USB disk of its own.
+    NVMe says of a command longer than its unit that nothing is known of its sectors, so there the rule stays (below). Many sticks promise nothing at all
     of a loss of power, not even for what they wrote before;
   - that what the disk says it flushed stays, and that a disk that does not know the command to flush, and says that it does not keep
     what is written for a while, keeps whatever it says that it wrote. ratvisor has no other way to ask it;

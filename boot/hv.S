@@ -2041,7 +2041,7 @@ hw_usb_get:
     mov (%rax), %rax
     mov (%rax,%rsi), %eax
     ret
-hw_usb_put:                                     /* not a doorbell: those are for stick_ring, stick_bell and stick_other */
+hw_usb_put:                                     /* not a doorbell: those are for stick_ring, stick_bell, stick_other and stick_beside */
     movabs $rv_usb, %rax
     mov (%rax), %rax
     movabs $usb_fixed, %rcx
@@ -2127,7 +2127,7 @@ hw_disk_at:
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
     .globl stick_sense, stick_over, stick_unknown, stick_clear, stick_look, stick_kind, stick_ring, stick_bell
-    .globl stick_other, stick_meets, stick_polls, stick_ends
+    .globl stick_other, stick_beside, stick_meets, stick_polls, stick_ends
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
 stick_find:
     mov (%rsi), %rax
@@ -2257,8 +2257,9 @@ stick_bell:
     inc %esi
     movzbl -2(%rdi,%rdx), %edx
     jmp bell
-/* stick_other(bells, hw, device, end) */
+/* stick_other(bells, hw, device, end), stick_beside(errand, hw, device, end) */
 stick_other:
+stick_beside:
     lea 1(%rdx), %rsi
     mov %rcx, %rdx
     jmp bell
