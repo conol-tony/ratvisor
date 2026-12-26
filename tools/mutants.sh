@@ -3570,8 +3570,8 @@ rv_vm ¦ gen-got-unchecked ¦     if !ring_live(hw, turns, vm, NET, anew) { ¦  
 rv_vm ¦ gen-sent-other-ring ¦ ring_live(hw, turns, vm, SENT, anew) ¦ ring_live(hw, turns, vm, NET, anew)
 # A ring that begins anew keeps its number, so that a request of the one before passes for one of this.
 rv_vm ¦ gen-not-counted ¦         turns.anew[i as usize] = turns.anew[i as usize].wrapping_add(1);⏎ ¦ 
-# A request is taken from where the ring was before it began anew.
-rv_vm ¦ gen-next-goes-on ¦     if came != 0 {⏎        return PLACES;⏎    }⏎    let i = turn(vm, ring);⏎    let seen ¦     let i = turn(vm, ring);⏎    let seen
+# When a ring begins anew, its first descriptor counts as asked for, though nothing was read there.
+rv_vm ¦ gen-next-goes-on ¦     if came != 0 {⏎        return PLACES; ¦     if came != 0 {⏎        return 0;
 # The slot does not say from which ring its request is.
 rv_vm ¦ gen-not-recorded ¦     slots.anew[slot as usize] = request.anew; ¦     slots.anew[slot as usize] = 0;
 # A request passes for one of the ring that is there when it ends.
@@ -3598,7 +3598,7 @@ rv_vm ¦ volume-most-bytes ¦         disks.slots.done[VOLUME_SLOT as usize] = r
 # A machine's request is done on the next machine's volume: the review's.
 rv_vm ¦ volume-other-vm ¦ serve_volume(disks, hw, vm, kind, ¦ serve_volume(disks, hw, (vm + 1) % 64, kind,
 # A volume's request counts as done whatever became of it: the review's.
-rv_vm ¦ volume-result-ignored ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at); ¦     serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);⏎    let good = true;
+rv_vm ¦ volume-result-ignored ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at); ¦     let good = serve_volume(disks, hw, vm, kind, request.sector, request.bytes, at);⏎    let good = true;
 # It is done from the first sector on.
 rv_vm ¦ volume-other-sector ¦ kind, request.sector, request.bytes, at); ¦ kind, 0, request.bytes, at);
 # Only half of it is done.
@@ -3645,10 +3645,10 @@ rv_shell ¦ delete-failed-cuts ¦         shell.told = delete(hw, layout, &mut s
 rv_usb ¦ wrap-other-ring ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL); ¦     push_data(hw, board, 0, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL);
 # It names the place where the USB drive in place 0 has its command.
 rv_usb ¦ wrap-other-entry ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + at, 31, NORMAL); ¦     push_data(hw, board, device, OUTWARD, hw_buffer_at(hw) + WRAPS, 31, NORMAL);
-# The last command's answer is not cleared away, and may pass for this one's.
-rv_usb ¦ wrap-answer-kept ¦     board_put(board, hw, at + 64, 0);⏎ ¦ 
+# What the place for the disk's answer has before the command is not nothing, and may pass for the answer.
+rv_usb ¦ wrap-answer-kept ¦     board_put(board, hw, at + 64, 0); ¦     board_put(board, hw, at + 64, 1);
 # The command's last eight bytes are not written.
-rv_usb ¦ wrap-word-lost ¦     board_put(board, hw, at + 24, carries[3]);⏎ ¦ 
+rv_usb ¦ wrap-word-lost ¦     board_put(board, hw, at + 24, carries[3]); ¦     board_put(board, hw, at + 24, 0);
 # The entries for a command's data go in the rings of the USB drive in place 0.
 rv_usb ¦ wrap-data-other-ring ¦         push_data(hw, board, device, way, at, this, ¦         push_data(hw, board, 0, way, at, this,
 # The entry for a disk's answer goes in the ring of the USB drive in place 0.
