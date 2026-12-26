@@ -61,7 +61,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 20,600 lines) is proved to meet its
+- **Proved code.** The Rattle code (sixteen crates, about 20,700 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 155 primitives written in
   assembly. The assembly layer (about 5,150 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -539,8 +539,15 @@ failed a request (`UnchangedOrFailed`, tracked via `Disk.failed`). On `vm delete
 written (`Unwritten`), every volume is preserved (`Holds`), and all other machines keep their names and
 disk attachments (`delete_keeps`). A port leads only where `net forward` was told for a present,
 successfully resolved machine with valid typed ports whose decoded fields match the resolved VM and typed
-ports (`OnlyWay`, `forward_target`), and nowhere any more once its machine is deleted (`close`). Help
-rendering itself is not in a contract.
+ports (`OnlyWay`, `forward_target`), and nowhere any more once its machine is deleted (`close`).
+`rv_serial::put_text` requires a text that ends in CRLF (`WholeLine`), so no caller in `rv_shell` or
+`ratvisor` can send a fragment without a line end, which would take a console row of its own. That a text
+holds no other line break is not required. `cmd_desc` and `cmd_alt_desc` prove
+the 66-byte description bound; the pure formatter `format_help_row` proves buffer bounds (`≤ 134`), exact
+padding to column 34, exact concatenation and trailing CRLF (`help_row_len`, `help_row_byte`), and
+`format_prefixed` proves the same for `tell_creation` diagnostics (`prefixed_byte`). Both `put_help_row`
+and `put_prefixed` send each logical row in a single `put_text` call; what pixels appear on the screen
+remains outside the proofs (`tools/test-screen.py` checks the decoded QEMU framebuffer).
 Each command also does what it says, or says that it did not: after `vm start`, `vm stop` or `vm delete` with
 one machine argument, the table of machines has that resolved machine running, stopped or gone (and on
 `vm delete`, its name is free), or the outcome (`told`) is that it was not in the state that the command
@@ -932,8 +939,8 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 |---|---|
 | `boot/` | the assembly layer: UEFI stub, entry, hardware primitives, VM entry and exit (trusted) |
 | `crates/rv_hw` | the hardware token `Hw`, the primitives' contracts, shared types and constants |
-| `crates/rv_screen` | the same lines on the screen that the firmware reported, with the processors' latest steps |
-| `crates/rv_serial` | serial port output, each line also to `rv_screen` |
+| `crates/rv_screen` | one console row per `rv_serial` line (cut at the screen width, not wrapped) on the firmware's frame buffer, with the processors' latest steps |
+| `crates/rv_serial` | serial port output, each whole CRLF-terminated line also shown on one row by `rv_screen` |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
 | `crates/rv_exit` | the exit handlers |
@@ -985,6 +992,7 @@ Commands:
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
+    tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
@@ -1003,6 +1011,13 @@ passing run (or when `--update-observed` is passed and all checks pass); partial
 canonical-path or hard-link aliases between protected inputs/observed transcripts and writable
 destinations upfront. Asynchronous background VM `watch` notices that arrive between commands are
 dropped from the transcript; `RUN_DIR/serial.log` keeps the full serial stream.
+
+`tools/test-screen.py` boots `ratvisor-shell.efi` under QEMU/KVM with a QMP socket at both
+1280×800 (4 CPUs) and 800×600 (12 CPUs, matching the mini PC's firmware mode), runs `help`,
+`help system`, bare `system`, an unknown verb, a wrong-arity command, and `stor create`/`stor clone`
+refusals, captures QMP `screendump` PPM images, decodes every cell with `rv_screen`'s own 8×16 font
+and `look` geometry, and checks that every row appears whole and aligned with the prompt and cursor
+intact.
 
 `run-qemu.sh` and `demo.sh` take the number of processors from `SMP` (1 by default) and the
 memory in MiB from `MEM` (2048). `demo.sh` passes the options in `QEMU_ARGS` on to QEMU
@@ -1428,8 +1443,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1042 mutants:
-- 1024 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1049 mutants:
+- 1031 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1444,7 +1459,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-937 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+944 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the two crates changed or re-verified for Tab completion — `rv_shell` and `ratvisor` —
 all 208 refused mutants were rerun in full: 165 leave a goal open, 43 fail a written proof, and 0
 are refused by names only):
@@ -2051,6 +2066,12 @@ do not. The main gaps:
   them. Volumes on it cannot be used meanwhile. ratvisor looks again and again whether it has stopped, and then sets it up anew.
   That each request ends is not proved.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
+- Screen: `rv_screen` shows one console row per `rv_serial::put_text` call and cuts any line longer
+  than the screen's columns rather than wrapping it. The firmware picks the UEFI GOP display mode
+  (for example, the tested mini PC booted at 800×600, giving 100 columns and 37 rows). What appears
+  on the screen is outside the proofs (which cover only that `hw_put_dots` stays inside the frame
+  buffer and that every `put_text` call sends a text that ends in CRLF); `tools/test-screen.py`
+  checks decoded QEMU framebuffers.
 - Shell Tab completion does not complete volume names (which would require drive reads), numeric slots, new
   names (`NAME`/`NEW`), sizes, sectors, ports, or free text, and does not provide mid-line cursor editing,
   candidate cycling, double-Tab state, or completion inside a guest console (where Tab is sent to the guest).
