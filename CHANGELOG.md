@@ -20,7 +20,7 @@ data, and it takes over devices of the machine that it runs on.
 ### What is proved
 
 - All sixteen Rattle crates (about 22,600 lines) meet their contracts, as partial correctness. The proofs assume the
-  contracts of 164 primitives in assembly, and no proof lists an axiom, a hole or an assumed declaration.
+  contracts of 165 primitives in assembly, and no proof lists an axiom, a hole or an assumed declaration.
 - There are 1435 mutants: small bugs put into the code on purpose, and controls. 1324 are to be refused by the proofs, and 111 to
   survive: 93 are outside what the proofs claim, 2 are no bugs, and 16 only change a comment. On this code 1102 were run, all of
   14 crates, and each did what the list says. The other 333, in `rv_shell` and `rv_net`, have not been run since the merge.
@@ -36,6 +36,11 @@ Bugs that it found, now fixed:
 - A read's data, and the status, could go to memory that the machine's driver had given only to be read. Now each part has
   to be marked for the device to write, or the request is refused.
 - A driver's reset of a disk or network ring could be lost if it came while the ring was being served. It is now handed over in one step.
+- The end of a request that was under way when its driver reset the ring went into the ring that came after, whose first place it
+  used up. Each request now has the number of its ring, and one of an earlier ring is dropped. A reset also waits until
+  ratvisor is done with the ring that was.
+- A request whose last descriptor has no room, not even for the status, got a byte there. It is now refused.
+- The connections of a deleted machine stayed, so that the next machine with its number got what still came for them.
 - One failed write on NVMe reached the machine as an error at once. A failed request is now given again, three times at most.
 - The DHCP client could read an option past the message's end, and took answers from another server than the one it had asked. A
   neighbour's IPv4 card address could be one that is for many.
@@ -46,7 +51,23 @@ What is proved in addition:
 - which connection a packet from outside is for, and the headers of what goes out;
 - that a machine's memory is cleared before it starts, and that the pool goes back only once no machine has memory;
 - which processors an interrupt reaches, that the most urgent goes first, and what a virtual processor goes on with;
-- that a typed line is obeyed, and why a command failed.
+- that a typed line is obeyed, and why a command failed;
+- that a request to a volume is done on the volume of the machine that asked, for as many bytes as it asked, and what became of it is what the
+  machine is told;
+- that a USB disk's command is written where that disk has its own, and nothing of another disk's memory changes with it;
+- that a step of the network leaves the notes of all earlier copies as they were.
+
+What was given up when the round was merged with the volumes, the USB work and the shell of the main branch, as not all that both sides had was
+kept:
+
+- **More is trusted.** The round assumed 100 primitives and the main branch 155; together it is 165. Of the ten that the main branch did not have, eight came
+  with the round's contracts or join the two (`hw_buffer_fill64`, `hw_slot_keep`, `hw_vm_ask16`, `hw_vm_put64`, `hw_vm_say`, `hw_word_take`,
+  `hw_word_tell`, `stick_beside`), and two keep the record of the USB controller's memory (`board_new`, `board_put`).
+- **What is written for the drives is recorded in another way.** The round's model of the machine had each word that was written to an NVMe queue and
+  to the USB controller's memory (`Queued`, `Says`, `WordsOnlyIn`). For NVMe the main branch's contracts of the drive's line are used
+  instead (`Proper`, `Gave`, and `nvme_poll`'s `failed`): the primitive that gives a drive a command requires that it is a proper one, and that it writes just that
+  one is assumed of it, not proved. For USB there is a record again (`Board`), of what `rv_usb`'s own code writes. It does not have what the controller
+  itself writes, nor what the primitives of the volumes' area write there (`stick_send` and the like), whose own contracts say that.
 
 Each processor now takes 512 KiB of memory instead of 256 KiB.
 

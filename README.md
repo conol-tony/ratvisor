@@ -64,7 +64,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 **What "verified" means here**
 
 - **Proved code.** The Rattle code (sixteen crates, about 22,600 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 164 primitives written in
+  contracts, as partial correctness. The proofs assume the contracts of 165 primitives written in
   assembly. The assembly layer (about 5,550 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
@@ -502,13 +502,18 @@ And of the code, against the contracts of the routines that do these steps:
   bytes than the frame has (`Answered`). The data goes to and from
   the parts of its memory that the request's further descriptors name, each found where the one before says, and nowhere else
   (`Walked`, `Placed`, `DataOf`; `parts`, `chain`); to the machine only where a descriptor says that the device writes, and from it only
-  where it does not. The status goes where the last descriptor says, if that one is for the device to write, and nowhere otherwise
-  (`StatusAt`). Each ring goes on where it was, one
+  where it does not. The status goes where the last descriptor says, if that one is for the device to write and has room for a byte,
+  and nowhere otherwise (`StatusAt`). Each ring goes on where it was, one
   request after the other, and begins anew only when its driver has reset it (`Turns`, `TookTurn`, `GaveTurn`, `refresh`): the
   places are the shell's own, in no word that other processors write. A reset leaves a 1 in the
   ring's own shared word (`ring_reset`, `RingsAnew`, for both rings of the card), and the ring begins anew exactly if the shell's
   processor takes something else than 0 out of there, which it does before each request that it takes or gives back, and out of
-  no other word (`TookAnew`, `Refreshed`). That what one processor leaves in a word is what another takes out is assumed, as
+  no other word (`TookAnew`, `Refreshed`). The shell counts how often each ring began anew, and a request has the number that its
+  ring had when it was taken (`Request.anew`, `Slots.anew`). A request that ends when the ring has another number is over: nothing
+  is told of it, and no place of the ring that is there now is used up (`Late`, `BeganAnew`; `ring_done` requires the number). An
+  earlier version put the end of such a request in the first place of the new ring. A reset also waits until the shell's processor is
+  at none of the machine's rings (`hold`, `let_go`), so that nothing is written after it to where the ring was; that wait is argued
+  at `ring_reset`, not proved, and `tools/test-regress.sh` looks at one half of it. That what one processor leaves in a word is what another takes out is assumed, as
   of every shared word. That the rings of a machine that starts begin anew is not proved. The model of the processor counts what is
   copied between the machines and the buffer (`Share.copies`), so that is proved of every copy, not only of
   what the functions are given (`Between`): what a slot of a drive read goes from its own buffer to its own
@@ -557,7 +562,9 @@ These proofs reach the step that handles one frame (`net_step`). When a frame is
 keeps what its headers in the buffer were at that moment (`Share.seen`, `Showed`), so an order of steps that writes the headers after the copy
 is refused. For every copy the step says why it was made (`Stepped`): for a frame from outside, a way in or a
 connection that its headers name; and for one from a machine, that it was copied from that machine (`CameFrom`), and is
-answered only to it. A machine's connection is written down with the number of the machine that the frame came from.
+answered only to it. That copy has to be one that this step made; and the step leaves all that is noted of earlier copies, where they
+went and what the buffer held then, as it was (`Remembers`), so no step can account for a copy by changing the note of another (`rewritten_refused` in
+`crates/rv_net/proofs/Lib.antt`). A machine's connection is written down with the number of the machine that the frame came from.
 
 Not proved: that what is read from the buffer is what came, or what the machine sent, and that no device writes to a
 frame's place meanwhile; and that a frame's other bytes are of the same packet. The headers that these contracts
@@ -571,6 +578,10 @@ only if it spoke to ratvisor (`Learnt`, `LearntSix`). What a router says by IPv6
 option by option (`advert`, `took`, `prefixed`): how long it is a router, the network and how long it holds, the most
 bytes in a packet, and the name server. What a machine sends changes no other machine's address (`OnlyPlace`).
 That the neighbours and the router tell the truth is not proved, and cannot be.
+
+When a machine is deleted, its connections end, over IPv4 and IPv6, and no other machine's do (`disconnect`, `NoTalk`,
+`KeepsTalks`; `take_key` says it of the shell, `Disconnected`, `StaysConnected`). Another machine may get its number, and an
+earlier version gave that one what still came for the old one.
 
 What ratvisor has by DHCP is in a table of the proved code (`Lease`), and every change of it is proved
 (`Heard`, `Held`): a message counts only if it answers ratvisor's last question, to its own card; an address is
@@ -598,16 +609,23 @@ drive's queue or the controller's ring asks for the command that the table says 
 NVMe, `give` for USB), with the drive, the partition and its size that the stub gave for that machine (`disk` in the
 model). For NVMe the function that gives the drive a command requires of each that it is in the partition of
 its slot's disk, for no more than the drive takes at once, and, for the volumes, part of the request under way (`Proper`).
-For USB the one that writes the command requires that it is the one asked for, with its length, its direction and a new tag (`Wrapped`).
+For USB the proofs know what was written in the controller's memory (`Board`), as `board_put` is the one way in which `rv_usb`'s own code
+writes there. The command is written at the place of the very disk that the request's machine has, with its length, its direction and its tag (`WrappedAt`), and
+is the one that the slot asks for next (`StartedAt`, `start`); the entry that names that place is in that disk's own ring (`Put`); and
+nothing in the memory of another disk changes meanwhile (`Apart`).
 A request is written down with the kind, the sector and the
 length that were read from the ring (`record`), and the one that reaches the drivers is the one that the table has (`handle`, `HandedOver`). A slot ends once: a request
 that does not wait cannot be ended (`Closes`), one that failed is with a drive again or has ended (`part_done`), and what is copied to the machine is no longer than what it asked for. An
 earlier version bounded it by the size of the buffer, so that a machine which changed its request meanwhile could have got what
 another's had left there. Both hold on the path of the volumes too (`volume_take`), and a request to a drive that hangs copies nothing to the
-machine but its status (`hung_take`). The volumes' code does not say that it leaves the machines' requests alone, so `rv_vm` looks each time
-that every one is still waited for (`reopen`), which it does not prove to be needed. Not proved: that these were read as the machine wrote them;
-that the stub found the right partition; that a request which ends is the one that was started; that the writes to the queue and the ring do
-what they are for; and what the list of the pages after the first says (NVMe).
+machine but its status (`hung_take`). For a volume, `VolumeDone` says all of
+one request from end to end: what the ring had next was asked of the volume that this machine has, for as many bytes as the request
+said; the machine is told that it went well only if the volumes' code said so, and of this request; and it gets at most the bytes that it asked for, and none if
+it failed. `Hung` says of a hung drive that the error is for the request that was taken. That a slot in which a drive is at work is
+one that a machine waits for is part of the type `Slots` (`open`), so it holds wherever there is one, and no code has to put it right.
+Not proved: that these were read as the machine wrote them;
+that the stub found the right partition; that the writes to NVMe's queue do what they are for; what the controller itself writes in its memory, and what the area's own primitives (`stick_send`
+and others) write there, which `Board` does not have; and what the list of the pages after the first says (NVMe).
 
 Every address that a driver gives to a drive, a network card or a USB controller lies in ratvisor's own buffer for
 devices (`InBuffer`). What a device then does with it is its own affair, unless an IOMMU holds it to that.
@@ -1151,6 +1169,8 @@ Commands:
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
+    tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
+                                        # and a deleted machine's connections (after tools/build.sh; needs no KVM)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -1297,8 +1317,8 @@ call, which traps instead of returning.
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 164 assembly primitives (the `unsafe extern "C"` blocks: 103 in rv_hw, 15 in rv_nvme, 14 in rv_area
-and 32 in rv_usb) are assumed, not
+The contracts of the 165 assembly primitives (the `unsafe extern "C"` blocks: 103 in rv_hw, 17 in rv_nvme, 14 in rv_area
+and 31 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
 have not yet been asked to agree, and no processor holds a virtual machine), which the assembly layer's one call on each processor must
@@ -1595,7 +1615,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 164 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 165 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1662,7 +1682,7 @@ The other 111 are to survive, each marked in the list with its reason:
     machine;
   - a SIPI exit that does not wait under a hypervisor;
   - an IOMMU that is never turned on;
-  - a USB controller that is not told that an end counts its packets anew, and a command that is written where another USB disk has its own;
+  - a USB controller that is not told that an end counts its packets anew;
   - of the volumes' area on a USB disk (40 mutants): a disk that was away and is used without a new look, a
     second disk with the same table that takes the first one's place, one whose volumes have another name or none, a name that ratvisor does not keep,
     one that is used at first though it is not where the firmware found it, the name of a failed `stor format` that is
@@ -1689,6 +1709,8 @@ The other 111 are to survive, each marked in the list with its reason:
   - a virtual processor that keeps its real one for ever, a virtual machine's serial port that never has input, and
     a terminal that never scrolls;
   - a machine that starts with its rings where the last one left them;
+  - a reset of a ring that does not wait for the shell's processor to be done with it (six mutants; `tools/test-regress.sh` sees four of
+    them, but not the one for a volume's request, nor the wait itself left out);
   - of the volumes: a machine told that a request went well that did not; a write with other words than those in the
     buffer that is shared with the drives (two mutants); a request across two chunks given to the store in one piece, which refuses it; a request of a
     machine that ended while the volumes waited, and is forgotten (two mutants); and the other processors not told of a
@@ -1930,8 +1952,8 @@ here.
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
   - `boot/hv.S` (about 2,900 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
-  - The contracts of its 164 primitives, which the proofs assume: 103 in `crates/rv_hw/src/lib.rt`, 15 in
-    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 32 in `crates/rv_usb/src/lib.rt` (`unsafe
+  - The contracts of its 165 primitives, which the proofs assume: 103 in `crates/rv_hw/src/lib.rt`, 17 in
+    `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 31 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
       in `logic/rv/Rv/Machine.antt`);
