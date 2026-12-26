@@ -1,18 +1,19 @@
 pub mod Allows
 
-from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌-◌, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
+pub from Prim.Native.Nat use bit_or
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
 from Rattle.rv_nvme.types use Slots
 from RattleOwnership.Formula use Definition, ftrue
 from RattleOwnership.Model use Model, model_at, number_of, unlisted
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Option use none
 from std.Path use ◌≡◌
 from std.Logic use ◌≢◌, ◌⊎◌
 pub from native.List use get_or
-pub from Rattle.rv_nvme.specs use After, Command, Ends as Ended, Fixed, NextPart, Over, Part, Placed, Ready, Rightful, SameAsked, SameWanted, Sent, Traffic, Tried, Well
+pub from Rattle.rv_nvme.specs use After, Command, Ends as Ended, Fixed, NextPart, Over, Part, Placed, Ready, Rightful, SameAsked, SameWanted, Sent, Traffic, Slate, Tried, Well
 pub from Rv.Machine use InBuffer
-pub from native.Bool use eqb, ltb
-from std.Bool use Bool
+pub from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, ◌&&◌
 pub from std.Bool use cond, not
 
 -- The `count` sectors from `first` on lie in the partition of `sectors` sectors from `start` on.
@@ -42,7 +43,7 @@ second_word sector count =
 -- What the disk is given for a slot is the next part of its request: from where it was done to, all that is
 -- left or 64 KiB; reading only if a read was asked; and for a request with data, the command's bytes name
 -- just those sectors, in the partition that starts at `from`.
-abbrev pub Asks : Slots Traffic → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+abbrev pub Asks : Slots Slate Traffic → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
 Asks slots slot from_ first second done len into =
     let kind = get_or slots.kind slot 0 in
     let left = get_or slots.all slot 0 - get_or slots.done slot 0 in
@@ -183,6 +184,28 @@ ring_of device which = cond (ltb device 16) (4894720 + device * 16384 + (which %
 abbrev pub InRing : ℕ → ℕ → Type 0
 InRing base at = (n : ℕ) × (n < 255) × (at ≡ base + n * 16)
 
+-- What was written of the controller's memory (`Board`): nothing but some of the `len` bytes from `from_` on.
+abbrev pub WritesIn : Slate → Slate → ℕ → ℕ → Type 0
+WritesIn old new from_ len = (x : ℕ) → (x < from_) ⊎ (from_ + len ≤ x) → new.word x ≡ old.word x
+
+-- Whose a place of that memory is. A device has 256 bytes for what carries a command to it and for its answer, and four
+-- pages, for what the controller keeps of it and for its three rings. What is no device's own has the number 16.
+unfoldable pub owner : ℕ → ℕ
+owner x = cond (leb 4886528 x && ltb x 4890624) ((x - 4886528) / 256)
+  (cond (leb 4894720 x && ltb x 5156864) ((x - 4894720) / 16384) 16)
+
+-- Nothing was written of what is any device's own; and of what is any other device's than this one.
+abbrev pub Common : Slate → Slate → Type 0
+Common old new = (x : ℕ) → owner x < 16 → new.word x ≡ old.word x
+
+abbrev pub Apart : Slate → Slate → ℕ → Type 0
+Apart old new device = (x : ℕ) → owner x < 16 → owner x ≢ device → new.word x ≡ old.word x
+
+-- An entry was put in the ring at `ring`, with these halves, the second with the mark of the ring's round.
+unfoldable pub Put : Slate → ℕ → ℕ → ℕ → Type 0
+Put w ring first second = (at : ℕ) × (mark : ℕ) × InRing ring at × (mark < 2) × (w.word at ≡ first)
+  × (w.word (at + 8) ≡ bit_or second (mark * 4294967296))
+
 -- An entry's second half: `long` bytes, with these bits, and the mark of the ring's round.
 abbrev pub Entry : ℕ → ℕ → ℕ → Type 0
 Entry word long bits = (mark : ℕ) × (mark < 2) × (word ≡ long + bits + mark * 4294967296)
@@ -209,6 +232,14 @@ Wrapped parts tag bytes way long first second =
       × (get_or parts 1 0 ≡ bytes + way * 4294967296 + long * 281474976710656 + first % 256 * 72057594037927936)
       × (get_or parts 2 0 ≡ first / 256 + second % 256 * 72057594037927936)
       × (get_or parts 3 0 ≡ second / 256)
+
+-- They are written where the device's own command is, from which it is told to take it; and where its answer comes there is
+-- none yet.
+unfoldable pub WrappedAt : Slate → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+WrappedAt w device tag bytes way long first second =
+    let at = 4886528 + device * 256 in
+    Wrapped (w.word at ∷ w.word (at + 8) ∷ w.word (at + 16) ∷ w.word (at + 24) ∷ []) tag bytes way long first second
+      × (w.word (at + 64) ≡ 0) × (w.word (at + 72) ≡ 0)
 
 -- What the disk is given (`parts`) is what the line has of it (`words`): the four numbers above with SYNCHRONIZE
 -- CACHE(10) (0x35), or the command to read or write just those sectors; and the entries for that and for the data, each
@@ -352,7 +383,7 @@ Voided a b = Fixed a b × (b.turn ≡ a.turn) × (b.given ≡ a.given) × (b.out
   × ((s : ℕ) → s ≢ 31 → b.out s ≡ a.out s)
 
 -- Device `device` has the disk of the machine whose request slot `slot` has.
-abbrev pub Holds : Slots Traffic → ℕ → ℕ → Type 0
+abbrev pub Holds : Slots Slate Traffic → ℕ → ℕ → Type 0
 Holds slots slot device = get_or slots.on (get_or slots.vm slot 0 % 64) 0 ≡ device + 1
 
 -- No machine's disk is elsewhere than before, but on the device `device`.

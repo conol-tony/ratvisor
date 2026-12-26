@@ -1,0 +1,242 @@
+-- What is written of the USB controller's memory, and whose it is.
+
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌
+mod Board ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.rv_usb.crate.needs use address-returns-clause-one-goal, address-returns-then-not-went_well-clause-one-goal, bring-returns-goal,
+    bring-returns-clause-apart-goal, give-loop-n-preserved-goal, give-returns-clause-told-goal, lend-returns-clause-common-goal, note-returns-clause-common-goal,
+    pass-returns-clause-apart-goal, push-returns-clause-apart-goal, push-returns-clause-put-goal, ring_new-returns-clause-apart-goal,
+    zero-loop-i-preserved-goal
+from Rattle.rv_usb.specs use Apart, Common, InRing, Put, Wrapped, WrappedAt, WritesIn, Slate, cond, eqb, get_or, owner, ring_of
+from Rattle.rv_nvme.specs use writes
+from native.Decide use dec_lt, ℕ_discrete
+from native.List use get_elem?-eq-get_or
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whose a place is.
+
+low_owner : (x : ℕ) → x < 4886528 → owner x ≡ 16
+unfolding owner
+low_owner x lt = grind (lt)
+
+page_owner : (d x : ℕ) → d < 16 → 4894720 + d * 16384 ≤ x → x < 4894720 + d * 16384 + 16384 → owner x ≡ d
+unfolding owner
+page_owner d x low from_ to =
+    let is : (x - 4894720) / 16384 ≡ d = omega (from_, to) in
+    let above : 4894720 ≤ x = omega (from_) in
+    let below : x < 5156864 = omega (to, low) in
+    grind (is, above, below)
+
+wrap_owner : (d x : ℕ) → d < 16 → 4886528 + d * 256 ≤ x → x < 4886528 + d * 256 + 256 → owner x ≡ d
+unfolding owner
+wrap_owner d x low from_ to =
+    let is : (x - 4886528) / 256 ≡ d = omega (from_, to) in
+    let above : 4886528 ≤ x = omega (from_) in
+    let below : x < 4890624 = omega (to, low) in
+    grind (is, above, below)
+
+ring_owner : (d which x : ℕ) → ring_of d which ≤ x → x < ring_of d which + 4096 → (owner x ≡ d) ⊎ (owner x ≡ 16)
+ring_owner d which x from_ to = elim (dec_lt d 16) [
+    | yes low ↦
+        let at : ring_of d which ≡ 4894720 + d * 16384 + (which % 3 + 1) * 4096 = grind (low) in
+        inl (page_owner d x low (omega (at, from_)) (omega (at, to)))
+    | no high ↦
+        let at : ring_of d which ≡ 4866048 = grind (high) in
+        inr (low_owner x (omega (at, to))) ]
+
+-- ---- What is written in one place is not in others.
+
+in_ring : (a b : Slate) (d which : ℕ) → WritesIn a b (ring_of d which) 4096 → Apart a b d
+in_ring a b d which is x low ne = elim (dec_lt x (ring_of d which)) [
+    | yes before ↦ is x (inl before)
+    | no from_ ↦ elim (dec_lt x (ring_of d which + 4096)) [
+        | yes to ↦ absurd (elim (ring_owner d which x (omega (from_)) to) [
+            | inl same ↦ ne same
+            | inr common ↦ omega (common, low) ])
+        | no past ↦ is x (inr (omega (past))) ] ]
+
+in_common : (a b : Slate) (at len : ℕ) → at + len ≤ 4886528 → WritesIn a b at len → Common a b
+in_common a b at len le is x low = elim (dec_lt x (at + len)) [
+    | yes to ↦ absurd (omega (low_owner x (omega (to, le)), low))
+    | no past ↦ is x (inr (omega (past))) ]
+
+in_page : (a b : Slate) (d at : ℕ) → d < 16 → at ≡ 4894720 + d * 16384 → WritesIn a b at 4096 → Apart a b d
+in_page a b d at few place is x low ne = elim (dec_lt x at) [
+    | yes before ↦ is x (inl before)
+    | no from_ ↦ elim (dec_lt x (at + 4096)) [
+        | yes to ↦ absurd (ne (page_owner d x few (omega (place, from_)) (omega (place, to))))
+        | no past ↦ is x (inr (omega (past))) ] ]
+
+in_wrap : (a b : Slate) (d at len : ℕ) → d < 16 → 4886528 + d * 256 ≤ at → at + len ≤ 4886528 + d * 256 + 256 → WritesIn a b at len → Apart a b d
+in_wrap a b d at len few low_ high is x low ne = elim (dec_lt x at) [
+    | yes before ↦ is x (inl before)
+    | no from_ ↦ elim (dec_lt x (at + len)) [
+        | yes to ↦ absurd (ne (wrap_owner d x few (omega (low_, from_)) (omega (high, to))))
+        | no past ↦ is x (inr (omega (past))) ] ]
+
+apart_next : (a b c : Slate) (d : ℕ) → Apart a b d → Apart b c d → Apart a c d
+apart_next a b c d one two x low ne = two x low ne ∙ one x low ne
+
+common_apart : (a b : Slate) (d : ℕ) → Common a b → Apart a b d
+common_apart a b d is x low ne = is x low
+
+one_word : (a b : Slate) (at value : ℕ) → b ≡ writes a at value → WritesIn a b at 8
+one_word a b at value is x out =
+    let ne : x ≢ at = (λ e. elim out [ | inl lt ↦ omega (lt, e) | inr le ↦ omega (le, e) ]) in
+    grind (is, ne)
+
+wider : (a b : Slate) (at len from_ more : ℕ) → from_ ≤ at → at + len ≤ from_ + more → WritesIn a b at len → WritesIn a b from_ more
+wider a b at len from_ more low high is x out = is x (elim out [
+    | inl lt ↦ inl (omega (lt, low))
+    | inr le ↦ inr (omega (le, high)) ])
+
+writes_next : (a b c : Slate) (at len : ℕ) → WritesIn a b at len → WritesIn b c at len → WritesIn a c at len
+writes_next a b c at len one two x out = two x out ∙ one x out
+
+pub zero-loop-i-preserved {𝓁} : zero-loop-i-preserved-goal {𝓁}
+zero-loop-i-preserved known =
+    let a = known.args in
+    let was = known.loop-i.invariant in
+    let now = known.loop-i.board in
+    let new = known.borrow-board_put.new in
+    let one = one_word now new (a.at + known.loop-i.i * 8) 0 known.board_put.ensures.value in
+    let fits : a.at + known.loop-i.i * 8 + 8 ≤ a.at + a.len = omega (known.loop-i-test.is) in
+    let next : known.i.result ≤ a.len / 8 = omega (known.i.is, known.loop-i-test.is) in
+    let all = writes_next a.board.old now new a.at a.len was.2 (wider now new (a.at + known.loop-i.i * 8) 8 a.at a.len omega fits one) in
+    (omega, next, all, (λ le. in_common a.board.old new a.at a.len le all))
+
+pub note-returns-clause-common {𝓁} : note-returns-clause-common-goal {𝓁}
+note-returns-clause-common known =
+    let a = known.args in
+    in_common a.board.old a.board.new a.at 8 known.requires.2 (one_word a.board.old a.board.new a.at a.value known.board_put.ensures.value)
+
+pub lend-returns-clause-common {𝓁} : lend-returns-clause-common-goal {𝓁}
+lend-returns-clause-common known low =
+    let a = known.args in
+    in_common a.board.old a.board.new a.to 8 low (one_word a.board.old a.board.new a.to a.at known.board_put.ensures.value)
+
+pub ring_new-returns-clause-apart {𝓁} : ring_new-returns-clause-apart-goal {𝓁}
+ring_new-returns-clause-apart known =
+    let a = known.args in
+    let is : WritesIn a.board.old a.board.new (ring_of a.device a.which) 4096 = grind in
+    in_ring a.board.old a.board.new a.device a.which is
+
+pub pass-returns-clause-apart {𝓁} : pass-returns-clause-apart-goal {𝓁}
+pass-returns-clause-apart known =
+    let a = known.args in
+    let is : WritesIn a.board.old a.board.new (ring_of a.device a.which) 4096 = grind in
+    in_ring a.board.old a.board.new a.device a.which is
+
+pub push-returns-clause-apart {𝓁} : push-returns-clause-apart-goal {𝓁}
+push-returns-clause-apart known =
+    let a = known.args in
+    let is : WritesIn a.board.old a.board.new (ring_of a.device a.which) 4096 = grind in
+    in_ring a.board.old a.board.new a.device a.which is
+
+pub push-returns-clause-put {𝓁} : push-returns-clause-put-goal {𝓁}
+unfolding Put
+push-returns-clause-put known =
+    let a = known.args in
+    let at = known.ring-at.result + known.n.result * 16 in
+    let few : known.n.result < 255 = omega (known.n.is) in
+    let mark : known.mark.result < 2 = omega (known.mark.is, known.now.is) in
+    let where_ : at ≡ ring_of a.device a.which + known.n.result * 16 = omega (known.ring-at.ensures.place) in
+    let bit : (known.mark.result * 2 ^ 32) % 2 ^ 64 ≡ known.mark.result * 4294967296 = omega (mark) in
+    let first : known.borrow-board_put-2.new.word at ≡ a.first = grind (known.board_put.ensures.value, known.board_put-2.ensures.value) in
+    let second : known.borrow-board_put-2.new.word (at + 8) ≡ bit_or a.second (known.mark.result * 4294967296) =
+        grind (known.board_put-2.ensures.value, bit) in
+    let kept : (x : ℕ) → x < known.ring-at.result + 4080 → a.board.new.word x ≡ known.borrow-board_put-2.new.word x =
+        (λ x lt. elim known.if-n-eq254.branch [
+          | inl way ↦ one_word way.borrow-lend.new a.board.new (known.ring-at.result + 4088) _ way.board_put-then-n-eq254.ensures.value x (inl (omega (lt)))
+              ∙ way.lend.ensures.only x (inl lt)
+          | inr way ↦ ap (λ (w : Slate). w.word x) way.end-board ]) in
+    let low : (c : ℕ) → c ≤ 8 → known.n.result ≢ 254 → at + c < known.ring-at.result + 4080 = (λ c le ne. omega (few, ne, le)) in
+    inr ( at, known.mark.result, (known.n.result, few, where_), mark,
+      kept at (omega (few)) ∙ first, kept (at + 8) (omega (few)) ∙ second )
+
+-- The words that carry a command are where no ring is.
+wrapped_kept : (a b : Slate) (device which tag bytes way long first second : ℕ) → device < 16 → WritesIn a b (ring_of device which) 4096
+    → WrappedAt a device tag bytes way long first second → WrappedAt b device tag bytes way long first second
+unfolding WrappedAt
+wrapped_kept a b device which tag bytes way long first second low is was =
+    let at : ring_of device which ≡ 4894720 + device * 16384 + (which % 3 + 1) * 4096 = grind (low) in
+    let same : (i : ℕ) → i < 80 → b.word (4886528 + device * 256 + i) ≡ a.word (4886528 + device * 256 + i) =
+        (λ i lt. is (4886528 + device * 256 + i) (inl (omega (at, lt, low)))) in
+    grind (was, same 0 omega, same 8 omega, same 16 omega, same 24 omega, same 64 omega, same 72 omega)
+
+pub bring-returns {𝓁} : bring-returns-goal {𝓁}
+unfolding WrappedAt
+bring-returns known =
+    let a = known.args in
+    let ask = a.ask.now in
+    let written : WrappedAt known.borrow-board_put-6.new a.device a.tag ask.len (cond a.into 128 0) ask.long ask.first ask.second =
+        grind (get_elem?-eq-get_or) in
+    wrapped_kept known.borrow-board_put-6.new a.board.new a.device 2 a.tag ask.len (cond a.into 128 0) ask.long ask.first ask.second
+      known.requires.0 known.push_data.ensures.ring written
+
+pub bring-returns-clause-apart {𝓁} : bring-returns-clause-apart-goal {𝓁}
+bring-returns-clause-apart known =
+    let a = known.args in
+    let six : WritesIn a.board.old known.borrow-board_put-6.new (4886528 + a.device * 256) 80 = grind in
+    apart_next a.board.old known.borrow-board_put-6.new a.board.new a.device
+      (in_wrap a.board.old known.borrow-board_put-6.new a.device (4886528 + a.device * 256) 80 known.requires.0 omega omega six)
+      known.push_data.ensures.apart
+
+pub give-loop-n-preserved {𝓁} : give-loop-n-preserved-goal {𝓁}
+give-loop-n-preserved known =
+    let a = known.args in
+    let ask = a.ask.now in
+    let was = known.loop-n.invariant in
+    ( grind, apart_next a.board.old known.loop-n.board known.borrow-push_data.new a.device was.1 known.push_data.ensures.apart,
+      wrapped_kept known.loop-n.board known.borrow-push_data.new a.device known.if-into.way known.tag.result ask.len (cond a.into 128 0)
+          ask.long ask.first ask.second known.requires.1 known.push_data.ensures.ring was.2 )
+
+pub give-returns-clause-told {𝓁} : give-returns-clause-told-goal {𝓁}
+give-returns-clause-told known =
+    let a = known.args in
+    let ask = a.ask.now in
+    let was = known.loop-n.invariant in
+    ( known.tag.result,
+      elim known.if-len-eq0.branch [
+        | inl way ↦ wrapped_kept known.loop-n.board a.board.new a.device 1 known.tag.result ask.len (cond a.into 128 0) ask.long ask.first ask.second
+            known.requires.1 way.await_answer.ensures.ring was.2
+        | inr way ↦ subst (λ (w : Slate). WrappedAt w a.device known.tag.result ask.len (cond a.into 128 0) ask.long ask.first ask.second)
+            (sym way.end-board) was.2 ] )
+
+-- A new device's memory is made ready, and no other's is written.
+pub address-returns-then-not-went_well-clause-one {𝓁} : address-returns-then-not-went_well-clause-one-goal {𝓁}
+address-returns-then-not-went_well-clause-one known =
+    let a = known.args in
+    let d = known.device.result in
+    let low : d < 16 = omega (known.device.is, known.if-slot-eq0.is, known.if-slot-gt16.is) in
+    let place : known.page.result ≡ 4894720 + d * 16384 = omega (known.page.ensures.place, low) in
+    let zero = in_page known.borrow-command.new known.borrow-zero.new d known.page.result low place known.zero.ensures.only in
+    let lend = known.lend.ensures.common (omega (known.if-slot-gt16.is)) in
+    let after : Common known.borrow-ring_new-3.new a.board.new = grind (lend) in
+    ( d,
+      apart_next a.board.old known.borrow-command.new a.board.new d (common_apart a.board.old known.borrow-command.new d known.command-done.ensures.common)
+        (apart_next known.borrow-command.new known.borrow-zero.new a.board.new d zero
+          (apart_next known.borrow-zero.new known.borrow-ring_new.new a.board.new d known.ring_new.ensures.apart
+            (apart_next known.borrow-ring_new.new known.borrow-ring_new-2.new a.board.new d known.ring_new-2.ensures.apart
+              (apart_next known.borrow-ring_new-2.new known.borrow-ring_new-3.new a.board.new d known.ring_new-3.ensures.apart
+                (common_apart known.borrow-ring_new-3.new a.board.new d after))))) )
+
+pub address-returns-clause-one {𝓁} : address-returns-clause-one-goal {𝓁}
+address-returns-clause-one known =
+    let a = known.args in
+    let d = known.device.result in
+    let low : d < 16 = omega (known.device.is, known.if-slot-eq0.is, known.if-slot-gt16.is) in
+    let place : known.page.result ≡ 4894720 + d * 16384 = omega (known.page.ensures.place, low) in
+    let zero = in_page known.borrow-command.new known.borrow-zero.new d known.page.result low place known.zero.ensures.only in
+    let lend = known.lend.ensures.common (omega (known.if-slot-gt16.is)) in
+    let after : Common known.borrow-ring_new-3.new a.board.new = grind (lend) in
+    ( d,
+      apart_next a.board.old known.borrow-command.new a.board.new d (common_apart a.board.old known.borrow-command.new d known.command-done.ensures.common)
+        (apart_next known.borrow-command.new known.borrow-zero.new a.board.new d zero
+          (apart_next known.borrow-zero.new known.borrow-ring_new.new a.board.new d known.ring_new.ensures.apart
+            (apart_next known.borrow-ring_new.new known.borrow-ring_new-2.new a.board.new d known.ring_new-2.ensures.apart
+              (apart_next known.borrow-ring_new-2.new known.borrow-ring_new-3.new a.board.new d known.ring_new-3.ensures.apart
+                (common_apart known.borrow-ring_new-3.new a.board.new d after))))) )

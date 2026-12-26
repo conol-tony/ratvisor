@@ -6,11 +6,11 @@ mod Line ⦃this_target : ThisTarget⦄ where
 from Rattle.rv_nvme.specs.Steps use after_over
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.rv_nvme.crate.needs use drive_over-returns-goal, drive_start-returns-goal, drive_start-returns-then-not-drive_wait-goal,
-    drive_start-returns-then-line_place-drive-goal, drive_start-returns-then-set_up-ne2-2-goal, drive_start-returns-then-set_up-ne2-goal, drive_start-returns-then-set_up-eq0-goal, new_slots-returns-clause-open-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal, nvme_poll-returns-then-busy-ne1-clause-later-goal, nvme_poll-returns-then-busy-ne1-clause-none-goal,
+    drive_start-returns-then-line_place-drive-goal, drive_start-returns-then-set_up-ne2-2-goal, drive_start-returns-then-set_up-ne2-goal, drive_start-returns-then-set_up-eq0-goal, new_slots-invariant_of-result-goal, nvme_poll-returns-clause-later-goal, nvme_poll-returns-clause-over-goal, nvme_poll-returns-then-busy-ne1-clause-later-goal, nvme_poll-returns-then-busy-ne1-clause-given_up-goal,
     nvme_poll-returns-then-not-has-clause-none-goal, slot_go-returns-clause-gave-goal, slot_go-returns-clause-later-goal, slot_go-hand-requires-goal,
     slot_late-returns-clause-later-goal
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_nvme.specs use After, Cleared, Command, Fixed, Gave, Has, Most, Over, PagesAt, Placed, Ready, Right, Rightful, Same, Sent, Took, Traffic, Unit, get_or, set, silent
+from Rattle.rv_nvme.specs use After, Cleared, Command, Fixed, Gave, GivenUp, Has, Most, Over, PagesAt, Placed, Ready, Right, Rightful, Same, Sent, Took, Traffic, Slate, Unit, get_or, set, silent
 from std.List use List
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -125,7 +125,7 @@ slot_go-returns-clause-gave known =
   let c1 = ap (λ (c : Command). c.drive) given in
   let c2 = λ (i : ℕ). ap (λ (c : Command). c.words i) given in
   let c3 = ap (λ (c : Command). c.said) given in
-  λ _. subst (λ (s : Slots Traffic). Gave known.args.slots.old s known.args.slot) (sym known.end-slots)
+  λ _. subst (λ (s : Slots Slate Traffic). Gave known.args.slots.old s known.args.slot) (sym known.end-slots)
     (grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set_same, drive, here 0, here 1, here 2, c0, c1, c2 0, c2 3, c2 5, c2 6, c3))
 
 pub nvme_poll-returns-then-not-has-clause-none {𝓁} : nvme_poll-returns-then-not-has-clause-none-goal {𝓁}
@@ -160,7 +160,7 @@ nvme_poll-returns-clause-later known =
   let took : Took known.args.slots.old.line known.borrow-line_take.new known.args.drive = known.line_take.ensures.value in
   let has : Has known.args.slots.old.line known.args.drive known.slot.result = grind in
   let over : Over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result = grind in
-  (subst (λ (s : Slots Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
+  (subst (λ (s : Slots Slate Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
       (after_over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result over),
     grind)
 
@@ -170,21 +170,22 @@ nvme_poll-returns-then-busy-ne1-clause-later known =
   let took : Took known.args.slots.old.line known.borrow-line_take.new known.args.drive = known.line_take.ensures.value in
   let has : Has known.args.slots.old.line known.args.drive known.slot.result = grind in
   let over : Over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result = grind in
-  (subst (λ (s : Slots Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
+  (subst (λ (s : Slots Slate Traffic). After known.args.slots.old.line s.line) (sym known.end-slots)
       (after_over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result over),
     grind)
 
-pub nvme_poll-returns-then-busy-ne1-clause-none {𝓁} : nvme_poll-returns-then-busy-ne1-clause-none-goal {𝓁}
-nvme_poll-returns-then-busy-ne1-clause-none known =
+pub nvme_poll-returns-then-busy-ne1-clause-given_up {𝓁} : nvme_poll-returns-then-busy-ne1-clause-given_up-goal {𝓁}
+nvme_poll-returns-then-busy-ne1-clause-given_up known =
   let is : known.line_look-done.result ≡ known.args.slots.old.line.next known.args.drive = known.line_look-done.ensures.value grind in
   let took : Took known.args.slots.old.line known.borrow-line_take.new known.args.drive = known.line_take.ensures.value in
   let has : Has known.args.slots.old.line known.args.drive known.slot.result = grind in
   let over : Over known.args.slots.old.line known.borrow-line_take.new known.slot.result known.line_look-done.result = grind in
-  let said : get_or known.args.slots.new.said known.slot.result 0 ≡ known.line_look-done.result = grind (get_or-set_same) in
-  λ _. inr (known.slot.result, grind, grind (get_elem?-eq-get_or),
-    subst (λ w. Over known.args.slots.old.line known.args.slots.new.line known.slot.result w) (sym said) (grind),
-    subst (λ w. known.args.slots.new.said ≡ set known.args.slots.old.said known.slot.result w) (sym said) (grind))
+  let which : known.slot.result ≡ 65 + known.slot.result - 65 = omega in
+  λ _. subst (λ s. GivenUp known.args.slots.old known.args.slots.new s) which
+    (grind, grind (get_elem?-eq-get_or), grind, (known.line_look-done.result, grind))
 
 -- No slot is taken at first.
-pub new_slots-returns-clause-open {𝓁} : new_slots-returns-clause-open-goal {𝓁}
-new_slots-returns-clause-open known = λ i _ taken. absurd (taken (grind (get_or-replicate, get_or-eq_default, length-replicate)))
+pub new_slots-invariant_of-result {𝓁} : new_slots-invariant_of-result-goal {𝓁}
+new_slots-invariant_of-result known = record {
+  «open» = λ i _ taken. absurd (taken (grind (get_or-replicate, get_or-eq_default, length-replicate)));
+}

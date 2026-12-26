@@ -99,6 +99,16 @@ traffic_of model = record {
   answers = table_of (part model 14);
 }
 
+-- What ratvisor wrote in the USB controller's memory, eight bytes at each place of the shared memory; and one word more.
+pub record Slate : Type 0 where
+  pub word : ℕ → ℕ
+
+abbrev pub written_of : Model → Slate
+written_of model = record { word = λ at. number_of (part model at) }
+
+abbrev pub writes : Slate → ℕ → ℕ → Slate
+writes w at value = record w { word = λ x. cond (eqb x at) value (w.word x) }
+
 -- The token owns no memory.
 abbrev pub owns_nothing {𝓁} : Definition {𝓁}
 owns_nothing = record { owned = λ _ _. ftrue; lent = λ _ _ _. ftrue; pinned = none }
@@ -320,43 +330,44 @@ NextPart start sectors sector all done most first count =
       × Inside start sectors first count
 
 -- What the area's slot asks for is what it may have.
-abbrev pub Ready : Slots Traffic → Type 0
+abbrev pub Ready : Slots Slate Traffic → Type 0
 Ready slots = (get_or slots.kind 31 0 ≡ slots.line.right.kind)
   × (slots.line.right.kind ≢ 0 → (get_or slots.sector 31 0 ≡ slots.line.right.at) × (get_or slots.all 31 0 ≡ slots.line.right.long * 512))
 
 -- Whose requests the slots have, and what is asked, is what it was.
-abbrev pub SameWanted : Slots Traffic → Slots Traffic → Type 0
+abbrev pub SameWanted : Slots Slate Traffic → Slots Slate Traffic → Type 0
 SameWanted old new =
-    new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; said = new.said; part = new.part; on = new.on; line = new.line }
+    new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; said = new.said; part = new.part; on = new.on; line = new.line;
+                       board = new.board }
 
 -- The same, and no slot is taken that was free, but the area's.
-abbrev pub NoneTaken : Slots Traffic → Slots Traffic → Type 0
+abbrev pub NoneTaken : Slots Slate Traffic → Slots Slate Traffic → Type 0
 NoneTaken old new = (i : ℕ) → i ≢ 31 → get_or old.busy i 0 ≡ 0 → get_or new.busy i 0 ≡ 0
 
-abbrev pub SameAsked : Slots Traffic → Slots Traffic → Type 0
+abbrev pub SameAsked : Slots Slate Traffic → Slots Slate Traffic → Type 0
 SameAsked old new = SameWanted old new × NoneTaken old new
 
 -- Whatever a drive has, or has done and nobody looked at, its machine still waits for. The volumes' area's slot is
--- ratvisor's own.
-abbrev pub Open : Slots Traffic → Type 0
-Open s = (i : ℕ) → i ≢ 31 → get_or s.busy i 0 ≢ 0 → get_or s.waits i 0 ≡ 1
+-- ratvisor's own. This is the invariant of `Slots`.
+abbrev pub Awaited : List ℕ → List ℕ → Type 0
+Awaited busy waits = (i : ℕ) → i ≢ 31 → get_or busy i 0 ≢ 0 → get_or waits i 0 ≡ 1
 
 -- A drive's request has ended, as the number `done` says: the slot's, or 32 more if it failed. Only one that was
 -- given to a drive and had not ended can; and it is the only one that does. 64 and more is none, and then no request has.
-abbrev pub Ends : Slots Traffic → Slots Traffic → ℕ → Type 0
+abbrev pub Ends : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
 Ends old new done =
     (done < 64 → (get_or old.busy (done % 32) 0 ≡ 1) × (get_or new.busy (done % 32) 0 ≡ 0)
         × ((i : ℕ) → i ≢ done % 32 → get_or new.busy i 0 ≡ get_or old.busy i 0))
       × (64 ≤ done → (i : ℕ) → get_or new.busy i 0 ≡ get_or old.busy i 0)
 
--- A drive's command is over in a slot whose request had been given up before.
-abbrev pub GivenUp : Slots Traffic → Slots Traffic → Type 0
-GivenUp old new = (s : ℕ) × (s < 32) × (get_or old.busy s 0 ≢ 1)
-  × Over old.line new.line s (get_or new.said s 0) × (new.said ≡ set old.said s (get_or new.said s 0))
+-- A drive's command is over in slot `s`, whose request had been given up before; and nothing else of the table differs.
+abbrev pub GivenUp : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
+GivenUp old new s = (s < 32) × (get_or old.busy s 0 ≢ 1) × (new ≡ record old { line = new.line })
+  × ((word : ℕ) × Over old.line new.line s word)
 
 -- Command `t` is the next part of what slot `slot` asks for, `long` bytes of it, from where `done` of them end:
 -- on the disk of the machine whose request it is, and from or to that place of the slot's buffer.
-abbrev pub Part : Slots Traffic → ℕ → ℕ → Command → ℕ → Type 0
+abbrev pub Part : Slots Slate Traffic → ℕ → ℕ → Command → ℕ → Type 0
 Part slots slot vm c long =
     let kind = get_or slots.kind slot 0 in
     let done = get_or slots.done slot 0 in
@@ -370,13 +381,13 @@ Part slots slot vm c long =
 
 -- A drive was given the next part of a slot's request, and nothing else; and what was said of the slot's last
 -- command does not stand for this one.
-abbrev pub Gave : Slots Traffic → Slots Traffic → ℕ → Type 0
+abbrev pub Gave : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
 Gave old new slot = (new.line.turn ≡ suc old.line.turn) × (new.line.out slot ≡ suc old.line.turn)
   × ((new.line.given old.line.turn).said ≡ silent) × (get_or new.said slot 0 ≡ silent)
   × Part new slot (get_or old.vm slot 0 % 65) (new.line.given old.line.turn) (get_or new.part slot 0)
 
 -- The next command of the area's request was given, or none was; whether or not the drive did it.
-unfoldable pub Tried : Slots Traffic → Slots Traffic → Type 0
+unfoldable pub Tried : Slots Slate Traffic → Slots Slate Traffic → Type 0
 Tried old new = After old.line new.line
   × ((new.line.turn ≡ old.line.turn)
       ⊎ ((new.line.turn ≡ suc old.line.turn) × ((long : ℕ) × Part new 31 (get_or old.vm 31 0 % 65) (new.line.given old.line.turn) long)))

@@ -15,15 +15,18 @@ pub from Rv.Machine use entry_event
 from Prim.Native.Nat use ◌^◌, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 pub from native.Bool use eqb, ltb
 from native.Bool use leb
-from std.List use List
+from std.List use List, [], ◌∷◌
 from Rattle.rv_nvme.types use Slots
-from Rattle.rv_nvme.specs use Traffic
+from Rattle.rv_nvme.specs use Traffic, Slate
 from Rattle.rv_vm.types use Local, Request, Saved, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
-pub from Rattle.rv_nvme.specs use Ends, Open, SameAsked, SameWanted
+pub from Rattle.rv_nvme.specs use Awaited, Ends, SameAsked, SameWanted
 pub from Rattle.rv_area.specs use Orderly
+from Rattle.rv_area.specs use Covers, Kept, Medium, Serving, Token, Untouched, Written, content, disk_of, size_of
+from Rattle.rv_area.types use Disks
+from native.List use take
 pub from native.List use get_or
 pub from std.Bool use cond
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
@@ -89,7 +92,7 @@ Looked v old new = ShareOnly old new
   × ((cpu place : ℕ) → (new.share.given cpu place ≡ old.share.given cpu place) ⊎ (new.share.given cpu place ≡ 0))
 
 -- All the bytes of the slot's request were done.
-abbrev pub Whole : Slots Traffic → ℕ → Type 0
+abbrev pub Whole : Slots Slate Traffic → ℕ → Type 0
 Whole slots slot = get_or slots.all slot 0 ≤ get_or slots.done slot 0
 
 -- How a slot has the kind of a request, 1 to read and 2 to write: 2, 1, and 0 for a flush.
@@ -98,31 +101,33 @@ kind_of kind = cond (eqb kind 1) 2 (cond (eqb kind 2) 1 0)
 
 -- The table has this request in its slot, and its machine, whose disk had been reset `epoch` times, waits for it.
 -- Nothing of it is done.
-abbrev pub Recorded : Slots Traffic → ℕ → Request → Type 0
+abbrev pub Recorded : Slots Slate Traffic → ℕ → Request → Type 0
 Recorded slots epoch r =
     (get_or slots.vm r.slot 0 ≡ r.vm) × (get_or slots.epoch r.slot 0 ≡ epoch) × (get_or slots.head r.slot 0 ≡ r.head)
       × (get_or slots.sector r.slot 0 ≡ r.sector) × (get_or slots.all r.slot 0 ≡ r.bytes) × (get_or slots.done r.slot 0 ≡ 0)
       × (get_or slots.tries r.slot 0 ≡ 0) × (get_or slots.waits r.slot 0 ≡ 1) × (get_or slots.kind r.slot 0 ≡ kind_of r.kind)
+      × (get_or slots.anew r.slot 0 ≡ r.anew)
 
 -- No other slot's request differs.
-abbrev pub OnlySlot : Slots Traffic → Slots Traffic → ℕ → Type 0
+abbrev pub OnlySlot : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
 OnlySlot old new slot = (new.busy ≡ old.busy) × (new.on ≡ old.on) × (new.line ≡ old.line) × ((i : ℕ) → i ≢ slot
   → (get_or new.vm i 0 ≡ get_or old.vm i 0) × (get_or new.epoch i 0 ≡ get_or old.epoch i 0)
       × (get_or new.head i 0 ≡ get_or old.head i 0) × (get_or new.kind i 0 ≡ get_or old.kind i 0)
       × (get_or new.sector i 0 ≡ get_or old.sector i 0) × (get_or new.all i 0 ≡ get_or old.all i 0)
-      × (get_or new.done i 0 ≡ get_or old.done i 0) × (get_or new.waits i 0 ≡ get_or old.waits i 0))
+      × (get_or new.done i 0 ≡ get_or old.done i 0) × (get_or new.waits i 0 ≡ get_or old.waits i 0)
+      × (get_or new.anew i 0 ≡ get_or old.anew i 0))
 
 -- No drive has a request of this slot, nor has done one that nobody looked at, and no machine waits for one.
-abbrev pub IsFree : Slots Traffic → ℕ → Type 0
+abbrev pub IsFree : Slots Slate Traffic → ℕ → Type 0
 IsFree slots slot = (get_or slots.busy slot 0 ≡ 0) × (get_or slots.waits slot 0 ≢ 1)
 
 -- The slot's machine has been told, and no other's; and nothing else of the table differs. Or this, and the slot is
 -- free.
-abbrev pub Closes : Slots Traffic → Slots Traffic → ℕ → Type 0
+abbrev pub Closes : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
 Closes old new slot = (new ≡ record old { waits = new.waits }) × (get_or new.waits slot 0 ≡ 0)
   × ((i : ℕ) → i ≢ slot → get_or new.waits i 0 ≡ get_or old.waits i 0)
 
-abbrev pub Frees : Slots Traffic → Slots Traffic → ℕ → Type 0
+abbrev pub Frees : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
 Frees old new slot = (new ≡ record old { busy = new.busy; waits = new.waits })
   × (get_or new.waits slot 0 ≡ 0) × (get_or new.busy slot 0 ≡ 0)
   × ((i : ℕ) → i ≢ slot → (get_or new.waits i 0 ≡ get_or old.waits i 0) × (get_or new.busy i 0 ≡ get_or old.busy i 0))
@@ -167,6 +172,7 @@ turn_of vm ring = vm % 64 * 3 + cond (eqb ring 0) 0 (cond (eqb ring 20) 1 2)
 -- No other ring is anywhere else than before.
 abbrev pub OnlyTurn : Turns → Turns → ℕ → Type 0
 OnlyTurn old new i = (j : ℕ) → j ≢ i → (get_or new.seen j 0 ≡ get_or old.seen j 0) × (get_or new.used j 0 ≡ get_or old.used j 0)
+  × (get_or new.anew j 0 ≡ get_or old.anew j 0)
 
 -- The word in which a machine's driver leaves that it has reset a ring: 1, until the shell's processor takes it out.
 abbrev pub anew_at : ℕ → ℕ → ℕ
@@ -181,23 +187,43 @@ RingsAnew old new vm dev = (new.posts (anew_at vm dev) ≡ old.posts (anew_at vm
 abbrev pub TookAnew : Machine → Machine → ℕ → Type 0
 TookAnew old new at = (new.takes at ≡ old.takes at + 1) × ((x : ℕ) → x ≢ at → (new.taken x ≡ old.taken x) × (new.takes x ≡ old.takes x))
 
--- The ring is where it was, or at its start if its driver has reset it since: if what was taken out, `came`, is not 0.
+-- The ring is where it was, or at its start.
+abbrev pub Stays : Turns → Turns → ℕ → Type 0
+Stays old new i = (get_or new.seen i 0 ≡ get_or old.seen i 0) × (get_or new.used i 0 ≡ get_or old.used i 0)
+  × (get_or new.anew i 0 ≡ get_or old.anew i 0)
+
+abbrev pub Begins : Turns → Turns → ℕ → Type 0
+Begins old new i = (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0)
+  × (get_or new.anew i 0 ≡ (get_or old.anew i 0 + 1) % 18446744073709551616)
+
+-- It is at its start, and counts as another ring, if its driver has reset it since: if what was taken out, `came`, is not 0.
 unfoldable pub Refreshed : Turns → Turns → ℕ → ℕ → Type 0
-Refreshed old new i came = OnlyTurn old new i
-  × (came ≡ 0 → (get_or new.seen i 0 ≡ get_or old.seen i 0) × (get_or new.used i 0 ≡ get_or old.used i 0))
-  × (came ≢ 0 → (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0))
+Refreshed old new i came = OnlyTurn old new i × (came ≡ 0 → Stays old new i) × (came ≢ 0 → Begins old new i)
 
 -- One request more was taken from the ring, the one that comes after those that were taken before; or none, if `took` is
--- false. `which` says what is known of the one that has a number.
+-- false. None is taken when the ring was reset since. `which` says what is known of the one that has a number.
 unfoldable pub TookTurn : Turns → Turns → ℕ → ℕ → (ℕ → Type 0) → Bool → Type 0
 TookTurn old new i came which took = (at : Turns) × Refreshed old at i came × OnlyTurn at new i × (get_or new.used i 0 ≡ get_or at.used i 0)
   × (took ≡ true → which (get_or at.seen i 0) × (get_or new.seen i 0 ≡ (get_or at.seen i 0 % 65536 + 1) % 65536))
   × (took ≡ false → get_or new.seen i 0 ≡ get_or at.seen i 0)
+  × (get_or new.anew i 0 ≡ get_or at.anew i 0) × (took ≡ true → came ≡ 0)
 
--- One more was given back, in the place after those before.
-unfoldable pub GaveTurn : Turns → Turns → ℕ → ℕ → (ℕ → Type 0) → Type 0
-GaveTurn old new i came which = (at : Turns) × Refreshed old at i came × OnlyTurn at new i × (get_or new.seen i 0 ≡ get_or at.seen i 0)
-  × which (get_or at.used i 0) × (get_or new.used i 0 ≡ (get_or at.used i 0 % 65536 + 1) % 65536)
+-- One more was given back, in the place after those before; and it is the same ring.
+unfoldable pub GaveTurn : Turns → Turns → ℕ → (ℕ → Type 0) → Type 0
+GaveTurn old new i which = OnlyTurn old new i × (get_or new.seen i 0 ≡ get_or old.seen i 0)
+  × which (get_or old.used i 0) × (get_or new.used i 0 ≡ (get_or old.used i 0 % 65536 + 1) % 65536)
+  × (get_or new.anew i 0 ≡ get_or old.anew i 0)
+
+-- A request that was taken from ring `i` when that had begun anew `age` times is told of only while it still has: or else
+-- the machine is told nothing, nothing is copied to it, and the ring that is there now does not go on by it.
+abbrev pub Late : Machine → Machine → Turns → Turns → ℕ → ℕ → Type 0
+Late old new told tnew i age = get_or tnew.anew i 0 ≢ age
+  → (new.tells ≡ old.tells) × (new.told ≡ old.told) × (new.share ≡ old.share) × (Stays told tnew i ⊎ Begins told tnew i)
+
+-- If ring `i` was reset since, then nothing was taken from it or given back, as `none` says, and it is at its start.
+abbrev pub BeganAnew : Machine → Machine → Turns → Turns → ℕ → Bool → Type 0
+BeganAnew old new told tnew i none = get_or tnew.anew i 0 ≢ get_or told.anew i 0
+  → (none ≡ true) × (new.tells ≡ old.tells) × (new.told ≡ old.told) × Begins told tnew i
 
 -- The request is the next in the ring; its header is where its first descriptor says; and it is what the machine wrote
 -- there: 0 is to read, 1 to write and 4 to flush, and the sector is eight bytes further. By the reads from `n` on, one
@@ -612,11 +638,12 @@ abbrev pub said_bytes : ℕ → ℕ → ℕ → ℕ
 said_bytes status kind got = cond (eqb status 0 && eqb kind 2 && leb got 131072) (got + 1) 1
 
 -- The status is at the address that the last of the request's descriptors says, as they were read since, and that one says
--- that the device writes there.
+-- that the device writes there, and has room for a byte.
 unfoldable pub StatusAt : Machine → Machine → ℕ → ℕ → ℕ → ℕ → Type 0
 StatusAt old new base rings head last = (count : ℕ) × Walked old new base rings head count × (0 < count)
   × (last ≡ eight_read new (old.asks + 8 * (count - 1)))
   × (test_bit (four_read new (old.asks + 8 * (count - 1) + 6)) 1 ≡ true)
+  × (0 < four_read new (old.asks + 8 * (count - 1) + 4))
 
 -- The machine was told nothing, or that this request ended so, once: with a status only where one belongs, and with more
 -- bytes than the status only if it had a place.
@@ -626,13 +653,65 @@ ToldEnd old new base size head status bytes =
       ⊎ ((rings : ℕ) × (used : ℕ) × (last : ℕ) × Ended old new base size rings used head last status bytes
           × (last < size → StatusAt old new base rings head last) × (bytes ≢ 1 → StatusAt old new base rings head last))
 
--- The machine whose request the slot had was told nothing, or that this request ended, with 0 only if the drive said so of
--- its last part.
-abbrev pub ToldVerdict : Machine → Machine → Slots Traffic → ℕ → ℕ → Type 0
+-- The machine whose request the slot had was told nothing, or that this request ended: with 0 if the drive said of its last
+-- part that it went well and nothing is left, and with 1 if not; and of no more bytes than it asked for, and the status.
+abbrev pub ToldVerdict : Machine → Machine → Slots Slate Traffic → ℕ → ℕ → Type 0
 ToldVerdict old new slots slot done =
     (status : ℕ) × (bytes : ℕ) × (status ≡ 0 → (done ≡ slot) × Whole slots slot)
+      × (status ≢ 0 → (status ≡ 1) × (done ≡ slot → Whole slots slot → 1 ≤ 0)) × (bytes ≤ get_or slots.all slot 0 + 1)
       × ToldEnd old new (old.share.at (get_or slots.vm slot 0 % 64)) (old.share.long (get_or slots.vm slot 0 % 64))
           (get_or slots.head slot 0) status bytes
+
+-- The machine was told nothing since.
+abbrev pub Untold : Machine → Machine → Type 0
+Untold old new = (new.tells ≡ old.tells) × (new.told ≡ old.told)
+
+-- There was no request; or the next in the ring ended at once, with a status that is not 0.
+unfoldable pub Refused : Machine → Machine → ℕ → ℕ → Type 0
+Refused old new base size = Untold old new
+  ⊎ ((rings : ℕ) × (head : ℕ) × (at : Machine) × (status : ℕ) × NextOf new old.asks base rings head × Untold old at
+      × (1 ≤ status) × ToldEnd at new base size head status 1)
+
+-- The next in the ring ended with status 1, and nothing was copied to the machine: `at` is how things were once it was taken.
+unfoldable pub Hung : Machine → Machine → ℕ → ℕ → Type 0
+Hung old new base size = (r : Request) × (at : Machine) × AskedOf at old.asks base r × Untold old at
+  × ToldEnd at new base size r.head 1 1 × (new.share ≡ at.share)
+
+-- What a request does to the volumes when it goes well, from how they were, `old`: the volume is the one that `of` has for
+-- machine `vm`, and the sectors and bytes are the request's own. What is written are the words that were taken in for it.
+abbrev pub volume_of : Disks Token Medium → ℕ → ℕ
+volume_of d vm = get_or d.of vm 0 - 1
+
+abbrev pub VolumeGood : Disks Token Medium → Disks Token Medium → ℕ → Request → Type 0
+VolumeGood old new vm r = (get_or old.of vm 0 ≢ 0)
+  × (r.kind ≢ 3 → r.sector + r.bytes / 512 ≤ size_of (disk_of old.volumes).now (volume_of old vm))
+  × (r.kind ≡ 2 → Written (disk_of old.volumes).now (disk_of new.volumes).now (volume_of old vm) r.sector
+      (take (r.bytes / 512 * 64) old.volumes.work.old.words))
+  × (r.kind ≢ 2 → (disk_of new.volumes).now ≡ (disk_of old.volumes).now)
+  × (r.kind ≡ 1 → (i : ℕ) → i < r.bytes / 512 * 64
+      → get_or new.volumes.work.old.words i 0 ≡ content (disk_of old.volumes).now (volume_of old vm) (r.sector * 64 + i))
+  × (r.kind ≡ 3 → (disk_of new.volumes).since ≡ (disk_of old.volumes).now ∷ [])
+
+-- And whether it goes well or not, a crash finds of every other volume what was there, and of this one too, but for the
+-- sectors that a write is for.
+abbrev pub VolumeOnly : Disks Token Medium → Disks Token Medium → ℕ → Request → Type 0
+VolumeOnly old new vm r = old.volumes.usable ≡ true
+  → (r.kind ≢ 2 → Covers (Kept (disk_of old.volumes)) (disk_of old.volumes) (disk_of new.volumes))
+      × (r.kind ≡ 2 → Covers (Serving (disk_of old.volumes) (volume_of old vm) r.sector
+          (take (r.bytes / 512 * 64) old.volumes.work.old.words)) (disk_of old.volumes) (disk_of new.volumes))
+
+-- The next request in the ring was done on the machine's volume. `at` is how things were once it was taken, with what it
+-- writes; `mid` is the disks as they were when the volume was asked; and `good` says whether that went well. Only then does the
+-- machine hear that it did, and get data; and never more than it asked for.
+unfoldable pub VolumeDone : Machine → Machine → Disks Token Medium → Disks Token Medium → ℕ → ℕ → ℕ → Type 0
+VolumeDone old new was is base size vm = (r : Request) × (at : Machine) × (mid : Disks Token Medium) × (good : Bool)
+  × AskedOf at old.asks base r × (r.kind ≢ 3 → DataOf old at base r)
+  × (r.kind ≡ 2 → Filled old.share at.share (data_of 30) r.bytes)
+  × Between old.share at.share base size (data_of 30) 131072 0 × Untold old at
+  × (mid.of ≡ was.of) × Untouched was.volumes mid.volumes × VolumeOnly mid is vm r × (good ≡ true → VolumeGood mid is vm r)
+  × Between at.share new.share base size (data_of 30) (at_most 131072 r.bytes) 1
+  × ((good ≡ false) ⊎ (r.kind ≢ 1) → new.share ≡ at.share)
+  × ((bytes : ℕ) × (bytes ≤ r.bytes + 1) × ToldEnd at new base size r.head (cond good 0 1) bytes)
 
 -- What a write to the interrupt command register asks, as the processor's manual has it (volume 3, 12.6.1): the kind is
 -- in bits 8 to 10, and 0 and 1 are interrupts, 5 is INIT, 6 is a SIPI; the destination is by APIC ID in the upper half,

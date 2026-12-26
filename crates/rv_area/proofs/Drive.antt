@@ -12,7 +12,7 @@ from Rattle.rv_area.crate.needs use ask-loop-part-init-goal, ask-loop-part-prese
     next_part-returns-then-not-wait-clause-gave-goal, next_part-returns-clause-gave-goal,
     next_part-returns-clause-did-goal, wait-loop-hw-init-goal, wait-loop-hw-preserved-goal, wait-returns-then-done-eq31-clause-later-goal,
     wait-returns-then-late-lt4-clause-later-goal, wait-returns-then-not-drive_works-clause-later-goal, works-returns-goal
-from Rattle.rv_area.specs use Asked, Command, Its, Medium, Moved, Obeyed, Only, Orders, Part, Piece, Settled, Traffic, Well
+from Rattle.rv_area.specs use Asked, Command, Its, Medium, Moved, Obeyed, Only, Orders, Part, Piece, Settled, Traffic, Slate, Well
 from Rattle.rv_nvme.specs use After, Tried, silent
 from Rattle.rv_nvme.specs.Steps use after_refl, after_same, after_trans
 from Rattle.rv_nvme.types use Slots
@@ -112,7 +112,7 @@ next_part-returns-clause-gave known =
   (grind, inr (grind, (known.slot_part-part.result, grind)))
 
 -- The slot's next command is the next piece of its request.
-part_piece : (s : Slots Traffic) (kind at bytes long : ℕ) (c : Command) → Asked s kind at bytes → kind ≢ 0 → Part s 31 64 c long
+part_piece : (s : Slots Slate Traffic) (kind at bytes long : ℕ) (c : Command) → Asked s kind at bytes → kind ≢ 0 → Part s 31 64 c long
     → Piece s.line kind at c (get_or s.done 31 0 / 512) (long / 512) × (get_or s.done 31 0 / 512 + long / 512 ≤ bytes / 512)
         × ((get_or s.done 31 0 + long) % 512 ≡ 0) × ((get_or s.done 31 0 + long) / 512 ≡ get_or s.done 31 0 / 512 + long / 512)
         × (get_or s.done 31 0 + long ≤ bytes)
@@ -121,7 +121,7 @@ part_piece s kind at bytes long c asked not_flush part = grind
 abbrev Goes : Traffic → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 Goes line from_ kind at done bytes = (done ≤ bytes) × (done % 512 ≡ 0) × Moved line from_ kind at (done / 512) × Only line from_ kind at (bytes / 512)
 
-step : (old new : Slots Traffic) (from_ kind at bytes long : ℕ) → Asked new kind at bytes → kind ≢ 0
+step : (old new : Slots Slate Traffic) (from_ kind at bytes long : ℕ) → Asked new kind at bytes → kind ≢ 0
     → After old.line new.line → new.line.turn ≡ suc old.line.turn → from_ ≤ old.line.turn
     → Part new 31 64 (new.line.given old.line.turn) long → Well (new.line.given old.line.turn).said
     → Goes old.line from_ kind at (get_or new.done 31 0) bytes → Goes new.line from_ kind at (get_or new.done 31 0 + long) bytes
@@ -137,7 +137,9 @@ pub ask-returns-then-kind-eq0-clause-settled {𝓁} : ask-returns-then-kind-eq0-
 unfolding Settled
 ask-returns-then-kind-eq0-clause-settled known good flush =
   let did = known.next_part.ensures.did (grind only (good)) in
-  (known.args.slots.old.line.turn, omega, omega (did.1), grind (did, known.next_part.ensures.same, get_or-set_same, get_or-set-ne), did.3)
+  subst (λ (s : Slots Slate Traffic). Settled s.line known.args.slots.old.line.turn)
+    (sym known.end-slots)
+    (known.args.slots.old.line.turn, omega, omega (did.1), grind (did, known.next_part.ensures.same, get_or-set_same, get_or-set-ne), did.3)
 
 pub ask-loop-part-init {𝓁} : ask-loop-part-init-goal {𝓁}
 ask-loop-part-init known = grind (moved_none, only_none, get_or-set_same, get_or-set-ne)
@@ -197,7 +199,7 @@ ask-loop-part-preserved known =
   let next : get_or (set new.done known.slot.result (known.element-slots-done-2.value + known.next_part-part.result)) 31 0
       ≡ get_or new.done 31 0 + known.next_part-part.result = grind (it, get_or-set_same) in
   let end_ = subst (λ d. Goes new.line known.args.slots.old.line.turn known.args.kind known.args.at d known.args.bytes) (sym next) went in
-  (i.0, i.1, i.2, asked, end_.0, end_.1, end_.2, end_.3, omega (i.8, did.1), after_right old.line new.line did.0 ∙ i.9, i.10)
+  (i.0, i.1, i.2, asked, end_.0, end_.1, end_.2, end_.3, omega (i.8, did.1), after_right old.line new.line did.0 ∙ i.9, i.10, known.ranges-returned-slots.slots-invariant.«open»)
 
 -- ---- What the area's slot was given, whatever became of it ----
 
@@ -208,7 +210,7 @@ only_same a b from_ kind at all after turn only_ t start lt its =
   let o = only_ t start low (sym (after.2 t low).0 ∙ its) in
   (o.0, o.1, same_piece a b after kind at t o.0 o.1 low o.2, o.3)
 
-only_tried : (old new : Slots Traffic) (from_ kind at bytes : ℕ) → Asked new kind at bytes → kind ≢ 0 → get_or old.vm 31 0 % 65 ≡ 64
+only_tried : (old new : Slots Slate Traffic) (from_ kind at bytes : ℕ) → Asked new kind at bytes → kind ≢ 0 → get_or old.vm 31 0 % 65 ≡ 64
     → Tried old new → Only old.line from_ kind at (bytes / 512) → Only new.line from_ kind at (bytes / 512)
 unfolding Tried
 only_tried old new from_ kind at bytes asked not_flush vm tried only_ = elim tried.1 [
@@ -241,9 +243,9 @@ ask-returns-then-kind-eq0-clause-given known t start lt its =
   let gave = known.next_part.ensures.gave in
   let flush = known.if-kind-eq0.is in
   elim gave.1 [
-    | inl none ↦ absurd (omega (none, start, lt))
+    | inl none ↦ absurd (omega (none, start, lt, ap (λ (s : Slots Slate Traffic). s.line.turn) known.end-slots))
     | inr one ↦
-        let is : t ≡ known.args.slots.old.line.turn = omega (one.0, start, lt) in
+        let is : t ≡ known.args.slots.old.line.turn = omega (one.0, start, lt, ap (λ (s : Slots Slate Traffic). s.line.turn) known.end-slots) in
         ( grind (is, one.1.1, flush, known.next_part.ensures.same, get_or-set_same, get_or-set-ne), λ no. absurd (no flush) ) ]
 
 pub ask-returns-then-part-eq18446744073709551615-clause-given {𝓁} : ask-returns-then-part-eq18446744073709551615-clause-given-goal {𝓁}
@@ -256,7 +258,7 @@ ask-returns-then-part-eq18446744073709551615-clause-given known =
   let asked : Asked new a.kind a.at a.bytes = grind only (e.same, i) in
   let all = only_orders new.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)
     (only_tried old new a.slots.old.line.turn a.kind a.at a.bytes asked i.2 (grind only (i)) e.gave i.7) in
-  subst (λ (s : Slots Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
+  subst (λ (s : Slots Slate Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
 
 pub ask-returns-then-done-bytes-clause-given {𝓁} : ask-returns-then-done-bytes-clause-given-goal {𝓁}
 ask-returns-then-done-bytes-clause-given known =
@@ -268,7 +270,7 @@ ask-returns-then-done-bytes-clause-given known =
   let asked : Asked new a.kind a.at a.bytes = grind only (e.same, i) in
   let all = only_orders new.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)
     (only_tried old new a.slots.old.line.turn a.kind a.at a.bytes asked i.2 (grind only (i)) e.gave i.7) in
-  subst (λ (s : Slots Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
+  subst (λ (s : Slots Slate Traffic). Orders s.line a.slots.old.line.turn a.kind a.at (a.bytes / 512)) (sym known.end-slots) all
 
 pub get-area_lost-requires {𝓁} : get-area_lost-requires-goal {𝓁}
 get-area_lost-requires known =

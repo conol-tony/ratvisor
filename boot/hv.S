@@ -1769,6 +1769,22 @@ hw_buffer_fill64:
     mov (%rax), %rax
     mov %rdx, (%rax,%rsi)
     ret
+/* board_put(board, hw, at, value): the same in the USB controller's memory. board_new(hw): a Board, one word that nothing
+ * reads, once. */
+    .globl board_new, board_put
+board_put:
+    movabs $rv_buffer, %rax
+    mov (%rax), %rax
+    mov %rcx, (%rax,%rdx)
+    ret
+board_new:
+    mov $1, %eax
+    movabs $board_given, %rcx
+    xchg %rax, (%rcx)
+    test %rax, %rax
+    jnz area_twice
+    mov $1, %eax
+    ret
 hw_buffer_at:
     movabs $rv_buffer, %rax
     mov (%rax), %rax
@@ -2137,7 +2153,7 @@ hw_disk_at:
     .globl stick_events, stick_event, stick_first, stick_second, stick_next, stick_new, stick_tag, stick_end, stick_base
     .globl stick_place, stick_send, stick_why, stick_ask, stick_halt, stick_drop, stick_note, stick_heard, stick_said
     .globl stick_sense, stick_over, stick_unknown, stick_clear, stick_look, stick_kind, stick_ring, stick_bell
-    .globl stick_other, stick_beside, stick_meets, stick_polls, stick_ends, stick_wrap
+    .globl stick_other, stick_beside, stick_meets, stick_polls, stick_ends
 /* The notes of the errand at %rsi to %r11, and where its bytes are to %r10. Uses %rax. */
 stick_find:
     mov (%rsi), %rax
@@ -2267,19 +2283,6 @@ stick_bell:
     inc %esi
     movzbl -2(%rdi,%rdx), %edx
     jmp bell
-/* stick_wrap(hw, device, words, ...): the four words, where the device's command is written, and no answer yet. */
-stick_wrap:
-    movabs $rv_buffer, %rax
-    mov (%rax), %rax
-    shl $8, %rsi
-    lea STICK_REPORTS(%rax,%rsi), %rdi
-    mov %rdx, %rsi
-    mov $4, %ecx
-    rep movsq
-    xor %eax, %eax
-    mov %rax, 32(%rdi)
-    mov %rax, 40(%rdi)
-    ret
 /* stick_beside(errand, hw, device, end, at, entry): the entry, for where that device's reports go, and then its bell. */
 stick_beside:
     movabs $rv_buffer, %rax
@@ -2828,6 +2831,8 @@ rv_area:
     .quad 0                                     /* and on USB, by which ports it is (hw_area_ports) */
 /* Of line_*: whether line_new was called, and what the drives have (above). */
 line_given:
+    .quad 0
+board_given:                                    /* and whether board_new was */
     .quad 0
 line_out:
     .fill 32, 8, 0
