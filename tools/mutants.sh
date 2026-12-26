@@ -2690,6 +2690,21 @@ rv_shell ¦ tab-dispatch-wrong-key ¦     } else if code == 9 {⏎        comple
 rv_shell ¦ tab-clears-after-complete ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎    } else if code >= 32 ¦     } else if code == 9 {⏎        complete(hw, &shell.vms, &mut shell.typed);⏎        shell.typed.len = 0;⏎    } else if code >= 32
 # `complete` omits the trailing space when a unique completion reaches 95 bytes (off-by-one room check).
 rv_shell ¦ tab-omits-last-space ¦             typed.len = len + ext;⏎            if typed.len < LINE {⏎                typed.bytes[typed.len] = 32; ¦             typed.len = len + ext;⏎            if typed.len + 1 < LINE {⏎                typed.bytes[typed.len] = 32;
+# ---- Single-line help rows and whole-line serial output (ratvisor#12) ----
+# `put_help_row` emits the description in a separate `put_text` call instead of one whole CRLF-terminated row.
+rv_shell ¦ help-row-split-desc ¦     let row = format_help_row(group, verb, args, desc);⏎    put_text(hw, &row.bytes[..row.len]); ¦     let row = format_help_row(group, verb, args, desc);⏎    put_text(hw, &row.bytes[..row.len]);⏎    put_text(hw, desc);
+# `put_help_row` writes padding spaces one `put_text(hw, b" ")` call at a time (old partial-line bug).
+rv_shell ¦ help-row-pad-per-space ¦     let row = format_help_row(group, verb, args, desc);⏎    put_text(hw, &row.bytes[..row.len]); ¦     let row = format_help_row(group, verb, args, desc);⏎    put_text(hw, &row.bytes[..row.len]);⏎    put_text(hw, b" ");
+# `tell_creation` writes `verb_not` and the reason in two separate `put_text` calls (splitting one diagnostic across two screen rows).
+rv_shell ¦ tell-creation-split-prefix ¦         Creation::NameTaken => {⏎            put_prefixed(hw, verb_not, b": a volume with that name already exists"); ¦         Creation::NameTaken => {⏎            put_text(hw, verb_not);⏎            put_text(hw, b": a volume with that name already exists\r\n");
+# `end_line` writes spaces instead of CRLF at the end of the line.
+rv_shell ¦ end-line-drops-crlf ¦     line.bytes[at] = 13;⏎    line.bytes[at + 1] = 10; ¦     line.bytes[at] = 32;⏎    line.bytes[at + 1] = 32;
+# `format_help_row` omits the trailing CRLF from the assembled row.
+rv_shell ¦ help-row-drops-crlf ¦     bytes[col] = 13;⏎    bytes[col + 1] = 10;⏎    HelpRow { bytes, len: col + 2 } ¦     HelpRow { bytes, len: col }
+# `format_help_row` pads to column 33 instead of `HELP_COL` (34).
+rv_shell ¦ help-row-wrong-pad ¦     while col < HELP_COL {⏎        bytes[col] = 32;⏎        col += 1;⏎    } ¦     while col < HELP_COL - 1 {⏎        bytes[col] = 32;⏎        col += 1;⏎    }
+# `cmd_desc` returns a description exceeding the 66-byte contractual bound.
+rv_shell ¦ help-desc-too-long ¦     else if id == CMD_VM_CREATE { b"a new one, with this memory and these processors, and a root drive" } ¦     else if id == CMD_VM_CREATE { b"a new one, with this memory and these processors, and a root drive!" }
 # `rv_volumes::find_name` claims slot 0 matched when no volume has the name.
 rv_volumes ¦ vol-find-name-absent ¦     Outcome::Refused⏎}⏎⏎/// Checks whether name ¦     *vol = 0;⏎    Outcome::Done⏎}⏎⏎/// Checks whether name
 # `rv_volumes::find_name` checks only the first half of the name.
