@@ -76,6 +76,10 @@ CASES = {
     "narrow": (4, (1920, 1080), 0, VGA, (1280, 800), False),
     "wraps": (4, (1920, 1080), 0, VGA, (1280, 800), False),
     "small-info": (4, (1920, 1080), 0, VGA, (1280, 800), False),
+    # The best mode is refused, and then the firmware's own as well, after which there may be no telling
+    # what the mode is: only the serial port is left.
+    "stuck": (4, (1920, 1080), 0, VGA, None, False),
+    "gone": (4, (1920, 1080), 0, VGA, None, False),
     # Ctrl-L fails: the mode is refused, or the frame buffer is elsewhere afterwards.
     "renew-refused": (4, (1920, 1080), 0, VGA, (1920, 1080), False),
     "renew-moved": (4, (1920, 1080), 0, VGA, (1920, 1080), False),
@@ -93,6 +97,8 @@ TROUBLE = {
     "narrow": ("NARROW", 0),
     "wraps": ("WRAPS", 0),
     "small-info": ("SMALL_INFO", 0),
+    "stuck": ("STUCK", 0),
+    "gone": ("GONE", 0),
     "renew-refused": ("REFUSED", 3),
     "renew-moved": ("MOVED", 3),
     "renew-kept": ("REFUSED", 2),
@@ -419,6 +425,21 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
                         if time.monotonic() >= deadline:
                             return decoded
                         time.sleep(0.05)
+
+            if expected_res is None:
+                check("the shell works on the serial port", "system report" in shell.ask("help")[0])
+                first, later = (os.path.join(run_dir, f"{tag}.ppm") for tag in ("01-first", "02-later"))
+                qmp.screendump(first)
+                _, _, _, grid, _ = decode_screen(first, smp, font_map)
+                check("it draws nothing", not any("ratvisor" in r for r in grid), f"{first}")
+                shell.ask("help system")
+                shell.io.sendall(b"\x0c")
+                time.sleep(0.5)
+                shell.ask("help vm")
+                qmp.screendump(later)
+                check("nor later, nor for Ctrl-L", read_ppm(first) == read_ppm(later), f"{first} {later}")
+                check_boot(shell, check, run_dir)
+                return checks, failures
 
             # 1. `help`: all visible help rows must appear whole on consecutive console rows.
             shell.ask("help")

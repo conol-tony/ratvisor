@@ -28,9 +28,9 @@ use rv_hw::{
 };
 use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_rdmsr, hw_vmenter, hw_vmread};
 use rv_hw::{hw_free_serial, hw_fresh, hw_hold_serial, hw_park, hw_xapic};
-use rv_screen::{progress, screen_off, show};
+use rv_screen::{progress, screen_leave, show};
 use rv_serial::{put_text, say};
-use rv_shell::{AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, new_shell, take_key};
+use rv_shell::{ASKS, AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::net_run;
@@ -62,12 +62,20 @@ const LEFT: u64 = 0x1fd;
 /// The basic reason of a VMCALL's exit.
 const EXIT_VMCALL: u64 = 18;
 
+/// The key for the shell: the firmware's, or if it has none, one of a USB keyboard that ratvisor drives.
+fn input(hw: &Hw, given: u64) -> u64
+    ensures { given ≢ 0 → result ≡ given }
+{
+    if given == 0 { usb_key(hw) } else { given }
+}
+
 /// Handles one exit, as `handle_exit` does, but for a VMCALL on the bootstrap processor while the
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX, and in R8 how the screen is (`screen_state` in the stub): bit 0 if it is as
 /// this was told, and bit 1 if its mode changes once the shell has closed. The answer goes to RAX.
+/// The key, which may also be one that ratvisor read from a USB keyboard itself, or 0, is left in `typed`.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Option<Disks>, reason: u64, bsp: bool) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Option<Disks>, reason: u64, bsp: bool, typed: &mut u64) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -98,14 +106,27 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
     ensures screen {
         result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → regs.new.rax ≡ 7
           → (shell.new.screen ≡ 2) × (64 ≤ shell.new.attached)
-              × (regs.old.rcx ≢ 0 → shell.old.screen ≢ 1
-                  → (specs.key_char regs.old.rcx ≡ 12) × (shell.old.begun ≡ true))
+              × (regs.old.rcx ≢ 0 → typed.new ≡ regs.old.rcx)
+              × (shell.old.screen ≢ 1 → (specs.key_char typed.new ≡ 12) × (shell.old.begun ≡ true))
+    }
+    ensures wished {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
+          → (shell.new.screen ≡ 1 → shell.old.screen ≢ 1 → (specs.key_char typed.new ≡ 12) × (shell.old.begun ≡ true))
+              × (shell.new.screen ≡ 2 → shell.old.screen ≢ 2 → regs.new.rax ≡ 7)
+              × (shell.old.screen ≡ 1 → (1 ≤ shell.new.screen) × (shell.new.screen ≤ 2))
+    }
+    ensures renewed {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
+          → shell.old.screen ≡ 2
+          → (specs.test_bit regs.old.r8 0 ≡ true → shell.new.screen ≢ 3)
+              × (specs.test_bit regs.old.r8 0 ≡ false → shell.new.screen ≢ 0)
     }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Fine shell.new }
     ensures disks { specs.InOrder disks.new }
 {
     if reason == EXIT_VMCALL && bsp && shell.open {
+        *typed = 0;
         let stop = go_past(hw, config);
         if stop != 0 {
             return stop;
@@ -125,8 +146,8 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
                 return 0;
             }
         };
-        let key = if regs.rcx == 0 { usb_key(hw) } else { regs.rcx };
-        let answer = take_key(hw, layout, shell, disks, key, bit(regs.r8, 0));
+        *typed = input(hw, regs.rcx);
+        let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0));
         regs.rax = answer;
         if answer == NEXT_KEY || answer == AT_ONCE {
             // What a machine asks of its disk goes to the firmware's side with the answer, and
@@ -150,7 +171,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
                 regs.rax = AT_ONCE;
             }
             // One answer has room for one wish: a machine's disk comes first.
-            if request.kind == 0 && asks_screen(hw, shell) {
+            if request.kind == 0 && asks_screen(hw, shell) == ASKS {
                 regs.rax = SCREEN;
             }
         } else {
@@ -164,7 +185,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             if answer == BOOT {
                 if bit(regs.r8, 1) {
                     // What starts next draws in the firmware's own mode, whose shape is not told here.
-                    screen_off(hw);
+                    screen_leave(hw);
                 }
                 if layout.pool < layout.pool_end {
                     return LEFT;
@@ -219,6 +240,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     ensures pages { hw.new.pages ≡ hw.old.pages }
 {
     let mut launched: u64 = 0;
+    let mut typed: u64 = 0;
     let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
@@ -245,7 +267,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp);
+        let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed);
         if stop != 0 {
             return stop;
         }

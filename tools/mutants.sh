@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason, bsp);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason, bsp, &mut typed);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x2_0000, bsp);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x2_0000, bsp, &mut typed);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0001, bsp);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0001, bsp, &mut typed);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp) ¦ handle(hw, regs, config, layout, &mut shell, disks, reason / 0x1_0000, bsp)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed) ¦ handle(hw, regs, config, layout, &mut shell, disks, reason / 0x1_0000, bsp, &mut typed)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
-ratvisor ¦ x-main-stop-ignored ¦ bsp);⏎        if stop != 0 { ¦ bsp);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
+ratvisor ¦ x-main-stop-ignored ¦ &mut typed);⏎        if stop != 0 { ¦ &mut typed);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, reason % 0x1_0000, bsp, &mut typed) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1189,7 +1189,7 @@ ratvisor ¦ x-main-stop-continued ¦             return stop;⏎        }⏎    
 # A VMCALL for the shell that cannot be gone past goes on.
 ratvisor ¦ main-shell-stop-ignored ¦ let stop = go_past(hw, config);⏎        if stop != 0 { ¦ let stop = go_past(hw, config);⏎        if stop == 0x107 {
 # The shell's answer goes to the guest's XCR0.
-ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, key, bit(regs.r8, 0)); ¦ let answer = take_key(hw, layout, shell, disks, key, bit(regs.r8, 0));⏎        regs.xcr0 = answer;
+ratvisor ¦ main-shell-answer-xcr0 ¦ let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)); ¦ let answer = take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0));⏎        regs.xcr0 = answer;
 # The shell still takes keys after `boot`, from the operating system.
 ratvisor ¦ main-shell-never-closed ¦ bsp && shell.open ¦ bsp
 
@@ -1714,7 +1714,7 @@ ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.ope
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut shell, disks, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, disks, reason % 0x1_0000, bsp);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut shell, disks, reason % 0x1_0000, bsp, &mut typed);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut shell, disks, reason % 0x1_0000, bsp, &mut typed);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -2721,21 +2721,21 @@ rv_shell ¦ screen-drawn-for-ever ¦             shell.screen = SHOWN;⏎       
 # `asks_screen` asks while a machine's console is shown, over which the shell's would be drawn.
 rv_shell ¦ screen-asked-in-console ¦     if shell.screen != WANTED || shell.attached < NONE { ¦     if shell.screen != WANTED {
 # `asks_screen` asks again and again.
-rv_shell ¦ screen-asked-for-ever ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = WANTED;⏎    screen_off(hw);
+rv_shell ¦ screen-asked-for-ever ¦     shell.screen = ASKED;⏎    ASKS ¦     shell.screen = WANTED;⏎    ASKS
 # `asks_screen` drops the wish without asking.
-rv_shell ¦ screen-never-asked ¦     screen_off(hw);⏎    true ¦     screen_off(hw);⏎    false
+rv_shell ¦ screen-never-asked ¦     shell.screen = ASKED;⏎    ASKS ¦     shell.screen = ASKED;⏎    NOTHING
 # Leaving a machine's console forgets that Ctrl-L was typed.
 rv_shell ¦ screen-leave-forgets ¦     shell.attached = NONE;⏎    detach(hw); ¦     shell.attached = NONE;⏎    shell.screen = SHOWN;⏎    detach(hw);
 # The firmware is told to set the mode without a note of it, so that nothing is drawn afterwards.
-ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if request.kind == 0 {
+ratvisor ¦ main-screen-not-noted ¦             if request.kind == 0 && asks_screen(hw, shell) == ASKS { ¦             if request.kind == 0 {
 # The firmware is told to set the mode whenever there is room for it, and the note of it is made up.
-ratvisor ¦ main-screen-unwished ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if request.kind == 0 {⏎                shell.screen = 2;
+ratvisor ¦ main-screen-unwished ¦             if request.kind == 0 && asks_screen(hw, shell) == ASKS { ¦             if request.kind == 0 {⏎                shell.screen = 2;
 # `handle` takes the letter a for Ctrl-L.
-ratvisor ¦ main-key-a-for-screen ¦ take_key(hw, layout, shell, disks, key, bit(regs.r8, 0)) ¦ take_key(hw, layout, shell, disks, if key == 97 { 12 } else { key }, bit(regs.r8, 0))
+ratvisor ¦ main-key-a-for-screen ¦ take_key(hw, layout, shell, disks, *typed, bit(regs.r8, 0)) ¦ take_key(hw, layout, shell, disks, if *typed == 97 { 12 } else { *typed }, bit(regs.r8, 0))
 # The shell takes the letter a for Ctrl-L.
 rv_shell ¦ screen-key-a ¦     } else if code == 12 {⏎ ¦     } else if code == 12 || code == 97 {⏎
 # `asks_screen` throws away what was typed.
-rv_shell ¦ screen-ask-clears-line ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = ASKED;⏎    shell.typed.len = 0;⏎    screen_off(hw);
+rv_shell ¦ screen-ask-clears-line ¦     shell.screen = ASKED;⏎    ASKS ¦     shell.screen = ASKED;⏎    shell.typed.len = 0;⏎    ASKS
 # `system report` has the screen's mode set again.
 rv_shell ¦ screen-report-wants ¦         show_report(hw, &shell.vms, &shell.ways, disks); ¦         show_report(hw, &shell.vms, &shell.ways, disks);⏎        shell.screen = WANTED;
 # `net status` does.
@@ -2746,19 +2746,35 @@ rv_shell ¦ screen-good-unheeded ¦         if screen_good {⏎ ¦         if sc
 rv_shell ¦ screen-lost-as-shown ¦             shell.screen = LOST; ¦             shell.screen = SHOWN;
 # It is tried again and again without a key.
 rv_shell ¦ screen-lost-as-wanted ¦             shell.screen = LOST; ¦             shell.screen = WANTED;
-# Outside the proofs: `handle` heeds the wrong bit of what the firmware's side says of the screen (what the bits mean is in no contract;
-# tools/test-screen.py sees it, where the loader kept the firmware's mode).
-~ratvisor ¦ x-main-screen-wrong-bit ¦ disks, key, bit(regs.r8, 0)) ¦ disks, key, bit(regs.r8, 1))
+# `handle` heeds the wrong bit of what the firmware's side says of the screen.
+ratvisor ¦ main-screen-wrong-bit ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *typed, bit(regs.r8, 1))
+# The mode was set again, but unless a key came with that, the screen stays dark.
+rv_shell ¦ screen-good-needs-key ¦         if screen_good {⏎ ¦         if screen_good && key != 0 {⏎
+# `handle` drops it so.
+ratvisor ¦ main-good-needs-key ¦ disks, *typed, bit(regs.r8, 0)) ¦ disks, *typed, bit(regs.r8, 0) && *typed != 0)
+# Without any key the firmware is asked to set the mode again, at once.
+ratvisor ¦ main-idle-wishes ¦         *typed = input(hw, regs.rcx); ¦         *typed = input(hw, regs.rcx);⏎        if *typed == 0 && regs.rcx == 0 {⏎            shell.screen = 1;⏎        }
+# Without any key the firmware is to be asked with the next call.
+ratvisor ¦ main-idle-wishes-later ¦                 regs.rax = SCREEN;⏎            } ¦                 regs.rax = SCREEN;⏎            } else if *typed == 0 {⏎                shell.screen = 1;⏎            }
+# The firmware's key is taken for Ctrl-L, whatever it is.
+ratvisor ¦ main-input-screen ¦     if given == 0 { usb_key(hw) } else { given } ¦     if given == 0 { usb_key(hw) } else { 12 }
+# A wish that could not be asked at once is dropped by the next call without a key.
+rv_shell ¦ screen-wish-dropped ¦     if shell.screen == ASKED {⏎ ¦     if shell.screen == WANTED && key == 0 {⏎        shell.screen = SHOWN;⏎    }⏎    if shell.screen == ASKED {⏎
+# `asks_screen` says that nothing is wished for when it is only too early to ask.
+rv_shell ¦ screen-later-as-nothing ¦         return LATER; ¦         return NOTHING;
+# Outside the proofs: `screen_off` does not wait for the processors that are in the middle of a character (what processors do to each other
+# through the shared words is in no contract, and no test sees it: the moment is too short to hit).
+~rv_screen ¦ x-screen-off-no-wait ¦         if hw_counted(hw, BEGUN) == ended { ¦         if hw_counted(hw, BEGUN) >= ended {
 # Outside the proofs: what is drawn after `system boot`, when the mode is another, is drawn in the old shape (what the screen shows is in no
 # contract, and no test sees it either: ratvisor says something then only if it stops the machine).
 ~ratvisor ¦ x-main-boot-not-dark ¦                 if bit(regs.r8, 1) { ¦                 if bit(regs.r8, 2) {
 # Outside the proofs: ratvisor draws on while the mode is being set again, and if that failed (the same; tools/test-screen.py sees it).
-~rv_shell ¦ x-screen-ask-not-dark ¦     shell.screen = ASKED;⏎    screen_off(hw); ¦     shell.screen = ASKED;
+~rv_shell ¦ x-screen-ask-not-dark ¦     if !screen_off(hw) {⏎        return LATER;⏎    }⏎ ¦ 
 # Outside the proofs: `draw_char` draws on a screen that is off (the same).
-~rv_screen ¦ x-screen-dark-unheeded ¦ row >= MOST_ROWS || hw_word_get(hw, DARK) != 0 { ¦ row >= MOST_ROWS {
+~rv_screen ¦ x-screen-dark-unheeded ¦     if hw_word_get(hw, DARK) == 0 { ¦     if hw_word_get(hw, DARK) <= 1 {
 # Outside the proofs: the wish for the screen takes the place of a machine's request to its disk, which is then never done (what the answers mean
 # to the stub is in no contract).
-~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(hw, shell) { ¦             if asks_screen(hw, shell) {
+~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(hw, shell) == ASKS { ¦             if asks_screen(hw, shell) == ASKS {
 # Outside the proofs: nothing is drawn after the mode was set again (what the screen shows is in no contract; tools/test-screen.py sees it).
 ~rv_shell ¦ x-screen-not-drawn ¦             screen_on(hw);⏎            show_again(hw); ¦             screen_on(hw);
 # Outside the proofs: the processors' cells are not drawn again (the same).

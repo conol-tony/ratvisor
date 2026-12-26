@@ -2816,7 +2816,7 @@ area_left:
 area_memory:
     .quad 0
 screen_counts:
-    .quad 0, 0
+    .quad 0, 0, 0, 0
     .balign 32
 dot_bits:                                       /* the bit of each of eight pixels */
     .long 1, 2, 4, 8, 16, 32, 64, 128

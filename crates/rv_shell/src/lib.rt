@@ -710,6 +710,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
     ensures { specs.Fine result }
     ensures pool { specs.PoolIs result.vms pool pool_end }
     ensures closed { result.open ≡ true → pool < pool_end }
+    ensures screen { result.screen ≡ 0 }
 {
     let vms = if pool >= 4 && pool < pool_end && pool_end <= 512 {
         no_vms(pool * 1024, (pool_end - pool) * 1024)
@@ -3651,23 +3652,32 @@ fn prompt(hw: &mut Hw, shell: &Shell)
     entry_row(hw, b"ratvisor> ", &shell.typed.bytes[..len]);
 }
 
+/// What `asks_screen` says: that the firmware's side has nothing to do for the screen, or is to set
+/// its mode again, or is to be asked that later.
+pub const NOTHING: u64 = 0;
+pub const ASKS: u64 = 1;
+pub const LATER: u64 = 2;
+
 /// Whether the firmware's side is to set the screen's mode again now, which is then asked of it.
 /// Not while a machine's console is shown: the wish waits for the prompt. Nothing is drawn from
-/// then on, until `take_key` hears that the screen is there again.
-pub fn asks_screen(hw: &mut Hw, shell: &mut Shell) -> bool
+/// then on, until `take_key` hears that the screen is there again. As long as another processor
+/// still draws, it is not asked: the next call tries again.
+pub fn asks_screen(hw: &mut Hw, shell: &mut Shell) -> u64
     requires { specs.Fine shell.old }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
     ensures kept { specs.ShellButScreen shell.old shell.new }
-    ensures asked { result ≡ true → (shell.old.screen ≡ 1) × (shell.new.screen ≡ 2) × (64 ≤ shell.old.attached) }
-    ensures wanted { shell.old.screen ≡ 1 → 64 ≤ shell.old.attached → result ≡ true }
-    ensures not { result ≡ false → shell.new ≡ shell.old }
+    ensures asked { result ≡ 1 → (shell.old.screen ≡ 1) × (shell.new.screen ≡ 2) × (64 ≤ shell.old.attached) }
+    ensures wanted { shell.old.screen ≡ 1 → 64 ≤ shell.old.attached → result ≢ 0 }
+    ensures not { result ≢ 1 → shell.new ≡ shell.old }
 {
     if shell.screen != WANTED || shell.attached < NONE {
-        return false;
+        return NOTHING;
+    }
+    if !screen_off(hw) {
+        return LATER;
     }
     shell.screen = ASKED;
-    screen_off(hw);
-    true
+    ASKS
 }
 
 /// Takes a key that was typed (its character in bits 0 to 15, its scan code in bits 16 to 31, and

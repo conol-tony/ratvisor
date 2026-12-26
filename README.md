@@ -546,9 +546,14 @@ ports (`OnlyWay`, `forward_target`), and nowhere any more once its machine is de
 `rv_serial::put_text` requires a text that ends in CRLF (`WholeLine`), so no caller in `rv_shell` or
 `ratvisor` can send a fragment without a line end, which would take a console row of its own. That a text
 holds no other line break is not required. The firmware is asked to set the screen's mode only at the
-prompt, and only for Ctrl-L (`screen` in `handle`, `ScreenStep`); asking changes nothing else of the shell
-(`ShellButScreen`), no command asks for it (`screen` in `obey`), and the screen counts as shown again only if
-the firmware's side says that it is as it was. `cmd_desc` and `cmd_alt_desc` prove
+prompt, and only if Ctrl-L was the key of this call or of an earlier one that is still waiting (`screen` and
+`wished` in `handle`, `ScreenStep` in `take_key`). The key meant is the one that the shell was given, which
+`handle` hands out as `typed`: the firmware's own if it sent one, and else what ratvisor read from a USB
+keyboard, or 0 for none. That `typed` really is what `usb_key` read, and that `usb_key` says what was typed,
+is not proved: no contract speaks of the keyboard. Asking changes nothing else of the shell
+(`ShellButScreen`), and no command asks for it (`screen` in `obey`). With the next call, with a key or
+without, the screen counts as shown again exactly if the firmware's side says that it is as it was, unless
+that call brings another Ctrl-L (`screen_next`, and `renewed` in `handle`). `cmd_desc` and `cmd_alt_desc` prove
 the 66-byte description bound; the pure formatter `format_help_row` proves buffer bounds (`≤ 134`), exact
 padding to column 34, exact concatenation and trailing CRLF (`help_row_len`, `help_row_byte`), and
 `format_prefixed` proves the same for `tell_creation` diagnostics (`prefixed_byte`). Both `put_help_row`
@@ -1019,17 +1024,18 @@ canonical-path or hard-link aliases between protected inputs/observed transcript
 destinations upfront. Asynchronous background VM `watch` notices that arrive between commands are
 dropped from the transcript; `RUN_DIR/serial.log` keeps the full serial stream.
 
-`tools/test-screen.py` boots `ratvisor-shell.efi` under QEMU/KVM in 19 display setups, three at a
+`tools/test-screen.py` boots `ratvisor-shell.efi` under QEMU/KVM in 21 display setups, three at a
 time, and reads the picture back (QMP `screendump`), decoding every cell with `rv_screen`'s own 8×16
 font and `look` geometry. It checks the mode that the loader chose in each: among them the mini PC's,
 firmware in 800×600 with a 4K panel. In four of them it also checks that every row of `help`, of
 usage lines and of `stor create`/`stor clone` refusals is whole and aligned with the prompt and cursor
 below, and that Ctrl-L brings back the same picture after the display's mode was lost; and in all
 with a panel, that `system boot` leaves the firmware's own mode. QEMU's firmware publishes no
-EDID, so a small UEFI program (`tools/efi/panel.c`) does. In eleven of the setups that program also gives a
+EDID, so a small UEFI program (`tools/efi/panel.c`) does. In thirteen of the setups that program also gives a
 damaged EDID, or stands in for a firmware whose `SetMode` goes wrong: it refuses the best mode, sets
 another, or reports a frame buffer that is too small, wraps around or has rows shorter than their pixels,
-for which the loader has to go back to the firmware's mode; or it fails when Ctrl-L wants the mode back,
+for which the loader has to go back to the firmware's mode; it refuses that as well, and may no longer say
+what the mode is, after which only the serial port is used; or it fails when Ctrl-L wants the mode back,
 after which nothing at all may be drawn until another Ctrl-L works. It needs `gcc` and a binutils `ld` with
 `i386pep`.
 
@@ -1457,8 +1463,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1076 mutants:
-- 1058 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
+It has 1084 mutants:
+- 1066 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
 - 16 changes to a comment.
@@ -1473,7 +1479,7 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-964 are refused by the proofs. The script counts them by what refused them, as that is not equally good
+972 are refused by the proofs. The script counts them by what refused them, as that is not equally good
 evidence (for the four crates changed or re-verified for the shell's screen — `rv_screen`, `rv_serial`, `rv_shell`
 and `ratvisor` — all 243 refused mutants were rerun in full: 199 leave a goal open, 44 fail a written proof, and 0
 are refused by names only):
@@ -1501,7 +1507,8 @@ The other 112 survive, each marked in the list with its reason:
   - that a reset resets the machine (two mutants);
   - of the screen after Ctrl-L: nothing drawn again, or not the processors' cells, a wish for it that takes the
     place of a machine's request to its disk, and drawing that goes on while the screen may be another than
-    ratvisor was told (four mutants; `tools/test-screen.py` sees all of them but the one after `system boot`);
+    ratvisor was told (four mutants; `tools/test-screen.py` sees two of them, but not the one after `system
+    boot`, nor the one that does not wait for another processor's last character);
   - a handler that stops after every CPUID, and one that stops at every HLT;
   - a `leave_vmx` that gives up without trying VMCLEAR and VMXOFF;
   - a processor that says it is not ready when it is, and one that counts its variable MTRRs as
@@ -2095,7 +2102,8 @@ do not. The main gaps:
   3840×2160; without one of that shape, the largest that fits; and if the firmware publishes no EDID, or
   only a damaged one, the largest of at most 1920×1080, or its own mode if that has more pixels. The cap of
   3840×2160 holds for the firmware's own mode too: firmware that starts in 4096×2160 and publishes no EDID
-  gets 1920×1080. If the mode is refused, or is not as the firmware said, the firmware's own stays. The EDID is that of the first
+  gets 1920×1080. If the mode is refused, or is not as the firmware said, the firmware's own is set again; if
+  that fails too, ratvisor uses no screen, only the serial port. The EDID is that of the first
   display that the firmware names: with a second display it may be another's than the one that shows
   the shell. That the mini PC's firmware publishes its panel's EDID and has a 3840×2160 mode has yet to be
   confirmed there: only QEMU was tried. From 1400 rows of pixels on,
@@ -2108,7 +2116,10 @@ do not. The main gaps:
   mapped uncached.
 - A screen that was unplugged: nothing notices that it is back. Ctrl-L has the firmware's graphics driver
   set another mode and then the shell's again (`renew_screen`), and ratvisor draws the screen from what it
-  keeps, once the stub has checked that the mode, the frame buffer and its shape are what they were. That is
+  keeps, once the stub has checked that the mode, the frame buffer and its shape are what they were. Before the
+  firmware is asked, ratvisor waits until no processor is in the middle of a character (`screen_off`): that
+  rests on the order of the shared counters, which is neither proved nor tested under a race, only that the
+  request waits as long as a character is not finished. That is
   tested in QEMU, where the mode is lost but there is no link to a panel. That a real machine's driver
   starts the link again after its plug was out has yet to be confirmed on hardware, and another monitor
   than at the start was not tried.

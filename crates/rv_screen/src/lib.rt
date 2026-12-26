@@ -20,7 +20,7 @@
 
 use rv_hw::{
     Hw, hw_count_up, hw_counted, hw_cpus, hw_index, hw_put_dots, hw_screen_height, hw_screen_width, hw_text_get,
-    hw_text_put, hw_word_get, hw_word_put,
+    hw_text_put, hw_wait, hw_word_get, hw_word_put,
 };
 
 const INK: u32 = 0xd8d8d8;
@@ -44,9 +44,12 @@ const KEPT: u64 = 128;
 /// The first line of the shared text with the processors' cells: `rv_term` has those from 128 on.
 const CELLS: u64 = 608;
 
-/// Which counters `hw_count_up` counts: the console's lines, and the exits that `exit_row` showed.
+/// Which counters `hw_count_up` counts: the console's lines, the exits that `exit_row` showed, and
+/// the characters whose drawing began, and ended (`screen_off`).
 const LINES: u64 = 0;
 const EXITS: u64 = 1;
+const BEGUN: u64 = 2;
+const ENDED: u64 = 3;
 
 /// The shared word that says that something else is shown where the console is.
 const HIDDEN: u64 = 4000;
@@ -134,10 +137,36 @@ fn twice(bits: u64) -> u64
 /// From now on nothing is drawn, whichever processor would: the screen's mode is about to change,
 /// and until it is known to be the old one again, the place and the shape of the rows are not. What
 /// would have been drawn is kept, as ever, and goes to the serial port.
-pub fn screen_off(hw: &mut Hw)
+///
+/// Another processor may be in the middle of a character, having found the screen on: this waits
+/// for those, some ms at most, and says whether none is left. Who begins one says so before it
+/// looks whether the screen is off, and this looks at who began after it has turned it off; so
+/// one that this does not see finds the screen off. The ends are read before the beginnings: if
+/// they are as many, none was being drawn when the ends were read.
+pub fn screen_off(hw: &mut Hw) -> bool
     ensures { hw.new ≡ hw.old }
 {
     hw_word_put(hw, DARK, 1);
+    let mut i: u64 = 0;
+    while i < 10000 {
+        let ended = hw_counted(hw, ENDED);
+        if hw_counted(hw, BEGUN) == ended {
+            return true;
+        }
+        hw_wait(hw, 1000);
+        i += 1;
+    }
+    false
+}
+
+/// The same for good, where the caller cannot come back later: waits up to a second or so.
+pub fn screen_leave(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut looks: u64 = 0;
+    while looks < 300 && !screen_off(hw) {
+        looks += 1;
+    }
 }
 
 /// The screen is as `rv_main` was told again. `show_again` draws what it missed.
@@ -151,9 +180,21 @@ pub fn screen_on(hw: &mut Hw)
 pub fn draw_char(hw: &mut Hw, double: bool, column: u64, row: u64, byte: u8, ink: u32, paper: u32)
     ensures { hw.new ≡ hw.old }
 {
-    if column >= MOST_COLUMNS || row >= MOST_ROWS || hw_word_get(hw, DARK) != 0 {
+    if column >= MOST_COLUMNS || row >= MOST_ROWS {
         return;
     }
+    hw_count_up(hw, BEGUN);
+    if hw_word_get(hw, DARK) == 0 {
+        draw_dots(hw, double, column, row, byte, ink, paper);
+    }
+    hw_count_up(hw, ENDED);
+}
+
+/// Draws the dots of a character, for `draw_char` only.
+fn draw_dots(hw: &mut Hw, double: bool, column: u64, row: u64, byte: u8, ink: u32, paper: u32)
+    requires { (column < 240) × (row < 120) }
+    ensures { hw.new ≡ hw.old }
+{
     let mut i: u64 = 0;
     while i < 16 {
         let bits = glyph_row(byte, i);

@@ -32,7 +32,7 @@ static u8 bytes[128] = {
 static u8 damaged[128];
 static Edid none, panel = {128, 0}, broken = {128, 0};
 
-enum { FINE, REFUSED, SHORT, NARROW, WRAPS, SMALL_INFO, MOVED, OTHER_MODE };
+enum { FINE, REFUSED, SHORT, NARROW, WRAPS, SMALL_INFO, MOVED, OTHER_MODE, STUCK, GONE };
 static EFI u64 (*set_mode)(void *, u32);                /* the firmware's */
 static u32 first_mode, calls;
 
@@ -48,6 +48,38 @@ static EFI u64 troubled_set_mode(void *gop, u32 mode)
     if (trouble == WRAPS) AT(u64, now, 0x18) = 0xfffffffffffff000ull;
     if (trouble == MOVED) AT(u64, now, 0x18) += 4096;
     return status;
+}
+
+/* STUCK and GONE: every call fails, and with GONE also takes away what the mode is. The firmware's own
+ * text needs that, so this is a protocol of its own, which LocateProtocol gives in place of the other. */
+static u64 stand_in[4];                                 /* QueryMode, SetMode, Blt, Mode */
+static void *real_gop;
+static EFI u64 (*real_locate)(Guid *, void *, void **);
+
+static EFI u64 stand_in_query(void *gop, u32 mode, u64 *size, void **info)
+{
+    (void)gop;
+    EFI u64 (*query)(void *, u32, u64 *, void **) = AT(void *, real_gop, 0x00);
+    return query(real_gop, mode, size, info);
+}
+
+static EFI u64 stand_in_set(void *gop, u32 mode)
+{
+    (void)mode;
+    if (TROUBLE == GONE) {
+        AT(void *, gop, 0x18) = 0;
+        /* The firmware maps address 0, so who reads the mode there would go on with rubbish: a breakpoint
+         * on the first 8 bytes makes that an exception, with which the firmware stops. */
+        __asm__ volatile("mov %0, %%dr0\n mov %1, %%dr7" : : "r"(0ull), "r"(0xb0002ull | 0x400));
+    }
+    return 0x8000000000000007ull;
+}
+
+static EFI u64 stand_in_locate(Guid *guid, void *registration, void **out)
+{
+    if (guid->a != graphics.a) return real_locate(guid, registration, out);
+    *out = stand_in;
+    return 0;
 }
 
 __asm__(".section .data\n.balign 16\nshell:\n.incbin \"" SHELL "\"\nshell_end:\n.text\n");
@@ -105,13 +137,19 @@ EFI u64 efi_main(void *image, void *table)
     }
     AT(void *, its, 0x18) = AT(void *, ours, 0x18);     /* DeviceHandle: where its files are */
     say_mode("the firmware's mode ", gop);
-    if (TROUBLE) {
+    if (TROUBLE == STUCK || TROUBLE == GONE) {
+        real_gop = gop, real_locate = locate;
+        stand_in[0] = (u64)stand_in_query, stand_in[1] = (u64)stand_in_set, stand_in[3] = AT(u64, gop, 0x18);
+        AT(void *, boot, 0x140) = stand_in_locate;
+    } else if (TROUBLE) {
         first_mode = AT(u32, AT(void *, gop, 0x18), 0x04);
         set_mode = AT(void *, gop, 0x08);
         AT(void *, gop, 0x08) = troubled_set_mode;
     }
     start(child, 0, 0);
-    if (TROUBLE) AT(void *, gop, 0x08) = set_mode;
+    if (TROUBLE == GONE) __asm__ volatile("mov %0, %%dr7" : : "r"(0x400ull));
+    if (TROUBLE == STUCK || TROUBLE == GONE) AT(void *, boot, 0x140) = real_locate;
+    else if (TROUBLE) AT(void *, gop, 0x08) = set_mode;
     say_mode("afterwards ", gop);
     return 0x800000000000000eull;                       /* as ratvisor: the next boot option */
 }

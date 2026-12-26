@@ -176,6 +176,8 @@ efi_entry:
     mov 0x38(%rsp), %rcx
 #ifdef RV_SHELL
     call choose_mode
+    test %eax, %eax
+    jz 1f                                       /* only the serial port, then */
     mov screen_gop(%rip), %rcx
     lea screen_is(%rip), %r11
     call read_screen
@@ -635,7 +637,8 @@ read_screen:
  * what the panel is, it is the largest of at most 1920 by 1080, as a mode that the panel cannot
  * show leaves it dark. The firmware's own mode stays if ratvisor can use it and no other is better,
  * and comes back if the new one is refused, or is not what the firmware said that it would be
- * (read_screen). rbx is the system table. */
+ * (read_screen). eax is 1, or 0 if that failed too, and what the screen shows is not known: the
+ * hypervisor is then told of none. rbx is the system table. */
 choose_mode:
     push %rsi
     push %rdi
@@ -649,7 +652,7 @@ choose_mode:
     mov %rcx, %r12
     mov 0x18(%rcx), %rax                        /* gop->Mode */
     test %rax, %rax
-    jz 9f
+    jz 9f                                       /* with 0 */
     mov 0x04(%rax), %eax                        /* Mode->Mode */
     mov %eax, screen_was(%rip)
     mov %eax, screen_mode(%rip)
@@ -678,6 +681,8 @@ choose_mode:
     mov $1080, %r14d
 3:  xor %esi, %esi
 4:  mov 0x18(%r12), %rax
+    test %rax, %rax
+    jz 6f
     cmp (%rax), %esi                            /* Mode->MaxMode */
     jae 6f
     mov %r12, %rcx                              /* gop->QueryMode(gop, mode, &size, &info) */
@@ -702,19 +707,17 @@ choose_mode:
     jmp 4b
 6:  mov screen_mode(%rip), %edx
     cmp screen_was(%rip), %edx
-    je 9f
+    je 8f
     call set_mode
-    test %eax, %eax
-    jnz 8f
-    mov screen_was(%rip), %edx                  /* the old one again, as it was */
-    mov %r12, %rcx
-    call *0x08(%r12)
-8:  mov 0x18(%r12), %rax                        /* whichever it is now */
-    mov 0x04(%rax), %eax
-    mov %eax, screen_mode(%rip)
-    cmp screen_was(%rip), %eax
-    je 9f
     movq $3, screen_state(%rip)
+    test %eax, %eax
+    jnz 9f
+    movq $1, screen_state(%rip)
+    mov screen_was(%rip), %edx                  /* the old one again, as it was */
+    mov %edx, screen_mode(%rip)
+    call set_mode
+    jmp 9f
+8:  mov $1, %eax                                /* it was not touched; read_screen looks at it */
 9:  add $0x40, %rsp
     pop %r15
     pop %r14

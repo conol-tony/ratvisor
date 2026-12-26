@@ -1029,16 +1029,22 @@ key_char key =
     cond (eqb (bit_and (key / (2 ^ 32)) 12) 0) code
       (cond (ltb 63 code && ltb code 128) (code % 32) code)
 
--- Whether the firmware is asked to set the screen's mode again (`screen`) only follows from the
--- keys: 0 is as it should be, 1 wanted, 2 asked, 3 failed. It is wanted only if it was, or for
--- Ctrl-L at the prompt; it is as it should be only if it was, or if it was asked and the
--- firmware's side says that it is; and `take_key` itself never says that it was asked.
+-- What becomes of `screen` (0 is as it should be, 1 wanted, 2 asked, 3 failed) without a Ctrl-L: if
+-- the firmware was asked, its side says whether the screen is as it should be, and else nothing.
+abbrev pub screen_next : ℕ → Bool → ℕ
+screen_next was good = cond (eqb was 2) (cond good 0 3) was
+
+-- Whether the firmware is asked to set the screen's mode again only follows from the keys. Ctrl-L
+-- at the prompt wants it, in a machine's console it is the machine's; any other key, or none,
+-- changes nothing but what `screen_next` says; and `take_key` itself never says that it was asked.
 abbrev pub ScreenStep : Shell → Shell → ℕ → Bool → Type 0
 ScreenStep old new key good =
     (new.screen ≡ 1 → old.screen ≢ 1 → (key_char key ≡ 12) × (64 ≤ new.attached) × (old.begun ≡ true))
   × (new.screen ≡ 0 → old.screen ≢ 0 → (old.screen ≡ 2) × (good ≡ true))
   × (new.screen ≡ 2 → (old.screen ≡ 2) × (old.begun ≡ false))
-  × (new.screen ≤ 3 ⊎ new.screen ≡ old.screen)
+  × (old.begun ≡ false → new.screen ≡ old.screen)
+  × (old.begun ≡ true → key_char key ≢ 12 → new.screen ≡ screen_next old.screen good)
+  × (old.begun ≡ true → new.screen ≢ 1 → new.screen ≡ screen_next old.screen good)
 
 abbrev pub ReportMatches : Vms → Disks Token Medium → Bool → Bool → Bool → Bool → Bool → Bool → ReportStats → Type 0
 ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
