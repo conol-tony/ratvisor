@@ -1369,6 +1369,17 @@ pub fn pending(volumes: &Volumes) -> u64
     volumes.work.graph[12]
 }
 
+/// Word by word: as one value a bank would go over the stack, which has not the room for its 128 KiB.
+fn copy_bank(from: &Bank, to: &mut Bank)
+    ensures { to.new ≡ from.now }
+{
+    let mut i: usize = 0;
+    while i < 16384 {
+        to[i] = from[i];
+        i += 1;
+    }
+}
+
 /// Makes `work.draft` a copy of the inventory that is selected, for the next generation, to be changed before `publish`.
 pub fn begin(volumes: &mut Volumes)
     ensures { volumes.new.medium ≡ volumes.old.medium }
@@ -1379,7 +1390,7 @@ pub fn begin(volumes: &mut Volumes)
     }
     ensures copied { (i : ℕ) → i ≢ 3 → specs.get_or volumes.new.work.old.draft i 0 ≡ specs.get_or volumes.old.work.old.graph i 0 }
 {
-    volumes.work.draft = volumes.work.graph;
+    copy_bank(&volumes.work.graph, &mut volumes.work.draft);
     volumes.work.draft[3] = volumes.work.graph[3].wrapping_add(1);
 }
 
@@ -1441,7 +1452,7 @@ fn commit(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     match outcome {
         Outcome::Done => {
             volumes.seal = seal;
-            volumes.work.graph = volumes.work.draft;
+            copy_bank(&volumes.work.draft, &mut volumes.work.graph);
         }
         Outcome::Failed => {
             volumes.doubt = true;
