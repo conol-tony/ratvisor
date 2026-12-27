@@ -1082,9 +1082,19 @@ def scenario_vm_lifecycle(shell, report):
         shell,
         report,
         "vm clone web copy cold",
-        "with cold it copies a volume, and says that web has none",
-        exact="there is no virtual machine with that name or number and a volume",
+        "with cold it makes a stopped machine, also of one without a disk",
+        exact="created vm 1 copy",
+        absent=("cloned volume",),
     )
+    ask(
+        shell,
+        report,
+        "vm list",
+        "the clone is stopped and has no volume, and web runs on",
+        expect=("vm 0 web: running, 512 MiB, 1 vcpus", "vm 1 copy: stopped, 512 MiB, 1 vcpus"),
+        absent=("volume",),
+    )
+    ask(shell, report, "vm delete copy", "vm delete removes the clone", expect=("deleted",))
     for cmd in ("vm job", "vm cancel"):
         ask(shell, report, cmd, f"`{cmd}` with no job says so", exact="no job")
     ask(
