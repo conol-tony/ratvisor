@@ -1,3 +1,180 @@
-from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub ruleset default_tactic = (auto)
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bits use test_bit, test_bit-bit_or, test_bit-two-pow, two-pow-lt-two-pow, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, set, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use Some
+from native.Nat use mod-eq_of_lt, one-mul
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rv_switch.types use Frame, Graph, Port
+from Rattle.rv_switch.specs use Fine, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, known, leads, listed, managed, many, no_port, one, port, switch_at, vlan_at
+from Rattle.rv_switch.crate.needs use graph_check-returns-goal
+
+-- Each search, one place further.
+pub listed_none : (vlans : List ℕ) (count vlan : ℕ) → listed vlans count vlan 0 ≡ false
+unfolding listed
+listed_none vlans count vlan = refl
+
+pub listed_next : (vlans : List ℕ) (count vlan n : ℕ)
+    → listed vlans count vlan (n + 1) ≡ (listed vlans count vlan n || (ltb n count && eqb (get_or vlans n 0) vlan))
+unfolding listed
+listed_next vlans count vlan n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (listed vlans count vlan) on
+
+pub known_none : (g : Graph) (mac : ℕ) → known g mac 0 ≡ false
+unfolding known
+known_none g mac = refl
+
+pub known_next : (g : Graph) (mac n : ℕ) → known g mac (n + 1) ≡ (known g mac n || eqb (port g n).mac mac)
+unfolding known
+known_next g mac n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (known g mac) on
+
+pub is_switch_none : (g : Graph) (id : ℕ) → is_switch g id 0 ≡ false
+unfolding is_switch
+is_switch_none g id = refl
+
+pub is_switch_next : (g : Graph) (id n : ℕ)
+    → is_switch g id (n + 1) ≡ (is_switch g id n || (not (eqb id 0) && eqb (switch_at g n).id id))
+unfolding is_switch
+is_switch_next g id n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (is_switch g id) on
+
+pub managed_none : (g : Graph) (s v : ℕ) → managed g s v 0 ≡ false
+unfolding managed
+managed_none g s v = refl
+
+pub managed_next : (g : Graph) (s v n : ℕ) → managed g s v (n + 1) ≡ (managed g s v n || leads g s v n)
+unfolding managed
+managed_next g s v n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (managed g s v) on
+
+pub assigned_none : (g : Graph) (vm s v : ℕ) → assigned g vm s v 0 ≡ 0
+unfolding assigned
+assigned_none g vm s v = refl
+
+pub assigned_next : (g : Graph) (vm s v n : ℕ)
+    → assigned g vm s v (n + 1)
+      ≡ cond (leads g s v n) ((gateway g n).address % 4294967296 / 256 * 256 + 2 + vm % 64) (assigned g vm s v n)
+unfolding assigned
+assigned_next g vm s v n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (assigned g vm s v) on
+
+-- One more bit in a mask.
+pub no_bits : (k : ℕ) → test_bit 0 k ≡ false
+no_bits k = zero-test_bit k
+
+pub one_more : (m vm k : ℕ) → vm < 64 → test_bit (bit_or m ((1 * (2 ^ vm)) % (2 ^ 64))) k ≡ (test_bit m k || eqb k vm)
+one_more m vm k below =
+    let small : 2 ^ vm < 2 ^ 64 = two-pow-lt-two-pow vm 64 below in
+    let same : (1 * (2 ^ vm)) % (2 ^ 64) ≡ 2 ^ vm = grind_qf (one-mul (2 ^ vm), mod-eq_of_lt small) in
+    ap (λ x. test_bit (bit_or m x) k) same ∙ test_bit-bit_or m (2 ^ vm) k ∙ ap (λ b. test_bit m k || b) (test_bit-two-pow vm k)
+
+-- Behind the bytes there is nothing, and what was put back is as it was.
+pub beyond : (f : Frame) (at : ℕ) → length f.bytes ≡ 1518 → 1518 ≤ at → one f at ≡ 0
+beyond f at all far = get_or-eq_default f.bytes 0 (subst (λ n. n ≤ at) (sym all) far)
+
+pub put_back : {A : Type 0} (l : List A) (i : ℕ) (a b : A) → get_elem? l i ≡ Some b → set (set l i a) i b ≡ l
+put_back [] i a b is = refl
+put_back (x ∷ xs) zero a b is = grind_qf
+put_back (x ∷ xs) (suc i) a b is = ap (λ r. x ∷ r) (put_back xs i a b is)
+
+pub ruleset default_tactic = (auto, no_bits, one_more, beyond, put_back, listed_none, listed_next, known_none, known_next, is_switch_none, is_switch_next, managed_none, managed_next, assigned_none, assigned_next, get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set)
+
+pub graph_check-returns {𝓁} : graph_check-returns-goal {𝓁}
+unfolding Fine
+graph_check-returns known = grind default_tactic
+
+-- ---- What follows from the graph's rules, and nothing in the code needs.
+
+-- A port that is in no segment gets nothing, whoever sends: private machines stay alone, as they were without switches.
+pub alone_gets_nothing : (g : Graph) (from_ : ℕ) (f : Frame) (vm : ℕ) → (port g vm).mode ≤ 1 → gets g from_ f vm ≡ false
+alone_gets_nothing g from_ f vm alone = grind_qf
+
+-- And what comes from one goes nowhere.
+pub alone_gives_nothing : (g : Graph) (from_ : ℕ) (f : Frame) (vm : ℕ)
+    → from_ < 64 → (port g from_).mode ≤ 1 → gets g from_ f vm ≡ false
+alone_gives_nothing g from_ f vm below alone = grind_qf
+
+-- Who gets a frame is another one than who sent it, is at the same switch, and has the frame's VLAN there. The same VLAN at
+-- another switch is not enough.
+pub same_segment : (g : Graph) (from_ : ℕ) (f : Frame) (vm : ℕ) → gets g from_ f vm ≡ true
+    → (vm ≢ from_) × ((port g vm).switch ≡ (entry g from_).switch)
+        × (listed (port g vm).vlans (port g vm).count (vlan_at (entry g from_) f) 8 ≡ true)
+same_segment g from_ f vm got = grind_qf
+
+pub other_switch : (g : Graph) (from_ : ℕ) (f : Frame) (vm : ℕ)
+    → (port g vm).switch ≢ (entry g from_).switch → gets g from_ f vm ≡ false
+other_switch g from_ f vm other = grind_qf
+
+-- A machine's frame is from its own card, or nobody gets it.
+pub own_card : (g : Graph) (from_ : ℕ) (f : Frame) (vm : ℕ)
+    → from_ < 64 → gets g from_ f vm ≡ true → card f 6 ≡ (port g from_).mac
+own_card g from_ f vm below got = grind_qf
+
+-- A frame for one card has one receiver at most.
+pub one_receiver : (g : Graph) (from_ : ℕ) (f : Frame) (a b : ℕ)
+    → PortsFine g → a < 64 → b < 64 → many (card f 0) ≡ false → gets g from_ f a ≡ true → gets g from_ f b ≡ true → a ≡ b
+one_receiver g from_ f a b fine a< b< one_card got_a got_b =
+    let mac_a : (port g a).mac ≡ card f 0 = grind_qf in
+    let mac_b : (port g b).mac ≡ card f 0 = grind_qf in
+    let after : a < b → (port g a).mac ≢ (port g b).mac = λ lt. (fine b b<).4 a lt in
+    let before : b < a → (port g b).mac ≢ (port g a).mac = λ lt. (fine a a<).4 b lt in
+    grind_qf
+
+-- With a tag or without, the first twelve bytes are the ones that came, and all behind the tag is what is there without it,
+-- four further. So a tag that was put in and taken out again leaves the frame as it was.
+pub cards_kept : (f : Frame) (had has : Bool) (vlan i : ℕ) → i < 12 → byte_as f had has vlan i ≡ one f i
+cards_kept f had has vlan i first = grind_qf
+
+pub payload_kept : (f : Frame) (had : Bool) (vlan i : ℕ) → 12 ≤ i → byte_as f had true vlan (i + 4) ≡ byte_as f had false vlan i
+payload_kept f had vlan i behind = grind_qf
+
+pub nothing_added : (f : Frame) (vlan i : ℕ) → byte_as f false false vlan i ≡ one f i
+nothing_added f vlan i = grind_qf
+
+-- ---- That the rules let something through: one graph, and frames in it.
+
+-- Machines 0 and 1 have VLAN 7 at switch 5, machine 2 has 7 and 9 there with tags, and machine 3 has VLAN 7 at switch 6.
+pub sample_port : ℕ → ℕ → ℕ → ℕ → ℕ → Port
+sample_port mode at first second mac = record {
+    mode = mode; switch = at; count = cond (eqb second 0) 1 2; vlans = [ first, second, 0, 0, 0, 0, 0, 0 ];
+    mac = 2199023255552 + mac; binding = 0
+  }
+
+pub sample : Graph
+sample = record {
+    switches = [ record { id = 5; name_low = 0; name_high = 0 }, record { id = 6; name_low = 0; name_high = 0 } ];
+    ports = [ sample_port 2 5 7 0 1, sample_port 2 5 7 0 2, sample_port 3 5 7 9 3, sample_port 2 6 7 0 4 ];
+    gateways = []; uplink = no_port
+  }
+
+-- 60 bytes from machine 0: to machine 1's card, and to all.
+pub sample_frame : List ℕ → Frame
+sample_frame to = record { bytes = to ++ [ 2, 0, 0, 0, 0, 1, 8, 0 ] ; len = 60 }
+
+pub to_one : Frame
+to_one = sample_frame [ 2, 0, 0, 0, 0, 2 ]
+
+pub to_all : Frame
+to_all = sample_frame [ 255, 255, 255, 255, 255, 255 ]
+
+pub one_gets_it : (gets sample 0 to_one 1 ≡ true) × (gets sample 0 to_one 2 ≡ false) × (gets sample 0 to_one 3 ≡ false)
+unfolding sample sample_port to_one sample_frame listed
+one_gets_it = (refl, refl, refl)
+
+pub all_there_get_it : (gets sample 0 to_all 0 ≡ false) × (gets sample 0 to_all 1 ≡ true) × (gets sample 0 to_all 2 ≡ true)
+    × (gets sample 0 to_all 3 ≡ false)
+unfolding sample sample_port to_all sample_frame listed
+all_there_get_it = (refl, refl, refl, refl)

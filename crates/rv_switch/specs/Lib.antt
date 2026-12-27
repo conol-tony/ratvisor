@@ -1,1 +1,250 @@
 pub mod Allows
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+pub from native.Bool use eqb, leb
+pub from native.Bits use test_bit
+from std.Bool use Bool, cond, ◌||◌
+pub from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+pub from native.List use get_or
+from Rattle.rv_switch.types use Frame, Gateway, Graph, Port, Switch
+
+-- What is in a frame, whose first byte is the highest; the address of a card has six.
+abbrev pub one : Frame → ℕ → ℕ
+one f at = get_or f.bytes at 0
+
+abbrev pub two : Frame → ℕ → ℕ
+two f at = one f at * 256 + one f (at + 1)
+
+abbrev pub four : Frame → ℕ → ℕ
+four f at = two f at * 65536 + two f (at + 2)
+
+abbrev pub card : Frame → ℕ → ℕ
+card f at = two f at * 4294967296 + four f (at + 2)
+
+-- 802.1Q's tag, and those that providers use; and an address that is for many cards.
+abbrev pub tag_type : ℕ → Bool
+tag_type kind = eqb kind 33024 || eqb kind 34984 || eqb kind 37120 || eqb kind 37376 || eqb kind 37632
+
+abbrev pub many : ℕ → Bool
+many mac = eqb (mac / 1099511627776 % 2) 1
+
+-- The rows of the graph.
+abbrev pub no_port : Port
+no_port = record { mode = 0; switch = 0; count = 0; vlans = [ 0, 0, 0, 0, 0, 0, 0, 0 ]; mac = 0; binding = 0 }
+
+abbrev pub port : Graph → ℕ → Port
+port g i = get_or g.ports i no_port
+
+abbrev pub switch_at : Graph → ℕ → Switch
+switch_at g i = get_or g.switches i (record { id = 0; name_low = 0; name_high = 0 })
+
+abbrev pub gateway : Graph → ℕ → Gateway
+gateway g i = get_or g.gateways i (record { switch = 0; vlan = 0; address = 0; mode = 0 })
+
+abbrev pub vlan_of : Port → ℕ → ℕ
+vlan_of p i = get_or p.vlans i 0
+
+-- Whether `vlan` is one of the first `count` in the list, among its first `n` places.
+unfoldable pub listed : List ℕ → ℕ → ℕ → ℕ → Bool
+listed vlans count vlan zero = false
+listed vlans count vlan (suc n) = listed vlans count vlan n || (ltb n count && eqb (get_or vlans n 0) vlan)
+
+-- Whether a port is in the segment of the switch `s` and the VLAN `v`: both have to be the port's own.
+abbrev pub joined : Port → ℕ → ℕ → Bool
+joined p s v = (eqb p.mode 2 || eqb p.mode 3) && not (eqb s 0) && eqb p.switch s && listed p.vlans p.count v 8
+
+-- Whether one of the first `n` machines' cards has the address; whether one of the first `n` switches has the ID; and
+-- whether one of the first `n` gateways is the segment's.
+unfoldable pub known : Graph → ℕ → ℕ → Bool
+known g mac zero = false
+known g mac (suc n) = known g mac n || eqb (port g n).mac mac
+
+unfoldable pub is_switch : Graph → ℕ → ℕ → Bool
+is_switch g id zero = false
+is_switch g id (suc n) = is_switch g id n || (not (eqb id 0) && eqb (switch_at g n).id id)
+
+abbrev pub leads : Graph → ℕ → ℕ → ℕ → Bool
+leads g s v i = not (eqb s 0) && eqb (gateway g i).switch s && eqb (gateway g i).vlan v
+
+unfoldable pub managed : Graph → ℕ → ℕ → ℕ → Bool
+managed g s v zero = false
+managed g s v (suc n) = managed g s v n || leads g s v n
+
+unfoldable pub assigned : Graph → ℕ → ℕ → ℕ → ℕ → ℕ
+assigned g vm s v zero = 0
+assigned g vm s v (suc n) =
+    cond (leads g s v n) ((gateway g n).address % 4294967296 / 256 * 256 + 2 + vm % 64) (assigned g vm s v n)
+
+-- Where a frame came in: below 64 at that machine's port, and else at the uplink.
+abbrev pub entry : Graph → ℕ → Port
+entry g from_ = cond (ltb from_ 64) (port g from_) g.uplink
+
+abbrev pub vlan_at : Port → Frame → ℕ
+vlan_at p f = cond (eqb p.mode 3) (two f 14 % 4096) (vlan_of p 0)
+
+abbrev pub router_card : ℕ
+router_card = 2690284549633
+
+-- Who may have sent it: at a machine's port only the port's own card; and at the uplink no card that is on this side.
+abbrev pub sender : Graph → ℕ → Port → ℕ → Bool
+sender g from_ p mac =
+    not (eqb mac 0) && not (many mac)
+      && cond (ltb from_ 64) (eqb mac p.mac) (not (known g mac 64) && not (eqb mac router_card) && not (eqb mac p.mac))
+
+-- Why a frame may not come in there, or 0. At an access port it has no tag, and at a trunk just one.
+abbrev pub fault_tag : Port → Frame → ℕ
+fault_tag p f =
+    cond (eqb p.mode 2)
+      (cond (tag_type (two f 12)) 4 (cond (ltb 1514 f.len) 2 0))
+      (cond (not (eqb (two f 12) 33024)) 4 (cond (ltb f.len 18) 1 (cond (tag_type (two f 16)) 4 0)))
+
+abbrev pub fault : Graph → ℕ → Frame → ℕ
+fault g from_ f =
+    let p = entry g from_ in
+    cond ((not (eqb p.mode 2) && not (eqb p.mode 3)) || eqb p.switch 0) 5
+      (cond (ltb f.len 14) 1
+        (cond (ltb 1518 f.len) 2
+          (cond (not (sender g from_ p (card f 6))) 3
+            (cond (not (eqb (fault_tag p f) 0)) (fault_tag p f)
+              (cond (not (listed p.vlans p.count (vlan_at p f) 8)) 4
+                (cond (eqb (card f 0 / 16) 103282638848) 6 0))))))
+
+-- Whether machine `vm` gets it: the frame may come in; the port is another one; it is in the very segment that the frame is
+-- of; and the frame is for its card, or for many.
+abbrev pub gets : Graph → ℕ → Frame → ℕ → Bool
+gets g from_ f vm =
+    let p = entry g from_ in
+    eqb (fault g from_ f) 0 && not (eqb vm from_) && joined (port g vm) p.switch (vlan_at p f)
+      && (many (card f 0) || eqb (port g vm).mac (card f 0))
+
+-- Whether the uplink gets it: what comes from a machine, is of a segment that the uplink is in, and is for many or for no card
+-- on this side, in whatever segment that is.
+abbrev pub ours : Graph → ℕ → Bool
+ours g mac = known g mac 64 || eqb mac router_card || eqb mac g.uplink.mac
+
+abbrev pub uplinked : Graph → ℕ → Frame → Bool
+uplinked g from_ f =
+    let p = entry g from_ in
+    eqb (fault g from_ f) 0 && ltb from_ 64 && (many (card f 0) || not (ours g (card f 0)))
+      && joined g.uplink p.switch (vlan_at p f)
+
+abbrev pub routed : Graph → ℕ → Frame → Bool
+routed g from_ f =
+    let p = entry g from_ in
+    eqb (fault g from_ f) 0 && ltb from_ 64 && (many (card f 0) || eqb (card f 0) router_card)
+      && managed g p.switch (vlan_at p f) 16
+
+-- The frame that goes on. `had` says that it came with a tag, and `has` that it goes with one. Its byte `i` is, without a
+-- tag, the same as it came but for the four of the tag at 12; and with one, the tag has the VLAN and nothing else, and all
+-- behind it is four further.
+abbrev pub plain_long : Frame → Bool → ℕ
+plain_long f had = cond had (f.len - 4) f.len
+
+abbrev pub long_as : Frame → Bool → Bool → ℕ
+long_as f had has = cond has (plain_long f had + 4) (plain_long f had)
+
+abbrev pub plain_byte : Frame → Bool → ℕ → ℕ
+plain_byte f had i = cond (had && leb 12 i) (one f (i + 4)) (one f i)
+
+abbrev pub tag_byte : ℕ → ℕ → ℕ
+tag_byte vlan i = cond (eqb i 12) 129 (cond (eqb i 13) 0 (cond (eqb i 14) (vlan / 256 % 16) (vlan % 256)))
+
+abbrev pub byte_as : Frame → Bool → Bool → ℕ → ℕ → ℕ
+byte_as f had has vlan i =
+    cond has (cond (ltb i 12) (plain_byte f had i) (cond (ltb i 16) (tag_byte vlan i) (plain_byte f had (i - 4)))) (plain_byte f had i)
+
+-- What a machine may say and hear while it is new: ARP; DHCP over IPv4, in a packet that is no fragment; IPv6's questions and
+-- answers of neighbours and routers; and DHCP over IPv6. What it says is from its own card, and from its own IPv4 address
+-- `own` or none, if ratvisor knows it, which `own` other than 0 says.
+abbrev pub its_own : ℕ → ℕ → Bool
+its_own own ip = eqb own 0 || eqb ip 0 || eqb ip own
+
+abbrev pub configures : Frame → Bool → Bool → ℕ → ℕ → Bool
+configures f had to_it mac own =
+    let e = cond had 4 0 in
+    let kind = two f (e + 12) in
+    cond (ltb 1518 f.len || ltb f.len (e + 42) || (not to_it && not (eqb (card f 6) mac))) false
+      (cond (eqb kind 2054)
+        (eqb (four f (e + 14)) 67584 && eqb (two f (e + 18)) 1540
+          && (to_it || (eqb (card f (e + 22)) mac && its_own own (four f (e + 28)))))
+        (cond (eqb kind 2048)
+          (eqb (one f (e + 14)) 69 && eqb (two f (e + 20) % 16384) 0 && eqb (one f (e + 23)) 17
+            && eqb (four f (e + 34)) (cond to_it 4390980 4456515) && (to_it || its_own own (four f (e + 26))))
+          (cond (not (eqb kind 34525) || ltb f.len (e + 62) || not (eqb (one f (e + 14) / 16) 6)) false
+            (cond (eqb (one f (e + 20)) 58)
+              (leb 133 (one f (e + 54)) && leb (one f (e + 54)) 136 && (to_it || not (eqb (one f (e + 54)) 134)))
+              (eqb (one f (e + 20)) 17 && eqb (four f (e + 54)) (cond to_it 35848738 35783203))))))
+
+-- ---- The graph's own rules.
+
+-- One card's address, given locally, and not ratvisor's.
+abbrev pub local_card : ℕ → Bool
+local_card mac = ltb mac 281474976710656 && eqb (mac / 1099511627776 % 4) 2 && not (eqb mac router_card)
+
+abbrev pub VlansFine : Port → Type 0
+VlansFine p = (p.count ≤ 8)
+  × ((i : ℕ) → i < 8 → i < p.count → (1 ≤ vlan_of p i) × (vlan_of p i ≤ 4094) × ((j : ℕ) → j < i → vlan_of p j ≢ vlan_of p i))
+  × ((i : ℕ) → i < 8 → p.count ≤ i → vlan_of p i ≡ 0)
+
+-- Private and unplugged ports are in nothing; an access port has one VLAN, and a trunk one or more; and the switch is there.
+abbrev pub PortFine : Graph → Port → Type 0
+PortFine g p = (p.mode ≤ 3) × VlansFine p
+  × (p.mode ≤ 1 → (p.switch ≡ 0) × (p.count ≡ 0))
+  × (p.mode ≡ 2 → p.count ≡ 1)
+  × (2 ≤ p.mode → (1 ≤ p.count) × (is_switch g p.switch 8 ≡ true))
+
+-- The port is in no segment of which ratvisor is the router.
+abbrev pub Unmanaged : Graph → Port → Type 0
+Unmanaged g p = (i : ℕ) → i < 16 → (gateway g i).switch ≢ 0 → joined p (gateway g i).switch (gateway g i).vlan ≡ false
+
+abbrev pub SwitchesFine : Graph → Type 0
+SwitchesFine g = (i j : ℕ) → i < 8 → j < i → (switch_at g i).id ≢ 0 → (switch_at g j).id ≢ (switch_at g i).id
+
+abbrev pub PortsFine : Graph → Type 0
+PortsFine g = (i : ℕ) → i < 64
+  → PortFine g (port g i) × (local_card (port g i).mac ≡ true) × ((port g i).mac ≢ g.uplink.mac)
+      × ((port g i).mode ≡ 3 → Unmanaged g (port g i))
+      × ((j : ℕ) → j < i → (port g j).mac ≢ (port g i).mac)
+
+-- 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16, without the machines' own 10.213.0.0/16.
+abbrev pub gateway_address : ℕ → Bool
+gateway_address a = ltb a 4294967296 && eqb (a % 256) 1 && not (eqb (a / 65536) 2773)
+  && (eqb (a / 16777216) 10 || eqb (a / 1048576) 2753 || eqb (a / 65536) 49320)
+
+abbrev pub GatewayFine : Graph → ℕ → Type 0
+GatewayFine g i =
+    let w = gateway g i in
+    (is_switch g w.switch 8 ≡ true) × (1 ≤ w.vlan) × (w.vlan ≤ 4094) × (w.mode ≤ 3) × (gateway_address w.address ≡ true)
+      × (g.uplink.mode ≢ 0 → w.mode < 2)
+      × ((j : ℕ) → j < i → (gateway g j).switch ≢ 0
+          → (((gateway g j).switch ≢ w.switch) ⊎ ((gateway g j).vlan ≢ w.vlan)) × ((gateway g j).address ≢ w.address))
+
+abbrev pub GatewaysFine : Graph → Type 0
+GatewaysFine g = (i : ℕ) → i < 16 → (gateway g i).switch ≢ 0 → GatewayFine g i
+
+unfoldable pub Fine : Graph → Type 0
+Fine g = (g.uplink.mode ≢ 1) × PortFine g g.uplink × Unmanaged g g.uplink × SwitchesFine g × PortsFine g × GatewaysFine g
+
+-- Only the port of machine `vm` changes. It is `p`, and its binding is the one after the old one's.
+abbrev pub Rebound : Graph → Graph → ℕ → Port → Type 0
+Rebound old new vm p =
+    (vm < 64) × (port new vm ≡ record p { binding = (port old vm).binding + 1 })
+      × ((i : ℕ) → i ≢ vm → port new i ≡ port old i)
+      × (new.switches ≡ old.switches) × (new.gateways ≡ old.gateways) × (new.uplink ≡ old.uplink)
+
+-- ---- The inventory's words.
+abbrev pub turned : ℕ → ℕ
+turned mac =
+    ((((mac % 256 * 256 + mac / 256 % 256) * 256 + mac / 65536 % 256) * 256 + mac / 16777216 % 256) * 256
+      + mac / 4294967296 % 256) * 256 + mac / 1099511627776 % 256
+
+abbrev pub port_from : List ℕ → Port
+port_from row = record {
+    mode = get_or row 12 0; switch = get_or row 13 0; count = get_or row 14 0;
+    vlans = [ get_or row 15 0, get_or row 16 0, get_or row 17 0, get_or row 18 0, get_or row 19 0, get_or row 20 0, get_or row 21 0, get_or row 22 0 ];
+    mac = turned (get_or row 23 0); binding = get_or row 25 0
+  }
