@@ -4538,7 +4538,7 @@ rv_net ¦ place-other-in-six ¦         let n = (start + i) % COUNT;⏎        l
 # A machine's own connection takes the first place of all when each is kept for a peer.
 rv_net ¦ place-first-out ¦         return COUNT;⏎    }⏎    talks[oldest as usize] = Talk { ¦         return start;⏎    }⏎    talks[oldest as usize] = Talk {
 # What comes from outside takes a connection's place, although no way in leads anywhere.
-rv_net ¦ came-unled ¦     let n = answered(fours, &key, key_l4, error); ¦     let _ = connection(hw, fours, 1024, from);⏎    let n = answered(fours, &key, key_l4, error);
+rv_net ¦ came-unled ¦     let n = answered(fours, &key, key_l4, error); ¦     let times = times_at(hw, CONNECTIONS, 0);⏎    let _ = connection(hw, fours, &times, 1024, from);⏎    let n = answered(fours, &key, key_l4, error);
 # The frame that is asked about is not the one that goes on: it is read from where frames from outside are.
 rv_net ¦ admit-other-frame ¦                 if passes(ways, vm, card_of(hw, vm), &f) { ¦                 if passes(ways, vm, card_of(hw, vm), &original(hw, FROM_OUTSIDE + FRAME, len)) {
 # A machine that is new sends whatever it likes.
