@@ -12,7 +12,7 @@ rattle=$RATTLE_HOME/bin/rattle
 library=$RATTLE_HOME/toolchain/root/bazel-out/k8-fastbuild/bin/library
 out=${1:-build/regress}
 mkdir -p "$out"
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 # The reset, and a read of a device's registers, are functions of rv_vm's own, so the test takes a copy of that crate where they
 # are public, which is all that differs,
 # and compiles that and the crates that use it again.

@@ -1,0 +1,376 @@
+# Interfaces of 0.2.0
+
+What the parts of 0.2.0 (suspend and restore, running clones, switches and bridging) have to agree on. It fixes
+numbers, names and owners before the parts are written. "Reserved" means that the number is taken and nothing uses it
+yet: nothing in this file says that a feature works.
+
+A number here changes only together with everything that uses it, in one change that says so. Two files hold what this
+one leaves open:
+
+* `docs/INVENTORY.md` (D1) fixes every byte of the area's header, selector and banks. Where it and this file differ
+  about a field *inside* a sector, it wins.
+* `docs/STATE.md` (C1) fixes every byte of a saved machine, once the rate of the time-stamp counter has been measured
+  in at least ten cold starts of QEMU. Until then its field offsets are open.
+
+All numbers on a drive are little-endian words of 64 bits unless something else is said. A name is 16 bytes: 1–15 of
+`a-z 0-9 -`, the first a letter, and then zeros. A sector has 512 bytes. CRC means CRC32C,
+in the low 32 bits of a word whose other bits are zero, computed with that word taken as zero.
+
+## Limits
+
+| What | Most | Constant |
+|---|---|---|
+| Machines, defined | 64 | `rv_vm::MACHINES` |
+| Processors of a machine | 64 | `rv_vm::MOST_CPUS`, `rv_state::STATE_CPUS` |
+| Places for them on one processor | 16 | `rv_vm::SLOTS` |
+| Volumes, hidden ones too | 128 | `rv_volumes::VOLUMES` |
+| Sectors of a volume | 33,554,432 (16 GiB) | `rv_volumes::VOLUME_SECTORS` |
+| Memory of a saved machine | 15,360 MiB | `rv_state::STATE_MIB` |
+| Disks and network cards of a machine | 1 each | |
+| Switches | 8 | `rv_switch::SWITCHES` |
+| Ports | 64, one for each machine | `rv_switch::PORTS` |
+| Gateways, all switches together | 16 | `rv_switch::GATEWAYS` |
+| VLANs of a trunk | 8 | `rv_switch::TRUNK_VLANS` |
+| VLAN numbers | 1–4094 | `rv_switch::FIRST_VLAN`, `LAST_VLAN` |
+| Ports forwarded from outside | 64 | `rv_net::MOST_WAYS` |
+| Frame without a tag, and with one | 1514, 1518 bytes, check sequence not counted | `rv_switch::UNTAGGED`, `TAGGED` |
+| Uplinks | 1 | |
+| Jobs at a time | 1 | |
+
+## Identities
+
+There are four kinds of number for a machine. They must not be mixed.
+
+| Name | What it is | Lives |
+|---|---|---|
+| slot | 0–63: what the shell shows, and the index of every table | as long as the definition |
+| stable ID | from the area's next ID, never used again, never 0 | on the drive |
+| binding generation | grows when the machine's port changes | on the drive |
+| owner generation | grows whenever other execution comes to the slot: start, stop, end, delete, import | until power goes |
+
+* Stable IDs number machines, switches, public volumes that something refers to, images and jobs' reservations, all from
+  one counter. The first is 1. A graph publication that reserves an ID comes before any object that has it.
+* With no area, or an area of 0.1, there are no stable IDs: 0 means "none" everywhere, and never equals another 0.
+* A slot alone is no permission. Whoever keeps a slot across a turn of the loop keeps the owner generation too, and
+  compares it before acting.
+* A counter that would wrap refuses the operation. None starts again from 0.
+
+## One job
+
+The shell's processor (the BSP) owns at most one job. Everything that changes definitions, volumes or the graph is refused while there is one,
+except as the table says.
+
+| Number | Kind | Phases, in order |
+|---|---|---|
+| 0 | none | 0 |
+| 1 | suspend | 1 reserve, 2 park, 3 sync, 4 stage, 5 copy, 6 publish, 7 retire, 8 clean |
+| 2 | resume | 1 reserve, 4 stage, 5 copy, 6 publish, 8 clean, 9 release |
+| 3 | restore | 1 reserve, 4 stage, 5 copy, 6 publish, 8 clean, 9 release |
+| 4 | fork | 1 reserve, 2 park, 3 sync, 4 stage, 5 copy, 6 publish, 9 release, 10 identity |
+| 5 | cold copy | 1 reserve, 3 sync, 4 stage, 6 publish, 8 clean |
+| 6 | discard | 6 publish, 8 clean |
+| 7 | recover | 6 publish, 8 clean |
+| 8 | upgrade | 4 stage, 6 publish |
+
+* The job's generation grows by one at each admission and at each cancel that is accepted. An acknowledgment with any
+  other generation is not one.
+* Cancel is accepted before phase 6 and only asks: the job goes to 11, undoing. From phase 6 on the answer is
+  `too late to cancel`.
+* 12 is blocked: a drive or a processor does not answer. What the job holds stays held. No timeout releases anything.
+* One turn does one step: at most 128 KiB, not across a chunk's boundary. Then the loop goes on with `AT_ONCE`.
+
+## Shared words
+
+`shared_words` in `boot/hv.S`, an array of 64-bit words, zero at the start. `rv_hw` bounds every access. The declared bound and
+the `.fill` are one number, changed together.
+
+| Words | Of | What |
+|---|---|---|
+| 0–511, 512–1023, 1024–1535 | `rv_vm` | each processor's order, where it is, its APIC ID |
+| 1536–3999 | | free |
+| 4000, 4002 | `rv_screen` | hidden, dark |
+| 4004, 4005 | `rv_vm` | whose volume is next, keys that came first |
+| 4108 | `rv_net` | whose turn it is to send |
+| 8192–12287 | `rv_net` | when each IPv4 connection was used |
+| 24576–28671 | `rv_vm` | 64 for each machine. **The stride stays 64, and all are taken**: 62 is `VM_CLOUD`, 63 `VM_HELD` |
+| 45056–45567 | `rv_vm` | whether a processor was called |
+| 45568–78335 | `rv_vm` | 512 for each machine, 8 for each of its processors |
+| 78336–78399 | `rv_nvme` | 16 for each drive |
+| 78912–78975 | `rv_nvme` | one count for each machine |
+| 78976–78980 | `rv_nic` | the card's state |
+| 78984–79111, 79112–83207 | `rv_net` | IPv6, and when each IPv6 connection was used |
+| 99592–100615 | `rv_usb` | the USB driver |
+| 100616–100679 | `rv_area` | each machine's disk, see "Which disk" |
+| **100680–104775** | `rv_vm` | **owners**: 64 for each slot |
+| **104776–104839** | `rv_vm` | **the job** |
+| **104840–121223** | `rv_vm` | **mailboxes**: 256 for each virtual processor of the job's machine |
+
+The bound is **121224**. The gaps in the old part are not free for new use without a change to this table.
+
+The last three are the bank of 0.2.0. Its places are `rv_vm::owner_at(slot, word)`, `job_at(word)` and `mail_at(k, word)`,
+which are proved to stay in their own part, and to give different places for different arguments. No other code may
+compute them.
+
+### Owners, `owner_at(slot, word)`
+
+Only the BSP writes these, except word 5.
+
+| Word | Name | What |
+|---|---|---|
+| 0 | `OWNER_GENERATION` | owner generation, 0 before the first |
+| 1 | `OWNER_LINK` | 0 as in 0.1 (private network, up), 1 up, 2 down |
+| 2 | `OWNER_ID` | stable ID or 0 |
+| 3 | `OWNER_STATUS` | what subleaf 0 of the identity leaf says |
+| 4 | `OWNER_CHALLENGE` | the challenge, 28 bits, or 0 |
+| 5 | `OWNER_ANSWER` | the guest's last answer, as the processor that took the exit wrote it: operation in bits 28–31, the rest in 0–27 |
+| 6 | `OWNER_MAC` | the card's address, in 48 bits, or 0 for the slot's own |
+| 7 | `OWNER_PORT` | port mode in bits 0–7, how many VLANs in 8–15 |
+| 8, 9 | `OWNER_NAME` | name |
+| 10, 11 | `OWNER_GUEST` | the guest's fresh identifier of 128 bits |
+| 12 | `OWNER_NET` | MTU in bits 0–31, IPv4 address of the name server in 32–63 |
+| 13 | `OWNER_BINDING` | binding generation |
+| 14, 15 | | reserved, zero |
+| 16–47 | `OWNER_VLANS` | four for each of up to eight VLANs, a register of 32 bits each: subleaves 8–15 |
+| 48–63 | | reserved for C1, zero |
+
+A new occupant's words are written in full before its generation, and its generation before anything lets it run.
+
+### The job, `job_at(word)`
+
+0 generation, 1 kind, 2 phase, 3 source slot + 1, 4 destination slot + 1, 5 which of the source's processors the cut takes (a bit each),
+6 whether cancel was asked, 7 bytes done, 8 bytes in all, 9 source's owner generation, 10 destination's. 11–63 are reserved.
+Only the BSP writes them. A processor reads the generation first and last.
+
+### Mailboxes, `mail_at(k, word)`
+
+One for each virtual processor `k`, 0–63, not for each real one. There is one job, so one set does.
+
+| Word | Written by | What |
+|---|---|---|
+| 0 | BSP | generation asked for, last of its four |
+| 1 | BSP | order: 0 none, 1 export, 2 import, 3 release, 4 forget |
+| 2 | BSP | slot + 1 |
+| 3 | BSP | the real processor + 1 |
+| 4 | that processor | generation answered, last of its two |
+| 5 | that processor | 0 not done, 1 done, 2 refused, 3 never started |
+| 6–15 | | reserved |
+| 16–255 | whoever the order makes the writer | the values, 1920 bytes: registers, the VMCS's fields, what no VMCS holds, the local APIC |
+
+The vector state (up to 4096 bytes for each processor) does **not** fit here. C1 gives it memory of its own that is
+aligned, outside of every guest's and the firmware's. A mailbox is cleared once its values were taken.
+
+## Memory
+
+| Where | Size | What |
+|---|---|---|
+| `RV_BASE` 0x1000_0000 | 2 MiB | the image, with its zeroed data. `boot/efi_stub.S` does not assemble with a larger one (`IMAGE_MEMORY_BYTES`) |
+| then | 512 KiB for each processor | tables, records, vector state, stacks (`boot/layout.h`) |
+| with the shell, then | 18 MiB | the volumes' `Work` |
+
+A processor's stack goes from 0x25000 to the end of its 512 KiB, and Rattle code stops above 0x28000. So one processor may
+use 360,448 bytes. An array of a bank (128 KiB) does not go there twice: serialize in windows.
+
+The buffer that drives and cards reach (`rv_buffer`):
+
+| Bytes | What |
+|---|---|
+| 0–131071 | the firmware's disk requests |
+| 131072–133119 | a frame from outside |
+| 133120–135167 | a frame from a machine, or ratvisor's own |
+| 135168–397311 | the NVMe drives' queues and lists |
+| 397312–4591615 | 32 slots of 128 KiB |
+| 4595712–4861951 | the direct card's rings and 2 × 64 frames of 2048 |
+| 4861952–6205439 | the USB controller's |
+
+A frame starts 10 bytes into its window, behind the virtio header, and so has 2038 bytes of room. A switch that sends a
+frame with another tag needs a second window: N1 renders in the one it did not read from.
+
+## Which disk
+
+One word of `SIZES` for each slot says what the slot's disk is (`rv_area::Disks`, in force since the fix G0a):
+
+| Word | Disk |
+|---|---|
+| 0 | the partition for the slot's number, if there is one |
+| 1–33,554,432 | a volume with so many sectors |
+| all ones | none, whatever partitions there are |
+
+`Disks.bare` says what a slot goes back to when its volume goes: 1 for none, 0 for the partition. Leaving out DISKMIB
+gives 0. A size, an explicit 0, a clone and a restore give 1. Deleting the machine sets it back to 0. A volume of no
+sectors is no disk: it cannot be attached, given or cloned with a machine. `Disks.of`, `bare` and the word always agree; that is an invariant of the type.
+
+In the inventory, VM word 8 is 0 none, 1 the slot's partition, 2 a volume; and word 11 is `1 - bare`.
+
+## On the drive
+
+The volumes' area of 0.1 keeps its records (sector 64), maps (1024) and chunks (132096). 0.2 takes two sectors and two
+banks that 0.1 kept free:
+
+| Sectors | What |
+|---|---|
+| 0 | header: words 0–3 `rvarea02`, chunks, area ID (not 0), level 2. 4–62 zero. 63 CRC |
+| 1 | selector: words 0–8 `rvsel001`, 1, area ID, generation, bank (0 none, 1 A, 2 B), length in sectors, the bank's CRC, 0, chunks. 9–62 zero. 63 CRC |
+| 2–63 | unused |
+| 192–447 | bank A |
+| 448–703 | bank B |
+| 704–1023 | unused |
+
+* The first word of a magic is its eight letters, the first in the lowest byte.
+* Sector 0 is written by formatting and by the upgrade only. Sector 1 is the only thing that says which bank holds.
+* Empty: generation, bank, length and the bank's CRC are all 0, under a good CRC of the selector. A sector of zeros is damage.
+* The first publication is generation 1 in A. Each next one is one more, in the other bank, always 256 sectors.
+* To publish: flush what the graph refers to; write the bank; flush; write sector 1 alone; flush.
+* To upgrade: write sector 1, flush, write sector 0, flush. Nothing else changes.
+* Nobody guesses: a bad selector or bank closes the area. The other bank is never taken instead.
+
+A bank, by sectors from its start:
+
+| Sectors | What | Size of one |
+|---|---|---|
+| 0 | `rvgraph1`, version, area ID, generation, next ID, counts, flags, the pending operation | |
+| 1–64 | machines, by slot | a sector |
+| 65–72 | switches | a sector |
+| 73–88 | gateways | a sector |
+| 89–96 | forwards | 64 bytes |
+| 97 | the uplink | |
+| 98–113 | public volumes that something refers to | 64 bytes |
+| 114–241 | images | a sector |
+| 242–255 | zero | |
+
+A row of zeros is no row. A machine's words: 0 ID, 1 slot, 2 MiB, 3 processors, 4–5 name, 6 mode (0 ordinary, 1 suspended,
+2 branch only), 7 image ID, 8 disk, 9 volume ID, 10 sectors, 11 fallback, 12 port mode, 13 switch ID, 14 how many VLANs,
+15–22 VLANs, 23 MAC, 24 private network, 25 binding generation, 26–27 partition's GUID, 28–63 zero.
+
+The pending operation is 0 none, 1 BUILD or 2 CLEAN. One that is found at the start is finished by `stor recover` and
+never by itself.
+
+## A saved machine
+
+A hidden volume of 1 MiB and the memory. The intervals are fixed, and `rv_state` has them as constants. The fields in them
+are C1's.
+
+| Bytes | What |
+|---|---|
+| 0–4095 | header, `rvstate1`, version 1 |
+| 4096–8191 | what the processors have to offer |
+| 8192–532479 | 64 records of 8192: 4096 of registers, 4096 of vector state |
+| 532480–1048575 | devices |
+| 1048576– | the memory, all of it, in order |
+
+## Ports, switches and the uplink
+
+Port modes (inventory word 12, `OWNER_PORT`, subleaf 1): 0 private, 1 unplugged, 2 access, 3 trunk. Private is what 0.1 has.
+
+A segment is a switch's stable ID **and** a VLAN number. Neither alone is one.
+
+Gateway modes: bit 0 routes between this switch's gateways, bit 1 translates to the outside. So 0 local, 1 `route`,
+2 `nat`, 3 `both`.
+
+The role of the network card, in sector 97: 0 NAT, 1 access, 2 trunk. The profile is the card's PCI vendor in bits 0–15 and
+device in 16–31; 0 means that ratvisor does not drive the card itself. Only 8086:10c9 (Intel 82576) may bridge in 0.2.0.
+Committed role, active role and "stopped for certain" are three facts: a card that did not say that it stopped has
+no role, and its buffers are not used again.
+
+## The guest's identity
+
+CPUID leaf **0x4000_0002**, for the shell's machines only. A question is the leaf in EAX and the subleaf in ECX, and nothing
+else: Linux's `/dev/cpu/N/cpuid` passes no more than that. An answer is four registers of 32 bits. No address of the
+guest's memory is ever passed.
+
+Leaf 0x4000_0000 says 0x4000_0002 in EAX, and still `Jailhouse` in the others. Leaf 0x4000_0001 says zeros, as before. What a firmware's
+guest sees does not change: 0x4000_0002 is zeros there, and its own highest leaf stays 0x4000_0000.
+
+| Subleaf | EAX | EBX | ECX | EDX |
+|---|---|---|---|---|
+| 0 | 0x6469_7672 (`rvid`) | version, 1 | status | challenge |
+| 1 | owner generation, low | high | slot | port mode, and from bit 8 how many VLANs |
+| 2 | MAC, first four bytes on the wire, first lowest | last two | stable ID, low | high |
+| 3 | name | name | name | name |
+| 4 | identifier | identifier | identifier | identifier |
+| 5 | MTU | name server, IPv4 | 0 | 0 |
+| 6, 7 | 0 | 0 | 0 | 0 |
+| 8–15 | VLAN number, from bit 16 how to get addresses (0 none, 1 as given, 2 DHCP) | IPv4 address | bits of the prefix | router, IPv4 |
+| others | 0 | 0 | 0 | 0 |
+
+An IPv4 address has its first byte in the highest bits. IPv6 comes from the router's advertisements.
+
+| Status | Meaning |
+|---|---|
+| 0 | unavailable: the rest says nothing, and no answer is taken |
+| 1 | settled: this is who you are, and nothing is asked |
+| 2 | asked: is there a helper? |
+| 3 | new: you are another machine now; take on what subleaves 1–15 say |
+
+The helper answers with a subleaf too: the operation in bits 28–31, and the challenge in 0–27.
+
+| Operation | Meaning | Taken in status |
+|---|---|---|
+| 1 | ready | 2 |
+| 2 | done | 3 |
+| 3 | an address is taken | 3 |
+| 4 | it did not work | 3 |
+
+The answer to an answer is EAX 1 if it was taken and 0 if not, and zeros in the others.
+
+* The challenge is not 0 in status 2 and 3, and new each time. An answer with another one is not taken.
+* The helper reads subleaf 0, then the others, then 0 again, and starts over if anything in it changed.
+* Taking an answer opens no network. It says what the guest claims, and any program in the guest can claim it. What a
+  machine may send is decided from the graph alone.
+* **In this revision the status is always 0**, subleaf 0 has the first two registers and zeros, every other
+  subleaf is zeros, and nothing that a guest asks is kept. C1 turns it on.
+
+## Commands
+
+The numbers of today, 1–26, stay (`rv_shell::CMD_*`). New ones come after them, whatever their group:
+
+| | | | |
+|---|---|---|---|
+| 27 `vm suspend` | 28 `vm resume` | 29 `vm restore` | 30 `vm job` |
+| 31 `vm cancel` | 32 `stor upgrade` | 33 `stor images` | 34 `stor image` |
+| 35 `stor discard` | 36 `stor recover` | 37 `net switches` | 38 `net ports` |
+| 39 `net switch` | 40 `net unswitch` | 41 `net plug` | 42 `net trunk` |
+| 43 `net unplug` | 44 `net private` | 45 `net gateway` | 46 `net ungateway` |
+| 47 `net uplink` | 48 `net unuplink` | | |
+
+`vm clone VM NEW` keeps its number, and `cold` is an optional third word.
+
+## Functions between the crates
+
+These are there now, with the contracts in the code (`crates/rv_vm/src/lib.rt`):
+
+| Function | What it promises |
+|---|---|
+| `net_take(hw, layout, turns, vm, to) -> u64` | a frame of at most 1514 bytes, or 0. For NAT, the router and the firmware's card. As in 0.1, a longer one is cut |
+| `net_take_wide(hw, layout, turns, vm, to) -> u64` | at most 1518, or 0. A longer one is finished with and dropped, never cut |
+| `net_give(hw, layout, turns, vm, from, len) -> u64` | gives at most 1514 bytes. The slot, or 64 if it got nothing |
+| `net_give_wide(hw, layout, turns, vm, from, len) -> u64` | the same, at most 1518 |
+| `owner_at(slot, word)`, `job_at(word)`, `mail_at(k, word) -> u64` | a shared word's index, in its own part |
+
+The wide ones know nothing of tags. That a frame of 1515–1518 bytes has one is for the caller to check, before
+anything else is done with it (N1). Nothing calls them yet.
+
+These are agreed, and their owners write them. A name may get more contracts, but not other arguments, without a change here.
+
+| Owner | Function | For |
+|---|---|---|
+| C1 | `park(hw, vm, generation) -> bool`, `parked(hw, vm, generation) -> bool`, `release(hw, vm, generation)` in `rv_vm` | G1 |
+| C1 | `owner_begin(hw, vm) -> u64`, `owner_of(hw, vm) -> u64`: next and present owner generation | G1, N1 |
+| C1 | `identity_ask(hw, vm, status, challenge)`, `identity_said(hw, vm) -> u64` | G1, H1 |
+| C1 | `hw_nic_profile(hw) -> u64` in `rv_hw`: the profile above | P1 |
+| C1 | `state_check`, `state_write`, `state_read` in `rv_state`, on slices of words, no hardware | D2 |
+| N1 | `verdict(graph, ingress, frame) -> Verdict` in `rv_switch`: 64 bits of machines and **one separate bit** for the uplink, with the tag for each | N2 |
+| N1 | `graph_check(graph) -> bool` in `rv_switch` | G2 |
+| P1 | `nic_role(hw, role) -> bool`: true only if the card runs in it. `nic_stop(hw) -> bool`: true only if it stopped | G1, N2 |
+| D1 | `select`, `publish(volumes, hw, slots, …) -> Outcome`, `recover` in `rv_area`, on `rv_volumes`' generic banks | G2 |
+
+## Who may depend on whom
+
+`rv_state` and `rv_switch` use the core library and nothing else. `rv_vm`, `rv_term`, `rv_net`, `rv_shell` and `ratvisor` may use
+`rv_state`; `rv_net`, `rv_shell` and `ratvisor` may use `rv_switch`. The build, the proofs, the mutants and the compiled test
+already say so, and no script needs a change for it. `rv_vm` does not know `rv_net`, and no crate below the shell knows the
+shell's commands or messages.
+
+## Trust
+
+This file adds no primitive: there are 165, as in 0.1. The budget of 0.2.0 is four more, all C1's: `hw_slot_out`,
+`hw_slot_in`, `hw_vm_window` and `hw_nic_profile`.

@@ -65,7 +65,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_volumes rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_volumes rv_state rv_switch rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -1578,6 +1578,18 @@ rv_usb ¦ usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } �
 # Outside the proofs (devices), so it survives: the controller is not told that an end counts its
 # packets anew.
 ~rv_usb ¦ x-usb-count-kept ¦     say_context(hw, board, 0, 1 << end | (1 | 1 << end) << 32, 0); ¦     say_context(hw, board, 0, 1 << 32, 0);
+
+# ---- rv_state
+
+# A no-op control, so it survives: a doc comment of rv_state changes, which shows that its trial can
+# pass.
+~rv_state ¦ x-baseline-state ¦ /// The version of the form. ¦ /// Which version of the form this is.
+
+# ---- rv_switch
+
+# A no-op control, so it survives: a doc comment of rv_switch changes, which shows that its trial can
+# pass.
+~rv_switch ¦ x-baseline-switch ¦ /// How many switches there can be. ¦ /// The most switches that there can be.
 
 # ---- rv_nic
 
@@ -3705,7 +3717,7 @@ rv_shell ¦ select-clone-falls-back ¦     set_bare(disks, hw, new as u64, true)
 # What was said of a deleted machine stays.
 rv_shell ¦ select-delete-stale ¦             set_bare(disks, hw, target, false);⏎ ¦ 
 # A machine is cloned with an empty volume.
-rv_shell ¦ select-empty-cloned ¦     if sectors == 0 {⏎        put_text(hw, b"not cloned: ¦     if sectors == 0 && number > 64 {⏎        put_text(hw, b"not cloned:
+rv_shell ¦ select-empty-cloned ¦     if sectors == 0 {⏎        put_text(hw, b"not cloned: ¦     if sectors == 1 {⏎        put_text(hw, b"not cloned:
 MUTANTS
 }
 
