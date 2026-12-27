@@ -14,7 +14,7 @@
 #![never_panics]
 
 use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_copy, hw_buffer_get, hw_buffer_get64, hw_buffer_put64, hw_net_mac};
-use rv_hw::{hw_nic_get, hw_nic_put, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
+use rv_hw::{hw_nic_get, hw_nic_profile, hw_nic_put, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
 
 // Where the rings are in the shared memory, a page each, and the frames, 2 KiB each.
 const TAKES: u64 = 0x46_1000;
@@ -249,13 +249,6 @@ fn state_word(state: u64, role: u64, generation: u64) -> u64
     state + role * 256 + generation * 0x1_0000
 }
 
-/// The device and vendor of the card that ratvisor drives, or 0 if they are not known. They are not yet: `hw_nic_profile` is to
-/// say it (docs/INTERFACES.md). Until then no card may serve a switch.
-fn profile(_hw: &Hw) -> u64
-{
-    0
-}
-
 /// Gives the card another role. Nothing is taken or sent from the start of the change on, and what was in the rings is
 /// forgotten; the generation says so to who kept something. True only if the card runs in that role now.
 fn take_role(hw: &mut Hw, role: u64, profile: u64) -> bool
@@ -293,7 +286,7 @@ fn take_role(hw: &mut Hw, role: u64, profile: u64) -> bool
 pub fn nic_role(hw: &mut Hw, role: u64) -> bool
     ensures { specs.WordsOnlyIn hw.old hw.new }
 {
-    let profile = profile(hw);
+    let profile = hw_nic_profile(hw);
     take_role(hw, role, profile)
 }
 

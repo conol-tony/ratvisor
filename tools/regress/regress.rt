@@ -3,10 +3,10 @@
 
 use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_bare};
 use rv_exit::guest_cpuid;
-use rv_hw::{Config, GuestRegs, Hw, Layout, hw_ring_put};
+use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
 use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, take_key};
-use rv_vm::{Turns, disk_step, exit_vm_cpuid, has, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, virtio_read, virtio_write};
+use rv_vm::{Turns, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
@@ -53,6 +53,35 @@ pub extern "C" fn t_net_give_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turn
 pub extern "C" fn t_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
 {
     exit_vm_cpuid(hw, regs, config, 0, 1)
+}
+
+/// The same with who the machine's guest is.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64) -> u64
+{
+    vm_cpuid(hw, regs, config, vm, 0, 1)
+}
+
+/// Whose a place is: 0 for its number, 1 for the next, 2 for what the guest answered, and 3 to ask it.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_owner(hw: &mut Hw, what: u64, vm: u64, status: u64, challenge: u64) -> u64
+{
+    if what == 0 {
+        owner_of(hw, vm)
+    } else if what == 1 {
+        owner_begin(hw, vm)
+    } else if what == 2 {
+        identity_said(hw, vm)
+    } else {
+        identity_ask(hw, vm, status, challenge);
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_nic_profile(hw: &Hw) -> u64
+{
+    hw_nic_profile(hw)
 }
 
 /// Register `n` of what the firmware's guest gets, where the processor itself says ones.

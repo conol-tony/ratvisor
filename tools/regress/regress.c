@@ -23,6 +23,10 @@ u64 t_net_take_wide(void *hw, u64 *layout, void *turns, u64 vm, u64 to);
 u64 t_net_give_wide(void *hw, u64 *layout, void *turns, u64 vm, u64 from, u64 len);
 u64 t_cpuid(void *hw, u64 *regs, u64 *config);
 u64 t_firmware_cpuid(u32 leaf, u32 subleaf, u64 n);
+u64 t_vm_cpuid(void *hw, u64 *regs, u64 *config, u64 vm);
+u64 t_owner(void *hw, u64 what, u64 vm, u64 status, u64 challenge);
+u64 t_nic_profile(void *hw);
+extern u64 rv_nic[], rv_nic_kind[];
 u64 t_place(u64 which, u64 of, u64 word);
 u64 t_disk_step(void *hw, u64 *layout, void *turns, void *disks, u64 answer);
 u64 t_key(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes, u64 key);
@@ -318,6 +322,58 @@ static void identity(void *hw) {
     is("its highest leaf", t_firmware_cpuid(0x40000000, 0, 0), 0x40000000); is("its name", t_firmware_cpuid(0x40000000, 0, 1), 0x76746172);
     for (u64 n = 0; n < 4; n++) { is("leaf 0x40000001", t_firmware_cpuid(0x40000001, 0, n), 0); is("leaf 0x40000002", t_firmware_cpuid(0x40000002, 0, n), 0); }
 }
+/* The same once there is something to know: C1. */
+static void told_is(void *hw, u64 vm, u32 subleaf, u64 a, u64 b, u64 c, u64 d) {
+    static u64 config[128]; u64 regs[16] = {0};
+    config[17] = 48; vmcs[0x681e] = 0x1000; vmcs[0x440c] = 2;
+    regs[0] = 0xabcd00000000ull | 0x40000002; regs[1] = 0x123400000000ull | subleaf; regs[5] = 0x5555;
+    is("the exit is served", t_vm_cpuid(hw, regs, config, vm), 0); is("the guest goes on behind it", vmcs[0x681e], 0x1002);
+    is("EAX", regs[0], a); is("EBX", regs[3], b); is("ECX", regs[1], c); is("EDX", regs[2], d); is("another register", regs[5], 0x5555);
+}
+static u64 *owner(u64 vm, u64 word) { return &shared_words[t_place(0, vm, word)]; }
+static void owners(void *hw) {
+    const u64 other = VM + 1;
+    put("who a machine's guest is, once it is asked\n");
+    is("no owner yet", t_owner(hw, 0, VM, 0, 0), 0);
+    for (u64 i = 1; i < 64; i++) *owner(VM, i) = ~0ull;
+    is("the first", t_owner(hw, 1, VM, 0, 0), 1); is("is there", t_owner(hw, 0, VM, 0, 0), 1);
+    u64 left = 0; for (u64 i = 1; i < 64; i++) left += *owner(VM, i) != 0;
+    is("words that are left of the one before", left, 0);
+    *owner(VM, 0) = 0xffffffffull; is("the next", t_owner(hw, 1, VM, 0, 0), 0x100000000ull);
+    *owner(other, 0) = ~0ull; is("a number is never 0", t_owner(hw, 1, other, 0, 0), 1); *owner(other, 0) = 0;
+    *owner(VM, 0) = 0x1122334455667788ull; *owner(VM, 2) = 0x99aabbccddeeff00ull; *owner(VM, 7) = 0xffffffffffff0203ull;
+    *owner(VM, 8) = 0x4847464544434241ull; *owner(VM, 9) = 0x5049; *owner(VM, 10) = 0x0706050403020100ull; *owner(VM, 11) = 0x0f0e0d0c0b0a0908ull;
+    *owner(VM, 12) = 0xc0a80001000005dcull;
+    for (u64 i = 16; i < 48; i++) *owner(VM, i) = 0xffffffff00000000ull + i;
+    told_is(hw, VM, 0, 0x64697672, 1, 0, 0); told_is(hw, VM, 1, 0, 0, 0, 0); told_is(hw, VM, 0x10000005, 0, 0, 0, 0);
+    t_owner(hw, 3, VM, 2, 0xf1234567);
+    told_is(hw, VM, 0, 0x64697672, 1, 2, 0x1234567);
+    told_is(hw, VM, 1, 0x55667788, 0x11223344, VM, 0x0203);
+    told_is(hw, VM, 2, 0x74617202, 0x3376 + 0, 0xddeeff00, 0x99aabbcc);
+    *owner(VM, 6) = 0x060504030201ull; told_is(hw, VM, 2, 0x04030201, 0x0605, 0xddeeff00, 0x99aabbcc);
+    told_is(hw, VM, 3, 0x44434241, 0x48474645, 0x5049, 0);
+    told_is(hw, VM, 4, 0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c);
+    told_is(hw, VM, 5, 1500, 0xc0a80001, 0, 0);
+    told_is(hw, VM, 6, 0, 0, 0, 0); told_is(hw, VM, 7, 0, 0, 0, 0); told_is(hw, VM, 16, 0, 0, 0, 0); told_is(hw, VM, 0xffff, 0, 0, 0, 0);
+    for (u64 s = 8; s < 16; s++) told_is(hw, VM, s, s * 4 - 16, s * 4 - 15, s * 4 - 14, s * 4 - 13);
+    put("and what it answers\n");
+    #define ANSWER(vm, a, taken) told_is(hw, vm, a, taken, 0, 0, 0)
+    is("nothing yet", t_owner(hw, 2, VM, 0, 0), 0);
+    ANSWER(VM, 0x11234566, 0); ANSWER(VM, 0x10000000, 0); ANSWER(VM, 0x21234567, 0); ANSWER(VM, 0x01234567, 0); ANSWER(VM, 0x91234567, 0); ANSWER(other, 0x11234567, 0);
+    is("still nothing", t_owner(hw, 2, VM, 0, 0), 0); is("nothing is kept of it", *owner(VM, 5), 0);
+    ANSWER(VM, 0x11234567, 1); is("ready", t_owner(hw, 2, VM, 0, 0), 1); is("not another's", t_owner(hw, 2, other, 0, 0), 0);
+    t_owner(hw, 3, VM, 3, 0x7654321); is("the next question has no answer yet", t_owner(hw, 2, VM, 0, 0), 0);
+    ANSWER(VM, 0x11234567, 0); ANSWER(VM, 0x17654321, 0); ANSWER(VM, 0x57654321, 0);
+    *owner(VM, 5) = 0x21234567; is("a late answer to the one before", t_owner(hw, 2, VM, 0, 0), 0);
+    for (u64 k = 2; k <= 4; k++) { ANSWER(VM, k * 0x10000000 + 0x7654321, 1); is("what became of it", t_owner(hw, 2, VM, 0, 0), k); }
+    t_owner(hw, 3, VM, 3, 0); ANSWER(VM, 0x20000000, 0); is("no challenge, no answer", t_owner(hw, 2, VM, 0, 0), 0);
+    t_owner(hw, 3, VM, 1, 0x7654321); told_is(hw, VM, 0, 0x64697672, 1, 1, 0x7654321); ANSWER(VM, 0x17654321, 0); ANSWER(VM, 0x27654321, 0);
+    t_owner(hw, 3, VM, 0, 0x7654321); told_is(hw, VM, 0, 0x64697672, 1, 0, 0); told_is(hw, VM, 3, 0, 0, 0, 0); ANSWER(VM, 0x17654321, 0);
+    for (u64 i = 0; i < 64; i++) *owner(VM, i) = *owner(other, i) = 0;
+    put("which network card ratvisor drives\n");
+    is("none", t_nic_profile(hw), 0); rv_nic_kind[0] = 0x10c98086; is("still none, without its registers", t_nic_profile(hw), 0);
+    rv_nic[0] = 1; is("an 82576", t_nic_profile(hw), 0x10c98086); rv_nic_kind[0] = 0; is("one of no kind", t_nic_profile(hw), 0); rv_nic[0] = 0;
+}
 /* The shared words have room for as many as the code may use, and no two of the new places are the same. */
 static void places(void) {
     put("the shared words' new part\n");
@@ -606,6 +662,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     connections(hw, layout, shell, disks, fours, sixes);
     selects_typed(hw, layout, shell, disks, fours, sixes);
     identity(hw);
+    owners(hw);
     places();
     one_job(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);

@@ -3819,6 +3819,190 @@ ratvisor ¦ reply-said-twice ¦     let had = *owed;⏎    *owed = 0; ¦     let
 ratvisor ¦ reply-old-first ¦     if now != 0 { now } else { had } ¦     if had != 0 { had } else { now }
 # Outside the proofs: the disks hear only what came with this call, not what was kept (what a call is given is in no contract of `handle`).
 ~ratvisor ¦ x-reply-not-passed ¦ disk_step(hw, layout, turns, disks, became); ¦ disk_step(hw, layout, turns, disks, regs.rdx);
+# ---- The network card has a role, and stops for certain or not at all (P1) ----
+# A frame for a switch may be of any length.
+rv_nic ¦ nic-wide-any-length ¦     len >= 14 && (len <= 1514 || tagged && len <= 1518) ¦     len >= 14
+# More than 1514 bytes pass without a tag.
+rv_nic ¦ nic-wide-untagged ¦ || tagged && len <= 1518) ¦ || len <= 1518)
+# Any card that ratvisor drives may serve a switch.
+rv_nic ¦ nic-any-card ¦     role == NAT || role <= TRUNK && profile == BRIDGES ¦     role <= TRUNK
+# It is the I226 that may, not the 82576.
+rv_nic ¦ nic-other-card ¦ const BRIDGES: u64 = 0x10c9_8086; ¦ const BRIDGES: u64 = 0x125c_8086;
+# A role that there is not is given.
+rv_nic ¦ nic-role-past ¦ role == NAT || role <= TRUNK && profile ¦ role == NAT || profile
+# A frame that was received with an error is a good one.
+rv_nic ¦ nic-damaged-taken ¦  && !bit(state, 28) && !bit(state, 31); ¦  && !bit(state, 28);
+# The last part of a frame that was too long is a frame.
+rv_nic ¦ nic-rest-taken ¦     bit(state, 1) && !bit(next, 6) && clean ¦     bit(state, 1) && clean
+# The first part of one is.
+rv_nic ¦ nic-part-taken ¦     bit(state, 1) && !bit(next, 6) && clean ¦     !bit(next, 6) && clean
+# The card is asked to add a tag of its own.
+rv_nic ¦ nic-asks-tag ¦ 0x2b30_0000 + len + len ¦ 0x6b30_0000 + len + len
+# The checksum is not added to what is sent.
+rv_nic ¦ nic-no-checksum ¦ 0x2b30_0000 + len + len ¦ 0x2930_0000 + len + len
+# A place that is lent again still says that a frame came.
+rv_nic ¦ nic-lent-as-done ¦     hw_buffer_put64(hw, TAKES + place * 16 + 8, 0); ¦     hw_buffer_put64(hw, TAKES + place * 16 + 8, 1);
+# The role runs into the state.
+rv_nic ¦ nic-role-lost ¦     state + role * 256 + generation * 0x1_0000 ¦     state + role * 128 + generation * 0x1_0000
+# The generation runs into the role.
+rv_nic ¦ nic-generation-lost ¦     state + role * 256 + generation * 0x1_0000 ¦     state + role * 256 + generation * 0x100
+# Outside the proofs (devices): a stop goes by the reset alone, as in 0.1. The compiled driver's test refuses it.
+~rv_nic ¦ nic-stop-believed ¦     takes_none && sends_none && reaches_none && over ¦     over
+# Outside the proofs (devices): it goes by the master's status alone. The compiled driver's test refuses it.
+~rv_nic ¦ nic-stop-by-status ¦     takes_none && sends_none && reaches_none && over ¦     reaches_none
+# Outside the proofs (devices): the rings are not told to be off. The compiled driver's test refuses it.
+~rv_nic ¦ nic-rings-left-on ¦     hw_nic_put(hw, TAKE_RING + RING_CONTROL, 0);⏎    hw_nic_put(hw, SEND_RING + RING_CONTROL, 0);⏎ ¦
+# Outside the proofs (devices): a card that did not stop is used again. The compiled driver's test refuses it.
+~rv_nic ¦ nic-dead-used-again ¦     if word % 256 == DEAD || generation ¦     if generation
+# Outside the proofs (devices): the change of a role goes on though the card did not stop. The compiled driver's test refuses it.
+~rv_nic ¦ nic-reuse-after-timeout ¦     if !reset(hw) {⏎        return false;⏎    }⏎    if !start ¦     reset(hw);⏎    if !start
+# Outside the proofs (devices): foreign frames are not asked for. The compiled driver's test refuses it.
+~rv_nic ¦ nic-no-foreign ¦         hw_nic_put(hw, RCTL, 0x0400_801a); ¦         hw_nic_put(hw, RCTL, 0x0400_8012);
+# Outside the proofs (devices): nobody looks whether the filter holds. The compiled driver's test refuses it.
+~rv_nic ¦ nic-filter-believed ¦     role == NAT || runs(hw, role)⏎} ¦     true⏎}
+# Outside the proofs (devices): a frame whose tag was taken out is given on. The compiled driver's test refuses it.
+~rv_nic ¦ nic-stripped-taken ¦ whole(state, next) && !bit(state, 3) && fits ¦ whole(state, next) && fits
+# Outside the proofs (devices): NAT takes the last part of a long frame. The compiled driver's test refuses it.
+~rv_nic ¦ nic-nat-rest-taken ¦         let good = good && whole(state, next);⏎ ¦
+# Outside the proofs (devices): it is forgotten that a frame goes on in the next buffer. The compiled driver's test refuses it.
+~rv_nic ¦ nic-rest-forgotten ¦ (place + 1) % PLACES + if more { PLACES } else { 0 } ¦ (place + 1) % PLACES
+# Outside the proofs (devices): who had the card before its role changed still sends. The compiled driver's test refuses it.
+~rv_nic ¦ nic-stale-generation ¦  && word / 0x1_0000 == generation⏎ ¦ ⏎
+# Outside the proofs (devices): a switch's frames pass while the card is NAT's. The compiled driver's test refuses it.
+~rv_nic ¦ nic-wide-as-nat ¦     word % 256 == WORKS && word / 256 % 256 != NAT && word ¦     word % 256 == WORKS && word
+# Outside the proofs (devices): NAT's frames pass while the card serves a switch. The compiled driver's test refuses it.
+~rv_nic ¦ nic-nat-as-wide ¦     hw_word_get(hw, STATE) % 0x1_0000 == WORKS ¦     hw_word_get(hw, STATE) % 256 == WORKS
+# Outside the proofs (devices): the role is said to be there before the card has it. The compiled driver's test refuses it.
+~rv_nic ¦ nic-early-role ¦     hw_word_put(hw, STATE, state_word(DEAD, NAT, generation + 1));⏎    if ¦     hw_word_put(hw, STATE, state_word(WORKS, role, generation + 1));⏎    if
+# Outside the proofs (devices): the firmware's card is said to have stopped, whatever it said. The compiled driver's test refuses it.
+~rv_nic ¦ nic-stop-says-yes ¦     hw_word_put(hw, STATE, state_word(DEAD, NAT, next));⏎    if !reset(hw) {⏎        return false; ¦     hw_word_put(hw, STATE, state_word(DEAD, NAT, next));⏎    if !reset(hw) {⏎        return true;
+
+# ---- Switches between machines, and who has a private network (N1) ----
+# The same VLAN number at another switch counts as the same segment.
+rv_switch ¦ switch-any-switch ¦ (p.mode == ACCESS || p.mode == TRUNK) && switch != 0 && p.switch == switch && listed(p, vlan) ¦ (p.mode == ACCESS || p.mode == TRUNK) && switch != 0 && p.switch != 0 && listed(p, vlan)
+# Every VLAN of a switch is one segment.
+rv_switch ¦ switch-any-vlan ¦ && p.switch == switch && listed(p, vlan) ¦ && p.switch == switch && listed(p, p.vlans[0])
+# A port that is unplugged is still in its segment.
+rv_switch ¦ switch-unplugged-joined ¦ (p.mode == ACCESS || p.mode == TRUNK) && switch != 0 ¦ (p.mode == UNPLUGGED || p.mode == ACCESS || p.mode == TRUNK) && switch != 0
+# The VLANs after the port's count, which are not its own, are let through too.
+rv_switch ¦ switch-count-ignored ¦ if i < p.count && p.vlans[i as usize] == vlan { ¦ if i < 8 && p.vlans[i as usize] == vlan {
+# The tag's priority bits are taken as part of the VLAN.
+rv_switch ¦ switch-vlan-with-priority ¦ if p.mode == TRUNK { two(f, 14) % 4096 } else ¦ if p.mode == TRUNK { two(f, 14) % 8192 } else
+# A machine may send from an address that is not its card's.
+rv_switch ¦ switch-any-source ¦ if from < 64 { mac == p.mac } else ¦ if from < 64 { mac != 0 } else
+# The address of the receiver is looked at in place of the sender's.
+rv_switch ¦ switch-source-is-to ¦ if !sender(graph, from, &p, card(f, 6)) { ¦ if !sender(graph, from, &p, card(f, 0)) {
+# From outside, a frame may have the address of a machine here.
+rv_switch ¦ switch-outside-as-machine ¦ !known(graph, mac) && mac != ROUTER && mac != p.mac ¦ mac != ROUTER && mac != p.mac
+# An access port may send a tag, and so choose its VLAN for whoever reads it.
+rv_switch ¦ switch-access-tagged ¦         if tag_type(kind) {⏎            return WRONG_TAG;⏎        }⏎        if f.len > UNTAGGED { ¦         if kind == 0x88a8 {⏎            return WRONG_TAG;⏎        }⏎        if f.len > UNTAGGED {
+# A second tag behind a trunk's first is let through.
+rv_switch ¦ switch-stacked-tag ¦ if tag_type(two(f, 16)) { ¦ if tag_type(two(f, 12)) && kind != 0x8100 {
+# A provider's tag is no tag.
+rv_switch ¦ switch-provider-tag ¦ kind == 0x8100 || kind == 0x88a8 || ¦ kind == 0x8100 ||
+# A trunk may send without a tag.
+rv_switch ¦ switch-trunk-untagged ¦ if kind != 0x8100 { ¦ if tag_type(kind) && kind != 0x8100 {
+# An access port may send 1515 to 1518 bytes without a tag.
+rv_switch ¦ switch-untagged-1518 ¦ if f.len > UNTAGGED { ¦ if f.len > TAGGED {
+# A trunk's frame of 14 to 17 bytes, whose tag is cut, is let through.
+rv_switch ¦ switch-cut-tag ¦ if f.len < 18 { ¦ if f.len < 14 {
+# The sender gets its own frame back.
+rv_switch ¦ switch-back-to-sender ¦ if vm != from && (all || q.mac == to) ¦ if vm != UPLINK && (all || q.mac == to)
+# A frame for one card goes to the whole segment.
+rv_switch ¦ switch-all-get-it ¦ (all || q.mac == to) && joined(&q ¦ (all || q.mac != to) && joined(&q
+# A frame for all goes to nobody.
+rv_switch ¦ switch-no-flood ¦ if vm != from && (all || q.mac == to) ¦ if vm != from && q.mac == to
+# The last machine is never asked.
+rv_switch ¦ switch-last-machine ¦     let mut vm: u64 = 0;⏎    while vm < 64 {⏎        let q = graph.ports[vm as usize]; ¦     let mut vm: u64 = 0;⏎    while vm < 63 {⏎        let q = graph.ports[vm as usize];
+# The verdict tells the neighbour of who should get it.
+rv_switch ¦ switch-neighbour ¦ machines = machines | 1 << vm; ¦ machines = machines | 1 << (vm ^ 1);
+# An access port gets the tag.
+rv_switch ¦ switch-tag-to-access ¦             if q.mode == TRUNK {⏎                tagged = tagged | 1 << vm; ¦             if q.mode == ACCESS {⏎                tagged = tagged | 1 << vm;
+# A frame between two machines leaves by the uplink too.
+rv_switch ¦ switch-uplink-gets-local ¦ let uplink = from < 64 && (all || !ours) && joined ¦ let uplink = from < 64 && joined
+# The uplink gets the frames of a segment that it is not in.
+rv_switch ¦ switch-uplink-any ¦ (all || !ours) && joined(&graph.uplink, switch, vlan); ¦ (all || !ours) && graph.uplink.switch == switch;
+# The tag that is taken out leaves its length.
+rv_switch ¦ switch-tag-length-kept ¦ { f.len - 4 } } else { f.len }; ¦ { f.len } } else { f.len };
+# The bytes after a tag that is taken out are read two too early.
+rv_switch ¦ switch-tag-half-out ¦ if had && plain >= 12 { plain + 4 } ¦ if had && plain >= 12 { plain + 2 }
+# The tag that is put in is a provider's.
+rv_switch ¦ switch-tag-kind ¦ if i == 12 { 0x81 } else ¦ if i == 12 { 0x88 } else
+# The upper bits of the VLAN are lost.
+rv_switch ¦ switch-tag-vlan-low ¦ { vlan / 256 % 16 } else { vlan % 256 }; ¦ { 0 } else { vlan % 256 };
+# The private path takes a frame from another card.
+rv_switch ¦ switch-private-source ¦ && len <= UNTAGGED && from == mac && ¦ && len <= UNTAGGED && from != 0 &&
+# The private path takes 1515 to 1518 bytes.
+rv_switch ¦ switch-private-long ¦ len >= 14 && len <= UNTAGGED ¦ len >= 14 && len <= TAGGED
+
+# The frame is read out of the card's own memory again for the second kind of receiver: its tag comes from the other pass.
+rv_net ¦ wires-both-tagged ¦     render(hw, f, had, tagged, v.vlan, len); ¦     render(hw, f, had, true, v.vlan, len);
+# The frame goes on as if it had come without a tag.
+rv_net ¦ wires-tag-kept ¦ let had = wires.graph.ports[from as usize].mode == TRUNK; ¦ let had = wires.graph.ports[from as usize].mode == PRIVATE;
+# Who gets a tag and who does not is mixed up.
+rv_net ¦ wires-tag-mixed ¦ && (v.tagged >> vm & 1 != 0) == tagged && lets_in ¦ && (v.tagged >> vm & 1 == 0) == tagged && lets_in
+# All that the pass is for get it, whoever the verdict says.
+rv_net ¦ wires-to-all ¦ if v.machines >> vm & 1 != 0 && ( ¦ if v.machines != 0 && (
+# The frame goes to the neighbour of who should get it.
+rv_net ¦ wires-to-neighbour ¦ if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, len) >= 64 { ¦ if net_give_wide(hw, layout, turns, vm ^ 1, FROM_INSIDE, len) >= 64 {
+# What an earlier frame left in the other window goes out.
+rv_net ¦ wires-other-window ¦ if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, len) >= 64 { ¦ if net_give_wide(hw, layout, turns, vm, FROM_OUTSIDE, len) >= 64 {
+# The tag's four bytes are not counted, so the last four are lost.
+rv_net ¦ wires-short ¦ if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, len) >= 64 { ¦ if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, f.len) >= 64 {
+# The first bytes are put again, without the last.
+rv_net ¦ wires-render-short ¦     while i < len {⏎        put8(hw, FROM_INSIDE + FRAME + i, byte_as ¦     while i + 1 < len {⏎        put8(hw, FROM_INSIDE + FRAME + i, byte_as
+# What breaks a rule is only counted, and goes on.
+rv_net ¦ wires-refused-goes-on ¦                     count(wires, vm * 2);⏎                    return true; ¦                     count(wires, vm * 2);
+# The verdict is asked for machine 0's port.
+rv_net ¦ wires-verdict-of-0 ¦ let v = verdict(&wires.graph, vm, &f); ¦ let v = verdict(&wires.graph, 0, &f);
+# Whether a machine is at a switch is asked of machine 0's port when frames are taken.
+rv_net ¦ wires-taken-as-0 ¦         if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {⏎            let len ¦         if wires.graph.ports[0].mode != PRIVATE || stage == SHUT {⏎            let len
+# Whether a machine still has the private network of 0.1 is asked of machine 0's port.
+rv_net ¦ wires-private-as-0 ¦         if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {⏎            shut = ¦         if wires.graph.ports[0].mode != PRIVATE || stage == SHUT {⏎            shut =
+# The shut machines' mask is asked for machine 0.
+rv_net ¦ wires-shut-of-0 ¦ ways.shut >> vm % 64 & 1 != 0 ¦ ways.shut >> 0 & 1 != 0
+# A shut machine is told of the network's addresses.
+rv_net ¦ wires-tell-shut ¦         if !shut(ways, vm) {⏎            tell( ¦         if vm < 64 {⏎            tell(
+# A shut machine's connection still brings frames in.
+rv_net ¦ wires-talk-to-quiet ¦     ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }⏎{⏎    shut(ways, vm) || ¦     ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }⏎{
+# The gate is not bound to the port's generation.
+rv_net ¦ gate-any-binding ¦ && g.binding == wires.graph.ports[(vm % 64) as usize].binding { ¦ && g.binding <= g.binding {
+# A gate is opened by whoever asks, also one that was shut.
+rv_net ¦ gate-settle-shut ¦ if stage_of(hw, wires, vm) != FRESH { ¦ if stage_of(hw, wires, vm) == OPEN {
+# The gate of machine 0 is set for all.
+rv_net ¦ gate-admit-0 ¦     wires.gates[(vm % 64) as usize] = Gate { stage: ¦     wires.gates[0] = Gate { stage:
+# Who leaves keeps its gate.
+rv_net ¦ gate-leave-open ¦     wires.gates[(vm % 64) as usize].stage = SHUT; ¦     wires.gates[(vm % 64) as usize].stage = OPEN;
+# Who leaves keeps the ways in from outside.
+rv_net ¦ gate-leave-ways ¦     close(ways, vm);⏎    disconnect(hw, fours, sixes, vm);⏎    lease ¦     disconnect(hw, fours, sixes, vm);⏎    lease
+# Who leaves keeps the connections that it had.
+rv_net ¦ gate-leave-talks ¦     close(ways, vm);⏎    disconnect(hw, fours, sixes, vm);⏎    lease ¦     close(ways, vm);⏎    lease
+# Who leaves keeps its address on the network outside.
+rv_net ¦ gate-leave-place ¦     lease.six.places[(vm % 64) as usize] = 0;⏎} ¦     lease.six.places[0] = 0;⏎}
+# A graph without switches says that all are unplugged.
+rv_net ¦ wires-none-unplugged ¦         graph.ports[vm as usize].mac = turned(card_mac(vm)); ¦         graph.ports[vm as usize].mode = 1;⏎        graph.ports[vm as usize].mac = turned(card_mac(vm));
+# Outside the proofs: a receiver without room ends the frame's way to those after it. The contract says who may get it and what,
+# not that they do: a receiver may refuse. net-switch.py's "busy" sees it.
+~rv_net ¦ wires-busy-ends ¦                 count(wires, vm * 2 + 1);⏎ ¦                 count(wires, vm * 2 + 1);⏎                return;⏎
+# Outside the proofs: the generation of a place's owner is in memory shared with others, of which nothing is known.
+# net-switch.py's "clone" and "shut" see it.
+~rv_net ¦ gate-any-owner ¦ if g.owner == hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) && g.binding ¦ if g.owner <= g.owner && g.binding
+# Outside the proofs: a fresh machine's frames are not looked at for its old address. What `configures` says is proved, not where
+# it is asked. net-switch.py's "clone" sees it.
+~rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 {
+
+# ---- Who a machine's guest is (C1's leaf, H1's rows) ----
+# An answer to any challenge counts.
+rv_vm ¦ identity-stale-challenge ¦ && answer % 0x1000_0000 == challenge ¦ && answer % 0x1000_0000 != 0
+# A guest that was only asked says that it is done.
+rv_vm ¦ identity-done-when-asked ¦ (status == 2 && operation == 1 || ¦ (status == 2 && operation <= 2 ||
+# A guest's word that it failed is not taken.
+rv_vm ¦ identity-failure-refused ¦ && operation >= 2 && operation <= 4) ¦ && operation >= 2 && operation <= 3)
+# Outside the proofs: a late answer to the question before counts for this one (the words that processors share are not part of
+# the machine's state; tools/test-regress.sh sees it).
+~rv_vm ¦ identity-late-answer ¦ if answer_fits(status, challenge, answer) { answer / 0x1000_0000 } else { 0 } ¦ answer / 0x1000_0000 % 4
+# Outside the proofs: each machine is told that its slot is 0 (no contract says what the leaf holds; tools/test-regress.sh sees it).
+~rv_vm ¦ identity-other-slot ¦ return if subleaf == 1 { vm % 64 } else { 0 }; ¦ return if subleaf == 1 { 0 } else { 0 };
 MUTANTS
 }
 
