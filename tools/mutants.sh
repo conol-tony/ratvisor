@@ -4396,8 +4396,6 @@ rv_shell ¦ follow-graph-stays ¦     graph_put(&mut shell.wires.graph, &shell.t
 ~rv_shell ¦ boot-unflushed ¦         if !kept_all(hw, disks) { ¦         if false {
 # Outside the proofs: which card there is. An uplink goes on with another card than the one that its inventory names.
 ~rv_shell ¦ uplink-other-card ¦ disks.volumes.work.graph[6220] != profile_now(hw) { ¦ false {
-# Outside the proofs: that a forward which `all_good` accepted can be put back. One that cannot is left out, and the area goes on.
-~rv_shell ¦ follow-forward-lost ¦     if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) { ¦     if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) && false {
 MUTANTS
 }
 

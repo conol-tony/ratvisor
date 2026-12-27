@@ -5,6 +5,7 @@ docs/INVENTORY.md, not by ratvisor's code, so that the one is a check of the oth
 usage: inventory.py check FILE               checks all of it, and says in one line what there is
        inventory.py list FILE                the same, and lists machines, switches, volumes and images
        inventory.py repair FILE BACKUP NEW   a new file NEW: FILE with the header, selector and bank of BACKUP
+       inventory.py demo RUN_DIR [--usb] [PART...]   shows in QEMU what ratvisor does with one (tools/inventory-demo.py)
 
 FILE, BACKUP and NEW are files, for QEMU or copies of a drive. A real drive is refused. Neither FILE nor BACKUP is changed.
 `repair` takes nothing but a BACKUP that is all good, and is of the same area and the same generation as FILE as far as
@@ -424,6 +425,9 @@ def main(args):
                 if os.path.lexists(new):
                     raise Damaged(f"{new} is there already")
                 repair(name, backup, new)
+            case ["demo", *rest]:
+                here = os.path.dirname(os.path.realpath(__file__))
+                os.execv(sys.executable, [sys.executable, f"{here}/inventory-demo.py", *rest])
             case _:
                 sys.exit(__doc__)
     except Damaged as why:

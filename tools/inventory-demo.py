@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Shows in QEMU/KVM what ratvisor's shell does with an inventory on a drive, and what a loss of power leaves of it. It is what
+`tools/inventory.py demo RUN_DIR [--usb] [PART...]` runs. Needs tools/build.sh and tools/fetch-guest.sh, and no root.
+
+The drive is a scratch file, and QEMU logs each write and flush that comes to it (blklogwrites). So no moment has to be hit: **each** prefix of
+the log is a drive whose power went there, and tools/inventory.py, which shares no code with ratvisor, reads every one. Between two flushes a
+drive may keep any of the writes, so mixes of those are read too. ratvisor itself is started on some.
+
+  replay    machines, switches, ports and forwards are the same after `system reboot`, and after QEMU was killed
+  cuts      each cut of what `replay` typed: the inventory of before or after a change, never a mix, and no volume of it is missing
+  recover   cuts in the middle of a cold clone and of a deletion: ratvisor says so, changes nothing else, and `stor recover` ends it
+  upgrade   an area of 0.1: `stor upgrade` writes sectors 1 and 0 and nothing else; each cut is a good area of either; it can be done again
+  damage    header, selector or bank damaged: nothing is used and nothing is written
+  late      with --usb: a disk that is plugged in after a machine was made is left alone until that is gone
+  stall     how long each change took
+
+RUN_DIR gets demo.txt and each run's console. The exit status is 0 if all is as it should be. SEED may name the mixes (1)."""
+import hashlib, importlib.util, os, random, re, shutil, struct, subprocess, sys, tempfile
+from contextlib import contextmanager
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import inventory, volumes
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), f"{HERE}/{name}.py")
+    it = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(it)
+    return it
+
+
+demo, uplink = module("shell-demo"), module("net-uplink")
+AGAIN = "stor recover"
+CHANGES = ("stor format", "vm create web 256 1 64", "vm create db 256 1 0", "net switch lan", "net plug web lan 10", "net forward 2201 db 22",
+           "stor create data 64", "stor attach data db", "vm clone web web2 cold", "vm delete web2", "stor detach db", "stor delete data",
+           "stor create more 32", "net unforward 2201", "net forward 2202 db 80")
+
+
+class Run:
+    def __init__(self, out, usb):
+        self.out, self.usb, self.wrong, self.right, self.times = out, usb, 0, 0, []
+        self.text = open(f"{out}/demo.txt", "w")
+
+    def say(self, line):
+        print(line, flush=True)
+        print(line, file=self.text, flush=True)
+
+    def ok(self, what, good, note=""):
+        self.right, self.wrong = self.right + bool(good), self.wrong + (not good)
+        self.say(f"  [{'ok' if good else 'WRONG'}] {what}" + ("" if good else f": {note}"))
+        return good
+
+    @contextmanager
+    def started(self, name, disk, log=None, plugged=True):
+        """ratvisor's shell with that file as its drive, which it writes. At the end QEMU is killed."""
+        tmp = tempfile.mkdtemp(prefix="qmp-", dir=self.out)
+        nodes = ["-blockdev", f"driver=file,filename={disk},node-name=file"]
+        node = "file"
+        if log:
+            open(log, "wb").close()
+            nodes += ["-blockdev", f"driver=file,filename={log},node-name=log",
+                      "-blockdev", "driver=blklogwrites,node-name=logged,file=file,log=log,log-sector-size=512"]
+            node = "logged"
+        nodes += ["-qmp", f"unix:{tmp}/qmp,server=on,wait=off"]
+        if self.usb:
+            nodes += ["-device", "qemu-xhci,id=xhci"] + (["-device", f"usb-storage,bus=xhci.0,drive={node},id=stick"] if plugged else [])
+        else:
+            nodes += ["-device", f"nvme,drive={node},serial=scratch"]
+        try:
+            with demo.launch_shell(f"{self.out}/{name}", disk_mib=0, nic=False, smp=4, mem=6144, extra_qemu_args=nodes, qemu_timeout=280) as (sh, hello):
+                sh.qmp, sh.hello = uplink.Qmp(f"{tmp}/qmp"), hello
+                self.say(f"== {name}")
+                def ask(line, timeout=90):
+                    said, took = sh.ask(line, timeout=timeout)
+                    self.say(f"ratvisor> {line}    ({took * 1000:.0f} ms)\n{said}")
+                    self.times.append((took, line))
+                    return said
+                sh.asked = ask
+                yield sh
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def entries(log):
+    """What came to the drive, in order: (first sector, bytes), or None for a flush."""
+    raw = open(log, "rb").read()
+    magic, version, count, size = struct.unpack_from("<QQQI", raw)
+    if magic != 0x6A736677736872 or version != 1:
+        raise SystemExit("inventory-demo.py: that is no log of QEMU's")
+    at, found = size, []
+    for _ in range(count):
+        sector, sectors, flags, _ = struct.unpack_from("<QQQQ", raw, at)
+        at += size
+        data = b""
+        if sectors and not flags & 4:
+            data = raw[at:at + sectors * size]
+            at += sectors * size
+        elif sectors:
+            data = bytes(sectors * size)
+        if flags & 1 and data == b"" or flags & 3 == 1:
+            found.append(None)
+        if data:
+            found.append((sector, data))
+        if flags & 2:
+            found.append(None)
+    return found
+
+
+def write(file, entry):
+    os.pwrite(file, entry[1], entry[0] * 512)
+
+
+def read(disk):
+    """(generation, all that the inventory says), or what is wrong with it."""
+    try:
+        it = inventory.Inventory(volumes.Area(disk))
+    except inventory.Damaged as why:
+        return None, str(why)
+    g = it.graph
+    if not g:
+        return 0, ("nothing", None)
+    # The volumes' own records may be ahead of the inventory only where a pending operation says so; the reader checks that.
+    says = repr((sorted(g.machines.items()), sorted(g.switches.items()), sorted(g.bindings.items()), g.counts))
+    return it.generation, (says, g.pending and g.pending["kind"])
+
+
+def is_new(disk):
+    return volumes.Area(disk).read(0, 1)[:8] == inventory.HEADER
+
+
+def every_cut(run, base, log, disk, what, old_good=None):
+    """Reads each prefix of the log, and mixes of what was written since the last flush. Gives the prefixes with a pending operation."""
+    all_, chance = entries(log), random.Random(int(os.environ.get("SEED", "1")))
+    shutil.copyfile(base, disk)
+    file, mixed = os.open(disk, os.O_RDWR), f"{disk}.mix"
+    seen, pending, bad, cuts, mixes, last, open_ = {}, {}, [], 0, 0, -1, []
+
+    def judge(name, where, order):
+        nonlocal last
+        if not is_new(name):
+            if old_good and not old_good(name):
+                bad.append(f"{where}: neither an area of 0.1 nor of 0.2")
+            elif last >= 0 and order:
+                bad.append(f"{where}: no inventory any more")
+            return
+        generation, says = read(name)
+        if generation is None:
+            bad.append(f"{where}: {says}")
+        elif order:
+            if generation < last or seen.setdefault(generation, says) != says:
+                bad.append(f"{where}: generation {generation} is not what it was, or comes after {last}")
+            if says[1] and generation != last:
+                pending.setdefault(says[1], []).append((where, generation))
+            last = generation
+        else:
+            mix.append((generation, says, where))
+
+    mix = []
+    try:
+        judge(disk, 0, True)
+        for i, entry in enumerate(all_, 1):
+            if entry is None:
+                # What a drive may have kept of the writes since the flush before: any of them.
+                if len(open_) > 1:
+                    for _ in range(3):
+                        subprocess.run(["cp", "--reflink=auto", "--sparse=always", f"{disk}.flushed", mixed], check=True)
+                        kept = [e for e in open_ if chance.random() < 0.5]
+                        with open(mixed, "r+b") as other:
+                            for e in kept:
+                                write(other.fileno(), e)
+                        judge(mixed, f"a mix before {i}", False)
+                        mixes += 1
+                open_ = []
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, f"{disk}.flushed"], check=True)
+                continue
+            if not open_:
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, f"{disk}.flushed"], check=True)
+            open_.append(entry)
+            write(file, entry)
+            judge(disk, i, True)
+            cuts += 1
+        for generation, says, where in mix:
+            if seen.get(generation) != says:
+                bad.append(f"{where}: generation {generation} is a mix")
+    finally:
+        os.close(file)
+        for name in (mixed, f"{disk}.flushed"):
+            if os.path.exists(name):
+                os.unlink(name)
+    run.ok(f"{what}: each of {cuts} cuts and {mixes} mixes is the inventory of before or of after a change ({len(seen)} generations)", not bad and cuts, bad[:6])
+    return all_, pending
+
+
+def at(base, all_, i, disk):
+    """The drive as it was after the first `i` of the log."""
+    subprocess.run(["cp", "--reflink=auto", "--sparse=always", base, disk], check=True)
+    with open(disk, "r+b") as file:
+        for entry in all_[:i]:
+            if entry:
+                write(file.fileno(), entry)
+
+
+def digest(disk):
+    return hashlib.sha256(open(disk, "rb").read()).hexdigest()
+
+
+def state(sh):
+    return [sh.asked(line) for line in ("vm list", "stor list", "net switches", "net list")]
+
+
+def tool(name, *args):
+    return subprocess.run([sys.executable, f"{HERE}/{name}.py", *args], capture_output=True, text=True)
+
+
+def main(args):
+    usb = "--usb" in args
+    args = [a for a in args if a != "--usb"]
+    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "stall")
+    if not args or set(args[1:]) - set(parts):
+        sys.exit(__doc__)
+    out, want = os.path.realpath(args[0]), set(args[1:] or parts)
+    os.makedirs(out)
+    run = Run(out, usb)
+    base, disk, log, after = (f"{out}/{n}.raw" for n in ("base", "disk", "log", "cut"))
+    tool("volumes", "make", base, "96").check_returncode()
+    all_, pending = [], {}
+
+    if want & {"replay", "cuts", "recover", "damage", "stall"}:
+        shutil.copyfile(base, disk)
+        with run.started("typed", disk, log) as sh:
+            for line in CHANGES:
+                said = sh.asked(line)
+                run.ok(f"{line}: done, and kept", "volatile" not in said and not re.search(r"\bnot (done|made|cloned|created)\b|refused|unknown|usage", said), said)
+            took = list(run.times)
+            before = state(sh)
+            if "replay" in want:
+                sh.send_keys("system reboot")          # QEMU ends then, and is started again
+                sh.io.sendall(b"\r")
+        if "stall" in want:
+            for seconds, line in sorted(took, reverse=True)[:5]:
+                run.say(f"  {seconds * 1000:.0f} ms: {line}")
+            run.ok("no change took 5 s", max(t for t, _ in took) < 5, took)
+        if "replay" in want:
+            with run.started("rebooted", disk) as sh:
+                run.ok("after `system reboot` all of it is there", state(sh) == before, before)
+            with run.started("killed", disk) as sh:
+                run.ok("and after QEMU was killed", state(sh) == before, before)
+    if want & {"cuts", "recover"}:
+        all_, pending = every_cut(run, base, log, after, "what was typed")
+        run.ok("a cold clone and a deletion are among them", {"BUILD", "CLEAN"} <= set(pending), pending)
+    if "recover" in want:
+        for kind, where in sorted(pending.items()):
+            # The first time that it is pending, and a write later than that.
+            for i in sorted({where[0][0], where[-1][0] + 1}):
+                at(base, all_, i, after)
+                was = read(after)
+                with run.started(f"{kind.lower()}-{i}", after) as sh:
+                    said = sh.asked("vm create other 256 1 0")
+                    run.ok(f"{kind} cut after {i} writes and flushes: another change has to wait", AGAIN in said, said)
+                    run.ok("nothing was done by itself", read(after) == was, read(after))
+                    said = sh.asked("vm start db")
+                    run.ok("a machine that it is not about starts", "started vm db" in said, said)
+                    sh.asked("vm stop db")
+                    first, one = sh.asked(AGAIN), read(after)
+                    run.ok("`stor recover` ends it", one[0] is not None and one[1][1] is None and one[0] > was[0], (first, one))
+                    second = sh.asked(AGAIN)
+                    run.ok("and once more changes nothing", read(after) == one, second)
+                    said = sh.asked("vm create other 256 1 0")
+                    run.ok("then changes are taken again", "created" in said, said)
+    if "damage" in want:
+        area = volumes.Area(disk)
+        first = area.start
+        _, start, _ = inventory.read_selector(area.read(1, 1), *inventory.read_header(area.read(0, 1)))
+        for what, sector in (("header", 0), ("selector", 1), ("bank", start + 1)):
+            shutil.copyfile(disk, after)
+            with open(after, "r+b") as file:
+                file.seek((first + sector) * 512 + 20)
+                byte = file.read(1)
+                file.seek(-1, 1)
+                file.write(bytes([byte[0] ^ 0x10]))
+            was = digest(after)
+            with run.started(f"damaged-{what}", after) as sh:
+                said = [sh.asked(line) for line in ("stor list", "vm list", "vm create other 256 1 0", "stor read 0 0", "stor recover", "stor format")]
+                run.ok(f"{what} damaged: none of its machines is there", "web" not in said[1], said[1])
+                run.ok("nothing is made, and no volume is read", "created" not in said[2] and "web" not in said[0] and "00 00" not in said[3], said)
+            run.ok("and nothing is written", digest(after) == was)
+    if "upgrade" in want:
+        old = f"{out}/old.raw"
+        shutil.copyfile(base, old)
+        tool("volumes", "format", old).check_returncode()
+        shutil.copyfile(old, disk)
+        with run.started("upgrade", disk, log) as sh:
+            said = sh.asked("stor upgrade")
+            run.ok("an area of 0.1 is upgraded, with a warning", "back" in said and "upgraded" in said, said)
+            run.ok("and keeps a machine then", "created" in sh.asked("vm create web 256 1 0"))
+        area = volumes.Area(old)
+        first = area.start
+        writes = [e for e in entries(log) if e]
+        run.ok("it wrote sector 1, then sector 0, and else nothing before the first machine",
+               [(e[0] - first, len(e[1])) for e in writes[:2]] == [(1, 512), (0, 512)] and all(e[0] - first > 1 for e in writes[2:3]), [(e[0] - first, len(e[1])) for e in writes[:4]])
+        all_, _ = every_cut(run, old, log, after, "the upgrade", lambda name: tool("volumes", "check", name).returncode == 0)
+        at(old, all_, next(i for i, e in enumerate(all_, 1) if e), after)
+        with run.started("upgrade-cut", after) as sh:
+            said = sh.asked("stor upgrade")
+            run.ok("one that was cut between them is done again", "upgraded" in said, said)
+    if "late" in want and usb:
+        tool("volumes", "make", disk, "96").check_returncode()
+        with run.started("late-made", disk) as sh:
+            sh.asked("stor format")
+            sh.asked("vm create web 256 1 0")
+        was = digest(disk)
+        with run.started("late", disk, plugged=False) as sh:
+            run.ok("a machine that is kept nowhere", "created" in sh.asked("vm create here 256 1 0"))
+            sh.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="file", id="stick")
+            for _ in range(20):
+                said = sh.asked("stor list")
+                if "no USB" not in said and "no partition" not in said:
+                    break
+            listed = sh.asked("vm list")
+            run.ok("the disk's machines are not mixed with it", "here" in listed and "web" not in listed, listed)
+            run.ok("and nothing is written", digest(disk) == was)
+            sh.asked("vm delete here")
+            sh.asked(AGAIN)
+            listed = sh.asked("vm list")
+            run.ok("when that is gone, all of the disk's are there", "web" in listed, listed)
+    for name in (base, disk, log, after, f"{out}/old.raw"):
+        if os.path.exists(name) and not run.wrong:
+            os.unlink(name)
+    run.say(f"{run.right} ok, {run.wrong} wrong")
+    sys.exit(1 if run.wrong else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
