@@ -12,7 +12,7 @@ from Rattle.rv_volumes.crate.needs use
     load-returns-in-Lost-clause-failed-goal, load-returns-then-not-flush-clause-crash-goal,
     load-returns-then-not-read-2-clause-crash-goal, load-returns-then-not-read-2-clause-failed-goal,
     load-returns-then-not-read-clause-crash-goal, load-returns-then-not-read-clause-failed-goal,
-    load-returns-then-words-chunks-clause-crash-goal, load-returns-then-words-gt33554432-clause-crash-goal,
+    load-returns-then-words-chunks-clause-crash-goal, load-returns-then-words-chunks-clause-refused-goal, load-returns-then-words-gt33554432-clause-crash-goal,
     load-returns-then-words-gt33554432-clause-refused-goal, place-read-2-requires-goal,
     place-returns-clause-chunk-goal, read-returns-clause-crash-goal, read-returns-clause-done-goal,
     read-returns-clause-failed-goal
@@ -24,7 +24,7 @@ from Rattle.rv_volumes.crate.proofs.Moving use either
 from Rattle.rv_volumes.crate.proofs.Records use broke_failed, crash_kept, kept_broke, kept_now, kept_same
 from Rattle.rv_volumes.crate.proofs.Sums use total_most, total_next, total_zero
 from Rattle.rv_volumes.specs use
-    Broke, Checked, Covers, Disk, Flushed, Image, Kept, Left, Loaded, Lost, Reads, Reread, Rested, Valid, WellFormed, Within, content, raw,
+    Broke, Checked, Covers, Disk, Flushed, Image, IsArea, Kept, Left, Loaded, Lost, Reads, Reread, Rested, Valid, WellFormed, Within, content, raw,
     size_of, there
 from Rattle.rv_volumes.specs use entry, through, total, uses
 from native.Bool use eqb
@@ -165,12 +165,31 @@ load-loop-vol-init g known =
     let there_length = known.borrow-forget.length in
     ( r, there_length, grind only (known.if-chunks-gt16777216.is, len, there_length),
       grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, len, there_length, r.0),
-      ap (λ x. x 0) to ∙ sym zeroth ∙ known.if-words-ne8315172638107334258.is,
+      subst (λ x. (x ≡ 8315172638107334258) ⊎ (x ≡ 3616497589117089394)) (sym (ap (λ x. x 0) to ∙ sym zeroth)) 
+        (elim known.not-then-words-ne8315172638107334258.branch [
+          | inl way ↦ inl way.if-words-ne8315172638107334258.is
+          | inr way ↦ inr way.if-words-ne3616497589117089394.is ]),
       ap (λ x. x 1) to ∙ sym first ∙ known.if-words-chunks.is ∙ len ∙ sym there_length,
       omega,
       ( (λ p lt. known.forget.ensures.value p (subst (λ x. p < x) there_length lt)
             ∙ sym (total_zero (d known.borrow-read-2.new).now p)),
         λ v lt. absurd omega ) )
+
+pub load-returns-then-words-chunks-clause-refused {𝓁} : load-returns-then-words-chunks-clause-refused-goal {𝓁}
+load-returns-then-words-chunks-clause-refused g known _ well _ is =
+    let d = g.S-Store.disk in
+    let m = (d known.args.disk.old).now in
+    let mid = known.flush.ensures.flushed known.if-not-flush.is in
+    let reads = subst (λ J. Reads J 0 known.borrow-read.new) mid.1 (known.read.ensures.got known.if-not-read.is) in
+    let long = known.ranges-returned-words.words-length in
+    let zeroth = word_at m 0 0 known.borrow-read.new known.element-words.value reads long omega known.element-words.is in
+    elim known.after-if-words-ne8315172638107334258-2.branch [
+      | inl way ↦ elim well.0 [
+          | inl one ↦ way.if-words-ne8315172638107334258.is (zeroth ∙ one)
+          | inr two ↦ way.if-words-ne3616497589117089394.is (zeroth ∙ two) ]
+      | inr way ↦ way.if-words-chunks.is
+          (word_at m 0 1 known.borrow-read.new way.element-words-2.value reads long omega way.element-words-2.is ∙ is
+            ∙ sym (known.chunks.is ∙ known.len.ensures.value)) ]
 
 pub load-returns-then-words-gt33554432-clause-refused {𝓁} : load-returns-then-words-gt33554432-clause-refused-goal {𝓁}
 load-returns-then-words-gt33554432-clause-refused g known _ well _ _ =
@@ -273,7 +292,7 @@ load-loop-vol-preserved g known =
       long_refs ∙ inv.1, subst (λ x. x ≤ 16777216) (sym long_refs) inv.2,
       subst (λ x. 132096 + length step.refs * 512 ≤ x.frame.size) (sym same)
         (subst (λ x. 132096 + x * 512 ≤ disk.frame.size) (sym long_refs) inv.3),
-      ap (λ x. x.now 0) same ∙ inv.4, ap (λ x. x.now 1) same ∙ inv.5 ∙ sym long_refs,
+      subst (λ x. IsArea x.now) (sym same) inv.4, ap (λ x. x.now 1) same ∙ inv.5 ∙ sym long_refs,
       grind only (n, known.loop-vol-test.is),
       subst (λ x. Checked x.now step.refs known.vol.result) (sym same)
         (subst (Checked m step.refs) (sym n)

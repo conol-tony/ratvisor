@@ -3,9 +3,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.proofs.Images use
-    Agree, agree_entry, agree_name, agree_size, agree_there, agree_well, free_none, leads, through_none, through_some
+    Agree, area_same, agree_entry, agree_name, agree_size, agree_there, agree_well, free_none, leads, through_none, through_some
 from Rattle.rv_volumes.specs use
-    Among, Blend, Disk, Held, Image, Loaded, Off, Same, Survives, WellFormed, content, name_of, raw, size_of, there
+    Among, Blend, Disk, Held, Image, Loaded, Low, Off, Same, Survives, WellFormed, content, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use entry, through, total
 from std.Bool use false, true
 from std.List use List
@@ -75,25 +75,25 @@ apart_low m u to sectors low c q lc is = inr omega
 -- What a crash leaves of a write to a free chunk, or to the map of a volume that is not there.
 pub blend_chunk : (d : Disk) (p : ℕ) (s : Image) → Loaded d → total d.now p 128 ≡ 0
     → Blend d (132096 + p * 512) 512 s
-    → WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+    → WellFormed s × Low d.now s × ((u : ℕ) → u < 128 → Survives d s u u)
 blend_chunk d p s loaded none blend =
     let kept = blend_kept d (132096 + p * 512) 512 s loaded blend in
-    let a : Agree d.now s = ( (λ w lt. kept w omega (inl omega)),
+    let a : Agree d.now s = ( (λ w lt _. kept w omega (inl omega)),
                               λ v lt _ c lc. kept (65536 + v * 65536 + c) omega (inl omega) ) in
-    ( agree_well d.now s a loaded.0, a.0 1 omega,
+    ( agree_well d.now s a (area_same d.now s (kept 0 omega (inl omega)) loaded.0.0) loaded.0, (λ w lt. kept w omega (inl omega)),
       λ u lt. blend_survives d (132096 + p * 512) 512 s loaded blend a u lt (apart_free d.now p none u lt) )
 
 pub blend_map : (d : Disk) (v : ℕ) (s : Image) → Loaded d → v < 128 → there d.now v ≡ false
     → Blend d (1024 + v * 1024) 1024 s
-    → WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+    → WellFormed s × Low d.now s × ((u : ℕ) → u < 128 → Survives d s u u)
 blend_map d v s loaded lv gone blend =
     let kept = blend_kept d (1024 + v * 1024) 1024 s loaded blend in
     let a : Agree d.now s =
-          ( (λ w lt. kept w omega (inl omega)),
+          ( (λ w lt _. kept w omega (inl omega)),
             λ u lt is c lc.
               let ne : u ≢ v = λ e. absurd (grind only (ap (there d.now) e, is, gone)) in
               kept (65536 + u * 65536 + c) omega (grind only (ne, lc)) ) in
-    ( agree_well d.now s a loaded.0, a.0 1 omega,
+    ( agree_well d.now s a (area_same d.now s (kept 0 omega (inl omega)) loaded.0.0) loaded.0, (λ w lt. kept w omega (inl omega)),
       λ u lt. blend_survives d (1024 + v * 1024) 1024 s loaded blend a u lt (apart_low d.now u (1024 + v * 1024) 1024 omega) )
 
 -- A crash that leaves all of what the area holds, or of an area with the same volume, leaves the volume.

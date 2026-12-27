@@ -50,7 +50,7 @@ from Rattle.rv_volumes.crate.proofs.Records use
     total_came, total_went
 from Rattle.rv_volumes.crate.proofs.Sums use sum_none, total_most, uses_most
 from Rattle.rv_volumes.specs use
-    Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Either, Image, Loaded, Lost, Name, NameFree,
+    Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Either, Image, Loaded, LowBut, Lost, Name, NameFree,
     NameOk, Off, Others, Reads, Recovers, Same, Survives, WellFormed, content, hit, is_name_char, make_name, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use chars_ok, full_chars, put, sum, total, uses
 from native.Bool use eqb
@@ -143,7 +143,7 @@ format-returns-clause-done g known _ =
                     ∙ sym (ap mid.now e) ∙ cleared.1 (v * 64) omega in
           grind only (z) in
     let is = known.chunks.is ∙ known.len.ensures.value in
-    let well : WellFormed n = ( zeroth, grind only (first, known.if-chunks-gt16777216.is),
+    let well : WellFormed n = ( inl zeroth, grind only (first, known.if-chunks-gt16777216.is),
           λ v lv there_. absurd (grind only (empty v lv, there_)) ) in
     let size = known.commit.ensures.crash.0 ∙ known.clear.ensures.crash.0 in
     let one = ap (λ J. J 1) done.0 ∙ first in
@@ -162,7 +162,7 @@ pub created : (m mid : Image) (v sectors lo hi : ℕ) (r : List ℕ) → WellFor
     → sectors ≤ 33554432 → Off m mid (1024 + v * 1024) 1024
     → ((i : ℕ) → i < 1024 * 64 → mid ((1024 + v * 1024) * 64 + i) ≡ 0) → length r ≡ 64
     → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ sectors → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
-    → WellFormed (placed mid v r) × (placed mid v r 1 ≡ m 1) × Others m (placed mid v r) v
+    → WellFormed (placed mid v r) × LowBut m (placed mid v r) v × Others m (placed mid v r) v
         × (there (placed mid v r) v ≡ true) × (size_of (placed mid v r) v ≡ sectors)
         × (name_of (placed mid v r) v ≡ make_name lo hi)
         × ((c : ℕ) → c < 65536 → raw (placed mid v r) v c ≡ 0)
@@ -178,7 +178,7 @@ created m mid v sectors lo hi r well lv most off zeros long is size nlo nhi =
           let e : (1024 + v * 1024) * 64 + c ≡ 65536 + v * 65536 + c = omega in
           placed_raw mid v c r long lv ∙ sym (ap mid e) ∙ zeros c omega in
     ( near_well m n v near lv well (λ _. (grind only (sized, most), λ c lc. grind only (none c lc))),
-      near 1 (inl omega) (inl omega), near_others m n v near lv, there_, sized, named, none )
+      (λ w lt out. near w out (inl omega)), near_others m n v near lv, there_, sized, named, none )
 
 -- The word that says whether a volume is there, as the code read it.
 read_gone : (m : Image) (v x : ℕ) (words : List ℕ) → Reads m (64 + v) words → length words ≡ 64
@@ -235,13 +235,13 @@ create-returns-clause-done g known _ =
                     × (name_of J v ≡ make_name known.args.lo known.args.hi)
                     × ((w : ℕ) → w < 2147483648 → content J v w ≡ 0)) (sym now)
         ( (λ refs counted.
-            ( made.1 ∙ counted.0,
+            ( made.1 1 omega (inl omega) ∙ counted.0,
               λ p lp.
                 let came = total_came old.now n v p near lv gone made.3 in
                 let none = no_uses n v p made.6 in
                 grind only (counted.1 p lp, came, none) )),
           made.2, made.3, made.4, made.5, empty_content n v made.3 made.6 ) in
-    ( loaded_next old new n known.requires.0 size now done.1 made.0 made.1,
+    ( loaded_next old new n known.requires.0 size now done.1 made.0 (made.1 1 omega (inl omega)),
       rest.0, rest.1, rest.2, rest.3, rest.4, rest.5 )
 
 pub create-clear-requires {𝓁} : create-clear-requires-goal {𝓁}
@@ -408,7 +408,7 @@ pub cloned : (m mid : Image) (from_ to lo hi : ℕ) (r : List ℕ) → WellForme
     → ((i : ℕ) → i < 1024 * 64 → mid ((1024 + to * 1024) * 64 + i) ≡ m ((1024 + from_ * 1024) * 64 + i))
     → length r ≡ 64 → get_or r 0 0 ≡ 7308626878879135346 → get_or r 1 0 ≡ size_of m from_
     → get_or r 2 0 ≡ lo → get_or r 3 0 ≡ hi
-    → WellFormed (placed mid to r) × (placed mid to r 1 ≡ m 1) × Others m (placed mid to r) to
+    → WellFormed (placed mid to r) × LowBut m (placed mid to r) to × Others m (placed mid to r) to
         × Same m (placed mid to r) from_ to × (name_of (placed mid to r) to ≡ make_name lo hi)
 cloned m mid from_ to lo hi r well lf lt was off maps long is size nlo nhi =
     let n = placed mid to r in
@@ -425,7 +425,7 @@ cloned m mid from_ to lo hi r well lf lt was off maps long is size nlo nhi =
     let had = well.2 from_ lf was in
     ( near_well m n to near lt well
         (λ _. (grind only (sized, had.0), λ c lc. grind only (same c lc, had.1 c lc))),
-      near 1 (inl omega) (inl omega), near_others m n to near lt,
+      (λ w lt out. near w out (inl omega)), near_others m n to near lt,
       near_clone m n from_ to near lt was there_ sized same, named )
 
 clone_crash : (old mid new : Disk) (from_ to lo hi : ℕ) (r : List ℕ) → Loaded old → from_ < 128
@@ -597,7 +597,7 @@ clone-returns-clause-failed g known is =
           let done = known.commit.ensures.committed known.if-not-commit.is in
           let fits = (made.0.2 to known.if-to-ge128.is (made.3.0 ∙ c.1)).1 bad.0 bad.1 in
           let over = subst (λ J. length known.args.refs.old < raw J to bad.0) done.0 bad.2 in
-          absurd (grind only (fits, over, made.1, known.requires.1.0))
+          absurd (grind only (fits, over, made.1 1 omega (inl omega), known.requires.1.0))
       | inr (inr way) ↦
           let lost = known.count_in.ensures.lost way.in-Lost.is in
           failed_from (Cloning old known.args.from to (make_name known.args.lo known.args.hi)) old new (clone-returns-clause-crash g known)
@@ -846,7 +846,7 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
       let had = known.requires.1 in
       let there_ = made.3.0 ∙ c.1 in
       let counted : Counted new.now known.args.refs.new
-            = ( ap (λ J. J 1) done.0 ∙ made.1 ∙ had.0 ∙ sym kept,
+            = ( ap (λ J. J 1) done.0 ∙ made.1 1 omega (inl omega) ∙ had.0 ∙ sym kept,
                 λ p lp.
                   let l : p < length known.args.refs.old = grind only (lp, kept) in
                   let came = total_came old.now n to p near lt c.0 there_ in
@@ -857,7 +857,7 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
                   let h = had.1 p l in
                   omega only (a, b, u, t, h, came) ) in
       let end = known.count_in.ensures.same (grind only (way.in-Counted.is)) in
-      ( subst Loaded (sym end) (loaded_next old new n known.requires.0 size done.0 done.1 made.0 made.1),
+      ( subst Loaded (sym end) (loaded_next old new n known.requires.0 size done.0 done.1 made.0 (made.1 1 omega (inl omega))),
         subst (λ x. Counted x.now known.args.refs.new) (sym end) counted,
         subst (λ J. Others old.now J to) (sym (ap (λ x. x.now) end ∙ done.0)) made.2,
         subst (λ J. Same old.now J known.args.from to) (sym (ap (λ x. x.now) end ∙ done.0)) made.3,
@@ -866,14 +866,14 @@ clone-returns-clause-done g known is = elim known.match-count_in.branch [
 -- What `delete` makes of the area.
 pub deleted : (m : Image) (v : ℕ) (r : List ℕ) → WellFormed m → v < 128 → length r ≡ 64
     → get_or r 0 0 ≡ 0
-    → WellFormed (placed m v r) × (placed m v r 1 ≡ m 1) × Others m (placed m v r) v
+    → WellFormed (placed m v r) × LowBut m (placed m v r) v × Others m (placed m v r) v
         × (there (placed m v r) v ≡ false)
 deleted m v r well lv long zero_ =
     let n = placed m v r in
     let near = placed_near m m v r (off_none m (1024 + v * 1024) 1024) long lv in
     let gone = placed_gone m v r long (grind only (zero_)) in
     ( near_well m n v near lv well (λ there_. absurd (grind only (gone, there_))),
-      near 1 (inl omega) (inl omega), near_others m n v near lv, gone )
+      (λ w lt out. near w out (inl omega)), near_others m n v near lv, gone )
 
 -- The sector that takes a record's place.
 abbrev nothing : List ℕ
@@ -1013,7 +1013,7 @@ delete-returns-clause-done g known _ =
     let kept = ap length known.end-refs ∙ known.borrow-count_out-else-not-commit-2.length in
     let had = known.requires.1 in
     let counted : Counted new.now known.args.refs.new
-          = ( ap (λ J. J 1) now ∙ made.1 ∙ had.0 ∙ sym kept,
+          = ( ap (λ J. J 1) now ∙ made.1 1 omega (inl omega) ∙ had.0 ∙ sym kept,
               λ p lp.
                 let l : p < length known.args.refs.old = grind only (lp, kept) in
                 let went = total_went old.now n v p near lv was made.3 in
@@ -1024,7 +1024,7 @@ delete-returns-clause-done g known _ =
                 let h = had.1 p l in
                 omega only (a, b, u, t, h, went) ) in
     let end = known.count_out.ensures.same known.if-not-count_out.is in
-    ( subst Loaded (sym end) (loaded_next old new n known.requires.0 size now done.1 made.0 made.1),
+    ( subst Loaded (sym end) (loaded_next old new n known.requires.0 size now done.1 made.0 (made.1 1 omega (inl omega))),
       subst (λ x. Counted x.now known.args.refs.new) (sym end) counted,
       subst (λ J. Others old.now J v) (sym (ap (λ x. x.now) end ∙ now)) made.2,
       subst (λ J. there J v ≡ false) (sym (ap (λ x. x.now) end ∙ now)) made.3 )

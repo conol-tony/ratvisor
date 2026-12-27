@@ -16,11 +16,11 @@ from Rattle.rv_volumes.crate.proofs.Counting use at_index
 from Rattle.rv_volumes.crate.proofs.Crashes use same_trans
 from Rattle.rv_volumes.crate.proofs.Histories use covers_map, covers_trans, failed_from, lost_from
 from Rattle.rv_volumes.crate.proofs.Images use
-    Agree, agree_counted, agree_entry, agree_name, agree_size, agree_there, agree_well, entry_there, leads, one_place,
+    Agree, agree_counted, area_same, agree_entry, agree_name, agree_size, agree_there, agree_well, entry_there, leads, one_place,
     one_volume, through_none, through_some
 from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, same_covers
 from Rattle.rv_volumes.specs use
-    Among, Broke, Counted, Covers, Disk, Held, Image, Kept, Left, Loaded, Lost, Others, PartWritten,
+    Among, Broke, Counted, Covers, Disk, Held, Image, Kept, Left, Loaded, Low, Lost, Others, PartWritten,
     Putting, Recovers, Same, Survives, Valid, WellFormed, Written, Wrote, content, name_of, raw, size_of, there
 from Rattle.rv_volumes.specs use Frame, entry, put, through, total
 from native.Decide use ℕ_discrete
@@ -48,7 +48,7 @@ valid_chunk m v sector words well valid =
 
 in_agree : (m : Image) (p sector : ℕ) (words : List ℕ) → Agree m (filled_in m p sector words)
 in_agree m p sector words =
-    ( (λ w lt. put_out m (132096 + p * 512 + sector % 512) words w (inl omega)),
+    ( (λ w lt _. put_out m (132096 + p * 512 + sector % 512) words w (inl omega)),
       λ v lv _ c lc. put_out m (132096 + p * 512 + sector % 512) words (65536 + v * 65536 + c) (inl omega) )
 
 -- A word of a volume whose place was not written.
@@ -143,8 +143,8 @@ overwrite-returns-clause-done g known is =
     let a = in_agree old.now p sector words in
     let done = (known.write.ensures.there is).0 in
     let wrote = known.write.ensures.wrote in
-    let well = agree_well old.now n a q.0.0 in
-    let one = ap (λ J. J 1) done ∙ a.0 1 omega in
+    let well = agree_well old.now n a (area_same old.now n (put_out old.now (132096 + p * 512 + sector % 512) known.args.from.now 0 (inl omega)) q.0.0.0) q.0.0 in
+    let one = ap (λ J. J 1) done ∙ a.0 1 omega (inl refl) in
     let room = q.0.1 in
     ( ( subst WellFormed (sym done) well, grind only (one, room, wrote.0),
         subst (λ l. Among new.now l) (sym wrote.1) (inl done),
@@ -212,7 +212,7 @@ in_left old v sector p words loaded valid sole s left =
               ∙ elim (two I.0 I.1) [
                   | inl new_ ↦ ap (λ J. J w) new_ ∙ put_out m at words w (inl omega)
                   | inr was ↦ loaded.3 I.0 was w lw ] in
-      let a : Agree m s = ((λ w lw. low w omega), λ u lu _ k lk. low (65536 + u * 65536 + k) omega) in
+      let a : Agree m s = ((λ w lw _. low w omega), λ u lu _ k lk. low (65536 + u * 65536 + k) omega) in
       let sector_of : (q x : ℕ) → ((i : ℕ) → i < 64 → n ((132096 + q * 512 + x % 512) * 64 + i) ≡ m ((132096 + q * 512 + x % 512) * 64 + i))
             → (I : Image) × Among I old.since
                 × ((i : ℕ) → i < 64
@@ -230,7 +230,7 @@ in_left old v sector p words loaded valid sole s left =
                     let e : 8454144 + q * 32768 + (x % 512 * 64 + i) ≡ (132096 + q * 512 + x % 512) * 64 + i = omega in
                     subst (λ w. n w ≡ m w) e (in_apart m p q sector (x % 512 * 64 + i) words ne lo fits whole) in
       inr
-        ( valid, ( agree_well m s a loaded.0, a.0 1 omega,
+        ( valid, ( agree_well m s a (area_same m s (low 0 omega) loaded.0.0) loaded.0, (λ w lw out. low w omega),
             λ u lu ne.
               ( agree_there m s u a lu, agree_size m s u a lu, agree_name m s u a lu,
                 λ x small.
@@ -242,7 +242,7 @@ in_left old v sector p words loaded valid sole s left =
                     | inl held ↦ held
                     | inr none ↦ absurd none ] ) ),
           ( agree_there m s v a lv, agree_size m s v a lv, agree_name m s v a lv,
-            λ x small.
+            (λ x small.
               let lk : x / 512 < 65536 = omega in
               left_held old s v x
                 ((sector ≤ x) × (x < sector + length words / 64)
@@ -276,7 +276,7 @@ in_left old v sector p words loaded valid sole s left =
                                           (ap (entry s v) f ∙ agree_entry m s v (x / 512) a lv lk ∙ is)
                                         ∙ ap s place ∙ I.2 i li ∙ ap (λ J. J (y * 64 + i)) new_
                                         ∙ put_in m at words (y * 64 + i) from_ till
-                                        ∙ ap (λ k. get_or words k 0) j ) ] ] ]) ) )
+                                        ∙ ap (λ k. get_or words k 0) j ) ] ] ])), (λ w lw. low w omega) ) )
 
 in_crash : (old new : Disk) (v sector p : ℕ) (words : List ℕ) → Loaded old
     → Valid old.now v sector (length words) → Sole old.now v sector p
@@ -346,29 +346,29 @@ held_through old mid s u x among since same small held =
       λ i li. held.2 i li ∙ ap (λ J. through mid.now J u (x * 64 + i)) only ∙ same.2 (x * 64 + i) omega )
 
 through_own : (old mid : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → Loaded old
-    → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
+    → mid.since ≡ mid.now ∷ [] → Low old.now mid.now → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
     → ((u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u) → v < 128
     → Recovers mid s v × PartWritten mid s v sector words → Recovers old s v × PartWritten old s v sector words
 through_own old mid s v sector words loaded since one same named lv both =
     let part_ = both.1 in
-    ( ( both.0.0, both.0.1 ∙ one,
+    ( ( both.0.0, (λ w lw out. both.0.1 w lw out ∙ one w lw),
         λ u lu ne.
           let had = both.0.2 u lu ne in
           ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1, had.2 ∙ named u lu,
             λ x small. held_through old mid s u x loaded.2 since (same u lu) small (had.3 x small) ) ),
       ( part_.0 ∙ (same v lv).0, part_.1 ∙ (same v lv).1, part_.2 ∙ named v lv,
-        λ x small. elim (part_.3 x small) [
+        (λ x small. elim (part_.3 x small) [
           | inl held ↦ inl (held_through old mid s v x loaded.2 since (same v lv) small held)
-          | inr new_ ↦ inr new_ ] ) )
+          | inr new_ ↦ inr new_ ]), λ w lw. part_.4 w lw ∙ one w lw ) )
 
 -- What a write leaves of the area after `own`, it leaves of the one before.
 putting_through : (old mid : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) → Loaded old
-    → mid.since ≡ mid.now ∷ [] → mid.now 1 ≡ old.now 1 → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
+    → mid.since ≡ mid.now ∷ [] → Low old.now mid.now → ((u : ℕ) → u < 128 → Same old.now mid.now u u)
     → ((u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u)
     → Valid old.now v sector (length words) → Putting mid v sector words s → Putting old v sector words s
 putting_through old mid s v sector words loaded since one same named valid = elim [
   | inl kept ↦ inl
-      ( kept.0, kept.1 ∙ one,
+      ( kept.0, (λ w lw. kept.1 w lw ∙ one w lw),
         λ u lu.
           let had = kept.2 u lu in
           ( had.0 ∙ (same u lu).0, had.1 ∙ (same u lu).1, had.2 ∙ named u lu,
@@ -469,7 +469,7 @@ write-overwrite-in-At-requires g known =
              = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
     let named : (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u
               = subst (λ x. (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of x.now u) at_place got.6 in
-    let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
+    let one : Low old.now mid.now = subst (λ x. Low x.now mid.now) at_place got.9 in
     let long = known.borrow-own-3.length in
     let lp = got.2 in
     ( got.0, got.1, valid_same old.now mid.now v sector (length words) (same v valid.0) valid, got.3,
@@ -508,7 +508,7 @@ write-returns-clause-crash g known =
                    = subst (λ x. (u : ℕ) → u < 128 → Same x.now mid.now u u) at_place got.5 in
           let named : (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of old.now u
                     = subst (λ x. (u : ℕ) → u < 128 → name_of mid.now u ≡ name_of x.now u) at_place got.6 in
-          let one : mid.now 1 ≡ old.now 1 = got.1.0 ∙ known.borrow-own-3.length ∙ sym q.1.0 in
+          let one : Low old.now mid.now = subst (λ x. Low x.now mid.now) at_place got.9 in
           covers_trans G old mid new owned
             (covers_map (Putting mid v sector words) G mid new
               (λ s. putting_through old mid s v sector words q.0 got.7 one same named valid)

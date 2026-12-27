@@ -1,16 +1,41 @@
--- What is asked of the volumes without a change of them: how many chunks are free.
+-- What is asked of the volumes without a change of them: how many chunks are free, and which generation of the inventory
+-- holds; and what a publication leaves.
 
 from RattleGenerated.Prelude use ThisTarget
 mod Asking ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.rv_volumes.crate.needs use count_free-loop-i-init-goal, count_free-loop-i-preserved-goal
-from Rattle.rv_volumes.specs use free_below, sum
+from Rattle.rv_volumes.crate.needs use
+    bank_at-returns-goal, count_free-loop-i-init-goal, count_free-loop-i-preserved-goal, crc-loop-i-init-goal, crc-loop-i-preserved-goal,
+    crc-returns-goal, crc_word-loop-left-init-goal, crc_word-loop-left-preserved-goal, crc_word-returns-goal, header_words-returns-goal,
+    no_more-loop-i-preserved-goal, select-returns-clause-found-goal, select-returns-then-not-same_words-2-clause-bad-goal,
+    select-returns-then-not-same_words-clause-bad-goal, select-returns-then-sum-ne0-clause-bad-goal, select-returns-then-sum-sum-clause-bad-goal,
+    no_more-returns-then-words-ne0-clause-some-goal,
+    publish-commit-requires-goal, publish-returns-clause-crash-goal, publish-returns-clause-done-goal,
+    publish-returns-then-bank-generation-clause-crash-goal, publish-returns-then-not-commit-clause-crash-goal,
+    publish-returns-then-not-commit-clause-failed-goal, publish-returns-then-not-flush-clause-crash-goal,
+    publish-returns-then-not-flush-clause-failed-goal, publish-returns-then-not-write-clause-crash-goal,
+    publish-returns-then-not-write-clause-failed-goal, publish-write-requires-goal, same_words-loop-i-preserved-goal,
+    seal_sector-returns-goal, selector_words-returns-goal
+from Rattle.rv_volumes.crate.proofs.Counting use at_index
+from Rattle.rv_volumes.crate.proofs.Reading use word_at
+from Rattle.rv_volumes.crate.proofs.Area use blend_next, blends_wrote, off_put, put_in, put_out
+from Rattle.rv_volumes.crate.proofs.Crashes use apart_low, blend_kept, blend_survives, is_all, same_survives
+from Rattle.rv_volumes.crate.proofs.Histories use broke_lost, covers_flushed, covers_map, covers_trans, failed_from, lost_from
+from Rattle.rv_volumes.crate.proofs.Images use Agree, agree_counted, agree_name, agree_same, agree_well, area_same
+from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, crash_kept, kept_now, loaded_next, same_covers
+from Rattle.rv_volumes.specs use
+    Alike, Among, Aside, Bank, Blend, Broke, Chosen, Counted, Covers, Disk, Either, Flushed, Header, Image, IsArea, Kept, Left, Loaded, Lost, Off,
+    Published, Publishing, Reads, Selector, Survives, WellFormed, Writing, Wrote, free_below, sum, word_of
+from Rattle.rv_volumes.specs use bank_at, bank_of, blank, crc_bit, crc_bits, crc_of, crc_run, header_word, long_of, put, sealed, selector_word
 from native.Bool use eqb
-from native.List use get_elem?-eq-get_or, get_or, length
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
 from std.Bool use cond, false, true
-from std.List use List
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 ruleset default_tactic = (auto, get_elem?-eq-get_or)
@@ -30,3 +55,788 @@ count_free-loop-i-preserved known =
     let e : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
     ( grind, grind,
       grind (default_tactic, next, was, e) )
+
+-- ---- The sums ----
+
+cond_eq : (i j x y : ℕ) → i ≡ j → cond (eqb i j) x y ≡ x
+cond_eq i j x y e = grind only (e)
+
+cond_ne : (i j x y : ℕ) → i ≢ j → cond (eqb i j) x y ≡ y
+cond_ne i j x y ne = grind only (ne)
+
+pub crc_word-loop-left-init {𝓁} : crc_word-loop-left-init-goal {𝓁}
+crc_word-loop-left-init known = (omega, ap (crc_bits 64) known.x.is)
+
+bits_next : (left n x y : ℕ) → left ≡ suc n → y ≡ crc_bit x → crc_bits n y ≡ crc_bits left x
+unfolding crc_bits
+bits_next left n x y long next = ap (crc_bits n) next ∙ sym (ap (λ k. crc_bits k x) long)
+
+pub crc_word-loop-left-preserved {𝓁} : crc_word-loop-left-preserved-goal {𝓁}
+unfolding crc_bit
+crc_word-loop-left-preserved known =
+    let was = known.loop-left.invariant in
+    let one : known.loop-left.left ≡ suc known.left.result = omega (known.left.is, known.loop-left-test.is) in
+    let next : known.if-x-eq0.value ≡ crc_bit known.loop-left.x = elim known.if-x-eq0.branch [
+          | inl way ↦ way.value-is ∙ sym (cond_eq (known.loop-left.x % 2) 0 (known.loop-left.x / 2) (bit_xor (known.loop-left.x / 2) 2197175160) way.if-x-eq0.is)
+          | inr way ↦ way.value-is ∙ sym (cond_ne (known.loop-left.x % 2) 0 (known.loop-left.x / 2) (bit_xor (known.loop-left.x / 2) 2197175160) way.if-x-eq0.is) ] in
+    ( omega (one, was.0), bits_next known.loop-left.left known.left.result known.loop-left.x known.if-x-eq0.value one next ∙ was.1 )
+
+pub crc_word-returns {𝓁} : crc_word-returns-goal {𝓁}
+unfolding crc_bits
+crc_word-returns known =
+    let none : known.loop-left.left ≡ 0 = omega (known.loop-left-test.is) in
+    sym (ap (λ n. crc_bits n known.loop-left.x) none) ∙ known.loop-left.invariant.1
+
+pub crc-loop-i-init {𝓁} : crc-loop-i-init-goal {𝓁}
+unfolding crc_run
+crc-loop-i-init known = (omega, refl)
+
+run_next : (f : ℕ → ℕ) (i n x y w : ℕ) → n ≡ suc i → x ≡ crc_run f i → w ≡ f i → y ≡ crc_bits 64 (bit_xor x w) → y ≡ crc_run f n
+unfolding crc_run
+run_next f i n x y w next was word is =
+    is ∙ ap (λ a. crc_bits 64 (bit_xor a w)) was ∙ ap (λ a. crc_bits 64 (bit_xor (crc_run f i) a)) word ∙ sym (ap (crc_run f) next)
+
+pub crc-loop-i-preserved {𝓁} : crc-loop-i-preserved-goal {𝓁}
+crc-loop-i-preserved known =
+    let words = known.args.words.now in
+    let i = known.loop-i.i in
+    let lt : i < length words = grind only (known.loop-i-test.is, known.len.ensures.value) in
+    let next : known.i.result ≡ suc i = omega (known.i.is) in
+    ( omega (next, lt),
+      run_next (word_of words) i known.i.result known.loop-i.x known.crc_word-x.result known.element-words.value next known.loop-i.invariant.1
+        (sym (at_index words i known.element-words.value lt known.element-words.is)) known.crc_word-x.ensures.value )
+
+pub crc-returns {𝓁} : crc-returns-goal {𝓁}
+unfolding crc_of
+crc-returns known =
+    let words = known.args.words.now in
+    let all : known.loop-i.i ≡ length words = omega (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+    ap (λ x. bit_xor x 4294967295) (known.loop-i.invariant.1 ∙ ap (crc_run (word_of words)) all)
+
+-- A sum is of the words that it is of, and of no others.
+run_same : (f h : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ h i) → crc_run f n ≡ crc_run h n
+unfolding crc_run
+run_same f h zero same = refl
+run_same f h (suc n) same =
+    ap (λ x. crc_bits 64 (bit_xor x (f n))) (run_same f h n (λ i lt. same i omega))
+      ∙ ap (λ x. crc_bits 64 (bit_xor (crc_run h n) x)) (same n omega)
+
+pub crc_same : (f h : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ h i) → crc_of f n ≡ crc_of h n
+unfolding crc_of
+crc_same f h n same = ap (λ x. bit_xor x 4294967295) (run_same f h n same)
+
+blank_same : (f h : ℕ → ℕ) → ((i : ℕ) → i < 64 → f i ≡ h i) → (i : ℕ) → i < 64 → blank f i ≡ blank h i
+unfolding blank
+blank_same f h same i lt = ap (cond (eqb i 63) 0) (same i lt)
+
+pub sealed_same : (f h : ℕ → ℕ) → ((i : ℕ) → i < 64 → f i ≡ h i) → (i : ℕ) → i < 64 → sealed f i ≡ sealed h i
+unfolding sealed
+sealed_same f h same i lt =
+    ap (λ x. cond (eqb i 63) x (f i)) (crc_same (blank f) (blank h) 64 (blank_same f h same)) ∙ ap (cond (eqb i 63) (crc_of (blank h) 64)) (same i lt)
+
+pub seal_sector-returns {𝓁} : seal_sector-returns-goal {𝓁}
+unfolding sealed blank
+seal_sector-returns known i lt =
+    let old = known.args.words.old in
+    let long = known.ranges.words-length in
+    let long2 : length (set old 63 0) ≡ 64 = length-set old 63 0 ∙ long in
+    let zeroed : (j : ℕ) → j < 64 → word_of (set old 63 0) j ≡ blank (word_of old) j = λ j lj. elim (ℕ_discrete j 63) [
+          | yes e ↦ ap (word_of (set old 63 0)) e ∙ get_or-set_same old 63 0 0 (omega (long)) ∙ sym (cond_eq j 63 0 (word_of old j) e)
+          | no ne ↦ get_or-set-ne old 63 j 0 0 (λ e. ne (sym e)) ∙ sym (cond_ne j 63 0 (word_of old j) ne) ] in
+    let total : known.crc-sum.result ≡ crc_of (blank (word_of old)) 64
+              = known.crc-sum.ensures.value ∙ ap (crc_of (word_of (set old 63 0))) long2 ∙ crc_same (word_of (set old 63 0)) (blank (word_of old)) 64 zeroed in
+    ap (λ l. get_or l i 0) known.end-words ∙ elim (ℕ_discrete i 63) [
+      | yes e ↦ ap (word_of (set (set old 63 0) 63 known.crc-sum.result)) e ∙ get_or-set_same (set old 63 0) 63 known.crc-sum.result 0 (omega (long2))
+          ∙ total ∙ sym (cond_eq i 63 (crc_of (blank (word_of old)) 64) (word_of old i) e)
+      | no ne ↦ get_or-set-ne (set old 63 0) 63 i known.crc-sum.result 0 (λ e. ne (sym e)) ∙ get_or-set-ne old 63 i 0 0 (λ e. ne (sym e))
+          ∙ sym (cond_ne i 63 (crc_of (blank (word_of old)) 64) (word_of old i) ne) ]
+
+pub same_words-loop-i-preserved {𝓁} : same_words-loop-i-preserved-goal {𝓁}
+same_words-loop-i-preserved known j lt =
+    let i = known.loop-i.i in
+    let li : i < 64 = known.loop-i-test.is in
+    elim (ℕ_discrete j i) [
+      | yes e ↦ ap (word_of known.args.a.now) e ∙ at_index known.args.a.now i known.element-a.value (grind only (li, known.ranges.a-length)) known.element-a.is
+          ∙ known.if-a-b.is ∙ sym (at_index known.args.b.now i known.element-b.value (grind only (li, known.ranges.b-length)) known.element-b.is)
+          ∙ sym (ap (word_of known.args.b.now) e)
+      | no ne ↦ known.loop-i.invariant j (omega (lt, ne, known.i.is)) ]
+
+pub no_more-returns-then-words-ne0-clause-some {𝓁} : no_more-returns-then-words-ne0-clause-some-goal {𝓁}
+no_more-returns-then-words-ne0-clause-some known _ =
+    let i = known.loop-i.i in
+    let li : i < 64 = known.loop-i-test.is in
+    let at = at_index known.args.words.now i known.element-words.value (grind only (li, known.ranges.words-length)) known.element-words.is in
+    (i, known.loop-i.invariant.0, li, λ z. known.if-words-ne0.is (sym at ∙ z))
+
+pub no_more-loop-i-preserved {𝓁} : no_more-loop-i-preserved-goal {𝓁}
+no_more-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let li : i < 64 = known.loop-i-test.is in
+    let at = at_index known.args.words.now i known.element-words.value (grind only (li, known.ranges.words-length)) known.element-words.is in
+    ( omega (known.loop-i.invariant.0, known.i.is),
+      λ j from_ lt. elim (ℕ_discrete j i) [
+        | yes e ↦ ap (word_of known.args.words.now) e ∙ at ∙ known.if-words-ne0.is
+        | no ne ↦ known.loop-i.invariant.1 j from_ (omega (lt, ne, known.i.is)) ] )
+
+-- ---- The sectors that say which generation holds ----
+
+word_set : (words : List ℕ) (at x i : ℕ) → length words ≡ 64 → at < 64 → get_or (set words at x) i 0 ≡ cond (eqb i at) x (get_or words i 0)
+word_set words at x i long la = elim (ℕ_discrete i at) [
+  | yes e ↦ ap (word_of (set words at x)) e ∙ get_or-set_same words at x 0 (grind only (long, la)) ∙ sym (cond_eq i at x (get_or words i 0) e)
+  | no ne ↦ get_or-set-ne words at i x 0 (λ e. ne (sym e)) ∙ sym (cond_ne i at x (get_or words i 0) ne) ]
+
+long_set : (words : List ℕ) (at x : ℕ) → length words ≡ 64 → length (set words at x) ≡ 64
+long_set words at x long = length-set words at x ∙ long
+
+zeros : List ℕ
+zeros = replicate 64 0
+
+zeros_long : length zeros ≡ 64
+unfolding zeros replicate
+zeros_long = refl
+
+nil_words : ℕ → List ℕ
+nil_words n = replicate n 0
+
+none_word : (n i : ℕ) → get_or (nil_words n) i 0 ≡ 0
+unfolding replicate nil_words
+none_word zero i = refl
+none_word (suc n) zero = refl
+none_word (suc n) (suc i) = none_word n i
+
+zeros_word : (i : ℕ) → get_or zeros i 0 ≡ 0
+unfolding zeros nil_words
+zeros_word i = none_word 64 i
+
+header_is : (chunks area i : ℕ) → i < 64 → word_of (set (set (set (set (replicate 64 0) 0 3616497589117089394) 1 chunks) 2 area) 3 2) i ≡ header_word chunks area i
+unfolding header_word zeros
+header_is chunks area i lt =
+    let a = set zeros 0 3616497589117089394 in
+    let la = long_set zeros 0 3616497589117089394 zeros_long in
+    let b = set a 1 chunks in
+    let lb = long_set a 1 chunks la in
+    let c = set b 2 area in
+    let lc = long_set b 2 area lb in
+    let z = zeros_word i in
+    let sa = word_set zeros 0 3616497589117089394 i zeros_long omega in
+    let sb = word_set a 1 chunks i la omega in
+    let sc = word_set b 2 area i lb omega in
+    let sd = word_set c 3 2 i lc omega in
+    grind only (z, sa, sb, sc, sd)
+
+pub header_words-returns {𝓁} : header_words-returns-goal {𝓁}
+header_words-returns known i lt =
+    known.seal_sector.ensures.value i lt ∙ sealed_same (word_of (set (set (set (set (replicate 64 0) 0 3616497589117089394) 1 known.args.chunks) 2 known.args.area) 3 2))
+      (header_word known.args.chunks known.args.area) (header_is known.args.chunks known.args.area) i lt
+
+pub bank_at-returns {𝓁} : bank_at-returns-goal {𝓁}
+unfolding bank_at
+bank_at-returns known = elim known.if-generation-eq1.branch [
+  | inl way ↦ (way.value-is ∙ sym (cond_eq (known.args.generation % 2) 1 192 448 way.if-generation-eq1.is), inl way.value-is)
+  | inr way ↦ (way.value-is ∙ sym (cond_ne (known.args.generation % 2) 1 192 448 way.if-generation-eq1.is), inr way.value-is) ]
+
+no_later : (j x area gen : ℕ) → x ≡ cond (eqb j 3) gen (cond (eqb j 2) area (cond (eqb j 1) 1 (cond (eqb j 0) 3544386148857247346 0)))
+    → x ≡ cond (eqb j 5) 0 (cond (eqb j 4) 0 (cond (eqb j 3) gen (cond (eqb j 2) area (cond (eqb j 1) 1 (cond (eqb j 0) 3544386148857247346 0)))))
+no_later j x area gen is = grind only (is)
+
+selector_is : (chunks area gen total b n i : ℕ) (words : List ℕ) → i < 64 → length words ≡ 64
+    → ((j : ℕ) → get_or words j 0 ≡ cond (eqb j 5) n (cond (eqb j 4) b (cond (eqb j 3) gen (cond (eqb j 2) area (cond (eqb j 1) 1
+          (cond (eqb j 0) 3544386148857247346 0))))))
+    → b ≡ bank_of gen → n ≡ long_of gen → word_of (set (set words 6 total) 8 chunks) i ≡ selector_word chunks area gen total i
+unfolding selector_word
+selector_is chunks area gen total b n i words lt long is eb en =
+    let a = word_set words 6 total i long omega in
+    let c = word_set (set words 6 total) 8 chunks i (long_set words 6 total long) omega in
+    grind only (is i, a, c, eb, en)
+
+pub selector_words-returns {𝓁} : selector_words-returns-goal {𝓁}
+unfolding zeros bank_of long_of
+selector_words-returns known i lt =
+    let gen = known.args.seal.generation in
+    let area = known.args.seal.area in
+    let a = set zeros 0 3544386148857247346 in
+    let la = long_set zeros 0 3544386148857247346 zeros_long in
+    let b = set a 1 1 in
+    let lb = long_set a 1 1 la in
+    let c = set b 2 area in
+    let lc = long_set b 2 area lb in
+    let e = set c 3 gen in
+    let le = long_set c 3 gen lc in
+    let start : (j : ℕ) → get_or e j 0 ≡ cond (eqb j 3) gen (cond (eqb j 2) area (cond (eqb j 1) 1 (cond (eqb j 0) 3544386148857247346 0)))
+              = λ j.
+                  let z = zeros_word j in
+                  let sa = word_set zeros 0 3544386148857247346 j zeros_long omega in
+                  let sb = word_set a 1 1 j la omega in
+                  let sc = word_set b 2 area j lb omega in
+                  let sd = word_set c 3 gen j lc omega in
+                  grind only (z, sa, sb, sc, sd) in
+    let done : (b n : ℕ) → ((j : ℕ) → get_or known.if-generation-ne0.words j 0 ≡ cond (eqb j 5) n (cond (eqb j 4) b (cond (eqb j 3) gen (cond (eqb j 2) area (cond (eqb j 1) 1
+                  (cond (eqb j 0) 3544386148857247346 0)))))) → b ≡ bank_of gen → n ≡ long_of gen
+                → get_or known.borrow-seal_sector.new i 0 ≡ sealed (selector_word known.args.seal.chunks area gen known.args.seal.sum) i
+             = λ b n is eb en. known.seal_sector.ensures.value i lt
+                 ∙ sealed_same (word_of (set (set known.if-generation-ne0.words 6 known.args.seal.sum) 8 known.args.seal.chunks))
+                     (selector_word known.args.seal.chunks area gen known.args.seal.sum)
+                     (λ j lj. selector_is known.args.seal.chunks area gen known.args.seal.sum b n j known.if-generation-ne0.words lj
+                       known.ranges-if-generation-ne0.words-length is eb en) i lt in
+    elim known.if-generation-ne0.branch [
+      | inl way ↦
+          let x = way.if-generation-eq1.value in
+          let f = set e 4 x in
+          let lf = long_set e 4 x le in
+          let some : cond (eqb gen 0) 0 256 ≡ 256 = cond_ne gen 0 0 256 way.if-generation-ne0.is in
+          let which : x ≡ cond (eqb gen 0) 0 (cond (eqb (gen % 2) 1) 1 2) = elim way.if-generation-eq1.branch [
+                | inl odd ↦ odd.value-is ∙ sym (cond_ne gen 0 0 (cond (eqb (gen % 2) 1) 1 2) way.if-generation-ne0.is ∙ cond_eq (gen % 2) 1 1 2 odd.if-generation-eq1.is)
+                | inr even ↦ even.value-is ∙ sym (cond_ne gen 0 0 (cond (eqb (gen % 2) 1) 1 2) way.if-generation-ne0.is ∙ cond_ne (gen % 2) 1 1 2 even.if-generation-eq1.is) ] in
+          done x 256 (λ j. ap (λ l. get_or l j 0) way.words-is
+              ∙ (let sf = word_set f 5 256 j lf omega in
+                 let se = word_set e 4 x j le omega in
+                 let was = start j in
+                 grind only (sf, se, was))) which (sym some)
+      | inr way ↦
+          done 0 0 (λ j. ap (λ l. get_or l j 0) way.words-is ∙ (let was = start j in no_later j (get_or e j 0) area gen was))
+            (sym (cond_eq gen 0 0 (cond (eqb (gen % 2) 1) 1 2) way.if-generation-ne0.is)) (sym (cond_eq gen 0 0 256 way.if-generation-ne0.is)) ]
+
+pub sealed_at : (f : ℕ → ℕ) (i : ℕ) → i ≢ 63 → sealed f i ≡ f i
+unfolding sealed
+sealed_at f i ne = cond_ne i 63 (crc_of (blank f) 64) (f i) ne
+
+pub header_area : (chunks area : ℕ) → sealed (header_word chunks area) 2 ≡ area
+unfolding header_word
+header_area chunks area = sealed_at (header_word chunks area) 2 omega
+
+pub selector_gen : (chunks area gen total : ℕ) → sealed (selector_word chunks area gen total) 3 ≡ gen
+unfolding selector_word
+selector_gen chunks area gen total = sealed_at (selector_word chunks area gen total) 3 omega
+
+pub selector_sum : (chunks area gen total : ℕ) → sealed (selector_word chunks area gen total) 6 ≡ total
+unfolding selector_word
+selector_sum chunks area gen total = sealed_at (selector_word chunks area gen total) 6 omega
+
+-- What `select` read of the two sectors, and what they should have: each is the one of the ID, generation and sum that it has itself.
+abbrev Looks : List ℕ → List ℕ → (ℕ → ℕ) → Type 0
+Looks words made f = (length words ≡ 64) × ((i : ℕ) → i < 64 → get_or made i 0 ≡ sealed f i)
+
+is_header : (m : Image) (words made : List ℕ) (chunks area : ℕ) → Reads m 0 words → Looks words made (header_word chunks area)
+    → get_elem? words 1 ≡ Some chunks → chunks ≤ 16777216 → area ≢ 0 → ((i : ℕ) → i < 64 → get_or words i 0 ≡ get_or made i 0) → Header m area
+is_header m words made chunks area reads looks at1 most some same =
+    let c : chunks ≡ m 1 = word_at m 0 1 words chunks reads looks.0 omega at1 in
+    ( omega (some), subst (λ x. x ≤ 16777216) c most,
+      λ i lt. ap m omega ∙ sym (reads i (grind only (lt, looks.0))) ∙ same i lt ∙ looks.1 i lt ∙ ap (λ x. sealed (header_word x area) i) c )
+
+pub header_only : (m : Image) (a b : ℕ) → Header m a → Header m b → a ≡ b
+header_only m a b one two = sym (header_area (m 1) a) ∙ sym (one.2 2 omega) ∙ two.2 2 omega ∙ header_area (m 1) b
+
+no_header : (m : Image) (words made : List ℕ) (chunks area a : ℕ) → Reads m 0 words → Looks words made (header_word chunks area)
+    → get_elem? words 1 ≡ Some chunks → get_elem? words 2 ≡ Some area
+    → (16777216 < chunks) ⊎ ((area ≡ 0) ⊎ (¬ ((i : ℕ) → i < 64 → get_or words i 0 ≡ get_or made i 0))) → ¬ (Header m a)
+no_header m words made chunks area a reads looks at1 at2 why head =
+    let c : chunks ≡ m 1 = word_at m 0 1 words chunks reads looks.0 omega at1 in
+    let e : area ≡ a = word_at m 0 2 words area reads looks.0 omega at2 ∙ head.2 2 omega ∙ header_area (m 1) a in
+    elim why [
+      | inl much ↦ omega (much, c, head.1)
+      | inr (inl none) ↦ omega (none, e, head.0)
+      | inr (inr other) ↦ other (λ i lt. reads i (grind only (lt, looks.0)) ∙ ap m omega ∙ head.2 i lt
+          ∙ ap (λ x. sealed (header_word x a) i) (sym c) ∙ ap (λ x. sealed (header_word chunks x) i) (sym e) ∙ sym (looks.1 i lt)) ]
+
+is_selector : (m : Image) (words made : List ℕ) (chunks area gen total : ℕ) → Reads m 1 words
+    → Looks words made (selector_word chunks area gen total) → chunks ≡ m 1
+    → ((i : ℕ) → i < 64 → get_or words i 0 ≡ get_or made i 0) → Selector m area gen total
+is_selector m words made chunks area gen total reads looks c same i lt =
+    sym (reads i (grind only (lt, looks.0))) ∙ same i lt ∙ looks.1 i lt ∙ ap (λ x. sealed (selector_word x area gen total) i) c
+
+pub selector_only : (m : Image) (a b g h t u : ℕ) → Selector m a g t → Selector m b h u → (g ≡ h) × (t ≡ u)
+selector_only m a b g h t u one two =
+    ( sym (selector_gen (m 1) a g t) ∙ sym (one 3 omega) ∙ two 3 omega ∙ selector_gen (m 1) b h u,
+      sym (selector_sum (m 1) a g t) ∙ sym (one 6 omega) ∙ two 6 omega ∙ selector_sum (m 1) b h u )
+
+-- Of the selectors that this sector could be, it is the one with the generation and the sum in it.
+its_selector : (m : Image) (words : List ℕ) (gen total a g t : ℕ) → Reads m 1 words → length words ≡ 64
+    → get_elem? words 3 ≡ Some gen → get_elem? words 6 ≡ Some total → Selector m a g t → (gen ≡ g) × (total ≡ t)
+its_selector m words gen total a g t reads long at3 at6 is =
+    ( word_at m 1 3 words gen reads long omega at3 ∙ is 3 omega ∙ selector_gen (m 1) a g t,
+      word_at m 1 6 words total reads long omega at6 ∙ is 6 omega ∙ selector_sum (m 1) a g t )
+
+no_selector : (m : Image) (words made : List ℕ) (chunks area gen total a g t : ℕ) → Reads m 1 words
+    → Looks words made (selector_word chunks area gen total) → chunks ≡ m 1 → area ≡ a → get_elem? words 3 ≡ Some gen
+    → get_elem? words 6 ≡ Some total → (¬ ((i : ℕ) → i < 64 → get_or words i 0 ≡ get_or made i 0)) → ¬ (Selector m a g t)
+no_selector m words made chunks area gen total a g t reads looks c e at3 at6 other is =
+    let same = its_selector m words gen total a g t reads looks.0 at3 at6 is in
+    other (λ i lt. reads i (grind only (lt, looks.0)) ∙ is i lt
+      ∙ ap (λ x. sealed (selector_word x a g t) i) (sym c) ∙ ap (λ x. sealed (selector_word chunks x g t) i) (sym e)
+      ∙ ap (λ x. sealed (selector_word chunks area x t) i) (sym same.0) ∙ ap (λ x. sealed (selector_word chunks area gen x) i) (sym same.1)
+      ∙ sym (looks.1 i lt))
+
+-- What was read of a bank has the sum that the bank has.
+pub bank_sum : (m : Image) (at : ℕ) (words : List ℕ) → Reads m at words → length words ≡ 16384
+    → crc_of (word_of words) 16384 ≡ crc_of (λ i. m (at * 64 + i)) 16384
+bank_sum m at words reads long = crc_same (word_of words) (λ i. m (at * 64 + i)) 16384 (λ i lt. reads i (grind only (lt, long)))
+
+bank_word : (m : Image) (at i x : ℕ) (words : List ℕ) → Reads m at words → length words ≡ 16384 → i < 16384 → get_elem? words i ≡ Some x
+    → x ≡ m (at * 64 + i)
+bank_word m at i x words reads long lt is =
+    let li : i < length words = grind only (long, lt) in
+    sym (at_index words i x li is) ∙ reads i li
+
+first_word : (m : Image) (at : ℕ) → m (at * 64 + 0) ≡ m (at * 64)
+first_word m at = ap m omega
+
+-- The parts of `select`'s facts that all of its answers use.
+pub select-returns-then-not-same_words-clause-bad {𝓁} : select-returns-then-not-same_words-clause-bad-goal {𝓁}
+select-returns-then-not-same_words-clause-bad g known _ a gen total chosen =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    no_header m known.borrow-read.new known.header_words-header.result known.element-words.value known.element-words-2.value a
+      (known.read.ensures.got known.if-not-read.is) (known.ranges-returned-words.words-length, known.header_words-header.ensures.value)
+      known.element-words.is known.element-words-2.is
+      (elim known.after-if-chunks-gt16777216-2.branch [
+        | inl way ↦ elim way.after-if-chunks-gt16777216-3.branch [ inl much ↦ inl much.if-chunks-gt16777216.is | inr none ↦ inr (inl none.if-area-eq0.is) ]
+        | inr way ↦ inr (inr (way.same_words.ensures.other way.if-not-same_words.is)) ])
+      chosen.0
+
+pub select-returns-then-not-same_words-2-clause-bad {𝓁} : select-returns-then-not-same_words-2-clause-bad-goal {𝓁}
+select-returns-then-not-same_words-2-clause-bad g known _ a gen total chosen =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let reads2 = subst (λ x. Reads x.now 1 known.borrow-read-3.new) (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.got known.if-not-read-2.is) in
+    let c = word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is in
+    let e = word_at m 0 2 known.borrow-read.new known.element-words-2.value reads long omega known.element-words-2.is ∙ chosen.0.2 2 omega ∙ header_area (m 1) a in
+    no_selector m known.borrow-read-3.new known.selector_words-selector.result known.element-words.value known.element-words-2.value
+      known.element-chooses.value known.element-chooses-2.value a gen total reads2
+      (known.ranges-returned-chooses.chooses-length, known.selector_words-selector.ensures.value) c e known.element-chooses.is known.element-chooses-2.is
+      (known.same_words-2.ensures.other known.if-not-same_words-2.is) chosen.1
+
+pub select-returns-then-sum-ne0-clause-bad {𝓁} : select-returns-then-sum-ne0-clause-bad-goal {𝓁}
+select-returns-then-sum-ne0-clause-bad g known _ a gen total chosen =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let reads2 = subst (λ x. Reads x.now 1 known.borrow-read-3.new) (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.got known.if-not-read-2.is) in
+    let same = its_selector m known.borrow-read-3.new known.element-chooses.value known.element-chooses-2.value a gen total reads2
+                 known.ranges-returned-chooses.chooses-length known.element-chooses.is known.element-chooses-2.is chosen.1 in
+    elim chosen.2 [
+      | inl none ↦ known.if-sum-ne0.is (same.1 ∙ none.1)
+      | inr some ↦ omega (some.0, same.0, known.if-generation-eq0.is) ]
+
+pub select-returns-then-sum-sum-clause-bad {𝓁} : select-returns-then-sum-sum-clause-bad-goal {𝓁}
+select-returns-then-sum-sum-clause-bad g known _ a gen total chosen =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let long = known.ranges-returned-words.words-length in
+    let one = known.read.ensures.same known.if-not-read.is in
+    let two = known.read-2.ensures.same known.if-not-read-2.is ∙ one in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let reads2 = subst (λ x. Reads x.now 1 known.borrow-read-3.new) one (known.read-2.ensures.got known.if-not-read-2.is) in
+    let e = word_at m 0 2 known.borrow-read.new known.element-words-2.value reads long omega known.element-words-2.is ∙ chosen.0.2 2 omega ∙ header_area (m 1) a in
+    let same = its_selector m known.borrow-read-3.new known.element-chooses.value known.element-chooses-2.value a gen total reads2
+                 known.ranges-returned-chooses.chooses-length known.element-chooses.is known.element-chooses-2.is chosen.1 in
+    let at : known.bank_at.result ≡ bank_at gen = known.bank_at.ensures.value.0 ∙ ap bank_at same.0 in
+    let reads3 = subst (λ x. Reads m x known.borrow-read-5.new) at
+                   (subst (λ x. Reads x.now known.bank_at.result known.borrow-read-5.new) two (known.read-3.ensures.got known.if-not-read-3.is)) in
+    let blong = known.ranges-returned-bank.bank-length in
+    let w0 = bank_word m (bank_at gen) 0 known.element-bank.value known.borrow-read-5.new reads3 blong omega known.element-bank.is ∙ first_word m (bank_at gen) in
+    elim chosen.2 [
+      | inl none ↦ known.if-generation-eq0.is (same.0 ∙ none.0)
+      | inr some ↦
+          let bank = some.1 in
+          let first : (x : ℕ) → get_elem? known.borrow-read-5.new 1 ≡ Some x → x ≡ 1
+                    = λ x is. bank_word m (bank_at gen) 1 x known.borrow-read-5.new reads3 blong omega is ∙ bank.1 in
+          let second : (x : ℕ) → get_elem? known.borrow-read-5.new 2 ≡ Some x → x ≡ known.element-words-2.value
+                     = λ x is. bank_word m (bank_at gen) 2 x known.borrow-read-5.new reads3 blong omega is ∙ bank.2 ∙ sym e in
+          let third : (x : ℕ) → get_elem? known.borrow-read-5.new 3 ≡ Some x → x ≡ known.element-chooses.value
+                    = λ x is. bank_word m (bank_at gen) 3 x known.borrow-read-5.new reads3 blong omega is ∙ bank.3 ∙ sym same.0 in
+          elim known.after-if-bank-ne3560219069269898866-2.branch [
+            | inl p ↦ elim p.after-if-bank-ne3560219069269898866-3.branch [
+                | inl q ↦ elim q.after-if-bank-ne3560219069269898866-4.branch [
+                    | inl r ↦ elim r.after-if-bank-ne3560219069269898866-5.branch [
+                        | inl z ↦ z.if-bank-ne3560219069269898866.is (w0 ∙ bank.0)
+                        | inr z ↦ z.if-bank-ne1.is (first z.element-bank-2.value z.element-bank-2.is) ]
+                    | inr r ↦ r.if-bank-area.is (second r.element-bank-3.value r.element-bank-3.is) ]
+                | inr q ↦ q.if-bank-generation.is (third q.element-bank-4.value q.element-bank-4.is) ]
+            | inr p ↦ p.if-sum-sum.is (known.crc-sum.ensures.value ∙ ap (crc_of (word_of known.borrow-read-5.new)) blong
+                ∙ bank_sum m (bank_at gen) known.borrow-read-5.new reads3 blong ∙ sym bank.4 ∙ sym same.1) ] ]
+
+pub select-returns-clause-found {𝓁} : select-returns-clause-found-goal {𝓁}
+select-returns-clause-found g known _ =
+    let m = (g.S-Store.disk known.args.disk.old).now in
+    let long = known.ranges-returned-words.words-length in
+    let one = known.read.ensures.same known.if-not-read.is in
+    let two = known.read-2.ensures.same known.if-not-read-2.is ∙ one in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let reads2 = subst (λ x. Reads x.now 1 known.borrow-read-3.new) one (known.read-2.ensures.got known.if-not-read-2.is) in
+    let c = word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is in
+    let gen = known.element-chooses.value in
+    let area = known.element-words-2.value in
+    let total = known.element-chooses-2.value in
+    let words = known.borrow-read-5.new in
+    let head = is_header m known.borrow-read.new known.header_words-header.result known.element-words.value area reads
+                 (long, known.header_words-header.ensures.value) known.element-words.is known.if-chunks-gt16777216.is known.if-area-eq0.is
+                 (known.same_words.ensures.same known.if-not-same_words.is) in
+    let chooses = is_selector m known.borrow-read-3.new known.selector_words-selector.result known.element-words.value area gen total reads2
+                    (known.ranges-returned-chooses.chooses-length, known.selector_words-selector.ensures.value) c
+                    (known.same_words-2.ensures.same known.if-not-same_words-2.is) in
+    let at = known.bank_at.ensures.value.0 in
+    let reads3 : Reads m (bank_at gen) words = subst (λ x. Reads m x words) at
+                   (subst (λ x. Reads x.now known.bank_at.result words) two (known.read-3.ensures.got known.if-not-read-3.is)) in
+    let blong = known.ranges-returned-bank.bank-length in
+    let w : (i x : ℕ) → i < 16384 → get_elem? words i ≡ Some x → x ≡ m (bank_at gen * 64 + i)
+          = λ i x lt is. bank_word m (bank_at gen) i x words reads3 blong lt is in
+    let bank : Bank m area gen total =
+          ( sym (w 0 known.element-bank.value omega known.element-bank.is ∙ first_word m (bank_at gen)) ∙ known.if-bank-ne3560219069269898866.is,
+            sym (w 1 known.element-bank-2.value omega known.element-bank-2.is) ∙ known.if-bank-ne1.is,
+            sym (w 2 known.element-bank-3.value omega known.element-bank-3.is) ∙ known.if-bank-area.is,
+            sym (w 3 known.element-bank-4.value omega known.element-bank-4.is) ∙ known.if-bank-generation.is,
+            sym known.if-sum-sum.is ∙ known.crc-sum.ensures.value ∙ ap (crc_of (word_of words)) blong ∙ bank_sum m (bank_at gen) words reads3 blong ) in
+    let some : 1 ≤ gen = omega (known.if-generation-eq0.is) in
+    let all : Chosen m area gen total = (head, chooses, inr (some, bank)) in
+    let end = known.end-seal in
+    ( subst (λ x. Chosen m x.area x.generation x.sum) (sym end) all, subst (λ x. 1 ≤ x.generation) (sym end) some, ap (λ x. x.chunks) end ∙ c,
+      subst (λ x. Reads m (bank_at x.generation) known.args.bank.new) (sym end) (subst (Reads m (bank_at gen)) (sym known.end-bank) reads3) )
+
+-- ---- What a publication leaves ----
+
+pub bank_place : (gen : ℕ) → (bank_at gen ≡ 192) ⊎ (bank_at gen ≡ 448)
+unfolding bank_at
+bank_place gen = grind
+
+-- Two generations that follow each other are in different banks.
+pub bank_other : (gen : ℕ) → (bank_at gen + 256 ≤ bank_at (gen + 1)) ⊎ (bank_at (gen + 1) + 256 ≤ bank_at gen)
+unfolding bank_at
+bank_other gen = grind
+
+-- A crash in a write to sectors that no volume is read from, and that are not the area's first one, leaves every volume.
+pub blend_aside : (d : Disk) (to sectors : ℕ) (s : Image) → Loaded d → Blend d to sectors s
+    → 1 ≤ to → (to + sectors ≤ 64) ⊎ ((192 ≤ to) × (to + sectors ≤ 1024))
+    → WellFormed s × ((w : ℕ) → w < 65536 → (w < to * 64) ⊎ ((to + sectors) * 64 ≤ w) → s w ≡ d.now w)
+        × ((u : ℕ) → u < 128 → Survives d s u u)
+blend_aside d to sectors s loaded blend low where_ =
+    let kept = blend_kept d to sectors s loaded blend in
+    let a : Agree d.now s =
+          ( (λ w lt of_. kept w omega (grind only (of_, low, where_))),
+            λ u lu _ c lc. kept (65536 + u * 65536 + c) omega (grind only (where_)) ) in
+    ( agree_well d.now s a (area_same d.now s (kept 0 omega (inl omega)) loaded.0.0) loaded.0,
+      (λ w lt out. kept w omega out),
+      λ u lu. blend_survives d to sectors s loaded blend a u lu (apart_low d.now u to sectors (grind only (where_))) )
+
+-- An area of which only such sectors, or the first word, are others has the same volumes.
+abbrev pub Volumed : Image → Image → Type 0
+Volumed m n = (n 1 ≡ m 1) × ((w : ℕ) → 4096 ≤ w → (w < 12288) ⊎ (65536 ≤ w) → n w ≡ m w)
+
+volumed_agree : (m n : Image) → Volumed m n → Agree m n
+volumed_agree m n v =
+    ( (λ w lt. elim [ inl one ↦ subst (λ x. n x ≡ m x) (sym one) v.0 | inr rec_ ↦ v.1 w rec_.0 (inl rec_.1) ]),
+      λ u lu _ c lc. v.1 (65536 + u * 65536 + c) omega (inr omega) )
+
+pub volumed_all : (m n : Image) → Volumed m n → IsArea n → WellFormed m
+    → WellFormed n × Alike m n × ((refs : List ℕ) → Counted m refs → Counted n refs)
+volumed_all m n v is well =
+    let a = volumed_agree m n v in
+    ( agree_well m n a is well,
+      (λ u lu. (agree_same m n a (λ x c p lx lc _ o lo. v.1 (8454144 + p * 32768 + o) omega (inr omega)) u lu, agree_name m n u a lu)),
+      λ refs counted. agree_counted m n refs a counted )
+
+pub alike_survives : (d : Disk) (n : Image) → Loaded d → Alike d.now n → (u : ℕ) → u < 128 → Survives d n u u
+alike_survives d n loaded alike u lu = same_survives d n u u loaded.2 (alike u lu).0 (alike u lu).1
+
+-- Nothing was written yet.
+kept_publishing : (d : Disk) (area gen : ℕ) (words : List ℕ) (s : Image) → Kept d s → Publishing d area gen words s
+kept_publishing d area gen words s kept =
+    (kept.0, (λ w lt _ _. kept.1 w lt), kept.2, inl (λ i li. kept.1 (64 + i) omega))
+
+-- The bank is being written, or was.
+bank_publishing : (d : Disk) (area gen : ℕ) (words : List ℕ) (s : Image) → Loaded d → Blend d (bank_at (gen + 1)) 256 s
+    → Publishing d area gen words s
+bank_publishing d area gen words s loaded blend =
+    let place = bank_place (gen + 1) in
+    let all = blend_aside d (bank_at (gen + 1)) 256 s loaded blend (grind only (place)) (inr (grind only (place), grind only (place))) in
+    ( all.0, (λ w lt _ out. all.1 w lt (grind only (out))), all.2,
+      inl (λ i li. all.1 (64 + i) omega (inl (grind only (place, li)))) )
+
+-- What a crash finds after the flush, it could have found before.
+blend_flushed : (old one : Disk) (to sectors : ℕ) (s : Image) → Flushed old one → Blend one to sectors s → Blend old to sectors s
+blend_flushed old one to sectors s flushed blend a =
+    let I = blend a in
+    ( I.0,
+      inr (elim I.1 [
+        | inl among ↦ elim (subst (λ l. Among I.0 l) flushed.2 among) [
+            | inl e ↦ λ w out. ap (λ J. J w) (e ∙ flushed.1)
+            | inr none ↦ absurd none ]
+        | inr off ↦ λ w out. off w out ∙ ap (λ J. J w) flushed.1 ]),
+      I.2 )
+
+-- The words of a bank that is to be the next one.
+abbrev Next : List ℕ → ℕ → ℕ → Type 0
+Next words area gen = (length words ≡ 16384) × (get_or words 0 0 ≡ 3560219069269898866) × (get_or words 1 0 ≡ 1)
+  × (get_or words 2 0 ≡ area) × (get_or words 3 0 ≡ gen + 1)
+
+-- The area after a publication: `sel` is the selector's sector.
+abbrev after : Image → ℕ → List ℕ → List ℕ → Image
+after m gen words sel = put (put m (bank_at (gen + 1)) words) 1 sel
+
+after_word : (m : Image) (gen w : ℕ) (words sel : List ℕ) → length words ≡ 16384 → length sel ≡ 64
+    → (w < 64) ⊎ (128 ≤ w) → (w < bank_at (gen + 1) * 64) ⊎ (bank_at (gen + 1) * 64 + 16384 ≤ w) → after m gen words sel w ≡ m w
+after_word m gen w words sel long ls one two =
+    put_out (put m (bank_at (gen + 1)) words) 1 sel w (grind only (one, ls)) ∙ put_out m (bank_at (gen + 1)) words w (grind only (two, long))
+
+after_all : (d : Disk) (area gen total : ℕ) (words sel : List ℕ) → Loaded d → Chosen d.now area gen total → Next words area gen
+    → length sel ≡ 64 → ((i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word (d.now 1) area (gen + 1) (crc_of (word_of words) 16384)) i)
+    → WellFormed (after d.now gen words sel) × Aside d.now (after d.now gen words sel) (gen + 1)
+        × Alike d.now (after d.now gen words sel) × Published (after d.now gen words sel) area (gen + 1) words
+        × ((refs : List ℕ) → Counted d.now refs → Counted (after d.now gen words sel) refs)
+after_all d area gen total words sel loaded chosen next ls is =
+    let m = d.now in
+    let n = after m gen words sel in
+    let at = bank_at (gen + 1) in
+    let place = bank_place (gen + 1) in
+    let long = next.0 in
+    let aside : Aside m n (gen + 1) = λ w lt one two. after_word m gen w words sel long ls one two in
+    let v : Volumed m n =
+          ( aside 1 omega (inl omega) (inl (grind only (place))),
+            λ w low out. after_word m gen w words sel long ls (inr omega) (grind only (place, low, out)) ) in
+    let zeroth : n 0 ≡ m 0 = aside 0 omega (inl omega) (inl (grind only (place))) in
+    let vols = volumed_all m n v (area_same m n zeroth loaded.0.0) loaded.0 in
+    let first : n 1 ≡ m 1 = v.0 in
+    let header : Header n area =
+          ( chosen.0.0, subst (λ x. x ≤ 16777216) (sym first) chosen.0.1,
+            λ i lt. aside i omega (inl omega) (inl (grind only (place, lt))) ∙ chosen.0.2 i lt ∙ ap (λ x. sealed (header_word x area) i) (sym first) ) in
+    let selector : Selector n area (gen + 1) (crc_of (word_of words) 16384) = λ i lt.
+          let e : 64 + i - 1 * 64 ≡ i = omega in
+          put_in (put m at words) 1 sel (64 + i) omega (grind only (ls, lt)) ∙ ap (λ j. get_or sel j 0) e ∙ is i lt
+            ∙ ap (λ x. sealed (selector_word x area (gen + 1) (crc_of (word_of words) 16384)) i) (sym first) in
+    let bank : (i : ℕ) → i < 16384 → n (at * 64 + i) ≡ get_or words i 0 = λ i lt.
+          let e : at * 64 + i - at * 64 ≡ i = omega in
+          put_out (put m at words) 1 sel (at * 64 + i) (inr (grind only (place, ls)))
+            ∙ put_in m at words (at * 64 + i) omega (grind only (long, lt)) ∙ ap (λ j. get_or words j 0) e in
+    ( vols.0, aside, vols.1,
+      ( ( header, selector,
+          inr ( omega, ( sym (first_word n at) ∙ bank 0 omega ∙ next.1, bank 1 omega ∙ next.2, bank 2 omega ∙ next.3, bank 3 omega ∙ next.4,
+                crc_same (word_of words) (λ i. n (at * 64 + i)) 16384 (λ i lt. sym (bank i lt)) ) ) ),
+        λ i lt. sym (bank i (grind only (lt, long))) ),
+      vols.2 )
+
+-- What the last write of a publication may leave.
+last_may : (old one mid : Disk) (area gen total : ℕ) (words sel : List ℕ) → Loaded old → Chosen old.now area gen total → Next words area gen
+    → length sel ≡ 64 → ((i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word (old.now 1) area (gen + 1) (crc_of (word_of words) 16384)) i)
+    → Flushed old one → Covers (Blend one (bank_at (gen + 1)) 256) one mid → mid.now ≡ put one.now (bank_at (gen + 1)) words
+    → (s : Image) → Either mid (put mid.now 1 sel) s → Publishing old area gen words s
+last_may old one mid area gen total words sel loaded chosen next ls is flushed blends now s =
+    let at = bank_at (gen + 1) in
+    let was : mid.now ≡ put old.now at words = now ∙ ap (λ J. put J at words) flushed.1 in
+    let blended : (s : Image) → Blend one at 256 s → Publishing old area gen words s
+              = λ s blend. bank_publishing old area gen words s loaded (blend_flushed old one at 256 s flushed blend) in
+    elim [
+      | inl left ↦ blended s (blends.2 s left)
+      | inr (inl same) ↦ bank_publishing old area gen words s loaded (λ a.
+          ( mid.now,
+            inr (subst (λ J. Off old.now J at 256) (sym was) (off_put old.now old.now at 256 at words (λ w out. refl) omega (grind only (next.0)))),
+            λ i li. same (a * 64 + i) ))
+      | inr (inr all) ↦
+          let done = after_all old area gen total words sel loaded chosen next ls is in
+          subst (Publishing old area gen words) (sym (is_all s (put mid.now 1 sel) all ∙ ap (λ J. put J 1 sel) was))
+            (done.0, done.1, alike_survives old (after old.now gen words sel) loaded done.2, inr done.3) ]
+
+pub publish-returns-then-bank-generation-clause-crash {𝓁} : publish-returns-then-bank-generation-clause-crash-goal {𝓁}
+publish-returns-then-bank-generation-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    same_covers (Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) old (d known.args.disk.new) known.requires.0
+      (kept_publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) (ap d known.end-disk)
+
+pub publish-returns-then-not-flush-clause-crash {𝓁} : publish-returns-then-not-flush-clause-crash-goal {𝓁}
+publish-returns-then-not-flush-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers (Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) old (d known.args.disk.new) known.requires.0
+      (kept_publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.flush.ensures.lost known.if-not-flush.is))
+
+pub publish-returns-then-not-flush-clause-failed {𝓁} : publish-returns-then-not-flush-clause-failed-goal {𝓁}
+publish-returns-then-not-flush-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) old old (d known.args.disk.new) known.requires.0
+      (kept_publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) refl
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.flush.ensures.lost known.if-not-flush.is))
+
+resting : (one : Disk) (to sectors : ℕ) → Writing one one to sectors
+resting one to sectors = (refl, (λ w out. refl), (λ I among. inl among), refl, refl)
+
+-- After the flush, and after the write of the bank whether that succeeds or not.
+flush_covers : (old one : Disk) (area gen : ℕ) (words : List ℕ) → Loaded old → Flushed old one → Covers (Publishing old area gen words) old one
+flush_covers old one area gen words loaded flushed =
+    covers_flushed (Publishing old area gen words) old one (λ s left. kept_publishing old area gen words s (crash_kept old s loaded left))
+      (kept_publishing old area gen words old.now (kept_now old loaded)) flushed
+
+bank_covers : (old one mid : Disk) (area gen at : ℕ) (words : List ℕ) → Loaded old → at ≡ bank_at (gen + 1) → length words ≡ 16384
+    → Flushed old one → Wrote one mid (put one.now at words)
+    → Covers (Blend one (bank_at (gen + 1)) 256) one mid × Covers (Publishing old area gen words) old mid
+bank_covers old one mid area gen at words loaded is long flushed wrote =
+    let to = bank_at (gen + 1) in
+    let one_ : Covers (Blend one to 256) one mid
+             = blends_wrote one one mid (put one.now to words) to 256 (resting one to 256) (subst (λ x. Wrote one mid (put one.now x words)) is wrote)
+                 (off_put one.now one.now to 256 to words (λ w out. refl) omega (grind only (long))) in
+    ( one_,
+      covers_trans (Publishing old area gen words) old one mid (flush_covers old one area gen words loaded flushed)
+        (covers_map (Blend one to 256) (Publishing old area gen words) one mid
+          (λ s blend. bank_publishing old area gen words s loaded (blend_flushed old one to 256 s flushed blend)) one_) )
+
+pub publish-write-requires {𝓁} : publish-write-requires-goal {𝓁}
+publish-write-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-flush.new in
+    let words = known.args.bank.now in
+    let area = known.args.seal.old.area in
+    let gen = known.args.seal.old.generation in
+    let to = bank_at (gen + 1) in
+    let long = known.ranges.bank-length in
+    let flushed = known.flush.ensures.flushed known.if-not-flush.is in
+    let is = known.bank_at.ensures.value.0 in
+    let place = known.bank_at.ensures.value.1 in
+    let room = known.requires.0.1 in
+    ( (grind only (long), grind only (long, place, room, flushed.0)),
+      λ s left. subst (λ f. g.S-Store.promise f s) (sym flushed.0)
+        (known.requires.3 s (bank_publishing old area gen words s known.requires.0
+          (blend_flushed old one to 256 s flushed
+            (blend_next one one (put one.now to words) to 256 s (resting one to 256)
+              (off_put one.now one.now to 256 to words (λ w out. refl) omega (grind only (long)))
+              (subst (λ x. Left (put one.now x words ∷ one.since) s) is left))))) )
+
+pub publish-returns-then-not-write-clause-crash {𝓁} : publish-returns-then-not-write-clause-crash-goal {𝓁}
+publish-returns-then-not-write-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let G = Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now in
+    subst (λ x. Covers G old (d x)) (sym known.end-disk)
+      (bank_covers old (d known.borrow-flush.new) (d known.borrow-write.new) known.args.seal.old.area known.args.seal.old.generation known.bank_at.result
+        known.args.bank.now known.requires.0 known.bank_at.ensures.value.0 known.ranges.bank-length (known.flush.ensures.flushed known.if-not-flush.is)
+        known.write.ensures.wrote).1
+
+pub publish-returns-then-not-write-clause-failed {𝓁} : publish-returns-then-not-write-clause-failed-goal {𝓁}
+publish-returns-then-not-write-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-flush.new in
+    failed_from (Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) old (d known.args.disk.new)
+      (publish-returns-then-not-write-clause-crash g known)
+      (lost_from old one (d known.args.disk.new) (known.flush.ensures.flushed known.if-not-flush.is).4
+        (subst (λ x. Lost one (d x)) (sym known.end-disk) (known.write.ensures.lost known.if-not-write.is)))
+
+next_words : (words : List ℕ) (area gen a b c e : ℕ) → length words ≡ 16384 → get_elem? words 0 ≡ Some a → a ≡ 3560219069269898866
+    → get_elem? words 1 ≡ Some b → b ≡ 1 → get_elem? words 2 ≡ Some c → c ≡ area → get_elem? words 3 ≡ Some e → e ≡ gen + 1 → Next words area gen
+next_words words area gen a b c e long wa ia wb ib wc ic we ie =
+    ( long, at_index words 0 a (grind only (long)) wa ∙ ia, at_index words 1 b (grind only (long)) wb ∙ ib,
+      at_index words 2 c (grind only (long)) wc ∙ ic, at_index words 3 e (grind only (long)) we ∙ ie )
+
+next_selector : (area gen chunks first x : ℕ) (words sel : List ℕ) → length words ≡ 16384 → x ≡ crc_of (word_of words) (length words) → chunks ≡ first
+    → ((i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word chunks area (gen + 1) x) i)
+    → (i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word first area (gen + 1) (crc_of (word_of words) 16384)) i
+next_selector area gen chunks first x words sel long sum_ same is i lt =
+    is i lt ∙ ap (λ y. sealed (selector_word y area (gen + 1) x) i) same
+      ∙ ap (λ y. sealed (selector_word first area (gen + 1) y) i) (sum_ ∙ ap (crc_of (word_of words)) long)
+
+pub publish-commit-requires {𝓁} : publish-commit-requires-goal {𝓁}
+publish-commit-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-flush.new in
+    let mid = d known.borrow-write.new in
+    let words = known.args.bank.now in
+    let area = known.args.seal.old.area in
+    let gen = known.args.seal.old.generation in
+    let flushed = known.flush.ensures.flushed known.if-not-flush.is in
+    let is = known.bank_at.ensures.value.0 in
+    let q = known.requires in
+    let next = next_words words area gen known.element-bank.value known.element-bank-2.value known.element-bank-3.value known.element-bank-4.value
+                 known.ranges.bank-length known.element-bank.is known.if-bank-ne3560219069269898866.is known.element-bank-2.is known.if-bank-ne1.is
+                 known.element-bank-3.is known.if-bank-area.is known.element-bank-4.is known.if-bank-generation.is in
+    let sel = known.selector_words-selector in
+    let covers = bank_covers old one mid area gen known.bank_at.result words q.0 is next.0 flushed known.write.ensures.wrote in
+    let size = covers.1.0 in
+    let room = q.0.1 in
+    ( grind only (room, size),
+      λ s either. subst (λ f. g.S-Store.promise f s) (sym size)
+        (q.3 s (last_may old one mid area gen known.args.seal.old.sum words sel.result q.0 q.1 next sel.range-length
+          (next_selector area gen known.args.seal.old.chunks (old.now 1) known.crc.result words sel.result next.0 known.crc.ensures.value q.2 sel.ensures.value)
+          flushed covers.0 ((known.write.ensures.there known.if-not-write.is).0 ∙ ap (λ x. put one.now x words) is) s either)) )
+
+-- What a crash finds of a publication once the bank was written.
+last_covers : (old one mid new : Disk) (area gen total at chunks x : ℕ) (words sel : List ℕ) → Loaded old → Chosen old.now area gen total
+    → chunks ≡ old.now 1 → Next words area gen → length sel ≡ 64 → x ≡ crc_of (word_of words) (length words)
+    → ((i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word chunks area (gen + 1) x) i) → at ≡ bank_at (gen + 1) → Flushed old one
+    → Wrote one mid (put one.now at words) → mid.now ≡ put one.now at words → Covers (Either mid (put mid.now 1 sel)) mid new
+    → Covers (Publishing old area gen words) old new
+last_covers old one mid new area gen total at chunks x words sel loaded chosen same next ls sum_ is place flushed wrote now commits =
+    let covers = bank_covers old one mid area gen at words loaded place next.0 flushed wrote in
+    covers_trans (Publishing old area gen words) old mid new covers.1
+      (covers_map (Either mid (put mid.now 1 sel)) (Publishing old area gen words) mid new
+        (last_may old one mid area gen total words sel loaded chosen next ls
+          (next_selector area gen chunks (old.now 1) x words sel next.0 sum_ same is) flushed covers.0 (now ∙ ap (λ y. put one.now y words) place)) commits)
+
+pub publish-returns-then-not-commit-clause-crash {𝓁} : publish-returns-then-not-commit-clause-crash-goal {𝓁}
+publish-returns-then-not-commit-clause-crash g known =
+    let d = g.S-Store.disk in
+    let q = known.requires in
+    let sel = known.selector_words-selector in
+    let words = known.args.bank.now in
+    let area = known.args.seal.old.area in
+    let gen = known.args.seal.old.generation in
+    last_covers (d known.args.disk.old) (d known.borrow-flush.new) (d known.borrow-write.new) (d known.args.disk.new) area gen known.args.seal.old.sum
+      known.bank_at.result known.args.seal.old.chunks known.crc.result words sel.result q.0 q.1 q.2
+      (next_words words area gen known.element-bank.value known.element-bank-2.value known.element-bank-3.value known.element-bank-4.value
+        known.ranges.bank-length known.element-bank.is known.if-bank-ne3560219069269898866.is known.element-bank-2.is known.if-bank-ne1.is
+        known.element-bank-3.is known.if-bank-area.is known.element-bank-4.is known.if-bank-generation.is)
+      sel.range-length known.crc.ensures.value sel.ensures.value known.bank_at.ensures.value.0 (known.flush.ensures.flushed known.if-not-flush.is)
+      known.write.ensures.wrote (known.write.ensures.there known.if-not-write.is).0 known.commit.ensures.crash
+
+pub publish-returns-then-not-commit-clause-failed {𝓁} : publish-returns-then-not-commit-clause-failed-goal {𝓁}
+publish-returns-then-not-commit-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let mid = d known.borrow-write.new in
+    failed_from (Publishing old known.args.seal.old.area known.args.seal.old.generation known.args.bank.now) old (d known.args.disk.new)
+      (publish-returns-then-not-commit-clause-crash g known)
+      (lost_from old mid (d known.args.disk.new)
+        ((known.write.ensures.there known.if-not-write.is).1 ∙ (known.flush.ensures.flushed known.if-not-flush.is).4)
+        (known.commit.ensures.lost known.if-not-commit.is))
+
+pub publish-returns-clause-crash {𝓁} : publish-returns-clause-crash-goal {𝓁}
+publish-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let q = known.requires in
+    let sel = known.selector_words-selector in
+    let words = known.args.bank.now in
+    let area = known.args.seal.old.area in
+    let gen = known.args.seal.old.generation in
+    last_covers (d known.args.disk.old) (d known.borrow-flush.new) (d known.borrow-write.new) (d known.args.disk.new) area gen known.args.seal.old.sum
+      known.bank_at.result known.args.seal.old.chunks known.crc.result words sel.result q.0 q.1 q.2
+      (next_words words area gen known.element-bank.value known.element-bank-2.value known.element-bank-3.value known.element-bank-4.value
+        known.ranges.bank-length known.element-bank.is known.if-bank-ne3560219069269898866.is known.element-bank-2.is known.if-bank-ne1.is
+        known.element-bank-3.is known.if-bank-area.is known.element-bank-4.is known.if-bank-generation.is)
+      sel.range-length known.crc.ensures.value sel.ensures.value known.bank_at.ensures.value.0 (known.flush.ensures.flushed known.if-not-flush.is)
+      known.write.ensures.wrote (known.write.ensures.there known.if-not-write.is).0 known.commit.ensures.crash
+
+pub publish-returns-clause-done {𝓁} : publish-returns-clause-done-goal {𝓁}
+publish-returns-clause-done g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-flush.new in
+    let mid = d known.borrow-write.new in
+    let new = d known.args.disk.new in
+    let q = known.requires in
+    let sel = known.selector_words-selector in
+    let words = known.args.bank.now in
+    let area = known.args.seal.old.area in
+    let gen = known.args.seal.old.generation in
+    let next = next_words words area gen known.element-bank.value known.element-bank-2.value known.element-bank-3.value known.element-bank-4.value
+                 known.ranges.bank-length known.element-bank.is known.if-bank-ne3560219069269898866.is known.element-bank-2.is known.if-bank-ne1.is
+                 known.element-bank-3.is known.if-bank-area.is known.element-bank-4.is known.if-bank-generation.is in
+    let done = after_all old area gen known.args.seal.old.sum words sel.result q.0 q.1 next sel.range-length
+                 (next_selector area gen known.args.seal.old.chunks (old.now 1) known.crc.result words sel.result next.0 known.crc.ensures.value q.2 sel.ensures.value) in
+    let flushed = known.flush.ensures.flushed known.if-not-flush.is in
+    let commit = known.commit.ensures.committed known.if-not-commit.is in
+    let n = after old.now gen words sel.result in
+    let is : new.now ≡ n = commit.0 ∙ ap (λ J. put J 1 sel.result) ((known.write.ensures.there known.if-not-write.is).0
+                 ∙ ap (λ x. put one.now x words) known.bank_at.ensures.value.0 ∙ ap (λ J. put J (bank_at (gen + 1)) words) flushed.1) in
+    let size = known.commit.ensures.crash.0 ∙ known.write.ensures.wrote.0 ∙ flushed.0 in
+    let place = bank_place (gen + 1) in
+    ( loaded_next old new n q.0 size is commit.1 done.0 (done.1 1 omega (inl omega) (inl (grind only (place)))),
+      subst (λ J. (refs : List ℕ) → Counted old.now refs → Counted J refs) (sym is) done.4,
+      subst (Alike old.now) (sym is) done.2, subst (λ J. Aside old.now J (gen + 1)) (sym is) done.1,
+      subst (λ J. Published J area (gen + 1) words) (sym is) done.3 )
