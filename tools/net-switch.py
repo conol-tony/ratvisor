@@ -36,6 +36,7 @@ RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
 use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded};
 use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
+use rv_nic::nic_stop;
 use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
 use rv_switch::{edit_uplink, graph_check, inherit, network_in, number, plan, plug, unplug, vlan_in, vlans_in};
 use rv_vm::{Turns, new_turns, owner_at};
@@ -196,6 +197,9 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     }
     if what == 35 {
         return if a == 0 { wires.wire_refused } else { wires.wire_full };
+    }
+    if what == 37 {
+        return nic_stop(hw) as u64;
     }
     if what == 36 {
         // Another uplink than the one that was looked at: its policy, or the card that it is for.
@@ -1215,6 +1219,7 @@ def unrouted(lab, rng, rounds):
         "UDP is shorter than its header": fixed(packet(one, two, 17, (1, 2), b"xy")[:24] + b"\0\x07" + packet(one, two, 17, (1, 2), b"xy")[26:]),
         "another protocol": packet(one, two, 47, (0, 0)), "an ICMP message that is none of the two": packet(one, two, 1, (5, 1)),
         "its own segment": packet(one, net.address(5), 6, (4000, 22)), "itself": packet(one, one, 6, (4000, 22)),
+        "a machine's number in a network that it is not in": packet(one, "10.40.40.3", 6, (4000, 22)), "in a private one": packet(one, "10.213.1.3", 6, (4000, 22)),
         "nobody's address": packet(one, "10.40.20.9", 6, (4000, 22)), "the segment's last": packet(one, "10.40.20.255", 17, (1, 2)),
         "its first": packet(one, "10.40.20.0", 17, (1, 2)), "the other gateway": packet(one, "10.40.20.1", 6, (4000, 22)),
         "the other gateway, a ping": packet(one, "10.40.20.1", 1, (8, 1)), "a private network": packet(one, "10.213.1.2", 6, (4000, 22)),
@@ -1617,6 +1622,10 @@ def uplink_doubts(lab, rng, rounds):
     lab.is_("not opened before that", lab.ask(31), UNAVAILABLE)
     lab.is_("looked at", lab.ask(30), DONE)
     shut("only looked at", WAY_READY)
+    lab.ask(37)
+    lab.is_("the card stopped since", lab.ask(31), UNAVAILABLE)
+    shut("stopped since", WAY_READY)
+    lab.is_("looked at", lab.ask(30), DONE)
     lab.ask(36, 0, 1, 0)
     lab.is_("another policy than the one that was looked at", lab.ask(31), UNAVAILABLE)
     up.open()
