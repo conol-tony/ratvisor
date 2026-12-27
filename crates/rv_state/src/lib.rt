@@ -2,8 +2,13 @@
 //! bytes and read back. It touches no hardware, no drive and no guest's memory: `rv_vm` takes the values out of a machine
 //! and puts them into one, and `rv_area` keeps the bytes.
 //!
-//! So far this crate has only the limits that `docs/INTERFACES.md` freezes, and does nothing. The offset of every field
-//! is to be in `docs/STATE.md` before any of them is written or read here.
+//! Where each field is, how wide, and what it may be is in `docs/STATE.md`, and every offset there is a constant here. All of
+//! it is words of 64 bits, the lowest byte first.
+//!
+//! What is proved: a processor's record gives back exactly the values that it was written from, and is the only record that
+//! gives them (`state_write`, `state_read`); a record that passes `state_check` has nothing in it that a processor
+//! refuses with a fault when ratvisor loads it (`specs.Fits`): no address that is not canonical, no reserved bit, no
+//! vector state that is not on; and what the checksum is. What a machine's program does with its state is its own affair.
 #![targets("x86_64-linux")]
 #![never_panics]
 
@@ -25,3 +30,658 @@ pub const STATE_DEVICES: u64 = 532480;
 
 /// The most memory that a saved machine can have, in MiB: its volume of 16 GiB has `STATE_HEAD` too.
 pub const STATE_MIB: u64 = 15360;
+
+// ------------------------------------------------------------------------------------------------
+// A processor's record, 1024 words: the values, zeros up to word 512, and the vector state.
+// ------------------------------------------------------------------------------------------------
+
+/// Which of the machine's processors it is, and how far that is: 1, and 2 if it is started, 4 if it halted, 8 if its
+/// interrupts were on then. A record of zeros is no processor's.
+pub const CPU_INDEX: usize = 0;
+pub const CPU_FLAGS: usize = 1;
+/// RAX, RCX, RDX, RBX, RBP, RSI, RDI and R8 to R15.
+pub const CPU_REGS: usize = 2;
+pub const CPU_XCR0: usize = 17;
+/// The 51 fields of the VMCS that are the guest's own, in the order of `rv_vm::guest_field`.
+pub const CPU_FIELDS: usize = 18;
+/// 0x200 in long mode, or 0.
+pub const CPU_LONG: usize = 69;
+/// The event that the next entry delivers. There is none: `rv_vm` puts one that was under way back to those that wait.
+pub const CPU_EVENT: usize = 70;
+/// The local APIC: the timer's deadline by the guest's time-stamp counter, the timer's entry and the five others, the
+/// task priority, the spurious vector, and four words each of the interrupts in service and of those that wait.
+pub const CPU_DEADLINE: usize = 71;
+pub const CPU_ENTRIES: usize = 72;
+pub const CPU_PRIORITY: usize = 78;
+pub const CPU_SPURIOUS: usize = 79;
+pub const CPU_SERVED: usize = 80;
+pub const CPU_WAITING: usize = 84;
+/// What no VMCS holds: CR2, DR0 to DR3, DR6, STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX and SPEC_CTRL.
+pub const CPU_AUX: usize = 88;
+/// How many words come before the zeros, and where the vector state starts, in the standard form of XSAVE.
+pub const CPU_VALUES: usize = 101;
+pub const CPU_VECTORS: usize = 512;
+
+pub type Record = [u64; 1024];
+/// The values of a record without its zeros: 101 and 512.
+pub type Values = [u64; 613];
+
+/// Writes a processor's record.
+pub fn state_write(values: &Values, r: &mut Record)
+    ensures { specs.Laid values.now r.new }
+{
+    let mut i: usize = 0;
+    while i < 1024 {
+        r[i] = if i < 101 { values[i] } else if i < 512 { 0 } else { values[i - 411] };
+        i += 1;
+    }
+}
+
+/// Reads it back, if there is nothing where the zeros are to be.
+pub fn state_read(r: &Record, values: &mut Values) -> bool
+    ensures { result ≡ true → specs.Laid values.new r.now }
+    ensures refused { result ≡ false → (i : ℕ) × (101 ≤ i) × (i < 512) × (specs.at r.now i ≢ 0) }
+{
+    let mut i: usize = 101;
+    while i < 512 {
+        if r[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    let mut n: usize = 0;
+    while n < 613 {
+        values[n] = if n < 101 { r[n] } else { r[n + 411] };
+        n += 1;
+    }
+    true
+}
+
+// ------------------------------------------------------------------------------------------------
+// The profile, 512 words: what the processors have to offer. It has to be the same where the machine goes on.
+// ------------------------------------------------------------------------------------------------
+
+/// The version of the machine's devices.
+pub const PROFILE_DEVICES: usize = 0;
+/// The bits that XCR0, IA32_SPEC_CTRL and CR4 can have, and how many bits a physical address has.
+pub const PROFILE_XCR0: usize = 1;
+pub const PROFILE_SPEC: usize = 2;
+pub const PROFILE_CR4: usize = 3;
+pub const PROFILE_ADDRESS: usize = 4;
+/// How many bytes the vector state has with all of that on, and the VMCS's secondary controls.
+pub const PROFILE_VECTORS: usize = 5;
+pub const PROFILE_SECONDARY: usize = 6;
+/// How many leaves of CPUID are listed.
+pub const PROFILE_COUNT: usize = 7;
+/// For each part of the vector state, 0 to 63: its size in bytes, and from bit 32 on where it starts, or 0.
+pub const PROFILE_PARTS: usize = 8;
+/// The leaves as the guest sees them, three words each: the leaf and the subleaf, EAX and EBX, ECX and EDX.
+pub const PROFILE_LEAVES: usize = 72;
+pub const PROFILE_MOST: u64 = 146;
+
+pub type Profile = [u64; 512];
+
+/// Whether a profile is one: within the bounds that the rest of this crate takes for granted.
+pub fn profile_check(p: &Profile) -> bool
+    ensures { result ≡ true → specs.ProfileFits p.now }
+{
+    if p[PROFILE_DEVICES] != STATE_ABI || p[PROFILE_XCR0] % 2 == 0 || p[PROFILE_ADDRESS] < 32 || p[PROFILE_ADDRESS] > 52
+        || p[PROFILE_VECTORS] < 576 || p[PROFILE_VECTORS] > 4096 || p[PROFILE_COUNT] > PROFILE_MOST
+    {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 64 {
+        let size = p[8 + i] % 0x1_0000_0000;
+        let start = p[8 + i] / 0x1_0000_0000;
+        if size == 0 && start != 0 || size != 0 && (i < 2 || start < 576 || start % 8 != 0 || size % 8 != 0 || start + size > 4096) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether two profiles are the same, to the last word.
+pub fn profile_same(a: &Profile, b: &Profile) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < 512 → specs.at a.now i ≡ specs.at b.now i }
+    ensures refused { result ≡ false → (i : ℕ) × (i < 512) × (specs.at a.now i ≢ specs.at b.now i) }
+{
+    let mut i: usize = 0;
+    while i < 512 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ------------------------------------------------------------------------------------------------
+// What a record may hold.
+// ------------------------------------------------------------------------------------------------
+
+/// Whether a value has no bit but those of the mask.
+fn within(value: u64, mask: u64) -> bool
+    ensures { result ≡ specs.eqb (specs.bit_and value mask) value }
+{
+    value & mask == value
+}
+
+/// Whether an address of 64 bits is one of 48, with the highest of them in all those above.
+fn canonical(address: u64) -> bool
+    ensures { result ≡ specs.canonical address }
+{
+    address < 0x8000_0000_0000 || address >= 0xffff_8000_0000_0000
+}
+
+/// What the processor loads for the guest without the VMCS: each with an instruction that faults in ratvisor itself if the
+/// value is not one that it takes.
+fn aux_fits(r: &Record, p: &Profile) -> bool
+    ensures { result ≡ true → specs.AuxFits r.now p.now }
+{
+    // DR6, SFMASK and TSC_AUX have 32 bits.
+    r[93] < 0x1_0000_0000
+        && canonical(r[95])
+        && canonical(r[96])
+        && r[97] < 0x1_0000_0000
+        && canonical(r[98])
+        && r[99] < 0x1_0000_0000
+        && within(r[100], p[PROFILE_SPEC])
+}
+
+/// XCR0, as the instruction XSETBV takes it.
+fn xcr0_fits(value: u64, may: u64) -> bool
+    ensures { result ≡ true → specs.Xcr0Fits value may }
+{
+    within(value, may)
+        && value % 2 == 1
+        && (value / 4 % 2 == 0 || value / 2 % 2 == 1)
+        && value / 8 % 2 == value / 16 % 2
+        && (value / 32 % 8 == 0 || value / 32 % 8 == 7 && value / 4 % 2 == 1)
+        && value / 0x2_0000 % 2 == value / 0x4_0000 % 2
+}
+
+/// The local APIC, and that no event is under way.
+fn apic_fits(r: &Record) -> bool
+    ensures { result ≡ true → specs.ApicFits r.now }
+{
+    let mut i: usize = 72;
+    while i < 78 {
+        if r[i] >= 0x8_0000 {
+            return false;
+        }
+        i += 1;
+    }
+    // Vectors below 32 are the processor's own.
+    r[CPU_EVENT] == 0
+        && r[CPU_PRIORITY] < 0x100
+        && r[CPU_SPURIOUS] < 0x1_0000
+        && r[CPU_SERVED] % 0x1_0000_0000 == 0
+        && r[CPU_WAITING] % 0x1_0000_0000 == 0
+}
+
+/// Whether a segment's limit goes with its granularity: in pages of 4 KiB, or below 1 MiB.
+fn limit_fits(limit: u64, rights: u64) -> bool
+    ensures { result ≡ true → specs.LimitFits limit rights }
+{
+    limit < 0x1_0000_0000
+        && (limit % 0x1000 == 0xfff || rights / 0x8000 % 2 == 0)
+        && (limit < 0x10_0000 || rights / 0x8000 % 2 == 1)
+}
+
+/// The eight segments: selectors, bases, limits and rights.
+fn segments_fit(r: &Record) -> bool
+    ensures { result ≡ true → specs.SegmentsFit r.now }
+{
+    let mut i: usize = 0;
+    while i < 8 {
+        let base = r[33 + i];
+        let rights = r[49 + i];
+        if r[25 + i] >= 0x1_0000 || !within(rights, 0x1_f0ff) || !canonical(base) || r[41 + i] >= 0x1_0000_0000 {
+            return false;
+        }
+        // One that can be used is there, and its base has 32 bits but for those of FS, GS, LDTR and TR.
+        if rights / 0x1_0000 == 0 && (rights / 0x80 % 2 == 0 || !limit_fits(r[41 + i], rights) || i < 4 && base >= 0x1_0000_0000) {
+            return false;
+        }
+        i += 1;
+    }
+    let code = r[50];
+    let task = r[56];
+    let long = r[CPU_LONG] != 0;
+    // CS is for code, or for data in real mode, and has not both sizes; and there is always a task, a busy one.
+    code / 0x1_0000 == 0
+        && code / 0x10 % 2 == 1
+        && (code % 0x10 / 8 == 1 && code % 2 == 1 || code % 0x10 == 3 && !long)
+        && !(long && code / 0x2000 % 2 == 1 && code / 0x4000 % 2 == 1)
+        && r[32] / 4 % 2 == 0
+        && task / 0x1_0000 == 0
+        && task / 0x10 % 2 == 0
+        && (task % 0x10 == 11 || task % 0x10 == 3 && !long)
+}
+
+/// Whether each of the PAT's eight parts is a kind of memory.
+fn pat_fits(pat: u64) -> bool
+    ensures { result ≡ specs.pat_ok 8 pat }
+{
+    let mut left: u64 = 8;
+    let mut rest = pat;
+    while left > 0 {
+        let kind = rest % 0x100;
+        if kind > 7 || kind == 2 || kind == 3 {
+            return false;
+        }
+        rest = rest / 0x100;
+        left -= 1;
+    }
+    true
+}
+
+/// The control registers, the flags, and the rest of the fields.
+fn fields_fit(r: &Record, p: &Profile) -> bool
+    ensures { result ≡ true → specs.FieldsFit r.now p.now }
+{
+    let cr0 = r[18];
+    let cr3 = r[19];
+    let cr4 = r[20];
+    let rip = r[23];
+    let flags = r[24];
+    let efer = r[63];
+    let blocked = r[64];
+    let long = r[CPU_LONG];
+    let paging = cr0 / 0x8000_0000 % 2 == 1;
+    // CR0: PE, MP, EM, TS, ET, NE, WP, AM, NW, CD and PG. ET and NE are always on; no paging without protection; no NW without CD.
+    if !within(cr0, 0xe005_003f) || cr0 / 0x10 % 4 != 3 || paging && cr0 % 2 == 0 || cr0 / 0x2000_0000 % 4 == 1 {
+        return false;
+    }
+    // CR4: VMXE is on, which the guest does not see.
+    if !within(cr4, p[PROFILE_CR4]) || cr4 / 0x2000 % 2 == 0 {
+        return false;
+    }
+    // EFER: SCE, LME, LMA and NXE; and long mode is what the entry controls say, and what paging makes of LME, with PAE.
+    if !within(efer, 0xd01) || (long != 0 && long != 0x200) || (efer / 0x400 % 2 == 1) != (long != 0)
+        || (long != 0) != (paging && efer / 0x100 % 2 == 1) || long != 0 && cr4 / 0x20 % 2 == 0
+    {
+        return false;
+    }
+    if cr3 >> (p[PROFILE_ADDRESS] % 64) != 0 || !pat_fits(r[62]) {
+        return false;
+    }
+    // The flags: bit 1 is on, and no virtual-8086 mode.
+    if !within(flags, 0x3d_7fd7) || flags / 2 % 2 == 0 {
+        return false;
+    }
+    // RIP has 32 bits out of 64-bit code.
+    if !canonical(rip) || (long == 0 || r[50] / 0x2000 % 2 == 0) && rip >= 0x1_0000_0000 {
+        return false;
+    }
+    // DR7 and DEBUGCTL, which no machine can set, and the tables.
+    if r[21] >= 0x1_0000_0000 || r[61] != 0 || !canonical(r[57]) || !canonical(r[58]) || r[59] >= 0x1_0000 || r[60] >= 0x1_0000 {
+        return false;
+    }
+    // Blocked by STI or by a load of SS, not both, and by STI only with interrupts on; not by an SMI or an NMI.
+    if blocked > 2 || blocked == 1 && flags / 0x200 % 2 == 0 {
+        return false;
+    }
+    // Debug exceptions that wait: B0 to B3, an enabled one, and a single step.
+    r[65] < 0x1_0000_0000 && within(r[66], 0x500f) && canonical(r[67]) && canonical(r[68])
+}
+
+// ------------------------------------------------------------------------------------------------
+// The vector state.
+// ------------------------------------------------------------------------------------------------
+
+/// Which part of the vector state, 2 to 63, word `i` belongs to, or 64 for none.
+fn part_of(p: &Profile, i: u64) -> u64
+    requires { i < 512 }
+    ensures { result ≡ specs.part_from p.now i 62 }
+{
+    let mut left: u64 = 62;
+    while left > 0 {
+        let c = 64 - left;
+        let size = p[(8 + c) as usize] % 0x1_0000_0000;
+        let start = p[(8 + c) as usize] / 0x1_0000_0000;
+        if i * 8 >= start && i * 8 < start + size {
+            return c;
+        }
+        left -= 1;
+    }
+    64
+}
+
+/// The bits of word `i` that say something, if the parts `on` are not in their first state: all others are 0 in the normal
+/// form, whatever the processor left there.
+fn vector_mask(p: &Profile, on: u64, i: u64) -> u64
+    requires { i < 512 }
+    ensures { result ≡ specs.vector_mask p.now on i }
+{
+    let all = 0xffff_ffff_ffff_ffff;
+    if i == 3 {
+        // MXCSR, which is loaded whether SSE is in use or not, and not the mask beside it.
+        0xffff
+    } else if i < 20 {
+        if on % 2 == 1 { all } else { 0 }
+    } else if i < 52 {
+        if on / 2 % 2 == 1 { all } else { 0 }
+    } else if i == 64 {
+        all
+    } else if i < 72 {
+        0
+    } else {
+        let part = part_of(p, i);
+        if part < 64 && on >> part & 1 == 1 { all } else { 0 }
+    }
+}
+
+/// Puts the vector state that a processor left in a record into the normal form.
+pub fn vectors_normal(r: &mut Record, p: &Profile)
+    ensures { specs.Normal r.old r.new p.now }
+{
+    let on = r[576] & r[CPU_XCR0];
+    let mut i: usize = 0;
+    while i < 512 {
+        let value = r[512 + i];
+        r[512 + i] = if i == 64 { on } else { value & vector_mask(p, on, i as u64) };
+        i += 1;
+    }
+}
+
+/// Whether it is in it, and has nothing on that XCR0 has not.
+fn vectors_fit(r: &Record, p: &Profile) -> bool
+    ensures { result ≡ true → specs.VectorsFit r.now p.now }
+{
+    let on = r[576];
+    if !within(on, r[CPU_XCR0]) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 512 {
+        if !within(r[512 + i], vector_mask(p, on, i as u64)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether nothing is in the words from `from` to `to`.
+fn nothing(r: &Record, from: usize, to: usize) -> bool
+    requires { (from ≤ to) × (to ≤ 1024) }
+    ensures { result ≡ true → (i : ℕ) → from ≤ i → i < to → specs.at r.now i ≡ 0 }
+{
+    let mut i = from;
+    while i < to {
+        if r[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether a record may be loaded as that of processor `k` of a machine that has `count`: nothing in it makes the processor
+/// fault while ratvisor loads it. One past `count` is all zeros; and one that is not started has no registers.
+pub fn state_check(r: &Record, p: &Profile, k: u64, count: u64) -> bool
+    ensures none { result ≡ true → count ≤ k → (i : ℕ) → i < 1024 → specs.at r.now i ≡ 0 }
+    ensures fits { result ≡ true → k < count → specs.Fits r.now p.now k }
+{
+    if k >= count {
+        return nothing(r, 0, 1024);
+    }
+    let flags = r[CPU_FLAGS];
+    if r[CPU_INDEX] != k || flags >= 16 || flags % 2 == 0 || !nothing(r, 101, 512) {
+        return false;
+    }
+    if !aux_fits(r, p) || !apic_fits(r) || !vectors_fit(r, p) {
+        return false;
+    }
+    if flags / 2 % 2 == 0 {
+        // Nothing of it but what it keeps from before: XCR0 as it starts, no registers and no fields.
+        return flags == 1 && r[CPU_XCR0] == 1 && nothing(r, 2, 17) && nothing(r, 18, 70);
+    }
+    xcr0_fits(r[CPU_XCR0], p[PROFILE_XCR0]) && fields_fit(r, p) && segments_fit(r)
+}
+
+// ------------------------------------------------------------------------------------------------
+// The rate of the time-stamp counter.
+// ------------------------------------------------------------------------------------------------
+
+/// Who said the rate: the processor (CPUID's leaf 0x15), or the stub's own measure.
+pub const RATE_CPUID: u64 = 1;
+pub const RATE_STUB: u64 = 2;
+
+/// How far two measures of the stub may be apart, in parts of a million of the machine's rate (tools/observed/tsc-020.txt).
+pub const RATE_BOUND: u64 = 1000;
+
+/// Whether a machine that was told `khz` can go on where the rate is `now_khz`. The sources have to be the same. If the
+/// processors said it, so do the ratio (EAX, and from bit 32 on EBX) and the crystal; and otherwise the two rates have to be
+/// near. The machine keeps the rate that it was told.
+pub fn rate_fits(source: u64, ratio: u64, crystal: u64, khz: u64, now_source: u64, now_ratio: u64, now_crystal: u64, now_khz: u64) -> bool
+    ensures { result ≡ specs.rate_ok source ratio crystal khz now_source now_ratio now_crystal now_khz }
+{
+    if source != now_source || khz == 0 || now_khz == 0 || khz >= 0x1_0000_0000 || now_khz >= 0x1_0000_0000 {
+        return false;
+    }
+    if source == RATE_CPUID {
+        return ratio % 0x1_0000_0000 != 0 && ratio / 0x1_0000_0000 != 0 && crystal != 0 && ratio == now_ratio && crystal == now_crystal;
+    }
+    let apart = if khz > now_khz { khz - now_khz } else { now_khz - khz };
+    source == RATE_STUB && apart * 1000000 <= khz * RATE_BOUND
+}
+
+// ------------------------------------------------------------------------------------------------
+// The checksum: CRC32C, in the low 32 bits of a word.
+// ------------------------------------------------------------------------------------------------
+
+pub const CRC_START: u64 = 0xffff_ffff;
+const CRC_POLYNOMIAL: u64 = 0x82f6_3b78;
+
+/// The checksum so far, with one more word. It is that of the word's eight bytes, the lowest first.
+fn crc_word(crc: u64, word: u64) -> u64
+    ensures { result ≡ specs.crc_word crc word }
+{
+    let mut c = crc ^ word;
+    let mut left: u64 = 64;
+    while left > 0 {
+        c = if c % 2 == 1 { c / 2 ^ CRC_POLYNOMIAL } else { c / 2 };
+        left -= 1;
+    }
+    c % 0x1_0000_0000
+}
+
+/// With these words too. The first call gets `CRC_START`, and `crc_end` makes the checksum of what the last one gives.
+pub fn crc_more(crc: u64, words: &[u64]) -> u64
+    ensures { result ≡ specs.crc_words words.now crc }
+{
+    let mut c = crc;
+    for word in words {
+        c = crc_word(c, *word);
+    }
+    c
+}
+
+pub fn crc_end(crc: u64) -> u64
+    ensures { result ≡ specs.crc_end crc }
+{
+    (crc ^ 0xffff_ffff) % 0x1_0000_0000
+}
+
+// ------------------------------------------------------------------------------------------------
+// The header, 512 words.
+// ------------------------------------------------------------------------------------------------
+
+/// "rvstate1", and `STATE_ABI`.
+pub const HEAD_MAGIC: u64 = 0x3165_7461_7473_7672;
+/// The area and the image that it belongs to, the hidden volumes of the state and of the root, and the names (two words
+/// each) of the image and of the machine, whose slot is next.
+pub const HEAD_AREA: usize = 3;
+pub const HEAD_IMAGE: usize = 4;
+pub const HEAD_STATE: usize = 5;
+pub const HEAD_ROOT: usize = 6;
+pub const HEAD_NAME: usize = 7;
+pub const HEAD_SOURCE: usize = 9;
+pub const HEAD_SLOT: usize = 11;
+pub const HEAD_MIB: usize = 12;
+pub const HEAD_CPUS: usize = 13;
+pub const HEAD_SECTORS: usize = 14;
+/// The machine's time-stamp counter at the cut; who said its rate, the ratio and the crystal, and what the machine was told
+/// (`rate_fits`).
+pub const HEAD_TIME: usize = 15;
+pub const HEAD_RATE: usize = 16;
+pub const HEAD_RATIO: usize = 17;
+pub const HEAD_CRYSTAL: usize = 18;
+pub const HEAD_KHZ: usize = 19;
+/// How many bytes the processors, the devices and the memory have, the checksums of the profile and of these three, and that
+/// of the header itself, for which it counts as 0.
+pub const HEAD_LENGTHS: usize = 20;
+pub const HEAD_CRCS: usize = 23;
+pub const HEAD_CRC: usize = 27;
+pub const HEAD_WORDS: usize = 28;
+
+/// The checksum of a header.
+fn head_crc(h: &[u64; 512]) -> u64
+    ensures { result ≡ specs.head_crc h.now }
+{
+    let mut c = *h;
+    c[HEAD_CRC] = 0;
+    crc_end(crc_more(CRC_START, &c))
+}
+
+/// Whether a header is one, whatever machine it is of. Whose it is, is for the caller to compare.
+pub fn head_check(h: &[u64; 512]) -> bool
+    ensures { result ≡ true → specs.HeadFits h.now }
+{
+    if h[0] != HEAD_MAGIC || h[1] != STATE_ABI || h[2] != 0 || h[HEAD_CPUS] == 0 || h[HEAD_CPUS] > STATE_CPUS
+        || h[HEAD_MIB] == 0 || h[HEAD_MIB] > STATE_MIB || h[HEAD_SLOT] >= 64 || h[HEAD_STATE] >= 128 || h[HEAD_ROOT] >= 128
+    {
+        return false;
+    }
+    if h[HEAD_RATE] != RATE_CPUID && h[HEAD_RATE] != RATE_STUB || h[HEAD_KHZ] == 0 || h[HEAD_KHZ] >= 0x1_0000_0000 {
+        return false;
+    }
+    if h[20] != STATE_DEVICES - STATE_RECORDS || h[21] != STATE_HEAD - STATE_DEVICES || h[22] != h[HEAD_MIB] * 0x10_0000 {
+        return false;
+    }
+    let mut i: usize = HEAD_WORDS;
+    while i < 512 {
+        if h[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    h[HEAD_CRC] == head_crc(h)
+}
+
+/// Fills in what every header has, once its other words are written: the last thing before it goes to the drive.
+pub fn head_seal(h: &mut [u64; 512])
+    ensures { specs.Sealed h.old h.new }
+{
+    let memory = h[HEAD_MIB] % 0x1_0000 * 0x10_0000;
+    h[0] = HEAD_MAGIC;
+    h[1] = STATE_ABI;
+    h[2] = 0;
+    h[20] = STATE_DEVICES - STATE_RECORDS;
+    h[21] = STATE_HEAD - STATE_DEVICES;
+    h[22] = memory;
+    let mut i: usize = HEAD_WORDS;
+    while i < 512 {
+        h[i] = 0;
+        i += 1;
+    }
+    let crc = head_crc(h);
+    h[HEAD_CRC] = crc;
+}
+
+// ------------------------------------------------------------------------------------------------
+// The devices, of which the first 4224 words say something; all others are 0.
+// ------------------------------------------------------------------------------------------------
+
+/// The version of the machine's devices, and how many bytes were typed that it has not read.
+pub const DEVICE_ABI: usize = 0;
+pub const DEVICE_TYPED: usize = 1;
+/// For the disk's ring, that of the frames that come and that of those that go: how many requests were taken, and how many
+/// given back, each of 16 bits.
+pub const DEVICE_RINGS: usize = 2;
+/// The machine's own 64 words (`rv_vm`), but for those that are ratvisor's.
+pub const DEVICE_WORDS: usize = 64;
+/// The bytes that were typed, eight to a word, the first lowest.
+pub const DEVICE_KEYS: usize = 128;
+pub const DEVICE_USED: usize = 4224;
+
+/// The bits that word `i` of the machine's 64 can have, or 0 for one that is ratvisor's own. What its programs write there is
+/// cut to that already, so every value is one that a machine can bring about.
+pub fn device_mask(i: u64) -> u64
+    ensures { result ≡ specs.device_mask i }
+{
+    // The two devices of virtio have theirs 20 words apart, and the card's second ring 5 behind its first.
+    let of = if i >= 40 && i < 57 { i - 20 } else if i >= 57 && i < 62 { i - 25 } else { i };
+    if of == 5 {
+        0xf
+    } else if of == 7 {
+        0x1f
+    } else if of >= 6 && of <= 10 || of == 21 {
+        0xff
+    } else if of == 11 || of == 15 || of == 22 || of == 36 || of == 62 {
+        1
+    } else if of == 12 || of == 13 || of == 16 || of == 20 || of == 25 || of == 26 || of == 32 {
+        0xffff_ffff
+    } else if of == 14 || of == 27 {
+        0x7ff
+    } else if of == 17 || of == 23 || of == 24 || of == 33 {
+        0xffff
+    } else if of == 28 {
+        3
+    } else {
+        0
+    }
+}
+
+/// Whether the devices' part is one.
+pub fn devices_check(d: &[u64; 4224]) -> bool
+    ensures { result ≡ true → specs.DevicesFit d.now }
+{
+    if d[DEVICE_ABI] != STATE_ABI || d[DEVICE_TYPED] > 32768 {
+        return false;
+    }
+    let mut i: usize = 2;
+    while i < 64 {
+        if if i < 8 { d[i] >= 0x1_0000 } else { d[i] != 0 } {
+            return false;
+        }
+        i += 1;
+    }
+    let mut n: usize = 0;
+    while n < 64 {
+        if !within(d[64 + n], device_mask(n as u64)) {
+            return false;
+        }
+        n += 1;
+    }
+    // Nothing is behind the last of the bytes.
+    let typed = d[DEVICE_TYPED];
+    let mut k: usize = 0;
+    while k < 4096 {
+        let first = k as u64 * 8;
+        let word = d[128 + k];
+        if typed <= first && word != 0 || typed > first && typed < first + 8 && word >> ((typed - first) * 8) != 0 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether these are zeros, all of them.
+pub fn zeros(words: &[u64]) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length words.now → specs.at words.now i ≡ 0 }
+{
+    let mut i: usize = 0;
+    while i < words.len() {
+        if words[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

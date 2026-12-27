@@ -1655,6 +1655,62 @@ hw_slot_load:
     jnc 1f
     load_msr 0x48, 104
 1:  ret
+/* hw_slot_out(hw, slot, words), hw_slot_in(hw, config, slot, on, words): the slot's own words but XCR0, which are 13
+ * from 108 on, and the 4096 bytes of vector state, of which what the processor does not have is zeros. */
+    .globl hw_slot_out, hw_slot_in, hw_vm_window
+hw_slot_out:
+    push %rdx
+    call slot_start
+    pop %rdx
+    lea 8(%r10), %rsi
+    mov %rdx, %rdi
+    mov %ecx, %r8d
+    mov $13, %ecx
+    rep movsq
+    bt $26, %r11d                               /* no IA32_SPEC_CTRL: nothing was ever kept there */
+    jc 1f
+    movq $0, 96(%rdx)
+1:  mov %r9, %rsi
+    lea 7(%r8), %ecx
+    shr $3, %ecx
+    mov $512, %edx
+    sub %ecx, %edx
+    rep movsq
+    mov %edx, %ecx
+    xor %eax, %eax
+    rep stosq
+    ret
+hw_slot_in:
+    push %rcx
+    push %r8
+    mov %rdx, %rsi
+    call slot_start
+    pop %rsi
+    pop %rax
+    or $7, %rax                                 /* the host's: the guest's, and what the host needs */
+    mov %rax, (%r10)
+    lea 8(%r10), %rdi
+    mov $13, %ecx
+    rep movsq
+    mov %r9, %rdi
+    mov $512, %ecx
+    rep movsq
+    ret
+/* hw_vm_window(hw, layout, vm, base, size, at, words, len, to_vm) */
+hw_vm_window:
+    lea (%rcx,%r9), %rax                        /* in the machine */
+    mov 8(%rsp), %rdx                           /* ratvisor's */
+    mov 16(%rsp), %rcx
+    cmpb $0, 24(%rsp)
+    je 1f
+    mov %rdx, %rsi
+    mov %rax, %rdi
+    rep movsq
+    ret
+1:  mov %rax, %rsi
+    mov %rdx, %rdi
+    rep movsq
+    ret
 hw_word_get:
     movabs $shared_words, %rax
     mov (%rax,%rsi,8), %rax
