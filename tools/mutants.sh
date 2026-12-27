@@ -4371,7 +4371,7 @@ rv_net ¦ n2-serve-back ¦         if net_give_wide(hw, layout, turns, to, FROM_
 # It is given as it came.
 rv_net ¦ n2-serve-unchanged ¦         render(hw, &new, false, false, 0, len); ¦         render(hw, f, false, false, 0, len);
 # What the router denies goes outside.
-rv_net ¦ n2-serve-denied-too ¦     if p.what == LED_OUT && ways.out ¦     if (p.what == 4 || p.what == LED_OUT) && ways.out
+rv_net ¦ n2-serve-denied-too ¦     let p = path(&wires.graph, vm, f);⏎    if p.what == LED_OUT ¦     let mut p = path(&wires.graph, vm, f);⏎    if p.what == 4 {⏎        p.what = LED_OUT;⏎    }⏎    if p.what == LED_OUT
 # A stopped machine, or a new one, gets what is led on.
 rv_net ¦ n2-serve-to-any-stage ¦     if p.what == LED_ON && stage_of(hw, wires, p.to) == OPEN { ¦     if p.what == LED_ON {
 # Whoever is at a switch is in no segment, so what comes back is for its private address.
@@ -4394,8 +4394,8 @@ rv_net ¦ n2-wire-other-vlan ¦         render(hw, f, had, v.uplink_tagged, v.vl
 rv_net ¦ n2-wire-is-machine-0 ¦     let v = verdict(&wires.graph, UPLINK, &f); ¦     let v = verdict(&wires.graph, 0, &f);
 # What breaks a rule is only counted.
 rv_net ¦ n2-wire-refused-goes-on ¦             wires.wire_refused += 1;⏎        }⏎        return true; ¦             wires.wire_refused += 1;⏎        }
-# Frames come in while the way is not open.
-rv_net ¦ n2-wire-in-while-shut ¦     if !goes_through(wires) {⏎        return false;⏎    }⏎ ¦
+# Frames go in and out over the uplink while the way is not open yet.
+rv_net ¦ n2-wire-in-while-shut ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink)⏎} ¦     wires.way.stage != WAY_SHUT && same_port(&wires.way.wanted, &wires.graph.uplink)⏎}
 # The way counts as open for another uplink than the graph's.
 rv_net ¦ n2-through-any-uplink ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink) ¦     wires.way.stage == WAY_OPEN
 # A way in doubt opens as soon as there is a link.
