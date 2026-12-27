@@ -1063,6 +1063,17 @@ static void clones(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, 
     is("it is asked once more, and is blocked once more", t_job(shell, 2) == 12 && t_job(shell, 5) == 6, 1);
     t_report(shell, t_job(shell, 0), AGAIN, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0);
     is("the job is over", t_job(shell, 1), 0); JOB_STEP();
+    put("a cold clone that made something, and is cancelled\n");
+    KEPT(); lasts = 0; TYPE("vm clone two copy cold"); JOB_STEP(); WORD(12, 1); TYPE("vm cancel"); is("it goes back", said("the job goes back"), 1);
+    /* What is pending here is no change that the drive's inventory could have, so it cannot be undone, and that is what is said. */
+    for (int i = 0; i < 3 && t_job(shell, 1); i++) JOB_STEP();
+    lasts = 0; JOB_STEP(); is("what it made is not told as taken back", said("the change is not finished: reconnect original media and run stor recover"), 1); t_pending(shell, 0);
+    put("the drive is away while a clone is made\n");
+    KEPT(); lasts = 0; TYPE("vm clone two copy cold"); JOB_STEP(); is("it has begun", t_job(shell, 2), 3);
+    t_area(disks, 1, 0, 0); is("nothing is done at once", JOB_STEP(), 0); is("it is blocked", t_job(shell, 2) == 12 && t_job(shell, 5) == 3, 1);
+    KEPT(); JOB_STEP(); is("the drive is there again, and it goes back", t_job(shell, 2) == 11 && t_job(shell, 3) == 1, 1);
+    for (int i = 0; i < 3 && t_job(shell, 1); i++) JOB_STEP();
+    is("then it is over", t_job(shell, 1), 0); is("and there is no such machine", t_vm(shell, 3, 0), 0); JOB_STEP();
     t_area(disks, 2, 0, 0); rv_files[1] = files; lasts = 0;
 }
 

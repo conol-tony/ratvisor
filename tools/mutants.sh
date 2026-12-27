@@ -2649,14 +2649,12 @@ rv_shell ¦ shell-clone-of-none ¦     if vms.state[number as usize] == ABSENT |
 rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
 rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target + 1, lo, hi);
-# Outside the proofs: with which word `renew` is called; `inventory.py demo RUN_DIR damage` refuses it.
 # `stor format` overwrites whatever is there without the word `anyway`.
-~rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
+rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
 rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = Outcome::Done;
-# Outside the proofs: which word it is; `inventory.py demo RUN_DIR damage` refuses it.
 # It is done with any word after it.
-~rv_shell ¦ shell-format-any-word ¦         if fresh && start2 < len && !is_word( ¦         if false && !is_word(
+rv_shell ¦ shell-format-any-word ¦         if fresh && start2 < len && !is_word( ¦         if false && !is_word(
 # `stor` does nothing and says that it is done.
 rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &mut shell.info, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
 # `stor clone` takes the volume to copy for the new one.
@@ -3794,6 +3792,20 @@ rv_shell ¦ pending-create ¦ || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER
 # Outside the proofs: the other processors read of a job that is over that it still is (the words that they share are not
 # part of the machine's state; tools/test-regress.sh sees it).
 ~rv_shell ¦ x-job-end-unposted ¦             post_job(hw, &shell.job);⏎            shell.posted = false; ¦             shell.posted = false;
+# A cold copy whose publication the drive did not answer counts as published.
+rv_shell ¦ job-lost-is-published ¦         Outcome::Failed => LOST_DRIVE,⏎        _ => NOT_TAKEN, ¦         Outcome::Failed => WENT,⏎        _ => NOT_TAKEN,
+# What is pending counts as settled, and the drive did not answer.
+rv_shell ¦ job-lost-is-recovered ¦         Outcome::Failed => LOST_DRIVE,⏎        _ => NOT_OVER, ¦         Outcome::Failed => WENT,⏎        _ => NOT_OVER,
+# Outside the proofs: the machine is published before its volume is made. `inventory.py demo RUN_DIR clone` sees it.
+~rv_shell ¦ job-copy-not-made ¦         if !alone {⏎            match build( ¦         if false {⏎            match build(
+# Outside the proofs: a cold copy that goes back leaves on the drive that something is pending. tools/test-regress.sh sees it.
+~rv_shell ¦ job-undo-forgotten ¦         if job.kind == JOB_UPGRADE {⏎            return UNDONE; ¦         if true {⏎            return UNDONE;
+# Outside the proofs: the drive was away while something was made, and it goes on as if that were known. tools/test-regress.sh sees it.
+~rv_shell ¦ job-away-goes-on ¦         if job.stuck < PUBLISH {⏎            // How far ¦         if false {⏎            // How far
+# Outside the proofs: what became of a job is said in the middle of a machine's console. tools/test-regress.sh sees it.
+~rv_shell ¦ job-told-in-console ¦         if shell.task.over && shell.attached >= NONE { ¦         if shell.task.over {
+# Outside the proofs: nobody does the job's steps. Each part of `inventory.py demo` with a job sees it.
+~ratvisor ¦ turn-job-not-done ¦             let moves = job_step(hw, layout, shell, disks, fours, sixes); ¦             let moves = false;
 # Outside the proofs: a job that nothing does goes on at once, over and over (that it blocks is the answer of this build only, and
 # how often it is asked is in no contract; tools/test-regress.sh sees it).
 ~rv_shell ¦ x-job-asks-again ¦ moved && what != NOT_ANSWERED ¦ moved || what == NOT_ANSWERED
@@ -4274,11 +4286,25 @@ rv_net ¦ n2-admit-keeps-talks ¦     leave(hw, wires, lease, fours, sixes, vm);
 # All ways in stay, open or not.
 rv_net ¦ n2-ways-stay-open ¦         if found != 0 && !is_open(hw, wires, found) { ¦         if found == 0 && !is_open(hw, wires, found) {
 # Outside the proofs: a second way in from a port takes the first one's place. `forwards` sees it.
-~rv_net ¦ n2-port-taken-twice ¦     if way_in(ways, port) != 0 {⏎        return PORT_TAKEN;⏎    }⏎ ¦
+~rv_net ¦ n2-port-taken-twice ¦     if way_in(ways, port) != 0 {⏎        return PORT_TAKEN;⏎    }⏎    if port == 0 ¦     if port == 0
 # Ways in are made for a port that the machine had before.
 rv_net ¦ n2-forward-keeps-binding ¦         wires.bound[(vm % 64) as usize] = binding;⏎ ¦
 # A forward comes back for a binding that is no more.
-rv_net ¦ n2-forward-back-any ¦     if vm >= 64 || wires.graph.ports[(vm % 64) as usize].binding != binding { ¦     if vm >= 64 {
+rv_net ¦ n2-forward-back-any ¦     if vm >= 64 || wires.graph.ports[(vm % 64) as usize].binding != binding || wires.bound ¦     if vm >= 64 || wires.bound
+# One from a port that has a way in already.
+rv_net ¦ back-port-twice ¦     if way_in(ways, port) != 0 {⏎        return PORT_TAKEN;⏎    }⏎    ways.ways[slot] ¦     ways.ways[slot]
+# It leads to the port outside, not to the one that the inventory has.
+rv_net ¦ back-inner-port ¦     ways.ways[slot] = port + inner * 0x1_0000 ¦     ways.ways[slot] = port + port * 0x1_0000
+# The ways in of before stay beside those of the inventory.
+rv_net ¦ back-old-ways-stay ¦     ways.ways = [0; 64];⏎    let mut vm: usize = 0; ¦     let mut vm: usize = 0;
+# The inventory's last forward is left out.
+rv_shell ¦ back-last-row ¦     while i < 64 {⏎        let at = 5696 + i * 8;⏎        if bank[at] != 0 {⏎            let vm ¦     while i < 63 {⏎        let at = 5696 + i * 8;⏎        if bank[at] != 0 {⏎            let vm
+# A forward of no machine leads to the first free place.
+rv_shell ¦ back-nobody ¦ let vm = if bank[at + 1] == 0 { 64 } else { place_of(bank, bank[at + 1]) };⏎            if forward_back ¦ let vm = place_of(bank, bank[at + 1]);⏎            if forward_back
+# One cannot be, and those before it stay.
+rv_shell ¦ back-half-stays ¦                 ways.ways = [0; 64];⏎                return false; ¦                 return false;
+# The ways in are not made, and nobody is told.
+rv_shell ¦ follow-ways-unled ¦     if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) { ¦     if false {
 # A forward to a machine that has no way out, or beside an uplink.
 rv_net ¦ n2-forward-unasked ¦     if why != DONE {⏎        return why;⏎    }⏎    if way_in ¦     if way_in
 # The way over the uplink opens that was looked at for another uplink.
