@@ -4592,6 +4592,18 @@ rv_area ¦ area-room-of-the-old ¦ !leaves_room(volumes.seal.generation, volumes
 rv_shell ¦ job-refused-waits ¦     if went == LOST_DRIVE {⏎        return NOT_ANSWERED;⏎    }⏎    if phase < PUBLISH { ¦     if went == LOST_DRIVE || job.kind == JOB_COLD && phase == PUBLISH {⏎        return NOT_ANSWERED;⏎    }⏎    if phase < PUBLISH {
 # What was made for it stays, and the inventory goes on saying that it is being made.
 rv_shell ¦ job-refused-stays ¦ job.kind == JOB_COLD && phase == 8 && task.why != 0; ¦ job.kind == JOB_COLD && phase == 9 && task.why != 0;
+# Every switch is what the first row says.
+rv_shell ¦ graph-switch-one-row ¦ graph.switches[i] = switch_from(&row_at(bank, 4160 + i * 64)); ¦ graph.switches[i] = switch_from(&row_at(bank, 4160));
+# Each gateway is what the row after its own says.
+rv_shell ¦ graph-gateway-next-row ¦ let row = row_at(bank, 4672 + i * 64); ¦ let row = row_at(bank, 4672 + (i + 1) % 16 * 64);
+# A gateway whose network is wider than 24 bits passes.
+rv_shell ¦ graph-gateway-any-bits ¦ fits = fits && (row[0] == 0 || row[3] == 24); ¦ fits = fits && (row[0] == 0 || row[3] <= 24);
+# The uplink is read from the sector before its own.
+rv_shell ¦ graph-uplink-other-row ¦ graph.uplink = uplink_from(&row_at(bank, 6208)); ¦ graph.uplink = uplink_from(&row_at(bank, 6144));
+# The uplink stays what it was before the inventory was read.
+rv_shell ¦ graph-uplink-left ¦     graph.uplink = uplink_from(&row_at(bank, 6208));⏎ ¦ 
+# A machine with a card of its own gets the one of its place.
+rv_shell ¦ graph-port-own-card-lost ¦         if row[23] == 0 {⏎            port.mac = turned(card_mac(vm as u64)); ¦         if row[23] != 0 {⏎            port.mac = turned(card_mac(vm as u64));
 MUTANTS
 }
 

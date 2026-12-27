@@ -362,6 +362,8 @@ fn row_at(bank: &Bank, at: usize) -> [u64; 64]
 /// machine.
 fn load_ports(bank: &Bank, graph: &mut Graph)
     ensures { (vm : ℕ) → vm < 64 → specs.PortLoaded bank.now graph.new vm }
+    ensures decoded { (vm : ℕ) → vm < 64 → specs.PortDecoded bank.now graph.new vm }
+    ensures rest { graph.new ≡ record graph.old { ports = graph.new.ports } }
 {
     let mut vm: usize = 0;
     while vm < MAX_VMS {
@@ -379,6 +381,7 @@ fn load_ports(bank: &Bank, graph: &mut Graph)
 fn load_graph(bank: &Bank, graph: &mut Graph) -> bool
     ensures { result ≡ true → specs.GraphFine graph.new }
     ensures ports { (vm : ℕ) → vm < 64 → specs.PortLoaded bank.now graph.new vm }
+    ensures decoded { result ≡ true → specs.GraphDecoded bank.now graph.new }
 {
     let mut i: usize = 0;
     while i < 8 {
@@ -491,6 +494,7 @@ fn load_ways(bank: &Bank, graph: &Graph, ways: &mut Ways) -> bool
 /// said to be good here is neither taken up nor published. `trial` and `ways` are what it says of the network.
 fn all_good(bank: &Bank, trial: &mut Graph, ways: &mut Ways) -> bool
     ensures { result ≡ true → specs.GraphFine trial.new }
+    ensures decoded { result ≡ true → specs.GraphDecoded bank.now trial.new }
 {
     machines_good(bank) && disk_rows_good(bank) && load_graph(bank, trial) && load_ways(bank, trial, ways)
 }
@@ -2396,6 +2400,7 @@ fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut
           × specs.GraphFine shell.new.trial × (shell.new.wires.graph ≡ shell.new.trial)
           × specs.WaysFollowed disks.new.volumes.work.old.graph shell.new.wires.graph shell.new.ways 64
     }
+    ensures decoded { result ≡ true → specs.GraphDecoded disks.new.volumes.work.old.graph shell.new.wires.graph }
     ensures closed { result ≡ false → disks.new.volumes.mounted ≡ false }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
@@ -2447,6 +2452,7 @@ fn bring_in(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
           × specs.WaysFollowed disks.new.volumes.work.old.graph shell.new.wires.graph shell.new.ways 64
           × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
     }
+    ensures decoded { result ≡ true → specs.GraphDecoded disks.new.volumes.work.old.graph shell.new.wires.graph }
     ensures late {
         disks.old.volumes.seal.area ≡ 0 → (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0
           → (result ≡ false) × (shell.new.vms ≡ shell.old.vms) × (disks.new.of ≡ disks.old.of)

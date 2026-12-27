@@ -5,14 +5,16 @@ mod Loading ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use restore-returns-goal, nobody-returns-goal, 
-    same_row-returns-goal, follow_machines-loop-slot-preserved-goal, load_ports-loop-vm-preserved-goal,
+    same_row-returns-goal, follow_machines-loop-slot-preserved-goal, load_ports-loop-vm-preserved-goal, load_graph-loop-i-preserved-goal, load_graph-loop-i-2-preserved-goal, load_graph-returns-clause-decoded-goal,
     bring_in-returns-then-follow_inventory-clause-late-goal, bring_in-returns-clause-late-goal, bring_in-returns-clause-running-goal,
     bring_in-returns-clause-gone-goal, bring_in-returns-clause-connections-goal
 from Rattle.rv_shell.crate.proofs.Names use find_vm_named_free
-from Rattle.rv_shell.specs use Good, Linked, Made, Named, Nobody, PortLoaded, Removed, RowFollowed, RowSame, ShareOnly, Present, SamePool, Startable, find_vm_named, make_name, same_name, valid_name, vm_name
+from Rattle.rv_shell.specs use Good, Linked, Made, Named, Nobody, GatewayDecoded, GraphDecoded, PortDecoded, RowIs, SwitchDecoded, UplinkDecoded, PortLoaded, Removed, RowFollowed, RowSame, ShareOnly, Present, SamePool, Startable, find_vm_named, make_name, same_name, valid_name, vm_name
 from Rattle.rv_shell.types use Vms
-from Rattle.rv_switch.specs use no_port
-from Rattle.rv_switch.types use Port
+from Rattle.rv_switch.specs use no_port, port, port_from, switch_from, gateway_from
+from Rattle.rv_switch.specs use turned as card_turned
+from Rattle.rv_vm.specs use card_mac
+from Rattle.rv_switch.types use Gateway, Graph, Port, Switch
 from Rv.Machine use Machine
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, set
@@ -229,32 +231,124 @@ follow_machines-loop-slot-preserved known =
                 ( (λ z. absurd (u.if-bank-eq0.is (sym (head w.element-bank.value w.element-bank.is) ∙ z))),
                   λ _. ((λ z. w.if-state-eq0.is (sym state ∙ z)), u.same_row.ensures.value u.if-not-same_row.is) )) ] ]
 
+-- A sector that is at place `n` of a table is the one of place `j`, if that is the same.
+row_moved : (bank row : List ℕ) (base j n : ℕ) → j ≡ n → RowIs bank (base + n * 64) row → RowIs bank (base + j * 64) row
+row_moved bank row base j n is was = subst (λ k. RowIs bank (base + k * 64) row) (sym is) was
+
 pub load_ports-loop-vm-preserved {𝓁} : load_ports-loop-vm-preserved-goal {𝓁}
-unfolding PortLoaded
-load_ports-loop-vm-preserved known j lt =
+unfolding PortLoaded PortDecoded
+load_ports-loop-vm-preserved known =
     let n = known.loop-vm.vm in
+    let was = known.loop-vm.invariant in
     let ports = known.loop-vm.graph-ports in
     let bank = known.args.bank.now in
     let r = known.port_from-port.result in
+    let its = known.row_at-row.result in
     let new : Port = record { mode = r.mode; switch = r.switch; count = r.count; vlans = r.vlans; mac = known.if-row-eq0.port-mac; binding = r.binding; profile = r.profile } in
     let len : n < length ports = omega (known.loop-vm-test.is, known.ranges-loop-vm.graph-ports-length) in
     let from = known.port_from-port.ensures.value in
     let row = known.row_at-row.ensures.value in
-    elim (ℕ_discrete j n) [
+    let here : (j : ℕ) → j ≡ n → get_or (set ports n new) j no_port ≡ new =
+      (λ j is. ap (λ k. get_or (set ports n new) k no_port) is ∙ get_or-set_same ports n new no_port len) in
+    let other : (j : ℕ) → j ≢ n → get_or (set ports n new) j no_port ≡ get_or ports j no_port =
+      (λ j ne. get_or-set-ne ports n j new no_port (λ e. ne (sym e))) in
+    let own : (get_or its 23 0 ≢ 0 → new ≡ port_from its) × (get_or its 23 0 ≡ 0 → new ≡ record (port_from its) { mac = card_turned (card_mac n) }) =
+      elim known.if-row-eq0.branch [
+      | inl way ↦
+          let zero : get_or its 23 0 ≡ 0 = at_word its 23 known.element-row.value (omega (known.row_at-row.range-length)) known.element-row.is ∙ way.if-row-eq0.is in
+          ( (λ some. absurd (some zero)), λ _. grind (way.port-mac-is, from) )
+      | inr way ↦
+          let some : get_or its 23 0 ≢ 0 = (λ z. way.if-row-eq0.is (sym (at_word its 23 known.element-row.value (omega (known.row_at-row.range-length)) known.element-row.is) ∙ z)) in
+          ( (λ _. grind (way.port-mac-is, from)), λ none. absurd (some none) ) ] in
+    ( omega (known.vm.is, known.loop-vm-test.is), grind (was.1),
+      (λ j lt. elim (ℕ_discrete j n) [
       | yes is ↦
-          let here : get_or (set ports n new) j no_port ≡ new = ap (λ k. get_or (set ports n new) k no_port) is ∙ get_or-set_same ports n new no_port len in
-          let at : 64 + j * 64 ≡ 64 + n * 64 = ap (λ k. 64 + k * 64) is in
-          let word : (k : ℕ) → k < 64 → get_or known.row_at-row.result k 0 ≡ get_or bank (64 + j * 64 + k) 0 =
-              λ k lk. row k lk ∙ ap (λ a. get_or bank (a + k) 0) (sym at) in
-          ( ap (λ (p : Port). p.mode) here ∙ ap (λ (p : Port). p.mode) from ∙ word 12 omega,
-            ap (λ (p : Port). p.switch) here ∙ ap (λ (p : Port). p.switch) from ∙ word 13 omega,
-            ap (λ (p : Port). p.count) here ∙ ap (λ (p : Port). p.count) from ∙ word 14 omega,
-            ap (λ (p : Port). p.binding) here ∙ ap (λ (p : Port). p.binding) from ∙ word 25 omega )
+          let word : (k : ℕ) → k < 64 → get_or its k 0 ≡ get_or bank (64 + j * 64 + k) 0 = row_moved bank its 64 j n is row in
+          ( ap (λ (p : Port). p.mode) (here j is) ∙ ap (λ (p : Port). p.mode) from ∙ word 12 omega,
+            ap (λ (p : Port). p.switch) (here j is) ∙ ap (λ (p : Port). p.switch) from ∙ word 13 omega,
+            ap (λ (p : Port). p.count) (here j is) ∙ ap (λ (p : Port). p.count) from ∙ word 14 omega,
+            ap (λ (p : Port). p.binding) (here j is) ∙ ap (λ (p : Port). p.binding) from ∙ word 25 omega )
       | no ne ↦
-          let same : get_or (set ports n new) j no_port ≡ get_or ports j no_port = get_or-set-ne ports n j new no_port (λ e. ne (sym e)) in
           subst (λ (p : Port). (p.mode ≡ get_or bank (64 + j * 64 + 12) 0) × (p.switch ≡ get_or bank (64 + j * 64 + 13) 0)
               × (p.count ≡ get_or bank (64 + j * 64 + 14) 0) × (p.binding ≡ get_or bank (64 + j * 64 + 25) 0))
-            (sym same) (known.loop-vm.invariant j (omega (lt, known.vm.is, ne))) ]
+            (sym (other j ne)) (was.2 j (omega (lt, known.vm.is, ne))) ]),
+      λ j lt. elim (ℕ_discrete j n) [
+      | yes is ↦
+          ( its, row_moved bank its 64 j n is row, (λ some. here j is ∙ own.0 some),
+            λ none. here j is ∙ own.1 none ∙ ap (λ k. record (port_from its) { mac = card_turned (card_mac k) }) (sym is) )
+      | no ne ↦
+          let (old, at, its_own, its_place) = was.3 j (omega (lt, known.vm.is, ne)) in
+          (old, at, (λ some. other j ne ∙ its_own some), λ none. other j ne ∙ its_place none) ] )
+
+pub load_graph-loop-i-preserved {𝓁} : load_graph-loop-i-preserved-goal {𝓁}
+unfolding SwitchDecoded
+load_graph-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let was = known.loop-i.invariant in
+    let list = known.loop-i.graph-switches in
+    let new = known.switch_from-switches.result in
+    let bank = known.args.bank.now in
+    let len : n < length list = omega (known.loop-i-test.is, known.ranges-loop-i.graph-switches-length) in
+    let none : Switch = record { id = 0; name_low = 0; name_high = 0 } in
+    ( omega (known.i.is, known.loop-i-test.is),
+      λ j lt. elim (ℕ_discrete j n) [
+      | yes is ↦
+          ( known.row_at.result, row_moved bank known.row_at.result 4160 j n is known.row_at.ensures.value,
+            ap (λ k. get_or (set list n new) k none) is ∙ get_or-set_same list n new none len ∙ known.switch_from-switches.ensures.value )
+      | no ne ↦
+          let (row, at, old) = was.1 j (omega (lt, known.i.is, ne)) in
+          (row, at, get_or-set-ne list n j new none (λ e. ne (sym e)) ∙ old) ] )
+
+pub load_graph-loop-i-2-preserved {𝓁} : load_graph-loop-i-2-preserved-goal {𝓁}
+unfolding SwitchDecoded GatewayDecoded
+load_graph-loop-i-2-preserved known =
+    let n = known.loop-i-2.i in
+    let was = known.loop-i-2.invariant in
+    let list = known.loop-i-2.graph-gateways in
+    let new = known.gateway_from-gateways.result in
+    let bank = known.args.bank.now in
+    let its = known.row_at-row.result in
+    let row = known.row_at-row.ensures.value in
+    let len : n < length list = omega (known.loop-i-2-test.is, known.ranges-loop-i-2.graph-gateways-length) in
+    let none : Gateway = record { switch = 0; vlan = 0; address = 0; mode = 0; policy = 0 } in
+    ( omega (known.i.is, known.loop-i-2-test.is), was.1,
+      (λ j lt. elim (ℕ_discrete j n) [
+      | yes is ↦
+          ( its, row_moved bank its 4672 j n is row,
+            ap (λ k. get_or (set list n new) k none) is ∙ get_or-set_same list n new none len ∙ known.gateway_from-gateways.ensures.value )
+      | no ne ↦
+          let (old, at, same) = was.2 j (omega (lt, known.i.is, ne)) in
+          (old, at, get_or-set-ne list n j new none (λ e. ne (sym e)) ∙ same) ]),
+      λ fits j lt. elim (ℕ_discrete j n) [
+      | yes is ↦
+          let word = row_moved bank its 4672 j n is row in
+          let plain : 4672 + j * 64 ≡ 4672 + j * 64 + 0 = omega in
+          elim known.after-if-fits.branch [
+          | inl way ↦ elim way.after-if-row-eq0.branch [
+              | inl zero ↦ inl (ap (λ a. get_or bank a 0) plain ∙ sym (word 0 omega)
+                  ∙ at_word its 0 way.element-row.value (omega (known.row_at-row.range-length)) way.element-row.is ∙ zero.if-row-eq0.is)
+              | inr bits ↦ inr (sym (word 3 omega) ∙ at_word its 3 bits.element-row-2.value (omega (known.row_at-row.range-length)) bits.element-row-2.is ∙ bits.if-row-eq24.is) ]
+          | inr way ↦ absurd (grind only (fits, way.value-is)) ]
+      | no ne ↦ elim known.after-if-fits.branch [
+          | inl way ↦ was.3 way.if-fits.is j (omega (lt, known.i.is, ne))
+          | inr way ↦ absurd (grind only (fits, way.value-is)) ] ] )
+
+pub load_graph-returns-clause-decoded {𝓁} : load_graph-returns-clause-decoded-goal {𝓁}
+unfolding SwitchDecoded GatewayDecoded UplinkDecoded
+load_graph-returns-clause-decoded known good =
+    let bank = known.args.bank.now in
+    let was = known.loop-i-2.invariant in
+    let fits : known.loop-i-2.fits ≡ true = elim known.after-if-fits-2.branch [
+      | inl way ↦ way.if-fits-2.is
+      | inr way ↦ absurd (grind only (good, way.value-is)) ] in
+    subst (λ g. GraphDecoded bank g) (sym known.end-graph)
+      ( (λ i lt. let (row, at, is) = was.1 i lt in
+          (row, at, ap (λ (g : Graph). get_or g.switches i (record { id = 0; name_low = 0; name_high = 0 })) known.load_ports.ensures.rest ∙ is)),
+        (λ i lt. let (row, at, is) = was.2 i (omega (lt, known.loop-i-2-test.is)) in
+          (row, at, ap (λ (g : Graph). get_or g.gateways i (record { switch = 0; vlan = 0; address = 0; mode = 0; policy = 0 })) known.load_ports.ensures.rest ∙ is)),
+        (λ i lt. was.3 fits i (omega (lt, known.loop-i-2-test.is))),
+        (known.row_at-2.result, known.row_at-2.ensures.value, ap (λ (g : Graph). g.uplink) known.load_ports.ensures.rest ∙ known.uplink_from-uplink.ensures.value),
+        known.load_ports.ensures.decoded )
 
 -- What there was before, if there was nobody.
 pub bring_in-returns-then-follow_inventory-clause-late {𝓁} : bring_in-returns-then-follow_inventory-clause-late-goal {𝓁}
