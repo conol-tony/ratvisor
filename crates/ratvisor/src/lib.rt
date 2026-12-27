@@ -30,7 +30,7 @@ use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_r
 use rv_hw::{hw_free_serial, hw_fresh, hw_hold_serial, hw_park, hw_xapic};
 use rv_screen::{progress, screen_leave, show};
 use rv_serial::{put_text, say};
-use rv_shell::{ASKS, AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, attend, job_step, new_shell, settle_places, take_key, tend_uplink};
+use rv_shell::{ASKS, AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, attend, job_step, new_shell, settle_places, take_key, tend_uplink, shut_in_doubt};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, net_run_switched};
@@ -170,6 +170,11 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
           → (regs.new.rax ≡ 1) ⊎ (regs.new.rax ≡ 2) → shell.old.job.kind ≡ 0
     }
+    ensures doubt {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
+          → (regs.new.rax ≡ 0) ⊎ (regs.new.rax ≡ 4) ⊎ (regs.new.rax ≡ 5) ⊎ (regs.new.rax ≡ 7)
+          → specs.DoubtShuts disks.new shell.new
+    }
     ensures left_idle { result ≡ 0x1fd → shell.old.job.kind ≡ 0 }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Housed shell.new layout.now.pool layout.now.pool_end }
@@ -223,6 +228,8 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
                 // How many µs to wait if there is no key and nothing to do.
                 regs.r9 = if any_runs(hw) { 100 } else { 5000 };
             }
+            // The drive may have failed a machine just now, and then nobody knows what it has.
+            shut_in_doubt(hw, shell, disks, fours, sixes);
             // The network's frames go the same way: the length of one that came is in R10, and
             // the one to send is at R11 in the buffer, R10 bytes long.
             let frame = net_run_switched(hw, layout, turns, &mut shell.lease, &shell.ways, fours, sixes, &mut shell.wires, regs.r10);

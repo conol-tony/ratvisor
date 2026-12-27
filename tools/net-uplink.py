@@ -2,7 +2,7 @@
 """The direct network card (crates/rv_nic) against an Ethernet peer that is a program of its own: one datagram of a socket is a
 frame. No interface, bridge or network of this computer is used, and no root is needed.
 
-usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|saved|cut|script ...] [--driver FILE] [--tree DIR]
+usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|saved|cut|doubt|script ...] [--driver FILE] [--tree DIR]
 
 --direct, with QEMU's 82576 (igb):
   driver   ratvisor's own compiled driver runs in this process, on the registers of QEMU's card (over qtest) and on memory that
@@ -15,6 +15,9 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|brid
   saved    an uplink that the drive has: on the same card, on another station, on a card of the firmware's, and with two cards of which the
            first or the second has the cable. It opens on its own card and station only, and nothing else takes its place.
   cut      QEMU killed at eight moments while `net uplink` looks at the card, writes and opens: afterwards all of it is there, or nothing.
+  doubt    the way is open, and the drive fails while a job writes to it: the first or the second selector of a cold clone, which is on the drive
+           then or not. Nothing goes through in either direction until the drive was read again, whatever the job waits for; and then what is
+           new does, and nothing that was sent meanwhile.
   script   tools/shell.sh with PEER.
 --firmware, with a card that only the firmware drives:
   driver   the driver has no card: it gives no role, and touches no register.
@@ -1102,11 +1105,14 @@ OTHER = bytes.fromhex("525400820577")
 
 
 @contextlib.contextmanager
-def started(res, tmp, name, area, cards=((MAC, True),), model="igb"):
+def started(res, tmp, name, area, cards=((MAC, True),), model="igb", served=None):
     """ratvisor with the drive `area`, which outlasts it, and with cards, each on a peer of its own: address, and whether its cable is in from the start.
-    At the end QEMU is killed as it is."""
+    With `served`, the socket of a `Drive`, that is the drive, and what the first card did with each frame is in the file `NAME-card.txt`. At the end QEMU is killed as it is."""
     d = tempfile.mkdtemp(prefix="s-", dir=tmp)
-    peers, args = [], ["-qmp", f"unix:{d}/qmp,server=on,wait=off", "-drive", f"if=none,id=vms,file={area},format=raw", "-device", "nvme,drive=vms,serial=scratch"]
+    peers, args = [], ["-qmp", f"unix:{d}/qmp,server=on,wait=off", *(["-drive", f"if=none,id=vms,file={area},format=raw"] if not served else
+                   ["-blockdev", f"driver=nbd,server.type=unix,server.path={served},node-name=vms"]), "-device", "nvme,drive=vms,serial=scratch"]
+    if served:
+        args += ["-trace", "e1000e_rx_written_to_guest", "-trace", "e1000e_core_ctrl_sw_reset", "-D", f"{res.out}/{name}-card.txt"]
     for n, (mac, _) in enumerate(cards):
         os.mkdir(f"{d}/{n}")
         peers.append(Peer(f"{d}/{n}", f"{res.out}/{name}-peer{n}.pcap"))
@@ -1236,6 +1242,159 @@ def saved(res, tmp):
                 own = {mac for mac, _ in cards}
                 sent = [f for n in range(len(peers)) for f in pcap(f"{res.out}/saved-{name}-peer{n}.pcap") if f[6:12] in own and not joins(f)]
                 res.ok(f"{what}: and there is no NAT instead", not sent, "; ".join(f[:60].hex() for f in sent[:4]))
+
+
+class Drive(threading.Thread):
+    """A drive that fails when it is told to: an NBD server for the file `path`, whose requests are done one after the other. From `arm` on it
+    counts what is written to `sector`, and at the `nth` of these it fails, with that write done or not; and then each request, until `heal`."""
+    def __init__(self, where, path, sector):
+        super().__init__(daemon=True)
+        self.at, self.file, self.sector = where, open(path, "r+b", buffering=0), sector
+        self.nth = self.seen = self.refused = 0
+        self.done = self.failed = False
+        self.door = socket.socket(socket.AF_UNIX)
+        self.door.bind(where)
+        self.door.listen(4)
+        self.start()
+
+    def arm(self, nth, done):
+        self.seen, self.done, self.nth = 0, done, nth
+
+    def heal(self):
+        self.nth, self.failed = 0, False
+
+    def fails(self, kind, at, data):
+        if not self.failed and self.nth and kind == 1 and at <= self.sector * 512 < at + len(data):
+            self.seen += 1
+            if self.seen == self.nth:
+                self.failed = True
+                if self.done:
+                    self.file.seek(at)
+                    self.file.write(data)
+        self.refused += self.failed
+        return self.failed
+
+    def run(self):
+        while True:
+            peer = self.door.accept()[0]
+            threading.Thread(target=self.serve, args=(peer,), daemon=True).start()
+
+    def serve(self, peer):
+        f = peer.makefile("rb")
+        def say(option, kind, data=b""):
+            peer.sendall(struct.pack(">QIII", 0x3e889045565a9, option, kind, len(data)) + data)
+        size = os.fstat(self.file.fileno()).st_size
+        with contextlib.suppress(OSError, struct.error, ValueError):
+            peer.sendall(b"NBDMAGIC" + b"IHAVEOPT" + struct.pack(">H", 3))
+            f.read(4)
+            while True:
+                _, option, n = struct.unpack(">8sII", f.read(16))
+                f.read(n)
+                if option == 7:                                                 # GO: what is served, that it can flush, and then the requests
+                    say(option, 3, struct.pack(">HQH", 0, size, 5))
+                    say(option, 1)
+                    break
+                say(option, 0x80000001 if option != 2 else 1)
+                if option == 2:
+                    return
+            while True:
+                _, _, kind, tag, at, n = struct.unpack(">IHHQQI", f.read(28))
+                data = f.read(n) if kind == 1 else b""
+                if kind == 2:
+                    return
+                bad, back = self.fails(kind, at, data), b""
+                if not bad and kind < 2:
+                    self.file.seek(at)
+                    if kind == 1:
+                        self.file.write(data)
+                    else:
+                        back = self.file.read(n)
+                peer.sendall(struct.pack(">IIQ", 0x67446698, 5 if bad else 0, tag) + (back if not bad else b""))
+
+
+def doubt(res, tmp):
+    """The drive fails at a cold clone's first or second selector, and it is there then or not, while the way over the uplink is open."""
+    print("== a drive that fails while a job writes to it, with an uplink ==")
+    first = make_area(res, tmp, True)
+    if first is None:
+        res.block("an uplink is shut while it is not known what the drive has", "this build's shell has no such command (G2)")
+        return
+    sys.path.insert(0, f"{ROOT}/tools")
+    import volumes
+    sector = volumes.Area(first).start + 1
+    with started(res, tmp, "doubt-disk", first) as (sh, _):
+        sh.asked("vm create disky 256 1 8", timeout=60)
+    foreign = lambda peers: [f for f in peers[0].get(1) if f[:6] == FAR]
+    for nth, done in ((1, False), (1, True), (2, False), (2, True)):
+        what = f"selector {nth}, which is {'' if done else 'not '}on the drive"
+        name = f"doubt-{nth}{'d' if done else 'n'}"
+        copy = f"{tmp}/{name}.raw"
+        shutil.copyfile(first, copy)
+        drive = Drive(f"{tmp}/{name}.sock", copy, sector)
+        with started(res, tmp, name, copy, served=drive.at) as (sh, peers):
+            ask = sh.asked
+            res.ok(f"{what}: the way is open first", re.search(r"\bopen\b", way(ask)) is not None)
+            g = Guests(sh, ["web", "app"], sh.note)
+            for vm in ("web", "app"):
+                ask(f"vm start {vm}", timeout=60)
+            for vm in ("web", "app"):
+                g.login(vm)
+                g.listen(vm, 200)
+            warm(g, ("web", "app"))
+            peers[0].get(0.1)
+            g.sends("web", FAR, None, 700, 1)
+            peers[0].send(marked(g.mac["app"], FAR, 10, 700, 2))
+            res.ok(f"{what}: a frame goes out", foreign(peers) == [marked(FAR, g.mac["web"], 10, 700, 1)])
+            drive.arm(nth, done)
+            sh.send_keys("vm clone disky copy cold", wait_redraw=True)          # (not `ask`, which waits for the job's end)
+            sh.enter()
+            for _ in range(20):
+                job = ask("vm job")
+                if "blocked" in job:
+                    break
+                time.sleep(0.5)
+            res.ok(f"{what}: the job waits for the drive", "blocked" in job and drive.failed, repr(job))
+            said = ask("net status")
+            res.ok(f"{what}: the way is shut while it does", "unavailable" in said and not re.search(r"uplink.*\bopen\b", said), repr(said))
+            peers[0].get(0.1)
+            for n in range(3):
+                g.sends("web", FAR, None, 700, 10 + n)
+                peers[0].send(marked(g.mac["app"], FAR, 10, 700, 20 + n))
+            g.sends("web", g.mac["app"], None, 700, 30)
+            res.ok(f"{what}: nothing goes out meanwhile", not foreign(peers))
+            want = [noted(g.mac["app"], FAR, None, 700, 2), noted(g.mac["app"], g.mac["web"], None, 700, 30)]
+            got = g.heard("app")
+            res.ok(f"{what}: nothing comes in, and the machines still have each other", got == want, f"{got}, not {want}")
+            res.ok(f"{what}: it is still blocked, and still shut", "blocked" in ask("vm job") and "unavailable" in ask("net status"))
+            drive.heal()
+            for _ in range(60):
+                if "no job" in (job := ask("vm job")):
+                    break
+                time.sleep(0.5)
+            res.ok(f"{what}: the drive is there again, and the job ends", "no job" in job, repr(job))
+            opened = False
+            for _ in range(40):
+                if opened := re.search(r"\bopen\b", way(ask, 1)) is not None:
+                    break
+                time.sleep(0.5)
+            res.ok(f"{what}: then the way is open again", opened)
+            g.sends("web", FAR, None, 700, 40)
+            peers[0].send(marked(g.mac["app"], FAR, 10, 700, 41))
+            came = foreign(peers)
+            res.ok(f"{what}: what is sent now goes out, and nothing from before", came == [marked(FAR, g.mac["web"], 10, 700, 40)], len(came))
+            got = g.heard("app")
+            # QEMU's wire keeps what the card did not take, and gives it to the card once it is set up again. So a frame that was sent meanwhile
+            # may come now, but only if the card got it after its last reset: each that comes is one that the card wrote since.
+            late = [noted(g.mac["app"], FAR, None, 700, 20 + n) for n in range(3)]
+            took = open(f"{res.out}/{name}-card.txt").read().rpartition("sw_reset")[2].count("written_to_guest")
+            new = got[len(want):]
+            res.ok(f"{what}: and comes in, and nothing that the card had before", got[:len(want)] == want and new[-1:] == [noted(g.mac["app"], FAR, None, 700, 41)]
+                   and all(x in late for x in new[:-1]) and len(new) == took, f"{got}, and the card wrote {took}")
+            listed = ask("vm list")
+            res.ok(f"{what}: the clone is {'made' if nth == 2 else 'taken back'}", ("copy: stopped" in listed) == (nth == 2), listed)
+        told = subprocess.run([sys.executable, f"{ROOT}/tools/inventory.py", "check", copy], capture_output=True, text=True)
+        res.ok(f"{what}: the inventory is in order, with nothing pending", told.returncode == 0 and "pending" not in told.stdout, told.stdout + told.stderr)
+        os.remove(copy)
 
 
 def cut(res, tmp):
@@ -1420,14 +1579,14 @@ def main():
     which = a.add_mutually_exclusive_group(required=True)
     which.add_argument("--direct", action="store_true")
     which.add_argument("--firmware", action="store_true")
-    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "saved", "cut", "script"))
+    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script"))
     a.add_argument("--driver")
     a.add_argument("--tree")
     a = a.parse_args()
     if a.tree:
         global ROOT
         ROOT = os.path.realpath(a.tree)
-    parts = a.part or (["driver", "broken", "live", "bridge", "saved", "cut", "script"] if a.direct else ["driver", "live"])
+    parts = a.part or (["driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script"] if a.direct else ["driver", "live"])
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     res = Results(out)
@@ -1461,6 +1620,8 @@ def main():
             saved(res, tmp)
         if "cut" in parts and a.direct:
             cut(res, tmp)
+        if "doubt" in parts and a.direct:
+            doubt(res, tmp)
         if "script" in parts:
             script(res, tmp)
     except Exception as e:

@@ -4551,6 +4551,17 @@ rv_vm ¦ c1-spec-without-register ¦     if bit(has, 26) { 1 + if bit(has, 27) �
 rv_vm ¦ c2-copy-first-window ¦     hw_vm_window(hw, layout, from, from_base, size, at, words, len, false); ¦     hw_vm_window(hw, layout, from, from_base, size, 0, words, len, false);
 # The copy is written over what it was copied from.
 rv_vm ¦ c2-copy-onto-source ¦     hw_vm_window(hw, layout, to, to_base, size, at, words, len, true); ¦     hw_vm_window(hw, layout, from, from_base, size, at, words, len, true);
+# ---- after the reviews of wave 2 (G3)
+# A drive that fails leaves the way over the uplink open.
+rv_shell ¦ doubt-stays-open ¦     if unavailable(disks) && stage != WAY_SHUT && stage != WAY_DOUBT { ¦     if false && stage != WAY_SHUT && stage != WAY_DOUBT {
+# A way that waits for its cable is left as it is, and opens once that is in.
+rv_shell ¦ doubt-waits-on ¦     if unavailable(disks) && stage != WAY_SHUT && stage != WAY_DOUBT { ¦     if unavailable(disks) && stage != WAY_SHUT && stage != WAY_DOUBT && stage != WAY_WAITS {
+# The way is not shut while a job goes on, though that waits for the drive.
+rv_shell ¦ doubt-after-the-job ¦     shut_in_doubt(hw, shell, disks, fours, sixes);⏎    if unavailable(disks) { ¦     if shell.job.kind == 0 {⏎        shut_in_doubt(hw, shell, disks, fours, sixes);⏎    }⏎    if unavailable(disks) {
+# An inventory that could not be read again counts as known if the drive had said which it was.
+rv_shell ¦ doubt-forgets-the-seal ¦ !v.usable && !v.mounted && (v.seal.area != 0 || v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM) ¦ !v.usable && !v.mounted && (v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM)
+# A drive that fails in a machine's turn at it shuts the way only after the frames have moved.
+ratvisor ¦ doubt-after-the-frames ¦             shut_in_doubt(hw, shell, disks, fours, sixes);⏎ ¦             if request.kind != 0 {⏎                shut_in_doubt(hw, shell, disks, fours, sixes);⏎            }⏎
 MUTANTS
 }
 

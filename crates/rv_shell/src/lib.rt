@@ -2517,6 +2517,7 @@ pub fn attend(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
 /// in memory either, since that would be another list of machines than the one that is there.
 fn unavailable(disks: &Disks) -> bool
     ensures { result ≡ true → (disks.now.volumes.usable ≡ false) × (disks.now.volumes.mounted ≡ false) }
+    ensures is { result ≡ specs.unavailable disks.now.volumes }
 {
     let v = &disks.volumes;
     !v.usable && !v.mounted && (v.seal.area != 0 || v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM)
@@ -6249,6 +6250,22 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     }
 }
 
+/// Shuts the way over the uplink if it is not known what the drive has, whatever else goes on: a job that waits for the drive is no reason
+/// to leave it open. The card is stopped then, and `tend_uplink` opens the way again only after the drive was read and the card looked at.
+/// This comes before any frame moves, also after the machines had their turn at the drive, as that can fail too.
+pub fn shut_in_doubt(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
+    ensures { (hw.new ≡ hw.old) × (shell.new ≡ record shell.old { wires = shell.new.wires; lease = shell.new.lease }) }
+    ensures shut {
+        specs.unavailable disks.now.volumes ≡ true → (shell.new.wires.way.stage ≡ 0) ⊎ (shell.new.wires.way.stage ≡ 4)
+    }
+    ensures same { specs.unavailable disks.now.volumes ≡ false → shell.new ≡ shell.old }
+{
+    let stage = shell.wires.way.stage;
+    if unavailable(disks) && stage != WAY_SHUT && stage != WAY_DOUBT {
+        let _ = uplink_doubt(hw, &mut shell.wires, &mut shell.lease, fours, sixes);
+    }
+}
+
 /// Looks after the way over the uplink: opens it once the drive has it and the card was looked at; gives the card back to NAT when there
 /// is none any more; and after something that nobody can be sure of, reads the drive again and then looks at the card again, every five
 /// seconds. While it is not known what the drive has, the way is shut and stays so.
@@ -6263,7 +6280,15 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
         (shell.new.open ≡ shell.old.open) × (shell.new.job ≡ shell.old.job) × (shell.new.attached ≡ shell.old.attached)
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
     }
+    ensures doubt {
+        specs.unavailable disks.old.volumes ≡ true
+          → (disks.new ≡ disks.old) × ((shell.new.wires.way.stage ≡ 0) ⊎ (shell.new.wires.way.stage ≡ 4))
+    }
 {
+    shut_in_doubt(hw, shell, disks, fours, sixes);
+    if unavailable(disks) {
+        return;
+    }
     let wanted = shell.wires.graph.uplink.mode != PRIVATE;
     let stage = shell.wires.way.stage;
     if wanted && disks.volumes.mounted && disks.volumes.work.graph[6220] != profile_now(hw) {
@@ -6273,13 +6298,7 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
         }
         return;
     }
-    if !wanted && stage == WAY_SHUT || wanted && (stage == WAY_WAITS || stage == WAY_OPEN) && !unavailable(disks) || shell.job.kind != 0 {
-        return;
-    }
-    if unavailable(disks) {
-        if stage != WAY_SHUT && stage != WAY_DOUBT {
-            let _ = uplink_doubt(hw, &mut shell.wires, &mut shell.lease, fours, sixes);
-        }
+    if !wanted && stage == WAY_SHUT || wanted && (stage == WAY_WAITS || stage == WAY_OPEN) || shell.job.kind != 0 {
         return;
     }
     if wanted && stage == WAY_READY && uplink_open(hw, &mut shell.wires) == DONE {

@@ -439,6 +439,9 @@ These are agreed, and their owners write them. A name may get more contracts, bu
 * The way over the uplink is for one start of the card (`nic_generation`) and one uplink (`same_port`): `WAY_SHUT` 0, `WAY_READY` 1 (looked at, not
   published), `WAY_WAITS` 2 (published, no link yet), `WAY_OPEN` 3, `WAY_DOUBT` 4 (stopped; only `uplink_verify` leads on). `net_run_switched` looks at
   the card in every turn. `net status` can say: shut / looked at / waits for the cable / open / unavailable.
+* While the drive has an inventory and it is not known what that is (`unavailable`), the way is shut or `WAY_DOUBT`, whatever else goes on: a job
+  that waits for the drive (`blocked`) too. `shut_in_doubt` says so before any frame moves, also after the machines' turn at the drive (`DoubtShuts`
+  of `handle`). The way opens again only after the drive was read, the card looked at (`uplink_verify`, with new rings) and the job is over.
 * The ways in are the inventory's forwards, row `i` as way `i`: after each publication, and when an inventory is taken up, `forwards_anew` takes all
   away and `forward_back` makes each again for the port that its machine has. Each row is there exactly once and there is no other (`WaysFollowed`), or the area is closed.
 * `Ways` ends with what a turn works out from the graph and the gates (`homes`, `nets`, `out`, `plain`, `mute`); `no_ways()` makes it. Only

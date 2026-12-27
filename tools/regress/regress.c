@@ -1062,8 +1062,13 @@ static void clones(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, 
     is("nothing is done at once", JOB_STEP(), 0); is("and it stays so", t_job(shell, 2), 12);
     lasts = 0; TYPE("vm cancel"); is("it is too late to cancel", said("too late to cancel"), 1); is("it was not told as made", said("created vm"), 0);
     is("what the job stands at is what all read", job_word(1) == COLD && job_word(2) == 12, 1);
+    is("the way over an uplink is shut, though the job waits", t_way(hw, layout, shell, disks, fours, sixes, 3), 4);
+    is("one that waits for its link too", t_way(hw, layout, shell, disks, fours, sixes, 2), 4); is("and one whose card was only looked at", t_way(hw, layout, shell, disks, fours, sixes, 1), 4);
+    is("one that is shut stays so", t_way(hw, layout, shell, disks, fours, sixes, 0), 0); is("also right before the frames", t_way(hw, layout, shell, disks, fours, sixes, 64 + 3), 4);
     put("the drive is there again, without it\n");
-    KEPT(); JOB_STEP(); for (int i = 0; i < 3 && t_job(shell, 2) == 6; i++) JOB_STEP();
+    KEPT(); is("what was shut is not opened while the job is there", t_way(hw, layout, shell, disks, fours, sixes, 4), 4);
+    is("what is open stays so, once it is known", t_way(hw, layout, shell, disks, fours, sixes, 64 + 3), 3);
+    JOB_STEP(); for (int i = 0; i < 3 && t_job(shell, 2) == 6; i++) JOB_STEP();
     is("it is asked once more, and is blocked once more", t_job(shell, 2) == 12 && t_job(shell, 5) == 6, 1);
     t_report(shell, t_job(shell, 0), AGAIN, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0);
     is("the job is over", t_job(shell, 1), 0); JOB_STEP();
