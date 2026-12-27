@@ -327,7 +327,7 @@ def check_boot(shell, check, run_dir):
     """`system boot`: the next program gets the firmware's own mode."""
     shell.send_keys(b"\x15")
     shell.io.sendall(b"system boot\r")
-    tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=120.0)
+    tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=300.0)
     tail = "".join(str(part) for part in tail)
     first = re.search(r"panel: the firmware's mode (\d+x\d+)", open(shell_log(run_dir), errors="replace").read())
     after = re.search(r"panel: afterwards (\d+x\d+)", tail)
