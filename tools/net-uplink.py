@@ -876,9 +876,11 @@ class Guests:
                 self.line(f"echo {data[i:i + 900]} {'>' if i == 0 else '>>'} /tmp/{file}.b")
             if self.line(f"base64 -d /tmp/{file}.b | gunzip > /tmp/{file}; md5sum < /tmp/{file}")[:32] != hashlib.md5(text.encode()).hexdigest():
                 raise RuntimeError(f"{name} has not got {file}")
-        # Its MTU is 1480 as DHCP says, and these tests are of the largest frames.
-        self.line("""perl -MSocket -e 'my ($c)=map{s{.*/}{}r}glob "/sys/class/net/e*";socket(S,2,2,0);ioctl(S,0x8922,pack("a16 i x20",$c,1500))'""")
+        self.line(self.WIDE)
         self.sh.console_detach()
+
+    # Its MTU is 1480 as it is told, and these tests are of the largest frames.
+    WIDE = """perl -MSocket -e 'my ($c)=map{s{.*/}{}r}glob "/sys/class/net/e*";socket(S,2,2,0);ioctl(S,0x8922,pack("a16 i x20",$c,1500))'"""
 
     def carrier(self, name):
         return self.at(name, "cat /sys/class/net/e*/carrier 2>&1")
@@ -895,7 +897,12 @@ class Guests:
         return [l for l in got.splitlines() if l.strip()]
 
     def sends(self, name, to, tag, size, seed, source=None):
-        return self.at(name, f"perl /tmp/frames send {to.hex()} {(source or self.mac[name]).hex()} {'none' if tag is None else '%04x' % tag} {size} {seed}")
+        line = f"perl /tmp/frames send {to.hex()} {(source or self.mac[name]).hex()} {'none' if tag is None else '%04x' % tag} {size} {seed}"
+        said = self.at(name, line)
+        if "Message too long" in said:                                          # its network was set up after `login`, with that MTU: nothing was sent
+            self.at(name, self.WIDE)
+            said = self.at(name, line)
+        return said
 
 
 def body(n, seed):
