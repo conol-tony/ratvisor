@@ -773,3 +773,22 @@ Sends old new vm k count value =
 -- its own processor: 0x830 is the interrupt command register, and 0x83f the one for an interrupt to itself.
 abbrev pub written : GuestRegs → ℕ
 written r = r.rax % 4294967296 + r.rdx % 4294967296 * 4294967296
+
+-- Which answers to the identity leaf are taken: with the challenge that was given, which is not 0, and with what the status asks
+-- for: 1 if there is a helper (2); and 2 to 4 of what became of a new identity (3).
+abbrev pub answer_ok : ℕ → ℕ → ℕ → Bool
+answer_ok status challenge answer =
+    not (eqb challenge 0) && eqb (answer % 268435456) challenge
+      && (eqb status 2 && eqb (answer / 268435456) 1
+            || eqb status 3 && leb 2 (answer / 268435456) && leb (answer / 268435456) 4)
+
+-- Where each register of its subleaves 1 to 15 comes from (docs/INTERFACES.md, "The guest's identity"): twice the owner's word,
+-- and 1 more for the upper half; or 128 for none.
+abbrev pub identity_from : ℕ → ℕ → ℕ
+identity_from subleaf n =
+    cond (eqb subleaf 1) (cond (ltb n 2) n (cond (eqb n 2) 128 14))
+      (cond (eqb subleaf 2) (cond (ltb n 2) (12 + n) (2 + n))
+        (cond (eqb subleaf 3) (16 + n)
+          (cond (eqb subleaf 4) (20 + n)
+            (cond (eqb subleaf 5 && ltb n 2) (24 + n)
+              (cond (leb 8 subleaf && ltb subleaf 16) ((16 + (subleaf - 8) * 4 + n) * 2) 128)))))

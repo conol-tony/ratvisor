@@ -2102,6 +2102,15 @@ hw_nic_there:
     cmpq $0, (%rax)
     setne %al
     ret
+    .globl hw_nic_profile
+hw_nic_profile:                                 /* hw_nic_profile(hw): 0 without such a card */
+    xor %eax, %eax
+    movabs $rv_nic, %rcx
+    cmpq $0, (%rcx)
+    je 1f
+    movabs $rv_nic_kind, %rcx
+    mov (%rcx), %eax
+1:  ret
 hw_nic_get:
     movabs $rv_nic, %rax
     mov (%rax), %rax
@@ -2829,6 +2838,13 @@ rv_cards:
 rv_area:
     .quad 0, 0, 0, 0
     .quad 0                                     /* and on USB, by which ports it is (hw_area_ports) */
+/* The vendor and device of the network card that rv_nic is of, as PCI's first four bytes (hw_nic_profile). The stub
+ * writes it where it is from rv_files on. */
+rv_nic_kind:
+    .quad 0
+    .if rv_nic_kind - rv_files - 2336
+    .error "rv_nic_kind is not where the stub writes it"
+    .endif
 /* Of line_*: whether line_new was called, and what the drives have (above). */
 line_given:
     .quad 0
