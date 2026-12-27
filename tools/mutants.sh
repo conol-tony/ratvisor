@@ -2027,7 +2027,7 @@ rv_net ¦ net-any-way-in ¦ if found != 0 && found % 0x1_0000 == port {⏎      
 # A packet that is not of IPv4 is taken for one.
 rv_net ¦ net-any-version ¦ if first / 16 != 4 || header ¦ if header
 # An IPv6 connection's place may be past the last.
-rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        if talks[n as usize].what == what && talks[n as usize].there.high ¦         let n = start + i;⏎        if talks[n as usize].what == what && talks[n as usize].there.high
+rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        if t.what == what && t.there.high ¦         let n = start + i;⏎        let t = talks[n as usize];⏎        if t.what == what && t.there.high
 # The words of an IPv6 connection, past the end of all.
 rv_net ¦ six-connection-moved ¦ there: ip, host };⏎    hw_word_put(hw, SIX_CONNECTIONS + oldest, time ¦ there: ip, host };⏎    hw_word_put(hw, SIX_CONNECTIONS + oldest * 12, time
 # The same, by a port that is not counted from the first.
@@ -2079,7 +2079,7 @@ rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, turns, ways, vm, &asked, &new
 # A connection is written down as machine 0's.
 rv_net ¦ way-out-registers-0 ¦ { open(hw, fours, vm, h ¦ { open(hw, fours, 0, h
 # The same, where the key is made.
-rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, talks, what_of(protocol, vm, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or ¦ connection(hw, talks, what_of(protocol, 0, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or
+rv_net ¦ way-out-registers-0-throughout ¦ let what = what_of(protocol, vm, port, there, names);⏎    let times = times_at(hw, CONNECTIONS ¦ let what = what_of(protocol, 0, port, there, names);⏎    let times = times_at(hw, CONNECTIONS
 # IPv6: a connection is written down as machine 0's, with a key that says so too.
 rv_net ¦ six-out-registers-0-throughout ¦ { open_six(hw, sixes, vm, h ¦ { open_six(hw, sixes, 0, h
 
@@ -2097,13 +2097,13 @@ rv_net ¦ talk-quoted-as-answer ¦ answered(fours, &key, key_l4, error) ¦ answe
 # The same over IPv6.
 rv_net ¦ talk-six-quoted-as-answer ¦ answered_six(sixes, &key, error) ¦ answered_six(sixes, &key, false)
 # A connection is written down with the machine's own port in the place of the one outside.
-rv_net ¦ talk-opened-wrong-port ¦ let there = peer(h, protocol, l4, false);⏎    connection( ¦ let there = peer(h, protocol, l4, true);⏎    connection(
+rv_net ¦ talk-opened-wrong-port ¦ let there = peer(h, protocol, l4, false);⏎    let what = what_of( ¦ let there = peer(h, protocol, l4, true);⏎    let what = what_of(
 # The protocol is not part of what a connection is, so UDP answers TCP.
 rv_net ¦ talk-any-protocol ¦ let base = 1 + protocol * 2 + vm ¦ let base = 1 + vm
 # A connection to another address outside is taken for this one.
-rv_net ¦ talk-found-other-address ¦ if talks[n as usize].what == what && talks[n as usize].there == ip { ¦ if talks[n as usize].what == what {
+rv_net ¦ talk-found-other-address ¦ if t.what == what && t.there == ip { ¦ if t.what == what {
 # IPv6: that of another address of the machine.
-rv_net ¦ talk-six-found-other-host ¦  && talks[n as usize].there.low == ip.low && talks[n as usize].host == host { ¦  && talks[n as usize].there.low == ip.low {
+rv_net ¦ talk-six-found-other-host ¦  && t.there.low == ip.low && t.host == host { ¦  && t.there.low == ip.low {
 # What is written down is ratvisor's own address, and not the one that the packet is for.
 rv_net ¦ talk-to-own-address ¦ open(hw, fours, vm, h, header, names, to) ¦ open(hw, fours, vm, h, header, names, own)
 # Another place is overwritten besides the new connection's.
@@ -4238,8 +4238,8 @@ rv_net ¦ n2r-hold-forgotten ¦     wires.held = wires.held | 1 << vm % 64; ¦  
 rv_net ¦ n2r-way-back-gone ¦             if !leads_to(ways, port, vm, inner) {⏎                return NO_WAY;⏎            }⏎            hw_word_put(hw, CONNECTIONS ¦             hw_word_put(hw, CONNECTIONS
 # Two ways lead to a machine's port, no peer is noted, and what it sends leaves by the first (tools/net-switch.py: two_ways, many_ways).
 rv_net ¦ n2r-first-way ¦     if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }⏎}⏎⏎/// The connection for what a machine sends: ¦     way_out(ways, vm, inner)⏎}⏎⏎/// The connection for what a machine sends:
-# Outside the proofs: a peer's port that came in by one way comes in by another at once (two_ways).
-~rv_net ¦ n2r-two-alike ¦             if t.there != there && time < used.saturating_add(ONE_WAY) {⏎                return false;⏎            } ¦ 
+# A peer's port that came in by one way comes in by another at once (two_ways, waiting_tcp).
+rv_net ¦ n2r-two-alike ¦             if t.there != there && kept_for(t.what, used, times.now) { ¦             if t.there + 1 == there && kept_for(t.what, used, times.now) {
 # Outside the proofs: the card's registers, and what is on the drive of it (uplink_doubts).
 ~rv_net ¦ n2r-another-card ¦  || want.profile != profile_now(hw) { ¦  {
 # Outside the proofs: ratvisor's own word for the card is believed while the way is open (uplink_doubts).
@@ -4530,13 +4530,13 @@ rv_net ¦ reset-first-address ¦     if wires.outside != 0 {⏎        let mut n
 # They end although neither the address nor the network changed.
 rv_net ¦ reset-no-change ¦     if now == wires.outside && (now == 0 || lease.mask == wires.mask) { ¦     if now == wires.outside && now == 0 {
 # A connection from outside may take a place that is not one of its 16.
-rv_net ¦ place-other-in ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, CONNECTIONS + n); ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, CONNECTIONS + n);
+rv_net ¦ place-other-in ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = times.used[i as usize];⏎        if t.what == what && t.there % 0x1_0000_0000 == ip {⏎            if  ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = times.used[i as usize];⏎        if t.what == what && t.there % 0x1_0000_0000 == ip {⏎            if 
 # The search for one begins by the port outside, not by the address.
 rv_net ¦ place-by-port ¦     let start = first_of(what, ip);⏎    let there = ip ¦     let start = first_of(what, port);⏎    let there = ip
 # The same over IPv6: it may take a place that is not one of its 16.
-rv_net ¦ place-other-in-six ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, SIX_CONNECTIONS + n); ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, SIX_CONNECTIONS + n);
-# A machine's own connection takes the first place of all when none is free.
-rv_net ¦ place-first-out ¦     let start = first_of(what, ip);⏎    let mut oldest = start; ¦     let start = first_of(what, ip);⏎    let mut oldest = 0;
+rv_net ¦ place-other-in-six ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = times.used[i as usize];⏎        if t.what == what && same(t.there, ip) {⏎            if  ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = times.used[i as usize];⏎        if t.what == what && same(t.there, ip) {⏎            if 
+# A machine's own connection takes the first place of all when each is kept for a peer.
+rv_net ¦ place-first-out ¦         return COUNT;⏎    }⏎    talks[oldest as usize] = Talk { ¦         return start;⏎    }⏎    talks[oldest as usize] = Talk {
 # What comes from outside takes a connection's place, although no way in leads anywhere.
 rv_net ¦ came-unled ¦     let n = answered(fours, &key, key_l4, error); ¦     let _ = connection(hw, fours, 1024, from);⏎    let n = answered(fours, &key, key_l4, error);
 # The frame that is asked about is not the one that goes on: it is read from where frames from outside are.
@@ -4548,21 +4548,21 @@ rv_net ¦ admit-any-sender ¦     if !private_passes(f.len, kind_in(f), sender_i
 # The card's address is read a byte further on.
 rv_net ¦ admit-sender-beside ¦     let high = f.bytes[6] as u64 * 256 + f.bytes[7] as u64; ¦     let high = f.bytes[7] as u64 * 256 + f.bytes[8] as u64;
 # A peer is noted without the port outside that it spoke to.
-rv_net ¦ noted-without-port ¦                 if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) { ¦                 if !note_in(hw, fours, ways, vm, what, from, 0) {
+rv_net ¦ noted-without-port ¦                 if !note_in(hw, fours, &times, what, from, found % 0x1_0000) { ¦                 if !note_in(hw, fours, &times, what, from, 0) {
 # The same over IPv6.
-rv_net ¦ noted-without-port-six ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, found % 0x1_0000) { ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, 0) {
+rv_net ¦ noted-without-port-six ¦                 if !note_in_six(hw, sixes, &times, what, from, found % 0x1_0000) { ¦                 if !note_in_six(hw, sixes, &times, what, from, 0) {
 # What a peer sends over IPv6 is led in, and it is noted in a copy, which is lost (tools/net-switch.py: two_ways_six).
-rv_net ¦ noted-in-a-copy-six ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, found % 0x1_0000) { ¦                 let mut copy = *sixes;⏎                if !note_in_six(hw, &mut copy, ways, vm, what, from, found % 0x1_0000) {
+rv_net ¦ noted-in-a-copy-six ¦                 if !note_in_six(hw, sixes, &times, what, from, found % 0x1_0000) { ¦                 let mut copy = *sixes;⏎                if !note_in_six(hw, &mut copy, &times, what, from, found % 0x1_0000) {
 # The same over IPv4.
-rv_net ¦ noted-in-a-copy ¦                 if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) { ¦                 let mut copy = *fours;⏎                if !note_in(hw, &mut copy, ways, vm, what, from, found % 0x1_0000) {
+rv_net ¦ noted-in-a-copy ¦                 if !note_in(hw, fours, &times, what, from, found % 0x1_0000) { ¦                 let mut copy = *fours;⏎                if !note_in(hw, &mut copy, &times, what, from, found % 0x1_0000) {
 # A peer is noted under the port outside, not under its own.
 rv_net ¦ noted-other-peer ¦ peer(&h, protocol, header, true), false) + CAME_IN; ¦ peer(&h, protocol, header, false), false) + CAME_IN;
 # The same over IPv6.
 rv_net ¦ noted-other-peer-six ¦ peer(&h, protocol, 40, true), false) + CAME_IN; ¦ peer(&h, protocol, 40, false), false) + CAME_IN;
 # It is noted as a connection that the machine opened.
 rv_net ¦ noted-as-own ¦ peer(&h, protocol, header, true), false) + CAME_IN; ¦ peer(&h, protocol, header, true), false) + 0 * CAME_IN;
-# There is no place to note it, and it is led in although two ways lead there.
-rv_net ¦ noted-nowhere-goes-on ¦         return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);⏎    }⏎    talks[oldest as usize] = TalkSix ¦         return true;⏎    }⏎    talks[oldest as usize] = TalkSix
+# There is no place to note it over IPv6, and it is led in although nothing says by which way (waiting_tcp_six).
+rv_net ¦ noted-nowhere-goes-on ¦         return false;⏎    }⏎    talks[oldest as usize] = TalkSix ¦         return true;⏎    }⏎    talks[oldest as usize] = TalkSix
 # An answer to a peer leaves from the first way that leads there, whichever is noted.
 rv_net ¦ back-by-first-way ¦             hw_word_put(hw, CONNECTIONS + n, seconds(hw) + 1);⏎            return port;⏎ ¦             hw_word_put(hw, CONNECTIONS + n, seconds(hw) + 1);⏎            return way_out(ways, vm, inner);⏎
 # The same over IPv6.
@@ -4585,6 +4585,54 @@ rv_net ¦ gate-private-new-next ¦             all.fresh = all.fresh | 1 << vm; 
 rv_net ¦ gate-new-hears ¦     shut(ways, vm) || is_new(ways, vm) ¦     shut(ways, vm)
 # With no card there is a frame to send, though there was no turn.
 rv_net ¦ last-idle-sends ¦     if hw_net_mac(hw) == 0 {⏎        return nothing(false);⏎    }⏎    if !nic_works(hw) { ¦     if hw_net_mac(hw) == 0 {⏎        return Frame { at: FROM_INSIDE + FRAME, len: nothing(false).len + 60, busy: false };⏎    }⏎    if !nic_works(hw) {
+# The same over IPv4, also where only one way leads there: another may, before the machine answers (waiting_tcp).
+rv_net ¦ noted-nowhere-goes-on-four ¦         return false;⏎    }⏎    talks[oldest as usize] = Talk { ¦         return true;⏎    }⏎    talks[oldest as usize] = Talk {
+# What comes in takes the place of a peer that still waits (waiting_tcp).
+rv_net ¦ wait-given-to-another ¦ if what / CAME_IN % 2 == 1 { !kept_for(what, used, now) } ¦ if what / CAME_IN % 2 == 1 { now != 0 || !kept_for(what, used, now) }
+# A peer is kept a second less than is promised.
+rv_net ¦ wait-too-short ¦ const ONE_WAY: u64 = 120; ¦ const ONE_WAY: u64 = 119;
+# The places are kept for the connections that the machines open, not for the peers.
+rv_net ¦ wait-of-the-machines-own ¦ what / CAME_IN % 2 == 1 && (used > now || now - used < ONE_WAY) ¦ what / CAME_IN % 2 == 0 && (used > now || now - used < ONE_WAY)
+# The peers are kept that do not wait any more.
+rv_net ¦ wait-past-only ¦ what / CAME_IN % 2 == 1 && (used > now || now - used < ONE_WAY) ¦ what / CAME_IN % 2 == 1 && (used > now || now - used > ONE_WAY)
+# For what comes in, two minutes have gone by at once.
+rv_net ¦ wait-by-another-clock ¦ used < when && may_have(t.what, used, times.now) {⏎            when = used;⏎            oldest = n;⏎        }⏎        i += 1;⏎    }⏎    if oldest >= COUNT {⏎        return false;⏎    }⏎    talks[oldest as usize] = Talk { ¦ used < when && may_have(t.what, used, times.now + ONE_WAY) {⏎            when = used;⏎            oldest = n;⏎        }⏎        i += 1;⏎    }⏎    if oldest >= COUNT {⏎        return false;⏎    }⏎    talks[oldest as usize] = Talk {
+# A connection that the machine opens takes the place of a peer that still waits (waiting_tcp).
+rv_net ¦ wait-taken-by-its-own ¦             hw_word_put(hw, CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for( ¦             hw_word_put(hw, CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for(0 * 
+# Whether a peer still waits is told from the time of the next place.
+rv_net ¦ wait-other-places-time ¦             hw_word_put(hw, CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for( ¦             hw_word_put(hw, CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[((i + 1) % 16) as usize];⏎        if !kept_for(
+# There is no place for a connection, and the packet leaves from the port after the last.
+rv_net ¦ no-place-leaves ¦ open(hw, fours, vm, h, header, names, to) };⏎    if n >= COUNT { ¦ open(hw, fours, vm, h, header, names, to) };⏎    if n > COUNT {
+# An answer to a peer's port 2000 is taken for a question for a name, so its note is not looked for.
+rv_net ¦ names-other-port ¦ let names = asks(ways, vm, h, header);⏎    if names {⏎        to = lease.names % 0x1_0000_0000;⏎    } ¦ let names = asks(ways, vm, h, header) || there == 2000;⏎    if names {⏎        if there != 2000 {⏎            to = lease.names % 0x1_0000_0000;⏎        }⏎    }
+# What is for another port of ratvisor's own is led to the name server.
+rv_net ¦ names-any-port ¦ h.bytes[9] as u64, l4, false) == 53⏎} ¦ h.bytes[9] as u64, l4, false) <= 53⏎}
+# One port of the peer is noted, and the machine sees another.
+rv_net ¦ brought-other-port ¦                 let mut new = Head { bytes: h.bytes };⏎                turn(&mut new, protocol, header, false, own_of(ways, vm), found ¦                 let mut new = Head { bytes: h.bytes };⏎                if protocol == TCP {⏎                    turn_two(&mut new, header, header + 16, 2001);⏎                } else {⏎                    turn_two(&mut new, header, header + 6, 2001);⏎                }⏎                turn(&mut new, protocol, header, false, own_of(ways, vm), found
+# One address of the peer is noted, and the machine sees another.
+rv_net ¦ brought-other-address ¦                 let mut new = Head { bytes: h.bytes };⏎                turn(&mut new, protocol, header, false, own_of(ways, vm), found ¦                 let mut new = Head { bytes: h.bytes };⏎                set_two(&mut new, 12, 2001);⏎                turn(&mut new, protocol, header, false, own_of(ways, vm), found
+# The same over IPv6.
+rv_net ¦ wait-by-another-clock-six ¦ used < when && may_have(t.what, used, times.now) {⏎            when = used;⏎            oldest = n;⏎        }⏎        i += 1;⏎    }⏎    if oldest >= COUNT {⏎        return false;⏎    }⏎    talks[oldest as usize] = TalkSix ¦ used < when && may_have(t.what, used, times.now + ONE_WAY) {⏎            when = used;⏎            oldest = n;⏎        }⏎        i += 1;⏎    }⏎    if oldest >= COUNT {⏎        return false;⏎    }⏎    talks[oldest as usize] = TalkSix
+# The same over IPv6.
+rv_net ¦ wait-taken-by-its-own-six ¦             hw_word_put(hw, SIX_CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for( ¦             hw_word_put(hw, SIX_CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for(0 * 
+# The same over IPv6.
+rv_net ¦ wait-other-places-time-six ¦             hw_word_put(hw, SIX_CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[i as usize];⏎        if !kept_for( ¦             hw_word_put(hw, SIX_CONNECTIONS + n, times.now);⏎            return n;⏎        }⏎        let used = times.used[((i + 1) % 16) as usize];⏎        if !kept_for(
+# The same over IPv6.
+rv_net ¦ no-place-leaves-six ¦ open_six(hw, sixes, vm, h, names, to, from.low) };⏎    if n >= COUNT { ¦ open_six(hw, sixes, vm, h, names, to, from.low) };⏎    if n > COUNT {
+# The same over IPv6.
+rv_net ¦ names-other-port-six ¦ let names = asks_six(h);⏎    if names {⏎        to = link.names;⏎    } ¦ let names = asks_six(h) || there == 2000;⏎    if names {⏎        if there != 2000 {⏎            to = link.names;⏎        }⏎    }
+# The same over IPv6.
+rv_net ¦ names-any-port-six ¦ h.bytes[6] as u64, 40, false) == 53⏎} ¦ h.bytes[6] as u64, 40, false) <= 53⏎}
+# An answer to a peer goes to the name server.
+rv_net ¦ names-always-there ¦     if names {⏎        to = lease.names % 0x1_0000_0000;⏎    } ¦     if names || !names {⏎        to = lease.names % 0x1_0000_0000;⏎    }
+# The machine's question goes to where it says, which is ratvisor itself, and not to the name server.
+rv_net ¦ names-led-to-router ¦     if names {⏎        to = lease.names % 0x1_0000_0000;⏎    } ¦     if names {⏎        to = lease.router % 0x1_0000_0000;⏎    }
+# Any address that ends in ::1 is taken for ratvisor's own.
+rv_net ¦ names-any-network-six ¦ to.low == 1 && (to.high == from.high || to.high == LINK_LOCAL) && peer ¦ to.low == 1 && (to.high == to.high || to.high == LINK_LOCAL) && peer
+# The same over IPv6.
+rv_net ¦ brought-other-port-six ¦                 let mut new = Head { bytes: h.bytes };⏎                turn_six(&mut new, protocol, false, own, found ¦                 let mut new = Head { bytes: h.bytes };⏎                if protocol == TCP {⏎                    turn_two(&mut new, 40, 40 + 16, 2001);⏎                } else {⏎                    turn_two(&mut new, 40, 40 + 6, 2001);⏎                }⏎                turn_six(&mut new, protocol, false, own, found
+# The same over IPv6.
+rv_net ¦ brought-other-address-six ¦                 let mut new = Head { bytes: h.bytes };⏎                turn_six(&mut new, protocol, false, own, found ¦                 let mut new = Head { bytes: h.bytes };⏎                set_two(&mut new, 8, 2001);⏎                turn_six(&mut new, protocol, false, own, found
 # For which binding a machine's ways in were made is forgotten in the middle of a run.
 rv_net ¦ bound-forgotten ¦         let cut = link_down(hw, vm); ¦         wires.bound[vm as usize] = 0;⏎        let cut = link_down(hw, vm);
 # The private networks run with the ways as they were given, not with those that the gates leave.
