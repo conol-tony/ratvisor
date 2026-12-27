@@ -34,6 +34,7 @@ CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_st
           "rv_vm rv_net rv_term rv_shell ratvisor").split()
 
 PRIVATE, UNPLUGGED, ACCESS, TRUNK = range(4)
+PROFILE = 0x10C98086
 SHUT, FRESH, OPEN = range(3)
 ROUTER = bytes.fromhex("027261747601")
 MANY = b"\xff" * 6
@@ -45,6 +46,7 @@ MANY = b"\xff" * 6
 RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
 use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded};
+use rv_net::{held, hold, keep_shut, profile_now, release};
 use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_nic::nic_stop;
 use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
@@ -142,8 +144,10 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     }
     if what == 18 {
         let station = station_now(hw);
+        // Without a card it is one that is made up.
+        let profile = if station == 0 { 0x10c9_8086 } else { profile_now(hw) };
         let station = if station == 0 { 0x0252_5600_00ff } else { station };
-        return edit_uplink(&mut wires.graph, b / 0x1_0000, forwarded(ways), a % 256, b % 0x1_0000, a / 256, vlans, station);
+        return edit_uplink(&mut wires.graph, b / 0x1_0000, forwarded(ways), a % 256, b % 0x1_0000, a / 256, vlans, station, profile);
     }
     if what == 19 {
         return edit_unuplink(&mut wires.graph, b / 0x1_0000);
@@ -162,16 +166,20 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         return 1;
     }
     if what == 24 {
-        return edit_unplug(&mut wires.graph, vm);
+        // `a` has the machines that are saved.
+        return edit_unplug(&mut wires.graph, a, vm);
     }
     if what == 25 {
-        // The network outside: ratvisor's address, the mask, the router and its card, and the name server.
+        // The network outside: ratvisor's address, the mask, the router and its card, and the name server; and what DHCP last offered, and with
+        // which number.
         lease.address = vlans[0];
         lease.mask = vlans[1];
         lease.router = vlans[2];
         lease.names = vlans[4];
         lease.hosts[0] = vlans[2];
         lease.cards[0] = vlans[3];
+        lease.offered = vlans[5];
+        lease.transaction = vlans[6];
         lease.state = 3;
         lease.next = 0xffff_ffff_ffff;
         lease.until = 0xffff_ffff_ffff;
@@ -194,7 +202,7 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         } else if a == 2 {
             row = gateway_row(&wires.graph.gateways[(vm % 16) as usize]);
         } else if a == 3 {
-            row = uplink_row(&wires.graph.uplink, vlans[0]);
+            row = uplink_row(&wires.graph.uplink);
         } else {
             let forward = forward_row(vlans[0], vlans[1], vlans[2], vlans[3]);
             return forward[(b % 8) as usize];
@@ -233,6 +241,18 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     if what == 35 {
         return if a == 0 { wires.wire_refused } else { wires.wire_full };
     }
+    if what == 40 {
+        hold(hw, wires, lease, fours, sixes, vm);
+        return 1;
+    }
+    if what == 42 {
+        keep_shut(wires, vm);
+        return 1;
+    }
+    if what == 41 {
+        release(wires, vm);
+        return held(wires, vm) as u64;
+    }
     if what == 37 {
         return nic_stop(hw) as u64;
     }
@@ -240,6 +260,7 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         // Another uplink than the one that was looked at: its policy, or the card that it is for.
         wires.graph.uplink.binding += a;
         wires.graph.uplink.mac ^= b;
+        wires.graph.uplink.profile ^= vlans[0];
         return 1;
     }
     0
@@ -405,6 +426,7 @@ void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *f
         else if (q[0] == 106) rv_mac[0] = q[2];
         else if (q[0] == 111) { card_there = q[2]; card_profile = q[3]; card_link = 1; card_stuck = 0; }
         else if (q[0] == 112) r = comes(data, q[12]);
+        else if (q[0] == 115) CARD(q[2]) = q[3];        /* a register of the card changes, and nobody says so */
         else if (q[0] == 113) {                         /* what the card sent */
             static u64 next; for (r = 0; r < 256 && sent_long[(next + r) % 256]; r++) {}
             say(&r, 8);
@@ -961,7 +983,7 @@ def anything(lab, rng, rounds):
 
 (DONE, UNKNOWN_SWITCH, SWITCH_EXISTS, SWITCH_IN_USE, BAD_VLANS, NEEDS_UNMANAGED, NO_GATEWAY_SLOT, BAD_ADDRESS, OVERLAPS, STOP_FIRST,
  FORWARDS_FIRST, PORT_TAKEN, NO_NAT, UPLINK_IN_USE, NAT_FIRST, STOP_ALL_FIRST, UNAVAILABLE, NEEDS_DIRECT, NO_SWITCH_SLOT, GATEWAY_EXISTS,
- NO_SUCH_GATEWAY, NO_SUCH_UPLINK, BAD_PORT, NO_FORWARD_SLOT, REFUSED) = range(25)
+ NO_SUCH_GATEWAY, NO_SUCH_UPLINK, BAD_PORT, NO_FORWARD_SLOT, REFUSED, SEALED) = range(26)
 LOCAL, ROUTE, NAT, BOTH = range(4)
 
 
@@ -1025,6 +1047,8 @@ def edits(lab, rng, rounds):
     lab.is_("no gateway", lab.ask(17, 0, 10, 10), NO_SUCH_GATEWAY)
     lab.is_("sixteen", [segment(lab, 12, 100 + n, f"192.168.{n}.1", ROUTE) for n in range(17)], [DONE] * 16 + [NO_GATEWAY_SLOT])
     lab.is_("a gateway without a port", lab.ask(14, 0, 12), SWITCH_IN_USE)
+    for sealed, want, mode in ((1 << 1, SEALED, TRUNK), (1 << 2, DONE, 1)):
+        lab.is_("the cable of one that is saved, or of another", (lab.ask(24, 1, sealed), lab.ask(39, 1, 0, 12)), (want, mode))
     lab.is_("machines run", uplink(ACCESS, 11, [5], runs=4), STOP_ALL_FIRST)
     lab.is_("the uplink", uplink(ACCESS, 11, [5]), DONE)
     lab.is_("another", uplink(ACCESS, 10, [6]), UPLINK_IN_USE)
@@ -1113,6 +1137,34 @@ def ipv4(frames):
     return [f for f in frames if f[12:14] == b"\x08\0"]
 
 
+def held_place(lab, rng, rounds):
+    """Whose start was not finished has no network, whoever would open its gate, until the place is given back; and its forwards stay."""
+    three(lab)
+    lab.machine(5)
+    with_outside(lab)
+    hello = frame_of(MANY, mac(lab, 1), body_of(90))
+    lab.is_("a forward", lab.ask(20, 5, 2200, 22), DONE)
+    peer = frame_of(CARD, WIRE, packet("192.0.2.1", "192.0.2.9", 6, (5555, 2200), b"hello"))
+    for how in (40, 42):
+        lab.is_("before", len(lab.deliver(1, hello)), 2)
+        lab.turn(peer)
+        lab.is_("the forward leads in", len(ipv4(lab.got(5))), 1)
+        for vm in (1, 5):
+            lab.ask(how, vm)
+        for fresh in (0, 1):
+            for vm in (1, 5):
+                lab.ask(4, vm, fresh)
+                lab.is_("let in, and shut", (lab.ask(8, vm), lab.ask(5, vm)), (SHUT, 0))
+            lab.is_("nothing from it", lab.deliver(1, hello, {}), {})
+            lab.is_("nothing to it", list(lab.deliver(0, frame_of(MANY, mac(lab, 0), body_of(90)), {2: frame_of(MANY, mac(lab, 0), body_of(90), tag=10)})), [2])
+            lab.turn(peer)
+            lab.is_("nor from outside", len(ipv4(lab.got(5))), 0)
+        for vm in (1, 5):
+            lab.is_("given back", lab.ask(41, vm), 0)
+            lab.is_("and still shut", lab.ask(8, vm), SHUT)
+            lab.ask(4, vm)
+
+
 def forwards(lab, rng, rounds):
     """A forward outlasts a stop, and is open only while its machine runs, for the port that it was made for."""
     lab.machine(0)
@@ -1154,6 +1206,210 @@ def forwards(lab, rng, rounds):
     tries(False, "the old one is gone")
     lab.is_("taken away", lab.ask(21, 0, 2300), DONE)
     tries(False, "after that", port=2300)
+
+
+def answered_from(frames):
+    """The ports of what goes outside: from which, and to which."""
+    return [struct.unpack(">HH", f[34:38]) for f in ipv4(frames)]
+
+
+def two_ways(lab, rng, rounds):
+    """Two ports outside lead to the same port of a machine: each peer has its answer from the port that it spoke to."""
+    lab.machine(2)
+    lab.machine(5)
+    with_outside(lab)
+    peer = "192.0.2.1"
+    comes = lambda protocol, there, port, source=peer: lab.turn(frame_of(CARD, WIRE, packet(source, "192.0.2.9", protocol, (there, port), b"hello")))
+    def answer(protocol, there, inner=22, vm=2):
+        lab.room(vm, len(lab.got(vm)))
+        lab.send(vm, frame_of(ROUTER, mac(lab, vm), packet(f"10.213.{vm}.2", peer, protocol, (inner, there), b"answer")))
+        return answered_from(lab.run())
+
+    for port in (2200, 2201):
+        lab.is_(f"forward {port}", lab.ask(20, 2, port, 22), DONE)
+    for protocol in (6, 17):
+        for there, port in ((5555, 2200), (5556, 2201), (5557, 2201), (5558, 2200)):
+            comes(protocol, there, port)
+            lab.is_(f"{protocol} from {there} comes in at {port}", len(ipv4(lab.got(2))), 1)
+        for there, port in ((5556, 2201), (5555, 2200), (5558, 2200), (5557, 2201)):
+            lab.is_(f"{protocol} to {there} goes from {port}", answer(protocol, there), [(port, there)])
+        # The same peer's port at the other way in: the machine could not tell the two apart, so the second is not led in.
+        comes(protocol, 5555, 2201)
+        lab.is_(f"{protocol}: one that the machine could not tell from another", len(ipv4(lab.got(2))), 0)
+        lab.is_("the first goes on", answer(protocol, 5555), [(2200, 5555)])
+        # What the machine begins itself is from neither port, so no answer to it is taken for a peer's.
+        first = answer(protocol, 7000)
+        lab.is_("what it begins itself", [(p >= 40000, there) for p, there in first], [(True, 7000)])
+    # Stopped and started again, both lead there, and nothing of before is known.
+    lab.ask(6, 2)
+    comes(6, 5555, 2200)
+    lab.is_("stopped", len(ipv4(lab.got(2))), 0)
+    lab.ask(4, 2)
+    for there, port in ((5555, 2201), (5556, 2200)):
+        comes(6, there, port)
+        lab.is_(f"again from {there} at {port}", len(ipv4(lab.got(2))), 1)
+        lab.is_("and its answer", answer(6, there), [(port, there)])
+    # One is taken away: its peer gets no answer from the other, and the other's goes on.
+    lab.is_("unforward", lab.ask(21, 0, 2201), DONE)
+    lab.is_("no answer from another port", answer(6, 5555), [])
+    lab.is_("the other", answer(6, 5556), [(2200, 5556)])
+    comes(6, 5555, 2201)
+    lab.is_("it leads nowhere", len(ipv4(lab.got(2))), 0)
+    # Read again from the drive, in the other order.
+    lab.is_("away", lab.ask(21, 0, 2200), DONE)
+    binding = lab.ask(26, 2) << 16
+    for port in (2201, 2200):
+        lab.is_(f"{port} is back", lab.ask(22, 2, port + binding, 22), DONE)
+    for there, port in ((5560, 2200), (5561, 2201)):
+        comes(17, there, port)
+        lab.is_("after that", (len(ipv4(lab.got(2))), answer(17, there)), (1, [(port, there)]))
+    # One port of its own, and another machine's same port, are nobody else's.
+    lab.is_("another machine's", lab.ask(20, 5, 2205, 22), DONE)
+    comes(6, 5560, 2205)
+    lab.is_("that one's", len(ipv4(lab.got(5))), 1)
+    lab.is_("from its port", answer(6, 5560, vm=5), [(2205, 5560)])
+
+
+def many_ways(lab, rng, rounds):
+    """More peers than there are places for connections, at two ways in: none ever has an answer from the wrong port, and no connection that a
+    machine opened itself is lost for them."""
+    lab.machine(2, room=64)
+    with_outside(lab)
+    for port in (2200, 2201):
+        lab.is_(f"forward {port}", lab.ask(20, 2, port, 22), DONE)
+    lab.send(2, frame_of(ROUTER, mac(lab, 2), packet("10.213.2.2", "192.0.2.1", 17, (4000, 123), b"question")))
+    own = answered_from(lab.run())[0][0]
+    came = 0
+    for n in range(4500):
+        there, port = 1024 + n, 2200 + n % 2
+        lab.turn(frame_of(CARD, WIRE, packet("192.0.2.1", "192.0.2.9", 17, (there, port), b"hello")))
+        got = len(ipv4(lab.got(2)))
+        lab.room(2, 64 - lab.ask(110, 2))
+        came += got
+        if got and n % 9 == 0:
+            lab.send(2, frame_of(ROUTER, mac(lab, 2), packet("10.213.2.2", "192.0.2.1", 17, (22, there), b"answer")))
+            lab.is_(f"peer {there}", answered_from(lab.run()), [(port, there)])
+    lab.is_("most were led in", came > 4000, True)
+    lab.turn(frame_of(CARD, WIRE, packet("192.0.2.1", "192.0.2.9", 17, (123, own), b"answer")))
+    lab.is_("its own connection", len(ipv4(lab.got(2))), 1)
+
+
+def pinged(lab, vm, own, gate):
+    """Whether ratvisor answers a machine's ping."""
+    lab.send(vm, frame_of(ROUTER, mac(lab, vm), packet(own, gate, 1, (8, 1), b"are you there")))
+    lab.turn()
+    return any(f[34] == 0 for f in ipv4(lab.got(vm)))
+
+
+def full(lab, rng, rounds):
+    """The card takes nothing more: what is between machines and ratvisor goes on, in the private networks too."""
+    lab.direct()
+    lab.machine(5)
+    lab.machine(6)
+    with_outside(lab)
+    out = lambda vm: frame_of(ROUTER, mac(lab, vm), packet(f"10.213.{vm}.2", "192.0.2.1", 17, (4000, 123), b"question"))
+    lab.ask(114, 0, 1, 1)
+    for n in range(100):
+        lab.send(5, out(5))
+        lab.turn()
+        lab.room(5, len(lab.got(5)))
+    taken = lab.ask(104, 5)
+    lab.is_("the others wait in the machine, and are not lost at once", taken < 100, True)
+    lab.is_("ratvisor answers another machine", pinged(lab, 6, "10.213.6.2", "10.213.6.1"), True)
+    lab.send(6, dhcp(mac(lab, 6)))
+    lab.turn()
+    lab.is_("and gives it its address", len([f for f in ipv4(lab.got(6)) if f[34:38] == b"\0\x43\0\x44"]), 1)
+    for n in range(600):
+        lab.turn()
+    lab.room(5, len(lab.got(5)))
+    lab.is_("a card that never goes on holds up not even the one that sent", pinged(lab, 5, "10.213.5.2", "10.213.5.1"), True)
+
+
+def pressed(lab, rng, rounds):
+    """The firmware's card brings a frame each turn: the machines in segments with NAT have ratvisor and each other all the same, and get out."""
+    net = routers(lab)
+    with_outside(lab)
+    noise = frame_of(CARD, WIRE, packet("198.51.100.99", "192.0.2.9", 17, (9, 9), b"noise"))
+    for vm in (1, 2, 4):
+        net.sends(vm, packet(net.address(vm), net.gateway(vm), 1, (8, 1), b"are you there"))
+    for _ in range(3):
+        lab.turn(noise)
+    lab.is_("answers", {vm: len(f) for vm, f in net.heard().items()}, {1: 1, 2: 1, 4: 1})
+    data = packet(net.address(1), net.address(0), 6, (4000, 22), b"abc")
+    for _ in range(3):
+        net.sends(1, data)
+        lab.turn(noise)
+    for _ in range(12):
+        lab.turn(noise)
+    lab.is_("led on", net.heard(), {0: [net.led(0, data)] * 3})
+    went = 0
+    for n in range(30):
+        net.sends(2, packet(net.address(2), "198.51.100.7", 17, (4000 + n, 123), b"question"))
+    for _ in range(300):
+        went += len(ipv4([lab.turn(noise)[0]]))
+    lab.is_("and out", went >= 25, True)
+
+
+def offered(own, mask, router, number, kind=5):
+    """DHCP's word to ratvisor."""
+    ip4 = lambda text: ip(text).to_bytes(4, "big")
+    options = bytes((53, 1, kind, 54, 4)) + ip4("192.0.2.1") + b"\1\4" + ip4(mask) + b"\3\4" + ip4(router) + b"\6\4" + ip4(router) + b"\xff"
+    body = struct.pack(">BBBBIHH", 2, 1, 6, 0, number, 0, 0) + bytes(4) + ip4(own) + bytes(8) + CARD + bytes(202) + bytes.fromhex("63825363") + options
+    return frame_of(CARD, WIRE, packet("192.0.2.1", own, 17, (67, 68), body))
+
+
+def leases(lab, rng, rounds):
+    """Ratvisor's address outside changes while more frames are there already: none of them goes by what was before."""
+    lab.direct()
+    net = routers(lab)
+    far = "198.51.100.7"
+
+    def outside(own, mask="255.255.255.0", then=None, router=None):
+        router = router or own.rsplit(".", 1)[0] + ".1"
+        lab.ask(25, 0, 0, 0, [ip(own), ip(mask), ip(router), int.from_bytes(WIRE, "big"), ip(router), ip(then or own), 77])
+
+    def batch(*frames):
+        for f in frames:
+            lab.is_("the card has it", lab.ask(112, data=f), 1)
+        lab.run()
+
+    outside("192.0.2.9")
+    lab.run()
+    lab.is_("a forward", lab.ask(20, 2, 2200, 22), DONE)
+    hello = lambda own, port=2200: frame_of(CARD, WIRE, packet(far, own, 6, (5555, port), b"hello"))
+    batch(hello("192.0.2.9"))
+    lab.is_("it leads in", list(net.heard()), [2])
+    # The new address is in machine 2's own network: from the next frame on, that segment has no way outside.
+    outside("192.0.2.9", then="10.40.30.200")
+    batch(offered("10.40.30.200", "255.255.255.0", "10.40.30.254", 77), hello("10.40.30.200"))
+    lab.is_("another network, which is machine 2's", net.heard(), {})
+    # Only the mask changes, and the network outside is so large now that it has machine 2's in it.
+    outside("10.40.77.9", then="10.40.77.9")
+    lab.run()
+    batch(hello("10.40.77.9"))
+    lab.is_("it leads in again", list(net.heard()), [2])
+    batch(offered("10.40.77.9", "255.255.0.0", "10.40.77.1", 77), hello("10.40.77.9"))
+    lab.is_("another mask", net.heard(), {})
+    # A connection is from the address that ratvisor had: with the next one it is over, for the very next frame.
+    outside("192.0.2.9", then="192.0.2.19")
+    lab.run()
+    for change in ("another address", "another mask", "no address for a while"):
+        net.sends(1, packet(net.address(1), far, 17, (4005, 123), b"question"))
+        port = answered_from(lab.run())[0][0]
+        own = "192.0.2.9"
+        if change == "another address":
+            own = "192.0.2.19"
+            batch(offered(own, "255.255.255.0", "192.0.2.1", 77), frame_of(CARD, WIRE, packet(far, own, 17, (123, port), b"late")))
+        elif change == "another mask":
+            batch(offered(own, "255.255.255.128", "192.0.2.1", 77), frame_of(CARD, WIRE, packet(far, own, 17, (123, port), b"late")))
+        else:
+            lab.ask(25, 0, 0, 0, [0] * 7)
+            lab.run()
+            outside(own)
+            batch(frame_of(CARD, WIRE, packet(far, own, 17, (123, port), b"late")))
+        lab.is_(change + ": the connection is over", net.heard(), {})
+        outside("192.0.2.9")
+        lab.run()
 
 
 # ---- ratvisor as the router.
@@ -1233,6 +1489,16 @@ def routed(lab, rng, rounds):
     lab.is_("padding", net.heard(), {1: [net.led(1, data + bytes(17))]})
 
 
+def resealed(data, at, value):
+    """A packet of TCP with another byte in its header, and the checksum that is right then."""
+    data = data[:at] + bytes([value]) + data[at + 1:]
+    inner = data[20:36] + b"\0\0" + data[38:]
+    n = sum(struct.unpack(f">{(len(inner) + 1) // 2}H", inner + b"\0" * (len(inner) % 2))) + sum(struct.unpack(">4H", data[12:20])) + 6 + len(inner)
+    while n >> 16:
+        n = (n & 0xffff) + (n >> 16)
+    return data[:36] + (0xffff - n).to_bytes(2, "big") + data[38:]
+
+
 def unrouted(lab, rng, rounds):
     """What a router must not lead on, though its address is right."""
     net = routers(lab)
@@ -1245,6 +1511,7 @@ def unrouted(lab, rng, rounds):
             n = (n & 0xffff) + (n >> 16)
         return data[:10] + (0xffff - n).to_bytes(2, "big") + data[12:]
 
+    asks, ping = packet(one, two, 17, (1, 2), b"xyz"), packet(one, two, 1, (8, 1), b"xyz")
     before = lab.ask(9, a=0)
     bad = {
         "the last hop": packet(one, two, 6, (4000, 22), ttl=1), "no hop": packet(one, two, 6, (4000, 22), ttl=0),
@@ -1258,6 +1525,10 @@ def unrouted(lab, rng, rounds):
         "TCP's header is cut": fixed(good[:2] + (39).to_bytes(2, "big") + good[4:]),
         "UDP is longer than its packet": fixed(packet(one, two, 17, (1, 2), b"xy")[:24] + b"\0\x0b" + packet(one, two, 17, (1, 2), b"xy")[26:]),
         "UDP is shorter than its header": fixed(packet(one, two, 17, (1, 2), b"xy")[:24] + b"\0\x07" + packet(one, two, 17, (1, 2), b"xy")[26:]),
+        "TCP's header says that it has 16 bytes": resealed(good, 32, 0x40), "TCP's header goes on behind the packet": resealed(good, 32, 0x60),
+        "TCP's checksum": good[:36] + bytes([good[36] ^ 1]) + good[37:], "a byte of what TCP carries": good[:-1] + bytes([good[-1] ^ 1]),
+        "UDP's checksum": asks[:26] + bytes([asks[26] ^ 1]) + asks[27:], "a byte of what UDP carries": asks[:-1] + bytes([asks[-1] ^ 1]),
+        "a ping's checksum": ping[:22] + bytes([ping[22] ^ 1]) + ping[23:], "a byte of what a ping carries": ping[:-1] + bytes([ping[-1] ^ 1]),
         "another protocol": packet(one, two, 47, (0, 0)), "an ICMP message that is none of the two": packet(one, two, 1, (5, 1)),
         "its own segment": packet(one, net.address(5), 6, (4000, 22)), "itself": packet(one, one, 6, (4000, 22)),
         "a machine's number in a network that it is not in": packet(one, "10.40.40.3", 6, (4000, 22)), "in a private one": packet(one, "10.213.1.3", 6, (4000, 22)),
@@ -1276,6 +1547,10 @@ def unrouted(lab, rng, rounds):
     net.sends(0, good)
     lab.run()
     lab.is_("the good one", net.heard(), {1: [net.led(1, good)]})
+    for what, data in (("a TCP header of 24 bytes", resealed(packet(one, two, 6, (4000, 22), b"\1\1\1\1abc"), 32, 0x60)), ("UDP without a checksum", asks[:26] + b"\0\0" + asks[28:])):
+        net.sends(0, data)
+        lab.run()
+        lab.is_(what, net.heard(), {1: [net.led(1, data)]})
     net.sends(0, good, to=mac(lab, 1))
     lab.run()
     lab.is_("not to the router's card", net.heard(), {})
@@ -1487,8 +1762,8 @@ def drive(lab, rng, rounds):
     lab.is_("no uplink, but the policy", row(3), [0] * 13 + [got[5]] + [0] * 50)
     lab.is_("the gateway goes", lab.ask(17, 0, 10, 3), DONE)
     lab.is_("an uplink", lab.ask(18, 0, TRUNK + 512, 3, [10, 20]), DONE)
-    made = row(3, 0, 0x10c98086)
-    lab.is_("the uplink", (made[:13], made[14:]), ([2, 3, 2, 10, 20] + [0] * 6 + [number(2, 0x52, 0x56, 0, 0, 0xff), 0x10c98086], [0] * 50))
+    made = row(3)
+    lab.is_("the uplink", (made[:13], made[14:]), ([2, 3, 2, 10, 20] + [0] * 6 + [number(2, 0x52, 0x56, 0, 0, 0xff), PROFILE], [0] * 50))
     lab.is_("with a later policy", made[13] > got[5] + 1, True)
     lab.is_("read again they are the same", [lab.ask(39, vm, kind, 64) for vm, kind in ((2, 0), (5, 0), (0, 3))], [1, 1, 1])
     lab.is_("a forward", row(4, 0, 2200, 9, 5, 22), [2200, 9, 5, 22, 0, 0, 0, 0])
@@ -1742,6 +2017,13 @@ def uplink_doubts(lab, rng, rounds):
     lab.run()
     shut("the graph has another uplink", WAY_DOUBT)
     up.open()
+    # The same station, but the uplink was made for another card.
+    lab.ask(36, 0, 0, 0, [PROFILE ^ 0x15F38086])
+    lab.run()
+    shut("made for another card", WAY_DOUBT)
+    lab.is_("not for this card", (lab.ask(30), lab.ask(34, a=1), lab.ask(31)), (UNAVAILABLE, UNAVAILABLE, UNAVAILABLE))
+    lab.ask(36, 0, 0, 0, [PROFILE ^ 0x15F38086])
+    up.open()
     lab.ask(106, 0, int.from_bytes(ELSE_2, "little"))
     lab.run()
     shut("another station", WAY_DOUBT)
@@ -1760,6 +2042,19 @@ def uplink_doubts(lab, rng, rounds):
     shut("the firmware has the card", WAY_DOUBT)
     lab.is_("not with that", lab.ask(30), NEEDS_DIRECT)
     lab.ask(111, 0, 1, 0x10C98086)
+    up.open()
+
+    # The card itself is reset, or set in another way, and nobody told ratvisor: its own word for the card is as before.
+    for what, register, value in (("its ring for what comes is off", 0xc028, 0), ("its ring for what goes is off", 0xe028, 0), ("it takes nothing", 0x100, 0),
+                                  ("it takes only what is for its own address", 0x100, 0x04008012), ("it takes tags out of frames", 0, 0x40000040), ("it sends nothing", 0x400, 0)):
+        lab.ask(115, 0, register, value)
+        lab.run()
+        shut(what, WAY_DOUBT)
+        up.open()
+        up.leaves("open again", 0, hello, [hello])
+    lab.is_("looked at", lab.ask(30), DONE)
+    lab.ask(115, 0, 0xc028, 0)
+    lab.is_("nor is it opened if that was before", lab.ask(31), UNAVAILABLE)
     up.open()
 
     # A card that sends no more holds up nobody.
@@ -1811,7 +2106,7 @@ def uplink_beside(lab, rng, rounds):
     lab.is_("nor from it", lab.run(), [])
 
 
-SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, two_ways, many_ways, full, pressed, leases, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, held_place, private, beside, outside, refused, anything]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
