@@ -3792,10 +3792,92 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
     NOT_SO
 }
 
-/// Makes a machine like `number`, named `(lo, hi)`, with as much memory and as many processors, whose disk is a
-/// clone of its volume named `(lo, hi)`. Refuses before making anything if either the machine name or volume name
-/// is already taken.
-fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64, hi: u64) -> u64
+/// Puts a machine like `number` in the table, named `(lo, hi)`: as much memory, as many processors; and has `trial` be the graph in
+/// which it has the same port, with its own card. The result is its number, or `MAX_VMS` if there is no room for one of the two: then
+/// the table has what it had.
+fn add_like(hw: &mut Hw, vms: &mut Vms, trial: &mut Graph, graph: &Graph, number: u64, lo: u64, hi: u64) -> usize
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0)
+    }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its {
+        result < 64 → (specs.valid_name (specs.make_name lo hi) ≡ true) × specs.VmNameFree vms.old (specs.make_name lo hi)
+          × specs.Made vms.old vms.new result (get_or vms.old.size number 0) (get_or vms.old.vcpus number 0) (specs.make_name lo hi)
+    }
+    ensures port { result < 64 → specs.Inherits graph.now trial.new number result }
+    ensures none { result ≡ 64 → specs.Undone vms.old vms.new }
+    ensures most { result ≤ 64 }
+{
+    let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize], lo, hi);
+    if new >= MAX_VMS {
+        put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
+        return MAX_VMS;
+    }
+    graph_put(trial, graph);
+    if edit_inherit(trial, 0, number, new as u64, turned(card_mac(new as u64))) != DONE {
+        remove(vms, new);
+        put_text(hw, b"not cloned: it cannot have the other's port\r\n");
+        return MAX_VMS;
+    }
+    new
+}
+
+/// Says that machine `new`, which is a copy, is there: `with` and, if that is not empty, volume `vol`.
+fn tell_cloned(hw: &mut Hw, new: u64, lo: u64, hi: u64, with: &[u8], vol: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"created vm ");
+    add_number(&mut line, new);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
+    if with.len() != 0 {
+        add_text(&mut line, with);
+        add_number(&mut line, vol);
+        add_text(&mut line, b" ");
+        add_name(&mut line, lo, hi);
+    }
+    end_line(hw, &mut line);
+}
+
+/// Makes a machine like `number`, which has no volume, named `(lo, hi)`: with the same port, and without a disk, whatever partition
+/// there is for its number. Nothing is asked of the drive, so there need not be one.
+fn clone_bare(hw: &mut Hw, vms: &mut Vms, trial: &mut Graph, graph: &mut Graph, disks: &mut Disks, number: u64, lo: u64, hi: u64) -> u64
+    requires {
+        specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
+          × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × (get_or disks.old.of number 0 ≡ 0)
+    }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures cloned { result ≡ 0 → specs.ClonedBare vms.old vms.new disks.old.of disks.new.of number (specs.make_name lo hi) }
+    ensures port { result ≡ 0 → specs.PortCloned vms.old vms.new graph.old graph.new number }
+    ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new ≡ disks.old) × (graph.new ≡ graph.old) }
+    ensures settled { result ≡ 0 → specs.Settled vms.old vms.new disks.old.bare disks.new.bare 1 }
+    ensures volumes { disks.new.volumes ≡ disks.old.volumes }
+{
+    if has_partition(disks, hw, number) {
+        put_text(hw, b"not cloned: partition disk unsupported\r\n");
+        return NOT_SO;
+    }
+    let new = add_like(hw, vms, trial, graph, number, lo, hi);
+    if new >= MAX_VMS {
+        return FAILED;
+    }
+    graph_put(graph, trial);
+    forget(hw, new as u64);
+    take_volume(disks, hw, new as u64);
+    set_bare(disks, hw, new as u64, true);
+    tell_cloned(hw, new as u64, lo, hi, b"", 0);
+    DONE
+}
+
+/// Makes a machine like `number`, named `(lo, hi)`, with as much memory and as many processors, on the same switch and VLANs with its
+/// own card (`trial` is only to work in), whose disk is a clone of its volume named `(lo, hi)`; or without one, if it has none. Refuses
+/// before making anything if either the machine name or volume name is already taken, or the port cannot be the same.
+fn clone_vm(hw: &mut Hw, vms: &mut Vms, trial: &mut Graph, graph: &mut Graph, disks: &mut Disks, number: u64, lo: u64, hi: u64) -> u64
     requires {
         specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
           × (specs.valid_name (specs.make_name lo hi) ≡ true)
@@ -3804,9 +3886,11 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
     ensures pool { specs.SamePool vms.old vms.new }
     ensures only { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures cloned {
-        result ≡ 0 → specs.Cloned vms.old vms.new disks.old.of disks.new.of
+        result ≡ 0 → specs.AnyCloned vms.old vms.new disks.old.of disks.new.of
           (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number (specs.make_name lo hi)
     }
+    ensures port { result ≡ 0 → specs.PortCloned vms.old vms.new graph.old graph.new number }
+    ensures graph { result ≢ 0 → graph.new ≡ graph.old }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
     ensures settled { result ≡ 0 → specs.Settled vms.old vms.new disks.old.bare disks.new.bare 1 }
     ensures bare { result ≢ 0 → disks.new.bare ≡ disks.old.bare }
@@ -3818,13 +3902,16 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
         tell_bad_vm(hw, number);
         return NOT_SO;
     }
-    if vms.state[number as usize] == ABSENT || disks.of[number as usize] == 0 {
-        put_text(hw, b"there is no virtual machine with that name or number and a volume\r\n");
+    if vms.state[number as usize] == ABSENT {
+        tell_bad_vm(hw, number);
         return NOT_SO;
     }
     if find_vm(vms, lo, hi) < MAX_VMS {
         put_text(hw, b"not cloned: a virtual machine with that name already exists\r\n");
         return NOT_SO;
+    }
+    if disks.of[number as usize] == 0 {
+        return clone_bare(hw, vms, trial, graph, disks, number, lo, hi);
     }
     if !volumes_ready(hw, disks) {
         return FAILED;
@@ -3857,9 +3944,8 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
         put_text(hw, b"not cloned: every volume's number is taken\r\n");
         return NOT_SO;
     }
-    let new = add(hw, vms, vms.size[number as usize], vms.vcpus[number as usize], lo, hi);
+    let new = add_like(hw, vms, trial, graph, number, lo, hi);
     if new >= MAX_VMS {
-        put_text(hw, b"not cloned: no free range of that size, or no free number\r\n");
         return FAILED;
     }
     let outcome = copy_named(&mut disks.volumes, hw, &mut disks.slots, from, to, lo, hi);
@@ -3871,19 +3957,11 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
         }
         return told;
     }
+    graph_put(graph, trial);
     forget(hw, new as u64);
     set_bare(disks, hw, new as u64, true);
     give(disks, hw, new as u64, to, sectors);
-    let mut line = new_line();
-    add_text(&mut line, b"created vm ");
-    add_number(&mut line, new as u64);
-    add_text(&mut line, b" ");
-    add_name(&mut line, lo, hi);
-    add_text(&mut line, b" with volume ");
-    add_number(&mut line, to);
-    add_text(&mut line, b" ");
-    add_name(&mut line, lo, hi);
-    end_line(hw, &mut line);
+    tell_cloned(hw, new as u64, lo, hi, b" with volume ", to);
     DONE
 }
 
@@ -6654,6 +6732,12 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone → shell.new.told ≡ 0
           → specs.Settled shell.old.vms shell.new.vms disks.old.bare disks.new.bare 1
     }
+    ensures clone_ports {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone
+          → (shell.new.told ≡ 0 → specs.PortCloned shell.old.vms shell.new.vms shell.old.wires.graph shell.new.wires.graph
+              (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len))
+            × (shell.new.told ≢ 0 → shell.new.wires.graph ≡ shell.old.wires.graph) × (shell.new.ways ≡ shell.old.ways)
+    }
     ensures delete_bares {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete → shell.new.told ≡ 0
           → get_or disks.new.bare (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≡ 0
@@ -6913,14 +6997,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             shell.told = NOT_SO;
             return NEXT_KEY;
         }
-        let new = next_number(&shell.vms);
-        shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi);
-        if shell.told == DONE {
-            // It is on the same switch and VLANs, with its own card.
-            if edit_inherit(&mut shell.wires.graph, 0, target, new, turned(card_mac(new))) != DONE {
-                put_text(hw, b"its port is not the other's: it is the usual one, without a switch\r\n");
-            }
-        }
+        shell.told = clone_vm(hw, &mut shell.vms, &mut shell.trial, &mut shell.wires.graph, disks, target, lo, hi);
         return NEXT_KEY;
     }
     if cmd == CMD_NET_STATUS {

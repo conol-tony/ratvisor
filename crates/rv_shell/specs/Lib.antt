@@ -17,7 +17,7 @@ from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
 from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Vms
-pub from Rattle.rv_vm.specs use open_places, Ordered, PostsIn
+pub from Rattle.rv_vm.specs use open_places, card_mac, Ordered, PostsIn
 pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
 from Rv.Share use Quiet
@@ -1010,6 +1010,27 @@ Cloned old new of_old of_new was now n name = (k v : ℕ) × (k < 64) × (v < 12
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
   × Same was now (get_or of_old n 0 - 1) v × Others was now v
 
+-- There is a new machine like that, at a number that was free, but without a volume, as machine `n` has none; and every other machine
+-- has the volume that it had.
+unfoldable pub ClonedBare : Vms → Vms → List ℕ → List ℕ → ℕ → Name → Type 0
+ClonedBare old new of_old of_new n name = (k : ℕ) × (k < 64) × (n < 64) × (get_or old.state n 0 ≢ 0) × (get_or of_old n 0 ≡ 0)
+  × (valid_name name ≡ true) × VmNameFree old name × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0) name
+  × (get_or of_new k 0 ≡ 0) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
+
+-- One or the other, as the machine that is copied has a volume or not. Without one no volume is changed.
+abbrev pub AnyCloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Name → Type 0
+AnyCloned old new of_old of_new was now n name =
+  Cloned old new of_old of_new was now n name ⊎ (ClonedBare old new of_old of_new n name × (now ≡ was))
+
+-- Machine `k` has the port of machine `n` in everything but its card, and nothing else in the graph is changed.
+abbrev pub Inherits : Graph → Graph → ℕ → ℕ → Type 0
+Inherits old new n k = (n ≢ k) × GraphFine new
+  × Rattle.rv_switch.specs.Rebound old new k (record (Rattle.rv_switch.specs.port old n) { mac = Rattle.rv_switch.specs.turned (card_mac k) })
+
+-- The one new machine has.
+unfoldable pub PortCloned : Vms → Vms → Graph → Graph → ℕ → Type 0
+PortCloned old new was now n = (k : ℕ) × (k < 64) × (get_or old.state k 0 ≡ 0) × (get_or new.state k 0 ≢ 0) × Inherits was now n k
+
 -- There is one new machine, at a number that was free, of which `bare` now says `bit`; and what it says of every other
 -- machine is what it said.
 unfoldable pub Settled : Vms → Vms → List ℕ → List ℕ → ℕ → Type 0
@@ -1044,11 +1065,11 @@ Creates old new was told name size vcpus wants_root =
           × Undone old new)
         ⊎ ((told ≡ 2) × (valid_name name ≡ true) × VmNameFree old name × SizeOk size × Undone old new))
 
--- What comes of `vm clone VM NEW [cold]`: a machine and a volume named `NEW` as they should be (source keeping its name),
+-- What comes of `vm clone VM NEW [cold]`: a machine and, if the other has one, a volume named `NEW` as they should be (source keeping its name),
 -- or no new machine, and each has the volume of the number it had.
 abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Name → Type 0
 Clones old new of_old of_new was now told n name =
-  (told ≡ 0 → Cloned old new of_old of_new was now n name) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
+  (told ≡ 0 → AnyCloned old new of_old of_new was now n name) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
 
 -- The numbers, names, and resolved volume in the two words after `start`.
 abbrev pub number_at : List ℕ → ℕ → ℕ → ℕ

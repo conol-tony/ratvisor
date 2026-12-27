@@ -113,7 +113,7 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor write VOL SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
 | `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
 | `stor detach VM` | the machine has no volume any more; the volume stays |
-| `vm clone VM NEW [cold]` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW` |
+| `vm clone VM NEW [cold]` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
 
 `vm clone VM NEW cold` also works while the machine runs; without `cold` that is refused, as this build can't copy a machine with its memory. The clone then starts from what the disk holds at that
 moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.

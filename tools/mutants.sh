@@ -2636,19 +2636,19 @@ rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as
 # `vm clone` gives the clone to the machine that it copies, not to the new one.
 rv_shell ¦ shell-clone-to-source ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, number, to, sectors);
 # `vm clone` takes the memory of the machine that it copies.
-rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    set_bare( ¦     vms.state[number as usize] = ABSENT;⏎    set_bare(
+rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    set_bare(disks, hw, new as u64, true);⏎    give( ¦     vms.state[number as usize] = ABSENT;⏎    set_bare(disks, hw, new as u64, true);⏎    give(
 # `vm clone` makes a machine and a volume, and the machine does not get it.
 rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors);⏎ ¦
 # `vm clone` leaves the new machine there, without a disk, if the volume could not be cloned.
-rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎ ¦
+rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎        if told ¦         if told
 # `vm clone` says that it is done, and the volume could not be cloned.
-rv_shell ¦ shell-clone-failure-hidden ¦         return told;⏎    }⏎    forget(hw, new as u64); ¦         return DONE;⏎    }⏎    forget(hw, new as u64);
+rv_shell ¦ shell-clone-failure-hidden ¦         return told;⏎    }⏎    graph_put(graph, trial); ¦         return DONE;⏎    }⏎    graph_put(graph, trial);
 # `vm clone` of a machine that is not there, as another one is looked at to see that.
-rv_shell ¦ shell-clone-of-none ¦     if vms.state[number as usize] == ABSENT || disks.of[number as usize] == 0 { ¦     if vms.state[(number % 32) as usize] == ABSENT || disks.of[number as usize] == 0 {
+rv_shell ¦ shell-clone-of-none ¦     if vms.state[number as usize] == ABSENT {⏎        tell_bad_vm(hw, number); ¦     if vms.state[(number % 32) as usize] == ABSENT {⏎        tell_bad_vm(hw, number);
 # The command `vm clone` does nothing and says that it is done.
-rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = DONE;
+rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, &mut shell.trial, &mut shell.wires.graph, disks, target, lo, hi); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
-rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target + 1, lo, hi);
+rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, &mut shell.trial, &mut shell.wires.graph, disks, target, lo, hi); ¦         shell.told = clone_vm(hw, &mut shell.vms, &mut shell.trial, &mut shell.wires.graph, disks, target + 1, lo, hi);
 # `stor format` overwrites whatever is there without the word `anyway`.
 rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
@@ -3745,7 +3745,7 @@ rv_shell ¦ select-omitted-bare ¦ set_bare(disks, hw, number as u64, argc == 4)
 # One with a root drive of a typed size falls back to the partition when that is taken away.
 rv_shell ¦ select-root-falls-back ¦     set_bare(disks, hw, machine as u64, bare); ¦     set_bare(disks, hw, machine as u64, !bare);
 # So does a clone.
-rv_shell ¦ select-clone-falls-back ¦     set_bare(disks, hw, new as u64, true); ¦     set_bare(disks, hw, new as u64, false);
+rv_shell ¦ select-clone-falls-back ¦     set_bare(disks, hw, new as u64, true);⏎    give( ¦     set_bare(disks, hw, new as u64, false);⏎    give(
 # What was said of a deleted machine stays.
 rv_shell ¦ select-delete-stale ¦             set_bare(disks, hw, target, false);⏎ ¦ 
 # A machine is cloned with an empty volume.
@@ -4562,6 +4562,22 @@ rv_shell ¦ doubt-after-the-job ¦     shut_in_doubt(hw, shell, disks, fours, si
 rv_shell ¦ doubt-forgets-the-seal ¦ !v.usable && !v.mounted && (v.seal.area != 0 || v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM) ¦ !v.usable && !v.mounted && (v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM)
 # A drive that fails in a machine's turn at it shuts the way only after the frames have moved.
 ratvisor ¦ doubt-after-the-frames ¦             shut_in_doubt(hw, shell, disks, fours, sixes);⏎ ¦             if request.kind != 0 {⏎                shut_in_doubt(hw, shell, disks, fours, sixes);⏎            }⏎
+# A machine without a volume is not copied without an inventory: it is told as done.
+rv_shell ¦ bare-clone-not-made ¦         return clone_bare(hw, vms, trial, graph, disks, number, lo, hi); ¦         return DONE;
+# The copy of a machine without a disk has the partition for its number.
+rv_shell ¦ bare-clone-has-partition ¦     take_volume(disks, hw, new as u64);⏎    set_bare(disks, hw, new as u64, true); ¦     take_volume(disks, hw, new as u64);⏎    set_bare(disks, hw, new as u64, false);
+# The copy has a volume that a machine with its number had.
+rv_shell ¦ bare-clone-old-volume ¦     take_volume(disks, hw, new as u64);⏎ ¦     take_volume(disks, hw, number);⏎
+# The copy's port is another one, and it is told as made.
+rv_shell ¦ clone-other-port ¦ edit_inherit(trial, 0, number, new as u64, turned(card_mac(new as u64))) ¦ edit_inherit(trial, 0, 0, new as u64, turned(card_mac(new as u64)))
+# The copy has the card of the machine that it is a copy of.
+rv_shell ¦ clone-same-card ¦ edit_inherit(trial, 0, number, new as u64, turned(card_mac(new as u64))) ¦ edit_inherit(trial, 0, number, new as u64, turned(card_mac(number)))
+# The copy is there, though it could not have the port.
+rv_shell ¦ clone-port-refused ¦     if edit_inherit(trial, 0, number, new as u64, turned(card_mac(new as u64))) != DONE {⏎        remove(vms, new); ¦     if edit_inherit(trial, 0, number, new as u64, turned(card_mac(new as u64))) != DONE {
+# The graph with the copy's port is not put in force.
+rv_shell ¦ bare-clone-port-forgotten ¦     graph_put(graph, trial);⏎    forget(hw, new as u64);⏎    take_volume( ¦     graph_put(trial, graph);⏎    forget(hw, new as u64);⏎    take_volume(
+# The same for a copy with a volume.
+rv_shell ¦ clone-port-forgotten ¦     graph_put(graph, trial);⏎    forget(hw, new as u64);⏎    set_bare( ¦     graph_put(trial, graph);⏎    forget(hw, new as u64);⏎    set_bare(
 MUTANTS
 }
 

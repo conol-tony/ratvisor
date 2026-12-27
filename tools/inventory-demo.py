@@ -14,6 +14,8 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was; another one in its
             place, with an inventory of its own, is not used
   clone     cold clones of machines that run, without a disk and with one: nothing of the source changes, and each clone starts, runs and is kept
+  bare      cold clones of a machine without a disk where nothing is kept: the drive is not formatted, or there is none. Each has its own card and
+            the other's port, no disk and no forward, and starts
   limits    64 machines, 128 volumes and 64 forwards, and one more of each, which is refused; all are there after QEMU was killed
   stall     how long each change took
 
@@ -58,9 +60,9 @@ class Run:
 
     @contextmanager
     def started(self, name, disk, log=None, plugged=True):
-        """ratvisor's shell with that file as its drive, which it writes. At the end QEMU is killed."""
+        """ratvisor's shell with that file as its drive, which it writes, or without one. At the end QEMU is killed."""
         tmp = tempfile.mkdtemp(prefix="qmp-", dir=self.out)
-        nodes = ["-blockdev", f"driver=file,filename={disk},node-name=file"]
+        nodes = ["-blockdev", f"driver=file,filename={disk},node-name=file"] if disk else []
         node = "file"
         if log:
             open(log, "wb").close()
@@ -68,7 +70,9 @@ class Run:
                       "-blockdev", "driver=blklogwrites,node-name=logged,file=file,log=log,log-sector-size=512"]
             node = "logged"
         nodes += ["-qmp", f"unix:{tmp}/qmp,server=on,wait=off"]
-        if self.usb:
+        if not disk:
+            pass
+        elif self.usb:
             nodes += ["-device", "qemu-xhci,id=xhci"] + (["-device", f"usb-storage,bus=xhci.0,drive={node},id=stick"] if plugged else [])
         else:
             nodes += ["-device", f"nvme,drive={node},serial=scratch"]
@@ -238,7 +242,7 @@ def tool(name, *args):
 def main(args):
     usb = "--usb" in args
     args = [a for a in args if a != "--usb"]
-    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "limits", "stall")
+    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "bare", "limits", "stall")
     if not args or set(args[1:]) - set(parts):
         sys.exit(__doc__)
     out, want = os.path.realpath(args[0]), set(args[1:] or parts)
@@ -359,6 +363,37 @@ def main(args):
         with run.started("cloned", disk) as sh:
             run.ok("after QEMU was killed they are there", PLACED.sub("", repr(state(sh))) == before, before)
             runs(sh, "twin")
+    if "bare" in want:
+        for what, there in (("an unformatted drive", True), ("no drive", False)):
+            shutil.copyfile(base, disk)
+            was = digest(disk)
+            with run.started("bare-" + ("unformatted" if there else "none"), disk if there else None) as sh:
+                for line in ("net switch lan", "net gateway lan 10 10.40.10.1/24 nat", "vm create box 512 1 0", "net plug box lan 10", "net forward 2201 box 22"):
+                    sh.asked(line)
+                g = uplink.Guests(sh, ["box", "twin"], run.say)
+                sh.asked("vm start box", timeout=60)
+                before = sh.asked("net list")
+                said = sh.asked("vm clone box twin cold")
+                run.ok(f"{what}: a cold clone of a machine without a disk that runs", "created vm 1 twin" in said, said)
+                listed = sh.asked("vm list")
+                one, other = (re.search(rf"^vm \d+ {name}: (.*(?:\n  .*)*)", listed, re.M) for name in ("box", "twin"))
+                run.ok(f"{what}: it is stopped, as large, and at the same port", one and other and "running, 512 MiB, 1 vcpus" in one[1] and "stopped, 512 MiB, 1 vcpus" in other[1]
+                       and [x[1].count("its port is lan access 10") for x in (one, other)] == [1, 1], listed)
+                run.ok(f"{what}: it has no disk", other and "disk" not in other[1], listed)
+                run.ok(f"{what}: nothing from outside leads to it, and what led to the other still does", sh.asked("net list") == before and "2201" in before, before)
+                run.ok(f"{what}: a name that is there is not taken again", "already exists" in sh.asked("vm clone box twin cold"))
+                sh.asked("vm start twin", timeout=60)
+                for vm in ("box", "twin"):
+                    g.login(vm)
+                card = {vm: g.at(vm, "cat /sys/class/net/eth0/address") for vm in ("box", "twin")}
+                run.ok(f"{what}: each has its own card", all(card[vm] == g.mac[vm].hex(":") for vm in card) and len(set(card.values())) == 2, card)
+                run.ok(f"{what}: Linux in it sees no disk either", g.at("twin", "ls /sys/block | grep -c '^[vsn][dv]'") == "0", g.at("twin", "ls /sys/block"))
+                g.listen("box", 100)
+                uplink.warm(g, ("box", "twin"))
+                g.sends("twin", g.mac["box"], None, 700, 1)
+                got = g.heard("box")
+                run.ok(f"{what}: and they are in one VLAN", uplink.noted(g.mac["box"], g.mac["twin"], None, 700, 1) in got, got)
+            run.ok(f"{what}: nothing is written", digest(disk) == was)
     if "limits" in want:
         shutil.copyfile(base, disk)
         with run.started("limits", disk) as sh:

@@ -414,6 +414,7 @@ static void owners(void *hw) {
 }
 /* A machine with one virtual processor, in place 3 of processor 1, is asked to stand still. This program answers as that
  * processor does, or as it must not. */
+extern u64 t_port(void *shell, u64 vm, u64 which);
 extern u64 t_park(void *hw, void *turns, void *disks, u64 what, u64 vm, u64 job);
 static u64 ticks(void) { unsigned a, d; __asm__ volatile("lfence\nrdtsc" : "=a"(a), "=d"(d)); return (u64)d << 32 | a; }
 /* What a processor has of a place that is new: six masked entries, and next to them a clock like the one that the cut is made by. */
@@ -845,8 +846,20 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     t_vm_set(shell, 1, 2); lasts = 0;
     TYPE("vm clone two four"); is("a machine that runs is not cloned by its disk alone", said("this build cannot fork a machine that runs"), 1); is("and that is no success", t_job(shell, 6), 1);
     TYPE("vm clone two four warm"); is("a word that is not cold", heard("not its arguments") && said("vm clone VM NEW cold"), 1);
-    TYPE("vm clone two four cold"); is("with cold it is asked for its volume, and has none", said("and a volume"), 1);
-    is("no machine is made", t_vm(shell, 3, 0), 0); is("it runs", t_vm(shell, 1, 0), 2);
+    TYPE("vm create part 256 1"); is("a machine whose disk is its partition", said("whose disk is its partition"), 1);
+    TYPE("vm clone part four cold"); is("of that there is no copy", said("not cloned: partition disk unsupported"), 1); is("and that is no success", t_job(shell, 6), 1);
+    is("no machine is made", t_vm(shell, 4, 0), 0); TYPE("vm delete part"); lasts = 0;
+    put("a cold clone of a machine without a disk, where nothing is kept\n");
+    u64 asked = lasts;
+    TYPE("net unplug two"); TYPE("vm clone two four cold"); is("it is made at once", said("created vm 3 four"), 1); is("and that is a success", t_job(shell, 6), 0);
+    is("it is stopped", t_vm(shell, 3, 0), 1); is("and the other one runs", t_vm(shell, 1, 0), 2);
+    is("its number has a partition", rv_sectors[3], 1000); is("which it does not have", t_disk_of(hw, disks, 3, 3), 0); is("nor sectors", t_disk_of(hw, disks, 3, 4), 0);
+    is("its port is without a cable too", t_port(shell, 3, 0), t_port(shell, 1, 0)); is("that is so", t_port(shell, 3, 0), 1); is("with its own card", t_port(shell, 3, 1) != t_port(shell, 1, 1), 1);
+    is("the drive was not asked", lasts, asked);
+    TYPE("vm clone two four cold"); is("a name that is there", said("already exists"), 1); is("makes nothing", t_vm(shell, 4, 0), 0);
+    TYPE("vm delete four"); is("it goes again", t_vm(shell, 3, 0), 0); lasts = 0;
+    t_port(shell, 3, 2); TYPE("vm clone two five cold"); is("a port that cannot be the other's", said("cannot have the other's port"), 1); is("is no success", t_job(shell, 6), 2);
+    is("and no machine is made", t_vm(shell, 3, 0), 0); t_port(shell, 3, 3); t_port(shell, 1, 4);
     t_vm_set(shell, 1, 1);
     static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor images", "stor image image",
         "stor discard image"};
