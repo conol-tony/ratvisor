@@ -3603,6 +3603,7 @@ fn goes_on(hw: &mut Hw, local: &mut Local, cpu: u64, slot: u64) -> bool
 /// The general registers that are kept, by `rv_state`'s order.
 fn register_at(saved: &Saved, slot: u64, i: u64) -> u64
     requires { slot < 16 }
+    ensures says { i < 15 → specs.SaysSaved saved.now slot (i + 2) result }
 {
     let s = slot as usize;
     if i == 0 { saved.rax[s] }
@@ -3624,6 +3625,7 @@ fn register_at(saved: &Saved, slot: u64, i: u64) -> u64
 
 fn set_register(saved: &mut Saved, slot: u64, i: u64, value: u64)
     requires { slot < 16 }
+    ensures one { specs.SetSaved saved.old saved.new slot (specs.cond (specs.eqb i 16) 69 (i + 2)) value ⊎ (17 ≤ i) }
     ensures { specs.OnlyPlace saved.old saved.new slot }
     ensures flag { saved.new.afresh ≡ saved.old.afresh }
 {
@@ -3650,6 +3652,7 @@ fn set_register(saved: &mut Saved, slot: u64, i: u64, value: u64)
 /// Which of a place's own words the word `i` of a record is, or 32 for none.
 fn own_at(i: u64) -> u64
     ensures { result ≤ 32 }
+    ensures which { (71 ≤ i → i < 88 → result ≡ specs.own_of i) × ((i < 71) ⊎ (88 ≤ i) → result ≡ 32) }
 {
     if i == 71 {
         OWN_DEADLINE
@@ -3669,6 +3672,8 @@ fn own_at(i: u64) -> u64
 /// Word `i` of the record of processor `k` (docs/STATE.md), of the first 88: all but what no VMCS holds.
 fn value_of(local: &Local, saved: &Saved, slot: u64, k: u64, i: u64) -> u64
     requires { slot < 16 }
+    ensures says { specs.word local.now slot 1 ≢ 0 → specs.SaysSaved saved.now slot i result }
+    ensures own { 71 ≤ i → i < 88 → result ≡ specs.word local.now slot (specs.own_of i) }
 {
     let on = own(local, slot, OWN_STARTED) != 0;
     let word = own_at(i);
@@ -3702,6 +3707,7 @@ fn value_of(local: &Local, saved: &Saved, slot: u64, k: u64, i: u64) -> u64
 /// Changes one of the 51 fields that are kept for a place.
 fn set_field(saved: &mut Saved, slot: u64, j: u64, value: u64)
     requires { (slot < 16) × (j < 51) }
+    ensures one { specs.SetSaved saved.old saved.new slot (18 + j) value }
     ensures { specs.OnlyPlace saved.old saved.new slot }
     ensures flag { saved.new.afresh ≡ saved.old.afresh }
 {
@@ -3711,6 +3717,7 @@ fn set_field(saved: &mut Saved, slot: u64, j: u64, value: u64)
 /// Puts it in its place.
 fn set_value(local: &mut Local, saved: &mut Saved, slot: u64, i: u64, value: u64)
     requires { slot < 16 }
+    ensures one { 2 ≤ i → specs.SetSaved saved.old saved.new slot i value × specs.SetOwn local.old local.new slot i value }
     ensures { specs.OnlyPlace saved.old saved.new slot }
     ensures flag { saved.new.afresh ≡ saved.old.afresh }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
@@ -3951,6 +3958,8 @@ fn hand_out(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, 
     ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures fits { result ≡ true → specs.Fits stage.new.page stage.new.heard k × specs.ProfileFits stage.new.heard }
     ensures bound { specs.SameBinding stage.old stage.new × (stage.new.heard ≡ stage.old.heard) }
+    ensures values { result ≡ true → specs.word local.new slot 1 ≢ 0 → specs.HasRecord local.new saved.new slot stage.new.page 88 }
+    ensures vectors { result ≡ true → specs.PlaceGave hw.new slot stage.new.page stage.new.heard }
 {
     let count = count_in(own(local, slot, OWN_KEPT));
     // No processor runs the machine, so nothing comes any more after this.
@@ -4046,6 +4055,7 @@ fn hand_in(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, s
     ensures kept { result ≡ true → specs.KeptFor local.new slot vm k job × (specs.word local.new slot 0 ≡ 0) }
     ensures fits { result ≡ true → specs.Fits stage.now.page stage.now.heard k × specs.ProfileFits stage.now.heard }
     ensures vectors { result ≡ true → specs.PlaceHas hw.new slot stage.now.page }
+    ensures values { result ≡ true → specs.HasRecord local.new saved.new slot stage.now.page 88 }
 {
     let on = stage.page[17];
     let mut words = [0u64; 525];
