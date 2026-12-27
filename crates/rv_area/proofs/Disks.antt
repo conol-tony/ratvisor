@@ -1,7 +1,7 @@
 -- Which volumes are there after each function, and what comes of a machine's request, from what the store of
 -- volumes says of each of its own.
 
-from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌, ◌⊎◌, true
+from RattleGenerated.Prelude use Bool, Some, ThisTarget, ◌≢◌, ◌⊎◌, false, true
 mod Disks ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rv_area.crate.needs use select-returns-then-why-eq3-clause-holds-goal,
@@ -24,7 +24,16 @@ from Rattle.rv_area.crate.needs use select-returns-then-why-eq3-clause-holds-goa
     publish-returns-in-Unsaid-clause-holds-goal,
     clean_target-returns-in-Unread-clause-holds-goal,
     clean_target-returns-then-vol-ge128-clause-done-goal,
-    upgrade-returns-goal
+    upgrade-returns-goal,
+    fetch_all-returns-then-not-matches-clause-carried-goal, fetch_all-returns-then-done-count-clause-carried-goal,
+    store_all-returns-then-not-matches-clause-carried-goal, store_all-returns-then-done-count-clause-carried-goal,
+    bound-returns-then-id-eq0-goal, bound-loop-k-init-goal, bound-returns-then-bank-id-goal, bound-loop-k-preserved-goal, bound-returns-goal,
+
+    lend-returns-goal, give_back-returns-goal, woken-returns-goal, serve_next-returns-then-bound-mark-clause-next_crash-goal,
+    serve_next-returns-then-bound-mark-clause-next_crash_written-goal, serve_next-give_back-requires-goal,
+    serve_next-returns-clause-same_inventory-goal, serve-returns-clause-its_own-goal, let_go-loop-vm-preserved-goal,
+    give_all-returns-then-not-matches-clause-steady-goal, give_all-returns-then-told-its-clause-steady-goal, give_all-loop-vm-preserved-goal,
+    take_up-give_back-requires-goal, publish_draft-returns-goal, build-returns-goal, finish-returns-goal, shut-returns-goal, find_inventory-returns-goal, pass_by-returns-goal, put_down-returns-goal
 from Rattle.rv_area.specs use Stays, Branching, Making, Publishing, Left, no_name
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
@@ -34,13 +43,18 @@ from Rattle.rv_area.crate.needs use copy_named-returns-clause-crash-goal, make_n
     fetch_all-loop-sector-preserved-goal, fetch_all-returns-then-done-count-clause-done-goal, store_all-loop-sector-init-goal,
     store_all-returns-then-not-matches-clause-crash-goal, store_all-loop-sector-preserved-goal, store_all-returns-then-done-count-clause-crash-goal,
     store_all-returns-then-done-count-clause-done-goal, attach-returns-then-sectors-eq18446744073709551615-goal, attach-returns-clause-done-goal, give-returns-goal,
-    detach-returns-goal, erase-returns-goal, renew-returns-goal, serve-returns-then-sector-gt33554432-clause-crash-goal,
-    serve-returns-then-sector-gt33554432-clause-crash_written-goal, serve-returns-then-not-matches-goal, serve-returns-then-kind-eq0-goal, serve-returns-then-kind-eq1-goal,
-    serve-returns-then-not-fetch_all-goal, serve-returns-goal, serve-store_all-requires-goal, sync_all-returns-goal, serve-returns-then-kind-eq1-clause-writes-goal
+    detach-returns-goal, erase-returns-goal, renew-returns-goal, serve_volume-returns-then-sector-gt33554432-clause-crash-goal,
+    serve_volume-returns-then-sector-gt33554432-clause-crash_written-goal, serve_volume-returns-then-not-matches-goal, serve_volume-returns-then-kind-eq0-goal, serve_volume-returns-then-kind-eq1-goal,
+    serve_volume-returns-then-not-fetch_all-goal, serve_volume-returns-goal, serve_volume-store_all-requires-goal, sync_all-returns-goal, sync_next-give_back-requires-goal, sync_next-returns-goal, sync_next-returns-clause-same_inventory-goal, serve_volume-returns-then-kind-eq1-clause-writes-goal
 from Rattle.rv_area.crate.proofs.Serving use attached_after, cloning_there, covers_at, covers_more, covers_none, creating_there, deleting_there, holds_after,
     holds_loaded, holds_now, holds_same, holds_unwritten, kept_left, kept_serving, kept_there, left_in, piece_long, putting_there, reread_there,
     serving_again, written_more, written_none
-from Rattle.rv_area.crate.proofs.Volumes use lent, get_or-take
+from Rattle.rv_area.crate.proofs.Volumes use both, false_true, lent, get_or-take, opened, shown_low
+from Rattle.rv_area.specs use Spares, Steady, Carried, Shown, Slate, Traffic, bound_from, refers
+from Rattle.rv_nvme.types use Slots
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.rv_volumes.types use Seal
 from Rattle.rv_area.specs use Broke, plain, Token, Alone, Attached, Orderly, there, Covers, Unwritten, Cloning, Creating, Deleting, Disk, Holds, Image, Kept, Loaded, Medium, Putting, Reread, Serving, Sound, Valid, Written, content,
     disk_of, get_or, make_name, piece, size_of, take
 from Rattle.rv_area.types use Disks, Volumes
@@ -405,6 +419,34 @@ words_more d v sector done n was now had new_ kept i lt =
           let e2 : (sector + done) * 64 + j ≡ sector * 64 + i = omega (high) in
           ap (λ k. get_or now k 0) (sym e) ∙ new_ j (omega (lt, high)) ∙ ap (content d.now v) e2 ]
 
+-- What stays of the inventory over one request and the next.
+carried_on : (a b c : Volumes Token Medium) → Carried a b → Carried b c → b.usable ≡ true → Carried a c
+carried_on a b c x y on = (y.0 ∙ x.0, y.1 ∙ x.1, y.2 ∙ x.2, λ u w lt. y.3 u w lt ∙ x.3 on w lt)
+
+pub fetch_all-returns-then-not-matches-clause-carried {𝓁} : fetch_all-returns-then-not-matches-clause-carried-goal {𝓁}
+fetch_all-returns-then-not-matches-clause-carried known =
+    let i = known.loop-sector.invariant in
+    subst (λ v. Carried known.args.volumes.old v) (sym known.end-volumes)
+      (carried_on known.args.volumes.old known.loop-sector.volumes known.borrow-fetch.new i.8 (known.fetch-outcome.ensures.carried i.4) i.4)
+
+pub fetch_all-returns-then-done-count-clause-carried {𝓁} : fetch_all-returns-then-done-count-clause-carried-goal {𝓁}
+fetch_all-returns-then-done-count-clause-carried known =
+    let i = known.loop-sector.invariant in
+    subst (λ v. Carried known.args.volumes.old v) (sym known.end-volumes)
+      (carried_on known.args.volumes.old known.loop-sector.volumes known.borrow-fetch.new i.8 (known.fetch-outcome.ensures.carried i.4) i.4)
+
+pub store_all-returns-then-not-matches-clause-carried {𝓁} : store_all-returns-then-not-matches-clause-carried-goal {𝓁}
+store_all-returns-then-not-matches-clause-carried known =
+    let i = known.loop-sector.invariant in
+    subst (λ v. Carried known.args.volumes.old v) (sym known.end-volumes)
+      (carried_on known.args.volumes.old known.loop-sector.volumes known.borrow-store.new i.11 (known.store-outcome.ensures.carried i.5) i.5)
+
+pub store_all-returns-then-done-count-clause-carried {𝓁} : store_all-returns-then-done-count-clause-carried-goal {𝓁}
+store_all-returns-then-done-count-clause-carried known =
+    let i = known.loop-sector.invariant in
+    subst (λ v. Carried known.args.volumes.old v) (sym known.end-volumes)
+      (carried_on known.args.volumes.old known.loop-sector.volumes known.borrow-store.new i.11 (known.store-outcome.ensures.carried i.5) i.5)
+
 pub fetch_all-loop-sector-preserved {𝓁} : fetch_all-loop-sector-preserved-goal {𝓁}
 fetch_all-loop-sector-preserved known =
     let i = known.loop-sector.invariant in
@@ -420,7 +462,7 @@ fetch_all-loop-sector-preserved known =
         known.borrow-fetch.new.work.old.words i.6
         (λ k lk. d.2 k lk ∙ ap (λ (x : Disk). content x.now known.args.vol ((known.args.sector + known.loop-sector.done) * 64 + k)) same)
         d.3 j (subst (λ k. j < k * 64) is lt),
-      λ s. e.spent (i.7 s))
+      (λ s. e.spent (i.7 s)), carried_on known.args.volumes.old known.loop-sector.volumes known.borrow-fetch.new i.8 (e.carried i.4) i.4)
 
 pub fetch_all-returns-then-done-count-clause-done {𝓁} : fetch_all-returns-then-done-count-clause-done-goal {𝓁}
 fetch_all-returns-then-done-count-clause-done known _ =
@@ -459,7 +501,7 @@ store_all-loop-sector-init known =
     let a = known.args in
     let q = known.requires in
     (omega (q.3), q.4, q.5, q.2, q.0, q.1, refl, written_none (disk_of a.volumes.old).now a.vol a.sector a.volumes.old.work.old.words,
-      stays_serving a.volumes.old a.vol a.sector (take (a.count * 64) a.volumes.old.work.old.words) q.0 q.1 q.2, (λ u h. h), λ s. s)
+      stays_serving a.volumes.old a.vol a.sector (take (a.count * 64) a.volumes.old.work.old.words) q.0 q.1 q.2, (λ u h. h), (λ s. s), (refl, refl, refl, λ _ w lt. refl))
 
 -- One more piece, however it ends.
 store_piece : (old mid new : Disk) (v sector done n count : ℕ) (words : List ℕ) → Loaded mid → v < 128 → done + n ≤ count → count * 64 ≤ length words
@@ -506,7 +548,8 @@ store_all-loop-sector-preserved known =
           (subst (λ l. Written mid.now new.now a.vol (a.sector + known.loop-sector.done) (piece l known.loop-sector.done n)) i.6 d.2)),
       store_piece old mid new a.vol a.sector known.loop-sector.done n a.count words (i.4.0 i.5).1 i.3 fits (omega (long, i.1)) i.8
         (subst (λ l. Covers (Putting mid a.vol (a.sector + known.loop-sector.done) (piece l known.loop-sector.done n)) mid new) i.6 (e.crash i.5)),
-      (λ u h. e.holds u (i.9 u h)), λ s. e.spent (i.10 s))
+      (λ u h. e.holds u (i.9 u h)), (λ s. e.spent (i.10 s)),
+      carried_on a.volumes.old known.loop-sector.volumes known.borrow-store.new i.11 (e.carried i.5) i.5)
 
 pub store_all-returns-then-done-count-clause-crash {𝓁} : store_all-returns-then-done-count-clause-crash-goal {𝓁}
 store_all-returns-then-done-count-clause-crash known =
@@ -648,14 +691,14 @@ volume_fits d of_ vm lt attached = elim (ℕ_discrete (get_or of_ vm 0) 0) [
   | yes z ↦ omega (z)
   | no nz ↦ (attached vm lt nz).0 ]
 
-pub serve-returns-then-sector-gt33554432-clause-crash {𝓁} : serve-returns-then-sector-gt33554432-clause-crash-goal {𝓁}
-serve-returns-then-sector-gt33554432-clause-crash known usable _ =
+pub serve_volume-returns-then-sector-gt33554432-clause-crash {𝓁} : serve_volume-returns-then-sector-gt33554432-clause-crash-goal {𝓁}
+serve_volume-returns-then-sector-gt33554432-clause-crash known usable _ =
     let v = known.args.disks.old.volumes in
     let same : disk_of v ≡ disk_of known.args.disks.new.volumes = grind only (known.end-disks) in
     subst (λ (d : Disk). Covers (Kept (disk_of v)) (disk_of v) d) same (stays_kept v known.requires.0.0 usable)
 
-pub serve-returns-then-sector-gt33554432-clause-crash_written {𝓁} : serve-returns-then-sector-gt33554432-clause-crash_written-goal {𝓁}
-serve-returns-then-sector-gt33554432-clause-crash_written known usable _ =
+pub serve_volume-returns-then-sector-gt33554432-clause-crash_written {𝓁} : serve_volume-returns-then-sector-gt33554432-clause-crash_written-goal {𝓁}
+serve_volume-returns-then-sector-gt33554432-clause-crash_written known usable _ =
     let a = known.args in
     let v = a.disks.old.volumes in
     let vol = get_or a.disks.old.of a.vm 0 - 1 in
@@ -678,15 +721,15 @@ abbrev Ready : Volumes Token Medium → Volumes Token Medium → Type 0
 Ready old new = Sound new × (new.usable ≡ true) × ((disk_of new).now ≡ (disk_of old).now)
   × ((u : ℕ) → Holds (disk_of old) u → Holds (disk_of new) u)
 
-pub serve-returns-then-not-matches {𝓁} : serve-returns-then-not-matches-goal {𝓁}
-serve-returns-then-not-matches known =
+pub serve_volume-returns-then-not-matches {𝓁} : serve_volume-returns-then-not-matches-goal {𝓁}
+serve_volume-returns-then-not-matches known =
     let e = known.matches!open.ensures in
     let was = orderly_after known.args.disks.old record { slots = known.matches!borrow-open-then-not-usable.new; volumes = known.matches!borrow-open.new; of = known.args.disks.old.of; bare = known.args.disks.old.bare; told = known.args.disks.old.told }
         known.requires.0 e.value refl e.holds in
     (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks))
 
-pub serve-returns-then-kind-eq0 {𝓁} : serve-returns-then-kind-eq0-goal {𝓁}
-serve-returns-then-kind-eq0 known =
+pub serve_volume-returns-then-kind-eq0 {𝓁} : serve_volume-returns-then-kind-eq0-goal {𝓁}
+serve_volume-returns-then-kind-eq0 known =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -704,8 +747,8 @@ serve-returns-then-kind-eq0 known =
         q e.value refl (λ u h. e.holds u (ready.3 u h)) in
     (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks))
 
-pub serve-returns-then-kind-eq1 {𝓁} : serve-returns-then-kind-eq1-goal {𝓁}
-serve-returns-then-kind-eq1 known =
+pub serve_volume-returns-then-kind-eq1 {𝓁} : serve_volume-returns-then-kind-eq1-goal {𝓁}
+serve_volume-returns-then-kind-eq1 known =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -723,8 +766,8 @@ serve-returns-then-kind-eq1 known =
         q e.value refl (λ u h. e.holds u (ready.3 u h)) in
     (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks))
 
-pub serve-returns-then-not-fetch_all {𝓁} : serve-returns-then-not-fetch_all-goal {𝓁}
-serve-returns-then-not-fetch_all known =
+pub serve_volume-returns-then-not-fetch_all {𝓁} : serve_volume-returns-then-not-fetch_all-goal {𝓁}
+serve_volume-returns-then-not-fetch_all known =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -742,8 +785,8 @@ serve-returns-then-not-fetch_all known =
         q e.value refl (λ u h. e.holds u (ready.3 u h)) in
     (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks))
 
-pub serve-returns {𝓁} : serve-returns-goal {𝓁}
-serve-returns known =
+pub serve_volume-returns {𝓁} : serve_volume-returns-goal {𝓁}
+serve_volume-returns known =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -761,8 +804,8 @@ serve-returns known =
         q e.value refl (λ u h. e.holds u (ready.3 u h)) in
     (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks))
 
-pub serve-store_all-requires {𝓁} : serve-store_all-requires-goal {𝓁}
-serve-store_all-requires known =
+pub serve_volume-store_all-requires {𝓁} : serve_volume-store_all-requires-goal {𝓁}
+serve_volume-store_all-requires known =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -783,8 +826,8 @@ serve-store_all-requires known =
       | inr way ↦ (omega (known.count.is, way.if-bytes-eq0.is, way.if-bytes-ne0.is), omega (known.count.is, way.if-bytes-gt131072.is), way.if-sector-gt33554432.is) ] in
     (ready.0, ready.1, subst (λ k. k < 128) (sym vol) (volume_fits (disk_of old) a.disks.old.of a.vm known.requires.1 q.2), asked.0, asked.1, asked.2)
 
-pub serve-returns-then-kind-eq1-clause-writes {𝓁} : serve-returns-then-kind-eq1-clause-writes-goal {𝓁}
-serve-returns-then-kind-eq1-clause-writes known good _ =
+pub serve_volume-returns-then-kind-eq1-clause-writes {𝓁} : serve_volume-returns-then-kind-eq1-clause-writes-goal {𝓁}
+serve_volume-returns-then-kind-eq1-clause-writes known good _ =
     let a = known.args in
     let q = known.requires.0 in
     let old = a.disks.old.volumes in
@@ -813,14 +856,387 @@ serve-returns-then-kind-eq1-clause-writes known good _ =
           (subst (λ k. Written (disk_of old).now (disk_of known.borrow-store_all.new).now k a.sector (take (known.count.result * 64) words)) vol
             (subst (λ (n : Image). Written n (disk_of known.borrow-store_all.new).now known.vol.result a.sector (take (known.count.result * 64) words)) ready.2 wrote))))
 
+-- ---- A request on an area of 0.2 ----
+
+pub lend-returns {𝓁} : lend-returns-goal {𝓁}
+unfolding Stays
+lend-returns known =
+    let m = opened known.args.volumes.old known.requires.0 known.requires.1 in
+    subst Sound (sym known.end-volumes) ((λ _. (m.1, m.2, m.3, refl)), λ on. absurd (false_true on))
+
+pub give_back-returns {𝓁} : give_back-returns-goal {𝓁}
+unfolding Stays
+give_back-returns known =
+    subst Sound (sym known.end-volumes) ((λ on. absurd (false_true on)),
+      λ on. let u = known.requires.0.0 on in let s = known.requires.1 on in (u.0, u.1, u.2, s.0, s.1))
+
+pub woken-returns {𝓁} : woken-returns-goal {𝓁}
+woken-returns known =
+    let e = known.matches!select.ensures in
+    let old = known.args.disks.old in
+    let was = orderly_after old record { slots = known.matches!borrow-select-2.new; volumes = known.matches!borrow-select.new; of = old.of; bare = old.bare; told = old.told }
+        known.requires e.value refl e.holds in
+    (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks), grind only (known.end-disks))
+
+pub find_inventory-returns {𝓁} : find_inventory-returns-goal {𝓁}
+find_inventory-returns known =
+    let e = known.matches!select.ensures in
+    let old = known.args.disks.old in
+    let was = orderly_after old record { slots = known.matches!borrow-select-2.new; volumes = known.matches!borrow-select.new; of = old.of; bare = old.bare; told = old.told }
+        known.requires e.value refl e.holds in
+    (subst Orderly (sym known.end-disks) was.0, grind only (known.end-disks), grind only (known.end-disks))
+
+-- Nothing was asked of an area that is mounted: what a crash leaves is every volume.
+mounted_kept : (v : Volumes Token Medium) → Sound v → v.mounted ≡ true → (s : Image) → Left (disk_of v).since s → Kept (disk_of v) s
+mounted_kept v sound on s left = kept_left (disk_of v) s (opened v sound on).2 left
+
+pub serve_next-returns-then-bound-mark-clause-next_crash {𝓁} : serve_next-returns-then-bound-mark-clause-next_crash-goal {𝓁}
+serve_next-returns-then-bound-mark-clause-next_crash known on _ =
+    let v = known.args.disks.old.volumes in
+    let same : disk_of v ≡ disk_of known.args.disks.new.volumes = grind only (known.end-disks) in
+    subst (λ (d : Disk). Covers (Kept (disk_of v)) (disk_of v) d) same (covers_none (Kept (disk_of v)) (disk_of v) (mounted_kept v known.requires.0.0 on))
+
+pub serve_next-returns-then-bound-mark-clause-next_crash_written {𝓁} : serve_next-returns-then-bound-mark-clause-next_crash_written-goal {𝓁}
+serve_next-returns-then-bound-mark-clause-next_crash_written known on _ =
+    let a = known.args in
+    let v = a.disks.old.volumes in
+    let vol = get_or a.disks.old.of a.vm 0 - 1 in
+    let words = take (a.bytes / 512 * 64) v.work.old.words in
+    let lv = volume_fits (disk_of v) a.disks.old.of a.vm known.requires.2 known.requires.0.2 in
+    let same : disk_of v ≡ disk_of a.disks.new.volumes = grind only (known.end-disks) in
+    subst (λ (d : Disk). Covers (Serving (disk_of v) vol a.sector words) (disk_of v) d) same
+      (covers_none (Serving (disk_of v) vol a.sector words) (disk_of v)
+        (λ s left. kept_serving (disk_of v) s vol a.sector words lv (mounted_kept v known.requires.0.0 on s left)))
+
+pub serve_next-give_back-requires {𝓁} : serve_next-give_back-requires-goal {𝓁}
+serve_next-give_back-requires known =
+    let v = known.args.disks.old.volumes in
+    let m = opened v known.requires.0.0 known.requires.1 in
+    let l = known.lend.ensures.is in
+    let e = known.serve_volume-did.ensures in
+    let n = known.borrow-serve_volume.new.volumes in
+    let c = e.carried (ap (λ (x : Volumes Token Medium). x.usable) l) in
+    let seal : n.seal ≡ v.seal = c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) l in
+    let graph : n.work.old.graph ≡ v.work.old.graph = c.2 ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) l in
+    let disk : (disk_of known.borrow-lend.new).now ≡ (disk_of v).now = ap (λ (x : Volumes Token Medium). (disk_of x).now) l in
+    ( e.value.0.0,
+      λ u.
+        let low : (w : ℕ) → w < 65536 → (disk_of n).now w ≡ (disk_of v).now w = λ w lt. c.3 u w lt ∙ ap (λ (f : Image). f w) disk in
+        ( ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ sym (low 1 omega),
+          subst (λ (s : Seal). Shown (disk_of n).now s.area s.generation s.sum n.work.old.graph) (sym seal)
+            (subst (λ g. Shown (disk_of n).now v.seal.area v.seal.generation v.seal.sum g) (sym graph)
+              (shown_low (disk_of v).now (disk_of n).now v.seal.area v.seal.generation v.seal.sum v.work.old.graph (grind only (known.ranges)) low m.5)) ) )
+
+pub serve_next-returns-clause-same_inventory {𝓁} : serve_next-returns-clause-same_inventory-goal {𝓁}
+serve_next-returns-clause-same_inventory known _ =
+    let l = known.lend.ensures.is in
+    let e = known.serve_volume-did.ensures in
+    let g = known.give_back.ensures.is in
+    let c = e.carried (ap (λ (x : Volumes Token Medium). x.usable) l) in
+    let n = known.args.disks.new.volumes in
+    let last : n ≡ known.borrow-give_back.new = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    ( ap (λ (x : Volumes Token Medium). x.seal) last ∙ ap (λ (x : Volumes Token Medium). x.seal) g ∙ c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) l,
+      ap (λ (x : Volumes Token Medium). x.work.old.graph) last ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) g ∙ c.2
+        ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) l,
+      λ did. ap (λ (x : Volumes Token Medium). x.mounted) last ∙ ap (λ (x : Volumes Token Medium). x.mounted) g ∙ e.works did )
+
+-- One binding looked at, and none left.
+bound_step : (g : List ℕ) (id k : ℕ) → k < 128
+    → bound_from g id (128 - k) k ≡ cond (eqb (get_or g (6272 + k * 8) 0) id) (refers g k) (bound_from g id (128 - (k + 1)) (k + 1))
+unfolding bound_from
+bound_step g id k lt = let e : 128 - k ≡ suc (128 - (k + 1)) = omega in ap (λ n. bound_from g id n k) e
+
+bound_end : (g : List ℕ) (id k : ℕ) → 128 ≤ k → bound_from g id (128 - k) k ≡ 0
+unfolding bound_from
+bound_end g id k le = let e : 128 - k ≡ 0 = omega in ap (λ n. bound_from g id n k) e
+
+at_word : (g : List ℕ) (i x : ℕ) → i < length g → get_elem? g i ≡ Some x → get_or g i 0 ≡ x
+at_word g i x lt is = sym (item g i x lt is)
+
+-- The row's words, and what they make of the binding.
+bound_of : (g : List ℕ) (vm at row kind id : ℕ) → length g ≡ 16384 → vm < 64 → at ≡ 64 + vm * 64
+    → get_elem? g at ≡ Some row → get_elem? g (at + 8) ≡ Some kind → get_elem? g (at + 9) ≡ Some id
+    → Rattle.rv_area.specs.bound g vm ≡ cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 (bound_from g id 128 0)) 0)
+unfolding Rattle.rv_area.specs.bound
+bound_of g vm at row kind id len lt is r k i =
+    let r1 : get_or g (64 + vm * 64) 0 ≡ row = ap (λ n. get_or g n 0) (sym is) ∙ at_word g at row omega r in
+    let k1 : get_or g (64 + vm * 64 + 8) 0 ≡ kind = ap (λ n. get_or g (n + 8) 0) (sym is) ∙ at_word g (at + 8) kind omega k in
+    let i1 : get_or g (64 + vm * 64 + 9) 0 ≡ id = ap (λ n. get_or g (n + 9) 0) (sym is) ∙ at_word g (at + 9) id omega i in
+    ap (λ x. cond (eqb x 0) 0 (cond (eqb (get_or g (64 + vm * 64 + 8) 0) 2) (cond (eqb (get_or g (64 + vm * 64 + 9) 0) 0) 0 (bound_from g (get_or g (64 + vm * 64 + 9) 0) 128 0)) 0)) r1
+      ∙ ap (λ x. cond (eqb row 0) 0 (cond (eqb x 2) (cond (eqb (get_or g (64 + vm * 64 + 9) 0) 0) 0 (bound_from g (get_or g (64 + vm * 64 + 9) 0) 128 0)) 0)) k1
+      ∙ ap (λ x. cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb x 0) 0 (bound_from g x 128 0)) 0)) i1
+
+no_row : (g : List ℕ) (vm at : ℕ) → length g ≡ 16384 → vm < 64 → at ≡ 64 + vm * 64 → get_elem? g at ≡ Some 0 → Rattle.rv_area.specs.bound g vm ≡ 0
+unfolding Rattle.rv_area.specs.bound
+no_row g vm at len lt is r =
+    let r1 : get_or g (64 + vm * 64) 0 ≡ 0 = ap (λ n. get_or g n 0) (sym is) ∙ at_word g at 0 omega r in
+    ap (λ x. cond (eqb x 0) 0 (cond (eqb (get_or g (64 + vm * 64 + 8) 0) 2) (cond (eqb (get_or g (64 + vm * 64 + 9) 0) 0) 0 (bound_from g (get_or g (64 + vm * 64 + 9) 0) 128 0)) 0)) r1
+
+cond_none : (row kind id x : ℕ) → (kind ≢ 2) ⊎ (id ≡ 0) → cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 x) 0) ≡ 0
+cond_none row kind id x why = grind only (why)
+
+cond_some : (row kind id x : ℕ) → row ≢ 0 → kind ≡ 2 → id ≢ 0 → cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 x) 0) ≡ x
+cond_some row kind id x r k i = grind only (r, k, i)
+
+pub bound-returns-then-id-eq0 {𝓁} : bound-returns-then-id-eq0-goal {𝓁}
+bound-returns-then-id-eq0 known =
+    let g = known.args.bank.now in
+    elim known.after-if-bank-eq0-2.branch [
+      | inl one ↦ elim one.after-if-bank-eq0-3.branch [
+        | inl none ↦ sym (no_row g known.args.vm known.at.result known.ranges.bank-length known.requires known.at.is
+            (known.element-bank-2.is ∙ ap (λ n. Some n) none.if-bank-eq0.is))
+        | inr other ↦ sym (bound_of g known.args.vm known.at.result known.element-bank-2.value other.element-bank-3.value known.element-bank.value
+              known.ranges.bank-length known.requires known.at.is known.element-bank-2.is other.element-bank-3.is known.element-bank.is
+            ∙ cond_none known.element-bank-2.value other.element-bank-3.value known.element-bank.value (bound_from g known.element-bank.value 128 0) (inl other.if-bank-ne2.is)) ]
+      | inr two ↦ sym (bound_of g known.args.vm known.at.result known.element-bank-2.value two.element-bank-3.value known.element-bank.value
+              known.ranges.bank-length known.requires known.at.is known.element-bank-2.is two.element-bank-3.is known.element-bank.is
+            ∙ cond_none known.element-bank-2.value two.element-bank-3.value known.element-bank.value (bound_from g known.element-bank.value 128 0) (inr two.if-id-eq0.is)) ]
+
+pub bound-loop-k-init {𝓁} : bound-loop-k-init-goal {𝓁}
+bound-loop-k-init known =
+    let g = known.args.bank.now in
+    (omega, known.if-id-eq0.is,
+      bound_of g known.args.vm known.at.result known.element-bank-2.value known.element-bank-3.value known.element-bank.value
+          known.ranges.bank-length known.requires known.at.is known.element-bank-2.is known.element-bank-3.is known.element-bank.is
+        ∙ cond_some known.element-bank-2.value known.element-bank-3.value known.element-bank.value (bound_from g known.element-bank.value 128 0)
+            known.if-bank-eq0.is known.if-bank-ne2.is known.if-id-eq0.is)
+
+pub bound-returns-then-bank-id {𝓁} : bound-returns-then-bank-id-goal {𝓁}
+bound-returns-then-bank-id known =
+    let step = bound_step known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is in
+    grind only (known.loop-k.invariant, step, known.if-bank-id.is, known.element-bank-4.is, known.refers.ensures.value,
+      at_word known.args.bank.now (6272 + known.loop-k.k * 8) known.element-bank-4.value (omega (known.ranges.bank-length, known.loop-k-test.is)) known.element-bank-4.is)
+
+pub bound-loop-k-preserved {𝓁} : bound-loop-k-preserved-goal {𝓁}
+bound-loop-k-preserved known =
+    let step = bound_step known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is in
+    let word = at_word known.args.bank.now (6272 + known.loop-k.k * 8) known.element-bank-4.value (omega (known.ranges.bank-length, known.loop-k-test.is)) known.element-bank-4.is in
+    ( omega (known.k.is, known.loop-k-test.is), known.loop-k.invariant.1,
+      subst (λ n. Rattle.rv_area.specs.bound known.args.bank.now known.args.vm ≡ bound_from known.args.bank.now known.element-bank.value (128 - n) n) (sym known.k.is)
+        (grind only (known.loop-k.invariant, step, word, known.if-bank-id.is)) )
+
+pub bound-returns {𝓁} : bound-returns-goal {𝓁}
+bound-returns known = sym (known.loop-k.invariant.2 ∙ bound_end known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is)
+
+-- ---- The disks that the inventory says ----
+
+-- The area was looked at once more, after which every volume that was there still is.
+seen_again : (d : Disks Token Medium) (s : Slots Slate Traffic) (v : Volumes Token Medium) → Orderly d → Sound v
+    → ((u : ℕ) → Holds (disk_of d.volumes) u → Holds (disk_of v) u)
+    → Orderly (record { slots = s; volumes = v; of = d.of; bare = d.bare; told = d.told })
+seen_again d s v was sound holds = (orderly_after d record { slots = s; volumes = v; of = d.of; bare = d.bare; told = d.told } was sound refl holds).0
+
+steady_on : (a b c : Volumes Token Medium) → Steady a b → Steady b c → Steady a c
+steady_on a b c x y = (y.0 ∙ x.0, y.1 ∙ x.1, y.2 ∙ x.2, λ u. let z = y.3 u in let w = x.3 z.0 in (w.0, z.1 ∙ w.1))
+
+-- Whatever `d` is, its volumes are those of `e`.
+steady_as : (a : Volumes Token Medium) (d e : Disks Token Medium) → d ≡ e → Steady a e.volumes → Steady a d.volumes
+steady_as a d e is s = subst (λ (x : Disks Token Medium). Steady a x.volumes) (sym is) s
+
+steady_same : (a b c : Volumes Token Medium) → c ≡ b → Steady a b → Steady a c
+steady_same a b c is s = subst (λ (x : Volumes Token Medium). Steady a x) (sym is) s
+
+pub let_go-loop-vm-preserved {𝓁} : let_go-loop-vm-preserved-goal {𝓁}
+let_go-loop-vm-preserved known =
+    let i = known.loop-vm.invariant in
+    elim known.if-of-bound.branch [
+      | inl way ↦
+          let d = way.detach.ensures in
+          let b = way.set_bare.ensures in
+          let vol : known.if-of-bound.disks.volumes ≡ known.args.disks.old.volumes =
+              ap (λ (x : Disks Token Medium). x.volumes) way.disks-is ∙ b.same ∙ d.same ∙ i.2 in
+          let of_ : known.if-of-bound.disks.of ≡ way.borrow-detach.new.of = ap (λ (x : Disks Token Medium). x.of) way.disks-is ∙ b.value.1 in
+          ( omega (known.vm.is, known.loop-vm-test.is), subst Orderly (sym way.disks-is) b.value.0, vol,
+            λ j lt its. elim (ℕ_discrete j known.loop-vm.vm) [
+              | yes e ↦ absurd (way.if-of-bound.is
+                  (item known.loop-vm.disks.of known.loop-vm.vm known.element-disks-of.value
+                      (subst (λ n. known.loop-vm.vm < n) (sym known.ranges-loop-vm.disks-of-length) known.loop-vm-test.is) known.element-disks-of.is
+                    ∙ ap (λ n. get_or known.loop-vm.disks.of n 0) (sym e) ∙ i.3 j lt its ∙ its
+                    ∙ ap (λ n. Rattle.rv_area.specs.bound known.args.disks.old.volumes.work.old.graph n) e
+                    ∙ ap (λ (x : Volumes Token Medium). Rattle.rv_area.specs.bound x.work.old.graph known.loop-vm.vm) (sym i.2)
+                    ∙ sym known.bound.ensures.value))
+              | no ne ↦ ap (λ l. get_or l j 0) of_ ∙ d.others j ne ∙ i.3 j lt its ] )
+      | inr way ↦
+          ( omega (known.vm.is, known.loop-vm-test.is), subst Orderly (sym way.disks-is) i.1,
+            ap (λ (x : Disks Token Medium). x.volumes) way.disks-is ∙ i.2,
+            λ j lt its. ap (λ (x : Disks Token Medium). get_or x.of j 0) way.disks-is ∙ i.3 j lt its ) ]
+
+pub give_all-returns-then-not-matches-clause-steady {𝓁} : give_all-returns-then-not-matches-clause-steady-goal {𝓁}
+give_all-returns-then-not-matches-clause-steady known =
+    let v = known.args.disks.old.volumes in
+    steady_as v known.args.disks.new known.matches!borrow-attach.new known.end-disks
+      (steady_on v known.loop-vm.disks.volumes known.matches!borrow-attach.new.volumes known.loop-vm.invariant.2 known.matches!attach.ensures.steady)
+
+pub give_all-returns-then-told-its-clause-steady {𝓁} : give_all-returns-then-told-its-clause-steady-goal {𝓁}
+give_all-returns-then-told-its-clause-steady known =
+    let v = known.args.disks.old.volumes in
+    let i = known.loop-vm.invariant.2 in
+    steady_as v known.args.disks.new known.not-then-of-eq0.disks known.end-disks (elim known.not-then-of-eq0.branch [
+      | inl way ↦ steady_as v known.not-then-of-eq0.disks known.loop-vm.disks way.disks-is i
+      | inr way ↦ steady_as v known.not-then-of-eq0.disks way.matches!borrow-attach.new way.disks-is
+          (steady_on v known.loop-vm.disks.volumes way.matches!borrow-attach.new.volumes i way.matches!attach.ensures.steady) ])
+
+pub give_all-loop-vm-preserved {𝓁} : give_all-loop-vm-preserved-goal {𝓁}
+give_all-loop-vm-preserved known =
+    let v = known.args.disks.old.volumes in
+    let i = known.loop-vm.invariant in
+    let one : Orderly known.if-mark-ne0.disks × Steady v known.if-mark-ne0.disks.volumes = elim known.if-mark-ne0.branch [
+      | inl way ↦
+          let its : Orderly way.not-then-of-eq0.disks × Steady v way.not-then-of-eq0.disks.volumes = elim way.not-then-of-eq0.branch [
+            | inl kept ↦ (subst Orderly (sym kept.disks-is) i.1, steady_as v way.not-then-of-eq0.disks known.loop-vm.disks kept.disks-is i.2)
+            | inr given ↦ (subst Orderly (sym given.disks-is) given.matches!attach.ensures.value,
+                steady_as v way.not-then-of-eq0.disks given.matches!borrow-attach.new given.disks-is
+                  (steady_on v known.loop-vm.disks.volumes given.matches!borrow-attach.new.volumes i.2 given.matches!attach.ensures.steady)) ] in
+          (subst Orderly (sym way.disks-is) its.0, steady_as v known.if-mark-ne0.disks way.not-then-of-eq0.disks way.disks-is its.1)
+      | inr way ↦ (subst Orderly (sym way.disks-is) i.1, steady_as v known.if-mark-ne0.disks known.loop-vm.disks way.disks-is i.2) ] in
+    elim known.if-bare-bare.branch [
+      | inl way ↦ (omega (known.vm.is, known.loop-vm-test.is), subst Orderly (sym way.disks-is) way.set_bare.ensures.value.0,
+          steady_as v known.if-bare-bare.disks way.borrow-set_bare.new way.disks-is
+            (steady_same v known.if-mark-ne0.disks.volumes way.borrow-set_bare.new.volumes way.set_bare.ensures.same one.1))
+      | inr way ↦ (omega (known.vm.is, known.loop-vm-test.is), subst Orderly (sym way.disks-is) one.0,
+          steady_as v known.if-bare-bare.disks known.if-mark-ne0.disks way.disks-is one.1) ]
+
+pub take_up-give_back-requires {𝓁} : take_up-give_back-requires-goal {𝓁}
+take_up-give_back-requires known =
+    let v0 = known.args.disks.old.volumes in
+    let v = known.borrow-let_go.new.volumes in
+    let same = known.let_go.ensures.same in
+    let m = opened v known.let_go.ensures.value.0 (ap (λ (x : Volumes Token Medium). x.mounted) same ∙ known.requires.1) in
+    let l = known.lend.ensures.is in
+    let n = known.borrow-give_all.new.volumes in
+    let c = known.give_all-good.ensures.steady in
+    let seal : n.seal ≡ v.seal = c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) l in
+    let graph : n.work.old.graph ≡ v.work.old.graph = c.2 ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) l in
+    ( known.give_all-good.ensures.value.0,
+      λ u.
+        let disk : disk_of n ≡ disk_of v = (c.3 u).1 ∙ ap (λ (x : Volumes Token Medium). disk_of x) l in
+        ( ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ ap (λ (d : Disk). d.now 1) (sym disk),
+          subst (λ (d : Disk). Shown d.now n.seal.area n.seal.generation n.seal.sum n.work.old.graph) (sym disk)
+            (subst (λ (s : Seal). Shown (disk_of v).now s.area s.generation s.sum n.work.old.graph) (sym seal)
+              (subst (λ g. Shown (disk_of v).now v.seal.area v.seal.generation v.seal.sum g) (sym graph) m.5)) ) )
+
+-- Closed: the volumes are there, but neither by their numbers nor as an inventory's.
+closed_down : (v : Volumes Token Medium) → Sound v → (n : ℕ) (s : Seal) (b : Bool)
+    → Sound (record v { usable = false; mounted = false; closed = n; seal = s; doubt = b })
+unfolding Stays
+closed_down v sound n s b = (λ on. absurd (false_true on), λ on. absurd (false_true on))
+
+pub shut-returns {𝓁} : shut-returns-goal {𝓁}
+shut-returns known =
+    let d = known.args.disks.old in
+    let v = d.volumes in
+    let w : Volumes Token Medium = record v { usable = false; mounted = false; closed = known.args.why } in
+    let done = orderly_after d record { slots = d.slots; volumes = w; of = d.of; bare = d.bare; told = d.told } known.requires
+        (closed_down v known.requires.0 known.args.why v.seal v.doubt) refl (λ _ h. h) in
+    subst (λ (n : Disks Token Medium). Orderly n × (n.of ≡ d.of) × (n.bare ≡ d.bare)) (sym known.end-disks) (done.0, refl, refl)
+
+pub pass_by-returns {𝓁} : pass_by-returns-goal {𝓁}
+pass_by-returns known =
+    let d = known.borrow-shut.new in
+    let e = known.shut.ensures in
+    let v = d.volumes in
+    let w : Volumes Token Medium = record v { usable = false; mounted = false; seal = record { area = 0; chunks = 0; generation = 0; sum = 0; }; doubt = false } in
+    let last : known.args.disks.new ≡ record { slots = d.slots; volumes = w; of = d.of; bare = d.bare; told = d.told } =
+        grind only (known.end-disks, e.closed) in
+    let done = orderly_after d record { slots = d.slots; volumes = w; of = d.of; bare = d.bare; told = d.told } e.value.0
+        (closed_down v e.value.0.0 v.closed record { area = 0; chunks = 0; generation = 0; sum = 0; } false) refl (λ _ h. h) in
+    subst (λ (n : Disks Token Medium). Orderly n × (n.of ≡ known.args.disks.old.of) × (n.bare ≡ known.args.disks.old.bare)) (sym last)
+      (done.0, e.value.1, e.value.2)
+
+pub publish_draft-returns {𝓁} : publish_draft-returns-goal {𝓁}
+publish_draft-returns known =
+    let old = known.args.disks.old in
+    let e = known.publish.ensures in
+    let done = orderly_after old known.args.disks.new known.requires (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym known.end-disks) e.value)
+        (ap (λ (n : Disks Token Medium). n.of) known.end-disks)
+        (λ u h. subst (λ (n : Disks Token Medium). Holds (disk_of n.volumes) u) (sym known.end-disks) (e.holds u h)) in
+    (done.0, done.1, ap (λ (n : Disks Token Medium). n.bare) known.end-disks)
+
+pub build-returns {𝓁} : build-returns-goal {𝓁}
+build-returns known =
+    let old = known.args.disks.old in
+    let v = known.if-from-ge128.disks-volumes in
+    let its : Sound v × ((u : ℕ) → Holds (disk_of old.volumes) u → Holds (disk_of v) u) = elim known.if-from-ge128.branch [
+      | inl w ↦ (subst Sound (sym w.disks-volumes-is) w.make_target.ensures.value,
+          λ u h. subst (λ (x : Volumes Token Medium). Holds (disk_of x) u) (sym w.disks-volumes-is) (w.make_target.ensures.holds u h))
+      | inr w ↦ (subst Sound (sym w.disks-volumes-is) w.branch_target.ensures.value,
+          λ u h. subst (λ (x : Volumes Token Medium). Holds (disk_of x) u) (sym w.disks-volumes-is) (w.branch_target.ensures.holds u h)) ] in
+    let done = orderly_after old known.args.disks.new known.requires (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym known.end-disks) its.0)
+        (ap (λ (n : Disks Token Medium). n.of) known.end-disks)
+        (λ u h. subst (λ (n : Disks Token Medium). Holds (disk_of n.volumes) u) (sym known.end-disks) (its.1 u h)) in
+    (done.0, done.1, ap (λ (n : Disks Token Medium). n.bare) known.end-disks)
+
+pub finish-returns {𝓁} : finish-returns-goal {𝓁}
+unfolding Attached Spares
+finish-returns known =
+    let old = known.args.disks.old in
+    let e = known.recover.ensures in
+    let was = known.requires in
+    let new : Disks Token Medium = record { slots = known.borrow-recover-2.new; volumes = known.borrow-recover.new; of = old.of; bare = old.bare; told = old.told } in
+    let held : Attached (disk_of known.borrow-recover.new) old.of = λ vm lt some.
+        e.spares (get_or old.of vm 0 - 1)
+          (λ i li its. known.target_taken.ensures.value known.if-target_taken.is i vm li lt some (its ∙ omega some))
+          (was.2 vm lt some) in
+    subst (λ (n : Disks Token Medium). Orderly n × (n.of ≡ old.of) × (n.bare ≡ old.bare)) (sym known.end-disks) ((e.value, was.1, held), refl, refl)
+
+-- Volumes that are used by their numbers are not an inventory's.
+pub serve-returns-clause-its_own {𝓁} : serve-returns-clause-its_own-goal {𝓁}
+serve-returns-clause-its_own known did on =
+    let e = known.serve_volume.ensures in
+    absurd (both known.args.disks.new.volumes e.value.0.0 (e.works did) on)
+
 pub sync_all-returns {𝓁} : sync_all-returns-goal {𝓁}
 sync_all-returns known =
+    let w = known.woken.ensures.value in
+    let d = known.borrow-woken.new in
     let e = known.sync.ensures in
-    let same : known.args.disks.new.of ≡ known.args.disks.old.of = grind only (known.end-disks) in
-    let sound : Sound known.args.disks.new.volumes = subst (λ (d : Disks Token Medium). Sound d.volumes) (sym known.end-disks) e.value in
-    let holds : (u : ℕ) → Holds (disk_of known.args.disks.old.volumes) u → Holds (disk_of known.args.disks.new.volumes) u =
-        grind only (known.end-disks, e.holds) in
-    orderly_after known.args.disks.old known.args.disks.new known.requires sound same holds
+    let done = orderly_after d record { slots = known.borrow-sync-2.new; volumes = known.borrow-sync.new; of = d.of; bare = d.bare; told = d.told } w.0 e.value refl e.holds in
+    subst (λ (n : Disks Token Medium). Orderly n × (n.of ≡ known.args.disks.old.of)) (sym known.end-disks) (done.0, w.1)
+
+pub sync_next-give_back-requires {𝓁} : sync_next-give_back-requires-goal {𝓁}
+sync_next-give_back-requires known =
+    let v = known.args.disks.old.volumes in
+    let m = opened v known.requires.0.0 known.requires.1 in
+    let l = known.lend.ensures.is in
+    let e = known.sync-did.ensures in
+    let n = known.borrow-sync.new in
+    let c = e.carried (ap (λ (x : Volumes Token Medium). x.usable) l) in
+    let seal : n.seal ≡ v.seal = c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) l in
+    let graph : n.work.old.graph ≡ v.work.old.graph = c.2 ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) l in
+    let disk : (disk_of known.borrow-lend.new).now ≡ (disk_of v).now = ap (λ (x : Volumes Token Medium). (disk_of x).now) l in
+    ( e.value,
+      λ u.
+        let low : (w : ℕ) → w < 65536 → (disk_of n).now w ≡ (disk_of v).now w = λ w lt. c.3 u w lt ∙ ap (λ (f : Image). f w) disk in
+        ( ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ sym (low 1 omega),
+          subst (λ (s : Seal). Shown (disk_of n).now s.area s.generation s.sum n.work.old.graph) (sym seal)
+            (subst (λ g. Shown (disk_of n).now v.seal.area v.seal.generation v.seal.sum g) (sym graph)
+              (shown_low (disk_of v).now (disk_of n).now v.seal.area v.seal.generation v.seal.sum v.work.old.graph (grind only (known.ranges)) low m.5)) ) )
+
+pub sync_next-returns {𝓁} : sync_next-returns-goal {𝓁}
+sync_next-returns known =
+    let d = known.args.disks.old in
+    let l = known.lend.ensures.is in
+    let g = known.give_back.ensures in
+    let lent_disk : disk_of known.borrow-lend.new ≡ disk_of d.volumes = ap (λ (x : Volumes Token Medium). disk_of x) l in
+    let back : disk_of known.borrow-give_back.new ≡ disk_of known.borrow-sync.new = ap (λ (x : Volumes Token Medium). disk_of x) g.is in
+    let holds : (u : ℕ) → Holds (disk_of d.volumes) u → Holds (disk_of known.borrow-give_back.new) u =
+        λ u h. subst (λ (x : Disk). Holds x u) (sym back) (known.sync-did.ensures.holds u (subst (λ (x : Disk). Holds x u) (sym lent_disk) h)) in
+    let done = orderly_after d record { slots = known.borrow-sync-2.new; volumes = known.borrow-give_back.new; of = d.of; bare = d.bare; told = d.told }
+        known.requires.0 g.value refl holds in
+    subst (λ (n : Disks Token Medium). Orderly n × (n.of ≡ d.of)) (sym known.end-disks) done
+
+pub sync_next-returns-clause-same_inventory {𝓁} : sync_next-returns-clause-same_inventory-goal {𝓁}
+sync_next-returns-clause-same_inventory known =
+    let l = known.lend.ensures.is in
+    let e = known.sync-did.ensures in
+    let g = known.give_back.ensures.is in
+    let c = e.carried (ap (λ (x : Volumes Token Medium). x.usable) l) in
+    let n = known.args.disks.new.volumes in
+    let last : n ≡ known.borrow-give_back.new = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    ( ap (λ (x : Volumes Token Medium). x.seal) last ∙ ap (λ (x : Volumes Token Medium). x.seal) g ∙ c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) l,
+      ap (λ (x : Volumes Token Medium). x.work.old.graph) last ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) g ∙ c.2
+        ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) l,
+      λ did. ap (λ (x : Volumes Token Medium). x.mounted) last ∙ ap (λ (x : Volumes Token Medium). x.mounted) g ∙ (e.done did).0 )
 
 -- ---- An area of 0.2 ----
 

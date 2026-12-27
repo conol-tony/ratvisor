@@ -900,6 +900,7 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures steady { specs.Steady volumes.old volumes.new }
 {
     if !volumes.usable {
         return NO_VOLUME;
@@ -1052,6 +1053,7 @@ pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures carried { volumes.old.usable ≡ true → specs.Carried volumes.old volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -1090,6 +1092,7 @@ pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures carried { volumes.old.usable ≡ true → specs.Carried volumes.old volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -1127,6 +1130,7 @@ fn fetch_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     ensures crash { specs.Covers (specs.Kept (specs.disk_of volumes.old)) (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures carried { specs.Carried volumes.old volumes.new }
 {
     let mut done: u64 = 0;
     loop {
@@ -1161,6 +1165,7 @@ fn store_all(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures carried { specs.Carried volumes.old volumes.new }
 {
     let mut done: u64 = 0;
     loop {
@@ -1194,6 +1199,7 @@ pub fn sync(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures carried { volumes.old.usable ≡ true → specs.Carried volumes.old volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -1231,6 +1237,8 @@ pub const DAMAGED: u64 = 4;
 pub const BAD_GRAPH: u64 = 5;
 pub const BAD_VOLUMES: u64 = 6;
 pub const OTHER_MEDIUM: u64 = 7;
+/// It turned up when there were machines or forwards already that are kept nowhere. This is the shell's to find.
+pub const LATE: u64 = 8;
 
 /// Looks at an area of 0.2 without a write: its header and selector, the bank that this names, the volumes and their maps, and
 /// whether they are what the bank says. The answer is `OPEN` if all of it is good, or else why not. A pending operation is no fault,
@@ -1324,6 +1332,7 @@ pub fn select(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures full { result ≢ Full }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
 {
     volumes.usable = false;
     volumes.mounted = false;
@@ -1843,6 +1852,8 @@ pub fn recover(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures done { result ≡ Done → (volumes.new.mounted ≡ true) × (specs.get_or volumes.new.work.old.graph 12 0 ≡ 0) }
     ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures spares { specs.Spares volumes.old volumes.new }
+    ensures full { result ≢ Full }
 {
     if !volumes.mounted {
         return Outcome::Refused;
@@ -2058,6 +2069,7 @@ pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     ensures full { result ≢ Full }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures steady { specs.Steady disks.old.volumes disks.new.volumes }
 {
     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {
         return Outcome::Refused;
@@ -2211,6 +2223,351 @@ pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
     }
 }
 
+/// Which volume the inventory says is machine `vm`'s disk, by its binding: the volume's number + 1, or 0 for none.
+pub fn bound(bank: &Bank, vm: u64) -> u64
+    requires { vm < 64 }
+    ensures { result ≡ specs.bound bank.now vm }
+    ensures its { result ≢ 0 → (k : ℕ) × (k < 128) × (specs.refers bank.now k ≡ result) }
+{
+    let at = (64 + vm * 64) as usize;
+    let id = bank[at + 9];
+    if bank[at] == 0 || bank[at + 8] != 2 || id == 0 {
+        return 0;
+    }
+    let mut k: u64 = 0;
+    while k < 128 {
+        if bank[(6272 + k * 8) as usize] == id {
+            return refers(bank, k);
+        }
+        k += 1;
+    }
+    0
+}
+
+/// For one request of a machine, the volumes of an inventory are used by their numbers, as those of an area of 0.1 are.
+fn lend(volumes: &mut Volumes)
+    requires { specs.Sound volumes.old × (volumes.old.mounted ≡ true) }
+    ensures { specs.Sound volumes.new }
+    ensures is { volumes.new ≡ record volumes.old { usable = true; mounted = false } }
+{
+    volumes.mounted = false;
+    volumes.usable = true;
+}
+
+/// After it they are the inventory's again; or if the drive failed, the area is closed until `select` has looked at it.
+fn give_back(volumes: &mut Volumes)
+    requires {
+        specs.Sound volumes.old
+          × (volumes.old.usable ≡ true → (volumes.old.seal.chunks ≡ (specs.disk_of volumes.old).now 1)
+              × specs.Shown (specs.disk_of volumes.old).now volumes.old.seal.area volumes.old.seal.generation volumes.old.seal.sum volumes.old.work.old.graph)
+    }
+    ensures { specs.Sound volumes.new }
+    ensures is { volumes.new ≡ record volumes.old { usable = false; mounted = volumes.old.usable; closed = cond volumes.old.usable volumes.old.closed 3 } }
+{
+    let good = volumes.usable;
+    volumes.usable = false;
+    volumes.mounted = good;
+    if !good {
+        volumes.closed = NOT_SAID;
+    }
+}
+
+/// Whether each machine has just the volume that the inventory binds to it.
+fn as_bound(disks: &Disks) -> bool
+    ensures { result ≡ true → (vm : ℕ) → vm < 64 → specs.get_or disks.now.of vm 0 ≡ specs.bound disks.now.volumes.work.old.graph vm }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        if disks.of[vm as usize] != bound(&disks.volumes.work.graph, vm) {
+            return false;
+        }
+        vm += 1;
+    }
+    true
+}
+
+/// No machine has a volume any more, nor the partition for its number, whose volume is not the one that the inventory binds to it.
+/// The volumes stay, and so does what every other machine has.
+fn let_go(disks: &mut Disks, hw: &Hw)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new }
+    ensures same { disks.new.volumes ≡ disks.old.volumes }
+    ensures kept {
+        (vm : ℕ) → vm < 64 → specs.get_or disks.old.of vm 0 ≡ specs.bound disks.old.volumes.work.old.graph vm
+          → specs.get_or disks.new.of vm 0 ≡ specs.get_or disks.old.of vm 0
+    }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        if disks.of[vm as usize] != bound(&disks.volumes.work.graph, vm) {
+            detach(disks, hw, vm);
+            set_bare(disks, hw, vm, true);
+        }
+        vm += 1;
+    }
+}
+
+/// The same of `take_up` while the volumes are lent.
+fn give_all(disks: &mut Disks, hw: &Hw) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new }
+    ensures steady { specs.Steady disks.old.volumes disks.new.volumes }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        let at = (64 + vm * 64) as usize;
+        let mark = bound(&disks.volumes.work.graph, vm);
+        let its = disks.volumes.work.graph[at + 10];
+        let bare = disks.volumes.work.graph[at] != 0 && disks.volumes.work.graph[at + 11] == 0;
+        if mark != 0 {
+            if disks.of[vm as usize] == 0 && !matches!(attach(disks, hw, vm, mark - 1), Outcome::Done) {
+                return false;
+            }
+            if disks.told[vm as usize] != its {
+                return false;
+            }
+        }
+        // Only now: without its volume it is not to find its partition.
+        if (disks.bare[vm as usize] != 0) != bare {
+            set_bare(disks, hw, vm, bare);
+        }
+        vm += 1;
+    }
+    true
+}
+
+/// Gives each machine the volume that the inventory binds to it, of the size that the inventory says, and lets each have its
+/// number's partition without one or not, as that says too. A machine that has just that already is left alone, so one that runs
+/// sees nothing of it. If it is not done, the area is closed, and a machine that is without its volume has no disk. It writes
+/// nothing.
+pub fn take_up(disks: &mut Disks, hw: &Hw) -> bool
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { specs.Orderly disks.new }
+    ensures same { (disks.new.volumes.seal ≡ disks.old.volumes.seal) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true)
+          × ((vm : ℕ) → vm < 64 → specs.get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
+    }
+    ensures not_done { result ≡ false → disks.new.volumes.mounted ≡ false }
+    ensures unusable { disks.new.volumes.usable ≡ false }
+{
+    let_go(disks, hw);
+    // By number, as on an area of 0.1: that finds each volume there, of a size, and no other machine's.
+    lend(&mut disks.volumes);
+    let good = give_all(disks, hw);
+    give_back(&mut disks.volumes);
+    if good && disks.volumes.mounted && as_bound(disks) {
+        return true;
+    }
+    if disks.volumes.mounted {
+        shut(disks, BAD_VOLUMES);
+    }
+    false
+}
+
+/// Closes the area of an inventory, for that reason: its volumes are served no more. Nothing is written.
+pub fn shut(disks: &mut Disks, why: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures closed { (disks.new.volumes.mounted ≡ false) × (disks.new.volumes.usable ≡ false) }
+    ensures same { (disks.new.volumes.seal ≡ disks.old.volumes.seal) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) }
+{
+    disks.volumes.usable = false;
+    disks.volumes.mounted = false;
+    disks.volumes.closed = why;
+}
+
+/// Leaves an inventory that nothing here was made of, so that it is no more expected than another one. The machines keep what they have.
+pub fn pass_by(disks: &mut Disks, why: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures closed { (disks.new.volumes.mounted ≡ false) × (disks.new.volumes.usable ≡ false) × (disks.new.volumes.seal.area ≡ 0) }
+{
+    shut(disks, why);
+    disks.volumes.seal = Seal { area: 0, chunks: 0, generation: 0, sum: 0 };
+    disks.volumes.doubt = false;
+}
+
+/// The same after its machines are out of the table again: none has a volume.
+pub fn put_down(disks: &mut Disks, hw: &Hw)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × ((i : ℕ) → i < 64 → specs.get_or disks.new.of i 0 ≡ 0) }
+    ensures closed { (disks.new.volumes.mounted ≡ false) × (disks.new.volumes.usable ≡ false) × (disks.new.volumes.seal.area ≡ 0) }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        detach(disks, hw, vm);
+        set_bare(disks, hw, vm, false);
+        vm += 1;
+    }
+    pass_by(disks, disks.volumes.closed);
+}
+
+/// Finds the inventory (`select`). The machines keep what they have.
+pub fn find_inventory(disks: &mut Disks, hw: &Hw) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures mounted { disks.new.volumes.mounted ≡ result }
+    ensures unusable { disks.new.volumes.usable ≡ false }
+    ensures known { result ≡ true → specs.Expected disks.old.volumes disks.new.volumes }
+{
+    matches!(select(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done)
+}
+
+/// Looks at an inventory again that the drive failed a request for. Not if nobody knows which generation the drive has
+/// (`doubt`): then the shell has to look first, since what it knows of the machines may not be what is there.
+fn woken(disks: &mut Disks, hw: &Hw) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures same { result ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures words { disks.new.volumes.work.old.words ≡ disks.old.volumes.work.old.words }
+    ensures idle { (disks.old.volumes.usable ≡ true) ⊎ (disks.old.volumes.mounted ≡ true) → (disks.new ≡ disks.old) × (result ≡ true) }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+{
+    if disks.volumes.usable || disks.volumes.mounted || disks.volumes.seal.area == 0 {
+        return true;
+    }
+    if disks.volumes.doubt {
+        return false;
+    }
+    matches!(select(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done)
+}
+
+/// Does what machine `vm` asks of its volume, while the volumes are used by their numbers: `kind` is `READ`, `WRITE` or `FLUSH`, for `bytes` bytes from
+/// its sector `sector` on. What it writes was taken in before (`take_in`), and what it reads goes to `at` in the
+/// buffer that is shared with the drives. It says whether
+/// all of it went well. The drive has done it by then. After it failed a request, the area is looked at
+/// again first (`open`).
+///
+/// If it says so, then a write left the words on the volume that were in `work.words` before this began, and
+/// nothing else is changed; the words that go to the buffer are what the volume holds; and after a flush a crash
+/// finds only what the area holds now. Whatever it says, a crash or a failure on the way left every other volume, and
+/// of this one all but the sectors that were to be written (`Serving`).
+fn serve_volume(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes: u64, at: u64) -> bool
+    requires { specs.Orderly disks.old × (vm < 64) × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures has { result ≡ true → specs.get_or disks.old.of vm 0 ≢ 0 }
+    ensures fits {
+        result ≡ true → kind ≢ 0 → (1 ≤ bytes) × (bytes % 512 ≡ 0)
+          × (sector + bytes / 512 ≤ specs.size_of (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1))
+    }
+    ensures writes {
+        result ≡ true → kind ≡ 1
+          → specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.get_or disks.old.of vm 0 - 1) sector (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words)
+    }
+    ensures same {
+        result ≡ true → kind ≢ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+    }
+    ensures reads {
+        result ≡ true → kind ≢ 0 → kind ≢ 1 → (i : ℕ) → i < bytes / 512 * 64
+          → specs.get_or disks.new.volumes.work.old.words i 0
+              ≡ specs.content (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1) (sector * 64 + i)
+    }
+    ensures flushes {
+        result ≡ true → kind ≡ 0
+          → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
+    }
+    ensures crash {
+        disks.old.volumes.usable ≡ true → kind ≢ 1
+          → specs.Covers (specs.Kept (specs.disk_of disks.old.volumes)) (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures crash_written {
+        disks.old.volumes.usable ≡ true → kind ≡ 1
+          → specs.Covers
+              (specs.Serving (specs.disk_of disks.old.volumes) (specs.get_or disks.old.of vm 0 - 1) sector
+                (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words))
+              (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures carried { disks.old.volumes.usable ≡ true → specs.Carried disks.old.volumes disks.new.volumes }
+    ensures works { result ≡ true → disks.new.volumes.usable ≡ true }
+{
+    if disks.volumes.mounted {
+        return false;
+    }
+    let mark = disks.of[vm as usize];
+    if mark == 0 || kind != FLUSH && (bytes == 0 || bytes > 131072 || bytes % 512 != 0 || sector > 0x200_0000) {
+        return false;
+    }
+    let vol = mark - 1;
+    if !disks.volumes.usable && !matches!(open(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done) {
+        return false;
+    }
+    if kind == FLUSH {
+        return matches!(sync(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done);
+    }
+    let count = bytes / 512;
+    if kind == WRITE {
+        return store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
+    }
+    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {
+        return false;
+    }
+    to_buffer(hw, &disks.volumes.work.words, count * 64, at);
+    true
+}
+
+/// The same on an area of 0.2. The volume has to be the one that the inventory binds to the machine, so what a machine reaches is its
+/// own public volume, and never a hidden one.
+fn serve_next(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes: u64, at: u64) -> bool
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (vm < 64) × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures has { result ≡ true → specs.get_or disks.old.of vm 0 ≢ 0 }
+    ensures fits {
+        result ≡ true → kind ≢ 0 → (1 ≤ bytes) × (bytes % 512 ≡ 0)
+          × (sector + bytes / 512 ≤ specs.size_of (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1))
+    }
+    ensures writes {
+        result ≡ true → kind ≡ 1
+          → specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+              (specs.get_or disks.old.of vm 0 - 1) sector (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words)
+    }
+    ensures same {
+        result ≡ true → kind ≢ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now
+    }
+    ensures reads {
+        result ≡ true → kind ≢ 0 → kind ≢ 1 → (i : ℕ) → i < bytes / 512 * 64
+          → specs.get_or disks.new.volumes.work.old.words i 0
+              ≡ specs.content (specs.disk_of disks.old.volumes).now (specs.get_or disks.old.of vm 0 - 1) (sector * 64 + i)
+    }
+    ensures flushes {
+        result ≡ true → kind ≡ 0
+          → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
+    }
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures its_own {
+        result ≡ true → disks.new.volumes.mounted ≡ true
+          → (k : ℕ) × (k < 128) × (specs.refers disks.new.volumes.work.old.graph k ≡ specs.get_or disks.old.of vm 0)
+    }
+    ensures next_crash {
+        disks.old.volumes.mounted ≡ true → kind ≢ 1
+          → specs.Covers (specs.Kept (specs.disk_of disks.old.volumes)) (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures next_crash_written {
+        disks.old.volumes.mounted ≡ true → kind ≡ 1
+          → specs.Covers
+              (specs.Serving (specs.disk_of disks.old.volumes) (specs.get_or disks.old.of vm 0 - 1) sector
+                (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words))
+              (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures same_inventory {
+        disks.old.volumes.mounted ≡ true → (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (result ≡ true → disks.new.volumes.mounted ≡ true)
+    }
+{
+    let mark = disks.of[vm as usize];
+    if mark == 0 || bound(&disks.volumes.work.graph, vm) != mark {
+        return false;
+    }
+    lend(&mut disks.volumes);
+    let did = serve_volume(disks, hw, vm, kind, sector, bytes, at);
+    give_back(&mut disks.volumes);
+    did
+}
+
 /// Does what machine `vm` asks of its volume: `kind` is `READ`, `WRITE` or `FLUSH`, for `bytes` bytes from
 /// its sector `sector` on. What it writes was taken in before (`take_in`), and what it reads goes to `at` in the
 /// buffer that is shared with the drives. It says whether
@@ -2259,30 +2616,53 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
               (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
     }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures its_own {
+        result ≡ true → disks.new.volumes.mounted ≡ true
+          → (k : ℕ) × (k < 128) × (specs.refers disks.new.volumes.work.old.graph k ≡ specs.get_or disks.old.of vm 0)
+    }
+    ensures next_crash {
+        disks.old.volumes.mounted ≡ true → kind ≢ 1
+          → specs.Covers (specs.Kept (specs.disk_of disks.old.volumes)) (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures next_crash_written {
+        disks.old.volumes.mounted ≡ true → kind ≡ 1
+          → specs.Covers
+              (specs.Serving (specs.disk_of disks.old.volumes) (specs.get_or disks.old.of vm 0 - 1) sector
+                (specs.take (bytes / 512 * 64) disks.old.volumes.work.old.words))
+              (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures same_inventory {
+        disks.old.volumes.mounted ≡ true → (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (result ≡ true → disks.new.volumes.mounted ≡ true)
+    }
 {
+    if !woken(disks, hw) {
+        return false;
+    }
     if disks.volumes.mounted {
-        return false;
+        return serve_next(disks, hw, vm, kind, sector, bytes, at);
     }
-    let mark = disks.of[vm as usize];
-    if mark == 0 || kind != FLUSH && (bytes == 0 || bytes > 131072 || bytes % 512 != 0 || sector > 0x200_0000) {
-        return false;
+    serve_volume(disks, hw, vm, kind, sector, bytes, at)
+}
+
+/// The same of `sync_all` on an area of 0.2.
+fn sync_next(disks: &mut Disks, hw: &Hw) -> Outcome
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures done {
+        result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
     }
-    let vol = mark - 1;
-    if !disks.volumes.usable && !matches!(open(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done) {
-        return false;
+    ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures same_inventory {
+        (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (result ≡ Done → disks.new.volumes.mounted ≡ true)
     }
-    if kind == FLUSH {
-        return matches!(sync(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done);
-    }
-    let count = bytes / 512;
-    if kind == WRITE {
-        return store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
-    }
-    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {
-        return false;
-    }
-    to_buffer(hw, &disks.volumes.work.words, count * 64, at);
-    true
+{
+    lend(&mut disks.volumes);
+    let did = sync(&mut disks.volumes, hw, &mut disks.slots);
+    give_back(&mut disks.volumes);
+    did
 }
 
 /// Has the drive keep what was written to the volumes, before the drive is given up.
@@ -2294,8 +2674,102 @@ pub fn sync_all(disks: &mut Disks, hw: &Hw) -> Outcome
         result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
     }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures same_inventory {
+        disks.old.volumes.mounted ≡ true → (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (result ≡ Done → disks.new.volumes.mounted ≡ true)
+    }
 {
+    if !woken(disks, hw) {
+        return Outcome::Failed;
+    }
+    if disks.volumes.mounted {
+        return sync_next(disks, hw);
+    }
     sync(&mut disks.volumes, hw, &mut disks.slots)
+}
+
+/// Makes the draft a copy of the inventory that is selected (`begin`).
+pub fn draft(disks: &mut Disks)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures same {
+        (disks.new.volumes.mounted ≡ disks.old.volumes.mounted) × (disks.new.volumes.usable ≡ disks.old.volumes.usable) × (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.medium ≡ disks.old.volumes.medium)
+    }
+    ensures copied { (i : ℕ) → i ≢ 3 → specs.get_or disks.new.volumes.work.old.draft i 0 ≡ specs.get_or disks.old.volumes.work.old.graph i 0 }
+{
+    begin(&mut disks.volumes);
+}
+
+/// Publishes the draft (`publish`). What the machines have is as it was: that is for the shell to change, and only after `Done`.
+pub fn publish_draft(disks: &mut Disks, hw: &Hw) -> Outcome
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ Done → (disks.new.volumes.mounted ≡ true) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.draft)
+          × (disks.new.volumes.seal.generation ≡ disks.old.volumes.seal.generation + 1) × (disks.new.volumes.seal.area ≡ disks.old.volumes.seal.area)
+    }
+    ensures refused {
+        result ≡ Refused → (specs.disk_of disks.new.volumes ≡ specs.disk_of disks.old.volumes) × (disks.new.volumes.mounted ≡ disks.old.volumes.mounted)
+          × (disks.new.volumes.seal ≡ disks.old.volumes.seal)
+    }
+    ensures failed { result ≡ Failed → (disks.new.volumes.mounted ≡ false) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+    ensures full { result ≢ Full }
+{
+    publish(&mut disks.volumes, hw, &mut disks.slots)
+}
+
+/// Makes the volume of target `i` of the pending BUILD: with zeros (`make_target`), or as a clone of volume `from` (`branch_target`).
+pub fn build(disks: &mut Disks, hw: &Hw, i: u64, from: u64) -> Outcome
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ Done → (disks.new.volumes.mounted ≡ true) × (specs.get_or disks.old.volumes.work.old.graph 12 0 ≡ 1) }
+    ensures refused { result ≡ Refused → (specs.disk_of disks.new.volumes ≡ specs.disk_of disks.old.volumes) × (disks.new.volumes.mounted ≡ disks.old.volumes.mounted) }
+    ensures failed { result ≡ Failed → disks.new.volumes.mounted ≡ false }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+    ensures full { result ≢ Full }
+{
+    if from >= VOLUMES {
+        make_target(&mut disks.volumes, hw, &mut disks.slots, i)
+    } else {
+        branch_target(&mut disks.volumes, hw, &mut disks.slots, i, from)
+    }
+}
+
+/// Whether some machine has a volume that a target of the pending operation names.
+fn target_taken(disks: &Disks) -> bool
+    ensures {
+        result ≡ false → (i vm : ℕ) → i < 4 → vm < 64 → specs.get_or disks.now.of vm 0 ≢ 0
+          → specs.refers disks.now.volumes.work.old.graph (384 + i) ≢ specs.get_or disks.now.of vm 0
+    }
+{
+    let mut i: u64 = 0;
+    while i < 4 {
+        let mark = refers(&disks.volumes.work.graph, TARGETS + i);
+        let mut vm: usize = 0;
+        while vm < 64 {
+            if mark != 0 && disks.of[vm] == mark {
+                return true;
+            }
+            vm += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Finishes the operation that is pending (`recover`): when that is asked for, and to end a CLEAN that was just published. It is
+/// `Refused` if a machine has a volume that this would remove.
+pub fn finish(disks: &mut Disks, hw: &Hw) -> Outcome
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ Done → (disks.new.volumes.mounted ≡ true) × (specs.get_or disks.new.volumes.work.old.graph 12 0 ≡ 0) }
+    ensures full { result ≢ Full }
+{
+    if target_taken(disks) {
+        return Outcome::Refused;
+    }
+    recover(&mut disks.volumes, hw, &mut disks.slots)
 }
 
 /// Makes an area of 0.1 one of 0.2, with an inventory in which nothing was published. **There is no way back.** It is `Refused` while a

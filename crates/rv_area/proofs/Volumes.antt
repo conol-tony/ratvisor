@@ -11,7 +11,9 @@ from Rattle.rv_area.crate.needs use select-returns-goal, ready-settles-fit-requi
     branch_public-clone-requires-goal, branch_hidden-index-requires-goal, branch_hidden-clone_as-outcome-requires-goal,
     seen_as-record_of-said-requires-goal, seen_as-returns-then-record-its-goal, seen_as-returns-then-same_words-goal,
     take_away-index-requires-goal, take_away-delete-outcome-requires-goal, recover-publish-outcome-requires-goal, recover-loop-word-init-goal,
-    recover-loop-word-preserved-goal, take_in-returns-goal, new_volumes-returns-clause-sound-goal, open-returns-then-area_sectors-lt132096-goal,
+    recover-loop-word-preserved-goal, recover-returns-then-not-mounted-clause-spares-goal, recover-returns-then-pending-eq0-clause-spares-goal,
+    recover-returns-then-not-matches-clause-spares-goal, recover-loop-i-init-goal, recover-returns-then-not-matches-2-clause-spares-goal, recover-loop-i-preserved-goal,
+    recover-returns-then-pending-ne0-clause-spares-goal, recover-returns-clause-spares-goal, take_in-returns-goal, new_volumes-returns-clause-sound-goal, open-returns-then-area_sectors-lt132096-goal,
     open-returns-then-chunks-gt4194304-goal, make_area-returns-then-sectors-goal, make_area-returns-then-not-is_blank-goal,
     make_area-returns-then-not-name_seen-goal, make_area-returns-then-kept-goal, size_of-returns-goal, name_of-returns-goal,
     find_named-returns-goal, fetch-returns-goal, sync-returns-goal, select-returns-then-area_sectors-lt132096-goal,
@@ -23,10 +25,11 @@ from Rattle.rv_area.crate.needs use copy_named-returns-goal, make_named-returns-
     is_blank-loop-at-preserved-goal, make_area-returns-goal, make_area-returns-then-not-is_blank-clause-crash-goal,
     make_area-returns-then-sectors-clause-crash-goal, make_area-returns-then-not-name_seen-clause-crash-goal, make_area-returns-then-kept-clause-crash-goal, store-returns-goal
 from Rattle.rv_volumes.specs use bank_at, crc_bits, crc_of, crc_run, header_word, sealed, selector_word, before, Reads, Request, Meant, Publishing
-from Rattle.rv_volumes.types use Seal
-from Rattle.rv_area.specs use Stays, Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
+from Rattle.rv_volumes.types use Done, Seal
+from Rattle.rv_volumes.specs use refers
+from Rattle.rv_area.specs use Holds, Spares, Stays, Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
 from Rattle.rv_area.types use Volumes
-from native.List use drop, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, length, length-take_of_le, take
+from native.List use drop, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, length, length-take_of_le, take
 from std.Bool use Bool, false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -292,6 +295,11 @@ shown_front m s area gen total graph long front is =
         | inl a ↦ front (bank_at gen * 64 + i) (omega (a, lt, long)) (inr (omega (a, lt, long)))
         | inr b ↦ front (bank_at gen * 64 + i) (omega (b, lt, long)) (inr (omega (b, lt, long))) ])),
       is.2, is.3 )
+
+-- A request on what is in a volume changes no word before the maps.
+pub shown_low : (m s : Image) (area gen total : ℕ) (graph : List ℕ) → length graph ≡ 16384 → ((w : ℕ) → w < 65536 → s w ≡ m w)
+    → Shown m area gen total graph → Shown s area gen total graph
+shown_low m s area gen total graph long low = shown_front m s area gen total graph long (λ w lt _. low w omega)
 
 -- Volumes of an inventory, after a request that kept that inventory: they are as good as they were, if the store left them so.
 abbrev pub Good : Volumes Token Medium → Volumes Token Medium → Type 0
@@ -627,13 +635,127 @@ pub recover-publish-outcome-requires {𝓁} : recover-publish-outcome-requires-g
 unfolding Stays
 recover-publish-outcome-requires known = grind_qf
 
+-- Where a target is named is one word.
+target_word : (g h : List ℕ) (k : ℕ) → k < 4 → get_or g (24 + k * 8) 0 ≡ get_or h (24 + k * 8) 0 → refers g (384 + k) ≡ refers h (384 + k)
+unfolding refers
+target_word g h k lt same = grind (lt, same)
+
+Without : List ℕ → ℕ → Type 0
+Without g u = (i : ℕ) → i < 4 → refers g (384 + i) ≢ u + 1
+
+spare_step : (v0 a b : Volumes Token Medium) → Spares v0 a → ((u : ℕ) → Without v0.work.old.graph u → Holds (disk_of a) u → Holds (disk_of b) u) → Spares v0 b
+unfolding Spares Without
+spare_step v0 a b was on u none h = on u none (was u none h)
+
+spare_none : (v0 : Volumes Token Medium) → Spares v0 v0
+unfolding Spares
+spare_none v0 u _ h = h
+
+spare_as : (v0 a b : Volumes Token Medium) → b ≡ a → Spares v0 a → Spares v0 b
+spare_as v0 a b is s = subst (λ (x : Volumes Token Medium). Spares v0 x) (sym is) s
+
+-- The drive was not asked anything.
+spare_disk : (v0 a b : Volumes Token Medium) → disk_of b ≡ disk_of a → Spares v0 a → Spares v0 b
+spare_disk v0 a b is s = spare_step v0 a b s (λ u _ h. subst (λ (d : Disk). Holds d u) (sym is) h)
+
 pub recover-loop-word-init {𝓁} : recover-loop-word-init-goal {𝓁}
 unfolding Stays
-recover-loop-word-init known = grind_qf
+recover-loop-word-init known =
+    let i = known.loop-i.invariant in
+    let m = known.begin-2.ensures.value in
+    let s = known.begin-2.ensures.same in
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+      spare_disk known.args.volumes.old known.loop-i.volumes known.borrow-begin-2.new (ap (λ (x : Medium). plain x.disk) m) i.6)
 
 pub recover-loop-word-preserved {𝓁} : recover-loop-word-preserved-goal {𝓁}
-unfolding Stays
-recover-loop-word-preserved known = grind_qf
+unfolding Stays Spares
+recover-loop-word-preserved known =
+    let i = known.loop-word.invariant in
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, λ u none h. i.5 u none h)
+
+pub recover-returns-then-not-mounted-clause-spares {𝓁} : recover-returns-then-not-mounted-clause-spares-goal {𝓁}
+recover-returns-then-not-mounted-clause-spares known =
+    spare_as known.args.volumes.old known.args.volumes.old known.args.volumes.new known.end-volumes (spare_none known.args.volumes.old)
+
+pub recover-returns-then-pending-eq0-clause-spares {𝓁} : recover-returns-then-pending-eq0-clause-spares-goal {𝓁}
+recover-returns-then-pending-eq0-clause-spares known =
+    spare_as known.args.volumes.old known.args.volumes.old known.args.volumes.new known.end-volumes (spare_none known.args.volumes.old)
+
+pub recover-returns-then-not-matches-clause-spares {𝓁} : recover-returns-then-not-matches-clause-spares-goal {𝓁}
+recover-returns-then-not-matches-clause-spares known =
+    let v0 = known.args.volumes.old in
+    let begun = spare_disk v0 v0 known.borrow-begin.new (ap (λ (x : Medium). plain x.disk) known.begin.ensures.value) (spare_none v0) in
+    spare_as v0 known.borrow-publish-then-pending-eq1.new known.args.volumes.new known.end-volumes
+      (spare_step v0 known.borrow-begin.new known.borrow-publish-then-pending-eq1.new begun (λ u _ h. known.publish-outcome.ensures.holds u h))
+
+pub recover-loop-i-init {𝓁} : recover-loop-i-init-goal {𝓁}
+recover-loop-i-init known =
+    let v0 = known.args.volumes.old in
+    let v = known.if-pending-eq1.volumes in
+    elim known.if-pending-eq1.branch [
+      | inl way ↦
+          let e = way.publish-outcome.ensures in
+          let did : way.publish-outcome.result ≡ Done = elim way.matches!match-outcome.branch [
+            | inl w ↦ w.matches!in-Done.is
+            | inr w ↦ absurd (grind only (w.value-is, way.if-not-matches.is)) ] in
+          let d = e.done did in
+          let new = way.borrow-publish-then-pending-eq1.new in
+          let c = way.begin.ensures in
+          let begun = spare_disk v0 v0 way.borrow-begin.new (ap (λ (x : Medium). plain x.disk) c.value) (spare_none v0) in
+          let same : (k : ℕ) → k < 4 → refers v.work.old.graph (384 + k) ≡ refers v0.work.old.graph (384 + k) = λ k lt.
+              target_word v.work.old.graph v0.work.old.graph k lt
+                (ap (λ (x : Volumes Token Medium). get_or x.work.old.graph (24 + k * 8) 0) way.volumes-is
+                  ∙ ap (λ g. get_or g (24 + k * 8) 0) d.1
+                  ∙ get_or-set-ne way.borrow-begin.new.work.old.draft 12 (24 + k * 8) 2 0 omega
+                  ∙ c.copied (24 + k * 8) omega) in
+          ( omega, subst Sound (sym way.volumes-is) e.value, ap (λ (x : Volumes Token Medium). x.mounted) way.volumes-is ∙ d.0,
+            grind only (way.volumes-is, e.failed_mono, c.value), grind only (way.volumes-is, e.spent, c), same,
+            spare_as v0 new v way.volumes-is (spare_step v0 way.borrow-begin.new new begun (λ u _ h. e.holds u h)) )
+      | inr way ↦
+          ( omega, subst Sound (sym way.volumes-is) known.requires, ap (λ (x : Volumes Token Medium). x.mounted) way.volumes-is ∙ known.if-not-mounted.is,
+            grind only (way.volumes-is), grind only (way.volumes-is), (λ k lt. ap (λ (x : Volumes Token Medium). refers x.work.old.graph (384 + k)) way.volumes-is),
+            spare_as v0 v0 v way.volumes-is (spare_none v0) ) ]
+
+-- Of what was there only a target of the pending operation is taken away.
+spare_clean : (v0 a b : Volumes Token Medium) (i : ℕ) → i < 4 → refers a.work.old.graph (384 + i) ≡ refers v0.work.old.graph (384 + i) → Spares v0 a
+    → ((u : ℕ) → refers a.work.old.graph (384 + i) ≢ u + 1 → Holds (disk_of a) u → Holds (disk_of b) u) → Spares v0 b
+unfolding Without
+spare_clean v0 a b i lt same was on = spare_step v0 a b was (λ u none h. on u (λ z. none i lt (sym same ∙ z)) h)
+
+pub recover-returns-then-not-matches-2-clause-spares {𝓁} : recover-returns-then-not-matches-2-clause-spares-goal {𝓁}
+recover-returns-then-not-matches-2-clause-spares known =
+    let v0 = known.args.volumes.old in
+    let i = known.loop-i.invariant in
+    spare_as v0 known.borrow-clean_target-2.new known.args.volumes.new known.end-volumes
+      (spare_clean v0 known.loop-i.volumes known.borrow-clean_target-2.new known.loop-i.i known.loop-i-test.is (i.5 known.loop-i.i known.loop-i-test.is) i.6
+        known.clean_target-outcome.ensures.holds)
+
+pub recover-loop-i-preserved {𝓁} : recover-loop-i-preserved-goal {𝓁}
+recover-loop-i-preserved known =
+    let v0 = known.args.volumes.old in
+    let i = known.loop-i.invariant in
+    let e = known.clean_target-outcome.ensures in
+    let did : known.clean_target-outcome.result ≡ Done = elim known.matches!match-outcome-2.branch [
+      | inl w ↦ w.matches!in-Done-outcome.is
+      | inr w ↦ absurd (grind only (w.value-is, known.if-not-matches-2.is)) ] in
+    ( omega (known.i.is, known.loop-i-test.is), e.value, (e.done did).0, grind only (i.3, e.failed_mono), grind only (i.4, e.spent),
+      (λ k lt. ap (λ g. refers g (384 + k)) e.graph.0 ∙ i.5 k lt),
+      spare_clean v0 known.loop-i.volumes known.borrow-clean_target-2.new known.loop-i.i known.loop-i-test.is (i.5 known.loop-i.i known.loop-i-test.is) i.6 e.holds )
+
+last_spares : (v0 a b n : Volumes Token Medium) → n ≡ b → Spares v0 a → ((u : ℕ) → Holds (disk_of a) u → Holds (disk_of b) u) → Spares v0 n
+last_spares v0 a b n is was on = spare_as v0 b n is (spare_step v0 a b was (λ u _ h. on u h))
+
+pub recover-returns-then-pending-ne0-clause-spares {𝓁} : recover-returns-then-pending-ne0-clause-spares-goal {𝓁}
+unfolding Spares
+recover-returns-then-pending-ne0-clause-spares known =
+    last_spares known.args.volumes.old known.borrow-begin-2.new known.borrow-publish-3.new known.args.volumes.new known.end-volumes
+      known.loop-word.invariant.5 known.publish-outcome-2.ensures.holds
+
+pub recover-returns-clause-spares {𝓁} : recover-returns-clause-spares-goal {𝓁}
+unfolding Spares
+recover-returns-clause-spares known =
+    last_spares known.args.volumes.old known.borrow-begin-2.new known.borrow-publish-3.new known.args.volumes.new known.end-volumes
+      known.loop-word.invariant.5 known.publish-outcome-2.ensures.holds
 
 pub take_in-returns {𝓁} : take_in-returns-goal {𝓁}
 unfolding Stays

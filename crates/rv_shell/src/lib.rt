@@ -8,20 +8,21 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Full, Refused };
 
-use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
-    size_of, unused, whose};
+use rv_area::{BAD_GRAPH, Disks, LATE, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
+    pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
-use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
+use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
-use rv_net::{Lease, MOST_WAYS, Talk, TalkSix, Ways, close, disconnect, forward, no_lease, no_ways, outside_address, outside_six};
+use rv_net::{Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
+use rv_switch::{ACCESS, Gateway, Graph, PRIVATE, Port, Switch, TRUNK, graph_check, port_from, turned};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, job_at, type_byte, why, wipe,
+    card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, job_at, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
@@ -213,6 +214,257 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
     vms.name_hi[slot] = hi;
     vms.owner[slot] = next_owner(vms.owner[slot]);
     slot
+}
+
+/// Whether a machine may have `size` MiB, as `vm create` makes them: an even number, and whole gigabytes above three.
+fn is_sized(size: u64) -> bool
+    ensures { result ≡ true → specs.Sized size × (size ≤ 16777216) }
+{
+    size >= 2 && size <= MOST_MEMORY && size % 2 == 0 && (size <= 3072 || size % 1024 == 0)
+}
+
+/// Adds the machine that the inventory has in place `slot`: stopped, with no place in memory yet. False, and nothing is changed, if
+/// there is one, or its size, processors or name are not what a machine's may be, or another has that name.
+fn restore(vms: &mut Vms, slot: usize, size: u64, vcpus: u64, lo: u64, hi: u64) -> bool
+    requires { specs.Good vms.old × specs.Named vms.old }
+    ensures { specs.Good vms.new × specs.Named vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures refused { result ≡ false → vms.new ≡ vms.old }
+    ensures made {
+        result ≡ true → (slot < 64) × specs.Made vms.old vms.new slot size vcpus (specs.make_name lo hi) × (get_or vms.new.base slot 0 ≡ 0)
+    }
+    ensures owner { result ≡ true → specs.OwnerGrown vms.old vms.new slot }
+{
+    if slot >= MAX_VMS || !is_sized(size) || vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS {
+        return false;
+    }
+    if vms.state[slot] != ABSENT {
+        return false;
+    }
+    vms.state[slot] = STOPPED;
+    vms.base[slot] = 0;
+    vms.size[slot] = size;
+    vms.vcpus[slot] = vcpus;
+    vms.name_lo[slot] = lo;
+    vms.name_hi[slot] = hi;
+    vms.owner[slot] = next_owner(vms.owner[slot]);
+    true
+}
+
+/// Whether there is no machine at all.
+fn nobody(vms: &Vms) -> bool
+    ensures { result ≡ true → specs.Nobody vms.now }
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] != ABSENT {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the inventory's machines can be ones here: their sizes, processors and names, of which no two are the same.
+fn machines_good(bank: &Bank) -> bool
+{
+    let mut slot: usize = 0;
+    while slot < MAX_VMS {
+        let at = 64 + slot * 64;
+        if bank[at] != 0 {
+            if !is_sized(bank[at + 2]) || bank[at + 3] == 0 || bank[at + 3] > MOST_VCPUS || !is_valid_name(bank[at + 4], bank[at + 5]) {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < slot {
+                let other = 64 + j * 64;
+                if bank[other] != 0 && bank[other + 4] == bank[at + 4] && bank[other + 5] == bank[at + 5] {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// The first eight bytes of the GUID of a machine's own partition, as the partition table has them. In the other eight, the first
+/// is 0x80, and the last is the machine's number.
+const PARTITION: u64 = 0x6f72_6973_7261_7476;
+
+/// Whether what the inventory says of the disk of the machine in place `slot` fits together (docs/INVENTORY.md): no disk, the partition
+/// for its number, or a volume with sectors; what it goes back to; and the private network of its own number.
+fn disk_row_good(bank: &Bank, slot: usize) -> bool
+    requires { slot < 64 }
+{
+    let at = 64 + slot * 64;
+    let sectors = bank[at + 10];
+    let back = bank[at + 11];
+    if bank[at + 24] != slot as u64 {
+        return false;
+    }
+    if bank[at + 8] == 1 {
+        return sectors != 0 && back == 1 && bank[at + 26] == PARTITION && bank[at + 27] == slot as u64 * 0x100_0000_0000_0000 + 0x80;
+    }
+    if bank[at + 26] != 0 || bank[at + 27] != 0 {
+        return false;
+    }
+    if bank[at + 8] == 0 { sectors == 0 && back == 0 } else { sectors != 0 && sectors <= 0x200_0000 && back <= 1 }
+}
+
+/// The same of every machine that the inventory has.
+fn disk_rows_good(bank: &Bank) -> bool
+{
+    let mut slot: usize = 0;
+    while slot < MAX_VMS {
+        if bank[64 + slot * 64] != 0 && !disk_row_good(bank, slot) {
+            return false;
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// A row of 64 words.
+fn row_at(bank: &Bank, at: usize) -> [u64; 64]
+    requires { at + 64 ≤ 16384 }
+    ensures { (i : ℕ) → i < 64 → get_or result i 0 ≡ get_or bank.now (at + i) 0 }
+{
+    let mut row = [0u64; 64];
+    let mut i: usize = 0;
+    while i < 64 {
+        row[i] = bank[at + i];
+        i += 1;
+    }
+    row
+}
+
+/// Makes every port what the inventory says. A machine without an address of its own has the one of its place; so has a place without a
+/// machine.
+fn load_ports(bank: &Bank, graph: &mut Graph)
+    ensures { (vm : ℕ) → vm < 64 → specs.PortLoaded bank.now graph.new vm }
+{
+    let mut vm: usize = 0;
+    while vm < MAX_VMS {
+        let row = row_at(bank, 64 + vm * 64);
+        let mut port = port_from(&row);
+        if row[23] == 0 {
+            port.mac = turned(card_mac(vm as u64));
+        }
+        graph.ports[vm] = port;
+        vm += 1;
+    }
+}
+
+/// Makes the graph what the inventory says of switches, ports, gateways and the uplink, and says whether that may be used.
+fn load_graph(bank: &Bank, graph: &mut Graph) -> bool
+    ensures { result ≡ true → specs.GraphFine graph.new }
+    ensures ports { (vm : ℕ) → vm < 64 → specs.PortLoaded bank.now graph.new vm }
+{
+    let mut i: usize = 0;
+    while i < 8 {
+        let at = 4160 + i * 64;
+        graph.switches[i] = Switch { id: bank[at], name_low: bank[at + 1], name_high: bank[at + 2] };
+        i += 1;
+    }
+    let mut fits = true;
+    i = 0;
+    while i < 16 {
+        let at = 4672 + i * 64;
+        fits = fits && (bank[at] == 0 || bank[at + 3] == 24);
+        graph.gateways[i] = Gateway { switch: bank[at], vlan: bank[at + 1], address: bank[at + 2], mode: bank[at + 4] };
+        i += 1;
+    }
+    let up = 6208;
+    let vlans = [bank[up + 3], bank[up + 4], bank[up + 5], bank[up + 6], bank[up + 7], bank[up + 8], bank[up + 9], bank[up + 10]];
+    // Its roles are private (for NAT), access and trunk, as 0 to 2.
+    let mode = if bank[up] == 0 { PRIVATE } else if bank[up] == 1 { ACCESS } else { TRUNK };
+    fits = fits && bank[up] <= 2;
+    graph.uplink = Port { mode, switch: bank[up + 1], count: bank[up + 2], vlans, mac: turned(bank[up + 11]), binding: bank[up + 13] };
+    load_ports(bank, graph);
+    fits && switch_names_good(bank) && graph_check(graph)
+}
+
+/// Whether every switch has a valid name, and no two have the same.
+fn switch_names_good(bank: &Bank) -> bool
+{
+    let mut i: usize = 0;
+    while i < 8 {
+        let at = 4160 + i * 64;
+        if bank[at] != 0 {
+            if !is_valid_name(bank[at + 1], bank[at + 2]) {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < i {
+                let other = 4160 + j * 64;
+                if bank[other] != 0 && bank[other + 1] == bank[at + 1] && bank[other + 2] == bank[at + 2] {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Which machine of the inventory has the stable ID `id`: its place, or 64.
+fn place_of(bank: &Bank, id: u64) -> u64
+    ensures { result ≤ 64 }
+    ensures its { result < 64 → get_or bank.now (64 + result * 64) 0 ≡ id }
+{
+    let mut slot: u64 = 0;
+    while slot < 64 {
+        if bank[(64 + slot * 64) as usize] == id {
+            return slot;
+        }
+        slot += 1;
+    }
+    64
+}
+
+/// Makes the ways in from outside what the inventory says. False if one can't be: a port twice or one that none can have, a machine
+/// that is not there, or one that is on another network by now than when the way was made.
+fn load_ways(bank: &Bank, ways: &mut Ways) -> bool
+{
+    let mut i: usize = 0;
+    while i < 64 {
+        ways.ways[i] = 0;
+        i += 1;
+    }
+    i = 0;
+    while i < 64 {
+        let at = 5696 + i * 8;
+        let port = bank[at];
+        if port != 0 {
+            let vm = if bank[at + 1] == 0 { 64 } else { place_of(bank, bank[at + 1]) };
+            if vm >= 64 || bank[at + 2] != bank[(64 + vm * 64) as usize + 25] || bank[at + 3] == 0 {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < i {
+                if bank[5696 + j * 8] == port {
+                    return false;
+                }
+                j += 1;
+            }
+            if !forward(ways, port, vm, bank[at + 3]) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether all that an inventory says of the machines and their network fits together, as far as `rv_volumes` does not know: what is not
+/// said to be good here is neither taken up nor published. `trial` and `ways` are what it says of the network.
+fn all_good(bank: &Bank, trial: &mut Graph, ways: &mut Ways) -> bool
+    ensures { result ≡ true → specs.GraphFine trial.new }
+{
+    machines_good(bank) && disk_rows_good(bank) && load_ways(bank, ways) && load_graph(bank, trial)
 }
 
 /// Removes a machine that does not run, clearing its name slot. Says whether there was one.
@@ -756,6 +1008,10 @@ pub struct Shell {
     /// The last key that went to a machine.
     sent: Sent,
     pub ways: Ways,
+    /// The switches and ports, as the selected inventory has them, and their gates.
+    pub wires: Wires,
+    /// The same of an inventory that is looked at before it is used.
+    trial: Graph,
     pub lease: Lease,
     /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED`, `ASKED` or `LOST`.
     pub screen: u64,
@@ -794,7 +1050,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1603,6 +1859,208 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     }
     wipe(hw, layout, number);
     if remove(vms, number as usize) { DONE } else { NOT_SO }
+}
+
+/// Whether the machine in place `slot` is the one that the inventory has there, as far as its size, processors and name go.
+fn same_row(bank: &Bank, vms: &Vms, slot: usize) -> bool
+    requires { slot < 64 }
+    ensures { result ≡ true → specs.RowSame bank.now vms.now slot }
+{
+    let at = 64 + slot * 64;
+    vms.size[slot] == bank[at + 2] && vms.vcpus[slot] == bank[at + 3] && vms.name_lo[slot] == bank[at + 4] && vms.name_hi[slot] == bank[at + 5]
+}
+
+/// Makes the table what the selected inventory says of the machines, each in its own place. One that it does not have any more is
+/// removed, after its memory is cleared, and left in `gone`: its connections are for `follow` to end. One that is new is stopped, and
+/// has no place in memory yet. False if that can't be: a machine that is not there runs, or a second one is not there, or one is another
+/// than the inventory has. None is given another name, place or size, and none that runs is touched.
+fn follow_machines(hw: &mut Hw, layout: &Layout, bank: &Bank, vms: &mut Vms, gone: &mut u64) -> bool
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × (gone.old ≡ 64)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures followed { result ≡ true → (slot : ℕ) → slot < 64 → specs.RowFollowed bank.now vms.new slot }
+    ensures running { (slot : ℕ) → slot < 64 → get_or vms.old.state slot 0 ≡ 2 → get_or vms.new.state slot 0 ≡ 2 }
+    ensures gone { (gone.new ≤ 64) × (gone.new < 64 → get_or vms.new.state gone.new 0 ≡ 0) }
+    ensures only { (slot : ℕ) → slot < 64 → get_or vms.old.state slot 0 ≢ 0 → get_or vms.new.state slot 0 ≡ 0 → slot ≡ gone.new }
+{
+    let mut slot: usize = 0;
+    while slot < MAX_VMS {
+        let at = 64 + slot * 64;
+        if vms.state[slot] == ABSENT {
+            if bank[at] != 0 && !restore(vms, slot, bank[at + 2], bank[at + 3], bank[at + 4], bank[at + 5]) {
+                return false;
+            }
+        } else if bank[at] == 0 {
+            if *gone < 64 || delete(hw, layout, vms, slot as u64) != DONE {
+                return false;
+            }
+            *gone = slot as u64;
+        } else if !same_row(bank, vms, slot) {
+            return false;
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// Takes every machine that does not run out of the table, after its memory is cleared.
+fn take_out(hw: &mut Hw, layout: &Layout, vms: &mut Vms)
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures fewer { (i : ℕ) → get_or vms.new.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        let _ = delete(hw, layout, vms, i as u64);
+        i += 1;
+    }
+}
+
+/// Whether something leads to a machine from outside.
+fn no_way(ways: &Ways) -> bool
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if ways.ways[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Makes the machines, their disks and their network what the inventory says that is selected, as one: at the start, after each change
+/// that was published, and after one of which nobody knew whether it was. **Nothing of it is used before all of it was checked.**
+/// Every machine that is new here is stopped. If it can't be, the area is closed.
+fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> bool
+    requires {
+        specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × specs.Housed shell.old layout.now.pool layout.now.pool_end
+          × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+    ensures kept { specs.Attended shell.old shell.new }
+    ensures followed {
+        result ≡ true → (disks.new.volumes.mounted ≡ true)
+          × ((slot : ℕ) → slot < 64 → specs.RowFollowed disks.new.volumes.work.old.graph shell.new.vms slot)
+          × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
+          × specs.GraphFine shell.new.trial
+    }
+    ensures closed { result ≡ false → disks.new.volumes.mounted ≡ false }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    let mut ways = no_ways();
+    if !all_good(&disks.volumes.work.graph, &mut shell.trial, &mut ways) {
+        shut(disks, BAD_GRAPH);
+        return false;
+    }
+    let mut gone: u64 = 64;
+    let good = follow_machines(hw, layout, &disks.volumes.work.graph, &mut shell.vms, &mut gone);
+    if gone < 64 {
+        // Another machine may get its number, and is not to hear what still comes for this one.
+        disconnect(hw, fours, sixes, gone);
+    }
+    if !good {
+        shut(disks, BAD_GRAPH);
+        return false;
+    }
+    if !take_up(disks, hw) {
+        return false;
+    }
+    let _ = load_graph(&disks.volumes.work.graph, &mut shell.wires.graph);
+    shell.ways.ways = ways.ways;
+    shell.pending = pending(&disks.volumes) != 0;
+    true
+}
+
+/// Looks for an inventory, and takes all of it up or nothing. One that turns up while there are machines or forwards here that are kept
+/// nowhere stays closed, whatever it says: the two are never mixed. True if it is mounted.
+fn bring_in(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> bool
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end
+          × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept { specs.Attended shell.old shell.new }
+    ensures mounted {
+        result ≡ true → (disks.new.volumes.mounted ≡ true)
+          × ((slot : ℕ) → slot < 64 → specs.RowFollowed disks.new.volumes.work.old.graph shell.new.vms slot)
+          × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
+    }
+    ensures late {
+        disks.old.volumes.seal.area ≡ 0 → (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0
+          → (result ≡ false) × (shell.new.vms ≡ shell.old.vms) × (disks.new.of ≡ disks.old.of)
+    }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    if hw_disk_sectors(hw, AREA_DISK) == 0 || !area_driven(hw) || usb_has(hw, AREA_DISK) && !area_again(hw) {
+        return false;
+    }
+    let known = disks.volumes.seal.area != 0;
+    if !find_inventory(disks, hw) {
+        return false;
+    }
+    if known {
+        return follow_inventory(hw, layout, shell, disks, fours, sixes);
+    }
+    if !nobody(&shell.vms) || !no_way(&shell.ways) {
+        pass_by(disks, LATE);
+        return false;
+    }
+    if follow_inventory(hw, layout, shell, disks, fours, sixes) {
+        return true;
+    }
+    take_out(hw, layout, &mut shell.vms);
+    put_down(disks, hw);
+    false
+}
+
+/// Whether a key is Enter at the prompt.
+fn enters(shell: &Shell, key: u64) -> bool
+    ensures { result ≡ true → (64 ≤ shell.now.attached) × specs.Enter key }
+{
+    let code = character(key);
+    shell.attached >= NONE && (code == 13 || code == 10)
+}
+
+/// Looks after the inventory before a key is taken: before the first one, and at each Enter while there is none, so that a command finds
+/// it as soon as its drive is there. It says when it is mounted then. While there is a job nothing is looked at.
+pub fn attend(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], key: u64)
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end
+          × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept { specs.Attended shell.old shell.new }
+    ensures job { shell.old.job.kind ≢ 0 → (shell.new ≡ shell.old) × (disks.new ≡ disks.old) }
+    ensures only_enter {
+        shell.old.begun ≡ true → specs.key_char key ≢ 13 → specs.key_char key ≢ 10 → (shell.new ≡ shell.old) × (disks.new ≡ disks.old)
+    }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    if disks.volumes.usable || disks.volumes.mounted || shell.job.kind != 0 || shell.begun && !enters(shell, key) {
+        return;
+    }
+    if bring_in(hw, layout, shell, disks, fours, sixes) && shell.begun {
+        echo(hw, b"\r\x1b[K");
+        put_text(hw, b"the inventory on the drive is mounted\r\n");
+        prompt(hw, shell);
+    }
 }
 
 /// Says what is wrong if there are no volumes to use, after it looked again for some.

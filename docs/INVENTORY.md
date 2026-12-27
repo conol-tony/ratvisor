@@ -146,10 +146,10 @@ volume that is not published yet; under CLEAN one that is not published any more
 | 13 | switch ID, or 0 |
 | 14 | how many VLANs, 0–8 |
 | 15–22 | their numbers |
-| 23 | the card's address in 48 bits, or 0 for the slot's own |
-| 24 | private network's index |
+| 23 | the card's address in 48 bits, its first byte lowest, or 0 for the slot's own |
+| 24 | private network's index: the slot |
 | 25 | binding generation |
-| 26–27 | the partition's GUID, if word 8 is 1 |
+| 26–27 | the partition's GUID, if word 8 is 1: its 16 bytes as the partition table has them |
 | 28–63 | zero |
 
 ### Switch, 64 words
@@ -167,7 +167,7 @@ generation, 6–63 zero. IPv4 addresses are numbers: 10.0.0.1 is `0x0a00_0001`.
 
 ### Uplink, 64 words
 
-0 role (0 NAT, 1 access, 2 trunk), 1 switch ID, 2 how many VLANs, 3–10 their numbers, 11 the card's address, 12 profile (PCI
+0 role (0 NAT, 1 access, 2 trunk), 1 switch ID, 2 how many VLANs, 3–10 their numbers, 11 the card's address, its first byte lowest, 12 profile (PCI
 vendor in bits 0–15, device in 16–31), 13 policy generation, 14–63 zero.
 
 ### Binding, 8 words
@@ -206,6 +206,19 @@ this format write to the area.
 | 16 | status, 1 READY |
 | 17 | stable ID of the machine that it seals, or 0 |
 | 18–63 | zero |
+
+## What fits together
+
+`good` in `rv_volumes` checks the rows against each other, and the shell (`load_inventory`) what the machines and the network can
+have. `tools/inventory.py` checks the same. Besides what is said above:
+
+* A machine has 2 to 16,777,216 MiB, an even number, and whole gigabytes above 3,072.
+* Without a disk, words 9 to 11 are 0. With the partition, word 11 is 1 and word 10 the partition's sectors. With a volume, word 10
+  is 1 to 33,554,432.
+* A private or unplugged port has no switch and no VLANs, an access port one and a trunk one to eight, all different.
+* No two cards have the same address, a place without a machine or without word 23 having `02:72:61:74:76:30` plus its number in the
+  last byte. An address is one card's, and given locally.
+* A forward's binding generation is that of its machine's row, and its outside port is 1 to 39,999 but not 67 or 68.
 
 ## Volume records
 
@@ -260,7 +273,7 @@ Area ID `0x1122334455667788`, 40 chunks. Everything not named is zero.
 
 * `bank-1`: generation 1, next ID 1, nothing else.
 * `bank-2`: generation 2, next ID 4. Machine in slot 2: ID 1, 1024 MiB, 2 processors, name `web`, disk 2 with volume ID 2 and
-  1024 sectors, port 2 on switch 3, one VLAN, 10, address `0x525600000003`, private index 2, binding generation 1.
+  1024 sectors, port 2 on switch 3, one VLAN, 10, address `0x030000005652` (52:56:00:00:00:03 on the wire), private index 2, binding generation 1.
   Switch in the first row: ID 3, `lan`. Binding in the first row: ID 2, number 5, 1024 sectors, `web-disk`.
 * `bank-3`: generation 3, next ID 4. The volume is being deleted: the machine's disk is 0 with no volume and no sectors, there is no
   binding, and the head has CLEAN, phase 8, one target: 6 (number 5), public, 1024 sectors, ID 2, `web-disk`.
@@ -274,10 +287,10 @@ The first CRC is of all the bytes as a file. For a bank it is what the selector 
 | `selector-empty` | 512 | `182b5ba7` | `2ca48998` | `dafd756d7cd82f93` |
 | `bank-1` | 131072 | `89b93456` | | `75c9202c2840d08c` |
 | `selector-1` | 512 | `9fc5aca5` | `36ad4132` | `f1889a79a628a5ca` |
-| `bank-2` | 131072 | `5085343d` | | `1fc3d5c1a9625eaf` |
-| `selector-2` | 512 | `6677783f` | `41d92d38` | `f72d26ecbff69e4b` |
-| `bank-3` | 131072 | `4aa3eb1c` | | `a10825ef841339c0` |
-| `selector-3` | 512 | `f2e5e519` | `39af5f05` | `3dcce0bc5c6b3e04` |
+| `bank-2` | 131072 | `567b7e67` | | `a23a03065ed499b2` |
+| `selector-2` | 512 | `bcfff750` | `69273ccc` | `403685082f8c66f0` |
+| `bank-3` | 131072 | `4c5da146` | | `26247cb4014b2bc8` |
+| `selector-3` | 512 | `286d6a76` | `11514ef1` | `cb111b40da8fb644` |
 | `hidden` | 512 | `7635b76b` | `3d5dfebb` | `14ca98282d97959b` |
 
 The header's bytes: `7276617265613032 2800000000000000 8877665544332211 0200000000000000`, zeros, `c0dd9a8900000000`.

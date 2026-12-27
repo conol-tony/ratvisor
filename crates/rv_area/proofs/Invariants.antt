@@ -2,9 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌, ◌⊎◌
-from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.rv_area.crate.given use all_over-given, ask-given, copy_bank-given, fetch_all-given, is_blank-given, new_disks-given, recover-given, renew-given, upgrade-given, store_all-given, unused-given, wait-given, whose-given
-from Rattle.rv_area.specs use After, AllUsedBelow, Asked, Awaited, Covers, Holds, Moved, Only, Reads, SameAsked, Serving, Sound, Spent, UnchangedOrFailed, Untouched, Written, content, disk_of, get_or, right, take
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.crate.given use as_bound-given, target_taken-given, let_go-given, give_all-given, put_down-given, all_over-given, ask-given, bound-given, copy_bank-given, fetch_all-given, is_blank-given, new_disks-given, recover-given, renew-given, upgrade-given, store_all-given, unused-given, wait-given, whose-given
+from Rattle.rv_area.specs use Spares, Steady, refers, After, bound_from, AllUsedBelow, Asked, Awaited, Coherent, Carried, Covers, Holds, Moved, Only, Orderly, Reads, SameAsked, Serving, Sound, Spent, UnchangedOrFailed, Untouched, Written, content, disk_of, get_or, right, take
 
 abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
 all_over = record { loop-slot = λ now. (SameAsked now.args.slots.old now.slots.old) × (now.slots.old.line ≡ now.args.slots.old.line); }
@@ -42,6 +42,24 @@ is_blank = record {
 abbrev pub copy_bank {𝓁} : copy_bank-given {𝓁, _}
 copy_bank = record { loop-i = λ now. (now.i ≤ 16384) × ((j : ℕ) → j < now.i → get_or now.to.old j 0 ≡ get_or now.args.from.now j 0); }
 
+abbrev pub bound {𝓁} : bound-given {𝓁, _}
+bound = record { loop-k = λ now. (now.k ≤ 128) × (now.id ≢ 0)
+    × (Rattle.rv_area.specs.bound now.bank.now now.vm ≡ bound_from now.bank.now now.id (128 - now.k) now.k); }
+
+abbrev pub as_bound {𝓁} : as_bound-given {𝓁, _}
+as_bound = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks.now.of i 0 ≡ Rattle.rv_area.specs.bound now.disks.now.volumes.work.old.graph i; }
+
+abbrev pub let_go {𝓁} : let_go-given {𝓁, _}
+let_go = record { loop-vm = λ now. (now.vm ≤ 64) × Orderly now.disks.old × (now.disks.old.volumes ≡ now.args.disks.old.volumes)
+    × ((i : ℕ) → i < 64 → get_or now.args.disks.old.of i 0 ≡ Rattle.rv_area.specs.bound now.args.disks.old.volumes.work.old.graph i
+        → get_or now.disks.old.of i 0 ≡ get_or now.args.disks.old.of i 0); }
+
+abbrev pub give_all {𝓁} : give_all-given {𝓁, _}
+give_all = record { loop-vm = λ now. (now.vm ≤ 64) × Orderly now.disks.old × Steady now.args.disks.old.volumes now.disks.old.volumes; }
+
+abbrev pub put_down {𝓁} : put_down-given {𝓁, _}
+put_down = record { loop-vm = λ now. (now.vm ≤ 64) × Orderly now.disks.old × ((i : ℕ) → i < now.vm → get_or now.disks.old.of i 0 ≡ 0); }
+
 abbrev pub new_disks {𝓁} : new_disks-given {𝓁, _}
 new_disks = record { loop-vm = λ now. now.vm ≤ 64; }
 
@@ -55,12 +73,25 @@ abbrev pub upgrade {𝓁} : upgrade-given {𝓁, _}
 upgrade = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks.old.of i 0 ≡ 0; }
 
 -- The inventory stays mounted from one step to the next, and so its volumes stay as good as they were.
+abbrev pub target_taken {𝓁} : target_taken-given {𝓁, _}
+target_taken = record {
+  loop-i = λ now. (now.i ≤ 4) × ((j vm : ℕ) → j < now.i → vm < 64 → get_or now.disks.now.of vm 0 ≢ 0
+      → refers now.disks.now.volumes.work.old.graph (384 + j) ≢ get_or now.disks.now.of vm 0);
+  loop-vm = λ now. (now.vm ≤ 64) × (now.i < 4) × (now.mark ≡ refers now.disks.now.volumes.work.old.graph (384 + now.i))
+    × ((j vm : ℕ) → j < now.i → vm < 64 → get_or now.disks.now.of vm 0 ≢ 0
+      → refers now.disks.now.volumes.work.old.graph (384 + j) ≢ get_or now.disks.now.of vm 0)
+    × ((vm : ℕ) → vm < now.vm → get_or now.disks.now.of vm 0 ≢ 0 → now.mark ≢ get_or now.disks.now.of vm 0);
+}
+
 abbrev pub recover {𝓁} : recover-given {𝓁, _}
 recover = record {
   loop-i = λ now. (now.i ≤ 4) × Sound now.volumes.old × (now.volumes.old.mounted ≡ true)
-    × ((disk_of now.args.volumes.old).failed ≤ (disk_of now.volumes.old).failed) × (Spent now.args.volumes.old → Spent now.volumes.old);
+    × ((disk_of now.args.volumes.old).failed ≤ (disk_of now.volumes.old).failed) × (Spent now.args.volumes.old → Spent now.volumes.old)
+    × ((k : ℕ) → k < 4 → refers now.volumes.old.work.old.graph (384 + k) ≡ refers now.args.volumes.old.work.old.graph (384 + k))
+    × Spares now.args.volumes.old now.volumes.old;
   loop-word = λ now. (now.word ≤ 56) × Sound now.volumes.old × (now.volumes.old.mounted ≡ true)
-    × ((disk_of now.args.volumes.old).failed ≤ (disk_of now.volumes.old).failed) × (Spent now.args.volumes.old → Spent now.volumes.old);
+    × ((disk_of now.args.volumes.old).failed ≤ (disk_of now.volumes.old).failed) × (Spent now.args.volumes.old → Spent now.volumes.old)
+    × Spares now.args.volumes.old now.volumes.old;
 }
 
 -- The sectors before `done` were read, and nothing was written.
@@ -70,7 +101,7 @@ fetch_all = record {
     × (now.volumes.old.usable ≡ true) × (disk_of now.volumes.old ≡ disk_of now.args.volumes.old)
     × ((i : ℕ) → i < now.done * 64
         → get_or now.volumes.old.work.old.words i 0 ≡ content (disk_of now.args.volumes.old).now now.vol (now.sector * 64 + i))
-    × (Spent now.args.volumes.old → Spent now.volumes.old);
+    × (Spent now.args.volumes.old → Spent now.volumes.old) × Carried now.args.volumes.old now.volumes.old;
 }
 
 -- The sectors before `done` were written. Whatever a crash left up to now is what one can leave of all of it.
@@ -83,7 +114,7 @@ store_all = record {
     × Covers (Serving (disk_of now.args.volumes.old) now.vol now.sector (take (now.count * 64) now.args.volumes.old.work.old.words))
         (disk_of now.args.volumes.old) (disk_of now.volumes.old)
     × ((u : ℕ) → Holds (disk_of now.args.volumes.old) u → Holds (disk_of now.volumes.old) u)
-    × (Spent now.args.volumes.old → Spent now.volumes.old);
+    × (Spent now.args.volumes.old → Spent now.volumes.old) × Carried now.args.volumes.old now.volumes.old;
 }
 
 abbrev pub unused {𝓁} : unused-given {𝓁, _}

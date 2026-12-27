@@ -235,6 +235,27 @@ Expected old new = old.seal.area ≢ 0 → (new.seal.area ≡ old.seal.area)
   × (((new.seal.generation ≡ old.seal.generation) × (new.seal.sum ≡ old.seal.sum))
       ⊎ ((old.doubt ≡ true) × (new.seal.generation ≡ old.seal.generation + 1) × (new.seal.sum ≡ old.maybe)))
 
+-- The volume of the first binding with that ID, of the `n` from place `k` on: its number plus 1, or 0 for none.
+unfoldable pub bound_from : List ℕ → ℕ → ℕ → ℕ → ℕ
+bound_from _ _ zero _ = 0
+bound_from graph id (suc n) k = cond (eqb (get_or graph (6272 + k * 8) 0) id) (refers graph k) (bound_from graph id n (k + 1))
+
+-- What the inventory says is machine `vm`'s volume: by its row's stable ID, never by a number alone.
+unfoldable pub bound : List ℕ → ℕ → ℕ
+bound graph vm =
+    let id = get_or graph (64 + vm * 64 + 9) 0 in
+    cond (eqb (get_or graph (64 + vm * 64) 0) 0) 0 (cond (eqb (get_or graph (64 + vm * 64 + 8) 0) 2) (cond (eqb id 0) 0 (bound_from graph id 128 0)) 0)
+
+-- What a request on one volume leaves of the inventory: all that says which it is, and of the area each word before the maps.
+abbrev pub Carried : Volumes Token Medium → Volumes Token Medium → Type 0
+Carried old new = (new.chunks ≡ old.chunks) × (new.seal ≡ old.seal) × (new.work.old.graph ≡ old.work.old.graph)
+  × (new.usable ≡ true → Low (disk_of old).now (disk_of new).now)
+
+-- Of the inventory and what is counted nothing changed; nor did the area, if it can still be used.
+abbrev pub Steady : Volumes Token Medium → Volumes Token Medium → Type 0
+Steady old new = (new.chunks ≡ old.chunks) × (new.seal ≡ old.seal) × (new.work.old.graph ≡ old.work.old.graph)
+  × (new.usable ≡ true → (old.usable ≡ true) × (disk_of new ≡ disk_of old))
+
 abbrev pub Any : Type 0
 Any = ⊤
 
@@ -263,6 +284,10 @@ piece words skip count = drop (skip * 64) (take ((skip + count) * 64) words)
 -- Volume `v` is there, and so it is in whatever a crash or a failure can leave of the area now.
 unfoldable pub Holds : Disk → ℕ → Type 0
 Holds d v = (v < 128) × (there d.now v ≡ true) × ((s : Image) → Left d.since s → there s v ≡ true)
+
+-- Every volume is there still but for those that a target of the pending operation names.
+unfoldable pub Spares : Volumes Token Medium → Volumes Token Medium → Type 0
+Spares old new = (u : ℕ) → ((i : ℕ) → i < 4 → refers old.work.old.graph (384 + i) ≢ u + 1) → Holds (disk_of old) u → Holds (disk_of new) u
 
 -- Every volume that a machine has is there. That is so also while the volumes cannot be used, after the drive
 -- failed a request: when they can be again, each machine's volume is still there.

@@ -2,7 +2,9 @@ from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Names
+pub mod Loading
 pub from Rattle.rv_shell.crate.proofs.Names use *
+pub from Rattle.rv_shell.crate.proofs.Loading use *
 pub mod Report
 pub from Rattle.rv_shell.crate.proofs.Report use *
 pub mod Complete
@@ -68,7 +70,7 @@ from Rattle.rv_shell.crate.needs use
     take_key-returns-then-not-begun-clause-frozen-goal,
     take_key-returns-then-held-clause-enters-goal,
     start_vm-returns-goal, start_vm-returns-then-status-eq0-goal,
-    obey-returns-then-group-eq0-clause-creates-goal,
+    obey-returns-then-group-eq0-clause-creates-goal, obey-returns-then-group-eq0-clause-forks-goal, obey-returns-then-group-eq0-clause-report_extra-goal,
     volume_command-returns-then-cmd-eq10-clause-formats-goal,
     volume_command-returns-then-cmd-eq16-clause-deletes-goal,
     obey-returns-then-argc-cmd_max_args-clause-shows-goal,
@@ -1494,11 +1496,59 @@ stays a now i was mid new lt same first ran ends others still is = elim (ℕ_dis
   | yes e ↦ absurd (omega (sym ends ∙ (ap (λ n. get_or new n 0) (sym e) ∙ (still ∙ (ap (λ n. get_or was n 0) e ∙ (sym first ∙ ran))))))
   | no e ↦ e (sym (same (sym (others a e) ∙ still)) ∙ is) ]
 
+-- A machine that no processor holds any more may be marked as stopped; its memory stays its own.
+linked_stopped : (m now : Machine) (v new : Vms) (n : ℕ) → Linked m v → Rattle.rv_vm.specs.Looked n m now → Rv.Share.Quiet now.share n
+    → Rattle.rv_shell.specs.Marked v new n 1 → get_or v.state n 0 ≡ 2 → Linked now new
+linked_stopped m now v new n was looked quiet marked ran =
+    ( grind only (was.0, looked.0),
+      (λ i li ne. elim (ℕ_discrete i n) [
+        | yes e ↦ subst (λ k. Rv.Share.Quiet now.share k) (sym e) quiet
+        | no e ↦ let before = was.1 i li (λ z. ne (marked.1 i e ∙ z)) in grind only (before, looked.3, e) ]),
+      λ i li some.
+        let had = was.2 i li (λ z. some (ap (λ (f : ℕ → ℕ). f i) looked.2 ∙ z)) in
+        ( ( (λ z. elim (ℕ_discrete i n) [
+              | yes e ↦ absurd (omega (sym marked.0 ∙ subst (λ k. get_or new.state k 0 ≡ 0) e z))
+              | no e ↦ had.0.0 (sym (marked.1 i e) ∙ z) ]),
+            λ z. had.0.1 (ap (λ (b : List ℕ). get_or b i 0) (sym marked.2) ∙ z) ),
+          ap (λ (f : ℕ → ℕ). f i) looked.1 ∙ had.1 ∙ ap (λ (b : List ℕ). get_or b i 0 * 1048576) (sym marked.2),
+          ap (λ (f : ℕ → ℕ). f i) looked.2 ∙ had.2 ∙ ap (λ (b : List ℕ). get_or b i 0 * 1048576) (sym marked.3) ) )
+
+linked_looked : (m now : Machine) (v : Vms) (n : ℕ) → Linked m v → Rattle.rv_vm.specs.Looked n m now → get_or v.state n 0 ≡ 2 → Linked now v
+linked_looked m now v n was looked ran =
+    ( grind only (was.0, looked.0),
+      (λ i li ne. elim (ℕ_discrete i n) [
+        | yes e ↦ absurd (ne (ap (λ k. get_or v.state k 0) e ∙ ran))
+        | no e ↦ let before = was.1 i li ne in grind only (before, looked.3, e) ]),
+      λ i li some.
+        let had = was.2 i li (λ z. some (ap (λ (f : ℕ → ℕ). f i) looked.2 ∙ z)) in
+        (had.0, ap (λ (f : ℕ → ℕ). f i) looked.1 ∙ had.1, ap (λ (f : ℕ → ℕ). f i) looked.2 ∙ had.2) )
+
 pub watch-loop-i-preserved {𝓁} : watch-loop-i-preserved-goal {𝓁}
 watch-loop-i-preserved known =
     let was = known.loop-i.invariant in
     let old = known.args.shell.old in
-    (grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind,
+    let linked_after : Linked known.after-if-state-eq2.hw known.after-if-state-eq2.shell.vms = elim known.after-if-state-eq2.branch [
+      | inl way ↦
+          let state : get_or known.loop-i.shell.vms.state known.loop-i.i 0 ≡ 2 =
+              grind (get_elem?-eq-get_or, known.element-shell-vms-state.is, way.if-state-eq2.is) in
+          let e = way.stop.ensures in
+          let looked = subst (λ n. Rattle.rv_vm.specs.Looked n known.loop-i.hw way.borrow-stop.new) known.number.is e.value in
+          let after : (m : Machine) (v : Vms) → known.after-if-state-eq2.hw ≡ m → known.after-if-state-eq2.shell.vms ≡ v → Linked m v
+                → Linked known.after-if-state-eq2.hw known.after-if-state-eq2.shell.vms =
+              λ m v hm hv l. subst (λ x. Linked x known.after-if-state-eq2.shell.vms) (sym hm) (subst (λ x. Linked m x) (sym hv) l) in
+          elim way.if-stop.branch [
+            | inl stop ↦
+                let vms : known.after-if-state-eq2.shell.vms ≡ stop.borrow-mark.new = elim stop.if-attached-number.branch [
+                  | inl gone ↦ grind only (way.shell-is, stop.shell-is, gone.shell-is, gone.leave.ensures.value.2)
+                  | inr here ↦ grind only (way.shell-is, stop.shell-is, here.shell-is) ] in
+                after way.borrow-stop.new stop.borrow-mark.new (way.hw-is ∙ grind) vms
+                  (linked_stopped known.loop-i.hw way.borrow-stop.new known.loop-i.shell.vms stop.borrow-mark.new known.loop-i.i was.2 looked
+                    (subst (λ n. Rv.Share.Quiet way.borrow-stop.new.share n) known.number.is (e.quiet stop.if-stop.is)) stop.mark.ensures.marked state)
+            | inr on ↦ after way.borrow-stop.new known.loop-i.shell.vms (way.hw-is ∙ on.hw-is) (grind only (way.shell-is, on.shell-is))
+                (linked_looked known.loop-i.hw way.borrow-stop.new known.loop-i.shell.vms known.loop-i.i was.2 looked state) ]
+      | inr way ↦ subst (λ x. Linked x known.after-if-state-eq2.shell.vms) (sym way.hw-is)
+          (subst (λ (x : Shell). Linked known.loop-i.hw x.vms) (sym way.shell-is) was.2) ] in
+    (grind, grind, linked_after, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind, grind,
       (λ lt still. elim known.after-if-state-eq2.branch [
         | inr way ↦ grind only (way.shell-is, was.17 lt, still)
         | inl way ↦ elim way.if-stop.branch [
@@ -1647,6 +1697,20 @@ obey-returns-then-group-eq0-clause-creates known pair _ =
         ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
           λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
     absurd (omega (is_vm, known.if-group-eq0.is))
+
+pub obey-returns-then-group-eq0-clause-forks {𝓁} : obey-returns-then-group-eq0-clause-forks-goal {𝓁}
+obey-returns-then-group-eq0-clause-forks known pair _ _ =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_vm, known.if-group-eq0.is))
+
+pub obey-returns-then-group-eq0-clause-report_extra {𝓁} : obey-returns-then-group-eq0-clause-report_extra-goal {𝓁}
+obey-returns-then-group-eq0-clause-report_extra known pair _ =
+    let is_system : known.lookup_group-group.result ≡ 5 = known.lookup_group-group.ensures.found 5 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_system, known.if-group-eq0.is))
 
 -- After a start the table is what the processors know again: that machine runs, or no processor has it; and what they
 -- know of its memory is what they knew, or its place.

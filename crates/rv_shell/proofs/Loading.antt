@@ -1,0 +1,277 @@
+-- The machines and the network that the inventory says.
+
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Loading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use restore-returns-goal, nobody-returns-goal, 
+    same_row-returns-goal, follow_machines-loop-slot-preserved-goal, load_ports-loop-vm-preserved-goal,
+    bring_in-returns-then-follow_inventory-clause-late-goal, bring_in-returns-clause-late-goal, bring_in-returns-clause-running-goal,
+    bring_in-returns-clause-gone-goal, bring_in-returns-clause-connections-goal
+from Rattle.rv_shell.crate.proofs.Names use find_vm_named_free
+from Rattle.rv_shell.specs use Good, Linked, Made, Named, Nobody, PortLoaded, Removed, RowFollowed, RowSame, ShareOnly, Present, SamePool, Startable, find_vm_named, make_name, same_name, valid_name, vm_name
+from Rattle.rv_shell.types use Vms
+from Rattle.rv_switch.specs use no_port
+from Rattle.rv_switch.types use Port
+from Rv.Machine use Machine
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, set
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub restore-returns {𝓁} : restore-returns-goal {𝓁}
+unfolding Startable
+restore-returns known =
+    let nm = make_name known.args.lo known.args.hi in
+    let ok : valid_name nm ≡ true = grind only (known.is_valid_name.ensures.value, known.if-not-is_valid_name.is) in
+    let ge_vm : 64 ≤ find_vm_named known.args.vms.old nm = grind only (known.find_vm.ensures.value, known.if-find_vm-lt64.is) in
+    let free = find_vm_named_free known.args.vms.old nm ok ge_vm in
+    let slot = known.args.slot in
+    let slt : slot < 64 = known.if-slot-ge64.is in
+    let sized = (known.is_sized.ensures.value known.if-not-is_sized.is).0 in
+    let old = known.args.vms.old in
+    let new = known.args.vms.new in
+    let named_old = known.requires.1 in
+    let named_new : Named new =
+      ( (λ i lt pres. elim (ℕ_discrete i slot) [
+          | yes e ↦ grind (e, slt, known.end-vms, ok, known.ranges, get_or-set_same)
+          | no ne ↦ grind (ne, lt, pres, known.end-vms, named_old.0 i lt, known.ranges, get_or-set-ne) ]),
+        (λ i lt abs. elim (ℕ_discrete i slot) [
+          | yes e ↦ absurd (omega (abs (grind (e, slt, known.end-vms, known.ranges, get_or-set_same))))
+          | no ne ↦ grind (ne, lt, abs, known.end-vms, named_old.1 i lt, known.ranges, get_or-set-ne) ]),
+        (λ i j lti ltj ne pi pj. elim (ℕ_discrete i slot) [
+          | yes ei ↦
+              let nej : j ≢ slot = λ ej. ne (ei ∙ sym ej) in
+              let pj0 : Present old j = grind (nej, pj, known.end-vms, known.ranges, get_or-set-ne) in
+              let f = free j ltj pj0 in
+              grind (ei, nej, slt, f, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne)
+          | no nei ↦ elim (ℕ_discrete j slot) [
+              | yes ej ↦
+                  let pi0 : Present old i = grind (nei, pi, known.end-vms, known.ranges, get_or-set-ne) in
+                  let f = free i lti pi0 in
+                  grind (nei, ej, slt, f, known.end-vms, known.ranges, get_or-set_same, get_or-set-ne)
+              | no nej ↦
+                  let pi0 : Present old i = grind (nei, pi, known.end-vms, known.ranges, get_or-set-ne) in
+                  let pj0 : Present old j = grind (nej, pj, known.end-vms, known.ranges, get_or-set-ne) in
+                  grind (nei, nej, named_old.2 i j lti ltj ne pi0 pj0, known.end-vms, known.ranges, get_or-set-ne) ] ]) ) in
+    (grind (known.requires.0, sized, known.if-vcpus-eq0.is, known.if-vcpus-gt64.is, known.end-vms, known.ranges, slt, get_or-set_same, get_or-set-ne), named_new)
+
+pub nobody-returns {𝓁} : nobody-returns-goal {𝓁}
+unfolding Nobody
+nobody-returns known _ i lt = known.loop-i.invariant i (omega (lt, known.loop-i-test.is))
+
+at_word : (g : List ℕ) (i x : ℕ) → i < length g → get_elem? g i ≡ Some x → get_or g i 0 ≡ x
+at_word g i x lt is = grind only (is, get_elem?-eq-get_or g 0 lt)
+
+false_true : false ≡ true → ⊥
+false_true is = grind only (is)
+
+pub same_row-returns {𝓁} : same_row-returns-goal {𝓁}
+unfolding RowSame
+same_row-returns known yes_ =
+    let v = known.args.vms.now in
+    let bank = known.args.bank.now in
+    let n = known.args.slot in
+    let lt : n < 64 = known.requires in
+    let word : (k x : ℕ) → k < 6 → get_elem? bank (known.at.result + k) ≡ Some x → get_or bank (64 + n * 64 + k) 0 ≡ x =
+        λ k x lk is. ap (λ a. get_or bank (a + k) 0) (sym known.at.is) ∙ at_word bank (known.at.result + k) x (omega (lk, lt, known.at.is, known.ranges.bank-length)) is in
+    let its : (l : List ℕ) (x : ℕ) → length l ≡ 64 → get_elem? l n ≡ Some x → get_or l n 0 ≡ x = λ l x len is. at_word l n x (omega (lt, len)) is in
+    elim known.after-if-size-bank.branch [
+      | inl w ↦
+          let size = its v.size known.element-vms-size.value known.ranges.vms-size-length known.element-vms-size.is
+            ∙ w.if-size-bank.is ∙ sym (word 2 known.element-bank.value omega known.element-bank.is) in
+          let vcpus = its v.vcpus w.element-vms-vcpus.value known.ranges.vms-vcpus-length w.element-vms-vcpus.is
+            ∙ w.if-vcpus-bank.is ∙ sym (word 3 w.element-bank-2.value omega w.element-bank-2.is) in
+          let lo = its v.name_lo w.element-vms-name_lo.value known.ranges.vms-name_lo-length w.element-vms-name_lo.is
+            ∙ w.if-name_lo-bank.is ∙ sym (word 4 w.element-bank-3.value omega w.element-bank-3.is) in
+          let hi = its v.name_hi w.element-vms-name_hi.value known.ranges.vms-name_hi-length w.element-vms-name_hi.is
+            ∙ w.if-name_hi-bank.is ∙ sym (word 5 w.element-bank-4.value omega w.element-bank-4.is) in
+          (size, vcpus, ap (λ x. make_name x (get_or v.name_hi n 0)) lo ∙ ap (λ x. make_name (get_or bank (64 + n * 64 + 4) 0) x) hi)
+      | inr w ↦ absurd (false_true (sym w.value-is ∙ yes_)) ]
+
+-- A machine that is made where none was is one that no processor was told of.
+linked_made : (m : Machine) (old new : Vms) (n size vcpus lo hi : ℕ) → Linked m old → Made old new n size vcpus (make_name lo hi) → Linked m new
+linked_made m old new n size vcpus lo hi l made =
+    ( l.0,
+      (λ i lt ne. elim (ℕ_discrete i n) [
+        | yes is ↦ l.1 i lt (λ two. absurd (omega (ap (λ k. get_or old.state k 0) (sym is) ∙ two, made.0)))
+        | no off ↦ l.1 i lt (λ two. ne ((made.5 i off).0 ∙ two)) ]),
+      λ i lt long.
+        let p = l.2 i lt long in
+        let off : i ≢ n = λ is. p.0.0 (ap (λ k. get_or old.state k 0) is ∙ made.0) in
+        let o = made.5 i off in
+        ( ((λ z. p.0.0 (sym o.0 ∙ z)), (λ z. p.0.1 (sym o.1 ∙ z))), p.1 ∙ ap (λ x. x * 1048576) (sym o.1), p.2 ∙ ap (λ x. x * 1048576) (sym o.2) ) )
+
+-- What is so of a row stays so while the machine stays what it is.
+row_kept : (bank : List ℕ) (old new : Vms) (k : ℕ) → get_or new.state k 0 ≡ get_or old.state k 0 → get_or new.size k 0 ≡ get_or old.size k 0
+    → get_or new.vcpus k 0 ≡ get_or old.vcpus k 0 → vm_name new k ≡ vm_name old k → RowFollowed bank old k → RowFollowed bank new k
+unfolding RowFollowed RowSame
+row_kept bank old new k state size vcpus name r =
+    ((λ z. state ∙ r.0 z), λ nz. let x = r.1 nz in ((λ z. x.0 (sym state ∙ z)), (size ∙ x.1.0, vcpus ∙ x.1.1, name ∙ x.1.2)))
+
+abbrev Following : Machine → Vms → List ℕ → Machine → Vms → ℕ → ℕ → Type 0
+Following m0 v0 bank m v gone n = (ShareOnly m0 m × Good v × Named v × Linked m v) × SamePool v0 v
+  × ((j : ℕ) → j < n → j < 64 → RowFollowed bank v j)
+  × ((j : ℕ) → j < 64 → get_or v0.state j 0 ≡ 2 → get_or v.state j 0 ≡ 2)
+  × ((j : ℕ) → n ≤ j → get_or v.state j 0 ≡ get_or v0.state j 0)
+  × (gone ≤ 64) × (gone < 64 → (gone < n) × (get_or v.state gone 0 ≡ 0))
+  × ((j : ℕ) → j < 64 → get_or v0.state j 0 ≢ 0 → get_or v.state j 0 ≡ 0 → j ≡ gone)
+
+-- Nothing is to do for the machine in place `n`, or for the place without one.
+nothing_to_do : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m : Machine) (v : Vms) (gone n : ℕ) → Following m0 v0 bank m v gone n
+    → RowFollowed bank v n → Following m0 v0 bank m v gone (n + 1)
+nothing_to_do m0 v0 bank m v gone n f here =
+    ( f.0, f.1,
+      (λ j lt lj. elim (ℕ_discrete j n) [ yes is ↦ subst (λ k. RowFollowed bank v k) (sym is) here | no ne ↦ f.2 j (omega (lt, ne)) lj ]),
+      f.3, (λ j le. f.4 j (omega le)), f.5, (λ lt. (omega (f.6 lt).0, (f.6 lt).1)), f.7 )
+
+-- The row's machine is made, where none was.
+one_made : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m : Machine) (v new : Vms) (gone n size vcpus lo hi : ℕ) → n < 64 → Following m0 v0 bank m v gone n
+    → Good new → Named new → SamePool v new → Made v new n size vcpus (make_name lo hi) → RowFollowed bank new n → Following m0 v0 bank m new gone (n + 1)
+one_made m0 v0 bank m v new gone n size vcpus lo hi ln f good named pool made here =
+    let state : (j : ℕ) → j ≢ n → get_or new.state j 0 ≡ get_or v.state j 0 = λ j ne. (made.5 j ne).0 in
+    ( (f.0.0, good, named, linked_made m v new n size vcpus lo hi f.0.3 made),
+      (pool.0 ∙ f.1.0, pool.1 ∙ f.1.1),
+      (λ j lt lj. elim (ℕ_discrete j n) [
+        | yes is ↦ subst (λ k. RowFollowed bank new k) (sym is) here
+        | no ne ↦ let o = made.5 j ne in row_kept bank v new j o.0 o.2 o.3 o.4 (f.2 j (omega (lt, ne)) lj) ]),
+      (λ j lj two. elim (ℕ_discrete j n) [
+        | yes is ↦ absurd (omega (ap (λ k. get_or v.state k 0) (sym is) ∙ f.3 j lj two, made.0))
+        | no ne ↦ state j ne ∙ f.3 j lj two ]),
+      (λ j le. state j (omega le) ∙ f.4 j (omega le)),
+      f.5,
+      (λ lt. let g = f.6 lt in (omega g.0, state gone (omega g.0) ∙ g.1)),
+      λ j lj some none. elim (ℕ_discrete j n) [
+        | yes is ↦ absurd (omega (ap (λ k. get_or new.state k 0) (sym is) ∙ none, made.1))
+        | no ne ↦ f.7 j lj some (sym (state j ne) ∙ none) ] )
+
+-- The machine is removed, for which there is no row, and it is the first.
+one_gone : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m after : Machine) (v new : Vms) (gone n : ℕ) → n < 64 → 64 ≤ gone → Following m0 v0 bank m v gone n
+    → ShareOnly m0 after → Good new → Named new → Linked after new → SamePool v new → get_or v.state n 0 ≡ 1 → Removed v new n
+    → get_or bank (64 + n * 64) 0 ≡ 0 → Following m0 v0 bank after new n (n + 1)
+unfolding RowFollowed
+one_gone m0 v0 bank m after v new gone n ln none f share good named linked pool was removed row =
+    let state : (j : ℕ) → j ≢ n → get_or new.state j 0 ≡ get_or v.state j 0 = λ j ne. (removed.2 j ne).0 in
+    ( (share, good, named, linked),
+      (pool.0 ∙ f.1.0, pool.1 ∙ f.1.1),
+      (λ j lt lj. elim (ℕ_discrete j n) [
+        | yes is ↦ subst (λ k. RowFollowed bank new k) (sym is) ((λ _. removed.0), λ nz. absurd (nz row))
+        | no ne ↦ row_kept bank v new j (state j ne) (ap (λ l. get_or l j 0) removed.4) (ap (λ l. get_or l j 0) removed.5) (removed.2 j ne).1
+            (f.2 j (omega (lt, ne)) lj) ]),
+      (λ j lj two. elim (ℕ_discrete j n) [
+        | yes is ↦ absurd (omega (ap (λ k. get_or v.state k 0) (sym is) ∙ f.3 j lj two, was))
+        | no ne ↦ state j ne ∙ f.3 j lj two ]),
+      (λ j le. state j (omega le) ∙ f.4 j (omega le)),
+      omega ln,
+      (λ _. (omega, removed.0)),
+      λ j lj some off. elim (ℕ_discrete j n) [
+        | yes is ↦ is
+        | no ne ↦ absurd (omega (f.7 j lj some (sym (state j ne) ∙ off), lj, none)) ] )
+
+-- The same of what is equal.
+the_same : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m m1 : Machine) (v v1 : Vms) (gone gone1 n n1 : ℕ) → m1 ≡ m → v1 ≡ v → gone1 ≡ gone → n1 ≡ n
+    → Following m0 v0 bank m v gone n → Following m0 v0 bank m1 v1 gone1 n1
+the_same m0 v0 bank m m1 v v1 gone gone1 n n1 em ev eg en f =
+    subst (λ x. Following m0 v0 bank x v1 gone1 n1) (sym em)
+      (subst (λ x. Following m0 v0 bank m x gone1 n1) (sym ev)
+        (subst (λ x. Following m0 v0 bank m v x n1) (sym eg) (subst (λ x. Following m0 v0 bank m v gone x) (sym en) f)))
+
+pub follow_machines-loop-slot-preserved {𝓁} : follow_machines-loop-slot-preserved-goal {𝓁}
+unfolding RowFollowed RowSame
+follow_machines-loop-slot-preserved known =
+    let f = known.loop-slot.invariant in
+    let m0 = known.args.hw.old in
+    let v0 = known.args.vms.old in
+    let m = known.loop-slot.hw in
+    let v = known.loop-slot.vms in
+    let gone = known.loop-slot.gone in
+    let n = known.loop-slot.slot in
+    let bank = known.args.bank.now in
+    let ln : n < 64 = known.loop-slot-test.is in
+    let word : (k x : ℕ) → k < 6 → get_elem? bank (known.at.result + k) ≡ Some x → get_or bank (64 + n * 64 + k) 0 ≡ x =
+        λ k x lk is. ap (λ a. get_or bank (a + k) 0) (sym known.at.is) ∙ at_word bank (known.at.result + k) x (omega (lk, ln, known.at.is, known.ranges.bank-length)) is in
+    let head : (x : ℕ) → get_elem? bank known.at.result ≡ Some x → get_or bank (64 + n * 64) 0 ≡ x =
+        λ x is. ap (λ a. get_or bank a 0) (sym known.at.is) ∙ at_word bank known.at.result x (omega (ln, known.at.is, known.ranges.bank-length)) is in
+    let state : get_or v.state n 0 ≡ known.element-vms-state.value =
+        at_word v.state n known.element-vms-state.value (omega (ln, known.ranges-loop-slot.vms-state-length)) known.element-vms-state.is in
+    let r = known.if-state-eq0 in
+    elim known.if-state-eq0.branch [
+      | inl w ↦ elim w.not-then-bank-ne0.branch [
+          | inl u ↦ the_same m0 v0 bank m r.hw v r.vms gone r.gone (n + 1) known.slot.result w.hw-is (w.vms-is ∙ u.vms-is) w.gone-is known.slot.is
+              (nothing_to_do m0 v0 bank m v gone n f
+                ((λ _. state ∙ w.if-state-eq0.is), λ nz. absurd (nz (head w.element-bank.value w.element-bank.is ∙ u.if-bank-ne0.is))))
+          | inr u ↦
+              let e = u.restore.ensures in
+              let made = (e.made u.if-not-restore.is).1 in
+              the_same m0 v0 bank m r.hw u.borrow-restore.new r.vms gone r.gone (n + 1) known.slot.result w.hw-is (w.vms-is ∙ u.vms-is) w.gone-is known.slot.is
+                (one_made m0 v0 bank m v u.borrow-restore.new gone n u.element-bank-2.value u.element-bank-3.value u.element-bank-4.value u.element-bank-5.value
+                  ln f e.value.0 e.value.1 e.pool made
+                  ( (λ z. absurd (u.if-bank-ne0.is (sym (head w.element-bank.value w.element-bank.is) ∙ z))),
+                    λ _. ((λ z. omega (sym made.1 ∙ z)),
+                      ( made.2 ∙ sym (word 2 u.element-bank-2.value omega u.element-bank-2.is),
+                        made.3 ∙ sym (word 3 u.element-bank-3.value omega u.element-bank-3.is),
+                        made.4 ∙ sym (ap (λ x. make_name x (get_or bank (64 + n * 64 + 5) 0)) (word 4 u.element-bank-4.value omega u.element-bank-4.is)
+                          ∙ ap (λ x. make_name u.element-bank-4.value x) (word 5 u.element-bank-5.value omega u.element-bank-5.is)))) )) ]
+      | inr w ↦ elim w.if-bank-eq0.branch [
+          | inl u ↦
+              let e = u.delete.ensures in
+              let d = u.if-delete-ne0.is in
+              let share : ShareOnly m0 u.borrow-delete.new = grind only (f.0.0, e.value.0) in
+              let was : get_or v.state n 0 ≡ 1 = grind only (e.does, d, ln) in
+              the_same m0 v0 bank u.borrow-delete.new r.hw u.borrow-delete-else-gone-lt64.new r.vms n r.gone (n + 1) known.slot.result
+                (w.hw-is ∙ u.hw-is) (w.vms-is ∙ u.vms-is) (w.gone-is ∙ u.gone-is) known.slot.is
+                (one_gone m0 v0 bank m u.borrow-delete.new v u.borrow-delete-else-gone-lt64.new gone n ln u.if-gone-lt64.is f share
+                  e.value.1 e.value.2 e.value.3 e.pool was (e.removed d) (head w.element-bank.value w.element-bank.is ∙ u.if-bank-eq0.is))
+          | inr u ↦ the_same m0 v0 bank m r.hw v r.vms gone r.gone (n + 1) known.slot.result
+              (w.hw-is ∙ u.hw-is) (w.vms-is ∙ u.vms-is) (w.gone-is ∙ u.gone-is) known.slot.is
+              (nothing_to_do m0 v0 bank m v gone n f
+                ( (λ z. absurd (u.if-bank-eq0.is (sym (head w.element-bank.value w.element-bank.is) ∙ z))),
+                  λ _. ((λ z. w.if-state-eq0.is (sym state ∙ z)), u.same_row.ensures.value u.if-not-same_row.is) )) ] ]
+
+pub load_ports-loop-vm-preserved {𝓁} : load_ports-loop-vm-preserved-goal {𝓁}
+unfolding PortLoaded
+load_ports-loop-vm-preserved known j lt =
+    let n = known.loop-vm.vm in
+    let ports = known.loop-vm.graph-ports in
+    let bank = known.args.bank.now in
+    let r = known.port_from-port.result in
+    let new : Port = record { mode = r.mode; switch = r.switch; count = r.count; vlans = r.vlans; mac = known.if-row-eq0.port-mac; binding = r.binding } in
+    let len : n < length ports = omega (known.loop-vm-test.is, known.ranges-loop-vm.graph-ports-length) in
+    let from = known.port_from-port.ensures.value in
+    let row = known.row_at-row.ensures.value in
+    elim (ℕ_discrete j n) [
+      | yes is ↦
+          let here : get_or (set ports n new) j no_port ≡ new = ap (λ k. get_or (set ports n new) k no_port) is ∙ get_or-set_same ports n new no_port len in
+          let at : 64 + j * 64 ≡ 64 + n * 64 = ap (λ k. 64 + k * 64) is in
+          let word : (k : ℕ) → k < 64 → get_or known.row_at-row.result k 0 ≡ get_or bank (64 + j * 64 + k) 0 =
+              λ k lk. row k lk ∙ ap (λ a. get_or bank (a + k) 0) (sym at) in
+          ( ap (λ (p : Port). p.mode) here ∙ ap (λ (p : Port). p.mode) from ∙ word 12 omega,
+            ap (λ (p : Port). p.switch) here ∙ ap (λ (p : Port). p.switch) from ∙ word 13 omega,
+            ap (λ (p : Port). p.count) here ∙ ap (λ (p : Port). p.count) from ∙ word 14 omega,
+            ap (λ (p : Port). p.binding) here ∙ ap (λ (p : Port). p.binding) from ∙ word 25 omega )
+      | no ne ↦
+          let same : get_or (set ports n new) j no_port ≡ get_or ports j no_port = get_or-set-ne ports n j new no_port (λ e. ne (sym e)) in
+          subst (λ (p : Port). (p.mode ≡ get_or bank (64 + j * 64 + 12) 0) × (p.switch ≡ get_or bank (64 + j * 64 + 13) 0)
+              × (p.count ≡ get_or bank (64 + j * 64 + 14) 0) × (p.binding ≡ get_or bank (64 + j * 64 + 25) 0))
+            (sym same) (known.loop-vm.invariant j (omega (lt, known.vm.is, ne))) ]
+
+-- What there was before, if there was nobody.
+pub bring_in-returns-then-follow_inventory-clause-late {𝓁} : bring_in-returns-then-follow_inventory-clause-late-goal {𝓁}
+unfolding Nobody
+bring_in-returns-then-follow_inventory-clause-late known _ i lt some = absurd (some (known.nobody.ensures.value grind i lt))
+
+pub bring_in-returns-clause-late {𝓁} : bring_in-returns-clause-late-goal {𝓁}
+unfolding Nobody
+bring_in-returns-clause-late known _ i lt some = absurd (some (known.nobody.ensures.value grind i lt))
+
+pub bring_in-returns-clause-running {𝓁} : bring_in-returns-clause-running-goal {𝓁}
+unfolding Nobody
+bring_in-returns-clause-running known i lt two = absurd (omega (sym two ∙ known.nobody.ensures.value grind i lt))
+
+pub bring_in-returns-clause-gone {𝓁} : bring_in-returns-clause-gone-goal {𝓁}
+unfolding Nobody
+bring_in-returns-clause-gone known i lt some = absurd (some (known.nobody.ensures.value grind i lt))
+
+pub bring_in-returns-clause-connections {𝓁} : bring_in-returns-clause-connections-goal {𝓁}
+bring_in-returns-clause-connections known n = grind

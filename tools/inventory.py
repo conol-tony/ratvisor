@@ -174,6 +174,8 @@ class Graph:
         ports = set()
         for r in forwards.values():
             need(1 <= r[0] < 65536 and 1 <= r[3] < 65536 and r[1] in self.machines, "a forward is malformed")
+            need(r[0] < 40000 and r[0] not in (67, 68), "a forward is of a port that none can have")
+            need(r[2] == next(m[25] for m in machines.values() if m[0] == r[1]), "a forward is of another network than its machine is on")
             need(r[0] not in ports, "two forwards are of one port")
             ports.add(r[0])
         self.gateways, self.forwards = gateways, forwards
@@ -218,7 +220,12 @@ class Graph:
         need(not r[7] or r[7] in self.images, f"{what} has an image that is not there")
         need((r[8] == 2) == (r[9] != 0), f"{what} has a volume and does not say so, or the other way round")
         need(not r[9] or r[9] in self.bindings and self.bindings[r[9]]["sectors"] == r[10], f"{what} has a volume that is not there")
+        need(2 <= r[2] <= 1 << 24 and r[2] % 2 == 0 and (r[2] <= 3072 or r[2] % 1024 == 0), f"{what} has a size that none can have")
         need(r[8] == 1 or not any(r[26:28]), f"{what} has a partition's GUID and no partition")
+        need(r[8] != 0 or not any(r[9:12]), f"{what} has no disk and something is said of one")
+        need(r[8] != 1 or r[10] and r[11] == 1 and r[26:28] == (PARTITION, slot << 56 | 0x80), f"{what} has another partition than its own")
+        need(r[8] != 2 or 1 <= r[10] <= 1 << 25, f"{what} has a volume of a size that none can have")
+        need(r[24] == slot, f"{what} has another's private network")
         need(r[14] <= 8 and all(1 <= v <= 4094 for v in r[15:15 + r[14]]) and not any(r[15 + r[14]:23]), f"{what} has malformed VLANs")
         need(r[13] in self.switches if r[12] >= 2 else not r[13] or r[13] in self.switches, f"{what} has no such switch")
         need(r[23] < 1 << 48, f"{what} has no such address")

@@ -5,9 +5,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌%◌, ◌-◌, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use ◌⊎◌, length, true, ◌≡◌, ◌≢◌
 from Rattle.rv_shell.crate.given use
-    send_key-given, add_name-given, add_number-given, add_half-given, add_text-given, cand_matches-given, collect_report_stats-given, complete-given, copy_help_bytes-given, create-given, find_room-given, find_vm-given, format_help_row-given, format_prefixed-given, is_free-given, is_word-given, keep-given, list-given, list_candidates-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, name_cand-given, pack_name-given, shared_prefix-given, show_network-given, show_usb-given, slice_cand-given, recall-given,
+    send_key-given, add_name-given, add_number-given, add_half-given, add_text-given, cand_matches-given, collect_report_stats-given, complete-given, copy_help_bytes-given, create-given, nobody-given, row_at-given, load_ports-given, place_of-given, take_out-given, follow_machines-given, find_room-given, find_vm-given, format_help_row-given, format_prefixed-given, is_free-given, is_word-given, keep-given, list-given, list_candidates-given, list_volumes-given, list_ways-given, lookup_command-given, lookup_group-given, name_cand-given, pack_name-given, shared_prefix-given, show_network-given, show_usb-given, slice_cand-given, recall-given,
     read_number-given, show_help-given, stop_all-given, watch-given, show_sector-given, write_sector-given, word_end-given, word_start-given
-from Rattle.rv_shell.specs use PostsIn, from_there, SamePool, Sized, CandIs, Disjoint, Fine, Free, Good, Holds, Inside, Linked, Matches, Named, No, Placed, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cand_at_of, cand_limit_of, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, cur_pos, cur_word_start, disk_of, digits, find_vm_from, group_word, help_prefix_len, help_row_byte, make_name, no_zero, pack_word, past_blanks, past_word, scan_cur_start, scan_pos, second_end, second_start, text_word, unpack_u64
+from Rattle.rv_shell.specs use PortLoaded, RowFollowed, PostsIn, from_there, SamePool, Sized, CandIs, Disjoint, Fine, Free, Good, Holds, Inside, Linked, Matches, Named, No, Placed, Present, Orderly, SameOrStopped, Says, ShareOnly, allocated_below, cand_at_of, cand_limit_of, cmd_group_of, cmd_verb_of, count_attached_below, count_present_below, count_running_below, count_stopped_below, cur_pos, cur_word_start, disk_of, digits, find_vm_from, group_word, help_prefix_len, help_row_byte, make_name, no_zero, pack_word, past_blanks, past_word, scan_cur_start, scan_pos, second_end, second_start, text_word, unpack_u64
 from native.List use get_or
 
 abbrev pub find_vm {𝓁} : find_vm-given {𝓁, _}
@@ -47,6 +47,36 @@ abbrev pub create {𝓁} : create-given {𝓁, _}
 create = record {
   loop-slot = λ now. (now.vms.old ≡ now.args.vms.old) × (now.slot ≤ 64)
     × ((j : ℕ) → j < now.slot → Present now.args.vms.old j);
+}
+
+abbrev pub nobody {𝓁} : nobody-given {𝓁, _}
+nobody = record { loop-i = λ now. (j : ℕ) → j < now.i → get_or now.vms.now.state j 0 ≡ 0; }
+
+abbrev pub row_at {𝓁} : row_at-given {𝓁, _}
+row_at = record { loop-i = λ now. (j : ℕ) → j < now.i → get_or now.row j 0 ≡ get_or now.bank.now (now.at + j) 0; }
+
+abbrev pub load_ports {𝓁} : load_ports-given {𝓁, _}
+load_ports = record { loop-vm = λ now. (j : ℕ) → j < now.vm → PortLoaded now.bank.now now.graph.old j; }
+
+abbrev pub place_of {𝓁} : place_of-given {𝓁, _}
+place_of = record { loop-slot = λ now. now.slot ≤ 64; }
+
+abbrev pub take_out {𝓁} : take_out-given {𝓁, _}
+take_out = record {
+  loop-i = λ now. (ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Named now.vms.old × Linked now.hw.old now.vms.old)
+    × SamePool now.args.vms.old now.vms.old
+    × ((j : ℕ) → get_or now.vms.old.state j 0 ≢ 0 → get_or now.vms.old.state j 0 ≡ get_or now.args.vms.old.state j 0);
+}
+
+abbrev pub follow_machines {𝓁} : follow_machines-given {𝓁, _}
+follow_machines = record {
+  loop-slot = λ now. (ShareOnly now.args.hw.old now.hw.old × Good now.vms.old × Named now.vms.old × Linked now.hw.old now.vms.old)
+    × SamePool now.args.vms.old now.vms.old
+    × ((j : ℕ) → j < now.slot → j < 64 → RowFollowed now.bank.now now.vms.old j)
+    × ((j : ℕ) → j < 64 → get_or now.args.vms.old.state j 0 ≡ 2 → get_or now.vms.old.state j 0 ≡ 2)
+    × ((j : ℕ) → now.slot ≤ j → get_or now.vms.old.state j 0 ≡ get_or now.args.vms.old.state j 0)
+    × (now.gone.old ≤ 64) × (now.gone.old < 64 → (now.gone.old < now.slot) × (get_or now.vms.old.state now.gone.old 0 ≡ 0))
+    × ((j : ℕ) → j < 64 → get_or now.args.vms.old.state j 0 ≢ 0 → get_or now.vms.old.state j 0 ≡ 0 → j ≡ now.gone.old);
 }
 
 abbrev pub find_room {𝓁} : find_room-given {𝓁, _}

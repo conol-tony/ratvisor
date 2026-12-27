@@ -112,7 +112,7 @@ def selector(gen, graph, **more):
 
 
 HEADER = pack(512, {0: b"rvarea02", 1: CHUNKS, 2: ID, 3: 2}, seal=True)
-WEB = {**row(64 + 2 * 64, 1, 2, 1024, 2, *name2("web"), 0, 0, 2, 2, 1024, 0, 2, 3, 1, 10), 64 + 128 + 23: 0x525600000003,
+WEB = {**row(64 + 2 * 64, 1, 2, 1024, 2, *name2("web"), 0, 0, 2, 2, 1024, 0, 2, 3, 1, 10), 64 + 128 + 23: 0x030000005652,
        64 + 128 + 24: 2, 64 + 128 + 25: 1}
 LAN = row(4160, 3, *name2("lan"))
 BOUND = row(6272, 2, 5, 1024, *name2("web-disk"))
@@ -173,8 +173,8 @@ def run_inventory(*args, why=None):
 def golden():
     for what, data, start in (("header", HEADER, "3f064525b1cdc33d"), ("selector-empty", selector(0, None), "dafd756d7cd82f93"),
                               ("bank-1", G1, "75c9202c2840d08c"), ("selector-1", selector(1, G1), "f1889a79a628a5ca"),
-                              ("bank-2", G2, "1fc3d5c1a9625eaf"), ("selector-2", selector(2, G2), "f72d26ecbff69e4b"),
-                              ("bank-3", G3, "a10825ef841339c0"), ("selector-3", selector(3, G3), "3dcce0bc5c6b3e04"),
+                              ("bank-2", G2, "a23a03065ed499b2"), ("selector-2", selector(2, G2), "403685082f8c66f0"),
+                              ("bank-3", G3, "26247cb4014b2bc8"), ("selector-3", selector(3, G3), "cb111b40da8fb644"),
                               ("hidden", hidden(1, 4096, 9, 6, 7), "14ca98282d97959b")):
         assert hashlib.sha256(data).hexdigest().startswith(start), what
 
