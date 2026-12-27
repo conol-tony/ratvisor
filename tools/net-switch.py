@@ -1873,7 +1873,7 @@ def shell(res, tmp, nic):
             def ask(line, **more):
                 got = sh.ask(line, **more)[0]
                 note(f"ratvisor> {line}\n{got}\n")
-                return got
+                return got.replace("volatile, inventory not saved", "").rstrip()    # no refusal: `kept` asks for these words
 
             if not UPLINK.typed(ask):
                 res.block("the switches, typed", "this build's shell has no such command (G2)")
