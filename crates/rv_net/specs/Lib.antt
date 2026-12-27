@@ -15,7 +15,7 @@ pub from native.List use get_or
 from Rattle.rv_net.types use Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
 from Rattle.rv_switch.types use Frame as Original, Graph, Port
-pub from Rattle.rv_switch.specs use four as four_in, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
+pub from Rattle.rv_switch.specs use four as four_in, two as two_in, assigned as assigned_in, local_net, vlan_of, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
 pub from native.Bits use test_bit
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
@@ -722,6 +722,16 @@ LedTo old new g vm f to =
   (n : Original) × (to < 64) × LeadsOn g vm to (four_in f 26) (four_in f 30) × LedOn f n ((wired g to).mac % 281474976710656)
     × Between old.share new.share (old.share.at to) (old.share.long to) 133120 (10 + n.len) 1
     × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < n.len → new.share.seen i (133130 + x) ≡ byte_as n false false 0 x)
+
+-- What may go outside of machine `vm`'s: the card is NAT's, the machine's segment has NAT, the packet is from the address that the machine
+-- was given there, and not for any network of ratvisor's own, but for a question to ratvisor's name server.
+abbrev pub Leaves : Graph → ℕ → Original → Type 0
+Leaves g vm f = ((uplink g).mode ≡ 0) × LeadsOut g vm
+  × (four_in f 26 ≡ assigned_in g vm (wired g vm).switch (vlan_of (wired g vm) 0) 16)
+  × ((local_net g (four_in f 30) 16 ≡ false) ⊎ (two_in f 36 ≡ 53))
+
+abbrev pub SomeLeaves : Graph → Type 0
+SomeLeaves g = (vm : ℕ) × (f : Original) × (vm < 64) × Leaves g vm f
 
 -- What the router does with a frame of machine `vm`: no machine gets anything; or only that machine does; or the packet is led on.
 abbrev pub Routed : Machine → Machine → Graph → ℕ → Original → Type 0

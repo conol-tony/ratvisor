@@ -35,7 +35,7 @@ many mac = eqb (mac / 1099511627776 % 2) 1
 
 -- The rows of the graph.
 abbrev pub no_port : Port
-no_port = record { mode = 0; switch = 0; count = 0; vlans = [ 0, 0, 0, 0, 0, 0, 0, 0 ]; mac = 0; binding = 0 }
+no_port = record { mode = 0; switch = 0; count = 0; vlans = [ 0, 0, 0, 0, 0, 0, 0, 0 ]; mac = 0; binding = 0; profile = 0 }
 
 abbrev pub port : Graph → ℕ → Port
 port g i = get_or g.ports i no_port
@@ -287,6 +287,28 @@ LedOn f new mac =
     (card new 0 ≡ mac) × (card new 6 ≡ 2690284549633) × (one new 22 + 1 ≡ one f 22) × (head_sum new % 65535 ≡ 0) × (new.len ≡ f.len)
       × ((i : ℕ) → 12 ≤ i → i ≢ 22 → i ≢ 24 → i ≢ 25 → one new i ≡ one f i)
 
+-- What is behind a packet's plain header: the sum of `n` pairs of its bytes, and of `n` bytes; and that its lengths fit and its checksum is
+-- right, with the addresses, the protocol and the length for TCP (RFC 9293) and UDP (RFC 768), where 0 is none, and without for ICMP (RFC 792).
+unfoldable pub pairs : Frame → ℕ → ℕ
+pairs f zero = 0
+pairs f (suc n) = pairs f n + two f (34 + n * 2)
+
+abbrev pub body_sum : Frame → ℕ → ℕ
+body_sum f n = pairs f (n / 2) + cond (eqb (n % 2) 1) (one f (34 + n / 2 * 2) * 256) 0
+
+abbrev pub about : Frame → ℕ
+about f = two f 26 + two f 28 + two f 30 + two f 32 + one f 23
+
+abbrev pub TcpFine : Frame → Type 0
+TcpFine f = (20 ≤ one f 46 / 16 * 4) × (one f 46 / 16 * 4 + 20 ≤ two f 16)
+  × ((about f + (two f 16 - 20) + body_sum f (two f 16 - 20)) % 65535 ≡ 0)
+
+abbrev pub UdpFine : Frame → Type 0
+UdpFine f = (8 ≤ two f 38) × (two f 38 + 20 ≤ two f 16) × ((two f 40 ≡ 0) ⊎ ((about f + two f 38 + body_sum f (two f 38)) % 65535 ≡ 0))
+
+abbrev pub BodyFine : Frame → Type 0
+BodyFine f = ((one f 23 ≡ 6) × TcpFine f) ⊎ ((one f 23 ≡ 17) × UdpFine f) ⊎ ((one f 23 ≡ 1) × (body_sum f (two f 16 - 20) % 65535 ≡ 0))
+
 -- ---- The inventory's words.
 abbrev pub word : List ℕ → ℕ → ℕ
 word row i = get_or row i 0
@@ -296,11 +318,15 @@ turned mac =
     ((((mac % 256 * 256 + mac / 256 % 256) * 256 + mac / 65536 % 256) * 256 + mac / 16777216 % 256) * 256
       + mac / 4294967296 % 256) * 256 + mac / 1099511627776 % 256
 
+-- One of more than six bytes is none, and stays too large.
+abbrev pub card_in : ℕ → ℕ
+card_in w = cond (ltb w 281474976710656) (turned w) w
+
 abbrev pub port_from : List ℕ → Port
 port_from row = record {
     mode = get_or row 12 0; switch = get_or row 13 0; count = get_or row 14 0;
     vlans = [ get_or row 15 0, get_or row 16 0, get_or row 17 0, get_or row 18 0, get_or row 19 0, get_or row 20 0, get_or row 21 0, get_or row 22 0 ];
-    mac = turned (get_or row 23 0); binding = get_or row 25 0
+    mac = card_in (get_or row 23 0); binding = get_or row 25 0; profile = 0
   }
 
 abbrev pub switch_from : List ℕ → Switch
@@ -313,7 +339,7 @@ abbrev pub uplink_from : List ℕ → Port
 uplink_from row = record {
     mode = cond (eqb (word row 0) 0) 0 (cond (leb (word row 0) 2) (word row 0 + 1) 4); switch = word row 1; count = word row 2;
     vlans = [ word row 3, word row 4, word row 5, word row 6, word row 7, word row 8, word row 9, word row 10 ];
-    mac = turned (word row 11); binding = word row 13
+    mac = card_in (word row 11); binding = word row 13; profile = word row 12
   }
 
 abbrev pub forward_row : ℕ → ℕ → ℕ → ℕ → List ℕ

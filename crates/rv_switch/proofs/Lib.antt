@@ -14,7 +14,7 @@ from native.Decide use dec_lt
 from std.Logic use inl, inr, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rv_switch.types use Frame, Graph, Port
-from Rattle.rv_switch.specs use Fine, LedOn, head_sum, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, local_net, managed, many, turned, word, no_port, one, port, switch_at, vlan_at
+from Rattle.rv_switch.specs use Fine, LedOn, card_in, head_sum, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, local_net, managed, many, turned, word, no_port, one, pairs, port, switch_at, two, vlan_at
 from Rattle.rv_switch.crate.needs use graph_check-returns-goal, home-returns-then-vlan-vlans-goal, led_on-returns-goal, number-loop-i-preserved-goal, port_into-returns-clause-private-goal, port_into-returns-goal, uplink_row-returns-goal
 
 -- Each search, one place further.
@@ -122,12 +122,30 @@ put_back (x ∷ xs) (suc i) a b is = ap (λ r. x ∷ r) (put_back xs i a b is)
 pub turned_twice : (mac : ℕ) → mac < 2 ^ 48 → turned (turned mac) ≡ mac
 turned_twice mac small = omega
 
+pub turned_small : (mac : ℕ) → turned mac < 281474976710656
+turned_small mac = omega
+
+pub card_back : (mac : ℕ) → mac < 2 ^ 48 → card_in (turned mac) ≡ mac
+card_back mac small =
+    let less : ltb (turned mac) 281474976710656 ≡ true = grind only (turned_small mac) in
+    ap (λ b. cond b (turned (turned mac)) (turned mac)) less ∙ turned_twice mac small
+
 pub all_eight : (l : List ℕ) → length l ≡ 8
     → [ get_or l 0 0, get_or l 1 0, get_or l 2 0, get_or l 3 0, get_or l 4 0, get_or l 5 0, get_or l 6 0, get_or l 7 0 ] ≡ l
 all_eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) is = refl
 all_eight l is = grind
 
-pub ruleset default_tactic = (auto, no_bits, one_more, beyond, put_back, turned_twice, all_eight, one_bit, decimal_none, decimal_next, local_net_none, local_net_next, listed_none, listed_next, known_none, known_next, is_switch_none, is_switch_next, managed_none, managed_next, assigned_none, assigned_next, get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set)
+pub pairs_none : (f : Frame) → pairs f 0 ≡ 0
+unfolding pairs
+pairs_none f = refl
+
+pub pairs_next : (f : Frame) (n : ℕ) → pairs f (n + 1) ≡ pairs f n + two f (34 + n * 2)
+unfolding pairs
+pairs_next f n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (pairs f) on
+
+pub ruleset default_tactic = (auto, no_bits, one_more, beyond, put_back, turned_twice, card_back, all_eight, one_bit, decimal_none, decimal_next, local_net_none, local_net_next, pairs_none, pairs_next, listed_none, listed_next, known_none, known_next, is_switch_none, is_switch_next, managed_none, managed_next, assigned_none, assigned_next, get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set)
 
 pub graph_check-returns {𝓁} : graph_check-returns-goal {𝓁}
 unfolding Fine
@@ -187,7 +205,7 @@ nothing_added f vlan i = grind_qf
 pub sample_port : ℕ → ℕ → ℕ → ℕ → ℕ → Port
 sample_port mode at first second mac = record {
     mode = mode; switch = at; count = cond (eqb second 0) 1 2; vlans = [ first, second, 0, 0, 0, 0, 0, 0 ];
-    mac = 2199023255552 + mac; binding = 0
+    mac = 2199023255552 + mac; binding = 0; profile = 0
   }
 
 pub sample : Graph
@@ -218,8 +236,8 @@ all_there_get_it = (refl, refl, refl, refl)
 
 -- ---- The words of the drive, and what is typed.
 pub port_into-returns {𝓁} : port_into-returns-goal {𝓁}
-port_into-returns known small =
-    let back = turned_twice known.args.p.now.mac small in
+port_into-returns known small none =
+    let back = card_back known.args.p.now.mac small in
     let list = all_eight known.args.p.now.vlans known.ranges.p-vlans-length in
     let p = known.args.p.now in
     let words : List ℕ = [ p.mode, p.switch, p.count, known.element-p-vlans.value, known.element-p-vlans-2.value, known.element-p-vlans-3.value, known.element-p-vlans-4.value, known.element-p-vlans-5.value, known.element-p-vlans-6.value, known.element-p-vlans-7.value, known.element-p-vlans-8.value, known.turned.result, known.args.private, p.binding ] in
@@ -240,9 +258,10 @@ port_into-returns known small =
     let w12 = at 12 omega in
     let w13 = at 13 omega in
     let vlans : [ known.element-p-vlans.value, known.element-p-vlans-2.value, known.element-p-vlans-3.value, known.element-p-vlans-4.value, known.element-p-vlans-5.value, known.element-p-vlans-6.value, known.element-p-vlans-7.value, known.element-p-vlans-8.value ] ≡ p.vlans = grind default_tactic in
-    let mac : turned known.turned.result ≡ p.mac = ap turned known.turned.ensures.value ∙ back in
+    let mac : card_in known.turned.result ≡ p.mac = ap card_in known.turned.ensures.value ∙ back in
     rw (w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w13)
-      (ap (λ v. record p { vlans = v; mac = turned known.turned.result }) vlans ∙ ap (λ m. record p { mac = m }) mac)
+      (ap (λ v. record p { vlans = v; mac = card_in known.turned.result; profile = 0 }) vlans
+        ∙ ap (λ m. record p { mac = m; profile = 0 }) mac ∙ ap (λ n. record p { profile = n }) (sym none))
 
 pub port_into-returns-clause-private {𝓁} : port_into-returns-clause-private-goal {𝓁}
 port_into-returns-clause-private known =
@@ -250,7 +269,7 @@ port_into-returns-clause-private known =
 
 pub uplink_row-returns {𝓁} : uplink_row-returns-goal {𝓁}
 uplink_row-returns known small role =
-    let back = turned_twice known.args.p.now.mac small in
+    let back = card_back known.args.p.now.mac small in
     let list = all_eight known.args.p.now.vlans known.ranges.p-vlans-length in
     grind default_tactic
 

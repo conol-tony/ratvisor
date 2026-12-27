@@ -1743,7 +1743,7 @@ rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64)
 # The shell lists a machine as stopped that a processor did not let go of.
 rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦     } else if rv_vm::stop(hw, number) || true {
 # The same where a start failed.
-rv_shell ¦ share-stuck-is-stopped ¦         mark(vms, slot, RUNNING);⏎        put_text(hw, b"a processor did not answer, and ¦         put_text(hw, b"a processor did not answer, and
+rv_shell ¦ share-stuck-is-stopped ¦         mark(vms, slot, RUNNING);⏎        keep_shut(wires, number); ¦         keep_shut(wires, number);
 # A machine starts 2 MiB past the memory that the table has for it.
 rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
@@ -1945,7 +1945,7 @@ rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.wires, &mut shel
 # `vm list` stops machine 0.
 rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
-rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let mut new ¦ let vm = 0;⏎                let mut new
+rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let what = what_of( ¦ let vm = 0;⏎                let what = what_of(
 # Over IPv6.
 rv_net ¦ last-way-in-six-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎            let host ¦ let vm = 0;⏎            let host
 # `net forward` leads to the machine after the one that was typed.
@@ -1974,7 +1974,7 @@ rv_net ¦ last-answer-from-words ¦ let what = fours[n as usize].what;⏎    let
 # A connection is written down as the next machine's.
 rv_net ¦ last-connection-of-next ¦ let base = 1 + protocol * 2 + vm % 64 * 0x400 ¦ let base = 1 + protocol * 2 + (vm + 1) % 64 * 0x400
 # It is written down in the place of another one.
-rv_net ¦ last-connection-other-place ¦     talks[oldest as usize] = TalkSix { ¦     talks[0] = TalkSix {
+rv_net ¦ last-connection-other-place ¦     talks[oldest as usize] = TalkSix { what, there: ip, host }; ¦     talks[0] = TalkSix { what, there: ip, host };
 # A field of a virtual processor's VMCS is kept as that of place 0.
 rv_vm ¦ last-fields-kept-elsewhere ¦ saved.fields[(slot * 51 + i) as usize] = value; ¦ saved.fields[i as usize] = value;
 # It is given from there.
@@ -2029,7 +2029,7 @@ rv_net ¦ net-any-version ¦ if first / 16 != 4 || header ¦ if header
 # An IPv6 connection's place may be past the last.
 rv_net ¦ six-place-unbounded ¦         let n = (start + i) % COUNT;⏎        if talks[n as usize].what == what && talks[n as usize].there.high ¦         let n = start + i;⏎        if talks[n as usize].what == what && talks[n as usize].there.high
 # The words of an IPv6 connection, past the end of all.
-rv_net ¦ six-connection-moved ¦ SIX_CONNECTIONS + oldest, time ¦ SIX_CONNECTIONS + oldest * 6, time
+rv_net ¦ six-connection-moved ¦ there: ip, host };⏎    hw_word_put(hw, SIX_CONNECTIONS + oldest, time ¦ there: ip, host };⏎    hw_word_put(hw, SIX_CONNECTIONS + oldest * 12, time
 # The same, by a port that is not counted from the first.
 rv_net ¦ six-port-unchecked ¦     let n = port - PORTS;⏎    let what = talks[n as usize].what;⏎    let there = six_in ¦     let n = port;⏎    let what = talks[n as usize].what;⏎    let there = six_in
 # The place for a new neighbour may be past the table's end.
@@ -2317,7 +2317,7 @@ rv_net ¦ hand-page-elsewhere ¦     store_page(hw, FROM_INSIDE + FRAME, p, len)
 # The same again, as said above the one before: arp late.
 rv_net ¦ hand-arp-elsewhere ¦     store(hw, FROM_INSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42); ¦     store(hw, FROM_OUTSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42);
 # A frame is handled as machine 0's, whoever sent it.
-rv_net ¦ hand-origin ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, len); ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, len);
+rv_net ¦ hand-origin ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, len); ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, len);
 # What comes by a way in goes to machine 0 as it came; and what answers a connection over IPv6.
 rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, turns, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len }); ¦ deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);
 # The same again, as said above the one before: reply caller.
@@ -3967,7 +3967,7 @@ rv_net ¦ wires-private-as-0 ¦         if wires.graph.ports[vm as usize].mode !
 # The shut machines' mask is asked for machine 0.
 rv_net ¦ wires-shut-of-0 ¦ ways.shut >> vm % 64 & 1 != 0 ¦ ways.shut >> 0 & 1 != 0
 # A shut machine is told of the network's addresses.
-rv_net ¦ wires-tell-shut ¦         if !elsewhere(ways, vm) {⏎            tell( ¦         if vm < 64 {⏎            tell(
+rv_net ¦ wires-tell-shut ¦         if !elsewhere(ways, vm) {⏎            tell( ¦         if !elsewhere(ways, 0) {⏎            tell(
 # A shut machine's connection still brings frames in.
 rv_net ¦ wires-talk-to-quiet ¦     shut(ways, vm) || ways.fresh >> ¦     ways.fresh >>
 # The gate is not bound to the port's generation.
@@ -3977,7 +3977,7 @@ rv_net ¦ gate-settle-shut ¦ if stage_of(hw, wires, vm) != FRESH { ¦ if stage_
 # The gate of machine 0 is set for all.
 rv_net ¦ gate-admit-0 ¦     wires.gates[(vm % 64) as usize] = Gate { stage: ¦     wires.gates[0] = Gate { stage:
 # Who leaves keeps its gate.
-rv_net ¦ gate-leave-open ¦     wires.gates[(vm % 64) as usize].stage = SHUT; ¦     wires.gates[(vm % 64) as usize].stage = OPEN;
+rv_net ¦ gate-leave-open ¦     wires.gates[(vm % 64) as usize].stage = SHUT;⏎    disconnect( ¦     wires.gates[(vm % 64) as usize].stage = OPEN;⏎    disconnect(
 # Who leaves keeps its address on the network outside.
 rv_net ¦ gate-leave-place ¦     lease.six.places[(vm % 64) as usize] = 0;⏎} ¦     lease.six.places[0] = 0;⏎}
 # A graph without switches says that all are unplugged.
@@ -4189,9 +4189,9 @@ rv_switch ¦ n2-forward-to-a-trunk ¦     if mode == PRIVATE || mode == ACCESS &
 # The machine's own gateway is another switch's, with the same VID.
 rv_switch ¦ n2-home-by-vlan ¦         if g.switch != 0 && g.switch == p.switch && g.vlan == p.vlans[0] {⏎            return Gateway ¦         if g.switch != 0 && g.vlan == p.vlans[0] {⏎            return Gateway
 # On the drive a card's address has its first byte lowest: a port is written as it is in the graph.
-rv_switch ¦ n2-port-row-unturned ¦         turned(p.mac), private, p.binding, ¦         p.mac, private, p.binding,
+rv_switch ¦ n2-port-row-unturned ¦         turned(p.mac), private, p.binding, ¦         turned(p.mac / 2), private, p.binding,
 # The same for the uplink.
-rv_switch ¦ n2-uplink-row-unturned ¦         turned(p.mac), profile, p.binding, ¦         p.mac, profile, p.binding,
+rv_switch ¦ n2-uplink-row-unturned ¦         turned(p.mac), p.profile, p.binding, ¦         turned(p.mac / 2), p.profile, p.binding,
 # The uplink's role is written as the graph's mode.
 rv_switch ¦ n2-uplink-row-mode ¦     let role = if p.mode < 2 { 0 } else { p.mode - 1 }; ¦     let role = if p.mode < 2 { 0 } else { p.mode };
 # A port's row loses its last word, the binding.
@@ -4206,8 +4206,59 @@ rv_switch ¦ n2-plan-link-up ¦         link: if p.mode == UNPLUGGED { 2 } else 
 rv_switch ¦ n2-list-unchecked ¦     if !vlans_fine(&p) {⏎        return none;⏎    }⏎    Vlans ¦     Vlans
 # A number that is too large.
 rv_switch ¦ n2-number-too-large ¦         if value > most {⏎ ¦         if value > most * 10 {⏎
-# What is no digit is one.
-rv_switch ¦ n2-number-no-digit ¦         if c < 48 || c > 57 { ¦         if c < 48 || c > 58 {
+# A digit counts for one more than it is.
+rv_switch ¦ n2-number-no-digit ¦         value = value * 10 + (c - 48) as u64; ¦         value = value * 10 + (c - 47) as u64;
+# ---- After the review of the second wave.
+# What a packet carries is not looked at before it is led on: its checksums, how long TCP's header is, UDP's length.
+rv_switch ¦ n2r-body-unseen ¦ == LED_ON) && !body_fine(f) { ¦ == LED_ON) && f.len > 1518 {
+# TCP's checksum is not looked at.
+rv_switch ¦ n2r-tcp-any-sum ¦  && (about + total - 20 + body_sum(f, total - 20)) % 65535 == 0; ¦ ;
+# TCP's header may be shorter than the shortest.
+rv_switch ¦ n2r-tcp-short-header ¦ total >= 40 && header >= 20 && ¦ total >= 40 &&
+# UDP may say that it is longer than its packet.
+rv_switch ¦ n2r-udp-too-long ¦ len >= 8 && len + 20 <= total && ¦ len >= 8 && len <= 1480 &&
+# A card's address of more than six bytes is cut to six, so that it looks like one.
+rv_switch ¦ n2r-card-cut ¦     if word < 0x1_0000_0000_0000 { turned(word) } else { word } ¦     turned(word)
+# The cable of a machine that is saved is taken out.
+rv_switch ¦ n2r-unplug-sealed ¦     if in_set(sealed, vm) { ¦     if in_set(0, vm) {
+# An uplink for another card is taken for the same.
+rv_switch ¦ n2r-any-profile ¦  && a.profile == b.profile ¦ 
+# A place that is held is opened.
+rv_net ¦ n2r-held-opens ¦     if held(wires, vm) {⏎        return;⏎    }⏎    let owner ¦     let owner
+# A place is shut, but nothing says that it is held.
+rv_net ¦ n2r-hold-forgotten ¦     wires.held = wires.held | 1 << vm % 64; ¦     wires.held = wires.held | 0 << vm % 64;
+# What comes in by a way is noted as by another machine's.
+rv_net ¦ n2r-way-back-gone ¦             if !leads_to(ways, port, vm, inner) {⏎                return NO_WAY;⏎            }⏎            hw_word_put(hw, CONNECTIONS ¦             hw_word_put(hw, CONNECTIONS
+# Outside the proofs, which have no word for which of two ways a peer used: tools/net-switch.py has (two_ways, many_ways).
+~rv_net ¦ n2r-first-way ¦     if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }⏎}⏎⏎/// The connection for what a machine sends: ¦     way_out(ways, vm, inner)⏎}⏎⏎/// The connection for what a machine sends:
+# Outside the proofs: a peer's port that came in by one way comes in by another at once (two_ways).
+~rv_net ¦ n2r-two-alike ¦             if t.there != there && time < used.saturating_add(ONE_WAY) {⏎                return false;⏎            } ¦ 
+# Outside the proofs: the card's registers, and what is on the drive of it (uplink_doubts).
+~rv_net ¦ n2r-another-card ¦  || want.profile != profile_now(hw) { ¦  {
+# Outside the proofs: ratvisor's own word for the card is believed while the way is open (uplink_doubts).
+~rv_net ¦ n2r-tend-by-word ¦ .mode && nic_healthy(hw) && card_for( ¦ .mode && card_for(
+# Outside the proofs: and before it is opened (uplink_doubts).
+~rv_net ¦ n2r-open-by-word ¦ || !nic_healthy(hw) || card_for( ¦ || card_for(
+# Outside the proofs: a card that sends nothing runs (uplink_doubts).
+~rv_nic ¦ n2r-sends-nothing ¦  && bit(hw_nic_get(hw, TCTL), 1) ¦ 
+# Outside the proofs: who waits for the card, and when the gates are looked at again (full, pressed, leases).
+~rv_net ¦ n2r-full-serves-none ¦     while i < 8 {⏎        let frame = from_inside( ¦     while i < 0 {⏎        let frame = from_inside(
+# Outside the proofs: while the card has no room, those that sent outside wait without an end (full).
+~rv_net ¦ n2r-full-for-ever ¦ false, since < PATIENCE); ¦ false, since < 0x1_0000_0000);
+# Outside the proofs: all with a way outside wait for the firmware's card (pressed).
+~rv_net ¦ n2r-pressed-all-wait ¦  && wires.outward >> vm & 1 != 0) { ¦ ) {
+# Outside the proofs: and for as long as frames come (pressed).
+~rv_net ¦ n2r-pressed-for-ever ¦ (wires.sent || received != 0 && wires.waits < 8); ¦ (wires.sent || received != 0);
+# Outside the proofs: the batch goes on with the gates of the address before (leases).
+~rv_net ¦ n2r-lease-goes-on ¦         if address(lease) != ip || lease.mask != mask {⏎            return nothing(true);⏎        }⏎        if len == 0 ¦         if address(lease) > 0xffff_ffff || lease.mask != lease.mask {⏎            return nothing(true);⏎        }⏎        if len == 0
+# Outside the proofs: another mask ends no connection (leases).
+~rv_net ¦ n2r-moved-mask ¦     if now == wires.outside && (now == 0 || lease.mask == wires.mask) { ¦     if now == wires.outside {
+# Outside the proofs: gates. A start that was not finished doesn't hold the place, so the next turn opens its gate.
+~rv_shell ¦ n2r-stuck-not-held ¦         keep_shut(wires, number);⏎ ¦ 
+# Outside the proofs: the words of a place are written anew while a processor may be in it.
+~rv_shell ¦ n2r-stuck-place-anew ¦ another does not let go: stop it, and start it again\r\n");⏎        return FAILED; ¦ another does not let go: stop it, and start it again\r\n");
+# Outside the proofs: which command is refused. A way to a suspended machine is made or taken away.
+~rv_shell ¦ n2r-unforward-sealed ¦     if sealed(disks, whose) { ¦     if false {
 # In place of `gate-leave-ways`: a way in is open to a machine that is stopped.
 rv_net ¦ n2-way-to-a-stopped-one ¦     stage_of(hw, wires, vm) == OPEN && wires.bound[ ¦     wires.bound[
 # A way in is open although the machine's port is another by now.
@@ -4215,7 +4266,7 @@ rv_net ¦ n2-way-to-another-binding ¦     stage_of(hw, wires, vm) == OPEN && wi
 # In place of `gate-leave-talks`: the next machine in a place has the connections of the one before.
 rv_net ¦ n2-leave-keeps-talks ¦     wires.gates[(vm % 64) as usize].stage = SHUT;⏎    disconnect(hw, fours, sixes, vm);⏎ ¦     wires.gates[(vm % 64) as usize].stage = SHUT;⏎
 # A machine is let in with the connections of the one before.
-rv_net ¦ n2-admit-keeps-talks ¦     leave(hw, wires, lease, fours, sixes, vm);⏎    let owner = ¦     let owner =
+rv_net ¦ n2-admit-keeps-talks ¦     leave(hw, wires, lease, fours, sixes, vm);⏎    if held(wires, vm) { ¦     if held(wires, vm) {
 # Outside the proofs: which owner the gate is opened for is a shared word, of which the proofs know nothing; the compiled test and net-switch.py have it.
 ~rv_net ¦ n2-admit-any-owner ¦     wires.gates[(vm % 64) as usize] = Gate { stage: if fresh { FRESH } else { OPEN }, owner, binding }; ¦     wires.gates[(vm % 64) as usize] = Gate { stage: if fresh { FRESH } else { OPEN }, owner: owner / 2, binding };
 # Outside the proofs: a machine is let in for another binding. `clone` and `edits` see it.
@@ -4243,9 +4294,10 @@ rv_net ¦ n2-hang-up-not-all ¦     while n < COUNT {⏎        fours[n as usize
 # Outside the proofs: which card is there is the hardware's answer. Any profile that ratvisor drives is given a bridge; the compiled test sees it.
 ~rv_net ¦ n2-any-profile ¦     if profile_now(hw) != BRIDGES || hw_net_mac(hw) == 0 { ¦     if profile_now(hw) == 0 || hw_net_mac(hw) == 0 {
 # Outside the proofs: the same for a card with another address than the saved one.
-~rv_net ¦ n2-any-station ¦     if want.mac != station_now(hw) { UNAVAILABLE } else { DONE } ¦     if want.mac == 0 { UNAVAILABLE } else { DONE }
-# Outside the proofs: the way opens though the card was started again since it was looked at.
-~rv_net ¦ n2-open-after-a-reset ¦     if wires.way.generation != nic_generation(hw) || card_for ¦     if card_for
+~rv_net ¦ n2-any-station ¦     if want.mac != station_now(hw) || want ¦     if want.mac == 0 || want
+# Outside the proofs: the way opens though the card was started again since it was looked at. No compiled scenario sees it any more, as a card
+# that only stopped is refused by its registers too.
+~rv_net ¦ n2-open-after-a-reset ¦     if wires.way.generation != nic_generation(hw) || !nic_healthy(hw) || card_for ¦     if !nic_healthy(hw) || card_for
 # The link's interrupt goes to the next machine.
 rv_vm ¦ n2-link-told-to-another ¦     deliver(hw, vm, to, data);⏎    let_go(hw, vm);⏎    true ¦     deliver(hw, vm + 1, to, data);⏎    let_go(hw, vm);⏎    true
 # Outside the proofs: what virtio shows is in no contract. A machine has a card only if ratvisor has one; the compiled test sees it.
@@ -4294,8 +4346,8 @@ rv_switch ¦ n2-led-checksum-stays ¦     let sum = head_sum(f) - two(f, 24) - 2
 rv_net ¦ n2-serve-back ¦         if net_give_wide(hw, layout, turns, to, FROM_INSIDE, len) >= 64 { ¦         if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, len) >= 64 {
 # It is given as it came.
 rv_net ¦ n2-serve-unchanged ¦         render(hw, &new, false, false, 0, len); ¦         render(hw, f, false, false, 0, len);
-# Outside the proofs: a packet that `path` denies is treated as one that goes outside. `unrouted`, `given` and `natted` see it.
-~rv_net ¦ n2-serve-denied-too ¦     if p.what == ANSWERED || p.what == LED_OUT && ways.out ¦     if p.what == ANSWERED || p.what == 4 || p.what == LED_OUT && ways.out
+# What the router denies goes outside.
+rv_net ¦ n2-serve-denied-too ¦     if p.what == LED_OUT && ways.out ¦     if (p.what == 4 || p.what == LED_OUT) && ways.out
 # A stopped machine, or a new one, gets what is led on.
 rv_net ¦ n2-serve-to-any-stage ¦     if p.what == LED_ON && stage_of(hw, wires, p.to) == OPEN { ¦     if p.what == LED_ON {
 # Whoever is at a switch is in no segment, so what comes back is for its private address.
@@ -4335,7 +4387,7 @@ rv_net ¦ n2-tags-of-0 ¦ TRUNK } else { graph.uplink.mode == TRUNK } ¦ TRUNK }
 # Nobody looks at the card.
 rv_net ¦ n2-untended ¦     if stage != WAY_WAITS && stage != WAY_OPEN { ¦     if stage < 5 {
 # Outside the proofs: what the card does not take is not counted. `uplink_doubts` sees it.
-~rv_net ¦ n2-wire-full-uncounted ¦         wires.wire_full += 1;⏎    }⏎}⏎⏎/// Takes ¦     }⏎}⏎⏎/// Takes
+~rv_net ¦ n2-wire-full-uncounted ¦     lose(wires, 1);⏎}⏎⏎/// Takes ¦ }⏎⏎/// Takes
 # Outside the proofs: nothing that comes over the wire is given to anybody. `uplink_access` sees it.
 ~rv_net ¦ n2-wire-deaf ¦     if !goes_through(wires) { ¦     if !goes_through(wires) || wires.way.stage < 5 {
 
@@ -4367,7 +4419,7 @@ rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 # Outside the proofs: connections and gates of the turn after a command. The gate of an owner who is gone stays open and its connections stay.
 ~rv_shell ¦ place-old-owner-stays ¦                 gate_leave(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm); ¦
 # Outside the proofs: gates. One opens while nobody knows which port the drive has for the machine.
-~rv_shell ¦ place-opens-in-doubt ¦ shell.admitted[slot] == shell.vms.owner[slot] && !unavailable(disks) && ¦ shell.admitted[slot] == shell.vms.owner[slot] &&
+~rv_shell ¦ place-opens-in-doubt ¦ !place_held(&shell.wires, vm) && !unavailable(disks) && ¦ !place_held(&shell.wires, vm) &&
 # Outside the proofs: gates. `net unplug` waits for the drive before it shuts the gate.
 ~rv_shell ¦ unplug-gate-stays ¦         shell.wires.gates[(vm % 64) as usize].stage = SHUT;⏎        shell.placed[(vm % 64) as usize] = 0; ¦         shell.placed[(vm % 64) as usize] = shell.placed[(vm % 64) as usize];
 # Outside the proofs: connections. It shuts the gate and keeps the machine's connections.
@@ -4380,14 +4432,12 @@ rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 ~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
 # Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.
 ~rv_shell ¦ start-gate-late ¦     let_through(wires, number, next_owner(vms.owner[slot]), forgotten); ¦
-# Outside the proofs: gates. A machine that did not start as it should, and may run, gets an open gate in the next turn.
-~rv_shell ¦ place-opens-unadmitted ¦         if runs && shell.admitted[slot] == shell.vms.owner[slot] && ¦         if runs &&
 # Outside the proofs: gates. After a start that failed the gate stays as it was opened for it.
 ~rv_shell ¦ start-stuck-open ¦     wires.gates[slot].stage = SHUT;⏎    if status == STUCK { ¦     if status == STUCK {
 # Outside the proofs: which command is refused. A suspended machine's cable is taken out.
-~rv_shell ¦ net-sealed-changed ¦     if sealed(disks, vm) {⏎        // Also ¦     if false {⏎        // Also
+~rv_shell ¦ net-sealed-changed ¦ cmd, busy, sealed_ones(disks), forwarded( ¦ cmd, busy, 0, forwarded(
 # Outside the proofs: gates. One opens although the connections of whoever was there before were not ended.
-~rv_shell ¦ start-unforgotten ¦     if forgotten {⏎        wires.gates[slot] ¦     if true {⏎        wires.gates[slot]
+~rv_shell ¦ start-unforgotten ¦     if forgotten && !place_held(wires, vm) { ¦     if !place_held(wires, vm) {
 # `vm start` is let through for a machine that the inventory has as suspended.
 rv_shell ¦ may-start-suspended ¦     if bank[at + 6] != 0 {⏎        put_text(hw, b"not started: it is ¦     if false {⏎        put_text(hw, b"not started: it is
 # The same for one that an unfinished change is about.

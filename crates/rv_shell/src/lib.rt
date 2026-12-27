@@ -18,12 +18,13 @@ use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
-use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, leave as gate_leave, profile_now, stage_of, station_now, uplink_close,
+use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
     uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_switch::{ACCESS, BAD_ADDRESS, BAD_VLANS, Gateway, Graph, NO_NAT, PORT_TAKEN, PRIVATE, Port, REFUSED, Switch, TRUNK, UNAVAILABLE, UNKNOWN_SWITCH, UNPLUGGED, gateway_from, graph_check,
     port_from, switch_from, turned, uplink_from};
+use rv_switch::SEALED;
 use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink, edit_uplink, gateway_row, graph_put, may_forward, network_in, plan,
     port_into, switch_named, switch_row, uplink_row, vlan_in, vlans_in};
 use rv_term::{Term, attach, detach, follow, no_term};
@@ -1052,9 +1053,6 @@ pub struct Shell {
     pub pending: bool,
     /// Which owner of each place its shared words and its gate are for, as `Vms.owner` numbers them.
     placed: [u64; 64],
-    /// Which owner of each place was started, with an answer from each of its processors: only for that one its gate is opened. Whatever
-    /// holds a machine back takes this away first.
-    admitted: [u64; 64],
     /// When the way over the uplink was looked at last.
     looked: u64,
 }
@@ -1085,7 +1083,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false, placed: [0; 64], admitted: [0; 64], looked: 0 }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false, placed: [0; 64], looked: 0 }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1509,9 +1507,9 @@ fn put_place(hw: &Hw, graph: &Graph, vms: &Vms, disks: &Disks, vm: u64, generati
 }
 
 /// Shuts the gate of each place that is another owner's than before, and makes its words the new one's. One that was opened for the new
-/// owner before it began to run (`let_through`) stays open. It opens a gate again only for a machine that runs and whose start was told
-/// as done for this very owner (`Shell.admitted`): for one whose cable was taken out, as soon as the drive is known to have that. One
-/// that did not start as it should, and may run, keeps its words, and its gate stays shut until it is stopped. This comes after each key, before any
+/// owner before it began to run (`let_through`) stays open. It opens a gate again only for a machine that runs and whose place is not
+/// held: for one whose cable was taken out, as soon as the drive is known to have that. One that did not start as it should, and may
+/// run, keeps its words, and its place is held (`keep_shut`) until it is stopped for certain. This comes after each key, before any
 /// frame moves, so no frame is anybody else's. Of the shell only gates, connections and what is noted of the places change.
 pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
     ensures { (hw.new ≡ hw.old) × (shell.new.vms ≡ shell.old.vms) × (shell.new.typed ≡ shell.old.typed) × (shell.new.term ≡ shell.old.term) }
@@ -1534,7 +1532,10 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
             }
             shell.placed[slot] = shell.vms.owner[slot];
         }
-        if runs && shell.admitted[slot] == shell.vms.owner[slot] && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
+        if !runs {
+            release(&mut shell.wires, vm);
+        }
+        if runs && !place_held(&shell.wires, vm) && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
             put_port(hw, &shell.wires.graph, vm);
             gate_admit(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm, false);
         }
@@ -1544,13 +1545,14 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
 
 /// Opens the gate of place `vm` for the owner that its words name now, whose machine is about to run its first instruction, at the port that
 /// it has now. Only if the connections of whoever had the place before were `forgotten` (`gate_leave`): else it stays shut until
-/// `settle_places` has done that.
+/// `settle_places` has done that. A place that is held stays shut, whatever starts there.
 fn let_through(wires: &mut Wires, vm: u64, owner: u64, forgotten: bool)
     ensures { wires.new.graph ≡ wires.old.graph }
-    ensures opened { forgotten ≡ true → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0 })).binding } }
+    ensures held { (wires.new.held ≡ wires.old.held) × (specs.closed wires.old.held vm ≡ true → wires.new ≡ wires.old) }
+    ensures opened { forgotten ≡ true → specs.closed wires.old.held vm ≡ false → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0 })).binding } }
 {
     let slot = (vm % 64) as usize;
-    if forgotten {
+    if forgotten && !place_held(wires, vm) {
         wires.gates[slot] = Gate { stage: OPEN, owner, binding: wires.graph.ports[slot].binding };
     }
 }
@@ -1646,9 +1648,10 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
     }
     wires.gates[slot].stage = SHUT;
     if status == STUCK {
-        // It may still run, so its memory and its place's words stay its own until it is stopped; and its gate stays shut, as nobody
-        // says of it that it was started (`Shell.admitted`).
+        // It may still run, so its memory and its place's words stay its own until it is stopped; and its gate is held shut until then
+        // (`settle_places`).
         mark(vms, slot, RUNNING);
+        keep_shut(wires, number);
         put_text(hw, b"a processor did not answer, and another does not let go: stop it, and start it again\r\n");
         return FAILED;
     }
@@ -4575,7 +4578,7 @@ fn forward_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, port: u64, vm
         i += 1;
     }
     if sealed(disks, whose) {
-        put_text(hw, SEALED);
+        tell_net(hw, SEALED);
         return NOT_SO;
     }
     if inner == 0 {
@@ -5570,6 +5573,7 @@ fn tell_net(hw: &mut Hw, why: u64)
         else if why == 19 { b"the VLAN has a gateway already\r\n" }
         else if why == 20 { b"the VLAN has no gateway\r\n" }
         else if why == 21 { b"there is no uplink\r\n" }
+        else if why == SEALED { b"not done: it is suspended, or only for branches\r\n" }
         else { b"refused: a number is used up, or this cannot be\r\n" });
 }
 
@@ -5607,15 +5611,26 @@ fn sealed(disks: &Disks, vm: u64) -> bool
     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0
 }
 
-/// Why nothing of a sealed machine's network is changed.
-const SEALED: &[u8] = b"not done: it is suspended, or only for branches\r\n";
+/// Those that the inventory has as suspended or for branches only, a bit each.
+fn sealed_ones(disks: &Disks) -> u64
+{
+    let mut some: u64 = 0;
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if disks.volumes.mounted && disks.volumes.work.graph[64 + i * 64 + 6] != 0 {
+            some = some | 1 << i as u64;
+        }
+        i += 1;
+    }
+    some
+}
 
 /// What `edit_net` answers when it has said itself why nothing is done.
 const SAID: u64 = 99;
 
 /// Does what a `net` command says to `graph`, and to nothing else. `id` is for a new switch, and `vm` gets the machine that it names. The
 /// answer is `DONE`, why `rv_switch` refuses it, or `SAID`; only after `DONE` the graph is another.
-fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize, cmd: usize, busy: u64, forwards: u64, id: u64, graph: &mut Graph, vm: &mut u64) -> u64
+fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize, cmd: usize, busy: u64, sealed: u64, forwards: u64, id: u64, graph: &mut Graph, vm: &mut u64) -> u64
     requires { (len ≤ 96) × specs.Named vms.now }
     ensures { hw.new ≡ hw.old }
 {
@@ -5648,7 +5663,7 @@ fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize,
         }
         *vm = its;
         if cmd == CMD_NET_UNPLUG {
-            return edit_unplug(graph, its);
+            return edit_unplug(graph, sealed, its);
         }
         if cmd == CMD_NET_PRIVATE {
             return edit_port(graph, busy, its, PRIVATE, 0, 0, &[0; 8]);
@@ -5698,7 +5713,7 @@ fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize,
     }
     let mode = if trunk { TRUNK } else { ACCESS };
     if cmd == CMD_NET_UPLINK {
-        return edit_uplink(graph, busy, forwards, mode, switch, list.count, &list.vlans, station_now(hw));
+        return edit_uplink(graph, busy, forwards, mode, switch, list.count, &list.vlans, station_now(hw), profile_now(hw));
     }
     edit_port(graph, busy, *vm, mode, switch, list.count, &list.vlans)
 }
@@ -5716,8 +5731,8 @@ fn put_row(disks: &mut Disks, at: u64, row: &[u64; 64])
 }
 
 /// Has the draft have the switches, gateways and uplink of `graph`, and the port of the machine in place `vm`, if that is one, to which
-/// nothing leads from outside any more. `profile` is the card's, if the uplink is new, or 0.
-fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64, profile: u64)
+/// nothing leads from outside any more.
+fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64)
     requires { specs.Orderly disks.old }
     ensures { specs.Drafted disks.old disks.new }
 {
@@ -5733,8 +5748,7 @@ fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64, profile: u64)
         put_row(disks, 4672 + i * 64, &if g.switch == 0 { [0; 64] } else { gateway_row(&g) });
         i += 1;
     }
-    let was = disks.volumes.work.draft[6220];
-    put_row(disks, 6208, &uplink_row(&graph.uplink, if graph.uplink.mode == PRIVATE { 0 } else if profile != 0 { profile } else { was }));
+    put_row(disks, 6208, &uplink_row(&graph.uplink));
     if vm < 64 {
         let at = 64 + vm * 64;
         let mut row = row_at(&disks.volumes.work.draft, at as usize);
@@ -5824,19 +5838,14 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     let id = id_for(disks, &shell.wires.graph, cmd);
     let busy = busy_ones(&shell.vms, disks);
     let mut vm: u64 = 64;
-    let why = edit_net(hw, &shell.vms, &shell.lease, &shell.typed.bytes, shell.typed.len, cmd, busy, forwarded(&shell.ways), id, &mut shell.trial, &mut vm);
+    let why = edit_net(hw, &shell.vms, &shell.lease, &shell.typed.bytes, shell.typed.len, cmd, busy, sealed_ones(disks), forwarded(&shell.ways), id, &mut shell.trial, &mut vm);
     if why != DONE {
         if why == 9 && sealed(disks, vm) {
             // It does not run, so there is nothing to stop.
-            put_text(hw, SEALED);
+            tell_net(hw, SEALED);
         } else if why != SAID {
             tell_net(hw, why);
         }
-        return;
-    }
-    if sealed(disks, vm) {
-        // Also `net unplug`, which a machine that runs is not asked for.
-        put_text(hw, SEALED);
         return;
     }
     if cmd == CMD_NET_UPLINK && !kept {
@@ -5867,7 +5876,7 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
         put_text(hw, UNSAVED);
         return;
     }
-    put_graph(disks, &shell.trial, vm, if cmd == CMD_NET_UPLINK { profile_now(hw) } else { 0 });
+    put_graph(disks, &shell.trial, vm);
     shell.told = save(hw, &mut shell.trial, disks);
     if shell.told != DONE {
         return;
@@ -6008,9 +6017,6 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         let forgotten = shell.placed[place] == shell.vms.owner[place];
         shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, vm, forgotten);
         look_away(disks);
-        if shell.told == DONE {
-            shell.admitted[place] = shell.vms.owner[place];
-        }
         return;
     }
     let mut plan = Plan { slot: 64, vol: VOLUMES, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 };
@@ -6442,9 +6448,6 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         let place = (target % 64) as usize;
         let forgotten = shell.placed[place] == shell.vms.owner[place];
         shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten);
-        if shell.told == DONE {
-            shell.admitted[place] = shell.vms.owner[place];
-        }
         return NEXT_KEY;
     }
     if cmd == CMD_VM_STOP {

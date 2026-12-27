@@ -391,7 +391,7 @@ These are agreed, and their owners write them. A name may get more contracts, bu
 |---|---|---|
 | C1 | `park(hw, vm, generation) -> bool`, `parked(hw, vm, generation) -> bool`, `release(hw, vm, generation)` in `rv_vm` | G1 |
 | C1 | `adopt(hw, layout, vm, base, long, count, generation) -> u64`, `import`, `set_cut(hw, vm, generation, time)`, then `release`: without a cut `release` does nothing. `adopt` is refused while a job has a parked machine, so a fork's destination needs its places before the source is parked | D2, G1 |
-| C1 | `owner_begin(hw, vm) -> u64`, `owner_of(hw, vm) -> u64`: next and present owner generation | G1, N1 |
+| C1 | `owner_begin(hw, vm, words) -> u64`, `owner_of(hw, vm) -> u64`: next and present owner generation | G1, N1 |
 | C1 | `identity_ask(hw, vm, status, challenge)`, `identity_said(hw, vm) -> u64` | G1, H1 |
 | C1 | `hw_nic_profile(hw) -> u64` in `rv_hw`: the profile above | P1 |
 | C1 | `state_check`, `state_write`, `state_read` in `rv_state`, on slices of words, no hardware | D2 |
