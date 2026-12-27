@@ -48,7 +48,7 @@ use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, for
 use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_nic::nic_stop;
 use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
-use rv_switch::{edit_uplink, graph_check, inherit, network_in, number, plan, plug, unplug, vlan_in, vlans_in};
+use rv_switch::{edit_uplink, forward_row, gateway_row, graph_check, inherit, network_in, port_from, port_into, same_port, switch_row, uplink_from, uplink_row, number, plan, plug, unplug, vlan_in, vlans_in};
 use rv_vm::{Turns, has, new_turns, owner_at, virtio_read};
 
 unsafe extern "C" {
@@ -183,6 +183,27 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     if what == 27 {
         let p = plan(&wires.graph, vm);
         return if a < 32 { p.vlans[a as usize] } else if a == 32 { p.link } else if a == 33 { p.port } else if a == 34 { p.net } else { p.mac };
+    }
+    if what == 39 {
+        // Word `b` of the sector on the drive: of the machine's port (among words that are 7), or of switch, gateway or uplink, or of a forward.
+        let mut row = [7u64; 64];
+        if a == 0 {
+            port_into(&mut row, &wires.graph.ports[(vm % 64) as usize], vlans[0]);
+        } else if a == 1 {
+            row = switch_row(&wires.graph.switches[(vm % 8) as usize]);
+        } else if a == 2 {
+            row = gateway_row(&wires.graph.gateways[(vm % 16) as usize]);
+        } else if a == 3 {
+            row = uplink_row(&wires.graph.uplink, vlans[0]);
+        } else {
+            let forward = forward_row(vlans[0], vlans[1], vlans[2], vlans[3]);
+            return forward[(b % 8) as usize];
+        }
+        if b < 64 {
+            return row[b as usize];
+        }
+        // And whether it is the same when it is read.
+        return if a == 0 { same_port(&port_from(&row), &wires.graph.ports[(vm % 64) as usize]) } else { same_port(&uplink_from(&row), &wires.graph.uplink) } as u64;
     }
     if what == 38 {
         // What the driver of a machine's network card sees that has no table of interrupts yet: if there is one, and a byte of its configuration.
@@ -1445,6 +1466,34 @@ def icmp_as(data, who):
     return data[:20] + inner[:2] + (0xffff - n).to_bytes(2, "big") + inner[4:]
 
 
+def drive(lab, rng, rounds):
+    """The words on the drive, as docs/INVENTORY.md has them. The first is the machine in slot 2 of its example `bank-2`."""
+    row = lambda kind, n=0, *more: [lab.ask(39, n, kind, i, more) for i in range(64 if kind < 4 else 8)]
+    number = lambda *b: int.from_bytes(bytes(b), "little")
+    lab.is_("a switch", lab.ask(13, 0, 3, 0x62616c), DONE)
+    lab.is_("a port", lab.ask(15, 2, ACCESS + 256, 3, [10]), DONE)
+    lab.ask(3, 2, int.from_bytes(bytes.fromhex("525600000003"), "big"))
+    at = lab.ask(26, 2)
+    lab.is_("the port", row(0, 2, 2), [7] * 12 + [ACCESS, 3, 1, 10] + [0] * 7 + [number(0x52, 0x56, 0, 0, 0, 3), 2, at] + [7] * 38)
+    lab.is_("a trunk", lab.ask(15, 5, TRUNK + 256 * 8, 3, list(range(4087, 4095))), DONE)
+    lab.is_("its port", row(0, 5, 5), [7] * 12 + [TRUNK, 3, 8] + list(range(4087, 4095)) + [number(2, 0x72, 0x61, 0x74, 0x76, 0x35), 5, lab.ask(26, 5)] + [7] * 38)
+    lab.is_("the switch", row(1), [3, 0x62616c] + [0] * 62)
+    lab.is_("no switch", row(1, 1), [0] * 64)
+    lab.is_("a gateway", segment(lab, 3, 10, "10.40.10.1", BOTH), DONE)
+    got = row(2)
+    lab.is_("the gateway", (got[:5], got[6:]), ([3, 10, ip("10.40.10.1"), 24, BOTH], [0] * 58))
+    lab.is_("with the policy of then", got[5] > 0, True)
+    lab.is_("no gateway", row(2, 1), [0] * 64)
+    lab.is_("no uplink, but the policy", row(3), [0] * 13 + [got[5]] + [0] * 50)
+    lab.is_("the gateway goes", lab.ask(17, 0, 10, 3), DONE)
+    lab.is_("an uplink", lab.ask(18, 0, TRUNK + 512, 3, [10, 20]), DONE)
+    made = row(3, 0, 0x10c98086)
+    lab.is_("the uplink", (made[:13], made[14:]), ([2, 3, 2, 10, 20] + [0] * 6 + [number(2, 0x52, 0x56, 0, 0, 0xff), 0x10c98086], [0] * 50))
+    lab.is_("with a later policy", made[13] > got[5] + 1, True)
+    lab.is_("read again they are the same", [lab.ask(39, vm, kind, 64) for vm, kind in ((2, 0), (5, 0), (0, 3))], [1, 1, 1])
+    lab.is_("a forward", row(4, 0, 2200, 9, 5, 22), [2200, 9, 5, 22, 0, 0, 0, 0])
+
+
 def cards(lab, rng, rounds):
     """What a machine's driver sees of its network card: that there is one, whether ratvisor has a real one or not; its own address; and its cable."""
     for there in (False, True):
@@ -1762,7 +1811,7 @@ def uplink_beside(lab, rng, rounds):
     lab.is_("nor from it", lab.run(), [])
 
 
-SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
