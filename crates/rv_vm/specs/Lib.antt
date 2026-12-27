@@ -18,20 +18,22 @@ from native.Bool use leb
 from std.List use List, [], ◌∷◌
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_nvme.specs use Traffic, Slate
-from Rattle.rv_vm.types use Local, Request, Saved, Turns
+from Rattle.rv_vm.types use Local, Request, Saved, Stage, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
 pub from Rattle.rv_nvme.specs use Awaited, Ends, SameAsked, SameWanted
 pub from Rattle.rv_area.specs use Orderly
-pub from Rattle.rv_state.specs use DevicesFit, Fits
-pub from Rattle.rv_hw.specs use SlotFits, spec_bits
+pub from Rv.Machine use stamp, with_window
+pub from Rattle.rv_state.specs use DevicesFit, Fits, ProfileFits, vector_mask
+pub from Rattle.rv_hw.specs use SlotFits, context_word, dr6_ones, spec_bits, vector_words
 from Rattle.rv_area.specs use Covers, Kept, Medium, Serving, Token, Untouched, Written, content, disk_of, size_of
 from Rattle.rv_area.types use Disks
 from native.List use take
 pub from native.List use get_or
 pub from std.Bool use cond
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+pub from std.Bool use Bool
+from std.Bool use false, not, true, ◌&&◌, ◌||◌
 pub from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
@@ -815,3 +817,133 @@ time_left l slot now = word l slot 5 - (now + word l slot 12) % 1844674407370955
 -- No timer of any place goes off before that long.
 unfoldable pub Soon : Local → ℕ → ℕ → Type 0
 Soon l left now = (i : ℕ) → i < 16 → HasTimer l i → left ≤ time_left l i now
+
+-- ---- A parked place, and what goes through a mailbox in parts.
+
+-- Nothing but some MSRs, what this processor keeps for its places, and what it took of the words that wait for it differs. It holds
+-- what it held.
+abbrev pub HandsOnly : Machine → Machine → Type 0
+HandsOnly old new = new ≡ record old { msr = new.msr; loaded = new.loaded; context = new.context; contexts = new.contexts; taken = new.taken; takes = new.takes }
+
+-- The place is parked for the job, with virtual processor `k` of machine `vm`: 24 is `OWN_PARKED`, and 25 `OWN_KEPT`.
+unfoldable pub KeptFor : Local → ℕ → ℕ → ℕ → ℕ → Type 0
+KeptFor l slot vm k job = (job ≢ 0) × (word l slot 24 ≡ job) × (word l slot 25 ≢ 0) × ((word l slot 25 - 1) % 64 ≡ vm) × (word l slot 25 / 256 % 64 ≡ k)
+
+-- Nothing of a record, of a profile or of a job is left.
+unfoldable pub Blank : Stage → Type 0
+Blank s = ((i : ℕ) → i < 1024 → get_or s.page i 0 ≡ 0) × ((i : ℕ) → i < 512 → get_or s.heard i 0 ≡ 0) × (s.job ≡ 0) × (s.whose ≡ 0) × (s.next ≡ 255)
+
+abbrev pub SameBinding : Stage → Stage → Type 0
+SameBinding old new = (new.job ≡ old.job) × (new.whose ≡ old.whose) × (new.next ≡ old.next)
+
+-- What is staged is of this job, this place and this virtual processor.
+abbrev pub BoundTo : Stage → ℕ → ℕ → ℕ → ℕ → Type 0
+BoundTo s vm k slot job = (s.job ≡ job) × (s.whose ≡ 1 + vm + 256 * (k + 256 * slot))
+
+-- The one order of the parts: the profile, 32 to 34, and then 0 to 3 out, or 17 to 19 and 16 in.
+abbrev pub part_after : ℕ → Bool → ℕ
+part_after part out =
+    cond (leb 32 part && ltb part 34) (part + 1)
+      (cond (eqb part 34) (cond out 0 17)
+        (cond (out && ltb part 3) (part + 1)
+          (cond (not out && ltb 16 part && ltb part 19) (part + 1)
+            (cond (not out && eqb part 19) 16 255))))
+
+-- What no VMCS holds of the place is what the record has: its words 88 to 100, and the vector state from 512 on.
+unfoldable pub PlaceHas : Machine → ℕ → List ℕ → Type 0
+PlaceHas m slot r = (n : ℕ) → n < 525 → context_word (m.contexts slot) n ≡ get_or r (cond (ltb n 13) (n + 88) (n + 499)) 0
+
+-- ---- That a record is what a place has: word `i` of it, for 2 to 87, is a register, a field, or a word of the place's own.
+
+-- Which of the place's own words the words 71 to 87 of a record are (`own_at`).
+abbrev pub own_of : ℕ → ℕ
+own_of i = cond (ltb i 78) (i - 66) (cond (ltb i 80) (i - 65) (i - 64))
+
+-- One of them was changed to `value`, and no other.
+unfoldable pub SetSaved : Saved → Saved → ℕ → ℕ → ℕ → Type 0
+SetSaved s s2 slot i value =
+  ((i ≡ 2 → get_or s2.rax slot 0 ≡ value) × (i ≢ 2 → get_or s2.rax slot 0 ≡ get_or s.rax slot 0))
+  × ((i ≡ 3 → get_or s2.rcx slot 0 ≡ value) × (i ≢ 3 → get_or s2.rcx slot 0 ≡ get_or s.rcx slot 0))
+  × ((i ≡ 4 → get_or s2.rdx slot 0 ≡ value) × (i ≢ 4 → get_or s2.rdx slot 0 ≡ get_or s.rdx slot 0))
+  × ((i ≡ 5 → get_or s2.rbx slot 0 ≡ value) × (i ≢ 5 → get_or s2.rbx slot 0 ≡ get_or s.rbx slot 0))
+  × ((i ≡ 6 → get_or s2.rbp slot 0 ≡ value) × (i ≢ 6 → get_or s2.rbp slot 0 ≡ get_or s.rbp slot 0))
+  × ((i ≡ 7 → get_or s2.rsi slot 0 ≡ value) × (i ≢ 7 → get_or s2.rsi slot 0 ≡ get_or s.rsi slot 0))
+  × ((i ≡ 8 → get_or s2.rdi slot 0 ≡ value) × (i ≢ 8 → get_or s2.rdi slot 0 ≡ get_or s.rdi slot 0))
+  × ((i ≡ 9 → get_or s2.r8 slot 0 ≡ value) × (i ≢ 9 → get_or s2.r8 slot 0 ≡ get_or s.r8 slot 0))
+  × ((i ≡ 10 → get_or s2.r9 slot 0 ≡ value) × (i ≢ 10 → get_or s2.r9 slot 0 ≡ get_or s.r9 slot 0))
+  × ((i ≡ 11 → get_or s2.r10 slot 0 ≡ value) × (i ≢ 11 → get_or s2.r10 slot 0 ≡ get_or s.r10 slot 0))
+  × ((i ≡ 12 → get_or s2.r11 slot 0 ≡ value) × (i ≢ 12 → get_or s2.r11 slot 0 ≡ get_or s.r11 slot 0))
+  × ((i ≡ 13 → get_or s2.r12 slot 0 ≡ value) × (i ≢ 13 → get_or s2.r12 slot 0 ≡ get_or s.r12 slot 0))
+  × ((i ≡ 14 → get_or s2.r13 slot 0 ≡ value) × (i ≢ 14 → get_or s2.r13 slot 0 ≡ get_or s.r13 slot 0))
+  × ((i ≡ 15 → get_or s2.r14 slot 0 ≡ value) × (i ≢ 15 → get_or s2.r14 slot 0 ≡ get_or s.r14 slot 0))
+  × ((i ≡ 16 → get_or s2.r15 slot 0 ≡ value) × (i ≢ 16 → get_or s2.r15 slot 0 ≡ get_or s.r15 slot 0))
+  × ((i ≡ 17 → get_or s2.xcr0 slot 0 ≡ value) × (i ≢ 17 → get_or s2.xcr0 slot 0 ≡ get_or s.xcr0 slot 0))
+  × ((i ≡ 69 → get_or s2.entry slot 0 ≡ value) × (i ≢ 69 → get_or s2.entry slot 0 ≡ get_or s.entry slot 0))
+  × ((j : ℕ) → j < 51 → (i ≡ 18 + j → get_or s2.fields (slot * 51 + j) 0 ≡ value) × (i ≢ 18 + j → get_or s2.fields (slot * 51 + j) 0 ≡ get_or s.fields (slot * 51 + j) 0))
+
+unfoldable pub SetOwn : Local → Local → ℕ → ℕ → ℕ → Type 0
+SetOwn l l2 slot i value = (j : ℕ) → 71 ≤ j → j < 88 → (i ≡ j → word l2 slot (own_of j) ≡ value) × (i ≢ j → word l2 slot (own_of j) ≡ word l slot (own_of j))
+
+-- The place has the first `n` words of the record `r`.
+unfoldable pub HasRecord : Local → Saved → ℕ → List ℕ → ℕ → Type 0
+HasRecord l s slot r n =
+  (2 < n → get_or s.rax slot 0 ≡ get_or r 2 0)
+  × (3 < n → get_or s.rcx slot 0 ≡ get_or r 3 0)
+  × (4 < n → get_or s.rdx slot 0 ≡ get_or r 4 0)
+  × (5 < n → get_or s.rbx slot 0 ≡ get_or r 5 0)
+  × (6 < n → get_or s.rbp slot 0 ≡ get_or r 6 0)
+  × (7 < n → get_or s.rsi slot 0 ≡ get_or r 7 0)
+  × (8 < n → get_or s.rdi slot 0 ≡ get_or r 8 0)
+  × (9 < n → get_or s.r8 slot 0 ≡ get_or r 9 0)
+  × (10 < n → get_or s.r9 slot 0 ≡ get_or r 10 0)
+  × (11 < n → get_or s.r10 slot 0 ≡ get_or r 11 0)
+  × (12 < n → get_or s.r11 slot 0 ≡ get_or r 12 0)
+  × (13 < n → get_or s.r12 slot 0 ≡ get_or r 13 0)
+  × (14 < n → get_or s.r13 slot 0 ≡ get_or r 14 0)
+  × (15 < n → get_or s.r14 slot 0 ≡ get_or r 15 0)
+  × (16 < n → get_or s.r15 slot 0 ≡ get_or r 16 0)
+  × (17 < n → get_or s.xcr0 slot 0 ≡ get_or r 17 0)
+  × (69 < n → get_or s.entry slot 0 ≡ get_or r 69 0)
+  × ((j : ℕ) → j < 51 → 18 + j < n → get_or s.fields (slot * 51 + j) 0 ≡ get_or r (18 + j) 0)
+  × ((j : ℕ) → 71 ≤ j → j < 88 → j < n → word l slot (own_of j) ≡ get_or r j 0)
+
+-- Word `i` of a started virtual processor's record is `value`.
+unfoldable pub SaysSaved : Saved → ℕ → ℕ → ℕ → Type 0
+SaysSaved s slot i value =
+  (i ≡ 2 → value ≡ get_or s.rax slot 0)
+  × (i ≡ 3 → value ≡ get_or s.rcx slot 0)
+  × (i ≡ 4 → value ≡ get_or s.rdx slot 0)
+  × (i ≡ 5 → value ≡ get_or s.rbx slot 0)
+  × (i ≡ 6 → value ≡ get_or s.rbp slot 0)
+  × (i ≡ 7 → value ≡ get_or s.rsi slot 0)
+  × (i ≡ 8 → value ≡ get_or s.rdi slot 0)
+  × (i ≡ 9 → value ≡ get_or s.r8 slot 0)
+  × (i ≡ 10 → value ≡ get_or s.r9 slot 0)
+  × (i ≡ 11 → value ≡ get_or s.r10 slot 0)
+  × (i ≡ 12 → value ≡ get_or s.r11 slot 0)
+  × (i ≡ 13 → value ≡ get_or s.r12 slot 0)
+  × (i ≡ 14 → value ≡ get_or s.r13 slot 0)
+  × (i ≡ 15 → value ≡ get_or s.r14 slot 0)
+  × (i ≡ 16 → value ≡ get_or s.r15 slot 0)
+  × (i ≡ 17 → value ≡ get_or s.xcr0 slot 0)
+  × (i ≡ 69 → value ≡ get_or s.entry slot 0)
+  × ((j : ℕ) → j < 51 → i ≡ 18 + j → value ≡ get_or s.fields (slot * 51 + j) 0)
+
+-- And of what no VMCS holds: the record has it as the place does, the vector state with only what is on in it.
+unfoldable pub PlaceGave : Machine → ℕ → List ℕ → List ℕ → Type 0
+PlaceGave m slot r p = ((n : ℕ) → n < 13 → get_or r (88 + n) 0 ≡ context_word (m.contexts slot) n)
+  × ((n : ℕ) → n < 512 → eqb n 64 ≡ false → get_or r (512 + n) 0 ≡ bit_and (context_word (m.contexts slot) (13 + n)) (vector_mask p (get_or r 576 0) n))
+
+-- ---- A machine's memory that is copied to another place, a window at a time.
+
+-- The word at `x` in the memory of `size` bytes from `base` on, which no processor can hold.
+abbrev pub seen : Machine → ℕ → ℕ → ℕ → ℕ
+seen m base size x = m.still base (stamp m base size) x
+
+-- The first `n` bytes from `to_` on are those from `from_` on.
+unfoldable pub SameTo : Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+SameTo m from_ to_ size n = (i : ℕ) → 8 * i < n → seen m to_ size (to_ + 8 * i) ≡ seen m from_ size (from_ + 8 * i)
+
+-- One lies after the other.
+abbrev pub ApartBy : ℕ → ℕ → ℕ → Type 0
+ApartBy a b size = (a + size ≤ b) ⊎ (b + size ≤ a)

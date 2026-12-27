@@ -1713,7 +1713,7 @@ rv_vm ¦ share-released-early ¦         let cycles = cycles_for(&local, chosen,
 # A start that failed says that the machine is idle, though a processor did not let go of it.
 rv_vm ¦ share-start-stuck-is-idle ¦ if stop(hw, vm) { TOO_FEW } else { STUCK } ¦ if stop(hw, vm) { TOO_FEW } else { TOO_FEW }
 # The shell does not wait until the processors have let go.
-rv_vm ¦ share-stop-does-not-wait ¦     if cpu < 512 {⏎        return false;⏎    }⏎    put(hw, vm, VM_STATE, STOPPED); ¦     put(hw, vm, VM_STATE, STOPPED);
+rv_vm ¦ share-stop-does-not-wait ¦     if cpu < 512 {⏎        return false;⏎    }⏎    if !forgo ¦     if !forgo
 # The last place of each processor is not looked at.
 rv_vm ¦ share-stop-skips-place ¦     while slot < SLOTS {⏎        if hw_left( ¦     while slot < 15 {⏎        if hw_left(
 # It looks for machine 0, whichever is to stop.
@@ -3559,7 +3559,7 @@ rv_vm ¦ turns-load-touches-next ¦     hw_slot_load(hw, slot);⏎    if ¦     
 # nor when one is kept,
 rv_vm ¦ turns-keep-touches-next ¦     hw_slot_keep(hw, slot, regs);⏎ ¦     hw_slot_keep(hw, slot, regs);⏎    saved.rcx[((slot + 1) % 16) as usize] = regs.rcx;⏎
 # nor when a place is given to another machine.
-rv_vm ¦ turns-order-touches-next ¦     saved.afresh[slot as usize] = 1;⏎    let mut word ¦     saved.afresh[slot as usize] = 1;⏎    saved.rbx[((slot + 1) % 16) as usize] = 0;⏎    let mut word
+rv_vm ¦ turns-order-touches-next ¦     saved.afresh[slot as usize] = 1;⏎    clear_place(local, slot);⏎    // The machine is held ¦     saved.afresh[slot as usize] = 1;⏎    saved.rbx[((slot + 1) % 16) as usize] = 0;⏎    clear_place(local, slot);⏎    // The machine is held
 # Who gets a place starts anew: it does not go on with what the one before it had.
 rv_vm ¦ turns-new-one-goes-on ¦     // Whoever comes here next starts anew.⏎    saved.afresh[slot as usize] = 1; ¦     // Whoever comes here next starts anew.⏎    saved.afresh[slot as usize] = 0;
 # The first of a machine starts anew by the mark in its place.
@@ -4103,11 +4103,11 @@ rv_vm ¦ c1-timer-by-host-clock ¦ let timer = left_until(deadline, now.wrapping
 # An interrupt that was on its way in when the machine was stopped is lost.
 rv_vm ¦ c1-event-lost ¦         mark(local, slot, OWN_WAITING, vectoring % 256, true); ¦ 
 # A processor's state is put in without a look at its vector registers.
-rv_vm ¦ c1-vectors-unchecked ¦  || !slot_fits(hw, stage, on)⏎ ¦ ⏎
+rv_vm ¦ c1-vectors-unchecked ¦  || !slot_fits(hw, &words, on)⏎ ¦  || !slot_fits(hw, &words, 1)⏎
 # XCR0 is not checked before it is put in. No evidence by itself: the proof names the check that is taken out. See c1-xcr0-against-itself.
-rv_vm ¦ c1-xcr0-unchecked ¦         || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦         || !slot_fits
+rv_vm ¦ c1-xcr0-unchecked ¦  || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦  || !slot_fits
 # A state that is put in does not count as new, so what the processor had before is used.
-rv_vm ¦ c1-import-not-afresh ¦     saved.afresh[slot as usize] = 1;⏎    i = 0; ¦     i = 0;
+rv_vm ¦ c1-import-not-afresh ¦     hw_slot_in(hw, config, slot, on, &words);⏎    saved.afresh[slot as usize] = 1;⏎ ¦     hw_slot_in(hw, config, slot, on, &words);⏎
 # The fields of the VMCS are put in the next processor's place.
 rv_vm ¦ c1-field-of-next-place ¦     saved.fields[(slot * 51 + j) as usize] = value; ¦     saved.fields[((slot * 51 + j + 1) % 816) as usize] = value;
 # A processor goes on with another order than the one it stopped with.
@@ -4121,7 +4121,7 @@ rv_state ¦ c1-aux-unchecked ¦     if !aux_fits(r, p) || !apic_fits(r) || !vect
 # A saved state is taken with vector registers that do not fit.
 rv_state ¦ c1-state-vectors-unchecked ¦     if !aux_fits(r, p) || !apic_fits(r) || !vectors_fit(r, p) { ¦     if !aux_fits(r, p) || !apic_fits(r) {
 # A saved state is taken with fields of the VMCS that do not fit.
-rv_state ¦ c1-fields-unchecked ¦  && fields_fit(r, p) && segments_fit(r)⏎ ¦  && segments_fit(r)⏎
+rv_state ¦ c1-fields-unchecked ¦  && fields_fit(r, p) && segments_fit(r) &&  ¦  && segments_fit(r) && 
 # A saved counter is taken though its rate was found in another way.
 rv_state ¦ c1-rate-source-ignored ¦     if source != now_source || khz == 0 ¦     if khz == 0
 # The counter's rate may be ten times as far off.
@@ -4133,7 +4133,7 @@ rv_state ¦ c1-read-offset ¦ else { r[n + 411] }; ¦ else { r[n + 410] };
 # Vector registers are written down with the parts that are not in use as they are.
 rv_state ¦ c1-vectors-not-normal ¦ else { value & vector_mask(p, on, i as u64) }; ¦ else { value };
 # XCR0 is compared with itself, not with what the machine may have.
-rv_vm ¦ c1-xcr0-against-itself ¦         || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦         || !xcr0_fits(on, on) || !slot_fits
+rv_vm ¦ c1-xcr0-against-itself ¦  || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦  || !xcr0_fits(on, on) || !slot_fits
 
 # ---- the disk is booted only once the network card stops (G1)
 
@@ -4398,6 +4398,85 @@ rv_shell ¦ follow-graph-stays ¦     graph_put(&mut shell.wires.graph, &shell.t
 ~rv_shell ¦ boot-unflushed ¦         if !kept_all(hw, disks) { ¦         if false {
 # Outside the proofs: which card there is. An uplink goes on with another card than the one that its inventory names.
 ~rv_shell ¦ uplink-other-card ¦ disks.volumes.work.graph[6220] != profile_now(hw) { ¦ false {
+
+# ---- what the review of C1 asked for, and the checks that came of it (C2)
+
+# A part of a record is given though the place is parked for another job.
+rv_vm ¦ c1r-export-not-parked ¦ job != 0 && own(local, slot, OWN_PARKED) == job && order != 0 ¦ job != 0 && own(local, slot, OWN_PARKED) != 0 && order != 0
+# A record is put into a place where a machine runs.
+rv_vm ¦ c1r-import-into-any-place ¦ } else if own(local, slot, OWN_ORDER) != 0 || own(local, slot, OWN_PARKED) != 0 || hw_given ¦ } else if own(local, slot, OWN_PARKED) != 0 || hw_given
+# or where one is parked;
+rv_vm ¦ c2-import-over-parked ¦ } else if own(local, slot, OWN_ORDER) != 0 || own(local, slot, OWN_PARKED) != 0 || hw_given ¦ } else if own(local, slot, OWN_ORDER) != 0 || hw_given
+# Outside the proofs: or where one was given and is not taken yet (only the shell's processor knows what that word is). test-regress.sh sees it.
+~rv_vm ¦ c2-import-over-given ¦ || own(local, slot, OWN_PARKED) != 0 || hw_given(hw, cpu, slot) != 0 { ¦ || own(local, slot, OWN_PARKED) != 0 || hw_given(hw, cpu, (slot + 1) % 16) != 0 {
+# Outside the proofs: an interrupt that was posted and not taken yet is not in the record (what is posted is in no contract). test-regress.sh sees it.
+~rv_vm ¦ c1r-export-no-gather ¦     take_sipi(hw, local, saved, slot, vm, k);⏎    gather(hw, local, slot, vm, k);⏎    alarm(local, slot, mail(hw, k, MAIL_TIME)); ¦     take_sipi(hw, local, saved, slot, vm, k);⏎    gather(hw, local, slot, vm, (k + 1) % 64);⏎    alarm(local, slot, mail(hw, k, MAIL_TIME));
+# A place that is new has a counter that is not the cold one.
+rv_vm ¦ c1r-fresh-place-any-clock ¦     set_own(local, slot, OWN_CLOCK, COLD_CLOCK);⏎    set_own(local, slot, OWN_PRIORITY, 0);⏎    set_own(local, slot, OWN_SPURIOUS, 0xff);⏎} ¦     set_own(local, slot, OWN_CLOCK, 0x1234_5678);⏎    set_own(local, slot, OWN_PRIORITY, 0);⏎    set_own(local, slot, OWN_SPURIOUS, 0xff);⏎}
+# The registers of a record are put in while those of the place may be in the processor.
+# (The written proof names hw_fresh, so this counts as killed by names only. With that proof written for the changed code, what fails is
+# that the place is not loaded.)
+rv_vm ¦ c1r-hand-in-no-fresh ¦     hw_fresh(hw);⏎    hw_slot_in(hw, config, slot, on, &words); ¦     hw_slot_in(hw, config, slot, on, &words);⏎    hw_fresh(hw);
+# A part is taken out of its turn,
+rv_vm ¦ c2-part-any-turn ¦ && stage.next == part⏎ ¦ && stage.next != PART_NONE⏎
+# or one of another job,
+rv_vm ¦ c2-part-any-job ¦ job != 0 && stage.job == job && ¦ job != 0 && stage.job != 0 &&
+# or one of another place.
+rv_vm ¦ c2-part-any-place ¦ && stage.whose == 1 + vm + 0x100 * (k + 0x100 * slot) && ¦ && stage.whose != 0 &&
+# After the profile the first part that comes in is the one with the vectors' end.
+rv_vm ¦ c2-part-order ¦         if out { PART_OUT } else { PART_IN + 1 } ¦         if out { PART_OUT } else { PART_IN + 2 }
+# A place that a processor still holds is given a record.
+rv_vm ¦ c2-held-place ¦     let free = hw_held(hw, slot) == 0; ¦     let free = hw_held(hw, slot) != 7;
+# Outside the proofs: a processor takes the job's profile though it is not its own (the contract says what the profile fits, not whose it is). test-regress.sh sees it.
+~rv_vm ¦ c2-profile-not-mine ¦     profile_same(heard, &here) && profile_check(heard) ¦     profile_check(heard)
+# A profile that nothing checked.
+rv_vm ¦ c2-profile-unfit ¦     profile_same(heard, &here) && profile_check(heard) ¦     profile_same(heard, &here)
+# Outside the proofs: a job takes away what is parked for another. test-regress.sh sees it.
+~rv_vm ¦ c2-forget-stranger ¦         if free && kept_for(local, slot, vm, k, job) { ¦         if free {
+# Outside the proofs: a job is over before its processors say so (mailbox words are in no contract). test-regress.sh sees it.
+~rv_vm ¦ c2-forgo-no-wait ¦ (hw_word_get(hw, CPU_AT + cpu) == AT_FIRMWARE || exchange(hw, k, PART_FORGET)); ¦ (hw_word_get(hw, CPU_AT + cpu) == AT_FIRMWARE || exchange(hw, k, PART_FORGET) || true);
+# Outside the proofs: a call that nobody answered yet counts as over. test-regress.sh sees it.
+~rv_vm ¦ c2-call-never-open ¦     who != 0 && mail(hw, k, MAIL_CALL) != mail(hw, k, MAIL_DONE)⏎ ¦     who == 0 && mail(hw, k, MAIL_CALL) != mail(hw, k, MAIL_DONE)⏎
+# Outside the proofs: a machine is asked to stand still while one of its processors does not have it yet. test-regress.sh sees it.
+~rv_vm ¦ c2-park-before-there ¦         if cpu < VCPU_THERE || place_with ¦         if place_with
+# The end of the event that was under way is not kept.
+rv_vm ¦ c2-event-not-noted ¦ if under_way { vectoring % 0x1_0000_0000 } else { 0 } ¦ if under_way { 0 } else { 0 }
+# Outside the proofs: the record has no event though one was under way. test-regress.sh sees it.
+~rv_vm ¦ c2-event-not-told ¦         own(local, slot, OWN_EVENT)⏎    } else if !on { ¦         0⏎    } else if !on {
+# A field goes out as the one after it,
+rv_vm ¦ c2-out-next-field ¦ saved.fields[(slot * 51 + (i - 18)) as usize]⏎    } else if i == 69 ¦ saved.fields[((slot * 51 + (i - 17)) % 816) as usize]⏎    } else if i == 69
+# a word of the vector state,
+rv_vm ¦ c2-out-next-vector ¦             words[(i - 499) as usize]⏎ ¦             words[(i - 500) as usize]⏎
+# or a word of the place's own.
+rv_vm ¦ c2-out-wrong-own ¦         OWN_TIMER + (i - 72)⏎ ¦         OWN_TIMER + (77 - i)⏎
+# The registers come in one place further on.
+rv_vm ¦ c2-in-next-register ¦         set_register(saved, slot, i - 2, value); ¦         set_register(saved, slot, (i - 1) % 16, value);
+# The last word of a record is not put in.
+rv_vm ¦ c2-in-one-short ¦     while i < 88 {⏎        set_value( ¦     while i < 87 {⏎        set_value(
+# A machine's state is taken that no processor would enter, as its segments do not go together.
+rv_state ¦ c2-entry-unchecked ¦  && segments_fit(r) && entry_fits(r)⏎ ¦  && segments_fit(r)⏎
+# A record of a first processor that nobody can start.
+rv_state ¦ c2-first-not-started ¦         return k != 0 && flags == 1 ¦         return flags == 1
+# A data segment that is not marked accessed.
+rv_state ¦ c2-data-not-accessed ¦ rights / 0x10 % 2 == 1 && rights % 2 == 1 && ( ¦ rights / 0x10 % 2 == 1 && (
+# The number of an owner that comes after the last one is one that was used.
+rv_vm ¦ c1-owner-wraps ¦     if generation == 0xffff_ffff_ffff_ffff { 0 } else { generation + 1 } ¦     if generation == 0xffff_ffff_ffff_ffff { 1 } else { generation + 1 }
+# A new owner has the number of the one before.
+rv_vm ¦ c1-owner-same-number ¦     if generation == 0xffff_ffff_ffff_ffff { 0 } else { generation + 1 } ¦     if generation == 0xffff_ffff_ffff_ffff { 0 } else { generation }
+# A new owner's status is written among the first of its words, before the rest is there.
+rv_vm ¦ c1-owner-asks-early ¦ if word == OWNER_STATUS || word == OWNER_CHALLENGE ¦ if word == OWNER_CHALLENGE
+# What is beyond the save area is not looked at, but for one value.
+rv_vm ¦ c1-tail-unchecked ¦     while at < 525 {⏎        if words[at as usize] != 0 { ¦     while at < 525 {⏎        if words[at as usize] == 1 {
+# The save area is taken to be a page long.
+rv_vm ¦ c1-tail-by-page ¦     let size = id[2] as u64;⏎    (if ¦     let size: u64 = 4096;⏎    (if
+# A DR6 that the processor would change.
+rv_vm ¦ c1-dr6-unchecked ¦     if words[5] & ones != ones || bit(words[5], 12) { ¦     if words[5] & ones == 1 || bit(words[5], 12) {
+# SPEC_CTRL is put in though the processor has none.
+rv_vm ¦ c1-spec-without-register ¦     if bit(has, 26) { 1 + if bit(has, 27) ¦     if bit(has, 27) { 1 + if bit(has, 27)
+# Each window of a copied machine's memory is the first one again.
+rv_vm ¦ c2-copy-first-window ¦     hw_vm_window(hw, layout, from, from_base, size, at, words, len, false); ¦     hw_vm_window(hw, layout, from, from_base, size, 0, words, len, false);
+# The copy is written over what it was copied from.
+rv_vm ¦ c2-copy-onto-source ¦     hw_vm_window(hw, layout, to, to_base, size, at, words, len, true); ¦     hw_vm_window(hw, layout, from, from_base, size, at, words, len, true);
 MUTANTS
 }
 

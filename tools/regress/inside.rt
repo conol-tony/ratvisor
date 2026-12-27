@@ -12,3 +12,56 @@ pub fn test_new_place(hw: &mut Hw, layout: &Layout, cpu: u64, slot: u64, word: u
     }
     own(&local, slot, word)
 }
+
+/// ONLY FOR tools/test-regress.sh: what a processor has while it serves machines, so that the script can be that processor.
+#[derive(Drop)]
+pub struct TestAp {
+    local: Local,
+    saved: Saved,
+    stage: Stage,
+}
+
+pub fn test_ap() -> TestAp
+{
+    TestAp { local: Local { words: [0; 512] }, saved: no_saved(), stage: no_stage() }
+}
+
+/// 0: it takes its orders, and answers a call if there is one; 1: its own word `a`; 2: sets it to `b`; 3: how many words of the stage are not 0;
+/// 4: whether it is called; 5: word `a` of its profile; 6: a register `b` of place `a`; 7: the same for a field; 8: only answers.
+pub fn test_ap_do(hw: &mut Hw, config: &Config, layout: &Layout, ap: &mut TestAp, cpu: u64, what: u64, a: u64, b: u64) -> u64
+{
+    if what == 0 {
+        take_over_and_answer(hw, &mut ap.local, &mut ap.saved, config, layout, &mut ap.stage, cpu);
+        0
+    } else if what == 1 {
+        ap.local.words[(a % 512) as usize]
+    } else if what == 2 {
+        ap.local.words[(a % 512) as usize] = b;
+        0
+    } else if what == 3 {
+        let mut n: u64 = if ap.stage.job != 0 { 1 } else { 0 } + if ap.stage.whose != 0 { 1 } else { 0 };
+        let mut i: usize = 0;
+        while i < 1024 {
+            if ap.stage.page[i] != 0 { n += 1; }
+            if i < 512 { if ap.stage.heard[i] != 0 { n += 1; } }
+            i += 1;
+        }
+        n
+    } else if what == 4 {
+        called(hw, cpu) as u64
+    } else if what == 5 {
+        let mut p: Profile = [0; 512];
+        profile(hw, config, &mut p);
+        p[(a % 512) as usize]
+    } else if what == 6 {
+        if b == 15 { ap.saved.xcr0[(a % 16) as usize] } else { register_at(&ap.saved, a % 16, b) }
+    } else if what == 7 {
+        ap.saved.fields[(a % 16 * 51 + b % 51) as usize]
+    } else if what == 9 {
+        note_event(&mut ap.local, a % 16, b);
+        0
+    } else {
+        answer_call(hw, &mut ap.local, &mut ap.saved, config, &mut ap.stage, cpu);
+        0
+    }
+}
