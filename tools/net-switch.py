@@ -2,22 +2,31 @@
 """Runs ratvisor's switches, as they are compiled, between machines, and checks who gets each frame and every byte of it.
 
 usage: net-switch.py OUT --local [--tree DIR] [--rounds N] [--seed N]      (run tools/build.sh first)
+       net-switch.py OUT --shell [--no-nic] [--tree DIR]
 
 OUT must not be there yet. It gets `report.txt`, `result.json` and, for each scenario, a capture of each port in both directions
 (`SCENARIO/vmN.pcap`), which any reader of pcap files opens.
 
-The shell has no commands for switches yet, so this runs `net_run_switched` in an ordinary Linux program, as
-tools/test-regress.sh does: the machines' memory is at 4 GiB, and this script is their drivers, through the rings of virtio 0.9.5.
+--local runs `net_run_switched` in an ordinary Linux program, as tools/test-regress.sh does: the machines' memory is at 4 GiB, and this script is their drivers, through the rings of virtio 0.9.5.
 The network card, where a scenario has one, is made up here: an 82576 as far as rv_nic uses it, which never fails unless it is told to. What is right is worked out here once more, from the frame and the ports alone, by code that
-shares nothing with the crates (`expected`, `Net.route`).
+shares nothing with the crates (`expected`, `Net.routes`).
+
+--shell runs ratvisor in QEMU, with the switches, gateways and forwards typed, and Linux in five machines: the design's example, what
+each of them can reach and what not, a port that is taken away from one that runs, and every refusal. Outside is a program on the
+other end of the card's cable (tools/net-uplink.py), or nothing with --no-nic.
 """
 import argparse
+import importlib.util
 import json
 import os
 import random
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
+import traceback
 from pathlib import Path
 
 CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic "
@@ -1395,6 +1404,9 @@ def natted(lab, rng, rounds):
     heard = net.heard()
     lab.is_("in", [(k, [(f[26:34], f[36:38]) for f in v]) for k, v in heard.items()],
             [(2, [(ip(far).to_bytes(4, "big") + ip(net.address(2)).to_bytes(4, "big"), b"\0\x16")])])
+    for liar in (net.address(1), net.address(3), net.gateway(2), "10.213.5.2"):     # nobody outside is in a network of ours
+        lab.turn(frame_of(CARD, WIRE, packet(liar, "192.0.2.19", 6, (5556, 2200), b"hello")))
+        lab.is_(f"not from outside as {liar}", net.heard(), {})
     # The network outside becomes one of those here: that segment has no way there, and the others still do.
     lab.ask(25, 0, 0, 0, [ip("10.40.30.200"), ip("255.255.255.0"), ip("10.40.30.254"), int.from_bytes(WIRE, "big"), ip("10.40.30.254")])
     lab.run()
@@ -1723,21 +1735,213 @@ def uplink_beside(lab, rng, rounds):
 SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, natted_direct, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# The same as it is typed, with Linux in the machines.
+# ---------------------------------------------------------------------------------------------------------------------------
+
+def load_uplink():
+    spec = importlib.util.spec_from_file_location("net_uplink", Path(__file__).resolve().parent / "net-uplink.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+UPLINK = load_uplink()
+
+
+def typed_refusals(res, ask):
+    """What the commands refuse, by what they say. Nothing of it changes anything: the last one shows that."""
+    for line, word in (("net switch lab", "switch"), ("net plug web none 10", "no such switch"), ("net plug nobody lab 10", ""), ("net plug web lab 0", "4094"),
+                       ("net plug web lab 4095", "4094"), ("net trunk web lab 5,5", "4094"), ("net trunk web lab 1,2,3,4,5,6,7,8,9", ""), ("net trunk web lab 10,40", "gateway"),
+                       ("net gateway lab 10 10.40.11.1/24 both", "gateway"), ("net gateway lab 40 10.40.10.1/24 both", "overlaps"), ("net gateway lab 40 10.213.7.1/24 both", "overlaps"),
+                       ("net gateway lab 40 11.0.0.1/24 both", ""), ("net gateway lab 40 10.40.40.2/24 both", ""), ("net gateway lab 40 10.40.40.1/16 both", ""),
+                       ("net ungateway lab 40", "gateway"), ("net unswitch lab", "use"), ("net unuplink", "uplink"), ("net forward 2200 app 22", "already"), ("net forward 2300 db 22", "outside"),
+                       ("net forward 2300 loc 22", "outside"), ("net ungateway lab 10", "forward")):
+        got = ask(line)
+        res.ok(f"refused: {line}", got.strip() != "" and word in got, repr(got.strip()))
+    made = [ask(f"net switch s{n}").strip() for n in range(8)]
+    res.ok("eight switches, and no ninth", made[:7] == [""] * 7 and "8" in made[7], made)
+    for n in range(7):
+        ask(f"net unswitch s{n}")
+    made = [ask(f"net gateway lab {100 + n} 192.168.{n}.1/24 route").strip() for n in range(14)]
+    res.ok("sixteen gateways, and no seventeenth", made[:13] == [""] * 13 and "16" in made[13], made)
+    for n in range(13):
+        ask(f"net ungateway lab {100 + n}")
+    res.ok("each of those could be taken away", all(ask(f"net gateway lab {100 + n} 192.168.{n}.1/24 route").strip() == "" and ask(f"net ungateway lab {100 + n}").strip() == "" for n in (0, 12)))
+
+
+def shell(res, tmp, nic):
+    """The design's example, and beside it a segment that leads nowhere and a private machine."""
+    sd, out = UPLINK.demo(), res.out
+    peer = outside = None
+    args = []
+    if nic:
+        peer = UPLINK.Peer(tmp, f"{out}/peer.pcap")
+        outside = UPLINK.Outside(peer)
+        outside.start()
+        args = [*peer.args(), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/qemu.pcap"]
+    said = open(f"{out}/console.txt", "w")
+    try:
+        with sd.launch_shell(f"{out}/shell", disk_mib=0, nic=False, smp=7, mem=6144, extra_qemu_args=args, qemu_timeout=420) as (sh, greeting):
+            def note(text):
+                said.write(text)
+                said.flush()
+
+            def ask(line, **more):
+                got = sh.ask(line, **more)[0]
+                note(f"ratvisor> {line}\n{got}\n")
+                return got
+
+            if "net uplink" not in ask("help net"):
+                res.block("the switches, typed", "this build's shell has no such command (G2)")
+                return
+            names = ["web", "app", "db", "loc", "home"]
+            for name in names:
+                ask(f"vm create {name} 512 1 0")
+            for line in ("net switch lab", "net plug web lab 10", "net plug app lab 10", "net plug db lab 20", "net plug loc lab 30", "net gateway lab 10 10.40.10.1/24 both",
+                         "net gateway lab 20 10.40.20.1/24 route", "net gateway lab 30 10.40.30.1/24 local", "net forward 2200 web 22", "net forward 2201 web 5000"):
+                got = ask(line)
+                res.ok(line, got.strip() == "" or not any(word in got for word in ("no such", "refused", "not ")), repr(got.strip()))
+            typed_refusals(res, ask)
+            if nic:
+                res.ok("ratvisor has an address outside", outside.wait(lambda: "192.0.2.15" in ask("net list"), 40))
+            for name in names:
+                ask(f"vm start {name}", timeout=60)
+            for line in ("net plug web lab 20", "net private web", "net trunk web lab 50", "net ungateway lab 20", "net gateway lab 20 10.40.21.1/24 both"):
+                got = ask(line)
+                res.ok(f"refused while machines run: {line}", got.strip() != "", repr(got.strip()))
+            g = UPLINK.Guests(sh, names, note)
+            for name in names:
+                g.login(name)
+            own = {"web": "10.40.10.2", "app": "10.40.10.3", "db": "10.40.20.4", "loc": "10.40.30.5", "home": "10.213.4.2"}
+            gate = {"web": "10.40.10.1", "app": "10.40.10.1", "db": "10.40.20.1", "loc": "none", "home": "10.213.4.1"}
+            for name in names:
+                address, router, server = g.where(name)
+                res.ok(f"{name} has its address and its router", (address, router) == (own[name], gate[name]), (address, router, server))
+                if nic:
+                    res.ok(f"{name}'s name server", server == (gate[name] if name in ("web", "app", "home") else "none"), server)
+
+            def frames():
+                """Between the two in one VLAN, whole, and to nobody else."""
+                for name in names:
+                    g.listen(name, 60)
+                web, app, db = (g.mac[name] for name in ("web", "app", "db"))
+                for name in ("web", "app"):                                     # the first frame in a new ring can be lost
+                    g.at(name, "perl -MSocket -e 'socket(S,2,2,0);setsockopt(S,1,6,1);send(S,\"x\",0,sockaddr_in(9,INADDR_BROADCAST))'")
+                g.sends("web", app, None, 1500, 1)
+                g.sends("app", web, None, 1500, 2)
+                g.sends("web", UPLINK.ALL, None, 700, 3)
+                g.sends("web", db, None, 700, 4)
+                g.sends("web", app, None, 700, 5, source=db)
+                g.sends("home", web, None, 700, 6)
+                time.sleep(0.5)
+                want = {name: [] for name in names}
+                want["app"] = [UPLINK.noted(app, web, None, 1500, 1), UPLINK.noted(UPLINK.ALL, web, None, 700, 3)]
+                want["web"] = [UPLINK.noted(web, app, None, 1500, 2)]
+                for name in names:
+                    got = g.heard(name)
+                    res.ok(f"{name} has just the frames that are for it", got == want[name], len(got) if got == want[name] else f"{got}, not {want[name]}")
+
+            frames()
+            for name in ("web", "db", "loc", "home"):
+                g.at(name, "(perl /tmp/stream serve 7000 > /tmp/served 2>&1 &)")
+            time.sleep(1)
+
+            def reaches(a, b, may):
+                got = g.at(a, f"perl /tmp/stream send {own[b]} 7000").splitlines()[-1:]
+                res.ok(f"{a} {'reaches' if may else 'does not reach'} {b}", got == ["sent 1000000"] if may else got and got[0].startswith("no answer"), got)
+
+            for a, b, may in (("app", "web", True), ("web", "db", True), ("db", "web", True), ("web", "loc", False), ("db", "loc", False), ("loc", "web", False),
+                              ("home", "web", False), ("web", "home", False), ("db", "home", False)):
+                reaches(a, b, may)
+            time.sleep(1)
+            served = {name: sorted(g.at(name, "cat /tmp/served").splitlines()) for name in ("web", "db", "loc", "home")}
+            res.ok("each had all of it, from the sender's own address", served == {"web": ["10.40.10.3 1000000 same", "10.40.20.4 1000000 same"], "db": ["10.40.10.2 1000000 same"], "loc": [], "home": []}, served)
+            for name in names:
+                want = "whole" if nic and name in ("web", "app", "home") else "nothing"
+                got = g.at(name, UPLINK.WORD.replace("MARK", name.ljust(4, "_")))
+                res.ok(f"{name} {'is' if want == 'whole' else 'is not'} outside", got == want, got)
+            if nic:
+                hear = "(perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in(5000,INADDR_ANY));$|=1;print \"hears\\n\";while(recv(S,$b,2000,0)){print \"$b\\n\"}' > /tmp/in 2>&1 &)"
+                heard = lambda: g.at("web", "cat /tmp/in").split()
+
+                def hears():
+                    g.at("web", hear)
+                    res.ok("web listens", outside.wait(lambda: heard() == ["hears"], 15))
+
+                hears()
+                peer.send(outside.packet(9999, outside.LEASE, 2201, b"forwarded"))
+                res.ok("a forward brings it to web", outside.wait(lambda: heard() == ["hears", "forwarded"], 5), heard())
+                marks = {u[3][:4].decode() for u in outside.udp}
+                res.ok("only those three were on the wire", marks == {"web_", "app_", "home"}, sorted(marks))
+                senders = {(f[6:12], f[26:30]) for f in outside.frames if f[12:14] == b"\x08\0" and f[26:30] != bytes(4)}
+                res.ok("and as ratvisor's own card and address", senders == {(UPLINK.MAC, outside.LEASE)}, senders)
+
+            res.ok("db's cable is in", g.carrier("db") == "1")
+            ask("net unplug db")
+            time.sleep(1)
+            res.ok("unplugged while it runs: db's cable is out", g.carrier("db") == "0")
+            res.ok("and web's is in", g.carrier("web") == "1")
+            reaches("web", "db", False)
+            ask("vm stop db")
+            ask("net plug db lab 20")
+            ask("vm start db", timeout=60)
+            g.login("db")
+            res.ok("plugged in again, it has its address", g.where("db")[:2] == [own["db"], gate["db"]])
+            g.at("db", "(perl /tmp/stream serve 7000 > /tmp/served 2>&1 &)")
+            time.sleep(0.5)
+            reaches("web", "db", True)
+            if nic:
+                ask("vm stop web")
+                peer.send(outside.packet(9999, outside.LEASE, 2201, b"stopped"))
+                ask("vm start web", timeout=60)
+                g.login("web")
+                g.where("web")
+                hears()
+                peer.send(outside.packet(9999, outside.LEASE, 2201, b"again"))
+                res.ok("a forward outlasts a stop, and has nothing of what came meanwhile", outside.wait(lambda: heard() == ["hears", "again"], 5), heard())
+            for name in names:
+                ask(f"vm stop {name}")
+            for line in ("net unforward 2200", "net unforward 2201", "net ungateway lab 10", "net ungateway lab 20", "net ungateway lab 30", *[f"net private {name}" for name in names], "net unswitch lab"):
+                got = ask(line)
+                res.ok(line, got.strip() == "" or "not" not in got, repr(got.strip()))
+    finally:
+        if nic:
+            outside.over.set()
+            outside.join()
+            peer.close()
+        said.close()
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ask.add_argument("out", type=Path)
     ask.add_argument("--local", action="store_true", help="the switches between machines, without a card outside")
+    ask.add_argument("--shell", action="store_true", help="the same with the shell's commands and Linux, in QEMU")
+    ask.add_argument("--no-nic", action="store_true", help="with --shell: without a network card")
     ask.add_argument("--tree", type=Path, default=Path(__file__).resolve().parent.parent, help="another checkout that is built")
     ask.add_argument("--again", choices=CRATES, help="compile this crate and those after it again, and take only the others from the build")
     ask.add_argument("--rounds", type=int, default=600, help="how many frames of any kind")
     ask.add_argument("--seed", type=int, default=20)
     args = ask.parse_args()
-    if not args.local:
-        ask.error("only --local is there: what goes outside comes later")
+    if args.local == args.shell:
+        ask.error("either --local or --shell")
     out = args.out.resolve()
     if out.exists():
         sys.exit(f"net-switch.py: {out} is there already")
     out.mkdir(parents=True)
+    if args.shell:
+        UPLINK.ROOT = str(args.tree.resolve())
+        results = UPLINK.Results(str(out))
+        tmp = tempfile.mkdtemp(prefix="switch-", dir="/tmp")             # sockets have short names
+        try:
+            shell(results, tmp, not args.no_nic)
+        except Exception as e:
+            traceback.print_exc()
+            results.ok("it ran to its end", False, repr(e))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        sys.exit(results.end())
     program = make(args.tree.resolve(), out / "program", args.again)
     lines, results = [], []
 

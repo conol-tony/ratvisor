@@ -2,7 +2,7 @@
 """The direct network card (crates/rv_nic) against an Ethernet peer that is a program of its own: one datagram of a socket is a
 frame. No interface, bridge or network of this computer is used, and no root is needed.
 
-usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|script ...] [--driver FILE] [--tree DIR]
+usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|saved|cut|script ...] [--driver FILE] [--tree DIR]
 
 --direct, with QEMU's 82576 (igb):
   driver   ratvisor's own compiled driver runs in this process, on the registers of QEMU's card (over qtest) and on memory that
@@ -12,6 +12,9 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|brid
   live     build/ratvisor-shell.efi with that card: NAT, for two machines, seen from the wire and from the machines.
   bridge   the same with `net uplink` typed: a trunk and an access port on the wire, four Linux machines at switches, and the cable
            out and in; what each side gets is compared byte for byte. Then `net unuplink`, and NAT again.
+  saved    an uplink that the drive has: on the same card, on another station, on a card of the firmware's, and with two cards of which the
+           first or the second has the cable. It opens on its own card and station only, and nothing else takes its place.
+  cut      QEMU killed at eight moments while `net uplink` looks at the card, writes and opens: afterwards all of it is there, or nothing.
   script   tools/shell.sh with PEER.
 --firmware, with a card that only the firmware drives:
   driver   the driver has no card: it gives no role, and touches no register.
@@ -22,7 +25,7 @@ not in this build is BLOCKED, and never passes. --driver compiles FILE for crate
 that a wrong one is found. --tree takes another checkout that is built, with its tools.
 
 Exit status: 0 if all is as it should be and nothing is blocked, 3 if what could be tried is, 1 if not."""
-import argparse, base64, ctypes, gzip, hashlib, importlib.util, json, mmap, os, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, base64, contextlib, ctypes, gzip, hashlib, importlib.util, json, mmap, os, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.dont_write_bytecode = True
 sys.stdout.reconfigure(line_buffering=True)
@@ -913,7 +916,7 @@ def bridge(res, tmp):
     said = open(f"{out}/bridge-console.txt", "w")
     outside = None
     try:
-        with sd.launch_shell(f"{out}/bridge", disk_mib=0, nic=False, smp=6, mem=6144, extra_qemu_args=args, qemu_timeout=420) as (sh, greeting):
+        with sd.launch_shell(f"{out}/bridge", disk_mib=128, nic=False, smp=6, mem=6144, extra_qemu_args=args, qemu_timeout=420) as (sh, greeting):
             def note(text):
                 said.write(text)
                 said.flush()
@@ -930,13 +933,20 @@ def bridge(res, tmp):
             is_open = lambda: re.search(r"uplink\W.*\bopen\b", state()) is not None
             soon = lambda what, seconds=20: any(what() or time.sleep(0.5) for _ in range(seconds * 2))
             names = ["web", "app", "db", "far"]
-            for name in names:
-                ask(f"vm create {name} 512 1 0")
-            ask("net switch edge")
-            ask("net switch other")
-            for line in ("net plug web edge 10", "net plug app edge 20", "net trunk db edge 10,20,30", "net plug far other 10"):
-                ask(line)
+
+            def made():
+                for line in (*[f"vm create {name} 512 1 0" for name in names], "net switch edge", "net switch other", "net plug web edge 10", "net plug app edge 20",
+                             "net trunk db edge 10,20,30", "net plug far other 10"):
+                    ask(line)
+
+            made()
             # What is in the way of it.
+            got = ask("net uplink edge trunk 10,20")
+            res.ok("not without an area to keep it in", got.strip() and not is_open(), repr(got))
+            for line in ("net private web", "net private app", "net private db", "net private far", "net unswitch edge", "net unswitch other", *[f"vm delete {name}" for name in names]):
+                ask(line)
+            ask("stor format", timeout=60)
+            made()
             ask("net gateway other 10 10.40.10.1/24 nat")
             res.ok("not beside a gateway with NAT", not is_open() and "gateway" in ask("net uplink edge trunk 10,20").lower() and not is_open())
             ask("net ungateway other 10")
@@ -1072,6 +1082,159 @@ def bridge(res, tmp):
             outside.join()
         peer.close()
         said.close()
+
+
+OTHER = bytes.fromhex("525400820577")
+
+
+@contextlib.contextmanager
+def started(res, tmp, name, area, cards=((MAC, True),), model="igb"):
+    """ratvisor with the drive `area`, which outlasts it, and with cards, each on a peer of its own: address, and whether its cable is in from the start.
+    At the end QEMU is killed as it is."""
+    d = tempfile.mkdtemp(prefix="s-", dir=tmp)
+    peers, args = [], ["-qmp", f"unix:{d}/qmp,server=on,wait=off", "-drive", f"if=none,id=vms,file={area},format=raw", "-device", "nvme,drive=vms,serial=scratch"]
+    for n, (mac, _) in enumerate(cards):
+        os.mkdir(f"{d}/{n}")
+        peers.append(Peer(f"{d}/{n}", f"{res.out}/{name}-peer{n}.pcap"))
+        args += [x.replace("uplink", f"uplink{n}").replace(MAC.hex(":"), mac.hex(":")) for x in peers[n].args(model)]
+
+    def pull():
+        q = Qmp(f"{d}/qmp", 60)
+        for n, (_, link) in enumerate(cards):
+            if not link:
+                q("set_link", name=f"uplink{n}", up=False)
+        q.s.close()                                                             # it has one at a time
+    puller = threading.Thread(target=pull)
+    puller.start()
+    try:
+        with open(f"{res.out}/{name}-console.txt", "w") as said, demo().launch_shell(f"{res.out}/{name}", disk_mib=0, nic=False, smp=4, mem=4096, extra_qemu_args=args, qemu_timeout=240) as (sh, greeting):
+            puller.join()
+
+            def note(text):
+                said.write(text)
+                said.flush()
+
+            def ask(line, **more):
+                got = sh.ask(line, **more)[0]
+                note(f"ratvisor> {line}\n{got}\n")
+                return got
+
+            sh.asked, sh.note, sh.qmp = ask, note, Qmp(f"{d}/qmp")
+            pid = struct.unpack("3i", sh.qmp.s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+            try:
+                yield sh, peers
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)                                # what waits to be written is lost
+    finally:
+        puller.join()
+        for p in peers:
+            p.close()
+
+
+def warm(g, names):
+    """The first frame after a driver has set its ring up can be lost: one of another kind goes before those that count."""
+    for name in names:
+        g.at(name, "perl -MSocket -e 'socket(S,2,2,0);setsockopt(S,1,6,1);send(S,\"x\",0,sockaddr_in(9,INADDR_BROADCAST))'")
+    time.sleep(1)
+
+
+def way(ask, seconds=20):
+    """What `net status` says of the uplink, when it no more waits."""
+    for _ in range(seconds * 2):
+        lines = [x for x in ask("net status").splitlines() if "uplink" in x]
+        if any(re.search(r"\bopen\b|unavailable", x) for x in lines):
+            break
+        time.sleep(0.5)
+    return " ".join(lines)
+
+
+def make_area(res, tmp, uplink):
+    """A drive with two machines at a switch; and with its uplink."""
+    area = f"{tmp}/area-{'with' if uplink else 'without'}.raw"
+    subprocess.run([sys.executable, f"{ROOT}/tools/volumes.py", "make", area, "128"], check=True, capture_output=True)
+    with started(res, tmp, os.path.basename(area)[:-4], area) as (sh, _):
+        ask = sh.asked
+        if "net uplink" not in ask("help net"):
+            return None
+        ask("stor format", timeout=60)
+        for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch edge", "net plug web edge 10", "net plug app edge 10", *["net uplink edge trunk 10,20"][:uplink]):
+            ask(line)
+        if uplink:
+            res.ok("made: it is open", re.search(r"\bopen\b", way(ask)) is not None)
+    return area
+
+
+def saved(res, tmp):
+    """The uplink that the drive has, on the card that it was made for, and on others."""
+    print("== an uplink from the drive ==")
+    area = make_area(res, tmp, True)
+    if area is None:
+        res.block("a saved uplink opens on its own card only", "this build's shell has no such command (G2)")
+        return
+    for name, what, cards, model, at in (
+            ("same", "the same card", ((MAC, True),), "igb", 0),
+            ("station", "another station", ((OTHER, True),), "igb", None),
+            ("model", "a card that the firmware drives", ((MAC, True),), "virtio-net-pci", None),
+            ("later", "two cards, and the later one, which is not the saved one, has the cable", ((MAC, False), (OTHER, True)), "igb", None),
+            ("later-own", "two cards, and the later one is the saved one", ((OTHER, False), (MAC, True)), "igb", 1)):
+        copy = f"{tmp}/{name}.raw"
+        shutil.copyfile(area, copy)
+        with started(res, tmp, f"saved-{name}", copy, cards, model) as (sh, peers):
+            ask = sh.asked
+            said = way(ask)
+            res.ok(f"{what}: it is {'unavailable' if at is None else 'open'}", re.search("unavailable" if at is None else r"\bopen\b", said) is not None, repr(said))
+            g = Guests(sh, ["web", "app"], sh.note)
+            for vm in ("web", "app"):
+                ask(f"vm start {vm}", timeout=60)
+            for vm in ("web", "app"):
+                g.login(vm)
+                g.listen(vm, 40)
+            for p in peers:
+                p.get(0.1)
+            warm(g, ("web", "app"))
+            g.sends("web", g.mac["app"], None, 700, 1)                          # for the other machine
+            g.sends("web", FAR, None, 1500, 2)                                  # for outside
+            for p in peers:
+                p.send(marked(g.mac["app"], FAR, 10, 1500, 3))
+            time.sleep(0.5)
+            want = [noted(g.mac["app"], g.mac["web"], None, 700, 1)] + ([] if at is None else [noted(g.mac["app"], FAR, None, 1500, 3)])
+            got = g.heard("app")
+            res.ok(f"{what}: app has {'only what its neighbour sent' if at is None else 'both frames, whole'}", got == want, len(got) if got == want else f"{got}, not {want}")
+            for n, p in enumerate(peers):
+                came = [f for f in p.get(1) if f[12:14] == b"\x88\xb5" or f[12:14] == b"\x81\0" and f[16:18] == b"\x88\xb5"]
+                came = [f for f in came if f[:6] != ALL]
+                res.ok(f"{what}: wire {n} has {'the frame for outside, tagged' if n == at else 'nothing of a machine'}", came == ([marked(FAR, g.mac["web"], 10, 1500, 2)] if n == at else []), len(came))
+            if at is None:
+                own = {mac for mac, _ in cards}
+                res.ok(f"{what}: and there is no NAT instead", not any(f[6:12] in own for n in range(len(peers)) for f in pcap(f"{res.out}/saved-{name}-peer{n}.pcap")))
+
+
+def cut(res, tmp):
+    """QEMU is killed around the uplink's three steps: the card is looked at, the graph is written, the way opens. The drive takes two writes a second,
+    so the seconds are places in between."""
+    print("== QEMU killed while an uplink is made ==")
+    area = make_area(res, tmp, False)
+    if area is None:
+        res.block("an uplink that is cut off while it is made is there whole, or not at all", "this build's shell has no such command (G2)")
+        return
+    ends = set()
+    for tenths in (0, 3, 8, 13, 18, 25, 40, 80):
+        copy, name = f"{tmp}/cut.raw", f"cut-{tenths:02}"
+        shutil.copyfile(area, copy)
+        with started(res, tmp, name, copy) as (sh, peers):
+            sh.asked("net status")
+            sh.qmp("block_set_io_throttle", device="vms", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=2)
+            sh.io.sendall(b"net uplink edge trunk 10,20\r")
+            time.sleep(tenths / 10)
+        with started(res, tmp, f"{name}-after", copy) as (sh, peers):
+            said = way(sh.asked, 8)
+            opened = re.search(r"\bopen\b", said) is not None
+            ends.add(opened)
+            ports = sh.asked("net switches")
+            res.ok(f"cut after {tenths / 10} s: {'the whole uplink is there' if opened else 'there is none, and NAT asks for an address'}",
+                   ("10,20" in said + ports) if opened else "unavailable" not in said and any(f[:12] == ALL + MAC and f[23:24] == b"\x11" for f in peers[0].get(8, 1) + pcap(f"{res.out}/{name}-after-peer0.pcap")), repr(said))
+    res.ok("some were cut before it was kept, and some after", ends == {False, True}, sorted(ends))
 
 
 def live(res, tmp, model):
@@ -1221,14 +1384,14 @@ def main():
     which = a.add_mutually_exclusive_group(required=True)
     which.add_argument("--direct", action="store_true")
     which.add_argument("--firmware", action="store_true")
-    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "script"))
+    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "saved", "cut", "script"))
     a.add_argument("--driver")
     a.add_argument("--tree")
     a = a.parse_args()
     if a.tree:
         global ROOT
         ROOT = os.path.realpath(a.tree)
-    parts = a.part or (["driver", "broken", "live", "bridge", "script"] if a.direct else ["driver", "live"])
+    parts = a.part or (["driver", "broken", "live", "bridge", "saved", "cut", "script"] if a.direct else ["driver", "live"])
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     res = Results(out)
@@ -1258,6 +1421,10 @@ def main():
             live(res, tmp, "igb" if a.direct else "virtio-net-pci")
         if "bridge" in parts and a.direct:
             bridge(res, tmp)
+        if "saved" in parts and a.direct:
+            saved(res, tmp)
+        if "cut" in parts and a.direct:
+            cut(res, tmp)
         if "script" in parts:
             script(res, tmp)
     except Exception as e:
