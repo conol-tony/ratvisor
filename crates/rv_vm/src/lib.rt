@@ -3916,7 +3916,7 @@ fn take_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout,
 }
 
 /// Does all that the shell's processor asks of this one. No virtual processor is loaded.
-fn attend(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut [u64; 525], cpu: u64)
+fn take_over_and_answer(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut [u64; 525], cpu: u64)
     requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
     ensures all { specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old 16 → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new 16 }
@@ -4314,7 +4314,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
                 return VMCS_FAILED;
             }
             loaded = SLOTS;
-            attend(hw, &mut local, &mut saved, config, layout, &mut stage, cpu);
+            take_over_and_answer(hw, &mut local, &mut saved, config, layout, &mut stage, cpu);
         }
         let now = hw_tsc(hw);
         let chosen = choose(hw, &mut local, &mut saved, loaded, until, now);
@@ -4686,8 +4686,8 @@ pub fn stop(hw: &mut Hw, vm: u64) -> bool
     if cpu < 512 {
         return false;
     }
-    forgo(hw, vm);
     put(hw, vm, VM_STATE, STOPPED);
+    forgo(hw, vm);
     true
 }
 
@@ -5038,11 +5038,11 @@ fn promise(hw: &Hw, vm: u64, k: u64, generation: u64) -> bool
 {
     let me = hw_index(hw);
     let mut cpus = hw_cpus(hw);
-    if cpus > 512 {
+    if 512 < cpus {
         cpus = 512;
     }
     let mut best: u64 = 512;
-    let mut fewest: u64 = SLOTS;
+    let mut fewest = SLOTS;
     let mut at: u64 = 0;
     let mut cpu: u64 = 0;
     while cpu < cpus {
@@ -5077,15 +5077,15 @@ fn promise(hw: &Hw, vm: u64, k: u64, generation: u64) -> bool
 /// Makes room for a machine that comes from values, with `count` processors: its memory, which is not cleared here, and a
 /// place for each processor. Nothing of it runs, and it is parked for the job from the start. The results are those of
 /// `start`. If it is not `STARTED`, `stop` ends it.
-pub fn adopt(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, generation: u64) -> u64
+pub fn adopt(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, long: u64, count: u64, generation: u64) -> u64
     requires {
-        (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base size
-          × specs.Unmoved hw.old.share vm base size × specs.LayoutFits (specs.layout_of layout.now)
-          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (1 ≤ count) × (count ≤ 64)
+        (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base long
+          × specs.Unmoved hw.old.share vm base long × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base long 0) × (1 ≤ count) × (count ≤ 64)
     }
     ensures quiet { specs.Quiet hw.new.share vm }
-    ensures { (hw.new ≡ hw.old) ⊎ (hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm base size)) }
-    ensures there { result ≡ 0 → (hw.new.share.at vm ≡ base) × (hw.new.share.long vm ≡ size) }
+    ensures { (hw.new ≡ hw.old) ⊎ (hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm base long)) }
+    ensures there { result ≡ 0 → (hw.new.share.at vm ≡ base) × (hw.new.share.long vm ≡ long) }
 {
     if generation == 0 || mail_busy(hw) {
         return NO_ANSWER;
@@ -5104,7 +5104,7 @@ pub fn adopt(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     next_epoch(hw, vm);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), 0);
     hw_word_put(hw, owner_at(vm, OWNER_GATE), generation);
-    hw_settle(hw, vm, base, size);
+    hw_settle(hw, vm, base, long);
     put(hw, vm, VM_COUNT, count);
     put(hw, vm, VM_STATE, RUNS);
     let mut k: u64 = 0;
