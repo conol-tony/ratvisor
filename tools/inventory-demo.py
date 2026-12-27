@@ -11,8 +11,10 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   recover   cuts in the middle of a cold clone and of a deletion: ratvisor says so, changes nothing else, and `stor recover` ends it
   upgrade   an area of 0.1: `stor upgrade` writes sectors 1 and 0 and nothing else; each cut is a good area of either; it can be done again
   damage    header, selector or bank damaged: nothing is used and nothing is written; nor is what somebody else has there, without `anyway`
-  late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was
+  late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was; another one in its
+            place, with an inventory of its own, is not used
   clone     cold clones of machines that run, without a disk and with one: nothing of the source changes, and each clone starts, runs and is kept
+  limits    64 machines, 128 volumes and 64 forwards, and one more of each, which is refused; all are there after QEMU was killed
   stall     how long each change took
 
 RUN_DIR gets demo.txt and each run's console. The exit status is 0 if all is as it should be. SEED may name the mixes (1)."""
@@ -236,7 +238,7 @@ def tool(name, *args):
 def main(args):
     usb = "--usb" in args
     args = [a for a in args if a != "--usb"]
-    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "stall")
+    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "limits", "stall")
     if not args or set(args[1:]) - set(parts):
         sys.exit(__doc__)
     out, want = os.path.realpath(args[0]), set(args[1:] or parts)
@@ -357,6 +359,24 @@ def main(args):
         with run.started("cloned", disk) as sh:
             run.ok("after QEMU was killed they are there", PLACED.sub("", repr(state(sh))) == before, before)
             runs(sh, "twin")
+    if "limits" in want:
+        shutil.copyfile(base, disk)
+        with run.started("limits", disk) as sh:
+            sh.asked("stor format")
+            for what, most, line, fits in (("machines", 64, "vm create m{0} 256 1 0", "created"), ("volumes", 128, "stor create v{0} 1", "created"), ("forwards", 64, "net forward {1} m0 {1}", None)):
+                bad = []
+                for i in range(most):
+                    said = sh.asked(line.format(i, 2000 + i))
+                    if not (fits in said if fits else f"port {2000 + i} leads" in said):
+                        bad.append((i, said[-200:]))
+                run.ok(f"{most} {what}", not bad, bad[:3])
+                was = read(disk)
+                said = sh.asked(line.format("x", 3000))
+                run.ok("and no more: that is refused, and the drive stays as it is", not (fits or "port 3000 leads") in said and read(disk) == was, said)
+            before = PLACED.sub("", repr(state(sh)))
+        with run.started("limits-again", disk) as sh:
+            run.ok("after QEMU was killed they are all there", PLACED.sub("", repr(state(sh))) == before)
+            run.ok("one goes, and another comes in its place", "deleted" in sh.asked("vm delete m63") and "created vm 63 last" in sh.asked("vm create last 256 1 0"))
     if "upgrade" in want:
         old = f"{out}/old.raw"
         shutil.copyfile(base, old)
@@ -400,6 +420,32 @@ def main(args):
             said, now = sh.asked(AGAIN), state(sh)
             run.ok("it is put back: all is as before", now == before, (said, now))
             run.ok("and changes are kept again", "created" in sh.asked("vm create more 256 1 0") and "more" in repr(read(disk)))
+        # Another disk with an inventory of its own, in the same port.
+        other = f"{out}/other.raw"
+        shutil.copyfile(base, other)
+        with run.started("late-other", other) as sh:
+            sh.asked("stor format")
+            sh.asked("vm create theirs 256 1 0")
+        was, mine = digest(other), digest(disk)
+        with run.started("replaced", disk) as sh:
+            before = state(sh)
+            sh.qmp("blockdev-add", **{"driver": "file", "filename": other, "node-name": "other"})
+            sh.qmp("device_del", id="stick")
+            time.sleep(2)
+            sh.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="other", id="theirs")
+            time.sleep(4)
+            said = [sh.asked(line) for line in ("vm create more2 256 1 0", AGAIN, "stor list", "vm list", "stor format", "stor format anyway")]
+            run.ok("another disk with an inventory in its place: nothing of it is used, and no change is told as done",
+                   "created" not in said[0] and "recovered" not in said[1] and "theirs" not in repr(said) and "free for what" not in said[4] + said[5], said)
+            run.ok("and nothing is written to it", digest(other) == was)
+            sh.qmp("device_del", id="theirs")
+            time.sleep(2)
+            sh.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="file", id="stick")
+            time.sleep(4)
+            said, now = sh.asked(AGAIN), state(sh)
+            run.ok("the first one again: all is as before", now == before, (said, now))
+            run.ok("and nothing was written to it either", digest(disk) == mine)
+        os.unlink(other)
     for name in (base, disk, log, after, f"{out}/old.raw"):
         if os.path.exists(name) and not run.wrong:
             os.unlink(name)
