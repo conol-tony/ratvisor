@@ -261,6 +261,45 @@ fn segments_fit(r: &Record) -> bool
         && (task % 0x10 == 11 || task % 0x10 == 3 && !long)
 }
 
+/// Whether a segment for data can be used as it is, or is not in use: present data that was accessed, or code that can be read.
+fn data_fits(rights: u64) -> bool
+    ensures { result ≡ true → specs.DataFits rights }
+{
+    rights / 0x1_0000 != 0 || rights / 0x10 % 2 == 1 && rights % 2 == 1 && (rights / 8 % 2 == 0 || rights / 2 % 2 == 1)
+}
+
+/// What the entry asks of the segments together, and of a processor that halted (Intel's manual, 26.3.1.2 and 26.3.1.5): the stack
+/// can be written, its privilege goes with that of the code and with the mode, and nothing is blocked in a processor that halted. A single
+/// step that waits is one that the flags ask for. Whoever enters a guest that breaks one of these is refused by the processor,
+/// after the machine that it came from is gone.
+fn entry_fits(r: &Record) -> bool
+    ensures { result ≡ true → specs.EntryFits r.now }
+{
+    let code = r[50];
+    let stack = r[51];
+    let local = r[55];
+    let kind = code % 0x10;
+    let ring = code / 0x20 % 4;
+    let own = stack / 0x20 % 4;
+    let halted = r[CPU_FLAGS] / 4 % 2 == 1;
+    if !data_fits(r[49]) || !data_fits(r[52]) || !data_fits(r[53]) || !data_fits(r[54]) {
+        return false;
+    }
+    if stack / 0x1_0000 == 0 && (stack / 0x10 % 2 == 0 || stack % 0x10 != 3 && stack % 0x10 != 7) {
+        return false;
+    }
+    if local / 0x1_0000 == 0 && (local / 0x10 % 2 == 1 || local % 0x10 != 2) {
+        return false;
+    }
+    if kind == 3 && (ring != 0 || own != 0) || (kind == 9 || kind == 11) && ring != own || kind >= 13 && ring > own {
+        return false;
+    }
+    if r[18] % 2 == 0 && own != 0 || halted && (own != 0 || r[64] != 0) {
+        return false;
+    }
+    !(halted || r[64] != 0) || r[66] / 0x4000 % 2 == r[24] / 0x100 % 2
+}
+
 /// Whether each of the PAT's eight parts is a kind of memory.
 fn pat_fits(pat: u64) -> bool
     ensures { result ≡ specs.pat_ok 8 pat }
@@ -421,7 +460,8 @@ fn nothing(r: &Record, from: usize, to: usize) -> bool
 }
 
 /// Whether a record may be loaded as that of processor `k` of a machine that has `count`: nothing in it makes the processor
-/// fault while ratvisor loads it. One past `count` is all zeros; and one that is not started has no registers.
+/// fault while ratvisor loads it. One past `count` is all zeros; and one that is not started has no registers. Processor 0 is always
+/// started, as nobody in the machine is there to start it.
 pub fn state_check(r: &Record, p: &Profile, k: u64, count: u64) -> bool
     ensures none { result ≡ true → count ≤ k → (i : ℕ) → i < 1024 → specs.at r.now i ≡ 0 }
     ensures fits { result ≡ true → k < count → specs.Fits r.now p.now k }
@@ -438,9 +478,9 @@ pub fn state_check(r: &Record, p: &Profile, k: u64, count: u64) -> bool
     }
     if flags / 2 % 2 == 0 {
         // Nothing of it but what it keeps from before: XCR0 as it starts, no registers and no fields.
-        return flags == 1 && r[CPU_XCR0] == 1 && nothing(r, 2, 17) && nothing(r, 18, 70);
+        return k != 0 && flags == 1 && r[CPU_XCR0] == 1 && nothing(r, 2, 17) && nothing(r, 18, 70);
     }
-    xcr0_fits(r[CPU_XCR0], p[PROFILE_XCR0]) && fields_fit(r, p) && segments_fit(r)
+    xcr0_fits(r[CPU_XCR0], p[PROFILE_XCR0]) && fields_fit(r, p) && segments_fit(r) && entry_fits(r)
 }
 
 // ------------------------------------------------------------------------------------------------

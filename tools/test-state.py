@@ -232,6 +232,7 @@ REAL = dict(LONG, flags=3, cr0=0x30, cr3=0, cr4=0x2000, rip=0x1234, rflags=2, ef
 for _s in "es cs ss ds fs gs".split():
     REAL.update({_s + "_limit": 0xFFFF, _s + "_rights": 0x9B if _s == "cs" else 0x93})
 WAITS = {n: v for n, v in LONG.items() if n in ("index", "deadline", "priority", "spurious", "cr2") or 576 <= OFFSET[n] < 704 or OFFSET[n] >= 704}
+WAITS["index"] = 1      # processor 0 never waits for one
 WAITS.update(flags=1, xcr0=1)
 
 
@@ -314,7 +315,7 @@ def admissible(code):
     fits(code, "64-bit code, all vectors", LONG, 1, on=0x2E7)
     fits(code, "64-bit code, no vectors", LONG, 1, on=0)
     fits(code, "real mode", REAL, 1, on=3)
-    fits(code, "one that waits for its SIPI", WAITS, 1, on=0)
+    fits(code, "one that waits for its SIPI", WAITS, 1, on=0, k=1)
     fits(code, "a halted one", dict(LONG, flags=15), 1)
     fits(code, "the last one", dict(LONG, index=63), 1, k=63, count=64)
     expect("none past the last", code(CHECK, r=[], p=profile(), a=[4, 4])[0], 1)
@@ -322,10 +323,10 @@ def admissible(code):
         expect("something past the last, word %d" % at, code(CHECK, r=[0] * at + [1], p=profile(), a=[4, 4])[0], 0)
     expect("none that is there", code(CHECK, r=[], p=profile(), a=[0, 4])[0], 0)
     fits(code, "another one's", LONG, 0, k=1)
-    fits(code, "one that waits, with a register", dict(WAITS, rax=1), 0, on=0)
-    fits(code, "one that waits, with a field", dict(WAITS, cr0=0x30), 0, on=0)
-    fits(code, "one that waits, with XCR0", dict(WAITS, xcr0=3), 0, on=0)
-    fits(code, "one that waits, halted", dict(WAITS, flags=5), 0, on=0)
+    fits(code, "one that waits, with a register", dict(WAITS, rax=1), 0, on=0, k=1)
+    fits(code, "one that waits, with a field", dict(WAITS, cr0=0x30), 0, on=0, k=1)
+    fits(code, "one that waits, with XCR0", dict(WAITS, xcr0=3), 0, on=0, k=1)
+    fits(code, "one that waits, halted", dict(WAITS, flags=5), 0, on=0, k=1)
     bad_address = (0x800000000000, 0xFFFF7FFFFFFFFFFF, 1 << 63)
     good_address = (0, 0x7FFFFFFFFFFF, 0xFFFF800000000000, ALL)
     for name in "lstar cstar kernel_gs_base fs_base gs_base tr_base ldtr_base gdtr_base idtr_base sysenter_esp sysenter_eip rip".split():
@@ -356,6 +357,23 @@ def admissible(code):
              ("spec_ctrl", 5), ("xcr0", 7), ("xcr0", 0x207), ("event", 0), ("priority", 255), ("spurious", 0xFFFF), ("served0", 1 << 32), ("waiting0", 1 << 63)]
     for name, value in taken:
         fits(code, "%s %#x" % (name, value), dict(LONG, **{name: value}), 1)
+    # What the processor's entry looks at (26.3.1.2, 26.3.1.5), one after the other: the stack, the other segments, privilege, and halting.
+    user = dict(LONG, cs_rights=0xA0FB, ss_rights=0xC0F3)
+    fits(code, "a program at privilege 3", user, 1)
+    for name, value in (("ss_rights", 0xC091), ("ss_rights", 0xC092), ("ss_rights", 0xC09B), ("ss_rights", 0xC083), ("ss_rights", 0xC0B3), ("ds_rights", 0xC092),
+                        ("es_rights", 0xC099), ("fs_rights", 0xC083), ("gs_rights", 0xC090), ("ldtr_rights", 0x92), ("ldtr_rights", 0x8B), ("cs_rights", 0xA0FB)):
+        fits(code, "%s %#x at the entry" % (name, value), dict(LONG, **{name: value}), 0)
+    for name, value in (("ss_rights", 0xC097), ("ss_rights", 0x10000), ("ds_rights", 0xC091), ("es_rights", 0xC09B), ("fs_rights", 0x10000), ("ldtr_rights", 0x82), ("ldtr_rights", 0x10000)):
+        fits(code, "%s %#x at the entry" % (name, value), dict(LONG, **{name: value}), 1)
+    fits(code, "code that conforms, below the stack's privilege", dict(user, cs_rights=0xA09F), 1)
+    fits(code, "code that conforms, above it", dict(LONG, cs_rights=0xA0FF), 0)
+    fits(code, "real mode with a stack of privilege 3", dict(REAL, ss_rights=0xF3), 0, on=3)
+    fits(code, "halted at privilege 3", dict(user, flags=15), 0)
+    fits(code, "halted and blocked by STI", dict(LONG, flags=15, blocked=1), 0)
+    fits(code, "a step that waits while blocked", dict(LONG, blocked=2, rflags=0x346, pending_debug=0x4000), 1)
+    fits(code, "a step that nobody asked for", dict(LONG, blocked=2, pending_debug=0x4000), 0)
+    fits(code, "a step that is lost", dict(LONG, blocked=2, rflags=0x346), 0)
+    fits(code, "the first one waits for a SIPI", dict(WAITS, index=0), 0, on=0)
     fits(code, "blocked by STI with interrupts off", dict(LONG, blocked=1, rflags=0x46), 0)
     fits(code, "a RIP of 33 bits in 32-bit code", dict(LONG, cs_rights=0xC09B, rip=1 << 32), 0)
     fits(code, "a RIP of 32 bits in 32-bit code", dict(LONG, cs_rights=0xC09B, rip=0xFFFFFFFF), 1)
