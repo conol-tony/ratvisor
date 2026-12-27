@@ -3,18 +3,20 @@
 format by VOLUMES.md, not by ratvisor's code, so that the one is a check of the other.
 
 usage: volumes.py make FILE MIB              a new file: a GPT with a partition for volumes, all zeros
-       volumes.py format FILE                makes the partition ready, if its start is all zeros
+       volumes.py format FILE [--v2]         makes the partition ready, if its start is all zeros: for 0.1, or with
+                                             an empty inventory (docs/INVENTORY.md)
        volumes.py check FILE                 checks the area, and lists the volumes
        volumes.py name FILE VOLUME           prints the volume's name (empty if nameless)
        volumes.py find FILE NAME             prints the lowest volume number carrying NAME
        volumes.py read FILE VOLUME [SECTOR COUNT]    the volume's bytes (by number or name), to standard output
        volumes.py import FILE VOLUME IMAGE [NAME]    a new volume with the content of a raw image (and optional name)
 
-FILE is a file, for QEMU. A real drive is refused."""
+FILE is a file, for QEMU. A real drive is refused. Of an area with an inventory, all of that is checked first
+(inventory.py); its hidden volumes are not there for these commands, and nothing is imported into it."""
 import os, struct, subprocess, sys
 
 GUID = "72617476-6973-6f72-8000-000000000040"
-AREA, VOLUME = b"rvolumes", b"rvvolume"
+AREA, AREA_NEXT, VOLUME = b"rvolumes", b"rvarea02", b"rvvolume"
 VOLUMES, MAP_ENTRIES, CHUNK = 128, 65536, 512
 TABLE, MAPS, DATA = 64, 1024, 132096
 SECTOR = 512
@@ -109,10 +111,27 @@ class Area:
         self.file.seek((self.start + sector) * SECTOR)
         self.file.write(data)
 
+    def sync(self):
+        self.file.flush()
+        os.fsync(self.file.fileno())
+
+
+def load_inventory(area):
+    """The same as `load` says, of an area of 0.2: the public volumes only, after a check of everything."""
+    import inventory
+    try:
+        it = inventory.Inventory(area)
+    except inventory.Damaged as why:
+        stop(str(why))
+    refs = {entry - 1: n for entry, n in it.refs.items()}
+    return it.chunks, {v: (r["sectors"], r["table"], r["name"]) for v, r in it.public().items()}, refs
+
 
 def load(area, strict=False):
     """The volumes: how many chunks there are, each volume's size, map and name, and what leads to each chunk."""
     first = area.read(0, 1)
+    if first[:8] == AREA_NEXT:
+        return load_inventory(area)
     if first[:8] != AREA:
         stop("the partition holds no volumes")
     chunks = struct.unpack_from("<Q", first, 8)[0]
@@ -179,11 +198,20 @@ def make(name, mib):
     subprocess.run(["sfdisk", "-q", name], input=script, text=True, check=True)
 
 
-def format_(name):
+def format_(name, inventory=False):
     area = Area(name, write=True)
     chunks = min((area.sectors - DATA) // CHUNK, 1 << 22)   # ratvisor has counts for 1 TiB
     if chunks < 1 or area.read(0, 192).count(0) != 192 * SECTOR:
         stop("the partition is too small, or not empty")
+    if inventory:
+        # The selector comes first: a header of 0.2 never stands before what it leads to.
+        from inventory import empty_selector, header_of
+        ident = struct.unpack("<Q", os.urandom(7) + b"\1")[0]
+        area.write(1, empty_selector(ident, chunks))
+        area.sync()
+        area.write(0, header_of(ident, chunks))
+        area.sync()
+        return
     area.write(0, (AREA + struct.pack("<Q", chunks) + (os.urandom(7) + b"\1")).ljust(SECTOR, b"\0"))
 
 
@@ -206,6 +234,8 @@ def check(name):
 
 def put(name, vol, image, vol_name=None):
     area = Area(name, write=True)
+    if area.read(0, 1)[:8] == AREA_NEXT:
+        stop("the area has an inventory; only ratvisor makes volumes there")
     chunks, volumes, refs = load(area)
     if not 0 <= vol < VOLUMES or vol in volumes:
         stop(f"{vol} is no free number")
@@ -231,8 +261,7 @@ def put(name, vol, image, vol_name=None):
             area.write(DATA + p * CHUNK, data.ljust(CHUNK * SECTOR, b"\0"))
             table[at] = p + 1
     area.write(MAPS + vol * 1024, struct.pack(f"<{MAP_ENTRIES}Q", *table))
-    area.file.flush()
-    os.fsync(area.file.fileno())
+    area.sync()
     area.write(TABLE + vol, (VOLUME + struct.pack("<Q", size) + encoded_name).ljust(SECTOR, b"\0"))
     label = f" ({vol_name})" if vol_name is not None else ""
     print(f"volume {vol}{label}: {size} sectors, {sum(1 for e in table if e)} chunks")
@@ -244,6 +273,8 @@ def main(args):
             make(name, int(mib))
         case ["format", name]:
             format_(name)
+        case ["format", name, "--v2"]:
+            format_(name, inventory=True)
         case ["check", name]:
             check(name)
         case ["name", name, vol] if is_uint(vol):
