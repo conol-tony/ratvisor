@@ -1046,6 +1046,8 @@ pub struct Shell {
     pub screen: u64,
     /// The one job: what changes definitions, volumes or a machine's state in more than one turn of the loop.
     pub job: Job,
+    /// What the job needs besides, and what is still to be said of the last one.
+    task: Task,
     /// Whether the shared words say that there is a job.
     posted: bool,
     /// Whether what the drive holds of an earlier change is not settled yet: then only `stor recover` may change anything
@@ -1083,7 +1085,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false, placed: [0; 64], looked: 0 }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), task: no_task(), posted: false, pending: false, placed: [0; 64], looked: 0 }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1549,7 +1551,7 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
 fn let_through(wires: &mut Wires, vm: u64, owner: u64, forgotten: bool)
     ensures { wires.new.graph ≡ wires.old.graph }
     ensures held { (wires.new.held ≡ wires.old.held) × (specs.closed wires.old.held vm ≡ true → wires.new ≡ wires.old) }
-    ensures opened { forgotten ≡ true → specs.closed wires.old.held vm ≡ false → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0 })).binding } }
+    ensures opened { forgotten ≡ true → specs.closed wires.old.held vm ≡ false → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0; profile = 0 })).binding } }
 {
     let slot = (vm % 64) as usize;
     if forgotten && !place_held(wires, vm) {
@@ -4291,9 +4293,9 @@ fn about(hw: &mut Hw, disks: &mut Disks, vol: u64, lo: &mut u64, hi: &mut u64) -
     sectors
 }
 
-/// Makes the volume of `plan`, for the job `job`: first the inventory says that it is being made, then it is made. The draft is ready
+/// Makes the volume of `plan`, for no job: first the inventory says that it is being made, then it is made. The draft is ready
 /// then for what is to have it. After anything but `DONE` it is taken back, or the inventory says that it is not.
-fn make_volume(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, job: u64) -> u64
+fn make_volume(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
@@ -4317,7 +4319,7 @@ fn make_volume(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Pla
         put_text(hw, b"not done: the inventory has no number left for anything new\r\n");
         return NOT_SO;
     }
-    put_pending(disks, 1, job, plan, plan.id);
+    put_pending(disks, 1, 0, plan, plan.id);
     let told = save(hw, trial, disks);
     if told != DONE {
         return told;
@@ -4393,7 +4395,7 @@ fn create_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Pla
         return NOT_SO;
     }
     plan.sectors = root * 2048;
-    let told = make_volume(hw, trial, disks, plan, 0);
+    let told = make_volume(hw, trial, disks, plan);
     if told != DONE {
         return told;
     }
@@ -4402,59 +4404,73 @@ fn create_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Pla
     save_made(hw, trial, disks)
 }
 
-/// A copy of the machine in place `source` that is stopped, in place `plan.slot`: its settings, and its disk as that is now. It is on the
-/// same switch and VLANs, with its own card, and nothing from outside leads to it.
-fn clone_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, source: u64) -> u64
+/// Whether the machine in place `source` can be copied cold to place `plan.slot`, and says why if not. `plan` gets the volume that its disk
+/// is a copy of, and the number of the new one; without a disk both are 128. Nothing is written: that is for the job (`cold_step`).
+fn may_copy(hw: &mut Hw, disks: &mut Disks, plan: &mut Plan, source: u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
-    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
 {
     let from = source % 64;
-    let at = 64 + from * 64;
-    let row = row_at(&disks.volumes.work.graph, at as usize);
-    if row[6] != 0 {
+    let at = (64 + from * 64) as usize;
+    if disks.volumes.work.graph[at + 6] != 0 {
         put_text(hw, b"not cloned: it is suspended, or only for branches\r\n");
         return NOT_SO;
     }
-    if row[8] == 1 {
+    if disks.volumes.work.graph[at + 8] == 1 {
         put_text(hw, b"not cloned: partition disk unsupported\r\n");
         return NOT_SO;
     }
+    if disks.volumes.work.graph[at + 8] == 0 {
+        return DONE;
+    }
+    let mark = disks.of[from as usize];
+    if mark == 0 {
+        put_text(hw, b"not cloned: its volume is not there\r\n");
+        return NOT_SO;
+    }
+    let vol = place_for(hw, disks, plan.lo, plan.hi, true, 0, 0);
+    if vol >= VOLUMES || !disks.volumes.mounted {
+        return NOT_SO;
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    plan.sectors = about(hw, disks, mark - 1, &mut lo, &mut hi);
+    if plan.sectors == 0 {
+        return NOT_SO;
+    }
+    plan.vol = vol;
+    plan.from = mark - 1;
+    DONE
+}
+
+/// Has the draft be the inventory with the copy of the machine in place `source`: its settings, its disk if it has one, which was made by
+/// then, and its port, but not what is the card's own; and nothing from outside leads to it. False if there is no room for that.
+fn put_copy(hw: &Hw, disks: &mut Disks, plan: &mut Plan, source: u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let row = row_at(&disks.volumes.work.graph, (64 + source % 64 * 64) as usize);
+    draft(disks);
+    put_zeros(disks, 12, 44);
     if row[8] == 0 {
-        draft(disks);
         plan.machine = take_id(disks);
-        if plan.machine == 0 {
-            put_text(hw, b"not done: the inventory has no number left for anything new\r\n");
-            return NOT_SO;
-        }
-    } else {
-        let mark = disks.of[from as usize];
-        if mark == 0 {
-            put_text(hw, b"not cloned: its volume is not there\r\n");
-            return NOT_SO;
-        }
-        plan.vol = place_for(hw, disks, plan.lo, plan.hi, true, 0, 0);
-        if plan.vol >= VOLUMES {
-            return NOT_SO;
-        }
-        plan.from = mark - 1;
-        let told = make_volume(hw, trial, disks, plan, JOB_COLD);
-        if told != DONE {
-            return told;
-        }
+    } else if bind(disks, plan.id, plan.vol, plan.sectors, plan.lo, plan.hi) == 0 {
+        return false;
+    }
+    if plan.machine == 0 {
+        return false;
     }
     put_machine(disks, plan, row[2], row[3]);
     if row[8] != 0 {
         put_disk(hw, disks, plan.slot % 64, plan.id, plan.sectors, false);
     }
-    // Its port, without what is the card's own.
     let to = 64 + plan.slot % 64 * 64;
     let mut i: usize = 12;
     while i < 23 {
         put_word(disks, to + i as u64, row[i]);
         i += 1;
     }
-    if row[8] == 0 { save(hw, trial, disks) } else { save_made(hw, trial, disks) }
+    true
 }
 
 /// Takes the ways that lead to the machine with the stable ID `id` out of the draft.
@@ -4731,12 +4747,13 @@ fn owner_now(vms: &Vms, place: u64) -> u64
     if place == 0 || place > 64 { 0 } else { vms.owner[(place - 1) as usize] }
 }
 
-/// Whether the job's machines are still the ones that it was admitted for.
+/// Whether the job's machines are still the ones that it was admitted for. A cold copy has the source's disk and not its run, and nobody
+/// takes that disk away while there is a job: so the source may end meanwhile.
 fn same_owners(vms: &Vms, job: &Job) -> bool
     ensures { result ≡ true → specs.OwnersAre vms.now job.now }
     ensures no { result ≡ false → specs.OwnersAre vms.now job.now → specs.No }
 {
-    owner_now(vms, job.source) == job.source_owner && owner_now(vms, job.target) == job.target_owner
+    (job.kind == JOB_COLD || owner_now(vms, job.source) == job.source_owner) && owner_now(vms, job.target) == job.target_owner
 }
 
 /// Admits a job, if there is none. Its generation has room for the cancel that may come. A machine whose owner's number is
@@ -4925,12 +4942,266 @@ fn lose_owner(job: &mut Job)
     }
 }
 
-/// Does one step of the job's phase, and says what came of it. No part of this build can do any phase of any job, so none
-/// is ever done here; and since none was begun, there is nothing to undo.
-fn work(job: &Job) -> Report
-    ensures { (result.generation ≡ job.now.generation) × ((result.what ≡ 2) ⊎ (result.what ≡ 4)) }
+/// What the job at work needs besides `Job`: its plan, the source's place, and why it is given up, if it is. `kind` is the job's, and stays
+/// until its end was told (`over`), which waits while a machine's console is shown.
+#[derive(Drop)]
+struct Task {
+    kind: u64,
+    source: u64,
+    why: u64,
+    over: bool,
+    looked: u64,
+    plan: Plan,
+}
+
+fn no_plan() -> Plan
 {
-    Report { generation: job.generation, what: if job.phase == UNDOING { UNDONE } else { NOT_ANSWERED }, bytes: 0 }
+    Plan { slot: 64, vol: VOLUMES, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 }
+}
+
+fn no_task() -> Task
+{
+    Task { kind: 0, source: 0, why: 0, over: false, looked: 0, plan: no_plan() }
+}
+
+/// What a step of a phase says: it went well, the drive did not answer, or else why it cannot be. `Task.why` has the last, or `ASKED_TO`.
+const WENT: u64 = 0;
+const LOST_DRIVE: u64 = 1;
+const NO_ROOM: u64 = 2;
+const NOT_MADE: u64 = 3;
+const NO_FIT: u64 = 4;
+const NOT_TAKEN: u64 = 5;
+const NOT_OVER: u64 = 6;
+const NOT_EMPTY: u64 = 7;
+const WAS_AWAY: u64 = 8;
+const NOT_READ: u64 = 9;
+
+/// Publishes the draft, if all that it says goes together. Only after `WENT` it holds; after `LOST_DRIVE` nobody knows.
+fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    tally(disks);
+    let mut ways = no_ways();
+    if !all_good(&disks.volumes.work.draft, trial, &mut ways) {
+        return NO_FIT;
+    }
+    match publish_draft(disks, hw) {
+        Outcome::Done => WENT,
+        Outcome::Failed => LOST_DRIVE,
+        _ => NOT_TAKEN,
+    }
+}
+
+/// One phase of a cold copy. The inventory says first that a volume is being made (1), what was written to the source's is kept (3), the
+/// volume is made and all of the change is looked at (4), and only then the inventory has the new machine (6). Until that is published
+/// nothing refers to what was made, and `undo_step` takes it away.
+fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, source: u64, phase: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    let alone = plan.from >= VOLUMES;
+    if phase == 1 && !alone {
+        draft(disks);
+        // What it is a copy of is bound already, as a machine has it.
+        if bind(disks, 0, plan.from, plan.sectors, 0, 0) == 0 {
+            return NO_ROOM;
+        }
+        plan.id = take_id(disks);
+        plan.machine = take_id(disks);
+        if plan.machine == 0 {
+            return NO_ROOM;
+        }
+        put_pending(disks, 1, JOB_COLD, plan, plan.id);
+        return publish_good(hw, trial, disks);
+    }
+    if phase == 3 && !alone {
+        return match sync_all(disks, hw) {
+            Outcome::Done => WENT,
+            _ => LOST_DRIVE,
+        };
+    }
+    if phase == 4 {
+        if !alone {
+            match build(disks, hw, 0, plan.from) {
+                Outcome::Done => {}
+                Outcome::Failed => return LOST_DRIVE,
+                _ => return NOT_MADE,
+            }
+        }
+        // From the next phase on there is no way back, so it is found out here whether that can be.
+        if !put_copy(hw, disks, plan, source) {
+            return NO_ROOM;
+        }
+        tally(disks);
+        let mut ways = no_ways();
+        if !all_good(&disks.volumes.work.draft, trial, &mut ways) {
+            return NO_FIT;
+        }
+    }
+    if phase == PUBLISH {
+        // The drive may have it, though it did not say so before it went away.
+        if plan.machine != 0 && disks.volumes.work.graph[(64 + plan.slot % 64 * 64) as usize] == plan.machine {
+            return WENT;
+        }
+        if !put_copy(hw, disks, plan, source) {
+            return NO_ROOM;
+        }
+        return publish_good(hw, trial, disks);
+    }
+    if disks.volumes.mounted { WENT } else { LOST_DRIVE }
+}
+
+/// Settles what is pending, in two steps: an operation that made something is first said to be one that removes it (`PUBLISH`), and then
+/// that is done, and nothing is pending any more. Each can be cut off, and done again.
+fn recover_step(hw: &Hw, disks: &mut Disks, phase: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures over { result ≡ 0 → phase ≢ 6 → get_or disks.new.volumes.work.old.graph 12 0 ≡ 0 }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    let outcome = if phase != PUBLISH {
+        finish(disks, hw)
+    } else if disks.volumes.work.graph[12] == 1 {
+        draft(disks);
+        put_word(disks, 12, 2);
+        publish_draft(disks, hw)
+    } else {
+        return WENT;
+    };
+    match outcome {
+        Outcome::Done => WENT,
+        Outcome::Failed => LOST_DRIVE,
+        _ => NOT_OVER,
+    }
+}
+
+/// Makes an area of 0.1 one of 0.2: what was written to its volumes is kept first (4), and then its sectors 1 and 0 are written (6).
+fn upgrade_step(hw: &Hw, disks: &mut Disks, phase: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    if disks.volumes.mounted {
+        // It is one already: the drive had both sectors, though it did not say so.
+        return WENT;
+    }
+    if phase != PUBLISH {
+        return match sync_all(disks, hw) {
+            Outcome::Done => WENT,
+            _ => NOT_READ,
+        };
+    }
+    match upgrade(disks, hw) {
+        Outcome::Done => WENT,
+        Outcome::Failed => LOST_DRIVE,
+        _ => NOT_EMPTY,
+    }
+}
+
+/// Opens the area of 0.1 again after its drive did not answer.
+fn open_again(hw: &Hw, disks: &mut Disks) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let outcome = open(&mut disks.volumes, hw, &mut disks.slots);
+    matches!(outcome, Outcome::Done)
+}
+
+/// Whether the drive that did not answer is there again, and is the one from before. It is asked once a second.
+fn answers_again(hw: &mut Hw, task: &mut Task, disks: &mut Disks) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let now = hw_tsc(hw);
+    if task.looked != 0 && now.wrapping_sub(task.looked) / 1000 < hw_tsc_khz(hw) {
+        return false;
+    }
+    task.looked = now | 1;
+    if disks.volumes.mounted {
+        return true;
+    }
+    if hw_disk_sectors(hw, AREA_DISK) == 0 || !area_driven(hw) || usb_has(hw, AREA_DISK) && !area_again(hw) {
+        return false;
+    }
+    // An area that was to be changed may be one of 0.1 still.
+    find_inventory(disks, hw) || task.kind == JOB_UPGRADE && open_again(hw, disks)
+}
+
+/// There is more to do for this phase, and the job stays as it is (`job_report` takes no notice of it).
+const MORE: u64 = 5;
+
+/// Does one step of the job's phase, at most one publication, and says what came of it. This build can do no phase of the kinds that need a
+/// machine to stand still, or images: these wait, and since none was begun, there is nothing to undo.
+fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures kind { job.new.kind ≡ job.old.kind }
+    ensures others { task.old.kind ≡ 0 → (disks.new ≡ disks.old) × ((result ≡ 2) ⊎ (result ≡ 4)) }
+{
+    let phase = job.phase;
+    if task.kind != job.kind || task.kind == 0 {
+        return if phase == UNDOING { UNDONE } else { NOT_ANSWERED };
+    }
+    if phase == BLOCKED {
+        // One that lost its machine waits for somebody to look.
+        if !same_owners(vms, job) && job.stuck != UNDOING || !answers_again(hw, task, disks) {
+            return NOT_ANSWERED;
+        }
+        if job.stuck < PUBLISH {
+            // How far it came is not known for sure, and nothing refers to it: it is taken back.
+            task.why = WAS_AWAY;
+            let _ = cancel_job(job);
+        }
+        return ANSWERS_AGAIN;
+    }
+    if phase == UNDOING {
+        if job.kind == JOB_UPGRADE {
+            return UNDONE;
+        }
+        let first = disks.volumes.work.graph[12] == 1;
+        let went = recover_step(hw, disks, if first { PUBLISH } else { 8 });
+        if went == LOST_DRIVE {
+            return NOT_ANSWERED;
+        }
+        if went != WENT {
+            task.why = NOT_OVER;
+            return UNDONE;
+        }
+        return if first { MORE } else { UNDONE };
+    }
+    let went = if job.kind == JOB_COLD {
+        cold_step(hw, trial, disks, &mut task.plan, task.source, phase)
+    } else if job.kind == JOB_RECOVER {
+        recover_step(hw, disks, phase)
+    } else {
+        upgrade_step(hw, disks, phase)
+    };
+    if went == WENT {
+        return PHASE_DONE;
+    }
+    if went == LOST_DRIVE {
+        return NOT_ANSWERED;
+    }
+    if phase < PUBLISH {
+        task.why = went;
+        let _ = cancel_job(job);
+        return MORE;
+    }
+    if job.kind == JOB_COLD {
+        // It was looked at before, so this is the drive's inventory that takes nothing.
+        return NOT_ANSWERED;
+    }
+    // Nothing was written, or what is left is still said to be pending.
+    task.why = went;
+    PHASE_DONE
 }
 
 /// Writes the job to the shared words, for the other processors: its generation last, and 0 there while the rest changes.
@@ -4949,29 +5220,110 @@ fn post_job(hw: &Hw, job: &Job)
     hw_word_put(hw, job_at(0), job.generation);
 }
 
-/// One step of the job, after the machines' disks, the network and the keys had their turn. True if there is more to do at
-/// once.
-pub fn job_step(hw: &mut Hw, shell: &mut Shell) -> bool
-    requires { specs.Fine shell.old }
+/// Says what became of the job, once, above the line that is being typed.
+fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
+    requires { specs.Fine shell.old × specs.Orderly disks.now }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
-    ensures only { specs.OnlyJob shell.old shell.new }
-    ensures idle { shell.old.job.kind ≡ 0 → (result ≡ false) × (shell.new.job ≡ shell.old.job) }
+    ensures only { specs.OnlyJob shell.old shell.new × (shell.new.job ≡ shell.old.job) }
+{
+    echo(hw, b"\r\x1b[K");
+    let why = shell.task.why;
+    let kind = shell.task.kind;
+    if !disks.volumes.mounted && !(kind == JOB_UPGRADE && why != 0) {
+        tell_closed(hw, disks);
+    } else if why == NOT_OVER {
+        put_text(hw, b"the change is not finished: reconnect original media and run stor recover\r\n");
+    } else if kind == JOB_RECOVER {
+        put_text(hw, b"recovered\r\n");
+    } else if kind == JOB_UPGRADE {
+        if why == 0 {
+            put_text(hw, b"upgraded: ratvisor 0.1 cannot use this partition any more, and there is no way back\r\n");
+            say_room(hw, disks);
+        } else {
+            put_text(hw, if why == NOT_EMPTY { b"not done: the partition has something where 0.1 has nothing\r\n" } else { b"not upgraded, and nothing was changed\r\n" });
+        }
+    } else if shell.told == DONE {
+        say_made(hw, disks, &shell.task.plan, 0);
+    } else {
+        put_text(hw, if why == NO_ROOM { b"not cloned: the inventory has no room for it\r\n" }
+            else if why == NOT_MADE { b"not cloned: the volume cannot be made\r\n" }
+            else if why == WAS_AWAY { b"not cloned: the drive was away, and what was made is taken back\r\n" }
+            else if why != 0 { b"not cloned: it does not fit with what the inventory has\r\n" }
+            else { b"not cloned: it was cancelled, and what was made is taken back\r\n" });
+    }
+    shell.task.kind = 0;
+    shell.task.over = false;
+    prompt(hw, shell);
+}
+
+/// The job is over: the machines, their disks and the ways to them are what the inventory says now, as after any other change.
+fn wind_up(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], undone: bool)
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept {
+        (shell.new.open ≡ shell.old.open) × (shell.new.job ≡ shell.old.job) × (shell.new.attached ≡ shell.old.attached)
+          × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
+    }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    shell.task.over = true;
+    let done = !undone && shell.task.why == 0;
+    let good = if shell.task.kind == JOB_UPGRADE && done {
+        bring_in(hw, layout, shell, disks, fours, sixes)
+    } else if disks.volumes.mounted {
+        follow_inventory(hw, layout, shell, disks, fours, sixes)
+    } else {
+        false
+    };
+    shell.told = if done && good { DONE } else if good || shell.task.kind == JOB_UPGRADE && !done { NOT_SO } else { FAILED };
+}
+
+/// One step of the job, after the keys had their turn and before places are settled (`settle_places`), so that a machine that came of it has
+/// its place's words before any frame moves. True if there is more to do at once.
+pub fn job_step(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> bool
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept {
+        (shell.new.open ≡ shell.old.open) × (shell.new.attached ≡ shell.old.attached) × (shell.new.begun ≡ shell.old.begun)
+          × (shell.new.screen ≡ shell.old.screen)
+    }
+    ensures idle { shell.old.job.kind ≡ 0 → (result ≡ false) × (shell.new.job ≡ shell.old.job) × (shell.new.vms ≡ shell.old.vms) × (disks.new ≡ disks.old) }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
     if shell.job.kind == 0 {
         if shell.posted {
             post_job(hw, &shell.job);
             shell.posted = false;
         }
+        if shell.task.over && shell.attached >= NONE {
+            tell_end(hw, shell, disks);
+        }
         return false;
     }
     if shell.job.phase < UNDOING && !same_owners(&shell.vms, &shell.job) {
         lose_owner(&mut shell.job);
     }
-    let report = work(&shell.job);
+    let what = work(hw, &mut shell.trial, &shell.vms, &mut shell.job, &mut shell.task, disks);
+    let report = Report { generation: shell.job.generation, what, bytes: 0 };
     let moved = job_report(&mut shell.job, &shell.vms, &report);
     post_job(hw, &shell.job);
     shell.posted = true;
-    moved && report.what != NOT_ANSWERED
+    if shell.job.kind == 0 && shell.task.kind != 0 {
+        wind_up(hw, layout, shell, disks, fours, sixes, what == UNDONE);
+    }
+    what == MORE || moved && what != NOT_ANSWERED
 }
 
 /// A phase's name.
@@ -5305,10 +5657,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
             put_text(hw, b"nothing to recover\r\n");
             return DONE;
         }
-        if !settle(hw, disks) {
-            return FAILED;
-        }
-        put_text(hw, b"recovered\r\n");
+        // The job does it (`recover_step`).
         return DONE;
     }
     if cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD {
@@ -5358,7 +5707,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
             if plan.vol >= VOLUMES {
                 return NOT_SO;
             }
-            let told = make_volume(hw, trial, disks, plan, 0);
+            let told = make_volume(hw, trial, disks, plan);
             if told != DONE {
                 return told;
             }
@@ -5402,7 +5751,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
                 put_text(hw, b"the new one gets a copy of its settings and of its disk as it is now, and is stopped\r\n");
                 return NOT_SO;
             }
-            return clone_kept(hw, trial, disks, plan, source);
+            return may_copy(hw, disks, plan, source);
         }
         if second < 256 || second > 3072 && second % 1024 != 0 || second > 524288 {
             put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");
@@ -5521,7 +5870,7 @@ const UPGRADES: &[u8] = b"one way: ratvisor 0.1 cannot use this partition any mo
 fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, graph: &Graph, disks: &mut Disks, fresh: bool, anyway: bool) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
-    ensures spares { result ≡ 0 → (i : ℕ) → i < 64 → get_or disks.old.of i 0 ≡ 0 }
+    ensures spares { result ≡ 0 → fresh ≡ true → (i : ℕ) → i < 64 → get_or disks.old.of i 0 ≡ 0 }
     ensures nobody { result ≡ 0 → specs.Nobody vms.now }
 {
     if disks.volumes.closed == LATE {
@@ -5542,10 +5891,9 @@ fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, graph: &Graph, disks: &mu
         let outcome = renew(disks, hw, anyway);
         return tell_outcome(hw, &outcome, b"no: the partition is not empty (see stor format anyway), is too small, or a machine has a volume\r\n");
     }
-    // Before the first write, as there is no way back.
+    // Before the first write, as there is no way back. The job does it (`upgrade_step`).
     put_text(hw, UPGRADES);
-    let outcome = upgrade(disks, hw);
-    tell_outcome(hw, &outcome, b"not done: the partition has something where 0.1 has nothing\r\n")
+    DONE
 }
 
 /// Says why a change of the switches or a way in is refused, as `rv_switch` numbers the reasons.
@@ -5942,20 +6290,43 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
     card_again(hw, shell, fours, sixes);
 }
 
+/// Has the one job begin, for the machine in place `source` if that is one, and says how to follow it. What it is to make is in `plan`.
+fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan)
+    requires { specs.Fine shell.old × (shell.old.job.kind ≡ 0) × ((kind ≡ 5) ⊎ ((kind ≡ 7) ⊎ (kind ≡ 8))) }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    ensures only { specs.OnlyJob (record shell.old { told = shell.new.told }) shell.new }
+    ensures begun { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
+{
+    let whose = if source < 64 { source + 1 } else { 0 };
+    let target = if plan.slot < 64 { plan.slot + 1 } else { 0 };
+    if !admit(&mut shell.job, &shell.vms, kind, whose, target, 0) {
+        put_text(hw, WORN);
+        shell.told = FAILED;
+        return;
+    }
+    shell.task = Task { kind, source, why: 0, over: false, looked: 0, plan };
+    let mut line = new_line();
+    add_text(&mut line, b"job ");
+    add_number(&mut line, shell.job.generation);
+    add_text(&mut line, b" has begun: vm job shows it");
+    end_line(hw, &mut line);
+}
+
 /// Does the typed command `cmd`, which is one that needs the drive's inventory. What it changes the drive keeps first, and only then
 /// the machines, their disks and the ways to them follow it, as one. If the drive does not say that it has it, nothing here is changed,
 /// and nothing else is either until that is known.
 fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], cmd: usize)
     requires {
         specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
-          × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.LayoutFits (specs.layout_of layout.now) × (shell.old.job.kind ≡ 0)
     }
     ensures { specs.Stirred hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
     ensures kept {
-        (shell.new.attached ≡ shell.old.attached) × (shell.new.open ≡ shell.old.open) × (shell.new.job ≡ shell.old.job) × (shell.new.begun ≡ shell.old.begun)
+        (shell.new.attached ≡ shell.old.attached) × (shell.new.open ≡ shell.old.open) × (shell.new.begun ≡ shell.old.begun)
           × (shell.new.screen ≡ shell.old.screen) × (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
     }
+    ensures job { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { cmd ≢ 47 → specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -5988,13 +6359,14 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         if told != DONE {
             return;
         }
+        if !fresh {
+            begin_job(hw, shell, JOB_UPGRADE, 64, no_plan());
+            return;
+        }
         if !bring_in(hw, layout, shell, disks, fours, sixes) {
             tell_closed(hw, disks);
             shell.told = FAILED;
             return;
-        }
-        if !fresh {
-            put_text(hw, b"upgraded: ratvisor 0.1 cannot use this partition any more, and there is no way back\r\n");
         }
         say_room(hw, disks);
         return;
@@ -6019,17 +6391,27 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         look_away(disks);
         return;
     }
-    let mut plan = Plan { slot: 64, vol: VOLUMES, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 };
+    let mut plan = no_plan();
     let mut root: u64 = 0;
+    let recovers = cmd == CMD_STOR_RECOVER && disks.volumes.work.graph[12] != 0;
     let told = change(hw, &shell.vms, &mut shell.trial, disks, &mut shell.info, &shell.typed.bytes, len, cmd, &mut plan, &mut root);
     shell.told = told;
+    if cmd == CMD_VM_CLONE || recovers {
+        if told == DONE {
+            let end1 = word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, 0))));
+            let start2 = word_start(&shell.typed.bytes, len, end1);
+            let source = if recovers { 64 } else { resolve_vm(&shell.vms, &shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2)) };
+            begin_job(hw, shell, if recovers { JOB_RECOVER } else { JOB_COLD }, source, plan);
+        }
+        return;
+    }
     if cmd >= CMD_STOR_LIST && cmd <= CMD_STOR_CLONE || cmd == CMD_STOR_INFO || cmd == CMD_STOR_READ || cmd == CMD_STOR_WRITE || !disks.volumes.mounted {
         return;
     }
     if !follow_inventory(hw, layout, shell, disks, fours, sixes) {
         tell_closed(hw, disks);
         shell.told = FAILED;
-    } else if told == DONE && (cmd == CMD_VM_CREATE || cmd == CMD_VM_CLONE) {
+    } else if told == DONE && cmd == CMD_VM_CREATE {
         say_made(hw, disks, &plan, root);
     } else if told == DONE && (cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD) {
         list_ways(hw, &shell.vms, &shell.ways, &shell.lease);

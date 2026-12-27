@@ -1702,15 +1702,21 @@ next_phase kind phase =
 abbrev pub owner_of : Vms → ℕ → ℕ
 owner_of v place = cond (eqb place 0) 0 (cond (ltb 64 place) 0 (get_or v.owner (place - 1) 0))
 
--- The job's machines are the ones that it was admitted for.
+-- The job's machines are the ones that it was admitted for. A cold copy (5) needs only its place to be the same: it has the source's disk,
+-- and not its run.
 abbrev pub OwnersAre : Vms → Job → Type 0
-OwnersAre v j = (owner_of v j.source ≡ j.source_owner) × (owner_of v j.target ≡ j.target_owner)
+OwnersAre v j = (j.kind ≢ 5 → owner_of v j.source ≡ j.source_owner) × (owner_of v j.target ≡ j.target_owner)
 
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =
     (new.generation ≡ old.generation + 1) × (new.kind ≡ kind) × (new.phase ≡ first_phase kind)
   × (new.source ≡ source) × (new.target ≡ target) × (source ≤ 64) × (target ≤ 64) × (source ≡ target → source ≡ 0)
   × (new.cancel ≡ 0) × (new.done ≡ 0) × (new.all ≡ all) × (new.stuck ≡ 0) × OwnersAre v new
+
+-- A command began a job: a cold copy, a recovery or an upgrade, in its first phase.
+abbrev pub JobBegun : Job → Job → Type 0
+JobBegun old new = (old.kind ≡ 0) × (new.generation ≡ old.generation + 1) × (new.phase ≡ first_phase new.kind) × (new.cancel ≡ 0)
+  × ((new.kind ≡ 5) ⊎ ((new.kind ≡ 7) ⊎ (new.kind ≡ 8)))
 
 -- Nothing that it did can be on the drive for good yet, and it was not cancelled.
 abbrev pub Early : Job → Type 0
@@ -1746,7 +1752,8 @@ NotInJob job vm = vm < 64 → (vm + 1 ≢ job.source) × (vm + 1 ≢ job.target)
 
 -- The command was for the drive's inventory, or was to make one: `obey_drive` did it, while there was no job. The shell stays where it is.
 unfoldable pub OnDrive : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
-OnDrive old new had has = (old.job.kind ≡ 0) × (new.attached ≡ old.attached) × (new.open ≡ old.open) × (new.job ≡ old.job)
+OnDrive old new had has = (old.job.kind ≡ 0) × (new.attached ≡ old.attached) × (new.open ≡ old.open)
+  × ((new.job ≡ old.job) ⊎ JobBegun old.job new.job)
 
 -- The line had to wait, and nothing came of it but the answer. Some machines may have ended just before.
 unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0

@@ -3,7 +3,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Resume
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-apart-goal, handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, run-loop-hw-init-goal, run-loop-hw-preserved-goal
+from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-apart-goal, handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, turn-loop-hw-init-goal, turn-loop-hw-preserved-goal
 from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
 from Rattle.ratvisor.specs use InOrder, Resumable, config_of, launch_of, layout_of, msr_apic_base
 from Rattle.rv_shell.specs use Fine, Linked, PoolIs
@@ -37,11 +37,11 @@ answer c true true old new r s reason is handled asked = elim (ℕ_discrete reas
     | yes call ↦ inr (sym is ∙ call, refl, asked call refl refl)
     | no other ↦ inl (subst (λ x. Handled c x true old new r s) is (handled (λ call _. absurd (other call)))) ]
 
--- Before the first turn nothing has run: the machine is the one that `run` was given, and the
+-- Before the first turn nothing has run: the machine is the one that `turn` was given, and the
 -- bitmap of MSRs that `Launchable` says is in place sends the guest's writes to IA32_APIC_BASE
 -- to the host.
-pub run-loop-hw-init {𝓁} : run-loop-hw-init-goal {𝓁}
-run-loop-hw-init known =
+pub turn-loop-hw-init {𝓁} : turn-loop-hw-init-goal {𝓁}
+turn-loop-hw-init known =
     ( omega,
       known.requires.1,
       λ _. (known.requires.0, refl, refl),
@@ -51,10 +51,10 @@ run-loop-hw-init known =
       known.requires.3,
       apic-comes known.args.hw.old (layout_of known.args.layout.now) (config_of known.args.config.now)
         known.requires.0.7,
-      (known.new_shell-shell.ensures.value, known.new_shell-shell.ensures.pool),
+      known.requires.6,
       λ bsp opened.
-        linked_fresh known.args.hw.old known.new_shell-shell.result.vms (sym known.requires.3 ∙ bsp)
-          (known.requires.4 (known.new_shell-shell.ensures.closed opened)),
+        linked_fresh known.args.hw.old known.args.shell.old.vms (sym known.requires.3 ∙ bsp)
+          (known.requires.4 (known.requires.7 opened)),
       (λ wrong. absurd omega),
       known.requires.5 )
 
@@ -64,8 +64,8 @@ run-loop-hw-init known =
 -- `Resumable`. The guest's XCR0 is still one that the processor takes, as `handle_exit` says;
 -- neither the entry nor the handling changed what the processors agreed, nor IA32_APIC_BASE,
 -- whose writes the bitmap sends to the host; and the bitmap is still in place.
-pub run-loop-hw-preserved {𝓁} : run-loop-hw-preserved-goal {𝓁}
-run-loop-hw-preserved known =
+pub turn-loop-hw-preserved {𝓁} : turn-loop-hw-preserved-goal {𝓁}
+turn-loop-hw-preserved known =
     let invariant = known.loop-hw.invariant in
     let entered = known.enter.ensures.exited known.if-enter-ne0.is in
     let given = known.enter.ensures.given known.if-enter-ne0.is in
@@ -104,7 +104,7 @@ run-loop-hw-preserved known =
       λ _.
         ( known.borrow-hw_vmread-3.new,
           known.borrow-enter.new,
-          answer known.args.config.now known.args.bsp known.loop-hw.shell.open known.borrow-hw_vmread-3.new
+          answer known.args.config.now known.args.bsp known.loop-hw.shell.old.open known.borrow-hw_vmread-3.new
             known.borrow-handle-7.new known.borrow-enter.new known.borrow-handle-8.new
             (known.borrow-hw_vmread-2.new % 65536)
             (ap (λ v. v % 65536) (read.1 ∙ sym (ap (λ (m : Machine). m.vmcs exit_reason) read.0)))
@@ -125,15 +125,6 @@ handle-returns-then-open-clause-disks known =
     | inl went ↦ went.disk_step-request.ensures.value.1
     | inr closed ↦ closed.sync_all.ensures.value.0 ])
 
--- After the frames, the job and the screen have had their turn the machines are those that the uplink's turn left, and so is their pool.
+-- After the frames and the screen have had their turn the machines are those that the uplink's turn left, and so is their pool.
 pub handle-returns-then-open-clause-apart {𝓁} : handle-returns-then-open-clause-apart-goal {𝓁}
-handle-returns-then-open-clause-apart known = elim known.after-if-answer-eq0.branch [
-    | inl went ↦
-        let pool : Vms → Type 0 = λ v. PoolIs v known.args.layout.now.pool known.args.layout.now.pool_end in
-        let worked = subst pool (sym went.job_step-moves.ensures.only.0) went.tend_uplink.ensures.value.1.1 in
-        elim went.after-if-kind-eq0.branch [
-        | inl shown ↦ (shown.asks_screen.ensures.value.1, subst pool (sym shown.asks_screen.ensures.kept.0) worked)
-        | inr other ↦ elim other.not-then-kind-eq0.branch [
-            | inl asked ↦ subst (λ s. Fine s × pool s.vms) (sym asked.end-shell) (went.job_step-moves.ensures.value.1, worked)
-            | inr quiet ↦ (quiet.asks_screen.ensures.value.1, subst pool (sym quiet.asks_screen.ensures.kept.0) worked) ] ]
-    | inr closed ↦ grind only (closed.end-shell, known.settle_places.ensures, known.take_key-answer.ensures.value, known.take_key-answer.ensures.pool) ]
+handle-returns-then-open-clause-apart known = grind

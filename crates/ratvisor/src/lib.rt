@@ -206,6 +206,8 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         // The inventory on the drive is there before the first command, or as soon after as its drive is.
         attend(hw, layout, shell, disks, fours, sixes, *typed);
         let answer = take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0));
+        // The one job does a bounded step in each turn, so no machine's disk, frame or key waits for more than that.
+        let moves = if answer == NEXT_KEY || answer == AT_ONCE { job_step(hw, layout, shell, disks, fours, sixes) } else { false };
         // Whoever has another place, or another port, from now on has it before any frame moves.
         settle_places(hw, shell, disks, fours, sixes);
         regs.rax = answer;
@@ -226,8 +228,6 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             let frame = net_run_switched(hw, layout, turns, &mut shell.lease, &shell.ways, fours, sixes, &mut shell.wires, regs.r10);
             regs.r10 = frame.len;
             regs.r11 = frame.at;
-            // The one job comes last, and does a bounded step, so no machine's disk, frame or key waits for more than that.
-            let moves = job_step(hw, shell);
             if (frame.busy || request.busy || moves) && request.kind == 0 {
                 regs.rax = AT_ONCE;
             }
@@ -276,11 +276,8 @@ fn enter(hw: &mut Hw, regs: &mut GuestRegs, launched: u64, config: &Config, layo
     hw_vmenter(hw, regs, launched, config, layout, launch)
 }
 
-/// Runs the guest. It returns only when the guest cannot go on, with the reason. Below 0x100
-/// the processor refused the first entry and no guest has run, and if no guest has been entered
-/// the reason is below 0x100. VMX is still on, with the VMCS current. `bsp` says whether this is
-/// the bootstrap processor, as IA32_APIC_BASE does.
-fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool, disks: &mut Option<Disks>) -> u64
+/// The turns of `run`, with a shell that had no key yet.
+fn turn(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool, disks: &mut Option<Disks>, shell: &mut Shell) -> u64
     requires {
         specs.Launchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
             (specs.launch_of launch.now)
@@ -289,6 +286,9 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
           × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
           × (layout.now.pool < layout.now.pool_end → specs.Fresh hw.old.share)
           × specs.InOrder disks.old
+          × specs.Housed shell.old layout.now.pool layout.now.pool_end
+          × (shell.old.open ≡ true → layout.now.pool < layout.now.pool_end) × (shell.old.screen ≡ 0)
+          × (shell.old.job.kind ≡ 0) × (shell.old.pending ≡ false)
     }
     ensures refused {
         result < 256
@@ -307,7 +307,6 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
     let mut turns = new_turns();
     let mut fours = [NO_TALK; 4096];
     let mut sixes = [NO_TALK_SIX; 4096];
-    let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
     loop {
         if enter(hw, regs, launched, config, layout, launch, bsp) != 0 {
             let mut error = 0u64;
@@ -333,11 +332,41 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed);
+        let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed);
         if stop != 0 {
             return stop;
         }
     }
+}
+
+/// Runs the guest. It returns only when the guest cannot go on, with the reason. Below 0x100
+/// the processor refused the first entry and no guest has run, and if no guest has been entered
+/// the reason is below 0x100. VMX is still on, with the VMCS current. `bsp` says whether this is
+/// the bootstrap processor, as IA32_APIC_BASE does.
+fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, launch: &Launch, bsp: bool, disks: &mut Option<Disks>) -> u64
+    requires {
+        specs.Launchable hw.old (specs.config_of config.now) (specs.layout_of layout.now)
+            (specs.launch_of launch.now)
+          × (specs.xcr0_ok regs.old.xcr0 config.now.xcr0_may ≡ true)
+          × (specs.together ≤ hw.old.agreed)
+          × (bsp ≡ specs.test_bit (hw.old.msr specs.msr_apic_base) 8)
+          × (layout.now.pool < layout.now.pool_end → specs.Fresh hw.old.share)
+          × specs.InOrder disks.old
+    }
+    ensures refused {
+        result < 256
+          → (specs.ready ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.entries ≡ hw.old.entries)
+    }
+    ensures stopped { 0 < result }
+    ensures on { specs.ready ≤ hw.new.mode }
+    ensures first { hw.new.entries ≡ hw.old.entries → result < 256 }
+    ensures agreed { hw.new.agreed ≡ hw.old.agreed }
+    ensures pages { hw.new.pages ≡ hw.old.pages }
+    ensures emptied { result ≡ 0x1fd → specs.NoMachine hw.new }
+{
+    // The shell is made while the tables of connections, which `turn` has, are not on the stack yet: making it takes twice its size.
+    let mut shell = new_shell(regs.r10 == WITH_SHELL, layout.pool, layout.pool_end);
+    turn(hw, regs, config, layout, launch, bsp, disks, &mut shell)
 }
 
 /// The layout for the guest after `boot`: it has the pool, in which the machines' memory was, so there may be none.

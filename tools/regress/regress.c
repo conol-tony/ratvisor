@@ -45,7 +45,7 @@ void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
 u64 t_job(void *shell, u64 which);
 u64 t_admit(void *shell, u64 kind, u64 source, u64 target, u64 all);
 u64 t_report(void *shell, u64 generation, u64 what, u64 bytes);
-u64 t_job_step(void *hw, void *shell);
+u64 t_job_step(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes);
 void t_pending(void *shell, u8 yes);
 u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
@@ -703,7 +703,7 @@ static void one_job(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
     lasts = 0;
     put("without a job\n");
     TYPE("vm job"); is("vm job says so", said("no job"), 1); TYPE("vm cancel"); is("so does vm cancel", said("no job"), 1);
-    is("a step does nothing", t_job_step(hw, shell), 0); posted_is(0, 0, 0);
+    is("a step does nothing", t_job_step(hw, layout, shell, disks, fours, sixes), 0); posted_is(0, 0, 0);
     is("nothing is said to it", t_report(shell, 0, DONE_IT, 0), 0);
     put("which jobs are admitted\n");                /* machine 0 is `three` and 1 is `two`; a number + 1 says which */
     is("none of kind 0", t_admit(shell, 0, 1, 0, 0), 0); is("none of kind 9", t_admit(shell, 9, 1, 0, 0), 0);
@@ -738,16 +738,16 @@ static void one_job(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
     put("a job whose machine is another one by then\n");
     is("the next job", t_admit(shell, FORK, 2, 0, 0), 1); t_owner_set(shell, 1, owner + 1);
     is("a phase that is done does not count", t_report(shell, 4, DONE_IT, 0), 0); job_is(shell, 4, FORK, 1);
-    t_job_step(hw, shell); job_is(shell, 5, 0, 0); posted_is(5, 0, 0);
+    t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, 5, 0, 0); posted_is(5, 0, 0);
     is("the next job", t_admit(shell, UPGRADE, 2, 0, 0), 1); t_report(shell, 6, DONE_IT, 0); job_is(shell, 6, UPGRADE, 6); t_owner_set(shell, 1, owner + 2);
     is("it is not over for that machine", t_report(shell, 6, DONE_IT, 0), 0);
-    t_job_step(hw, shell); job_is(shell, 6, UPGRADE, 12); is("what it was at", t_job(shell, 5), 6); posted_is(6, UPGRADE, 12);
+    t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, 6, UPGRADE, 12); is("what it was at", t_job(shell, 5), 6); posted_is(6, UPGRADE, 12);
     TYPE("vm cancel"); is("then it is too late", said("too late to cancel"), 1);
     is("it answers again", t_report(shell, 6, AGAIN, 0), 1); job_is(shell, 6, UPGRADE, 6);
     is("but it still is not over for that machine", t_report(shell, 6, DONE_IT, 0), 0);
     t_owner_set(shell, 1, owner + 1);
     for (int i = 0; i < 5 && t_job(shell, 1); i++) is("it is, for the one that it was admitted for", t_report(shell, 6, DONE_IT, 0), 1);
-    job_is(shell, 6, 0, 0); t_job_step(hw, shell); posted_is(6, 0, 0);
+    job_is(shell, 6, 0, 0); t_job_step(hw, layout, shell, disks, fours, sixes); posted_is(6, 0, 0);
 }
 /* While there is a job that waits for an answer, which here is each one after its first step. */
 static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
@@ -758,8 +758,8 @@ static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     u64 generation = t_job(shell, 0);
     u64 before[4] = {t_vm(shell, 0, 0), t_vm(shell, 1, 0), t_vm(shell, 0, 3), t_vm(shell, 1, 3)};
     is("a clone of the second", t_admit(shell, FORK, 2, 0, 0), 1); generation++;
-    is("the first step of this build", t_job_step(hw, shell), 0); job_is(shell, generation, FORK, 12); posted_is(generation, FORK, 12);
-    is("another step", t_job_step(hw, shell), 0); job_is(shell, generation, FORK, 12);
+    is("the first step of this build", t_job_step(hw, layout, shell, disks, fours, sixes), 0); job_is(shell, generation, FORK, 12); posted_is(generation, FORK, 12);
+    is("another step", t_job_step(hw, layout, shell, disks, fours, sixes), 0); job_is(shell, generation, FORK, 12);
     lasts = 0;
     for (u64 i = 0; i < sizeof waits / sizeof *waits; i++) {
         TYPE(waits[i]);
@@ -774,17 +774,17 @@ static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     TYPE("help vm"); is("the help", said("vm cancel"), 1);
     TYPE("vm console three"); is("another machine's console", said("job busy"), 0);
     t_send(hw, 0, 'Q'); t_send(hw, 0, 'Z'); t_key(hw, layout, shell, disks, fours, sixes, 0); is("shows what it sends", said("QZ"), 1);
-    t_job_step(hw, shell); job_is(shell, generation, FORK, 12);
+    t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, generation, FORK, 12);
     t_key(hw, layout, shell, disks, fours, sixes, 29); is("Ctrl-] leaves it", said("ratvisor> "), 1);
     TYPE("vm console three"); lasts = 0; t_key(hw, layout, shell, disks, fours, sixes, 0x160000);   /* F12 */
     is("and so does F12", said("ratvisor> "), 1);
     TYPE("vm job"); is("vm job says that it waits", heard("clone of two: blocked while reserving") && said("does not answer"), 1);
     TYPE("vm cancel"); is("it is to go back", said("the job goes back"), 1); generation++; job_is(shell, generation, FORK, 12);
-    t_job_step(hw, shell); job_is(shell, generation, FORK, 12);
+    t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, generation, FORK, 12);
     TYPE("system boot"); is("and still holds what it has", said("job busy"), 1);
     is("a word from before the cancel", t_report(shell, generation - 1, AGAIN, 0), 0);
     is("it answers again", t_report(shell, generation, AGAIN, 0), 1); job_is(shell, generation, FORK, 11);
-    t_job_step(hw, shell); job_is(shell, generation, 0, 0); posted_is(generation, 0, 0);
+    t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, generation, 0, 0); posted_is(generation, 0, 0);
     TYPE("vm create four 256 1 0"); is("then a machine is made again", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and deleted", said("deleted"), 1);
 }
 /* What may be done while what the drive keeps of an earlier change is not settled. */
