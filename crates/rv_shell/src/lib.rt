@@ -8,7 +8,8 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Full, Refused };
 
-use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, make_named, name_of, open, renew, size_of, unused, whose};
+use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
+    size_of, unused, whose};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
@@ -506,6 +507,7 @@ const VOL_FAILED: u64 = 131;
 fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures resolved {
         (result ≢ 131 → (disks.new.volumes.usable ≡ true) × specs.Untouched disks.old.volumes disks.new.volumes
             × (result ≡ specs.resolve_vol_spec (specs.disk_of disks.old.volumes).now bytes.now start end))
@@ -875,6 +877,7 @@ const EMPTY: u64 = 3;
 fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures probed { result < 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
     ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -938,6 +941,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures there { specs.Remain vms.old vms.new }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
     ensures probed {
         result ≡ 0 → get_or disks.old.of number 0 ≢ 0
@@ -956,7 +960,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     let size = vms.size[slot];
     let base = vms.base[slot];
     // A partition of its own has the cloud image (tools/make-disk.sh).
-    let mut cloud = true;
+    let mut cloud = has_partition(disks, hw, number);
     if disks.of[slot] != 0 {
         if !volumes_ready(hw, disks) {
             return FAILED;
@@ -1520,6 +1524,7 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
 fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures ready { result ≡ true → disks.new.volumes.usable ≡ true }
     ensures failed_unusable { result ≡ false → disks.new.volumes.usable ≡ false }
     ensures same { result ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
@@ -1752,6 +1757,7 @@ fn say_room(hw: &mut Hw, disks: &Disks)
 fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures done { result ≡ 0 → specs.VolumeListed disks.old.volumes disks.new.volumes }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -1788,6 +1794,7 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
 fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures refused_same { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -1860,6 +1867,7 @@ fn pack_text_word(bytes: &[u8; 96], start: usize, end: usize, i: usize) -> u64
 fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (start ≤ end) × (end ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures written {
         result ≡ 0 → specs.VolumeWritten (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
             vol sector bytes.now start end
@@ -2284,6 +2292,7 @@ fn lookup_command(group: usize, bytes: &[u8; 96], start: usize, end: usize) -> u
 fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &[u8; 96], len: usize, from: usize) -> u64
     requires { specs.Orderly disks.old × specs.Named vms.now × (len ≤ 96) × (from ≤ len) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures attach_kept {
         (specs.WordAt bytes.now len (specs.past_blanks bytes.now (len - from) from) specs.the_word_attach
           × specs.TwoAfter bytes.now len (specs.past_blanks bytes.now (len - from) from) → specs.No)
@@ -2416,6 +2425,9 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
         }
         take_volume(disks, hw, vm);
         put_text(hw, b"detached\r\n");
+        if has_partition(disks, hw, vm) {
+            put_text(hw, b"its disk is its partition now\r\n");
+        }
         return DONE;
     }
     if !volumes_ready(hw, disks) {
@@ -2565,7 +2577,9 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
         }
         let had = disks.of[vm as usize];
         let outcome = give_volume(disks, hw, vm, vol);
-        let told = tell_outcome(hw, &outcome, b"not attached: there is no such volume, or a machine has it\r\n");
+        // The volume is there, so if no machine has it either, it has no sectors.
+        let empty = whose(&disks.of, vol) >= 64;
+        let told = tell_outcome(hw, &outcome, if empty { b"not attached: empty volume, it has no sectors\r\n" } else { b"not attached: there is no such volume, or a machine has it\r\n" });
         if told == DONE {
             put_text(hw, b"attached\r\n");
             say_left(hw, disks, had);
@@ -2591,6 +2605,8 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
           (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now number (specs.make_name lo hi)
     }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures settled { result ≡ 0 → specs.Settled vms.old vms.new disks.old.bare disks.new.bare 1 }
+    ensures bare { result ≢ 0 → disks.new.bare ≡ disks.old.bare }
     ensures refused_volumes { result ≡ 1 → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures not_done_volumes { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
@@ -2625,6 +2641,10 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
         let _ = tell_outcome(hw, &Outcome::Failed, b"");
         return FAILED;
     }
+    if sectors == 0 {
+        put_text(hw, b"not cloned: empty volume, it has no sectors\r\n");
+        return NOT_SO;
+    }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
     if !disks.volumes.usable {
         put_text(hw, b"not cloned: the drive did not say which volumes there are\r\n");
@@ -2649,6 +2669,7 @@ fn clone_vm(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, number: u64, lo: u64,
         return told;
     }
     forget(hw, new as u64);
+    set_bare(disks, hw, new as u64, true);
     give(disks, hw, new as u64, to, sectors);
     let mut line = new_line();
     add_text(&mut line, b"created vm ");
@@ -2678,12 +2699,13 @@ fn next_number(vms: &Vms) -> u64
 
 /// Makes a machine named `(lo, hi)` with a root drive named `(lo, hi)`: a new volume of `root` MiB,
 /// all zeros, on which the small Ubuntu puts itself when the machine starts first (`guest/root`).
+/// `bare` says that without that volume it has no disk, whatever partition there is for its number.
 /// Refuses before making anything if a volume with that name already exists, printing a hint.
-fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64, lo: u64, hi: u64) -> u64
+fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64, bare: bool, lo: u64, hi: u64) -> u64
     requires {
         specs.Orderly disks.old × specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old
           × (root ≤ 16384) × (specs.valid_name (specs.make_name lo hi) ≡ true)
-          × specs.VmNameFree vms.old (specs.make_name lo hi) × specs.Sized size
+          × specs.VmNameFree vms.old (specs.make_name lo hi) × specs.Sized size × (1 ≤ root)
     }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
     ensures pool { specs.SamePool vms.old vms.new }
@@ -2694,6 +2716,8 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
     }
     ensures made { result ≡ 0 → specs.Somewhere vms.old vms.new size vcpus (specs.make_name lo hi) }
     ensures undone { result ≢ 0 → specs.Undone vms.old vms.new × (disks.new.of ≡ disks.old.of) }
+    ensures settled { result ≡ 0 → specs.Settled vms.old vms.new disks.old.bare disks.new.bare (specs.bit_of bare) }
+    ensures bare { result ≢ 0 → disks.new.bare ≡ disks.old.bare }
     ensures refused_reason {
         result ≡ 1 → specs.NameUsed (specs.disk_of disks.old.volumes).now (specs.make_name lo hi)
           ⊎ specs.AllUsedBelow (specs.disk_of disks.old.volumes).now 128
@@ -2757,6 +2781,7 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         return FAILED;
     }
     forget(hw, machine as u64);
+    set_bare(disks, hw, machine as u64, bare);
     give(disks, hw, machine as u64, to, root * 2048);
     let mut line = new_line();
     add_text(&mut line, b"created vm ");
@@ -2778,6 +2803,7 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
 fn say_left(hw: &mut Hw, disks: &mut Disks, mark: u64)
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures same { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unwritten { specs.Unwritten (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -2982,6 +3008,22 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         (specs.MutatesAttach shell.old.typed.bytes shell.old.typed.len → specs.No)
           → disks.new.of ≡ disks.old.of
     }
+    ensures bares {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_create → shell.new.told ≡ 0
+          → (specs.ArgsThree shell.old.typed.bytes shell.old.typed.len
+              → specs.Settled shell.old.vms shell.new.vms disks.old.bare disks.new.bare 0)
+            × (specs.ArgsFour shell.old.typed.bytes shell.old.typed.len
+              → specs.Settled shell.old.vms shell.new.vms disks.old.bare disks.new.bare 1)
+    }
+    ensures clone_bares {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone → shell.new.told ≡ 0
+          → specs.Settled shell.old.vms shell.new.vms disks.old.bare disks.new.bare 1
+    }
+    ensures delete_bares {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete → shell.new.told ≡ 0
+          → get_or disks.new.bare (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≡ 0
+    }
+    ensures bare_kept { shell.new.told ≢ 0 → disks.new.bare ≡ disks.old.bare }
     ensures storage_kept {
         (specs.TouchesStorage shell.old.typed.bytes shell.old.typed.len → specs.No)
           → disks.new.volumes ≡ disks.old.volumes
@@ -3107,7 +3149,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         let none = hw_disk_sectors(hw, AREA_DISK) == 0 || hw_disk_sectors(hw, next_number(&shell.vms) % 64) != 0;
         let root = if argc == 4 { fourth } else if none { 0 } else { ROOT_MIB };
         if root != 0 {
-            shell.told = create_with_root(hw, &mut shell.vms, disks, second + second % 2, third, root, lo, hi);
+            shell.told = create_with_root(hw, &mut shell.vms, disks, second + second % 2, third, root, argc == 4, lo, hi);
             return NEXT_KEY;
         }
         // Its memory is mapped by pages of 2 MiB.
@@ -3117,12 +3159,14 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             put_text(hw, b"not created: no free range of that size, no free number, or not 1 to 64 vcpus\r\n");
         } else {
             forget(hw, number as u64);
+            // A typed 0 is no disk at all, and no size is the partition for its number, if there is one.
+            set_bare(disks, hw, number as u64, argc == 4);
             let mut line = new_line();
             add_text(&mut line, b"created vm ");
             add_number(&mut line, number as u64);
             add_text(&mut line, b" ");
             add_name(&mut line, lo, hi);
-            add_text(&mut line, if hw_disk_sectors(hw, number as u64 % 64) != 0 { b", whose disk is its partition" } else { b", which has no disk: it runs from memory" });
+            add_text(&mut line, if has_partition(disks, hw, number as u64) { b", whose disk is its partition" } else { b", which has no disk: it runs from memory" });
             end_line(hw, &mut line);
         }
         return NEXT_KEY;
@@ -3141,6 +3185,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             disconnect(hw, fours, sixes, target);
             put_text(hw, b"deleted\r\n");
             let had = disks.of[target as usize];
+            // Whichever machine gets its number next begins with neither.
+            set_bare(disks, hw, target, false);
             take_volume(disks, hw, target);
             say_left(hw, disks, had);
         } else {

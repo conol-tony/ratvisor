@@ -2,7 +2,7 @@
 # Runs tools/regress/regress.c against ratvisor's own machine code, as an ordinary program: a driver resets its ring while
 # ratvisor is at one of its requests (disk, frames sent, frames got), and once more with the reset itself done by a second
 # processor meanwhile; a status descriptor of no bytes; and a machine with connections is deleted and its number given to
-# another. Needs no KVM and no root.
+# another; and which disk a machine has: none, its partition or a volume. Needs no KVM and no root.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail
@@ -13,12 +13,13 @@ library=$RATTLE_HOME/toolchain/root/bazel-out/k8-fastbuild/bin/library
 out=${1:-build/regress}
 mkdir -p "$out"
 crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
-# The reset is a function of rv_vm's own, so the test takes a copy of that crate where it is public, which is all that differs,
+# The reset, and a read of a device's registers, are functions of rv_vm's own, so the test takes a copy of that crate where they
+# are public, which is all that differs,
 # and compiles that and the crates that use it again.
 again=(rv_vm rv_net rv_term rv_shell ratvisor)
 for crate in "${again[@]}"; do mkdir -p $out/src/$crate; cp crates/$crate/src/*.rt $out/src/$crate/; done
-sed -i 's/^fn virtio_write(/pub fn virtio_write(/' $out/src/rv_vm/lib.rt
-[ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no virtio_write in rv_vm" >&2; exit 1; }
+sed -i -E 's/^fn (virtio_write|virtio_read|has)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
+[ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 3 ] || { echo "test-regress.sh: no virtio_write, virtio_read or has in rv_vm" >&2; exit 1; }
 interfaces=(--interface $library/core/core.rti --codegen-interface $library/core/core.rtc)
 bodies=($library/core/core.rtg) objects=()
 for crate in "${crates[@]}"; do

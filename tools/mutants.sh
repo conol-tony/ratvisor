@@ -1695,7 +1695,7 @@ rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let
 # And one that a machine sends is read there.
 rv_vm ¦ share-frame-from-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if hw_net_mac(hw) == 0 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if hw_net_mac(hw) == 0
 # The disks' requests of every machine are served in the memory of machine 0.
-rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64);⏎            let size = hw_vm_long(hw, vm % 64);⏎            if disks.of[vm as usize] == 0 && placed( ¦             let base = hw_vm_at(hw, 0);⏎            let size = hw_vm_long(hw, 0);⏎            if disks.of[vm as usize] == 0 && placed(
+rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64);⏎            let size = hw_vm_long(hw, vm % 64);⏎            if has_partition(disks, hw, vm) && placed( ¦             let base = hw_vm_at(hw, 0);⏎            let size = hw_vm_long(hw, 0);⏎            if has_partition(disks, hw, vm) && placed(
 # The shell lists a machine as stopped that a processor did not let go of.
 rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦     } else if rv_vm::stop(hw, number) || true {
 # The same where a start failed.
@@ -2592,7 +2592,7 @@ rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as
 # `vm clone` gives the clone to the machine that it copies, not to the new one.
 rv_shell ¦ shell-clone-to-source ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, number, to, sectors);
 # `vm clone` takes the memory of the machine that it copies.
-rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    give( ¦     vms.state[number as usize] = ABSENT;⏎    give(
+rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    set_bare( ¦     vms.state[number as usize] = ABSENT;⏎    set_bare(
 # `vm clone` makes a machine and a volume, and the machine does not get it.
 rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors);⏎ ¦
 # `vm clone` leaves the new machine there, without a disk, if the volume could not be cloned.
@@ -2942,7 +2942,7 @@ rv_shell ¦ root-size-ignored ¦ let root = if argc == 4 { fourth } else ¦ let 
 # `vm create NAME MIB VCPUS 0` makes a root drive all the same.
 rv_shell ¦ root-anyway ¦ let root = if argc == 4 { fourth } else ¦ let root = if argc == 4 && fourth != 0 { fourth } else
 # `vm create` with a root drive says that it is done, and does nothing.
-rv_shell ¦ root-not-called ¦             shell.told = create_with_root(hw, &mut shell.vms, disks, second + second % 2, third, root, lo, hi); ¦             shell.told = DONE;
+rv_shell ¦ root-not-called ¦             shell.told = create_with_root(hw, &mut shell.vms, disks, second + second % 2, third, root, argc == 4, lo, hi); ¦             shell.told = DONE;
 # A root drive that is larger than a volume can be is asked for.
 rv_shell ¦ root-too-large ¦         if argc == 4 && fourth > 16384 { ¦         if argc == 4 && fourth > 16385 {
 # `vm start` looks at another volume than the machine's, one that can be there (the review's).
@@ -3669,6 +3669,43 @@ rv_usb ¦ wrap-answer-other-ring ¦     push_data(hw, board, device, INWARD, at,
 rv_usb ¦ wrap-not-given ¦     give(hw, &mut slots.board, bells, device, ask, slot, into);⏎ ¦ 
 # A flush goes out as a command to write.
 rv_usb ¦ wrap-flush-as-write ¦ &Ask { first: 0x35, second: 0, long: 10, len: 0, done: 0 } ¦ &Ask { first: 0x2a, second: 0, long: 10, len: 0, done: 0 }
+# Which disk a machine has (G0a): a volume without a sector is a machine's.
+rv_area ¦ select-empty-attached ¦     if sectors == 0 {⏎        return Outcome::Refused;⏎    }⏎ ¦ 
+# A machine that is to have no disk gets its partition, and the other way round.
+rv_area ¦ select-bare-inverted ¦ else if bare { NO_DISK } else { 0 }; ¦ else if bare { 0 } else { NO_DISK };
+# It gets its partition once its volume is taken away.
+rv_area ¦ select-detach-forgets ¦ if disks.bare[vm as usize] != 0 { NO_DISK } else { 0 }; ¦ if disks.bare[vm as usize] > 1 { NO_DISK } else { 0 };
+# What was said of a number stays for the next machine that gets it.
+rv_area ¦ select-bare-stale ¦     disks.bare[vm as usize] = if bare { 1 } else { 0 }; ¦     disks.bare[vm as usize] = if bare { 1 } else { disks.bare[vm as usize] };
+# A machine that has a volume loses it for what is said of it without one.
+rv_area ¦ select-settles-volume ¦ if disks.of[vm as usize] != 0 { disks.told[vm as usize] } else if bare ¦ if disks.of[vm as usize] > 128 { disks.told[vm as usize] } else if bare
+# The word for no disk counts as so many sectors.
+rv_area ¦ select-none-as-size ¦     } else if word <= MOST_SECTORS {⏎        word ¦     } else if word <= NO_DISK {⏎        word
+# A machine without a disk is served from the partition for its number.
+rv_area ¦ select-bare-ignored ¦ disks.of[vm as usize] == 0 && disks.bare[vm as usize] == 0 && ¦ disks.of[vm as usize] == 0 && disks.bare[vm as usize] <= 1 &&
+# So is one that has a volume.
+rv_area ¦ select-volume-ignored ¦ disks.of[vm as usize] == 0 && disks.bare[vm as usize] == 0 && ¦ disks.of[vm as usize] <= 128 && disks.bare[vm as usize] == 0 &&
+# The word that is kept of a volume is of one sector more.
+rv_area ¦ select-kept-other ¦     disks.told[vm as usize] = sectors; ¦     disks.told[vm as usize] = sectors + 1;
+# Outside the proofs: what the other processors read is another word than the one that is kept (the words that they share are not
+# part of the machine's state; tools/test-regress.sh sees it).
+~rv_area ¦ x-select-word-other ¦     disks.told[vm as usize] = word;⏎    hw_word_put(hw, SIZES + vm, word);⏎}⏎⏎/// The machine that has volume ¦     disks.told[vm as usize] = word;⏎    hw_word_put(hw, SIZES + vm, 0);⏎}⏎⏎/// The machine that has volume
+# The firmware is asked for the partition of a machine that has none.
+rv_vm ¦ select-firmware-bare ¦ if has_partition(disks, hw, vm) && placed(hw, vm) >= PLACED && ¦ if disks.of[vm as usize] == 0 && placed(hw, vm) >= PLACED &&
+# Outside the proofs: ratvisor's own drivers are (which machines they look at is in no contract; the request is within that partition).
+~rv_vm ¦ x-select-drive-bare ¦ if has_partition(disks, hw, vm) && placed(hw, vm) < PLACED && ¦ if disks.of[vm as usize] == 0 && placed(hw, vm) < PLACED &&
+# A machine that is made with a typed 0 gets the partition for its number: the old mistake.
+rv_shell ¦ select-zero-omitted ¦ set_bare(disks, hw, number as u64, argc == 4); ¦ set_bare(disks, hw, number as u64, argc == 5);
+# One that is made without a size gets none.
+rv_shell ¦ select-omitted-bare ¦ set_bare(disks, hw, number as u64, argc == 4); ¦ set_bare(disks, hw, number as u64, argc >= 3);
+# One with a root drive of a typed size falls back to the partition when that is taken away.
+rv_shell ¦ select-root-falls-back ¦     set_bare(disks, hw, machine as u64, bare); ¦     set_bare(disks, hw, machine as u64, !bare);
+# So does a clone.
+rv_shell ¦ select-clone-falls-back ¦     set_bare(disks, hw, new as u64, true); ¦     set_bare(disks, hw, new as u64, false);
+# What was said of a deleted machine stays.
+rv_shell ¦ select-delete-stale ¦             set_bare(disks, hw, target, false);⏎ ¦ 
+# A machine is cloned with an empty volume.
+rv_shell ¦ select-empty-cloned ¦     if sectors == 0 {⏎        put_text(hw, b"not cloned: ¦     if sectors == 0 && number > 64 {⏎        put_text(hw, b"not cloned:
 MUTANTS
 }
 

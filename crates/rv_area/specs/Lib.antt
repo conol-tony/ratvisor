@@ -2,7 +2,8 @@ pub mod Allows
 
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
 pub from native.List use get_or, length
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, cond
+from RattleGenerated.Prelude use eqb, leb
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 from RattleGenerated.Prelude use ⊤, ◌≢◌, ◌⊎◌
@@ -240,6 +241,24 @@ Holds d v = (v < 128) × (there d.now v ≡ true) × ((s : Image) → Left d.sin
 -- failed a request: when they can be again, each machine's volume is still there.
 unfoldable pub Attached : Disk → List ℕ → Type 0
 Attached d of = (i : ℕ) → i < 64 → get_or of i 0 ≢ 0 → Holds d (get_or of i 0 - 1)
+
+-- How many sectors the disk of a machine has, by the word that the processors share of it, and by the sectors of the
+-- partition for its number: 0 is that partition, 1 to 33554432 is a volume of so many, and all else is no disk.
+abbrev pub sectors_of : ℕ → ℕ → ℕ
+sectors_of word partition = cond (eqb word 0) partition (cond (leb word 33554432) word 0)
+
+abbrev pub bit_of : Bool → ℕ
+bit_of b = cond b 1 0
+
+-- That word, for a machine whose volume is `mark` - 1, or that has none if `mark` is 0, and then no partition if `bare`.
+abbrev pub Says : ℕ → ℕ → ℕ → Type 0
+Says mark bare word = (mark ≢ 0 → (1 ≤ word) × (word ≤ 33554432))
+  × (mark ≡ 0 → bare ≡ 0 → word ≡ 0)
+  × (mark ≡ 0 → bare ≢ 0 → word ≡ 18446744073709551615)
+
+-- And of every machine.
+abbrev pub Coherent : List ℕ → List ℕ → List ℕ → Type 0
+Coherent of bare told = (i : ℕ) → i < 64 → Says (get_or of i 0) (get_or bare i 0) (get_or told i 0)
 
 -- What holds of the machines' disks from one request to the next.
 abbrev pub Orderly : Disks Token Medium → Type 0

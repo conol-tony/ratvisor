@@ -1,11 +1,11 @@
 //! What `tools/test-regress.sh` runs of ratvisor's own code, as an ordinary program: the script (`regress.c`) gets everything
 //! that `ratvisor::run` keeps, made as it is made there, and calls these. Nothing here is part of the hypervisor or proved.
 
-use rv_area::{Disks, new_disks};
+use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_bare};
 use rv_hw::{Hw, Layout};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
 use rv_shell::{Shell, new_shell, take_key};
-use rv_vm::{Turns, disk_step, net_give, net_take, new_turns, virtio_write};
+use rv_vm::{Turns, disk_step, net_give, net_take, new_turns, has, virtio_read, virtio_write};
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
@@ -68,4 +68,44 @@ pub extern "C" fn t_what(fours: &[Talk; 4096], sixes: &[TalkSix; 4096], i: u64, 
 pub extern "C" fn t_virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
 {
     virtio_write(hw, vm, dev, place, value);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
+{
+    virtio_read(hw, vm, dev, place)
+}
+
+/// What each part of ratvisor goes by for machine `vm`'s disk, one at a time: the volume's number + 1; `bare`; the word that
+/// the shell's processor keeps of it; whether its disk is its partition; its sectors; and whether the machine sees a disk.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_disk_of(hw: &Hw, disks: &Disks, vm: u64, which: u64) -> u64
+{
+    if which == 0 {
+        disks.of[vm as usize]
+    } else if which == 1 {
+        disks.bare[vm as usize]
+    } else if which == 2 {
+        disks.told[vm as usize]
+    } else if which == 3 {
+        has_partition(disks, hw, vm) as u64
+    } else if which == 4 {
+        disk_sectors(hw, vm)
+    } else {
+        has(hw, vm, 0) as u64
+    }
+}
+
+/// Changes it: 0 for its partition without a volume, 1 for none, 2 for its volume taken away, and else a volume of `what`
+/// sectors, number `vm`. There is no drive here, so that volume is only a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_disk_set(hw: &Hw, disks: &mut Disks, vm: u64, what: u64)
+{
+    if what < 2 {
+        set_bare(disks, hw, vm, what == 1);
+    } else if what == 2 {
+        detach(disks, hw, vm);
+    } else {
+        give(disks, hw, vm, vm, what);
+    }
 }

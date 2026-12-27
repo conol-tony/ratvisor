@@ -2,7 +2,8 @@
  * machine's memory at 4 GiB, and does to it what no demo can do on purpose: a driver resets its ring just while ratvisor is at
  * a request of that ring. It also looks, at each touch of the ring's memory, whether ratvisor had said that it is there
  * (VM_HELD), which is what a reset waits for; has a second processor, which is a thread, do ratvisor's own reset while the first
- * is at a request; and deletes a machine that has connections, by the shell's own command.
+ * is at a request; deletes a machine that has connections, by the shell's own command; and looks which disk a machine has,
+ * everywhere that ratvisor goes by it.
  *
  * What touches hardware is replaced (ld --wrap): the ports, MSRs and interrupts to other processors. */
 #include "layout.h"
@@ -19,6 +20,9 @@ u64 t_key(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixe
 void t_talk(void *fours, void *sixes, u64 i, u64 what);
 u64 t_what(void *fours, void *sixes, u64 i, u8 six);
 void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
+u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
+u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
+void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
 
 /* ---- Linux. */
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
@@ -235,13 +239,13 @@ static u64 whose(void *fours, void *sixes, u8 six, u64 vm) {
     for (u64 i = 0; i < 4096; i++) { u64 what = t_what(fours, sixes, i, six); n += what && what / 0x400 % 64 == vm; }
     return n;
 }
-/* Whether the shell has said this since the last time. */
-static u64 said(const char *what) {
+/* Whether the shell has said this since the last time that `said` was asked. */
+static u64 heard(const char *what) {
     u64 n = length(what), found = 0;
     for (u64 i = 0; i + n <= lasts && !found; i++) { u64 k = 0; while (k < n && last[i + k] == what[k]) k++; found = k == n; }
-    lasts = 0;
     return found;
 }
+static u64 said(const char *what) { u64 found = heard(what); lasts = 0; return found; }
 static void connections(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     put("a machine that has connections is deleted, and another gets its number\n");
     #define TYPE(s) type(hw, layout, shell, disks, fours, sixes, s)
@@ -264,6 +268,56 @@ static void connections(void *hw, u64 *layout, void *shell, void *disks, u64 *fo
     is("the next one's over IPv4", whose(fours, sixes, 0, 0), 0); is("the next one's over IPv6", whose(fours, sixes, 1, 0), 0);
 }
 
+/* Which disk a machine has. Each number has a partition of 1000 sectors here, which only a machine that was made without a
+ * size may have. */
+#define NONE 0xffffffffffffffffull
+static u64 word_of(u64 vm) { return shared_words[100616 + vm]; }
+static void disk_is(void *hw, void *disks, u64 vm, u64 of, u64 bare, u64 word) {
+    u64 sectors = word == 0 ? 1000 : word == NONE ? 0 : word;
+    is("its volume", t_disk_of(hw, disks, vm, 0), of); is("no disk without one", t_disk_of(hw, disks, vm, 1), bare);
+    is("the word that is kept", t_disk_of(hw, disks, vm, 2), word); is("the word that all processors read", word_of(vm), word);
+    is("its disk is its partition", t_disk_of(hw, disks, vm, 3), word == 0); is("its sectors", t_disk_of(hw, disks, vm, 4), sectors);
+    is("it sees a disk", t_disk_of(hw, disks, vm, 5), sectors != 0);
+    is("the size that its register says", t_virtio_read(hw, vm, DISK, 20) % 0x10000, sectors % 0x10000);
+}
+static void selects(void *hw, u64 *layout, void *turns, void *disks) {
+    static const char *what[] = {"its partition", "none, though it has a partition", "a volume", "none again, without the volume", "its partition again"};
+    static const u64 set[] = {0, 1, 5000, 2, 0}, word[] = {0, NONE, 5000, NONE, 0};
+    for (int k = 0; k < 5; k++) {
+        put("a machine's disk is "); put(what[k]); put("\n");
+        t_disk_set(hw, disks, VM, set[k]);
+        disk_is(hw, disks, VM, k == 2 ? VM + 1 : 0, k == 1 || k == 2 || k == 3, word[k]);
+        fresh(DISK); reset(DISK); place(DISK, OLD); t_disk_step(hw, layout, turns, disks, 0);
+        read_request(OLD, 0, 1);
+        is("the firmware is asked to read its partition", t_disk_step(hw, layout, turns, disks, 0), word[k] == 0);
+        is("a request ends at once", used(OLD), k == 2);
+        if (k == 2) is("that one failed, as there is no drive", mem[DATA + 0x800], 1); else is("no status yet", mem[DATA + 0x800], 0xaa);
+        if (word[k] == 0) t_disk_step(hw, layout, turns, disks, 1);
+    }
+    /* A volume's going leaves the partition to a machine that was made without a size. */
+    t_disk_set(hw, disks, VM, 33554432); disk_is(hw, disks, VM, VM + 1, 0, 33554432);
+    t_disk_set(hw, disks, VM, 1); disk_is(hw, disks, VM, VM + 1, 1, 33554432);
+    t_disk_set(hw, disks, VM, 0); disk_is(hw, disks, VM, VM + 1, 0, 33554432);
+    t_disk_set(hw, disks, VM, 2); disk_is(hw, disks, VM, 0, 0, 0);
+}
+static void selects_typed(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("the disk that a machine is made with, and what is left for the next with its number\n");
+    rv_sectors[2] = 1000; lasts = 0;
+    TYPE("vm create bare 256 1 0"); is("with a typed 0 it has none", said("vm 2 bare, which has no disk: it runs from memory"), 1);
+    disk_is(hw, disks, 2, 0, 1, NONE);
+    t_disk_set(hw, disks, 2, 5000); disk_is(hw, disks, 2, 3, 1, 5000);
+    TYPE("stor detach bare"); is("nor after its volume is taken away, which says no more", heard("partition now"), 0); is("than that", said("detached"), 1); disk_is(hw, disks, 2, 0, 1, NONE);
+    TYPE("vm delete bare"); is("it is deleted", said("deleted"), 1); disk_is(hw, disks, 2, 0, 0, 0);
+    TYPE("vm create part 256 1"); is("without a size it has the partition", said("vm 2 part, whose disk is its partition"), 1);
+    disk_is(hw, disks, 2, 0, 0, 0);
+    TYPE("stor detach part"); is("there is no volume to take away", said("and a volume"), 1); disk_is(hw, disks, 2, 0, 0, 0);
+    t_disk_set(hw, disks, 2, 5000); TYPE("stor detach part");
+    is("it has the partition after its volume is taken away", said("its disk is its partition now"), 1); disk_is(hw, disks, 2, 0, 0, 0);
+    TYPE("vm create part 256 1 0"); is("a refused command", said("already exists"), 1); disk_is(hw, disks, 2, 0, 0, 0);
+    t_disk_set(hw, disks, 2, 5000); TYPE("vm delete part"); is("it is deleted with a volume", said("deleted"), 1); disk_is(hw, disks, 2, 0, 0, 0);
+    TYPE("vm create last 256 1 0"); is("the next with a typed 0", said("vm 2 last, which has no disk"), 1); disk_is(hw, disks, 2, 0, 1, NONE);
+}
+
 void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {
     vm_ranges[VM * 2] = BASE; vm_ranges[VM * 2 + 1] = SIZE;
     rv_mac[0] = 0x020000000001ull; rv_sectors[VM] = 1000;
@@ -275,8 +329,10 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     meet(hw, layout, turns, disks, NET);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
+    selects(hw, layout, turns, disks);
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
     connections(hw, layout, shell, disks, fours, sixes);
+    selects_typed(hw, layout, shell, disks, fours, sixes);
 }
 
 /* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. It lies at a

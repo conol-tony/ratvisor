@@ -1164,16 +1164,29 @@ pub fn sync(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     outcome
 }
 
-/// Where the processors find how many sectors the volume of each machine has, or 0 if it has none.
+/// Where the processors find what disk each machine has (`specs.sectors_of`): 0 is its number's partition, if there is one;
+/// 1 to `MOST_SECTORS` is a volume with so many sectors; and `NO_DISK` is none, whatever partition there is.
 const SIZES: u64 = 100616;
+
+/// The most sectors that a volume has.
+const MOST_SECTORS: u64 = 0x200_0000;
+
+const NO_DISK: u64 = 0xffff_ffff_ffff_ffff;
 
 /// The machines' disks: what they have asked of the drives, the volumes, and which volume each machine has,
 /// as its number + 1, or 0. Only the shell's processor has this.
+///
+/// `bare` has 1 for each machine that has no disk while it has no volume, though there may be a partition for its number,
+/// and 0 for one that has that partition then. It stays when a volume comes or goes. `told` is what the word at `SIZES`
+/// was last given for each, and always goes with the two others (`coherent`).
 #[derive(Drop)]
 pub struct Disks {
     pub slots: Slots,
     pub volumes: Volumes,
     pub of: [u64; 64],
+    pub bare: [u64; 64],
+    pub told: [u64; 64],
+    ghost coherent: { specs.Coherent of bare told },
 }
 
 /// No requests, no machine with a volume, and the area not looked at yet. This is for the shell's
@@ -1187,14 +1200,54 @@ pub fn new_disks(hw: &Hw) -> Disks
         hw_word_put(hw, SIZES + vm, 0);
         vm += 1;
     }
-    Disks { slots: new_slots(hw), volumes: new_volumes(hw), of: [0; 64] }
+    Disks { slots: new_slots(hw), volumes: new_volumes(hw), of: [0; 64], bare: [0; 64], told: [0; 64] }
 }
 
 /// How many sectors machine `vm`'s disk has: its volume, if it has one, or else its partition; or 0.
 pub fn disk_sectors(hw: &Hw, vm: u64) -> u64
 {
-    let volume = hw_word_get(hw, SIZES + vm % 64);
-    if volume != 0 { volume } else { hw_disk_sectors(hw, vm % 64) }
+    sectors_of(hw_word_get(hw, SIZES + vm % 64), hw_disk_sectors(hw, vm % 64))
+}
+
+/// The same from the word at `SIZES` and the sectors of the partition, or 0 without one.
+fn sectors_of(word: u64, partition: u64) -> u64
+    ensures { result ≡ specs.sectors_of word partition }
+{
+    if word == 0 {
+        partition
+    } else if word <= MOST_SECTORS {
+        word
+    } else {
+        0
+    }
+}
+
+/// Whether machine `vm`'s disk is the partition for its number. If not, it is a volume (`of`), or it has none.
+pub fn has_partition(disks: &Disks, hw: &Hw, vm: u64) -> bool
+    requires { vm < 64 }
+    ensures yes {
+        result ≡ true → (specs.get_or disks.now.of vm 0 ≡ 0) × (specs.get_or disks.now.bare vm 0 ≡ 0) × (hw.now.disk vm 3 ≢ 0)
+    }
+    ensures no {
+        result ≡ false → (specs.get_or disks.now.of vm 0 ≢ 0) ⊎ ((specs.get_or disks.now.bare vm 0 ≢ 0) ⊎ (hw.now.disk vm 3 ≡ 0))
+    }
+{
+    disks.of[vm as usize] == 0 && disks.bare[vm as usize] == 0 && hw_disk_sectors(hw, vm) != 0
+}
+
+/// Says whether machine `vm` has no disk without a volume (`bare`), or then has the partition for its number. If it has a
+/// volume, that stays its disk.
+pub fn set_bare(disks: &mut Disks, hw: &Hw, vm: u64, bare: bool)
+    requires { specs.Orderly disks.old × (vm < 64) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures set { specs.get_or disks.new.bare vm 0 ≡ specs.bit_of bare }
+    ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.bare i 0 ≡ specs.get_or disks.old.bare i 0 }
+    ensures same { disks.new.volumes ≡ disks.old.volumes }
+{
+    let word = if disks.of[vm as usize] != 0 { disks.told[vm as usize] } else if bare { NO_DISK } else { 0 };
+    disks.bare[vm as usize] = if bare { 1 } else { 0 };
+    disks.told[vm as usize] = word;
+    hw_word_put(hw, SIZES + vm, word);
 }
 
 /// The machine that has volume `vol`, or 64.
@@ -1215,13 +1268,18 @@ pub fn whose(of: &[u64; 64], vol: u64) -> u64
 }
 
 /// Has machine `vm` find volume `vol` as its disk, in place of what it had. It is `Refused` if there is no
-/// such volume, or another machine has it: no two machines write to one volume.
+/// such volume, or it has no sector, or another machine has it: no two machines write to one volume.
 pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     requires { specs.Orderly disks.old × (vm < 64) }
     ensures { specs.Orderly disks.new }
     ensures done { result ≡ Done → specs.Holds (specs.disk_of disks.new.volumes) vol × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
+    ensures sized {
+        result ≡ Done → (specs.get_or disks.new.told vm 0 ≡ specs.size_of (specs.disk_of disks.old.volumes).now vol)
+          × (1 ≤ specs.size_of (specs.disk_of disks.old.volumes).now vol)
+    }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
-    ensures refused { result ≢ Done → disks.new.of ≡ disks.old.of }
+    ensures refused { result ≢ Done → (disks.new.of ≡ disks.old.of) × (disks.new.told ≡ disks.old.told) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures refused_same { result ≡ Refused → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
@@ -1237,6 +1295,9 @@ pub fn attach(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64) -> Outcome
     if sectors == NO_VOLUME {
         return if disks.volumes.usable { Outcome::Refused } else { Outcome::Failed };
     }
+    if sectors == 0 {
+        return Outcome::Refused;
+    }
     give(disks, hw, vm, vol, sectors);
     Outcome::Done
 }
@@ -1248,33 +1309,43 @@ pub fn give(disks: &mut Disks, hw: &Hw, vm: u64, vol: u64, sectors: u64)
         specs.Orderly disks.old × (vm < 64) × (disks.old.volumes.usable ≡ true) × (vol < 128)
           × (specs.there (specs.disk_of disks.old.volumes).now vol ≡ true)
           × (sectors ≡ specs.size_of (specs.disk_of disks.old.volumes).now vol)
-          × ((i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≢ vol + 1)
+          × ((i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≢ vol + 1) × (1 ≤ sectors)
     }
     ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ vol + 1) }
+    ensures sized { specs.get_or disks.new.told vm 0 ≡ sectors }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures same { disks.new.volumes ≡ disks.old.volumes }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
     disks.of[vm as usize] = vol + 1;
+    disks.told[vm as usize] = sectors;
     hw_word_put(hw, SIZES + vm, sectors);
 }
 
-/// Machine `vm` no longer has a volume. The volume stays.
+/// Machine `vm` no longer has a volume. The volume stays. Its disk is then what `bare` says.
 pub fn detach(disks: &mut Disks, hw: &Hw, vm: u64)
     requires { specs.Orderly disks.old × (vm < 64) }
     ensures { specs.Orderly disks.new × (specs.get_or disks.new.of vm 0 ≡ 0) }
+    ensures falls {
+        specs.get_or disks.new.told vm 0 ≡ cond (eqb (specs.get_or disks.old.bare vm 0) 0) 0 18446744073709551615
+    }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures others { (i : ℕ) → i ≢ vm → specs.get_or disks.new.of i 0 ≡ specs.get_or disks.old.of i 0 }
     ensures same { disks.new.volumes ≡ disks.old.volumes }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
+    let word = if disks.bare[vm as usize] != 0 { NO_DISK } else { 0 };
     disks.of[vm as usize] = 0;
-    hw_word_put(hw, SIZES + vm, 0);
+    disks.told[vm as usize] = word;
+    hw_word_put(hw, SIZES + vm, word);
 }
 
 /// Removes volume `vol`, unless a machine has it.
 pub fn erase(disks: &mut Disks, hw: &Hw, vol: u64) -> Outcome
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures spares { result ≡ Done → (i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≢ vol + 1 }
     ensures gone {
         result ≡ Done → (vol < 128) × (specs.there (specs.disk_of disks.new.volumes).now vol ≡ false)
@@ -1332,6 +1403,7 @@ pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
 pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures spares { result ≡ Done → (i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≡ 0 }
     ensures empty { result ≡ Done → (v : ℕ) → v < 128 → specs.there (specs.disk_of disks.new.volumes).now v ≡ false }
     ensures asked {
@@ -1359,6 +1431,7 @@ pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
 pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
     requires { specs.Orderly disks.old × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures same { specs.Untouched disks.old.volumes disks.new.volumes }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
 {
@@ -1380,6 +1453,7 @@ pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
 pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes: u64, at: u64) -> bool
     requires { specs.Orderly disks.old × (vm < 64) × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures has { result ≡ true → specs.get_or disks.old.of vm 0 ≢ 0 }
     ensures fits {
         result ≡ true → kind ≢ 0 → (1 ≤ bytes) × (bytes % 512 ≡ 0)
@@ -1441,6 +1515,7 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
 pub fn sync_all(disks: &mut Disks, hw: &Hw) -> Outcome
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures done {
         result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
     }
