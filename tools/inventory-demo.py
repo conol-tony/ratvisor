@@ -10,7 +10,7 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   cuts      each cut of what `replay` typed: the inventory of before or after a change, never a mix, and no volume of it is missing
   recover   cuts in the middle of a cold clone and of a deletion: ratvisor says so, changes nothing else, and `stor recover` ends it
   upgrade   an area of 0.1: `stor upgrade` writes sectors 1 and 0 and nothing else; each cut is a good area of either; it can be done again
-  damage    header, selector or bank damaged: nothing is used and nothing is written
+  damage    header, selector or bank damaged: nothing is used and nothing is written; nor is what somebody else has there, without `anyway`
   late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was
   stall     how long each change took
 
@@ -304,6 +304,17 @@ def main(args):
                 run.ok(f"{what} damaged: none of its machines is there", "web" not in said[1], said[1])
                 run.ok("nothing is made, and no volume is read", "created" not in said[2] and "web" not in said[0] and "00 00" not in said[3], said)
             run.ok("and nothing is written", digest(after) == was)
+        # Somebody else's data, not at the very start: only `anyway` may write over it.
+        shutil.copyfile(base, after)
+        with open(after, "r+b") as file:
+            file.seek((volumes.Area(base).start + 100) * 512)
+            file.write(b"somebody's letters")
+        was = digest(after)
+        with run.started("foreign", after) as sh:
+            said = [sh.asked(line) for line in ("stor format", "stor format any", "stor recover")]
+            run.ok("a partition with something on it is not formatted without `anyway`, nor with another word", digest(after) == was and "not empty" in said[0], said)
+            said = sh.asked("stor format anyway")
+            run.ok("and with it, it is", "free for what" in said and read(after)[0] == 0, (said, read(after)))
     if "upgrade" in want:
         old = f"{out}/old.raw"
         shutil.copyfile(base, old)

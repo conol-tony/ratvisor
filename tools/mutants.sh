@@ -2649,8 +2649,9 @@ rv_shell ¦ shell-clone-of-none ¦     if vms.state[number as usize] == ABSENT |
 rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = DONE;
 # It clones the machine after the one that was named.
 rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target + 1, lo, hi);
+# Outside the proofs: with which word `renew` is called; `inventory.py demo RUN_DIR damage` refuses it.
 # `stor format` overwrites whatever is there without the word `anyway`.
-rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
+~rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
 rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = Outcome::Done;
 # It is done with any word after it.
