@@ -8,7 +8,7 @@ OUT must not be there yet. It gets `report.txt`, `result.json` and, for each sce
 
 The shell has no commands for switches yet, so this runs `net_run_switched` in an ordinary Linux program, as
 tools/test-regress.sh does: the machines' memory is at 4 GiB, and this script is their drivers, through the rings of virtio 0.9.5.
-There is no network card in it. What is right is worked out here once more, from the frame and the ports alone, by code that
+The network card, where a scenario has one, is made up here: an 82576 as far as rv_nic uses it, which never fails unless it is told to. What is right is worked out here once more, from the frame and the ports alone, by code that
 shares nothing with the crates (`expected`, `Net.route`).
 """
 import argparse
@@ -35,7 +35,7 @@ MANY = b"\xff" * 6
 RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
 use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded};
-use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of};
+use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
 use rv_switch::{edit_uplink, graph_check, inherit, network_in, number, plan, plug, unplug, vlan_in, vlans_in};
 use rv_vm::{Turns, new_turns, owner_at};
@@ -130,7 +130,9 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         return edit_ungateway(&mut wires.graph, b / 0x1_0000, forwarded(ways), b % 0x1_0000, a);
     }
     if what == 18 {
-        return edit_uplink(&mut wires.graph, b / 0x1_0000, forwarded(ways), a % 256, b % 0x1_0000, a / 256, vlans, 0x0252_5600_00ff);
+        let station = station_now(hw);
+        let station = if station == 0 { 0x0252_5600_00ff } else { station };
+        return edit_uplink(&mut wires.graph, b / 0x1_0000, forwarded(ways), a % 256, b % 0x1_0000, a / 256, vlans, station);
     }
     if what == 19 {
         return edit_unuplink(&mut wires.graph, b / 0x1_0000);
@@ -173,6 +175,33 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     }
     if what == 28 {
         return edit_inherit(&mut wires.graph, 0, a, vm, b);
+    }
+    // The uplink's steps, for the one that the graph has.
+    if what == 30 {
+        let want = wires.graph.uplink;
+        return uplink_verify(hw, wires, lease, fours, sixes, &want);
+    }
+    if what == 31 {
+        return uplink_open(hw, wires);
+    }
+    if what == 32 {
+        return uplink_doubt(hw, wires, lease, fours, sixes) as u64;
+    }
+    if what == 33 {
+        return uplink_close(hw, wires, lease, fours, sixes);
+    }
+    if what == 34 {
+        let look = uplink_look(hw, wires);
+        return if a == 0 { look.stage } else if a == 1 { look.why } else if a == 2 { look.works as u64 } else if a == 3 { look.role } else { look.stopped as u64 };
+    }
+    if what == 35 {
+        return if a == 0 { wires.wire_refused } else { wires.wire_full };
+    }
+    if what == 36 {
+        // Another uplink than the one that was looked at: its policy, or the card that it is for.
+        wires.graph.uplink.binding += a;
+        wires.graph.uplink.mac ^= b;
+        return 1;
     }
     0
 }
@@ -258,6 +287,45 @@ void __wrap_hw_ipi(void *h, u64 to, u64 c) {}
 u64 __wrap_hw_vmread(void *h, u64 field, u64 *out) { *out = 0; return 0; }
 u64 __wrap_hw_vmwrite(void *h, u64 field, u64 value) { return 0; }
 
+/* The card: registers; frames that it sent, as they were in memory; and what it does wrong. */
+static u32 card[0x4000]; static u64 card_there, card_profile, card_link, card_stuck, card_took, card_gave, sent_long[256]; static u8 sent[256][2048];
+#define CARD(a) card[(a) / 4]
+u64 __wrap_hw_nic_there(void *h) { return card_there; }
+u64 __wrap_hw_nic_profile(void *h) { return card_profile; }
+u64 __wrap_hw_nic_get(void *h, u64 a) {
+    if (!card_there || a >= 0x10000) end(7);
+    if (a == 8) return card_link ? 2 : 0;
+    return a == 0x10 ? 0x200 : a == 0x20 ? CARD(a) | 1u << 28 : CARD(a);
+}
+void __wrap_hw_nic_put(void *h, u64 a, u64 v) {
+    if (!card_there || a >= 0x10000) end(7);
+    if (a == 0 && v >> 26 & 1) {                        /* a reset: the rings are off */
+        CARD(0xc028) = CARD(0xe028) = CARD(0x100) = 0; card_took = card_gave = 0; CARD(0) = v & ~(1u << 26);
+        return;
+    }
+    CARD(a) = v;
+    while (a == 0xe018 && !card_stuck && CARD(0xe028) >> 25 & 1 && card_gave != v) {
+        u64 *d = (u64 *)(((u64)CARD(0xe004) << 32 | CARD(0xe000)) + card_gave * 16), n = d[1] & 0xffff;
+        static u64 all;
+        if (n > 2048) end(8);
+        if (card_link && sent_long[all % 256] == 0) {
+            for (u64 i = 0; i < n; i++) sent[all % 256][i] = ((u8 *)d[0])[i];
+            sent_long[all++ % 256] = n;
+        }
+        d[1] = 1ull << 32; card_gave = (card_gave + 1) % 64;
+    }
+}
+/* A frame comes over the wire: 1 if it is in the ring now. */
+static u64 comes(u8 *data, u64 n) {
+    if (!card_there || !card_link || !(CARD(0x100) >> 1 & 1) || !(CARD(0xc028) >> 25 & 1) || card_took == CARD(0xc018)) return 0;
+    u64 mine = 1, all = data[0] & 1; for (int i = 0; i < 6; i++) if (data[i] != (u8)(rv_mac[0] >> i * 8)) mine = 0;
+    if (!mine && !all && !(CARD(0x100) >> 3 & 1)) return 0;
+    u64 *d = (u64 *)(((u64)CARD(0xc004) << 32 | CARD(0xc000)) + card_took * 16);
+    for (u64 i = 0; i < n; i++) ((u8 *)d[0])[i] = data[i];
+    d[1] = 3 | n << 32; card_took = (card_took + 1) % 64;
+    return 1;
+}
+
 void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *fours, void *sixes, void *wires) {
     static u8 data[4096];
     u64 q[13], r;
@@ -296,6 +364,14 @@ void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *f
             continue;
         } else if (q[0] == 107) r = t_text(q[2], data, q[3], q[4]);
         else if (q[0] == 106) rv_mac[0] = q[2];
+        else if (q[0] == 111) { card_there = q[2]; card_profile = q[3]; card_link = 1; card_stuck = 0; }
+        else if (q[0] == 112) r = comes(data, q[12]);
+        else if (q[0] == 113) {                         /* what the card sent */
+            static u64 next; for (r = 0; r < 256 && sent_long[(next + r) % 256]; r++) {}
+            say(&r, 8);
+            for (; r; r--, next++) { say(&sent_long[next % 256], 8); say(sent[next % 256], 2048); sent_long[next % 256] = 0; }
+            continue;
+        } else if (q[0] == 114) { card_link = q[2]; card_stuck = q[3]; }
         else if (q[0] == 108) {                         /* MSI-X is on, and vector `b` is for a change of the card's configuration; masked if `a` */
             *at(vm, 2) = 1; *at(vm, 44) = 0; *at(vm, 46) = TABLE; *at(vm, 48) = 2;
             R32(m, TABLE) = 0xfee00000; R32(m, TABLE + 4) = 0; R32(m, TABLE + 8) = q[3]; R32(m, TABLE + 12) = q[2];
@@ -335,8 +411,9 @@ asm(".globl t_start\nt_start: and $-16, %rsp\n call t_begin\n hlt");
 """
 
 
-def make(tree, out):
-    """Compiles the program. The result is its path."""
+def make(tree, out, first=None):
+    """Compiles the program. The result is its path. From the crate `first` on, the crates are compiled again from their source, and
+    not taken from the build: tests of this script itself use that."""
     home = Path(os.environ.get("RATTLE_HOME", Path.home() / ".rattle"))
     rattle, library = home / "bin/rattle", home / "toolchain/root/bazel-out/k8-fastbuild/bin/library"
     core = library / "core"
@@ -353,8 +430,11 @@ def make(tree, out):
         run(rattle, "bodies", "--crate-name", name, "--output", out / f"{name}.rtb", "--export-output", out / f"{name}.rtg", *interfaces, root)
         run(rattle, "object", "--crate-name", name, "--output", out / f"{name}.rts", out / f"{name}.rtb", *bodies)
 
-    for crate in CRATES:
+    for n, crate in enumerate(CRATES):
         built = tree / "build"
+        if first and n >= CRATES.index(first):
+            built = out
+            compile_crate(crate, tree / "crates" / crate / "src/lib.rt")
         interfaces += ["--interface", built / f"{crate}.rti", "--codegen-interface", built / f"{crate}.rtc"]
         bodies.append(built / f"{crate}.rtg")
         objects.append(built / f"{crate}.rts")
@@ -367,7 +447,7 @@ def make(tree, out):
         "-o", out / "netswitch.o", out / "netswitch.c")
     names = "shared_words vm_ranges rv_mac rv_buffer area_memory".split()
     run("objcopy", *[f"--globalize-symbol={n}" for n in names], "build/hv.o", out / "hv.o")
-    wraps = [f"--wrap={n}" for n in "hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite".split()]
+    wraps = [f"--wrap={n}" for n in "hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_there hw_nic_profile hw_nic_get hw_nic_put".split()]
     run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", "boot/hv.ld", "-e", "t_start", *wraps,
         "-o", out / "netswitch.image", out / "hv.o", out / "netswitch.o", out / "imports.o")
     run(rattle, "link", "--unproved", "--crate-name", "netswitch", "--table-space", "65536", "--output", out / "netswitch",
@@ -427,7 +507,7 @@ class Lab:
         self.folder, self.report, self.checks, self.frames, self.ticks = folder, report, 0, 0, 0
         self.errors = open(folder / "stderr.txt", "w+b")
         self.program = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors)
-        self.ports, self.captures = {}, {}
+        self.ports, self.captures, self.card = {}, {}, False
 
     def end(self):
         self.program.stdin.close()
@@ -453,6 +533,9 @@ class Lab:
         """One turn of the network, with a frame from outside or none. The result is what goes there, and whether there was anything to do."""
         if frame:
             self.capture("wire", frame)
+        if self.card and frame:
+            self.is_("the card has the frame", self.ask(112, data=frame), 1)
+            frame = b""
         numbers = [105, 0, 0, 0] + [0] * 8
         self.program.stdin.write(struct.pack("<13Q", *numbers, len(frame)) + frame)
         self.program.stdin.flush()
@@ -461,6 +544,21 @@ class Lab:
         if out:
             self.capture("wire", out)
         return out, bool(r >> 32 & 1)
+
+    def sent(self):
+        """What the card sent since, if there is one."""
+        frames = []
+        for _ in range(self.ask(113) if self.card else 0):
+            size, data = struct.unpack("<Q", self.read(8))[0], self.read(2048)
+            frames.append(data[:size])
+            self.capture("wire", data[:size])
+        return frames
+
+    def direct(self, profile=0x10C98086, mac=None):
+        """From here on ratvisor drives the card itself."""
+        self.card = True
+        self.ask(106, 0, int.from_bytes(mac or CARD, "little"))
+        self.ask(111, 0, 1, profile)
 
     def text(self, what, text, before=b"", behind=b""):
         data = (before + text + behind).ljust(64, b" ")
@@ -522,7 +620,7 @@ class Lab:
             if frame:
                 out.append(frame)
             if not busy:
-                return out
+                return out + self.sent()
         raise Wrong("the network does not come to rest")
 
     def deliver(self, vm, frame, want=None):
@@ -765,7 +863,7 @@ def beside(lab, rng, rounds):
 
 
 def outside(lab, rng, rounds):
-    """With a card and an uplink nothing of the switches goes outside: that is not there yet."""
+    """With the firmware's card and an uplink that nobody opened, nothing of the switches goes outside."""
     three(lab)
     lab.is_("an uplink", lab.ask(12, 0, ACCESS, 7, [10]), 1)
     lab.ask(106, 0, 0x010203040502)
@@ -1214,6 +1312,12 @@ def given(lab, rng, rounds):
     lab.is_("not for another's card", [k for k in net.heard() if k == 0], [])
 
 
+def natted_direct(lab, rng, rounds):
+    """The same through ratvisor's own driver, which nothing holds up."""
+    lab.direct()
+    natted(lab, rng, rounds)
+
+
 def natted(lab, rng, rounds):
     """From a segment to the outside and back: only where the gateway leads there, and only to who asked."""
     net = routers(lab)
@@ -1286,6 +1390,12 @@ def natted(lab, rng, rounds):
     heard = net.heard()
     lab.is_("in", [(k, [(f[26:34], f[36:38]) for f in v]) for k, v in heard.items()],
             [(2, [(ip(far).to_bytes(4, "big") + ip(net.address(2)).to_bytes(4, "big"), b"\0\x16")])])
+    # The network outside becomes one of those here: that segment has no way there, and the others still do.
+    lab.ask(25, 0, 0, 0, [ip("10.40.30.200"), ip("255.255.255.0"), ip("10.40.30.254"), int.from_bytes(WIRE, "big"), ip("10.40.30.254")])
+    lab.run()
+    for vm, ways in ((2, 0), (1, 1)):
+        net.sends(vm, packet(net.address(vm), far, 17, (4006, 123), b"question"))
+        lab.is_(f"the network outside is machine 2's: machine {vm}", len(ipv4(lab.run())), ways)
 
 
 def inside(frame):
@@ -1338,7 +1448,270 @@ def cables(lab, rng, rounds):
     lab.is_("a real card that comes or goes is no cable", told(), [])
 
 
-SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, cables, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+# ---- The uplink.
+
+STAGES = WAY_SHUT, WAY_READY, WAY_WAITS, WAY_OPEN, WAY_DOUBT = range(5)
+ELSE = bytes.fromhex("0600000000aa")                             # who is out there
+ELSE_2 = bytes.fromhex("0600000000ab")
+
+
+class Uplink:
+    """Four machines, and the wire as one more port. What is right is worked out from the frame and the ports, as in `expected`."""
+
+    def __init__(self, lab, mode, vlans, opened=True):
+        self.lab, self.vlans, self.mode = lab, vlans, mode
+        lab.direct()
+        for n, switch in enumerate((7, 9)):
+            lab.is_("a switch", lab.ask(13, 0, switch, 60 + n), DONE)
+        lab.machine(0, ACCESS, 7, [10], room=64)
+        lab.machine(1, ACCESS, 7, [20], room=64)
+        lab.machine(2, TRUNK, 7, [10, 20, 30], room=64)
+        lab.machine(3, ACCESS, 9, [10], room=64)
+        lab.machine(4, ACCESS, 7, [10], room=64)
+        lab.is_("the uplink", lab.ask(18, 0, mode + 256 * len(vlans), 7, vlans), DONE)
+        if opened:
+            self.open()
+
+    def open(self):
+        self.lab.is_("the card is looked at", self.lab.ask(30), DONE)
+        self.lab.is_("opened", self.lab.ask(31), DONE)
+        self.lab.run()
+        self.lab.is_("and open", self.stage(), WAY_OPEN)
+
+    def stage(self):
+        return self.lab.ask(34)
+
+    def here(self, mac):
+        return mac in [p["mac"] for p in self.lab.ports.values()] + [ROUTER, CARD]
+
+    def out(self, vm, frame):
+        """What the wire is to get of a machine's frame."""
+        port = self.lab.ports[vm]
+        came = take_in(port, frame)
+        if came is None or port["switch"] != 7 or came[0] not in self.vlans or not came[1][0] & 1 and self.here(came[1][:6]):
+            return []
+        vlan, plain = came
+        return [plain if self.mode == ACCESS else plain[:12] + b"\x81\0" + vlan.to_bytes(2, "big") + plain[12:]]
+
+    def in_(self, frame):
+        """What each machine is to get of a frame from the wire."""
+        source = frame[6:12]
+        if source[0:1] and (source[0] & 1 or source == bytes(6)) or self.here(source):
+            return {}
+        ports = dict(self.lab.ports)
+        ports["wire"] = {"mode": self.mode, "switch": 7, "vlans": self.vlans, "mac": source}
+        return expected(ports, "wire", frame)
+
+    def got(self):
+        frames = {vm: self.lab.got(vm) for vm in self.lab.ports}
+        for vm, f in frames.items():
+            self.lab.room(vm, len(f))
+        return {vm: f for vm, f in frames.items() if f}
+
+    def leaves(self, what, vm, frame, want=None, inside=None):
+        want = self.out(vm, frame) if want is None else want
+        self.lab.send(vm, frame)
+        self.lab.is_(f"{what}: on the wire", self.lab.run(), want)
+        self.lab.is_(f"{what}: here", self.got(), {k: [v] for k, v in expected(self.lab.ports, vm, frame).items()})
+        return bool(want)
+
+    def comes(self, what, frame, want=None):
+        want = self.in_(frame) if want is None else want
+        self.lab.turn(frame)
+        self.lab.is_(f"{what}: nothing goes back", self.lab.run(), [])
+        self.lab.is_(f"{what}: here", self.got(), {k: [v] for k, v in want.items()})
+        return bool(want)
+
+
+def uplink_access(lab, rng, rounds):
+    """The wire at an access port of VLAN 10: no tags there, and nobody of another VLAN."""
+    up = Uplink(lab, ACCESS, [10])
+    for size in (0, 46, 1500):
+        body = body_of(size)
+        lab.is_("one for outside", up.leaves("to a card outside", 0, frame_of(ELSE, mac(lab, 0), body)), True)
+        up.leaves("to all", 0, frame_of(MANY, mac(lab, 0), body))
+        up.leaves("from the trunk", 2, frame_of(ELSE, mac(lab, 2), body, tag=10))
+        lab.is_("for one here", list(up.in_(frame_of(mac(lab, 0), ELSE, body))), [0])
+        up.comes("for one here", frame_of(mac(lab, 0), ELSE, body))
+        up.comes("for the trunk", frame_of(mac(lab, 2), ELSE, body))
+        lab.is_("for all", sorted(up.in_(frame_of(MANY, ELSE, body))), [0, 2, 4])
+        up.comes("for all", frame_of(MANY, ELSE, body))
+    refused = lab.ask(35)
+    for what, frame in {
+        "a tag": frame_of(MANY, ELSE, body_of(60), tag=10), "a provider's": frame_of(MANY, ELSE, body_of(60), tag=10, tag_type=0x88A8),
+        "for bridges": frame_of(bytes.fromhex("0180c2000000"), ELSE, body_of(60)), "a machine's own card": frame_of(MANY, mac(lab, 0), body_of(60)),
+        "a card at another switch": frame_of(mac(lab, 0), mac(lab, 3), body_of(60)), "ratvisor's in the segments": frame_of(MANY, ROUTER, body_of(60)),
+        "the station's own": frame_of(MANY, CARD, body_of(60)), "a sender that is many": frame_of(mac(lab, 0), MANY, body_of(60)),
+        "no sender": frame_of(mac(lab, 0), bytes(6), body_of(60)),
+    }.items():
+        up.comes(what, frame, {})
+    lab.is_("each is counted", lab.ask(35), refused + 9)
+    for what, frame in {"nobody here": frame_of(ELSE_2, ELSE, body_of(60)), "VLAN 20's": frame_of(mac(lab, 1), ELSE, body_of(60)),
+                        "another switch's": frame_of(mac(lab, 3), ELSE, body_of(60)), "ratvisor": frame_of(ROUTER, ELSE, arp(ELSE, bytes(4), bytes(4))[14:], 0x806),
+                        "the station": frame_of(CARD, ELSE, body_of(60))}.items():
+        up.comes("for " + what, frame, {})
+    for what, vm, frame in (("another VLAN", 1, frame_of(ELSE, mac(lab, 1), body_of(60))), ("another VLAN, to all", 1, frame_of(MANY, mac(lab, 1), body_of(60))),
+                            ("the trunk's other VLAN", 2, frame_of(ELSE, mac(lab, 2), body_of(60), tag=20)), ("another switch", 3, frame_of(MANY, mac(lab, 3), body_of(60))),
+                            ("one here", 0, frame_of(mac(lab, 4), mac(lab, 0), body_of(60))), ("one here of another VLAN", 0, frame_of(mac(lab, 1), mac(lab, 0), body_of(60))),
+                            ("one at another switch", 0, frame_of(mac(lab, 3), mac(lab, 0), body_of(60))), ("ratvisor", 0, frame_of(ROUTER, mac(lab, 0), body_of(60))),
+                            ("the station", 0, frame_of(CARD, mac(lab, 0), body_of(60))), ("another's card", 0, frame_of(ELSE, mac(lab, 4), body_of(60))),
+                            ("for bridges", 0, frame_of(bytes.fromhex("0180c200000e"), mac(lab, 0), body_of(60)))):
+        up.leaves(what, vm, frame, [])
+
+
+def uplink_trunk(lab, rng, rounds):
+    """The wire at a trunk with 10 and 20: always one tag, with nothing in it but the VLAN."""
+    up = Uplink(lab, TRUNK, [10, 20])
+    full = body_of(1500)
+    lab.is_("1518 bytes", [len(f) for f in up.out(0, frame_of(ELSE, mac(lab, 0), full))], [1518])
+    up.leaves("the longest", 0, frame_of(ELSE, mac(lab, 0), full))
+    up.leaves("from the trunk", 2, frame_of(ELSE, mac(lab, 2), full, tag=20))
+    up.leaves("priorities stay here", 2, frame_of(ELSE, mac(lab, 2), full, tag=0xF00A))
+    lab.is_("30 is not there", up.leaves("30", 2, frame_of(ELSE, mac(lab, 2), full, tag=30)), False)
+    lab.is_("back", sorted(up.in_(frame_of(MANY, ELSE, full, tag=20))), [1, 2])
+    for tag in (10, 20, 0xE00A, 0x1014):
+        up.comes(f"tag {tag:#x}", frame_of(MANY, ELSE, full, tag=tag))
+        up.comes(f"tag {tag:#x}, for one", frame_of(mac(lab, 1), ELSE, full, tag=tag))
+    refused = lab.ask(35)
+    for what, frame in {"no tag": frame_of(MANY, ELSE, body_of(60)), "30": frame_of(MANY, ELSE, body_of(60), tag=30), "0": frame_of(MANY, ELSE, body_of(60), tag=0),
+                        "4095": frame_of(MANY, ELSE, body_of(60), tag=4095), "a provider's": frame_of(MANY, ELSE, body_of(60), tag=10, tag_type=0x88A8),
+                        "two": frame_of(MANY, ELSE, b"\0\x14" + body_of(60), tag=10, kind=0x8100)}.items():
+        up.comes(what, frame, {})
+    lab.is_("each is counted", lab.ask(35), refused + 6)
+
+
+def uplink_anything(lab, rng, rounds):
+    """Any frames, both ways at once."""
+    up = Uplink(lab, TRUNK, [10, 20])
+    passed = 0
+    for n in range(rounds):
+        size, kind = rng.choice((0, 2, 46, rng.randrange(1500), 1499, 1500, 1501)), rng.choice((0x800, 0x806, 0x86DD, 46, 0x8100 if rng.random() < 0.1 else 0x800))
+        to = rng.choice((MANY, ELSE, ELSE_2, ROUTER, CARD, bytes.fromhex("01005e0000fb"), *[p["mac"] for p in lab.ports.values()]))
+        body = bytes(rng.randrange(256) for _ in range(size))
+        if rng.random() < 0.5:
+            tag = rng.choice((10, 20, 30, 0)) + (rng.randrange(16) << 12) if rng.random() < 0.95 else None
+            frame = frame_of(to, rng.choice((ELSE, ELSE, ELSE_2, mac(lab, rng.randrange(5)))), body, kind, tag)
+            if len(frame) <= (1518 if tag is not None else 1514):    # rv_nic drops the others: tools/net-uplink.py
+                passed += up.comes(f"frame {n}", frame)
+        else:
+            vm = rng.randrange(5)
+            tag = rng.choice((10, 20, 30)) if vm == 2 else None
+            passed += up.leaves(f"frame {n}", vm, frame_of(to, mac(lab, vm), body, kind, tag))
+    lab.is_("some of them go on", passed > rounds // 10, True)
+
+
+def uplink_doubts(lab, rng, rounds):
+    """The way is open only while everything that it was opened for holds; and if not, only here is anything done."""
+    up = Uplink(lab, ACCESS, [10], opened=False)
+    hello, inside = frame_of(ELSE, mac(lab, 0), body_of(60)), frame_of(mac(lab, 4), mac(lab, 0), body_of(60))
+
+    def shut(what, stage):
+        lab.is_(f"{what}: the stage", up.stage(), stage)
+        up.leaves(what, 0, hello, [])
+        up.leaves(what + ", to all", 0, frame_of(MANY, mac(lab, 0), body_of(60)), [])
+        up.leaves(what + ", here", 0, inside, [])
+        if lab.ask(112, data=frame_of(mac(lab, 0), ELSE, body_of(60))):
+            lab.is_(what + ": nothing comes", (lab.run(), up.got()), ([], {}))
+
+    shut("not looked at", WAY_SHUT)
+    lab.is_("not opened before that", lab.ask(31), UNAVAILABLE)
+    lab.is_("looked at", lab.ask(30), DONE)
+    shut("only looked at", WAY_READY)
+    lab.ask(36, 0, 1, 0)
+    lab.is_("another policy than the one that was looked at", lab.ask(31), UNAVAILABLE)
+    up.open()
+    up.leaves("open", 0, hello, [hello])
+
+    lab.ask(114, 0, 0, 0)
+    lab.run()
+    shut("the link is lost", WAY_DOUBT)
+    lab.is_("the card stopped", (lab.ask(34, a=2), lab.ask(34, a=4)), (0, 1))
+    lab.ask(114, 0, 1, 0)
+    shut("the link is back, and nobody looked again", WAY_DOUBT)
+    lab.is_("nor is it opened", lab.ask(31), UNAVAILABLE)
+    lab.ask(114, 0, 0, 0)
+    lab.is_("looked at without a link", (lab.ask(30), lab.ask(31)), (DONE, DONE))
+    shut("it waits for the link", WAY_WAITS)
+    lab.ask(114, 0, 1, 0)
+    lab.run()
+    lab.is_("open by itself", up.stage(), WAY_OPEN)
+    up.got()
+    up.leaves("open again", 0, hello, [hello])
+
+    lab.ask(36, 0, 1, 0)
+    lab.run()
+    shut("the graph has another uplink", WAY_DOUBT)
+    up.open()
+    lab.ask(106, 0, int.from_bytes(ELSE_2, "little"))
+    lab.run()
+    shut("another station", WAY_DOUBT)
+    lab.is_("not for this card", lab.ask(30), UNAVAILABLE)
+    lab.ask(106, 0, int.from_bytes(CARD, "little"))
+    up.open()
+    for profile in (0x15F38086, 0x125C8086, 0x10C88086, 0):
+        lab.ask(111, 0, 1, profile)
+        lab.run()
+        shut(f"profile {profile:#x}", WAY_DOUBT)
+        lab.is_("not with this card", (lab.ask(30), lab.ask(34, a=1)), (NEEDS_DIRECT, NEEDS_DIRECT))
+        lab.ask(111, 0, 1, 0x10C98086)
+        up.open()
+    lab.ask(111, 0, 0, 0x10C98086)
+    lab.run()
+    shut("the firmware has the card", WAY_DOUBT)
+    lab.is_("not with that", lab.ask(30), NEEDS_DIRECT)
+    lab.ask(111, 0, 1, 0x10C98086)
+    up.open()
+
+    # A card that sends no more holds up nobody.
+    lab.ask(114, 0, 1, 1)
+    full = lab.ask(35, a=1)
+    for n in range(80):
+        lab.send(0, hello)
+        lab.run()
+    lab.is_("64 are with the card, and the others are counted", lab.ask(35, a=1), full + 16)
+    up.leaves("one here", 0, inside, [])
+    lab.is_("doubt", lab.ask(32), 1)
+    lab.ask(114, 0, 1, 0)
+    up.open()
+    lab.is_("nothing of before is sent now", lab.run(), [])
+
+    # Back to NAT: only once the graph has no uplink.
+    lab.is_("not while there is one", lab.ask(33), REFUSED)
+    lab.is_("no uplink", lab.ask(19), DONE)
+    lab.run()
+    shut("the graph has none", WAY_DOUBT)
+    lab.is_("closed", lab.ask(33), DONE)
+    lab.is_("NAT's again", (up.stage(), lab.ask(34, a=2), lab.ask(34, a=3)), (WAY_SHUT, 1, 0))
+    lab.machine(5)
+    with_outside(lab)
+    lab.send(5, frame_of(ROUTER, mac(lab, 5), packet("10.213.5.2", "198.51.100.7", 17, (4000, 123), b"question")))
+    lab.is_("a private machine is outside", [f[26:30] for f in ipv4(lab.run())], [ip("192.0.2.9").to_bytes(4, "big")])
+    up.leaves("and the switch is not", 0, hello, [])
+
+
+def uplink_beside(lab, rng, rounds):
+    """Beside an uplink nothing is NAT's: a private machine has ratvisor, and no way outside."""
+    up = Uplink(lab, ACCESS, [10])
+    lab.machine(5)
+    lab.send(5, arp(mac(lab, 5), bytes([10, 213, 5, 2]), bytes([10, 213, 5, 1])))
+    lab.send(5, frame_of(ROUTER, mac(lab, 5), packet("10.213.5.2", "198.51.100.7", 17, (4000, 123), b"question")))
+    lab.send(5, frame_of(ELSE, mac(lab, 5), body_of(60)))
+    lab.is_("nothing on the wire", lab.run(), [])
+    lab.is_("an answer", [f[12:14].hex() for f in lab.got(5) if f[12:14] != b"\x86\xdd"], ["0806"])
+    lab.is_("nobody else hears it", [lab.got(vm) for vm in range(5)], [[]] * 5)
+    lab.ask(6, 0)
+    lab.turn(frame_of(mac(lab, 0), ELSE, body_of(60)))
+    lab.run()
+    lab.is_("nothing to a stopped one", lab.got(0), [])
+    lab.ask(7, 4, 0, 9)
+    lab.turn(frame_of(MANY, ELSE, body_of(60)))
+    lab.run()
+    lab.is_("nor to one that has the place of another", (lab.got(4), len(lab.got(2))), ([], 1))
+    lab.send(4, frame_of(ELSE, mac(lab, 4), body_of(60)))
+    lab.is_("nor from it", lab.run(), [])
+
+
+SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, natted_direct, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 def main():
@@ -1346,6 +1719,7 @@ def main():
     ask.add_argument("out", type=Path)
     ask.add_argument("--local", action="store_true", help="the switches between machines, without a card outside")
     ask.add_argument("--tree", type=Path, default=Path(__file__).resolve().parent.parent, help="another checkout that is built")
+    ask.add_argument("--again", choices=CRATES, help="compile this crate and those after it again, and take only the others from the build")
     ask.add_argument("--rounds", type=int, default=600, help="how many frames of any kind")
     ask.add_argument("--seed", type=int, default=20)
     args = ask.parse_args()
@@ -1355,7 +1729,7 @@ def main():
     if out.exists():
         sys.exit(f"net-switch.py: {out} is there already")
     out.mkdir(parents=True)
-    program = make(args.tree.resolve(), out / "program")
+    program = make(args.tree.resolve(), out / "program", args.again)
     lines, results = [], []
 
     def tell(line):

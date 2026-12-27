@@ -10,13 +10,13 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_nic::{NAT, nic_free, nic_generation, nic_give, nic_link, nic_look, nic_role, nic_stop, nic_take, nic_works};
+use rv_nic::{NAT, nic_free, nic_generation, nic_give, nic_give_wide, nic_link, nic_look, nic_role, nic_stop, nic_take, nic_take_wide, nic_works};
 use rv_hw::{
     Hw, Layout, hw_buffer_get, hw_buffer_put, hw_net_mac, hw_nic_profile, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put,
 };
 use rv_switch::{
     ANSWERED, BAD_PORT, DONE, Frame as Original, Graph, NEEDS_DIRECT, NO_FORWARD_SLOT, NO_GATEWAY, NO_PORT, NO_SWITCH_ROW, LED_ON, LED_OUT, NOT_FOR_IT, PORT_TAKEN, PRIVATE, Port,
-    REFUSED, TAGGED, TRUNK, UNAVAILABLE, Verdict, assigned, byte_as, configures, home, led_on, long_as, may_forward, meets, path, private_passes, same_port, verdict,
+    REFUSED, TAGGED, TRUNK, UNAVAILABLE, UPLINK, Verdict, assigned, byte_as, configures, home, led_on, long_as, may_forward, meets, path, private_passes, same_port, verdict,
 };
 use rv_vm::{FRAME, Turns, card_mac, link_down, net_give, net_give_wide, net_link, net_take_wide, owner_at};
 
@@ -2751,7 +2751,7 @@ pub struct Way {
 /// The switches and ports, the gates, whose turn it is to send, and how many frames were dropped: those that machine N sent
 /// against the rules, in place 2 N, and those that it had no room for, in the next. For which binding of each machine's port
 /// the ways in were made that lead to it; the way over the uplink; and how many frames from the wire were refused, and for the
-/// wire that the card had no room for; ratvisor's address outside that the connections are from; whether the last turn of
+/// wire that the card did not take; ratvisor's address outside that the connections are from; whether the last turn of
 /// the firmware's card was a switch's; and the machines that were told that the cable of their card is out. Only the shell's
 /// processor has them.
 #[derive(Drop)]
@@ -3053,6 +3053,38 @@ pub fn uplink_close(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &m
     UNAVAILABLE
 }
 
+/// Looks at the card before each of the network's turns, while the way over the uplink is open or waits for the link: it has to be
+/// the uplink's card and station still, in the graph's role, and to have worked without a break. If not, or if the link of an open
+/// way is lost, nothing goes through until all three steps come again. The way opens when the card has a link.
+fn tend(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
+    ensures { hw.new ≡ hw.old }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures opens { wires.new.way.stage ≡ 3 → ((wires.old.way.stage ≡ 2) ⊎ (wires.old.way.stage ≡ 3)) × (wires.new.way.wanted ≡ wires.old.way.wanted) }
+{
+    let stage = wires.way.stage;
+    if stage != WAY_WAITS && stage != WAY_OPEN {
+        return;
+    }
+    let same = same_port(&wires.way.wanted, &wires.graph.uplink) && wires.way.generation == nic_generation(hw);
+    let card = nic_look(hw);
+    let runs = card.works && card.role < 3 && card.role + 1 == wires.way.wanted.mode && card_for(hw, &wires.way.wanted) == DONE;
+    let link = nic_link(hw);
+    if !same || !runs || stage == WAY_OPEN && !link {
+        uplink_doubt(hw, wires, lease, fours, sixes);
+        return;
+    }
+    if link {
+        wires.way.stage = WAY_OPEN;
+    }
+}
+
+/// Whether frames go through over the uplink: the way is open, for the very uplink that the graph has.
+fn goes_through(wires: &Wires) -> bool
+    ensures { result ≡ true → specs.Through wires.now }
+{
+    wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink)
+}
+
 /// What there is to say of the network card: what the graph wants of it (the mode of a port, `PRIVATE` for NAT) and what it does
 /// (`works`, and its role as the drive numbers it); how far the way over the uplink is, and why it is not open, or `DONE`; the
 /// card's address and profile; whether it has a link; and whether it stopped for certain.
@@ -3134,7 +3166,14 @@ fn lets_in(hw: &Hw, wires: &Wires, vm: u64, f: &Original, had: bool) -> bool
     stage == OPEN || stage == FRESH && configures(f, had, true, wires.graph.ports[(vm % 64) as usize].mac, 0)
 }
 
-/// Gives the frame that came from machine `from` to each machine that is to get it with a tag, or to each without, once. One
+/// Whether what comes in at a machine's port, or from the wire, has a tag.
+fn tags_at(graph: &Graph, from: u64) -> bool
+    ensures { result ≡ specs.had graph.now from }
+{
+    if from < 64 { graph.ports[from as usize].mode == TRUNK } else { graph.uplink.mode == TRUNK }
+}
+
+/// Gives the frame that came from machine `from`, or from the wire, to each machine that is to get it with a tag, or to each without, once. One
 /// that has no room does not get it, and nobody waits for that.
 fn spread(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires, from: u64, f: &Original, v: &Verdict, tagged: bool)
     requires fits {
@@ -3147,7 +3186,6 @@ fn spread(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires, fr
         (vm : ℕ) → vm < 64
           → specs.test_bit v.now.tagged vm ≡ (specs.gets wires.old.graph from f.now vm && specs.eqb (specs.wired wires.old.graph vm).mode 3)
     }
-    requires inside { from < 64 }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures spread { specs.Spread hw.old hw.new wires.old.graph from f.now tagged 64 }
@@ -3156,7 +3194,7 @@ fn spread(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires, fr
     if some == 0 {
         return;
     }
-    let had = wires.graph.ports[from as usize].mode == TRUNK;
+    let had = tags_at(&wires.graph, from);
     let len = long_as(f, had, tagged);
     render(hw, f, had, tagged, v.vlan, len);
     let mut vm: u64 = 0;
@@ -3236,12 +3274,67 @@ fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
                 }
                 spread(hw, layout, turns, wires, vm, &f, &v, false);
                 spread(hw, layout, turns, wires, vm, &f, &v, true);
+                if v.uplink {
+                    to_wire(hw, wires, vm, &f, &v);
+                }
                 return nothing(true);
             }
         }
         i += 1;
     }
     nothing(false)
+}
+
+/// Gives the card the frame of machine `from`, for which the uplink is one of those that get it, with the uplink's tag or with
+/// none. If the way is not open, or the card has no room, the frame is lost, and nobody waits.
+fn to_wire(hw: &mut Hw, wires: &mut Wires, from: u64, f: &Original, v: &Verdict)
+    requires { (specs.uplinked wires.old.graph from f.now ≡ true) × (f.now.len ≤ 1518) × (specs.had wires.old.graph from ≡ false → f.now.len ≤ 1514) }
+    requires what {
+        (v.now.uplink_tagged ≡ specs.eqb (specs.uplink wires.old.graph).mode 3) × (v.now.vlan ≡ specs.vlan_at (specs.entry wires.old.graph from) f.now)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new × specs.Uncopied hw.old.share hw.new.share }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures wired { (hw.new ≡ hw.old) ⊎ (specs.Through wires.old × specs.OnWire hw.old hw.new wires.old.graph from f.now) }
+{
+    if goes_through(wires) {
+        let had = tags_at(&wires.graph, from);
+        let len = long_as(f, had, v.uplink_tagged);
+        render(hw, f, had, v.uplink_tagged, v.vlan, len);
+        if nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires.way.generation) {
+            return;
+        }
+    }
+    if wires.wire_full < 0xffff_ffff_ffff_ffff {
+        wires.wire_full += 1;
+    }
+}
+
+/// Takes the next frame from the wire, if the way is open, and gives it to the machines that are to get it. Nothing of it goes
+/// back to the wire, and none is for ratvisor itself. The result is whether there was a frame.
+fn wire_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires) -> bool
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures arrived { (hw.new ≡ hw.old) ⊎ (specs.Through wires.old × specs.Arrived hw.old hw.new wires.old.graph) }
+{
+    if !goes_through(wires) {
+        return false;
+    }
+    let len = nic_take_wide(hw, FROM_OUTSIDE + FRAME, wires.way.generation);
+    if len == 0 {
+        return false;
+    }
+    let f = original(hw, FROM_OUTSIDE + FRAME, len);
+    let v = verdict(&wires.graph, UPLINK, &f);
+    if v.why != 0 {
+        if wires.wire_refused < 0xffff_ffff_ffff_ffff {
+            wires.wire_refused += 1;
+        }
+        return true;
+    }
+    spread(hw, layout, turns, wires, UPLINK, &f, &v, false);
+    spread(hw, layout, turns, wires, UPLINK, &f, &v, true);
+    true
 }
 
 /// Whether what a new machine sends is only about its own addresses. In a segment of which ratvisor is the router, it knows
@@ -3360,8 +3453,8 @@ fn tell_links(hw: &mut Hw, layout: &Layout, wires: &mut Wires)
     }
 }
 
-/// `net_run` where there may be switches: first up to eight frames of the machines at these, which wait for nothing outside; and
-/// then the private networks, which are only for the machines that have one. Without a card, these have ratvisor still, and
+/// `net_run` where there may be switches: first up to eight frames of the machines at these, which wait for nothing outside, and
+/// as many from the wire of an uplink, by turns; and then the private networks, which are only for the machines that have one. Without a card, these have ratvisor still, and
 /// what they send outside is lost. The firmware's card takes one frame a turn, so if a switch had the last one, or a frame from
 /// outside is there that may have an answer, the machines at switches that have a way outside wait.
 pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires, received: u64) -> Frame
@@ -3370,6 +3463,7 @@ pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: 
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures apart { specs.Apart hw.old hw.new wires.old.graph }
 {
+    tend(hw, wires, lease, fours, sixes);
     tell_links(hw, layout, wires);
     let now = with_gates(hw, ways, wires, lease);
     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
@@ -3388,7 +3482,8 @@ pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: 
             }
             send(hw, wires, &frame);
         }
-        if frame.busy {
+        let came = wire_step(hw, layout, turns, wires);
+        if frame.busy || came {
             switched = true;
         }
         i += 1;

@@ -15,7 +15,7 @@ pub from native.List use get_or
 from Rattle.rv_net.types use Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
 from Rattle.rv_switch.types use Frame as Original, Graph, Port
-pub from Rattle.rv_switch.specs use four as four_in, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, vlan_at
+pub from Rattle.rv_switch.specs use four as four_in, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
 pub from native.Bits use test_bit
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
@@ -728,18 +728,38 @@ abbrev pub Routed : Machine → Machine → Graph → ℕ → Original → Type 
 Routed old new g vm f = Uncopied old.share new.share ⊎ ForIt old new vm 133120 ⊎ ((to : ℕ) × LedTo old new g vm f to)
 
 -- One step of the switches: frames are only taken; or the last was taken from machine `vm`; then the router may do its part; and
--- then the frame goes to those that get it without a tag, and to those that get it with one. No port is both.
+-- then the frame goes to those that get it without a tag, and to those that get it with one. No port is both. At the end the
+-- card may be given it (`OnWire`), which no machine gets.
 abbrev pub Switched : Machine → Machine → Graph → Type 0
 Switched old new g = OutOnly old new
-  ⊎ ((m : Machine) × (r : Machine) × (d : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m × CopiesOnlyIn m r
-      × CopiesOnlyIn r d × CopiesOnlyIn d new × OutOnly old m × CameFrom old.share m.share vm 133120 × Routed m r g vm f
-      × Spread r d g vm f false 64 × Spread d new g vm f true 64)
+  ⊎ ((m : Machine) × (r : Machine) × (d : Machine) × (e : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m
+      × CopiesOnlyIn m r × CopiesOnlyIn r d × CopiesOnlyIn d e × CopiesOnlyIn e new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × Routed m r g vm f × Spread r d g vm f false 64 × Spread d e g vm f true 64
+      × ((new ≡ e) ⊎ ((uplinked g vm f ≡ true) × Uncopied e.share new.share)))
 
--- Some such steps, after each of which the card may be given a frame, which no machine gets.
+-- The way over the uplink is open, for the uplink that the graph has.
+abbrev pub Through : Wires → Type 0
+Through w = (w.way.stage ≡ 3) × (w.way.wanted ≡ uplink w.graph)
+
+-- What the card is given of the frame `f` of machine `vm`: at first the frame as the uplink has it, with a tag or without, is
+-- written where the card's driver takes it from; and from then on only the card's own buffers are written.
+abbrev pub OnWire : Machine → Machine → Graph → ℕ → Original → Type 0
+OnWire old new g vm f =
+  let has = eqb (uplink g).mode 3 in
+  (m : Machine) × PutsOnlyIn old m × PutsOnlyIn m new × PutsIn m new 4730880 131072
+    × ((x : ℕ) → x < long_as f (had g vm) has → m.share.put (133130 + x) ≡ byte_as f (had g vm) has (vlan_at (entry g vm) f) x)
+
+-- A frame from the wire: it goes to those that get it from the uplink's port, and to nobody else.
+abbrev pub Arrived : Machine → Machine → Graph → Type 0
+Arrived old new g = Uncopied old.share new.share
+  ⊎ ((m : Machine) × (d : Machine) × (f : Original) × CopiesOnlyIn old m × CopiesOnlyIn m d × CopiesOnlyIn d new × Uncopied old.share m.share
+      × Spread m d g 64 f false 64 × Spread d new g 64 f true 64)
+
+-- Some such steps, after each of which the card may be given a frame, which no machine gets, and one may come from the wire.
 unfoldable pub Rounds : Machine → Machine → Graph → ℕ → Type 0
 Rounds old new g zero = Uncopied old.share new.share
-Rounds old new g (suc n) = (m : Machine) × (s : Machine) × Rounds old m g n × CopiesOnlyIn old m × CopiesOnlyIn m s × Switched m s g
-  × CopiesOnlyIn s new × Uncopied s.share new.share
+Rounds old new g (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × Rounds old m g n × CopiesOnlyIn old m × CopiesOnlyIn m s
+  × Switched m s g × CopiesOnlyIn s t × Uncopied s.share t.share × CopiesOnlyIn t new × Arrived t new g
 
 -- All of the network's work: first the switches', and then the private networks', which touch no machine that is unplugged or at
 -- a switch, but for one in a segment that leads outside, and change nothing that is noted of the copies before.
