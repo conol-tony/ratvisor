@@ -28,7 +28,7 @@ from pathlib import Path
 CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic "
           "rv_vm rv_net rv_term rv_shell ratvisor").split()
 AGAIN = "rv_vm rv_net rv_term rv_shell ratvisor".split()        # those that use the copy
-TIED = "    if hw_net_mac(hw) == 0 || get(hw, vm, VM_STATE) != RUNS || !vm_fits(layout, base, size) {\n        return 0;"
+TIED = "    if hw_net_mac(hw) == 0 || !takes(hw, vm) || !vm_fits(layout, base, size) {\n        return 0;"
 FREE = TIED.replace("hw_net_mac(hw) == 0 || ", "")
 
 PRIVATE, UNPLUGGED, ACCESS, TRUNK = range(4)
