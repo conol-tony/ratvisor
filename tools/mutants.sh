@@ -1289,7 +1289,7 @@ rv_tables ¦ fits-not-last ¦ && base + size <= layout.pool_end << 30 ¦ && base
 # A machine at the very start of the pool is refused.
 rv_tables ¦ fits-not-first ¦ && layout.pool << 30 <= base ¦ && layout.pool << 30 < base
 # The machine's I/O instructions reach the devices.
-rv_setup ¦ vm-io-open ¦ const VM_PRIMARY_VALUE: u64 = 0x9500_61f2; ¦ const VM_PRIMARY_VALUE: u64 = 0x9400_61f2;
+rv_setup ¦ vm-io-open ¦ const VM_PRIMARY_VALUE: u64 = 0x9500_61fa; ¦ const VM_PRIMARY_VALUE: u64 = 0x9400_61fa;
 # The machine starts elsewhere than Linux.
 rv_setup ¦ vm-starts-elsewhere ¦ (GUEST_RIP, 0x100000), ¦ (GUEST_RIP, 0x100200),
 # The tables of the guest before stay in place for the machine.
@@ -1602,7 +1602,7 @@ rv_vm ¦ frame-give-legacy-longer ¦     give_frame(hw, layout, turns, vm, from,
 # A frame may be given that is longer than one with a tag.
 rv_vm ¦ frame-give-wide-longer ¦     give_frame(hw, layout, turns, vm, from, len, TAGGED) ¦     give_frame(hw, layout, turns, vm, from, len, TAGGED + 1)
 # Any length may be given.
-rv_vm ¦ frame-give-any ¦     if len > most || get( ¦     if get(
+rv_vm ¦ frame-give-any ¦     if len > most || !takes( ¦     if !takes(
 # Outside the proofs (that a frame was cut), so it survives: the switches get the first 1518 bytes of a longer frame.
 # test-regress.sh sees it.
 ~rv_vm ¦ x-frame-take-wide-cut ¦     if len > TAGGED { 0 } else { len } ¦     if len > TAGGED { TAGGED } else { len }
@@ -2606,7 +2606,7 @@ rv_volumes ¦ vol-free-from-one ¦     let mut free: u64 = 0;⏎    let mut i: u
 # A machine's request is served from another machine's memory.
 rv_vm ¦ vm-volume-other-memory ¦         let base = hw_vm_at(hw, vm % 64);⏎        let size = hw_vm_long(hw, vm % 64);⏎        if disks.of[vm as usize] != 0 ¦         let base = hw_vm_at(hw, 0);⏎        let size = hw_vm_long(hw, 0);⏎        if disks.of[vm as usize] != 0
 # A machine that does not fit its place has its rings read all the same.
-rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS && vm_fits(layout, base, size) { ¦ if disks.of[vm as usize] != 0 && get(hw, vm, VM_STATE) == RUNS {
+rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && takes(hw, vm) && vm_fits(layout, base, size) { ¦ if disks.of[vm as usize] != 0 && takes(hw, vm) {
 # A machine is told that its volume was flushed though that failed.
 rv_vm ¦ vm-volume-failure-hidden ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { 64 }); ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { request.slot });
 # A machine's request gets a slot of the volumes' area.
@@ -3579,9 +3579,9 @@ rv_vm ¦ hand-zero-deadline ¦ if deadline != 0 && now >= deadline { ¦ if now >
 # The timer is set back without its interrupt.
 rv_vm ¦ hand-timer-clear ¦     alarm(local, slot, now);⏎} ¦     alarm(local, slot, now);⏎    set_own(local, slot, OWN_DEADLINE, 0);⏎}
 # The interrupts are looked for in another machine's words.
-rv_vm ¦ hand-gather-mixed-up ¦     gather(hw, local, slot, vm, k);⏎ ¦     gather(hw, local, slot, k, vm);⏎
+rv_vm ¦ hand-gather-mixed-up ¦     gather(hw, local, slot, vm, k);⏎    alarm(local, slot, now);⏎ ¦     gather(hw, local, slot, k, vm);⏎    alarm(local, slot, now);⏎
 # They are taken from another processor's words.
-rv_vm ¦ hand-gather-other ¦     gather(hw, local, slot, vm, k);⏎ ¦     gather(hw, local, slot, vm, 0);⏎
+rv_vm ¦ hand-gather-other ¦     gather(hw, local, slot, vm, k);⏎    alarm(local, slot, now);⏎ ¦     gather(hw, local, slot, vm, 0);⏎    alarm(local, slot, now);⏎
 # An INIT is taken and forgotten; and a SIPI.
 rv_vm ¦ hand-init-lost ¦     if k != 0 {⏎        set_own(local, slot, OWN_STARTED, 0); ¦     if false {⏎        set_own(local, slot, OWN_STARTED, 0);
 # The same again, as said above the one before: sipi lost.
