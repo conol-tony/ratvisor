@@ -225,11 +225,16 @@ pub fn mail_at(k: u64, word: u64) -> u64
 // Whose a place is, and what its guest is told of itself, of the 64 words of its owner. Only the shell's processor writes
 // them, but for the guest's answer, which the processor writes that has the machine's.
 const OWNER_GENERATION: u64 = 0;
+const OWNER_LINK: u64 = 1;
 const OWNER_STATUS: u64 = 3;
 const OWNER_CHALLENGE: u64 = 4;
 const OWNER_ANSWER: u64 = 5;
 const OWNER_MAC: u64 = 6;
 const OWNER_PORT: u64 = 7;
+const OWNER_NET: u64 = 12;
+
+/// `OWNER_LINK` of a card whose cable is out. With 0 and 1 it is in.
+const LINK_DOWN: u64 = 2;
 
 /// How many times the place has been given to a machine: 0 before the first, and a new number for each.
 pub fn owner_of(hw: &Hw, vm: u64) -> u64
@@ -863,10 +868,26 @@ const PLACES: u64 = 128;
 const MOST_BYTES: u64 = 131072;
 const MOST_PARTS: u64 = 30;
 
-/// If the machine has the device.
+/// If the machine has the device. It always has a network card, for ratvisor is there and may be a switch, whether the real
+/// machine has a card or not.
 fn has(hw: &Hw, vm: u64, dev: u64) -> bool
 {
-    if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { hw_net_mac(hw) != 0 }
+    if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { true }
+}
+
+/// The address of the card that a machine is shown, its first byte lowest: its own (`OWNER_MAC`), or the one that goes with
+/// the place, as `identity_part` has it.
+fn shown_mac(hw: &Hw, vm: u64) -> u64
+    ensures { result < 2 ^ 48 }
+{
+    let own = hw_word_get(hw, owner_at(vm, OWNER_MAC));
+    if own != 0 { own % 0x1_0000_0000_0000 } else { card_mac(vm) }
+}
+
+/// Whether the cable of a machine's card is out (`OWNER_LINK`). That the real machine has no card is no such thing.
+pub fn link_down(hw: &Hw, vm: u64) -> bool
+{
+    hw_word_get(hw, owner_at(vm, OWNER_LINK)) == LINK_DOWN
 }
 
 /// The address of a machine's card, its first byte lowest: 02:72:61:74:76:30 and up.
@@ -987,8 +1008,8 @@ fn virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
     }
     let at = place - config;
     if dev == NET {
-        // Its address, and that the cable is in.
-        return if at < 6 { card_mac(vm) >> (8 * at) } else if at == 6 { 1 } else { 0 };
+        // Its address, and if the cable is in.
+        return if at < 6 { shown_mac(hw, vm) >> (8 * at) } else if at == 6 && !link_down(hw, vm) { 1 } else { 0 };
     }
     // The size in sectors, the most bytes of a part, and the most parts.
     if at < 8 {
@@ -1104,6 +1125,40 @@ fn ring_interrupt(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, r
     let to = fetch(hw, layout, base, size, entry, 4) >> 12 & 0xff;
     let data = fetch(hw, layout, base, size, entry + 8, 4) % 0x100;
     deliver(hw, vm, to, data);
+}
+
+/// Tells a machine that the link of its network card is another one by now: with the interrupt for a change of the card's
+/// configuration, where its driver then finds it (`virtio_read`). It is for the shell's processor. The result is false if
+/// the machine is still to be told, as the interrupt is masked or the machine is being parked. A driver that is not ready yet
+/// has nothing to be told: it looks when it is.
+pub fn net_link(hw: &mut Hw, layout: &Layout, vm: u64) -> bool
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { specs.PostsIn hw.old hw.new vm }
+{
+    if get(hw, vm, VM_STATE) != RUNS {
+        return true;
+    }
+    let base = hw_vm_at(hw, vm % 64);
+    let size = hw_vm_long(hw, vm % 64);
+    if !takes(hw, vm) || !vm_fits(layout, base, size) {
+        return false;
+    }
+    hold(hw, vm);
+    let vector = get(hw, vm, NET + CONFIG_VECTOR);
+    if !bit(get(hw, vm, NET + STATUS), 2) || vector >= 3 {
+        let_go(hw, vm);
+        return true;
+    }
+    let entry = (get(hw, vm, NET + TABLE) % 0x1_0000_0000 / 4096 * 4096) + vector * 16;
+    if get(hw, vm, NET + MSIX) != 2 || bit(fetch(hw, layout, base, size, entry + 12, 4), 0) {
+        let_go(hw, vm);
+        return false;
+    }
+    let to = fetch(hw, layout, base, size, entry, 4) >> 12 & 0xff;
+    let data = fetch(hw, layout, base, size, entry + 8, 4) % 0x100;
+    deliver(hw, vm, to, data);
+    let_go(hw, vm);
+    true
 }
 
 /// Where a ring is, or 0 if its driver is not ready (4) or not all of it is in the machine's
@@ -2100,7 +2155,7 @@ fn take_frame(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u64,
 {
     let base = hw_vm_at(hw, vm % 64);
     let size = hw_vm_long(hw, vm % 64);
-    if hw_net_mac(hw) == 0 || !takes(hw, vm) || !vm_fits(layout, base, size) {
+    if !takes(hw, vm) || !vm_fits(layout, base, size) {
         return 0;
     }
     hold(hw, vm);
@@ -2142,7 +2197,7 @@ pub fn net_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u6
 
 /// `take_frame` for the switches: the result may be up to 1518. A longer frame is taken from the ring and dropped, so the
 /// result is 0 then too, and one byte more than fits is asked for to see that. Whoever calls this has to look for the tag
-/// that a frame of more than 1514 bytes must have. Nothing calls it yet.
+/// that a frame of more than 1514 bytes must have.
 pub fn net_take_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (to ≤ 133120) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
@@ -2871,8 +2926,10 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, count
     if disk {
         let after = if seconds != 0 { tail + 27 } else { tail };
         poke_text(hw, layout, base, size, after, b" root=LABEL=cloudimg-rootfs ro");
-        if hw_net_mac(hw) == 0 {
-            // There is no network to wait for.
+        // There is no network to wait for without a card outside, with the cable out, or where nobody that ratvisor knows gives
+        // the machine its addresses.
+        let segment = hw_word_get(hw, owner_at(vm, OWNER_PORT)) % 256 != 0 && hw_word_get(hw, owner_at(vm, OWNER_NET)) == 0;
+        if hw_net_mac(hw) == 0 || link_down(hw, vm) || segment {
             poke_text(hw, layout, base, size, after + 30, b" systemd.mask=systemd-networkd-wait-online.service");
         }
     }
