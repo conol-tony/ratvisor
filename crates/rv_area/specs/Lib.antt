@@ -14,7 +14,8 @@ from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
 pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Awaited, Command, Part, Ready, Right, SameAsked, Traffic, Slate, Tried, Well
-pub from Rattle.rv_volumes.specs use AllUsedBelow, Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
+pub from Rattle.rv_volumes.specs use Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
+    AllUsedBelow, Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
     LowestFree, LowestNamed, MayWrite, Meant, Name, NameFree, NameOk, NameUsed, nothing, Others, Putting, PartWritten, Reads, Recovers,
     Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, make_name, name_of, no_name, put, size_of, there, valid_name
 
@@ -204,9 +205,32 @@ counts v = take v.chunks v.work.old.refs
 
 -- While the volumes can be used, the area has volumes that `load` found good, and what every request
 -- since left; and the counts say of each chunk how many places lead to it.
-abbrev pub Sound : Volumes Token Medium → Type 0
-Sound v = v.usable ≡ true
+abbrev pub Usable : Volumes Token Medium → Type 0
+Usable v = v.usable ≡ true
   → (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v)
+
+-- An area of 0.2 has generation `gen` selected, and that is `graph`, or nothing was published in it yet; no two places of it refer
+-- to one volume, and no two have one ID.
+unfoldable pub Shown : Image → ℕ → ℕ → ℕ → List ℕ → Type 0
+Shown m area gen total graph = Chosen m area gen total × (1 ≤ gen → Reads m (bank_at gen) graph) × Exclusive graph × Once graph
+
+-- While it is mounted, its volumes are as good as those of an area of 0.1 that can be used, `chunks` is the area's, and the
+-- inventory in memory is the one that is selected. No request that names a volume by its number alone does anything then.
+abbrev pub Mounted : Volumes Token Medium → Type 0
+Mounted v = v.mounted ≡ true → (v.usable ≡ false)
+  × (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v)
+  × (v.seal.chunks ≡ v.medium.disk.now 1)
+  × Shown v.medium.disk.now v.seal.area v.seal.generation v.seal.sum v.work.old.graph
+
+abbrev pub Sound : Volumes Token Medium → Type 0
+Sound v = Usable v × Mounted v
+
+-- The area that was mounted is one that can be the one from before: the same generation of it, or, after a publication that
+-- failed, that one.
+abbrev pub Expected : Volumes Token Medium → Volumes Token Medium → Type 0
+Expected old new = old.seal.area ≢ 0 → (new.seal.area ≡ old.seal.area)
+  × (((new.seal.generation ≡ old.seal.generation) × (new.seal.sum ≡ old.seal.sum))
+      ⊎ ((old.doubt ≡ true) × (new.seal.generation ≡ old.seal.generation + 1) × (new.seal.sum ≡ old.maybe)))
 
 abbrev pub Any : Type 0
 Any = ⊤

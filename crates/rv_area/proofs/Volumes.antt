@@ -4,12 +4,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Volumes ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.rv_area.crate.needs use make_public-returns-goal, make_hidden-returns-goal, branch_public-returns-goal, branch_hidden-returns-goal, take_away-returns-goal,
+    look-returns-clause-good-goal, commit-publish-outcome-requires-goal, commit-returns-goal
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_area.crate.needs use copy_named-returns-goal, make_named-returns-goal, open-returns-goal, remove-returns-goal,
     is_blank-loop-at-preserved-goal, make_area-returns-goal, make_area-returns-then-not-is_blank-clause-crash-goal,
-    make_area-returns-then-sectors-clause-crash-goal, make_area-returns-then-not-name_seen-clause-crash-goal, store-returns-goal
-from Rattle.rv_area.specs use Among, Blend, Broke, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, disk_of, plain, Unwritten, Valid
+    make_area-returns-then-sectors-clause-crash-goal, make_area-returns-then-not-name_seen-clause-crash-goal, make_area-returns-then-kept-clause-crash-goal, store-returns-goal
+from Rattle.rv_volumes.specs use bank_at, crc_bits, crc_of, crc_run, header_word, sealed, selector_word, before, Reads, Request, Meant, Publishing
+from Rattle.rv_volumes.types use Seal
+from Rattle.rv_area.specs use Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
+from Rattle.rv_area.types use Volumes
 from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, length-take_of_le, take
 from std.Bool use Bool, false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -23,6 +28,13 @@ take_front zero [] ys _ = refl
 take_front zero (x ∷ xs) ys long = absurd (omega only (long))
 take_front (suc n) [] ys long = absurd (omega only (long))
 take_front (suc n) (x ∷ xs) ys long = ap (λ r. x ∷ r) (take_front n xs ys omega)
+
+pub false_true : false ≡ true → ⊥
+false_true is = grind only (is)
+
+-- Volumes that can be used are not those of an inventory.
+pub both : (v : Volumes Token Medium) → Sound v → v.usable ≡ true → v.mounted ≡ true → ⊥
+both v sound usable mounted = false_true (sym (sound.1 mounted).0 ∙ usable)
 
 -- What is lent of a list, its first `n`, comes back as its first `n`.
 pub lent : (n : ℕ) (whole back part last : List ℕ) → n ≤ length whole → part ≡ take n whole
@@ -42,8 +54,8 @@ open-returns known =
     let back = lent known.chunks_of-chunks.result known.args.volumes.old.work.old.refs known.borrow-index.new
         known.index.result.old known.borrow.new fits known.index.ensures.value.0
         (grind only (known.index.ensures.value, known.end-value)) known.borrow.length in
-    subst Sound (sym known.end-volumes) λ usable.
-      grind (known.load-outcome.ensures.done, usable, known.matches!match-outcome.branch, back)
+    subst Sound (sym known.end-volumes) ((λ usable.
+      grind (known.load-outcome.ensures.done, usable, known.matches!match-outcome.branch, back)), λ mounted. absurd (false_true mounted))
 
 -- The area with its counts, as every request needs them.
 abbrev Usable : Disk → List ℕ → Type 0
@@ -61,21 +73,21 @@ make_area-returns known =
     let back = lent known.if-fits-gt4194304.chunks known.args.volumes.old.work.old.refs known.borrow-index.new
         known.index.result.old known.borrow.new fits known.index.ensures.value.0
         (grind only (known.index.ensures.value, known.end-value)) known.borrow.length in
-    subst Sound (sym known.end-volumes) λ usable.
+    subst Sound (sym known.end-volumes) ((λ usable.
       let few : known.if-fits-gt4194304.chunks ≤ 4194304 = grind in
       elim known.matches!match-outcome.branch [
         | inl way ↦
             let done = known.format-outcome.ensures.done way.matches!in-Done.is in
             joined known.borrow-format.new.medium.disk (take known.if-fits-gt4194304.chunks known.borrow-index.new) known.if-fits-gt4194304.chunks few (subst (λ r. Usable known.borrow-format.new.medium.disk r) (sym back) (done.0, done.1))
-        | inr way ↦ absurd (grind only (way, usable)) ]
+        | inr way ↦ absurd (grind only (way, usable)) ]), λ mounted. absurd (false_true mounted))
 
 pub make_named-returns {𝓁} : make_named-returns-goal {𝓁}
 make_named-returns known =
-    let was = known.requires known.if-not-usable.is in
+    let was = known.requires.0 known.if-not-usable.is in
     let e = known.create-outcome.ensures in
     let first : plain known.replace.result.disk ≡ disk_of known.args.volumes.old = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     let refs = take known.args.volumes.old.chunks known.args.volumes.old.work.old.refs in
-    subst Sound (sym known.end-volumes) λ usable.
+    subst Sound (sym known.end-volumes) ((λ usable.
       joined known.borrow-create.new.medium.disk refs known.args.volumes.old.chunks was.0 (elim known.matches!match-outcome.branch [
         | inl way ↦ absurd (grind only (way, usable))
         | inr way ↦ elim way.matches!in_default.is [
@@ -84,11 +96,11 @@ make_named-returns known =
               (done.0, done.1 refs (subst (λ (d : Disk). Counted d.now refs) (sym first) was.2))
           | inr rest ↦
               let same = e.untouched (grind only (rest)) (grind only (rest)) in
-              kept _ _ refs refs (ap plain same ∙ first) refl (was.1, was.2) ] ])
+              kept _ _ refs refs (ap plain same ∙ first) refl (was.1, was.2) ] ])), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub copy_named-returns {𝓁} : copy_named-returns-goal {𝓁}
 copy_named-returns known =
-    let was = known.requires known.if-not-usable.is in
+    let was = known.requires.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
     let e = known.clone-outcome.ensures in
     let i = known.index.ensures.value in
@@ -100,7 +112,7 @@ copy_named-returns known =
           (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
-    subst Sound (sym known.end-volumes) λ usable.
+    subst Sound (sym known.end-volumes) ((λ usable.
       joined known.borrow-clone.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-clone.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
@@ -108,11 +120,11 @@ copy_named-returns known =
             | inl is ↦ ((e.done is.is).0, (e.done is.is).1)
             | inr rest ↦
                 let same = e.untouched (grind only (rest)) (grind only (rest)) in
-                kept _ _ _ _ (ap plain same.0 ∙ first) (same.1 ∙ part) (was.1, was.2) ] ]))
+                kept _ _ _ _ (ap plain same.0 ∙ first) (same.1 ∙ part) (was.1, was.2) ] ]))), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub remove-returns {𝓁} : remove-returns-goal {𝓁}
 remove-returns known =
-    let was = known.requires known.if-not-usable.is in
+    let was = known.requires.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
     let e = known.delete-outcome.ensures in
     let i = known.index.ensures.value in
@@ -124,7 +136,7 @@ remove-returns known =
           (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
-    subst Sound (sym known.end-volumes) λ usable.
+    subst Sound (sym known.end-volumes) ((λ usable.
       joined known.borrow-delete.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-delete.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
@@ -132,11 +144,11 @@ remove-returns known =
             | inl is ↦ ((e.done is.is).0, (e.done is.is).1)
             | inr rest ↦ elim rest [
               | inl is ↦ kept _ _ _ _ (ap plain (e.refused is.is).0 ∙ first) ((e.refused is.is).1 ∙ part) (was.1, was.2)
-              | inr is ↦ absurd (e.full is.is) ] ] ]))
+              | inr is ↦ absurd (e.full is.is) ] ] ]))), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub store-returns {𝓁} : store-returns-goal {𝓁}
 store-returns known =
-    let was = known.requires.0 known.if-not-usable.is in
+    let was = known.requires.0.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
     let e = known.write-outcome.ensures in
     let i = known.index-2.ensures.value in
@@ -148,7 +160,7 @@ store-returns known =
           (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
-    subst Sound (sym known.end-volumes) λ usable.
+    subst Sound (sym known.end-volumes) ((λ usable.
       joined known.borrow-write.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-write.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
@@ -156,7 +168,7 @@ store-returns known =
             | inl is ↦ ((e.done is.is).0, (e.done is.is).1)
             | inr rest ↦ elim rest [
               | inl is ↦ kept _ _ _ _ (ap plain (e.refused is.is).0 ∙ first) ((e.refused is.is).1 ∙ part) (was.1, was.2)
-              | inr is ↦ kept _ _ _ _ (ap plain (e.full is.is).0 ∙ first) ((e.full is.is).1 ∙ part) (was.1, was.2) ] ] ]))
+              | inr is ↦ kept _ _ _ _ (ap plain (e.full is.is).0 ∙ first) ((e.full is.is).1 ∙ part) (was.1, was.2) ] ] ]))), λ mounted. absurd (both known.args.volumes.old known.requires.0 known.if-not-usable.is mounted))
 
 split_at : (w n : ℕ) → (w < n) ⊎ (n ≤ w)
 split_at w n = omega
@@ -184,6 +196,10 @@ pub make_area-returns-then-not-name_seen-clause-crash {𝓁} : make_area-returns
 make_area-returns-then-not-name_seen-clause-crash known =
     unwritten_covers (disk_of known.args.volumes.old) (disk_of known.args.volumes.new) 0 192 (grind (known.name_seen.ensures.unwritten, known.end-volumes, known.replace.ensures))
 
+pub make_area-returns-then-kept-clause-crash {𝓁} : make_area-returns-then-kept-clause-crash-goal {𝓁}
+make_area-returns-then-kept-clause-crash known =
+    unwritten_covers (disk_of known.args.volumes.old) (disk_of known.args.volumes.new) 0 192 (grind (known.name_seen.ensures.unwritten, known.end-volumes, known.replace.ensures))
+
 pub is_blank-loop-at-preserved {𝓁} : is_blank-loop-at-preserved-goal {𝓁}
 is_blank-loop-at-preserved known =
     let i = known.loop-i.invariant in
@@ -197,3 +213,311 @@ is_blank-loop-at-preserved known =
             let long : length known.borrow-read.new ≡ 4096 = grind only (known.ranges-returned-buffer) in
             let there = i.4 j (subst (λ k. j < k) (sym long) small) in
             ap known.args.area.old.medium.disk.now (omega (high)) ∙ sym there ∙ i.6 j (omega (last, small)) ])
+
+-- ---- An area of 0.2 ----
+
+-- A sum is of the words that it is of, and of no others.
+run_same : (f h : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ h i) → crc_run f n ≡ crc_run h n
+unfolding crc_run
+run_same f h zero same = refl
+run_same f h (suc n) same =
+    ap (λ x. crc_bits 64 (bit_xor x (f n))) (run_same f h n (λ i lt. same i omega))
+      ∙ ap (λ x. crc_bits 64 (bit_xor (crc_run h n) x)) (same n omega)
+
+sum_same : (f h : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ h i) → crc_of f n ≡ crc_of h n
+unfolding crc_of
+sum_same f h n same = ap (λ x. bit_xor x 4294967295) (run_same f h n same)
+
+bank_place : (gen : ℕ) → (bank_at gen ≡ 192) ⊎ (bank_at gen ≡ 448)
+unfolding bank_at
+bank_place gen = grind
+
+-- The first 704 sectors but the volumes' records, 64 to 191, have what they had: the header, the selector and both banks.
+abbrev pub Front : Image → Image → Type 0
+Front m s = (w : ℕ) → w < 45056 → (w < 4096) ⊎ (12288 ≤ w) → s w ≡ m w
+
+-- What generation is selected, and what it says, is all in there.
+pub chosen_front : (m s : Image) (area gen total : ℕ) → Front m s → Chosen m area gen total → Chosen s area gen total
+chosen_front m s area gen total front is =
+    let one : s 1 ≡ m 1 = front 1 omega (inl omega) in
+    ( (is.0.0, subst (λ x. x ≤ 16777216) (sym one) is.0.1,
+        λ i lt. front i omega (inl omega) ∙ is.0.2 i lt ∙ ap (λ c. sealed (header_word c area) i) (sym one)),
+      (λ i lt. front (64 + i) omega (inl omega) ∙ is.1 i lt ∙ ap (λ c. sealed (selector_word c area gen total) i) (sym one)),
+      elim is.2 [
+        | inl none ↦ inl none
+        | inr some ↦
+            let at = bank_at gen in
+            let place = bank_place gen in
+            let same : (i : ℕ) → i < 16384 → s (at * 64 + i) ≡ m (at * 64 + i) = λ i lt.
+              elim place [ inl a ↦ front (at * 64 + i) (omega (a, lt)) (inr (omega (a, lt))) | inr b ↦ front (at * 64 + i) (omega (b, lt)) (inr (omega (b, lt))) ] in
+            let b = some.1 in
+            let zero_ : s (at * 64) ≡ m (at * 64) = elim place [ inl a ↦ front (at * 64) (omega (a)) (inr (omega (a))) | inr c ↦ front (at * 64) (omega (c)) (inr (omega (c))) ] in
+            inr (some.0, (zero_ ∙ b.0, same 1 omega ∙ b.1, same 2 omega ∙ b.2, same 3 omega ∙ b.3,
+              b.4 ∙ sum_same (λ i. m (at * 64 + i)) (λ i. s (at * 64 + i)) 16384 (λ i lt. sym (same i lt)))) ] )
+
+pub shown_front : (m s : Image) (area gen total : ℕ) (graph : List ℕ) → length graph ≡ 16384 → Front m s → Shown m area gen total graph → Shown s area gen total graph
+unfolding Shown
+shown_front m s area gen total graph long front is =
+    ( chosen_front m s area gen total front is.0,
+      (λ some i lt. is.1 some i lt ∙ sym (elim (bank_place gen) [
+        | inl a ↦ front (bank_at gen * 64 + i) (omega (a, lt, long)) (inr (omega (a, lt, long)))
+        | inr b ↦ front (bank_at gen * 64 + i) (omega (b, lt, long)) (inr (omega (b, lt, long))) ])),
+      is.2, is.3 )
+
+-- Volumes of an inventory, after a request that kept that inventory: they are as good as they were, if the store left them so.
+abbrev pub Good : Volumes Token Medium → Volumes Token Medium → Type 0
+Good old new = Loaded new.medium.disk × Counted new.medium.disk.now (counts new) × Front old.medium.disk.now new.medium.disk.now
+
+pub still_mounted : (old new : Volumes Token Medium) → Sound old → old.mounted ≡ true → length old.work.old.graph ≡ 16384 → new.usable ≡ old.usable → new.chunks ≡ old.chunks
+    → new.seal ≡ old.seal → new.work.old.graph ≡ old.work.old.graph → (new.mounted ≡ true → Good old new) → Sound new
+still_mounted old new was on long usable chunks seal graph good =
+    let m = was.1 on in
+    ( (λ is. absurd (false_true (sym m.0 ∙ sym usable ∙ is))),
+      λ is.
+        let a = good is in
+        ( usable ∙ m.0, subst (λ k. k ≤ 4194304) (sym chunks) m.1, a.0, a.1,
+          ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ sym (a.2 1 omega (inl omega)),
+          subst (λ (s : Seal). Shown new.medium.disk.now s.area s.generation s.sum new.work.old.graph) (sym seal)
+            (subst (λ g. Shown new.medium.disk.now old.seal.area old.seal.generation old.seal.sum g) (sym graph)
+              (shown_front old.medium.disk.now new.medium.disk.now old.seal.area old.seal.generation old.seal.sum old.work.old.graph long a.2 m.5)) ) )
+
+-- A volume's record is all that a request on that volume changes there.
+pub low_front : (m n s : Image) (v : ℕ) → n ≡ m → v < 128 → LowBut n s v → Front m s
+low_front m n s v same lt low w lw out = low w omega (elim out [ inl a ↦ inl omega | inr b ↦ inr omega ]) ∙ ap (λ (f : Image). f w) same
+
+pub same_front : (m s : Image) → s ≡ m → Front m s
+same_front m s same w _ _ = ap (λ (f : Image). f w) same
+
+-- The disk of a request is that of the volumes, but for what was said of it.
+first_loaded : (v : Volumes Token Medium) (r : Medium) → plain r.disk ≡ plain v.medium.disk → Loaded v.medium.disk → Loaded r.disk
+first_loaded v r same is = subst (λ (d : Disk). Loaded d) (sym same) is
+
+pub make_public-returns {𝓁} : make_public-returns-goal {𝓁}
+make_public-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.create.ensures in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+      (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) λ mounted.
+      subst (Good v) (sym known.end-volumes) (elim known.matches!match-outcome.branch [
+        | inl way ↦ absurd (grind only (way, mounted, known.end-volumes))
+        | inr way ↦ elim way.matches!in_default.is [
+          | inl is ↦
+              let d = e.done (known.told-outcome.ensures.done is.is) in
+              (d.0, d.1 (counts v) (subst (λ (f : Image). Counted f (counts v)) (sym now) was.3),
+                low_front v.medium.disk.now known.replace.result.disk.now known.borrow-create.new.medium.disk.now known.args.vol now (e.valid (known.told-outcome.ensures.done is.is)).0 (e.steady (known.told-outcome.ensures.done is.is)))
+          | inr rest ↦ elim rest [
+            | inl is ↦
+                let whole : known.borrow-create.new.medium.disk ≡ known.replace.result.disk = (e.untouched (known.told-outcome.ensures.refused is.is).0 (known.told-outcome.ensures.refused is.is).1) in
+                let same : known.borrow-create.new.medium.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+                (subst Loaded (sym whole) (first_loaded v known.replace.result (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) was.2), subst (λ (f : Image). Counted f (counts v)) (sym same) was.3, same_front v.medium.disk.now known.borrow-create.new.medium.disk.now same)
+            | inr is ↦ absurd (known.told-outcome.ensures.full is.is) ] ] ])
+
+pub make_hidden-returns {𝓁} : make_hidden-returns-goal {𝓁}
+make_hidden-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.create_as-outcome.ensures in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+      (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) λ mounted.
+      subst (Good v) (sym known.end-volumes) (elim known.matches!match-outcome.branch [
+        | inl way ↦ absurd (grind only (way, mounted, known.end-volumes))
+        | inr way ↦ elim way.matches!in_default.is [
+          | inl is ↦
+              let d = e.done is.is in
+              (d.0, d.1 (counts v) (subst (λ (f : Image). Counted f (counts v)) (sym now) was.3),
+                low_front v.medium.disk.now known.replace.result.disk.now known.borrow-create_as.new.medium.disk.now known.args.vol now (e.valid is.is).0 d.6)
+          | inr rest ↦ elim rest [
+            | inl is ↦
+                let whole : known.borrow-create_as.new.medium.disk ≡ known.replace.result.disk = (e.refused is.is).0 in
+                let same : known.borrow-create_as.new.medium.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+                (subst Loaded (sym whole) (first_loaded v known.replace.result (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) was.2), subst (λ (f : Image). Counted f (counts v)) (sym same) was.3, same_front v.medium.disk.now known.borrow-create_as.new.medium.disk.now same)
+            | inr is ↦ absurd (e.full is.is) ] ] ])
+
+pub branch_public-returns {𝓁} : branch_public-returns-goal {𝓁}
+branch_public-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.clone.ensures in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    let i = known.index.ensures.value in
+    let n : known.chunks.result ≡ v.chunks = known.chunks.is in
+    let fits : v.chunks ≤ length v.work.old.refs = grind only (was.1, known.ranges) in
+    let part : known.index.result.old ≡ take v.chunks v.work.old.refs = i.0 ∙ ap (λ k. take k v.work.old.refs) n in
+    let back : take v.chunks known.borrow-index.new ≡ known.borrow.new =
+        lent v.chunks v.work.old.refs known.borrow-index.new known.index.result.old known.borrow.new fits part
+          (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
+            ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
+    still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+      (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) λ mounted.
+      subst (Good v) (sym known.end-volumes) (elim known.matches!match-outcome.branch [
+        | inl way ↦ absurd (grind only (way, mounted, known.end-volumes))
+        | inr way ↦ elim way.matches!in_default.is [
+          | inl is ↦
+              let d = e.done (known.told-outcome.ensures.done is.is) in
+              (d.0, subst (λ r. Counted known.borrow-clone.new.medium.disk.now r) (sym back) d.1,
+                low_front v.medium.disk.now known.replace.result.disk.now known.borrow-clone.new.medium.disk.now known.args.vol now (e.valid (known.told-outcome.ensures.done is.is)).1 (e.steady (known.told-outcome.ensures.done is.is)))
+          | inr rest ↦ elim rest [
+            | inl is ↦
+                let whole : known.borrow-clone.new.medium.disk ≡ known.replace.result.disk = (e.untouched (known.told-outcome.ensures.refused is.is).0 (known.told-outcome.ensures.refused is.is).1).0 in
+                let same : known.borrow-clone.new.medium.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+                (subst Loaded (sym whole) (first_loaded v known.replace.result (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) was.2), subst (λ r. Counted known.borrow-clone.new.medium.disk.now r) (sym (back ∙ (e.untouched (known.told-outcome.ensures.refused is.is).0 (known.told-outcome.ensures.refused is.is).1).1 ∙ part)) (subst (λ (f : Image). Counted f (counts v)) (sym same) was.3), same_front v.medium.disk.now known.borrow-clone.new.medium.disk.now same)
+            | inr is ↦ absurd (known.told-outcome.ensures.full is.is) ] ] ])
+
+pub branch_hidden-returns {𝓁} : branch_hidden-returns-goal {𝓁}
+branch_hidden-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.clone_as-outcome.ensures in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    let i = known.index.ensures.value in
+    let n : known.chunks.result ≡ v.chunks = known.chunks.is in
+    let fits : v.chunks ≤ length v.work.old.refs = grind only (was.1, known.ranges) in
+    let part : known.index.result.old ≡ take v.chunks v.work.old.refs = i.0 ∙ ap (λ k. take k v.work.old.refs) n in
+    let back : take v.chunks known.borrow-index.new ≡ known.borrow.new =
+        lent v.chunks v.work.old.refs known.borrow-index.new known.index.result.old known.borrow.new fits part
+          (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
+            ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
+    still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+      (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) λ mounted.
+      subst (Good v) (sym known.end-volumes) (elim known.matches!match-outcome.branch [
+        | inl way ↦ absurd (grind only (way, mounted, known.end-volumes))
+        | inr way ↦ elim way.matches!in_default.is [
+          | inl is ↦
+              let d = e.done is.is in
+              (d.0, subst (λ r. Counted known.borrow-clone_as.new.medium.disk.now r) (sym back) d.1,
+                low_front v.medium.disk.now known.replace.result.disk.now known.borrow-clone_as.new.medium.disk.now known.args.vol now (e.valid is.is).1 d.5)
+          | inr rest ↦ elim rest [
+            | inl is ↦
+                let whole : known.borrow-clone_as.new.medium.disk ≡ known.replace.result.disk = (e.refused is.is).0 in
+                let same : known.borrow-clone_as.new.medium.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+                (subst Loaded (sym whole) (first_loaded v known.replace.result (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) was.2), subst (λ r. Counted known.borrow-clone_as.new.medium.disk.now r) (sym (back ∙ (e.refused is.is).1 ∙ part)) (subst (λ (f : Image). Counted f (counts v)) (sym same) was.3), same_front v.medium.disk.now known.borrow-clone_as.new.medium.disk.now same)
+            | inr is ↦ absurd (e.full is.is) ] ] ])
+
+pub take_away-returns {𝓁} : take_away-returns-goal {𝓁}
+take_away-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.delete-outcome.ensures in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
+    let i = known.index.ensures.value in
+    let n : known.chunks.result ≡ v.chunks = known.chunks.is in
+    let fits : v.chunks ≤ length v.work.old.refs = grind only (was.1, known.ranges) in
+    let part : known.index.result.old ≡ take v.chunks v.work.old.refs = i.0 ∙ ap (λ k. take k v.work.old.refs) n in
+    let back : take v.chunks known.borrow-index.new ≡ known.borrow.new =
+        lent v.chunks v.work.old.refs known.borrow-index.new known.index.result.old known.borrow.new fits part
+          (i.1 ∙ ap (λ l. l ++ drop known.chunks.result v.work.old.refs) known.end-value
+            ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
+    still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+      (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) λ mounted.
+      subst (Good v) (sym known.end-volumes) (elim known.matches!match-outcome.branch [
+        | inl way ↦ absurd (grind only (way, mounted, known.end-volumes))
+        | inr way ↦ elim way.matches!in_default.is [
+          | inl is ↦
+              let d = e.done is.is in
+              (d.0, subst (λ r. Counted known.borrow-delete.new.medium.disk.now r) (sym back) d.1,
+                low_front v.medium.disk.now known.replace.result.disk.now known.borrow-delete.new.medium.disk.now known.args.vol now (e.valid is.is).0 (e.steady is.is))
+          | inr rest ↦ elim rest [
+            | inl is ↦
+                let whole : known.borrow-delete.new.medium.disk ≡ known.replace.result.disk = (e.refused is.is).0 in
+                let same : known.borrow-delete.new.medium.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+                (subst Loaded (sym whole) (first_loaded v known.replace.result (ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value)) was.2), subst (λ r. Counted known.borrow-delete.new.medium.disk.now r) (sym (back ∙ (e.refused is.is).1 ∙ part)) (subst (λ (f : Image). Counted f (counts v)) (sym same) was.3), same_front v.medium.disk.now known.borrow-delete.new.medium.disk.now same)
+            | inr is ↦ absurd (e.full is.is) ] ] ])
+
+pub look-returns-clause-good {𝓁} : look-returns-clause-good-goal {𝓁}
+unfolding Shown
+look-returns-clause-good known good =
+    let a = known.args in
+    let few = known.if-chunks-gt4194304.is in
+    let seal = known.borrow-select-3.new in
+    let e = known.select.ensures in
+    let l = known.load.ensures.done known.in-Done.is in
+    let i = known.index.ensures.value in
+    let fits_ : seal.chunks ≤ length a.refs.old = grind only (few, known.ranges) in
+    let back : take seal.chunks a.refs.new ≡ known.borrow.new =
+        lent seal.chunks a.refs.old a.refs.new known.index.result.old known.borrow.new fits_ i.0
+          (i.1 ∙ ap (λ x. x ++ drop seal.chunks a.refs.old) known.end-value) known.borrow.length in
+    let first : known.borrow-select-2.new.medium.disk ≡ a.area.old.medium.disk =
+        e.same (elim known.match-select.branch [ inl way ↦ grind only (way.in-Empty.is) | inr way ↦ grind only (way.in-Found.is) ]) ∙ known.read.ensures.same known.if-not-read.is in
+    let last : a.area.new.medium.disk ≡ known.borrow-load-2.new.medium.disk = known.fits.ensures.same (elim known.match-fits.branch [
+      | inl way ↦ grind only (way.in-Right.is)
+      | inr (inl way) ↦ grind only (way.in-Wrong.is)
+      | inr (inr way) ↦ absurd (grind only (way.value-is, good)) ]) in
+    let old = a.area.old.medium.disk in
+    let mid = known.borrow-select-2.new.medium.disk in
+    let new = a.area.new.medium.disk in
+    let now : new.now ≡ old.now = ap (λ (d : Disk). d.now) last ∙ l.3 ∙ ap (λ (d : Disk). d.now) first in
+    let begun = known.read.ensures.same known.if-not-read.is in
+    let graph_is = known.good.ensures.value known.if-not-good.is in
+    let shown : (seal.chunks ≡ old.now 1) × Shown old.now seal.area seal.generation seal.sum known.match-select.graph = elim known.match-select.branch [
+      | inl way ↦
+          let s = e.empty way.in-Empty.is in
+          (s.3 ∙ ap (λ (d : Disk). d.now 1) begun,
+            (subst (λ (d : Disk). Chosen d.now seal.area seal.generation seal.sum) begun
+                (subst (λ g. Chosen known.borrow-read-2.new.medium.disk.now seal.area g seal.sum) (sym s.1) (subst (λ t. Chosen known.borrow-read-2.new.medium.disk.now seal.area 0 t) (sym s.2) s.0)),
+              (λ some. absurd (omega (some, s.1))), graph_is.0, graph_is.1))
+      | inr way ↦
+          let s = e.found way.in-Found.is in
+          (s.2 ∙ ap (λ (d : Disk). d.now 1) begun,
+            (subst (λ (d : Disk). Chosen d.now seal.area seal.generation seal.sum) begun s.0,
+              (λ _. subst (λ g. Reads old.now (bank_at seal.generation) g) (sym way.graph-is) (subst (λ (d : Disk). Reads d.now (bank_at seal.generation) known.borrow-select.new) begun s.3)),
+              graph_is.0, graph_is.1)) ] in
+    subst (λ (c : Seal). (c.chunks ≤ 4194304) × Loaded new × Counted new.now (take c.chunks a.refs.new) × (c.chunks ≡ new.now 1)
+        × Shown new.now c.area c.generation c.sum a.graph.new × (new.now ≡ old.now)) (sym known.end-seal)
+      (subst (λ (g : List ℕ). (seal.chunks ≤ 4194304) × Loaded new × Counted new.now (take seal.chunks a.refs.new) × (seal.chunks ≡ new.now 1)
+        × Shown new.now seal.area seal.generation seal.sum g × (new.now ≡ old.now)) (sym known.end-graph)
+      (few, subst Loaded (sym last) l.0, subst (λ (d : Disk). Counted d.now (take seal.chunks a.refs.new)) (sym last) (subst (λ r. Counted known.borrow-load-2.new.medium.disk.now r) (sym back) l.1),
+        shown.0 ∙ ap (λ (f : Image). f 1) (sym now), subst (λ (f : Image). Shown f seal.area seal.generation seal.sum known.match-select.graph) (sym now) shown.1, now))
+
+pub commit-publish-outcome-requires {𝓁} : commit-publish-outcome-requires-goal {𝓁}
+unfolding Shown
+commit-publish-outcome-requires known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let same = known.replace.ensures.value ∙ known.area_means.ensures.value in
+    let first : plain known.replace.result.disk ≡ plain v.medium.disk = ap (λ (m : Medium). plain m.disk) same in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) first in
+    let asked = ap (λ (m : Medium). m.disk.frame.request) same in
+    (first_loaded v known.replace.result first was.2,
+      subst (λ (f : Image). Chosen f v.seal.area v.seal.generation v.seal.sum) (sym now) was.5.0,
+      was.4 ∙ ap (λ (f : Image). f 1) (sym now),
+      λ s is. subst (λ (r : Request). Meant r s) (sym asked)
+        (subst (λ (d : Disk). Publishing (before (record { kind = 7; vol = v.seal.area; other = v.seal.generation; words = v.work.old.draft; now = d.now; since = d.since })) v.seal.area v.seal.generation v.work.old.draft s) first is))
+
+pub commit-returns {𝓁} : commit-returns-goal {𝓁}
+unfolding Shown
+commit-returns known =
+    let v = known.args.volumes.old in
+    let was = known.requires.0.1 known.requires.1 in
+    let e = known.publish-outcome.ensures in
+    let same = known.replace.ensures.value ∙ known.area_means.ensures.value in
+    let first : plain known.replace.result.disk ≡ plain v.medium.disk = ap (λ (m : Medium). plain m.disk) same in
+    let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) first in
+    let mid = known.borrow-publish.new.medium.disk in
+    let m = known.match-outcome in
+    let idle : v.usable ≡ true → ⊥ = λ is. false_true (sym was.0 ∙ is) in
+    let kept : mid ≡ known.replace.result.disk → m.volumes-work-graph ≡ v.work.old.graph → m.volumes-seal ≡ v.seal → Sound known.args.volumes.new = λ whole graph seal.
+      let now_ : mid.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) whole ∙ now in
+      still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
+        (ap (λ (x : Volumes Token Medium). x.usable) known.end-volumes) (ap (λ (x : Volumes Token Medium). x.chunks) known.end-volumes) ((ap (λ (x : Volumes Token Medium). x.seal) known.end-volumes) ∙ seal) ((ap (λ (x : Volumes Token Medium). x.work.old.graph) known.end-volumes) ∙ graph) λ _.
+        subst (Good v) (sym known.end-volumes) (subst Loaded (sym whole) (first_loaded v known.replace.result first was.2), subst (λ (f : Image). Counted f (counts v)) (sym now_) was.3, same_front v.medium.disk.now mid.now now_) in
+    elim m.branch [
+      | inl way ↦
+          let d = e.done way.in-Done.is in
+          let n = e.next way.in-Done.is in
+          let seal = way.volumes-seal-is in
+          let long : length v.work.old.draft ≡ 16384 = grind only (known.ranges) in
+          subst Sound (sym known.end-volumes)
+            ((λ is. absurd (idle is)), λ _. (was.0, was.1, d.0, d.1 (counts v) (subst (λ (f : Image). Counted f (counts v)) (sym now) was.3),
+              ap (λ (s : Seal). s.chunks) seal ∙ n.1 ∙ was.4 ∙ ap (λ (f : Image). f 1) (sym now) ∙ sym (d.3 1 omega (inl omega) (elim (bank_place (v.seal.generation + 1)) [ inl a ↦ inl (omega (a)) | inr b ↦ inl (omega (b)) ])),
+              subst (λ g. Shown mid.now m.volumes-seal.area m.volumes-seal.generation m.volumes-seal.sum g) (sym way.volumes-work-graph-is)
+                (subst (λ (s : Seal). Shown mid.now s.area s.generation s.sum v.work.old.draft) (sym seal)
+                  (subst (λ a. Shown mid.now a known.borrow-publish-2.new.generation known.borrow-publish-2.new.sum v.work.old.draft) (sym n.0)
+                    (subst (λ g. Shown mid.now v.seal.area g known.borrow-publish-2.new.sum v.work.old.draft) (sym n.2)
+                      (subst (λ t. Shown mid.now v.seal.area (v.seal.generation + 1) t v.work.old.draft) (sym n.3)
+                        (d.4.0, (λ _. d.4.1), known.requires.2, known.requires.3)))))))
+      | inr (inl way) ↦ subst Sound (sym known.end-volumes) ((λ is. absurd (idle is)), λ is. absurd (false_true (sym way.volumes-mounted-is ∙ is)))
+      | inr (inr (inl way)) ↦ kept (e.refused way.in-Refused.is).0 way.volumes-work-graph-is way.volumes-seal-is
+      | inr (inr (inr way)) ↦ absurd (e.full way.in-Full.is) ]
