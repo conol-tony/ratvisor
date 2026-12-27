@@ -12,8 +12,11 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Head, Lease, Link, Page, Six, Talk, TalkSix, Ways
+from Rattle.rv_net.types use Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
+from Rattle.rv_switch.types use Frame as Original, Graph, Port
+pub from Rattle.rv_switch.specs use byte_as, entry, gets, long_as, port as wired, vlan_at
+pub from native.Bits use test_bit
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells
@@ -660,3 +663,54 @@ Stepped old new ways fours sixes =
     × CopiesOnlyIn old a × CopiesOnlyIn a d × CopiesOnlyIn d b × CopiesOnlyIn b new × Remembers old.share new.share
     × Brought old a ways fours sixes link × Uncopied a.share d.share
     × (Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)) × Served b new
+
+-- ---- The switches.
+
+-- Whether a machine's bit is there; and every copy since then is of a machine that has none.
+abbrev pub closed : ℕ → ℕ → Bool
+closed mask vm = test_bit mask (vm % 64)
+
+unfoldable pub Spared : Machine → Machine → ℕ → Type 0
+Spared old new mask = (i : ℕ) → old.share.copies ≤ i → i < new.share.copies
+  → (vm : ℕ) × (closed mask vm ≡ false) × (new.share.copy i 0 ≡ old.share.at (vm % 64)) × (new.share.copy i 1 ≡ old.share.long (vm % 64))
+
+abbrev pub gate : Wires → ℕ → Gate
+gate w vm = get_or w.gates (vm % 64) (record { stage = 0; owner = 0; binding = 0 })
+
+-- Whether what a machine sends has a tag.
+abbrev pub had : Graph → ℕ → Bool
+had g from_ = eqb (entry g from_).mode 3
+
+-- Machine `vm` got the frame `f` that came from `from_`, and nothing else was copied: it is one that the graph says gets it,
+-- with a tag just if its port is a trunk; and each of the copies shows the frame's own bytes, but for the tag.
+abbrev pub SentOn : Machine → Machine → Graph → ℕ → Original → Bool → ℕ → Type 0
+SentOn old new g from_ f tag vm =
+  (gets g from_ f vm ≡ true) × (eqb (wired g vm).mode 3 ≡ tag)
+    × Between old.share new.share (old.share.at vm) (old.share.long vm) 133120 (10 + long_as f (had g from_) tag) 1
+    × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < long_as f (had g from_) tag
+        → new.share.seen i (133130 + x) ≡ byte_as f (had g from_) tag (vlan_at (entry g from_) f) x)
+
+-- Of the first `n` machines, each got it once or not at all.
+unfoldable pub Spread : Machine → Machine → Graph → ℕ → Original → Bool → ℕ → Type 0
+Spread old new g from_ f tag zero = Uncopied old.share new.share
+Spread old new g from_ f tag (suc n) =
+  (m : Machine) × Spread old m g from_ f tag n × CopiesOnlyIn m new
+    × (Uncopied m.share new.share ⊎ SentOn m new g from_ f tag n)
+
+-- One step of the switches: frames are only taken; or the last was taken from machine `vm`, and then goes to those that get it
+-- without a tag, and to those that get it with one. No port is both.
+abbrev pub Switched : Machine → Machine → Graph → Type 0
+Switched old new g = OutOnly old new
+  ⊎ ((m : Machine) × (d : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m × CopiesOnlyIn m d × CopiesOnlyIn d new
+      × OutOnly old m × CameFrom old.share m.share vm 133120 × Spread m d g vm f false 64 × Spread d new g vm f true 64)
+
+unfoldable pub Rounds : Machine → Machine → Graph → ℕ → Type 0
+Rounds old new g zero = Uncopied old.share new.share
+Rounds old new g (suc n) = (m : Machine) × Rounds old m g n × CopiesOnlyIn old m × CopiesOnlyIn m new × Switched m new g
+
+-- All of the network's work: first the switches', and then the private networks', which touch no machine that is at a switch
+-- or unplugged, and change nothing that is noted of the copies before.
+abbrev pub Apart : Machine → Machine → Graph → Type 0
+Apart old new g = (m : Machine) × (mask : ℕ) × Rounds old m g 8 × CopiesOnlyIn old m × CopiesOnlyIn m new
+  × ((vm : ℕ) → vm < 64 → (wired g vm).mode ≢ 0 → test_bit mask vm ≡ true)
+  × Spared m new mask × Remembers m.share new.share
