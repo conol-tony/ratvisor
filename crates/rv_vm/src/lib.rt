@@ -78,8 +78,10 @@ const OWN_DEADLINE: u64 = 5;
 const OWN_TIMER: u64 = 6;
 const OWN_ENTRIES: u64 = 7;
 /// What its time-stamp counter is ahead of this processor's, for the VMCS (`ready`): the same for all of a machine's
-/// processors, and 0 for a machine that was never put in from an image.
+/// processors, and `COLD_CLOCK` for a machine that has not gone on from a cut.
 const OWN_CLOCK: u64 = 12;
+/// What it is for a machine that starts, for its processors (`change_over`) and in what the cut is made by (`forgo`) alike.
+const COLD_CLOCK: u64 = 0;
 const OWN_PRIORITY: u64 = 13;
 const OWN_SPURIOUS: u64 = 14;
 const OWN_SERVED: u64 = 16;
@@ -2583,6 +2585,7 @@ fn apic_write(hw: &mut Hw, local: &mut Local, vm: u64, k: u64, count: u64, slot:
     ensures itself { index ≡ 0x83f → 32 ≤ value % 256 → specs.Told hw.old hw.new (specs.vcpu_at vm k + value % 256 / 64) (2 ^ (value % 256 % 64)) }
     ensures quiet { index ≢ 0x830 → index ≢ 0x83f → hw.new ≡ hw.old }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures deadline { index ≡ 0x6e0 → specs.word local.new slot 5 ≡ value }
     ensures no_other { index ≢ 0x6e0 → specs.word local.new slot 5 ≡ specs.word local.old slot 5 }
 {
@@ -2642,6 +2645,7 @@ fn handle_vm(
           → (m : specs.Machine) × specs.Sends hw.old m vm k count (specs.written regs.old) × (hw.new.posts ≡ m.posts) × (hw.new.posted ≡ m.posted)
     }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     if reason == EXIT_IO {
         return exit_io(hw, regs, config, vm);
@@ -3168,6 +3172,7 @@ fn begin(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, sipi: u64
     ensures runs { (specs.word local.new slot 1 ≡ 1) × (specs.word local.new slot 2 ≡ 0) }
     ensures rest { (j : ℕ) → j < 32 → j ≢ 1 → j ≢ 2 → specs.word local.new slot j ≡ specs.word local.old slot j }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     // RSI has where the boot parameters are, or after a SIPI RDX the processor's signature.
     let mut signature: u64 = 0;
@@ -3322,6 +3327,7 @@ fn ready(hw: &mut Hw, local: &mut Local, slot: u64, cycles: u64) -> bool
     ensures done { result ≡ true → specs.Turned hw.old hw.new }
     ensures frame { specs.VmcsOnly hw.old hw.new }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures waits { specs.StillWaits hw.new local.old local.new slot }
     ensures delivers { result ≡ true → specs.Delivers hw.old hw.new local.old slot }
     ensures gives { result ≡ true → specs.Gives hw.old hw.new local.old local.new slot }
@@ -3388,6 +3394,7 @@ fn end(hw: &mut Hw, local: &mut Local, slot: u64, why: u64)
     requires place { slot < 16 }
     ensures { hw.new ≡ hw.old }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures rest { (j : ℕ) → j < 32 → j ≢ 4 → specs.word local.new slot j ≡ specs.word local.old slot j }
     ensures started { specs.word local.new slot 1 ≡ specs.word local.old slot 1 }
 {
     let vm = own(local, slot, OWN_ORDER).wrapping_sub(1) % 64;
@@ -3441,6 +3448,7 @@ fn parks(hw: &mut Hw, local: &mut Local, cpu: u64, slot: u64) -> bool
     ensures yes { result ≡ true → (hw.new ≡ specs.with_share hw.old (specs.released hw.old.share slot)) × (specs.word local.new slot 0 ≡ 0) }
     ensures no { result ≡ false → (hw.new ≡ hw.old) × (local.new ≡ local.old) }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     let order = own(local, slot, OWN_ORDER);
     if order == 0 || hw_given(hw, cpu, slot) != 0 {
@@ -3729,6 +3737,7 @@ fn hand_out(hw: &mut Hw, local: &mut Local, saved: &mut Saved, stage: &mut [u64;
     ensures place { specs.Changed saved.old saved.new slot }
     ensures keeps { specs.StillCarry saved.old saved.new }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     if part == 0 {
         // No processor runs the machine, so nothing comes any more after this.
@@ -3868,6 +3877,7 @@ fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layou
         specs.word local.old slot 24 ≡ 0 → specs.word local.new slot 0 ≢ 0 → specs.word local.new slot 1 ≢ 0
           → specs.Cleared hw.old hw.new slot
     }
+    ensures cold { specs.word local.old slot 24 ≡ 0 → specs.word local.new slot 0 ≢ 0 → specs.ColdClock local.new slot }
 {
     if parks(hw, local, cpu, slot) || goes_on(hw, local, cpu, slot) {
         return;
@@ -3881,12 +3891,13 @@ fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layou
         set_own(local, slot, word, 0);
         word += 1;
     }
-    // Its timer and its other entries are masked.
+    // Its timer and its five other entries are masked: these six and no more, as its clock comes next to them.
     word = 0;
-    while word < 7 {
-        set_own(local, slot, OWN_TIMER + word % 7, if word < 7 { 0x1_0000 } else { 0 });
+    while word < 6 {
+        set_own(local, slot, OWN_TIMER + word, 0x1_0000);
         word += 1;
     }
+    set_own(local, slot, OWN_CLOCK, COLD_CLOCK);
     set_own(local, slot, OWN_PRIORITY, 0);
     set_own(local, slot, OWN_SPURIOUS, 0xff);
     // The machine is held before anything is written to it. If the shell has taken the order
@@ -3941,6 +3952,7 @@ fn fresh(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout, slo
     }
     ensures cleared { specs.word local.old slot 1 ≡ 0 → specs.word local.new slot 1 ≢ 0 → specs.Cleared hw.old hw.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures rest { (j : ℕ) → 5 ≤ j → j < 32 → specs.word local.new slot j ≡ specs.word local.old slot j }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures anew { specs.get_or saved.old.afresh slot 0 ≡ 1 → specs.get_or saved.new.afresh slot 0 ≡ 1 }
 {
@@ -3990,6 +4002,7 @@ fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
         (i : ℕ) → i < 4 → specs.Joined hw.old hw.new local.old local.new slot (specs.vcpu_at vm k + i) i
     }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures kept { (v : ℕ) → v < 256 → specs.Waits local.old slot v → specs.Waits local.new slot v }
     ensures rest { specs.TakesAt hw.old hw.new (specs.vcpu_at vm k) 4 }
     ensures clock { (specs.word local.new slot 5 ≡ specs.word local.old slot 5) × (specs.word local.new slot 6 ≡ specs.word local.old slot 6) }
@@ -4008,6 +4021,7 @@ fn gather(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
 fn alarm(local: &mut Local, slot: u64, now: u64)
     requires { slot < 16 }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures rings { specs.Alarm local.old local.new slot now }
 {
     let deadline = own(local, slot, OWN_DEADLINE);
@@ -4028,6 +4042,7 @@ fn take_init(hw: &mut Hw, local: &mut Local, slot: u64, vm: u64, k: u64)
     ensures rest { specs.TakesAt hw.old hw.new (specs.vcpu_at vm k + 4) 1 }
     ensures inited { specs.Inited hw.old hw.new local.old local.new slot (specs.vcpu_at vm k + 4) k }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     if hw_word_get(hw, vcpu(vm, k, VCPU_INIT)) == 0 {
         return;
@@ -4055,6 +4070,7 @@ fn take_sipi(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, vm: u
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures place { specs.Changed saved.old saved.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     if hw_word_get(hw, vcpu(vm, k, VCPU_SIPI)) == 0 {
         return;
@@ -4082,6 +4098,7 @@ fn collect(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64, now: u6
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures place { specs.Changed saved.old saved.new slot }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures due { specs.NoneDue local.new slot now }
     ensures collected { specs.Collected hw.old hw.new local.old local.new slot now }
 {
@@ -4118,6 +4135,7 @@ fn choose(hw: &mut Hw, local: &mut Local, saved: &mut Saved, loaded: u64, until:
     ensures { specs.TakesOnly hw.old hw.new }
     ensures slot { result ≤ 16 }
     ensures places { (i : ℕ) → i < 16 → specs.Changed saved.old saved.new i }
+    ensures same_clocks { (i : ℕ) → i < 16 → specs.word local.new i 12 ≡ specs.word local.old i 12 }
     ensures all { (loaded : ℕ) → specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old loaded → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new loaded }
 {
     let mut slot: u64 = 0;
@@ -4192,6 +4210,7 @@ const IDT_VECTORING: u64 = 0x4408;
 fn put_back(local: &mut Local, slot: u64, vectoring: u64)
     requires { slot < 16 }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
     ensures none { vectoring / 2 ^ 31 % 2 ≡ 0 → local.new ≡ local.old }
     ensures again {
         vectoring / 2 ^ 31 % 2 ≡ 1 → vectoring / 256 % 8 ≡ 0 → specs.Waits local.new slot (vectoring % 256)
@@ -4244,6 +4263,7 @@ fn go(
     }
     ensures last { (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs) }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
 {
     if !ready(hw, local, slot, cycles) {
         return VMCS_FAILED;
@@ -4744,7 +4764,7 @@ fn forgo(hw: &Hw, vm: u64)
         k += 1;
     }
     hw_word_put(hw, owner_at(vm, OWNER_GATE), 0);
-    hw_word_put(hw, owner_at(vm, OWNER_CLOCK), 0);
+    hw_word_put(hw, owner_at(vm, OWNER_CLOCK), COLD_CLOCK);
     hw_word_put(hw, owner_at(vm, OWNER_CUT), 0);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), 0);
 }
@@ -4886,6 +4906,21 @@ fn settle_ring(hw: &mut Hw, turns: &mut Turns, vm: u64, ring: u64)
     refresh(turns, vm, ring, came);
 }
 
+/// What a machine's counter is, which is `ahead` of the processors', when theirs is `now`: as its guest reads it.
+fn clock_at(now: u64, ahead: u64) -> u64
+    ensures { result ≡ (now + ahead) % 18446744073709551616 }
+    ensures cold { ahead ≡ 0 → result ≡ now }
+{
+    now.wrapping_add(ahead)
+}
+
+/// How far a machine's counter has to be ahead of the processors' for it to be `cut` when theirs is `now`.
+fn clock_from(cut: u64, now: u64) -> u64
+    ensures { (now + result) % 18446744073709551616 ≡ cut }
+{
+    cut.wrapping_sub(now)
+}
+
 /// The cut, once the machine is parked and all that was taken of it has ended. From here on nothing of the machine changes: not
 /// its memory, nor its processors, nor its devices; and its time-stamp counter stands still. A second cut of a job is the first.
 pub fn cut(hw: &mut Hw, turns: &mut Turns, slots: &Slots, vm: u64, generation: u64) -> bool
@@ -4905,7 +4940,7 @@ pub fn cut(hw: &mut Hw, turns: &mut Turns, slots: &Slots, vm: u64, generation: u
     settle_ring(hw, turns, vm, DISK);
     settle_ring(hw, turns, vm, NET);
     settle_ring(hw, turns, vm, SENT);
-    let time = hw_tsc(hw).wrapping_add(hw_word_get(hw, owner_at(vm, OWNER_CLOCK)));
+    let time = clock_at(hw_tsc(hw), hw_word_get(hw, owner_at(vm, OWNER_CLOCK)));
     hw_word_put(hw, owner_at(vm, OWNER_CUT), time);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), generation);
     true
@@ -5148,7 +5183,7 @@ pub fn release(hw: &mut Hw, vm: u64, generation: u64)
         return;
     }
     if hw_word_get(hw, owner_at(vm, OWNER_CUT_OF)) == generation {
-        let clock = hw_word_get(hw, owner_at(vm, OWNER_CUT)).wrapping_sub(hw_tsc(hw));
+        let clock = clock_from(hw_word_get(hw, owner_at(vm, OWNER_CUT)), hw_tsc(hw));
         hw_word_put(hw, owner_at(vm, OWNER_CLOCK), clock);
     }
     let mut k: u64 = 0;

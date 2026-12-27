@@ -161,6 +161,7 @@ is settled before the cut. What was already shown of the console is not kept.
 
 ## The rate
 
+A machine that starts has the offset 0 on all of its processors, and so its first cut is made by the counter that its guest reads.
 The machine's offset moves its counter and does not change how fast it goes. So the rate has to be the same where it goes on:
 
 * The **source** has to be the same. A machine that was told what CPUID's leaf 0x15 says goes on only where that says it too.
