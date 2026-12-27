@@ -2207,7 +2207,7 @@ rv_net ¦ out-no-hops ¦     if h.bytes[8] < 2 { ¦     if h.bytes[8] < 1 {
 # The port outside is the next connection's.
 rv_net ¦ out-next-port ¦ if way { way_port } else { PORTS + n };⏎    let outside ¦ if way { way_port } else { PORTS + n + 1 };⏎    let outside
 # A port to which there is a way in is taken for that of another machine.
-rv_net ¦ way-out-any-machine ¦         if found != 0 && found / 0x1_0000 == port + vm % 64 * 0x1_0000 { ¦         if found != 0 && found / 0x1_0000 % 0x1_0000 == port {
+rv_net ¦ way-out-any-machine ¦         if found != 0 && found / 0x1_0000_0000 % 64 == vm % 64 && found / 0x1_0000 % 0x1_0000 == port { ¦         if found != 0 && found / 0x1_0000 % 0x1_0000 == port {
 # Over IPv6, a packet goes outside with the machine's own address.
 rv_net ¦ out-six-own-address ¦     turn_six(&mut new, protocol, true, outside, port); ¦     turn_six(&mut new, protocol, true, six_in(h, 8), port);
 # Over IPv6, a packet keeps its hops.
@@ -3979,7 +3979,7 @@ rv_net ¦ wires-shut-of-0 ¦ ways.shut >> vm % 64 & 1 != 0 ¦ ways.shut >> 0 & 1
 # A shut machine is told of the network's addresses.
 rv_net ¦ wires-tell-shut ¦         if !elsewhere(ways, vm) {⏎            tell( ¦         if !elsewhere(ways, 0) {⏎            tell(
 # A shut machine's connection still brings frames in.
-rv_net ¦ wires-talk-to-quiet ¦     shut(ways, vm) || ways.fresh >> ¦     ways.fresh >>
+rv_net ¦ wires-talk-to-quiet ¦     shut(ways, vm) || is_new(ways, vm) ¦     is_new(ways, vm)
 # The gate is not bound to the port's generation.
 rv_net ¦ gate-any-binding ¦ && g.binding == wires.graph.ports[(vm % 64) as usize].binding { ¦ && g.binding <= g.binding {
 # A gate is opened by whoever asks, also one that was shut.
@@ -4239,8 +4239,8 @@ rv_net ¦ n2r-held-opens ¦     if held(wires, vm) {⏎        return;⏎    }�
 rv_net ¦ n2r-hold-forgotten ¦     wires.held = wires.held | 1 << vm % 64; ¦     wires.held = wires.held | 0 << vm % 64;
 # What comes in by a way is noted as by another machine's.
 rv_net ¦ n2r-way-back-gone ¦             if !leads_to(ways, port, vm, inner) {⏎                return NO_WAY;⏎            }⏎            hw_word_put(hw, CONNECTIONS ¦             hw_word_put(hw, CONNECTIONS
-# Outside the proofs, which have no word for which of two ways a peer used: tools/net-switch.py has (two_ways, many_ways).
-~rv_net ¦ n2r-first-way ¦     if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }⏎}⏎⏎/// The connection for what a machine sends: ¦     way_out(ways, vm, inner)⏎}⏎⏎/// The connection for what a machine sends:
+# Two ways lead to a machine's port, no peer is noted, and what it sends leaves by the first (tools/net-switch.py: two_ways, many_ways).
+rv_net ¦ n2r-first-way ¦     if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }⏎}⏎⏎/// The connection for what a machine sends: ¦     way_out(ways, vm, inner)⏎}⏎⏎/// The connection for what a machine sends:
 # Outside the proofs: a peer's port that came in by one way comes in by another at once (two_ways).
 ~rv_net ¦ n2r-two-alike ¦             if t.there != there && time < used.saturating_add(ONE_WAY) {⏎                return false;⏎            } ¦ 
 # Outside the proofs: the card's registers, and what is on the drive of it (uplink_doubts).
@@ -4542,6 +4542,52 @@ rv_net ¦ place-other-in-six ¦         let n = (start + i) % COUNT;⏎        l
 rv_net ¦ place-first-out ¦     let start = first_of(what, ip);⏎    let mut oldest = start; ¦     let start = first_of(what, ip);⏎    let mut oldest = 0;
 # What comes from outside takes a connection's place, although no way in leads anywhere.
 rv_net ¦ came-unled ¦     let n = answered(fours, &key, key_l4, error); ¦     let _ = connection(hw, fours, 1024, from);⏎    let n = answered(fours, &key, key_l4, error);
+# The frame that is asked about is not the one that goes on: it is read from where frames from outside are.
+rv_net ¦ admit-other-frame ¦                 if passes(ways, vm, card_of(hw, vm), &f) { ¦                 if passes(ways, vm, card_of(hw, vm), &original(hw, FROM_OUTSIDE + FRAME, len)) {
+# A machine that is new sends whatever it likes.
+rv_net ¦ admit-new-as-all ¦     if !is_new(ways, vm) {⏎        return true;⏎    } ¦     if !is_new(ways, vm) || f.len != 0 {⏎        return true;⏎    }
+# Nobody asks from which card a frame is.
+rv_net ¦ admit-any-sender ¦     if !private_passes(f.len, kind_in(f), sender_in(f), mac) { ¦     if !private_passes(f.len, kind_in(f), mac, mac) {
+# The card's address is read a byte further on.
+rv_net ¦ admit-sender-beside ¦     let high = f.bytes[6] as u64 * 256 + f.bytes[7] as u64; ¦     let high = f.bytes[7] as u64 * 256 + f.bytes[8] as u64;
+# A peer is noted without the port outside that it spoke to.
+rv_net ¦ noted-without-port ¦                 if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) { ¦                 if !note_in(hw, fours, ways, vm, what, from, 0) {
+# The same over IPv6.
+rv_net ¦ noted-without-port-six ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, found % 0x1_0000) { ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, 0) {
+# What a peer sends over IPv6 is led in, and it is noted in a copy, which is lost (tools/net-switch.py: two_ways_six).
+rv_net ¦ noted-in-a-copy-six ¦                 if !note_in_six(hw, sixes, ways, vm, what, from, found % 0x1_0000) { ¦                 let mut copy = *sixes;⏎                if !note_in_six(hw, &mut copy, ways, vm, what, from, found % 0x1_0000) {
+# The same over IPv4.
+rv_net ¦ noted-in-a-copy ¦                 if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) { ¦                 let mut copy = *fours;⏎                if !note_in(hw, &mut copy, ways, vm, what, from, found % 0x1_0000) {
+# A peer is noted under the port outside, not under its own.
+rv_net ¦ noted-other-peer ¦ peer(&h, protocol, header, true), false) + CAME_IN; ¦ peer(&h, protocol, header, false), false) + CAME_IN;
+# The same over IPv6.
+rv_net ¦ noted-other-peer-six ¦ peer(&h, protocol, 40, true), false) + CAME_IN; ¦ peer(&h, protocol, 40, false), false) + CAME_IN;
+# It is noted as a connection that the machine opened.
+rv_net ¦ noted-as-own ¦ peer(&h, protocol, header, true), false) + CAME_IN; ¦ peer(&h, protocol, header, true), false) + 0 * CAME_IN;
+# There is no place to note it, and it is led in although two ways lead there.
+rv_net ¦ noted-nowhere-goes-on ¦         return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);⏎    }⏎    talks[oldest as usize] = TalkSix ¦         return true;⏎    }⏎    talks[oldest as usize] = TalkSix
+# An answer to a peer leaves from the first way that leads there, whichever is noted.
+rv_net ¦ back-by-first-way ¦             hw_word_put(hw, CONNECTIONS + n, seconds(hw) + 1);⏎            return port;⏎ ¦             hw_word_put(hw, CONNECTIONS + n, seconds(hw) + 1);⏎            return way_out(ways, vm, inner);⏎
+# The same over IPv6.
+rv_net ¦ back-by-first-way-six ¦             hw_word_put(hw, SIX_CONNECTIONS + n, seconds(hw) + 1);⏎            return port;⏎ ¦             hw_word_put(hw, SIX_CONNECTIONS + n, seconds(hw) + 1);⏎            return way_out(ways, vm, inner);⏎
+# The way that a peer came by is gone, and its answer leaves as a connection of the machine's own.
+rv_net ¦ back-gone-as-own-six ¦                 return NO_WAY;⏎            }⏎            hw_word_put(hw, SIX_CONNECTIONS ¦                 return 0;⏎            }⏎            hw_word_put(hw, SIX_CONNECTIONS
+# Two ways lead there, no peer is noted, and it leaves by the first over IPv6.
+rv_net ¦ back-two-by-first-six ¦     if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }⏎}⏎⏎/// The connection for what a machine sends, as ¦     way_out(ways, vm, inner)⏎}⏎⏎/// The connection for what a machine sends, as
+# No note is looked for over IPv6: every answer is a connection of the machine's own.
+rv_net ¦ back-unasked-six ¦ there, false) + CAME_IN, to, port) };⏎    if way_port >= NO_WAY {⏎        return nothing(true);⏎    }⏎    let way = way_port != 0;⏎    let n = if way { 0 } else { open_six( ¦ there, false), to, port) };⏎    if way_port >= NO_WAY {⏎        return nothing(true);⏎    }⏎    let way = way_port != 0;⏎    let n = if way { 0 } else { open_six(
+# Two ways are taken for one.
+rv_net ¦ back-two-is-one ¦             if some {⏎                return true;⏎            } ¦             if some {⏎                return false;⏎            }
+# A machine's own connection over IPv6 is put where one that came in would be looked for.
+rv_net ¦ place-own-as-came-six ¦     let start = first_six(what, ip, host); ¦     let start = first_six(what, ip, 0);
+# A private machine whose gate is shut is not: the next one is.
+rv_net ¦ gate-private-shut-next ¦         } else if stage == SHUT {⏎            all.shut = all.shut | 1 << vm; ¦         } else if stage == SHUT {⏎            all.shut = all.shut | 1 << (vm + 1) % 64;
+# One that is new is taken for one whose gate is open for all.
+rv_net ¦ gate-private-new-next ¦             all.fresh = all.fresh | 1 << vm; ¦             all.fresh = all.fresh | 1 << (vm + 1) % 64;
+# What comes from outside is led to a machine that is new.
+rv_net ¦ gate-new-hears ¦     shut(ways, vm) || is_new(ways, vm) ¦     shut(ways, vm)
+# With no card there is a frame to send, though there was no turn.
+rv_net ¦ last-idle-sends ¦     if hw_net_mac(hw) == 0 {⏎        return nothing(false);⏎    }⏎    if !nic_works(hw) { ¦     if hw_net_mac(hw) == 0 {⏎        return Frame { at: FROM_INSIDE + FRAME, len: nothing(false).len + 60, busy: false };⏎    }⏎    if !nic_works(hw) {
 # For which binding a machine's ways in were made is forgotten in the middle of a run.
 rv_net ¦ bound-forgotten ¦         let cut = link_down(hw, vm); ¦         wires.bound[vm as usize] = 0;⏎        let cut = link_down(hw, vm);
 # The private networks run with the ways as they were given, not with those that the gates leave.
