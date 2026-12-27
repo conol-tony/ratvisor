@@ -11,7 +11,12 @@ in the crate `ratvisor` (HOOK below), and nothing else changed. That copy is not
 In the machine a program (GUEST below) keeps every processor busy and looks at itself: vector registers, the time-stamp counter over all
 processors, timers, wakeups from one processor to another, and blocks on its disk. It says once a second what it found.
 
-usage: vm-park.py RUN_DIR --vcpus N [--rounds N] [--mib MIB] [--keep-tree]
+The copy also notes, at each entry of machine 0, the offset that its VMCS has for the time-stamp counter, and the guest's time then (PROBE).
+So each job checks that all processors have the clock that the cut is made by, that no guest time before the cut is after it, and that the
+first guest time after the release is not before it. The two that start new machines, and how long the host let QEMU wait, are told too:
+a second machine's memory is cleared and its Linux loaded by the processor that the first one shares, which takes seconds on a busy host.
+
+usage: vm-park.py RUN_DIR --vcpus N [--rounds N] [--first cut|cancel] [--mib MIB] [--keep-tree]
 
 RUN_DIR gets result.txt, serial.log, and the tree. The exit status is 0 only if every check passed. Disks are scratch files.
 """
@@ -25,6 +30,43 @@ HOOK = r'''
 /// ONLY FOR tools/vm-park.py: a job for machine 0, in the job's reserved words 20 to 23 (step, generation, when, kind).
 fn park_word(hw: &Hw, at: u64) -> u64 { hw_word_get(hw, job_at(at)) }
 fn park_set(hw: &Hw, at: u64, value: u64) { hw_word_put(hw, job_at(at), value); }
+/// How many of the processors have another clock than the one that the cut is made by, or, once there is a cut, a last time after
+/// it or a first time before it. `first` says whether the first times count.
+fn park_clocks(hw: &Hw, first: bool) -> u64 {
+    let count = hw_word_get(hw, 24576 + 2);
+    let ahead = hw_word_get(hw, owner_at(0, 48));
+    let time = cut_time(hw, 0);
+    let mut wrong: u64 = 0;
+    let mut k: u64 = 0;
+    while k < count && k < 4 {
+        if park_word(hw, 24 + k) != ahead { wrong += 1; }
+        if time != 0 && park_word(hw, 28 + k) > time && !first { wrong += 0x100; }
+        if first && park_word(hw, 32 + k) < time { wrong += 0x1_0000; }
+        k += 1;
+    }
+    wrong
+}
+/// Whether each of them had a turn since the cut.
+fn park_entered(hw: &Hw) -> bool {
+    let count = hw_word_get(hw, 24576 + 2);
+    let mut k: u64 = 0;
+    while k < count && k < 4 {
+        if park_word(hw, 32 + k) == 0 { return false; }
+        k += 1;
+    }
+    true
+}
+/// In microseconds, the longest that one of the words from `at` on says, less `from`.
+fn park_most(hw: &Hw, at: u64, from: u64) -> u64 {
+    let mut most: u64 = 0;
+    let mut k: u64 = 0;
+    while k < 4 {
+        let v = park_word(hw, at + k);
+        if v > from && v - from > most { most = v - from; }
+        k += 1;
+    }
+    most / (hw_tsc_khz(hw) / 1000 + 1)
+}
 fn park_end(hw: &mut Hw, good: bool, step: u64) {
     say(hw, if good { b"PARKTEST good" } else { b"PARKTEST BAD" }, step);
     park_set(hw, 20, 0);
@@ -40,6 +82,12 @@ fn park_test(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, d
         park_set(hw, 21, next);
         park_set(hw, 22, hw_tsc(hw));
         park_set(hw, 23, char);
+        // Before anything is asked, the first time of all with the clock of a machine that never stood still.
+        say(hw, b"PARKTEST clocks before", park_clocks(hw, false) % 0x100);
+        say(hw, b"PARKTEST longest start us", park_most(hw, 40, 0));
+        say(hw, b"PARKTEST longest between turns us", park_most(hw, 36, 0));
+        let mut k: u64 = 0;
+        while k < 8 { park_set(hw, 36 + k, 0); k += 1; }
         // A wrong job may do nothing.
         release(hw, 0, next);
         if parked(hw, 0, next) || cut(hw, turns, &disks.slots, 0, next) { park_end(hw, false, 100); return true; }
@@ -61,6 +109,9 @@ fn park_test(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, d
         }
         if !cut(hw, turns, &disks.slots, 0, generation) { return false; }
         say(hw, b"PARKTEST cut after ms", since);
+        say(hw, b"PARKTEST clocks at the cut", park_clocks(hw, false));
+        let mut k: u64 = 0;
+        while k < 4 { park_set(hw, 32 + k, 0); park_set(hw, 44 + k, 0); k += 1; }
         // The wrong job neither exports nor releases.
         release(hw, 0, generation + 1);
         if !parked(hw, 0, generation) || released(hw, 0, generation) { park_end(hw, false, 103); return true; }
@@ -82,7 +133,11 @@ fn park_test(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, d
         park_set(hw, 20, 3);
         return false;
     }
-    if !released(hw, 0, generation) { return false; }
+    if !released(hw, 0, generation) || kind != 20 && !park_entered(hw) { return false; }
+    if kind != 20 {
+        say(hw, b"PARKTEST clocks after", park_clocks(hw, true));
+        say(hw, b"PARKTEST first turn after us", park_most(hw, 32, cut_time(hw, 0)));
+    }
     if park(hw, 0, 0) || export_none(hw, config, generation) { park_end(hw, false, 104); return true; }
     park_end(hw, true, kind);
     true
@@ -177,7 +232,34 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
 '''
 USES = """use rv_hw::{hw_settle, hw_tsc, hw_tsc_khz, hw_vm_at, hw_vm_long, hw_vm_window, hw_word_get, hw_word_put};
 use rv_state::{CRC_START, Profile, Record, devices_check, profile_check};
-use rv_vm::{adopt, cut, cut_time, device_in, device_out, export, import, job_at, park, parked, profile, release, released, set_cut, stop, wipe};
+use rv_vm::{adopt, cut, cut_time, device_in, device_out, export, import, job_at, owner_at, park, parked, profile, release, released, set_cut, stop, wipe};
+"""
+
+# In rv_vm: what each entry of machine 0 has, in words 24 to 47 of the job: the VMCS's offset, the guest's time at the last entry and at the
+# first since the cut, and the longest between two; and the longest that a processor took over new places.
+PROBE = r'''
+fn park_probe(hw: &mut Hw, slot: u64)
+    requires { specs.ready ≤ hw.old.mode }
+{
+    let order = hw_held(hw, slot % 16);
+    let k = order / 0x100 % 64;
+    if order == 0 || (order - 1) % 64 != 0 || k >= 4 { return; }
+    let mut ahead = 0u64;
+    if hw_vmread(hw, TSC_OFFSET, &mut ahead) != 0 { ahead = 0xbad; }
+    let raw = hw_tsc(hw);
+    let time = raw.wrapping_add(ahead);
+    hw_word_put(hw, job_at(24 + k), ahead);
+    hw_word_put(hw, job_at(28 + k), time);
+    if hw_word_get(hw, job_at(32 + k)) == 0 { hw_word_put(hw, job_at(32 + k), time); }
+    let before = hw_word_get(hw, job_at(44 + k));
+    if before != 0 && raw > before && raw - before > hw_word_get(hw, job_at(36 + k)) { hw_word_put(hw, job_at(36 + k), raw - before); }
+    hw_word_put(hw, job_at(44 + k), raw);
+}
+'''
+READY = "    if !ready(hw, local, slot, cycles) {\n        return VMCS_FAILED;\n    }\n"
+TAKES = "            take_over_and_answer(hw, &mut local, &mut saved, config, layout, &mut stage, cpu);\n"
+TAKES_TIMED = "            let began = hw_tsc(hw);\n" + TAKES + """            let took = hw_tsc(hw).wrapping_sub(began);
+            if took > hw_word_get(hw, job_at(40 + cpu % 4)) { hw_word_put(hw, job_at(40 + cpu % 4), took); }
 """
 
 GUEST = r'''
@@ -310,6 +392,14 @@ def tree(run):
     text = text.replace("/// Handles one exit, as `handle_exit` does", HOOK + "\n/// Handles one exit, as `handle_exit` does")
     text = text.replace("use rv_vm::{GIVEN_BACK,", USES + "use rv_vm::{GIVEN_BACK,")
     open(path, "w").write(text)
+    path = os.path.join(top, "crates", "rv_vm", "src", "lib.rt")
+    text = open(path).read()
+    for old in (READY, TAKES, "/// One turn of the virtual processor that is loaded"):
+        if text.count(old) != 1:
+            raise SystemExit(f"vm-park.py: the crate rv_vm does not have {old!r} once")
+    text = text.replace(READY, READY + "    park_probe(hw, slot);\n").replace(TAKES, TAKES_TIMED)
+    text = text.replace("/// One turn of the virtual processor that is loaded", PROBE + "\n/// One turn of the virtual processor that is loaded")
+    open(path, "w").write(text)
     done = subprocess.run(["bash", os.path.join(top, "tools", "build.sh")], capture_output=True, text=True)
     open(os.path.join(run, "build.log"), "w").write(done.stdout + done.stderr)
     if done.returncode != 0:
@@ -345,6 +435,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("run"); a.add_argument("--vcpus", type=int, required=True); a.add_argument("--rounds", type=int, default=2)
     a.add_argument("--mib", type=int, default=256); a.add_argument("--keep-tree", action="store_true")
+    a.add_argument("--first", choices=("cut", "cancel"), default="cut")
     a = a.parse_args()
     if not 1 <= a.vcpus <= 4:
         raise SystemExit("--vcpus: 1 to 4")
@@ -360,6 +451,19 @@ def main():
 
     def say(text):
         print(text, flush=True); print(text, file=out, flush=True)
+
+    def waited():
+        """How long the host let a thread of this QEMU wait for a processor so far, in ms: the one that waited longest."""
+        most = 0
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if run.encode() not in open(f"/proc/{pid}/cmdline", "rb").read() or "qemu" not in os.readlink(f"/proc/{pid}/exe"):
+                    continue
+                for t in os.listdir(f"/proc/{pid}/task"):
+                    most = max(most, int(open(f"/proc/{pid}/task/{t}/schedstat").read().split()[1]) // 1000000)
+            except (OSError, IndexError):
+                pass
+        return most
 
     def expect(name, good, detail=""):
         nonlocal bad
@@ -398,8 +502,8 @@ def main():
                 expect(f"{name}: vector registers, counter, timers, wakeups and disk", lost == [0] * 5, " ".join(map(str, lost)))
                 expect(f"{name}: all of it goes on", loops > was[4] and naps > was[7] and pings > was[9] and disks > was[11] and cpus == a.vcpus,
                        f"beats {was[0]}-{n}, {loops - was[4]} turns, {naps - was[7]} naps, {pings - was[9]} pings, {disks - was[11]} blocks")
-                # ratvisor's own lines, of which a job has five at most, can stand in the middle of a beat's.
-                expect(f"{name}: the beats are there", n - was[0] - len(seen) <= 5 or was[0] == 0, f"{len(seen)} of {n - was[0]}")
+                # ratvisor's own lines, of which a job has eleven at most, can stand in the middle of a beat's.
+                expect(f"{name}: the beats are there", n - was[0] - len(seen) <= 11, f"{len(seen)} of {n - was[0]}")
                 gap = max(b[12] for b in seen)
                 expect(f"{name}: the clock did not jump", gap < 4000, f"longest beat {gap} ms")
                 return now
@@ -407,17 +511,36 @@ def main():
             first = beat(4)
             while first[-1][11] == 0 and len(first) < 60:
                 first += beat()
-            was = look("before", [0] * 13, first)
+            # What the machine said while nobody looked comes at once now. It is of the time before any job, in which the other machine
+            # started on a processor that this one shares: gaps and late timers in it are told, and are not the parking's.
+            live = 0
+            while live < 3:
+                start = time.monotonic()
+                first += beat()
+                live = live + 1 if time.monotonic() - start > 0.25 else 0
+            was = first[-1]
+            lost = [was[i] for i in (3, 5, 8, 10)]
+            expect("before any job: vector registers, counter, wakeups and disk", lost == [0] * 4, " ".join(map(str, lost)))
+            say(f"  [note] before any job: beats {first[0][0]}-{was[0]}, longest {max(b[12] for b in first)} ms, late timers {was[6]}, "
+                f"the host let QEMU wait {waited()} ms, load {os.getloadavg()[0]:.1f}")
+            jobs = [(b"\x10", 0x10, "cut and release"), (b"\x14", 0x14, "given up"), (b"\x0e", 0x0e, "out, wiped, in again")]
+            if a.first == "cancel":
+                jobs[0], jobs[1] = jobs[1], jobs[0]
             for turn in range(a.rounds):
-                for key, code, name in ((b"\x10", 0x10, "cut and release"), (b"\x14", 0x14, "given up"), (b"\x0e", 0x0e, "out, wiped, in again")):
-                    start = time.monotonic()
+                for key, code, name in jobs:
+                    start, host = time.monotonic(), waited()
                     sh.io.sendall(key)
                     text = sh.until(r"PARKTEST (good|BAD) [0-9a-f]{16}", 90)
                     took = time.monotonic() - start
                     notes = re.findall(r"PARKTEST [^\r\n]*", text)
                     expect(f"{name}, {turn + 1}", "BAD" not in text and re.search(rf"PARKTEST good (0x)?0*{code:x}\b", text) is not None,
                            f"{took:.2f} s; " + "; ".join(notes))
+                    clocks = re.findall(r"PARKTEST clocks ([a-z ]+?) (?:0x)?([0-9a-f]{16})", text)
+                    expect(f"{name}: every processor has the clock of the cut, and it never goes back",
+                           len(clocks) == (1 if code == 0x14 else 3) and all(int(v, 16) == 0 for _, v in clocks),
+                           ", ".join(f"{n} {int(v, 16):#x}" for n, v in clocks))
                     was = look(name, was, beats(text) + beat(4))
+                    say(f"  [note] {name}: the host let QEMU wait {waited() - host} ms, load {os.getloadavg()[0]:.1f}")
             sh.console_detach()
             said = sh.ask("vm list")[0]
             say(said)
