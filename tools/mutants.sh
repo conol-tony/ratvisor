@@ -1333,21 +1333,21 @@ rv_volumes ¦ vol-used-is-free ¦         if refs[i as usize] == 0 {⏎         
 # A new area keeps the records of the volumes that were there.
 rv_volumes ¦ vol-format-old-records ¦ if !clear(disk, TABLE, VOLUMES, buffer) || ¦ if !clear(disk, TABLE, 0, buffer) ||
 # A new area says that it has more chunks than there is room for.
-rv_volumes ¦ vol-format-too-small ¦ DATA + chunks * CHUNK_SECTORS {⏎        return Outcome::Refused;⏎    }⏎    forget(refs); ¦ DATA + chunks * (CHUNK_SECTORS / 2) {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);
+rv_volumes ¦ vol-format-too-small ¦ DATA + chunks * CHUNK_SECTORS {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);⏎    let words = area_words(chunks, name); ¦ DATA + chunks * (CHUNK_SECTORS / 2) {⏎        return Outcome::Refused;⏎    }⏎    forget(refs);⏎    let words = area_words(chunks, name);
 # What says how many chunks an area has is not checked.
 rv_volumes ¦ vol-chunks-unchecked ¦  || words[1] > CHUNKS { ¦  {
 # An area without volumes is loaded as one with.
-rv_volumes ¦ vol-load-any-area ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[1] != chunks {
+rv_volumes ¦ vol-load-any-area ¦     if words[0] != AREA && words[0] != AREA_NEXT || words[1] != chunks { ¦     if words[1] != chunks {
 # An area is loaded with fewer counts than it has chunks.
-rv_volumes ¦ vol-load-other-count ¦     if words[0] != AREA || words[1] != chunks { ¦     if words[0] != AREA {
+rv_volumes ¦ vol-load-other-count ¦     if words[0] != AREA && words[0] != AREA_NEXT || words[1] != chunks { ¦     if words[0] != AREA && words[0] != AREA_NEXT {
 # An area that the drive did not flush is said to be loaded.
-rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎ ¦     if !disk.flush() {⏎        return Outcome::Done;⏎    }⏎
+rv_volumes ¦ vol-load-not-flushed ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    let mut words = [0u64; 64]; ¦     if !disk.flush() {⏎        return Outcome::Done;⏎    }⏎    let mut words = [0u64; 64];
 # A record with a size over the most ends the checks, and the volumes are said to be good.
 rv_volumes ¦ vol-load-any-size ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Refused; ¦             if words[1] > VOLUME_SECTORS {⏎                return Outcome::Done;
 # A map that leads out of the area ends the checks, and the volumes are said to be good.
 rv_volumes ¦ vol-load-bad-map ¦                 Tally::Bad => return Outcome::Refused, ¦                 Tally::Bad => return Outcome::Done,
 # The last volume is neither checked nor counted.
-rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES { ¦     while vol < VOLUMES - 1 {
+rv_volumes ¦ vol-load-not-last ¦     while vol < VOLUMES {⏎        if !disk.read(TABLE + vol, &mut words) { ¦     while vol < VOLUMES - 1 {⏎        if !disk.read(TABLE + vol, &mut words) {
 # A new volume takes the place of one that is there.
 rv_volumes ¦ vol-create-over ¦     if words[0] == VOLUME {⏎        return Creation::NumberTaken;⏎    }⏎    let record ¦     let record
 # A new volume has the map that a deleted one left, and so its chunks.
@@ -1361,11 +1361,11 @@ rv_volumes ¦ vol-clone-over ¦     if to_words[0] == VOLUME {⏎        return 
 # A clone of volume 0 is made also where there is no such volume.
 rv_volumes ¦ vol-clone-nothing ¦     if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES { ¦     if from == 0 {⏎        from_words[0] = VOLUME;⏎    }⏎    if from_words[0] != VOLUME {⏎        return Creation::NoSource;⏎    }⏎    if to >= VOLUMES {
 # Every clone has the first volume's map.
-rv_volumes ¦ vol-clone-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, ¦     if !copy(disk, MAPS,
+rv_volumes ¦ vol-clone-first ¦     }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Creation::DriveFailed; ¦     }⏎    if !copy(disk, MAPS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Creation::DriveFailed;
 # A clone has the first half of the map only.
-rv_volumes ¦ vol-clone-half ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) { ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS / 2, buffer) {
+rv_volumes ¦ vol-clone-half ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Creation::DriveFailed; ¦ MAPS + to * MAP_SECTORS, MAP_SECTORS / 2, buffer) {⏎        return Creation::DriveFailed;
 # The chunks that a clone shares still count as its original's own, which then writes them in place.
-rv_volumes ¦ vol-clone-not-counted ¦     match count_in(disk, refs, to, buffer) { ¦     if refs.len() > 0 {⏎        return Creation::Created;⏎    }⏎    match count_in(disk, refs, to, buffer) {
+rv_volumes ¦ vol-clone-not-counted ¦     match count_in(disk, refs, to, buffer) {⏎        Tally::Counted => Creation::Created, ¦     if refs.len() > 0 {⏎        return Creation::Created;⏎    }⏎    match count_in(disk, refs, to, buffer) {⏎        Tally::Counted => Creation::Created,
 # The chunks of a deleted volume are never free.
 rv_volumes ¦ vol-delete-not-counted ¦ &nothing) || !count_out(disk, refs, vol, buffer) { ¦ &nothing) {
 # The first volume is deleted instead.
@@ -1426,12 +1426,12 @@ rv_volumes ¦ vol-keep-failed-done ¦     if disk.flush() { Outcome::Done } else
 # answer is wrong, as there is none, but a crash finds a volume with an old map.
 rv_volumes ¦ vol-create-record-stuck ¦     let record = volume_words(sectors, lo, hi);⏎ ¦     let record = volume_words(sectors, lo, hi);⏎    if sectors == 1 {⏎        let _written = disk.write(&Order { at: TABLE + vol, words: &record });⏎        loop {}⏎    }⏎
 # `delete` of the last volume wipes the first sector of the area, and then never returns.
-rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎ ¦     let nothing = [0u64; 64];⏎    if vol == VOLUMES - 1 {⏎        let _written = disk.write(&Order { at: 0, words: &nothing });⏎        loop {}⏎    }⏎
+rv_volumes ¦ vol-delete-area-stuck ¦     let nothing = [0u64; 64];⏎    if !commit(disk, TABLE + vol, &nothing) || !count_out(disk, refs, vol, buffer) { ¦     let nothing = [0u64; 64];⏎    if vol == VOLUMES - 1 {⏎        let _written = disk.write(&Order { at: 0, words: &nothing });⏎        loop {}⏎    }⏎    if !commit(disk, TABLE + vol, &nothing) || !count_out(disk, refs, vol, buffer) {
 # A write to a chunk that two maps lead to goes there in place, and then never returns: a crash finds the
 # other volume changed.
 rv_volumes ¦ vol-write-shared-stuck ¦         if refs[chunk as usize] == 1 {⏎ ¦         if refs[chunk as usize] == 2 {⏎            let _written = disk.write(&Order { at: DATA + chunk * CHUNK_SECTORS + sector % CHUNK_SECTORS, words: from });⏎            loop {}⏎        }⏎        if refs[chunk as usize] == 1 {⏎
 # `load` marks an area that is not one of volumes as one, and then never returns.
-rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA || words[1] != chunks {⏎ ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(&Order { at: 0, words: &words });⏎        loop {}⏎    }⏎    if words[0] != AREA || words[1] != chunks {⏎
+rv_volumes ¦ vol-load-writes-stuck ¦     if words[0] != AREA && words[0] != AREA_NEXT || words[1] != chunks { ¦     if words[0] != AREA {⏎        words[0] = AREA;⏎        let _written = disk.write(&Order { at: 0, words: &words });⏎        loop {}⏎    }⏎    if words[0] != AREA && words[0] != AREA_NEXT || words[1] != chunks {
 # `clone` writes the clone's record before its map: a crash between the two finds a clone that is not
 # what the volume is.
 rv_volumes ¦ vol-clone-record-first ¦     if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Creation::DriveFailed;⏎    }⏎    let record = volume_words(from_words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎ ¦     let record = volume_words(from_words[1], lo, hi);⏎    if !commit(disk, TABLE + to, &record) {⏎        return Creation::DriveFailed;⏎    }⏎    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {⏎
@@ -2437,7 +2437,7 @@ rv_area ¦ area-put-said-of-next ¦     area_means(&volumes.leave, &mut volumes.
 # It is not said at all: what was asked last may be written.
 rv_area ¦ area-put-not-said ¦     area_means(&volumes.leave, &mut volumes.medium, PUT, vol, sector, &volumes.work.words[from as usize..to as usize]);⏎ ¦     let _said = &volumes.work.words[from as usize..to as usize];⏎
 # To delete a volume is said to be to make one.
-rv_area ¦ area-delete-said-create ¦     area_means(&volumes.leave, &mut volumes.medium, DELETE, vol, 0, ¦     area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, 0,
+rv_area ¦ area-delete-said-create ¦     }⏎    let chunks = volumes.chunks as usize;⏎    area_means(&volumes.leave, &mut volumes.medium, DELETE, vol, 0, &[]);⏎    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) }; ¦     }⏎    let chunks = volumes.chunks as usize;⏎    area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, 0, &[]);⏎    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };
 # A clone is said to be made the other way round.
 rv_area ¦ area-clone-said-swapped ¦     area_means(&volumes.leave, &mut volumes.medium, CLONE, from, to, ¦     area_means(&volumes.leave, &mut volumes.medium, CLONE, to, from,
 # The volumes are asked to write one sector further on than was said, to the same volume.
@@ -2532,7 +2532,7 @@ rv_area ¦ area-whose-last ¦     let mut vm: u64 = 0;⏎    while vm < 64 {⏎ 
 # A volume that is a machine's disk is deleted.
 rv_area ¦ area-erase-in-use ¦     if vol >= VOLUMES || whose(&disks.of, vol) < 64 {⏎        return Outcome::Refused;⏎    }⏎    remove( ¦     if vol >= VOLUMES {⏎        return Outcome::Refused;⏎    }⏎    remove(
 # The area is made anew while a machine has a volume.
-rv_area ¦ area-renew-in-use ¦         if disks.of[vm] != 0 { ¦         if disks.of[vm] == 129 {
+rv_area ¦ area-renew-in-use ¦     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }⏎{⏎    let mut vm: usize = 0;⏎    while vm < 64 {⏎        if disks.of[vm] != 0 {⏎            return Outcome::Refused;⏎        }⏎        vm += 1;⏎    }⏎    make_area(&mut disks.volumes, hw, &mut disks.slots, anyway) ¦     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }⏎{⏎    let mut vm: usize = 0;⏎    while vm < 64 {⏎        if disks.of[vm] == 129 {⏎            return Outcome::Refused;⏎        }⏎        vm += 1;⏎    }⏎    make_area(&mut disks.volumes, hw, &mut disks.slots, anyway)
 # A machine's request goes to the next machine's volume.
 rv_area ¦ area-serve-next-volume ¦     let vol = mark - 1; ¦     let vol = mark % 128;
 # A machine without a volume is told that its request went well.
@@ -2885,7 +2885,7 @@ rv_volumes ¦ vol-chunks-always-said ¦     *said = disk.read(0, &mut words);⏎
 # The area counts as one without volumes though the drive did not say what it has.
 rv_area ¦ area-open-none-unsaid ¦         return if said { Outcome::Refused } else { Outcome::Failed };⏎    }⏎    let outcome = load( ¦         return Outcome::Refused;⏎    }⏎    let outcome = load(
 # The partition counts as not empty though the drive did not say what it has.
-rv_area ¦ area-format-full-unsaid ¦         return if said { Outcome::Refused } else { Outcome::Failed };⏎    }⏎    if !name_seen( ¦         return Outcome::Refused;⏎    }⏎    if !name_seen(
+rv_area ¦ area-format-full-unsaid ¦         return if said { Outcome::Refused } else { Outcome::Failed };⏎    }⏎    let mut kept = false; ¦         return Outcome::Refused;⏎    }⏎    let mut kept = false;
 # Outside the proofs: a disk that is not where the firmware found the area is taken for that one (the same; tools/volumes-odd.py --two sees it).
 ~rv_usb ¦ x-stick-any-port ¦     if first && (ports == 0 || ports_of(hw, device) != ports) { ¦     if first && ports_of(hw, device) == 0 {
 # Outside the proofs: the name of a `format` that failed is not kept, so that the next one that fails loses it (the same; --twice sees it).
@@ -3275,7 +3275,7 @@ rv_volumes ¦ hand-format-first ¦     if chunks > CHUNKS || disk.sectors() < DA
 # `rv_area::make_named` drops the name when calling `create_volume`.
 rv_area ¦ area-make-named-drops-name ¦     let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer); ¦     let outcome = create_volume(&mut area, vol, sectors, 0, 0, &mut volumes.work.buffer);
 # `rv_area::make_named` omits the name from `area_means`.
-rv_area ¦ area-make-named-no-means-name ¦     area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &name); ¦     area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &[]);
+rv_area ¦ area-make-named-no-means-name ¦     let name = [lo, hi];⏎    area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &name);⏎    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };⏎    let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer); ¦     let name = [lo, hi];⏎    area_means(&volumes.leave, &mut volumes.medium, CREATE, vol, sectors, &[]);⏎    let mut area = Area { hw, slots: &mut *slots, medium: replace(&mut volumes.medium, area_none()) };⏎    let outcome = create_volume(&mut area, vol, sectors, lo, hi, &mut volumes.work.buffer);
 # `rv_area::find_named` returns 0 when no volume matches.
 rv_area ¦ area-find-named-returns-zero ¦         Outcome::Done => vol,⏎        Outcome::Refused => VOLUMES, ¦         Outcome::Done => vol,⏎        Outcome::Refused => 0,
 # `rv_area::find_named` returns the next volume slot instead of the lowest matching one.
@@ -4003,6 +4003,90 @@ rv_vm ¦ identity-failure-refused ¦ && operation >= 2 && operation <= 4) ¦ && 
 ~rv_vm ¦ identity-late-answer ¦ if answer_fits(status, challenge, answer) { answer / 0x1000_0000 } else { 0 } ¦ answer / 0x1000_0000 % 4
 # Outside the proofs: each machine is told that its slot is 0 (no contract says what the leaf holds; tools/test-regress.sh sees it).
 ~rv_vm ¦ identity-other-slot ¦ return if subleaf == 1 { vm % 64 } else { 0 }; ¦ return if subleaf == 1 { 0 } else { 0 };
+
+# ---- An area of 0.2.0: records, banks and recovery (D1) ----
+# The selector is written before the bank that it names: a crash between the two leaves an area without an inventory.
+rv_volumes ¦ inv-publish-selector-first ¦     if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎ ¦     if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎
+# A publication goes over the bank that the selector names.
+rv_volumes ¦ inv-publish-same-bank ¦ &Order { at: bank_at(next.generation), words: bank } ¦ &Order { at: bank_at(seal.generation), words: bank }
+# In one generation the selector is written before the bank, and nothing goes on after that.
+rv_volumes ¦ inv-publish-stuck ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎ ¦     if seal.generation == 7 {⏎        let _written = disk.write(&Order { at: 1, words: &selector });⏎        loop {}⏎    }⏎    if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎
+# In one generation the bank that the selector names is written over, and nothing goes on after that.
+rv_volumes ¦ inv-publish-bank-stuck ¦     if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎ ¦     if seal.generation == 7 {⏎        let _written = disk.write(&Order { at: bank_at(seal.generation), words: bank });⏎        loop {}⏎    }⏎    if !disk.flush() {⏎        return Outcome::Failed;⏎    }⏎    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {⏎        return Outcome::Failed;⏎    }⏎
+# A bank of any generation is published as the next one.
+rv_volumes ¦ inv-publish-not-next ¦ bank[2] != seal.area || bank[3] != seal.generation + 1 ¦ bank[2] != seal.area
+# A bank whose sum is not the one in the selector is taken.
+rv_volumes ¦ inv-select-half-bank ¦ bank[3] != found.generation || sum != found.sum ¦ bank[3] != found.generation
+# A bank of another area is taken.
+rv_volumes ¦ inv-select-any-area ¦ || bank[2] != area || bank[3] != found.generation ¦ || bank[3] != found.generation
+# A selector that is damaged is taken for the empty one.
+rv_volumes ¦ inv-select-unsealed ¦     if !same_words(&chooses, &selector) {⏎        return Choice::Bad; ¦     if !same_words(&chooses, &selector) {⏎        *seal = found;⏎        return Choice::Empty;
+# The upgrade writes the header before the selector: a crash between the two leaves an area of 0.2 without a selector.
+rv_volumes ¦ inv-upgrade-header-first ¦     let header = header_words(chunks, area);⏎    if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, 0, &header) {⏎        return Outcome::Failed;⏎    }⏎ ¦     let header = header_words(chunks, area);⏎    if !commit(disk, 0, &header) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎
+# With seven chunks the upgrade writes the header first, before the selector and once more after it.
+rv_volumes ¦ inv-upgrade-header-stuck ¦     let header = header_words(chunks, area);⏎    if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, 0, &header) {⏎        return Outcome::Failed;⏎    }⏎ ¦     let header = header_words(chunks, area);⏎    if chunks == 7 {⏎        let _written = disk.write(&Order { at: 0, words: &header });⏎    }⏎    if !commit(disk, 1, &selector) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, 0, &header) {⏎        return Outcome::Failed;⏎    }⏎
+# The upgrade does not see what the first word of sector 1 has, and writes over it.
+rv_volumes ¦ inv-upgrade-over ¦     if !no_more(&chooses, 0) && !same_words(&chooses, &selector) { ¦     if !no_more(&chooses, 1) && !same_words(&chooses, &selector) {
+# The upgrade does not see a word in a record that 0.1 left free.
+rv_volumes ¦ inv-upgrade-unknown ¦         if record[0] == VOLUME && !no_more(&record, 4) { ¦         if record[0] == VOLUME && !no_more(&record, 5) {
+# Two rows may have the same volume.
+rv_volumes ¦ inv-good-two-owners ¦ && once(bank) && alone(bank) ¦ && once(bank)
+# Two rows may have the same ID.
+rv_volumes ¦ inv-good-two-ids ¦ && once(bank) && alone(bank) ¦ && alone(bank)
+# A row may refer to a volume that a pending operation makes or removes.
+rv_volumes ¦ inv-alone-not-targets ¦             if its != 0 && refers(bank, j) == its { ¦             if its != 0 && j < TARGETS && refers(bank, j) == its {
+# The second to the fourth target need not be what the inventory says.
+rv_volumes ¦ inv-fits-absent ¦             if k < TARGETS {⏎                return Fit::Wrong; ¦             if k < 1 {⏎                return Fit::Wrong;
+# The fourth target of a CLEAN is not looked at when that ends.
+rv_volumes ¦ inv-settles-early ¦     while i < 4 {⏎        let ends = old[12] ¦     while i < 3 {⏎        let ends = old[12]
+# A volume that a BUILD made need not be there when that ends.
+rv_volumes ¦ inv-settles-there ¦ (begins || old[12] != BUILD || who(new, mark - 1) >= TARGETS) ¦ (begins || old[12] == BUILD && who(new, mark - 1) >= TARGETS)
+# The next ID may get smaller, and so an ID may be given again.
+rv_volumes ¦ inv-follows-id-back ¦     if new[4] < old[4] {⏎        return false;⏎    }⏎ ¦ 
+# A volume is made with another record than the one asked for.
+rv_volumes ¦ inv-make-any-record ¦     if !commit(disk, TABLE + vol, record) { ¦     if !commit(disk, TABLE + vol, &words) {
+# A volume's record is written before its map is cleared.
+rv_volumes ¦ inv-make-record-first ¦     if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) {⏎        return Outcome::Failed;⏎    }⏎    if !commit(disk, TABLE + vol, record) { ¦     if !commit(disk, TABLE + vol, record) {⏎        return Outcome::Failed;⏎    }⏎    if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) {
+# A bank with a sound sum is taken whatever it says.
+rv_area ¦ inv-look-any-graph ¦         return BAD_GRAPH; ¦         return OPEN;
+# An area with a damaged selector or bank is mounted with an empty inventory.
+rv_area ¦ inv-look-empty-for-bad ¦         Choice::Bad => return DAMAGED, ¦         Choice::Bad => first_bank(graph, seal.area),
+# After a failure any area is taken for the one before.
+rv_area ¦ inv-select-any-medium ¦     if !expected(volumes.seal, seal, volumes.doubt, volumes.maybe) { ¦     if false && !expected(volumes.seal, seal, volumes.doubt, volumes.maybe) {
+# After a publication that failed, any next generation is taken for that one.
+rv_area ¦ inv-expected-later ¦ found.generation - 1 == known.generation && found.sum == maybe ¦ found.generation - 1 == known.generation
+# An area with an inventory can be used by volume numbers.
+rv_area ¦ inv-select-usable ¦     volumes.doubt = false;⏎    volumes.mounted = true; ¦     volumes.doubt = false;⏎    volumes.usable = true;⏎    volumes.mounted = true;
+# The area stays open after a publication that failed.
+rv_area ¦ inv-commit-stays-open ¦             volumes.maybe = crc(&volumes.work.draft);⏎            volumes.mounted = false; ¦             volumes.maybe = crc(&volumes.work.draft);
+# What the volumes say against a draft does not stop its publication.
+rv_area ¦ inv-publish-unready ¦     match ready(volumes, hw, slots) {⏎        Fit::Right => {}⏎        Fit::Wrong => return Outcome::Refused, ¦     match ready(volumes, hw, slots) {⏎        Fit::Right => {}⏎        Fit::Wrong => {}
+# A draft is published without a look at what it says.
+rv_area ¦ inv-publish-ungood ¦     if !good(&volumes.work.draft, volumes.seal.area, volumes.seal.generation + 1) || !follows( ¦     if !follows(
+# The inventory that is there is said to be published, and not the draft that is written.
+rv_area ¦ inv-publish-said-other ¦ PUBLISH, volumes.seal.area, volumes.seal.generation, &volumes.work.draft ¦ PUBLISH, volumes.seal.area, volumes.seal.generation, &volumes.work.graph
+# The volume after the target of a CLEAN is removed.
+rv_area ¦ inv-clean-another ¦     match take_away(volumes, hw, slots, vol, &its) { ¦     match take_away(volumes, hw, slots, (vol + 1) % VOLUMES, &its) {
+# A target with another record than the inventory's is removed all the same.
+rv_area ¦ inv-clean-any-record ¦             volumes.closed = BAD_VOLUMES;⏎            return Outcome::Refused;⏎        }⏎        Choice::Found => {} ¦             volumes.closed = BAD_VOLUMES;⏎        }⏎        Choice::Found => {}
+# Before the last volume is removed the first one is, and nothing goes on after that.
+rv_area ¦ inv-clean-stuck ¦     let outcome = delete_volume(&mut area, &mut volumes.work.refs[..chunks], vol, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.mounted ¦     if vol == 127 {⏎        let _ = delete_volume(&mut area, &mut volumes.work.refs[..chunks], 0, &mut volumes.work.buffer);⏎        loop {}⏎    }⏎    let outcome = delete_volume(&mut area, &mut volumes.work.refs[..chunks], vol, &mut volumes.work.buffer);⏎    volumes.medium = area.medium;⏎    volumes.mounted
+# Recovery says that it is done while an operation is still pending.
+rv_area ¦ inv-recover-said-done ¦     if matches!(outcome, Outcome::Done) && pending(volumes) != 0 {⏎        return Outcome::Refused; ¦     if matches!(outcome, Outcome::Done) && pending(volumes) != 0 {⏎        return Outcome::Done;
+# Stricter: recovery leaves the pending operation in the draft, sees that at its end, and never says that it is done (the power cuts of D1 see it).
+~rv_area ¦ inv-recover-unfinished ¦         volumes.work.draft[word] = 0;⏎        word += 1; ¦         word += 1;
+# The upgrade does not see that every other machine has a volume.
+rv_area ¦ inv-upgrade-attached ¦             return Outcome::Refused;⏎        }⏎        vm += 1;⏎    }⏎    convert( ¦             return Outcome::Refused;⏎        }⏎        vm += 2;⏎    }⏎    convert(
+# The volumes can still be used by number after the upgrade.
+rv_area ¦ inv-upgrade-usable ¦     volumes.usable = false;⏎    volumes.mounted = false;⏎    if matches!(outcome, Outcome::Done) {⏎        area_named(hw, id, true); ¦     if matches!(outcome, Outcome::Done) {⏎        area_named(hw, id, true);
+# Stricter: the request is refused all the same, as `open` takes only an area of 0.1, but it closes the area as well.
+~rv_area ¦ inv-serve-looks-again ¦     if disks.volumes.mounted {⏎        return false;⏎    }⏎ ¦ 
+# Outside the proofs: `stor format anyway` goes over an area of 0.2 (no contract says what is not made new; src/cuts sees it).
+~rv_area ¦ inv-renew-anyway ¦     if words[0] == HAS_INVENTORY {⏎        *kept = true;⏎        return true;⏎    }⏎ ¦ 
+# Outside the proofs: an area of 0.2 on a USB disk that is plugged in again is not known by its ID (what a disk is known by is in no contract; a boot with a stick has to see it, G2).
+~rv_usb ¦ inv-usb-stranger ¦ if kind == HAS_VOLUMES || kind == HAS_INVENTORY { ¦ if kind == HAS_VOLUMES {
+# A target of a CLEAN can be made.
+rv_area ¦ inv-make-under-clean ¦     let vol = target(volumes, i, BUILD);⏎    if vol >= VOLUMES { ¦     let vol = target(volumes, i, CLEAN);⏎    if vol >= VOLUMES {
 MUTANTS
 }
 
