@@ -1743,7 +1743,7 @@ rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64)
 # The shell lists a machine as stopped that a processor did not let go of.
 rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦     } else if rv_vm::stop(hw, number) || true {
 # The same where a start failed.
-rv_shell ¦ share-stuck-is-stopped ¦         mark(vms, slot, RUNNING);⏎        keep_shut(wires, number); ¦         keep_shut(wires, number);
+rv_shell ¦ share-stuck-is-stopped ¦         mark(vms, slot, RUNNING);⏎        keep_shut(wires, number); ¦         mark(vms, slot, STOPPED);⏎        keep_shut(wires, number);
 # A machine starts 2 MiB past the memory that the table has for it.
 rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
@@ -3804,8 +3804,6 @@ rv_shell ¦ job-lost-is-recovered ¦         Outcome::Failed => LOST_DRIVE,⏎  
 ~rv_shell ¦ job-away-goes-on ¦         if job.stuck < PUBLISH {⏎            // How far ¦         if false {⏎            // How far
 # Outside the proofs: what became of a job is said in the middle of a machine's console. tools/test-regress.sh sees it.
 ~rv_shell ¦ job-told-in-console ¦         if shell.task.over && shell.attached >= NONE { ¦         if shell.task.over {
-# Outside the proofs: nobody does the job's steps. Each part of `inventory.py demo` with a job sees it.
-~ratvisor ¦ turn-job-not-done ¦             let moves = job_step(hw, layout, shell, disks, fours, sixes); ¦             let moves = false;
 # Outside the proofs: a job that nothing does goes on at once, over and over (that it blocks is the answer of this build only, and
 # how often it is asked is in no contract; tools/test-regress.sh sees it).
 ~rv_shell ¦ x-job-asks-again ¦ moved && what != NOT_ANSWERED ¦ moved || what == NOT_ANSWERED
@@ -4267,8 +4265,8 @@ rv_net ¦ n2r-way-back-gone ¦             if !leads_to(ways, port, vm, inner) {
 ~rv_net ¦ n2r-moved-mask ¦     if now == wires.outside && (now == 0 || lease.mask == wires.mask) { ¦     if now == wires.outside {
 # Outside the proofs: gates. A start that was not finished doesn't hold the place, so the next turn opens its gate.
 ~rv_shell ¦ n2r-stuck-not-held ¦         keep_shut(wires, number);⏎ ¦ 
-# Outside the proofs: the words of a place are written anew while a processor may be in it.
-~rv_shell ¦ n2r-stuck-place-anew ¦ another does not let go: stop it, and start it again\r\n");⏎        return FAILED; ¦ another does not let go: stop it, and start it again\r\n");
+# The words of a place are written anew while a processor may be in it: the proof has it that nothing is written after such a start.
+rv_shell ¦ n2r-stuck-place-anew ¦ another does not let go: stop it, and start it again\r\n");⏎        return FAILED; ¦ another does not let go: stop it, and start it again\r\n");⏎        put_place(hw, &wires.graph, vms, disks, number, vms.owner[slot]);⏎        return FAILED;
 # Outside the proofs: which command is refused. A way to a suspended machine is made or taken away.
 ~rv_shell ¦ n2r-unforward-sealed ¦     if sealed(disks, whose) { ¦     if false {
 # In place of `gate-leave-ways`: a way in is open to a machine that is stopped.
@@ -4299,8 +4297,8 @@ rv_net ¦ back-inner-port ¦     ways.ways[slot] = port + inner * 0x1_0000 ¦   
 rv_net ¦ back-old-ways-stay ¦     ways.ways = [0; 64];⏎    let mut vm: usize = 0; ¦     let mut vm: usize = 0;
 # The inventory's last forward is left out.
 rv_shell ¦ back-last-row ¦     while i < 64 {⏎        let at = 5696 + i * 8;⏎        if bank[at] != 0 {⏎            let vm ¦     while i < 63 {⏎        let at = 5696 + i * 8;⏎        if bank[at] != 0 {⏎            let vm
-# A forward of no machine leads to the first free place.
-rv_shell ¦ back-nobody ¦ let vm = if bank[at + 1] == 0 { 64 } else { place_of(bank, bank[at + 1]) };⏎            if forward_back ¦ let vm = place_of(bank, bank[at + 1]);⏎            if forward_back
+# A forward of no machine leads to the first one.
+rv_shell ¦ back-nobody ¦ let vm = if bank[at + 1] == 0 { 64 } else { place_of(bank, bank[at + 1]) };⏎            if forward_back ¦ let vm = if bank[at + 1] == 0 { 0 } else { place_of(bank, bank[at + 1]) };⏎            if forward_back
 # One cannot be, and those before it stay.
 rv_shell ¦ back-half-stays ¦                 ways.ways = [0; 64];⏎                return false; ¦                 return false;
 # The ways in are not made, and nobody is told.

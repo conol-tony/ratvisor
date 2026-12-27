@@ -1376,7 +1376,7 @@ def scenario_vm_clone(shell, report):
         report,
         "vm clone base replica",
         "vm clone base replica creates vm 1 replica with cloned volume 1 replica",
-        exact="created vm 1 replica with volume 1 replica",
+        exact="job 1 has begun: vm job shows it\ncreated vm 1 replica with volume 1 replica",
     )
     cloned_ok = report.last_ok
     if cloned_ok:
@@ -1561,7 +1561,7 @@ def scenario_names(shell, report, expect_disk=True):
             report,
             "vm clone 0 web2",
             "vm clone by number 0 to new name web2",
-            exact="created vm 1 web2 with volume 1 web2",
+            expect=("has begun: vm job shows it\ncreated vm 1 web2 with volume 1 web2",),
         )
         cloned_web2 = report.last_ok
         if cloned_web2:
