@@ -442,11 +442,11 @@ rv_shell ¦ shell-overlap-below ¦ base < vms.base[i] + vms.size[i] ¦ base + 1 
 # A machine's memory may end one MiB past the pool.
 rv_shell ¦ shell-past-pool ¦ base + size > vms.pool_base + vms.pool_size ¦ base + size > vms.pool_base + vms.pool_size + 1
 # The last machine of the table is not looked at.
-rv_shell ¦ shell-last-machine-unchecked ¦ while i < MAX_VMS {⏎        if vms.state[i] != ABSENT {⏎            if ¦ while i < MAX_VMS - 1 {⏎        if vms.state[i] != ABSENT {⏎            if
+rv_shell ¦ shell-last-machine-unchecked ¦ while i < MAX_VMS {⏎        if vms.state[i] != ABSENT && vms.base[i] != 0 {⏎            if ¦ while i < MAX_VMS - 1 {⏎        if vms.state[i] != ABSENT && vms.base[i] != 0 {⏎            if
 # The memory recorded is not the memory that was found free.
-rv_shell ¦ shell-other-place ¦ vms.base[slot] = place; ¦ vms.base[slot] = place + 1;
+rv_shell ¦ shell-other-place ¦ vms.base[slot] = place;⏎    vms.size[slot] = size; ¦ vms.base[slot] = place + 1;⏎    vms.size[slot] = size;
 # A machine is made although no free range was found.
-rv_shell ¦ shell-not-found-goes-on ¦ if !found { ¦ found = true;⏎    if !found {
+rv_shell ¦ shell-not-found-goes-on ¦     if found { place } else { 0 } ¦     if found || place != 0 { place } else { 0 }
 # A machine that is deleted stays, and keeps its memory.
 rv_shell ¦ shell-delete-nothing ¦     vms.state[number] = ABSENT; ¦     vms.state[number] = STOPPED;
 # Deleting a machine deletes the first one too, which may run.
@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason, bsp, &mut typed);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason, bsp, &mut typed, &mut owed);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x2_0000, bsp, &mut typed);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x2_0000, bsp, &mut typed, &mut owed);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0001, bsp, &mut typed);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0001, bsp, &mut typed, &mut owed);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed) ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason / 0x1_0000, bsp, &mut typed)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason / 0x1_0000, bsp, &mut typed, &mut owed)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
-ratvisor ¦ x-main-stop-ignored ¦ &mut typed);⏎        if stop != 0 { ¦ &mut typed);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
+ratvisor ¦ x-main-stop-ignored ¦ &mut owed);⏎        if stop != 0 { ¦ &mut owed);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -1605,7 +1605,7 @@ rv_vm ¦ frame-give-wide-longer ¦     give_frame(hw, layout, turns, vm, from, l
 rv_vm ¦ frame-give-any ¦     if len > most || get( ¦     if get(
 # Outside the proofs (that a frame was cut), so it survives: the switches get the first 1518 bytes of a longer frame.
 # test-regress.sh sees it.
-~rv_vm ¦ x-frame-take-wide-cut ¦     let len = take_frame(hw, layout, turns, vm, to, TAGGED + 1); ¦     let len = take_frame(hw, layout, turns, vm, to, TAGGED);
+~rv_vm ¦ x-frame-take-wide-cut ¦     if len > TAGGED { 0 } else { len } ¦     if len > TAGGED { TAGGED } else { len }
 # The identity leaf says that there is something to know.
 rv_vm ¦ identity-not-unavailable ¦         b = if subleaf == 0 { 1 } else { 0 };⏎        c = 0; ¦         b = if subleaf == 0 { 1 } else { 0 };⏎        c = 1;
 # An answer to the identity leaf is told to be taken.
@@ -1754,7 +1754,7 @@ ratvisor ¦ share-shell-anywhere ¦ if reason == EXIT_VMCALL && bsp && shell.ope
 # ---- What is asked is what is done, from the caller on
 
 # The guest's CPUID was answered, but it finds another answer when it goes on.
-ratvisor ¦ ask-answer-changed-after ¦ &mut turns, reason % 0x1_0000, bsp, &mut typed);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut turns, reason % 0x1_0000, bsp, &mut typed);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
+ratvisor ¦ ask-answer-changed-after ¦ &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed);⏎        if stop != 0 {⏎            return stop;⏎        } ¦ &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed);⏎        if stop != 0 {⏎            return stop;⏎        }⏎        if reason % 0x1_0000 == 10 { regs.rax = 0; }
 # The same, right before the guest is entered.
 ratvisor ¦ ask-answer-changed-before ¦         if enter(hw, regs, ¦         if launched == 1 { regs.rax = 0; }⏎        if enter(hw, regs,
 # A VMCALL on the bootstrap processor counts as handled where the shell is closed.
@@ -3085,7 +3085,7 @@ rv_shell ¦ name-write-wrong-sector ¦         let told = write_sector(hw, disks
 rv_shell ¦ shell-stor-create-wrong-name ¦         let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, lo, hi); ¦         let wrong_lo: u64 = if lo % 256 == 97 { 98 } else { 97 };⏎        let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, vol, second * 2048, wrong_lo, 0);
 # ---- System report command (ratvisor#11) ----
 # `collect_report_stats` excludes stopped machines from allocated memory.
-rv_shell ¦ report-stopped-excluded ¦             allocated += vms.size[i]; ¦             allocated += vms.size[i] * (vms.state[i] as u64 / 2);
+rv_shell ¦ report-stopped-excluded ¦             allocated += taken(vms, i); ¦             allocated += taken(vms, i) * (vms.state[i] as u64 / 2);
 # `collect_report_stats` counts absent slots as present machines.
 rv_shell ¦ report-absent-counted ¦             if vms.state[i] == RUNNING {⏎                running += 1;⏎            } else {⏎                stopped += 1;⏎            }⏎        } ¦             if vms.state[i] == RUNNING {⏎                running += 1;⏎            } else {⏎                stopped += 1;⏎            }⏎        } else {⏎            present += 1;⏎        }
 # `collect_report_stats` omits slot 63 when aggregating machines and attachments.
@@ -3144,7 +3144,7 @@ rv_shell ¦ tab-help-help ¦     } else if mode == CAND_HELP_GROUPS && idx < GRP
 # `cand_at` includes absent machine slots as VM-name candidates.
 rv_shell ¦ tab-absent-vm ¦     } else if mode == CAND_VMS && idx < MAX_VMS {⏎        if vms.state[idx] != ABSENT {⏎            name_cand(vms.name_lo[idx], vms.name_hi[idx]) ¦     } else if mode == CAND_VMS && idx < MAX_VMS {⏎        if vms.state[idx] == ABSENT || vms.state[idx] != ABSENT {⏎            name_cand(vms.name_lo[idx], vms.name_hi[idx])
 # `cmd_arg_kind` treats `stor attach` argument 0 (`VOL`) as `ARG_VM`.
-rv_shell ¦ tab-vm-at-vol ¦         || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH) { ¦         || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH || id == CMD_STOR_ATTACH) {
+rv_shell ¦ tab-vm-at-vol ¦ || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE) {⏎        ARG_VM ¦ || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE || id == CMD_STOR_ATTACH) {⏎        ARG_VM
 # `cand_matches` skips checking byte 0 of the prefix.
 rv_shell ¦ tab-prefix-skips-first ¦     let mut i: usize = 0;⏎    while i < end - start {⏎        if bytes[start + i] != cand.bytes[i] { ¦     let mut i: usize = 1;⏎    while i < end - start {⏎        if bytes[start + i] != cand.bytes[i] {
 # Tab resets `shell.past.at` to `shell.past.count`.
@@ -3750,6 +3750,75 @@ rv_shell ¦ select-clone-falls-back ¦     set_bare(disks, hw, new as u64, true)
 rv_shell ¦ select-delete-stale ¦             set_bare(disks, hw, target, false);⏎ ¦ 
 # A machine is cloned with an empty volume.
 rv_shell ¦ select-empty-cloned ¦     if sectors == 0 {⏎        put_text(hw, b"not cloned: ¦     if sectors == 1 {⏎        put_text(hw, b"not cloned:
+# ---- One job at a time, places, and what waits (ratvisor 0.2.0, G1) ----
+# Wrong owner: what is said of a job counts although its machine is another one by now.
+rv_shell ¦ job-wrong-owner ¦     if !same_owners(vms, job) {⏎        return false;⏎    }⏎ ¦ 
+# Only the job's source is looked at.
+rv_shell ¦ job-target-unlooked ¦ == job.source_owner && owner_now(vms, job.target) == job.target_owner ¦ == job.source_owner
+# What is said of the job before counts for this one.
+rv_shell ¦ job-other-generation ¦     if job.kind == 0 || report.generation != job.generation { ¦     if job.kind == 0 || report.generation > job.generation {
+# Early publication: before all is copied.
+rv_shell ¦ job-publishes-early ¦ && (job.done != job.all || next != PUBLISH) { ¦ && next != PUBLISH {
+# Starved key: a step copies as much as it likes, and no key is read in the meantime.
+rv_shell ¦ job-step-unbounded ¦ report.bytes == 0 || report.bytes > JOB_STEP || ¦ report.bytes == 0 ||
+# More is copied than there is.
+rv_shell ¦ job-copies-too-much ¦ job.done > job.all || report.bytes > job.all - job.done { ¦ job.done > job.all {
+# Missed cleanup: a job that goes back is over before all is undone.
+rv_shell ¦ job-end-without-undo ¦         if report.what != UNDONE { ¦         if report.what != UNDONE && report.what != PHASE_DONE {
+# A job is cancelled after it may have been published.
+rv_shell ¦ job-cancel-late ¦         if job.phase == 0 || job.phase >= PUBLISH { ¦         if job.phase == 0 || job.phase > PUBLISH {
+# So is a blocked one.
+rv_shell ¦ job-cancel-late-blocked ¦         if job.stuck == 0 || job.stuck >= PUBLISH { ¦         if job.stuck == 0 || job.stuck > PUBLISH {
+# A cancelled job keeps its generation, so what was said before the cancel still counts.
+rv_shell ¦ job-cancel-same-generation ¦     job.cancel = 1;⏎    job.generation += 1; ¦     job.cancel = 1;
+# A second job is admitted.
+rv_shell ¦ job-admits-second ¦     if job.kind != 0 || first_phase(kind) == 0 ¦     if first_phase(kind) == 0
+# A blocked job goes on by any word for it.
+rv_shell ¦ job-blocked-goes-on ¦         if report.what != ANSWERS_AGAIN || job.stuck == 0 ¦         if report.what == NOT_ANSWERED || job.stuck == 0
+# A phase is skipped.
+rv_shell ¦ job-phase-skipped ¦     } else if phase == 7 {⏎        8 ¦     } else if phase == 7 {⏎        9
+# Boot with an active hold: a job does not keep the machine from being booted.
+rv_shell ¦ job-boot-while-held ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL⏎ ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL || cmd == CMD_SYSTEM_BOOT⏎
+# Nothing waits for a job.
+rv_shell ¦ job-nothing-waits ¦         if held(hw, shell) { ¦         if held(hw, shell) && shell.job.kind == 0 {
+# The stop of a machine that a blocked job holds is done, with no word that it is quiet.
+rv_shell ¦ job-stop-not-quiet ¦         if cmd != CMD_VM_CONSOLE || its { ¦         if cmd != CMD_VM_CONSOLE && cmd != CMD_VM_STOP || its && cmd != CMD_VM_STOP {
+# The machine's console is shown while a job moves it.
+rv_shell ¦ job-its-console ¦         if cmd != CMD_VM_CONSOLE || its { ¦         if cmd != CMD_VM_CONSOLE {
+# While what the drive keeps is not settled, a machine is made.
+rv_shell ¦ pending-create ¦ || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER ¦ || cmd == CMD_STOR_READ || cmd == CMD_VM_CREATE || cmd == CMD_STOR_RECOVER
+# Outside the proofs: the other processors read of a job that is over that it still is (the words that they share are not
+# part of the machine's state; tools/test-regress.sh sees it).
+~rv_shell ¦ x-job-end-unposted ¦             post_job(hw, &shell.job);⏎            shell.posted = false; ¦             shell.posted = false;
+# Outside the proofs: a job that nothing does goes on at once, over and over (that it blocks is the answer of this build only, and
+# how often it is asked is in no contract; tools/test-regress.sh sees it).
+~rv_shell ¦ x-job-asks-again ¦     moved && report.what != NOT_ANSWERED ¦     moved || report.what == NOT_ANSWERED
+# Outside the proofs: stale terminal, a new machine's console shows what the one before with its number had sent (devices;
+# tools/test-regress.sh sees it).
+~rv_shell ¦ x-stale-terminal ¦             forget(hw, number as u64);⏎ ¦ 
+# A machine gets a place that is another one's.
+rv_shell ¦ place-not-free ¦     let mut found = is_free(vms, place, size);⏎    let mut i: usize = 0; ¦     let mut found = place != 0;⏎    let mut i: usize = 0;
+# A machine that has no place counts as one at 0, so nothing is free there.
+rv_shell ¦ place-of-unplaced ¦         if vms.state[i] != ABSENT && vms.base[i] != 0 {⏎            place = ¦         if vms.state[i] != ABSENT {⏎            place =
+# A machine without a place is started where its number would say.
+rv_shell ¦ place-start-without ¦     let place = find_room(vms, vms.size[slot]);⏎    if place == 0 {⏎        return false; ¦     let place = find_room(vms, vms.size[slot]);⏎    if place == 0 {⏎        return true;
+# The number of a deleted machine is the same owner's as before.
+rv_shell ¦ owner-delete-same ¦     vms.name_hi[number] = 0;⏎    vms.owner[number] = next_owner(vms.owner[number]); ¦     vms.name_hi[number] = 0;
+# So is that of one that is started or stopped.
+rv_shell ¦ owner-mark-same ¦     vms.state[number] = state;⏎    vms.owner[number] = next_owner(vms.owner[number]); ¦     vms.state[number] = state;
+# An owner's number starts again from 0.
+rv_shell ¦ owner-wraps ¦     if owner == LAST_OWNER { owner } else ¦     if owner == LAST_OWNER { 0 } else
+# Outside the proofs: `vm clone` without `cold` copies the disk of a machine that runs, and says that it cloned it (which words ask
+# for that is not in the contract; tools/test-regress.sh sees it).
+~rv_shell ¦ x-clone-running-cold ¦         if !cold && target < 64 && shell.vms.state[target as usize] == RUNNING { ¦         if !cold && target < 64 && shell.vms.state[target as usize] > RUNNING {
+# Dropped firmware reply: what became of a machine's disk request is lost if the USB controller goes back in that turn.
+ratvisor ¦ reply-dropped ¦             keep_reply(owed, regs.rdx);⏎ ¦ 
+# It is said twice.
+ratvisor ¦ reply-said-twice ¦     let had = *owed;⏎    *owed = 0; ¦     let had = *owed;
+# An older answer hides the one that came now.
+ratvisor ¦ reply-old-first ¦     if now != 0 { now } else { had } ¦     if had != 0 { had } else { now }
+# Outside the proofs: the disks hear only what came with this call, not what was kept (what a call is given is in no contract of `handle`).
+~ratvisor ¦ x-reply-not-passed ¦ disk_step(hw, layout, turns, disks, became); ¦ disk_step(hw, layout, turns, disks, regs.rdx);
 MUTANTS
 }
 
