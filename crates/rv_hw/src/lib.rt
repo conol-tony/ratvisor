@@ -491,18 +491,20 @@ unsafe extern "C" {
 
     /// Gives what is kept for the virtual processor `slot` of what no VMCS holds: 13 words as `hw_slot_save` has them, from
     /// CR2 on, and 512 of vector state, with zeros past its end. Not XCR0, which is the host's there. It is what was last
-    /// kept or put there, whatever the processor has now.
+    /// kept or put there, whatever the processor has now; so the place is not the one that is loaded. And it holds no machine:
+    /// what is in it is a parked virtual processor's, which nobody runs.
     pub safe fn hw_slot_out(hw: &Hw, slot: u64, words: &mut [u64; 525])
-        requires { slot < 16 }
+        requires { (slot < 16) × (hw.now.loaded ≢ slot) × (hw.now.share.order slot ≡ 0) }
         ensures { (n : ℕ) → n < 525 → specs.get_or words.new n 0 ≡ specs.context_word (hw.now.contexts slot) n }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Puts such words there instead, for a virtual processor whose XCR0 is `on`. Nothing is loaded: `hw_slot_load` does that,
     /// and so nothing may be in them that makes it fault, nor that this processor would not keep (`SlotFits`). The place is not the
-    /// one that is loaded.
+    /// one that is loaded, and holds no machine.
     pub safe fn hw_slot_in(hw: &mut Hw, config: &Config, slot: u64, on: u64, words: &[u64; 525])
         requires {
             (slot < 16) × (specs.xcr0_ok on config.now.xcr0_may ≡ true) × specs.SlotFits hw.old words.now on × (hw.old.loaded ≢ slot)
+              × (hw.old.share.order slot ≡ 0)
         }
         ensures { hw.new ≡ record hw.old { contexts = specs.put1 hw.old.contexts slot (hw.new.contexts slot) } }
         ensures words { (n : ℕ) → n < 525 → specs.context_word (hw.new.contexts slot) n ≡ specs.get_or words.now n 0 }

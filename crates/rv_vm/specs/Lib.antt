@@ -18,20 +18,21 @@ from native.Bool use leb
 from std.List use List, [], ◌∷◌
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_nvme.specs use Traffic, Slate
-from Rattle.rv_vm.types use Local, Request, Saved, Turns
+from Rattle.rv_vm.types use Local, Request, Saved, Stage, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
 pub from Rattle.rv_nvme.specs use Awaited, Ends, SameAsked, SameWanted
 pub from Rattle.rv_area.specs use Orderly
-pub from Rattle.rv_state.specs use DevicesFit, Fits
-pub from Rattle.rv_hw.specs use SlotFits, dr6_ones, spec_bits, vector_words
+pub from Rattle.rv_state.specs use DevicesFit, Fits, ProfileFits
+pub from Rattle.rv_hw.specs use SlotFits, context_word, dr6_ones, spec_bits, vector_words
 from Rattle.rv_area.specs use Covers, Kept, Medium, Serving, Token, Untouched, Written, content, disk_of, size_of
 from Rattle.rv_area.types use Disks
 from native.List use take
 pub from native.List use get_or
 pub from std.Bool use cond
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+pub from std.Bool use Bool
+from std.Bool use false, not, true, ◌&&◌, ◌||◌
 pub from Rv.Machine use Machine
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
@@ -815,3 +816,38 @@ time_left l slot now = word l slot 5 - (now + word l slot 12) % 1844674407370955
 -- No timer of any place goes off before that long.
 unfoldable pub Soon : Local → ℕ → ℕ → Type 0
 Soon l left now = (i : ℕ) → i < 16 → HasTimer l i → left ≤ time_left l i now
+
+-- ---- A parked place, and what goes through a mailbox in parts.
+
+-- Nothing but some MSRs, what this processor keeps for its places, and what it took of the words that wait for it differs. It holds
+-- what it held.
+abbrev pub HandsOnly : Machine → Machine → Type 0
+HandsOnly old new = new ≡ record old { msr = new.msr; loaded = new.loaded; context = new.context; contexts = new.contexts; taken = new.taken; takes = new.takes }
+
+-- The place is parked for the job, with virtual processor `k` of machine `vm`: 24 is `OWN_PARKED`, and 25 `OWN_KEPT`.
+unfoldable pub KeptFor : Local → ℕ → ℕ → ℕ → ℕ → Type 0
+KeptFor l slot vm k job = (job ≢ 0) × (word l slot 24 ≡ job) × (word l slot 25 ≢ 0) × ((word l slot 25 - 1) % 64 ≡ vm) × (word l slot 25 / 256 % 64 ≡ k)
+
+-- Nothing of a record, of a profile or of a job is left.
+unfoldable pub Blank : Stage → Type 0
+Blank s = ((i : ℕ) → i < 1024 → get_or s.page i 0 ≡ 0) × ((i : ℕ) → i < 512 → get_or s.heard i 0 ≡ 0) × (s.job ≡ 0) × (s.whose ≡ 0) × (s.next ≡ 255)
+
+abbrev pub SameBinding : Stage → Stage → Type 0
+SameBinding old new = (new.job ≡ old.job) × (new.whose ≡ old.whose) × (new.next ≡ old.next)
+
+-- What is staged is of this job, this place and this virtual processor.
+abbrev pub BoundTo : Stage → ℕ → ℕ → ℕ → ℕ → Type 0
+BoundTo s vm k slot job = (s.job ≡ job) × (s.whose ≡ 1 + vm + 256 * (k + 256 * slot))
+
+-- The one order of the parts: the profile, 32 to 34, and then 0 to 3 out, or 17 to 19 and 16 in.
+abbrev pub part_after : ℕ → Bool → ℕ
+part_after part out =
+    cond (leb 32 part && ltb part 34) (part + 1)
+      (cond (eqb part 34) (cond out 0 17)
+        (cond (out && ltb part 3) (part + 1)
+          (cond (not out && ltb 16 part && ltb part 19) (part + 1)
+            (cond (not out && eqb part 19) 16 255))))
+
+-- What no VMCS holds of the place is what the record has: its words 88 to 100, and the vector state from 512 on.
+unfoldable pub PlaceHas : Machine → ℕ → List ℕ → Type 0
+PlaceHas m slot r = (n : ℕ) → n < 525 → context_word (m.contexts slot) n ≡ get_or r (cond (ltb n 13) (n + 88) (n + 499)) 0

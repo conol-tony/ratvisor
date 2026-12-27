@@ -15,9 +15,9 @@
 #![never_panics]
 
 use rv_state::{
-    CRC_START, DEVICE_ABI, DEVICE_KEYS, DEVICE_RINGS, DEVICE_TYPED, DEVICE_WORDS, PROFILE_ADDRESS, PROFILE_COUNT, PROFILE_CR4,
+    DEVICE_ABI, DEVICE_KEYS, DEVICE_RINGS, DEVICE_TYPED, DEVICE_WORDS, PROFILE_ADDRESS, PROFILE_COUNT, PROFILE_CR4,
     PROFILE_DEVICES, PROFILE_LEAVES, PROFILE_PARTS, PROFILE_SECONDARY, PROFILE_SPEC, PROFILE_VECTORS, PROFILE_XCR0, Profile,
-    Record, crc_end, crc_more, device_mask, devices_check, state_check, vectors_normal,
+    Record, device_mask, devices_check, profile_check, profile_same, state_check, vectors_normal,
 };
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
 use rv_area::{Disks, disk_sectors, has_partition, serve as serve_volume, take_in};
@@ -175,14 +175,13 @@ const MAIL_HOW: u64 = 5;
 const MAIL_PLACE: u64 = 6;
 // The values go through it a part at a time: the number of the call, which only grows, and that of the last that was
 // answered; which part, and from 16 on to put it in; how the answer was; the machine's counter at the cut; how many
-// processors the machine has; and the profile's checksum.
+// processors the machine has.
 const MAIL_CALL: u64 = 7;
 const MAIL_DONE: u64 = 8;
 const MAIL_PART: u64 = 9;
 const MAIL_SAID: u64 = 10;
 const MAIL_TIME: u64 = 11;
 const MAIL_COUNT: u64 = 12;
-const MAIL_PROFILE: u64 = 13;
 const MAIL_VALUES: u64 = 16;
 
 // In the mailbox of processor 0 alone: whose turn it is to look at a call, as 1 + the processor + 65536 times which mailbox.
@@ -197,6 +196,16 @@ const HOW_PARKED: u64 = 1;
 const HOW_REFUSED: u64 = 2;
 const HOW_WAITS: u64 = 3;
 const HOW_RELEASED: u64 = 4;
+
+// The parts, in the order that they have to come in: first the profile, for either way; then a processor's record, out
+// (`PART_OUT`, 0 to 3) or in (`PART_IN`, the vector state first and the registers last). And `PART_FORGET`: whatever the
+// place keeps for the job is scrubbed. `PART_AGREED` and `PART_NONE` are what comes after the profile, and after the last.
+const PART_OUT: u64 = 0;
+const PART_IN: u64 = 16;
+const PART_PROFILE: u64 = 32;
+const PART_AGREED: u64 = 35;
+const PART_FORGET: u64 = 48;
+const PART_NONE: u64 = 255;
 
 /// Where word `word` of the place `vm` is in the bank: whose the place is, its link, and who its guest is.
 pub fn owner_at(vm: u64, word: u64) -> u64
@@ -3838,90 +3847,217 @@ fn cr4_may(hw: &Hw) -> u64
     hw_rdmsr(hw, IA32_VMX_CR4_FIXED1)
 }
 
-/// Part `part` of what is kept for a parked place goes into the mailbox: 0 is the registers, with what came for the
-/// virtual processor until now, and 1 to 3 are the vector state.
-fn hand_out(hw: &mut Hw, local: &mut Local, saved: &mut Saved, stage: &mut [u64; 525], vm: u64, k: u64, slot: u64, part: u64)
-    requires { (vm < 64) × (k < 64) × (slot < 16) × (part < 4) }
-    ensures { specs.TakesOnly hw.old hw.new }
+/// What goes through a mailbox in parts, while it is on its way: a record, and the profile that the shell's processor sent. It is
+/// for one job and one place, of one virtual processor (`whose`), and `next` is the only part that may come next. Nothing of it outlives
+/// that: it is scrubbed after the last part, when a part is refused, when another begins, and when the job is forgotten.
+#[derive(Drop)]
+struct Stage {
+    page: Record,
+    heard: Profile,
+    job: u64,
+    whose: u64,
+    next: u64,
+}
+
+fn no_stage() -> Stage
+{
+    Stage { page: [0; 1024], heard: [0; 512], job: 0, whose: 0, next: PART_NONE }
+}
+
+/// Scrubs it.
+fn wipe_stage(stage: &mut Stage)
+    ensures { specs.Blank stage.new }
+{
+    let mut i: usize = 0;
+    while i < 1024 {
+        stage.page[i] = 0;
+        i += 1;
+    }
+    i = 0;
+    while i < 512 {
+        stage.heard[i] = 0;
+        i += 1;
+    }
+    stage.job = 0;
+    stage.whose = 0;
+    stage.next = PART_NONE;
+}
+
+/// Which part has to come after `part`, for a job that takes a processor `out` or puts it in.
+fn part_after(part: u64, out: bool) -> u64
+    ensures { result ≡ specs.part_after part out }
+{
+    if part >= PART_PROFILE && part < PART_PROFILE + 2 {
+        part + 1
+    } else if part == PART_PROFILE + 2 {
+        if out { PART_OUT } else { PART_IN + 1 }
+    } else if out && part < PART_OUT + 3 {
+        part + 1
+    } else if !out && part > PART_IN && part < PART_IN + 3 {
+        part + 1
+    } else if !out && part == PART_IN + 3 {
+        PART_IN
+    } else {
+        PART_NONE
+    }
+}
+
+fn has_x2apic(hw: &Hw) -> bool
+    ensures { result ≡ specs.test_bit (hw.now.cpuid 1 0 2) 21 }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 1, 0, &mut id);
+    bit(id[2] as u64, 21)
+}
+
+/// Whether the profile that came is this processor's own, word for word, and one that `rv_state` can go by. Each processor of
+/// the machine looks for itself, whichever way its record goes.
+fn agrees(hw: &Hw, config: &Config, heard: &Profile) -> bool
+    ensures { result ≡ true → specs.ProfileFits heard.now }
+{
+    let mut here: Profile = [0; 512];
+    profile(hw, config, &mut here);
+    profile_same(heard, &here) && profile_check(heard)
+}
+
+/// Whether the place is parked for this job, with this virtual processor.
+fn kept_for(local: &Local, slot: u64, vm: u64, k: u64, job: u64) -> bool
+    requires { slot < 16 }
+    ensures { result ≡ true → specs.KeptFor local.now slot vm k job }
+{
+    let order = own(local, slot, OWN_KEPT);
+    job != 0 && own(local, slot, OWN_PARKED) == job && order != 0 && (order - 1) % 64 == vm && order / 0x100 % 64 == k
+}
+
+/// What is kept for a parked place becomes a record, with what came for the virtual processor until now. It is brought to the normal
+/// form here, and looked at, before any other processor sees a word of it: what this one had left in parts that are off
+/// is another's. The result is false if it is in a state that no record can have, or if the profile is not this processor's.
+fn hand_out(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut Stage, vm: u64, k: u64, slot: u64, job: u64) -> bool
+    requires { (vm < 64) × (k < 64) × (slot < 16) × specs.KeptFor local.old slot vm k job × (hw.old.share.order slot ≡ 0) }
+    ensures { specs.HandsOnly hw.old hw.new }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures place { specs.Changed saved.old saved.new slot }
     ensures keeps { specs.StillCarry saved.old saved.new }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
     ensures same_clock { specs.word local.new slot 12 ≡ specs.word local.old slot 12 }
+    ensures fits { result ≡ true → specs.Fits stage.new.page stage.new.heard k × specs.ProfileFits stage.new.heard }
+    ensures bound { specs.SameBinding stage.old stage.new × (stage.new.heard ≡ stage.old.heard) }
 {
-    if part == 0 {
-        // No processor runs the machine, so nothing comes any more after this.
-        take_init(hw, local, slot, vm, k);
-        take_sipi(hw, local, saved, slot, vm, k);
-        gather(hw, local, slot, vm, k);
-        alarm(local, slot, mail(hw, k, MAIL_TIME));
+    let count = count_in(own(local, slot, OWN_KEPT));
+    // No processor runs the machine, so nothing comes any more after this.
+    take_init(hw, local, slot, vm, k);
+    take_sipi(hw, local, saved, slot, vm, k);
+    gather(hw, local, slot, vm, k);
+    alarm(local, slot, mail(hw, k, MAIL_TIME));
+    if !has_x2apic(hw) || k >= count || !agrees(hw, config, &stage.heard) {
+        return false;
     }
-    hw_slot_out(hw, slot, stage);
+    let mut words = [0u64; 525];
+    hw_fresh(hw);
+    hw_slot_out(hw, slot, &mut words);
+    let mut i: u64 = 0;
+    while i < 1024 {
+        stage.page[i as usize] = if i < 88 {
+            value_of(local, saved, slot, k, i)
+        } else if i < 101 {
+            words[(i - 88) as usize]
+        } else if i < 512 {
+            0
+        } else {
+            words[(i - 499) as usize]
+        };
+        i += 1;
+    }
+    vectors_normal(&mut stage.page, &stage.heard);
+    state_check(&stage.page, &stage.heard, k, count)
+}
+
+/// Where the words of part `n`, 0 to 3, are in a record.
+fn part_at(n: u64) -> u64
+    requires { n < 4 }
+    ensures { result ≡ specs.cond (specs.eqb n 0) 0 (512 + (n - 1) * 240) }
+{
+    if n == 0 { 0 } else { 512 + (n - 1) * 240 }
+}
+
+/// Part `n` of the record that is staged goes into the mailbox.
+fn part_out(hw: &Hw, stage: &Stage, k: u64, n: u64)
+    requires { n < 4 }
+{
     let mut i: u64 = 0;
     while i < 240 {
-        let value = if part == 0 {
-            if i < 88 {
-                value_of(local, saved, slot, k, i)
-            } else if i < 101 {
-                stage[(i - 88) as usize]
-            } else {
-                0
-            }
-        } else {
-            let at = 13 + (part - 1) * 240 + i;
-            if at < 525 { stage[at as usize] } else { 0 }
-        };
-        hw_word_put(hw, mail_at(k, MAIL_VALUES + i), value);
+        let at = part_at(n) + i;
+        hw_word_put(hw, mail_at(k, MAIL_VALUES + i), if at < 1024 && (n != 0 || i < 101) { stage.page[at as usize] } else { 0 });
         i += 1;
     }
 }
 
-/// The other way, for a place that has nothing: parts 1 to 3 first, and then 0, with which the place is parked. Everything
-/// that this processor loads by itself is looked at here once more. The result is false if it cannot be loaded here.
-fn hand_in(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut [u64; 525], vm: u64, k: u64, slot: u64, part: u64, job: u64) -> bool
-    requires { (vm < 64) × (k < 64) × (slot < 16) × (part < 4) }
+/// And the other way: part `n` is staged. Between the registers and the vector state it stays as it is, which is blank.
+fn part_in(hw: &Hw, stage: &mut Stage, k: u64, n: u64)
+    requires { n < 4 }
+    ensures { specs.SameBinding stage.old stage.new × (stage.new.heard ≡ stage.old.heard) }
+{
+    let mut i: u64 = 0;
+    while i < 240 {
+        let at = part_at(n) + i;
+        let value = mail(hw, k, MAIL_VALUES + i);
+        if at < 1024 && (n != 0 || i < 101) {
+            stage.page[at as usize] = value;
+        }
+        i += 1;
+    }
+}
+
+/// Part `n`, 0 to 2, of the profile that the shell's processor goes by.
+fn profile_in(hw: &Hw, stage: &mut Stage, k: u64, n: u64)
+    requires { n < 3 }
+    ensures { specs.SameBinding stage.old stage.new × (stage.new.page ≡ stage.old.page) }
+{
+    let mut i: u64 = 0;
+    while i < 240 {
+        let at = n * 240 + i;
+        let value = mail(hw, k, MAIL_VALUES + i);
+        if at < 512 {
+            stage.heard[at as usize] = value;
+        }
+        i += 1;
+    }
+}
+
+/// A place that has nothing gets the record that is staged, all of which is there, and is parked with it for the job. Nothing goes by what
+/// the shell's processor found: the whole record is looked at here, by this processor's own profile, and what is put in is
+/// what was looked at. The result is false, and nothing is changed, if it cannot be loaded here.
+fn hand_in(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &Stage, vm: u64, k: u64, slot: u64, count: u64, job: u64) -> bool
+    requires { (vm < 64) × (k < 64) × (slot < 16) × (job ≢ 0) × (hw.old.share.order slot ≡ 0) }
     ensures { specs.HoldsOnly hw.old hw.new × (hw.new.share ≡ hw.old.share) }
     ensures others { specs.OnlyPlace saved.old saved.new slot }
     ensures place { (saved.new ≡ saved.old) ⊎ (specs.get_or saved.new.afresh slot 0 ≡ 1) }
     ensures keeps { specs.StillCarry saved.old saved.new }
     ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures kept { result ≡ true → specs.KeptFor local.new slot vm k job × (specs.word local.new slot 0 ≡ 0) }
+    ensures fits { result ≡ true → specs.Fits stage.now.page stage.now.heard k × specs.ProfileFits stage.now.heard }
+    ensures vectors { result ≡ true → specs.PlaceHas hw.new slot stage.now.page }
 {
-    let mut i: u64 = 0;
-    if part != 0 {
-        while i < 240 {
-            let at = 13 + (part - 1) * 240 + i;
-            if at < 525 {
-                stage[at as usize] = mail(hw, k, MAIL_VALUES + i);
-            }
-            i += 1;
-        }
-        return true;
+    let on = stage.page[17];
+    let mut words = [0u64; 525];
+    let mut n: u64 = 0;
+    while n < 525 {
+        words[n as usize] = stage.page[(if n < 13 { n + 88 } else { n + 499 }) as usize];
+        n += 1;
     }
-    while i < 13 {
-        stage[i as usize] = mail(hw, k, MAIL_VALUES + 88 + i);
-        i += 1;
-    }
-    let on = mail(hw, k, MAIL_VALUES + 17);
-    let count = mail(hw, k, MAIL_COUNT);
-    let mut here: Profile = [0; 512];
-    profile(hw, config, &mut here);
     let mut id = [0u32; 4];
     hw_cpuid(hw, 0xd, 0, &mut id);
-    let state = id[2];
-    hw_cpuid(hw, 1, 0, &mut id);
-    if !bit(id[2] as u64, 21) || state > 4096 || count == 0 || count > 64 || k >= count
-        || crc_end(crc_more(CRC_START, &here)) != mail(hw, k, MAIL_PROFILE)
-        || !xcr0_fits(on, config.xcr0_may) || !slot_fits(hw, stage, on)
+    if !has_x2apic(hw) || id[2] > 4096 || count == 0 || count > 64 || k >= count || !agrees(hw, config, &stage.heard)
+        || !state_check(&stage.page, &stage.heard, k, count) || !xcr0_fits(on, config.xcr0_may) || !slot_fits(hw, &words, on)
     {
         return false;
     }
     hw_fresh(hw);
-    hw_slot_in(hw, config, slot, on, stage);
+    hw_slot_in(hw, config, slot, on, &words);
     saved.afresh[slot as usize] = 1;
-    i = 0;
+    let mut i: u64 = 0;
     while i < 88 {
-        let value = mail(hw, k, MAIL_VALUES + i);
-        set_value(local, saved, slot, i, value);
+        set_value(local, saved, slot, i, stage.page[i as usize]);
         i += 1;
     }
     set_own(local, slot, OWN_ENDED, 0);
@@ -3929,8 +4065,52 @@ fn hand_in(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, s
     set_own(local, slot, OWN_ORDER, 0);
     set_own(local, slot, OWN_KEPT, 1 + vm + 0x100 * (k + 0x100 * count));
     set_own(local, slot, OWN_PARKED, job);
-    answer(hw, k, job, HOW_PARKED);
     true
+}
+
+/// A place's own words are those of a place that has nothing: its timer and its five other entries are masked.
+fn clear_place(local: &mut Local, slot: u64)
+    requires { slot < 16 }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures cold { specs.ColdClock local.new slot }
+    ensures nothing { (specs.word local.new slot 0 ≡ 0) × (specs.word local.new slot 1 ≡ 0) × (specs.word local.new slot 24 ≡ 0) × (specs.word local.new slot 25 ≡ 0) }
+{
+    let mut word: u64 = 0;
+    while word < 32 {
+        set_own(local, slot, word, 0);
+        word += 1;
+    }
+    // Its timer and its five other entries are masked: these six and no more, as its clock comes next to them.
+    word = 0;
+    while word < 6 {
+        set_own(local, slot, OWN_TIMER + word, 0x1_0000);
+        word += 1;
+    }
+    set_own(local, slot, OWN_CLOCK, COLD_CLOCK);
+    set_own(local, slot, OWN_PRIORITY, 0);
+    set_own(local, slot, OWN_SPURIOUS, 0xff);
+}
+
+/// The job was given up for good: what the place keeps for it is scrubbed, its registers, its fields and its vector state, and it can never go on.
+fn discard(hw: &mut Hw, local: &mut Local, saved: &mut Saved, slot: u64)
+    requires { (slot < 16) × (hw.old.share.order slot ≡ 0) }
+    ensures { specs.HandsOnly hw.old hw.new }
+    ensures others { specs.OnlyPlace saved.old saved.new slot }
+    ensures keeps { specs.StillCarry saved.old saved.new }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures gone { (specs.word local.new slot 24 ≡ 0) × (specs.word local.new slot 25 ≡ 0) × (specs.get_or saved.new.afresh slot 0 ≡ 1) }
+{
+    if has_x2apic(hw) {
+        hw_fresh(hw);
+        hw_slot_save(hw, slot);
+    }
+    saved.afresh[slot as usize] = 1;
+    let mut i: u64 = 2;
+    while i < 70 {
+        set_value(local, saved, slot, i, 0);
+        i += 1;
+    }
+    clear_place(local, slot);
 }
 
 /// Whether the shell's processor calls for a part of a mailbox that this one is to fill or to take.
@@ -3942,8 +4122,10 @@ fn called(hw: &Hw, cpu: u64) -> bool
     who % 0x1_0000 == cpu + 1 && mail(hw, k, MAIL_CALL) != mail(hw, k, MAIL_DONE)
 }
 
-/// Does what such a call asks. No virtual processor is loaded.
-fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut [u64; 525], cpu: u64)
+/// Does what such a call asks, if it is the part that has to come next for the job that the mailbox has now, and the place is that job's:
+/// parked for it, or free for it. Anything else is refused, and the stage is scrubbed. The answer is the last that this processor writes
+/// to the mailbox, so once it is there nothing of the call is under way any more. No virtual processor is loaded.
+fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut Stage, cpu: u64)
     requires { cpu < 512 }
     ensures {
         (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
@@ -3957,22 +4139,97 @@ fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Confi
     let part = mail(hw, k, MAIL_PART);
     let slot = mail(hw, k, MAIL_PLACE).wrapping_sub(1) % 16;
     let vm = mail(hw, k, MAIL_VM).wrapping_sub(1) % 64;
-    let mut good = false;
-    if part < 4 {
-        let job = ordered(hw, vm, k, cpu, slot, ORDER_PARK);
-        let order = own(local, slot, OWN_KEPT);
-        if job != 0 && own(local, slot, OWN_PARKED) == job && order != 0 && (order - 1) % 64 == vm && order / 0x100 % 64 == k {
-            hand_out(hw, local, saved, stage, vm, k, slot, part);
-            good = true;
+    let free = hw_held(hw, slot) == 0;
+    let good = if part == PART_FORGET {
+        let job = ordered(hw, vm, k, cpu, slot, ORDER_FORGET);
+        if free && kept_for(local, slot, vm, k, job) {
+            discard(hw, local, saved, slot);
         }
-    } else if part >= 16 && part < 20 {
-        let job = ordered(hw, vm, k, cpu, slot, ORDER_IMPORT);
-        if job != 0 && own(local, slot, OWN_ORDER) == 0 && hw_given(hw, cpu, slot) == 0 {
-            good = hand_in(hw, local, saved, config, stage, vm, k, slot, part - 16, job);
-        }
+        // This was the last of the job here.
+        stage.next = PART_NONE;
+        job != 0
+    } else if !free {
+        false
+    } else {
+        take_part(hw, local, saved, config, stage, vm, k, slot, cpu, part)
+    };
+    if !good || stage.next == PART_NONE {
+        wipe_stage(stage);
     }
     hw_word_put(hw, mail_at(k, MAIL_SAID), if good { 1 } else { 2 });
     hw_word_put(hw, mail_at(k, MAIL_DONE), call);
+}
+
+/// Whether the stage is this job's, for this place and virtual processor, and `part` is what comes next.
+fn comes_next(stage: &Stage, vm: u64, k: u64, slot: u64, job: u64, part: u64) -> bool
+    requires { (vm < 64) × (k < 64) × (slot < 16) }
+    ensures { result ≡ true → specs.BoundTo stage.now vm k slot job × (stage.now.next ≡ part) }
+{
+    job != 0 && stage.job == job && stage.whose == 1 + vm + 0x100 * (k + 0x100 * slot) && stage.next == part
+}
+
+/// The part `part` of a record or of its profile. The place holds no machine.
+fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut Stage, vm: u64, k: u64, slot: u64, cpu: u64, part: u64) -> bool
+    requires { (vm < 64) × (k < 64) × (slot < 16) × (cpu < 512) × (hw.old.share.order slot ≡ 0) }
+    ensures {
+        (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
+          × (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs)
+    }
+    ensures keeps { specs.StillCarry saved.old saved.new }
+    ensures bound { result ≡ true → (job : ℕ) × (job ≢ 0) × specs.BoundTo stage.new vm k slot job }
+    ensures turn {
+        result ≡ true → part ≢ 32 → (job : ℕ) × (out : specs.Bool) × specs.BoundTo stage.old vm k slot job × (stage.old.next ≡ part)
+          × specs.BoundTo stage.new vm k slot job × (stage.new.next ≡ specs.part_after part out)
+    }
+    ensures owned { result ≡ true → part < 4 → (job : ℕ) × specs.BoundTo stage.old vm k slot job × specs.KeptFor local.old slot vm k job }
+    ensures arrived { result ≡ true → part ≡ 16 → (job : ℕ) × specs.BoundTo stage.old vm k slot job × specs.KeptFor local.new slot vm k job }
+{
+    let out = mail(hw, k, MAIL_ORDER) == ORDER_PARK;
+    let job = ordered(hw, vm, k, cpu, slot, if out { ORDER_PARK } else { ORDER_IMPORT });
+    if job == 0 {
+        return false;
+    }
+    if out {
+        if !kept_for(local, slot, vm, k, job) {
+            return false;
+        }
+    } else if own(local, slot, OWN_ORDER) != 0 || own(local, slot, OWN_PARKED) != 0 || hw_given(hw, cpu, slot) != 0 {
+        return false;
+    }
+    if part == PART_PROFILE {
+        // It begins.
+        wipe_stage(stage);
+        stage.job = job;
+        stage.whose = 1 + vm + 0x100 * (k + 0x100 * slot);
+        stage.next = part;
+    }
+    if !comes_next(stage, vm, k, slot, job, part) {
+        return false;
+    }
+    if part >= PART_PROFILE {
+        if part >= PART_PROFILE + 3 {
+            return false;
+        }
+        profile_in(hw, stage, k, part - PART_PROFILE);
+    } else if part < 4 {
+        if !out || part == 0 && !hand_out(hw, local, saved, config, stage, vm, k, slot, job) {
+            return false;
+        }
+        part_out(hw, stage, k, part);
+    } else {
+        if out || part < PART_IN || part >= PART_IN + 4 {
+            return false;
+        }
+        part_in(hw, stage, k, part - PART_IN);
+        if part == PART_IN {
+            if !hand_in(hw, local, saved, config, stage, vm, k, slot, mail(hw, k, MAIL_COUNT), job) {
+                return false;
+            }
+            answer(hw, k, job, HOW_PARKED);
+        }
+    }
+    stage.next = part_after(part, out);
+    true
 }
 
 /// Gives the place `slot` to the virtual processor that the shell put there, if any, in place of the one before. If the one before
@@ -3996,20 +4253,7 @@ fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layou
     hw_release(hw, slot);
     // Whoever comes here next starts anew.
     saved.afresh[slot as usize] = 1;
-    let mut word: u64 = 0;
-    while word < 32 {
-        set_own(local, slot, word, 0);
-        word += 1;
-    }
-    // Its timer and its five other entries are masked: these six and no more, as its clock comes next to them.
-    word = 0;
-    while word < 6 {
-        set_own(local, slot, OWN_TIMER + word, 0x1_0000);
-        word += 1;
-    }
-    set_own(local, slot, OWN_CLOCK, COLD_CLOCK);
-    set_own(local, slot, OWN_PRIORITY, 0);
-    set_own(local, slot, OWN_SPURIOUS, 0xff);
+    clear_place(local, slot);
     // The machine is held before anything is written to it. If the shell has taken the order
     // back in the meantime, this is seen as a change again.
     let order = hw_given(hw, cpu, slot);
@@ -4037,7 +4281,7 @@ fn take_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout,
 }
 
 /// Does all that the shell's processor asks of this one. No virtual processor is loaded.
-fn take_over_and_answer(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut [u64; 525], cpu: u64)
+fn take_over_and_answer(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut Stage, cpu: u64)
     requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
     ensures { (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
     ensures all { specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old 16 → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new 16 }
@@ -4428,7 +4672,7 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
     let mut until: u64 = 0;
     let mut idle = false;
     // What goes through a mailbox in parts.
-    let mut stage = [0u64; 525];
+    let mut stage = no_stage();
     hw_word_put(hw, CPU_AT + cpu, AT_IDLE);
     loop {
         if hw_stopping(hw) != 0 {
@@ -4436,7 +4680,8 @@ pub fn serve(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout
         }
         // From here on, a call is seen in the words below, or ends the next turn at once.
         let _ = hw_word_swap(hw, CPU_CALLED + cpu, 0);
-        if loaded >= SLOTS && hw_word_get(hw, CPU_ORDER + cpu) == 0 {
+        // A call is answered before that, as nobody could be sure that it is over otherwise.
+        if loaded >= SLOTS && hw_word_get(hw, CPU_ORDER + cpu) == 0 && !called(hw, cpu) {
             return GIVEN_BACK;
         }
         if changed(hw, &local, cpu) || called(hw, cpu) {
@@ -4709,6 +4954,9 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     if hw_file_size(hw, 0) == 0 {
         return NO_LINUX;
     }
+    // `stop` saw to the first already, but for a machine that nobody stopped: a processor that is not out of its job could still take what is
+    // posted. And while a job has a parked machine, its places look free, as nothing is given there, and must not be given to another.
+    let clean = forgo(hw, vm) && !mail_busy(hw);
     let mut word: u64 = 0;
     while word < 64 {
         put(hw, vm, word, 0);
@@ -4720,8 +4968,10 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
         hw_word_put(hw, VCPUS + vm * 512 + word, if word % 8 == RING_ANEW { 1 } else { 0 });
         word += 1;
     }
-    forgo(hw, vm);
     hw_settle(hw, vm, base, size);
+    if !clean {
+        return NO_ANSWER;
+    }
     put(hw, vm, VM_COUNT, count);
     put(hw, vm, VM_BAR, 0xc000);
     put(hw, vm, DISK + BAR, 0xc100);
@@ -4784,7 +5034,7 @@ fn clear_of(hw: &mut Hw, cpu: u64, vm: u64) -> bool
 }
 
 /// Stops a machine, whatever it is doing. If the result is true, no processor runs any of it
-/// afterwards, or can.
+/// afterwards, or can, and none keeps anything of a job that it was parked for or came from (`forgo`).
 pub fn stop(hw: &mut Hw, vm: u64) -> bool
     requires { (vm < 64) × specs.Shells hw.old }
     ensures { specs.Looked vm hw.old hw.new }
@@ -4816,8 +5066,10 @@ pub fn stop(hw: &mut Hw, vm: u64) -> bool
     if cpu < 512 {
         return false;
     }
+    if !forgo(hw, vm) {
+        return false;
+    }
     put(hw, vm, VM_STATE, STOPPED);
-    forgo(hw, vm);
     true
 }
 
@@ -4829,15 +5081,27 @@ pub fn stop(hw: &mut Hw, vm: u64) -> bool
 // is only told.
 // ------------------------------------------------------------------------------------------------
 
-/// Whether an earlier job still has a processor that waits in its mailbox. There is one set of mailboxes.
+/// Whether a processor was called for a part and has not answered. There is at most one such call, as none is made while there is one, and so
+/// `MAIL_WHO` stays what it is until then. That processor may read and write the mailbox, and take what was posted for the machine, at any
+/// time until it answers. So until then no mailbox is another job's, and the machine is not another's.
+fn outstanding(hw: &Hw) -> bool
+{
+    let who = mail(hw, 0, MAIL_WHO);
+    let k = who / 0x1_0000 % 64;
+    who != 0 && mail(hw, k, MAIL_CALL) != mail(hw, k, MAIL_DONE)
+}
+
+/// Whether an earlier job still has a processor that waits in its mailbox, or one that did not say yet that it forgot the job, or a call
+/// that is not over. There is one set of mailboxes.
 fn mail_busy(hw: &Hw) -> bool
 {
+    if outstanding(hw) {
+        return true;
+    }
     let mut k: u64 = 0;
     while k < 64 {
         let how = mail(hw, k, MAIL_HOW);
-        if mail(hw, k, MAIL_JOB) != 0 && mail(hw, k, MAIL_ORDER) != ORDER_FORGET
-            && (mail(hw, k, MAIL_DID) != mail(hw, k, MAIL_JOB) || how == HOW_PARKED || how == HOW_WAITS)
-        {
+        if mail(hw, k, MAIL_JOB) != 0 && (mail(hw, k, MAIL_DID) != mail(hw, k, MAIL_JOB) || how == HOW_PARKED || how == HOW_WAITS) {
             return true;
         }
         k += 1;
@@ -4853,6 +5117,8 @@ fn order_mail(hw: &Hw, vm: u64, k: u64, cpu: u64, slot: u64, order: u64, job: u6
     // What was answered before is no answer to this, not even if the job has the same number.
     hw_word_put(hw, mail_at(k, MAIL_DID), 0);
     hw_word_put(hw, mail_at(k, MAIL_HOW), 0);
+    hw_word_put(hw, mail_at(k, MAIL_TIME), 0);
+    hw_word_put(hw, mail_at(k, MAIL_COUNT), 0);
     hw_word_put(hw, mail_at(k, MAIL_ORDER), order);
     hw_word_put(hw, mail_at(k, MAIL_VM), vm + 1);
     hw_word_put(hw, mail_at(k, MAIL_CPU), cpu + 1);
@@ -4861,22 +5127,75 @@ fn order_mail(hw: &Hw, vm: u64, k: u64, cpu: u64, slot: u64, order: u64, job: u6
 }
 
 /// No mailbox orders anything about machine `vm` any more, and nothing of a job is left in its owner's words: whatever a
-/// place kept of it can never go on. The values that went through the mailboxes are cleared.
-fn forgo(hw: &Hw, vm: u64)
+/// place kept of it can never go on. Each processor that had a part in the job says itself that it is out of it, and has scrubbed what it kept;
+/// one that is with the firmware has nothing. Only then is the mailbox cleared for others. The result is false if one did not say so in time.
+/// Then its mailbox stays as it is, so no other job begins, and the machine stays closed. This can be tried again.
+fn forgo(hw: &mut Hw, vm: u64) -> bool
+    ensures { hw.new ≡ hw.old }
 {
+    let mut good = true;
     let mut k: u64 = 0;
+    // First no mailbox orders it any more, so nobody begins anything of it.
     while k < 64 {
-        if mail(hw, k, MAIL_VM) == vm % 64 + 1 {
-            hw_word_put(hw, mail_at(k, MAIL_ORDER), ORDER_FORGET);
-            hw_word_put(hw, mail_at(k, MAIL_JOB), 0);
-            clear_values(hw, k);
+        let job = mail(hw, k, MAIL_JOB);
+        if mail(hw, k, MAIL_VM) == vm % 64 + 1 && mail(hw, k, MAIL_ORDER) != ORDER_FORGET {
+            order_mail(hw, vm % 64, k, mail(hw, k, MAIL_CPU).wrapping_sub(1) % 512, mail(hw, k, MAIL_PLACE).wrapping_sub(1) % 16, ORDER_FORGET, job);
         }
         k += 1;
     }
-    hw_word_put(hw, owner_at(vm, OWNER_GATE), 0);
-    hw_word_put(hw, owner_at(vm, OWNER_CLOCK), COLD_CLOCK);
+    k = 0;
+    while k < 64 {
+        if mail(hw, k, MAIL_VM) == vm % 64 + 1 {
+            let cpu = mail(hw, k, MAIL_CPU).wrapping_sub(1) % 512;
+            // After the first that is silent, nobody else is waited for.
+            good = good && calls_over(hw) && (hw_word_get(hw, CPU_AT + cpu) == AT_FIRMWARE || exchange(hw, k, PART_FORGET));
+            if good {
+                clear_mail(hw, k);
+            }
+        }
+        k += 1;
+    }
+    if good {
+        hw_word_put(hw, owner_at(vm, OWNER_GATE), 0);
+        hw_word_put(hw, owner_at(vm, OWNER_CLOCK), COLD_CLOCK);
+    }
     hw_word_put(hw, owner_at(vm, OWNER_CUT), 0);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), 0);
+    good
+}
+
+/// Waits until no call is under way, for about a second. The result is false if one still is.
+fn calls_over(hw: &mut Hw) -> bool
+    ensures { hw.new ≡ hw.old }
+{
+    let mut tries: u64 = 0;
+    while outstanding(hw) {
+        if tries >= CALL_TRIES {
+            return false;
+        }
+        if tries % 1024 == 0 {
+            wake(hw, (mail(hw, 0, MAIL_WHO) % 0x1_0000).wrapping_sub(1) % 512);
+        }
+        hw_wait(hw, 20000);
+        tries += 1;
+    }
+    true
+}
+
+/// How many times 20000 cycles a call is waited for.
+const CALL_TRIES: u64 = 100000;
+
+/// A mailbox that nobody has: all of it is 0 but the numbers of its calls, which only grow.
+fn clear_mail(hw: &Hw, k: u64)
+{
+    hw_word_put(hw, mail_at(k, MAIL_JOB), 0);
+    let mut word: u64 = 1;
+    while word < 256 {
+        if word != MAIL_CALL && word != MAIL_DONE && word != MAIL_WHO {
+            hw_word_put(hw, mail_at(k, word), 0);
+        }
+        word += 1;
+    }
 }
 
 fn clear_values(hw: &Hw, k: u64)
@@ -4924,7 +5243,8 @@ pub fn park(hw: &mut Hw, vm: u64, generation: u64) -> bool
     }
     let mut k: u64 = 0;
     while k < count {
-        if place_with(hw, hw_word_get(hw, vcpu(vm, k, VCPU_CPU)) % 512, order_for(vm, k, count)) >= SLOTS {
+        let cpu = hw_word_get(hw, vcpu(vm, k, VCPU_CPU));
+        if place_with(hw, cpu % 512, order_for(vm, k, count)) >= SLOTS {
             return false;
         }
         k += 1;
@@ -5062,32 +5382,64 @@ pub fn cut_time(hw: &Hw, vm: u64) -> u64
     hw_word_get(hw, owner_at(vm, OWNER_CUT))
 }
 
-/// Has the processor that has place `k` of the job do part `part`, and waits for it, up to about a second. An earlier call that
-/// was never answered is not called over: the result is false then, for good, until the job is forgotten.
+/// Has the processor that has place `k` of the job do part `part`, and waits for it, up to about a second. While an earlier call is not
+/// answered, whoever has it, none is made: the result is false.
 fn exchange(hw: &mut Hw, k: u64, part: u64) -> bool
     requires { k < 64 }
     ensures { hw.new ≡ hw.old }
 {
-    let call = mail(hw, k, MAIL_CALL);
-    let cpu = mail(hw, k, MAIL_CPU).wrapping_sub(1) % 512;
-    if mail(hw, k, MAIL_DONE) != call {
+    if outstanding(hw) {
         return false;
     }
-    let next = call.wrapping_add(1);
+    let next = mail(hw, k, MAIL_CALL).wrapping_add(1);
+    let cpu = mail(hw, k, MAIL_CPU).wrapping_sub(1) % 512;
     hw_word_put(hw, mail_at(k, MAIL_PART), part);
     hw_word_put(hw, mail_at(k, MAIL_SAID), 0);
     hw_word_put(hw, mail_at(0, MAIL_WHO), cpu + 1 + 0x1_0000 * k);
     hw_word_put(hw, mail_at(k, MAIL_CALL), next);
     wake(hw, cpu);
     let mut tries: u64 = 0;
-    while tries < 100000 {
+    while tries < CALL_TRIES {
         if mail(hw, k, MAIL_DONE) == next {
+            hw_word_put(hw, mail_at(0, MAIL_WHO), 0);
             return mail(hw, k, MAIL_SAID) == 1;
         }
         hw_wait(hw, 20000);
         tries += 1;
     }
     false
+}
+
+/// Tells that processor the profile that the record goes by. It compares it with its own when the record is made or taken.
+fn send_profile(hw: &mut Hw, p: &Profile, k: u64) -> bool
+    requires { k < 64 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut part: u64 = 0;
+    while part < 3 {
+        if outstanding(hw) {
+            return false;
+        }
+        let mut n: u64 = 0;
+        while n < 240 {
+            let at = part * 240 + n;
+            hw_word_put(hw, mail_at(k, MAIL_VALUES + n), if at < 512 { p[at as usize] } else { 0 });
+            n += 1;
+        }
+        if !exchange(hw, k, PART_PROFILE + part) {
+            return false;
+        }
+        part += 1;
+    }
+    true
+}
+
+/// Clears the values that went through a mailbox, unless a processor still has a call: then `forgo` does, once that is over.
+fn clear_sent(hw: &Hw, k: u64)
+{
+    if !outstanding(hw) {
+        clear_values(hw, k);
+    }
 }
 
 /// Processor `k` of a machine that is cut, as its record: in the normal form, and looked at as whoever loads it will. The result
@@ -5109,9 +5461,14 @@ pub fn export(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &mu
         i += 1;
     }
     hw_word_put(hw, mail_at(k, MAIL_TIME), hw_word_get(hw, owner_at(vm, OWNER_CUT)));
+    if !send_profile(hw, p, k) {
+        clear_sent(hw, k);
+        return false;
+    }
     let mut part: u64 = 0;
     while part < 4 {
-        if !exchange(hw, k, part) {
+        if !exchange(hw, k, PART_OUT + part) {
+            clear_sent(hw, k);
             return false;
         }
         let from = if part == 0 { 0 } else { 512 + (part - 1) * 240 };
@@ -5142,7 +5499,10 @@ pub fn import(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &Re
         return false;
     }
     hw_word_put(hw, mail_at(k, MAIL_COUNT), count);
-    hw_word_put(hw, mail_at(k, MAIL_PROFILE), crc_end(crc_more(CRC_START, p)));
+    if !send_profile(hw, p, k) {
+        clear_sent(hw, k);
+        return false;
+    }
     let mut done: u64 = 0;
     while done < 4 {
         // The registers last, as the place is parked with them.
@@ -5154,7 +5514,8 @@ pub fn import(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &Re
             hw_word_put(hw, mail_at(k, MAIL_VALUES + n), r[(from + n) as usize]);
             n += 1;
         }
-        if !exchange(hw, k, 16 + part) {
+        if !exchange(hw, k, PART_IN + part) {
+            clear_sent(hw, k);
             return false;
         }
         done += 1;
@@ -5247,6 +5608,9 @@ pub fn adopt(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, long: u64, count:
     }
     forget(hw, vm);
     next_epoch(hw, vm);
+    // It has no counter until `set_cut` says what it was.
+    hw_word_put(hw, owner_at(vm, OWNER_CLOCK), COLD_CLOCK);
+    hw_word_put(hw, owner_at(vm, OWNER_CUT), 0);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), 0);
     hw_word_put(hw, owner_at(vm, OWNER_GATE), generation);
     hw_settle(hw, vm, base, long);
@@ -5272,8 +5636,12 @@ pub fn adopt(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, long: u64, count:
 }
 
 /// For a machine that was adopted: what its time-stamp counter was at the cut that its values are from.
+/// Without it the machine is not released (`release`). It is only for the job that the machine is closed for.
 pub fn set_cut(hw: &Hw, vm: u64, generation: u64, time: u64)
 {
+    if generation == 0 || hw_word_get(hw, owner_at(vm, OWNER_GATE)) != generation {
+        return;
+    }
     hw_word_put(hw, owner_at(vm, OWNER_CUT), time);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), generation);
 }
@@ -5292,7 +5660,12 @@ pub fn release(hw: &mut Hw, vm: u64, generation: u64)
     {
         return;
     }
-    if hw_word_get(hw, owner_at(vm, OWNER_CUT_OF)) == generation {
+    let was_cut = hw_word_get(hw, owner_at(vm, OWNER_CUT_OF)) == generation;
+    if !was_cut && mail(hw, 0, MAIL_ORDER) == ORDER_IMPORT || outstanding(hw) {
+        // It came from values, and nobody said yet what its counter was; or a processor is still at a part of it.
+        return;
+    }
+    if was_cut {
         let clock = clock_from(hw_word_get(hw, owner_at(vm, OWNER_CUT)), hw_tsc(hw));
         hw_word_put(hw, owner_at(vm, OWNER_CLOCK), clock);
     }
