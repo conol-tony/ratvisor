@@ -1270,7 +1270,7 @@ def live(res, tmp, model):
     said = open(f"{out}/live-console.txt", "w")
     direct = model == "igb"
     try:
-        with sd.launch_shell(f"{out}/live", disk_mib=0, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
+        with sd.launch_shell(f"{out}/live", disk_mib=0 if direct else 128, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
             def ask(line, **more):
                 got = sh.ask(line, **more)[0]
                 said.write(f"ratvisor> {line}\n{got}\n")
@@ -1287,6 +1287,8 @@ def live(res, tmp, model):
                 time.sleep(0.5)
                 b = count()
                 res.ok("as NAT it takes no frame for others", b - a <= 1, f"{b - a} came")
+            if not direct:
+                ask("stor format", timeout=60)                                  # an uplink needs an area: that is not to be why it is refused
             for slot, name in enumerate(("web", "app")):
                 ask(f"vm create {name} 512 1 0")
                 ask(f"net forward {2200 + slot} {name} {5000 + slot}")
