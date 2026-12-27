@@ -400,7 +400,6 @@ fn input(vm: u64) -> u64
     vm % 64 * 2 + 1
 }
 
-/// The APIC ID of a machine's processor `k`.
 /// Whether a machine runs, and is not parked or about to be: only then is anything new taken from it, or given to it.
 /// What was taken before is still ended.
 fn takes(hw: &Hw, vm: u64) -> bool
@@ -2322,7 +2321,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: 
     give_frame(hw, layout, turns, vm, from, len, PLAIN)
 }
 
-/// `give_frame` for the switches: up to 1518 bytes. Nothing calls it yet.
+/// `give_frame` for the switches: up to 1518 bytes.
 pub fn net_give_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
@@ -4202,6 +4201,9 @@ fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config,
           × specs.BoundTo stage.new vm k slot job × (stage.new.next ≡ specs.part_after part out)
     }
     ensures owned { result ≡ true → part < 4 → (job : ℕ) × specs.BoundTo stage.old vm k slot job × specs.KeptFor local.old slot vm k job }
+    // What comes in comes into a place that has no machine, neither running nor parked. (That none was given and not taken yet is asked too, but
+    // only the shell's processor knows what that word is.)
+    ensures empty { result ≡ true → part ≡ 16 → (specs.word local.old slot 0 ≡ 0) × (specs.word local.old slot 24 ≡ 0) }
     ensures arrived { result ≡ true → part ≡ 16 → (job : ℕ) × specs.BoundTo stage.old vm k slot job × specs.KeptFor local.new slot vm k job }
 {
     let out = mail(hw, k, MAIL_ORDER) == ORDER_PARK;
