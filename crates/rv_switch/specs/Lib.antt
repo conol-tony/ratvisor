@@ -287,6 +287,28 @@ LedOn f new mac =
     (card new 0 ≡ mac) × (card new 6 ≡ 2690284549633) × (one new 22 + 1 ≡ one f 22) × (head_sum new % 65535 ≡ 0) × (new.len ≡ f.len)
       × ((i : ℕ) → 12 ≤ i → i ≢ 22 → i ≢ 24 → i ≢ 25 → one new i ≡ one f i)
 
+-- What is behind a packet's plain header: the sum of `n` pairs of its bytes, and of `n` bytes; and that its lengths fit and its checksum is
+-- right, with the addresses, the protocol and the length for TCP (RFC 9293) and UDP (RFC 768), where 0 is none, and without for ICMP (RFC 792).
+unfoldable pub pairs : Frame → ℕ → ℕ
+pairs f zero = 0
+pairs f (suc n) = pairs f n + two f (34 + n * 2)
+
+abbrev pub body_sum : Frame → ℕ → ℕ
+body_sum f n = pairs f (n / 2) + cond (eqb (n % 2) 1) (one f (34 + n / 2 * 2) * 256) 0
+
+abbrev pub about : Frame → ℕ
+about f = two f 26 + two f 28 + two f 30 + two f 32 + one f 23
+
+abbrev pub TcpFine : Frame → Type 0
+TcpFine f = (20 ≤ one f 46 / 16 * 4) × (one f 46 / 16 * 4 + 20 ≤ two f 16)
+  × ((about f + (two f 16 - 20) + body_sum f (two f 16 - 20)) % 65535 ≡ 0)
+
+abbrev pub UdpFine : Frame → Type 0
+UdpFine f = (8 ≤ two f 38) × (two f 38 + 20 ≤ two f 16) × ((two f 40 ≡ 0) ⊎ ((about f + two f 38 + body_sum f (two f 38)) % 65535 ≡ 0))
+
+abbrev pub BodyFine : Frame → Type 0
+BodyFine f = ((one f 23 ≡ 6) × TcpFine f) ⊎ ((one f 23 ≡ 17) × UdpFine f) ⊎ ((one f 23 ≡ 1) × (body_sum f (two f 16 - 20) % 65535 ≡ 0))
+
 -- ---- The inventory's words.
 abbrev pub word : List ℕ → ℕ → ℕ
 word row i = get_or row i 0

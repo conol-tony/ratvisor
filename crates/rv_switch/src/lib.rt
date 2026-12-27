@@ -1276,12 +1276,69 @@ pub fn led_on(f: &Frame, mac: u64) -> Frame
     new
 }
 
+/// The sum of the first `n` bytes behind a packet's plain header, taken as pairs; one without a second has a 0 for it.
+fn body_sum(f: &Frame, n: u64) -> u64
+    requires { n ≤ 1480 }
+    ensures { (result ≡ specs.body_sum f.now n) × (result ≤ 48561435) }
+{
+    let mut sum: u64 = 0;
+    let mut i: u64 = 0;
+    while i < n / 2 {
+        sum += two(f, 34 + i * 2);
+        i += 1;
+    }
+    if n % 2 == 1 { sum + one(f, 34 + i * 2) * 256 } else { sum }
+}
+
+/// Whether what a whole packet with a plain header carries fits in it and has a checksum that is right: of TCP with a header that is all
+/// there, of UDP, where 0 says that there is none, or of ICMP.
+fn body_fine(f: &Frame) -> bool
+    ensures { result ≡ true → specs.BodyFine f.now }
+{
+    let total = two(f, 16);
+    let protocol = one(f, 23);
+    if total < 28 || total > 1500 {
+        return false;
+    }
+    let about = two(f, 26) + two(f, 28) + two(f, 30) + two(f, 32) + protocol;
+    if protocol == 6 {
+        let header = one(f, 46) / 16 * 4;
+        return total >= 40 && header >= 20 && header + 20 <= total && (about + total - 20 + body_sum(f, total - 20)) % 65535 == 0;
+    }
+    if protocol == 17 {
+        let len = two(f, 38);
+        return len >= 8 && len + 20 <= total && (two(f, 40) == 0 || (about + len + body_sum(f, len)) % 65535 == 0);
+    }
+    protocol == 1 && body_sum(f, total - 20) % 65535 == 0
+}
+
+/// The way of what machine `vm` sends in a segment of ratvisor's: what `way_of` says, but nothing goes to another segment or outside
+/// whose own lengths or checksum are wrong.
+pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
+    requires { vm < 64 }
+    ensures out {
+        result.what ≡ 2 → ((specs.uplink graph.now).mode ≡ 0) × specs.LeadsOut graph.now vm
+          × (specs.four f.now 26 ≡ specs.assigned graph.now vm (specs.port graph.now vm).switch (specs.vlan_of (specs.port graph.now vm) 0) 16)
+          × ((specs.local_net graph.now (specs.four f.now 30) 16 ≡ false) ⊎ (specs.two f.now 36 ≡ 53))
+    }
+    ensures on {
+        result.what ≡ 3 → (result.to < 64) × (2 ≤ specs.one f.now 22) × (specs.head_sum f.now % 65535 ≡ 0) × (specs.two f.now 16 + 14 ≤ f.now.len)
+          × specs.LeadsOn graph.now vm result.to (specs.four f.now 26) (specs.four f.now 30)
+    }
+    ensures body { (result.what ≡ 2) ⊎ (result.what ≡ 3) → specs.BodyFine f.now }
+{
+    let p = way_of(graph, vm, f);
+    if (p.what == LED_OUT || p.what == LED_ON) && !body_fine(f) {
+        return Path { what: DENIED, to: 64 };
+    }
+    p
+}
+
 /// The way of what machine `vm` sends in a segment of ratvisor's, which it has no tag for: only from the address that it was given
 /// there, or from none if it asks for one; only whole packets of IPv4 with a plain header; and between two segments only if both
-/// gateways route, at the same switch. The packet's lengths have to fit, that of UDP too, and its header's checksum has
-/// to be right; TCP's, UDP's and ICMP's own are for who gets it, as nothing that they are of is changed on the way to another
-/// segment.
-pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
+/// gateways route, at the same switch. The packet's length has to fit, and its header's checksum has to be right; what it carries is for
+/// `body_fine`.
+fn way_of(graph: &Graph, vm: u64, f: &Frame) -> Path
     requires { vm < 64 }
     ensures out {
         result.what ≡ 2 → ((specs.uplink graph.now).mode ≡ 0) × specs.LeadsOut graph.now vm
@@ -1313,9 +1370,6 @@ pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
         return denied;
     }
     let protocol = one(f, 23);
-    if protocol == 17 && (two(f, 38) < 8 || two(f, 38) + 20 > total) || protocol == 6 && total < 40 {
-        return denied;
-    }
     let from = four(f, 26);
     let to = four(f, 30);
     if protocol == 17 && two(f, 36) == 67 {
