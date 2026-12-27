@@ -30,7 +30,7 @@ use rv_hw::{Config, GuestRegs, Hw, Launch, Layout, bit, hw_agree, hw_cpuid, hw_r
 use rv_hw::{hw_free_serial, hw_fresh, hw_hold_serial, hw_park, hw_xapic};
 use rv_screen::{progress, screen_leave, show};
 use rv_serial::{put_text, say};
-use rv_shell::{ASKS, AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, new_shell, take_key};
+use rv_shell::{ASKS, AT_ONCE, BOOT, NEXT_KEY, Shell, asks_screen, job_step, new_shell, take_key};
 use rv_setup::{become_firmware, enter_vmx, fill_vmcs, leave_vmx, probe};
 use rv_tables::{confine_devices, layout_fits, release_devices, store_tables};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, net_run};
@@ -85,13 +85,34 @@ fn ask_firmware(regs: &mut GuestRegs, request: &Request)
     regs.r9 = request.bytes;
 }
 
+/// What became of a request that the firmware's side had, for the machines' disks: what it says now, or if that is nothing,
+/// what it said with a call that could not be passed on. It is said once.
+fn reply(owed: &mut u64, now: u64) -> u64
+    ensures { (result ≡ specs.owed_after owed.old now) × (owed.new ≡ 0) }
+{
+    let had = *owed;
+    *owed = 0;
+    if now != 0 { now } else { had }
+}
+
+/// Keeps what the firmware's side says of a request until the machines' disks can hear it. There is one request at a time,
+/// so there is one answer at most.
+fn keep_reply(owed: &mut u64, now: u64)
+    ensures { owed.new ≡ specs.owed_after owed.old now }
+{
+    if now != 0 {
+        *owed = now;
+    }
+}
+
 /// Handles one exit, as `handle_exit` does, but for a VMCALL on the bootstrap processor while the
 /// shell is open: that is a key for the shell, from the firmware's side of ratvisor, with the
 /// character in RCX, and in R8 how the screen is (`screen_state` in the stub): bit 0 if it is as
 /// this was told, and bit 1 if its mode changes once the shell has closed. The answer goes to RAX.
-/// The key, which may also be one that ratvisor read from a USB keyboard itself, or 0, is left in `typed`.
+/// The key, which may also be one that ratvisor read from a USB keyboard itself, or 0, is left in `typed`. What became of a
+/// machine's disk request comes in RDX, once; if this answers before the disks had their turn, it is kept in `owed`.
 /// The shell is open only where the stub's flag said so at the start (`WITH_SHELL`), and never again after `boot`.
-fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Option<Disks>, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], turns: &mut Turns, reason: u64, bsp: bool, typed: &mut u64) -> u64
+fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Option<Disks>, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], turns: &mut Turns, reason: u64, bsp: bool, typed: &mut u64, owed: &mut u64) -> u64
     requires {
         (specs.ready ≤ hw.old.mode)
           × (specs.event_ok hw.old ≡ true)
@@ -140,6 +161,16 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → regs.new.rax ≡ 6
           → shell.new ≡ shell.old
     }
+    ensures owed {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true → specs.HasDisks disks.old
+          → (regs.new.rax ≡ 6 → owed.new ≡ specs.owed_after owed.old regs.old.rdx)
+              × ((regs.new.rax ≡ 0) ⊎ (regs.new.rax ≡ 4) ⊎ (regs.new.rax ≡ 5) ⊎ (regs.new.rax ≡ 7) → owed.new ≡ 0)
+    }
+    ensures one_job {
+        result ≡ 0 → reason ≡ specs.exit_vmcall → bsp ≡ true → shell.old.open ≡ true
+          → (regs.new.rax ≡ 1) ⊎ (regs.new.rax ≡ 2) → shell.old.job.kind ≡ 0
+    }
+    ensures left_idle { result ≡ 0x1fd → shell.old.job.kind ≡ 0 }
     ensures linked { bsp ≡ true → shell.new.open ≡ true → specs.Linked hw.new shell.new.vms }
     ensures apart { specs.Housed shell.new layout.now.pool layout.now.pool_end }
     ensures disks { specs.InOrder disks.new }
@@ -166,6 +197,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             }
         };
         if !usb_step(hw, &mut disks.slots.board, &mut disks.slots.on) {
+            keep_reply(owed, regs.rdx);
             regs.rax = USB_BACK;
             regs.r10 = 0;
             return 0;
@@ -176,7 +208,8 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         if answer == NEXT_KEY || answer == AT_ONCE {
             // What a machine asks of its disk goes to the firmware's side with the answer, and
             // what became of it comes with the next key, in RDX.
-            let request = disk_step(hw, layout, turns, disks, regs.rdx);
+            let became = reply(owed, regs.rdx);
+            let request = disk_step(hw, layout, turns, disks, became);
             if request.kind != 0 {
                 ask_firmware(regs, &request);
             } else {
@@ -188,7 +221,9 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
             let frame = net_run(hw, layout, turns, &mut shell.lease, &shell.ways, fours, sixes, regs.r10);
             regs.r10 = frame.len;
             regs.r11 = frame.at;
-            if (frame.busy || request.busy) && request.kind == 0 {
+            // The one job comes last, and does a bounded step, so no machine's disk, frame or key waits for more than that.
+            let moves = job_step(hw, shell);
+            if (frame.busy || request.busy || moves) && request.kind == 0 {
                 regs.rax = AT_ONCE;
             }
             // One answer has room for one wish: a machine's disk comes first.
@@ -263,6 +298,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
 {
     let mut launched: u64 = 0;
     let mut typed: u64 = 0;
+    let mut owed: u64 = 0;
     let mut turns = new_turns();
     let mut fours = [NO_TALK; 4096];
     let mut sixes = [NO_TALK_SIX; 4096];
@@ -292,7 +328,7 @@ fn run(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, laun
             // The firmware's guest is not entered on this processor again.
             return TAKEN;
         }
-        let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed);
+        let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed);
         if stop != 0 {
             return stop;
         }

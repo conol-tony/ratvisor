@@ -3,9 +3,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Resume
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.ratvisor.crate.needs use run-loop-hw-init-goal, run-loop-hw-preserved-goal
+from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, run-loop-hw-init-goal, run-loop-hw-preserved-goal
 from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
-from Rattle.ratvisor.specs use Resumable, config_of, launch_of, layout_of, msr_apic_base
+from Rattle.ratvisor.specs use InOrder, Resumable, config_of, launch_of, layout_of, msr_apic_base
 from Rattle.rv_shell.specs use Linked
 from Rattle.rv_shell.types use Vms
 from Rattle.ratvisor.specs use aside, AnswerTo, Handled, exit_reason, exit_vmcall, skipped
@@ -71,9 +71,9 @@ run-loop-hw-preserved known =
     let given = known.enter.ensures.given known.if-enter-ne0.is in
     let read = known.hw_vmread-2.ensures.read known.if-hw_vmread-ne0.is in
     let served = known.handle-stop.ensures.served known.if-stop-ne0.is in
-    let resumable : Resumable known.borrow-handle-6.new (config_of known.args.config.now)
+    let resumable : Resumable known.borrow-handle-7.new (config_of known.args.config.now)
         (layout_of known.args.layout.now) (launch_of known.args.launch.now) =
-        turned-resumable known.loop-hw.hw _ _ (aside known.borrow-handle-6.new known.borrow-hw_vmread-3.new) known.loop-hw.launched
+        turned-resumable known.loop-hw.hw _ _ (aside known.borrow-handle-7.new known.borrow-hw_vmread-3.new) known.loop-hw.launched
           (config_of known.args.config.now) (layout_of known.args.layout.now) (launch_of known.args.launch.now)
           invariant.0 (λ none_ran. (invariant.2 none_ran).0)
           invariant.3 entered.0
@@ -97,7 +97,7 @@ run-loop-hw-preserved known =
       ap (λ (m : Machine). m.agreed) served.0.0 ∙ ap (λ (m : Machine). m.agreed) read.0 ∙ entered.0.9
         ∙ invariant.5,
       invariant.6 ∙ sym (ap flag served.0.0 ∙ ap flag read.0 ∙ ap (λ v. test_bit v 8) (entered.0.10 invariant.7)),
-      apic-comes known.borrow-handle-6.new (layout_of known.args.layout.now) (config_of known.args.config.now)
+      apic-comes known.borrow-handle-7.new (layout_of known.args.layout.now) (config_of known.args.config.now)
         resumable.3,
       known.handle-stop.ensures.apart,
       known.handle-stop.ensures.linked,
@@ -105,7 +105,7 @@ run-loop-hw-preserved known =
         ( known.borrow-hw_vmread-3.new,
           known.borrow-enter.new,
           answer known.args.config.now known.args.bsp known.loop-hw.shell.open known.borrow-hw_vmread-3.new
-            known.borrow-handle-6.new known.borrow-enter.new known.borrow-handle-7.new
+            known.borrow-handle-7.new known.borrow-enter.new known.borrow-handle-8.new
             (known.borrow-hw_vmread-2.new % 65536)
             (ap (λ v. v % 65536) (read.1 ∙ sym (ap (λ (m : Machine). m.vmcs exit_reason) read.0)))
             (known.handle-stop.ensures.handled known.if-stop-ne0.is)
@@ -113,3 +113,14 @@ run-loop-hw-preserved known =
           ap (λ (m : Machine). m.vmcs) read.0 ∙ sym given.2 ∙ left,
           sym given.1 ∙ came ),
       known.handle-stop.ensures.disks )
+
+-- What became of a machine's disk request is said to the disks in the turn that a key gets its answer; and if the shell
+-- closes, it is neither.
+pub handle-returns-then-open-clause-owed {𝓁} : handle-returns-then-open-clause-owed-goal {𝓁}
+handle-returns-then-open-clause-owed known = grind
+
+pub handle-returns-then-open-clause-disks {𝓁} : handle-returns-then-open-clause-disks-goal {𝓁}
+handle-returns-then-open-clause-disks known =
+    subst InOrder (sym known.end-disks) (elim known.after-if-answer-eq0.branch [
+    | inl went ↦ went.disk_step-request.ensures.value.1
+    | inr closed ↦ closed.sync_all.ensures.value.0 ])

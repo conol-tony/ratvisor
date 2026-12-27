@@ -14,7 +14,7 @@ pub from Rattle.rv_area.specs use bit_of, Holds, Orderly, Others, Same, Unchange
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Cand, Info, Keys, Line, ReportStats, Sent, Shell, Vms
+from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Vms
 pub from Rattle.rv_vm.specs use open_places, Ordered, PostsIn
 from Rv.Machine use Machine
 from Rv.Share use Quiet
@@ -1241,6 +1241,10 @@ store_state_of has_area driven on_usb usb_other usb_present usb_ready usable =
         1)
       0
 
+-- The job, what the shared words say of it, and whether the drive's records are settled.
+abbrev pub SameJob : Shell → Shell → Type 0
+SameJob old new = (new.job ≡ old.job) × (new.posted ≡ old.posted) × (new.pending ≡ old.pending)
+
 -- Every field of `Shell` except `told` is unchanged.
 abbrev pub ShellKept : Shell → Shell → Type 0
 ShellKept old new =
@@ -1256,6 +1260,25 @@ ShellKept old new =
   × (new.lease ≡ old.lease)
   × (new.sent ≡ old.sent)
   × (new.screen ≡ old.screen)
+  × SameJob old new
+
+-- Every field of `Shell` except the job's is unchanged.
+abbrev pub OnlyJob : Shell → Shell → Type 0
+OnlyJob old new =
+    (new.vms ≡ old.vms)
+  × (new.typed ≡ old.typed)
+  × (new.past ≡ old.past)
+  × (new.begun ≡ old.begun)
+  × (new.term ≡ old.term)
+  × (new.attached ≡ old.attached)
+  × (new.open ≡ old.open)
+  × (new.told ≡ old.told)
+  × (new.info ≡ old.info)
+  × (new.ways ≡ old.ways)
+  × (new.lease ≡ old.lease)
+  × (new.sent ≡ old.sent)
+  × (new.screen ≡ old.screen)
+  × (new.pending ≡ old.pending)
 
 -- Every field of `Shell` except `screen` is unchanged.
 abbrev pub ShellButScreen : Shell → Shell → Type 0
@@ -1272,6 +1295,7 @@ ShellButScreen old new =
   × (new.ways ≡ old.ways)
   × (new.lease ≡ old.lease)
   × (new.sent ≡ old.sent)
+  × SameJob old new
 
 -- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
 abbrev pub key_char : ℕ → ℕ
@@ -1607,3 +1631,71 @@ EndedFirst old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → Sam
 -- Nothing of the processor differs but what it knows of the machines, and what it had wait for their processors.
 abbrev pub SharesAndPosts : Machine → Machine → Type 0
 SharesAndPosts old new = new ≡ record old { share = new.share; posts = new.posts; posted = new.posted }
+
+-- ---- The one job ----
+
+abbrev pub first_phase : ℕ → ℕ
+first_phase kind = cond (eqb kind 0) 0 (cond (ltb 8 kind) 0 (cond (eqb kind 8) 4 (cond (ltb kind 6) 1 6)))
+
+-- The phases of each kind, in the order of docs/INTERFACES.md.
+abbrev pub next_phase : ℕ → ℕ → ℕ
+next_phase kind phase =
+  cond (eqb phase 1) (cond (eqb kind 1 || eqb kind 4) 2 (cond (eqb kind 5) 3 4))
+    (cond (eqb phase 2) 3 (cond (eqb phase 3) 4
+      (cond (eqb phase 4) (cond (eqb kind 5 || eqb kind 8) 6 5)
+        (cond (eqb phase 5) 6
+          (cond (eqb phase 6) (cond (eqb kind 1) 7 (cond (eqb kind 4) 9 (cond (eqb kind 8) 0 8)))
+            (cond (eqb phase 7) 8
+              (cond (eqb phase 8) (cond (eqb kind 2 || eqb kind 3) 9 0)
+                (cond (eqb phase 9) (cond (eqb kind 4) 10 0) 0))))))))
+
+abbrev pub owner_of : Vms → ℕ → ℕ
+owner_of v place = cond (eqb place 0) 0 (cond (ltb 64 place) 0 (get_or v.owner (place - 1) 0))
+
+-- The job's machines are the ones that it was admitted for.
+abbrev pub OwnersAre : Vms → Job → Type 0
+OwnersAre v j = (owner_of v j.source ≡ j.source_owner) × (owner_of v j.target ≡ j.target_owner)
+
+abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
+Admitted old new v kind source target all =
+    (new.generation ≡ old.generation + 1) × (new.kind ≡ kind) × (new.phase ≡ first_phase kind)
+  × (new.source ≡ source) × (new.target ≡ target) × (source ≤ 64) × (target ≤ 64) × (source ≡ target → source ≡ 0)
+  × (new.cancel ≡ 0) × (new.done ≡ 0) × (new.all ≡ all) × (new.stuck ≡ 0) × OwnersAre v new
+
+-- Nothing that it did can be on the drive for good yet, and it was not cancelled.
+abbrev pub Early : Job → Type 0
+Early j = (j.kind ≢ 0) × (j.cancel ≡ 0)
+  × (((1 ≤ j.phase) × (j.phase < 6)) ⊎ ((j.phase ≡ 12) × (1 ≤ j.stuck) × (j.stuck < 6)))
+
+abbrev pub Cancelled : Job → Job → Type 0
+Cancelled old new = (new.generation ≡ old.generation + 1) × (new.cancel ≡ 1) × (new.kind ≡ old.kind)
+  × ((old.phase ≢ 12 → new.phase ≡ 11) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
+  × (new.source ≡ old.source) × (new.target ≡ old.target)
+
+abbrev pub asks_only : ℕ → Bool
+asks_only cmd = eqb cmd 2 || (eqb cmd 19 || (eqb cmd 20 || (eqb cmd 23 || (eqb cmd 26 || (eqb cmd 30 || eqb cmd 31)))))
+
+abbrev pub keeps_records : ℕ → Bool
+keeps_records cmd = asks_only cmd || (eqb cmd 5 || (eqb cmd 7 || (eqb cmd 6 || (eqb cmd 9 || (eqb cmd 13 || (eqb cmd 14
+  || (eqb cmd 36 || (eqb cmd 24 || eqb cmd 25))))))))
+
+-- A line that changes no machine, name, way in, disk or volume, and does not end ratvisor.
+abbrev pub Harmless : List ℕ → ℕ → Type 0
+Harmless bytes len = (MutatesVms bytes len → No) × (MutatesWays bytes len → No) × (MutatesAttach bytes len → No)
+  × (TouchesStorage bytes len → No) × (Pair bytes len the_word_system the_word_reboot → No)
+
+-- A line that changes nothing that the drive is to keep: which machines there are, their names and disks, the ways in, and
+-- what volumes there are and what is in them.
+abbrev pub Unrecorded : List ℕ → ℕ → Type 0
+Unrecorded bytes len = (MutatesNames bytes len → No) × (MutatesWays bytes len → No) × (MutatesAttach bytes len → No)
+  × (Pair bytes len the_word_stor the_word_write → No) × (Pair bytes len the_word_stor the_word_format → No)
+
+-- The line had to wait, and nothing came of it but the answer. Some machines may have ended just before.
+unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
+Held old new had has = ((old.job.kind ≢ 0) ⊎ (old.pending ≡ true)) × (new.told ≡ 4) × (has ≡ had) × (new.ways ≡ old.ways)
+  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × (new.job ≡ old.job)
+
+-- While there is a job no key changes a disk, a volume or a way in, and no machine but one that ends by itself.
+abbrev pub Frozen : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
+Frozen old new had has = (old.begun ≡ true → has.volumes ≡ had.volumes) × (old.begun ≡ true → has.of ≡ had.of) × (new.ways ≡ old.ways)
+  × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i)

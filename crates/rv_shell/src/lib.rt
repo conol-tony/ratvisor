@@ -11,7 +11,7 @@ ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Ful
 use rv_area::{Disks, NO_VOLUME, area_driven, copy_named, erase, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
     size_of, unused, whose};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
-use rv_hw::{Hw, Layout, bit, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
+use rv_hw::{Hw, Layout, bit, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
 use rv_volumes::{Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::nic_look;
@@ -21,7 +21,7 @@ use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
-    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, type_byte, why, wipe,
+    NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, job_at, type_byte, why, wipe,
 };
 
 /// The most machines there can be.
@@ -701,6 +701,8 @@ const DONE: u64 = 0;
 const NOT_SO: u64 = 1;
 const FAILED: u64 = 2;
 const OTHER: u64 = 3;
+/// It has to wait: for the job, or until what the drive keeps is settled.
+const HELD: u64 = 4;
 
 /// What `stor info` last reported for a volume (slot, size in sectors, and packed name words).
 #[derive(Drop)]
@@ -747,7 +749,7 @@ pub struct Shell {
     pub term: Term,
     attached: u64,
     pub open: bool,
-    /// What came of the last command: `DONE`, `NOT_SO`, `FAILED`, or `OTHER`.
+    /// What came of the last command: `DONE`, `NOT_SO`, `FAILED`, `OTHER` or `HELD`.
     told: u64,
     /// The slot, size, and name reported by the last successful `stor info`.
     pub info: Info,
@@ -757,6 +759,13 @@ pub struct Shell {
     pub lease: Lease,
     /// Whether the screen's mode is to be set again: `SHOWN`, `WANTED`, `ASKED` or `LOST`.
     pub screen: u64,
+    /// The one job: what changes definitions, volumes or a machine's state in more than one turn of the loop.
+    pub job: Job,
+    /// Whether the shared words say that there is a job.
+    posted: bool,
+    /// Whether what the drive holds of an earlier change is not settled yet: then only `stor recover` may change anything
+    /// that is kept there.
+    pub pending: bool,
 }
 
 /// The screen is as it should be; or its mode is to be set again, as Ctrl-L asked; or the
@@ -777,6 +786,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
     ensures pool { specs.PoolIs result.vms pool pool_end }
     ensures closed { result.open ≡ true → pool < pool_end }
     ensures screen { result.screen ≡ 0 }
+    ensures idle { (result.job.kind ≡ 0) × (result.pending ≡ false) }
 {
     let vms = if pool >= 4 && pool < pool_end && pool_end <= 512 {
         no_vms(pool * 1024, (pool_end - pool) * 1024)
@@ -784,7 +794,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), lease: no_lease(), screen: SHOWN }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -800,6 +810,7 @@ fn begin(hw: &mut Hw, shell: &mut Shell)
     requires { specs.Fine shell.old }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new × (shell.new.vms ≡ shell.old.vms) }
     ensures screen { shell.new.screen ≡ shell.old.screen }
+    ensures ways { (shell.new.ways ≡ shell.old.ways) × specs.SameJob shell.old shell.new }
 {
     shell.begun = true;
     let mut line = new_line();
@@ -1472,6 +1483,7 @@ fn leave(hw: &mut Hw, shell: &mut Shell)
           × (shell.new.info ≡ shell.old.info) × (shell.new.ways ≡ shell.old.ways)
           × (shell.new.lease ≡ shell.old.lease) × (shell.new.sent ≡ shell.old.sent) × (shell.new.screen ≡ shell.old.screen)
     }
+    ensures job { specs.SameJob shell.old shell.new }
 {
     shell.attached = NONE;
     detach(hw);
@@ -1495,6 +1507,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
               → get_or shell.new.vms.state shell.old.attached 0 ≡ get_or shell.old.vms.state shell.old.attached 0
               → shell.new.attached ≡ shell.old.attached)
     }
+    ensures job { specs.SameJob shell.old shell.new }
     ensures pool { specs.SamePool shell.old.vms shell.new.vms }
     ensures ended { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
     ensures shown {
@@ -2407,12 +2420,19 @@ pub fn put_cmd_help(hw: &mut Hw, id: usize)
 pub fn show_help(hw: &mut Hw, group: usize)
     ensures { hw.new ≡ hw.old }
 {
-    let mut id: usize = 1;
-    while id <= CMD_COUNT {
-        if group == GRP_NONE || cmd_group(id) == group {
-            put_cmd_help(hw, id);
+    // By groups, whatever order the table has.
+    let mut shown: usize = 1;
+    while shown <= GRP_COUNT {
+        if group == GRP_NONE || shown == group {
+            let mut id: usize = 1;
+            while id <= CMD_COUNT {
+                if cmd_group(id) == shown {
+                    put_cmd_help(hw, id);
+                }
+                id += 1;
+            }
         }
-        id += 1;
+        shown += 1;
     }
 }
 
@@ -3053,6 +3073,473 @@ fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
     }
 }
 
+/// The one job (docs/INTERFACES.md). `source` and `target` are machines' numbers + 1, or 0 for none, and the owners are what
+/// `Vms.owner` said of them when it was admitted. `done` of `all` bytes are copied. `stuck` is the phase that it was in when
+/// it was blocked.
+#[derive(Drop)]
+pub struct Job {
+    pub generation: u64,
+    pub kind: u64,
+    pub phase: u64,
+    pub source: u64,
+    pub target: u64,
+    pub cancel: u64,
+    pub done: u64,
+    pub all: u64,
+    pub source_owner: u64,
+    pub target_owner: u64,
+    pub stuck: u64,
+}
+
+pub const JOB_SUSPEND: u64 = 1;
+pub const JOB_RESUME: u64 = 2;
+pub const JOB_RESTORE: u64 = 3;
+pub const JOB_FORK: u64 = 4;
+pub const JOB_COLD: u64 = 5;
+pub const JOB_DISCARD: u64 = 6;
+pub const JOB_RECOVER: u64 = 7;
+pub const JOB_UPGRADE: u64 = 8;
+
+/// The phases that something else than the job's kind decides on. From `PUBLISH` on a job can only go on.
+const COPY: u64 = 5;
+const PUBLISH: u64 = 6;
+const UNDOING: u64 = 11;
+const BLOCKED: u64 = 12;
+
+/// The most bytes that one turn of the loop may copy.
+pub const JOB_STEP: u64 = 0x2_0000;
+
+pub fn no_job() -> Job
+    ensures { (result.kind ≡ 0) × (result.generation ≡ 0) }
+{
+    Job { generation: 0, kind: 0, phase: 0, source: 0, target: 0, cancel: 0, done: 0, all: 0, source_owner: 0, target_owner: 0, stuck: 0 }
+}
+
+/// The first phase of a kind of job, or 0 if there is no such kind.
+fn first_phase(kind: u64) -> u64
+    ensures { result ≡ specs.first_phase kind }
+{
+    if kind == 0 || kind > JOB_UPGRADE { 0 } else if kind == JOB_UPGRADE { 4 } else if kind >= JOB_DISCARD { PUBLISH } else { 1 }
+}
+
+/// The phase after this one, or 0 if it is the last. No phase comes twice.
+fn next_phase(kind: u64, phase: u64) -> u64
+    ensures { result ≡ specs.next_phase kind phase }
+    ensures later { result ≢ 0 → (phase < result) × (result ≤ 10) }
+{
+    if phase == 1 {
+        if kind == JOB_SUSPEND || kind == JOB_FORK { 2 } else if kind == JOB_COLD { 3 } else { 4 }
+    } else if phase == 2 {
+        3
+    } else if phase == 3 {
+        4
+    } else if phase == 4 {
+        if kind == JOB_COLD || kind == JOB_UPGRADE { 6 } else { 5 }
+    } else if phase == COPY {
+        PUBLISH
+    } else if phase == PUBLISH {
+        if kind == JOB_SUSPEND { 7 } else if kind == JOB_FORK { 9 } else if kind == JOB_UPGRADE { 0 } else { 8 }
+    } else if phase == 7 {
+        8
+    } else if phase == 8 {
+        if kind == JOB_RESUME || kind == JOB_RESTORE { 9 } else { 0 }
+    } else if phase == 9 {
+        if kind == JOB_FORK { 10 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Whose number + 1 this is now, or 0 for none.
+fn owner_now(vms: &Vms, place: u64) -> u64
+    ensures { result ≡ specs.owner_of vms.now place }
+{
+    if place == 0 || place > 64 { 0 } else { vms.owner[(place - 1) as usize] }
+}
+
+/// Whether the job's machines are still the ones that it was admitted for.
+fn same_owners(vms: &Vms, job: &Job) -> bool
+    ensures { result ≡ true → specs.OwnersAre vms.now job.now }
+    ensures no { result ≡ false → specs.OwnersAre vms.now job.now → specs.No }
+{
+    owner_now(vms, job.source) == job.source_owner && owner_now(vms, job.target) == job.target_owner
+}
+
+/// Admits a job, if there is none. Its generation has room for the cancel that may come. A machine whose owner's number is
+/// at its end has none: whether it is the same one could not be told any more.
+pub fn admit(job: &mut Job, vms: &Vms, kind: u64, source: u64, target: u64, all: u64) -> bool
+    ensures taken {
+        result ≡ true → (job.old.kind ≡ 0) × (1 ≤ kind) × (kind ≤ 8) × specs.Admitted job.old job.new vms.now kind source target all
+    }
+    ensures refused { result ≡ false → job.new ≡ job.old }
+    ensures busy { job.old.kind ≢ 0 → result ≡ false }
+{
+    if job.kind != 0 || first_phase(kind) == 0 || job.generation >= LAST_OWNER - 1 || source > 64 || target > 64 {
+        return false;
+    }
+    if source == target && source != 0 {
+        return false;
+    }
+    let source_owner = owner_now(vms, source);
+    let target_owner = owner_now(vms, target);
+    if source_owner == LAST_OWNER || target_owner == LAST_OWNER {
+        return false;
+    }
+    job.generation += 1;
+    job.kind = kind;
+    job.phase = first_phase(kind);
+    job.source = source;
+    job.target = target;
+    job.cancel = 0;
+    job.done = 0;
+    job.all = all;
+    job.source_owner = source_owner;
+    job.target_owner = target_owner;
+    job.stuck = 0;
+    true
+}
+
+/// There is no job any more. Its generation stays, so that nothing that still comes for it is taken for the next one's.
+fn end_job(job: &mut Job)
+    ensures {
+        (job.new.kind ≡ 0) × (job.new.phase ≡ 0) × (job.new.done ≡ 0) × (job.new.all ≡ 0) × (job.new.generation ≡ job.old.generation)
+    }
+{
+    job.kind = 0;
+    job.phase = 0;
+    job.source = 0;
+    job.target = 0;
+    job.cancel = 0;
+    job.done = 0;
+    job.all = 0;
+    job.source_owner = 0;
+    job.target_owner = 0;
+    job.stuck = 0;
+}
+
+/// What `cancel_job` says: there is no job; it goes back; or what it does may be on the drive already.
+pub const IDLE: u64 = 0;
+pub const ASKED_BACK: u64 = 1;
+pub const TOO_LATE: u64 = 2;
+
+/// Asks a job to undo what it did. That is another generation: what a processor or a drive still says of the one before is
+/// not taken. A blocked job stays blocked, and goes back once what blocks it has answered.
+pub fn cancel_job(job: &mut Job) -> u64
+    ensures none { result ≡ 0 → (job.old.kind ≡ 0) × (job.new ≡ job.old) }
+    ensures asked { result ≡ 1 → specs.Early job.old × specs.Cancelled job.old job.new }
+    ensures late { result ≡ 2 → (specs.Early job.old → job.old.generation < 18446744073709551615 → specs.No) × (job.new ≡ job.old) }
+    ensures which { result ≤ 2 }
+{
+    if job.kind == 0 {
+        return IDLE;
+    }
+    if job.cancel != 0 || job.generation == LAST_OWNER {
+        return TOO_LATE;
+    }
+    if job.phase == BLOCKED {
+        if job.stuck == 0 || job.stuck >= PUBLISH {
+            return TOO_LATE;
+        }
+        job.stuck = UNDOING;
+    } else {
+        if job.phase == 0 || job.phase >= PUBLISH {
+            return TOO_LATE;
+        }
+        job.phase = UNDOING;
+    }
+    job.cancel = 1;
+    job.generation += 1;
+    ASKED_BACK
+}
+
+/// What a part says of the job's phase: it copied some bytes; the phase is done; a drive or a processor does not answer;
+/// it does again; or all is undone.
+#[derive(Drop)]
+pub struct Report {
+    pub generation: u64,
+    pub what: u64,
+    pub bytes: u64,
+}
+
+pub const COPIED: u64 = 0;
+pub const PHASE_DONE: u64 = 1;
+pub const NOT_ANSWERED: u64 = 2;
+pub const ANSWERS_AGAIN: u64 = 3;
+pub const UNDONE: u64 = 4;
+
+/// Goes on with the job by what a part says of it. That counts only for this generation, and only a job that is being undone
+/// goes on without the machines that it was admitted for. False if nothing changed.
+pub fn job_report(job: &mut Job, vms: &Vms, report: &Report) -> bool
+    ensures no { result ≡ false → job.new ≡ job.old }
+    ensures its { result ≡ true → (job.old.kind ≢ 0) × (report.now.generation ≡ job.old.generation) × (job.new.generation ≡ job.old.generation) }
+    ensures owners { result ≡ true → job.old.phase < 11 → report.now.what ≢ 2 → specs.OwnersAre vms.now job.old }
+    ensures publishes {
+        job.new.phase ≡ 6 → job.old.phase ≢ 6 → job.old.phase ≢ 12
+          → (job.old.phase < 6) × (report.now.what ≡ 1) × (job.old.done ≡ job.old.all) × specs.OwnersAre vms.now job.old
+    }
+    ensures ends {
+        job.new.kind ≡ 0 → job.old.kind ≢ 0
+          → ((job.old.phase ≡ 11) × (report.now.what ≡ 4)) ⊎ ((6 ≤ job.old.phase) × (job.old.phase ≤ 10) × (report.now.what ≡ 1))
+    }
+    ensures blocked { job.old.phase ≡ 12 → report.now.what ≢ 3 → job.new ≡ job.old }
+    ensures copies { job.old.done ≤ job.old.all → job.new.done ≤ job.new.all }
+    ensures bounded { job.new.done ≤ job.old.done + 131072 }
+{
+    if job.kind == 0 || report.generation != job.generation {
+        return false;
+    }
+    if job.phase == BLOCKED {
+        if report.what != ANSWERS_AGAIN || job.stuck == 0 || job.stuck >= BLOCKED {
+            return false;
+        }
+        job.phase = job.stuck;
+        job.stuck = 0;
+        return true;
+    }
+    if job.phase == 0 || job.phase > UNDOING {
+        return false;
+    }
+    if report.what == NOT_ANSWERED {
+        job.stuck = job.phase;
+        job.phase = BLOCKED;
+        return true;
+    }
+    if job.phase == UNDOING {
+        if report.what != UNDONE {
+            return false;
+        }
+        end_job(job);
+        return true;
+    }
+    if !same_owners(vms, job) {
+        return false;
+    }
+    if report.what == COPIED {
+        if job.phase != COPY || report.bytes == 0 || report.bytes > JOB_STEP || job.done > job.all || report.bytes > job.all - job.done {
+            return false;
+        }
+        job.done += report.bytes;
+        return true;
+    }
+    if report.what != PHASE_DONE {
+        return false;
+    }
+    let next = next_phase(job.kind, job.phase);
+    if next == 0 {
+        if job.phase < PUBLISH {
+            return false;
+        }
+        end_job(job);
+        return true;
+    }
+    if job.phase < PUBLISH && next >= PUBLISH && (job.done != job.all || next != PUBLISH) {
+        return false;
+    }
+    job.phase = next;
+    true
+}
+
+/// One of the job's machines is not the one any more that it was admitted for: it goes back if it still can, and else it
+/// waits for somebody to look.
+fn lose_owner(job: &mut Job)
+    ensures { job.old.kind ≢ 0 → job.old.phase < 6 → job.new.phase ≢ 6 }
+    ensures kept { job.new.kind ≡ job.old.kind }
+{
+    if cancel_job(job) != ASKED_BACK && job.kind != 0 && job.phase != 0 && job.phase < UNDOING {
+        job.stuck = job.phase;
+        job.phase = BLOCKED;
+    }
+}
+
+/// Does one step of the job's phase, and says what came of it. No part of this build can do any phase of any job, so none
+/// is ever done here; and since none was begun, there is nothing to undo.
+fn work(job: &Job) -> Report
+    ensures { (result.generation ≡ job.now.generation) × ((result.what ≡ 2) ⊎ (result.what ≡ 4)) }
+{
+    Report { generation: job.generation, what: if job.phase == UNDOING { UNDONE } else { NOT_ANSWERED }, bytes: 0 }
+}
+
+/// Writes the job to the shared words, for the other processors: its generation last, and 0 there while the rest changes.
+fn post_job(hw: &Hw, job: &Job)
+{
+    hw_word_put(hw, job_at(0), 0);
+    hw_word_put(hw, job_at(1), job.kind);
+    hw_word_put(hw, job_at(2), job.phase);
+    hw_word_put(hw, job_at(3), job.source);
+    hw_word_put(hw, job_at(4), job.target);
+    hw_word_put(hw, job_at(6), job.cancel);
+    hw_word_put(hw, job_at(7), job.done);
+    hw_word_put(hw, job_at(8), job.all);
+    hw_word_put(hw, job_at(9), job.source_owner);
+    hw_word_put(hw, job_at(10), job.target_owner);
+    hw_word_put(hw, job_at(0), job.generation);
+}
+
+/// One step of the job, after the machines' disks, the network and the keys had their turn. True if there is more to do at
+/// once.
+pub fn job_step(hw: &mut Hw, shell: &mut Shell) -> bool
+    requires { specs.Fine shell.old }
+    ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
+    ensures only { specs.OnlyJob shell.old shell.new }
+    ensures idle { shell.old.job.kind ≡ 0 → (result ≡ false) × (shell.new.job ≡ shell.old.job) }
+{
+    if shell.job.kind == 0 {
+        if shell.posted {
+            post_job(hw, &shell.job);
+            shell.posted = false;
+        }
+        return false;
+    }
+    if shell.job.phase < UNDOING && !same_owners(&shell.vms, &shell.job) {
+        lose_owner(&mut shell.job);
+    }
+    let report = work(&shell.job);
+    let moved = job_report(&mut shell.job, &shell.vms, &report);
+    post_job(hw, &shell.job);
+    shell.posted = true;
+    moved && report.what != NOT_ANSWERED
+}
+
+/// A phase's name.
+fn phase_name(phase: u64) -> &'static [u8]
+    ensures { length result.now ≤ 32 }
+{
+    if phase == 1 { b"reserving" }
+    else if phase == 2 { b"holding the machine" }
+    else if phase == 3 { b"writing its disk's cache" }
+    else if phase == 4 { b"preparing" }
+    else if phase == COPY { b"copying" }
+    else if phase == PUBLISH { b"publishing" }
+    else if phase == 7 { b"retiring the machine" }
+    else if phase == 8 { b"clearing up" }
+    else if phase == 9 { b"letting the machine go on" }
+    else if phase == 10 { b"giving the new one its identity" }
+    else if phase == UNDOING { b"undoing" }
+    else { b"blocked" }
+}
+
+fn kind_name(kind: u64) -> &'static [u8]
+    ensures { length result.now ≤ 32 }
+{
+    if kind == JOB_SUSPEND { b"suspend" }
+    else if kind == JOB_RESUME { b"resume" }
+    else if kind == JOB_RESTORE { b"restore" }
+    else if kind == JOB_FORK { b"clone" }
+    else if kind == JOB_COLD { b"cold clone" }
+    else if kind == JOB_DISCARD { b"discard" }
+    else if kind == JOB_RECOVER { b"recover" }
+    else { b"upgrade" }
+}
+
+/// Says what the job does, for whom, how far it is, and whether it can be cancelled.
+fn show_job(hw: &mut Hw, vms: &Vms, job: &Job)
+    ensures { hw.new ≡ hw.old }
+{
+    if job.kind == 0 {
+        put_text(hw, b"no job\r\n");
+        return;
+    }
+    let mut line = new_line();
+    add_text(&mut line, b"job ");
+    add_number(&mut line, job.generation);
+    add_text(&mut line, b", ");
+    add_text(&mut line, kind_name(job.kind));
+    let whose = if job.source != 0 { job.source } else { job.target };
+    if whose != 0 && whose <= 64 {
+        add_text(&mut line, b" of ");
+        let at = (whose - 1) as usize;
+        add_name(&mut line, vms.name_lo[at], vms.name_hi[at]);
+    }
+    add_text(&mut line, b": ");
+    add_text(&mut line, phase_name(job.phase));
+    if job.phase == BLOCKED {
+        add_text(&mut line, b" while ");
+        add_text(&mut line, phase_name(job.stuck));
+    }
+    end_line(hw, &mut line);
+    if job.all != 0 {
+        add_text(&mut line, b"  ");
+        add_number(&mut line, job.done / 0x10_0000);
+        add_text(&mut line, b" of ");
+        add_number(&mut line, job.all / 0x10_0000);
+        add_text(&mut line, b" MiB are copied");
+        end_line(hw, &mut line);
+    }
+    if job.phase == BLOCKED {
+        put_text(hw, b"  a drive or a processor does not answer, and what the job holds stays held until it does\r\n");
+    }
+    let phase = if job.phase == BLOCKED { job.stuck } else { job.phase };
+    if job.cancel != 0 {
+        put_text(hw, b"  it was cancelled\r\n");
+    } else if phase < PUBLISH {
+        put_text(hw, b"  vm cancel undoes it\r\n");
+    } else {
+        put_text(hw, b"  too late to cancel\r\n");
+    }
+}
+
+/// Whether a command only shows what is known here, or is about the job itself.
+fn asks_only(cmd: usize) -> bool
+    ensures { result ≡ specs.asks_only cmd }
+{
+    cmd == CMD_VM_LIST || cmd == CMD_NET_STATUS || cmd == CMD_NET_LIST || cmd == CMD_SYSTEM_USB || cmd == CMD_SYSTEM_REPORT
+        || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL
+}
+
+/// Whether a command leaves what the drive keeps of the machines, the volumes and the network as it is: the shell's own
+/// look, a start, a stop, a console, what reads volumes, and `stor recover`, which settles it.
+fn keeps_records(cmd: usize) -> bool
+    ensures { result ≡ specs.keeps_records cmd }
+{
+    asks_only(cmd) || cmd == CMD_VM_START || cmd == CMD_VM_STOP || cmd == CMD_VM_CONSOLE || cmd == CMD_STOR_LIST || cmd == CMD_STOR_INFO
+        || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER || cmd == CMD_SYSTEM_BOOT || cmd == CMD_SYSTEM_REBOOT
+}
+
+/// Whether the typed command has to wait, and says why: for the one job, or until what the drive keeps is settled. What is no
+/// command is for `obey` to say.
+fn held(hw: &mut Hw, shell: &Shell) -> bool
+    requires { specs.Fine shell.now }
+    ensures { hw.new ≡ hw.old }
+    ensures free { shell.now.job.kind ≡ 0 → shell.now.pending ≡ false → result ≡ false }
+    ensures job { result ≡ false → shell.now.job.kind ≢ 0 → specs.Harmless shell.now.typed.bytes shell.now.typed.len }
+    ensures pending { result ≡ false → shell.now.pending ≡ true → specs.Unrecorded shell.now.typed.bytes shell.now.typed.len }
+{
+    if shell.job.kind == 0 && !shell.pending {
+        return false;
+    }
+    let len = shell.typed.len;
+    let start = word_start(&shell.typed.bytes, len, 0);
+    let end = word_end(&shell.typed.bytes, len, start);
+    let start1 = word_start(&shell.typed.bytes, len, end);
+    let end1 = word_end(&shell.typed.bytes, len, start1);
+    let start2 = word_start(&shell.typed.bytes, len, end1);
+    let end2 = word_end(&shell.typed.bytes, len, start2);
+    let group = lookup_group(&shell.typed.bytes, start, end);
+    let cmd = lookup_command(group, &shell.typed.bytes, start1, end1);
+    if cmd == CMD_NONE {
+        return false;
+    }
+    if shell.job.kind != 0 && !asks_only(cmd) {
+        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        let its = target < 64 && (target + 1 == shell.job.source || target + 1 == shell.job.target);
+        if cmd != CMD_VM_CONSOLE || its {
+            if cmd == CMD_VM_STOP && its && shell.job.phase == BLOCKED {
+                // A stop needs every processor's word that the machine is off it, and that no drive writes to its memory.
+                // Nothing in this build can give both, so what may still run is not said to be stopped.
+                put_text(hw, b"not stopped: source not quiet\r\n");
+            } else {
+                put_text(hw, b"job busy: vm job says what it does\r\n");
+            }
+            return true;
+        }
+    }
+    if shell.pending && !keeps_records(cmd) {
+        put_text(hw, b"not done: what the drive keeps of an earlier change is not settled. Type stor recover\r\n");
+        return true;
+    }
+    false
+}
+
 /// Does the command that was typed.
 fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> u64
     requires {
@@ -3339,6 +3826,23 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     }
     if cmd > CMD_SYSTEM_REPORT {
         shell.told = NOT_SO;
+        if cmd == CMD_VM_JOB {
+            show_job(hw, &shell.vms, &shell.job);
+            shell.told = OTHER;
+            return NEXT_KEY;
+        }
+        if cmd == CMD_VM_CANCEL {
+            let went = cancel_job(&mut shell.job);
+            if went == ASKED_BACK {
+                put_text(hw, b"the job goes back: vm job says how far it is\r\n");
+                shell.told = OTHER;
+            } else if went == IDLE {
+                put_text(hw, b"no job\r\n");
+            } else {
+                put_text(hw, b"too late to cancel\r\n");
+            }
+            return NEXT_KEY;
+        }
         if cmd == CMD_NET_UPLINK && !is_literal(&shell.typed.bytes, start3, end3, ARG_UPLINK)
             || cmd == CMD_NET_GATEWAY && !is_literal(&shell.typed.bytes, start5, end5, ARG_MODE) {
             show_usage(hw, cmd);
@@ -4076,8 +4580,10 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     ensures pool { specs.PoolIs shell.new.vms layout.now.pool layout.now.pool_end }
     ensures enters {
         shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.Enter key
-          → specs.Answers shell.old shell.new (hw.old.disk 64 3) disks.old disks.new
+          → specs.Answers shell.old shell.new (hw.old.disk 64 3) disks.old disks.new ⊎ specs.Held shell.old shell.new disks.old disks.new
     }
+    ensures frozen { shell.old.job.kind ≢ 0 → specs.Frozen shell.old shell.new disks.old disks.new }
+    ensures closes { (result ≡ 1) ⊎ (result ≡ 2) → shell.old.job.kind ≡ 0 }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
     ensures screen {
         shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.key_char key ≡ 12
@@ -4135,6 +4641,12 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         show(hw, b"ratvisor> ", &shell.typed.bytes[..len], 0, false);
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
+        }
+        if held(hw, shell) {
+            shell.told = HELD;
+            shell.typed.len = 0;
+            prompt(hw, shell);
+            return NEXT_KEY;
         }
         let answer = obey(hw, layout, shell, disks, fours, sixes);
         shell.typed.len = 0;
