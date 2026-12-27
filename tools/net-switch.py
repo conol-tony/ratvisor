@@ -1792,7 +1792,7 @@ def shell(res, tmp, nic):
                 note(f"ratvisor> {line}\n{got}\n")
                 return got
 
-            if "net uplink" not in ask("help net"):
+            if not UPLINK.typed(ask):
                 res.block("the switches, typed", "this build's shell has no such command (G2)")
                 return
             names = ["web", "app", "db", "loc", "home"]

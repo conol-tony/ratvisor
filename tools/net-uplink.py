@@ -774,6 +774,12 @@ ASK = ("perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in({port},INADDR_ANY))
        "recv(S,$b,2000,0);print \"IN-\",length($b),\"-\",unpack(\"%32C*\",$b),\"-\\n\"'")
 
 
+def typed(ask):
+    """Whether this build's shell does what it is told of switches: it may list the commands and not have them yet."""
+    said = ask("net unuplink")                                                  # which changes nothing here, for there is no uplink
+    return "cannot do that yet" not in said and "help" not in said
+
+
 # ---- Linux in the machines.
 
 # In a machine: `take SECONDS` notes each frame of the type 88b5 that comes, with the tag that it had; `send TO SOURCE TAG BYTES SEED` sends one.
@@ -926,7 +932,7 @@ def bridge(res, tmp):
                 note(f"ratvisor> {line}\n{got}\n")
                 return got
 
-            if "net uplink" not in ask("help net"):
+            if not typed(ask):
                 res.block("net uplink bridges machines, tagged and untagged", "this build's shell has no such command (G2)")
                 return
             state = lambda: ask("net status")
@@ -1157,7 +1163,7 @@ def make_area(res, tmp, uplink):
     subprocess.run([sys.executable, f"{ROOT}/tools/volumes.py", "make", area, "128"], check=True, capture_output=True)
     with started(res, tmp, os.path.basename(area)[:-4], area) as (sh, _):
         ask = sh.asked
-        if "net uplink" not in ask("help net"):
+        if not typed(ask):
             return None
         ask("stor format", timeout=60)
         for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch edge", "net plug web edge 10", "net plug app edge 10", *["net uplink edge trunk 10,20"][:uplink]):
@@ -1303,7 +1309,7 @@ def live(res, tmp, model):
                 peer.send(outside.packet(9999, outside.LEASE, 2200, b"after"))
                 res.ok("the cable out and in is seen, and frames come again", down and up and outside.wait(lambda: count() > a, 10))
             if not direct:
-                if "net uplink" not in ask("help net"):
+                if not typed(ask):
                     res.block("net uplink is refused, and NAT goes on", "this build's shell has no such command (G2)")
                 else:
                     for name in ("web", "app"):
