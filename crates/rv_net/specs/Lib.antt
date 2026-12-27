@@ -733,6 +733,44 @@ SixGoes old new link ways talks vm h r = LeavesSix old new link ways talks vm h 
 abbrev pub HeadOf : Original → Head → Type 0
 HeadOf f h = (i : ℕ) → i < 80 → byte h i ≡ get_or f.bytes (14 + i) 0
 
+-- What ratvisor sends outside for itself, for no machine: where it stands in the buffer, how long it is, and all that it says.
+-- The answer to somebody outside who asked for just ratvisor's address `own`, to the card that asked (`asked` is the frame as it came);
+unfoldable pub ArpBack : Machine → ℕ → Frame → Type 0
+ArpBack m own r =
+  (asked : Head) × (q : Head) × (mac : ℕ) × (two asked 20 ≡ 1) × (four asked 38 ≡ own) × Arp q 2 (card asked 22) mac own (card asked 22) (four asked 28)
+    × (r.at ≡ 131082) × (r.len ≡ 60) × Stands m 131082 q 0 80
+
+-- `p` says that the address `ip` has the card `mac`: to the address that asked, or to all if that was none.
+abbrev pub Has : Page → ℕ → Six → Six → Type 0
+Has p mac_ ip from_ =
+  (to : ℕ) × (target : Six) × (flags : ℕ) × EnvelopeSix p to mac_ ip target 136 32 × Neighbour p flags ip 2 mac_
+    × ((target ≡ from_) ⊎ ((from_.high ≡ 0) × (target ≡ record { high = 18375249429625044992; low = 1 })))
+
+-- the same over IPv6, for the address outside or the link's own;
+unfoldable pub NdpBack : Machine → Link → Frame → Type 0
+NdpBack m link r =
+  (asked : Head) × (p : Page) × (mac_ : ℕ) × (from_ : Six) × (ip : Six) × SixAt asked 8 from_ × SixAt asked 48 ip
+    × ((ip.high ≡ 18338657682652659712) ⊎ (ip ≡ link.address)) × Has p mac_ ip from_
+    × (r.at ≡ 131082) × (r.len ≡ 86) × StandsWhole m 131082 p 43
+
+-- its question for an address of its own (DHCP);
+unfoldable pub Wishes : Machine → Lease → Frame → Type 0
+Wishes m l r =
+  (p : Page) × (mac_ : ℕ) × (own_ : ℕ) × (kind : ℕ) × ((own_ ≡ 0) ⊎ (own_ ≡ l.address % 4294967296))
+    × Envelope p 281474976710655 mac_ own_ 4456515 × Wish p mac_ own_ (l.transaction % 4294967296) kind
+    × (r.at ≡ 133130) × (r.len ≡ 342) × StandsWhole m 133130 p 171
+
+-- and its question for a router.
+unfoldable pub Seeks : Machine → Frame → Type 0
+Seeks m r =
+  (p : Page) × (mac_ : ℕ) × (from_ : Six) × EnvelopeSix p 56294136348674 mac_ from_ (record { high = 18375249429625044992; low = 2 }) 133 16
+    × (part p 31 ≡ 257) × (mac p 32 ≡ mac_) × (r.at ≡ 133130) × (r.len ≡ 70) × StandsWhole m 133130 p 35
+
+-- Or its question for a neighbour's card. There is nothing else that ratvisor sends for itself.
+abbrev pub Local : Machine → Lease → Frame → Type 0
+Local m l r = ArpBack m (l.address % 4294967296) r ⊎ NdpBack m l.six r ⊎ Wishes m l r ⊎ Seeks m r
+  ⊎ ((d : Machine) × AsksFour d m (l.address % 4294967296) r)
+
 -- ---- The switches.
 
 -- Whether a machine's bit is there; and every copy since then is of a machine that has none.
@@ -908,18 +946,20 @@ SameTables a b = (b.0 ≡ a.0) × (b.1 ≡ a.1)
 
 -- What is done with a machine's own frame, as `Served` says it, and what goes outside for it: frames are only taken, none goes outside, and nothing
 -- that is known changes; or the last was taken from machine `vm`, which is not shut, whatever goes to a machine goes to that one, one
--- connection at most changes and becomes its own; and `out` is the packet that it sent, as it leaves, or ratvisor's own question.
+-- connection at most changes and becomes its own; and `out` is the packet that it sent, as it leaves, or ratvisor's own question. The frame
+-- `f` was read once: its type and its headers are what was decided about and what goes on.
 unfoldable pub Handled : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
 Handled old new ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡ 0))
-  ⊎ ((m : Machine) × (vm : ℕ) × (kind : ℕ) × (h : Head) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
+  ⊎ ((m : Machine) × (vm : ℕ) × (f : Original) × (h : Head) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
       × ForIt m new vm 133120 × (closed ways.shut vm ≡ false) × KeptFor a b vm
-      × (out.len ≢ 0 → ((kind ≡ 2048) × FourGoes m new b.2 ways b.0 vm h out) ⊎ ((kind ≡ 34525) × SixGoes m new b.2.six ways b.1 vm h out)))
+      × HeadOf f h
+      × (out.len ≢ 0 → ((two_in f 12 ≡ 2048) × FourGoes m new b.2 ways b.0 vm h out) ⊎ ((two_in f 12 ≡ 34525) × SixGoes m new b.2.six ways b.1 vm h out)))
 
--- What came from outside opened one connection at most, for one machine; then either no machine's frame was looked at, and `out` is
--- ratvisor's own; or one was, and `out` is for that.
+-- What came from outside opened one connection at most, for one machine; then either no machine's frame was looked at, and `out` is none, or
+-- one that ratvisor sends for itself (`Local`); or one was, and `out` is for that.
 unfoldable pub Moves : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
 Moves old new ways a b out = (vm : ℕ) × (c : Flows) × OnlyTo a.0 c.0 vm × OnlyToSix a.1 c.1 vm
-  × (SameTables c b ⊎ ((p : Machine) × CopiesOnlyIn old p × CopiesOnlyIn p new × Handled p new ways c b out))
+  × ((SameTables c b × (out.len ≢ 0 → Local new b.2 out)) ⊎ ((p : Machine) × CopiesOnlyIn old p × CopiesOnlyIn p new × Handled p new ways c b out))
 
 -- One turn: a whole step, in which what comes from outside goes only to the machine whose way in, whose connection or whose error it is, by the
 -- connections as they are then (`Stepped`); or only a machine's own frame.
@@ -933,9 +973,15 @@ Ran old new ways a b zero = Uncopied old.share new.share × SameFlows a b
 Ran old new ways a b (suc n) = (m : Machine) × (p : Machine) × (q : Machine) × (c : Flows) × (out : Frame) × Ran old m ways a c n
   × (Uncopied m.share p.share ⊎ ((vm : ℕ) × Told m p vm)) × Turned p q ways c b out × Gave q new out
 
--- What the firmware's card is to send after them is the last turn's own.
+-- What the firmware's card is to send after them is the last turn's own: some turns are done, by the end of which the driver has what it got, and
+-- then the last, which begins where they end and ends where all does, has just this frame, and nothing comes after it.
 abbrev pub LastOut : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
-LastOut old new ways a b out = (p : Machine) × (its : Frame) × Uncopied old.share p.share × Moves p new ways a b its × (out.at ≡ its.at) × (out.len ≡ its.len)
+LastOut old new ways a b out = (m : Machine) × (p : Machine) × (c : Flows) × (n : ℕ) × (its : Frame) × Ran old m ways a c n
+  × Uncopied m.share p.share × Turned p new ways c b its × (out.at ≡ its.at) × (out.len ≡ its.len)
+
+-- The card is NAT's: the graph has no uplink, and the way over one was never begun.
+abbrev pub IsNat : Rules → Type 0
+IsNat r = ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0)
 
 -- All of the network's work: first the switches', and then the private networks', which touch no machine that is unplugged or at
 -- a switch, but for one in a segment that leads outside, and change nothing that is noted of the copies before; at the end all connections over
@@ -947,6 +993,6 @@ Apart old new r a b out = (m : Machine) × (ways : Ways) × (n : ℕ) × (c : Fl
   × (((last : Frame) × Switched m new r ways c b last × (last.len ≢ 0) × (out.at ≡ last.at) × (out.len ≡ last.len))
       ⊎ (((vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≢ 0 → (test_bit ways.shut vm ≡ true) ⊎ LeadsOut r.0 vm)
           × Spared m new ways.shut × Remembers m.share new.share
-          × ((e : Flows) × (k : ℕ) × Ran m new ways c e k × (out.len ≢ 0 → LastOut m new ways c e out)
+          × ((e : Flows) × (k : ℕ) × Ran m new ways c e k × (out.len ≢ 0 → IsNat r × LastOut m new ways c e out)
               × ((b.0 ≡ e.0) ⊎ ((i : ℕ) → i < 4096 → (talk b.0 i).what ≡ 0)) × (b.1 ≡ e.1))))
 

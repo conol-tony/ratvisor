@@ -688,14 +688,16 @@ fn ask(hw: &mut Hw, own: u64, ip: u64) -> Frame
     Frame { at: e, len: 60, busy: true }
 }
 
-/// Turns the ARP request at `e` into the answer that `ip` has the card `mac`.
-fn answer(hw: &mut Hw, e: u64, ip: u64, mac: u64)
-    requires { (e < 2 ^ 31) × (ip < 2 ^ 32) × (mac < 2 ^ 48) }
+/// The answer to the ARP request `asked` from outside, who has ratvisor's address `ip`: the card `mac`.
+fn answer(hw: &mut Hw, asked: &Head, ip: u64, mac: u64) -> Frame
+    requires { (ip < 2 ^ 32) × (mac < 2 ^ 48) × (specs.two asked.now 20 ≡ 1) × (specs.four asked.now 38 ≡ ip) }
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures back { specs.ArpBack hw.new ip result }
 {
-    let asked = load(hw, e);
-    let h = arp_answer(&asked, ip, mac);
+    let e = FROM_OUTSIDE + FRAME;
+    let h = arp_answer(asked, ip, mac);
     store(hw, e, &h);
+    Frame { at: e, len: 60, busy: true }
 }
 
 /// The answer to an ARP request: to the card that asked, for the address that it asked from.
@@ -852,6 +854,7 @@ fn kind_of(m: &Message) -> u64
 /// Asks outside for an address, or for the one that was offered, or to keep the one there is.
 fn dhcp_send(hw: &mut Hw, lease: &Lease) -> Frame
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures wishes { specs.Wishes hw.new lease.now result }
 {
     let e = FROM_INSIDE + FRAME;
     let mac = turned(hw_net_mac(hw));
@@ -906,6 +909,7 @@ fn wish(mac: u64, own: u64, transaction: u64, kind: u64, takes: bool, offered: u
 fn dhcp_step(hw: &mut Hw, lease: &mut Lease) -> Frame
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures keeps { specs.Held lease.old lease.new }
+    ensures wishes { result.len ≢ 0 → specs.Wishes hw.new lease.new result }
 {
     let time = seconds(hw);
     if time < lease.next {
@@ -1507,8 +1511,8 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     let e = FROM_INSIDE + FRAME;
     let own = inside(ways, vm);
     if kind == 0x806 {
-        if get16(hw, e + 20) == 1 && get32(hw, e + 38) == own {
-            let asked = load(hw, e);
+        let asked = load(hw, e);
+        if two(&asked, 20) == 1 && four(&asked, 38) == own {
             let new = arp_answer(&asked, own, OWN_CARD);
             send_arp(hw, layout, turns, ways, vm, &asked, &new);
         }
@@ -1634,6 +1638,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures brought { specs.Brought hw.old hw.new ways.now fours.old sixes.old lease.new.six }
+    ensures local { result.len ≢ 0 → specs.Local hw.new lease.new result }
     ensures opened { (vm : ℕ) × specs.OnlyTo fours.old fours.new vm × specs.OnlyToSix sixes.old sixes.new vm }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
@@ -1644,14 +1649,13 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
         if outside == 0 || len < 42 {
             return nothing(true);
         }
-        let to_us = get32(hw, e + 38) == outside;
-        let who = get32(hw, e + 28);
-        let mac = get48(hw, e + 22);
-        learn(lease, who, mac, to_us);
-        if to_us && get16(hw, e + 20) == 1 {
+        // Read once: what is decided about is what is answered.
+        let asked = load(hw, e);
+        let to_us = four(&asked, 38) == outside;
+        learn(lease, four(&asked, 28), card(&asked, 22), to_us);
+        if to_us && two(&asked, 20) == 1 {
             let own_mac = turned(hw_net_mac(hw));
-            answer(hw, e, outside, own_mac);
-            return Frame { at: e, len: 60, busy: true };
+            return answer(hw, &asked, outside, own_mac);
         }
         return nothing(true);
     }
@@ -2022,13 +2026,11 @@ fn ask_six(hw: &mut Hw, ip: Six) -> Frame
     Frame { at: e, len: 86, busy: true }
 }
 
-/// Turns the question at `e` of who has an address into the answer that it is the card `mac`.
-fn answer_page(hw: &Hw, e: u64, mac: u64) -> Page
-    requires { (e < 2 ^ 29) × (mac < 2 ^ 48) }
+/// The answer to the question from the card `who` and the address `from`, who has the address `ip`: the card `mac`.
+fn answer_page(who: u64, from: Six, ip: Six, mac: u64) -> Page
+    requires { (who < 2 ^ 48) × (mac < 2 ^ 48) }
+    ensures { specs.Has result mac ip from }
 {
-    let who = get48(hw, e + 6);
-    let from = get_six(hw, e + 22);
-    let ip = get_six(hw, e + 62);
     // One that has no address yet asks for all to hear.
     let nobody = from.high == 0;
     let to = if nobody { Six { high: ALL, low: 1 } } else { from };
@@ -2036,13 +2038,18 @@ fn answer_page(hw: &Hw, e: u64, mac: u64) -> Page
     neighbours(card, mac, ip, to, 136, if nobody { 0xa0 } else { 0xe0 }, ip, 2)
 }
 
-/// And writes it over the question.
-fn answer_six(hw: &mut Hw, e: u64, mac: u64)
-    requires { (e < 2 ^ 29) × (mac < 2 ^ 48) }
+/// And writes it over the question, whose headers `h` say from whom it is and for which address, `ip`, which is ratvisor's.
+fn answer_six(hw: &mut Hw, link: &Link, h: &Head, who: u64, from: Six, ip: Six, mac: u64) -> Frame
+    requires {
+        (who < 2 ^ 48) × (mac < 2 ^ 48) × specs.SixAt h.now 8 from × specs.SixAt h.now 48 ip × ((ip.high ≡ 18338657682652659712) ⊎ (ip ≡ link.now.address))
+    }
     ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures back { specs.NdpBack hw.new link.now result }
 {
-    let p = answer_page(hw, e, mac);
+    let e = FROM_OUTSIDE + FRAME;
+    let p = answer_page(who, from, ip, mac);
     store_page(hw, e, &p, 86);
+    Frame { at: e, len: 86, busy: true }
 }
 
 /// Tells a machine its network, and if ratvisor leads outside.
@@ -2160,6 +2167,7 @@ fn step_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, ways: 
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures told { specs.Uncopied hw.old.share hw.new.share ⊎ ((vm : ℕ) × specs.Told hw.old hw.new vm) }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
+    ensures seeks { result.len ≢ 0 → specs.Seeks hw.new result }
 {
     let now = seconds(hw);
     let soon = hw_word_get(hw, SIX_SOON);
@@ -2393,10 +2401,10 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
         return nothing(true);
     }
     if kind == 135 {
-        let who = get_six(hw, l4 + 8);
+        let who = six_in(h, 48);
         // Only ratvisor's own addresses: that a machine asks for its own must stay unanswered.
         if rest >= 24 && who.low == 1 && (who.high == LINK_LOCAL || who.high == net) {
-            let p = answer_page(hw, e, OWN_CARD);
+            let p = answer_page(get48(hw, e + 6), from, who, OWN_CARD);
             send_page(hw, layout, turns, vm, &p, 86);
         } else if rest >= 24 && who.high == net && from.high == 0 {
             // The address that it is about to take, for the ways in: it may send nothing else.
@@ -2517,6 +2525,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures brought { specs.BroughtSix hw.old hw.new ways.now sixes.old link.new }
+    ensures local { result.len ≢ 0 → specs.NdpBack hw.new link.new result }
     ensures opened { (vm : ℕ) × specs.OnlyTo fours.old fours.new vm × specs.OnlyToSix sixes.old sixes.new vm }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
@@ -2543,12 +2552,11 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
             hear(hw, link, from, mac, l4, l4 + rest);
         } else if kind == 135 && rest >= 24 {
             let own_mac = turned(hw_net_mac(hw));
-            let who = get_six(hw, l4 + 8);
+            let who = six_in(&h, 48);
             let own = Six { high: LINK_LOCAL, low: made_from(own_mac) };
             if same(who, own) || outside.high != 0 && same(who, outside) {
                 learn_six(link, from, mac, true);
-                answer_six(hw, e, own_mac);
-                return Frame { at: e, len: 86, busy: true };
+                return answer_six(hw, link, &h, mac, from, who, own_mac);
             }
         } else if kind == 136 && rest >= 24 {
             let who = get_six(hw, l4 + 8);
@@ -2863,20 +2871,33 @@ pub fn net_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     from_inside(hw, layout, turns, lease, ways, fours, sixes, busy, false)
 }
 
-/// Whether the frame of `len` bytes that a machine sent may go on: it is from the machine's own card, and has no tag; and while
-/// the machine is new, it is only about its own addresses.
-fn passes(hw: &Hw, ways: &Ways, vm: u64, len: u64) -> bool
-    ensures { result ≡ true → (14 ≤ len) × (len ≤ 1514) }
+/// The type of a frame, and the card that it is from.
+fn kind_in(f: &Original) -> u64
+    ensures { result ≡ specs.two_in f.now 12 }
 {
-    let e = FROM_INSIDE + FRAME;
+    f.bytes[12] as u64 * 256 + f.bytes[13] as u64
+}
+
+fn sender_in(f: &Original) -> u64
+{
+    let high = f.bytes[6] as u64 * 256 + f.bytes[7] as u64;
+    let low = (f.bytes[8] as u64 * 256 + f.bytes[9] as u64) * 0x1_0000 + (f.bytes[10] as u64 * 256 + f.bytes[11] as u64);
+    high * 0x1_0000_0000 + low
+}
+
+/// Whether the frame `f` that a machine sent may go on: it is from the machine's own card, and has no tag; and while
+/// the machine is new, it is only about its own addresses.
+fn passes(hw: &Hw, ways: &Ways, vm: u64, f: &Original) -> bool
+    ensures { result ≡ true → (14 ≤ f.now.len) × (f.now.len ≤ 1514) }
+{
     let mac = card_of(hw, vm);
-    if !private_passes(len, get16(hw, e + 12), get48(hw, e + 6), mac) {
+    if !private_passes(f.len, kind_in(f), sender_in(f), mac) {
         return false;
     }
     if ways.fresh >> vm % 64 & 1 == 0 {
         return true;
     }
-    configures(&original(hw, e, len), false, false, mac, own_of(ways, vm))
+    configures(f, false, false, mac, own_of(ways, vm))
 }
 
 /// Whether a machine in a private network may have its turn: with `still`, only if its last frame did not go outside.
@@ -2902,13 +2923,15 @@ fn from_inside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
         let vm = (turn + i) % 64;
         if serves(ways, vm, still, outward) {
             let len = net_take_wide(hw, layout, turns, vm, FROM_INSIDE);
-            if len != 0 && passes(hw, ways, vm, len) {
-                hw_word_put(hw, TURN, vm + 1);
-                let kind = get16(hw, FROM_INSIDE + FRAME + 12);
-                let h = load(hw, FROM_INSIDE + FRAME + 14);
-                let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind, &h, len);
-                hw_word_put(hw, OUTWARD, if frame.len != 0 { outward | 1 << vm } else { outward & !(1 << vm) });
-                return frame;
+            if len != 0 {
+                // Read once, for good: what is decided about is what goes on.
+                let f = original(hw, FROM_INSIDE + FRAME, len);
+                if passes(hw, ways, vm, &f) {
+                    hw_word_put(hw, TURN, vm + 1);
+                    let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind_in(&f), &head_of(&f), len);
+                    hw_word_put(hw, OUTWARD, if frame.len != 0 { outward | 1 << vm } else { outward & !(1 << vm) });
+                    return frame;
+                }
             }
         }
         i += 1;

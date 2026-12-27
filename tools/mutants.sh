@@ -2317,7 +2317,7 @@ rv_net ¦ hand-page-elsewhere ¦     store_page(hw, FROM_INSIDE + FRAME, p, len)
 # The same again, as said above the one before: arp late.
 rv_net ¦ hand-arp-elsewhere ¦     store(hw, FROM_INSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42); ¦     store(hw, FROM_OUTSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42);
 # A frame is handled as machine 0's, whoever sent it.
-rv_net ¦ hand-origin ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind, &h, len); ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, kind, &h, len);
+rv_net ¦ hand-origin ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind_in(&f), &head_of(&f), len); ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, kind_in(&f), &head_of(&f), len);
 # What comes by a way in goes to machine 0 as it came; and what answers a connection over IPv6.
 rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, turns, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len }); ¦ deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);
 # The same again, as said above the one before: reply caller.
@@ -4479,7 +4479,7 @@ rv_net ¦ chain-last-beside ¦ Frame { at: frame.at, len: frame.len, busy: switc
 # One byte more goes outside than the machine sent.
 rv_net ¦ chain-one-more ¦     Frame { at: e, len: total + 14, busy: true } ¦     Frame { at: e, len: total + 15, busy: true }
 # On the private networks, any packet is taken for one of IPv4.
-rv_net ¦ chain-private-kind ¦ fours, sixes, vm, kind, &h, len); ¦ fours, sixes, vm, 0x800, &h, len);
+rv_net ¦ chain-private-kind ¦ fours, sixes, vm, kind_in(&f), &head_of(&f), len); ¦ fours, sixes, vm, 0x800, &head_of(&f), len);
 # The question for the next hop's card does not say ratvisor's address.
 rv_net ¦ chain-asks-as-nobody ¦ let h = arp(1, BROADCAST, mac, own, 0, ip % 0x1_0000_0000); ¦ let h = arp(1, BROADCAST, mac, 0, 0, ip % 0x1_0000_0000);
 # The connections outside go on while the uplink is in doubt.
@@ -4502,6 +4502,32 @@ rv_net ¦ ask-wire-one-less ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires
 rv_net ¦ ask-wire-any-generation ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires.way.generation) ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, 1)
 # The last byte of a frame that a switch leads outside is not sent.
 rv_net ¦ ask-switched-one-less ¦     nic_give(hw, frame.at, frame.len);⏎} ¦     nic_give(hw, frame.at, frame.len.saturating_sub(1));⏎}
+# ratvisor's answer to who has its address is said to stand where the machines' frames are.
+rv_net ¦ local-arp-other-place ¦     store(hw, e, &h);⏎    Frame { at: e, len: 60, busy: true }⏎}⏎⏎/// The answer to an ARP ¦     store(hw, e, &h);⏎    Frame { at: e + 2048, len: 60, busy: true }⏎}⏎⏎/// The answer to an ARP
+# It answers for any address that somebody outside asks about.
+rv_net ¦ local-arp-any-address ¦ if to_us && two(&asked, 20) == 1 { ¦ if two(&asked, 20) == 1 {
+# It answers an answer, too.
+rv_net ¦ local-arp-any-kind ¦ if to_us && two(&asked, 20) == 1 { ¦ if to_us && two(&asked, 20) <= 2 {
+# Its answer over IPv6 is said to be a byte longer than what was written.
+rv_net ¦ local-six-one-more ¦     Frame { at: e, len: 86, busy: true }⏎}⏎⏎/// Tells ¦     Frame { at: e, len: 87, busy: true }⏎}⏎⏎/// Tells
+# It answers for any address that a neighbour asks about over IPv6.
+rv_net ¦ local-six-any-address ¦ if same(who, own) || outside.high != 0 && same(who, outside) { ¦ if same(who, own) || outside.high != 0 {
+# The question for an address is said to stand at the start of the buffer.
+rv_net ¦ local-wish-from-0 ¦ Frame { at: e, len: 342, busy: true } ¦ Frame { at: 0, len: 342, busy: true }
+# The question for a router is said to be longer than what was written.
+rv_net ¦ local-seek-longer ¦ Frame { at: e, len: 70, busy: true } ¦ Frame { at: e, len: 342, busy: true }
+# With no card, a step says that there is a frame to send.
+rv_net ¦ last-no-card-sends ¦     if hw_net_mac(hw) == 0 {⏎        return nothing(false);⏎    }⏎    let busy = received ¦     if hw_net_mac(hw) == 0 {⏎        return Frame { at: FROM_INSIDE + FRAME, len: 60, busy: false };⏎    }⏎    let busy = received
+# While the driver has no card, the step's frame is sent from another place.
+rv_net ¦ last-other-place ¦         return net_step(hw, layout, turns, lease, ways, fours, sixes, received);⏎ ¦         let last = net_step(hw, layout, turns, lease, ways, fours, sixes, received);⏎        return Frame { at: 0, len: last.len, busy: last.busy };⏎
+# While the card is a bridge's, the firmware's card is given a frame all the same.
+rv_net ¦ last-not-nats ¦         return nothing(switched || busy); ¦         return Frame { at: 0, len: 60, busy: switched || busy };
+# The card counts as NAT's although the way over the uplink was begun.
+rv_net ¦ last-way-begun ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;⏎    // Only NAT's ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage != WAY_SHUT;⏎    // Only NAT's
+# What goes on has the headers of what came from outside, not of the machine's frame that was decided about.
+rv_net ¦ hand-other-headers ¦ kind_in(&f), &head_of(&f), len); ¦ kind_in(&f), &load(hw, FROM_OUTSIDE + FRAME + 14), len);
+# The type is not the frame's own.
+rv_net ¦ hand-other-kind ¦     f.bytes[12] as u64 * 256 + f.bytes[13] as u64⏎ ¦     f.bytes[14] as u64 * 256 + f.bytes[15] as u64⏎
 # The driver writes down another place in the buffer than it was asked for.
 rv_nic ¦ ask-nic-notes-other-place ¦     write_down(hw, place, from, len, role, generation); ¦     write_down(hw, place, to, len, role, generation);
 # A frame of a switch's is noted as NAT's.

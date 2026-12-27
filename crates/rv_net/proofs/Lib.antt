@@ -9,13 +9,13 @@ from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+
 from native.Bits use bit_and-one, test_bit-bit_or, test_bit-div-two-pow, test_bit-two-pow, two-pow-lt-two-pow
 from native.Nat use mod-eq_of_lt, one-mul
 from Rv.Machine use Machine, WordsOnlyIn
-from Rattle.rv_net.specs use Asked, Unasked, Handled, LastOut, Moves, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.specs use LeavesFour, LeavesSix, AsksSix, ArpBack, NdpBack, Wishes, Wish, Seeks, Local, AsksFour, IsNat, StandsWhole, Asked, Unasked, Handled, LastOut, Moves, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
 from Rattle.rv_switch.types use Frame as Original, Graph
 from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Talk, TalkSix, Way, Ways, Wires
 from std.Logic use inl, inr, ◌⊎◌
-from std.Bool use Bool, false, not, true
+from std.Bool use Bool, false, not, true, true≢false
 from native.Decide use dec_lt, ℕ_discrete
-from Rattle.rv_net.crate.needs use to_wire-returns-clause-wired-goal, net_step-returns-then-hw_net_mac-eq0-clause-moves-goal, net_step-returns-then-len-ne0-clause-moves-goal, net_step-returns-then-len-ne0-2-clause-moves-goal,
+from Rattle.rv_net.crate.needs use answer-returns-clause-back-goal, answer_six-returns-clause-back-goal, dhcp_send-returns-clause-wishes-goal, step_six-returns-clause-seeks-goal, to_wire-returns-clause-wired-goal, net_step-returns-then-hw_net_mac-eq0-clause-moves-goal, net_step-returns-then-len-ne0-clause-moves-goal, net_step-returns-then-len-ne0-2-clause-moves-goal,
     net_step-returns-then-mask-mask-clause-moves-goal, net_step-returns-then-len-ne0-3-clause-moves-goal, net_step-returns-then-near-clause-moves-goal, net_step-returns-clause-moves-goal,
     from_inside-returns-then-passes-clause-handled-goal, from_inside-returns-clause-handled-goal, net_run-returns-then-hw_net_mac-eq0-clause-ran-goal, net_run-returns-then-not-nic_works-clause-ran-goal,
     net_run-returns-then-not-nic_free-clause-ran-goal, net_run-returns-then-not-nic_free-clause-last-goal, net_run-returns-then-mask-mask-clause-ran-goal, net_run-returns-then-not-busy-clause-ran-goal,
@@ -652,6 +652,10 @@ kept_same a b vm (one, two, three) =
         λ i _. ap (λ (l : Lease). get_or l.six.places i 0) three),
       subst (λ (l : Lease). l ≡ record a.2 { six = l.six }) (sym three) refl )
 
+-- A frame of ratvisor's own is that also under the end's names.
+local_there : (m new : Machine) (l k : Lease) (out : Frame) → new ≡ m → k ≡ l → Local m l out → Local new k out
+local_there m new l k out one two is = subst (λ (x : Machine). Local x k out) (sym one) (subst (λ (y : Lease). Local m y out) (sym two) is)
+
 abbrev Opened_ : Flows → List Talk → List TalkSix → Type 0
 Opened_ a fours sixes = (vm : ℕ) × OnlyTo a.0 fours vm × OnlyToSix a.1 sixes vm
 
@@ -663,13 +667,14 @@ unfolding Moves
 net_step-returns-then-hw_net_mac-eq0-clause-moves known =
     let start : Flows = (known.args.fours.old, known.args.sixes.old, known.args.lease.old) in
     let (vm, four, six) = opened_none start in
-    (vm, start, four, six, inl (known.end-fours, known.end-sixes))
+    (vm, start, four, six, inl ((known.end-fours, known.end-sixes), (λ some. absurd (some known.nothing.ensures.value))))
 
 pub net_step-returns-then-len-ne0-clause-moves {𝓁} : net_step-returns-then-len-ne0-clause-moves-goal {𝓁}
 unfolding Moves
 net_step-returns-then-len-ne0-clause-moves known =
     let (vm, four, six) = known.from_outside-frame.ensures.opened in
-    (vm, (known.borrow-from_outside-then-busy-4.new, known.borrow-from_outside.new, known.args.lease.old), four, six, inl (known.end-fours, known.end-sixes))
+    (vm, (known.borrow-from_outside-then-busy-4.new, known.borrow-from_outside.new, known.args.lease.old), four, six, inl ((known.end-fours, known.end-sixes), (λ some.
+      local_there _ known.args.hw.new _ known.args.lease.new _ known.end-hw known.end-lease (known.from_outside-frame.ensures.local some))))
 
 pub net_step-returns-then-len-ne0-2-clause-moves {𝓁} : net_step-returns-then-len-ne0-2-clause-moves-goal {𝓁}
 unfolding Moves
@@ -683,7 +688,7 @@ net_step-returns-then-len-ne0-2-clause-moves known =
           (subst (λ l. Opened_ start known.args.fours.old l) (sym way.sixes-is) (opened_none start)) ] in
     let c : Flows = (known.if-busy.fours, known.if-busy.sixes, known.borrow-dhcp_step.new) in
     let (vm, four, six) = opened_ in
-    (vm, c, four, six, inl (known.end-fours, known.end-sixes))
+    (vm, c, four, six, inl ((known.end-fours, known.end-sixes), (λ some. local_there _ known.args.hw.new _ known.args.lease.new _ known.end-hw known.end-lease (inr (inr (inl (known.dhcp_step-frame.ensures.wishes some)))))))
 
 pub net_step-returns-then-mask-mask-clause-moves {𝓁} : net_step-returns-then-mask-mask-clause-moves-goal {𝓁}
 unfolding Moves
@@ -697,7 +702,7 @@ net_step-returns-then-mask-mask-clause-moves known =
           (subst (λ l. Opened_ start known.args.fours.old l) (sym way.sixes-is) (opened_none start)) ] in
     let c : Flows = (known.if-busy.fours, known.if-busy.sixes, known.borrow-dhcp_step.new) in
     let (vm, four, six) = opened_ in
-    (vm, c, four, six, inl (known.end-fours, known.end-sixes))
+    (vm, c, four, six, inl ((known.end-fours, known.end-sixes), (λ some. absurd (some known.nothing-then-mask-mask.ensures.value))))
 
 pub net_step-returns-then-len-ne0-3-clause-moves {𝓁} : net_step-returns-then-len-ne0-3-clause-moves-goal {𝓁}
 unfolding Moves
@@ -711,7 +716,7 @@ net_step-returns-then-len-ne0-3-clause-moves known =
           (subst (λ l. Opened_ start known.args.fours.old l) (sym way.sixes-is) (opened_none start)) ] in
     let c : Flows = (known.if-busy.fours, known.if-busy.sixes, known.borrow-dhcp_step.new) in
     let (vm, four, six) = opened_ in
-    (vm, c, four, six, inl (known.end-fours, known.end-sixes))
+    (vm, c, four, six, inl ((known.end-fours, known.end-sixes), (λ some. local_there _ known.args.hw.new _ known.args.lease.new _ known.end-hw refl (inr (inr (inr (inl (known.step_six-frame.ensures.seeks some))))))))
 
 pub net_step-returns-then-near-clause-moves {𝓁} : net_step-returns-then-near-clause-moves-goal {𝓁}
 unfolding Moves
@@ -725,7 +730,8 @@ net_step-returns-then-near-clause-moves known =
           (subst (λ l. Opened_ start known.args.fours.old l) (sym way.sixes-is) (opened_none start)) ] in
     let c : Flows = (known.if-busy.fours, known.if-busy.sixes, known.borrow-dhcp_step.new) in
     let (vm, four, six) = opened_ in
-    (vm, c, four, six, inl (known.end-fours, known.end-sixes))
+    (vm, c, four, six, inl ((known.end-fours, known.end-sixes), (λ some. inr (inr (inr (inr (known.borrow-step_six.new,
+      subst (λ (o : ℕ). AsksFour known.borrow-step_six.new known.args.hw.new o known.ask.result) (known.address-then-near.ensures.is ∙ ap (λ (l : Lease). l.address % 4294967296) (sym known.end-lease)) known.ask.ensures.asks)))))))
 
 pub net_step-returns-clause-moves {𝓁} : net_step-returns-clause-moves-goal {𝓁}
 unfolding Moves
@@ -760,9 +766,12 @@ from_inside-returns-then-passes-clause-handled known =
     let vm = known.vm.result in
     subst (λ (x : Machine). Handled old x known.args.ways.now (known.args.fours.old, known.args.sixes.old, known.args.lease.old)
         (known.args.fours.new, known.args.sixes.new, known.args.lease.new) known.from_machine-frame.result) (sym known.end-hw)
-      (inr ( m, vm, known.get16-kind.result, known.load-h.result, copies_then old b m was.0 took.value, did.value, out_next old b m _ _ _ _ was.3 took.copies,
+      (inr ( m, vm, known.original-f.result, known.head_of.result, copies_then old b m was.0 took.value, did.value, out_next old b m _ _ _ _ was.3 took.copies,
         came_since old.share b.share m.share vm 133120 (out_before old b was.3) (took.from_it known.if-len-ne0.is), did.copies,
-        known.serves.ensures.value known.if-serves.is, (did.talks.0, did.talks.1, did.place.0, did.place.1), did.goes ))
+        known.serves.ensures.value known.if-serves.is, (did.talks.0, did.talks.1, did.place.0, did.place.1), known.head_of.ensures.value,
+        λ some. elim (did.goes some) [
+          | inl (four, goes) ↦ inl (sym known.kind_in.ensures.value ∙ four, goes)
+          | inr (six, goes) ↦ inr (sym known.kind_in.ensures.value ∙ six, goes) ] ))
 
 pub from_inside-returns-clause-handled {𝓁} : from_inside-returns-clause-handled-goal {𝓁}
 unfolding Handled
@@ -1048,8 +1057,11 @@ net_run-returns-then-not-nic_works-clause-ran known =
 
 pub net_run-returns-then-not-nic_works-clause-last {𝓁} : net_run-returns-then-not-nic_works-clause-last-goal {𝓁}
 net_run-returns-then-not-nic_works-clause-last known some =
-    ( known.borrow-nic_works.new, known.net_step.result, (begun known.args.hw.old known.borrow-nic_works.new known.nic_works.ensures.value).1,
-      known.net_step.ensures.moves, refl, refl )
+    let start : Flows = (known.args.fours.old, known.args.sixes.old, known.args.lease.old) in
+    let old = known.args.hw.old in
+    let m = known.borrow-nic_works.new in
+    ( old, m, start, 0, known.net_step.result, ran_none old known.args.ways.now start, (begun old m known.nic_works.ensures.value).1,
+      inl (known.net_step.ensures.stepped, known.net_step.ensures.moves), refl, refl )
 
 pub net_run-returns-then-not-nic_free-clause-ran {𝓁} : net_run-returns-then-not-nic_free-clause-ran-goal {𝓁}
 net_run-returns-then-not-nic_free-clause-ran known =
@@ -1695,13 +1707,17 @@ net_run_switched-loop-i-init known =
         subst (λ (x : Machine). Uncopied x.share t.share) before.value said.quiet ) in
     let All : Machine → Type 0 = (λ (x : Machine). (0 ≤ 8) × CopiesOnlyIn old x × (known.borrow-tell_links.new.graph ≡ g)
         × (Uncopied old.share x.share × (SameFlows start then_ ⊎ Ended then_)) × NatOnly ways r
-        × (known.args.wires.old.way.stage ≢ 2 → known.args.wires.old.way.stage ≢ 3 → known.borrow-tell_links.new.way ≡ known.args.wires.old.way)) in
+        × (known.args.wires.old.way.stage ≢ 2 → known.args.wires.old.way.stage ≢ 3 → known.borrow-tell_links.new.way ≡ known.args.wires.old.way)
+        × (known.after-if-hw_net_mac-ne0.nat ≡ true → IsNat r)) in
+    let its : known.after-if-hw_net_mac-ne0.nat ≡ true → IsNat r = (λ is. elim known.after-if-hw_net_mac-ne0.branch [
+      | inl way ↦ (way.if-mode-eq0.is, way.if-stage-eq0.is)
+      | inr way ↦ absurd (true≢false (sym is ∙ way.nat-is)) ]) in
     elim known.if-nat.branch [
     | inl way ↦
         let is = begun t way.borrow-nic_works.new way.nic_works-ours.ensures.value in
         subst All (sym way.hw-is)
-          (omega, copies_then old t _ first.0 is.0, first.1, (uncopied_then old.share t.share _ first.2 is.1, before.flows), known.with_gates-now.ensures.out, kept)
-    | inr way ↦ subst All (sym way.hw-is) (omega, first.0, first.1, (first.2, before.flows), known.with_gates-now.ensures.out, kept) ]
+          (omega, copies_then old t _ first.0 is.0, first.1, (uncopied_then old.share t.share _ first.2 is.1, before.flows), known.with_gates-now.ensures.out, kept, its)
+    | inr way ↦ subst All (sym way.hw-is) (omega, first.0, first.1, (first.2, before.flows), known.with_gates-now.ensures.out, kept, its) ]
 
 pub net_run_switched-loop-i-preserved {𝓁} : net_run_switched-loop-i-preserved-goal {𝓁}
 net_run_switched-loop-i-preserved known =
@@ -1745,7 +1761,8 @@ net_run_switched-loop-i-preserved known =
         (subst (λ (h : Rules). Rounds old end h ways start after (suc known.loop-i.i)) (sym all)
           (rounds_on old m s new end r ways start between after out known.loop-i.i was.3 was.1 did.value did.switched last.0 last.2 wire.value came)),
       subst (λ (h : Rules). NatOnly ways h) (sym all) was.4,
-      λ a b. ap (λ (x : Rules). x.1) all ∙ was.5 a b )
+      (λ a b. ap (λ (x : Rules). x.1) all ∙ was.5 a b),
+      λ is. subst (λ (h : Rules). IsNat h) (sym all) (was.6 is) )
 
 pub net_run_switched-returns-then-not-still-clause-apart {𝓁} : net_run_switched-returns-then-not-still-clause-apart-goal {𝓁}
 unfolding Switched
@@ -1807,9 +1824,9 @@ net_run_switched-returns-clause-apart known =
         inr ( shut, subst (λ (x : Machine). Spared known.loop-i.hw x ways.shut) (sym known.end-hw) did.spared.0,
           subst (λ (x : Machine). Remembers known.loop-i.hw.share x.share) (sym known.end-hw) did.spared.1,
           (e, did.ran.0, subst (λ (x : Machine). Ran known.loop-i.hw x ways between e did.ran.0) (sym known.end-hw) did.ran.1,
-            (λ some. subst (λ (x : Machine). LastOut known.loop-i.hw x ways between e
+            (λ some. (was.6 known.if-not-nat.is, subst (λ (x : Machine). LastOut known.loop-i.hw x ways between e
                 (record { at = known.net_run-frame.result.at; len = known.net_run-frame.result.len; busy = known.after-if-switched-2.value })) (sym known.end-hw)
-              (let last = did.last some in (last.0, last.1, last.2, last.3, last.4, last.5))),
+              (did.last some))),
             gone.value, refl) ) )
 
 -- ---- Controls: what a step may not do.
@@ -1928,3 +1945,84 @@ pub closed_quiet : (old new : Machine) (r : Rules) → Arrived old new r → r.1
 closed_quiet old new r is shut = elim is [
   | inl none ↦ none
   | inr (m, d, f, one, two, three, none, plain, tagged, opens) ↦ absurd (shut opens.0) ]
+
+-- ---- What ratvisor sends outside for itself.
+
+pub answer-returns-clause-back {𝓁} : answer-returns-clause-back-goal {𝓁}
+unfolding ArpBack
+answer-returns-clause-back known =
+    let new = known.args.hw.new in
+    let h = known.arp_answer-h.result in
+    let at_ : known.e.result ≡ 131082 = known.e.is in
+    ( known.args.asked.now, h, known.args.mac, known.requires.2, known.requires.3, known.arp_answer-h.ensures.value, at_, refl,
+      subst (λ (e : ℕ). Stands new e h 0 80) at_ (known.store.ensures.bytes (subst (λ (e : ℕ). e ≤ 135088) (sym at_) omega)) )
+
+pub answer_six-returns-clause-back {𝓁} : answer_six-returns-clause-back-goal {𝓁}
+unfolding NdpBack
+answer_six-returns-clause-back known =
+    let new = known.args.hw.new in
+    let p = known.answer_page-p.result in
+    let at_ : known.e.result ≡ 131082 = known.e.is in
+    ( known.args.h.now, p, known.args.mac, known.args.from, known.args.ip, known.requires.2, known.requires.3, known.requires.4,
+      known.answer_page-p.ensures.value, at_, refl,
+      subst (λ (e : ℕ). StandsWhole new e p 43) at_ (known.store_page.ensures.parts (subst (λ (e : ℕ). e ≤ 134826) (sym at_) omega)) )
+
+pub dhcp_send-returns-clause-wishes {𝓁} : dhcp_send-returns-clause-wishes-goal {𝓁}
+unfolding Wishes
+dhcp_send-returns-clause-wishes known =
+    let new = known.args.hw.new in
+    let p = known.wish-p.result in
+    let own_ = known.if-state-eq3.own in
+    let at_ : known.e.result ≡ 133130 = known.e.is in
+    ( p, known.turned-mac.result, own_, known.if-state-ge2.value,
+      elim known.if-state-eq3.branch [ | inl way ↦ inr (way.own-is ∙ way.address-own.ensures.is) | inr way ↦ inl way.own-is ],
+      known.wish-p.ensures.value,
+      subst (λ (t : ℕ). Wish p known.turned-mac.result own_ t known.if-state-ge2.value) known.transaction.is known.wish-p.ensures.says,
+      at_, refl, subst (λ (e : ℕ). StandsWhole new e p 171) at_ (known.store_page.ensures.parts (subst (λ (e : ℕ). e ≤ 134826) (sym at_) omega)) )
+
+pub step_six-returns-clause-seeks {𝓁} : step_six-returns-clause-seeks-goal {𝓁}
+unfolding Seeks
+step_six-returns-clause-seeks known some =
+    let new = known.args.hw.new in
+    let p = known.seeks-p.result in
+    let at_ : known.e.result ≡ 133130 = known.e.is in
+    ( p, known.turned-mac.result, record { high = 18338657682652659712; low = known.made_from.result }, known.seeks-p.ensures.value, known.seeks-p.ensures.says.0, known.seeks-p.ensures.says.1, at_, refl,
+      subst (λ (e : ℕ). StandsWhole new e p 35) at_ (known.store_page.ensures.parts (subst (λ (e : ℕ). e ≤ 134826) (sym at_) omega)) )
+
+-- Controls: a frame for the firmware's card that no turn made is refused. The last turn's frame stands where that turn put it: ratvisor's own answer
+-- over the frame from outside, or all else over the machine's own. An `out` that says another place has no last turn, whatever the rest is.
+unfolding_at : (m : Machine) (l : Lease) (r : Frame) → Local m l r → (r.at ≡ 131082) ⊎ (r.at ≡ 133130)
+unfolding ArpBack NdpBack Wishes Seeks AsksFour
+unfolding_at m l r is = elim is [
+  | inl arp ↦ inl arp.6
+  | inr (inl ndp) ↦ inl ndp.9
+  | inr (inr (inl wish)) ↦ inr wish.7
+  | inr (inr (inr (inl seek))) ↦ inr seek.6
+  | inr (inr (inr (inr (d, asks)))) ↦ inr asks.5 ]
+
+handled_at : (old new : Machine) (ways : Ways) (a b : Flows) (r : Frame) → Handled old new ways a b r → r.len ≢ 0 → r.at ≡ 133130
+unfolding Handled LeavesFour LeavesSix AsksFour AsksSix
+handled_at old new ways a b r is some = elim is [
+  | inl none ↦ absurd (some none.2)
+  | inr did ↦ elim (did.12 some) [
+    | inl (_, inl four) ↦ four.15
+    | inl (_, inr asks) ↦ asks.5
+    | inr (_, inl six) ↦ six.18
+    | inr (_, inr asks) ↦ asks.9 ] ]
+
+pub last_at : (old new : Machine) (ways : Ways) (a b : Flows) (out : Frame) → LastOut old new ways a b out → out.len ≢ 0
+    → (out.at ≡ 131082) ⊎ (out.at ≡ 133130)
+unfolding Moves
+last_at old new ways a b out (m, p, c, n, its, ran, still, turn, at_, long) some =
+    let its_some : its.len ≢ 0 = (λ none. some (long ∙ none)) in
+    let its_at : (its.at ≡ 131082) ⊎ (its.at ≡ 133130) = elim turn [
+      | inl (stepped, (vm, d, four, six, moves)) ↦ elim moves [
+        | inl (same, local_) ↦ unfolding_at new b.2 its (local_ its_some)
+        | inr (q, one, two_, handled) ↦ inr (handled_at q new ways d b its handled its_some) ]
+      | inr handled ↦ inr (handled_at p new ways c b its handled its_some) ] in
+    elim its_at [ | inl is ↦ inl (at_ ∙ is) | inr is ↦ inr (at_ ∙ is) ]
+
+pub last_any_refused : (old new : Machine) (ways : Ways) (a b : Flows) → ((out : Frame) → LastOut old new ways a b out) → ⊥
+last_any_refused old new ways a b any =
+    let out : Frame = record { at = 7; len = 1; busy = true } in
+    elim (last_at old new ways a b out (any out) (λ is. absurd (omega (is)))) [ | inl is ↦ absurd (omega (is)) | inr is ↦ absurd (omega (is)) ]
