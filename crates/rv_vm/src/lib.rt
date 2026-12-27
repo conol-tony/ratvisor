@@ -32,7 +32,7 @@ use rv_hw::{
 };
 use rv_hw::{
     hw_buffer_put, hw_clock, hw_cpuid, hw_cpus, hw_disk_sectors, hw_file_byte, hw_file_size, hw_fresh, hw_index, hw_ipi,
-    hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_in, hw_slot_keep, hw_slot_load, hw_slot_out, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_ask16, hw_vm_get16, hw_vm_put16, hw_vm_put64, hw_vm_say, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
+    hw_net_mac, hw_rdmsr, hw_ring_count, hw_ring_get, hw_ring_put, hw_slot_in, hw_slot_keep, hw_slot_load, hw_slot_out, hw_slot_save, hw_stopping, hw_tsc, hw_tsc_khz, hw_vm_buffer, hw_vm_byte, hw_vm_file, hw_vm_ask16, hw_vm_get16, hw_vm_put16, hw_vm_put64, hw_vm_say, hw_vm_window, hw_vm_retire, hw_vm_zero, hw_claim, hw_given, hw_held, hw_held_base, hw_held_size, hw_left, hw_offer, hw_release, hw_settle, hw_vm_at, hw_vm_long, hw_withdraw, hw_vmenter_vm, hw_vmread, hw_vmwrite, hw_wait, hw_word_get,
     hw_word_or, hw_word_put, hw_word_swap, hw_word_take, hw_word_tell,
 };
 use rv_screen::{look, progress};
@@ -398,6 +398,32 @@ fn input(vm: u64) -> u64
     ensures { result < 128 }
 {
     vm % 64 * 2 + 1
+}
+
+/// Copies `len` words, those from the byte `at` on, of the memory of machine `from` to that of machine `to`, where no processor can hold
+/// either. Called for one window after the other, from 0 on, it makes the two the same: what was copied before stays, what one call says
+/// (`so_far`) is what the next one asks for, and at the end it says so of all `size` bytes. It takes no longer than a window does, so a job
+/// can do other things between two of them. `words` is a place to work in. Nothing calls it yet.
+pub fn copy_window(hw: &mut Hw, layout: &Layout, from: u64, from_base: u64, to: u64, to_base: u64, size: u64, at: u64, words: &mut [u64; 4096], len: u64)
+    requires {
+        (from < 64) × (to < 64) × specs.Shells hw.old × (1 ≤ len) × (len ≤ 4096) × (at % 8 ≡ 0) × (at + 8 * len ≤ size)
+          × specs.ApartBy from_base to_base size
+    }
+    requires source {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of from_base size 0) × specs.Quiet hw.old.share from
+          × (hw.old.share.at from ≡ from_base) × (hw.old.share.long from ≡ size)
+    }
+    requires target {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of to_base size 0) × specs.Quiet hw.old.share to
+          × (hw.old.share.at to ≡ to_base) × (hw.old.share.long to ≡ size)
+    }
+    requires before { specs.SameTo hw.old from_base to_base size at }
+    ensures so_far { specs.SameTo hw.new from_base to_base size (at + 8 * len) }
+    ensures source_stays { (x : ℕ) → specs.seen hw.new from_base size x ≡ specs.seen hw.old from_base size x }
+    ensures { hw.new ≡ specs.with_window hw.old (to_base + at) (8 * len) }
+{
+    hw_vm_window(hw, layout, from, from_base, size, at, words, len, false);
+    hw_vm_window(hw, layout, to, to_base, size, at, words, len, true);
 }
 
 /// Whether a machine runs, and is not parked or about to be: only then is anything new taken from it, or given to it.

@@ -24,6 +24,7 @@ pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
 pub from Rattle.rv_nvme.specs use Awaited, Ends, SameAsked, SameWanted
 pub from Rattle.rv_area.specs use Orderly
+pub from Rv.Machine use stamp, with_window
 pub from Rattle.rv_state.specs use DevicesFit, Fits, ProfileFits, vector_mask
 pub from Rattle.rv_hw.specs use SlotFits, context_word, dr6_ones, spec_bits, vector_words
 from Rattle.rv_area.specs use Covers, Kept, Medium, Serving, Token, Untouched, Written, content, disk_of, size_of
@@ -932,3 +933,17 @@ SaysSaved s slot i value =
 unfoldable pub PlaceGave : Machine → ℕ → List ℕ → List ℕ → Type 0
 PlaceGave m slot r p = ((n : ℕ) → n < 13 → get_or r (88 + n) 0 ≡ context_word (m.contexts slot) n)
   × ((n : ℕ) → n < 512 → eqb n 64 ≡ false → get_or r (512 + n) 0 ≡ bit_and (context_word (m.contexts slot) (13 + n)) (vector_mask p (get_or r 576 0) n))
+
+-- ---- A machine's memory that is copied to another place, a window at a time.
+
+-- The word at `x` in the memory of `size` bytes from `base` on, which no processor can hold.
+abbrev pub seen : Machine → ℕ → ℕ → ℕ → ℕ
+seen m base size x = m.still base (stamp m base size) x
+
+-- The first `n` bytes from `to_` on are those from `from_` on.
+unfoldable pub SameTo : Machine → ℕ → ℕ → ℕ → ℕ → Type 0
+SameTo m from_ to_ size n = (i : ℕ) → 8 * i < n → seen m to_ size (to_ + 8 * i) ≡ seen m from_ size (from_ + 8 * i)
+
+-- One lies after the other.
+abbrev pub ApartBy : ℕ → ℕ → ℕ → Type 0
+ApartBy a b size = (a + size ≤ b) ⊎ (b + size ≤ a)
