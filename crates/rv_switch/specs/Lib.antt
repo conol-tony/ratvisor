@@ -255,6 +255,28 @@ abbrev pub meets : ℕ → ℕ → ℕ → Bool
 meets a b mask =
     not (eqb b 0) && eqb (bit_and a (bit_and mask 4294967040)) (bit_and b (bit_and mask 4294967040))
 
+-- `w` is the gateway of the segment that machine `vm` is in, with the address that is the machine's there.
+abbrev pub HomeAt : Graph → ℕ → Gateway → Type 0
+HomeAt g vm w =
+    ((port g vm).mode ≡ 2) × ((port g vm).switch ≡ w.switch) × (vlan_of (port g vm) 0 ≡ w.vlan)
+      × (w.address ≡ assigned g vm w.switch w.vlan 16)
+      × ((i : ℕ) × (i < 16) × ((gateway g i).switch ≡ w.switch) × ((gateway g i).vlan ≡ w.vlan) × ((gateway g i).mode ≡ w.mode))
+
+-- Machine `vm` is in a segment whose gateway leads outside; and machine `to` is in another segment of the same switch, both
+-- gateways route, and each of the two has the address that is its own there.
+abbrev pub LeadsOut : Graph → ℕ → Type 0
+LeadsOut g vm = (w : Gateway) × (w.switch ≢ 0) × HomeAt g vm w × (2 ≤ w.mode)
+
+abbrev pub LeadsOn : Graph → ℕ → ℕ → ℕ → ℕ → Type 0
+LeadsOn g vm to a b =
+    (w : Gateway) × (v : Gateway) × (w.switch ≢ 0) × HomeAt g vm w × HomeAt g to v × (w.switch ≡ v.switch) × (w.vlan ≢ v.vlan)
+      × (w.mode % 2 ≡ 1) × (v.mode % 2 ≡ 1) × (a ≡ w.address) × (b ≡ v.address)
+
+-- Whether an address is of a private network, or of one of the first `n` gateways'.
+unfoldable pub local_net : Graph → ℕ → ℕ → Bool
+local_net g ip zero = eqb (ip / 65536) 2773
+local_net g ip (suc n) = local_net g ip n || (not (eqb (gateway g n).switch 0) && eqb ((gateway g n).address / 256) (ip / 256))
+
 -- ---- The inventory's words.
 abbrev pub word : List ℕ → ℕ → ℕ
 word row i = get_or row i 0

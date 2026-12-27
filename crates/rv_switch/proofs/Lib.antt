@@ -13,8 +13,8 @@ from native.Nat use mod-eq_of_lt, one-mul
 from std.Logic use ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rv_switch.types use Frame, Graph, Port
-from Rattle.rv_switch.specs use Fine, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, managed, many, turned, word, no_port, one, port, switch_at, vlan_at
-from Rattle.rv_switch.crate.needs use graph_check-returns-goal, number-loop-i-preserved-goal, port_into-returns-clause-private-goal, port_into-returns-goal, uplink_row-returns-goal
+from Rattle.rv_switch.specs use Fine, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, local_net, managed, many, turned, word, no_port, one, port, switch_at, vlan_at
+from Rattle.rv_switch.crate.needs use graph_check-returns-goal, home-returns-then-vlan-vlans-goal, number-loop-i-preserved-goal, port_into-returns-clause-private-goal, port_into-returns-goal, uplink_row-returns-goal
 
 -- Each search, one place further.
 pub listed_none : (vlans : List ℕ) (count vlan : ℕ) → listed vlans count vlan 0 ≡ false
@@ -81,6 +81,17 @@ decimal_next text at n =
     let on : n + 1 ≡ suc n = omega in
     ap (decimal text at) on
 
+pub local_net_none : (g : Graph) (ip : ℕ) → local_net g ip 0 ≡ eqb (ip / 65536) 2773
+unfolding local_net
+local_net_none g ip = refl
+
+pub local_net_next : (g : Graph) (ip n : ℕ)
+    → local_net g ip (n + 1) ≡ (local_net g ip n || (not (eqb (gateway g n).switch 0) && eqb ((gateway g n).address / 256) (ip / 256)))
+unfolding local_net
+local_net_next g ip n =
+    let on : n + 1 ≡ suc n = omega in
+    ap (local_net g ip) on
+
 -- One more bit in a mask.
 pub no_bits : (k : ℕ) → test_bit 0 k ≡ false
 no_bits k = zero-test_bit k
@@ -115,7 +126,7 @@ pub all_eight : (l : List ℕ) → length l ≡ 8
 all_eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) is = refl
 all_eight l is = grind
 
-pub ruleset default_tactic = (auto, no_bits, one_more, beyond, put_back, turned_twice, all_eight, one_bit, decimal_none, decimal_next, listed_none, listed_next, known_none, known_next, is_switch_none, is_switch_next, managed_none, managed_next, assigned_none, assigned_next, get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set)
+pub ruleset default_tactic = (auto, no_bits, one_more, beyond, put_back, turned_twice, all_eight, one_bit, decimal_none, decimal_next, local_net_none, local_net_next, listed_none, listed_next, known_none, known_next, is_switch_none, is_switch_next, managed_none, managed_next, assigned_none, assigned_next, get_elem?-eq-get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, set-get_or, set-set)
 
 pub graph_check-returns {𝓁} : graph_check-returns-goal {𝓁}
 unfolding Fine
@@ -255,3 +266,12 @@ number-loop-i-preserved known =
         ∙ ap (λ c. decimal known.args.text.now known.args.from n * 10 + (c - 48)) (sym digit) ∙ sym next
         ∙ ap (decimal known.args.text.now known.args.from) (sym on) in
     (omega (known.i.is, was), omega (known.i.is, known.loop-i-test.is), known.if-value-most.is, all)
+
+-- ---- The way of a packet.
+pub home-returns-then-vlan-vlans {𝓁} : home-returns-then-vlan-vlans-goal {𝓁}
+home-returns-then-vlan-vlans known some =
+    let g = known.args.graph.now in
+    let i = known.loop-i.i in
+    let row : gateway g i ≡ known.element-graph-gateways.value = grind default_tactic in
+    ( grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+      ( i, known.loop-i-test.is, ap (λ w. w.switch) row, ap (λ w. w.vlan) row, ap (λ w. w.mode) row ) )
