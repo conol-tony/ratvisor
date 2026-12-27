@@ -866,18 +866,19 @@ fn taken(graph: &Graph, address: u64) -> bool
     false
 }
 
-/// Whether a switch has a name.
-fn named(graph: &Graph, name_low: u64, name_high: u64) -> bool
+/// The stable ID of the switch with a name, or 0.
+pub fn switch_named(graph: &Graph, name_low: u64, name_high: u64) -> u64
+    ensures { result ≢ 0 → specs.is_switch graph.now result 8 ≡ true }
 {
     let mut i: u64 = 0;
     while i < 8 {
         let s = graph.switches[i as usize];
         if s.id != 0 && s.name_low == name_low && s.name_high == name_high {
-            return true;
+            return if is_switch(graph, s.id) { s.id } else { 0 };
         }
         i += 1;
     }
-    false
+    0
 }
 
 /// Whether there is a free place for a switch.
@@ -898,7 +899,7 @@ pub fn edit_switch(graph: &mut Graph, id: u64, name_low: u64, name_high: u64) ->
     ensures done { result ≡ 0 → specs.Fine graph.new × (specs.is_switch graph.new id 8 ≡ true) × (specs.is_switch graph.old id 8 ≡ false) × (graph.new.ports ≡ graph.old.ports) }
     ensures refused { result ≢ 0 → graph.new ≡ graph.old }
 {
-    if named(graph, name_low, name_high) {
+    if switch_named(graph, name_low, name_high) != 0 {
         return SWITCH_EXISTS;
     }
     if !room(graph) {
