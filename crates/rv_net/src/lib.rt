@@ -101,6 +101,7 @@ fn put8(hw: &mut Hw, at: u64, value: u64)
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new at 1 }
     ensures byte { at < 135168 → hw.new.share.put at ≡ value % 256 }
+    ensures words { hw.new.word ≡ hw.old.word }
 {
     if at < LIMIT {
         hw_buffer_put(hw, at, value % 256);
@@ -3532,6 +3533,7 @@ fn render(hw: &mut Hw, f: &Original, had: bool, has: bool, vlan: u64, len: u64)
     requires { len ≤ 1518 }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures bytes { (x : ℕ) → x < len → hw.new.share.put (133130 + x) ≡ specs.byte_as f.now had has vlan x }
+    ensures words { hw.new.word ≡ hw.old.word }
 {
     let mut i: u64 = 0;
     while i < len {
@@ -3695,7 +3697,7 @@ fn to_wire(hw: &mut Hw, wires: &mut Wires, from: u64, f: &Original, v: &Verdict)
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
     ensures gates { wires.new.gates ≡ wires.old.gates }
-    ensures wired { (hw.new ≡ hw.old) ⊎ (specs.Through wires.old × specs.OnWire hw.old hw.new wires.old.graph from f.now) }
+    ensures wired { specs.Unasked hw.old hw.new ⊎ (specs.Through wires.old × specs.OnWire hw.old hw.new (specs.rules wires.old) from f.now) }
 {
     if goes_through(wires) {
         let had = tags_at(&wires.graph, from);
@@ -3816,7 +3818,7 @@ fn lose(wires: &mut Wires, n: u64)
 /// it is lost, as nothing waits for the card here.
 fn send(hw: &mut Hw, wires: &mut Wires, frame: &Frame, ours: bool)
     ensures { specs.PutsOnlyIn hw.old hw.new }
-    ensures gave { (hw.new ≡ hw.old) ⊎ specs.PutsIn hw.old hw.new 4730880 131072 }
+    ensures gave { (hw.new ≡ hw.old) ⊎ (specs.PutsIn hw.old hw.new 4730880 131072 × specs.Asked hw.new frame.now.at frame.now.len 0 0) }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
     ensures gates { wires.new.gates ≡ wires.old.gates }

@@ -4490,6 +4490,26 @@ rv_net ¦ chain-moved-first-stays ¦     if wires.outside != 0 {⏎        let m
 rv_net ¦ chain-any-gate-out ¦                 all.out = all.out | 1 << vm; ¦                 all.out = all.out | 1 << (vm + 1) % 64;
 # The driver is told to send from the second byte of the frame on.
 rv_net ¦ chain-give-beside ¦         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {⏎            nic_give(hw, frame.at, frame.len); ¦         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {⏎            nic_give(hw, (frame.at + 1) % 133632, frame.len);
+# The private networks' frame is sent from the start of the buffer, with its right length.
+rv_net ¦ ask-private-from-0 ¦             nic_give(hw, frame.at, frame.len);⏎        }⏎        if address(lease) != ip ¦             nic_give(hw, 0, frame.len);⏎        }⏎        if address(lease) != ip
+# What a switch leads outside is sent from the start of the buffer, with its right length.
+rv_net ¦ ask-switched-from-0 ¦     nic_give(hw, frame.at, frame.len);⏎} ¦     nic_give(hw, 0, frame.len);⏎}
+# A frame for the uplink is sent from ten bytes before it.
+rv_net ¦ ask-wire-from-before ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires.way.generation) ¦ nic_give_wide(hw, FROM_INSIDE, len, wires.way.generation)
+# The last byte of a frame for the uplink is not sent.
+rv_net ¦ ask-wire-one-less ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires.way.generation) ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len.saturating_sub(1), wires.way.generation)
+# A frame for the uplink is sent for a generation that is not the way's.
+rv_net ¦ ask-wire-any-generation ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, wires.way.generation) ¦ nic_give_wide(hw, FROM_INSIDE + FRAME, len, 1)
+# The last byte of a frame that a switch leads outside is not sent.
+rv_net ¦ ask-switched-one-less ¦     nic_give(hw, frame.at, frame.len);⏎} ¦     nic_give(hw, frame.at, frame.len.saturating_sub(1));⏎}
+# The driver writes down another place in the buffer than it was asked for.
+rv_nic ¦ ask-nic-notes-other-place ¦     write_down(hw, place, from, len, role, generation); ¦     write_down(hw, place, to, len, role, generation);
+# A frame of a switch's is noted as NAT's.
+rv_nic ¦ ask-nic-notes-as-nat ¦     send(hw, from, len, SWITCH, generation); ¦     send(hw, from, len, NAT, generation);
+# The driver says that it does not have a frame that it was asked for.
+rv_nic ¦ ask-nic-sent-untold ¦     send(hw, from, len, SWITCH, generation);⏎    true ¦     send(hw, from, len, SWITCH, generation);⏎    false
+# Outside the proofs: from where the copy for the card is made, for the contract of the primitive that copies does not say it (Astra's accepted limit).
+~rv_nic ¦ ask-nic-copies-from-0 ¦     hw_buffer_copy(hw, from, to, len); ¦     hw_buffer_copy(hw, 0, to, len);
 # Outside the proofs: that the command asks `may_start`, whose own contract is proved. A suspended machine starts, or one that a change is about.
 ~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
 # Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.

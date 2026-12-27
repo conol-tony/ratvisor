@@ -21,6 +21,9 @@ const TAKES: u64 = 0x46_1000;
 const SENDS: u64 = 0x46_2000;
 const TAKEN: u64 = 0x46_3000;
 const SENT: u64 = 0x48_3000;
+/// Where in a place's buffer it is written down what was asked for it (`write_down`), and what it says there for the role: NAT's, or a switch's.
+const ASKED: u64 = 1536;
+const SWITCH: u64 = 1;
 
 /// How many places each ring has.
 const PLACES: u64 = 64;
@@ -512,16 +515,32 @@ fn send_from(hw: &mut Hw, place: u64, to: u64, len: u64)
     hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
 }
 
-/// Has the card send the `len` bytes at `from` in the shared memory from its next place, which is free.
-fn send(hw: &mut Hw, from: u64, len: u64)
+/// Writes down what was asked for place `place`, past the longest frame that its buffer has: from where, how many bytes, in which role
+/// of the card, and for which generation. The card is not told of it; it is there for whoever asks what the card was given.
+fn write_down(hw: &mut Hw, place: u64, from: u64, len: u64, role: u64, generation: u64)
+    requires { place < 64 }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures asked { specs.AskedAt hw.new place from len role generation }
+{
+    let at = SENT + place * 2048 + ASKED;
+    hw_buffer_put64(hw, at, from);
+    hw_buffer_put64(hw, at + 8, len);
+    hw_buffer_put64(hw, at + 16, role);
+    hw_buffer_put64(hw, at + 24, generation);
+}
+
+/// Has the card send the `len` bytes at `from` in the shared memory from its next place, which is free, and writes down that it was asked.
+fn send(hw: &mut Hw, from: u64, len: u64, role: u64, generation: u64)
     requires { (from + len ≤ 135168) × (0 < len) × (len ≤ 1518) }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
+    ensures asked { specs.Asked hw.new from len role generation }
 {
     let place = hw_word_get(hw, SEND_AT) % PLACES;
     let to = sent_at(place, len);
     hw_buffer_copy(hw, from, to, len);
     send_from(hw, place, to, len);
+    write_down(hw, place, from, len, role, generation);
     let next = (place + 1) % PLACES;
     hw_word_put(hw, SEND_AT, next);
     hw_nic_put(hw, SEND_RING + RING_TAIL, next);
@@ -535,12 +554,13 @@ pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
     ensures none { len ≡ 0 → hw.new ≡ hw.old }
+    ensures asked { (hw.new ≡ hw.old) ⊎ specs.Asked hw.new from len 0 0 }
 {
     if len == 0 || len > 1514 || !nic_free(hw) {
         return;
     }
     if translates(hw) {
-        send(hw, from, len);
+        send(hw, from, len, NAT, 0);
     }
 }
 
@@ -551,6 +571,8 @@ pub fn nic_give_wide(hw: &mut Hw, from: u64, len: u64, generation: u64) -> bool
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
     ensures sizes { result ≡ true → (14 ≤ len) × (len ≤ 1518) }
+    ensures asked { result ≡ true → specs.Asked hw.new from len 1 generation }
+    ensures none { result ≡ false → hw.new ≡ hw.old }
 {
     if len < 14 || !bridges(hw, generation) || !nic_free(hw) {
         return false;
@@ -559,7 +581,7 @@ pub fn nic_give_wide(hw: &mut Hw, from: u64, len: u64, generation: u64) -> bool
     if !fits(len, tag) {
         return false;
     }
-    send(hw, from, len);
+    send(hw, from, len, SWITCH, generation);
     true
 }
 

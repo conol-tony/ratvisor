@@ -9,13 +9,13 @@ from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+
 from native.Bits use bit_and-one, test_bit-bit_or, test_bit-div-two-pow, test_bit-two-pow, two-pow-lt-two-pow
 from native.Nat use mod-eq_of_lt, one-mul
 from Rv.Machine use Machine, WordsOnlyIn
-from Rattle.rv_net.specs use Handled, LastOut, Moves, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.specs use Asked, Unasked, Handled, LastOut, Moves, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
 from Rattle.rv_switch.types use Frame as Original, Graph
 from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Talk, TalkSix, Way, Ways, Wires
 from std.Logic use inl, inr, ◌⊎◌
 from std.Bool use Bool, false, not, true
 from native.Decide use dec_lt, ℕ_discrete
-from Rattle.rv_net.crate.needs use net_step-returns-then-hw_net_mac-eq0-clause-moves-goal, net_step-returns-then-len-ne0-clause-moves-goal, net_step-returns-then-len-ne0-2-clause-moves-goal,
+from Rattle.rv_net.crate.needs use to_wire-returns-clause-wired-goal, net_step-returns-then-hw_net_mac-eq0-clause-moves-goal, net_step-returns-then-len-ne0-clause-moves-goal, net_step-returns-then-len-ne0-2-clause-moves-goal,
     net_step-returns-then-mask-mask-clause-moves-goal, net_step-returns-then-len-ne0-3-clause-moves-goal, net_step-returns-then-near-clause-moves-goal, net_step-returns-clause-moves-goal,
     from_inside-returns-then-passes-clause-handled-goal, from_inside-returns-clause-handled-goal, net_run-returns-then-hw_net_mac-eq0-clause-ran-goal, net_run-returns-then-not-nic_works-clause-ran-goal,
     net_run-returns-then-not-nic_free-clause-ran-goal, net_run-returns-then-not-nic_free-clause-last-goal, net_run-returns-then-mask-mask-clause-ran-goal, net_run-returns-then-not-busy-clause-ran-goal,
@@ -1023,8 +1023,10 @@ ran_join old m new ways a c b n (suc k) one (x, p, q, d, out, more, before, turn
     let (j, all) = ran_join old m x ways a c d n k one more in
     (suc j, ran_on old x p q new ways a d b out j all before turn gave)
 
-gave_puts : (a b : Machine) (out : Frame) → PutsOnlyIn a b → PutsIn a b 4730880 131072 → (out.len ≡ 0 → b ≡ a) → Gave a b out
-gave_puts a b out only puts none = (only.1, elim (ℕ_discrete out.len 0) [ | yes is ↦ inl (none is) | no some ↦ inr (some, puts) ])
+gave_puts : (a b : Machine) (out : Frame) → PutsOnlyIn a b → PutsIn a b 4730880 131072 → (out.len ≡ 0 → b ≡ a)
+    → (b ≡ a) ⊎ Asked b out.at out.len 0 0 → Gave a b out
+gave_puts a b out only puts none asked =
+    (only.1, elim (ℕ_discrete out.len 0) [ | yes is ↦ inl (none is) | no some ↦ elim asked [ | inl same ↦ inl same | inr its ↦ inr (some, puts, its) ] ])
 
 pub net_run-returns-then-hw_net_mac-eq0-clause-ran {𝓁} : net_run-returns-then-hw_net_mac-eq0-clause-ran-goal {𝓁}
 unfolding Ran
@@ -1079,7 +1081,7 @@ net_run-returns-then-mask-mask-clause-ran known =
     let (n, was) = known.loop-i.invariant.3 in
     let gave : Gave c d out = elim known.after-if-at-le135168.branch [
       | inl way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is)
-          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none)
+          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none way.nic_give.ensures.asked)
       | inr way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is) (lost c out) ] in
     let all : Ran old d ways start after (suc n) =
       ran_on old a b c d ways start between after out n was (inl known.nic_take-len.ensures.value.1) (inl (did.stepped, did.moves)) gave in
@@ -1105,7 +1107,7 @@ net_run-returns-then-not-busy-clause-ran known =
     let (n, was) = known.loop-i.invariant.3 in
     let gave : Gave c d out = elim known.after-if-at-le135168.branch [
       | inl way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is)
-          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none)
+          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none way.nic_give.ensures.asked)
       | inr way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is) (lost c out) ] in
     let all : Ran old d ways start after (suc n) =
       ran_on old a b c d ways start between after out n was (inl known.nic_take-len.ensures.value.1) (inl (did.stepped, did.moves)) gave in
@@ -1264,7 +1266,7 @@ net_run-loop-i-preserved known =
     let (n, was) = known.loop-i.invariant.3 in
     let gave : Gave c d out = elim known.after-if-at-le135168.branch [
       | inl way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is)
-          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none)
+          (gave_puts c way.borrow-nic_give.new out way.nic_give.ensures.value way.nic_give.ensures.puts way.nic_give.ensures.none way.nic_give.ensures.asked)
       | inr way ↦ subst (λ (x : Machine). Gave c x out) (sym way.hw-is) (lost c out) ] in
     let ran : Ran old d ways start after (suc n) =
       ran_on old a b c d ways start between after out n was (inl known.nic_take-len.ensures.value.1) (inl (did.stepped, did.moves)) gave in
@@ -1361,7 +1363,22 @@ render-loop-i-preserved known =
             let is : x ≡ n = omega (ge, lt, known.i.is) in
             let small : known.byte_as.result % 256 ≡ known.byte_as.result = mod-eq_of_lt known.byte_as.ensures.small in
             subst (λ k. b.share.put (133130 + k) ≡ byte_as known.args.f.now known.args.had known.args.has known.args.vlan k) (sym is)
-              (put.byte (omega (known.loop-i-test.is, known.requires)) ∙ small ∙ known.byte_as.ensures.value) ] )
+              (put.byte (omega (known.loop-i-test.is, known.requires)) ∙ small ∙ known.byte_as.ensures.value) ],
+      put.words ∙ was.3 )
+
+unasked_same : (m : Machine) → Unasked m m
+unasked_same m = ((refl, uncopied_none m.share), refl)
+
+-- What was written for the card is not given to it, or it is, and then the driver was asked for all of it and nothing else.
+pub to_wire-returns-clause-wired {𝓁} : to_wire-returns-clause-wired-goal {𝓁}
+to_wire-returns-clause-wired known =
+    let old = known.args.hw.old in
+    elim known.if-goes_through.branch [
+    | inl way ↦
+        let did = way.render.ensures in
+        let none = way.nic_give_wide.ensures.none way.if-nic_give_wide.is in
+        inl (subst (λ (x : Machine). Unasked old x) (sym none) (did.value, did.words))
+    | inr way ↦ inl (subst (λ (x : Machine). Unasked old x) (sym way.end-hw) (unasked_same old)) ]
 
 -- Nobody got it.
 spread_none : (m : Machine) (r : Rules) (from_ : ℕ) (f : Original) (tag : Bool) (n : ℕ) → Spread m m r from_ f tag n
@@ -1537,7 +1554,7 @@ switch_step-returns-then-len-ne0-clause-switched known =
       (inr ( m, q, q, q, vm, f, below, copies_then old a m was.2 took.value, did.value, copies_same q, copies_same q, copies_same q,
         out_next old a m _ _ _ _ was.4 took.copies,
         came_since old.share a.share m.share vm 133120 (out_before old a was.4) (took.from_it known.if-len-ne0.is),
-        did.routed, spread_none q g vm f false 64, spread_none q g vm f true 64, inl refl, lets, did.kept, did.out ))
+        did.routed, spread_none q g vm f false 64, spread_none q g vm f true 64, inl (unasked_same q), lets, did.kept, did.out ))
 
 pub switch_step-returns-then-len-ne0-2-clause-switched {𝓁} : switch_step-returns-then-len-ne0-2-clause-switched-goal {𝓁}
 unfolding Switched
@@ -1574,16 +1591,16 @@ switch_step-returns-then-len-ne0-2-clause-switched known =
     let r1 : rules known.borrow-spread-then-len-ne0-2.new ≡ g = rules_same known.if-router.wires known.borrow-spread-then-len-ne0-2.new one.graph one.way one.gates ∙ served.1 in
     let r2 : rules known.borrow-spread-then-len-ne0-5.new ≡ g =
       rules_same known.borrow-spread-then-len-ne0-2.new known.borrow-spread-then-len-ne0-5.new two.graph two.way two.gates ∙ r1 in
-    let end : CopiesOnlyIn e new × ((new ≡ e) ⊎ ((uplinked g.0 vm f ≡ true) × Opens g × OnWire e new g.0 vm f)) = elim known.if-uplink.branch [
+    let end : CopiesOnlyIn e new × (Unasked e new ⊎ ((uplinked g.0 vm f ≡ true) × Opens g × OnWire e new g vm f)) = elim known.if-uplink.branch [
       | inl way ↦
           let sent = way.to_wire.ensures in
           ( sent.value.0, elim sent.wired [
             | inl none ↦ inl none
             | inr (opens, wire) ↦ inr ( sym known.verdict-v.ensures.uplink ∙ way.if-uplink.is, subst Opens r2 opens,
-                subst (λ (x : Rules). OnWire e new x.0 vm f) r2 wire ) ] )
+                subst (λ (x : Rules). OnWire e new x vm f) r2 wire ) ] )
       | inr way ↦
-          subst (λ (x : Machine). CopiesOnlyIn e x × ((x ≡ e) ⊎ ((uplinked g.0 vm f ≡ true) × Opens g × OnWire e x g.0 vm f))) (sym way.end-hw)
-            (copies_same e, inl refl) ] in
+          subst (λ (x : Machine). CopiesOnlyIn e x × (Unasked e x ⊎ ((uplinked g.0 vm f ≡ true) × Opens g × OnWire e x g vm f))) (sym way.end-hw)
+            (copies_same e, inl (unasked_same e)) ] in
     inr ( m, q, d, e, vm, f, below, copies_then old a m was.2 took.value, served.0, one.value, two.value, end.0,
       out_next old a m _ _ _ _ was.4 took.copies,
       came_since old.share a.share m.share vm 133120 (out_before old a was.4) (took.from_it known.if-len-ne0.is), served.2,
@@ -1709,7 +1726,7 @@ net_run_switched-loop-i-preserved known =
           let sent = way.send.ensures in
           subst (λ (x : Machine). CopiesOnlyIn s x × (rules w2 ≡ r) × Gave s x out) (sym way.hw-is)
             ( puts_copies s way.borrow-send.new sent.value, ap rules way.wires-is ∙ rules_same w1 way.borrow-send-then-len-ne0.new sent.graph sent.way sent.gates ∙ one,
-              (sent.value.1, elim sent.gave [ | inl same ↦ inl same | inr puts ↦ inr (way.if-len-ne0.is, puts) ]) )
+              (sent.value.1, elim sent.gave [ | inl same ↦ inl same | inr puts ↦ inr (way.if-len-ne0.is, puts.0, puts.1) ]) )
       | inr way ↦
           subst (λ (x : Machine). CopiesOnlyIn s x × (rules w2 ≡ r) × Gave s x out) (sym way.hw-is)
             (copies_same s, ap rules way.wires-is ∙ one, (uncopied_none s.share, inl refl)) ] in
@@ -1832,8 +1849,8 @@ noted_routed old new r vm f is = elim is [
   | inr (inl it) ↦ noted_between old.share new.share _ _ _ _ _ it
   | inr (inr (to, (n, low, leads, led, copies, seen, lets))) ↦ noted_between old.share new.share _ _ _ _ _ copies ]
 
-on_wire_quiet : (e new : Machine) (g : Graph) (vm : ℕ) (f : Original) → OnWire e new g vm f → Uncopied e.share new.share
-on_wire_quiet e new g vm f (m, one, two, only, bytes) = uncopied_then e.share m.share new.share one.1 two.1
+on_wire_quiet : (e new : Machine) (r : Rules) (vm : ℕ) (f : Original) → OnWire e new r vm f → Uncopied e.share new.share
+on_wire_quiet e new r vm f (m, one, two, only, bytes, asked) = uncopied_then e.share m.share new.share one.1 two.1
 
 noted_switched : (old new : Machine) (r : Rules) (ways : Ways) (a b : Flows) (out : Frame) → Switched old new r ways a b out → Remembers old.share new.share
 unfolding Switched
@@ -1844,8 +1861,8 @@ noted_switched old new r ways a b out is = elim is [
         (noted_next m.share q.share new.share (noted_routed m q r vm f routed)
           (noted_next q.share d.share new.share (noted_spread q d r vm f false 64 plain)
             (noted_next d.share e.share new.share (noted_spread d e r vm f true 64 tagged) (elim wire [
-              | inl same ↦ subst (λ (x : Machine). Remembers e.share x.share) (sym same) (noted_none e.share e.share (uncopied_none e.share))
-              | inr (goes_, opens, on) ↦ noted_none e.share new.share (on_wire_quiet e new r.0 vm f on) ])))) ]
+              | inl none ↦ noted_none e.share new.share none.0.1
+              | inr (goes_, opens, on) ↦ noted_none e.share new.share (on_wire_quiet e new r vm f on) ])))) ]
 
 noted_arrived : (old new : Machine) (r : Rules) → Arrived old new r → Remembers old.share new.share
 noted_arrived old new r is = elim is [
