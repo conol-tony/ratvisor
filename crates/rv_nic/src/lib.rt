@@ -171,7 +171,7 @@ fn runs(hw: &Hw, role: u64) -> bool
 {
     let takes = hw_nic_get(hw, RCTL) % 0x1_0000_0000;
     let on = bit(hw_nic_get(hw, TAKE_RING + RING_CONTROL), 25) && bit(hw_nic_get(hw, SEND_RING + RING_CONTROL), 25);
-    on && bit(takes, 1) && (role == NAT || takes == 0x0400_801a && !bit(hw_nic_get(hw, CTRL), 30))
+    on && bit(hw_nic_get(hw, TCTL), 1) && bit(takes, 1) && (role == NAT || takes == 0x0400_801a && !bit(hw_nic_get(hw, CTRL), 30))
 }
 
 /// Sets the card up, which has stopped, to receive the frames for its own address and those for all, and to send; and for
@@ -314,6 +314,14 @@ fn bridges(hw: &Hw, generation: u64) -> bool
 {
     let word = hw_word_get(hw, STATE);
     word % 256 == WORKS && word / 256 % 256 != NAT && word / 0x1_0000 == generation
+}
+
+/// Whether the card, whose state says that it works, still runs as its role needs it, as its registers say now. A card that something
+/// else reset or stopped does not, and nothing here has noticed: its generation is the same.
+pub fn nic_healthy(hw: &Hw) -> bool
+{
+    let word = hw_word_get(hw, STATE);
+    hw_nic_there(hw) && word % 256 == WORKS && runs(hw, word / 256 % 256)
 }
 
 /// The card's generation, which grows whenever it stops or starts. It is not 0 while the card works.

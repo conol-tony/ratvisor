@@ -35,7 +35,7 @@ many mac = eqb (mac / 1099511627776 % 2) 1
 
 -- The rows of the graph.
 abbrev pub no_port : Port
-no_port = record { mode = 0; switch = 0; count = 0; vlans = [ 0, 0, 0, 0, 0, 0, 0, 0 ]; mac = 0; binding = 0 }
+no_port = record { mode = 0; switch = 0; count = 0; vlans = [ 0, 0, 0, 0, 0, 0, 0, 0 ]; mac = 0; binding = 0; profile = 0 }
 
 abbrev pub port : Graph → ℕ → Port
 port g i = get_or g.ports i no_port
@@ -296,11 +296,15 @@ turned mac =
     ((((mac % 256 * 256 + mac / 256 % 256) * 256 + mac / 65536 % 256) * 256 + mac / 16777216 % 256) * 256
       + mac / 4294967296 % 256) * 256 + mac / 1099511627776 % 256
 
+-- One of more than six bytes is none, and stays too large.
+abbrev pub card_in : ℕ → ℕ
+card_in w = cond (ltb w 281474976710656) (turned w) w
+
 abbrev pub port_from : List ℕ → Port
 port_from row = record {
     mode = get_or row 12 0; switch = get_or row 13 0; count = get_or row 14 0;
     vlans = [ get_or row 15 0, get_or row 16 0, get_or row 17 0, get_or row 18 0, get_or row 19 0, get_or row 20 0, get_or row 21 0, get_or row 22 0 ];
-    mac = turned (get_or row 23 0); binding = get_or row 25 0
+    mac = card_in (get_or row 23 0); binding = get_or row 25 0; profile = 0
   }
 
 abbrev pub switch_from : List ℕ → Switch
@@ -313,7 +317,7 @@ abbrev pub uplink_from : List ℕ → Port
 uplink_from row = record {
     mode = cond (eqb (word row 0) 0) 0 (cond (leb (word row 0) 2) (word row 0 + 1) 4); switch = word row 1; count = word row 2;
     vlans = [ word row 3, word row 4, word row 5, word row 6, word row 7, word row 8, word row 9, word row 10 ];
-    mac = turned (word row 11); binding = word row 13
+    mac = card_in (word row 11); binding = word row 13; profile = word row 12
   }
 
 abbrev pub forward_row : ℕ → ℕ → ℕ → ℕ → List ℕ

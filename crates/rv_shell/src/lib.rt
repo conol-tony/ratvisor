@@ -5579,7 +5579,7 @@ fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize,
     }
     let mode = if trunk { TRUNK } else { ACCESS };
     if cmd == CMD_NET_UPLINK {
-        return edit_uplink(graph, busy, forwards, mode, switch, list.count, &list.vlans, station_now(hw));
+        return edit_uplink(graph, busy, forwards, mode, switch, list.count, &list.vlans, station_now(hw), profile_now(hw));
     }
     edit_port(graph, busy, *vm, mode, switch, list.count, &list.vlans)
 }
@@ -5597,8 +5597,8 @@ fn put_row(disks: &mut Disks, at: u64, row: &[u64; 64])
 }
 
 /// Has the draft have the switches, gateways and uplink of `graph`, and the port of the machine in place `vm`, if that is one, to which
-/// nothing leads from outside any more. `profile` is the card's, if the uplink is new, or 0.
-fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64, profile: u64)
+/// nothing leads from outside any more.
+fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64)
     requires { specs.Orderly disks.old }
     ensures { specs.Drafted disks.old disks.new }
 {
@@ -5614,8 +5614,7 @@ fn put_graph(disks: &mut Disks, graph: &Graph, vm: u64, profile: u64)
         put_row(disks, 4672 + i * 64, &if g.switch == 0 { [0; 64] } else { gateway_row(&g) });
         i += 1;
     }
-    let was = disks.volumes.work.draft[6220];
-    put_row(disks, 6208, &uplink_row(&graph.uplink, if graph.uplink.mode == PRIVATE { 0 } else if profile != 0 { profile } else { was }));
+    put_row(disks, 6208, &uplink_row(&graph.uplink));
     if vm < 64 {
         let at = 64 + vm * 64;
         let mut row = row_at(&disks.volumes.work.draft, at as usize);
@@ -5738,7 +5737,7 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
         put_text(hw, UNSAVED);
         return;
     }
-    put_graph(disks, &shell.trial, vm, if cmd == CMD_NET_UPLINK { profile_now(hw) } else { 0 });
+    put_graph(disks, &shell.trial, vm);
     shell.told = save(hw, &mut shell.trial, disks);
     if shell.told != DONE {
         return;

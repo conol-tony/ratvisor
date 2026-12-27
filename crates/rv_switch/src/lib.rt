@@ -53,7 +53,8 @@ pub const NO_SWITCH: u64 = 5;
 pub const FOR_BRIDGES: u64 = 6;
 
 /// A port: what it is, its switch's stable ID or 0, how many VLANs it has and which, its card's address, whose first byte is
-/// the highest, and its binding generation, which grows with each change.
+/// the highest, and its binding generation, which grows with each change. `profile` is only the uplink's: the device and vendor of the
+/// network card that it was made for.
 #[derive(Drop, Copy, Clone)]
 pub struct Port {
     pub mode: u64,
@@ -62,6 +63,7 @@ pub struct Port {
     pub vlans: [u64; 8],
     pub mac: u64,
     pub binding: u64,
+    pub profile: u64,
 }
 
 /// A switch: its stable ID, or 0 for none, and its name.
@@ -115,7 +117,7 @@ pub struct Verdict {
     pub router: bool,
 }
 
-pub const NO_PORT: Port = Port { mode: 0, switch: 0, count: 0, vlans: [0; 8], mac: 0, binding: 0 };
+pub const NO_PORT: Port = Port { mode: 0, switch: 0, count: 0, vlans: [0; 8], mac: 0, binding: 0, profile: 0 };
 pub const NO_SWITCH_ROW: Switch = Switch { id: 0, name_low: 0, name_high: 0 };
 pub const NO_GATEWAY: Gateway = Gateway { switch: 0, vlan: 0, address: 0, mode: 0, policy: 0 };
 
@@ -641,7 +643,7 @@ pub fn plug(graph: &mut Graph, vm: u64, stopped: bool, mode: u64, switch: u64, c
     ensures done {
         result ≡ true → (stopped ≡ true) × specs.Fine graph.new
           × specs.Rebound graph.old graph.new vm
-              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = (specs.port graph.old vm).mac; binding = 0 })
+              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = (specs.port graph.old vm).mac; binding = 0; profile = 0 })
     }
     ensures refused { result ≡ false → graph.new ≡ graph.old }
 {
@@ -649,7 +651,7 @@ pub fn plug(graph: &mut Graph, vm: u64, stopped: bool, mode: u64, switch: u64, c
         return false;
     }
     let mac = graph.ports[vm as usize].mac;
-    rebind(graph, vm, &Port { mode, switch, count, vlans: *vlans, mac, binding: 0 })
+    rebind(graph, vm, &Port { mode, switch, count, vlans: *vlans, mac, binding: 0, profile: 0 })
 }
 
 /// Takes the cable out, of a machine that runs too.
@@ -661,7 +663,7 @@ pub fn unplug(graph: &mut Graph, vm: u64) -> bool
         return false;
     }
     let mac = graph.ports[vm as usize].mac;
-    rebind(graph, vm, &Port { mode: UNPLUGGED, switch: 0, count: 0, vlans: [0; 8], mac, binding: 0 })
+    rebind(graph, vm, &Port { mode: UNPLUGGED, switch: 0, count: 0, vlans: [0; 8], mac, binding: 0, profile: 0 })
 }
 
 /// Gives the port `to` of a machine that is new, a copy of the machine at `from`, just what that one's has, but for the card,
@@ -942,7 +944,7 @@ pub fn edit_port(graph: &mut Graph, busy: u64, vm: u64, mode: u64, switch: u64, 
     ensures done {
         result ≡ 0 → (specs.test_bit busy vm ≡ false) × specs.Fine graph.new
           × specs.Rebound graph.old graph.new vm
-              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = (specs.port graph.old vm).mac; binding = 0 })
+              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = (specs.port graph.old vm).mac; binding = 0; profile = 0 })
     }
     ensures refused { result ≢ 0 → graph.new ≡ graph.old }
 {
@@ -954,7 +956,7 @@ pub fn edit_port(graph: &mut Graph, busy: u64, vm: u64, mode: u64, switch: u64, 
         return STOP_FIRST;
     }
     if mode == ACCESS || mode == TRUNK {
-        let why = wrong(graph, &Port { mode, switch, count, vlans: *vlans, mac: 0, binding: 0 }, mode == TRUNK);
+        let why = wrong(graph, &Port { mode, switch, count, vlans: *vlans, mac: 0, binding: 0, profile: 0 }, mode == TRUNK);
         if why != DONE {
             return why;
         }
@@ -1108,13 +1110,13 @@ fn relink(graph: &mut Graph, p: &Port) -> bool
     true
 }
 
-/// Gives the network card to a switch, `ACCESS` or `TRUNK`: the card whose own address is `station`. Whether it can serve one is
+/// Gives the network card to a switch, `ACCESS` or `TRUNK`: the card whose own address is `station`, of this `profile`. Whether it can serve one is
 /// for `rv_nic` to say, and it does not before `rv_net::uplink_open`.
-pub fn edit_uplink(graph: &mut Graph, busy: u64, forwarded: u64, mode: u64, switch: u64, count: u64, vlans: &[u64; 8], station: u64) -> u64
+pub fn edit_uplink(graph: &mut Graph, busy: u64, forwarded: u64, mode: u64, switch: u64, count: u64, vlans: &[u64; 8], station: u64, profile: u64) -> u64
     ensures done {
         result ≡ 0 → (busy ≡ 0) × (forwarded ≡ 0) × ((specs.uplink graph.old).mode ≡ 0) × (2 ≤ mode) × (station ≢ 0) × specs.Fine graph.new
           × specs.Relinked graph.old graph.new
-              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = station; binding = 0 })
+              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = station; binding = 0; profile = profile })
     }
     ensures refused { result ≢ 0 → graph.new ≡ graph.old }
 {
@@ -1124,7 +1126,7 @@ pub fn edit_uplink(graph: &mut Graph, busy: u64, forwarded: u64, mode: u64, swit
     if mode != ACCESS && mode != TRUNK {
         return REFUSED;
     }
-    let p = Port { mode, switch, count, vlans: *vlans, mac: station, binding: 0 };
+    let p = Port { mode, switch, count, vlans: *vlans, mac: station, binding: 0, profile };
     let why = wrong(graph, &p, true);
     if why != DONE {
         return why;
@@ -1166,7 +1168,7 @@ pub fn graph_put(to: &mut Graph, from: &Graph)
 pub fn same_port(a: &Port, b: &Port) -> bool
     ensures { result ≡ true → a.now ≡ b.now }
 {
-    a.mode == b.mode && a.switch == b.switch && a.count == b.count && a.mac == b.mac && a.binding == b.binding
+    a.mode == b.mode && a.switch == b.switch && a.count == b.count && a.mac == b.mac && a.binding == b.binding && a.profile == b.profile
         && a.vlans[0] == b.vlans[0] && a.vlans[1] == b.vlans[1] && a.vlans[2] == b.vlans[2] && a.vlans[3] == b.vlans[3]
         && a.vlans[4] == b.vlans[4] && a.vlans[5] == b.vlans[5] && a.vlans[6] == b.vlans[6] && a.vlans[7] == b.vlans[7]
 }
@@ -1373,17 +1375,24 @@ pub fn turned(mac: u64) -> u64
     ((((a * 256 + b) * 256 + c) * 256 + d) * 256 + e) * 256 + f
 }
 
+/// The address of a card in a word of the drive. One of more than six bytes is none: it stays too large, which `graph_check` refuses.
+fn card_in(word: u64) -> u64
+    ensures { result ≡ specs.card_in word }
+{
+    if word < 0x1_0000_0000_0000 { turned(word) } else { word }
+}
+
 /// The port in a machine's sector: words 12 to 23 and 25.
 pub fn port_from(row: &[u64; 64]) -> Port
     ensures { result ≡ specs.port_from row.now }
 {
     let vlans = [row[15], row[16], row[17], row[18], row[19], row[20], row[21], row[22]];
-    Port { mode: row[12], switch: row[13], count: row[14], vlans, mac: turned(row[23]), binding: row[25] }
+    Port { mode: row[12], switch: row[13], count: row[14], vlans, mac: card_in(row[23]), binding: row[25], profile: 0 }
 }
 
 /// Puts a port into a machine's sector: words 12 to 25. Word 24, the private network's number, is `private`.
 pub fn port_into(row: &mut [u64; 64], p: &Port, private: u64)
-    ensures { p.now.mac < 2 ^ 48 → specs.port_from row.new ≡ p.now }
+    ensures { p.now.mac < 2 ^ 48 → p.now.profile ≡ 0 → specs.port_from row.new ≡ p.now }
     ensures others { (i : ℕ) → (i < 12) ⊎ (25 < i) → specs.word row.new i ≡ specs.word row.old i }
     ensures private { specs.word row.new 24 ≡ private }
 {
@@ -1438,25 +1447,24 @@ pub fn gateway_row(g: &Gateway) -> [u64; 64]
     row
 }
 
-/// The uplink in its sector, and the sector of it with the card's `profile`, which is word 12 (`rv_net::profile_now`). A role that
-/// is none becomes a mode that `graph_check` refuses.
+/// The uplink in its sector, and the sector of it; word 12 is the card's profile (`rv_net::profile_now`). A role that is none becomes a
+/// mode that `graph_check` refuses.
 pub fn uplink_from(row: &[u64; 64]) -> Port
     ensures { result ≡ specs.uplink_from row.now }
 {
     let vlans = [row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]];
     let mode = if row[0] == 0 { PRIVATE } else if row[0] <= 2 { row[0] + 1 } else { 4 };
-    Port { mode, switch: row[1], count: row[2], vlans, mac: turned(row[11]), binding: row[13] }
+    Port { mode, switch: row[1], count: row[2], vlans, mac: card_in(row[11]), binding: row[13], profile: row[12] }
 }
 
-pub fn uplink_row(p: &Port, profile: u64) -> [u64; 64]
+pub fn uplink_row(p: &Port) -> [u64; 64]
     ensures { p.now.mac < 2 ^ 48 → (p.now.mode ≡ 0) ⊎ ((2 ≤ p.now.mode) × (p.now.mode ≤ 3)) → specs.uplink_from result ≡ p.now }
-    ensures profile { specs.word result 12 ≡ profile }
     ensures rest { (i : ℕ) → 14 ≤ i → specs.word result i ≡ 0 }
 {
     let role = if p.mode < 2 { 0 } else { p.mode - 1 };
     [
         role, p.switch, p.count, p.vlans[0], p.vlans[1], p.vlans[2], p.vlans[3], p.vlans[4], p.vlans[5], p.vlans[6], p.vlans[7],
-        turned(p.mac), profile, p.binding, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        turned(p.mac), p.profile, p.binding, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ]
 }
@@ -1589,7 +1597,7 @@ pub struct Vlans {
 
 pub fn vlans_in(text: &[u8], from: usize, to: usize) -> Vlans
     ensures {
-        result.count ≢ 0 → specs.VlansFine (record { mode = 3; switch = 0; count = result.count; vlans = result.vlans; mac = 0; binding = 0 })
+        result.count ≢ 0 → specs.VlansFine (record { mode = 3; switch = 0; count = result.count; vlans = result.vlans; mac = 0; binding = 0; profile = 0 })
     }
 {
     let none = Vlans { count: 0, vlans: [0; 8] };

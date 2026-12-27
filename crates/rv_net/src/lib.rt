@@ -10,7 +10,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_nic::{NAT, nic_free, nic_generation, nic_give, nic_give_wide, nic_link, nic_look, nic_role, nic_stop, nic_take, nic_take_wide, nic_works};
+use rv_nic::{NAT, nic_free, nic_generation, nic_give, nic_give_wide, nic_healthy, nic_link, nic_look, nic_role, nic_stop, nic_take, nic_take_wide, nic_works};
 use rv_hw::{
     Hw, Layout, hw_buffer_get, hw_buffer_put, hw_net_mac, hw_nic_profile, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put,
 };
@@ -2948,13 +2948,14 @@ pub fn profile_now(hw: &Hw) -> u64
 /// The only card that may serve a switch, as `rv_nic` has it: Intel's 82576.
 const BRIDGES: u64 = 0x10c9_8086;
 
-/// Why the card that is there now cannot serve this uplink, or `DONE`.
+/// Why the card that is there now cannot serve this uplink, or `DONE`: it has to be the very card that the uplink was made for, by its
+/// device and vendor and by its own address.
 fn card_for(hw: &Hw, want: &Port) -> u64
 {
     if profile_now(hw) != BRIDGES || hw_net_mac(hw) == 0 {
         return NEEDS_DIRECT;
     }
-    if want.mac != station_now(hw) { UNAVAILABLE } else { DONE }
+    if want.mac != station_now(hw) || want.profile != profile_now(hw) { UNAVAILABLE } else { DONE }
 }
 
 /// Ends all connections, of all machines, and what ratvisor knows of the network outside.
@@ -3003,7 +3004,7 @@ pub fn uplink_verify(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &
 }
 
 /// Opens the way over the uplink that was looked at, once the uplink is on the drive and in the graph: only if it is the very
-/// same, and the card has not stopped since. It goes through as soon as the card has a link.
+/// same, and the card has not stopped since and still runs as its registers say. It goes through as soon as the card has a link.
 pub fn uplink_open(hw: &Hw, wires: &mut Wires) -> u64
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures { result ≡ 0 → (wires.old.way.stage ≡ 1) × (wires.new.way.stage ≡ 2) × (wires.new.way.wanted ≡ specs.uplink wires.new.graph) }
@@ -3012,7 +3013,7 @@ pub fn uplink_open(hw: &Hw, wires: &mut Wires) -> u64
     if wires.way.stage != WAY_READY || !same_port(&wires.way.wanted, &wires.graph.uplink) {
         return UNAVAILABLE;
     }
-    if wires.way.generation != nic_generation(hw) || card_for(hw, &wires.way.wanted) != DONE {
+    if wires.way.generation != nic_generation(hw) || !nic_healthy(hw) || card_for(hw, &wires.way.wanted) != DONE {
         return UNAVAILABLE;
     }
     wires.way.stage = WAY_WAITS;
@@ -3054,7 +3055,7 @@ pub fn uplink_close(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &m
 }
 
 /// Looks at the card before each of the network's turns, while the way over the uplink is open or waits for the link: it has to be
-/// the uplink's card and station still, in the graph's role, and to have worked without a break. If not, or if the link of an open
+/// the uplink's card and station still, in the graph's role, and to have worked without a break, by what ratvisor did and by what its registers say. If not, or if the link of an open
 /// way is lost, nothing goes through until all three steps come again. The way opens when the card has a link.
 fn tend(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
     ensures { hw.new ≡ hw.old }
@@ -3067,7 +3068,7 @@ fn tend(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 40
     }
     let same = same_port(&wires.way.wanted, &wires.graph.uplink) && wires.way.generation == nic_generation(hw);
     let card = nic_look(hw);
-    let runs = card.works && card.role < 3 && card.role + 1 == wires.way.wanted.mode && card_for(hw, &wires.way.wanted) == DONE;
+    let runs = card.works && card.role < 3 && card.role + 1 == wires.way.wanted.mode && nic_healthy(hw) && card_for(hw, &wires.way.wanted) == DONE;
     let link = nic_link(hw);
     if !same || !runs || stage == WAY_OPEN && !link {
         uplink_doubt(hw, wires, lease, fours, sixes);
@@ -3110,7 +3111,7 @@ pub fn uplink_look(hw: &Hw, wires: &Wires) -> Outlook
     let why = if wanted != PRIVATE && why == DONE && wires.way.stage != WAY_OPEN { UNAVAILABLE } else { why };
     Outlook {
         wanted,
-        works: card.works,
+        works: card.works && nic_healthy(hw),
         role: card.role,
         stage: wires.way.stage,
         why,
