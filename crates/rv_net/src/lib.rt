@@ -1064,6 +1064,7 @@ fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
     ensures { result < 2 ^ 49 }
     ensures whose { result / 1024 % 64 ≡ vm % 64 }
     ensures key { result ≡ specs.key protocol vm port there names }
+    ensures own { result / 512 % 2 ≡ 0 }
 {
     let base = 1 + protocol * 2 + vm % 64 * 0x400 + port * 0x1_0000 + there * 0x1_0000_0000;
     if names { base + 0x1_0000_0000_0000 } else { base }
@@ -1108,7 +1109,8 @@ fn may_have(what: u64, used: u64, time: u64) -> bool
 /// and more than one way leads there.
 fn note_in(hw: &Hw, talks: &mut [Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: u64, port: u64) -> bool
     requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
-    ensures { specs.OnlyTo talks.old talks.new vm }
+    ensures { result ≡ true → specs.Enters talks.old talks.new ways.now vm what ip port (what / 65536 % 65536) }
+    ensures refused { result ≡ false → talks.new ≡ talks.old }
 {
     let time = seconds(hw) + 1;
     let start = first_of(what, ip);
@@ -1149,6 +1151,12 @@ fn way_back(hw: &Hw, talks: &[Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: 
     requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (inner < 65536) }
     ensures { result ≤ 65536 }
     ensures leads { result ≢ 0 → result ≢ 65536 → specs.Leads ways.now result (vm % 64) inner }
+    ensures noted {
+        result ≢ 65536 → ((result ≢ 0) × specs.Marked talks.now what ip result)
+          ⊎ (specs.Unmarked talks.now what ip
+              × (((result ≢ 0) × specs.Leads ways.now result (vm % 64) inner × specs.Single ways.now (vm % 64) inner)
+                ⊎ ((result ≡ 0) × specs.NoOnly ways.now (vm % 64) inner)))
+    }
 {
     let start = first_of(what, ip);
     let mut i: u64 = 0;
@@ -1290,6 +1298,13 @@ fn shut(ways: &Ways, vm: u64) -> bool
     ways.shut >> vm % 64 & 1 != 0
 }
 
+/// Whether a machine is new: only what gives it its own addresses goes through its gate.
+fn is_new(ways: &Ways, vm: u64) -> bool
+    ensures { result ≡ specs.closed ways.now.fresh vm }
+{
+    ways.fresh >> vm % 64 & 1 != 0
+}
+
 /// Whether a machine is not in a private network: then the switches take what it sends, and it is told nothing over IPv6.
 fn elsewhere(ways: &Ways, vm: u64) -> bool
     ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }
@@ -1299,9 +1314,9 @@ fn elsewhere(ways: &Ways, vm: u64) -> bool
 
 /// Whether nothing from outside is for a machine: it is shut, or still new.
 fn quiet(ways: &Ways, vm: u64) -> bool
-    ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }
+    ensures { result ≡ false → specs.Welcome ways.now vm }
 {
-    shut(ways, vm) || ways.fresh >> vm % 64 & 1 != 0
+    shut(ways, vm) || is_new(ways, vm)
 }
 
 /// The address of a machine's own card, its first byte highest.
@@ -1316,6 +1331,7 @@ fn card_of(hw: &Hw, vm: u64) -> u64
 fn way_in(ways: &Ways, port: u64) -> u64
     ensures { result ≢ 0 → specs.Leads ways.now port (result / 4294967296 % 64) (result / 65536 % 65536) }
     ensures none { result ≡ 0 → (i : ℕ) → i < 64 → specs.OtherPort ways.now i port }
+    ensures port { result ≢ 0 → result % 65536 ≡ port }
 {
     let mut i: u64 = 0;
     while i < 64 {
@@ -1335,6 +1351,7 @@ fn way_for(ways: &Ways, h: &Head, protocol: u64, l4: u64) -> u64
         result ≢ 0
           → specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) (result / 4294967296 % 64) (result / 65536 % 65536)
     }
+    ensures port { result ≢ 0 → result % 65536 ≡ specs.two h.now (specs.port_place protocol l4 false) }
 {
     way_in(ways, two(h, port_place(protocol, l4, false)))
 }
@@ -1344,11 +1361,12 @@ fn way_out(ways: &Ways, vm: u64, port: u64) -> u64
     requires { port < 65536 }
     ensures { result < 65536 }
     ensures leads { result ≢ 0 → specs.Leads ways.now result (vm % 64) port }
+    ensures none { specs.Leads ways.now result (vm % 64) port ⊎ ((result ≡ 0) × specs.Unled ways.now (vm % 64) port) }
 {
     let mut i: u64 = 0;
     while i < 64 {
         let found = ways.ways[i as usize];
-        if found != 0 && found / 0x1_0000 == port + vm % 64 * 0x1_0000 {
+        if found != 0 && found / 0x1_0000_0000 % 64 == vm % 64 && found / 0x1_0000 % 0x1_0000 == port {
             return found % 0x1_0000;
         }
         i += 1;
@@ -1368,12 +1386,14 @@ fn leads_to(ways: &Ways, port: u64, vm: u64, inner: u64) -> bool
 /// Whether more than one way in leads to a machine's port.
 fn forks(ways: &Ways, vm: u64, inner: u64) -> bool
     requires { inner < 65536 }
+    ensures { result ≡ false → specs.Single ways.now (vm % 64) inner × ¬ specs.Forked ways.now (vm % 64) inner }
+    ensures forked { result ≡ true → specs.Forked ways.now (vm % 64) inner }
 {
     let mut some = false;
     let mut i: u64 = 0;
     while i < 64 {
         let found = ways.ways[i as usize];
-        if found != 0 && found / 0x1_0000 == inner + vm % 64 * 0x1_0000 {
+        if found != 0 && found / 0x1_0000_0000 % 64 == vm % 64 && found / 0x1_0000 % 0x1_0000 == inner {
             if some {
                 return true;
             }
@@ -1506,8 +1526,8 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
     ensures place { specs.OnlyPlace lease.old.six lease.new.six (vm % 64) × (lease.new ≡ record lease.old { six = lease.new.six }) }
     ensures goes {
-        result.len ≢ 0 → ((kind ≡ 2048) × specs.FourGoes hw.old hw.new lease.new ways.now fours.new vm h.now result)
-          ⊎ ((kind ≡ 34525) × specs.SixGoes hw.old hw.new lease.new.six ways.now sixes.new vm h.now result)
+        result.len ≢ 0 → ((kind ≡ 2048) × specs.FourGoes hw.old hw.new lease.new ways.now fours.old fours.new vm h.now result)
+          ⊎ ((kind ≡ 34525) × specs.SixGoes hw.old hw.new lease.new.six ways.now sixes.old sixes.new vm h.now result)
     }
 {
     let e = FROM_INSIDE + FRAME;
@@ -1619,7 +1639,10 @@ fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &H
     }
     requires rest { (outside ≡ lease.now.address % 4294967296) × specs.SentOnly h.now new.now l4 × specs.SumsBoth h.now new.now l4 × specs.Abroad ways.now to }
     ensures { specs.PutsOnlyIn hw.old hw.new }
-    ensures leaves { specs.LeavesFour hw.old hw.new lease.now ways.now talks.now vm h.now result }
+    ensures leaves {
+        (was : specs.Fours) → specs.Honours was ways.now vm h.now l4 names to (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true))
+          → specs.LeavesFour hw.old hw.new lease.now ways.now was talks.now vm h.now result
+    }
     ensures card { specs.card_at hw.new result.at ≡ hop_mac }
     ensures stands { (result.at ≡ 133130) × ((i : ℕ) → i < 80 → i < total → hw.new.share.put (133144 + i) ≡ specs.byte new.now i) }
 {
@@ -1639,9 +1662,8 @@ fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &H
 fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures brought { specs.Brought hw.old hw.new ways.now fours.old sixes.old lease.new.six }
+    ensures decided { specs.Decided hw.old hw.new ways.now fours.old fours.new sixes.old sixes.new lease.new.six }
     ensures local { result.len ≢ 0 → specs.Local hw.new lease.new result }
-    ensures opened { specs.Came hw.old hw.new ways.now fours.old fours.new sixes.old sixes.new }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -2208,7 +2230,8 @@ fn first_six(what: u64, ip: Six, host: u64) -> u64
 /// As `note_in`, over IPv6.
 fn note_in_six(hw: &Hw, talks: &mut [TalkSix; 4096], ways: &Ways, vm: u64, what: u64, ip: Six, port: u64) -> bool
     requires { (what < 2 ^ 49) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
-    ensures { specs.OnlyToSix talks.old talks.new vm }
+    ensures { result ≡ true → specs.EntersSix talks.old talks.new ways.now vm what ip port (what / 65536 % 65536) }
+    ensures refused { result ≡ false → talks.new ≡ talks.old }
 {
     let time = seconds(hw) + 1;
     let start = first_six(what, ip, 0);
@@ -2246,6 +2269,12 @@ fn way_back_six(hw: &Hw, talks: &[TalkSix; 4096], ways: &Ways, vm: u64, what: u6
     requires { (what < 2 ^ 49) × (inner < 65536) }
     ensures { result ≤ 65536 }
     ensures leads { result ≢ 0 → result ≢ 65536 → specs.Leads ways.now result (vm % 64) inner }
+    ensures noted {
+        result ≢ 65536 → ((result ≢ 0) × specs.MarkedSix talks.now what ip result)
+          ⊎ (specs.UnmarkedSix talks.now what ip
+              × (((result ≢ 0) × specs.Leads ways.now result (vm % 64) inner × specs.Single ways.now (vm % 64) inner)
+                ⊎ ((result ≡ 0) × specs.NoOnly ways.now (vm % 64) inner)))
+    }
 {
     let start = first_six(what, ip, 0);
     let mut i: u64 = 0;
@@ -2267,7 +2296,7 @@ fn way_back_six(hw: &Hw, talks: &[TalkSix; 4096], ways: &Ways, vm: u64, what: u6
 
 /// The connection for what a machine sends, as `connection`.
 fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, host: u64) -> u64
-    requires { what < 2 ^ 49 }
+    requires { (what < 2 ^ 49) × (what / 512 % 2 ≡ 0) }
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures opened { specs.talk_six talks.new result ≡ record { what = what; there = ip; host = host } }
@@ -2387,7 +2416,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures talks { specs.OnlyTo fours.old fours.new (vm % 64) × specs.OnlyToSix sixes.old sixes.new (vm % 64) }
     ensures place { specs.OnlyPlace link.old link.new (vm % 64) }
-    ensures goes { result.len ≢ 0 → specs.SixGoes hw.old hw.new link.new ways.now sixes.new vm h.now result }
+    ensures goes { result.len ≢ 0 → specs.SixGoes hw.old hw.new link.new ways.now sixes.old sixes.new vm h.now result }
 {
     let e = FROM_INSIDE + FRAME;
     let l4 = e + 54;
@@ -2512,7 +2541,10 @@ fn lead_out_six(hw: &mut Hw, link: &Link, ways: &Ways, talks: &[TalkSix; 4096], 
           × (to.high / 65536 ≢ net / 65536)
     }
     ensures { specs.PutsOnlyIn hw.old hw.new }
-    ensures leaves { specs.LeavesSix hw.old hw.new link.now ways.now talks.now vm h.now result }
+    ensures leaves {
+        (was : specs.Sixes) → specs.HonoursSix was ways.now link.now vm h.now names to (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true))
+          → specs.LeavesSix hw.old hw.new link.now ways.now was talks.now vm h.now result
+    }
     ensures card { specs.card_at hw.new result.at ≡ hop_mac }
     ensures stands { (result.at ≡ 133130) × specs.Stands hw.new 133144 new.now 0 80 }
 {
@@ -2528,9 +2560,8 @@ fn lead_out_six(hw: &mut Hw, link: &Link, ways: &Ways, talks: &[TalkSix; 4096], 
 fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut Link, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], len: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (len ≤ 1514) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures brought { specs.BroughtSix hw.old hw.new ways.now sixes.old link.new }
+    ensures decided { specs.DecidedSix hw.old hw.new ways.now sixes.old sixes.new link.new × (fours.new ≡ fours.old) }
     ensures local { result.len ≢ 0 → specs.NdpBack hw.new link.new result }
-    ensures opened { specs.Came hw.old hw.new ways.now fours.old fours.new sixes.old sixes.new }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -2698,7 +2729,7 @@ fn lead_back(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, talks
     ensures seen_quotes {
         quoted ≡ true → specs.Seen hw.old hw.new (131096 + header + 8) new.now 0 80 × specs.Seen hw.old hw.new 131096 outer.now 0 (header + 8)
     }
-    ensures brought { specs.BackFour hw.old hw.new ways.now talks.now }
+    ensures brought { specs.BackFour hw.old hw.new ways.now talks.now vm }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2725,7 +2756,7 @@ fn lead_back_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, talks: &[TalkS
     ensures quotes { quoted ≡ true → specs.Stands hw.new 131144 new.now 0 80 × specs.Stands hw.new 131096 outer.now 0 48 }
     ensures seen { quoted ≡ false → specs.Seen hw.old hw.new 131096 new.now 0 80 }
     ensures seen_quotes { quoted ≡ true → specs.Seen hw.old hw.new 131144 new.now 0 80 × specs.Seen hw.old hw.new 131096 outer.now 0 48 }
-    ensures brought { specs.BackSix hw.old hw.new talks.now }
+    ensures brought { specs.BackSix hw.old hw.new talks.now vm }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2750,7 +2781,7 @@ fn lead_in(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, h: &Hea
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
     ensures seen { specs.Seen hw.old hw.new 131096 new.now 0 80 }
-    ensures brought { specs.InFour hw.old hw.new ways.now }
+    ensures brought { specs.InFour hw.old hw.new ways.now vm protocol l4 h.now new.now }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);
@@ -2768,7 +2799,7 @@ fn lead_in_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, way
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
     ensures seen { specs.Seen hw.old hw.new 131096 new.now 0 80 }
-    ensures brought { specs.InSix hw.old hw.new ways.now link.now }
+    ensures brought { specs.InSix hw.old hw.new ways.now link.now vm protocol h.now new.now from own }
 {
     store(hw, FROM_OUTSIDE + FRAME + 14, new);
     deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);
@@ -2840,8 +2871,7 @@ pub fn outside_six(hw: &Hw, lease: &Lease) -> Six
 pub fn net_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures stepped { specs.Stepped hw.old hw.new ways.now fours.old sixes.old }
-    ensures moves { specs.Moves hw.old hw.new ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result }
+    ensures stepped { specs.Stepped hw.old hw.new ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
     if hw_net_mac(hw) == 0 {
@@ -2888,6 +2918,7 @@ fn kind_in(f: &Original) -> u64
 }
 
 fn sender_in(f: &Original) -> u64
+    ensures { result ≡ specs.card_in f.now 6 }
 {
     let high = f.bytes[6] as u64 * 256 + f.bytes[7] as u64;
     let low = (f.bytes[8] as u64 * 256 + f.bytes[9] as u64) * 0x1_0000 + (f.bytes[10] as u64 * 256 + f.bytes[11] as u64);
@@ -2895,15 +2926,15 @@ fn sender_in(f: &Original) -> u64
 }
 
 /// Whether the frame `f` that a machine sent may go on: it is from the machine's own card, and has no tag; and while
-/// the machine is new, it is only about its own addresses.
-fn passes(hw: &Hw, ways: &Ways, vm: u64, f: &Original) -> bool
+/// the machine is new, it is only about its own addresses. `mac` is the card that its place has, read once.
+fn passes(ways: &Ways, vm: u64, mac: u64, f: &Original) -> bool
     ensures { result ≡ true → (14 ≤ f.now.len) × (f.now.len ≤ 1514) }
+    ensures admitted { result ≡ true → specs.Admitted ways.now vm mac f.now }
 {
-    let mac = card_of(hw, vm);
     if !private_passes(f.len, kind_in(f), sender_in(f), mac) {
         return false;
     }
-    if ways.fresh >> vm % 64 & 1 == 0 {
+    if !is_new(ways, vm) {
         return true;
     }
     configures(f, false, false, mac, own_of(ways, vm))
@@ -2935,7 +2966,7 @@ fn from_inside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
             if len != 0 {
                 // Read once, for good: what is decided about is what goes on.
                 let f = original(hw, FROM_INSIDE + FRAME, len);
-                if passes(hw, ways, vm, &f) {
+                if passes(ways, vm, card_of(hw, vm), &f) {
                     hw_word_put(hw, TURN, vm + 1);
                     let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind_in(&f), &head_of(&f), len);
                     hw_word_put(hw, OUTWARD, if frame.len != 0 { outward | 1 << vm } else { outward & !(1 << vm) });
@@ -2955,8 +2986,7 @@ pub fn net_run(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut × specs.Remembers hw.old.share hw.new.share }
-    ensures ran { (n : ℕ) × specs.Ran hw.old hw.new ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) n }
-    ensures last { result.len ≢ 0 → specs.LastOut hw.old hw.new ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result }
+    ensures ran { (n : ℕ) × specs.EndsWith hw.old hw.new ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) n result }
 {
     if hw_net_mac(hw) == 0 {
         return nothing(false);
@@ -3638,7 +3668,7 @@ fn serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, way
     ensures gates { specs.Keeps wires.old wires.new }
     ensures routed { specs.Routed hw.old hw.new (specs.rules wires.old) vm f.now }
     ensures kept { specs.KeptFor (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) vm }
-    ensures out { result.len ≢ 0 → specs.Outward hw.old hw.new (specs.rules wires.old) ways.now vm f.now (fours.new, sixes.new, lease.new) result }
+    ensures out { result.len ≢ 0 → specs.Outward hw.old hw.new (specs.rules wires.old) ways.now vm f.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result }
 {
     if f.len > 1514 {
         return nothing(true);
@@ -3790,6 +3820,7 @@ fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires, lease: &Lease) -> Ways
     ensures shut { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≢ 0 → (specs.test_bit result.shut vm ≡ true) ⊎ specs.LeadsOut wires.now.graph vm }
     ensures private { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≡ 0 → specs.get_or result.homes vm 0 ≡ 0 }
     ensures out { specs.NatOnly result (specs.rules wires.now) }
+    ensures gated { specs.Gated result (specs.rules wires.now) }
 {
     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
     let outside = address(lease);
