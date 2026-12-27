@@ -1063,8 +1063,107 @@ fn what_of(protocol: u64, vm: u64, port: u64, there: u64, names: bool) -> u64
     if names { base + 0x1_0000_0000_0000 } else { base }
 }
 
+/// Among the connections there is also what came in by a way, for the answer to leave by the same one (`note_in`): `what` has this
+/// added, which no connection of a machine's own has, and so nothing from outside is ever of it. `there` has the way's port outside
+/// above the address; over IPv6 it is in `host`.
+const CAME_IN: u64 = 512;
+/// So long after it was used, in seconds, may what came in by another way be of the same peer's port; and so long is a connection of a
+/// machine's own spared (RFC 5382).
+const ONE_WAY: u64 = 120;
+const IDLE: u64 = 7440;
+const NO_WAY: u64 = 65536;
+
+/// Where the search for a connection begins.
+fn first_of(what: u64, ip: u64) -> u64
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
+    ensures { result < 4096 }
+{
+    (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip + ip / 0x1000 * 3) % COUNT
+}
+
+/// When a place among the connections was used, as a machine that wants one for its own sees it: what only came in makes room before
+/// any connection of a machine's own that was used in the last two hours.
+fn rank(what: u64, used: u64) -> u64
+{
+    if what / CAME_IN % 2 == 0 || used == 0 {
+        return used;
+    }
+    if used > IDLE { used - IDLE } else { 1 }
+}
+
+/// Whether what came in may have a place: a free one, one of its own kind, or one that was idle for long.
+fn may_have(what: u64, used: u64, time: u64) -> bool
+{
+    what == 0 || what / CAME_IN % 2 == 1 || time > used && time - used > IDLE
+}
+
+/// Notes that a packet from `ip` came in for machine `vm` by the way at `port`. The result is false if it may not go on: the
+/// same peer's port came in by another way just now, which the machine could not tell from this one; or there is no place to note it,
+/// and more than one way leads there.
+fn note_in(hw: &Hw, talks: &mut [Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: u64, port: u64) -> bool
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
+    ensures { specs.OnlyTo talks.old talks.new vm }
+{
+    let time = seconds(hw) + 1;
+    let start = first_of(what, ip);
+    let there = ip + port * 0x1_0000_0000;
+    let mut oldest = COUNT;
+    let mut when: u64 = 0xffff_ffff_ffff_ffff;
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let t = talks[n as usize];
+        let used = hw_word_get(hw, CONNECTIONS + n);
+        if t.what == what && t.there % 0x1_0000_0000 == ip {
+            if t.there != there && time < used.saturating_add(ONE_WAY) {
+                return false;
+            }
+            talks[n as usize] = Talk { what, there };
+            hw_word_put(hw, CONNECTIONS + n, time);
+            return true;
+        }
+        if used < when && may_have(t.what, used, time) {
+            when = used;
+            oldest = n;
+        }
+        i += 1;
+    }
+    if oldest >= COUNT {
+        return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);
+    }
+    talks[oldest as usize] = Talk { what, there };
+    hw_word_put(hw, CONNECTIONS + oldest, time);
+    true
+}
+
+/// The port outside by which a packet leaves that machine `vm` sends from its port `inner` to `ip`: that of the way by which the same
+/// peer's port came in; if nothing came in from there, that of the only way there is; or 0 for none, and then it is a connection of the
+/// machine's own. If the way by which it came in is gone, it is `NO_WAY`: from any other port it is no answer.
+fn way_back(hw: &Hw, talks: &[Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: u64, inner: u64) -> u64
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (inner < 65536) }
+    ensures { result ≤ 65536 }
+    ensures leads { result ≢ 0 → result ≢ 65536 → specs.Leads ways.now result (vm % 64) inner }
+{
+    let start = first_of(what, ip);
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let t = talks[n as usize];
+        if t.what == what && t.there % 0x1_0000_0000 == ip {
+            let port = t.there / 0x1_0000_0000 % 0x1_0000;
+            if !leads_to(ways, port, vm, inner) {
+                return NO_WAY;
+            }
+            hw_word_put(hw, CONNECTIONS + n, seconds(hw) + 1);
+            return port;
+        }
+        i += 1;
+    }
+    if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }
+}
+
 /// The connection for what a machine sends: the one there is, or a new one, in the place of the
-/// one of 16 that was used the longest ago.
+/// one of 16 that was used the longest ago (`rank`).
 fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
     requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
     ensures { hw.new ≡ hw.old }
@@ -1073,7 +1172,7 @@ fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
     ensures others { (i : ℕ) → i ≢ result → specs.talk talks.new i ≡ specs.talk talks.old i }
 {
     let time = seconds(hw) + 1;
-    let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip + ip / 0x1000 * 3) % COUNT;
+    let start = first_of(what, ip);
     let mut oldest = start;
     let mut when: u64 = 0xffff_ffff_ffff_ffff;
     let mut i: u64 = 0;
@@ -1083,7 +1182,7 @@ fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
             hw_word_put(hw, CONNECTIONS + n, time);
             return n;
         }
-        let used = hw_word_get(hw, CONNECTIONS + n);
+        let used = rank(talks[n as usize].what, hw_word_get(hw, CONNECTIONS + n));
         if used < when {
             when = used;
             oldest = n;
@@ -1246,6 +1345,34 @@ fn way_out(ways: &Ways, vm: u64, port: u64) -> u64
         i += 1;
     }
     0
+}
+
+/// Whether the way in at `port` outside leads to port `inner` of machine `vm`.
+fn leads_to(ways: &Ways, port: u64, vm: u64, inner: u64) -> bool
+    requires { inner < 65536 }
+    ensures { result ≡ true → (port ≢ 0) × specs.Leads ways.now port (vm % 64) inner }
+{
+    let found = way_in(ways, port);
+    port != 0 && found != 0 && found / 0x1_0000 == inner + vm % 64 * 0x1_0000
+}
+
+/// Whether more than one way in leads to a machine's port.
+fn forks(ways: &Ways, vm: u64, inner: u64) -> bool
+    requires { inner < 65536 }
+{
+    let mut some = false;
+    let mut i: u64 = 0;
+    while i < 64 {
+        let found = ways.ways[i as usize];
+        if found != 0 && found / 0x1_0000 == inner + vm % 64 * 0x1_0000 {
+            if some {
+                return true;
+            }
+            some = true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Makes a way in from `port` outside to a machine's port `inner`, for TCP and UDP, in place of the
@@ -1434,7 +1561,10 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     }
     let hop_mac = lease.cards[i as usize] % 0x1_0000_0000_0000;
     // From a port to which there is a way in, it leaves from the way's own port.
-    let way_port = if protocol == ICMP || names { 0 } else { way_out(ways, vm, port) };
+    let way_port = if protocol == ICMP || names { 0 } else { way_back(hw, fours, ways, vm, what_of(protocol, vm, port, there, false) + CAME_IN, to, port) };
+    if way_port >= NO_WAY {
+        return nothing(true);
+    }
     let way = way_port != 0;
     let n = if way { 0 } else { open(hw, fours, vm, &h, header, names, to) };
     let port_there = if way { way_port } else { PORTS + n };
@@ -1550,6 +1680,10 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
             // networks.
             if !on_this_side(ways, from) {
                 let vm = found / 0x1_0000_0000 % 64;
+                let what = what_of(protocol, vm, found / 0x1_0000 % 0x1_0000, peer(&h, protocol, header, true), false) + CAME_IN;
+                if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) {
+                    return nothing(true);
+                }
                 let mut new = Head { bytes: h.bytes };
                 turn(&mut new, protocol, header, false, own_of(ways, vm), found / 0x1_0000 % 0x1_0000);
                 sealed(&mut new, header);
@@ -2045,6 +2179,74 @@ fn step_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, ways: 
     Frame { at: e, len: 70, busy: true }
 }
 
+/// Where the search begins over IPv6, for a connection of a machine whose own address ends in `host`, or 0.
+fn first_six(what: u64, ip: Six, host: u64) -> u64
+    requires { what < 2 ^ 49 }
+    ensures { result < 4096 }
+{
+    (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip.low % 0x1_0000_0000 + ip.high % 0x1_0000_0000 * 3 + host % 0x1_0000) % COUNT
+}
+
+/// As `note_in`, over IPv6.
+fn note_in_six(hw: &Hw, talks: &mut [TalkSix; 4096], ways: &Ways, vm: u64, what: u64, ip: Six, port: u64) -> bool
+    requires { (what < 2 ^ 49) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
+    ensures { specs.OnlyToSix talks.old talks.new vm }
+{
+    let time = seconds(hw) + 1;
+    let start = first_six(what, ip, 0);
+    let mut oldest = COUNT;
+    let mut when: u64 = 0xffff_ffff_ffff_ffff;
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let t = talks[n as usize];
+        let used = hw_word_get(hw, SIX_CONNECTIONS + n);
+        if t.what == what && same(t.there, ip) {
+            if t.host != port && time < used.saturating_add(ONE_WAY) {
+                return false;
+            }
+            talks[n as usize] = TalkSix { what, there: ip, host: port };
+            hw_word_put(hw, SIX_CONNECTIONS + n, time);
+            return true;
+        }
+        if used < when && may_have(t.what, used, time) {
+            when = used;
+            oldest = n;
+        }
+        i += 1;
+    }
+    if oldest >= COUNT {
+        return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);
+    }
+    talks[oldest as usize] = TalkSix { what, there: ip, host: port };
+    hw_word_put(hw, SIX_CONNECTIONS + oldest, time);
+    true
+}
+
+/// As `way_back`, over IPv6.
+fn way_back_six(hw: &Hw, talks: &[TalkSix; 4096], ways: &Ways, vm: u64, what: u64, ip: Six, inner: u64) -> u64
+    requires { (what < 2 ^ 49) × (inner < 65536) }
+    ensures { result ≤ 65536 }
+    ensures leads { result ≢ 0 → result ≢ 65536 → specs.Leads ways.now result (vm % 64) inner }
+{
+    let start = first_six(what, ip, 0);
+    let mut i: u64 = 0;
+    while i < 16 {
+        let n = (start + i) % COUNT;
+        let t = talks[n as usize];
+        if t.what == what && same(t.there, ip) {
+            let port = t.host % 0x1_0000;
+            if !leads_to(ways, port, vm, inner) {
+                return NO_WAY;
+            }
+            hw_word_put(hw, SIX_CONNECTIONS + n, seconds(hw) + 1);
+            return port;
+        }
+        i += 1;
+    }
+    if forks(ways, vm, inner) { 0 } else { way_out(ways, vm, inner) }
+}
+
 /// The connection for what a machine sends, as `connection`.
 fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, host: u64) -> u64
     requires { what < 2 ^ 49 }
@@ -2054,8 +2256,7 @@ fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, 
     ensures others { (i : ℕ) → i ≢ result → specs.talk_six talks.new i ≡ specs.talk_six talks.old i }
 {
     let time = seconds(hw) + 1;
-    let start = (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip.low % 0x1_0000_0000 + ip.high % 0x1_0000_0000 * 3
-        + host % 0x1_0000) % COUNT;
+    let start = first_six(what, ip, host);
     let mut oldest = start;
     let mut when: u64 = 0xffff_ffff_ffff_ffff;
     let mut i: u64 = 0;
@@ -2065,7 +2266,7 @@ fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, 
             hw_word_put(hw, SIX_CONNECTIONS + n, time);
             return n;
         }
-        let used = hw_word_get(hw, SIX_CONNECTIONS + n);
+        let used = rank(talks[n as usize].what, hw_word_get(hw, SIX_CONNECTIONS + n));
         if used < when {
             when = used;
             oldest = n;
@@ -2232,7 +2433,10 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
         return ask_six(hw, hop);
     }
     let hop_mac = link.cards[i as usize] % 0x1_0000_0000_0000;
-    let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_out(ways, vm, port) };
+    let way_port = if protocol == ICMP6 || names || !close_by { 0 } else { way_back_six(hw, sixes, ways, vm, what_of(protocol, vm, port, there, false) + CAME_IN, to, port) };
+    if way_port >= NO_WAY {
+        return nothing(true);
+    }
     let way = way_port != 0;
     let n = if way { 0 } else { open_six(hw, sixes, vm, &h, names, to, from.low) };
     let port_there = if way { way_port } else { PORTS + n };
