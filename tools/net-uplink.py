@@ -1164,6 +1164,14 @@ def way(ask, seconds=20):
     return " ".join(lines)
 
 
+def joins(f):
+    """Whether this is the firmware's own word that its card listens to the group of the card's own address: a multicast listener report (MLD)
+    from no address. The firmware sends it at a time of its choice, before ratvisor runs; ratvisor has no such frame, for NAT neither."""
+    group = bytes.fromhex("ff0200000000000000000001ff") + f[9:12]
+    return (len(f) == 86 and f[:6] == b"\x33\x33" + group[12:] and f[12:14] == b"\x86\xdd" and f[20] == 0 and f[22:38] == bytes(16) and f[38:54] == group
+            and f[54] == 58 and f[62] == 131 and f[70:86] == group)
+
+
 def make_area(res, tmp, uplink):
     """A drive with two machines at a switch; and with its uplink."""
     area = f"{tmp}/area-{'with' if uplink else 'without'}.raw"
@@ -1222,7 +1230,8 @@ def saved(res, tmp):
                 res.ok(f"{what}: wire {n} has {'the frame for outside, tagged' if n == at else 'nothing of a machine'}", came == ([marked(FAR, g.mac["web"], 10, 1500, 2)] if n == at else []), len(came))
             if at is None:
                 own = {mac for mac, _ in cards}
-                res.ok(f"{what}: and there is no NAT instead", not any(f[6:12] in own for n in range(len(peers)) for f in pcap(f"{res.out}/saved-{name}-peer{n}.pcap")))
+                sent = [f for n in range(len(peers)) for f in pcap(f"{res.out}/saved-{name}-peer{n}.pcap") if f[6:12] in own and not joins(f)]
+                res.ok(f"{what}: and there is no NAT instead", not sent, "; ".join(f[:60].hex() for f in sent[:4]))
 
 
 def cut(res, tmp):
@@ -1270,7 +1279,7 @@ def live(res, tmp, model):
     said = open(f"{out}/live-console.txt", "w")
     direct = model == "igb"
     try:
-        with sd.launch_shell(f"{out}/live", disk_mib=0, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
+        with sd.launch_shell(f"{out}/live", disk_mib=0 if direct else 128, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
             def ask(line, **more):
                 got = sh.ask(line, **more)[0]
                 said.write(f"ratvisor> {line}\n{got}\n")
@@ -1287,6 +1296,8 @@ def live(res, tmp, model):
                 time.sleep(0.5)
                 b = count()
                 res.ok("as NAT it takes no frame for others", b - a <= 1, f"{b - a} came")
+            if not direct:
+                ask("stor format", timeout=60)                                  # an uplink needs an area: that is not to be why it is refused
             for slot, name in enumerate(("web", "app")):
                 ask(f"vm create {name} 512 1 0")
                 ask(f"net forward {2200 + slot} {name} {5000 + slot}")
