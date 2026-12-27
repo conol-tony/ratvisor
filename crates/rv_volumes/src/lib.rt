@@ -60,8 +60,8 @@ const VOLUME: u64 = 0x656d_756c_6f76_7672;
 /// The first words of what 0.2 has besides (`docs/INVENTORY.md`): of its area, "rvarea02", of the selector in sector 1,
 /// "rvsel001", and of a bank, "rvgraph1".
 pub const AREA_NEXT: u64 = 0x3230_6165_7261_7672;
-const SELECTOR: u64 = 0x3130_306c_6573_7672;
-const GRAPH: u64 = 0x3168_7061_7267_7672;
+pub const SELECTOR: u64 = 0x3130_306c_6573_7672;
+pub const GRAPH: u64 = 0x3168_7061_7267_7672;
 
 /// CRC32C's polynomial, its bits the other way round.
 const POLYNOMIAL: u64 = 0x82f6_3b78;
@@ -1675,4 +1675,505 @@ pub fn clone_as<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, re
         Tally::Bad => Outcome::Failed,
         Tally::Lost => Outcome::Failed,
     }
+}
+
+// ---- What the banks say of the volumes (docs/INVENTORY.md) ----
+
+/// No row, no place: one more than the last word of a bank.
+pub const NOWHERE: u64 = 16384;
+
+/// How many places in a bank name a volume: 128 bindings, the state and the root of 128 images, and 4 targets.
+pub const PLACES: u64 = 388;
+
+/// The first of the places that are targets of the pending operation.
+pub const TARGETS: u64 = 384;
+
+/// The pending operations.
+pub const BUILD: u64 = 1;
+pub const CLEAN: u64 = 2;
+
+/// A volume's number plus 1, or 129 for what is no number of one.
+fn marked(number: u64) -> u64
+    ensures { result ≡ specs.marked number }
+{
+    if number < VOLUMES { number + 1 } else { 129 }
+}
+
+/// Which volume place `k` of the bank refers to: its number plus 1, or 0 for none, or 129 for what is no volume's number.
+pub fn refers(bank: &Bank, k: u64) -> u64
+    requires { k < 388 }
+    ensures { result ≡ specs.refers bank.now k }
+{
+    if k < 128 {
+        let at = (6272 + k * 8) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at + 1]) }
+    } else if k < 256 {
+        let at = (7296 + (k - 128) * 64) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at + 7]) }
+    } else if k < 384 {
+        let at = (7296 + (k - 256) * 64) as usize;
+        if bank[at] == 0 || bank[at + 8] == 128 { 0 } else { marked(bank[at + 8]) }
+    } else {
+        let at = (24 + (k - 384) * 8) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at] - 1) }
+    }
+}
+
+/// The first place of the bank that refers to volume `vol`, or `PLACES`.
+pub fn who(bank: &Bank, vol: u64) -> u64
+    requires { vol < 128 }
+    ensures { result ≤ 388 }
+    ensures its { result < 388 → specs.refers bank.now result ≡ vol + 1 }
+    ensures first { (k : ℕ) → k < result → specs.refers bank.now k ≢ vol + 1 }
+{
+    let mut k: u64 = 0;
+    while k < PLACES {
+        if refers(bank, k) == vol + 1 {
+            return k;
+        }
+        k += 1;
+    }
+    PLACES
+}
+
+/// Whether no two places of the bank refer to the same volume, and none to what is no volume's number.
+fn alone(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Exclusive bank.now }
+{
+    let mut i: u64 = 0;
+    while i < PLACES {
+        let its = refers(bank, i);
+        if its > VOLUMES {
+            return false;
+        }
+        let mut j: u64 = i + 1;
+        while j < PLACES {
+            if its != 0 && refers(bank, j) == its {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The stable ID in place `k` of those that have one: 64 machines, 8 switches, 128 bindings, 128 images.
+fn named(bank: &Bank, k: u64) -> u64
+    requires { k < 328 }
+    ensures { result ≡ specs.named bank.now k }
+{
+    let at = if k < 64 { 64 + k * 64 } else if k < 72 { 4160 + (k - 64) * 64 } else if k < 200 { 6272 + (k - 72) * 8 } else { 7296 + (k - 200) * 64 };
+    bank[at as usize]
+}
+
+/// Whether each stable ID is in one place only, and less than the next one.
+fn once(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Once bank.now }
+{
+    let mut i: u64 = 0;
+    while i < 328 {
+        let its = named(bank, i);
+        if its != 0 && its >= bank[4] {
+            return false;
+        }
+        let mut j: u64 = i + 1;
+        while j < 328 {
+            if its != 0 && named(bank, j) == its {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the words from `from` to before `to` are all zeros.
+fn all_zero(bank: &Bank, from: u64, to: u64) -> bool
+    requires { to ≤ 16384 }
+{
+    let mut i = from;
+    while i < to {
+        if bank[i as usize] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How many rows there are from word `from` to before `to`, of `long` words each, or `NOWHERE` if one has something after its
+/// first `used` words, or is no row and not all zeros.
+fn rows(bank: &Bank, from: u64, to: u64, long: u64, used: u64) -> u64
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
+{
+    let mut n: u64 = 0;
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return NOWHERE;
+        }
+        if bank[at as usize] == 0 {
+            if !all_zero(bank, at, end) {
+                return NOWHERE;
+            }
+        } else {
+            if n >= 128 || !all_zero(bank, at + used % 65, end) {
+                return NOWHERE;
+            }
+            n += 1;
+        }
+        at = end;
+    }
+    n
+}
+
+/// Where the row with the stable ID `id` begins, of those from word `from` to before `to` with `long` words each, or `NOWHERE`.
+pub fn row_of(bank: &Bank, from: u64, to: u64, long: u64, id: u64) -> u64
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
+    ensures { (result ≡ 16384) ⊎ (result + long ≤ to) }
+{
+    if id == 0 {
+        return NOWHERE;
+    }
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return NOWHERE;
+        }
+        if bank[at as usize] == id {
+            return at;
+        }
+        at = end;
+    }
+    NOWHERE
+}
+
+/// Where the binding with that ID begins, or `NOWHERE`.
+pub fn binding_of(bank: &Bank, id: u64) -> u64
+    ensures { (result ≡ 16384) ⊎ (result + 8 ≤ 7296) }
+{
+    row_of(bank, 6272, 7296, 8, id)
+}
+
+/// Where the image with that ID begins, or `NOWHERE`.
+pub fn image_of(bank: &Bank, id: u64) -> u64
+    ensures { (result ≡ 16384) ⊎ (result + 64 ≤ 15488) }
+{
+    row_of(bank, 7296, 15488, 64, id)
+}
+
+/// Whether the head's pending operation is one, or none.
+fn pending_good(bank: &Bank) -> bool
+{
+    if bank[12] == 0 {
+        return all_zero(bank, 13, 64);
+    }
+    if bank[12] > CLEAN || bank[16] > 64 || bank[19] > 64 || bank[21] > 4 || bank[22] != 0 || bank[23] != 0 || !all_zero(bank, 56, 64) {
+        return false;
+    }
+    if bank[17] > bank[4] || bank[18] > bank[4] - bank[17] {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 4 {
+        let at = (24 + i * 8) as usize;
+        if i >= bank[21] {
+            if !all_zero(bank, 24 + i * 8, 32 + i * 8) {
+                return false;
+            }
+        } else {
+            let kind = bank[at + 1];
+            if bank[at] == 0 || kind == 0 || kind > 3 || bank[at + 2] == 0 || bank[at + 2] > VOLUME_SECTORS || bank[at + 7] != 0 {
+                return false;
+            }
+            if kind == 1 {
+                if bank[at + 6] != 0 || bank[at + 3] >= bank[4] {
+                    return false;
+                }
+            } else if bank[at + 3] == 0 || bank[at + 3] != bank[20] || bank[at + 4] != 0 || bank[at + 5] != 0 || bank[at + 6] > 128 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether each machine's volume has a binding, with as many sectors, and is no other machine's; and each one's image is there.
+fn machines_good(bank: &Bank) -> bool
+{
+    let mut slot: u64 = 0;
+    while slot < 64 {
+        let at = (64 + slot * 64) as usize;
+        if bank[at] != 0 {
+            if bank[at + 1] != slot || bank[at + 6] > 2 || bank[at + 8] > 2 {
+                return false;
+            }
+            if (bank[at + 6] == 0) != (bank[at + 7] == 0) || (bank[at + 8] == 2) != (bank[at + 9] != 0) {
+                return false;
+            }
+            if bank[at + 7] != 0 && image_of(bank, bank[at + 7]) == NOWHERE {
+                return false;
+            }
+            if bank[at + 9] != 0 {
+                let its = binding_of(bank, bank[at + 9]);
+                if its == NOWHERE || bank[(its + 2) as usize] != bank[at + 10] {
+                    return false;
+                }
+                let mut other = slot + 1;
+                while other < 64 {
+                    if bank[(64 + other * 64) as usize] != 0 && bank[(64 + other * 64 + 9) as usize] == bank[at + 9] {
+                        return false;
+                    }
+                    other += 1;
+                }
+            }
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// Whether each image is ready, and the machine that it seals, if it seals one, is there and says so too.
+fn images_good(bank: &Bank) -> bool
+{
+    let mut i: u64 = 0;
+    while i < 128 {
+        let at = (7296 + i * 64) as usize;
+        if bank[at] != 0 {
+            if bank[at + 16] != 1 || (bank[at + 8] == 128) != (bank[at + 11] == 0) {
+                return false;
+            }
+            if bank[at + 17] != 0 {
+                let its = row_of(bank, 64, 4160, 64, bank[at + 17]);
+                if its == NOWHERE || bank[(its + 7) as usize] != bank[at] {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the bank is one of area `area` and that generation, as far as volumes and what refers to them go: what has to be zero is,
+/// the counts are right, no two rows have the same ID or volume, and nothing refers to a target of the pending operation. What
+/// the machines' network rows say is not looked at here.
+pub fn good(bank: &Bank, area: u64, generation: u64) -> bool
+    ensures { result ≡ true → specs.Exclusive bank.now × specs.Once bank.now }
+{
+    if bank[0] != GRAPH || bank[1] != 1 || bank[2] != area || bank[3] != generation || bank[4] == 0 || bank[11] != 0 {
+        return false;
+    }
+    if rows(bank, 64, 4160, 64, 28) != bank[5] || rows(bank, 4160, 4672, 64, 3) != bank[6] || rows(bank, 4672, 5696, 64, 6) != bank[7] {
+        return false;
+    }
+    if rows(bank, 5696, 6208, 8, 4) != bank[8] || rows(bank, 6272, 7296, 8, 5) != bank[9] || rows(bank, 7296, 15488, 64, 18) != bank[10] {
+        return false;
+    }
+    if !all_zero(bank, 6222, 6272) || !all_zero(bank, 15488, 16384) {
+        return false;
+    }
+    pending_good(bank) && machines_good(bank) && images_good(bank) && once(bank) && alone(bank)
+}
+
+/// The record that the volume of place `k` has to have, if the place refers to one: a public one, or a hidden one, which says
+/// what it belongs to.
+pub fn record_for(bank: &Bank, k: u64) -> [u64; 64]
+    requires { k < 388 }
+    ensures { specs.get_or result 0 0 ≡ 7308626878879135346 }
+{
+    let mut record = [0u64; 64];
+    let mut role: u64 = 0;
+    let mut image: u64 = 0;
+    let mut number: u64 = 0;
+    let mut other: u64 = 0;
+    if k < 128 {
+        let at = (6272 + k * 8) as usize;
+        record[1] = bank[at + 2];
+        record[2] = bank[at + 3];
+        record[3] = bank[at + 4];
+    } else if k < 384 {
+        let at = (7296 + (k - 128) % 128 * 64) as usize;
+        image = bank[at];
+        if k < 256 {
+            role = 1;
+            record[1] = bank[at + 10];
+            number = bank[at + 7];
+            other = bank[at + 8];
+        } else {
+            role = 2;
+            record[1] = bank[at + 11];
+            number = bank[at + 8];
+            other = bank[at + 7];
+        }
+    } else {
+        let at = (24 + (k - 384) * 8) as usize;
+        record[1] = bank[at + 2];
+        if bank[at + 1] < 2 {
+            record[2] = bank[at + 4];
+            record[3] = bank[at + 5];
+        } else {
+            role = if bank[at + 1] == 2 { 1 } else { 2 };
+            image = bank[at + 3];
+            number = if bank[at] == 0 { 0 } else { bank[at] - 1 };
+            other = bank[at + 6];
+        }
+    }
+    if role != 0 {
+        record[4] = role;
+        record[5] = image;
+        record[6] = bank[2];
+        record[7] = number;
+        record[8] = other;
+    }
+    record[0] = VOLUME;
+    if role != 0 {
+        seal_sector(&mut record);
+    }
+    record
+}
+
+/// What came of looking at the drive: it is as it has to be, or it is not, or the drive did not say.
+#[derive(Clone, Copy)]
+pub enum Fit {
+    Right,
+    Wrong,
+    Unsaid,
+}
+
+/// Whether the volumes are what the bank says: each one that a row refers to is there with just the record that it has to have; so is each
+/// target that is there; and no other volume is a hidden one. It reads only.
+pub fn fits<S: Store>(disk: &mut S, bank: &Bank) -> Fit
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures same { result ≢ types.Unsaid → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures right { result ≡ types.Right → specs.Backed (S-Store.disk disk.old).now bank.now }
+    ensures lost { result ≡ types.Unsaid → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        let mut record = [0u64; 64];
+        if !disk.read(TABLE + vol, &mut record) {
+            return Fit::Unsaid;
+        }
+        let k = who(bank, vol);
+        if record[0] != VOLUME {
+            if k < TARGETS {
+                return Fit::Wrong;
+            }
+        } else if k >= PLACES {
+            if !no_more(&record, 4) {
+                return Fit::Wrong;
+            }
+        } else {
+            let its = record_for(bank, k);
+            if !same_words(&record, &its) {
+                return Fit::Wrong;
+            }
+        }
+        vol += 1;
+    }
+    Fit::Right
+}
+
+/// Whether the words from `from` to before `to` are the same in both.
+fn alike(a: &Bank, at: u64, b: &Bank, other: u64, long: u64) -> bool
+    requires { (at + long ≤ 16384) × (other + long ≤ 16384) }
+{
+    let mut i: u64 = 0;
+    while i < long {
+        if a[(at + i) as usize] != b[(other + i) as usize] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `new` can be the generation after `old`, by what the two say. IDs are never given again: one from before `old`'s next ID is
+/// that of the same row as there, or was reserved for this. While an operation is pending, only its end can come next, or CLEAN of
+/// just the same targets after BUILD.
+pub fn follows(old: &Bank, new: &Bank) -> bool
+    ensures {
+        result ≡ true → (specs.get_or old.now 4 0 ≤ specs.get_or new.now 4 0)
+          × (specs.get_or old.now 12 0 ≡ 2 → specs.get_or new.now 12 0 ≡ 0)
+    }
+{
+    if new[4] < old[4] {
+        return false;
+    }
+    if old[12] != 0 && new[12] != 0 && (old[12] != BUILD || new[12] != CLEAN || !alike(old, 17, new, 17, 39)) {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 128 {
+        let id = new[(6272 + i * 8) as usize];
+        if id != 0 && id < old[4] {
+            let was = binding_of(old, id);
+            if was == NOWHERE {
+                if !reserved(old, id) {
+                    return false;
+                }
+            } else if !alike(old, was, new, 6272 + i * 8, 8) {
+                return false;
+            }
+        }
+        let image = new[(7296 + i * 64) as usize];
+        if image != 0 && image < old[4] && image_of(old, image) == NOWHERE && !reserved(old, image) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the pending BUILD has that ID reserved.
+fn reserved(bank: &Bank, id: u64) -> bool
+{
+    bank[12] == BUILD && id >= bank[17] && id - bank[17] < bank[18]
+}
+
+/// Whether the drive is ready for `new` after `old`, as far as targets go. **A volume that was to be removed has to be gone before the
+/// operation is over**: only then can its number be used again. One that was made has to be in a row of `new`. And what is to be made is
+/// not there yet. It reads only.
+pub fn settles<S: Store>(disk: &mut S, old: &Bank, new: &Bank) -> Fit
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures same { result ≢ types.Unsaid → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures right {
+        result ≡ types.Right → specs.get_or old.now 12 0 ≡ 2 → specs.get_or new.now 12 0 ≡ 0 → specs.Cleaned (S-Store.disk disk.old).now old.now
+    }
+    ensures lost { result ≡ types.Unsaid → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut i: u64 = 0;
+    while i < 4 {
+        let ends = old[12] != 0 && new[12] == 0;
+        let begins = old[12] == 0 && new[12] == BUILD;
+        let mark = if ends { refers(old, 384 + i) } else if begins { refers(new, 384 + i) } else { 0 };
+        if mark != 0 && mark <= VOLUMES {
+            let mut record = [0u64; 64];
+            if !disk.read(TABLE + (mark - 1), &mut record) {
+                return Fit::Unsaid;
+            }
+            if record[0] == VOLUME && (begins || old[12] != BUILD || who(new, mark - 1) >= TARGETS) {
+                return Fit::Wrong;
+            }
+        }
+        i += 1;
+    }
+    Fit::Right
+}
+
+/// The inventory of an area in which none was published yet: nothing, and the first ID to be given is 1.
+pub fn first_bank(bank: &mut Bank, area: u64)
+    ensures { (specs.get_or bank.new 12 0 ≡ 0) × (specs.get_or bank.new 3 0 ≡ 0) }
+{
+    *bank = [0; 16384];
+    bank[0] = GRAPH;
+    bank[1] = 1;
+    bank[2] = area;
+    bank[4] = 1;
 }

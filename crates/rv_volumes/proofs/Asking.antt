@@ -51,6 +51,7 @@ from Rattle.rv_volumes.crate.needs use
     format_next-returns-then-not-commit-3-clause-crash-goal,
     format_next-returns-clause-done-goal,
     format_next-returns-clause-crash-goal
+from Rattle.rv_volumes.crate.needs use marked-returns-goal, named-returns-goal, record_for-returns-goal, refers-returns-goal
 from Rattle.rv_volumes.crate.proofs.Counting use at_index
 from Rattle.rv_volumes.crate.proofs.Reading use is_there, not_there, word_at
 from Rattle.rv_volumes.crate.proofs.Area use blend_next, blends_wrote, off_put, put_in, put_out
@@ -62,8 +63,8 @@ from Rattle.rv_volumes.crate.proofs.Volumes use read_gone, read_there, total_non
 from Rattle.rv_volumes.specs use
     Alike, Among, Aside, Bank, Blend, Broke, Chosen, Counted, Covers, Disk, Either, Flushed, Header, Image, IsArea, Kept, Left, Loaded, Lost, Off,
     Published, Publishing, Reads, Selector, Survives, Upgradable, Upgrading, WellFormed, Writing, Wrote, free_below, sum, there, word_of
-from Rattle.rv_volumes.specs use bank_at, bank_of, blank, crc_bit, crc_bits, crc_of, crc_run, header_word, long_of, put, sealed, selector_word, total
-from native.Bool use eqb
+from Rattle.rv_volumes.specs use bank_at, bank_of, blank, crc_bit, crc_bits, crc_of, crc_run, header_word, long_of, marked, named, put, refers, sealed, selector_word, total
+from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
 from std.Bool use cond, false, true
@@ -1566,3 +1567,114 @@ pub one_chosen : (m : Image) (a b g h t u : ℕ) → Chosen m a g t → Chosen m
 one_chosen m a b g h t u one two =
     let same = selector_only m a b g h t u one.1 two.1 in
     (header_only m a b one.0 two.0, same.0, same.1)
+
+-- ---- What a bank says of the volumes ----
+
+cond_lt : (i j x y : ℕ) → i < j → cond (ltb i j) x y ≡ x
+cond_lt i j x y lt = grind only (lt)
+
+cond_ge : (i j x y : ℕ) → j ≤ i → cond (ltb i j) x y ≡ y
+cond_ge i j x y ge = grind only (ge)
+
+pub marked-returns {𝓁} : marked-returns-goal {𝓁}
+unfolding marked
+marked-returns known =
+    let n = known.args.number in
+    elim known.if-number-lt128.branch [
+      | inl way ↦ way.value-is ∙ sym (cond_lt n 128 (n + 1) 129 way.if-number-lt128.is)
+      | inr way ↦ way.value-is ∙ sym (cond_ge n 128 (n + 1) 129 way.if-number-lt128.is) ]
+
+-- A word of the bank, where the code has worked out its place first.
+bank_at_index : (words : List ℕ) (at place x : ℕ) → length words ≡ 16384 → at ≡ place → place < 16384 → get_elem? words at ≡ Some x
+    → x ≡ get_or words place 0
+bank_at_index words at place x long same small is =
+    sym (at_index words at x (grind only (long, same, small)) is) ∙ ap (word_of words) same
+
+pub refers-returns {𝓁} : refers-returns-goal {𝓁}
+unfolding refers
+refers-returns known =
+    let b = known.args.bank.now in
+    let k = known.args.k in
+    let lk : k < 388 = known.requires in
+    let long = known.ranges.bank-length in
+    let w = word_of b in
+    let C : ℕ = cond (eqb (w (24 + (k - 384) * 8)) 0) 0 (marked (w (24 + (k - 384) * 8) - 1)) in
+    let c : ℕ = 7296 + (k - 256) * 64 in
+    let B : ℕ = cond (eqb (w c) 0) 0 (cond (eqb (w (c + 8)) 128) 0 (marked (w (c + 8)))) in
+    let a : ℕ = 7296 + (k - 128) * 64 in
+    let A : ℕ = cond (eqb (w a) 0) 0 (marked (w (a + 7))) in
+    let o : ℕ = 6272 + k * 8 in
+    let O : ℕ = cond (eqb (w o) 0) 0 (marked (w (o + 1))) in
+    let r3 : ℕ = cond (ltb k 384) B C in
+    let r2 : ℕ = cond (ltb k 256) A r3 in
+    elim known.if-k-lt128.branch [
+      | inl p ↦
+          let lt = p.if-k-lt128.is in
+          let x = bank_at_index b p.at.result o p.element-bank.value long p.at.is omega p.element-bank.is in
+          p.value-is ∙ elim p.if-bank-eq0.branch [
+            | inl z ↦ z.value-is ∙ sym (cond_eq (w o) 0 0 (marked (w (o + 1))) (sym x ∙ z.if-bank-eq0.is))
+            | inr z ↦ z.value-is ∙ z.marked.ensures.value
+                ∙ ap marked (bank_at_index b (p.at.result + 1) (o + 1) z.element-bank-2.value long (ap (λ n. n + 1) p.at.is) omega z.element-bank-2.is)
+                ∙ sym (cond_ne (w o) 0 0 (marked (w (o + 1))) (λ e. z.if-bank-eq0.is (x ∙ e))) ]
+            ∙ sym (cond_lt k 128 O r2 lt)
+      | inr p ↦ p.value-is ∙ elim p.if-k-lt256.branch [
+          | inl q ↦
+              let lt = q.if-k-lt256.is in
+              let x = bank_at_index b q.at.result a q.element-bank.value long q.at.is omega q.element-bank.is in
+              q.value-is ∙ elim q.if-bank-eq0-then-k-lt256.branch [
+                | inl z ↦ z.value-is ∙ sym (cond_eq (w a) 0 0 (marked (w (a + 7))) (sym x ∙ z.if-bank-eq0-then-k-lt256.is))
+                | inr z ↦ z.value-is ∙ z.marked-else-bank-eq0.ensures.value
+                    ∙ ap marked (bank_at_index b (q.at.result + 7) (a + 7) z.element-bank-2.value long (ap (λ n. n + 7) q.at.is) omega z.element-bank-2.is)
+                    ∙ sym (cond_ne (w a) 0 0 (marked (w (a + 7))) (λ e. z.if-bank-eq0-then-k-lt256.is (x ∙ e))) ]
+                ∙ sym (cond_lt k 256 A r3 lt)
+          | inr q ↦ q.value-is ∙ elim q.if-k-lt384.branch [
+              | inl t ↦
+                  let lt = t.if-k-lt384.is in
+                  let x = bank_at_index b t.at.result c t.element-bank.value long t.at.is omega t.element-bank.is in
+                  let D : ℕ = cond (eqb (w (c + 8)) 128) 0 (marked (w (c + 8))) in
+                  t.value-is ∙ elim t.after-if-bank-eq0.branch [
+                    | inl z ↦ z.value-is ∙ elim z.after-if-bank-eq0-then-k-lt384.branch [
+                        | inl u ↦ sym (cond_eq (w c) 0 0 D (sym x ∙ u.if-bank-eq0-then-k-lt384.is))
+                        | inr u ↦
+                            let y = bank_at_index b (t.at.result + 8) (c + 8) u.element-bank-2.value long (ap (λ n. n + 8) t.at.is) omega u.element-bank-2.is in
+                            sym (cond_ne (w c) 0 0 D (λ e. u.if-bank-eq0-then-k-lt384.is (x ∙ e))
+                              ∙ cond_eq (w (c + 8)) 128 0 (marked (w (c + 8))) (sym y ∙ u.if-bank-eq128.is)) ]
+                    | inr u ↦
+                        let y = bank_at_index b (t.at.result + 8) (c + 8) u.element-bank-2.value long (ap (λ n. n + 8) t.at.is) omega u.element-bank-2.is in
+                        u.value-is ∙ u.marked-else-bank-eq128.ensures.value ∙ ap marked y
+                          ∙ sym (cond_ne (w c) 0 0 D (λ e. u.if-bank-eq0-then-k-lt384.is (x ∙ e))
+                              ∙ cond_ne (w (c + 8)) 128 0 (marked (w (c + 8))) (λ e. u.if-bank-eq128.is (y ∙ e))) ]
+                    ∙ sym (cond_lt k 384 B C lt)
+              | inr t ↦
+                  let ge = t.if-k-lt384.is in
+                  let f : ℕ = 24 + (k - 384) * 8 in
+                  let x = bank_at_index b t.at.result f t.element-bank.value long t.at.is omega t.element-bank.is in
+                  t.value-is ∙ elim t.if-bank-eq0-else-k-lt384.branch [
+                    | inl z ↦ z.value-is ∙ sym (cond_eq (w f) 0 0 (marked (w f - 1)) (sym x ∙ z.if-bank-eq0-else-k-lt384.is))
+                    | inr z ↦ z.value-is ∙ z.marked-else-bank-eq0-2.ensures.value ∙ ap (λ n. marked (n - 1)) x
+                        ∙ sym (cond_ne (w f) 0 0 (marked (w f - 1)) (λ e. z.if-bank-eq0-else-k-lt384.is (x ∙ e))) ]
+                    ∙ sym (cond_ge k 384 B C ge) ]
+              ∙ sym (cond_ge k 256 A r3 q.if-k-lt256.is) ]
+          ∙ sym (cond_ge k 128 O r2 p.if-k-lt128.is) ]
+
+pub named-returns {𝓁} : named-returns-goal {𝓁}
+unfolding named
+named-returns known =
+    let b = known.args.bank.now in
+    let k = known.args.k in
+    let lk : k < 328 = known.requires in
+    let at = known.if-k-lt64.at in
+    let place : ℕ = cond (ltb k 64) (64 + k * 64) (cond (ltb k 72) (4160 + (k - 64) * 64) (cond (ltb k 200) (6272 + (k - 72) * 8) (7296 + (k - 200) * 64))) in
+    let same : at ≡ place = grind only (known.if-k-lt64.branch) in
+    let small : at < length b = grind only (known.if-k-lt64.branch, lk, known.ranges.bank-length) in
+    sym (at_index b at known.element-bank.value small known.element-bank.is) ∙ ap (word_of b) same
+
+pub record_for-returns {𝓁} : record_for-returns-goal {𝓁}
+record_for-returns known =
+    let was = known.if-role-ne0.record in
+    let first : get_or (set was 0 7308626878879135346) 0 0 ≡ 7308626878879135346
+              = get_or-set_same was 0 7308626878879135346 0 (grind only (known.ranges-if-role-ne0.record-length)) in
+    elim known.if-role-ne0-2.branch [
+      | inl way ↦ ap (λ l. get_or l 0 0) way.record-is ∙ way.seal_sector.ensures.value 0 omega
+          ∙ sealed_at (word_of (set was 0 7308626878879135346)) 0 omega ∙ first
+      | inr way ↦ ap (λ l. get_or l 0 0) way.record-is ∙ first ]

@@ -492,6 +492,41 @@ abbrev pub Branchable : Image → ℕ → ℕ → List ℕ → Type 0
 Branchable m u v words = (u < 128) × (v < 128) × (there m u ≡ true) × (there m v ≡ false) × (get_or words 0 0 ≡ 7308626878879135346)
   × (get_or words 1 0 ≡ size_of m u) × (get_or words 2 0 ≡ 0) × (get_or words 3 0 ≡ 0)
 
+-- ---- What a bank says of the volumes ----
+
+-- A volume's number plus 1, or 129 for what is no volume's.
+unfoldable pub marked : ℕ → ℕ
+marked n = cond (ltb n 128) (n + 1) 129
+
+-- Which volume place `k` of a bank refers to, as such a mark, or 0: 128 bindings, the states and then the roots of 128 images, and
+-- the 4 targets of the pending operation.
+unfoldable pub refers : List ℕ → ℕ → ℕ
+refers b k = cond (ltb k 128) (cond (eqb (get_or b (6272 + k * 8) 0) 0) 0 (marked (get_or b (6272 + k * 8 + 1) 0)))
+  (cond (ltb k 256) (cond (eqb (get_or b (7296 + (k - 128) * 64) 0) 0) 0 (marked (get_or b (7296 + (k - 128) * 64 + 7) 0)))
+  (cond (ltb k 384) (cond (eqb (get_or b (7296 + (k - 256) * 64) 0) 0) 0
+      (cond (eqb (get_or b (7296 + (k - 256) * 64 + 8) 0) 128) 0 (marked (get_or b (7296 + (k - 256) * 64 + 8) 0))))
+  (cond (eqb (get_or b (24 + (k - 384) * 8) 0) 0) 0 (marked (get_or b (24 + (k - 384) * 8) 0 - 1)))))
+
+-- No volume is referred to from two places: so none is the target of the pending operation and of a row as well.
+abbrev pub Exclusive : List ℕ → Type 0
+Exclusive b = (i j : ℕ) → i < j → j < 388 → refers b i ≡ refers b j → refers b i ≡ 0
+
+-- The stable ID in place `k`: 64 machines, 8 switches, 128 bindings and 128 images.
+unfoldable pub named : List ℕ → ℕ → ℕ
+named b k = get_or b (cond (ltb k 64) (64 + k * 64) (cond (ltb k 72) (4160 + (k - 64) * 64)
+  (cond (ltb k 200) (6272 + (k - 72) * 8) (7296 + (k - 200) * 64)))) 0
+
+abbrev pub Once : List ℕ → Type 0
+Once b = (i j : ℕ) → i < j → j < 328 → named b i ≡ named b j → named b i ≡ 0
+
+-- Each volume that a row refers to is there.
+abbrev pub Backed : Image → List ℕ → Type 0
+Backed m b = (k v : ℕ) → k < 384 → v < 128 → refers b k ≡ v + 1 → there m v ≡ true
+
+-- And no target of the pending operation is.
+abbrev pub Cleaned : Image → List ℕ → Type 0
+Cleaned m b = (i v : ℕ) → i < 4 → v < 128 → refers b (384 + i) ≡ v + 1 → there m v ≡ false
+
 -- The area as it was when that was asked, as far as these speak of it.
 abbrev pub before : Request → Disk
 before r = record { frame = record { size = 0; free = 0; request = r }; now = r.now; since = r.since; past = []; failed = 0 }
