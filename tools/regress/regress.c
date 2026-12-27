@@ -539,7 +539,14 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     for (int i = 0; i < 64; i++) shared_words[24576 + other * 64 + i] = shared_words[t_place(0, other, i)] = 0; shared_words[45568 + other * 512 + 6] = 0;
     put("a last part that comes after its job\n");
     /* Everything but the answer to the last part of an import: the processor is stuck in it, and the job is given up. */
-    BEGAN(7); is("out", R(OUT, 1, 7), 1); is("gone", R(STOP, 0, 0), 1); shared_words[t_place(0, vm, 48)] = 77;
+    BEGAN(7); is("out", R(OUT, 1, 7), 1);
+    /* Only the last one is asked, so that nobody after it finds its call still open. */
+    mail[2] = 0; slow = NEVER; is("a job is not over while its processor is silent", R(STOP, 0, 0), 0); mail[2] = vm + 1; is("and stays closed", shared_words[t_place(0, vm, 49)], 7);
+    slow = 0; AP(0, 0, 0); SET(SECOND, 24, 4); kept[SECOND][0] = 0x2222; is("gone", R(STOP, 0, 0), 1);
+    is("but not what is parked for another job", WORD(SECOND, 24), 4); is("nor its registers", kept[SECOND][0], 0x2222);
+    for (int i = 0; i < 32; i++) SET(SECOND, i, 0);
+    for (int i = 0; i < 525; i++) kept[SECOND][i] = 0;
+    shared_words[t_place(0, vm, 48)] = 77;
     is("room", R(ROOM, 0, 8), 0); is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
     u64 seen = mail1[7]; slow = NEVER;
     is("no part of it is taken", R(IN, 1, 8), 0); is("the call", mail1[7], seen + 1); is("it does not stop", R(STOP, 0, 0), 0);
