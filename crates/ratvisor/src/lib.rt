@@ -206,12 +206,12 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
         // The inventory on the drive is there before the first command, or as soon after as its drive is.
         attend(hw, layout, shell, disks, fours, sixes, *typed);
         let answer = take_key(hw, layout, shell, disks, fours, sixes, *typed, bit(regs.r8, 0));
-        // The one job does a bounded step in each turn, so no machine's disk, frame or key waits for more than that.
-        let moves = if answer == NEXT_KEY || answer == AT_ONCE { job_step(hw, layout, shell, disks, fours, sixes) } else { false };
-        // Whoever has another place, or another port, from now on has it before any frame moves.
-        settle_places(hw, shell, disks, fours, sixes);
         regs.rax = answer;
         if answer == NEXT_KEY || answer == AT_ONCE {
+            // The one job does a bounded step in each turn, so no machine's disk, frame or key waits for more than that.
+            let moves = job_step(hw, layout, shell, disks, fours, sixes);
+            // Whoever has another place, or another port, from now on has it before any frame moves.
+            settle_places(hw, shell, disks, fours, sixes);
             tend_uplink(hw, layout, shell, disks, fours, sixes);
             // What a machine asks of its disk goes to the firmware's side with the answer, and
             // what became of it comes with the next key, in RDX.
@@ -236,6 +236,7 @@ fn handle(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, layout: &Layout, s
                 regs.rax = SCREEN;
             }
         } else {
+            settle_places(hw, shell, disks, fours, sixes);
             regs.r10 = 0;
             // The drive is to keep what was written to the volumes, whatever comes after this.
             let _ = sync_all(disks, hw);
