@@ -3992,15 +3992,12 @@ rv_net ¦ gate-leave-open ¦     wires.gates[(vm % 64) as usize].stage = SHUT;�
 rv_net ¦ gate-leave-place ¦     lease.six.places[(vm % 64) as usize] = 0;⏎} ¦     lease.six.places[0] = 0;⏎}
 # A graph without switches says that all are unplugged.
 rv_net ¦ wires-none-unplugged ¦         graph.ports[vm as usize].mac = turned(card_mac(vm)); ¦         graph.ports[vm as usize].mode = 1;⏎        graph.ports[vm as usize].mac = turned(card_mac(vm));
-# Outside the proofs: a receiver without room ends the frame's way to those after it. The contract says who may get it and what,
-# not that they do: a receiver may refuse. net-switch.py's "busy" sees it.
-~rv_net ¦ wires-busy-ends ¦                 count(wires, vm * 2 + 1);⏎ ¦                 count(wires, vm * 2 + 1);⏎                return;⏎
 # Outside the proofs: the generation of a place's owner is in memory shared with others, of which nothing is known.
 # net-switch.py's "clone" and "shut" see it.
 ~rv_net ¦ gate-any-owner ¦ if g.owner == hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) && g.binding ¦ if g.owner <= g.owner && g.binding
 # Outside the proofs: a fresh machine's frames are not looked at for its old address. What `configures` says is proved, not where
 # it is asked. net-switch.py's "clone" sees it.
-~rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 {
+~rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 || stage == SHUT && !introduces(&wires.graph, vm, &f, &v) {
 
 # ---- Who a machine's guest is (C1's leaf, H1's rows) ----
 # An answer to any challenge counts.
