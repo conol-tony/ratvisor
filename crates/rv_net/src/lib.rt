@@ -18,7 +18,7 @@ use rv_switch::{
     ANSWERED, BAD_PORT, DONE, Frame as Original, Graph, NEEDS_DIRECT, NO_FORWARD_SLOT, NO_GATEWAY, NO_PORT, NO_SWITCH_ROW, LED_ON, LED_OUT, NOT_FOR_IT, PORT_TAKEN, PRIVATE, Port,
     REFUSED, TAGGED, TRUNK, UNAVAILABLE, Verdict, assigned, byte_as, configures, home, led_on, long_as, may_forward, meets, path, private_passes, same_port, verdict,
 };
-use rv_vm::{FRAME, Turns, card_mac, net_give, net_give_wide, net_take_wide, owner_at};
+use rv_vm::{FRAME, Turns, card_mac, link_down, net_give, net_give_wide, net_link, net_take_wide, owner_at};
 
 /// Where the frames are in the buffer: one that came from outside, and one from a machine or of
 /// ratvisor's own. The headers of the machines' driver come first, so a frame is `FRAME` further.
@@ -2751,8 +2751,9 @@ pub struct Way {
 /// The switches and ports, the gates, whose turn it is to send, and how many frames were dropped: those that machine N sent
 /// against the rules, in place 2 N, and those that it had no room for, in the next. For which binding of each machine's port
 /// the ways in were made that lead to it; the way over the uplink; and how many frames from the wire were refused, and for the
-/// wire that the card had no room for; ratvisor's address outside that the connections are from; and whether the last turn of
-/// the firmware's card was a switch's. Only the shell's processor has them.
+/// wire that the card had no room for; ratvisor's address outside that the connections are from; whether the last turn of
+/// the firmware's card was a switch's; and the machines that were told that the cable of their card is out. Only the shell's
+/// processor has them.
 #[derive(Drop)]
 pub struct Wires {
     pub graph: Graph,
@@ -2765,6 +2766,7 @@ pub struct Wires {
     pub wire_full: u64,
     pub outside: u64,
     pub sent: bool,
+    pub cut: u64,
 }
 
 /// No switches: every machine has its private network, with the card that its place has, as long as nobody gives the places
@@ -2778,7 +2780,7 @@ pub fn no_wires() -> Wires
         graph.ports[vm as usize].mac = turned(card_mac(vm));
         vm += 1;
     }
-    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0, outside: 0, sent: false }
+    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0, outside: 0, sent: false, cut: 0 }
 }
 
 /// How far a machine's gate is open now.
@@ -3340,6 +3342,24 @@ fn moved(hw: &Hw, lease: &Lease, fours: &mut [Talk; 4096], wires: &mut Wires)
     wires.outside = now;
 }
 
+/// Tells the machines whose cable was put in or taken out since they were last told. One that cannot be told yet is told later;
+/// one that starts looks for itself.
+fn tell_links(hw: &mut Hw, layout: &Layout, wires: &mut Wires)
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures quiet { specs.Uncopied hw.old.share hw.new.share }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        let cut = link_down(hw, vm);
+        if cut != (wires.cut >> vm & 1 != 0) && net_link(hw, layout, vm) {
+            wires.cut = wires.cut ^ 1 << vm;
+        }
+        vm += 1;
+    }
+}
+
 /// `net_run` where there may be switches: first up to eight frames of the machines at these, which wait for nothing outside; and
 /// then the private networks, which are only for the machines that have one. Without a card, these have ratvisor still, and
 /// what they send outside is lost. The firmware's card takes one frame a turn, so if a switch had the last one, or a frame from
@@ -3350,6 +3370,7 @@ pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: 
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures apart { specs.Apart hw.old hw.new wires.old.graph }
 {
+    tell_links(hw, layout, wires);
     let now = with_gates(hw, ways, wires, lease);
     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
     // Only NAT's card is asked: one that was not begun would begin as that.

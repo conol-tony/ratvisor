@@ -9,17 +9,12 @@ OUT must not be there yet. It gets `report.txt`, `result.json` and, for each sce
 The shell has no commands for switches yet, so this runs `net_run_switched` in an ordinary Linux program, as
 tools/test-regress.sh does: the machines' memory is at 4 GiB, and this script is their drivers, through the rings of virtio 0.9.5.
 There is no network card in it. What is right is worked out here once more, from the frame and the ports alone, by code that
-shares nothing with the crates (`expected`).
-
-While `rv_vm` still ties a machine's virtual card to a real one (`hw_net_mac`), the program is made with a copy of that crate
-in which `take_frame` does not. `standin.patch` in OUT has the difference, and the report says so. The copy is not made any more
-once that crate does without.
+shares nothing with the crates (`expected`, `Net.route`).
 """
 import argparse
 import json
 import os
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -27,9 +22,6 @@ from pathlib import Path
 
 CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic "
           "rv_vm rv_net rv_term rv_shell ratvisor").split()
-AGAIN = "rv_vm rv_net rv_term rv_shell ratvisor".split()        # those that use the copy
-TIED = "    if hw_net_mac(hw) == 0 || !takes(hw, vm) || !vm_fits(layout, base, size) {\n        return 0;"
-FREE = TIED.replace("hw_net_mac(hw) == 0 || ", "")
 
 PRIVATE, UNPLUGGED, ACCESS, TRUNK = range(4)
 SHUT, FRESH, OPEN = range(3)
@@ -236,6 +228,7 @@ static int hear(void *p, u64 n) { while (n) { long k = sys(0, 0, (long)p, n, 0, 
 #define SENT 0x20000ull
 #define GOT_DATA 0x80000ull
 #define SENT_DATA 0x100000ull
+#define TABLE 0x30000ull
 static u8 *memory(u64 vm) { return (u8 *)(BASE + vm * SIZE); }
 static u64 *at(u64 vm, u64 word) { return &shared_words[24576 + vm * 64 + word]; }
 #define R16(m, a) (*(volatile u16 *)((m) + (a)))
@@ -303,6 +296,14 @@ void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *f
             continue;
         } else if (q[0] == 107) r = t_text(q[2], data, q[3], q[4]);
         else if (q[0] == 106) rv_mac[0] = q[2];
+        else if (q[0] == 108) {                         /* MSI-X is on, and vector `b` is for a change of the card's configuration; masked if `a` */
+            *at(vm, 2) = 1; *at(vm, 44) = 0; *at(vm, 46) = TABLE; *at(vm, 48) = 2;
+            R32(m, TABLE) = 0xfee00000; R32(m, TABLE + 4) = 0; R32(m, TABLE + 8) = q[3]; R32(m, TABLE + 12) = q[2];
+        } else if (q[0] == 110) r = (u16)(R16(m, GOT + 2050) - R16(m, GOT + 4098));    /* how much room is left */
+        else if (q[0] == 109) {                       /* whether that interrupt was sent since */
+            u64 *word = &shared_words[45568 + vm * 512 + q[3] / 64];
+            r = *word >> q[3] % 64 & 1; *word = 0;
+        }
         else end(6);
         say(&r, 8);
     }
@@ -335,7 +336,7 @@ asm(".globl t_start\nt_start: and $-16, %rsp\n call t_begin\n hlt");
 
 
 def make(tree, out):
-    """Compiles the program. The result is its path, and whether the copy of `rv_vm` was needed."""
+    """Compiles the program. The result is its path."""
     home = Path(os.environ.get("RATTLE_HOME", Path.home() / ".rattle"))
     rattle, library = home / "bin/rattle", home / "toolchain/root/bazel-out/k8-fastbuild/bin/library"
     core = library / "core"
@@ -344,19 +345,6 @@ def make(tree, out):
     def run(*args, **more):
         subprocess.run([str(a) for a in args], check=True, cwd=tree, **more)
 
-    source = (tree / "crates/rv_vm/src/lib.rt").read_text()
-    tied = source.count(TIED)
-    if tied > 1:
-        sys.exit("net-switch.py: more than one `take_frame` in rv_vm")
-    if not tied and "hw_net_mac(hw) == 0" in source.split("fn take_frame(")[1].split("\n}\n")[0]:
-        sys.exit("net-switch.py: rv_vm's `take_frame` is not the one that this script knows")
-    again = AGAIN if tied else []
-    for crate in again:
-        shutil.copytree(tree / "crates" / crate / "src", out / "src" / crate)
-    if tied:
-        (out / "src/rv_vm/lib.rt").write_text(source.replace(TIED, FREE))
-        diff = subprocess.run(["diff", "-u", tree / "crates/rv_vm/src/lib.rt", out / "src/rv_vm/lib.rt"], stdout=subprocess.PIPE)
-        (out.parent / "standin.patch").write_bytes(diff.stdout)
     interfaces = ["--interface", core / "core.rti", "--codegen-interface", core / "core.rtc"]
     bodies, objects = [core / "core.rtg"], []
 
@@ -367,9 +355,6 @@ def make(tree, out):
 
     for crate in CRATES:
         built = tree / "build"
-        if crate in again:
-            built = out
-            compile_crate(crate, out / "src" / crate / "lib.rt")
         interfaces += ["--interface", built / f"{crate}.rti", "--codegen-interface", built / f"{crate}.rtc"]
         bodies.append(built / f"{crate}.rtg")
         objects.append(built / f"{crate}.rts")
@@ -388,7 +373,7 @@ def make(tree, out):
     run(rattle, "link", "--unproved", "--crate-name", "netswitch", "--table-space", "65536", "--output", out / "netswitch",
         "--image", out / "netswitch.image", *objects, core / "core.rts")
     (out / "netswitch").chmod(0o755)
-    return out / "netswitch", bool(tied)
+    return out / "netswitch"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -565,7 +550,7 @@ def body_of(n, seed=0):
 
 def dhcp(mac, tag=None):
     udp = struct.pack(">HHHH", 68, 67, 308, 0) + b"\x01\x01\x06\0" + bytes(24) + mac + bytes(202) + bytes.fromhex("63825363350101ff") + bytes(56)
-    ip = struct.pack(">BBHHHBBHII", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, 0, 0xffffffff)
+    ip = struct.pack(">BBHHHBBHII", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0x79a6, 0, 0xffffffff)
     return frame_of(MANY, mac, ip + udp, tag=tag)
 
 
@@ -1028,7 +1013,332 @@ def forwards(lab, rng, rounds):
     tries(False, "after that", port=2300)
 
 
-SCENARIOS = [edits, typed, told, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+# ---- ratvisor as the router.
+
+class Net:
+    """Segments with a gateway, and what is right there by the design alone: who has which address, and where a packet goes."""
+
+    def __init__(self, lab, segments, machines):
+        """`segments` is {(switch, VLAN): (the gateway's address, mode)}, and `machines` is {vm: (switch, VLAN)}."""
+        self.lab, self.segments, self.at = lab, segments, machines
+        for n, switch in enumerate(sorted({s for s, _ in segments})):
+            lab.is_("a switch", lab.ask(13, 0, switch, 50 + n), DONE)
+        for (switch, vlan), (address, mode) in segments.items():
+            lab.is_("a gateway", segment(lab, switch, vlan, address, mode), DONE)
+        for vm, (switch, vlan) in machines.items():
+            lab.machine(vm, room=64)
+            lab.is_("a port", lab.ask(15, vm, ACCESS + 256, switch, [vlan]), DONE)
+            lab.ports[vm].update(mode=ACCESS, switch=switch, vlans=[vlan])
+            lab.ask(4, vm)
+
+    def address(self, vm):
+        return self.segments[self.at[vm]][0].rsplit(".", 1)[0] + f".{2 + vm}"
+
+    def gateway(self, vm):
+        return self.segments[self.at[vm]][0]
+
+    def routes(self, a, b):
+        """Whether a's packets for b's address are led on to b."""
+        return self.at[a] != self.at[b] and self.at[a][0] == self.at[b][0] and all(self.segments[self.at[vm]][1] & ROUTE for vm in (a, b))
+
+    def sends(self, vm, data, to=ROUTER):
+        self.lab.send(vm, frame_of(to, mac(self.lab, vm), data))
+
+    def heard(self):
+        """What each machine got since, but for what ratvisor says by itself (IPv6)."""
+        all_ = {vm: [f for f in self.lab.got(vm) if f[12:14] != b"\x86\xdd"] for vm in self.at}
+        for vm in self.at:
+            self.lab.room(vm, 64 - self.lab.ask(110, vm))
+        return {vm: frames for vm, frames in all_.items() if frames}
+
+    def led(self, to, data):
+        """The frame that machine `to` is to get of the packet: one hop less, a header with the right checksum, and nothing else changed."""
+        head = data[:8] + bytes([data[8] - 1]) + data[9:10] + b"\0\0" + data[12:20]
+        n = sum(struct.unpack(">10H", head))
+        while n >> 16:
+            n = (n & 0xffff) + (n >> 16)
+        return mac(self.lab, to) + ROUTER + b"\x08\0" + head[:10] + (0xffff - n).to_bytes(2, "big") + head[12:] + data[20:]
+
+
+def routers(lab):
+    return Net(lab, {(7, 10): ("10.40.10.1", ROUTE), (7, 20): ("10.40.20.1", BOTH), (7, 30): ("10.40.30.1", NAT), (7, 40): ("10.40.40.1", LOCAL),
+                     (9, 10): ("192.168.10.1", BOTH), (9, 20): ("172.16.20.1", ROUTE)},
+               {0: (7, 10), 1: (7, 20), 2: (7, 30), 3: (7, 40), 4: (9, 10), 5: (7, 10), 6: (9, 20), 63: (7, 20)})
+
+
+def routed(lab, rng, rounds):
+    """Between segments, without a card outside: exactly the pairs whose gateways both route, at the same switch; every byte of it."""
+    net = routers(lab)
+    done = 0
+    for a in net.at:
+        for b in net.at:
+            if a == b:
+                continue
+            for protocol, ports, body in ((6, (4000, 22), b"abc"), (17, (4000, 53), b"name"), (17, (68, 69), body_of(1472)), (1, (8, 1), b"ping"), (1, (0, 1), b"pong")):
+                data = packet(net.address(a), net.address(b), protocol, ports, body, ttl=rng.choice((2, 3, 64, 255)))
+                net.sends(a, data)
+                lab.is_("nothing goes outside", lab.run(), [])
+                want = {b: [net.led(b, data)]} if net.routes(a, b) else {}
+                lab.is_(f"{protocol} from {a} to {b}", net.heard(), want)
+                done += len(want)
+    lab.is_("so many went on", done, 5 * sum(net.routes(a, b) for a in net.at for b in net.at if a != b))
+    lab.is_("and some pairs do", done > 20, True)
+    # A frame's rest behind the packet goes on as it is.
+    data = packet(net.address(0), net.address(1), 17, (1, 2), b"x")
+    net.sends(0, data + bytes(17))
+    lab.run()
+    lab.is_("padding", net.heard(), {1: [net.led(1, data + bytes(17))]})
+
+
+def unrouted(lab, rng, rounds):
+    """What a router must not lead on, though its address is right."""
+    net = routers(lab)
+    one, two, gate = net.address(0), net.address(1), net.gateway(0)
+    good = packet(one, two, 6, (4000, 22), b"abc")
+
+    def fixed(data):
+        n = sum(struct.unpack(">10H", data[:10] + b"\0\0" + data[12:20]))
+        while n >> 16:
+            n = (n & 0xffff) + (n >> 16)
+        return data[:10] + (0xffff - n).to_bytes(2, "big") + data[12:]
+
+    before = lab.ask(9, a=0)
+    bad = {
+        "the last hop": packet(one, two, 6, (4000, 22), ttl=1), "no hop": packet(one, two, 6, (4000, 22), ttl=0),
+        "another machine's address": packet(net.address(5), two, 6, (4000, 22)), "no address": packet("0.0.0.0", two, 6, (4000, 22)),
+        "the gateway's address": packet(gate, two, 6, (4000, 22)), "an address of the other segment": packet(net.address(63), two, 6, (4000, 22)),
+        "a first piece": packet(one, two, 17, (1, 2), b"x" * 8, more=0x2000), "a last piece": packet(one, two, 17, (1, 2), b"x" * 8, more=1),
+        "options": packet(one, two, 6, (4000, 22), options=b"\x01" * 4), "a wrong checksum": good[:10] + bytes([good[10] ^ 1]) + good[11:],
+        "a header of 16 bytes": fixed(b"\x44" + good[1:]), "IPv6 by its version": fixed(b"\x65" + good[1:]),
+        "longer than the frame": fixed(good[:2] + (len(good) + 1).to_bytes(2, "big") + good[4:]),
+        "shorter than a header": fixed(good[:2] + (19).to_bytes(2, "big") + good[4:]),
+        "TCP's header is cut": fixed(good[:2] + (39).to_bytes(2, "big") + good[4:]),
+        "UDP is longer than its packet": fixed(packet(one, two, 17, (1, 2), b"xy")[:24] + b"\0\x0b" + packet(one, two, 17, (1, 2), b"xy")[26:]),
+        "UDP is shorter than its header": fixed(packet(one, two, 17, (1, 2), b"xy")[:24] + b"\0\x07" + packet(one, two, 17, (1, 2), b"xy")[26:]),
+        "another protocol": packet(one, two, 47, (0, 0)), "an ICMP message that is none of the two": packet(one, two, 1, (5, 1)),
+        "its own segment": packet(one, net.address(5), 6, (4000, 22)), "itself": packet(one, one, 6, (4000, 22)),
+        "nobody's address": packet(one, "10.40.20.9", 6, (4000, 22)), "the segment's last": packet(one, "10.40.20.255", 17, (1, 2)),
+        "its first": packet(one, "10.40.20.0", 17, (1, 2)), "the other gateway": packet(one, "10.40.20.1", 6, (4000, 22)),
+        "the other gateway, a ping": packet(one, "10.40.20.1", 1, (8, 1)), "a private network": packet(one, "10.213.1.2", 6, (4000, 22)),
+        "ratvisor itself": packet(one, gate, 6, (4000, 22)), "its name server, which leads nowhere": packet(one, gate, 17, (4000, 53), b"x"),
+        "outside": packet(one, "198.51.100.7", 6, (4000, 443)), "all": packet(one, "255.255.255.255", 17, (1, 2)), "a group": packet(one, "224.0.0.251", 17, (1, 2)),
+        "the machine itself, by loopback": packet(one, "127.0.0.1", 17, (1, 2)),
+    }
+    for what, data in bad.items():
+        net.sends(0, data)
+        lab.is_(what + ": nothing outside", lab.run(), [])
+        lab.is_(what, net.heard(), {})
+    lab.is_("each is counted", lab.ask(9, a=0), before + len(bad))
+    net.sends(0, good)
+    lab.run()
+    lab.is_("the good one", net.heard(), {1: [net.led(1, good)]})
+    net.sends(0, good, to=mac(lab, 1))
+    lab.run()
+    lab.is_("not to the router's card", net.heard(), {})
+
+    # Who is not there, and who has just come.
+    lab.ask(6, 1)
+    net.sends(0, good)
+    lab.run()
+    lab.is_("to a stopped one", net.heard(), {})
+    lab.ask(4, 1, 1)
+    net.sends(0, good)
+    lab.run()
+    lab.is_("to a new clone", net.heard(), {})
+    back = packet(two, one, 6, (22, 4000))
+    net.sends(1, back)
+    lab.run()
+    lab.is_("from it", net.heard(), {})
+    lab.send(1, dhcp(mac(lab, 1)))
+    lab.run()
+    net.heard()
+    lab.is_("settled", lab.ask(5, 1), 1)
+    net.sends(1, back)
+    lab.run()
+    lab.is_("then", net.heard(), {0: [net.led(0, back)]})
+    # A gateway that is taken away leads nowhere.
+    lab.is_("taken away", lab.ask(17, 0, 20, 7), DONE)
+    net.sends(0, good)
+    lab.run()
+    lab.is_("no gateway there", net.heard(), {})
+
+
+def options_of(frame):
+    at, found = 282, {}
+    while at < len(frame) and frame[at] != 255:
+        if frame[at] == 0:
+            at += 1
+            continue
+        found[frame[at]] = frame[at + 2:at + 2 + frame[at + 1]]
+        at += 2 + frame[at + 1]
+    return found
+
+
+def given(lab, rng, rounds):
+    """What ratvisor gives a machine of a segment: its address, a mask, the most bytes; a router and names only where there are such."""
+    net = routers(lab)
+    for outside in (False, True):
+        if outside:
+            with_outside(lab)
+        for vm in net.at:
+            gate, mode = net.segments[net.at[vm]]
+            peers = [other for other in net.at if other != vm and net.at[other] == net.at[vm]]
+            ask = dhcp(mac(lab, vm))
+            lab.send(vm, ask)
+            lab.run()
+            heard = net.heard()
+            offer = heard.pop(vm)
+            lab.is_("the segment hears the question", heard, {other: [ask] for other in peers})
+            lab.is_("one offer", len(offer), 1)
+            offer = offer[0]
+            lab.is_("from the gateway", (offer[:12], offer[26:30]), (mac(lab, vm) + ROUTER, ip(gate).to_bytes(4, "big")))
+            lab.is_("the address", offer[58:62], ip(net.address(vm)).to_bytes(4, "big"))
+            own = ip(gate).to_bytes(4, "big")
+            want = {53: b"\x02", 54: own, 51: (86400).to_bytes(4, "big"), 1: b"\xff\xff\xff\0", 26: (1480).to_bytes(2, "big")}
+            if mode != LOCAL:
+                want[3] = own
+            if outside and mode & NAT:
+                want[6] = own
+            lab.is_(f"machine {vm} is told", options_of(offer), want)
+            lab.send(vm, arp(mac(lab, vm), ip(net.address(vm)).to_bytes(4, "big"), own))
+            lab.run()
+            answer = net.heard().pop(vm)
+            lab.is_("the gateway's card", [(f[:12], f[20:32]) for f in answer], [(mac(lab, vm) + ROUTER, b"\0\x02" + ROUTER + own)])
+            net.sends(vm, packet(net.address(vm), gate, 1, (8, 9), b"there?"))
+            lab.run()
+            answer = net.heard()
+            lab.is_("a ping", {k: [(f[:12], f[26:35], f[42:48]) for f in v] for k, v in answer.items()},
+                    {vm: [(mac(lab, vm) + ROUTER, own + ip(net.address(vm)).to_bytes(4, "big") + b"\0", b"there?")]})
+    lab.send(0, dhcp(mac(lab, 5))[:6] + mac(lab, 0) + dhcp(mac(lab, 5))[12:])
+    lab.run()
+    lab.is_("not for another's card", [k for k in net.heard() if k == 0], [])
+
+
+def natted(lab, rng, rounds):
+    """From a segment to the outside and back: only where the gateway leads there, and only to who asked."""
+    net = routers(lab)
+    with_outside(lab)
+    far = "198.51.100.7"
+    for vm in net.at:
+        leads = net.segments[net.at[vm]][1] & NAT
+        for protocol, ports in ((6, (4000, 443)), (17, (4001, 123)), (1, (8, 5))):
+            data = packet(net.address(vm), far, protocol, ports, b"question")
+            net.sends(vm, data)
+            out = ipv4(lab.run())
+            lab.is_(f"{protocol} of machine {vm} goes outside", len(out), int(bool(leads)))
+            lab.is_("and to nobody here", net.heard(), {})
+            if not leads:
+                continue
+            f = out[0]
+            lab.is_("from ratvisor's address", (f[:12], f[26:34]), (WIRE + CARD, ip("192.0.2.9").to_bytes(4, "big") + ip(far).to_bytes(4, "big")))
+            lab.is_("what it says", inside(f)[-8:], b"question")
+            if protocol == 1:
+                reply = packet(far, "192.0.2.9", 1, (0, int.from_bytes(f[40:42], "big")), b"answer")
+                reply = icmp_as(reply, f[38:42])
+            else:
+                reply = packet(far, "192.0.2.9", protocol, (ports[1], int.from_bytes(f[34:36], "big")), b"answer")
+            lab.turn(frame_of(CARD, WIRE, reply))
+            heard = net.heard()
+            lab.is_("the answer is for it alone", [(k, len(v)) for k, v in heard.items()], [(vm, 1)])
+            got = heard[vm][0]
+            lab.is_("and says so", (got[:12], got[26:34], inside(got)[-6:]),
+                    (mac(lab, vm) + ROUTER, ip(far).to_bytes(4, "big") + ip(net.address(vm)).to_bytes(4, "big"), b"answer"))
+            if protocol != 1:
+                lab.is_("at its port", got[36:38], ports[0].to_bytes(2, "big"))
+            lab.turn(frame_of(CARD, WIRE, packet("198.51.100.8", *reply_ports(reply), b"other") if protocol != 1 else icmp_as(packet("198.51.100.8", "192.0.2.9", 1, (0, 1)), b"\xff\xfe\0\1")))
+            lab.is_("not from another", net.heard(), {})
+    # Names go to the server outside, whoever is asked for them.
+    net.sends(1, packet(net.address(1), net.gateway(1), 17, (4002, 53), b"name?"))
+    out = ipv4(lab.run())
+    lab.is_("names", [(f[30:34], f[36:38]) for f in out], [(ip("192.0.2.1").to_bytes(4, "big"), b"\0\x35")])
+    reply = packet("192.0.2.1", "192.0.2.9", 17, (53, int.from_bytes(out[0][34:36], "big")), b"it is")
+    lab.turn(frame_of(CARD, WIRE, reply))
+    heard = net.heard()
+    lab.is_("come from the gateway", [(k, [f[26:30] for f in v]) for k, v in heard.items()], [(1, [ip(net.gateway(1)).to_bytes(4, "big")])])
+    # What is local is never sent outside, whoever has it.
+    for to in ("10.40.10.77", "10.40.40.5", "192.168.10.6", "10.213.7.2", "10.213.0.1", "10.40.20.1"):
+        net.sends(2, packet(net.address(2), to, 6, (4000, 22)))
+        lab.is_(f"{to} is not outside", ipv4(lab.run()), [])
+        lab.is_("nor does it get there", net.heard(), {})
+    # The answer comes when the machine is gone, and when another has its place.
+    net.sends(2, packet(net.address(2), far, 17, (4005, 123), b"question"))
+    out = ipv4(lab.run())
+    late = frame_of(CARD, WIRE, packet(far, "192.0.2.9", 17, (123, int.from_bytes(out[0][34:36], "big")), b"late"))
+    lab.ask(6, 2)
+    lab.turn(late)
+    lab.is_("to a stopped one", net.heard(), {})
+    lab.ask(7, 2, 0, 5)
+    lab.ask(4, 2)
+    lab.turn(late)
+    lab.is_("to the next in its place", net.heard(), {})
+    # Another address outside: the connections are over.
+    net.sends(1, packet(net.address(1), far, 17, (4005, 123), b"question"))
+    out = ipv4(lab.run())
+    lab.ask(25, 0, 0, 0, [ip("192.0.2.19"), ip("255.255.255.0"), ip("192.0.2.1"), int.from_bytes(WIRE, "big"), ip("192.0.2.1")])
+    lab.run()
+    for own in ("192.0.2.9", "192.0.2.19"):
+        lab.turn(frame_of(CARD, WIRE, packet(far, own, 17, (123, int.from_bytes(out[0][34:36], "big")), b"late")))
+        lab.is_("over", net.heard(), {})
+    # A forward into the segment.
+    lab.is_("a forward", lab.ask(20, 2, 2200, 22), DONE)
+    lab.is_("not to one that has no way outside", [lab.ask(20, vm, 2201, 22) for vm in (0, 3)], [NO_NAT, NO_NAT])
+    lab.turn(frame_of(CARD, WIRE, packet(far, "192.0.2.19", 6, (5555, 2200), b"hello")))
+    heard = net.heard()
+    lab.is_("in", [(k, [(f[26:34], f[36:38]) for f in v]) for k, v in heard.items()],
+            [(2, [(ip(far).to_bytes(4, "big") + ip(net.address(2)).to_bytes(4, "big"), b"\0\x16")])])
+
+
+def inside(frame):
+    """The packet of a frame, without what is behind it."""
+    return frame[14:14 + int.from_bytes(frame[16:18], "big")]
+
+
+def reply_ports(reply):
+    return "192.0.2.9", reply[9], struct.unpack(">HH", reply[20:24])
+
+
+def icmp_as(data, who):
+    """The ICMP packet with the identifier and the number `who`."""
+    inner = data[20:22] + b"\0\0" + who + data[28:]
+    padded = inner + b"\0" * (len(inner) % 2)
+    n = sum(struct.unpack(f">{len(padded) // 2}H", padded))
+    while n >> 16:
+        n = (n & 0xffff) + (n >> 16)
+    return data[:20] + inner[:2] + (0xffff - n).to_bytes(2, "big") + inner[4:]
+
+
+def cables(lab, rng, rounds):
+    """A running machine hears once that its cable was taken out, or put in; one with the interrupt masked hears it later."""
+    for vm in (0, 1, 63):
+        lab.machine(vm)
+        lab.ask(108, vm, 0, 0x41 + vm)
+    told = lambda: [vm for vm in (0, 1, 63) if lab.ask(109, vm, 0, 0x41 + vm)]
+    lab.run()
+    lab.is_("nothing changed", told(), [])
+    lab.ask(7, 1, 1, 2)
+    lab.run()
+    lab.is_("out", told(), [1])
+    lab.run()
+    lab.is_("once", told(), [])
+    lab.ask(7, 63, 1, 1)
+    lab.run()
+    lab.is_("in, as it was", told(), [])
+    lab.ask(108, 63, 1, 0x41 + 63)
+    lab.ask(7, 63, 1, 2)
+    lab.ask(7, 1, 1, 1)
+    lab.run()
+    lab.is_("in again, and the other is masked", told(), [1])
+    lab.ask(108, 63, 0, 0x41 + 63)
+    lab.run()
+    lab.is_("later", told(), [63])
+    lab.ask(106, 0, int.from_bytes(CARD, "little"))
+    lab.run()
+    lab.ask(106, 0, 0)
+    lab.run()
+    lab.is_("a real card that comes or goes is no cable", told(), [])
+
+
+SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, cables, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 def main():
@@ -1045,14 +1355,14 @@ def main():
     if out.exists():
         sys.exit(f"net-switch.py: {out} is there already")
     out.mkdir(parents=True)
-    program, tied = make(args.tree.resolve(), out / "program")
+    program = make(args.tree.resolve(), out / "program")
     lines, results = [], []
 
     def tell(line):
         print(line, flush=True)
         lines.append(line)
 
-    tell("a compiled program, no card outside" + ("; with a copy of rv_vm whose take_frame does not ask for one (standin.patch)" if tied else ""))
+    tell("a compiled program; no card outside but where a scenario says so")
     for scenario in SCENARIOS:
         name = scenario.__name__
         lab, problem = Lab(program, out / name, tell), None
@@ -1067,7 +1377,7 @@ def main():
     good = all(r["ok"] for r in results)
     tell(f"{'all as it should be' if good else 'WRONG'}: {sum(r['checks'] for r in results)} checks in {len(results)} scenarios")
     (out / "report.txt").write_text("\n".join(lines) + "\n")
-    (out / "result.json").write_text(json.dumps({"ok": good, "standin": tied, "seed": args.seed, "scenarios": results}, indent=1) + "\n")
+    (out / "result.json").write_text(json.dumps({"ok": good, "seed": args.seed, "scenarios": results}, indent=1) + "\n")
     sys.exit(0 if good else 1)
 
 

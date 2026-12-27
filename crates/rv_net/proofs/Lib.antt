@@ -1163,6 +1163,10 @@ rounds_on : (old m new last : Machine) (g : Graph) (n : ℕ) → Rounds old m g 
 unfolding Rounds
 rounds_on old m new last g n was one two step three none = (m, new, was, one, two, step, three, none)
 
+uncopied_then : (a b c : Share) → Uncopied a b → Uncopied b c → Uncopied a c
+unfolding Uncopied
+uncopied_then a b c one two = grind only (one, two)
+
 begun : (old new : Machine) → WordsOnlyIn old new → CopiesOnlyIn old new × Uncopied old.share new.share
 begun old new is = let all = tidy_words old new 0 is in (all.0, subst (λ (x : Machine). Uncopied old.share x.share) (sym is) (uncopied_none old.share))
 
@@ -1179,20 +1183,23 @@ net_run_switched-returns-then-not-ours-clause-apart known =
     let step : Switched m s g = subst (λ (h : Graph). Switched m s h) was.2 did.switched in
     subst (λ (x : Machine). Apart old x g) (sym known.end-hw)
       ( s, mask, suc known.loop-i.i, rounds_on old m s s g known.loop-i.i was.3 was.1 did.value step (copies_same s) (uncopied_none s.share),
-        copies_then old m s was.1 did.value, copies_same s, known.with_gates-now.ensures.shut,
+        copies_then old m s was.1 did.value, copies_same s, subst (λ (h : Graph). (vm : ℕ) → vm < 64 → (wired h vm).mode ≢ 0 → (test_bit mask vm ≡ true) ⊎ LeadsOut h vm) known.tell_links.ensures.graph known.with_gates-now.ensures.shut,
         spared_none s s mask (uncopied_none s.share), noted_none s.share s.share (uncopied_none s.share) )
 
 pub net_run_switched-loop-i-init {𝓁} : net_run_switched-loop-i-init-goal {𝓁}
 net_run_switched-loop-i-init known =
     let old = known.args.hw.old in
     let g = known.args.wires.old.graph in
+    let first = known.tell_links.ensures in
+    let t = known.borrow-tell_links-2.new in
     elim known.if-nat.branch [
     | inl way ↦
-        let is = begun old way.borrow-nic_works.new way.nic_works-ours.ensures.value in
-        subst (λ (x : Machine). (0 ≤ 8) × CopiesOnlyIn old x × (g ≡ g) × Rounds old x g 0) (sym way.hw-is) (omega, is.0, refl, rounds_start old _ g is.1)
+        let is = begun t way.borrow-nic_works.new way.nic_works-ours.ensures.value in
+        subst (λ (x : Machine). (0 ≤ 8) × CopiesOnlyIn old x × (known.borrow-tell_links.new.graph ≡ g) × Rounds old x g 0) (sym way.hw-is)
+          (omega, copies_then old t _ first.value is.0, first.graph, rounds_start old _ g (uncopied_then old.share t.share _ first.quiet is.1))
     | inr way ↦
-        subst (λ (x : Machine). (0 ≤ 8) × CopiesOnlyIn old x × (g ≡ g) × Rounds old x g 0) (sym way.hw-is)
-          (omega, copies_same old, refl, rounds_start old old g (uncopied_none old.share)) ]
+        subst (λ (x : Machine). (0 ≤ 8) × CopiesOnlyIn old x × (known.borrow-tell_links.new.graph ≡ g) × Rounds old x g 0) (sym way.hw-is)
+          (omega, first.value, first.graph, rounds_start old t g first.quiet) ]
 
 pub net_run_switched-loop-i-preserved {𝓁} : net_run_switched-loop-i-preserved-goal {𝓁}
 net_run_switched-loop-i-preserved known =
