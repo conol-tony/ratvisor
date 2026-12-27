@@ -60,7 +60,7 @@ found_tries G old x (z ∷ zs) y found next =
 
 -- What each change of a volume `v` can leave, has every other volume.
 kept_others : (d : Disk) (v : ℕ) (s : Image) → Kept d s → Recovers d s v
-kept_others d v s kept = (kept.0, kept.1, λ u lu _. kept.2 u lu)
+kept_others d v s kept = (kept.0, (λ w lt out. kept.1 w lt), λ u lu _. kept.2 u lu)
 
 pub creating_others : (d : Disk) (v sectors : ℕ) (name : Name) (s : Image) → Creating d v sectors name s → Recovers d s v
 creating_others d v sectors name s = elim [ inl kept ↦ kept_others d v s kept | inr made ↦ made.4 ]
@@ -144,7 +144,7 @@ pub load_not_refused {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (gho
 load_not_refused S store ghosts this disk refs buffer G old v loaded others found long refused =
     let x = store.disk disk.old in
     let has = others x.now found.2 in
-    refused refl has.0 (grind only (has.1, found.0, loaded.1)) (has.1 ∙ sym long)
+    refused refl has.0 (grind only (has.1 1 omega (inl omega), found.0, loaded.1)) (has.1 1 omega (inl omega) ∙ sym long)
 
 -- `load` is `Done` after a request that failed or was cut off, and after any number of `load`s that were.
 pub settled {𝓁} : (S : Type 0) (store : Store-Members {𝓁} S) (ghosts : Trivial {𝓁}) (this : ThisCall)
@@ -245,7 +245,14 @@ kept_meant zero r s kept = kept
 kept_meant (suc zero) r s kept = inl kept
 kept_meant (suc (suc zero)) r s kept = inl kept
 kept_meant (suc (suc (suc zero))) r s kept = inl kept
-kept_meant (suc (suc (suc (suc _)))) r s kept = inl kept
+kept_meant (suc (suc (suc (suc zero)))) r s kept = inl kept
+kept_meant (suc (suc (suc (suc (suc zero))))) r s kept = inl kept
+kept_meant (suc (suc (suc (suc (suc (suc zero)))))) r s kept = inl kept
+kept_meant (suc (suc (suc (suc (suc (suc (suc zero))))))) r s kept =
+    (kept.0, (λ w lt _ _. kept.1 w lt), kept.2, inl (λ i li. kept.1 (64 + i) omega))
+kept_meant (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) r s kept =
+    (kept.0, (λ w _ lt. kept.1 w lt), kept.2, inl ((λ i li. kept.1 i omega), inl (λ i li. kept.1 (64 + i) omega)))
+kept_meant (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))) r s kept = kept
 
 pub asked_kept : (d : Disk) (s : Image) → d.frame.request.now ≡ d.now → d.frame.request.since ≡ d.since → Kept d s → Meant d.frame.request s
 asked_kept d s now since kept =

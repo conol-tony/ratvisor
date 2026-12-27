@@ -57,6 +57,18 @@ const MAP_ENTRIES: u64 = 65536;
 const AREA: u64 = 0x7365_6d75_6c6f_7672;
 const VOLUME: u64 = 0x656d_756c_6f76_7672;
 
+/// The first words of what 0.2 has besides (`docs/INVENTORY.md`): of its area, "rvarea02", of the selector in sector 1,
+/// "rvsel001", and of a bank, "rvgraph1".
+pub const AREA_NEXT: u64 = 0x3230_6165_7261_7672;
+pub const SELECTOR: u64 = 0x3130_306c_6573_7672;
+pub const GRAPH: u64 = 0x3168_7061_7267_7672;
+
+/// CRC32C's polynomial, its bits the other way round.
+const POLYNOMIAL: u64 = 0x82f6_3b78;
+
+/// The words of a bank: 256 sectors.
+pub type Bank = [u64; 16384];
+
 /// Room for what is copied at once: 64 sectors.
 pub type Buffer = [u64; 4096];
 
@@ -543,7 +555,7 @@ pub fn load<S: Store>(disk: &mut S, refs: &mut [u32], buffer: &mut Buffer) -> Ou
     if !disk.read(0, &mut words) {
         return Outcome::Failed;
     }
-    if words[0] != AREA || words[1] != chunks {
+    if words[0] != AREA && words[0] != AREA_NEXT || words[1] != chunks {
         return Outcome::Refused;
     }
     forget(refs);
@@ -686,6 +698,9 @@ pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, lo: u64, hi: u64, 
     }
     ensures no_source { result ≢ types.NoSource }
     ensures not_ready { result ≢ types.NotReady }
+    ensures steady {
+        result ≡ types.Created → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+    }
     ensures valid {
         result ≡ types.Created → (vol < 128) × (sectors ≤ 33554432)
           × specs.NameOk (specs.make_name lo hi)
@@ -766,6 +781,9 @@ pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, lo: u
     }
     ensures bad_size { result ≢ types.BadSize }
     ensures not_ready { result ≢ types.NotReady }
+    ensures steady {
+        result ≡ types.Created → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+    }
     ensures valid {
         result ≡ types.Created → (from < 128) × (to < 128) × (from ≢ to)
           × specs.NameOk (specs.make_name lo hi)
@@ -840,6 +858,9 @@ pub fn delete<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut B
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
           × ((128 ≤ vol) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ false))
+    }
+    ensures steady {
+        result ≡ types.Done → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
     }
     ensures valid {
         result ≡ types.Done → (vol < 128) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
@@ -1043,6 +1064,7 @@ fn own<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, chunk: u64, buffer: &
           × ((u : ℕ) → u < 128 → specs.name_of (S-Store.disk disk.new).now u ≡ specs.name_of (S-Store.disk disk.old).now u)
           × ((S-Store.disk disk.new).since ≡ (S-Store.disk disk.new).now ∷ [])
           × ((S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed)
+          × specs.Low (S-Store.disk disk.old).now (S-Store.disk disk.new).now
     }
     ensures no_room {
         result ≡ types.NoRoom → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
@@ -1103,6 +1125,7 @@ fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: 
           × specs.Written (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol sector from.now
           × ((S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed)
     }
+    ensures steady { result ≡ true → specs.Low (S-Store.disk disk.old).now (S-Store.disk disk.new).now }
     ensures crash {
         specs.Covers (specs.Putting (S-Store.disk disk.old) vol sector from.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
     }
@@ -1129,6 +1152,7 @@ pub fn write<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, sector: u64, fr
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
           × ¬ (specs.Valid (S-Store.disk disk.old).now vol sector (length from.now))
     }
+    ensures steady { result ≡ types.Done → specs.Low (S-Store.disk disk.old).now (S-Store.disk disk.new).now }
     ensures valid { result ≡ types.Done → specs.Valid (S-Store.disk disk.old).now vol sector (length from.now) }
     ensures full {
         result ≡ types.Full → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
@@ -1163,4 +1187,997 @@ pub fn write<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, sector: u64, fr
             if overwrite(disk, refs, vol, sector, from, chunk) { Outcome::Done } else { Outcome::Failed }
         }
     }
+}
+
+/// 64 more bits of a CRC32C.
+fn crc_word(crc: u64, word: u64) -> u64
+    ensures { result ≡ specs.crc_bits 64 (bit_xor crc word) }
+{
+    let mut x = crc ^ word;
+    let mut left: u64 = 64;
+    while left > 0 {
+        x = if x % 2 == 0 { x / 2 } else { (x / 2) ^ POLYNOMIAL };
+        left -= 1;
+    }
+    x
+}
+
+/// The CRC32C of these words, each from its lowest byte up.
+pub fn crc(words: &[u64]) -> u64
+    ensures { result ≡ specs.crc_of (specs.word_of words.now) (length words.now) }
+{
+    let mut x: u64 = 0xffff_ffff;
+    let mut i: usize = 0;
+    while i < words.len() {
+        x = crc_word(x, words[i]);
+        i += 1;
+    }
+    x ^ 0xffff_ffff
+}
+
+/// Puts the CRC of a sector in its last word.
+pub fn seal_sector(words: &mut [u64; 64])
+    ensures { (i : ℕ) → i < 64 → specs.get_or words.new i 0 ≡ specs.sealed (specs.word_of words.old) i }
+{
+    words[63] = 0;
+    let sum = crc(&*words);
+    words[63] = sum;
+}
+
+/// Whether two sectors have the same words.
+pub fn same_words(a: &[u64; 64], b: &[u64; 64]) -> bool
+    ensures same { result ≡ true → (i : ℕ) → i < 64 → specs.get_or a.now i 0 ≡ specs.get_or b.now i 0 }
+    ensures other { result ≡ false → ¬ ((i : ℕ) → i < 64 → specs.get_or a.now i 0 ≡ specs.get_or b.now i 0) }
+{
+    let mut i: usize = 0;
+    while i < 64 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether all words of a sector from `from` on are zero.
+pub fn no_more(words: &[u64; 64], from: u64) -> bool
+    ensures none { result ≡ true → (i : ℕ) → from ≤ i → i < 64 → specs.get_or words.now i 0 ≡ 0 }
+    ensures some { result ≡ false → (i : ℕ) × (from ≤ i) × (i < 64) × (specs.get_or words.now i 0 ≢ 0) }
+{
+    let mut i = from;
+    while i < 64 {
+        if words[i as usize] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// What the header of an area of 0.2 has.
+fn header_words(chunks: u64, area: u64) -> [u64; 64]
+    ensures { (i : ℕ) → i < 64 → specs.get_or result i 0 ≡ specs.sealed (specs.header_word chunks area) i }
+{
+    let mut words = [0u64; 64];
+    words[0] = AREA_NEXT;
+    words[1] = chunks;
+    words[2] = area;
+    words[3] = 2;
+    seal_sector(&mut words);
+    words
+}
+
+/// Which generation of the inventory an area has selected: the area's ID and its chunks, the generation, 0 if nothing was
+/// published yet, and the CRC of its bank. Two that are the same are the same inventory of the same area.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Seal {
+    pub area: u64,
+    pub chunks: u64,
+    pub generation: u64,
+    pub sum: u64,
+}
+
+/// The selector's sector.
+fn selector_words(seal: Seal) -> [u64; 64]
+    ensures { (i : ℕ) → i < 64 → specs.get_or result i 0 ≡ specs.sealed (specs.selector_word seal.chunks seal.area seal.generation seal.sum) i }
+{
+    let mut words = [0u64; 64];
+    words[0] = SELECTOR;
+    words[1] = 1;
+    words[2] = seal.area;
+    words[3] = seal.generation;
+    if seal.generation != 0 {
+        words[4] = if seal.generation % 2 == 1 { 1 } else { 2 };
+        words[5] = 256;
+    }
+    words[6] = seal.sum;
+    words[8] = seal.chunks;
+    seal_sector(&mut words);
+    words
+}
+
+/// Where the bank of a generation starts.
+pub fn bank_at(generation: u64) -> u64
+    ensures { (result ≡ specs.bank_at generation) × ((result ≡ 192) ⊎ (result ≡ 448)) }
+{
+    if generation % 2 == 1 { 192 } else { 448 }
+}
+
+/// What an area says of its inventory.
+#[derive(Clone, Copy)]
+pub enum Choice {
+    /// Nothing was published yet.
+    Empty,
+    /// This generation holds, and its bank is as it should be.
+    Found,
+    /// It is not an area of 0.2, or its header, selector or bank is damaged. Then no generation holds: **the other bank is not
+    /// looked at**, and an empty inventory is not taken instead.
+    Bad,
+    /// The drive did not say.
+    Unread,
+}
+
+/// Which generation of the inventory holds, and what it says. It writes nothing.
+pub fn select<S: Store>(disk: &mut S, seal: &mut Seal, bank: &mut Bank) -> Choice
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures same { result ≢ types.Unread → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures empty {
+        result ≡ types.Empty → specs.Chosen (S-Store.disk disk.old).now seal.new.area 0 0
+          × (seal.new.generation ≡ 0) × (seal.new.sum ≡ 0) × (seal.new.chunks ≡ (S-Store.disk disk.old).now 1)
+    }
+    ensures found {
+        result ≡ types.Found → specs.Chosen (S-Store.disk disk.old).now seal.new.area seal.new.generation seal.new.sum
+          × (1 ≤ seal.new.generation) × (seal.new.chunks ≡ (S-Store.disk disk.old).now 1)
+          × specs.Reads (S-Store.disk disk.old).now (specs.bank_at seal.new.generation) bank.new
+    }
+    ensures bad {
+        result ≡ types.Bad → (area gen total : ℕ) → ¬ (specs.Chosen (S-Store.disk disk.old).now area gen total)
+    }
+    ensures kept { result ≢ types.Empty → result ≢ types.Found → seal.new ≡ seal.old }
+    ensures lost { result ≡ types.Unread → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut words = [0u64; 64];
+    if !disk.read(0, &mut words) {
+        return Choice::Unread;
+    }
+    let chunks = words[1];
+    let area = words[2];
+    let header = header_words(chunks, area);
+    if chunks > CHUNKS || area == 0 || !same_words(&words, &header) {
+        return Choice::Bad;
+    }
+    let mut chooses = [0u64; 64];
+    if !disk.read(1, &mut chooses) {
+        return Choice::Unread;
+    }
+    let found = Seal { area, chunks, generation: chooses[3], sum: chooses[6] };
+    let selector = selector_words(found);
+    if !same_words(&chooses, &selector) {
+        return Choice::Bad;
+    }
+    if found.generation == 0 {
+        if found.sum != 0 {
+            return Choice::Bad;
+        }
+        *seal = found;
+        return Choice::Empty;
+    }
+    if !disk.read(bank_at(found.generation), &mut *bank) {
+        return Choice::Unread;
+    }
+    let sum = crc(&*bank);
+    if bank[0] != GRAPH || bank[1] != 1 || bank[2] != area || bank[3] != found.generation || sum != found.sum {
+        return Choice::Bad;
+    }
+    *seal = found;
+    Choice::Found
+}
+
+/// Publishes the next generation, which is what `bank` says. It has the drive keep all that was written before, writes the bank
+/// that is not selected, has it kept, and then writes sector 1 alone, which selects it. So whenever the power goes, the old
+/// generation is there in full, or the new one is, and the volumes are as they were.
+///
+/// `Refused` is a bank whose first four words are not those of the next generation, or that there is no next one. After `Failed`
+/// nobody knows which of the two holds, and `select` has to say it.
+pub fn publish<S: Store>(disk: &mut S, seal: &mut Seal, bank: &Bank) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old)
+          × specs.Chosen (S-Store.disk disk.old).now seal.old.area seal.old.generation seal.old.sum
+          × (seal.old.chunks ≡ (S-Store.disk disk.old).now 1)
+          × ((s : specs.Image) → specs.Publishing (S-Store.disk disk.old) seal.old.area seal.old.generation bank.now s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Alike (S-Store.disk disk.old).now (S-Store.disk disk.new).now
+          × specs.Aside (S-Store.disk disk.old).now (S-Store.disk disk.new).now (seal.old.generation + 1)
+          × specs.Published (S-Store.disk disk.new).now seal.old.area (seal.old.generation + 1) bank.now
+    }
+    ensures next {
+        result ≡ types.Done → (seal.new.area ≡ seal.old.area) × (seal.new.chunks ≡ seal.old.chunks)
+          × (seal.new.generation ≡ seal.old.generation + 1) × (seal.new.sum ≡ specs.crc_of (specs.word_of bank.now) 16384)
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old)
+          × ((seal.old.generation ≡ 18446744073709551615) ⊎ ((specs.get_or bank.now 0 0 ≢ 3560219069269898866)
+              ⊎ ((specs.get_or bank.now 1 0 ≢ 1) ⊎ ((specs.get_or bank.now 2 0 ≢ seal.old.area)
+              ⊎ (specs.get_or bank.now 3 0 ≢ seal.old.generation + 1)))))
+    }
+    ensures full { result ≢ types.Full }
+    ensures kept { result ≢ types.Done → seal.new ≡ seal.old }
+    ensures crash {
+        specs.Covers (specs.Publishing (S-Store.disk disk.old) seal.old.area seal.old.generation bank.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Publishing (S-Store.disk disk.old) seal.old.area seal.old.generation bank.now (S-Store.disk disk.new).now
+    }
+{
+    if seal.generation == 0xffff_ffff_ffff_ffff || bank[0] != GRAPH || bank[1] != 1 || bank[2] != seal.area || bank[3] != seal.generation + 1 {
+        return Outcome::Refused;
+    }
+    let next = Seal { area: seal.area, chunks: seal.chunks, generation: seal.generation + 1, sum: crc(bank) };
+    let selector = selector_words(next);
+    if !disk.flush() {
+        return Outcome::Failed;
+    }
+    if !disk.write(&Order { at: bank_at(next.generation), words: bank }) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 1, &selector) {
+        return Outcome::Failed;
+    }
+    *seal = next;
+    Outcome::Done
+}
+
+/// Which ID an upgrade that was cut off gave to an area, or 0: that of the selector in sector 1, if it is the empty one of an area
+/// with as many chunks. `said` is whether the drive said what is there.
+pub fn prepared<S: Store>(disk: &mut S, chunks: u64, said: &mut bool) -> u64
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures some {
+        result ≢ 0 → (chunks ≡ (S-Store.disk disk.old).now 1) → specs.Selector (S-Store.disk disk.old).now result 0 0
+    }
+    ensures said { said.new ≡ true → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures unsaid { said.new ≡ false → (result ≡ 0) × specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut words = [0u64; 64];
+    *said = disk.read(1, &mut words);
+    if !*said {
+        return 0;
+    }
+    let area = words[2];
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    if same_words(&words, &selector) { area } else { 0 }
+}
+
+/// Makes an area of 0.1 one of 0.2, with the ID `area` and an inventory in which nothing was published. **There is no way back.** It
+/// writes sector 1, has it kept, and then writes sector 0, so it is an area of 0.1 until all of that is there. Nothing else in the area
+/// changes. `Refused` means that it is not `Upgradable`, and that nothing was written.
+pub fn upgrade<S: Store>(disk: &mut S, area: u64) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old)
+          × ((s : specs.Image) → specs.Upgrading (S-Store.disk disk.old) area s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Alike (S-Store.disk disk.old).now (S-Store.disk disk.new).now
+          × ((w : ℕ) → 128 ≤ w → (S-Store.disk disk.new).now w ≡ (S-Store.disk disk.old).now w)
+          × specs.Chosen (S-Store.disk disk.new).now area 0 0
+    }
+    ensures valid { result ≡ types.Done → specs.Upgradable (S-Store.disk disk.old).now area }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × ¬ (specs.Upgradable (S-Store.disk disk.old).now area)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Upgrading (S-Store.disk disk.old) area) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Upgrading (S-Store.disk disk.old) area (S-Store.disk disk.new).now
+    }
+{
+    let mut words = [0u64; 64];
+    if !disk.read(0, &mut words) {
+        return Outcome::Failed;
+    }
+    let chunks = words[1];
+    if area == 0 || words[0] != AREA || (words[2] != 0 && words[2] != area) || !no_more(&words, 3) {
+        return Outcome::Refused;
+    }
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    let mut chooses = [0u64; 64];
+    if !disk.read(1, &mut chooses) {
+        return Outcome::Failed;
+    }
+    if !no_more(&chooses, 0) && !same_words(&chooses, &selector) {
+        return Outcome::Refused;
+    }
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        let mut record = [0u64; 64];
+        if !disk.read(TABLE + vol, &mut record) {
+            return Outcome::Failed;
+        }
+        if record[0] == VOLUME && !no_more(&record, 4) {
+            return Outcome::Refused;
+        }
+        vol += 1;
+    }
+    let header = header_words(chunks, area);
+    if !commit(disk, 1, &selector) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 0, &header) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Makes the area one of 0.2, with the ID `area`, which holds no volumes and in whose inventory nothing was published yet. **All that
+/// was in it is lost.** The old header goes first, so there is never one that the selector does not belong to.
+pub fn format_next<S: Store>(disk: &mut S, refs: &mut [u32], area: u64, buffer: &mut Buffer) -> Outcome
+    requires { (s : specs.Image) → specs.Blend (S-Store.disk disk.old) 0 192 s → S-Store.promise (S-Store.disk disk.old).frame s }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × ((v : ℕ) → v < 128 → specs.there (S-Store.disk disk.new).now v ≡ false)
+          × specs.Chosen (S-Store.disk disk.new).now area 0 0
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((area ≡ 0) ⊎ ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).frame.size < 132096 + length refs.old * 512)))
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Blend (S-Store.disk disk.old) 0 192) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures failed { result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let chunks = refs.len() as u64;
+    if area == 0 || chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {
+        return Outcome::Refused;
+    }
+    forget(refs);
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    let header = header_words(chunks, area);
+    let nothing = [0u64; 64];
+    if !commit(disk, 0, &nothing) {
+        return Outcome::Failed;
+    }
+    if !clear(disk, TABLE, VOLUMES, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 1, &selector) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 0, &header) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Reads all words of volume `vol`'s record, also where there is no volume.
+pub fn record_of<S: Store>(disk: &mut S, vol: u64, words: &mut [u64; 64]) -> bool
+    requires { (132096 ≤ (S-Store.disk disk.old).frame.size) × (vol < 128) }
+    ensures same { result ≡ true → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures got { result ≡ true → specs.Recorded (S-Store.disk disk.old).now vol words.new }
+    ensures lost { result ≡ false → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut record = [0u64; 64];
+    let said = disk.read(TABLE + vol, &mut record);
+    *words = record;
+    said
+}
+
+/// Makes volume `vol` with this whole record, which says how large it is: it has no name, and holds zeros. So what a hidden volume
+/// belongs to is there with the volume, or none of the two is.
+pub fn create_as<S: Store>(disk: &mut S, vol: u64, record: &[u64; 64], buffer: &mut Buffer) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old)
+          × ((s : specs.Image) → specs.Making (S-Store.disk disk.old) vol record.now s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+          × (specs.there (S-Store.disk disk.new).now vol ≡ true)
+          × ((w : ℕ) → w < 2147483648 → specs.content (S-Store.disk disk.new).now vol w ≡ 0)
+          × specs.Recorded (S-Store.disk disk.new).now vol record.now
+          × specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+    }
+    ensures valid { result ≡ types.Done → specs.Makable (S-Store.disk disk.old).now vol record.now }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × ¬ (specs.Makable (S-Store.disk disk.old).now vol record.now)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Making (S-Store.disk disk.old) vol record.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Making (S-Store.disk disk.old) vol record.now (S-Store.disk disk.new).now
+    }
+{
+    if vol >= VOLUMES || record[0] != VOLUME || record[1] > VOLUME_SECTORS || record[2] != 0 || record[3] != 0 {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, TABLE + vol, record) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Makes volume `to` a clone of volume `from` with this whole record, which has `from`'s size and no name.
+pub fn clone_as<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, record: &[u64; 64], buffer: &mut Buffer) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
+          × ((s : specs.Image) → specs.Branching (S-Store.disk disk.old) from to record.now s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+          × specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now from to
+          × specs.Recorded (S-Store.disk disk.new).now to record.now
+          × specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+    }
+    ensures valid { result ≡ types.Done → specs.Branchable (S-Store.disk disk.old).now from to record.now }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ¬ (specs.Branchable (S-Store.disk disk.old).now from to record.now)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Branching (S-Store.disk disk.old) from to record.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures spared { result ≢ types.Failed → (S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Branching (S-Store.disk disk.old) from to record.now (S-Store.disk disk.new).now
+    }
+{
+    if from >= VOLUMES || to >= VOLUMES || record[0] != VOLUME || record[2] != 0 || record[3] != 0 {
+        return Outcome::Refused;
+    }
+    let mut from_words = [0u64; 64];
+    if !disk.read(TABLE + from, &mut from_words) {
+        return Outcome::Failed;
+    }
+    if from_words[0] != VOLUME || from_words[1] != record[1] {
+        return Outcome::Refused;
+    }
+    let mut to_words = [0u64; 64];
+    if !disk.read(TABLE + to, &mut to_words) {
+        return Outcome::Failed;
+    }
+    if to_words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, TABLE + to, record) {
+        return Outcome::Failed;
+    }
+    match count_in(disk, refs, to, buffer) {
+        Tally::Counted => Outcome::Done,
+        Tally::Bad => Outcome::Failed,
+        Tally::Lost => Outcome::Failed,
+    }
+}
+
+// ---- What the banks say of the volumes (docs/INVENTORY.md) ----
+
+/// No row, no place: one more than the last word of a bank.
+pub const NOWHERE: u64 = 16384;
+
+/// How many places in a bank name a volume: 128 bindings, the state and the root of 128 images, and 4 targets.
+pub const PLACES: u64 = 388;
+
+/// The first of the places that are targets of the pending operation.
+pub const TARGETS: u64 = 384;
+
+/// The pending operations.
+pub const BUILD: u64 = 1;
+pub const CLEAN: u64 = 2;
+
+/// A volume's number plus 1, or 129 for what is no number of one.
+fn marked(number: u64) -> u64
+    ensures { result ≡ specs.marked number }
+{
+    if number < VOLUMES { number + 1 } else { 129 }
+}
+
+/// Which volume place `k` of the bank refers to: its number plus 1, or 0 for none, or 129 for what is no volume's number.
+pub fn refers(bank: &Bank, k: u64) -> u64
+    requires { k < 388 }
+    ensures { result ≡ specs.refers bank.now k }
+{
+    if k < 128 {
+        let at = (6272 + k * 8) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at + 1]) }
+    } else if k < 256 {
+        let at = (7296 + (k - 128) * 64) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at + 7]) }
+    } else if k < 384 {
+        let at = (7296 + (k - 256) * 64) as usize;
+        if bank[at] == 0 || bank[at + 8] == 128 { 0 } else { marked(bank[at + 8]) }
+    } else {
+        let at = (24 + (k - 384) * 8) as usize;
+        if bank[at] == 0 { 0 } else { marked(bank[at] - 1) }
+    }
+}
+
+/// The first place of the bank that refers to volume `vol`, or `PLACES`.
+pub fn who(bank: &Bank, vol: u64) -> u64
+    requires { vol < 128 }
+    ensures { result ≤ 388 }
+    ensures its { result < 388 → specs.refers bank.now result ≡ vol + 1 }
+    ensures first { (k : ℕ) → k < result → specs.refers bank.now k ≢ vol + 1 }
+{
+    let mut k: u64 = 0;
+    while k < PLACES {
+        if refers(bank, k) == vol + 1 {
+            return k;
+        }
+        k += 1;
+    }
+    PLACES
+}
+
+/// Whether no two places of the bank refer to the same volume, and none to what is no volume's number.
+fn alone(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Exclusive bank.now }
+{
+    let mut i: u64 = 0;
+    while i < PLACES {
+        let its = refers(bank, i);
+        if its > VOLUMES {
+            return false;
+        }
+        let mut j: u64 = i + 1;
+        while j < PLACES {
+            if its != 0 && refers(bank, j) == its {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The stable ID in place `k` of those that have one: 64 machines, 8 switches, 128 bindings, 128 images.
+fn named(bank: &Bank, k: u64) -> u64
+    requires { k < 328 }
+    ensures { result ≡ specs.named bank.now k }
+{
+    let at = if k < 64 { 64 + k * 64 } else if k < 72 { 4160 + (k - 64) * 64 } else if k < 200 { 6272 + (k - 72) * 8 } else { 7296 + (k - 200) * 64 };
+    bank[at as usize]
+}
+
+/// Whether each stable ID is in one place only, and less than the next one.
+fn once(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Once bank.now }
+{
+    let mut i: u64 = 0;
+    while i < 328 {
+        let its = named(bank, i);
+        if its != 0 && its >= bank[4] {
+            return false;
+        }
+        let mut j: u64 = i + 1;
+        while j < 328 {
+            if its != 0 && named(bank, j) == its {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the words from `from` to before `to` are all zeros.
+fn all_zero(bank: &Bank, from: u64, to: u64) -> bool
+    requires { to ≤ 16384 }
+{
+    let mut i = from;
+    while i < to {
+        if bank[i as usize] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How many rows there are from word `from` to before `to`, of `long` words each, or `NOWHERE` if one has something after its
+/// first `used` words, or is no row and not all zeros.
+fn rows(bank: &Bank, from: u64, to: u64, long: u64, used: u64) -> u64
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
+{
+    let mut n: u64 = 0;
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return NOWHERE;
+        }
+        if bank[at as usize] == 0 {
+            if !all_zero(bank, at, end) {
+                return NOWHERE;
+            }
+        } else {
+            if n >= 128 || !all_zero(bank, at + used % 65, end) {
+                return NOWHERE;
+            }
+            n += 1;
+        }
+        at = end;
+    }
+    n
+}
+
+/// Where the row with the stable ID `id` begins, of those from word `from` to before `to` with `long` words each, or `NOWHERE`.
+pub fn row_of(bank: &Bank, from: u64, to: u64, long: u64, id: u64) -> u64
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
+    ensures { (result ≡ 16384) ⊎ (result + long ≤ to) }
+{
+    if id == 0 {
+        return NOWHERE;
+    }
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return NOWHERE;
+        }
+        if bank[at as usize] == id {
+            return at;
+        }
+        at = end;
+    }
+    NOWHERE
+}
+
+/// Where the binding with that ID begins, or `NOWHERE`.
+pub fn binding_of(bank: &Bank, id: u64) -> u64
+    ensures { (result ≡ 16384) ⊎ (result + 8 ≤ 7296) }
+{
+    row_of(bank, 6272, 7296, 8, id)
+}
+
+/// Where the image with that ID begins, or `NOWHERE`.
+pub fn image_of(bank: &Bank, id: u64) -> u64
+    ensures { (result ≡ 16384) ⊎ (result + 64 ≤ 15488) }
+{
+    row_of(bank, 7296, 15488, 64, id)
+}
+
+/// Whether the head's pending operation is one, or none.
+fn pending_good(bank: &Bank) -> bool
+{
+    if bank[12] == 0 {
+        return all_zero(bank, 13, 64);
+    }
+    if bank[12] > CLEAN || bank[16] > 64 || bank[19] > 64 || bank[21] > 4 || bank[22] != 0 || bank[23] != 0 || !all_zero(bank, 56, 64) {
+        return false;
+    }
+    if bank[17] > bank[4] || bank[18] > bank[4] - bank[17] {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 4 {
+        let at = (24 + i * 8) as usize;
+        if i >= bank[21] {
+            if !all_zero(bank, 24 + i * 8, 32 + i * 8) {
+                return false;
+            }
+        } else {
+            let kind = bank[at + 1];
+            if bank[at] == 0 || kind == 0 || kind > 3 || bank[at + 2] == 0 || bank[at + 2] > VOLUME_SECTORS || bank[at + 7] != 0 {
+                return false;
+            }
+            if kind == 1 {
+                if bank[at + 6] != 0 || bank[at + 3] >= bank[4] {
+                    return false;
+                }
+            } else if bank[at + 3] == 0 || bank[at + 3] != bank[20] || bank[at + 4] != 0 || bank[at + 5] != 0 || bank[at + 6] > 128 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether each machine's volume has a binding, with as many sectors, and is no other machine's; and each one's image is there.
+fn machines_good(bank: &Bank) -> bool
+{
+    let mut slot: u64 = 0;
+    while slot < 64 {
+        let at = (64 + slot * 64) as usize;
+        if bank[at] != 0 {
+            if bank[at + 1] != slot || bank[at + 6] > 2 || bank[at + 8] > 2 {
+                return false;
+            }
+            if (bank[at + 6] == 0) != (bank[at + 7] == 0) || (bank[at + 8] == 2) != (bank[at + 9] != 0) {
+                return false;
+            }
+            if bank[at + 7] != 0 && image_of(bank, bank[at + 7]) == NOWHERE {
+                return false;
+            }
+            if bank[at + 9] != 0 {
+                let its = binding_of(bank, bank[at + 9]);
+                if its == NOWHERE || bank[(its + 2) as usize] != bank[at + 10] {
+                    return false;
+                }
+                let mut other = slot + 1;
+                while other < 64 {
+                    if bank[(64 + other * 64) as usize] != 0 && bank[(64 + other * 64 + 9) as usize] == bank[at + 9] {
+                        return false;
+                    }
+                    other += 1;
+                }
+            }
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// Whether each image is ready, and the machine that it seals, if it seals one, is there and says so too.
+fn images_good(bank: &Bank) -> bool
+{
+    let mut i: u64 = 0;
+    while i < 128 {
+        let at = (7296 + i * 64) as usize;
+        if bank[at] != 0 {
+            if bank[at + 16] != 1 || (bank[at + 8] == 128) != (bank[at + 11] == 0) {
+                return false;
+            }
+            if bank[at + 17] != 0 {
+                let its = row_of(bank, 64, 4160, 64, bank[at + 17]);
+                if its == NOWHERE || bank[(its + 7) as usize] != bank[at] {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the bank is one of area `area` and that generation, as far as volumes and what refers to them go: what has to be zero is,
+/// the counts are right, no two rows have the same ID or volume, and nothing refers to a target of the pending operation. What
+/// the machines' network rows say is not looked at here.
+pub fn good(bank: &Bank, area: u64, generation: u64) -> bool
+    ensures { result ≡ true → specs.Exclusive bank.now × specs.Once bank.now }
+{
+    if bank[0] != GRAPH || bank[1] != 1 || bank[2] != area || bank[3] != generation || bank[4] == 0 || bank[11] != 0 {
+        return false;
+    }
+    if rows(bank, 64, 4160, 64, 28) != bank[5] || rows(bank, 4160, 4672, 64, 3) != bank[6] || rows(bank, 4672, 5696, 64, 6) != bank[7] {
+        return false;
+    }
+    if rows(bank, 5696, 6208, 8, 4) != bank[8] || rows(bank, 6272, 7296, 8, 5) != bank[9] || rows(bank, 7296, 15488, 64, 18) != bank[10] {
+        return false;
+    }
+    if !all_zero(bank, 6222, 6272) || !all_zero(bank, 15488, 16384) {
+        return false;
+    }
+    pending_good(bank) && machines_good(bank) && images_good(bank) && once(bank) && alone(bank)
+}
+
+/// The record that the volume of place `k` has to have, if the place refers to one: a public one, or a hidden one, which says
+/// what it belongs to.
+pub fn record_for(bank: &Bank, k: u64) -> [u64; 64]
+    requires { k < 388 }
+    ensures { specs.get_or result 0 0 ≡ 7308626878879135346 }
+{
+    let mut record = [0u64; 64];
+    let mut role: u64 = 0;
+    let mut image: u64 = 0;
+    let mut number: u64 = 0;
+    let mut other: u64 = 0;
+    if k < 128 {
+        let at = (6272 + k * 8) as usize;
+        record[1] = bank[at + 2];
+        record[2] = bank[at + 3];
+        record[3] = bank[at + 4];
+    } else if k < 384 {
+        let at = (7296 + (k - 128) % 128 * 64) as usize;
+        image = bank[at];
+        if k < 256 {
+            role = 1;
+            record[1] = bank[at + 10];
+            number = bank[at + 7];
+            other = bank[at + 8];
+        } else {
+            role = 2;
+            record[1] = bank[at + 11];
+            number = bank[at + 8];
+            other = bank[at + 7];
+        }
+    } else {
+        let at = (24 + (k - 384) * 8) as usize;
+        record[1] = bank[at + 2];
+        if bank[at + 1] < 2 {
+            record[2] = bank[at + 4];
+            record[3] = bank[at + 5];
+        } else {
+            role = if bank[at + 1] == 2 { 1 } else { 2 };
+            image = bank[at + 3];
+            number = if bank[at] == 0 { 0 } else { bank[at] - 1 };
+            other = bank[at + 6];
+        }
+    }
+    if role != 0 {
+        record[4] = role;
+        record[5] = image;
+        record[6] = bank[2];
+        record[7] = number;
+        record[8] = other;
+    }
+    record[0] = VOLUME;
+    if role != 0 {
+        seal_sector(&mut record);
+    }
+    record
+}
+
+/// What came of looking at the drive: it is as it has to be, or it is not, or the drive did not say.
+#[derive(Clone, Copy)]
+pub enum Fit {
+    Right,
+    Wrong,
+    Unsaid,
+}
+
+/// Whether the volumes are what the bank says: each one that a row refers to is there with just the record that it has to have; so is each
+/// target that is there; and no other volume is a hidden one. It reads only.
+pub fn fits<S: Store>(disk: &mut S, bank: &Bank) -> Fit
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures same { result ≢ types.Unsaid → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures right { result ≡ types.Right → specs.Backed (S-Store.disk disk.old).now bank.now }
+    ensures lost { result ≡ types.Unsaid → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        let mut record = [0u64; 64];
+        if !disk.read(TABLE + vol, &mut record) {
+            return Fit::Unsaid;
+        }
+        let k = who(bank, vol);
+        if record[0] != VOLUME {
+            if k < TARGETS {
+                return Fit::Wrong;
+            }
+        } else if k >= PLACES {
+            if !no_more(&record, 4) {
+                return Fit::Wrong;
+            }
+        } else {
+            let its = record_for(bank, k);
+            if !same_words(&record, &its) {
+                return Fit::Wrong;
+            }
+        }
+        vol += 1;
+    }
+    Fit::Right
+}
+
+/// Whether the words from `from` to before `to` are the same in both.
+fn alike(a: &Bank, at: u64, b: &Bank, other: u64, long: u64) -> bool
+    requires { (at + long ≤ 16384) × (other + long ≤ 16384) }
+{
+    let mut i: u64 = 0;
+    while i < long {
+        if a[(at + i) as usize] != b[(other + i) as usize] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `new` can be the generation after `old`, by what the two say. IDs are never given again: one from before `old`'s next ID is
+/// that of the same row as there, or was reserved for this. While an operation is pending, only its end can come next, or CLEAN of
+/// just the same targets after BUILD.
+pub fn follows(old: &Bank, new: &Bank) -> bool
+    ensures {
+        result ≡ true → (specs.get_or old.now 4 0 ≤ specs.get_or new.now 4 0)
+          × (specs.get_or old.now 12 0 ≡ 2 → specs.get_or new.now 12 0 ≡ 0)
+    }
+{
+    if new[4] < old[4] {
+        return false;
+    }
+    if old[12] != 0 && new[12] != 0 && (old[12] != BUILD || new[12] != CLEAN || !alike(old, 17, new, 17, 39)) {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 128 {
+        let id = new[(6272 + i * 8) as usize];
+        if id != 0 && id < old[4] {
+            let was = binding_of(old, id);
+            if was == NOWHERE {
+                if !reserved(old, id) {
+                    return false;
+                }
+            } else if !alike(old, was, new, 6272 + i * 8, 8) {
+                return false;
+            }
+        }
+        let image = new[(7296 + i * 64) as usize];
+        if image != 0 && image < old[4] && image_of(old, image) == NOWHERE && !reserved(old, image) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the pending BUILD has that ID reserved.
+fn reserved(bank: &Bank, id: u64) -> bool
+{
+    bank[12] == BUILD && id >= bank[17] && id - bank[17] < bank[18]
+}
+
+/// Whether the drive is ready for `new` after `old`, as far as targets go. **A volume that was to be removed has to be gone before the
+/// operation is over**: only then can its number be used again. One that was made has to be in a row of `new`. And what is to be made is
+/// not there yet. It reads only.
+pub fn settles<S: Store>(disk: &mut S, old: &Bank, new: &Bank) -> Fit
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures same { result ≢ types.Unsaid → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures right {
+        result ≡ types.Right → specs.get_or old.now 12 0 ≡ 2 → specs.get_or new.now 12 0 ≡ 0 → specs.Cleaned (S-Store.disk disk.old).now old.now
+    }
+    ensures lost { result ≡ types.Unsaid → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut i: u64 = 0;
+    while i < 4 {
+        let ends = old[12] != 0 && new[12] == 0;
+        let begins = old[12] == 0 && new[12] == BUILD;
+        let mark = if ends { refers(old, 384 + i) } else if begins { refers(new, 384 + i) } else { 0 };
+        if mark != 0 && mark <= VOLUMES {
+            let mut record = [0u64; 64];
+            if !disk.read(TABLE + (mark - 1), &mut record) {
+                return Fit::Unsaid;
+            }
+            if record[0] == VOLUME && (begins || old[12] != BUILD || who(new, mark - 1) >= TARGETS) {
+                return Fit::Wrong;
+            }
+        }
+        i += 1;
+    }
+    Fit::Right
+}
+
+/// The inventory of an area in which none was published yet: nothing, and the first ID to be given is 1.
+pub fn first_bank(bank: &mut Bank, area: u64)
+    ensures { (specs.get_or bank.new 12 0 ≡ 0) × (specs.get_or bank.new 3 0 ≡ 0) }
+{
+    *bank = [0; 16384];
+    bank[0] = GRAPH;
+    bank[1] = 1;
+    bank[2] = area;
+    bank[4] = 1;
 }
