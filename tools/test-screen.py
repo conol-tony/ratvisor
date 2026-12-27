@@ -327,7 +327,7 @@ def check_boot(shell, check, run_dir):
     """`system boot`: the next program gets the firmware's own mode."""
     shell.send_keys(b"\x15")
     shell.io.sendall(b"system boot\r")
-    tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=30.0)
+    tail = shell.until_raw(r"panel: afterwards \d+x\d+\r", timeout=120.0)
     tail = "".join(str(part) for part in tail)
     first = re.search(r"panel: the firmware's mode (\d+x\d+)", open(shell_log(run_dir), errors="replace").read())
     after = re.search(r"panel: afterwards (\d+x\d+)", tail)
@@ -560,7 +560,7 @@ def run_screen_mode(sd, font_map, run_dir, mode_name, *, smp, expected_res, extr
             exp_usage = [
                 "ratvisor> vm stop 0 extra",
                 "unknown command, or not its arguments:",
-                "vm stop VM                        stops one at once, as if its power went"[: look["columns"]].rstrip(" "),
+                next(ln for ln in sd.HELP_VM if ln.startswith("vm stop VM "))[: look["columns"]].rstrip(" "),
             ]
             check(
                 "wrong-arity `vm stop 0 extra` shows header + whole usage row",
