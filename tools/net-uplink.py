@@ -876,9 +876,11 @@ class Guests:
                 self.line(f"echo {data[i:i + 900]} {'>' if i == 0 else '>>'} /tmp/{file}.b")
             if self.line(f"base64 -d /tmp/{file}.b | gunzip > /tmp/{file}; md5sum < /tmp/{file}")[:32] != hashlib.md5(text.encode()).hexdigest():
                 raise RuntimeError(f"{name} has not got {file}")
-        # Its MTU is 1480 as DHCP says, and these tests are of the largest frames.
-        self.line("""perl -MSocket -e 'my ($c)=map{s{.*/}{}r}glob "/sys/class/net/e*";socket(S,2,2,0);ioctl(S,0x8922,pack("a16 i x20",$c,1500))'""")
+        self.line(self.WIDE)
         self.sh.console_detach()
+
+    # Its MTU is 1480 as it is told, and these tests are of the largest frames.
+    WIDE = """perl -MSocket -e 'my ($c)=map{s{.*/}{}r}glob "/sys/class/net/e*";socket(S,2,2,0);ioctl(S,0x8922,pack("a16 i x20",$c,1500))'"""
 
     def carrier(self, name):
         return self.at(name, "cat /sys/class/net/e*/carrier 2>&1")
@@ -895,7 +897,12 @@ class Guests:
         return [l for l in got.splitlines() if l.strip()]
 
     def sends(self, name, to, tag, size, seed, source=None):
-        return self.at(name, f"perl /tmp/frames send {to.hex()} {(source or self.mac[name]).hex()} {'none' if tag is None else '%04x' % tag} {size} {seed}")
+        line = f"perl /tmp/frames send {to.hex()} {(source or self.mac[name]).hex()} {'none' if tag is None else '%04x' % tag} {size} {seed}"
+        said = self.at(name, line)
+        if "Message too long" in said:                                          # its network was set up after `login`, with that MTU: nothing was sent
+            self.at(name, self.WIDE)
+            said = self.at(name, line)
+        return said
 
 
 def body(n, seed):
@@ -1219,30 +1226,36 @@ def saved(res, tmp):
 
 
 def cut(res, tmp):
-    """QEMU is killed around the uplink's three steps: the card is looked at, the graph is written, the way opens. The drive takes two writes a second,
-    so the seconds are places in between."""
+    """QEMU is killed around the uplink's three steps: the card is looked at, the graph is written, the way opens. The drive takes 50 writes a
+    second, and what is kept is some 260 of them: so most of the moments are in the middle of that, and the last is after it."""
     print("== QEMU killed while an uplink is made ==")
     area = make_area(res, tmp, False)
     if area is None:
         res.block("an uplink that is cut off while it is made is there whole, or not at all", "this build's shell has no such command (G2)")
         return
-    ends = set()
+    ends, written = set(), []
     for tenths in (0, 3, 8, 13, 18, 25, 40, 80):
         copy, name = f"{tmp}/cut.raw", f"cut-{tenths:02}"
         shutil.copyfile(area, copy)
         with started(res, tmp, name, copy) as (sh, peers):
             sh.asked("net status")
-            sh.qmp("block_set_io_throttle", device="vms", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=2)
-            sh.io.sendall(b"net uplink edge trunk 10,20\r")
+            sh.qmp("block_set_io_throttle", device="vms", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=50)
+            writes = lambda: next(x["stats"]["wr_operations"] for x in sh.qmp("query-blockstats") if x["device"] == "vms")
+            before = writes()
+            sh.send_keys("net uplink edge trunk 10,20")
+            sh.io.sendall(b"\r")
             time.sleep(tenths / 10)
+            written.append(writes() - before)
         with started(res, tmp, f"{name}-after", copy) as (sh, peers):
             said = way(sh.asked, 8)
             opened = re.search(r"\bopen\b", said) is not None
             ends.add(opened)
+            sh.note(f"# cut after {written[-1]} writes\n")
             ports = sh.asked("net switches")
             res.ok(f"cut after {tenths / 10} s: {'the whole uplink is there' if opened else 'there is none, and NAT asks for an address'}",
                    ("10,20" in said + ports) if opened else "unavailable" not in said and any(f[:12] == ALL + MAC and f[23:24] == b"\x11" for f in peers[0].get(8, 1) + pcap(f"{res.out}/{name}-after-peer0.pcap")), repr(said))
     res.ok("some were cut before it was kept, and some after", ends == {False, True}, sorted(ends))
+    res.ok("and at least three in the middle of the writes", sum(0 < n < max(written) for n in written) >= 3, written)
 
 
 def live(res, tmp, model):

@@ -2,7 +2,7 @@
 """Runs ratvisor's switches, as they are compiled, between machines, and checks who gets each frame and every byte of it.
 
 usage: net-switch.py OUT --local [--tree DIR] [--rounds N] [--seed N]      (run tools/build.sh first)
-       net-switch.py OUT --shell [--no-nic] [--tree DIR]
+       net-switch.py OUT --shell [--no-nic] [--part run|kept] [--tree DIR]
 
 OUT must not be there yet. It gets `report.txt`, `result.json` and, for each scenario, a capture of each port in both directions
 (`SCENARIO/vmN.pcap`), which any reader of pcap files opens.
@@ -12,7 +12,7 @@ The network card, where a scenario has one, is made up here: an 82576 as far as 
 shares nothing with the crates (`expected`, `Net.routes`).
 
 --shell runs ratvisor in QEMU, with the switches, gateways and forwards typed, and Linux in five machines: the design's example, what
-each of them can reach and what not, a port that is taken away from one that runs, and every refusal. Outside is a program on the
+each of them can reach and what not, a port that is taken away from one that runs, and every refusal; then what of it the drive keeps. Outside is a program on the
 other end of the card's cable (tools/net-uplink.py), or nothing with --no-nic.
 """
 import argparse
@@ -1828,6 +1828,10 @@ def load_uplink():
 UPLINK = load_uplink()
 
 
+# In a machine: writes down what comes to its port 5000.
+HEAR = "(perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in(5000,INADDR_ANY));$|=1;print \"hears\\n\";while(recv(S,$b,2000,0)){print \"$b\\n\"}' > /tmp/in 2>&1 &)"
+
+
 def typed_refusals(res, ask):
     """What the commands refuse, by what they say. Nothing of it changes anything: the last one shows that."""
     for line, word in (("net switch lab", "switch"), ("net plug web none 10", "no such switch"), ("net plug nobody lab 10", ""), ("net plug web lab 0", "4094"),
@@ -1948,11 +1952,10 @@ def shell(res, tmp, nic):
                 got = g.at(name, UPLINK.WORD.replace("MARK", name.ljust(4, "_")))
                 res.ok(f"{name} {'is' if want == 'whole' else 'is not'} outside", got == want, got)
             if nic:
-                hear = "(perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in(5000,INADDR_ANY));$|=1;print \"hears\\n\";while(recv(S,$b,2000,0)){print \"$b\\n\"}' > /tmp/in 2>&1 &)"
                 heard = lambda: g.at("web", "cat /tmp/in").split()
 
                 def hears():
-                    g.at("web", hear)
+                    g.at("web", HEAR)
                     res.ok("web listens", outside.wait(lambda: heard() == ["hears"], 15))
 
                 hears()
@@ -1999,11 +2002,92 @@ def shell(res, tmp, nic):
         said.close()
 
 
+def kept(res, tmp, nic):
+    """What the drive has of it: the same after QEMU was killed, and after `system reboot`. Without an area nothing is kept, and that is said."""
+    made = ("vm create web 512 1 0", "vm create db 512 1 0", "vm create home 512 1 0", "net switch lab", "net switch spare", "net plug web lab 10", "net trunk home spare 5,6",
+            "net plug db lab 20", "net gateway lab 10 10.40.10.1/24 both", "net gateway lab 20 10.40.20.1/24 route", "net forward 2201 web 5000")
+    cards = ((UPLINK.MAC, True),) if nic else ()
+    os.environ["REBOOT"] = "1"                                                  # or QEMU ends when the machine is reset
+
+    def disk(name):
+        path = f"{tmp}/{name}.raw"
+        subprocess.run([sys.executable, f"{UPLINK.ROOT}/tools/volumes.py", "make", path, "128"], check=True, capture_output=True)
+        return path
+
+    def listed(ask):
+        return [ask("net switches"), ask("net ports"), [line for line in ask("net list").splitlines() if line.startswith("port ")]]
+
+    def again(sh):
+        sh.note("ratvisor> system reboot\n")
+        sh.send_keys("system reboot")
+        sh.io.sendall(b"\r")
+        sh.wait_boot()
+
+    try:
+        area = disk("kept")
+        with UPLINK.started(res, tmp, "kept-made", area, cards) as (sh, _):
+            ask = sh.asked
+            if not UPLINK.typed(ask):
+                res.block("the drive keeps the switches", "this build's shell has no such command (G2)")
+                return
+            ask("stor format", timeout=60)
+            for line in made:
+                got = ask(line, timeout=60)
+                res.ok(f"kept: {line}", "volatile" not in got and "not saved" not in got, repr(got.strip()))
+            was = listed(ask)
+            res.ok("there is something to keep", "lab" in was[0] and "spare" in was[0] and "web" in was[1] and len(was[2]) == 1, was)
+        with UPLINK.started(res, tmp, "kept-again", area, cards) as (sh, peers):
+            ask = sh.asked
+            res.ok("the same after QEMU was killed", listed(ask) == was, listed(ask))
+            again(sh)
+            res.ok("the same after system reboot", listed(ask) == was, listed(ask))
+            outside = UPLINK.Outside(peers[0]) if nic else None
+            try:
+                if nic:
+                    outside.start()
+                    res.ok("ratvisor has an address outside", outside.wait(lambda: "192.0.2.15" in ask("net list"), 40))
+                    peers[0].send(outside.packet(9999, outside.LEASE, 2201, b"stopped"))
+                g = UPLINK.Guests(sh, ["web", "db"], sh.note)
+                for name in ("web", "db"):
+                    ask(f"vm start {name}", timeout=60)
+                for name, own, gate in (("web", "10.40.10.2", "10.40.10.1"), ("db", "10.40.20.3", "10.40.20.1")):
+                    g.login(name)
+                    res.ok(f"{name} has its address and router again", g.where(name)[:2] == [own, gate], g.where(name))
+                g.at("db", "(perl /tmp/stream serve 7000 > /tmp/served 2>&1 &)")
+                time.sleep(1)
+                got = g.at("web", "perl /tmp/stream send 10.40.20.3 7000").splitlines()[-1:]
+                res.ok("web reaches db over the router", got == ["sent 1000000"], got)
+                if nic:
+                    heard = lambda: g.at("web", "cat /tmp/in").split()
+                    g.at("web", HEAR)
+                    res.ok("web listens", outside.wait(lambda: heard() == ["hears"], 15))
+                    peers[0].send(outside.packet(9999, outside.LEASE, 2201, b"again"))
+                    res.ok("the forward leads to it again, and nothing of before it ran", outside.wait(lambda: heard() == ["hears", "again"], 5), heard())
+            finally:
+                if nic:
+                    outside.over.set()
+                    outside.join()
+        with UPLINK.started(res, tmp, "volatile", disk("volatile"), cards) as (sh, _):
+            ask = sh.asked
+            for line in made:
+                got = ask(line.replace(" 512 ", " 256 "))
+                if line.startswith("net "):
+                    res.ok(f"without an area: {line}", "volatile, inventory not saved" in got, repr(got.strip()))
+            now = listed(ask)
+            res.ok("it is there", "lab" in now[0] and len(now[2]) == 1, now)
+            again(sh)
+            now = listed(ask)
+            res.ok("and gone after system reboot", "lab" not in now[0] and "web" not in now[1] and now[2] == [], now)
+    finally:
+        del os.environ["REBOOT"]
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ask.add_argument("out", type=Path)
     ask.add_argument("--local", action="store_true", help="the switches between machines, without a card outside")
     ask.add_argument("--shell", action="store_true", help="the same with the shell's commands and Linux, in QEMU")
+    ask.add_argument("--part", choices=("run", "kept"), help="with --shell: only what the machines see, or only what the drive keeps")
     ask.add_argument("--no-nic", action="store_true", help="with --shell: without a network card")
     ask.add_argument("--tree", type=Path, default=Path(__file__).resolve().parent.parent, help="another checkout that is built")
     ask.add_argument("--again", choices=CRATES, help="compile this crate and those after it again, and take only the others from the build")
@@ -2021,7 +2105,10 @@ def main():
         results = UPLINK.Results(str(out))
         tmp = tempfile.mkdtemp(prefix="switch-", dir="/tmp")             # sockets have short names
         try:
-            shell(results, tmp, not args.no_nic)
+            if args.part != "kept":
+                shell(results, tmp, not args.no_nic)
+            if args.part != "run":
+                kept(results, tmp, not args.no_nic)
         except Exception as e:
             traceback.print_exc()
             results.ok("it ran to its end", False, repr(e))
