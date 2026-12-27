@@ -3,10 +3,10 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Resume
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, run-loop-hw-init-goal, run-loop-hw-preserved-goal
+from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-apart-goal, handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, run-loop-hw-init-goal, run-loop-hw-preserved-goal
 from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
 from Rattle.ratvisor.specs use InOrder, Resumable, config_of, launch_of, layout_of, msr_apic_base
-from Rattle.rv_shell.specs use Linked
+from Rattle.rv_shell.specs use Fine, Linked, PoolIs
 from Rattle.rv_shell.types use Vms
 from Rattle.ratvisor.specs use aside, AnswerTo, Handled, exit_reason, exit_vmcall, skipped
 from Rattle.rv_hw.types use Config, GuestRegs
@@ -124,3 +124,16 @@ handle-returns-then-open-clause-disks known =
     subst InOrder (sym known.end-disks) (elim known.after-if-answer-eq0.branch [
     | inl went ↦ went.disk_step-request.ensures.value.1
     | inr closed ↦ closed.sync_all.ensures.value.0 ])
+
+-- After the frames, the job and the screen have had their turn the machines are those that the uplink's turn left, and so is their pool.
+pub handle-returns-then-open-clause-apart {𝓁} : handle-returns-then-open-clause-apart-goal {𝓁}
+handle-returns-then-open-clause-apart known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦
+        let pool : Vms → Type 0 = λ v. PoolIs v known.args.layout.now.pool known.args.layout.now.pool_end in
+        let worked = subst pool (sym went.job_step-moves.ensures.only.0) went.tend_uplink.ensures.value.1.1 in
+        elim went.after-if-kind-eq0.branch [
+        | inl shown ↦ (shown.asks_screen.ensures.value.1, subst pool (sym shown.asks_screen.ensures.kept.0) worked)
+        | inr other ↦ elim other.not-then-kind-eq0.branch [
+            | inl asked ↦ subst (λ s. Fine s × pool s.vms) (sym asked.end-shell) (went.job_step-moves.ensures.value.1, worked)
+            | inr quiet ↦ (quiet.asks_screen.ensures.value.1, subst pool (sym quiet.asks_screen.ensures.kept.0) worked) ] ]
+    | inr closed ↦ grind only (closed.end-shell, known.settle_places.ensures, known.take_key-answer.ensures.value, known.take_key-answer.ensures.pool) ]

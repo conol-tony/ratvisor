@@ -2131,6 +2131,11 @@ def scenario_negative(shell, report, expect_disk=True):
     """Covers superseded flat spellings, unknown commands/groups/verbs, destructive wrong arity, invalid targets, garbage, and post-negative state preservation."""
     report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, destructive wrong arity, garbage) ==")
 
+    has_stor = _prepare_storage(shell, report, expect_disk, "negative scenario")
+    if has_stor is None:
+        report.say("  [abort] skipping negative volume setup because storage setup failed")
+        has_stor = False
+
     # Create live sentinel state (stopped vm 0, port forward 2201, and volume 0 if a volume area exists)
     # so destructive wrong-arity and rejected commands are proven not to mutate any state.
     ask(
@@ -2153,10 +2158,6 @@ def scenario_negative(shell, report, expect_disk=True):
         )
         sentinel_fwd = report.last_ok
 
-    has_stor = _prepare_storage(shell, report, expect_disk, "negative scenario")
-    if has_stor is None:
-        report.say("  [abort] skipping negative volume setup because storage setup failed")
-        has_stor = False
     sentinel_vol = False
     if has_stor:
         ask(shell, report, "stor create sentvol 64", "setup sentinel volume 0 sentvol for negative tests", exact="created volume 0 sentvol")
@@ -2432,20 +2433,6 @@ def scenario_negative(shell, report, expect_disk=True):
         "stor images",
         "stor image image",
         "stor discard image",
-        "net switches",
-        "net ports",
-        "net switch lan",
-        "net unswitch lan",
-        "net plug 0 lan",
-        "net plug 0 lan 10",
-        "net trunk 0 lan 10,20",
-        "net unplug 0",
-        "net private 0",
-        "net gateway lan 10 10.40.10.1/24 both",
-        "net ungateway lan 10",
-        "net uplink lan access 10",
-        "net uplink lan trunk 10,20",
-        "net unuplink",
     ):
         ask(
             shell,
@@ -2455,6 +2442,38 @@ def scenario_negative(shell, report, expect_disk=True):
             expect=("this build cannot do that yet, and nothing was changed",),
             absent=("unknown command",),
         )
+    if sentinel_vm and sentinel_fwd:
+        # What the switches' commands refuse, and that each change is what the lists say afterwards. The machine's forwarded port goes first and comes back.
+        ask(shell, report, "net switches", "no switches at first", exact="there are no switches")
+        ask(shell, report, "net plug sent lan", "no plug at a switch that is not there", exact="there is no such switch")
+        ask(shell, report, "net unplug sent", "the cable of a machine with a forwarded port is taken out", exact="")
+        ask(shell, report, "net list", "and nothing is forwarded to it any more", absent=("port 2201",))
+        ask(shell, report, "net private sent", "it is at its own network again", exact="")
+        for cmd, answer in (
+            ("net switch lan", ""),
+            ("net switch lan", "switch exists: there is a switch with this name"),
+            ("net plug sent lan 4095", "invalid VLAN list: a VLAN is 1 to 4094, a trunk has 1 to 8 different ones"),
+            ("net trunk sent lan 10,10", "invalid VLAN list: a VLAN is 1 to 4094, a trunk has 1 to 8 different ones"),
+            ("net plug sent lan 10", ""),
+            ("net forward 2203 sent 22", "no NAT on port: the machine has no way outside"),
+            ("net gateway lan 10 10.40.10.2/24 both", "a gateway needs a private A.B.C.1/24"),
+            ("net gateway lan 10 10.40.10.1/24 both", ""),
+            ("net gateway lan 10 10.41.10.1/24 both", "the VLAN has a gateway already"),
+            ("net trunk sent lan 10,20", "a trunk or uplink requires VLANs without a gateway"),
+            ("net unswitch lan", "switch in use: unplug its machines, take its gateways and uplink away first"),
+            ("net unuplink", "there is no uplink"),
+        ):
+            ask(shell, report, cmd, f"`{cmd}` answers {answer or 'nothing'!r}", exact=answer)
+        ask(shell, report, "net switches", "the switch and its gateway are listed", exact="switch lan\n  VLAN 10: gateway 10.40.10.1/24 both")
+        ask(shell, report, "net ports", "the port, its card and its address are listed", expect=("vm 0 sent: lan access 10", "  link up, card ", ", 10.40.10.", ", shut, dropped 0 from it, 0 to it"))
+        ask(shell, report, "vm list", "vm list says where it is plugged in", expect=("vm 0 sent: stopped, 512 MiB, 1 vcpus", "  its port is lan access 10"))
+        for cmd in ("net ungateway lan 10", "net trunk sent lan 10,20", "net unplug sent"):
+            ask(shell, report, cmd, f"`{cmd}` is done", exact="")
+        ask(shell, report, "net ports", "an unplugged machine has no link", expect=("vm 0 sent: unplugged", "  link down, card "))
+        for cmd in ("net private sent", "net unswitch lan"):
+            ask(shell, report, cmd, f"`{cmd}` is done", exact="")
+        ask(shell, report, "net switches", "the switch is gone", exact="there are no switches")
+        ask(shell, report, "net forward 2201 sent 22", "the forwarded port is back", expect=("port 2201 leads to vm sent port 22",))
     for cmd in ("vm job", "vm cancel"):
         ask(shell, report, cmd, f"`{cmd}` with no job says so", exact="no job")
     if expect_disk:
