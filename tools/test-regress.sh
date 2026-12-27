@@ -6,7 +6,7 @@
 # without; what a machine's CPUID says of who it is; where the shared words' new part is; the shell's one job, whose parts the
 # test speaks for, and what may be typed while there is one or while the drive's records are not settled; a machine that has
 # no place; the console of a machine that has another's number; a machine that is asked to stand still; `system boot` with a
-# network card that does not stop; and a disk's answer that comes while the USB controller goes back. Then net-uplink.py's cards that do not do as they are told. Needs no KVM and no root.
+# network card that does not stop; when a machine's gate opens as it starts, and that it stays shut after a start that does not end; a place that is worn out; which inventories the shell takes; and a disk's answer that comes while the USB controller goes back. Then net-uplink.py's cards that do not do as they are told. Needs no KVM and no root.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail
@@ -29,6 +29,13 @@ sed -i -E 's/^fn (virtio_write|virtio_read|has|exit_vm_cpuid)\(/pub fn \1(/' $ou
 [ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 4 ] || { echo "test-regress.sh: no virtio_write, virtio_read, has or exit_vm_cpuid in rv_vm" >&2; exit 1; }
 # What it does with a place that is new is private too, so a function of the test's own is put behind it.
 cat tools/regress/inside.rt >> $out/src/rv_vm/lib.rt
+# So is what an inventory has to be for the shell: the test gives it the cases of graphs.txt, as test-volumes.py gives them to inventory.py.
+cat tools/regress/inside-shell.rt >> $out/src/rv_shell/lib.rt
+awk '/^base / { for (i = 2; i <= NF; i++) if ($i !~ /^0=/) base = base "{" gensub("=", ",", 1, $i) "}," }
+     /^(good|bad) / { row = ""; for (i = 3; i <= NF; i++) row = row "{" gensub("=", ",", 1, $i) "},"
+                      cases = cases "    {\"" $2 "\", " ($1 == "good") ", {" row "{0,0}}},\n" }
+     END { print "static const u64 graph_base[][2] = {" base "{0,0}};\nstatic const struct { const char *name; int good; u64 words[24][2]; } graphs[] = {\n" cases "};" }' \
+  tools/regress/graphs.txt > $out/graphs.h
 # And the handling of one exit, of ratvisor's own.
 sed -i 's/^fn handle(/pub fn handle(/' $out/src/ratvisor/lib.rt
 [ "$(diff crates/ratvisor/src/lib.rt $out/src/ratvisor/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no handle in ratvisor" >&2; exit 1; }
@@ -50,9 +57,9 @@ $rattle bodies --crate-name regress --output $out/regress.rtb --export-output $o
 $rattle object --crate-name regress --output $out/regress.rts $out/regress.rtb "${bodies[@]}"
 objects+=($out/regress.rts)
 $rattle imports --crate-name regress --output $out/imports.o "${objects[@]}" $library/core/core.rts
-gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-regs-only -Iboot -o $out/regress.o tools/regress/regress.c
+gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-regs-only -Iboot -I$out -o $out/regress.o tools/regress/regress.c
 # The assembly layer as it is built, with the names of the memory that the script looks at.
-objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind) build/hv.o $out/hv.o
+objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind rv_files cpu_count taken_words) build/hv.o $out/hv.o
 wraps=()
 for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put; do wraps+=(--wrap=$name); done
 ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o

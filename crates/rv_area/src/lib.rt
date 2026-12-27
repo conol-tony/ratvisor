@@ -33,7 +33,7 @@ use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ,
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
 use rv_usb::{HAS_INVENTORY, HAS_VOLUMES, NOT_DONE, area_named, area_seen, stick_part, usb_has};
 use rv_volumes::{BUILD, Bank, Buffer, CHUNK_SECTORS, CLEAN, Choice, Creation, DATA, Fit, VOLUMES, Order, Outcome, SELECTOR, Seal, Store, TARGETS};
-use rv_volumes::{chunks_of, clone_as, count_free, crc, create_as, find, first_bank, fits, follows, format, good, keep, load, prepared, record_for, record_of, refers, same_words, settles, who};
+use rv_volumes::{chunks_of, no_more, clone_as, count_free, crc, create_as, find, first_bank, fits, follows, format_next, good, keep, load, prepared, record_for, record_of, refers, same_words, settles, who};
 use rv_volumes::{publish as publish_bank, select as select_bank, upgrade as upgrade_area};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, find_name as find_volume_name, read as read_volume, read_name as read_volume_name, write as write_volume};
 use rv_hw::{hw_buffer_get64, hw_buffer_fill64, hw_clock, hw_disk_sectors, hw_tsc, hw_word_get, hw_word_put};
@@ -565,6 +565,8 @@ fn is_blank(area: &mut Blank<'_>, buffer: &mut Buffer, said: &mut bool) -> bool
 ///
 /// `kept` is whether the area is one of 0.2, or was: its header says so, or there is a selector and the header is not one of
 /// 0.1. Such an area is never made anew here, not even if its header is damaged: its volumes may still be there to repair.
+/// Only where the header is all zero and the selector says that nothing was ever published, that is what `format_next` leaves if it
+/// is cut off after it took the old header away. That can be made again, or nothing could ever be done with it.
 fn name_seen(area: &mut Blank<'_>, hw: &Hw, kept: &mut bool) -> bool
     requires { 132096 ≤ area.old.medium.disk.frame.size }
     ensures same { result ≡ true → area.new.medium.disk ≡ area.old.medium.disk }
@@ -585,10 +587,11 @@ fn name_seen(area: &mut Blank<'_>, hw: &Hw, kept: &mut bool) -> bool
         *kept = true;
         return true;
     }
+    let cleared = no_more(&words, 0);
     if !area.read(1, &mut words) {
         return false;
     }
-    if words[0] == SELECTOR {
+    if words[0] == SELECTOR && !(cleared && words[3] == 0) {
         *kept = true;
     }
     true
@@ -604,21 +607,22 @@ fn new_name(hw: &Hw) -> u64
     if name == 0 { 1 } else { name }
 }
 
-/// Makes the area one that holds volumes, with none yet. Unless `anyway`, it is `Refused` if there is
+/// Makes the area one of 0.2, with no volumes and with an inventory in which nothing was published yet. It is not taken up here
+/// (`select`). Unless `anyway`, it is `Refused` if there is
 /// anything where this would write: so what another program keeps there, or volumes, are not lost by a
 /// command that was typed for another disk.
 fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) -> Outcome
     ensures { specs.Sound volumes.new }
     ensures done {
-        result ≡ Done → (volumes.new.usable ≡ true)
+        result ≡ Done → specs.Chosen (specs.disk_of volumes.new).now volumes.new.seal.area 0 0
           × ((v : ℕ) → v < 128 → specs.there (specs.disk_of volumes.new).now v ≡ false)
     }
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of volumes.old).now w ≡ 0
     }
     ensures refused { result ≡ Refused → specs.disk_of volumes.new ≡ specs.disk_of volumes.old }
-    ensures failed { result ≡ Failed → (volumes.new.usable ≡ false) × ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
-    ensures unusable { result ≢ Done → volumes.new.usable ≡ false }
+    ensures failed { result ≡ Failed → ((specs.disk_of volumes.old).failed < (specs.disk_of volumes.new).failed) }
+    ensures unusable { volumes.new.usable ≡ false }
     ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures crash {
         specs.Covers (specs.Blend (specs.disk_of volumes.old) 0 192) (specs.disk_of volumes.old) (specs.disk_of volumes.new)
@@ -652,12 +656,13 @@ fn make_area(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, anyway: bool) ->
     // A name that no other area has: by it a USB disk is known again. From the first write on the area may have it.
     let name = new_name(hw);
     area_named(hw, name, false);
-    let outcome = format(&mut area, &mut volumes.work.refs[..chunks as usize], name, &mut volumes.work.buffer);
+    let outcome = format_next(&mut area, &mut volumes.work.refs[..chunks as usize], name, &mut volumes.work.buffer);
     volumes.medium = area.medium;
     volumes.chunks = chunks;
-    volumes.usable = matches!(outcome, Outcome::Done);
-    if volumes.usable {
+    if matches!(outcome, Outcome::Done) {
         area_named(hw, name, true);
+        volumes.seal = Seal { area: name, chunks, generation: 0, sum: 0 };
+        volumes.doubt = false;
     }
     outcome
 }
@@ -2193,13 +2198,15 @@ pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     VOLUMES
 }
 
-/// Makes the area one with no volumes (`make_area`), unless a machine has one.
+/// Makes the area one of 0.2 with no volumes and nothing in its inventory (`make_area`), unless a machine has one.
 pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures bare { disks.new.bare ≡ disks.old.bare }
     ensures spares { result ≡ Done → (i : ℕ) → i < 64 → specs.get_or disks.old.of i 0 ≡ 0 }
     ensures empty { result ≡ Done → (v : ℕ) → v < 128 → specs.there (specs.disk_of disks.new.volumes).now v ≡ false }
+    ensures next { result ≡ Done → specs.Chosen (specs.disk_of disks.new.volumes).now disks.new.volumes.seal.area 0 0 }
+    ensures unusable { result ≡ Done → disks.new.volumes.usable ≡ false }
     ensures asked {
         result ≡ Done → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of disks.old.volumes).now w ≡ 0
     }
@@ -2776,7 +2783,8 @@ pub fn tally(disks: &mut Disks)
     put_word(disks, 10, n);
 }
 
-/// Whether volume `vol` belongs to an image, or is to: then nobody reaches it by its number.
+/// Whether volume `vol` belongs to an image; or something that was begun and is not settled is to make it or to take it away, whoever it
+/// is for (`put_pending`). Then nobody reaches it, by its number or by its name.
 pub fn is_hidden(bank: &Bank, vol: u64) -> bool
 {
     let mut k: u64 = 128;
@@ -2789,7 +2797,7 @@ pub fn is_hidden(bank: &Bank, vol: u64) -> bool
     let mut i: u64 = 0;
     while i < 4 {
         let at = (24 + i * 8) as usize;
-        if vol < VOLUMES && bank[at] == vol + 1 && bank[at + 1] != 1 {
+        if vol < VOLUMES && bank[at] == vol + 1 {
             return true;
         }
         i += 1;

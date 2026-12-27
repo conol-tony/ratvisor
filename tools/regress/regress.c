@@ -47,6 +47,7 @@ u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
 void t_owner_set(void *shell, u64 vm, u64 owner);
 void t_send(void *hw, u64 vm, u8 byte);
+u8 t_graph(void *hw, void *shell, void *disks, u64 at, u64 count);
 u64 t_handle(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes, u64 *regs, u64 *config, u64 *owed);
 
 /* ---- Linux. */
@@ -167,7 +168,9 @@ u8 __wrap_hw_usb_there(void *h) { return usb_on; }
 u64 __wrap_hw_usb_get(void *h, u64 at) { return 0; }
 void __wrap_hw_usb_put(void *h, u64 at, u64 v) {}
 void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
-void __wrap_hw_ipi(void *h, u64 to, u64 c) {}
+/* A processor that is called may answer, or take what it was offered and say nothing. `starts` looks from here on what is published by then. */
+static int answers; static void (*called)(void);
+void __wrap_hw_ipi(void *h, u64 to, u64 c) { if (called) called(); }
 static u64 vmcs[0x8000];
 u64 __wrap_hw_vmread(void *h, u64 field, u64 *out) { *out = vmcs[field % 0x8000]; return 0; }
 u64 __wrap_hw_vmwrite(void *h, u64 field, u64 value) { vmcs[field % 0x8000] = value; return 0; }
@@ -775,6 +778,69 @@ void replies(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
 }
 
+/* A start: the place says who it is, then its gate opens, and only then a processor is called. One that does not end as it should
+ * leaves the gate shut, and keeps the words that a processor may still use, until the machine is stopped for certain. */
+extern u64 rv_files[], cpu_count[], taken_words[];
+u64 t_gate(void *hw, void *shell, u64 vm, u64 which);
+void t_settle(void *hw, void *shell, void *disks, u64 *fours, u64 *sixes);
+static struct { void *hw, *shell; u64 vm, times, stage, owner, status, name; } seen;
+static void sees(void) {
+    if (seen.times++) return;
+    seen.stage = t_gate(seen.hw, seen.shell, seen.vm, 0); seen.owner = *owner(seen.vm, 0); seen.status = *owner(seen.vm, 3); seen.name = *owner(seen.vm, 8);
+    if (answers) shared_words[512 + 1] = 1;                            /* CPU_AT: idle, and no more the firmware's */
+    else for (int slot = 0; slot < 16; slot++) taken_words[16 + slot] = given_words[16 + slot];
+}
+static void starts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    const u64 vm = 1; u64 count = cpu_count[0], at = shared_words[512 + 1], was = t_vm(shell, vm, 3), gate = t_gate(hw, shell, vm, 0);
+    #define STEP(line) do { TYPE(line); t_settle(hw, shell, disks, fours, sixes); } while (0)
+    put("the gate of a machine that starts\n");
+    rv_files[1] = 4096; cpu_count[0] = 2; called = sees; lasts = 0;
+    STEP("vm list"); is("it is stopped", t_vm(shell, vm, 0), 1); is("its gate is shut", t_gate(hw, shell, vm, 0), 0); was = t_vm(shell, vm, 3);
+    seen.hw = hw; seen.shell = shell; seen.vm = vm; seen.times = 0; answers = 1; shared_words[512 + 1] = 0;
+    TYPE("vm start two"); is("it starts", said("started vm two"), 1);
+    is("before a processor was called, it was somebody else", seen.owner, was + 1); is("with a name", seen.name != 0, 1); is("who may ask", seen.status, 1);
+    is("and its gate was open", seen.stage, 2);
+    is("the table says the same", t_vm(shell, vm, 3), was + 1); t_settle(hw, shell, disks, fours, sixes); is("it stays open", t_gate(hw, shell, vm, 0), 2);
+    STEP("net unplug two"); is("the cable is out", t_gate(hw, shell, vm, 2) != 0, 1); is("and the gate is open for that port", t_gate(hw, shell, vm, 0), 2);
+    STEP("vm stop two"); is("it stops", said("stopped"), 1); is("its gate is shut", t_gate(hw, shell, vm, 0), 0); is("for the next owner", *owner(vm, 0), was + 2);
+
+    put("a start that does not end\n");
+    seen.times = 0; answers = 0; shared_words[512 + 1] = 0; was = t_vm(shell, vm, 3);
+    TYPE("vm start two"); is("a processor does not let go", said("another does not let go: stop it"), 1); is("it was called", seen.times > 0, 1);
+    is("it may run", t_vm(shell, vm, 0), 2); is("its gate is shut", t_gate(hw, shell, vm, 0), 0);
+    is("its place still says who it is", *owner(vm, 0), was + 1); is("and that it may ask", *owner(vm, 3), 1);
+    *owner(vm, 48) = 0x5a5a; *owner(vm, 63) = 0xa5a5;                     /* the words of its clock and of its processors */
+    for (int i = 0; i < 3; i++) t_settle(hw, shell, disks, fours, sixes);
+    is("nobody opens its gate", t_gate(hw, shell, vm, 0), 0); is("nor writes its words", *owner(vm, 48) == 0x5a5a && *owner(vm, 63) == 0xa5a5 && *owner(vm, 3) == 1, 1);
+    STEP("vm stop two"); is("it does not stop", said("does not stop"), 1); is("so it stays so", t_vm(shell, vm, 0) == 2 && t_gate(hw, shell, vm, 0) == 0 && *owner(vm, 48) == 0x5a5a, 1);
+    for (int slot = 0; slot < 16; slot++) taken_words[16 + slot] = 0;    /* now it answers */
+    STEP("vm stop two"); is("then it stops", said("stopped"), 1); is("its words are the next owner's", *owner(vm, 0) == was + 2 && *owner(vm, 48) == 0 && *owner(vm, 3) == 0, 1);
+    is("and its gate is shut", t_gate(hw, shell, vm, 0), 0);
+
+    put("a place that is worn out\n");
+    const u64 last = ~0ull; lasts = 0;
+    t_owner_set(shell, vm, last - 3); seen.times = 0;
+    STEP("vm start two"); is("nothing starts there", said("as many owners as it can have"), 1); is("no processor is called", seen.times, 0); is("nor is it counted", t_vm(shell, vm, 3), last - 3);
+    t_owner_set(shell, vm, last);
+    STEP("vm delete two"); is("the last owner stays", said("as many owners as it can have"), 1); is("and is there", t_vm(shell, vm, 0), 1); is("with its number", t_vm(shell, vm, 3), last);
+    t_owner_set(shell, vm, was + 2); t_owner_set(shell, 3, last - 3); is("the next place is free", t_vm(shell, 3, 0), 0);
+    STEP("vm create four 256 1 0"); is("no machine is made there", t_vm(shell, 3, 0), 0); is("nor is it counted", t_vm(shell, 3, 3), last - 3);
+    t_owner_set(shell, 3, 40); STEP("vm list");
+    rv_files[1] = 0; cpu_count[0] = count; called = 0; shared_words[512 + 1] = at; (void)gate;
+}
+
+/* Which inventories the shell takes: those of graphs.txt, which says itself which are good. */
+#include "graphs.h"
+static void judges(void *hw, void *shell, void *disks) {
+    put("which inventories the shell takes\n");
+    for (u64 i = 0; i < sizeof graphs / sizeof *graphs; i++) {
+        u64 *to = (u64 *)(rv_buffer[0] + 133120), n = 0;
+        for (u64 j = 0; graph_base[j][0]; j++, n++) { to[n * 2] = graph_base[j][0]; to[n * 2 + 1] = graph_base[j][1]; }
+        for (u64 j = 0; graphs[i].words[j][0]; j++, n++) { to[n * 2] = graphs[i].words[j][0]; to[n * 2 + 1] = graphs[i].words[j][1]; }
+        is(graphs[i].name, t_graph(hw, shell, disks, 133120, n), graphs[i].good);
+    }
+}
+
 void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {
     vm_ranges[VM * 2] = BASE; vm_ranges[VM * 2 + 1] = SIZE;
     rv_mac[0] = 0x020000000001ull; rv_sectors[VM] = 1000;
@@ -800,6 +866,8 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     placed(hw, layout, shell, disks, fours, sixes);
     histories(hw, layout, shell, disks, fours, sixes);
     forks(hw, layout, shell, disks, fours, sixes);
+    starts(hw, layout, shell, disks, fours, sixes);
+    judges(hw, shell, disks);
     boots(hw, layout, shell, disks, fours, sixes);
 }
 

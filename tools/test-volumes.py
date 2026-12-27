@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+import inventory
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 VOLUMES_PY = os.path.join(HERE, "volumes.py")
 INVENTORY_PY = os.path.join(HERE, "inventory.py")
@@ -281,6 +284,25 @@ def inventories(tmp):
     says("image 9 seals a machine that does not say so", w7313=1)
     says("volume 6 is referred to twice", w12=1, w20=9, w21=1, w24=7, w25=2, w26=4096, w27=9, w30=7)
     says("binding 2 refers to volume 8, which is not there", records=PAIR, w6273=8)
+
+    # And of the machines' network: the same inventories as ratvisor's own code gets, and what each is comes from neither.
+    base, cases = {}, []
+    with open(os.path.join(HERE, "regress", "graphs.txt")) as f:
+        for line in f:
+            if line.strip() and line[0] != "#":
+                what, *rest = line.split()
+                words = {int(k): int(v, 0) for k, v in (word.split("=") for word in rest[what != "base":])}
+                if what == "base":
+                    base |= words
+                else:
+                    cases.append((what == "good", rest[0], bank(base, words)))
+    assert len(cases) > 50 and len({name for _, name, _ in cases}) == len(cases) and len({graph for _, _, graph in cases}) == len(cases)
+    for good_, name, graph in cases:
+        try:
+            inventory.Graph(graph, ID, 1)
+            assert good_, f"{name}: taken for good"
+        except inventory.Damaged as why:
+            assert not good_, f"{name}: {why}"
 
     # What the volumes are not.
     bad("the root of image 9 refers to volume 7, which is not there", records=WEB_DISK | {6: PAIR[6]})

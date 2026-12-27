@@ -18,6 +18,8 @@ from volumes import CHUNK, DATA, MAPS, SECTOR, TABLE, VOLUME, VOLUMES
 HEADER, SELECTOR, GRAPH = b"rvarea02", b"rvsel001", b"rvgraph1"
 BANK = 256
 TARGETS = {1: "public", 2: "state", 3: "root"}
+# The card of slot 0, and of ratvisor as the router, first byte lowest: 02:72:61:74:76:30 and 02:72:61:74:76:01.
+CARD, ROUTER = 0x307674617202, 0x017674617202
 OPERATIONS = {0: None, 1: "BUILD", 2: "CLEAN"}
 
 
@@ -182,7 +184,45 @@ class Graph:
         need(self.uplink[0] <= 2 and self.uplink[2] <= 8 and all(1 <= v <= 4094 for v in self.uplink[3:3 + self.uplink[2]])
              and not any(self.uplink[3 + self.uplink[2]:11]), "the uplink is malformed")
         need(self.uplink[1] in self.switches if self.uplink[0] else not self.uplink[1], "the uplink has no such switch")
+        self.network(machines, switches, gateways, forwards)
         self.owners()
+
+    def network(self, machines, switches, gateways, forwards):
+        """What the ports, gateways, forwards and the uplink can be together, as docs/INVENTORY.md says it under `What fits together`."""
+        def port(what, access, trunk, count, vlans):
+            need(not access or count == 1, f"{what} is an access port and has not one VLAN")
+            need(not trunk or count >= 1, f"{what} is a trunk and has no VLAN")
+            need(access or trunk or not count, f"{what} has VLANs and no switch")
+            need(len(set(vlans)) == count, f"{what} has the same VLAN twice")
+
+        up = self.uplink
+        need(up[11] < 1 << 48, "the uplink has no such address")
+        port("the uplink", up[0] == 1, up[0] == 2, up[2], up[3:3 + up[2]])
+        cards = {n: CARD + (n << 40) for n in range(64)}
+        for slot, r in machines.items():
+            what = f"machine {r[0]}"
+            port(what, r[12] == 2, r[12] == 3, r[14], r[15:15 + r[14]])
+            need(r[12] >= 2 or not r[13], f"{what} has a switch and no port in it")
+            if r[23]:
+                need(r[23] % 4 == 2 and r[23] != ROUTER, f"{what} has an address that is no card's of a machine")
+                cards[slot] = r[23]
+        need(len(set(cards.values())) == 64 and up[11] not in cards.values(), "two cards have the same address")
+        managed, nets = {}, set()
+        for r in gateways.values():
+            top, net = r[2] >> 24, r[2] >> 8
+            need(r[1] >= 1 and r[2] % 256 == 1 and r[2] >> 16 != 0x0ad5
+                 and (top == 10 or r[2] >> 20 == 0xac1 or r[2] >> 16 == 0xc0a8), "a gateway has an address or a VLAN that none can have")
+            need(net not in nets, "two gateways have the same addresses")
+            need(not up[0] or r[4] < 2, "a gateway leads outside through a card that is an uplink")
+            nets.add(net)
+            managed[r[0], r[1]] = r[4]
+        for r in machines.values():
+            need(r[12] != 3 or not any((r[13], v) in managed for v in r[15:15 + r[14]]), f"machine {r[0]} is a trunk with a VLAN that has a gateway")
+        need(not up[0] or not any((up[1], v) in managed for v in up[3:3 + up[2]]), "the uplink has a VLAN that has a gateway")
+        need(not forwards or not up[0], "a forward leads in through a card that is an uplink")
+        for f in forwards.values():
+            m = next(m for m in machines.values() if m[0] == f[1])
+            need(m[12] == 0 or m[12] == 2 and managed.get((m[13], m[15]), 0) >= 2, "a forward leads to a machine that has no way outside")
 
     def operation(self, w):
         need(w[12] in OPERATIONS, "the head has an unknown operation")

@@ -17,7 +17,7 @@ use rv_nvme::AREA_DISK;
 use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
-use rv_net::{Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
+use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
 use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, leave as gate_leave, profile_now, stage_of, station_now, uplink_close,
     uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
@@ -131,6 +131,17 @@ fn next_owner(owner: u64) -> u64
     if owner == LAST_OWNER { owner } else { owner + 1 }
 }
 
+/// Whether a place had so many owners that no machine can come to it any more, start there, stop and go again, each as another owner.
+fn is_worn(vms: &Vms, slot: usize) -> bool
+    ensures { result ≡ true → (slot < 64) × (18446744073709551612 ≤ get_or vms.now.owner slot 0) }
+    ensures no { result ≡ false → slot < 64 → get_or vms.now.owner slot 0 < 18446744073709551612 }
+{
+    slot < MAX_VMS && vms.owner[slot] >= LAST_OWNER - 3
+}
+
+/// What is said where a place is worn.
+const WORN: &[u8] = b"not done: its place had as many owners as it can have\r\n";
+
 /// The largest number of an owner.
 const LAST_OWNER: u64 = 0xffff_ffff_ffff_ffff;
 
@@ -205,7 +216,7 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
         }
         slot += 1;
     }
-    if slot >= MAX_VMS {
+    if slot >= MAX_VMS || is_worn(vms, slot) {
         return MAX_VMS;
     }
     let place = find_room(vms, size);
@@ -244,7 +255,7 @@ fn restore(vms: &mut Vms, slot: usize, size: u64, vcpus: u64, lo: u64, hi: u64) 
     if slot >= MAX_VMS || !is_sized(size) || vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS {
         return false;
     }
-    if vms.state[slot] != ABSENT {
+    if vms.state[slot] != ABSENT || is_worn(vms, slot) {
         return false;
     }
     vms.state[slot] = STOPPED;
@@ -384,7 +395,22 @@ fn load_graph(bank: &Bank, graph: &mut Graph) -> bool
     // A role above 2 becomes a mode that `graph_check` refuses.
     graph.uplink = uplink_from(&row_at(bank, 6208));
     load_ports(bank, graph);
-    fits && switch_names_good(bank) && graph_check(graph)
+    fits && cards_good(bank) && switch_names_good(bank) && graph_check(graph)
+}
+
+/// Whether each address of a card has 48 bits. `turned` would drop the others, and the rest would pass for the address.
+fn cards_good(bank: &Bank) -> bool
+    ensures { result ≡ true → (vm : ℕ) → vm < 64 → get_or bank.now (64 + vm * 64 + 23) 0 < 281474976710656 }
+    ensures uplink { result ≡ true → get_or bank.now 6219 0 < 281474976710656 }
+{
+    let mut vm: usize = 0;
+    while vm < MAX_VMS {
+        if bank[64 + vm * 64 + 23] >= 0x1_0000_0000_0000 {
+            return false;
+        }
+        vm += 1;
+    }
+    bank[6219] < 0x1_0000_0000_0000
 }
 
 /// Whether every switch has a valid name, and no two have the same.
@@ -1026,6 +1052,9 @@ pub struct Shell {
     pub pending: bool,
     /// Which owner of each place its shared words and its gate are for, as `Vms.owner` numbers them.
     placed: [u64; 64],
+    /// Which owner of each place was started, with an answer from each of its processors: only for that one its gate is opened. Whatever
+    /// holds a machine back takes this away first.
+    admitted: [u64; 64],
     /// When the way over the uplink was looked at last.
     looked: u64,
 }
@@ -1056,7 +1085,7 @@ pub fn new_shell(takes_keys: bool, pool: u64, pool_end: u64) -> Shell
         no_vms(0, 0)
     };
     let past = Past { bytes: [0; 1536], lens: [0; 16], count: 0, at: 0 };
-    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false, placed: [0; 64], looked: 0 }
+    Shell { vms, typed: new_line(), past, begun: false, term: no_term(), attached: NONE, open: takes_keys && pool < pool_end, told: OTHER, info: Info { vol: VOLUMES, sectors: 0, name_lo: 0, name_hi: 0 }, sent: Sent { vm: NONE, keys: Keys { bytes: [0; 4], len: 0 } }, ways: no_ways(), wires: no_wires(), trial: no_wires().graph, lease: no_lease(), screen: SHOWN, job: no_job(), posted: false, pending: false, placed: [0; 64], admitted: [0; 64], looked: 0 }
 }
 
 /// What the firmware's side is to do after a key: read the next, boot the system on the disk, or
@@ -1476,8 +1505,10 @@ fn put_place(hw: &Hw, graph: &Graph, vms: &Vms, disks: &Disks, vm: u64, generati
     hw_word_put(hw, owner_at(vm, OWNER_GENERATION), generation);
 }
 
-/// Shuts the gate of each place that is another owner's than before, and makes its words the new one's; and opens it for a machine that
-/// runs. Also for one whose cable was taken out, as soon as the drive is known to have that. This comes after each key, before any
+/// Shuts the gate of each place that is another owner's than before, and makes its words the new one's. One that was opened for the new
+/// owner before it began to run (`let_through`) stays open. It opens a gate again only for a machine that runs and whose start was told
+/// as done for this very owner (`Shell.admitted`): for one whose cable was taken out, as soon as the drive is known to have that. One
+/// that did not start as it should, and may run, keeps its words, and its gate stays shut until it is stopped. This comes after each key, before any
 /// frame moves, so no frame is anybody else's. Of the shell only gates, connections and what is noted of the places change.
 pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
     ensures { (hw.new ≡ hw.old) × (shell.new.vms ≡ shell.old.vms) × (shell.new.typed ≡ shell.old.typed) × (shell.new.term ≡ shell.old.term) }
@@ -1492,13 +1523,15 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
         let slot = vm as usize;
         let runs = shell.vms.state[slot] == RUNNING;
         if shell.placed[slot] != shell.vms.owner[slot] {
-            gate_leave(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm);
+            if !runs || stage_of(hw, &shell.wires, vm) == SHUT {
+                gate_leave(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm);
+            }
             if !runs {
                 put_place(hw, &shell.wires.graph, &shell.vms, disks, vm, shell.vms.owner[slot]);
             }
             shell.placed[slot] = shell.vms.owner[slot];
         }
-        if runs && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
+        if runs && shell.admitted[slot] == shell.vms.owner[slot] && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
             put_port(hw, &shell.wires.graph, vm);
             gate_admit(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm, false);
         }
@@ -1506,9 +1539,22 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
     }
 }
 
+/// Opens the gate of place `vm` for the owner that its words name now, whose machine is about to run its first instruction, at the port that
+/// it has now. Only if the connections of whoever had the place before were `forgotten` (`gate_leave`): else it stays shut until
+/// `settle_places` has done that.
+fn let_through(wires: &mut Wires, vm: u64, owner: u64, forgotten: bool)
+    ensures { wires.new.graph ≡ wires.old.graph }
+    ensures opened { forgotten ≡ true → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0 })).binding } }
+{
+    let slot = (vm % 64) as usize;
+    if forgotten {
+        wires.gates[slot] = Gate { stage: OPEN, owner, binding: wires.graph.ports[slot].binding };
+    }
+}
+
 /// Starts a machine that does not run. What its volume has says which system goes with it, so the drive is asked for
 /// that first, and if it does not say it the machine does not start.
-fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
+fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disks: &mut Disks, number: u64, forgotten: bool) -> u64
     requires {
         specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
           × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
@@ -1550,9 +1596,9 @@ fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &
         put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         return NOT_SO;
     }
-    if vms.owner[slot] >= LAST_OWNER - 3 {
+    if is_worn(vms, slot) {
         // It is to stop and go again, each as another owner, and none has the number of one before.
-        put_text(hw, b"not started: its place had as many owners as it can have\r\n");
+        put_text(hw, WORN);
         return FAILED;
     }
     // A partition of its own has the cloud image (tools/make-disk.sh).
@@ -1579,9 +1625,10 @@ fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &
     }
     let size = vms.size[slot];
     let base = vms.base[slot];
-    // Before its first instruction its place says who it is. Its gate is opened for that owner by `settle_places`, before any frame moves.
-    put_place(hw, graph, vms, disks, number, next_owner(vms.owner[slot]));
+    // Before its first instruction its place says who it is, and then its gate is open for that owner and no other.
+    put_place(hw, &wires.graph, vms, disks, number, next_owner(vms.owner[slot]));
     identity_ask(hw, number, 1, 0);
+    let_through(wires, number, next_owner(vms.owner[slot]), forgotten);
     let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
     if status == STARTED {
         mark(vms, slot, RUNNING);
@@ -1593,19 +1640,24 @@ fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &
         add_text(&mut line, b" shows its console");
         end_line(hw, &mut line);
         return DONE;
-    } else if status == NO_LINUX {
+    }
+    wires.gates[slot].stage = SHUT;
+    if status == STUCK {
+        // It may still run, so its memory and its place's words stay its own until it is stopped; and its gate stays shut, as nobody
+        // says of it that it was started (`Shell.admitted`).
+        mark(vms, slot, RUNNING);
+        put_text(hw, b"a processor did not answer, and another does not let go: stop it, and start it again\r\n");
+        return FAILED;
+    }
+    if status == NO_LINUX {
         put_text(hw, b"not started: the firmware found no disk with EFI/ratvisor/vmlinuz\r\n");
     } else if status == TOO_FEW {
         put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
-    } else if status == STUCK {
-        // It may still run, so its memory stays its own until it is stopped.
-        mark(vms, slot, RUNNING);
-        put_text(hw, b"a processor did not answer, and another does not let go: stop it, and start it again\r\n");
     } else {
         put_text(hw, b"not started: a processor did not answer\r\n");
     }
     // Nobody has its place then but the owner from before.
-    put_place(hw, graph, vms, disks, number, vms.owner[slot]);
+    put_place(hw, &wires.graph, vms, disks, number, vms.owner[slot]);
     FAILED
 }
 
@@ -2193,11 +2245,15 @@ fn delete(hw: &mut Hw, layout: &Layout, vms: &mut Vms, number: u64) -> u64
     ensures gone { result ≡ 0 → get_or vms.new.state number 0 ≡ 0 }
     ensures removed { result ≡ 0 → specs.Removed vms.old vms.new number }
     ensures frees { result ≡ 0 → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
-    ensures sure { result ≢ 2 }
     ensures refused { result ≢ 0 → vms.new ≡ vms.old }
+    ensures worn { result ≡ 2 → get_or vms.old.owner number 0 ≡ 18446744073709551615 }
 {
     if number >= 64 || vms.state[number as usize] != STOPPED {
         return NOT_SO;
+    }
+    if vms.owner[number as usize] == LAST_OWNER {
+        // Nobody could be told from the one before.
+        return FAILED;
     }
     wipe(hw, layout, number);
     if remove(vms, number as usize) { DONE } else { NOT_SO }
@@ -3501,30 +3557,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
         show_usage(hw, cmd);
         return NOT_SO;
     }
-    if cmd >= CMD_STOR_UPGRADE {
+    if cmd >= CMD_STOR_UPGRADE || cmd == CMD_STOR_FORMAT {
+        // These are for the inventory (`obey_drive`).
         tell_missing(hw, cmd);
         return NOT_SO;
-    }
-    if cmd == CMD_STOR_FORMAT {
-        if argc == 1 && !is_word(bytes, start1, end1, b"anyway") {
-            show_usage(hw, CMD_STOR_FORMAT);
-            return NOT_SO;
-        }
-        if hw_disk_sectors(hw, AREA_DISK) == 0 {
-            put_text(hw, b"no NVMe drive or USB disk has a partition for volumes: its unique GUID is to be\r\n");
-            put_text(hw, b"72617476-6973-6f72-8000-000000000040\r\n");
-            return NOT_SO;
-        }
-        if !area_driven(hw) {
-            put_text(hw, b"ratvisor cannot drive the drive that the partition for volumes is on\r\n");
-            return NOT_SO;
-        }
-        let outcome = renew(disks, hw, argc == 1);
-        let told = tell_outcome(hw, &outcome, b"no: the partition is not empty (see stor format anyway), is too small, or a machine has a volume\r\n");
-        if told == DONE {
-            say_room(hw, disks);
-        }
-        return told;
     }
     if cmd == CMD_STOR_DETACH {
         let vm = resolve_vm(vms, bytes, start1, end1);
@@ -4160,6 +4196,28 @@ fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64, clone: bool, size
     vol
 }
 
+/// The volume of the inventory that a word names, as `resolve_vol` has it. One that nobody may reach (`is_hidden`) is not there,
+/// neither by its number nor by its name.
+fn kept_vol(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
+{
+    look_in(disks);
+    let vol = resolve_vol(disks, hw, bytes, start, end);
+    look_away(disks);
+    if vol >= VOLUMES {
+        return vol;
+    }
+    if !disks.volumes.mounted {
+        return VOL_FAILED;
+    }
+    if is_hidden(&disks.volumes.work.graph, vol) {
+        return if classify_word(bytes, start, end) == WORD_NUM { VOL_NO_NUM } else { VOL_NO_NAME };
+    }
+    vol
+}
+
 /// The sectors and the name of volume `vol`, for a binding: 0 if it is not there or has none, which it says.
 fn about(hw: &mut Hw, disks: &mut Disks, vol: u64, lo: &mut u64, hi: &mut u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
@@ -4465,11 +4523,18 @@ fn forward_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, port: u64, vm
     draft(disks);
     let mut at: u64 = 0;
     let mut i: u64 = 0;
+    let mut whose = vm;
     while i < 64 {
         if disks.volumes.work.draft[(5696 + i * 8) as usize] == port {
             at = 5696 + i * 8;
+            // A way that is there is its machine's, whatever the line names.
+            whose = place_of(&disks.volumes.work.draft, disks.volumes.work.draft[(5697 + i * 8) as usize]);
         }
         i += 1;
+    }
+    if sealed(disks, whose) {
+        put_text(hw, SEALED);
+        return NOT_SO;
     }
     if inner == 0 {
         if at == 0 {
@@ -5092,18 +5157,13 @@ fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &
         look_away(disks);
         return told;
     }
-    look_in(disks);
-    let vol = resolve_vol(disks, hw, bytes, start, end);
-    look_away(disks);
+    // This refuses one that belongs to an image, too, and one that is not settled.
+    let vol = kept_vol(hw, disks, bytes, start, end);
     if vol >= VOLUMES {
         return tell_bad_vol(hw, vol);
     }
-    if !disks.volumes.mounted {
-        return tell_bad_vol(hw, VOL_FAILED);
-    }
     let mut lo: u64 = 0;
     let mut hi: u64 = 0;
-    // This refuses one that belongs to an image, too.
     let sectors = about(hw, disks, vol, &mut lo, &mut hi);
     if sectors == 0 {
         return NOT_SO;
@@ -5243,11 +5303,9 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
                 }
                 plan.sectors = second * 2048;
             } else {
-                look_in(disks);
-                let from = resolve_vol(disks, hw, bytes, start2, end2);
-                look_away(disks);
-                if from >= VOLUMES || !disks.volumes.mounted {
-                    return tell_bad_vol(hw, if from >= VOLUMES { from } else { VOL_FAILED });
+                let from = kept_vol(hw, disks, bytes, start2, end2);
+                if from >= VOLUMES {
+                    return tell_bad_vol(hw, from);
                 }
                 plan.from = from;
             }
@@ -5273,6 +5331,11 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
         if plan.slot >= 64 {
             put_text(hw, b"not done: every machine's number is taken\r\n");
             return NOT_SO;
+        }
+        if is_worn(vms, plan.slot as usize) {
+            // Before anything is written: `restore` could not take it up after that.
+            put_text(hw, WORN);
+            return FAILED;
         }
         if cmd == CMD_VM_CLONE {
             let cold = start4 < len;
@@ -5315,11 +5378,9 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
         return create_kept(hw, trial, disks, plan, second + second % 2, third, size, !typed);
     }
     if cmd == CMD_STOR_DELETE || cmd == CMD_STOR_ATTACH {
-        look_in(disks);
-        let vol = resolve_vol(disks, hw, bytes, start2, end2);
-        look_away(disks);
-        if vol >= VOLUMES || !disks.volumes.mounted {
-            return tell_bad_vol(hw, if vol >= VOLUMES { vol } else { VOL_FAILED });
+        let vol = kept_vol(hw, disks, bytes, start2, end2);
+        if vol >= VOLUMES {
+            return tell_bad_vol(hw, vol);
         }
         if cmd == CMD_STOR_DELETE {
             let told = erase_kept(hw, trial, disks, vol);
@@ -5342,6 +5403,10 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
     }
     let had = disks.of[vm as usize];
     let told = if cmd == CMD_VM_DELETE {
+        if vms.owner[vm as usize] == LAST_OWNER {
+            put_text(hw, WORN);
+            return FAILED;
+        }
         delete_kept(hw, trial, disks, vm)
     } else if cmd == CMD_STOR_ATTACH {
         attach_kept(hw, trial, disks, vm, plan.vol)
@@ -5403,6 +5468,9 @@ fn drive_command(shell: &Shell, disks: &Disks) -> usize
     cmd
 }
 
+/// What is said before an area of 0.1 is changed into one of 0.2.
+const UPGRADES: &[u8] = b"one way: ratvisor 0.1 cannot use this partition any more; only a backup made before brings it back\r\n";
+
 /// Makes the partition for volumes one with an empty inventory: a new one (`stor format`), or one of 0.1 with the volumes that it has
 /// (`stor upgrade`). Nothing here may be known of nowhere else: no machine and no forward. It is not mounted yet after that.
 fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, graph: &Graph, disks: &mut Disks, fresh: bool, anyway: bool) -> u64
@@ -5427,11 +5495,10 @@ fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, graph: &Graph, disks: &mu
     }
     if fresh {
         let outcome = renew(disks, hw, anyway);
-        let told = tell_outcome(hw, &outcome, b"no: the partition is not empty (see stor format anyway), is too small, or a machine has a volume\r\n");
-        if told != DONE {
-            return told;
-        }
+        return tell_outcome(hw, &outcome, b"no: the partition is not empty (see stor format anyway), is too small, or a machine has a volume\r\n");
     }
+    // Before the first write, as there is no way back.
+    put_text(hw, UPGRADES);
     let outcome = upgrade(disks, hw);
     tell_outcome(hw, &outcome, b"not done: the partition has something where 0.1 has nothing\r\n")
 }
@@ -5490,6 +5557,16 @@ fn busy_ones(vms: &Vms, disks: &Disks) -> u64
     }
     some
 }
+
+/// Whether the inventory has the machine in place `vm` as suspended or for branches only. Its port, its disk and the ways that lead to it
+/// belong to what is saved of it, and stay as they are.
+fn sealed(disks: &Disks, vm: u64) -> bool
+{
+    vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0
+}
+
+/// Why nothing of a sealed machine's network is changed.
+const SEALED: &[u8] = b"not done: it is suspended, or only for branches\r\n";
 
 /// What `edit_net` answers when it has said itself why nothing is done.
 const SAID: u64 = 99;
@@ -5712,6 +5789,11 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
         }
         return;
     }
+    if sealed(disks, vm) {
+        // Also `net unplug`, which a machine that runs is not asked for.
+        put_text(hw, SEALED);
+        return;
+    }
     if cmd == CMD_NET_UPLINK && !kept {
         if profile_now(hw) == 0 {
             // An area would not help: the card is the firmware's, or there is none.
@@ -5868,8 +5950,13 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             return;
         }
         look_in(disks);
-        shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, vm);
+        let place = (vm % 64) as usize;
+        let forgotten = shell.placed[place] == shell.vms.owner[place];
+        shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, vm, forgotten);
         look_away(disks);
+        if shell.told == DONE {
+            shell.admitted[place] = shell.vms.owner[place];
+        }
         return;
     }
     let mut plan = Plan { slot: 64, vol: VOLUMES, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 };
@@ -5966,7 +6053,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     }
     ensures sure {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_delete
-          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len → shell.new.told ≢ 2
+          → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len → shell.new.told ≡ 2
+          → get_or shell.old.vms.owner (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≡ 18446744073709551615
     }
     ensures shows {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_console
@@ -6277,6 +6365,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             set_bare(disks, hw, target, false);
             take_volume(disks, hw, target);
             say_left(hw, disks, had);
+        } else if shell.told == FAILED {
+            put_text(hw, WORN);
         } else {
             put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         }
@@ -6284,7 +6374,12 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     }
     if cmd == CMD_VM_START {
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
-        shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target);
+        let place = (target % 64) as usize;
+        let forgotten = shell.placed[place] == shell.vms.owner[place];
+        shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten);
+        if shell.told == DONE {
+            shell.admitted[place] = shell.vms.owner[place];
+        }
         return NEXT_KEY;
     }
     if cmd == CMD_VM_STOP {
