@@ -89,6 +89,9 @@ const OWN_WAITING: u64 = 20;
 /// The job for which the place is parked, or 0; and the order that it had, while it has none.
 const OWN_PARKED: u64 = 24;
 const OWN_KEPT: u64 = 25;
+/// What the last exit came in the middle of, if it was an event that is no external interrupt, or 0 (`note_event`). No record can have
+/// it, so a processor with one cannot be taken out.
+const OWN_EVENT: u64 = 26;
 
 // Where a processor is: with the firmware, or here, idle or running a machine.
 const AT_FIRMWARE: u64 = 0;
@@ -3679,6 +3682,8 @@ fn value_of(local: &Local, saved: &Saved, slot: u64, k: u64, i: u64) -> u64
         }
     } else if word < 32 {
         own(local, slot, word)
+    } else if i == 70 {
+        own(local, slot, OWN_EVENT)
     } else if !on {
         if i == 17 { 1 } else { 0 }
     } else if i < 17 {
@@ -4065,6 +4070,7 @@ fn hand_in(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, s
         i += 1;
     }
     set_own(local, slot, OWN_ENDED, 0);
+    set_own(local, slot, OWN_EVENT, 0);
     set_own(local, slot, OWN_CLOCK, 0);
     set_own(local, slot, OWN_ORDER, 0);
     set_own(local, slot, OWN_KEPT, 1 + vm + 0x100 * (k + 0x100 * count));
@@ -4589,6 +4595,22 @@ fn put_back(local: &mut Local, slot: u64, vectoring: u64)
     }
 }
 
+/// Leaves word of any other event that the exit came in the middle of. The machine goes on as it always did, as a fault or an INT comes again
+/// with its instruction. But that is not so for all, and nothing says it of a machine that goes on elsewhere: so `value_of` gives
+/// the event, and the cut is refused.
+fn note_event(local: &mut Local, slot: u64, vectoring: u64)
+    requires { slot < 16 }
+    ensures elsewhere { specs.OnlyAt local.old local.new slot }
+    ensures rest { (j : ℕ) → j < 32 → j ≢ 26 → specs.word local.new slot j ≡ specs.word local.old slot j }
+    ensures noted {
+        specs.word local.new slot 26
+          ≡ specs.cond (specs.eqb (vectoring / 2147483648 % 2) 1) (specs.cond (specs.eqb (vectoring / 256 % 8) 0) 0 (vectoring % 4294967296)) 0
+    }
+{
+    let under_way = vectoring / 0x8000_0000 % 2 == 1 && vectoring / 0x100 % 8 != 0;
+    set_own(local, slot, OWN_EVENT, if under_way { vectoring % 0x1_0000_0000 } else { 0 });
+}
+
 /// One turn of the virtual processor that is loaded, up to its next exit, and what the exit asks.
 /// The result is 0 to go on, below 0x100 why its machine ended, and otherwise why this processor
 /// cannot go on.
@@ -4651,6 +4673,7 @@ fn go(
         return VMCS_FAILED;
     }
     put_back(local, slot, vectoring);
+    note_event(local, slot, vectoring);
     let order = hw_held(hw, slot);
     let bsp = bit(hw_rdmsr(hw, IA32_APIC_BASE), 8);
     handle_vm(hw, local, regs, config, order.wrapping_sub(1) % 64, order / 0x100 % 64, count_in(order), slot, reason % 0x1_0000, bsp)
