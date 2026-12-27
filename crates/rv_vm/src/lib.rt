@@ -138,8 +138,7 @@ const KEYS_FIRST: u64 = 4005;
 const MOST_KEYS: u64 = 16;
 
 // The bank of 0.2.0, behind the words of every other crate (docs/INTERFACES.md, "Shared words"): 64 words for each
-// machine's place, 64 for the one job, and a mailbox of 256 for each virtual processor of the job's machine. All of it is
-// only reserved: nothing reads or writes it yet.
+// machine's place, 64 for the one job, and a mailbox of 256 for each virtual processor of the job's machine.
 const OWNERS: u64 = 100680;
 const JOB: u64 = 104776;
 const MAIL: u64 = 104840;
@@ -166,6 +165,72 @@ pub fn mail_at(k: u64, word: u64) -> u64
     ensures which { k < 64 → word < 256 → result ≡ 104840 + k * 256 + word }
 {
     MAIL + k % 64 * 256 + word % 256
+}
+
+// Whose a place is, and what its guest is told of itself, of the 64 words of its owner. Only the shell's processor writes
+// them, but for the guest's answer, which the processor writes that has the machine's.
+const OWNER_GENERATION: u64 = 0;
+const OWNER_STATUS: u64 = 3;
+const OWNER_CHALLENGE: u64 = 4;
+const OWNER_ANSWER: u64 = 5;
+const OWNER_MAC: u64 = 6;
+const OWNER_PORT: u64 = 7;
+
+/// How many times the place has been given to a machine: 0 before the first, and a new number for each.
+pub fn owner_of(hw: &Hw, vm: u64) -> u64
+{
+    hw_word_get(hw, owner_at(vm, OWNER_GENERATION))
+}
+
+/// The place `vm` is another machine's from now on: its next number. Nothing is left of what the words said of the one
+/// before, and the guest is told nothing (status 0). Whoever calls this writes the new words next, and then asks
+/// (`identity_ask`), all before the machine runs.
+pub fn owner_begin(hw: &mut Hw, vm: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+    ensures some { result ≢ 0 }
+{
+    let next = hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) % 0xffff_ffff_ffff_ffff + 1;
+    // First of all, so that a guest that asks meanwhile learns nothing of what is half written.
+    hw_word_put(hw, owner_at(vm, OWNER_STATUS), 0);
+    let mut word: u64 = 1;
+    while word < 64 {
+        hw_word_put(hw, owner_at(vm, word), 0);
+        word += 1;
+    }
+    hw_word_put(hw, owner_at(vm, OWNER_GENERATION), next);
+    next
+}
+
+/// Has the machine's guest told `status`, 0 to 3, with `challenge`, of which 28 bits count. No answer from before counts.
+pub fn identity_ask(hw: &mut Hw, vm: u64, status: u64, challenge: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    hw_word_put(hw, owner_at(vm, OWNER_STATUS), 0);
+    hw_word_put(hw, owner_at(vm, OWNER_CHALLENGE), challenge % 0x1000_0000);
+    hw_word_put(hw, owner_at(vm, OWNER_ANSWER), 0);
+    hw_word_put(hw, owner_at(vm, OWNER_STATUS), status % 4);
+}
+
+/// Whether an answer, the operation in bits 28 to 31 and the challenge below, is taken: only with the challenge that was
+/// given, which is not 0, and only if the status asks for that operation.
+fn answer_fits(status: u64, challenge: u64, answer: u64) -> bool
+    ensures { result ≡ specs.answer_ok status challenge answer }
+{
+    let operation = answer / 0x1000_0000;
+    challenge != 0
+        && answer % 0x1000_0000 == challenge
+        && (status == 2 && operation == 1 || status == 3 && operation >= 2 && operation <= 4)
+}
+
+/// What the machine's guest answered to what it was asked last: the operation, 1 to 4, or 0 for nothing yet. An answer that
+/// a processor wrote late, to an earlier challenge, is none. It is what the guest claims, and no more.
+pub fn identity_said(hw: &Hw, vm: u64) -> u64
+    ensures { result ≤ 4 }
+{
+    let answer = hw_word_get(hw, owner_at(vm, OWNER_ANSWER));
+    let status = hw_word_get(hw, owner_at(vm, OWNER_STATUS));
+    let challenge = hw_word_get(hw, owner_at(vm, OWNER_CHALLENGE));
+    if answer_fits(status, challenge, answer) { answer / 0x1000_0000 } else { 0 }
 }
 
 /// How much of a machine's memory is its devices' and not Linux's, at the top, or below 3 GiB.
@@ -2247,7 +2312,7 @@ fn exit_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, k: u64, cou
         d = 0x65;
     } else if leaf == 0x4000_0002 {
         // Who the guest is (docs/INTERFACES.md): "rvid" and the version of it, and the status 0, which says that there is nothing to
-        // know yet. Nothing that the guest says here is taken.
+        // know. Once there is, `identity` says it instead.
         a = if subleaf == 0 { 0x6469_7672 } else { 0 };
         b = if subleaf == 0 { 1 } else { 0 };
         c = 0;
@@ -2258,6 +2323,94 @@ fn exit_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, k: u64, cou
     regs.rcx = c as u64;
     regs.rdx = d as u64;
     0
+}
+
+/// Where register `n` of subleaf `subleaf` of the identity leaf comes from, for 1 to 15: 2 for each of the owner's words, and
+/// 1 more for its upper half; or 128 for a 0.
+fn identity_place(subleaf: u64, n: u64) -> u64
+    requires { n < 4 }
+    ensures { result ≡ specs.identity_from subleaf n }
+{
+    if subleaf == 1 {
+        // The generation, the slot, which is in no word, and the port.
+        if n < 2 { n } else if n == 2 { 128 } else { 14 }
+    } else if subleaf == 2 {
+        // The card's address and the stable number.
+        if n < 2 { 12 + n } else { 2 + n }
+    } else if subleaf == 3 {
+        16 + n
+    } else if subleaf == 4 {
+        20 + n
+    } else if subleaf == 5 && n < 2 {
+        24 + n
+    } else if subleaf >= 8 && subleaf < 16 {
+        // A word for each register.
+        (16 + (subleaf - 8) * 4 + n) * 2
+    } else {
+        128
+    }
+}
+
+/// Register `n` of such a subleaf.
+fn identity_part(hw: &Hw, vm: u64, subleaf: u64, n: u64) -> u64
+    requires { n < 4 }
+    ensures { result < 2 ^ 32 }
+{
+    let from = identity_place(subleaf, n);
+    if from >= 128 {
+        return if subleaf == 1 { vm % 64 } else { 0 };
+    }
+    let mut word = hw_word_get(hw, owner_at(vm, from / 2));
+    if from / 2 == OWNER_MAC && word == 0 {
+        // It has the address that goes with the place.
+        word = card_mac(vm);
+    } else if from / 2 == OWNER_PORT {
+        word = word % 0x1_0000;
+    }
+    if from % 2 == 0 { word % 0x1_0000_0000 } else { word / 0x1_0000_0000 }
+}
+
+/// Who the guest is, once there is something to know (docs/INTERFACES.md, "The guest's identity"): the registers of
+/// CPUID's leaf 0x40000002, in place of those for status 0 that `exit_vm_cpuid` gave. All that is taken from the guest is
+/// the subleaf, a number, and of that no more than an answer that fits what was asked.
+fn identity(hw: &mut Hw, regs: &mut GuestRegs, vm: u64, subleaf: u64)
+    ensures { hw.new ≡ hw.old }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures rest { regs.new ≡ record regs.old { rax = regs.new.rax; rbx = regs.new.rbx; rcx = regs.new.rcx; rdx = regs.new.rdx } }
+{
+    let status = hw_word_get(hw, owner_at(vm, OWNER_STATUS));
+    if status == 0 || status > 3 {
+        return;
+    }
+    let challenge = hw_word_get(hw, owner_at(vm, OWNER_CHALLENGE)) % 0x1000_0000;
+    if subleaf == 0 {
+        regs.rcx = status;
+        regs.rdx = challenge;
+    } else if subleaf < 16 {
+        regs.rax = identity_part(hw, vm, subleaf, 0);
+        regs.rbx = identity_part(hw, vm, subleaf, 1);
+        regs.rcx = identity_part(hw, vm, subleaf, 2);
+        regs.rdx = identity_part(hw, vm, subleaf, 3);
+    } else if answer_fits(status, challenge, subleaf) {
+        hw_word_put(hw, owner_at(vm, OWNER_ANSWER), subleaf);
+        regs.rax = 1;
+    }
+}
+
+/// CPUID of machine `vm`: `exit_vm_cpuid`, and who the guest is.
+pub fn vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64, k: u64, count: u64) -> u64
+    requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) × (count ≤ 64) }
+    ensures served { result ≡ 0 → specs.Served hw.old hw.new }
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+    ensures vmcs_only { specs.VmcsOnly hw.old hw.new }
+{
+    let leaf = regs.rax % 0x1_0000_0000;
+    let subleaf = regs.rcx % 0x1_0000_0000;
+    let status = exit_vm_cpuid(hw, regs, config, k, count);
+    if status == 0 && leaf == 0x4000_0002 {
+        identity(hw, regs, vm, subleaf);
+    }
+    status
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2434,7 +2587,7 @@ fn handle_vm(
         return exit_io(hw, regs, config, vm);
     }
     if reason == EXIT_CPUID {
-        return exit_vm_cpuid(hw, regs, config, k, count);
+        return vm_cpuid(hw, regs, config, vm, k, count);
     }
     if reason == EXIT_WRMSR {
         // Any write but to the local APIC does nothing.

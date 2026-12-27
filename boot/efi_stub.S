@@ -1811,6 +1811,8 @@ loader_path:
     .fill 1024, 1, 0
 cards:                                          /* those of a kind that ratvisor drives, at most 8 */
     .fill 16, 8, 0                              /* the handle, and where the registers are */
+card_ids:                                       /* the vendor and device of each of them */
+    .fill 8, 4, 0
 card_kinds:                                     /* their device and vendor: I220 to I226, and 82576 */
     .long 0x15f28086, 0x15f38086, 0x15f78086, 0x15f88086, 0x31008086, 0x31018086, 0x31028086
     .long 0x55028086, 0x55038086, 0x0d9f8086, 0x125b8086, 0x125c8086, 0x125d8086, 0x125e8086
@@ -1877,6 +1879,8 @@ find_card:
     add $4, %rdx
     cmp %ecx, %eax
     jne 2b
+    lea card_ids(%rip), %rcx                    /* for the one that is taken, if it is this one */
+    mov %eax, (%rcx,%r14,4)
     cmp $2, %r14d                               /* for the shell to show */
     jae 2f
     mov %r14d, %ecx
@@ -1974,6 +1978,12 @@ card_look:
     mov %rdx, 704(%rcx)
     mov (%r12), %rax
     mov %rax, nic_handle(%rip)
+    lea cards(%rip), %rax                       /* and which kind it is (hw_nic_profile) */
+    sub %rax, %r12
+    shr $4, %r12
+    lea card_ids(%rip), %rax
+    mov (%rax,%r12,4), %eax
+    mov %rax, 2336(%rcx)
 9:  add $0x40, %rsp
     pop %r15
     pop %r14
