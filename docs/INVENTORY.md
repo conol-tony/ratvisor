@@ -4,8 +4,10 @@ This file fixes every byte of what 0.2 adds to the volumes' area: its header, it
 inventory and the records of hidden volumes. `docs/VOLUMES.md` has the volumes themselves, and `docs/INTERFACES.md` who
 does what with this. Where another file differs about a field inside a sector, this one holds.
 
-**Status.** The format is frozen. `rv_volumes` and `rv_area` read and write it, but the shell does not yet: only tests and
-`tools/volumes.py format --v2` make such an area, and 0.2's shell refuses it until its part (G2) is there.
+**Status.** The format is frozen. `rv_volumes` and `rv_area` read and write it, and the shell keeps machines, public volumes, forwards, switches, gateways and the uplink
+in it. `stor format` makes such an area at once, never one of 0.1 in between, and `stor upgrade` makes one of an area of 0.1. The shell
+does not write images or suspended machines yet; if an inventory has some, they are listed or counted, and left alone.
+Cuts of the power were shown on QEMU for one command only (`net uplink`); for the rest there are the theorems of `rv_area` and `rv_volumes`.
 
 ## How to read it
 
@@ -266,6 +268,14 @@ Until the header is written the area is one of 0.1.
 
 **Repair** is done on a copy, with `tools/inventory.py`, from a backup of the same area and the same generation. There is no
 way to make a damaged inventory an empty one.
+
+**Both readers judge alike.** `tools/regress/graphs.txt` has inventories with whether each is good, by this file: ratvisor's own code and
+`tools/inventory.py` are both held to it.
+
+**What the shell adds.** A change is published first, and only then used; if the drive does not say that it has it, nothing here is changed, and the area is
+closed until `stor recover`. The graph that is used is the very one that was checked, and if a forward of it can't be set up, the area is closed. Of a
+machine whose state is not 0 (suspended, or for branches only) neither port nor forwards are changed, and it does not start. An uplink
+is used only with a card of the profile that its row has.
 
 ## Golden values
 

@@ -103,6 +103,8 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor list` | the volumes (number and name), whose disk each is by machine name, and the room that is left |
 | `stor format` | makes the partition ready. Refused unless its first 192 sectors, all that this writes, are zeros |
 | `stor format anyway` | the same whatever is there. **All volumes are lost**, and whatever else the partition held |
+| `stor upgrade` | makes an area of 0.1 one with an inventory. There is no way back, and 0.1 can't use it then: **back it up first** |
+| `stor recover` | reads the inventory again after the drive failed, and finishes the one change that was cut off |
 | `stor create NAME MIB` | a new volume at the lowest free number named `NAME`, of 1 to 16384 MiB, all zeros |
 | `stor clone VOL NEW` | a new volume at the lowest free number named `NEW`, with the same content as `VOL` |
 | `stor delete VOL` | removes one that is no machine's disk |
@@ -111,9 +113,9 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor write VOL SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
 | `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
 | `stor detach VM` | the machine has no volume any more; the volume stays |
-| `vm clone VM NEW` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW` |
+| `vm clone VM NEW [cold]` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW` |
 
-`vm clone VM NEW` also works while the machine runs. The clone then starts from what the disk holds at that
+`vm clone VM NEW cold` also works while the machine runs; without `cold` that is refused, as this build can't copy a machine with its memory. The clone then starts from what the disk holds at that
 moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.
 The two machines also have the same host name, machine ID and SSH keys.
 
@@ -200,8 +202,9 @@ Volume record sector (sector 64 + *v*):
 
 0.2 gives the area an inventory: which machines, switches, images and public volumes there are, and what is under way. Every byte
 of it is in [INVENTORY.md](INVENTORY.md). The first word is `rvarea02` then; records, maps and chunks stay as above.
-`rv_volumes` and `rv_area` have what follows, proved but for what the drive holds; **the shell does not use it yet** (G2 of 0.2): `stor format` makes an area of
-0.1, and an area of 0.2 is found, left as it is, and none of its volumes can be used. ratvisor 0.1 leaves such an area alone too.
+`rv_volumes` and `rv_area` have what follows, proved but for what the drive holds, and the shell uses it. `stor format` makes an area with an
+inventory; `stor upgrade` makes one of an area of 0.1. **ratvisor 0.1 can't use either, and there is no way back.** On an area of 0.1 all works as in 0.1,
+and what an inventory would keep is told as `volatile, inventory not saved`.
 
 - **Mounting** (`select`) looks at all of it and writes nothing: the header, the selector in sector 1, the one bank that this names, each
   volume's record and map, and that the bank and the volumes agree. If anything is not as it should be, the area is closed, and

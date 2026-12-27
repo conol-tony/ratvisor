@@ -134,6 +134,10 @@ Only the BSP writes these, except word 5.
 | 48–63 | | reserved for C1, zero |
 
 A new occupant's words are written in full before its generation, and its generation before anything lets it run.
+The shell does that (`put_place`), from `Vms.owner`: **`owner_begin` has no caller.** The machine's gate opens after its words and before `rv_vm::start`;
+if the start fails or does not end, it is shut again. A machine that did not start as it should, and may run, keeps its words, and its gate stays shut until
+it is stopped. A place whose generation is one of the last four gets no new machine and starts none until ratvisor is started again, so none is given out twice.
+A start that fails takes its generation back, although the words had it for that time; no machine ran with it.
 
 ### The job, `job_at(word)`
 
@@ -347,7 +351,7 @@ These are there now, with the contracts in the code (`crates/rv_vm/src/lib.rt`):
 | `owner_at(slot, word)`, `job_at(word)`, `mail_at(k, word) -> u64` | a shared word's index, in its own part |
 
 The wide ones know nothing of tags. That a frame of 1515–1518 bytes has one is for the caller to check, before
-anything else is done with it (N1). Nothing calls them yet.
+anything else is done with it (N1). `rv_net` calls them for switches.
 
 These are agreed, and their owners write them. A name may get more contracts, but not other arguments, without a change here.
 
@@ -363,6 +367,21 @@ These are agreed, and their owners write them. A name may get more contracts, bu
 | P1 | `nic_role(hw, role) -> bool`: true only if the card runs in it. `nic_stop(hw) -> bool`: true only if it stopped | G1, N2 |
 | D1 | `select`, `publish(volumes, hw, slots, …) -> Outcome`, `recover` in `rv_area`, on `rv_volumes`' generic banks | G2 |
 
+## Gates, the way outside, and links
+
+`link_down(hw, vm)`: `OWNER_LINK` is 2. `net_link(hw, layout, vm) -> bool`: the guest's driver is told to look at its link.
+
+* A machine's gate is for one owner generation and one binding of its port. It is asked for both with **every** frame; `stage_of` says
+  `SHUT` for any other. `admit` opens it and ends every connection of before; `leave` shuts it and does the same.
+* The way over the uplink is for one start of the card (`nic_generation`) and one uplink (`same_port`): `WAY_SHUT` 0, `WAY_READY` 1 (looked at, not
+  published), `WAY_WAITS` 2 (published, no link yet), `WAY_OPEN` 3, `WAY_DOUBT` 4 (stopped; only `uplink_verify` leads on). `net_run_switched` looks at
+  the card in every turn. `net status` can say: shut / looked at / waits for the cable / open / unavailable.
+* `Ways` ends with what a turn works out from the graph and the gates (`homes`, `nets`, `out`, `plain`, `mute`); `no_ways()` makes it. Only
+  `ways` is kept from turn to turn.
+
+Connections: 4096 for IPv4 and 4096 for IPv6, as before. MTU 1480 on segments with a gateway and in private networks; 1514 bytes without a
+tag and 1518 with one on switches and the wire. Segments have IPv4 only; a machine's IPv6 there stays in its VLAN.
+
 ## Who may depend on whom
 
 `rv_state` and `rv_switch` use the core library and nothing else. `rv_vm`, `rv_term`, `rv_net`, `rv_shell` and `ratvisor` may use
@@ -372,5 +391,5 @@ shell's commands or messages.
 
 ## Trust
 
-This file adds no primitive: there are 165, as in 0.1. The budget of 0.2.0 is four more, all C1's: `hw_slot_out`,
+This file adds no primitive: 0.1 has 165, and 0.2.0 has four more, all C1's, so 169: `hw_slot_out`,
 `hw_slot_in`, `hw_vm_window` and `hw_nic_profile`.
