@@ -2429,11 +2429,9 @@ def scenario_negative(shell, report, expect_disk=True):
         "vm resume 0",
         "vm restore image copy",
         "vm restore image copy root",
-        "stor upgrade",
         "stor images",
         "stor image image",
         "stor discard image",
-        "stor recover",
         "net switches",
         "net ports",
         "net switch lan",
@@ -2459,6 +2457,10 @@ def scenario_negative(shell, report, expect_disk=True):
         )
     for cmd in ("vm job", "vm cancel"):
         ask(shell, report, cmd, f"`{cmd}` with no job says so", exact="no job")
+    if expect_disk:
+        ask(shell, report, "stor upgrade", "stor upgrade of an inventory is refused", exact="not done: the partition has an inventory already")
+        ask(shell, report, "stor recover", "stor recover with nothing pending says so", exact="nothing to recover")
+        ask(shell, report, "stor format anyway", "stor format anyway of an inventory is refused", exact="not done: the partition has an inventory")
 
     # Invalid values / nonexistent targets.
     ask(
@@ -2822,8 +2824,11 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             f"volume_area={empty_sec['volume_area']!r}",
         )
         report.expect(
-            "empty: volume store is ready with chunk counts",
-            len(empty_sec["volume_store"]) == 2 and empty_sec["volume_store"][0] == "volume store: ready",
+            "empty: volume store is ready with chunk counts, and the inventory's generation, pending operation, job and images in this order",
+            len(empty_sec["volume_store"]) == 6
+            and empty_sec["volume_store"][0] == "volume store: ready"
+            and re.match(r"  inventory: generation \d+$", empty_sec["volume_store"][2]) is not None
+            and empty_sec["volume_store"][3:] == ["  pending: none", "  job: none", "  images: 0"],
             f"volume_store={empty_sec['volume_store']!r}",
         )
     else:
@@ -2880,13 +2885,15 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
                 ask(shell, report, "stor attach rptvol rptstop", "attach rptvol to rptstop", exact="attached")
                 attached_vol = report.last_ok
 
+        # A machine that the drive's inventory keeps gets its memory at its first start; without one it has it at once.
+        waiting = 0 if has_store else 512
         stopped_out = ask(
             shell,
             report,
             "system report",
-            "system report with one stopped VM counts its memory as allocated",
+            f"system report with one stopped VM counts {waiting} MiB as allocated",
             expect=(
-                f"vm memory: {pool_mib} MiB total, 512 MiB allocated, {pool_mib - 512} MiB free",
+                f"vm memory: {pool_mib} MiB total, {waiting} MiB allocated, {pool_mib - waiting} MiB free",
                 "machines: 1 present, 0 running, 1 stopped",
                 "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
                 f"volume attachments: {1 if attached_vol else 0}",
@@ -2932,7 +2939,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
                 "system report",
                 "system report with stopped VM, running VM, attached volume, and forward",
                 expect=(
-                    f"vm memory: {pool_mib} MiB total, 1024 MiB allocated, {pool_mib - 1024} MiB free",
+                    f"vm memory: {pool_mib} MiB total, {waiting + 512} MiB allocated, {pool_mib - waiting - 512} MiB free",
                     "machines: 2 present, 1 running, 1 stopped",
                     "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
                     "vm 1 rptrun: running, 512 MiB, 1 vcpus",

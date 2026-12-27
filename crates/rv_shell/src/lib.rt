@@ -10,7 +10,7 @@ ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Ful
 
 use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, OTHER_MEDIUM, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
     pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
-use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally};
+use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
@@ -1578,7 +1578,7 @@ pub fn collect_report_stats(
         }
         i += 1;
     }
-    let store_usable = disks.volumes.usable;
+    let store_usable = disks.volumes.usable || disks.volumes.mounted;
     let store_state = if !has_area {
         STORE_ABSENT
     } else if !driven {
@@ -1613,6 +1613,64 @@ pub fn collect_report_stats(
     }
 }
 
+/// Says which operation the drive's inventory has not finished: what it was, for which machine, and on which volume.
+fn say_pending(hw: &mut Hw, disks: &Disks)
+    ensures { hw.new ≡ hw.old }
+{
+    let graph = &disks.volumes.work.graph;
+    let mut line = new_line();
+    add_text(&mut line, if graph[12] == 1 { b"  pending: BUILD" } else if graph[12] == 2 { b"  pending: CLEAN" } else { b"  pending: none" });
+    if graph[12] != 0 {
+        if graph[13] != 0 {
+            add_text(&mut line, b" of ");
+            add_text(&mut line, kind_name(graph[13]));
+        }
+        if graph[15] != 0 {
+            add_text(&mut line, b", owner ID ");
+            add_number(&mut line, graph[15]);
+        }
+        let slot = if graph[19] != 0 { graph[19] } else { graph[16] };
+        if slot != 0 {
+            add_text(&mut line, b", machine ");
+            add_number(&mut line, slot - 1);
+        }
+        if graph[21] != 0 && graph[24] != 0 {
+            add_text(&mut line, b", volume ");
+            add_number(&mut line, graph[24] - 1);
+        }
+    }
+    end_line(hw, &mut line);
+}
+
+/// The report's lines about the drive's inventory: which generation it is, what is pending, the job, and how many images it has.
+fn report_kept(hw: &mut Hw, disks: &Disks, job: &Job)
+    ensures { hw.new ≡ hw.old }
+{
+    if !disks.volumes.mounted {
+        if unavailable(disks) {
+            put_text(hw, b"  inventory: unavailable\r\n");
+        }
+        return;
+    }
+    let mut line = new_line();
+    add_text(&mut line, b"  inventory: generation ");
+    add_number(&mut line, disks.volumes.seal.generation);
+    end_line(hw, &mut line);
+    say_pending(hw, disks);
+    add_text(&mut line, b"  job: ");
+    if job.kind == 0 {
+        add_text(&mut line, b"none");
+    } else {
+        add_text(&mut line, kind_name(job.kind));
+        add_text(&mut line, b", ");
+        add_text(&mut line, phase_name(job.phase));
+    }
+    end_line(hw, &mut line);
+    add_text(&mut line, b"  images: ");
+    add_number(&mut line, disks.volumes.work.graph[10]);
+    end_line(hw, &mut line);
+}
+
 /// Renders the fixed-order `system report` output from pre-collected `stats` matching `(vms, disks)`.
 /// Every line is plain ASCII with CRLF and at most 94 bytes before CRLF.
 fn render_report(
@@ -1628,6 +1686,7 @@ fn render_report(
     usb_present: bool,
     usb_ready: bool,
     stats: &ReportStats,
+    job: &Job,
 )
     requires { specs.ReportMatches vms.now disks.now has_area driven on_usb usb_other usb_present usb_ready stats.now }
     ensures { hw.new ≡ hw.old }
@@ -1705,6 +1764,7 @@ fn render_report(
     } else {
         put_text(hw, b"volume store: not loaded\r\n");
     }
+    report_kept(hw, disks, job);
     add_text(&mut line, b"volume attachments: ");
     add_number(&mut line, stats.attached);
     end_line(hw, &mut line);
@@ -1718,7 +1778,7 @@ fn render_report(
 }
 
 /// Collects and renders the `system report` summary using read-only USB/area probes.
-fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease, disks: &Disks)
+fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease, disks: &Disks, job: &Job)
     requires { specs.Good vms.now × specs.Orderly disks.now }
     ensures { hw.new ≡ hw.old }
 {
@@ -1729,7 +1789,7 @@ fn show_report(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease, disks: &Disks
     let usb_present = on_usb && area_present(hw);
     let usb_ready = on_usb && area_ready(hw);
     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);
-    render_report(hw, vms, ways, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
+    render_report(hw, vms, ways, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats, job);
 }
 
 /// Goes back to the shell from a machine's console.
@@ -3452,6 +3512,30 @@ fn next_number(vms: &Vms) -> u64
 /// Makes a machine named `(lo, hi)` with a root drive named `(lo, hi)`: a new volume of `root` MiB,
 /// all zeros, on which the small Ubuntu puts itself when the machine starts first (`guest/root`).
 /// `bare` says that without that volume it has no disk, whatever partition there is for its number.
+/// Says that a volume has the name of the machine that was to be made, and how to make it with that volume.
+fn tell_name_taken(hw: &mut Hw, lo: u64, hi: u64, size: u64, vcpus: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"not created: a volume named ");
+    add_name(&mut line, lo, hi);
+    add_text(&mut line, b" already exists");
+    end_line(hw, &mut line);
+    add_text(&mut line, b"try: vm create ");
+    add_name(&mut line, lo, hi);
+    add_text(&mut line, b" ");
+    add_number(&mut line, size);
+    add_text(&mut line, b" ");
+    add_number(&mut line, vcpus);
+    add_text(&mut line, b" 0");
+    end_line(hw, &mut line);
+    add_text(&mut line, b"then: stor attach ");
+    add_name(&mut line, lo, hi);
+    add_text(&mut line, b" ");
+    add_name(&mut line, lo, hi);
+    end_line(hw, &mut line);
+}
+
 /// Refuses before making anything if a volume with that name already exists, printing a hint.
 fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vcpus: u64, root: u64, bare: bool, lo: u64, hi: u64) -> u64
     requires {
@@ -3489,24 +3573,7 @@ fn create_with_root(hw: &mut Hw, vms: &mut Vms, disks: &mut Disks, size: u64, vc
         return FAILED;
     }
     if existing < VOLUMES {
-        let mut line = new_line();
-        add_text(&mut line, b"not created: a volume named ");
-        add_name(&mut line, lo, hi);
-        add_text(&mut line, b" already exists");
-        end_line(hw, &mut line);
-        add_text(&mut line, b"try: vm create ");
-        add_name(&mut line, lo, hi);
-        add_text(&mut line, b" ");
-        add_number(&mut line, size);
-        add_text(&mut line, b" ");
-        add_number(&mut line, vcpus);
-        add_text(&mut line, b" 0");
-        end_line(hw, &mut line);
-        add_text(&mut line, b"then: stor attach ");
-        add_name(&mut line, lo, hi);
-        add_text(&mut line, b" ");
-        add_name(&mut line, lo, hi);
-        end_line(hw, &mut line);
+        tell_name_taken(hw, lo, hi, size, vcpus);
         return NOT_SO;
     }
     let to = unused(&mut disks.volumes, hw, &mut disks.slots);
@@ -3763,7 +3830,8 @@ fn settle(hw: &mut Hw, disks: &mut Disks) -> bool
 }
 
 /// Which volumes there are, for a new one named `(lo, hi)`: a free number, or 128 if there is none or the name is taken, which it says.
-fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64) -> u64
+/// It is for a clone, or for a machine with `size` MiB and `vcpus`, or if that is 0 for a volume alone.
+fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64, clone: bool, size: u64, vcpus: u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
@@ -3778,7 +3846,11 @@ fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64) -> u64
         return VOLUMES;
     }
     if existing < VOLUMES {
-        put_text(hw, b"not done: a volume with that name already exists\r\n");
+        if size != 0 {
+            tell_name_taken(hw, lo, hi, size, vcpus);
+        } else {
+            put_text(hw, if clone { b"not cloned: a volume with that name already exists\r\n" } else { b"not created: a volume with that name already exists\r\n" });
+        }
         return VOLUMES;
     }
     if vol >= VOLUMES {
@@ -3912,7 +3984,7 @@ fn create_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Pla
         put_disk(hw, disks, plan.slot % 64, 0, 0, back);
         return save(hw, trial, disks);
     }
-    plan.vol = place_for(hw, disks, plan.lo, plan.hi);
+    plan.vol = place_for(hw, disks, plan.lo, plan.hi, false, size, vcpus);
     if plan.vol >= VOLUMES {
         return NOT_SO;
     }
@@ -3957,7 +4029,7 @@ fn clone_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan
             put_text(hw, b"not cloned: its volume is not there\r\n");
             return NOT_SO;
         }
-        plan.vol = place_for(hw, disks, plan.lo, plan.hi);
+        plan.vol = place_for(hw, disks, plan.lo, plan.hi, true, 0, 0);
         if plan.vol >= VOLUMES {
             return NOT_SO;
         }
@@ -4583,7 +4655,7 @@ fn in_job(job: &Job, vm: u64) -> bool
 
 /// Whether the typed command has to wait, and says why: for the one job, or until what the drive keeps is settled. What is no
 /// command is for `obey` to say.
-fn held(hw: &mut Hw, shell: &Shell) -> bool
+fn held(hw: &mut Hw, shell: &Shell, disks: &Disks) -> bool
     requires { specs.Fine shell.now }
     ensures { hw.new ≡ hw.old }
     ensures free { shell.now.job.kind ≡ 0 → shell.now.pending ≡ false → result ≡ false }
@@ -4626,13 +4698,14 @@ fn held(hw: &mut Hw, shell: &Shell) -> bool
     }
     if shell.pending && !keeps_records(cmd) {
         put_text(hw, b"not done: what the drive keeps of an earlier change is not settled. Type stor recover\r\n");
+        say_pending(hw, disks);
         return true;
     }
     false
 }
 
 /// Says what was made: machine `slot`, and its volume `vol` if that is one.
-fn say_made(hw: &mut Hw, plan: &Plan, root: u64)
+fn say_made(hw: &mut Hw, disks: &Disks, plan: &Plan, root: u64)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -4649,6 +4722,8 @@ fn say_made(hw: &mut Hw, plan: &Plan, root: u64)
             add_text(&mut line, b" as its root drive, MiB: ");
             add_number(&mut line, root);
         }
+    } else {
+        add_text(&mut line, if plan.slot < 64 && has_partition(disks, hw, plan.slot) { b", whose disk is its partition" } else { b", which has no disk: it runs from memory" });
     }
     end_line(hw, &mut line);
     if plan.vol < VOLUMES && root != 0 {
@@ -4774,7 +4849,11 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
         return use_kept(hw, vms, disks, info, bytes, len, cmd, start2, end2, second, start4);
     }
     if cmd == CMD_STOR_FORMAT {
-        put_text(hw, b"not done: the partition has an inventory\r\n");
+        if start2 < len && !is_word(bytes, start2, end2, b"anyway") {
+            show_usage(hw, cmd);
+        } else {
+            put_text(hw, b"not done: the partition has an inventory\r\n");
+        }
         return NOT_SO;
     }
     if cmd == CMD_STOR_UPGRADE {
@@ -4837,7 +4916,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
                 }
                 plan.from = from;
             }
-            plan.vol = place_for(hw, disks, lo, hi);
+            plan.vol = place_for(hw, disks, lo, hi, cmd == CMD_STOR_CLONE, 0, 0);
             if plan.vol >= VOLUMES {
                 return NOT_SO;
             }
@@ -4852,7 +4931,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
             return told;
         }
         if find_vm(vms, lo, hi) < MAX_VMS {
-            put_text(hw, b"not done: a virtual machine with that name already exists\r\n");
+            put_text(hw, if first { b"not created: a virtual machine with that name already exists\r\n" } else { b"not cloned: a virtual machine with that name already exists\r\n" });
             return NOT_SO;
         }
         plan.slot = next_number(vms);
@@ -4953,11 +5032,13 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
 /// has not its arguments: `obey` says that, and does nothing else then.
 fn drive_command(shell: &Shell, disks: &Disks) -> usize
     requires { specs.Fine shell.now }
-    ensures { result ≢ 0 → (disks.now.volumes.usable ≡ false) × (shell.now.job.kind ≡ 0) }
+    ensures { result ≢ 0 → shell.now.job.kind ≡ 0 }
+    ensures by_number { result ≢ 0 → disks.now.volumes.usable ≡ true → (result ≡ 18) ⊎ ((result ≡ 32) ⊎ (result ≡ 36)) }
 {
-    if disks.volumes.usable || shell.job.kind != 0 || !disks.volumes.mounted && !unavailable(disks) {
+    if shell.job.kind != 0 {
         return 0;
     }
+    let has = !disks.volumes.usable && (disks.volumes.mounted || unavailable(disks));
     let len = shell.typed.len;
     let start = word_start(&shell.typed.bytes, len, 0);
     let end = word_end(&shell.typed.bytes, len, start);
@@ -4980,7 +5061,43 @@ fn drive_command(shell: &Shell, disks: &Disks) -> usize
     if !needs_drive(cmd) || argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
         return 0;
     }
+    if !has && cmd != CMD_STOR_FORMAT && cmd != CMD_STOR_UPGRADE && cmd != CMD_STOR_RECOVER {
+        return 0;
+    }
     cmd
+}
+
+/// Makes the partition for volumes one with an empty inventory: a new one (`stor format`), or one of 0.1 with the volumes that it has
+/// (`stor upgrade`). Nothing here may be known of nowhere else: no machine and no forward. It is not mounted yet after that.
+fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, disks: &mut Disks, fresh: bool, anyway: bool) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures spares { result ≡ 0 → (i : ℕ) → i < 64 → get_or disks.old.of i 0 ≡ 0 }
+    ensures nobody { result ≡ 0 → specs.Nobody vms.now }
+{
+    if disks.volumes.closed == LATE {
+        tell_closed(hw, disks);
+        return NOT_SO;
+    }
+    if !nobody(vms) || !no_way(ways) {
+        put_text(hw, b"not done: delete the machines and the forwards first, which are kept nowhere\r\n");
+        return NOT_SO;
+    }
+    if hw_disk_sectors(hw, AREA_DISK) == 0 || !area_driven(hw) || !fresh || usb_has(hw, AREA_DISK) && !area_again(hw) {
+        // It says why there are none, if there are none.
+        if !volumes_ready(hw, disks) {
+            return FAILED;
+        }
+    }
+    if fresh {
+        let outcome = renew(disks, hw, anyway);
+        let told = tell_outcome(hw, &outcome, b"no: the partition is not empty (see stor format anyway), is too small, or a machine has a volume\r\n");
+        if told != DONE {
+            return told;
+        }
+    }
+    let outcome = upgrade(disks, hw);
+    tell_outcome(hw, &outcome, b"not done: the partition has something where 0.1 has nothing\r\n")
 }
 
 /// Does the typed command `cmd`, which is one that needs the drive's inventory. What it changes the drive keeps first, and only then
@@ -5001,6 +5118,41 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
     let len = shell.typed.len;
+    if !disks.volumes.mounted && !unavailable(disks) {
+        // One is to be made, or there is none.
+        if cmd != CMD_STOR_FORMAT && cmd != CMD_STOR_UPGRADE {
+            if disks.volumes.usable {
+                put_text(hw, b"nothing to recover: v1 area, use stor upgrade\r\n");
+            } else {
+                tell_closed(hw, disks);
+            }
+            shell.told = NOT_SO;
+            return;
+        }
+        let end1 = word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, 0))));
+        let start2 = word_start(&shell.typed.bytes, len, end1);
+        let fresh = cmd == CMD_STOR_FORMAT;
+        if fresh && start2 < len && !is_word(&shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2), b"anyway") {
+            show_usage(hw, cmd);
+            shell.told = NOT_SO;
+            return;
+        }
+        let told = make_inventory(hw, &shell.vms, &shell.ways, disks, fresh, start2 < len);
+        shell.told = told;
+        if told != DONE {
+            return;
+        }
+        if !bring_in(hw, layout, shell, disks, fours, sixes) {
+            tell_closed(hw, disks);
+            shell.told = FAILED;
+            return;
+        }
+        if !fresh {
+            put_text(hw, b"upgraded: ratvisor 0.1 cannot use this partition any more, and there is no way back\r\n");
+        }
+        say_room(hw, disks);
+        return;
+    }
     if !disks.volumes.mounted {
         tell_closed(hw, disks);
         shell.told = NOT_SO;
@@ -5030,7 +5182,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         tell_closed(hw, disks);
         shell.told = FAILED;
     } else if told == DONE && (cmd == CMD_VM_CREATE || cmd == CMD_VM_CLONE) {
-        say_made(hw, &plan, root);
+        say_made(hw, disks, &plan, root);
     } else if told == DONE && (cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD) {
         list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
     }
@@ -5324,6 +5476,9 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         shell.told = NOT_SO;
         if cmd == CMD_VM_JOB {
             show_job(hw, &shell.vms, &shell.job);
+            if shell.pending {
+                say_pending(hw, disks);
+            }
             shell.told = OTHER;
             return NEXT_KEY;
         }
@@ -5535,7 +5690,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         return RESET;
     }
     if cmd == CMD_SYSTEM_REPORT {
-        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);
+        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks, &shell.job);
         return NEXT_KEY;
     }
     NEXT_KEY
@@ -6144,7 +6299,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
         }
-        if held(hw, shell) {
+        if held(hw, shell, disks) {
             shell.told = HELD;
             shell.typed.len = 0;
             prompt(hw, shell);

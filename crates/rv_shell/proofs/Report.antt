@@ -23,7 +23,7 @@ from Rattle.rv_shell.types use Vms
 from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
-from std.Bool use Bool, cond
+from std.Bool use Bool, cond, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -354,6 +354,11 @@ collect_report_stats-overflow_sub-result known =
     let le = allocated_below_le_pool known.args.vms.now 64 known.requires.0 omega in
     omega (alloc_eq, le)
 
+-- What holds of volumes that can be used, and of those of a mounted inventory, holds of both.
+either_way : {A : Type 0} (a b : Bool) → (a || b) ≡ true → (a ≡ true → A) → (b ≡ true → A) → A
+either_way true b is f g = f refl
+either_way false b is f g = g is
+
 pub collect_report_stats-returns {𝓁} : collect_report_stats-returns-goal {𝓁}
 collect_report_stats-returns known =
     let eq64 : known.loop-i.i ≡ 64 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
@@ -382,13 +387,13 @@ collect_report_stats-returns known =
       omega (pres_eq, le_pres),
       att_eq,
       omega (att_eq, le_att),
-      refl,
+      grind,
       grind,
       (λ r5.
-        let usable_t : known.args.disks.now.volumes.usable ≡ true = grind in
+        let usable_t : (known.args.disks.now.volumes.usable || known.args.disks.now.volumes.mounted) ≡ true = grind in
         elim known.if-store_state-eq5.branch [
           | inl t1 ↦ elim known.if-store_state-eq5-2.branch [
-              | inl t2 ↦ (usable_t, t1.store_chunks-is, t2.store_free_chunks-is ∙ t2.free_chunks-store_free_chunks.ensures.value usable_t, known.store_free_mib.is)
+              | inl t2 ↦ (usable_t, t1.store_chunks-is, t2.store_free_chunks-is ∙ either_way known.args.disks.now.volumes.usable known.args.disks.now.volumes.mounted usable_t t2.free_chunks-store_free_chunks.ensures.value t2.free_chunks-store_free_chunks.ensures.kept, known.store_free_mib.is)
               | inr f2 ↦ absurd (omega (r5, f2.if-store_state-eq5-2.is)) ]
           | inr f1 ↦ absurd (omega (r5, f1.if-store_state-eq5.is)) ]),
       λ n5. elim known.if-store_state-eq5.branch [
