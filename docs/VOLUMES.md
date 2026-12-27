@@ -196,6 +196,39 @@ Volume record sector (sector 64 + *v*):
   writes, and a new volume's map is written with such before its record.
 - There is no version number and no checksum. Another format would have another first word.
 
+### An area with an inventory (0.2)
+
+0.2 gives the area an inventory: which machines, switches, images and public volumes there are, and what is under way. Every byte
+of it is in [INVENTORY.md](INVENTORY.md). The first word is `rvarea02` then; records, maps and chunks stay as above.
+`rv_volumes` and `rv_area` have what follows, proved but for what the drive holds; **the shell does not use it yet** (G2 of 0.2): `stor format` makes an area of
+0.1, and an area of 0.2 is found, left as it is, and none of its volumes can be used. ratvisor 0.1 leaves such an area alone too.
+
+- **Mounting** (`select`) looks at all of it and writes nothing: the header, the selector in sector 1, the one bank that this names, each
+  volume's record and map, and that the bank and the volumes agree. If anything is not as it should be, the area is closed, and
+  why is told (`closed`). The other bank is never taken instead, nor an empty inventory. An operation that is found pending is told, and not finished.
+- **While it is mounted, no request that names a volume by its number alone does anything**: `make`, `copy`, `remove`, `store`, `fetch`,
+  a machine's requests, and `renew` with or without `anyway`. `renew` also refuses an area whose header is damaged and that has a selector.
+- **A change** is a draft of the whole next inventory. `publish` refuses it, without a write, unless it is of this area and the next generation; no two
+  places in it have the same ID or volume; it can come after the one that is selected (IDs are never given again, a pending operation only ends, or
+  is given up); each volume that a row refers to is there with just the record that the row says; and each volume that was to
+  be removed is gone. A crash at any point leaves the old inventory or the new one, as a whole, and every volume.
+- **Volumes** are made (`make_target`, `branch_target`) only as targets of a pending BUILD, and removed (`clean_target`) only as targets of a pending
+  CLEAN, with the record that the inventory says. A target that is there with another record is not removed: the area is closed.
+- **After the drive failed a request**, the area is closed until `select` read it again. It takes only the same generation of the same area, or,
+  after a publication that failed, that one. Else the answer is that it is another disk, or an older state of this one.
+- **`recover`** gives up what is pending, when that is asked for. It can be cut off anywhere and asked for again.
+- **`upgrade`** makes an area of 0.1 one of 0.2. There is no way back, so **make a backup first**. No machine may have a volume. It writes sector 1, flushes, writes
+  sector 0, flushes, and nothing else: until the last write it is an area of 0.1, and the upgrade can be done again. It is refused if a record or the header has something in the words that
+  0.1 left free, or if sector 1 has anything but zeros or the empty selector of such an upgrade. `stor format` of 0.1 does not write sector 1, so on a partition that had something else there
+  before `stor format anyway`, the upgrade is refused.
+- It relies on what 0.1 relies on: a sector of 512 bytes is written as a whole or not at all, and what was flushed stays.
+
+A publication is 1 write of 128 KiB, 1 of 512 bytes, and 3 flushes, after reading the 128 records. The shell's processor waits for all of it.
+
+`tools/volumes.py format FILE --v2` makes an area with an empty inventory, for tests. `tools/inventory.py check FILE` and `list FILE` read one, and
+`repair FILE BACKUP NEW` writes a new file from a damaged one and a backup of the same area and generation. It refuses if the damaged file no longer says which area and generation it
+is, if a later generation may have been selected, or if the volumes are not what the backup's inventory says.
+
 ## What belongs to this
 
 What "a copy-on-write store for the machines' disks" takes, and where each part is.
@@ -204,6 +237,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 |---|---|
 | The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
 | A `Store` over a real drive | done for NVMe and USB (`rv_area`, over `rv_nvme` or `rv_usb`): proved, but for what the drive holds, which small foreign functions state on trust |
+| The inventory of 0.2 | done and proved in `rv_volumes` and `rv_area`, with tools to check and repair it from outside. **Not used by the shell yet** |
 | The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
 | Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
