@@ -31,6 +31,10 @@ Disjoint a m b n = (a + m ≤ b) ⊎ (b + n ≤ a)
 abbrev pub Present : Vms → ℕ → Type 0
 Present v i = get_or v.state i 0 ≢ 0
 
+-- A machine that has a range in the pool. The pool is never at 0, so a machine whose range starts there has none yet.
+abbrev pub Placed : Vms → ℕ → Type 0
+Placed v i = Present v i × (get_or v.base i 0 ≢ 0)
+
 -- What cannot be.
 abbrev pub No : Type 0
 No = ◌≡◌ {A = ℕ} 0 1
@@ -42,20 +46,26 @@ Inside v base size = (v.pool_base ≤ base) × (base + size ≤ v.pool_base + v.
 -- A range that is in the pool, and meets no machine's.
 abbrev pub Free : Vms → ℕ → ℕ → Type 0
 Free v base size = Inside v base size
-  × ((i : ℕ) → i < 64 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
+  × ((i : ℕ) → i < 64 → Placed v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
 
 -- Where a machine of this size may start, at or after a place: one of more than 3 GiB at a whole GiB.
 abbrev pub from_there : ℕ → ℕ → ℕ
 from_there place size = cond (ltb 3072 size) ((place + 1023) / 1024 * 1024) place
 
--- Why there can be no new machine: a wrong number of processors, no free number, or no room for its memory at
--- the start of the pool or after any machine.
+-- There is no range of this size, neither at the start of the pool nor after the range of any machine.
+abbrev pub NoPlace : Vms → ℕ → Type 0
+NoPlace v size = (Free v (from_there v.pool_base size) size → No)
+  × ((i : ℕ) → i < 64 → Placed v i
+      → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)
+
+-- Why there can be no new machine: a wrong number of processors, no free number, or no room for its memory.
 abbrev pub NoRoom : Vms → ℕ → ℕ → Type 0
 NoRoom v size vcpus = ((vcpus ≡ 0) ⊎ (64 < vcpus))
-  ⊎ (((i : ℕ) → i < 64 → Present v i)
-      ⊎ ((Free v (from_there v.pool_base size) size → No)
-          × ((i : ℕ) → i < 64 → Present v i
-              → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)))
+  ⊎ (((i : ℕ) → i < 64 → Present v i) ⊎ NoPlace v size)
+
+-- An owner's number after a change of its machine. The largest stays, and no job is admitted there.
+abbrev pub owner_after : ℕ → ℕ
+owner_after n = cond (eqb n 18446744073709551615) n (n + 1)
 
 -- A size, in MiB, of whole pages of 2 MiB; one of more than 3 GiB is of whole GiB, which map it.
 abbrev pub Sized : ℕ → Type 0
@@ -72,11 +82,12 @@ Startable base size vcpus = Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) �
 abbrev pub PoolFits : ℕ → ℕ → Type 0
 PoolFits base size = (base % 1024 ≡ 0) × (base + size ≤ 524288) × ((size ≡ 0) ⊎ (4096 ≤ base))
 
--- The pool is where it may be, every machine's memory is in it, no two machines' meet, and each can start.
+-- The pool is where it may be, the memory of every machine that has a place is in it, no two of them meet, and each
+-- machine can start once it has one.
 abbrev pub Good : Vms → Type 0
 Good v = PoolFits v.pool_base v.pool_size
-  × ((i : ℕ) → i < 64 → Present v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
-  × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
+  × ((i : ℕ) → i < 64 → Placed v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
+  × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Placed v i → Placed v j
       → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
   × ((i : ℕ) → i < 64 → Present v i → Startable (get_or v.base i 0) (get_or v.size i 0) (get_or v.vcpus i 0))
 
@@ -124,6 +135,19 @@ Marked old new n state = (get_or new.state n 0 ≡ state)
   × (new.name_lo ≡ old.name_lo) × (new.name_hi ≡ old.name_hi)
   × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
 
+-- Machine `n` is another owner than before, and no other one is.
+abbrev pub OwnerGrown : Vms → Vms → ℕ → Type 0
+OwnerGrown old new n = (get_or new.owner n 0 ≡ owner_after (get_or old.owner n 0))
+  × ((i : ℕ) → i ≢ n → get_or new.owner i 0 ≡ get_or old.owner i 0)
+
+-- Nothing is changed but where the memory of machine `n` is, and that only if it had no place.
+abbrev pub OnlyPlaced : Vms → Vms → ℕ → Type 0
+OnlyPlaced old new n = ((i : ℕ) → i ≢ n → get_or new.base i 0 ≡ get_or old.base i 0)
+  × (get_or old.base n 0 ≢ 0 → new.base ≡ old.base)
+  × (new.state ≡ old.state) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
+  × (new.name_lo ≡ old.name_lo) × (new.name_hi ≡ old.name_hi) × (new.owner ≡ old.owner)
+  × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
+
 -- Machine `n` is removed and its name slot is cleared to `(0, 0)`; nothing else is changed.
 abbrev pub Removed : Vms → Vms → ℕ → Type 0
 Removed old new n = (get_or new.state n 0 ≡ 0) × (vm_name new n ≡ no_name)
@@ -150,12 +174,12 @@ Housed s pool pool_end = Fine s × PoolIs s.vms pool pool_end
 
 -- The table is what the processors were told, in bytes: a machine that the table does not have as
 -- running is one that no processor holds or can come to hold; and one that has memory is in the table,
--- with that memory.
+-- and has a place there, which is that memory.
 abbrev pub Linked : Machine → Vms → Type 0
 Linked m v = Shells m
   × ((i : ℕ) → i < 64 → get_or v.state i 0 ≢ 2 → Quiet m.share i)
   × ((i : ℕ) → i < 64 → m.share.long i ≢ 0
-      → Present v i × (m.share.at i ≡ get_or v.base i 0 * 1048576) × (m.share.long i ≡ get_or v.size i 0 * 1048576))
+      → Placed v i × (m.share.at i ≡ get_or v.base i 0 * 1048576) × (m.share.long i ≡ get_or v.size i 0 * 1048576))
 
 -- How a typed line is read: from byte `i` on, `n` bytes at most, the first byte that is no space, and the
 -- first that is one.
@@ -465,6 +489,105 @@ the_word_report = [ 114, 101, 112, 111, 114, 116 ]
 abbrev pub the_word_anyway : List ℕ
 the_word_anyway = [ 97, 110, 121, 119, 97, 121 ]
 
+abbrev pub the_word_suspend : List ℕ
+the_word_suspend = [ 115, 117, 115, 112, 101, 110, 100 ]
+
+abbrev pub the_word_resume : List ℕ
+the_word_resume = [ 114, 101, 115, 117, 109, 101 ]
+
+abbrev pub the_word_restore : List ℕ
+the_word_restore = [ 114, 101, 115, 116, 111, 114, 101 ]
+
+abbrev pub the_word_job : List ℕ
+the_word_job = [ 106, 111, 98 ]
+
+abbrev pub the_word_cancel : List ℕ
+the_word_cancel = [ 99, 97, 110, 99, 101, 108 ]
+
+abbrev pub the_word_upgrade : List ℕ
+the_word_upgrade = [ 117, 112, 103, 114, 97, 100, 101 ]
+
+abbrev pub the_word_images : List ℕ
+the_word_images = [ 105, 109, 97, 103, 101, 115 ]
+
+abbrev pub the_word_image : List ℕ
+the_word_image = [ 105, 109, 97, 103, 101 ]
+
+abbrev pub the_word_discard : List ℕ
+the_word_discard = [ 100, 105, 115, 99, 97, 114, 100 ]
+
+abbrev pub the_word_recover : List ℕ
+the_word_recover = [ 114, 101, 99, 111, 118, 101, 114 ]
+
+abbrev pub the_word_switches : List ℕ
+the_word_switches = [ 115, 119, 105, 116, 99, 104, 101, 115 ]
+
+abbrev pub the_word_ports : List ℕ
+the_word_ports = [ 112, 111, 114, 116, 115 ]
+
+abbrev pub the_word_switch : List ℕ
+the_word_switch = [ 115, 119, 105, 116, 99, 104 ]
+
+abbrev pub the_word_unswitch : List ℕ
+the_word_unswitch = [ 117, 110, 115, 119, 105, 116, 99, 104 ]
+
+abbrev pub the_word_plug : List ℕ
+the_word_plug = [ 112, 108, 117, 103 ]
+
+abbrev pub the_word_trunk : List ℕ
+the_word_trunk = [ 116, 114, 117, 110, 107 ]
+
+abbrev pub the_word_unplug : List ℕ
+the_word_unplug = [ 117, 110, 112, 108, 117, 103 ]
+
+abbrev pub the_word_private : List ℕ
+the_word_private = [ 112, 114, 105, 118, 97, 116, 101 ]
+
+abbrev pub the_word_gateway : List ℕ
+the_word_gateway = [ 103, 97, 116, 101, 119, 97, 121 ]
+
+abbrev pub the_word_ungateway : List ℕ
+the_word_ungateway = [ 117, 110, 103, 97, 116, 101, 119, 97, 121 ]
+
+abbrev pub the_word_uplink : List ℕ
+the_word_uplink = [ 117, 112, 108, 105, 110, 107 ]
+
+abbrev pub the_word_unuplink : List ℕ
+the_word_unuplink = [ 117, 110, 117, 112, 108, 105, 110, 107 ]
+
+abbrev pub the_word_cold : List ℕ
+the_word_cold = [ 99, 111, 108, 100 ]
+
+abbrev pub the_word_local : List ℕ
+the_word_local = [ 108, 111, 99, 97, 108 ]
+
+abbrev pub the_word_nat : List ℕ
+the_word_nat = [ 110, 97, 116 ]
+
+abbrev pub the_word_route : List ℕ
+the_word_route = [ 114, 111, 117, 116, 101 ]
+
+abbrev pub the_word_both : List ℕ
+the_word_both = [ 98, 111, 116, 104 ]
+
+abbrev pub the_word_access : List ℕ
+the_word_access = [ 97, 99, 99, 101, 115, 115 ]
+
+-- The words that an argument may be, by the kind of the argument (2 to 5) and their number from 0 on.
+abbrev pub literal_of : ℕ → ℕ → List ℕ
+literal_of kind idx =
+    cond (eqb kind 2) (cond (eqb idx 0) the_word_anyway [])
+      (cond (eqb kind 3) (cond (eqb idx 0) the_word_cold [])
+        (cond (eqb kind 4)
+          (cond (eqb idx 0) the_word_local
+            (cond (eqb idx 1) the_word_nat
+              (cond (eqb idx 2) the_word_route
+                (cond (eqb idx 3) the_word_both []))))
+          (cond (eqb kind 5)
+            (cond (eqb idx 0) the_word_access
+              (cond (eqb idx 1) the_word_trunk []))
+            [])))
+
 -- The single command table's group names, command groups, verb names, and argument bounds.
 abbrev pub group_word : ℕ → List ℕ
 group_word g =
@@ -477,9 +600,9 @@ group_word g =
 abbrev pub cmd_group_of : ℕ → ℕ
 cmd_group_of id =
     cond (eqb id 1) 1
-      (cond (ltb 1 id && ltb id 9) 2
-        (cond (ltb 8 id && ltb id 19) 3
-          (cond (ltb 18 id && ltb id 23) 4
+      (cond ((ltb 1 id && ltb id 9) || (ltb 26 id && ltb id 32)) 2
+        (cond ((ltb 8 id && ltb id 19) || (ltb 31 id && ltb id 37)) 3
+          (cond ((ltb 18 id && ltb id 23) || (ltb 36 id && ltb id 49)) 4
             (cond (ltb 22 id && ltb id 27) 5 0))))
 
 abbrev pub cmd_verb_of : ℕ → List ℕ
@@ -503,23 +626,49 @@ cmd_verb_of id =
                                     (cond (eqb id 23) the_word_usb
                                       (cond (eqb id 24) the_word_boot
                                         (cond (eqb id 25) the_word_reboot
-                                          (cond (eqb id 26) the_word_report [])))))))))))))))))))
+                                          (cond (eqb id 26) the_word_report
+                                            (cond (eqb id 27) the_word_suspend
+                                              (cond (eqb id 28) the_word_resume
+                                                (cond (eqb id 29) the_word_restore
+                                                  (cond (eqb id 30) the_word_job
+                                                    (cond (eqb id 31) the_word_cancel
+                                                      (cond (eqb id 32) the_word_upgrade
+                                                        (cond (eqb id 33) the_word_images
+                                                          (cond (eqb id 34) the_word_image
+                                                            (cond (eqb id 35) the_word_discard
+                                                              (cond (eqb id 36) the_word_recover
+                                                                (cond (eqb id 37) the_word_switches
+                                                                  (cond (eqb id 38) the_word_ports
+                                                                    (cond (eqb id 39) the_word_switch
+                                                                      (cond (eqb id 40) the_word_unswitch
+                                                                        (cond (eqb id 41) the_word_plug
+                                                                          (cond (eqb id 42) the_word_trunk
+                                                                            (cond (eqb id 43) the_word_unplug
+                                                                              (cond (eqb id 44) the_word_private
+                                                                                (cond (eqb id 45) the_word_gateway
+                                                                                  (cond (eqb id 46) the_word_ungateway
+                                                                                    (cond (eqb id 47) the_word_uplink
+                                                                                      (cond (eqb id 48) the_word_unuplink
+                                                                                        [])))))))))))))))))))))))))))))))))))))))))
 
 abbrev pub cmd_min_of : ℕ → ℕ
 cmd_min_of id =
-    cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || eqb id 26))))))))) 0
-      (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || eqb id 22))))))) 1
-        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
-          (cond (eqb id 3 || (eqb id 15 || eqb id 21)) 3 97)))
+    cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || (eqb id 26 || (eqb id 28 || (eqb id 30 || (eqb id 31 || (eqb id 32 || (eqb id 33 || (eqb id 36 || (eqb id 37 || (eqb id 38 || eqb id 48)))))))))))))))))) 0
+      (cond (eqb id 3 || (eqb id 15 || (eqb id 21 || (eqb id 42 || eqb id 47)))) 3
+        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 22 || (eqb id 27 || (eqb id 34 || (eqb id 35 || (eqb id 39 || (eqb id 40 || (eqb id 43 || eqb id 44)))))))))))))) 1
+          (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || (eqb id 16 || (eqb id 29 || (eqb id 41 || eqb id 46))))))) 2
+            (cond (eqb id 45) 4
+              97))))
 
 abbrev pub cmd_max_of : ℕ → ℕ
 cmd_max_of id =
-    cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || eqb id 26))))))) 0
-      (cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || eqb id 22))))))))) 1
-        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
-          (cond (eqb id 21) 3
-            (cond (eqb id 3) 4
-              (cond (eqb id 15) 96 0)))))
+    cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || (eqb id 22 || (eqb id 28 || (eqb id 34 || (eqb id 35 || (eqb id 39 || (eqb id 40 || (eqb id 43 || eqb id 44)))))))))))))))) 1
+      (cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || (eqb id 26 || (eqb id 30 || (eqb id 31 || (eqb id 32 || (eqb id 33 || (eqb id 36 || (eqb id 37 || (eqb id 38 || eqb id 48))))))))))))))) 0
+        (cond (eqb id 3 || eqb id 45) 4
+          (cond (eqb id 8 || (eqb id 21 || (eqb id 29 || (eqb id 41 || (eqb id 42 || eqb id 47))))) 3
+            (cond (eqb id 10 || (eqb id 11 || (eqb id 14 || (eqb id 16 || (eqb id 27 || eqb id 46))))) 2
+              (cond (eqb id 15) 96
+                0)))))
 
 -- Help argument usage strings (`cmd_args(id)`) and argument kinds (`cmd_arg_kind(id, k)`).
 abbrev pub the_word_VM : List ℕ
@@ -561,11 +710,41 @@ args_net_forward = [ 80, 79, 82, 84, 32, 86, 77, 32, 86, 77, 80, 79, 82, 84 ]
 abbrev pub args_net_unforward : List ℕ
 args_net_unforward = [ 80, 79, 82, 84 ]
 
+abbrev pub args_vm_suspend : List ℕ
+args_vm_suspend = [ 86, 77, 32, 91, 73, 77, 65, 71, 69, 93 ]
+
+abbrev pub args_vm_resume : List ℕ
+args_vm_resume = [ 91, 86, 77, 93 ]
+
+abbrev pub args_vm_restore : List ℕ
+args_vm_restore = [ 73, 77, 65, 71, 69, 32, 78, 69, 87, 32, 91, 82, 79, 79, 84, 93 ]
+
+abbrev pub args_image : List ℕ
+args_image = [ 73, 77, 65, 71, 69 ]
+
+abbrev pub args_switch : List ℕ
+args_switch = [ 83, 87 ]
+
+abbrev pub args_net_plug : List ℕ
+args_net_plug = [ 86, 77, 32, 83, 87, 32, 91, 86, 73, 68, 93 ]
+
+abbrev pub args_net_trunk : List ℕ
+args_net_trunk = [ 86, 77, 32, 83, 87, 32, 86, 73, 68, 83 ]
+
+abbrev pub args_net_gateway : List ℕ
+args_net_gateway = [ 83, 87, 32, 86, 73, 68, 32, 67, 73, 68, 82, 32, 77, 79, 68, 69 ]
+
+abbrev pub args_net_ungateway : List ℕ
+args_net_ungateway = [ 83, 87, 32, 86, 73, 68 ]
+
+abbrev pub args_net_uplink : List ℕ
+args_net_uplink = [ 83, 87, 32, 97, 99, 99, 101, 115, 115, 32, 86, 73, 68 ]
+
 abbrev pub cmd_args_of : ℕ → List ℕ
 cmd_args_of id =
     cond (eqb id 1) args_help
       (cond (eqb id 3) args_vm_create
-        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || eqb id 17)))) args_vm
+        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 17 || (eqb id 43 || eqb id 44)))))) args_vm
           (cond (eqb id 8) args_vm_clone
             (cond (eqb id 10) args_stor_create
               (cond (eqb id 11) args_stor_clone
@@ -574,15 +753,30 @@ cmd_args_of id =
                     (cond (eqb id 15) args_stor_write
                       (cond (eqb id 16) args_stor_attach
                         (cond (eqb id 21) args_net_forward
-                          (cond (eqb id 22) args_net_unforward [])))))))))))
+                          (cond (eqb id 22) args_net_unforward
+                            (cond (eqb id 27) args_vm_suspend
+                              (cond (eqb id 28) args_vm_resume
+                                (cond (eqb id 29) args_vm_restore
+                                  (cond (eqb id 34 || eqb id 35) args_image
+                                    (cond (eqb id 39 || eqb id 40) args_switch
+                                      (cond (eqb id 41) args_net_plug
+                                        (cond (eqb id 42) args_net_trunk
+                                          (cond (eqb id 45) args_net_gateway
+                                            (cond (eqb id 46) args_net_ungateway
+                                              (cond (eqb id 47) args_net_uplink
+                                                [])))))))))))))))))))))
 
 -- Argument completion kind for command `id` at 0-indexed argument `k`:
---   0 = ARG_NONE, 1 = ARG_VM, 2 = ARG_ANYWAY.
+--   0 = ARG_NONE, 1 = ARG_VM, and 2 = ARG_ANYWAY, 3 = ARG_COLD, 4 = ARG_MODE, 5 = ARG_UPLINK: a word of `literal_of`.
 abbrev pub cmd_arg_kind_of : ℕ → ℕ → ℕ
 cmd_arg_kind_of id k =
-    cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || eqb id 17)))))) 1
+    cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 17 || (eqb id 27 || (eqb id 28 || (eqb id 41 || (eqb id 42 || (eqb id 43 || eqb id 44)))))))))))) 1
       (cond (eqb k 1 && (eqb id 16 || eqb id 21)) 1
-        (cond (eqb k 0 && eqb id 18) 2 0))
+        (cond (eqb k 0 && eqb id 18) 2
+          (cond (eqb k 2 && eqb id 8) 3
+            (cond (eqb k 3 && eqb id 45) 4
+              (cond (eqb k 1 && eqb id 47) 5
+                0)))))
 
 -- Start of 0-indexed word `k` in a space-separated byte list `bytes` of length `len`.
 unfoldable pub nth_word_start : List ℕ → ℕ → ℕ → ℕ → ℕ
@@ -597,6 +791,13 @@ ArgWordIs args k word =
     let len = length args in
     let s = nth_word_start args len k 0 in
     Says args s (past_word args (len - s) s) word
+
+-- Word `k` of a usage text stands for a machine, which `vm resume` can go without.
+abbrev pub the_word_maybe_VM : List ℕ
+the_word_maybe_VM = [ 91, 86, 77, 93 ]
+
+abbrev pub VmWordAt : List ℕ → ℕ → Type 0
+VmWordAt args k = ArgWordIs args k the_word_VM ⊎ ArgWordIs args k the_word_maybe_VM
 
 -- The word that starts at `start` is the text; and how many argument words follow it.
 abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
@@ -662,6 +863,10 @@ ArgsFour bytes len = FourAfter bytes len (second_start bytes len)
 abbrev pub ArgsAtLeastThree : List ℕ → ℕ → Type 0
 ArgsAtLeastThree bytes len = AtLeastThreeAfter bytes len (second_start bytes len)
 
+-- `vm clone VM NEW`, or the same with `cold` after it.
+abbrev pub CloneArgs : List ℕ → ℕ → Type 0
+CloneArgs bytes len = ArgsTwo bytes len ⊎ (ArgsThree bytes len × WordAt bytes len (fifth_start bytes len) the_word_cold)
+
 abbrev pub FormatArgs : List ℕ → ℕ → Type 0
 FormatArgs bytes len = FormatAfter bytes len (second_start bytes len)
 
@@ -684,13 +889,13 @@ MutatesVms bytes len =
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_stop × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))))
 
 abbrev pub MutatesNames : List ℕ → ℕ → Type 0
 MutatesNames bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ (Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len))
 
 abbrev pub MutatesWays : List ℕ → ℕ → Type 0
@@ -703,7 +908,7 @@ abbrev pub MutatesAttach : List ℕ → ℕ → Type 0
 MutatesAttach bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ ((Pair bytes len the_word_stor the_word_attach × ArgsTwo bytes len)
   ⊎ (Pair bytes len the_word_stor the_word_detach × ArgsOne bytes len))))
 
@@ -724,7 +929,7 @@ TouchesStorage bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ (First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len)))))
 
 -- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
@@ -796,7 +1001,7 @@ Creates old new was told name size vcpus wants_root =
           × Undone old new)
         ⊎ ((told ≡ 2) × (valid_name name ≡ true) × VmNameFree old name × SizeOk size × Undone old new))
 
--- What comes of `vm clone VM NEW`: a machine and a volume named `NEW` as they should be (source keeping its name),
+-- What comes of `vm clone VM NEW [cold]`: a machine and a volume named `NEW` as they should be (source keeping its name),
 -- or no new machine, and each has the volume of the number it had.
 abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Name → Type 0
 Clones old new of_old of_new was now told n name =
@@ -1003,10 +1208,13 @@ abbrev pub count_stopped : Vms → ℕ
 count_stopped v = count_stopped_below v 64
 
 -- Total MiB allocated to present machines (both running and stopped) among slots `0..n-1`.
+abbrev pub taken_by : Vms → ℕ → ℕ
+taken_by v i = cond (eqb (get_or v.state i 0) 0) 0 (cond (eqb (get_or v.base i 0) 0) 0 (get_or v.size i 0))
+
 unfoldable pub allocated_below : Vms → ℕ → ℕ
 allocated_below _ zero = 0
 allocated_below v (suc n) =
-    allocated_below v n + cond (eqb (get_or v.state n 0) 0) 0 (get_or v.size n 0)
+    allocated_below v n + taken_by v n
 
 abbrev pub allocated_mem : Vms → ℕ
 allocated_mem v = allocated_below v 64
@@ -1170,12 +1378,13 @@ IsCandidate v bytes len cand =
   ⊎ (((p ≡ 1) × Says bytes w0_s w0_e the_word_help
         × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × (cand ≡ group_word g)))
   ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says bytes w0_s w0_e (group_word g)
-        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × (cand ≡ cmd_verb_of id))))
-  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g) × (cand ≡ cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g)
         × Says bytes w0_s w0_e (group_word g) × Says bytes w1_s w1_e (cmd_verb_of id)
         × (((cmd_arg_kind_of id (p - 2) ≡ 1)
               × ((slot : ℕ) × (slot < 64) × Present v slot × (cand ≡ name_bytes (vm_name v slot))))
-            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × (cand ≡ the_word_anyway)))))))
+            ⊎ ((2 ≤ cmd_arg_kind_of id (p - 2)) × ((j : ℕ) × (j < 4) × (0 < length (literal_of (cmd_arg_kind_of id (p - 2)) j))
+                × (cand ≡ literal_of (cmd_arg_kind_of id (p - 2)) j))))))))
 
 -- Whether `cand` is a candidate for `(v, bytes, len)` matching the current word.
 abbrev pub MatchingCand : Vms → List ℕ → ℕ → List ℕ → Type 0
@@ -1187,20 +1396,19 @@ abbrev pub cand_limit_of : ℕ → ℕ
 cand_limit_of mode =
     cond (eqb mode 1) 5
       (cond (eqb mode 2) 4
-        (cond (eqb mode 3) 25
-          (cond (eqb mode 4) 1
-            (cond (eqb mode 5) 64 0))))
+        (cond (eqb mode 3) 47
+          (cond (eqb mode 4) 64
+            (cond (ltb 4 mode && ltb mode 9) 4 0))))
 
 abbrev pub cand_at_of : Vms → ℕ → ℕ → ℕ → List ℕ
 cand_at_of v mode group idx =
     cond (eqb mode 1) (cond (ltb idx 5) (group_word (idx + 1)) [])
       (cond (eqb mode 2) (cond (ltb idx 4) (group_word (idx + 2)) [])
         (cond (eqb mode 3)
-          (cond (ltb idx 25) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
-          (cond (eqb mode 4) (cond (eqb idx 0) the_word_anyway [])
-            (cond (eqb mode 5)
-              (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
-              []))))
+          (cond (ltb idx 47) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
+          (cond (eqb mode 4)
+            (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
+            (cond (ltb 4 mode && ltb mode 9) (cond (ltb idx 4) (literal_of (mode - 3) idx) []) []))))
 
 -- Whether `c : Cand` holds exact byte list `w`.
 abbrev pub CandIs : Cand → List ℕ → Type 0
@@ -1223,13 +1431,14 @@ AcceptedWord v old_bytes old_len new_bytes cs w_end =
   ⊎ (((p ≡ 1) × Says old_bytes w0_s w0_e the_word_help
         × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says new_bytes cs w_end (group_word g)))
   ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says old_bytes w0_s w0_e (group_word g)
-        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × Says new_bytes cs w_end (cmd_verb_of id))))
-  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g) × Says new_bytes cs w_end (cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g)
         × Says old_bytes w0_s w0_e (group_word g) × Says old_bytes w1_s w1_e (cmd_verb_of id)
         × (((cmd_arg_kind_of id (p - 2) ≡ 1)
               × (resolve_vm_spec v new_bytes cs w_end < 64)
               × Present v (resolve_vm_spec v new_bytes cs w_end))
-            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × Says new_bytes cs w_end the_word_anyway))))))
+            ⊎ ((2 ≤ cmd_arg_kind_of id (p - 2)) × ((j : ℕ) × (j < 4) × (0 < length (literal_of (cmd_arg_kind_of id (p - 2)) j))
+                × Says new_bytes cs w_end (literal_of (cmd_arg_kind_of id (p - 2)) j))))))))
 
 -- Complete specification of Tab completion on `(v, old)` producing `new`:
 -- bounds, prefix preservation, unchanged on no match, no candidate ruled out,
@@ -1336,7 +1545,7 @@ Obeyed old new area had has bytes len =
     × (Pair bytes len the_word_vm the_word_create → ArgsThree bytes len ⊎ ArgsFour bytes len
         → new.told ≡ 2 → Unmade old.vms area bytes len)
     × (Pair bytes len the_word_vm the_word_create → CreatesDisk old.vms new.vms had.of has.of was now new.told bytes len)
-    × (Pair bytes len the_word_vm the_word_clone → ArgsTwo bytes len
+    × (Pair bytes len the_word_vm the_word_clone → CloneArgs bytes len
         → Clones old.vms new.vms had.of has.of was now new.told (vm_first old.vms bytes len) (name_second bytes len))
     × (First bytes len the_word_stor
         → VolumeCommands old.vms bytes len new.told had.of has.of had.volumes has.volumes new.info)

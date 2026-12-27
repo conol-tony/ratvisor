@@ -40,7 +40,10 @@ pub const RUNNING: u8 = 2;
 
 /// The machines, by their number. Memory is counted in MiB, and `base` is a physical address in
 /// MiB. Each present machine carries a unique valid 1–15 byte name in `(name_lo, name_hi)`; absent
-/// slots hold `(0, 0)`. The memory numbers of a machine that is absent mean nothing.
+/// slots hold `(0, 0)`. The memory numbers of a machine that is absent mean nothing. A machine whose `base` is 0 has no
+/// place yet: it is known, and gets a free range when it starts. The pool is never at 0. `owner` grows when a
+/// machine is made, starts, stops, ends or is deleted, so that who began something for a machine can tell whether it is
+/// still the one that it was.
 #[derive(Drop)]
 pub struct Vms {
     pub state: [u8; 64],
@@ -49,6 +52,7 @@ pub struct Vms {
     pub vcpus: [u64; 64],
     pub name_lo: [u64; 64],
     pub name_hi: [u64; 64],
+    pub owner: [u64; 64],
     pub pool_base: u64,
     pub pool_size: u64,
 }
@@ -59,7 +63,7 @@ pub fn no_vms(pool_base: u64, pool_size: u64) -> Vms
     ensures { specs.Good result × specs.Named result }
     ensures pool { (result.pool_base ≡ pool_base) × (result.pool_size ≡ pool_size) }
 {
-    Vms { state: [0; 64], base: [0; 64], size: [0; 64], vcpus: [0; 64], name_lo: [0; 64], name_hi: [0; 64], pool_base, pool_size }
+    Vms { state: [0; 64], base: [0; 64], size: [0; 64], vcpus: [0; 64], name_lo: [0; 64], name_hi: [0; 64], owner: [0; 64], pool_base, pool_size }
 }
 
 /// The present machine carrying valid name `(lo, hi)`, or `MAX_VMS` (64) if none or malformed.
@@ -93,7 +97,7 @@ fn is_free(vms: &Vms, base: u64, size: u64) -> bool
     }
     let mut i: usize = 0;
     while i < MAX_VMS {
-        if vms.state[i] != ABSENT {
+        if vms.state[i] != ABSENT && vms.base[i] != 0 {
             if vms.base[i] < base + size && base < vms.base[i] + vms.size[i] {
                 return false;
             }
@@ -113,6 +117,58 @@ fn aligned(place: u64, size: u64) -> u64
     if size > 3072 { (place + 1023) / 1024 * 1024 } else { place }
 }
 
+/// What the owner's number is after a change. It stays at the largest, where no job is admitted (`admit`).
+fn next_owner(owner: u64) -> u64
+    ensures { result ≡ specs.owner_after owner }
+{
+    if owner == LAST_OWNER { owner } else { owner + 1 }
+}
+
+/// The largest number of an owner.
+const LAST_OWNER: u64 = 0xffff_ffff_ffff_ffff;
+
+/// The first place for a machine of `size` MiB, at the start of the pool or right after another machine's memory; or 0.
+fn find_room(vms: &Vms, size: u64) -> u64
+    requires { specs.Good vms.now × specs.Sized size }
+    ensures { result ≢ 0 → specs.Free vms.now result size × (result % 2 ≡ 0) × (3072 < size → result % 1024 ≡ 0) }
+    ensures none { result ≡ 0 → specs.NoPlace vms.now size }
+{
+    let mut place = aligned(vms.pool_base, size);
+    let mut found = is_free(vms, place, size);
+    let mut i: usize = 0;
+    while i < MAX_VMS && !found {
+        if vms.state[i] != ABSENT && vms.base[i] != 0 {
+            place = aligned(vms.base[i] + vms.size[i], size);
+            found = is_free(vms, place, size);
+        }
+        i += 1;
+    }
+    if found { place } else { 0 }
+}
+
+/// Gives a machine that has no place one of its size, if there is a free one. False if there is none.
+fn place_vm(hw: &Hw, vms: &mut Vms, slot: usize) -> bool
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.now vms.old × (slot < 64) × (get_or vms.old.state slot 0 ≢ 0)
+    }
+    ensures { specs.Good vms.new × specs.Named vms.new × specs.Linked hw.now vms.new }
+    ensures only { specs.OnlyPlaced vms.old vms.new slot }
+    ensures placed { result ≡ true → specs.Placed vms.new slot }
+    ensures none {
+        result ≡ false → (vms.new ≡ vms.old) × (get_or vms.old.base slot 0 ≡ 0) × specs.NoPlace vms.old (get_or vms.old.size slot 0)
+    }
+{
+    if vms.base[slot] != 0 {
+        return true;
+    }
+    let place = find_room(vms, vms.size[slot]);
+    if place == 0 {
+        return false;
+    }
+    vms.base[slot] = place;
+    true
+}
+
 /// Adds a machine that does not run, with `size` MiB and valid unused name `(lo, hi)`, at the start
 /// of the pool or right after another machine's memory. Gives its number, or `MAX_VMS` if there is
 /// no room, no free slot, bad vcpus, or invalid/taken name.
@@ -130,6 +186,7 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
           × specs.VmNameFree vms.old (specs.make_name lo hi)
           × specs.Made vms.old vms.new result size vcpus (specs.make_name lo hi)
     }
+    ensures owner { result < 64 → specs.OwnerGrown vms.old vms.new result }
 {
     if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS {
         return MAX_VMS;
@@ -144,17 +201,8 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
     if slot >= MAX_VMS {
         return MAX_VMS;
     }
-    let mut place = aligned(vms.pool_base, size);
-    let mut found = is_free(vms, place, size);
-    let mut i: usize = 0;
-    while i < MAX_VMS && !found {
-        if vms.state[i] != ABSENT {
-            place = aligned(vms.base[i] + vms.size[i], size);
-            found = is_free(vms, place, size);
-        }
-        i += 1;
-    }
-    if !found {
+    let place = find_room(vms, size);
+    if place == 0 {
         return MAX_VMS;
     }
     vms.state[slot] = STOPPED;
@@ -163,6 +211,7 @@ pub fn create(vms: &mut Vms, size: u64, vcpus: u64, lo: u64, hi: u64) -> usize
     vms.vcpus[slot] = vcpus;
     vms.name_lo[slot] = lo;
     vms.name_hi[slot] = hi;
+    vms.owner[slot] = next_owner(vms.owner[slot]);
     slot
 }
 
@@ -176,6 +225,7 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     ensures removed { result ≡ true → specs.Removed vms.old vms.new number }
     ensures frees { result ≡ true → specs.VmNameFree vms.new (specs.vm_name vms.old number) }
     ensures stopped { number < 64 → get_or vms.old.state number 0 ≡ 1 → result ≡ true }
+    ensures owner { result ≡ true → specs.OwnerGrown vms.old vms.new number }
 {
     if number >= MAX_VMS || vms.state[number] != STOPPED {
         return false;
@@ -183,18 +233,21 @@ pub fn remove(vms: &mut Vms, number: usize) -> bool
     vms.state[number] = ABSENT;
     vms.name_lo[number] = 0;
     vms.name_hi[number] = 0;
+    vms.owner[number] = next_owner(vms.owner[number]);
     true
 }
 
-/// Records that a machine runs, or that it does not any more. Keeps all names unchanged.
+/// Records that a machine runs, or that it does not any more. Keeps all names unchanged. It is another owner then.
 fn mark(vms: &mut Vms, number: usize, state: u8)
     requires {
         specs.Good vms.old × specs.Named vms.old × (number < 64) × (get_or vms.old.state number 0 ≢ 0) × ((state ≡ 1) ⊎ (state ≡ 2))
     }
     ensures { specs.Good vms.new × specs.Named vms.new }
     ensures marked { specs.Marked vms.old vms.new number state }
+    ensures owner { specs.OwnerGrown vms.old vms.new number }
 {
     vms.state[number] = state;
+    vms.owner[number] = next_owner(vms.owner[number]);
 }
 
 /// The longest command, and the longest line of an answer, in bytes.
@@ -778,8 +831,12 @@ fn list(hw: &mut Hw, vms: &Vms)
             add_number(&mut line, vms.size[i]);
             add_text(&mut line, b" MiB, ");
             add_number(&mut line, vms.vcpus[i]);
-            add_text(&mut line, b" vcpus, memory at MiB ");
-            add_number(&mut line, vms.base[i]);
+            if vms.base[i] == 0 {
+                add_text(&mut line, b" vcpus, memory not placed");
+            } else {
+                add_text(&mut line, b" vcpus, memory at MiB ");
+                add_number(&mut line, vms.base[i]);
+            }
             end_line(hw, &mut line);
         }
         i += 1;
@@ -930,9 +987,11 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 2 }
     ensures does { specs.Does vms.old vms.new result number 1 2 }
+    ensures owner { result ≡ 0 → specs.OwnerGrown vms.old vms.new number }
     ensures fails {
-        result ≡ 2 → specs.Unstarted hw.old hw.new vms.old number
-          ⊎ ((get_or disks.old.of number 0 ≢ 0) × (hw.new ≡ hw.old))
+        result ≡ 2 → specs.Unstarted hw.old hw.new vms.new number
+          ⊎ (((get_or disks.old.of number 0 ≢ 0) × (hw.new ≡ hw.old))
+          ⊎ ((hw.new ≡ hw.old) × (get_or vms.old.base number 0 ≡ 0) × specs.NoPlace vms.old (get_or vms.old.size number 0)))
     }
     ensures orders { specs.Ordered hw.old hw.new number (get_or vms.old.vcpus number 0) }
     ensures refused { result ≡ 1 → (vms.new ≡ vms.old) × (disks.new.volumes ≡ disks.old.volumes) }
@@ -957,8 +1016,6 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
         return NOT_SO;
     }
-    let size = vms.size[slot];
-    let base = vms.base[slot];
     // A partition of its own has the cloud image (tools/make-disk.sh).
     let mut cloud = has_partition(disks, hw, number);
     if disks.of[slot] != 0 {
@@ -977,6 +1034,12 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         }
         cloud = what == CLOUD;
     }
+    if !place_vm(hw, vms, slot) {
+        put_text(hw, b"not started: no free range of its size is left in the memory for machines\r\n");
+        return FAILED;
+    }
+    let size = vms.size[slot];
+    let base = vms.base[slot];
     let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
     if status == STARTED {
         mark(vms, slot, RUNNING);
@@ -1011,6 +1074,7 @@ fn stop_vm(hw: &mut Hw, vms: &mut Vms, number: u64) -> u64
     ensures only { specs.OnlyState vms.old vms.new number }
     ensures becomes { specs.Becomes vms.old vms.new 1 }
     ensures does { specs.Does vms.old vms.new result number 2 1 }
+    ensures owner { result ≡ 0 → specs.OwnerGrown vms.old vms.new number }
     ensures refused { result ≡ 1 → vms.new ≡ vms.old }
     ensures there { specs.Remain vms.old vms.new }
 {
@@ -1198,6 +1262,14 @@ fn list_ways(hw: &mut Hw, vms: &Vms, ways: &Ways, lease: &Lease)
     }
 }
 
+/// The memory that a machine takes from the pool, in MiB: none if it is not there, or has no place.
+fn taken(vms: &Vms, number: usize) -> u64
+    requires { number < 64 }
+    ensures { result ≡ specs.taken_by vms.now number }
+{
+    if vms.state[number] == ABSENT || vms.base[number] == 0 { 0 } else { vms.size[number] }
+}
+
 /// Pure aggregation helper for `system report`: walks the 64 machine/attachment slots once,
 /// classifies physical store availability before trusting cached `usable`, and reads in-memory
 /// volume store chunk counts only when the store is ready (zeroing them otherwise).
@@ -1223,7 +1295,7 @@ pub fn collect_report_stats(
     while i < MAX_VMS {
         if vms.state[i] != ABSENT {
             present += 1;
-            allocated += vms.size[i];
+            allocated += taken(vms, i);
             if vms.state[i] == RUNNING {
                 running += 1;
             } else {
@@ -1933,7 +2005,29 @@ pub const CMD_SYSTEM_USB: usize = 23;
 pub const CMD_SYSTEM_BOOT: usize = 24;
 pub const CMD_SYSTEM_REBOOT: usize = 25;
 pub const CMD_SYSTEM_REPORT: usize = 26;
-pub const CMD_COUNT: usize = 26;
+pub const CMD_VM_SUSPEND: usize = 27;
+pub const CMD_VM_RESUME: usize = 28;
+pub const CMD_VM_RESTORE: usize = 29;
+pub const CMD_VM_JOB: usize = 30;
+pub const CMD_VM_CANCEL: usize = 31;
+pub const CMD_STOR_UPGRADE: usize = 32;
+pub const CMD_STOR_IMAGES: usize = 33;
+pub const CMD_STOR_IMAGE: usize = 34;
+pub const CMD_STOR_DISCARD: usize = 35;
+pub const CMD_STOR_RECOVER: usize = 36;
+pub const CMD_NET_SWITCHES: usize = 37;
+pub const CMD_NET_PORTS: usize = 38;
+pub const CMD_NET_SWITCH: usize = 39;
+pub const CMD_NET_UNSWITCH: usize = 40;
+pub const CMD_NET_PLUG: usize = 41;
+pub const CMD_NET_TRUNK: usize = 42;
+pub const CMD_NET_UNPLUG: usize = 43;
+pub const CMD_NET_PRIVATE: usize = 44;
+pub const CMD_NET_GATEWAY: usize = 45;
+pub const CMD_NET_UNGATEWAY: usize = 46;
+pub const CMD_NET_UPLINK: usize = 47;
+pub const CMD_NET_UNUPLINK: usize = 48;
+pub const CMD_COUNT: usize = 48;
 
 /// Column where help descriptions begin.
 const HELP_COL: usize = 34;
@@ -1956,9 +2050,9 @@ pub fn cmd_group(id: usize) -> usize
     ensures { result ≡ specs.cmd_group_of id }
 {
     if id == CMD_HELP { GRP_HELP }
-    else if id >= CMD_VM_LIST && id <= CMD_VM_CLONE { GRP_VM }
-    else if id >= CMD_STOR_LIST && id <= CMD_STOR_FORMAT { GRP_STOR }
-    else if id >= CMD_NET_STATUS && id <= CMD_NET_UNFORWARD { GRP_NET }
+    else if id >= CMD_VM_LIST && id <= CMD_VM_CLONE || id >= CMD_VM_SUSPEND && id <= CMD_VM_CANCEL { GRP_VM }
+    else if id >= CMD_STOR_LIST && id <= CMD_STOR_FORMAT || id >= CMD_STOR_UPGRADE && id <= CMD_STOR_RECOVER { GRP_STOR }
+    else if id >= CMD_NET_STATUS && id <= CMD_NET_UNFORWARD || id >= CMD_NET_SWITCHES && id <= CMD_NET_UNUPLINK { GRP_NET }
     else if id >= CMD_SYSTEM_USB && id <= CMD_SYSTEM_REPORT { GRP_SYSTEM }
     else { GRP_NONE }
 }
@@ -1988,6 +2082,28 @@ pub fn cmd_verb(id: usize) -> &'static [u8]
     else if id == CMD_SYSTEM_BOOT { b"boot" }
     else if id == CMD_SYSTEM_REBOOT { b"reboot" }
     else if id == CMD_SYSTEM_REPORT { b"report" }
+    else if id == CMD_VM_SUSPEND { b"suspend" }
+    else if id == CMD_VM_RESUME { b"resume" }
+    else if id == CMD_VM_RESTORE { b"restore" }
+    else if id == CMD_VM_JOB { b"job" }
+    else if id == CMD_VM_CANCEL { b"cancel" }
+    else if id == CMD_STOR_UPGRADE { b"upgrade" }
+    else if id == CMD_STOR_IMAGES { b"images" }
+    else if id == CMD_STOR_IMAGE { b"image" }
+    else if id == CMD_STOR_DISCARD { b"discard" }
+    else if id == CMD_STOR_RECOVER { b"recover" }
+    else if id == CMD_NET_SWITCHES { b"switches" }
+    else if id == CMD_NET_PORTS { b"ports" }
+    else if id == CMD_NET_SWITCH { b"switch" }
+    else if id == CMD_NET_UNSWITCH { b"unswitch" }
+    else if id == CMD_NET_PLUG { b"plug" }
+    else if id == CMD_NET_TRUNK { b"trunk" }
+    else if id == CMD_NET_UNPLUG { b"unplug" }
+    else if id == CMD_NET_PRIVATE { b"private" }
+    else if id == CMD_NET_GATEWAY { b"gateway" }
+    else if id == CMD_NET_UNGATEWAY { b"ungateway" }
+    else if id == CMD_NET_UPLINK { b"uplink" }
+    else if id == CMD_NET_UNUPLINK { b"unuplink" }
     else { b"" }
 }
 
@@ -1995,17 +2111,20 @@ pub fn cmd_verb(id: usize) -> &'static [u8]
 pub fn cmd_min_args(id: usize) -> usize
     ensures { result ≡ specs.cmd_min_of id }
 {
-    if id == CMD_HELP || id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_STOR_FORMAT
-        || id == CMD_NET_STATUS || id == CMD_NET_LIST
-        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT
-        || id == CMD_SYSTEM_REPORT { 0 }
-    else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP
-        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
-        || id == CMD_NET_UNFORWARD { 1 }
-    else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
-        || id == CMD_STOR_READ || id == CMD_STOR_ATTACH { 2 }
-    else if id == CMD_VM_CREATE || id == CMD_STOR_WRITE || id == CMD_NET_FORWARD { 3 }
+    if id == CMD_HELP || id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_STOR_FORMAT || id == CMD_NET_STATUS
+        || id == CMD_NET_LIST || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT
+        || id == CMD_SYSTEM_REPORT || id == CMD_VM_RESUME || id == CMD_VM_JOB || id == CMD_VM_CANCEL
+        || id == CMD_STOR_UPGRADE || id == CMD_STOR_IMAGES || id == CMD_STOR_RECOVER || id == CMD_NET_SWITCHES
+        || id == CMD_NET_PORTS || id == CMD_NET_UNUPLINK { 0 }
+    else if id == CMD_VM_CREATE || id == CMD_STOR_WRITE || id == CMD_NET_FORWARD || id == CMD_NET_TRUNK
+        || id == CMD_NET_UPLINK { 3 }
+    else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
+        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH || id == CMD_NET_UNFORWARD
+        || id == CMD_VM_SUSPEND || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD || id == CMD_NET_SWITCH
+        || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { 1 }
+    else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ
+        || id == CMD_STOR_ATTACH || id == CMD_VM_RESTORE || id == CMD_NET_PLUG || id == CMD_NET_UNGATEWAY { 2 }
+    else if id == CMD_NET_GATEWAY { 4 }
     else { 97 }
 }
 
@@ -2013,18 +2132,19 @@ pub fn cmd_min_args(id: usize) -> usize
 pub fn cmd_max_args(id: usize) -> usize
     ensures { result ≡ specs.cmd_max_of id }
 {
-    if id == CMD_VM_LIST || id == CMD_STOR_LIST
-        || id == CMD_NET_STATUS || id == CMD_NET_LIST
-        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT
-        || id == CMD_SYSTEM_REPORT { 0 }
-    else if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP
-        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH
-        || id == CMD_STOR_FORMAT || id == CMD_NET_UNFORWARD { 1 }
-    else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE
-        || id == CMD_STOR_READ || id == CMD_STOR_ATTACH { 2 }
-    else if id == CMD_NET_FORWARD { 3 }
-    else if id == CMD_VM_CREATE { 4 }
+    if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
+        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH || id == CMD_STOR_FORMAT
+        || id == CMD_NET_UNFORWARD || id == CMD_VM_RESUME || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD
+        || id == CMD_NET_SWITCH || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { 1 }
+    else if id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_NET_STATUS || id == CMD_NET_LIST
+        || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT || id == CMD_SYSTEM_REPORT
+        || id == CMD_VM_JOB || id == CMD_VM_CANCEL || id == CMD_STOR_UPGRADE || id == CMD_STOR_IMAGES
+        || id == CMD_STOR_RECOVER || id == CMD_NET_SWITCHES || id == CMD_NET_PORTS || id == CMD_NET_UNUPLINK { 0 }
+    else if id == CMD_VM_CREATE || id == CMD_NET_GATEWAY { 4 }
+    else if id == CMD_VM_CLONE || id == CMD_NET_FORWARD || id == CMD_VM_RESTORE || id == CMD_NET_PLUG
+        || id == CMD_NET_TRUNK || id == CMD_NET_UPLINK { 3 }
+    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ || id == CMD_STOR_ATTACH
+        || id == CMD_VM_SUSPEND || id == CMD_NET_UNGATEWAY { 2 }
     else if id == CMD_STOR_WRITE { 96 }
     else { 0 }
 }
@@ -2036,8 +2156,8 @@ pub fn cmd_args(id: usize) -> &'static [u8]
 {
     if id == CMD_HELP { b"[GROUP]" }
     else if id == CMD_VM_CREATE { b"NAME MIB VCPUS" }
-    else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP || id == CMD_STOR_DETACH { b"VM" }
+    else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
+        || id == CMD_STOR_DETACH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { b"VM" }
     else if id == CMD_VM_CLONE { b"VM NEW" }
     else if id == CMD_STOR_CREATE { b"NAME MIB" }
     else if id == CMD_STOR_CLONE { b"VOL NEW" }
@@ -2047,6 +2167,16 @@ pub fn cmd_args(id: usize) -> &'static [u8]
     else if id == CMD_STOR_ATTACH { b"VOL VM" }
     else if id == CMD_NET_FORWARD { b"PORT VM VMPORT" }
     else if id == CMD_NET_UNFORWARD { b"PORT" }
+    else if id == CMD_VM_SUSPEND { b"VM [IMAGE]" }
+    else if id == CMD_VM_RESUME { b"[VM]" }
+    else if id == CMD_VM_RESTORE { b"IMAGE NEW [ROOT]" }
+    else if id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD { b"IMAGE" }
+    else if id == CMD_NET_SWITCH || id == CMD_NET_UNSWITCH { b"SW" }
+    else if id == CMD_NET_PLUG { b"VM SW [VID]" }
+    else if id == CMD_NET_TRUNK { b"VM SW VIDS" }
+    else if id == CMD_NET_GATEWAY { b"SW VID CIDR MODE" }
+    else if id == CMD_NET_UNGATEWAY { b"SW VID" }
+    else if id == CMD_NET_UPLINK { b"SW access VID" }
     else { b"" }
 }
 
@@ -2054,23 +2184,49 @@ pub fn cmd_args(id: usize) -> &'static [u8]
 pub const ARG_NONE: usize = 0;
 pub const ARG_VM: usize = 1;
 pub const ARG_ANYWAY: usize = 2;
+pub const ARG_COLD: usize = 3;
+pub const ARG_MODE: usize = 4;
+pub const ARG_UPLINK: usize = 5;
+
+/// The words that an argument of a kind from `ARG_ANYWAY` on may be, by their number from 0 on, or empty.
+pub fn literal(kind: usize, idx: usize) -> &'static [u8]
+    ensures { result.now ≡ specs.literal_of kind idx }
+    ensures len { length result.now ≤ 15 }
+{
+    if kind == ARG_ANYWAY && idx == 0 { b"anyway" }
+    else if kind == ARG_COLD && idx == 0 { b"cold" }
+    else if kind == ARG_MODE && idx == 0 { b"local" }
+    else if kind == ARG_MODE && idx == 1 { b"nat" }
+    else if kind == ARG_MODE && idx == 2 { b"route" }
+    else if kind == ARG_MODE && idx == 3 { b"both" }
+    else if kind == ARG_UPLINK && idx == 0 { b"access" }
+    else if kind == ARG_UPLINK && idx == 1 { b"trunk" }
+    else { b"" }
+}
 
 /// Argument completion kind for command `id` at 0-indexed argument `k`.
-/// Agrees with `cmd_args(id)`: `ARG_VM` holds iff word `k` of `cmd_args(id)` is `VM`.
+/// Agrees with `cmd_args(id)`: `ARG_VM` holds iff word `k` of `cmd_args(id)` is `VM` or `[VM]`.
 pub fn cmd_arg_kind(id: usize, k: usize) -> usize
     ensures { result ≡ specs.cmd_arg_kind_of id k }
     ensures vm_matches_help {
-        (result ≡ 1 → specs.ArgWordIs (specs.cmd_args_of id) k specs.the_word_VM)
-          × (specs.ArgWordIs (specs.cmd_args_of id) k specs.the_word_VM → result ≡ 1)
+        (result ≡ 1 → specs.VmWordAt (specs.cmd_args_of id) k)
+          × (specs.VmWordAt (specs.cmd_args_of id) k → result ≡ 1)
     }
 {
-    if k == 0 && (id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE
-        || id == CMD_VM_STOP || id == CMD_VM_CLONE || id == CMD_STOR_DETACH) {
+    if k == 0 && (id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP || id == CMD_VM_CLONE
+        || id == CMD_STOR_DETACH || id == CMD_VM_SUSPEND || id == CMD_VM_RESUME || id == CMD_NET_PLUG
+        || id == CMD_NET_TRUNK || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE) {
         ARG_VM
     } else if k == 1 && (id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD) {
         ARG_VM
     } else if k == 0 && id == CMD_STOR_FORMAT {
         ARG_ANYWAY
+    } else if k == 2 && id == CMD_VM_CLONE {
+        ARG_COLD
+    } else if k == 3 && id == CMD_NET_GATEWAY {
+        ARG_MODE
+    } else if k == 1 && id == CMD_NET_UPLINK {
+        ARG_UPLINK
     } else {
         ARG_NONE
     }
@@ -2081,13 +2237,13 @@ pub fn cmd_desc(id: usize) -> &'static [u8]
     ensures len { length result.now ≤ 66 }
 {
     if id == CMD_HELP { b"lists the commands, or one group: vm, stor, net, system" }
-    else if id == CMD_VM_LIST { b"the virtual machines" }
+    else if id == CMD_VM_LIST { b"show definitions, placement, disk and port" }
     else if id == CMD_VM_CREATE { b"a new one, with this memory and these processors, and a root drive" }
     else if id == CMD_VM_DELETE { b"removes one that is stopped" }
     else if id == CMD_VM_START { b"starts one, which runs from then on by itself" }
     else if id == CMD_VM_CONSOLE { b"shows its console; Ctrl-] or F12 comes back here" }
-    else if id == CMD_VM_STOP { b"stops one at once, as if its power went" }
-    else if id == CMD_VM_CLONE { b"a new one like it, whose disk is a clone of its volume" }
+    else if id == CMD_VM_STOP { b"power cut, also end a quiet blocked save" }
+    else if id == CMD_VM_CLONE { b"fork if running, copy if stopped" }
     else if id == CMD_STOR_LIST { b"the volumes, and the room for them" }
     else if id == CMD_STOR_CREATE { b"a new one, all zeros, that takes room as it is written" }
     else if id == CMD_STOR_CLONE { b"a new one with the same content, at once" }
@@ -2100,12 +2256,34 @@ pub fn cmd_desc(id: usize) -> &'static [u8]
     else if id == CMD_STOR_FORMAT { b"makes the partition ready, if its start is all zeros" }
     else if id == CMD_NET_STATUS { b"the network card, and how it does" }
     else if id == CMD_NET_LIST { b"the forwarded ports, and the address outside" }
-    else if id == CMD_NET_FORWARD { b"leads connections from outside to a machine" }
-    else if id == CMD_NET_UNFORWARD { b"ends that" }
+    else if id == CMD_NET_FORWARD { b"send outside TCP and UDP to one VM" }
+    else if id == CMD_NET_UNFORWARD { b"remove a forward and related flows" }
     else if id == CMD_SYSTEM_USB { b"what is plugged in" }
     else if id == CMD_SYSTEM_BOOT { b"stops them all, and boots the disk, as one guest" }
     else if id == CMD_SYSTEM_REBOOT { b"resets the machine" }
     else if id == CMD_SYSTEM_REPORT { b"processors, memory, machines, storage, USB and network" }
+    else if id == CMD_VM_SUSPEND { b"seal and save, default image is VM name" }
+    else if id == CMD_VM_RESUME { b"consume suspension and continue in place" }
+    else if id == CMD_VM_RESTORE { b"run a branch and keep the saved point" }
+    else if id == CMD_VM_JOB { b"show current phase, owner and progress" }
+    else if id == CMD_VM_CANCEL { b"request cancellation before commit" }
+    else if id == CMD_STOR_UPGRADE { b"enable inventory and images on v1" }
+    else if id == CMD_STOR_IMAGES { b"show saved and interrupted images" }
+    else if id == CMD_STOR_IMAGE { b"show size, disk, port and CPU needs" }
+    else if id == CMD_STOR_DISCARD { b"permanently remove a saved image" }
+    else if id == CMD_STOR_RECOVER { b"finish an interrupted change or cleanup" }
+    else if id == CMD_NET_SWITCHES { b"list switches, VLANs and gateways" }
+    else if id == CMD_NET_PORTS { b"show VM, link, MAC, VLANs, IP and drops" }
+    else if id == CMD_NET_SWITCH { b"create a switch" }
+    else if id == CMD_NET_UNSWITCH { b"delete an unused switch" }
+    else if id == CMD_NET_PLUG { b"set an untagged access port, default 1" }
+    else if id == CMD_NET_TRUNK { b"set a tagged layer-2 allowlist" }
+    else if id == CMD_NET_UNPLUG { b"disconnect and forget membership" }
+    else if id == CMD_NET_PRIVATE { b"use the default private NAT network" }
+    else if id == CMD_NET_GATEWAY { b"set IPv4 services on an access VLAN" }
+    else if id == CMD_NET_UNGATEWAY { b"remove IPv4 services" }
+    else if id == CMD_NET_UPLINK { b"bridge one VLAN untagged to the NIC" }
+    else if id == CMD_NET_UNUPLINK { b"remove bridge and return NIC to NAT" }
     else { b"" }
 }
 
@@ -2114,7 +2292,9 @@ pub fn cmd_alt_args(id: usize) -> &'static [u8]
     ensures len { length result.now ≤ 32 }
 {
     if id == CMD_VM_CREATE { b"NAME MIB VCPUS DISKMIB" }
+    else if id == CMD_VM_CLONE { b"VM NEW cold" }
     else if id == CMD_STOR_FORMAT { b"anyway" }
+    else if id == CMD_NET_UPLINK { b"SW trunk VIDS" }
     else { b"" }
 }
 
@@ -2123,7 +2303,9 @@ pub fn cmd_alt_desc(id: usize) -> &'static [u8]
     ensures len { length result.now ≤ 66 }
 {
     if id == CMD_VM_CREATE { b"the same with a root drive of this size, or 0 for none" }
+    else if id == CMD_VM_CLONE { b"copy settings and disk, leave stopped" }
     else if id == CMD_STOR_FORMAT { b"the same whatever is there: ALL VOLUMES ARE LOST" }
+    else if id == CMD_NET_UPLINK { b"bridge listed VLANs with 802.1Q tags" }
     else { b"" }
 }
 
@@ -2242,6 +2424,33 @@ fn show_usage(hw: &mut Hw, id: usize)
     put_cmd_help(hw, id);
 }
 
+/// Whether the bytes from `start` to before `end` are a word of `literal` for this kind of argument.
+fn is_literal(bytes: &[u8; 96], start: usize, end: usize, kind: usize) -> bool
+    requires { (start ≤ end) × (end ≤ 96) }
+{
+    let mut idx: usize = 0;
+    while idx < LITERALS {
+        let word = literal(kind, idx);
+        if word.len() != 0 && is_word(bytes, start, end, word) {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
+
+/// Says that a command of the table is one that this build cannot do yet. Nothing is changed.
+fn tell_missing(hw: &mut Hw, id: usize)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, group_name(cmd_group(id)));
+    add_text(&mut line, b" ");
+    add_text(&mut line, cmd_verb(id));
+    add_text(&mut line, b": this build cannot do that yet, and nothing was changed");
+    end_line(hw, &mut line);
+}
+
 /// Reports an unknown verb in a known group, showing that group's help.
 fn show_group_error(hw: &mut Hw, group: usize)
     ensures { hw.new ≡ hw.old }
@@ -2270,11 +2479,11 @@ fn lookup_group(bytes: &[u8; 96], start: usize, end: usize) -> usize
 fn lookup_command(group: usize, bytes: &[u8; 96], start: usize, end: usize) -> usize
     requires { (start ≤ end) × (end ≤ 96) }
     ensures {
-        (result ≤ 26) × (result ≢ 1)
+        (result ≤ 48) × (result ≢ 1)
           × (result ≢ 0 → (specs.cmd_group_of result ≡ group) × specs.Says bytes.now start end (specs.cmd_verb_of result))
     }
     ensures found {
-        (id : ℕ) → 2 ≤ id → id ≤ 26 → specs.cmd_group_of id ≡ group
+        (id : ℕ) → 2 ≤ id → id ≤ 48 → specs.cmd_group_of id ≡ group
           → specs.Says bytes.now start end (specs.cmd_verb_of id) → result ≡ id
     }
 {
@@ -2390,6 +2599,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
     }
     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
         show_usage(hw, cmd);
+        return NOT_SO;
+    }
+    if cmd >= CMD_STOR_UPGRADE {
+        tell_missing(hw, cmd);
         return NOT_SO;
     }
     if cmd == CMD_STOR_FORMAT {
@@ -2879,7 +3092,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
           → specs.ArgsOne shell.old.typed.bytes shell.old.typed.len
           → shell.new.told ≡ 2
           → let vm = specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len in
-            specs.Unstarted hw.old hw.new shell.old.vms vm ⊎ ((get_or disks.old.of vm 0 ≢ 0) × (hw.new ≡ hw.old))
+            specs.Unstarted hw.old hw.new shell.new.vms vm ⊎ (((get_or disks.old.of vm 0 ≢ 0) × (hw.new ≡ hw.old))
+              ⊎ ((hw.new ≡ hw.old) × (get_or shell.old.vms.base vm 0 ≡ 0) × specs.NoPlace shell.old.vms (get_or shell.old.vms.size vm 0)))
     }
     ensures stops {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_stop
@@ -2944,12 +3158,18 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     }
     ensures clones {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone
-          → specs.ArgsTwo shell.old.typed.bytes shell.old.typed.len
+          → specs.CloneArgs shell.old.typed.bytes shell.old.typed.len
           → specs.Clones shell.old.vms shell.new.vms disks.old.of disks.new.of (specs.disk_of disks.old.volumes).now
               (specs.disk_of disks.new.volumes).now shell.new.told
               (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len)
               (specs.name_second shell.old.typed.bytes shell.old.typed.len)
             × ((u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u)
+    }
+    ensures forks {
+        specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_vm specs.the_word_clone
+          → specs.ArgsTwo shell.old.typed.bytes shell.old.typed.len
+          → get_or shell.old.vms.state (specs.vm_first shell.old.vms shell.old.typed.bytes shell.old.typed.len) 0 ≡ 2
+          → shell.new.told ≡ 1
     }
     ensures volumes {
         specs.First shell.old.typed.bytes shell.old.typed.len specs.the_word_stor
@@ -3117,6 +3337,16 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         show_usage(hw, cmd);
         return NEXT_KEY;
     }
+    if cmd > CMD_SYSTEM_REPORT {
+        shell.told = NOT_SO;
+        if cmd == CMD_NET_UPLINK && !is_literal(&shell.typed.bytes, start3, end3, ARG_UPLINK)
+            || cmd == CMD_NET_GATEWAY && !is_literal(&shell.typed.bytes, start5, end5, ARG_MODE) {
+            show_usage(hw, cmd);
+        } else {
+            tell_missing(hw, cmd);
+        }
+        return NEXT_KEY;
+    }
     if cmd == CMD_VM_LIST {
         list(hw, &shell.vms);
         return NEXT_KEY;
@@ -3221,6 +3451,12 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CLONE {
+        let cold = argc == 3;
+        if cold && !is_word(&shell.typed.bytes, start4, end4, b"cold") {
+            shell.told = NOT_SO;
+            show_usage(hw, cmd);
+            return NEXT_KEY;
+        }
         let mut lo: u64 = 0;
         let mut hi: u64 = 0;
         let ns = parse_new_name(&shell.typed.bytes, start3, end3, &mut lo, &mut hi);
@@ -3230,6 +3466,13 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             return NEXT_KEY;
         }
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
+        if !cold && target < 64 && shell.vms.state[target as usize] == RUNNING {
+            // Without `cold` it is to go on from where this one is, with its memory. A copy of the disk alone is not that.
+            put_text(hw, b"not cloned: this build cannot fork a machine that runs. With cold after the name\r\n");
+            put_text(hw, b"the new one gets a copy of its settings and of its disk as it is now, and is stopped\r\n");
+            shell.told = NOT_SO;
+            return NEXT_KEY;
+        }
         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi);
         return NEXT_KEY;
     }
@@ -3382,8 +3625,12 @@ const CAND_NONE: usize = 0;
 const CAND_GROUPS: usize = 1;
 const CAND_HELP_GROUPS: usize = 2;
 const CAND_VERBS: usize = 3;
-const CAND_ANYWAY: usize = 4;
-const CAND_VMS: usize = 5;
+const CAND_VMS: usize = 4;
+// From here on the words of `literal`: the mode is 3 more than the argument's kind, as `CAND_VMS` is.
+const CAND_LITERALS: usize = 5;
+const CAND_MOST: usize = 8;
+/// The most words that a kind of argument has in `literal`.
+const LITERALS: usize = 4;
 
 /// Number of candidate table indices to scan for `mode`.
 fn cand_limit(mode: usize) -> usize
@@ -3392,8 +3639,8 @@ fn cand_limit(mode: usize) -> usize
     if mode == CAND_GROUPS { GRP_COUNT }
     else if mode == CAND_HELP_GROUPS { GRP_COUNT - 1 }
     else if mode == CAND_VERBS { CMD_COUNT - 1 }
-    else if mode == CAND_ANYWAY { 1 }
     else if mode == CAND_VMS { MAX_VMS }
+    else if mode >= CAND_LITERALS && mode <= CAND_MOST { LITERALS }
     else { 0 }
 }
 
@@ -3412,8 +3659,8 @@ fn cand_at(vms: &Vms, mode: usize, group: usize, idx: usize) -> Cand
         } else {
             empty_cand()
         }
-    } else if mode == CAND_ANYWAY && idx == 0 {
-        slice_cand(b"anyway")
+    } else if mode >= CAND_LITERALS && mode <= CAND_MOST && idx < LITERALS {
+        slice_cand(literal(mode - 3, idx))
     } else if mode == CAND_VMS && idx < MAX_VMS {
         if vms.state[idx] != ABSENT {
             name_cand(vms.name_lo[idx], vms.name_hi[idx])
@@ -3505,18 +3752,17 @@ fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: u
         (1 ≤ pos → (w0_s ≤ w0_e) × (w0_e ≤ 96))
           × (2 ≤ pos → (w1_s ≤ w1_e) × (w1_e ≤ 96))
     }
-    ensures { result ≤ 5 }
+    ensures { result ≤ 8 }
     ensures m0 { pos ≡ 0 → result ≡ 1 }
     ensures m1h { pos ≡ 1 → specs.Says bytes.now w0_s w0_e specs.the_word_help → result ≡ 2 }
     ensures m1g {
         pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → specs.Says bytes.now w0_s w0_e (specs.group_word g) → result ≡ 3
     }
     ensures m2 {
-        2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → specs.cmd_group_of id ≡ g
+        2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 48 → specs.cmd_group_of id ≡ g
           → specs.Says bytes.now w0_s w0_e (specs.group_word g)
           → specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
-          → (specs.cmd_arg_kind_of id (pos - 2) ≡ 1 → result ≡ 5)
-            × (specs.cmd_arg_kind_of id (pos - 2) ≡ 2 → result ≡ 4)
+          → specs.cmd_arg_kind_of id (pos - 2) ≢ 0 → result ≡ specs.cmd_arg_kind_of id (pos - 2) + 3
     }
     ensures r1 { result ≡ 1 → pos ≡ 0 }
     ensures r2 { result ≡ 2 → (pos ≡ 1) × specs.Says bytes.now w0_s w0_e specs.the_word_help }
@@ -3524,18 +3770,11 @@ fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: u
         result ≡ 3 → (pos ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × specs.Says bytes.now w0_s w0_e (specs.group_word g))
     }
     ensures r4 {
-        result ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+        4 ≤ result → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48)
           × (specs.cmd_group_of id ≡ g)
           × specs.Says bytes.now w0_s w0_e (specs.group_word g)
           × specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
-          × (specs.cmd_arg_kind_of id (pos - 2) ≡ 2))
-    }
-    ensures r5 {
-        result ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
-          × (specs.cmd_group_of id ≡ g)
-          × specs.Says bytes.now w0_s w0_e (specs.group_word g)
-          × specs.Says bytes.now w1_s w1_e (specs.cmd_verb_of id)
-          × (specs.cmd_arg_kind_of id (pos - 2) ≡ 1))
+          × (result ≡ specs.cmd_arg_kind_of id (pos - 2) + 3))
     }
 {
     if pos == 0 {
@@ -3555,10 +3794,8 @@ fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: u
             let cmd = lookup_command(g, bytes, w1_s, w1_e);
             if cmd != CMD_NONE {
                 let kind = cmd_arg_kind(cmd, pos - 2);
-                if kind == ARG_VM {
-                    CAND_VMS
-                } else if kind == ARG_ANYWAY {
-                    CAND_ANYWAY
+                if kind != ARG_NONE {
+                    kind + 3
                 } else {
                     CAND_NONE
                 }
@@ -3571,8 +3808,8 @@ fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: u
     }
 }
 
-/// Tab completion at the shell prompt: completes group words, subcommand verbs, `anyway`, and
-/// present machine names from the command table and `vms`, without executing commands or touching
+/// Tab completion at the shell prompt: completes group words, subcommand verbs, the words of
+/// `literal`, and present machine names from the command table and `vms`, without executing commands or touching
 /// history or storage.
 fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
     requires { specs.Named vms.now × (typed.old.len ≤ 96) }

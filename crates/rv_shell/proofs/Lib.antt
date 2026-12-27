@@ -9,7 +9,7 @@ pub mod Complete
 pub from Rattle.rv_shell.crate.proofs.Complete use *
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-set, length-take_of_le, set, take
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-set, length-take_of_le, set, take
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
@@ -57,7 +57,17 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq4-clause-delete_keeps-goal,
     obey-returns-then-not-stop_all-clause-typed-goal,
     obey-returns-then-not-give_back-clause-typed-goal,
-    obey-returns-then-cmd-eq24-clause-typed-goal
+    obey-returns-then-cmd-eq24-clause-typed-goal,
+    start_vm-returns-goal, start_vm-returns-then-status-eq0-goal,
+    obey-returns-then-group-eq0-clause-creates-goal,
+    volume_command-returns-then-cmd-eq10-clause-formats-goal,
+    volume_command-returns-then-cmd-eq16-clause-deletes-goal,
+    obey-returns-then-argc-cmd_max_args-clause-shows-goal,
+    obey-returns-then-cmd-gt26-clause-deletes-goal,
+    obey-returns-then-cmd-gt26-clause-shows-goal,
+    obey-returns-then-cmd-eq3-goal,
+    obey-returns-then-cmd-eq4-goal,
+    obey-returns-then-cmd-eq8-clause-forks-goal
 from Rattle.rv_shell.specs use
     NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
     Somewhere, VolumeCloned, VolumeClonedAny, VolumeCreated, VolumeMade, cmd_group_of, cmd_verb_of, disk_of,
@@ -66,7 +76,8 @@ from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, Unch
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_shell.types use Shell, Vms
 from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
-from Rv.Machine use Machine
+from Rv.Machine use Machine, ShareOnly
+from native.Bool use eqb
 from native.Decide use ℕ_discrete
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
@@ -82,11 +93,11 @@ linked_made m old new n size vcpus name lt was made =
         | yes e ↦ was.1 i li (grind only (e, made.0))
         | no e ↦ was.1 i li (grind only ((made.5 i e).0, ne)) ]),
       λ i li some. elim (ℕ_discrete i n) [
-        | yes e ↦ absurd ((was.2 i li some).0 (grind only (e, made.0)))
+        | yes e ↦ absurd ((was.2 i li some).0.0 (grind only (e, made.0)))
         | no e ↦
             let same = made.5 i e in
             let had = was.2 i li some in
-            ( (λ z. had.0 (sym same.0 ∙ z)), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
+            ( ((λ z. had.0.0 (sym same.0 ∙ z)), (λ z. had.0.1 (sym same.1 ∙ z))), grind only (had.1, same.1), grind only (had.2, same.2) ) ] )
 
 -- What makes a machine one that can start, and what it is then.
 pub startable_made : (base size vcpus : ℕ) → Sized size → base % 2 ≡ 0 → (3072 < size → base % 1024 ≡ 0)
@@ -127,11 +138,11 @@ linked_removed m old mid new n size vcpus name lt was made gone =
         | yes e ↦ was.1 i li (grind only (e, made.0))
         | no e ↦ was.1 i li (grind only ((made.5 i e).0, (gone.2 i e).0, ne)) ]),
       λ i li some. elim (ℕ_discrete i n) [
-        | yes e ↦ absurd ((was.2 i li some).0 (grind only (e, made.0)))
+        | yes e ↦ absurd ((was.2 i li some).0.0 (grind only (e, made.0)))
         | no e ↦
             let same = made.5 i e in
             let had = was.2 i li some in
-            ( (λ z. had.0 (sym same.0 ∙ (sym (gone.2 i e).0 ∙ z))), grind only (had.1, same.1, gone.3), grind only (had.2, same.2, gone.4) ) ] )
+            ( ((λ z. had.0.0 (sym same.0 ∙ (sym (gone.2 i e).0 ∙ z))), (λ z. had.0.1 (sym same.1 ∙ (ap (λ (b : List ℕ). get_or b i 0) (sym gone.3) ∙ z)))), grind only (had.1, same.1, gone.3), grind only (had.2, same.2, gone.4) ) ] )
 
 item : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
 item xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
@@ -838,34 +849,55 @@ says_same_at : (bytes : List ℕ) (start end_ : ℕ) (u v : List ℕ) (i : ℕ)
 says_same_at bytes start end_ u v i lu lv su sv = sym (su.1 i lu) ∙ sv.1 i lv
 
 -- Every pair of verbs within a group differs in length, byte 0, or byte 2.
-verb_len_ge3 : (k : ℕ) → 2 ≤ k → k ≤ 26 → 2 < length (cmd_verb_of k)
+verb_len_ge3 : (k : ℕ) → 2 ≤ k → k ≤ 48 → 2 < length (cmd_verb_of k)
 verb_len_ge3 k ge le =
-    elim (ℕ_discrete k 2) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n2 ↦
-    elim (ℕ_discrete k 3) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n3 ↦
-    elim (ℕ_discrete k 4) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n4 ↦
-    elim (ℕ_discrete k 5) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n5 ↦
-    elim (ℕ_discrete k 6) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n6 ↦
-    elim (ℕ_discrete k 7) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n7 ↦
-    elim (ℕ_discrete k 8) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n8 ↦
-    elim (ℕ_discrete k 9) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n9 ↦
-    elim (ℕ_discrete k 10) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n10 ↦
-    elim (ℕ_discrete k 11) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n11 ↦
-    elim (ℕ_discrete k 12) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n12 ↦
-    elim (ℕ_discrete k 13) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n13 ↦
-    elim (ℕ_discrete k 14) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n14 ↦
-    elim (ℕ_discrete k 15) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n15 ↦
-    elim (ℕ_discrete k 16) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n16 ↦
-    elim (ℕ_discrete k 17) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n17 ↦
-    elim (ℕ_discrete k 18) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n18 ↦
-    elim (ℕ_discrete k 19) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n19 ↦
-    elim (ℕ_discrete k 20) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n20 ↦
-    elim (ℕ_discrete k 21) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n21 ↦
-    elim (ℕ_discrete k 22) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n22 ↦
-    elim (ℕ_discrete k 23) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n23 ↦
-    elim (ℕ_discrete k 24) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n24 ↦
-    elim (ℕ_discrete k 25) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) (omega) | no n25 ↦
-    let e26 : k ≡ 26 = omega (ge, le, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25) in
-    subst (λ n. 2 < length (cmd_verb_of n)) (sym e26) (omega) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+    elim (ℕ_discrete k 2) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq379 ↦ elim (ℕ_discrete k 3) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq380 ↦ elim (ℕ_discrete k 4) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq381 ↦ elim (ℕ_discrete k 5) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq382 ↦ elim (ℕ_discrete k 6) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq383 ↦ elim (ℕ_discrete k 7) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq384 ↦ elim (ℕ_discrete k 8) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq385 ↦ elim (ℕ_discrete k 9) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq386 ↦ elim (ℕ_discrete k 10) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq387 ↦ elim (ℕ_discrete k 11) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq388 ↦ elim (ℕ_discrete k 12) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq389 ↦ elim (ℕ_discrete k 13) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq390 ↦ elim (ℕ_discrete k 14) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq391 ↦ elim (ℕ_discrete k 15) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq392 ↦ elim (ℕ_discrete k 16) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq393 ↦ elim (ℕ_discrete k 17) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq394 ↦ elim (ℕ_discrete k 18) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq395 ↦ elim (ℕ_discrete k 19) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq396 ↦ elim (ℕ_discrete k 20) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq397 ↦ elim (ℕ_discrete k 21) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq398 ↦ elim (ℕ_discrete k 22) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq399 ↦ elim (ℕ_discrete k 23) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq400 ↦ elim (ℕ_discrete k 24) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq401 ↦ elim (ℕ_discrete k 25) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq402 ↦ elim (ℕ_discrete k 26) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq403 ↦ elim (ℕ_discrete k 27) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq404 ↦ elim (ℕ_discrete k 28) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq405 ↦ elim (ℕ_discrete k 29) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq406 ↦ elim (ℕ_discrete k 30) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq407 ↦ elim (ℕ_discrete k 31) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq408 ↦ elim (ℕ_discrete k 32) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq409 ↦ elim (ℕ_discrete k 33) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq410 ↦ elim (ℕ_discrete k 34) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq411 ↦ elim (ℕ_discrete k 35) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq412 ↦ elim (ℕ_discrete k 36) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq413 ↦ elim (ℕ_discrete k 37) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq414 ↦ elim (ℕ_discrete k 38) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq415 ↦ elim (ℕ_discrete k 39) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq416 ↦ elim (ℕ_discrete k 40) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq417 ↦ elim (ℕ_discrete k 41) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq418 ↦ elim (ℕ_discrete k 42) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq419 ↦ elim (ℕ_discrete k 43) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq420 ↦ elim (ℕ_discrete k 44) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq421 ↦ elim (ℕ_discrete k 45) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq422 ↦ elim (ℕ_discrete k 46) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq423 ↦ elim (ℕ_discrete k 47) [ | yes e ↦ subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega
+    | no nq424 ↦ let e : k ≡ 48 = omega (ge, le, nq379, nq380, nq381, nq382, nq383, nq384, nq385, nq386, nq387, nq388, nq389, nq390, nq391, nq392, nq393, nq394, nq395, nq396, nq397, nq398, nq399, nq400, nq401, nq402, nq403, nq404, nq405, nq406, nq407, nq408, nq409, nq410, nq411, nq412, nq413, nq414, nq415, nq416, nq417, nq418, nq419, nq420, nq421, nq422, nq423, nq424) in subst (λ n. 2 < length (cmd_verb_of n)) (sym e) omega ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
 
 verb_tag : ℕ → ℕ
 verb_tag k = cmd_group_of k * 100000000 + length (cmd_verb_of k) * 1000000 + get_or (cmd_verb_of k) 0 0 * 1000 + get_or (cmd_verb_of k) 2 0
@@ -895,44 +927,87 @@ verb_from_tag t =
     elim (ℕ_discrete t (verb_tag 22)) [ | yes _ ↦ 22 | no _ ↦
     elim (ℕ_discrete t (verb_tag 23)) [ | yes _ ↦ 23 | no _ ↦
     elim (ℕ_discrete t (verb_tag 24)) [ | yes _ ↦ 24 | no _ ↦
-    elim (ℕ_discrete t (verb_tag 25)) [ | yes _ ↦ 25 | no _ ↦ 26 ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+    elim (ℕ_discrete t (verb_tag 25)) [ | yes _ ↦ 25 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 26)) [ | yes _ ↦ 26 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 27)) [ | yes _ ↦ 27 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 28)) [ | yes _ ↦ 28 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 29)) [ | yes _ ↦ 29 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 30)) [ | yes _ ↦ 30 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 31)) [ | yes _ ↦ 31 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 32)) [ | yes _ ↦ 32 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 33)) [ | yes _ ↦ 33 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 34)) [ | yes _ ↦ 34 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 35)) [ | yes _ ↦ 35 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 36)) [ | yes _ ↦ 36 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 37)) [ | yes _ ↦ 37 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 38)) [ | yes _ ↦ 38 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 39)) [ | yes _ ↦ 39 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 40)) [ | yes _ ↦ 40 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 41)) [ | yes _ ↦ 41 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 42)) [ | yes _ ↦ 42 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 43)) [ | yes _ ↦ 43 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 44)) [ | yes _ ↦ 44 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 45)) [ | yes _ ↦ 45 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 46)) [ | yes _ ↦ 46 | no _ ↦
+    elim (ℕ_discrete t (verb_tag 47)) [ | yes _ ↦ 47 | no _ ↦ 48 ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
 
-verb_from_tag_inv : (k : ℕ) → 2 ≤ k → k ≤ 26 → verb_from_tag (verb_tag k) ≡ k
+verb_from_tag_inv : (k : ℕ) → 2 ≤ k → k ≤ 48 → verb_from_tag (verb_tag k) ≡ k
 unfolding verb_from_tag ℕ_discrete verb_tag
 verb_from_tag_inv k ge le =
-    elim (ℕ_discrete k 2) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n2 ↦
-    elim (ℕ_discrete k 3) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n3 ↦
-    elim (ℕ_discrete k 4) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n4 ↦
-    elim (ℕ_discrete k 5) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n5 ↦
-    elim (ℕ_discrete k 6) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n6 ↦
-    elim (ℕ_discrete k 7) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n7 ↦
-    elim (ℕ_discrete k 8) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n8 ↦
-    elim (ℕ_discrete k 9) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n9 ↦
-    elim (ℕ_discrete k 10) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n10 ↦
-    elim (ℕ_discrete k 11) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n11 ↦
-    elim (ℕ_discrete k 12) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n12 ↦
-    elim (ℕ_discrete k 13) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n13 ↦
-    elim (ℕ_discrete k 14) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n14 ↦
-    elim (ℕ_discrete k 15) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n15 ↦
-    elim (ℕ_discrete k 16) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n16 ↦
-    elim (ℕ_discrete k 17) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n17 ↦
-    elim (ℕ_discrete k 18) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n18 ↦
-    elim (ℕ_discrete k 19) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n19 ↦
-    elim (ℕ_discrete k 20) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n20 ↦
-    elim (ℕ_discrete k 21) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n21 ↦
-    elim (ℕ_discrete k 22) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n22 ↦
-    elim (ℕ_discrete k 23) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n23 ↦
-    elim (ℕ_discrete k 24) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n24 ↦
-    elim (ℕ_discrete k 25) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl | no n25 ↦
-    let e26 : k ≡ 26 = omega (ge, le, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25) in
-    subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e26) refl ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+    elim (ℕ_discrete k 2) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq425 ↦ elim (ℕ_discrete k 3) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq426 ↦ elim (ℕ_discrete k 4) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq427 ↦ elim (ℕ_discrete k 5) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq428 ↦ elim (ℕ_discrete k 6) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq429 ↦ elim (ℕ_discrete k 7) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq430 ↦ elim (ℕ_discrete k 8) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq431 ↦ elim (ℕ_discrete k 9) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq432 ↦ elim (ℕ_discrete k 10) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq433 ↦ elim (ℕ_discrete k 11) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq434 ↦ elim (ℕ_discrete k 12) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq435 ↦ elim (ℕ_discrete k 13) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq436 ↦ elim (ℕ_discrete k 14) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq437 ↦ elim (ℕ_discrete k 15) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq438 ↦ elim (ℕ_discrete k 16) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq439 ↦ elim (ℕ_discrete k 17) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq440 ↦ elim (ℕ_discrete k 18) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq441 ↦ elim (ℕ_discrete k 19) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq442 ↦ elim (ℕ_discrete k 20) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq443 ↦ elim (ℕ_discrete k 21) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq444 ↦ elim (ℕ_discrete k 22) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq445 ↦ elim (ℕ_discrete k 23) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq446 ↦ elim (ℕ_discrete k 24) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq447 ↦ elim (ℕ_discrete k 25) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq448 ↦ elim (ℕ_discrete k 26) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq449 ↦ elim (ℕ_discrete k 27) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq450 ↦ elim (ℕ_discrete k 28) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq451 ↦ elim (ℕ_discrete k 29) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq452 ↦ elim (ℕ_discrete k 30) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq453 ↦ elim (ℕ_discrete k 31) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq454 ↦ elim (ℕ_discrete k 32) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq455 ↦ elim (ℕ_discrete k 33) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq456 ↦ elim (ℕ_discrete k 34) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq457 ↦ elim (ℕ_discrete k 35) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq458 ↦ elim (ℕ_discrete k 36) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq459 ↦ elim (ℕ_discrete k 37) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq460 ↦ elim (ℕ_discrete k 38) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq461 ↦ elim (ℕ_discrete k 39) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq462 ↦ elim (ℕ_discrete k 40) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq463 ↦ elim (ℕ_discrete k 41) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq464 ↦ elim (ℕ_discrete k 42) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq465 ↦ elim (ℕ_discrete k 43) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq466 ↦ elim (ℕ_discrete k 44) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq467 ↦ elim (ℕ_discrete k 45) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq468 ↦ elim (ℕ_discrete k 46) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq469 ↦ elim (ℕ_discrete k 47) [ | yes e ↦ subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl
+    | no nq470 ↦ let e : k ≡ 48 = omega (ge, le, nq425, nq426, nq427, nq428, nq429, nq430, nq431, nq432, nq433, nq434, nq435, nq436, nq437, nq438, nq439, nq440, nq441, nq442, nq443, nq444, nq445, nq446, nq447, nq448, nq449, nq450, nq451, nq452, nq453, nq454, nq455, nq456, nq457, nq458, nq459, nq460, nq461, nq462, nq463, nq464, nq465, nq466, nq467, nq468, nq469, nq470) in subst (λ n. verb_from_tag (verb_tag n) ≡ n) (sym e) refl ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
 
 pub lookup_command-returns-then-is_word-clause-found {𝓁} : lookup_command-returns-then-is_word-clause-found-goal {𝓁}
 unfolding verb_tag
 lookup_command-returns-then-is_word-clause-found known id ge le same_grp says_id =
     let a = known.loop-id.id in
     let ga : 2 ≤ a = known.loop-id.invariant.0 in
-    let la : a ≤ 26 = known.loop-id-test.is in
+    let la : a ≤ 48 = known.loop-id-test.is in
     let says_a : Says known.args.bytes.now known.args.start known.args.end (cmd_verb_of a) =
         subst (λ w. Says known.args.bytes.now known.args.start known.args.end w) known.cmd_verb.ensures.value
           (known.is_word.ensures.value known.if-is_word.is) in
@@ -1452,3 +1527,209 @@ obey-returns-then-cmd-eq3-clause-full known _ _ failed =
               | inl bad ↦ absurd (grind only (ok, bad))
               | inr used ↦ absurd (grind only (free used.0 used.1.0 used.1.1, used.1.2)) ] ]
       | inr w ↦ absurd (grind only (failed, known.end-shell, w.value-is)) ]
+
+pub volume_command-returns-then-cmd-eq10-clause-formats {𝓁} : volume_command-returns-then-cmd-eq10-clause-formats-goal {𝓁}
+volume_command-returns-then-cmd-eq10-clause-formats known says _ =
+    let is_it : known.lookup_command-cmd.result ≡ 18 = known.lookup_command-cmd.ensures.found 18 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_it, known.if-cmd-eq10.is))
+
+pub volume_command-returns-then-cmd-eq16-clause-deletes {𝓁} : volume_command-returns-then-cmd-eq16-clause-deletes-goal {𝓁}
+volume_command-returns-then-cmd-eq16-clause-deletes known says _ =
+    let is_it : known.lookup_command-cmd.result ≡ 12 = known.lookup_command-cmd.ensures.found 12 omega omega refl
+        ( (grind only (says.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_it, known.if-cmd-eq16.is))
+
+pub obey-returns-then-argc-cmd_max_args-clause-shows {𝓁} : obey-returns-then-argc-cmd_max_args-clause-shows-goal {𝓁}
+obey-returns-then-argc-cmd_max_args-clause-shows known pair one =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    let is_it : known.lookup_command-cmd.result ≡ 6 = known.lookup_command-cmd.ensures.found 6 (omega) (omega) (sym is_vm)
+        ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
+          λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) ) in
+    let argc_eq : known.if-start2-len.argc ≡ 1 = grind in
+    absurd (elim known.after-if-argc-cmd_min_args-2.branch [
+      | inl w ↦
+          let min1 : known.cmd_min_args.result ≡ 1 = known.cmd_min_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_min_of k) is_it in
+          omega (w.if-argc-cmd_min_args.is, min1, argc_eq)
+      | inr w ↦
+          let max1 : w.cmd_max_args.result ≡ 1 = w.cmd_max_args.ensures.value ∙ ap (λ k. Rattle.rv_shell.specs.cmd_max_of k) is_it in
+          omega (w.if-argc-cmd_max_args.is, max1, argc_eq) ])
+
+pub obey-returns-then-cmd-gt26-clause-deletes {𝓁} : obey-returns-then-cmd-gt26-clause-deletes-goal {𝓁}
+obey-returns-then-cmd-gt26-clause-deletes known pair _ =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    let is_it : known.lookup_command-cmd.result ≡ 4 = known.lookup_command-cmd.ensures.found 4 (omega) (omega) (sym is_vm)
+        ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
+          λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) ) in
+    absurd (omega (is_it, known.if-cmd-gt26.is))
+
+pub obey-returns-then-cmd-gt26-clause-shows {𝓁} : obey-returns-then-cmd-gt26-clause-shows-goal {𝓁}
+obey-returns-then-cmd-gt26-clause-shows known pair _ =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    let is_it : known.lookup_command-cmd.result ≡ 6 = known.lookup_command-cmd.ensures.found 6 (omega) (omega) (sym is_vm)
+        ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
+          λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) ) in
+    absurd (omega (is_it, known.if-cmd-gt26.is))
+
+pub obey-returns-then-cmd-eq3 {𝓁} : obey-returns-then-cmd-eq3-goal {𝓁}
+obey-returns-then-cmd-eq3 known =
+    let a = known.add-number.ensures in
+    let hw_same : known.args.hw.new ≡ known.args.hw.old = elim known.if-number-ge64-then-cmd-eq3.branch [
+          | inl w ↦ grind only (known, w)
+          | inr w ↦ grind only (known, w) ] in
+    let vms_same : known.args.shell.new.vms ≡ known.borrow-add.new = grind only (known.end-shell) in
+    grind only (known.requires, a.value, hw_same, vms_same, known.end-shell)
+
+pub obey-returns-then-cmd-eq4 {𝓁} : obey-returns-then-cmd-eq4-goal {𝓁}
+obey-returns-then-cmd-eq4 known =
+    let d = known.delete-told.ensures in
+    let hw_same : known.args.hw.new ≡ known.borrow-delete-then-cmd-eq4.new = elim known.if-told-eq0.branch [
+          | inl w ↦ grind only (w)
+          | inr w ↦ grind only (w) ] in
+    let vms_same : known.args.shell.new.vms ≡ known.borrow-delete.new = grind only (known.end-shell) in
+    grind only (known.requires, d.value, hw_same, vms_same, known.end-shell)
+
+pub obey-returns-then-cmd-eq8-clause-forks {𝓁} : obey-returns-then-cmd-eq8-clause-forks-goal {𝓁}
+obey-returns-then-cmd-eq8-clause-forks known pair two runs =
+    let argc_eq : known.if-start2-len.argc ≡ 2 = grind (two, known.if-start2-len.branch,
+        known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+        known.word_start-start2.ensures.there, known.word_end-end2.ensures.there, known.word_start-start3.ensures.there, known.word_end-end3.ensures.there,
+        known.word_start-start4.ensures.there, known.word_end-end4.ensures.there) in
+    let warm : known.cold.result ≡ false = known.cold.is ∙ ap (λ n. eqb n 3) argc_eq in
+    let tgt_eq : known.resolve_vm-target-then-cmd-eq8.result ≡ Rattle.rv_shell.specs.vm_first known.args.shell.old.vms known.args.shell.old.typed.bytes known.args.shell.old.typed.len =
+        grind (known.resolve_vm-target-then-cmd-eq8.ensures.value, known.word_start-start.ensures.there,
+          known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there,
+          known.word_start-start2.ensures.there, known.word_end-end2.ensures.there) in
+    let state_is : get_or known.args.shell.old.vms.state known.resolve_vm-target-then-cmd-eq8.result 0 ≡ 2 =
+        ap (λ n. get_or known.args.shell.old.vms.state n 0) tgt_eq ∙ runs in
+    absurd (elim known.not-then-not-cold.branch [
+      | inl w ↦ grind only (w.if-not-cold.is, warm)
+      | inr (inl w) ↦ omega (sym (get_or-eq_default known.args.shell.old.vms.state 0 (subst (λ n. n ≤ known.resolve_vm-target-then-cmd-eq8.result) (sym known.ranges.shell-vms-state-length) w.if-target-lt64-then-not-cold.is)) ∙ state_is)
+      | inr (inr w) ↦ grind only (state_is, w.element-shell-vms-state.is, w.if-state-eq2.is,
+          get_elem?-eq-get_or known.args.shell.old.vms.state 0 {n = known.resolve_vm-target-then-cmd-eq8.result}
+            (subst (λ n. known.resolve_vm-target-then-cmd-eq8.result < n) (sym known.ranges.shell-vms-state-length) w.if-target-lt64-then-not-cold.is)) ])
+
+pub obey-returns-then-group-eq0-clause-creates {𝓁} : obey-returns-then-group-eq0-clause-creates-goal {𝓁}
+obey-returns-then-group-eq0-clause-creates known pair _ =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_vm, known.if-group-eq0.is))
+
+-- After a start the table is what the processors know again: that machine runs, or no processor has it; and what they
+-- know of its memory is what they knew, or its place.
+linked_started : (m now : Machine) (v new : Vms) (n : ℕ) → n < 64 → Linked m v
+    → Rattle.rv_vm.specs.OnlyOf n m now
+    → ((now.share.at n ≡ m.share.at n) × (now.share.long n ≡ m.share.long n))
+        ⊎ ((now.share.at n ≡ get_or v.base n 0 * 1048576) × (now.share.long n ≡ get_or v.size n 0 * 1048576))
+    → Rattle.rv_shell.specs.Placed v n → new.base ≡ v.base → new.size ≡ v.size
+    → ((i : ℕ) → i ≢ n → get_or new.state i 0 ≡ get_or v.state i 0) → get_or new.state n 0 ≢ 0
+    → (get_or new.state n 0 ≢ 2 → Rv.Share.Quiet now.share n)
+    → Linked now new
+linked_started m now v new n lt was only range placed base size others there_ quiet =
+    ( grind only (was.0, only.0),
+      (λ i li ne. elim (ℕ_discrete i n) [
+        | yes e ↦ subst (λ k. Rv.Share.Quiet now.share k) (sym e) (quiet (subst (λ k. get_or new.state k 0 ≢ 2) e ne))
+        | no e ↦
+            let before = was.1 i li (λ z. ne (others i e ∙ z)) in
+            grind only (before, only.2, e) ]),
+      λ i li some. elim (ℕ_discrete i n) [
+        | yes e ↦ elim range [
+            | inl kept ↦
+                let had = was.2 i li (λ z. some (grind only (kept.1, e, z))) in
+                (((λ z. there_ (subst (λ k. get_or new.state k 0 ≡ 0) e z)), (λ z. had.0.1 (ap (λ (b : List ℕ). get_or b i 0) (sym base) ∙ z))),
+                  grind only (had.1, kept.0, e, base), grind only (had.2, kept.1, e, size))
+            | inr set_ ↦
+                (((λ z. there_ (subst (λ k. get_or new.state k 0 ≡ 0) e z)),
+                  (λ z. placed.1 (ap (λ (b : List ℕ). get_or b n 0) (sym base) ∙ subst (λ k. get_or new.base k 0 ≡ 0) e z))),
+                  grind only (set_.0, e, base), grind only (set_.1, e, size)) ]
+        | no e ↦
+            let same = only.1 i e in
+            let had = was.2 i li (λ z. some (same.1 ∙ z)) in
+            (((λ z. had.0.0 (sym (others i e) ∙ z)), (λ z. had.0.1 (ap (λ (b : List ℕ). get_or b i 0) (sym base) ∙ z))),
+              grind only (had.1, same.0, base), grind only (had.2, same.1, size)) ] )
+
+pub start_vm-returns-then-status-eq0 {𝓁} : start_vm-returns-then-status-eq0-goal {𝓁}
+start_vm-returns-then-status-eq0 known =
+    let slot_is : known.slot.result ≡ known.args.number = omega (known.slot.is, known.if-number-ge64.is) in
+    let before : known.if-of-ne0.hw ≡ known.args.hw.old = elim known.if-of-ne0.branch [
+        | inl way ↦ grind only (way.hw-is, way.cloud_image-what.ensures.value.0, way.volumes_ready.ensures.value.0)
+        | inr way ↦ way.hw-is ] in
+    let p = known.place_vm.ensures in
+    let w = known.borrow-place_vm.new in
+    let placed = p.placed known.if-not-place_vm.is in
+    let sz : known.element-vms-size.value ≡ get_or w.size known.slot.result 0 =
+        sym (item w.size known.slot.result known.element-vms-size.value (omega (slot_is, known.if-number-ge64.is, known.ranges-returned-vms.vms-size-length)) known.element-vms-size.is) in
+    let bs : known.element-vms-base.value ≡ get_or w.base known.slot.result 0 =
+        sym (item w.base known.slot.result known.element-vms-base.value (omega (slot_is, known.if-number-ge64.is, known.ranges-returned-vms.vms-base-length)) known.element-vms-base.is) in
+    let st = known.start-status.ensures in
+    let only : Rattle.rv_vm.specs.OnlyOf known.slot.result known.if-of-ne0.hw known.borrow-start.new =
+        subst (λ k. Rattle.rv_vm.specs.OnlyOf k known.if-of-ne0.hw known.borrow-start.new) (sym slot_is) st.others in
+    let range : ((known.borrow-start.new.share.at known.slot.result ≡ known.if-of-ne0.hw.share.at known.slot.result)
+              × (known.borrow-start.new.share.long known.slot.result ≡ known.if-of-ne0.hw.share.long known.slot.result))
+          ⊎ ((known.borrow-start.new.share.at known.slot.result ≡ get_or w.base known.slot.result 0 * 1048576)
+              × (known.borrow-start.new.share.long known.slot.result ≡ get_or w.size known.slot.result 0 * 1048576)) =
+        elim st.range [
+          | inl kept ↦ inl (grind only (kept.0, slot_is), grind only (kept.1, slot_is))
+          | inr set_ ↦ inr (grind only (set_.0, slot_is, bs), grind only (set_.1, slot_is, sz)) ] in
+    let lt : known.slot.result < 64 = omega (slot_is, known.if-number-ge64.is) in
+    let share : ShareOnly known.args.hw.old known.borrow-start.new = grind only (before, only.0) in
+    let m = known.mark.ensures in
+    let linked = linked_started known.if-of-ne0.hw known.borrow-start.new w known.borrow-mark.new known.slot.result lt p.value.2 only range placed
+          m.marked.2 m.marked.3 m.marked.1 (λ z. omega (m.marked.0, z)) (λ ne. absurd (ne m.marked.0)) in
+    let hw_is : known.args.hw.new ≡ known.borrow-start.new = known.end_line.ensures.value.0 in
+    (grind only (share, hw_is), grind only (m.value.0, known.end-vms), grind only (m.value.1, known.end-vms),
+      subst (λ (v : Vms). Linked known.args.hw.new v) (sym known.end-vms) (subst (λ (h : Machine). Linked h known.borrow-mark.new) (sym hw_is) linked))
+
+pub start_vm-returns {𝓁} : start_vm-returns-goal {𝓁}
+start_vm-returns known =
+    let slot_is : known.slot.result ≡ known.args.number = omega (known.slot.is, known.if-number-ge64.is) in
+    let before : known.if-of-ne0.hw ≡ known.args.hw.old = elim known.if-of-ne0.branch [
+        | inl way ↦ grind only (way.hw-is, way.cloud_image-what.ensures.value.0, way.volumes_ready.ensures.value.0)
+        | inr way ↦ way.hw-is ] in
+    let p = known.place_vm.ensures in
+    let w = known.borrow-place_vm.new in
+    let placed = p.placed known.if-not-place_vm.is in
+    let sz : known.element-vms-size.value ≡ get_or w.size known.slot.result 0 =
+        sym (item w.size known.slot.result known.element-vms-size.value (omega (slot_is, known.if-number-ge64.is, known.ranges-returned-vms.vms-size-length)) known.element-vms-size.is) in
+    let bs : known.element-vms-base.value ≡ get_or w.base known.slot.result 0 =
+        sym (item w.base known.slot.result known.element-vms-base.value (omega (slot_is, known.if-number-ge64.is, known.ranges-returned-vms.vms-base-length)) known.element-vms-base.is) in
+    let st = known.start-status.ensures in
+    let only : Rattle.rv_vm.specs.OnlyOf known.slot.result known.if-of-ne0.hw known.borrow-start.new =
+        subst (λ k. Rattle.rv_vm.specs.OnlyOf k known.if-of-ne0.hw known.borrow-start.new) (sym slot_is) st.others in
+    let range : ((known.borrow-start.new.share.at known.slot.result ≡ known.if-of-ne0.hw.share.at known.slot.result)
+              × (known.borrow-start.new.share.long known.slot.result ≡ known.if-of-ne0.hw.share.long known.slot.result))
+          ⊎ ((known.borrow-start.new.share.at known.slot.result ≡ get_or w.base known.slot.result 0 * 1048576)
+              × (known.borrow-start.new.share.long known.slot.result ≡ get_or w.size known.slot.result 0 * 1048576)) =
+        elim st.range [
+          | inl kept ↦ inl (grind only (kept.0, slot_is), grind only (kept.1, slot_is))
+          | inr set_ ↦ inr (grind only (set_.0, slot_is, bs), grind only (set_.1, slot_is, sz)) ] in
+    let lt : known.slot.result < 64 = omega (slot_is, known.if-number-ge64.is) in
+    let share : ShareOnly known.args.hw.old known.borrow-start.new = grind only (before, only.0) in
+    let kept : known.start-status.result ≢ 4 → Linked known.borrow-start.new w = λ n4.
+        linked_started known.if-of-ne0.hw known.borrow-start.new w w known.slot.result lt p.value.2 only range placed refl refl (λ _ _. refl) placed.0
+          (λ _. subst (λ k. Rv.Share.Quiet known.borrow-start.new.share k) (sym slot_is) (st.idle known.if-status-eq0.is n4)) in
+    let same : known.args.hw.new ≡ known.borrow-start.new → known.args.vms.new ≡ w → known.start-status.result ≢ 4
+        → ShareOnly known.args.hw.old known.args.hw.new × Good known.args.vms.new × Named known.args.vms.new × Linked known.args.hw.new known.args.vms.new =
+        λ hw_is vms_is n4. (grind only (share, hw_is), grind only (p.value.0, vms_is), grind only (p.value.1, vms_is),
+          subst (λ (v : Vms). Linked known.args.hw.new v) (sym vms_is) (subst (λ (h : Machine). Linked h w) (sym hw_is) (kept n4))) in
+    elim known.if-status-eq1.branch [
+      | inl a ↦ same a.put_text-then-status-eq1.ensures.value a.end-vms (λ z. omega (z, a.if-status-eq1.is))
+      | inr a ↦ elim a.if-status-eq2.branch [
+          | inl b ↦ same b.put_text-then-status-eq2.ensures.value b.end-vms (λ z. omega (z, b.if-status-eq2.is))
+          | inr b ↦ elim b.if-status-eq4.branch [
+              | inl c ↦
+                  let m = c.mark-then-status-eq4.ensures in
+                  let hw_is : known.args.hw.new ≡ known.borrow-start.new = c.put_text-then-status-eq4.ensures.value in
+                  let linked = linked_started known.if-of-ne0.hw known.borrow-start.new w known.args.vms.new known.slot.result lt p.value.2 only range placed
+          m.marked.2 m.marked.3 m.marked.1 (λ z. omega (m.marked.0, z)) (λ ne. absurd (ne m.marked.0)) in
+                  (grind only (share, hw_is), m.value.0, m.value.1, subst (λ (h : Machine). Linked h known.args.vms.new) (sym hw_is) linked)
+              | inr c ↦ same c.put_text-else-status-eq4.ensures.value c.end-vms c.if-status-eq4.is ] ] ]
