@@ -724,6 +724,11 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     TYPE("net switches"); is("and there is one", said("switch lan"), 1);
     TYPE("net unswitch lan"); is("which is in use", said("switch in use"), 1);
     TYPE("net uplink lan access 10"); is("no uplink without a card for it", said("bridge requires a supported direct NIC"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("net private two"); is("a change is kept nowhere, and says so", said("volatile, inventory not saved"), 1);
+    TYPE("net forward 2202 two 22"); is("a way in too", said("volatile, inventory not saved"), 1);
+    TYPE("net forward 2202 two 22"); is("which is not made again", said("already forwarded") && !said("volatile"), 1);
+    TYPE("net unforward 2202"); is("nor kept when it goes", said("volatile, inventory not saved"), 1);
+    TYPE("net plug two lan");
     TYPE("net unplug two"); is("its cable is taken out", t_job(shell, 6), 0);
     TYPE("net private two"); TYPE("net unswitch lan"); is("and the switch goes", t_job(shell, 6), 0);
     TYPE("net switches"); is("so there are none again", said("there are no switches"), 1);
