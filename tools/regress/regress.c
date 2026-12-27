@@ -24,9 +24,13 @@ u64 t_net_give_wide(void *hw, u64 *layout, void *turns, u64 vm, u64 from, u64 le
 u64 t_cpuid(void *hw, u64 *regs, u64 *config);
 u64 t_firmware_cpuid(u32 leaf, u32 subleaf, u64 n);
 u64 t_vm_cpuid(void *hw, u64 *regs, u64 *config, u64 vm);
-u64 t_owner(void *hw, u64 what, u64 vm, u64 status, u64 challenge);
-u64 t_nic_profile(void *hw);
+u64 t_own(void *hw, u64 what, u64 vm, u64 status, u64 challenge, u64 *words) __asm__("t_owner");
+#define t_owner(hw, what, vm, status, challenge) t_own(hw, what, vm, status, challenge, 0)
 u64 t_new_place(void *hw, u64 *layout, u64 cpu, u64 slot, u64 word);
+void __real_hw_word_put(void *hw, u64 index, u64 value);
+static u64 writes, last_written;
+void __wrap_hw_word_put(void *hw, u64 index, u64 value) { writes++; last_written = index; __real_hw_word_put(hw, index, value); }
+u64 t_nic_profile(void *hw);
 extern u64 rv_nic[], rv_nic_kind[];
 u64 t_place(u64 which, u64 of, u64 word);
 u64 t_disk_step(void *hw, u64 *layout, void *turns, void *disks, u64 answer);
@@ -356,13 +360,21 @@ static u64 *owner(u64 vm, u64 word) { return &shared_words[t_place(0, vm, word)]
 static void owners(void *hw) {
     const u64 other = VM + 1;
     put("who a machine's guest is, once it is asked\n");
+    static u64 words[48]; const u64 last = ~0ull;
     is("no owner yet", t_owner(hw, 0, VM, 0, 0), 0);
+    for (u64 i = 0; i < 48; i++) words[i] = 0x100 + i;
     for (u64 i = 1; i < 64; i++) *owner(VM, i) = ~0ull;
-    is("the first", t_owner(hw, 1, VM, 0, 0), 1); is("is there", t_owner(hw, 0, VM, 0, 0), 1);
-    u64 left = 0; for (u64 i = 1; i < 64; i++) left += *owner(VM, i) != 0;
-    is("words that are left of the one before", left, 0);
-    *owner(VM, 0) = 0xffffffffull; is("the next", t_owner(hw, 1, VM, 0, 0), 0x100000000ull);
-    *owner(other, 0) = ~0ull; is("a number is never 0", t_owner(hw, 1, other, 0, 0), 1); *owner(other, 0) = 0;
+    writes = 0; is("not while a job has the place", t_own(hw, 1, VM, 0, 0, words), 0); is("nothing is written", writes, 0);
+    *owner(VM, 49) = 0; writes = 0; is("the first", t_own(hw, 1, VM, 0, 0, words), 1); is("is there", t_owner(hw, 0, VM, 0, 0), 1);
+    is("its number is written last", last_written == t_place(0, VM, 0), 1); is("and once, with each word once and the status twice", writes, 49);
+    u64 wrong = 0; for (u64 i = 1; i < 48; i++) wrong += *owner(VM, i) != (i >= 3 && i <= 5 ? 0 : 0x100 + i);
+    is("words that are not what was given, or that ask", wrong, 0);
+    wrong = 0; for (u64 i = 48; i < 64; i++) wrong += *owner(VM, i) != (i == 49 ? 0 : last); is("words of the parking that were touched", wrong, 0);
+    *owner(VM, 0) = 0xffffffffull; is("the next", t_own(hw, 1, VM, 0, 0, words), 0x100000000ull);
+    *owner(other, 0) = last - 1; is("the last number", t_own(hw, 1, other, 0, 0, words), last); *owner(other, 2) = 7;
+    writes = 0; is("after which there is none", t_own(hw, 1, other, 0, 0, words), 0); is("nor is anything written", writes, 0);
+    is("nor begun again", *owner(other, 0) == last && *owner(other, 2) == 7, 1);
+    for (u64 i = 0; i < 64; i++) *owner(other, i) = *owner(VM, i) = 0;
     *owner(VM, 0) = 0x1122334455667788ull; *owner(VM, 2) = 0x99aabbccddeeff00ull; *owner(VM, 7) = 0xffffffffffff0203ull;
     *owner(VM, 8) = 0x4847464544434241ull; *owner(VM, 9) = 0x5049; *owner(VM, 10) = 0x0706050403020100ull; *owner(VM, 11) = 0x0f0e0d0c0b0a0908ull;
     *owner(VM, 12) = 0xc0a80001000005dcull;
