@@ -140,12 +140,12 @@ kept_left d s loaded left =
               = λ u lu. ap (λ x. record { lo = x; hi = s (4096 + u * 64 + 3) }) (agree (4096 + u * 64 + 2) omega)
                   ∙ ap (λ y. record { lo = d.now (4096 + u * 64 + 2); hi = y }) (agree (4096 + u * 64 + 3) omega) in
     let well : WellFormed s =
-        ( agree 0 omega ∙ loaded.0.0, subst (λ x. x ≤ 16777216) (sym (agree 1 omega)) loaded.0.1,
+        ( elim loaded.0.0 [ inl old ↦ inl (agree 0 omega ∙ old) | inr next ↦ inr (agree 0 omega ∙ next) ], subst (λ x. x ≤ 16777216) (sym (agree 1 omega)) loaded.0.1,
           λ v lv is.
             let had = loaded.0.2 v lv (sym (there_ v lv) ∙ is) in
             ( subst (λ x. x ≤ 33554432) (sym (size v lv)) had.0,
               λ c lc. grind only (had.1 c lc, agree (65536 + v * 65536 + c) omega, agree 1 omega) ) ) in
-    ( well, agree 1 omega, λ u lu. ( there_ u lu, size u lu, named u lu, λ x lx.
+    ( well, (λ w lt. agree w omega), λ u lu. ( there_ u lu, size u lu, named u lu, λ x lx.
         let c : ℕ = x / 512 in
         let lc : c < 65536 = omega in
         let e : ℕ = entry d.now u c in
@@ -164,7 +164,7 @@ pub kept_serving : (d : Disk) (s : Image) (v sector : ℕ) (words : List ℕ) �
 unfolding Serving
 kept_serving d s v sector words lv kept =
     let its = kept.2 v lv in
-    ((kept.0, kept.1, λ u lu ne. kept.2 u lu), (its.0, its.1, its.2, λ x lx. inl (its.3 x lx)))
+    ((kept.0, (λ w lt out. kept.1 w lt), λ u lu ne. kept.2 u lu), (its.0, its.1, its.2, (λ x lx. inl (its.3 x lx)), kept.1))
 
 survives_again : (old mid : Disk) (s : Image) (u : ℕ) → Loaded mid → u < 128
     → ((I : Image) → Among I mid.since → Survives old I u u) → Survives mid s u u → Survives old s u u
@@ -198,8 +198,8 @@ serving_again old mid s v sector skip count all words loaded lv fits long before
       | inr put_ ↦ (put_.1, put_.2) ] in
     let size : length whole ≡ all * 64 = length-take_of_le (all * 64) words long in
     let small : length (piece words skip count) ≡ count * 64 = piece_long words skip count (omega (fits, long)) in
-    ( ( is.0.0, is.0.1 ∙ now.0.1, λ u lu ne. survives_again old mid s u loaded lu (λ I among. (before I among).0.2 u lu ne) (is.0.2 u lu ne) ),
-      ( is.1.0 ∙ now.1.0, is.1.1 ∙ now.1.1, is.1.2 ∙ now.1.2, λ x lx. elim (is.1.3 x lx) [
+    ( ( is.0.0, (λ w lt out. is.0.1 w lt out ∙ now.0.1 w lt out), λ u lu ne. survives_again old mid s u loaded lu (λ I among. (before I among).0.2 u lu ne) (is.0.2 u lu ne) ),
+      ( is.1.0 ∙ now.1.0, is.1.1 ∙ now.1.1, is.1.2 ∙ now.1.2, (λ x lx. elim (is.1.3 x lx) [
         | inl held ↦
             let I = from_whole mid s v x loaded lv lx held in
             elim ((before I.0 I.1).1.3 x lx) [
@@ -212,7 +212,8 @@ serving_again old mid s v sector skip count all words loaded lv fits long before
               let lj : j < count * 64 = omega (new.0, till, li) in
               let e : skip * 64 + j ≡ (x - sector) * 64 + i = omega (new.0) in
               new.2 i li ∙ piece_word words skip count j lj ∙ ap (λ k. get_or words k 0) e
-                ∙ sym (get_or-take (all * 64) words ((x - sector) * 64 + i) 0 (omega (new.0, till, fits, li))) ) ] ) )
+                ∙ sym (get_or-take (all * 64) words ((x - sector) * 64 + i) 0 (omega (new.0, till, fits, li))) ) ]),
+        λ w lt. is.1.4 w lt ∙ now.1.4 w lt ) )
 
 -- ---- What was written ----
 
