@@ -1241,9 +1241,43 @@ pub fn local_net(graph: &Graph, ip: u64) -> bool
     found
 }
 
+/// The sum of the ten words of a packet's plain header, its checksum among them. In one's complement that is 0 if it is right.
+fn head_sum(f: &Frame) -> u64
+    ensures { (result ≡ specs.head_sum f.now) × (result ≤ 655350) }
+{
+    two(f, 14) + two(f, 16) + two(f, 18) + two(f, 20) + two(f, 22) + two(f, 24) + two(f, 26) + two(f, 28) + two(f, 30) + two(f, 32)
+}
+
+/// The packet `f` as the router leads it on, to the card `mac`: from the router's card, with one hop less and a checksum that is
+/// right; and all else as it is.
+pub fn led_on(f: &Frame, mac: u64) -> Frame
+    requires { (mac < 2 ^ 48) × (2 ≤ specs.one f.now 22) }
+    ensures { specs.LedOn f.now result mac }
+{
+    let sum = head_sum(f) - two(f, 24) - 256;
+    let once = sum % 0x1_0000 + sum / 0x1_0000;
+    let check = 65535 - (once % 0x1_0000 + once / 0x1_0000);
+    let mut new = Frame { bytes: f.bytes, len: f.len };
+    let changed = [
+        (mac / 0x100_0000_0000) as u8, (mac / 0x1_0000_0000 % 256) as u8, (mac / 0x100_0000 % 256) as u8, (mac / 0x1_0000 % 256) as u8,
+        (mac / 0x100 % 256) as u8, (mac % 256) as u8, 0x02, 0x72, 0x61, 0x74, 0x76, 0x01,
+    ];
+    let mut i: u64 = 0;
+    while i < 12 {
+        new.bytes[i as usize] = changed[i as usize];
+        i += 1;
+    }
+    new.bytes[22] = new.bytes[22] - 1;
+    new.bytes[24] = (check / 256) as u8;
+    new.bytes[25] = (check % 256) as u8;
+    new
+}
+
 /// The way of what machine `vm` sends in a segment of ratvisor's, which it has no tag for: only from the address that it was given
 /// there, or from none if it asks for one; only whole packets of IPv4 with a plain header; and between two segments only if both
-/// gateways route, at the same switch. What the packet says further on, and its checksums, is for `rv_net` to look at.
+/// gateways route, at the same switch. The packet's lengths have to fit, that of UDP too, and its header's checksum has
+/// to be right; TCP's, UDP's and ICMP's own are for who gets it, as nothing that they are of is changed on the way to another
+/// segment.
 pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
     requires { vm < 64 }
     ensures out {
@@ -1251,7 +1285,10 @@ pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
           × (specs.four f.now 26 ≡ specs.assigned graph.now vm (specs.port graph.now vm).switch (specs.vlan_of (specs.port graph.now vm) 0) 16)
           × ((specs.local_net graph.now (specs.four f.now 30) 16 ≡ false) ⊎ (specs.two f.now 36 ≡ 53))
     }
-    ensures on { result.what ≡ 3 → (result.to < 64) × specs.LeadsOn graph.now vm result.to (specs.four f.now 26) (specs.four f.now 30) }
+    ensures on {
+        result.what ≡ 3 → (result.to < 64) × (2 ≤ specs.one f.now 22) × (specs.head_sum f.now % 65535 ≡ 0) × (specs.two f.now 16 + 14 ≤ f.now.len)
+          × specs.LeadsOn graph.now vm result.to (specs.four f.now 26) (specs.four f.now 30)
+    }
 {
     let none = Path { what: NOT_FOR_IT, to: 64 };
     let denied = Path { what: DENIED, to: 64 };
@@ -1269,10 +1306,13 @@ pub fn path(graph: &Graph, vm: u64, f: &Frame) -> Path
         return none;
     }
     let total = two(f, 16);
-    if one(f, 14) != 0x45 || total < 28 || total + 14 > f.len || two(f, 20) % 0x4000 != 0 {
+    if one(f, 14) != 0x45 || total < 28 || total + 14 > f.len || two(f, 20) % 0x4000 != 0 || head_sum(f) % 65535 != 0 {
         return denied;
     }
     let protocol = one(f, 23);
+    if protocol == 17 && (two(f, 38) < 8 || two(f, 38) + 20 > total) || protocol == 6 && total < 40 {
+        return denied;
+    }
     let from = four(f, 26);
     let to = four(f, 30);
     if protocol == 17 && two(f, 36) == 67 {
@@ -1510,6 +1550,7 @@ pub fn number(text: &[u8], from: usize, to: usize, most: u64) -> u64
     requires { most ≤ 1000000 }
     ensures { (result ≡ 18446744073709551615) ⊎ (result ≤ most) }
     ensures is { result ≢ 18446744073709551615 → (from < to) × (result ≡ specs.decimal text.now from (to - from)) }
+    ensures digits { result ≢ 18446744073709551615 → (i : ℕ) → from ≤ i → i < to → (48 ≤ specs.get_or text.now i 0) × (specs.get_or text.now i 0 ≤ 57) }
 {
     if from >= to || to > text.len() || to - from > 1 && text[from] == 48 {
         return NO_NUMBER;

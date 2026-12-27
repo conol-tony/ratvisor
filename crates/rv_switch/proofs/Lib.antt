@@ -10,11 +10,12 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from RattleGenerated.Prelude use Some
 from native.Nat use mod-eq_of_lt, one-mul
-from std.Logic use ◌≢◌
+from native.Decide use dec_lt
+from std.Logic use inl, inr, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rv_switch.types use Frame, Graph, Port
-from Rattle.rv_switch.specs use Fine, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, local_net, managed, many, turned, word, no_port, one, port, switch_at, vlan_at
-from Rattle.rv_switch.crate.needs use graph_check-returns-goal, home-returns-then-vlan-vlans-goal, number-loop-i-preserved-goal, port_into-returns-clause-private-goal, port_into-returns-goal, uplink_row-returns-goal
+from Rattle.rv_switch.specs use Fine, LedOn, head_sum, PortsFine, assigned, byte_as, card, entry, gateway, gets, is_switch, decimal, known, leads, listed, local_net, managed, many, turned, word, no_port, one, port, switch_at, vlan_at
+from Rattle.rv_switch.crate.needs use graph_check-returns-goal, home-returns-then-vlan-vlans-goal, led_on-returns-goal, number-loop-i-preserved-goal, port_into-returns-clause-private-goal, port_into-returns-goal, uplink_row-returns-goal
 
 -- Each search, one place further.
 pub listed_none : (vlans : List ℕ) (count vlan : ℕ) → listed vlans count vlan 0 ≡ false
@@ -265,7 +266,14 @@ number-loop-i-preserved known =
       known.value.is ∙ ap (λ v. v * 10 + (known.element-text.value - 48)) was.3
         ∙ ap (λ c. decimal known.args.text.now known.args.from n * 10 + (c - 48)) (sym digit) ∙ sym next
         ∙ ap (decimal known.args.text.now known.args.from) (sym on) in
-    (omega (known.i.is, was), omega (known.i.is, known.loop-i-test.is), known.if-value-most.is, all)
+    let digits : (k : ℕ) → known.args.from ≤ k → k < known.i.result → (48 ≤ get_or known.args.text.now k 0) × (get_or known.args.text.now k 0 ≤ 57) =
+      λ k from_ below. elim (dec_lt k known.loop-i.i) [
+        | yes before ↦ was.4 k from_ before
+        | no after ↦
+          let same : k ≡ known.args.from + n = omega (after, below, known.i.is, at) in
+          let here : get_or known.args.text.now k 0 ≡ known.element-text.value = ap (λ x. get_or known.args.text.now x 0) same ∙ digit in
+          (omega (here, known.if-c-lt48.is), omega (here, known.if-c-gt57.is)) ] in
+    (omega (known.i.is, was), omega (known.i.is, known.loop-i-test.is), known.if-value-most.is, all, digits)
 
 -- ---- The way of a packet.
 pub home-returns-then-vlan-vlans {𝓁} : home-returns-then-vlan-vlans-goal {𝓁}
@@ -275,3 +283,68 @@ home-returns-then-vlan-vlans known some =
     let row : gateway g i ≡ known.element-graph-gateways.value = grind default_tactic in
     ( grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
       ( i, known.loop-i-test.is, ap (λ w. w.switch) row, ap (λ w. w.vlan) row, ap (λ w. w.mode) row ) )
+
+past : (l : List ℕ) (a b c i : ℕ) → i ≢ 22 → i ≢ 24 → i ≢ 25 → get_or (set (set (set l 22 a) 24 b) 25 c) i 0 ≡ get_or l i 0
+past l a b c i one two three = grind default_tactic
+
+-- The checksum that makes a sum 0 in one's complement.
+sum_right : (s : ℕ) → s ≤ 655350
+  → (s + (65535 - ((s % 65536 + s / 65536) % 65536 + (s % 65536 + s / 65536) / 65536))) % 65535 ≡ 0
+sum_right s small = omega small
+
+pub led_on-returns {𝓁} : led_on-returns-goal {𝓁}
+unfolding LedOn
+led_on-returns known =
+    let (_, long, front, rest) = known.loop-i.invariant in
+    let full : known.loop-i.i ≡ 12 = omega (known.loop-i-test.is, known.loop-i.invariant.1) in
+    let l = known.loop-i.new-bytes in
+    let f = known.args.f.now in
+    let a = known.element-new-bytes.value - 1 in
+    let b = known.check.result / 256 in
+    let c = known.check.result % 256 in
+    let new = set (set (set l 22 a) 24 b) 25 c in
+    let there : (i : ℕ) → i < 12 → get_or new i 0 ≡ get_or l i 0 = λ i low. past l a b c i (omega low) (omega low) (omega low) in
+    let others : (i : ℕ) → 12 ≤ i → i ≢ 22 → i ≢ 24 → i ≢ 25 → get_or new i 0 ≡ get_or f.bytes i 0 =
+      λ i high x y z. past l a b c i x y z ∙ rest i high in
+    let e0 : get_or new 0 0 ≡ known.args.mac / 1099511627776 = there 0 omega ∙ front 0 (omega full) in
+    let e1 : get_or new 1 0 ≡ known.args.mac / 4294967296 % 256 = there 1 omega ∙ front 1 (omega full) in
+    let e2 : get_or new 2 0 ≡ known.args.mac / 16777216 % 256 = there 2 omega ∙ front 2 (omega full) in
+    let e3 : get_or new 3 0 ≡ known.args.mac / 65536 % 256 = there 3 omega ∙ front 3 (omega full) in
+    let e4 : get_or new 4 0 ≡ known.args.mac / 256 % 256 = there 4 omega ∙ front 4 (omega full) in
+    let e5 : get_or new 5 0 ≡ known.args.mac % 256 = there 5 omega ∙ front 5 (omega full) in
+    let e6 : get_or new 6 0 ≡ 2 = there 6 omega ∙ front 6 (omega full) in
+    let e7 : get_or new 7 0 ≡ 114 = there 7 omega ∙ front 7 (omega full) in
+    let e8 : get_or new 8 0 ≡ 97 = there 8 omega ∙ front 8 (omega full) in
+    let e9 : get_or new 9 0 ≡ 116 = there 9 omega ∙ front 9 (omega full) in
+    let e10 : get_or new 10 0 ≡ 118 = there 10 omega ∙ front 10 (omega full) in
+    let e11 : get_or new 11 0 ≡ 1 = there 11 omega ∙ front 11 (omega full) in
+    let hops : get_or new 22 0 ≡ a = grind default_tactic in
+    let was : get_or f.bytes 22 0 ≡ known.element-new-bytes.value = sym (rest 22 omega) ∙ grind default_tactic in
+    let high : get_or new 24 0 ≡ b = grind default_tactic in
+    let low : get_or new 25 0 ≡ c = grind default_tactic in
+    let o14 : get_or new 14 0 ≡ get_or f.bytes 14 0 = others 14 omega omega omega omega in
+    let o15 : get_or new 15 0 ≡ get_or f.bytes 15 0 = others 15 omega omega omega omega in
+    let o16 : get_or new 16 0 ≡ get_or f.bytes 16 0 = others 16 omega omega omega omega in
+    let o17 : get_or new 17 0 ≡ get_or f.bytes 17 0 = others 17 omega omega omega omega in
+    let o18 : get_or new 18 0 ≡ get_or f.bytes 18 0 = others 18 omega omega omega omega in
+    let o19 : get_or new 19 0 ≡ get_or f.bytes 19 0 = others 19 omega omega omega omega in
+    let o20 : get_or new 20 0 ≡ get_or f.bytes 20 0 = others 20 omega omega omega omega in
+    let o21 : get_or new 21 0 ≡ get_or f.bytes 21 0 = others 21 omega omega omega omega in
+    let o23 : get_or new 23 0 ≡ get_or f.bytes 23 0 = others 23 omega omega omega omega in
+    let o26 : get_or new 26 0 ≡ get_or f.bytes 26 0 = others 26 omega omega omega omega in
+    let o27 : get_or new 27 0 ≡ get_or f.bytes 27 0 = others 27 omega omega omega omega in
+    let o28 : get_or new 28 0 ≡ get_or f.bytes 28 0 = others 28 omega omega omega omega in
+    let o29 : get_or new 29 0 ≡ get_or f.bytes 29 0 = others 29 omega omega omega omega in
+    let o30 : get_or new 30 0 ≡ get_or f.bytes 30 0 = others 30 omega omega omega omega in
+    let o31 : get_or new 31 0 ≡ get_or f.bytes 31 0 = others 31 omega omega omega omega in
+    let o32 : get_or new 32 0 ≡ get_or f.bytes 32 0 = others 32 omega omega omega omega in
+    let o33 : get_or new 33 0 ≡ get_or f.bytes 33 0 = others 33 omega omega omega omega in
+    let s = known.sum.result in
+    let whole : head_sum (record { bytes = new; len = f.len }) ≡ s + known.check.result =
+      omega (o14, o15, o16, o17, o18, o19, o20, o21, o23, o26, o27, o28, o29, o30, o31, o32, o33, hops, was, high, low, known.head_sum.ensures.value, known.two.ensures.value, known.sum.is, known.check.is, known.requires) in
+    let small : s ≤ 655350 = omega (known.sum.is, known.head_sum.ensures.value) in
+    let check : known.check.result ≡ 65535 - ((s % 65536 + s / 65536) % 65536 + (s % 65536 + s / 65536) / 65536) =
+      known.check.is ∙ ap (λ x. 65535 - (x % 65536 + x / 65536)) known.once.is in
+    let right : head_sum (record { bytes = new; len = f.len }) % 65535 ≡ 0 =
+      ap (λ x. x % 65535) (whole ∙ ap (λ x. s + x) check) ∙ sum_right s small in
+    ( omega (e0, e1, e2, e3, e4, e5, known.requires), omega (e6, e7, e8, e9, e10, e11), omega (hops, was, known.requires), right, refl, others )

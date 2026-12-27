@@ -277,6 +277,16 @@ unfoldable pub local_net : Graph → ℕ → ℕ → Bool
 local_net g ip zero = eqb (ip / 65536) 2773
 local_net g ip (suc n) = local_net g ip n || (not (eqb (gateway g n).switch 0) && eqb ((gateway g n).address / 256) (ip / 256))
 
+-- The sum of a packet's plain header; and the packet `f` as it is led on to the card `mac`: from the router's, one hop less, the
+-- header's sum 0 in one's complement, of the same length, and no other byte differs.
+abbrev pub head_sum : Frame → ℕ
+head_sum f = two f 14 + two f 16 + two f 18 + two f 20 + two f 22 + two f 24 + two f 26 + two f 28 + two f 30 + two f 32
+
+unfoldable pub LedOn : Frame → Frame → ℕ → Type 0
+LedOn f new mac =
+    (card new 0 ≡ mac) × (card new 6 ≡ 2690284549633) × (one new 22 + 1 ≡ one f 22) × (head_sum new % 65535 ≡ 0) × (new.len ≡ f.len)
+      × ((i : ℕ) → 12 ≤ i → i ≢ 22 → i ≢ 24 → i ≢ 25 → one new i ≡ one f i)
+
 -- ---- The inventory's words.
 abbrev pub word : List ℕ → ℕ → ℕ
 word row i = get_or row i 0
