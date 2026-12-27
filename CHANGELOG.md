@@ -19,11 +19,10 @@ data, and it takes over devices of the machine that it runs on.
 
 ### What is proved
 
-- All sixteen Rattle crates (about 22,600 lines) meet their contracts, as partial correctness. The proofs assume the
+- All sixteen Rattle crates (about 22,900 lines) meet their contracts, as partial correctness. The proofs assume the
   contracts of 165 primitives in assembly, and no proof lists an axiom, a hole or an assumed declaration.
-- There are 1484 mutants: small bugs put into the code on purpose, and controls. 1369 are to be refused by the proofs, and 115 to
-  survive: 97 are outside what the proofs claim, 2 are no bugs, and 16 only change a comment. On this code 613 were run, among them all of
-  `rv_shell` and `rv_net` and all that are new, and each did what the list says. The other 871 have not been run on this code.
+- There are 1490 mutants: small bugs put into the code on purpose, and controls. 1371 are to be refused by the proofs, and 119 to
+  survive: 101 are outside what the proofs claim, 2 are no bugs, and 16 only change a comment. All were run, and each did what the list says.
 
 ### The fifth round of proofs
 
