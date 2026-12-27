@@ -4087,6 +4087,57 @@ rv_area ¦ inv-upgrade-usable ¦     volumes.usable = false;⏎    volumes.mount
 ~rv_usb ¦ inv-usb-stranger ¦ if kind == HAS_VOLUMES || kind == HAS_INVENTORY { ¦ if kind == HAS_VOLUMES {
 # A target of a CLEAN can be made.
 rv_area ¦ inv-make-under-clean ¦     let vol = target(volumes, i, BUILD);⏎    if vol >= VOLUMES { ¦     let vol = target(volumes, i, CLEAN);⏎    if vol >= VOLUMES {
+# ---- a machine stands still, and its state (C1)
+
+# A machine that stands still is still held by its processor, so its memory is nobody else's to copy.
+rv_vm ¦ c1-park-keeps-hold ¦     hw_release(hw, slot);⏎    set_own(local, slot, OWN_PARKED, job); ¦     set_own(local, slot, OWN_PARKED, job);
+# The cut is made while a drive still has something to do for the machine.
+rv_vm ¦ c1-cut-undrained ¦     if !drained(slots, vm) || !parked(hw, vm, generation) { ¦     if !parked(hw, vm, generation) {
+# A machine counts as standing still though one of its processors has not answered.
+rv_vm ¦ c1-parked-not-clear ¦         if !clear_of(hw, cpu, vm) {⏎            return false;⏎        }⏎        cpu += 1; ¦         clear_of(hw, cpu, vm);⏎        cpu += 1;
+# A machine that goes on has the host's counter, not its own.
+rv_vm ¦ c1-tsc-offset-lost ¦ hw_vmwrite(hw, TSC_OFFSET, own(local, slot, OWN_CLOCK)) != 0 ¦ hw_vmwrite(hw, TSC_OFFSET, 0) != 0
+# The timer of a machine that goes on is reckoned from the host's counter.
+rv_vm ¦ c1-timer-by-host-clock ¦ let timer = left_until(deadline, now.wrapping_add(own(local, slot, OWN_CLOCK))); ¦ let timer = left_until(deadline, now);
+# An interrupt that was on its way in when the machine was stopped is lost.
+rv_vm ¦ c1-event-lost ¦         mark(local, slot, OWN_WAITING, vectoring % 256, true); ¦ 
+# A processor's state is put in without a look at its vector registers.
+rv_vm ¦ c1-vectors-unchecked ¦  || !slot_fits(hw, stage, on)⏎ ¦ ⏎
+# XCR0 is not checked before it is put in. No evidence by itself: the proof names the check that is taken out. See c1-xcr0-against-itself.
+rv_vm ¦ c1-xcr0-unchecked ¦         || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦         || !slot_fits
+# A state that is put in does not count as new, so what the processor had before is used.
+rv_vm ¦ c1-import-not-afresh ¦     saved.afresh[slot as usize] = 1;⏎    i = 0; ¦     i = 0;
+# The fields of the VMCS are put in the next processor's place.
+rv_vm ¦ c1-field-of-next-place ¦     saved.fields[(slot * 51 + j) as usize] = value; ¦     saved.fields[((slot * 51 + j + 1) % 816) as usize] = value;
+# A processor goes on with another order than the one it stopped with.
+rv_vm ¦ c1-goes-on-with-another-order ¦     set_own(local, slot, OWN_ORDER, order);⏎    set_own(local, slot, OWN_PARKED, 0); ¦     set_own(local, slot, OWN_ORDER, order + 1);⏎    set_own(local, slot, OWN_PARKED, 0);
+# Outside the proofs: an answer to the job before counts for this one (mailbox words are in no contract). test-regress.sh sees it.
+~rv_vm ¦ c1-stale-answer ¦  && mail(hw, k, MAIL_DID) == generation⏎ ¦ ⏎
+# Outside the proofs: a machine's counter does not go on from the cut (nor is its clock's word). test-regress.sh sees it.
+~rv_vm ¦ c1-clock-not-set-back ¦ let clock = hw_word_get(hw, owner_at(vm, OWNER_CUT)).wrapping_sub(hw_tsc(hw)); ¦ let clock = hw_word_get(hw, owner_at(vm, OWNER_CLOCK));
+# A saved state is taken with registers beside the VMCS that do not fit.
+rv_state ¦ c1-aux-unchecked ¦     if !aux_fits(r, p) || !apic_fits(r) || !vectors_fit(r, p) { ¦     if !apic_fits(r) || !vectors_fit(r, p) {
+# A saved state is taken with vector registers that do not fit.
+rv_state ¦ c1-state-vectors-unchecked ¦     if !aux_fits(r, p) || !apic_fits(r) || !vectors_fit(r, p) { ¦     if !aux_fits(r, p) || !apic_fits(r) {
+# A saved state is taken with fields of the VMCS that do not fit.
+rv_state ¦ c1-fields-unchecked ¦  && fields_fit(r, p) && segments_fit(r)⏎ ¦  && segments_fit(r)⏎
+# A saved counter is taken though its rate was found in another way.
+rv_state ¦ c1-rate-source-ignored ¦     if source != now_source || khz == 0 ¦     if khz == 0
+# The counter's rate may be ten times as far off.
+rv_state ¦ c1-rate-bound-wide ¦ apart * 1000000 <= khz * RATE_BOUND ¦ apart * 100000 <= khz * RATE_BOUND
+# The last word of a record is written from the wrong place. The proof's search stops at its limit, which is weak; test-state.py refuses it too.
+rv_state ¦ c1-write-offset ¦ else { values[i - 411] }; ¦ else { values[if i == 1023 { 101 } else { i - 410 }] };
+# A record's words are read from one place too early.
+rv_state ¦ c1-read-offset ¦ else { r[n + 411] }; ¦ else { r[n + 410] };
+# Vector registers are written down with the parts that are not in use as they are.
+rv_state ¦ c1-vectors-not-normal ¦ else { value & vector_mask(p, on, i as u64) }; ¦ else { value };
+# XCR0 is compared with itself, not with what the machine may have.
+rv_vm ¦ c1-xcr0-against-itself ¦         || !xcr0_fits(on, config.xcr0_may) || !slot_fits ¦         || !xcr0_fits(on, on) || !slot_fits
+
+# ---- the disk is booted only once the network card stops (G1)
+
+# Outside the proofs: the disk is booted though the network card may still write to memory (what a device does is in no contract). test-regress.sh sees it.
+~rv_shell ¦ x-boot-card-unasked ¦         if !nic_stop(hw) {⏎            // It may ¦         if !nic_stop(hw) && false {⏎            // It may
 MUTANTS
 }
 

@@ -6,7 +6,7 @@ use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
 use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, take_key};
-use rv_vm::{Turns, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, virtio_read, virtio_write, vm_cpuid};
+use rv_vm::{Turns, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
@@ -262,4 +262,33 @@ pub extern "C" fn t_owner_set(shell: &mut Shell, vm: u64, owner: u64)
 pub extern "C" fn t_send(hw: &mut Hw, vm: u64, byte: u8)
 {
     hw_ring_put(hw, output(vm), byte);
+}
+
+/// What the shell's processor does to have a machine stand still: 0 asks for it, 1 whether it does, 2 makes the cut, 3 lets
+/// it go on, 4 whether it does, 5 whether it cannot, 6 when the cut was,
+/// and 7 and 8 have a drive work for it, or not.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_park(hw: &mut Hw, turns: &mut Turns, disks: &mut Disks, what: u64, vm: u64, job: u64) -> u64
+{
+    if what == 0 {
+        park(hw, vm, job) as u64
+    } else if what == 1 {
+        parked(hw, vm, job) as u64
+    } else if what == 2 {
+        cut(hw, turns, &disks.slots, vm, job) as u64
+    } else if what == 3 {
+        release(hw, vm, job);
+        0
+    } else if what == 4 {
+        released(hw, vm, job) as u64
+    } else if what == 5 {
+        park_refused(hw, vm, job) as u64
+    } else if what == 6 {
+        cut_time(hw, vm)
+    } else {
+        // What a drive still has to do for a machine, and nothing.
+        disks.slots.waits[0] = 8 - what;
+        disks.slots.vm[0] = vm;
+        0
+    }
 }

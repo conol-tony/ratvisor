@@ -144,6 +144,21 @@ void __wrap_hw_out8(void *h, u16 port, u8 v) {
 }
 u8 __wrap_hw_in8(void *h, u16 port) { return port == 0x3fd ? 0x20 : 0; }
 u64 __wrap_hw_rdmsr(void *h, u32 i) { return 0; }
+/* A network card that works until it is told to stop, and does what it is told but for `deaf`: 1 and 2 are its two rings, which stay
+ * on, 3 its reads and writes of memory, which go on, and 4 its reset, which does not end. */
+static struct { u32 takes, sends, control; u64 deaf; } card;
+u64 __wrap_hw_nic_get(void *h, u64 at) {
+    if (at == 0xc028) return card.takes;
+    if (at == 0xe028) return card.sends;
+    if (at == 0) return card.control;
+    if (at == 8) return card.deaf == 3 || !(card.control & 4) ? 1 << 19 : 0;
+    return at == 0x10 ? 1 << 9 : 0;
+}
+void __wrap_hw_nic_put(void *h, u64 at, u64 v) {
+    if (at == 0xc028 && card.deaf != 1) card.takes = v;
+    if (at == 0xe028 && card.deaf != 2) card.sends = v;
+    if (at == 0) card.control = card.deaf == 4 ? v : v & ~(1u << 26);
+}
 void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
 void __wrap_hw_ipi(void *h, u64 to, u64 c) {}
 static u64 vmcs[0x8000];
@@ -373,6 +388,45 @@ static void owners(void *hw) {
     put("which network card ratvisor drives\n");
     is("none", t_nic_profile(hw), 0); rv_nic_kind[0] = 0x10c98086; is("still none, without its registers", t_nic_profile(hw), 0);
     rv_nic[0] = 1; is("an 82576", t_nic_profile(hw), 0x10c98086); rv_nic_kind[0] = 0; is("one of no kind", t_nic_profile(hw), 0); rv_nic[0] = 0;
+}
+/* A machine with one virtual processor, in place 3 of processor 1, is asked to stand still. This program answers as that
+ * processor does, or as it must not. */
+extern u64 t_park(void *hw, void *turns, void *disks, u64 what, u64 vm, u64 job);
+static u64 ticks(void) { unsigned a, d; __asm__ volatile("lfence\nrdtsc" : "=a"(a), "=d"(d)); return (u64)d << 32 | a; }
+static void parking(void *hw, void *turns, void *disks) {
+    enum { ASK, IS, CUT, GO, GOES, CANNOT, WHEN, WORK, REST, CPU = 1, PLACE = 3 };
+    u64 vm = 9, other = 10, *own = &shared_words[24576 + vm * 64], *mail = &shared_words[t_place(2, 0, 0)], *given = &given_words[CPU * 16 + PLACE];
+    u64 order = 1 + vm + 256 * 256, *cpu = &shared_words[45568 + vm * 512 + 6];
+    #define P(what, job) t_park(hw, turns, disks, what, vm, job)
+    put("a machine is asked to stand still\n");
+    is("one that does not run is not", P(ASK, 5), 0);
+    own[2] = 1; own[3] = 1; *cpu = CPU;
+    is("nor one whose place is not found", P(ASK, 5), 0); is("and nothing was asked", mail[0], 0);
+    *given = order; is("job 0 is none", P(ASK, 0), 0); is("the order is still there", *given, order);
+    mail[4] = 5; mail[5] = 1; is("asked", P(ASK, 5), 1); is("what was answered before is gone", mail[4] || mail[5], 0); is("the order is taken back", *given, 0);
+    is("the job", mail[0], 5); is("what", mail[1], 1); is("for the machine", mail[2], vm + 1); is("the processor", mail[3], CPU + 1); is("and the place", mail[6], PLACE + 1);
+    is("no other machine meanwhile", t_park(hw, turns, disks, ASK, other, 6), 0);
+    is("nobody has answered", P(IS, 5), 0); is("so there is no cut", P(CUT, 5), 0);
+    P(GO, 5); is("nor does it go on", *given, 0);
+    mail[5] = 1; mail[4] = 4; is("an answer to the job before is none", P(IS, 5), 0); is("nor is there a cut", P(CUT, 5), 0);
+    mail[4] = 5; mail[2] = other + 1; is("nor is one for another machine", P(IS, 5), 0); mail[2] = vm + 1;
+    mail[5] = 2; is("it cannot", P(IS, 5), 0); is("which is seen", P(CANNOT, 5), 1); is("but not for another job", P(CANNOT, 4), 0);
+    mail[5] = 1; is("it stands still", P(IS, 5), 1); is("but not for another job", P(IS, 6), 0); is("nor for none", P(IS, 0), 0);
+    is("the cut of another job", P(CUT, 6), 0);
+    P(WORK, 0); is("no cut while the disk has something of it", P(CUT, 5), 0); t_park(hw, turns, disks, WORK, other, 0);
+    u64 before = ticks(); is("the cut, whatever others wait for", P(CUT, 5), 1); u64 when = P(WHEN, 0), after = ticks();
+    t_park(hw, turns, disks, REST, 0, 0);
+    is("its time is now", before <= when && when <= after, 1);
+    while (ticks() - after < 50000000); is("once made it stays", P(CUT, 5) && P(WHEN, 0) == when, 1);
+    P(GO, 6); is("another job lets nothing go on", *given, 0);
+    before = ticks(); P(GO, 5); after = ticks(); is("it gets the same order", *given, order); is("to go on", mail[1], 3); is("for the same job", mail[0], 5);
+    u64 clock = shared_words[t_place(0, vm, 48)];
+    is("its counter goes on from the cut", before + clock <= when && when <= after + clock, 1);
+    is("the old answer is none to this", P(GOES, 5), 0); mail[5] = 4; mail[4] = 4; is("nor one to the job before", P(GOES, 5), 0);
+    mail[4] = 5; is("it goes on", P(GOES, 5), 1); is("but not for another job", P(GOES, 6), 0);
+    for (u64 i = 0; i < 256; i++) mail[i] = 0;
+    for (u64 i = 0; i < 64; i++) own[i] = shared_words[t_place(0, vm, i)] = 0;
+    *given = *cpu = 0; shared_words[45568 + vm * 512 + 7] = shared_words[45568 + vm * 512 + 15] = shared_words[45568 + vm * 512 + 23] = 0;
 }
 /* The shared words have room for as many as the code may use, and no two of the new places are the same. */
 static void places(void) {
@@ -644,6 +698,26 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
         is("it says so", said("this build cannot do that yet, and nothing was changed"), 1); is("and that is no success", t_job(shell, 6), 1);
     }
 }
+/* The disk is not booted while the network card may still write to memory. It is the last, since the shell closes. */
+static void boots(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    static const char *const deaf[] = {"", "it still takes frames", "it still sends", "it still reaches for memory", "its reset does not end"};
+    u64 *state = &shared_words[78976], before = *state, answer;
+    put("the disk is booted, and the network card does not stop\n");
+    for (u64 i = 4; i < 5; i--) {
+        card.takes = card.sends = 1 << 25; card.control = 0; card.deaf = i; rv_nic[0] = 1; *state = 1; lasts = 0;
+        for (const char *s = "system boot"; *s; s++) t_key(hw, layout, shell, disks, fours, sixes, *s);
+        answer = t_key(hw, layout, shell, disks, fours, sixes, 13); rv_nic[0] = 0;
+        if (!i) break;
+        put("    "); put(deaf[i]); put("\n");
+        is("the disk is not booted", answer, 0); is("which is said", heard("the network card does not stop: system reboot instead"), 1);
+        is("and not that the shell is left", said("leaving the shell"), 0); is("the card is written down as one that did not stop", *state % 256, 2);
+        TYPE("vm list"); is("the shell goes on", said("two"), 1);
+    }
+    is("the disk is booted once the card stops", answer, 1); is("nothing is said against it", heard("does not stop"), 0);
+    is("the shell is left", said("leaving the shell"), 1); is("the card is written down as stopped", *state % 256, 3);
+    is("its rings are off", card.takes | card.sends, 0);
+    *state = before;
+}
 
 void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {
     vm_ranges[VM * 2] = BASE; vm_ranges[VM * 2 + 1] = SIZE;
@@ -663,13 +737,14 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     selects_typed(hw, layout, shell, disks, fours, sixes);
     identity(hw);
     owners(hw);
-    places();
+    places(); parking(hw, turns, disks);
     one_job(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);
     unsettled(hw, layout, shell, disks, fours, sixes);
     placed(hw, layout, shell, disks, fours, sixes);
     histories(hw, layout, shell, disks, fours, sixes);
     forks(hw, layout, shell, disks, fours, sixes);
+    boots(hw, layout, shell, disks, fours, sixes);
 }
 
 /* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. It lies at a
