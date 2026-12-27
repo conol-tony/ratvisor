@@ -723,7 +723,7 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     TYPE("net plug two lan"); is("it is plugged in", t_job(shell, 6), 0);
     TYPE("net switches"); is("and there is one", said("switch lan"), 1);
     TYPE("net unswitch lan"); is("which is in use", said("switch in use"), 1);
-    TYPE("net uplink lan access 10"); is("no uplink that is kept nowhere", said("no volume area"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("net uplink lan access 10"); is("no uplink without a card for it", said("bridge requires a supported direct NIC"), 1); is("and that is no success", t_job(shell, 6), 1);
     TYPE("net unplug two"); is("its cable is taken out", t_job(shell, 6), 0);
     TYPE("net private two"); TYPE("net unswitch lan"); is("and the switch goes", t_job(shell, 6), 0);
     TYPE("net switches"); is("so there are none again", said("there are no switches"), 1);

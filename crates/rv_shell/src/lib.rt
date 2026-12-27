@@ -4959,6 +4959,30 @@ fn keeps_records(cmd: usize) -> bool
         || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER || cmd == CMD_SYSTEM_BOOT || cmd == CMD_SYSTEM_REBOOT
 }
 
+/// What a change is told with that no drive keeps.
+const UNSAVED: &[u8] = b"volatile, inventory not saved\r\n";
+
+/// Says so after a command of `obey` that changed the machines, their disks or the ways in: it has these only while no drive keeps them.
+fn tell_unsaved(hw: &mut Hw, shell: &Shell)
+    requires { specs.Fine shell.now }
+    ensures { hw.new ≡ hw.old }
+{
+    if shell.told != DONE {
+        return;
+    }
+    let len = shell.typed.len;
+    let start = word_start(&shell.typed.bytes, len, 0);
+    let end = word_end(&shell.typed.bytes, len, start);
+    let start1 = word_start(&shell.typed.bytes, len, end);
+    let end1 = word_end(&shell.typed.bytes, len, start1);
+    let cmd = lookup_command(lookup_group(&shell.typed.bytes, start, end), &shell.typed.bytes, start1, end1);
+    if cmd == CMD_VM_CREATE || cmd == CMD_VM_DELETE || cmd == CMD_VM_CLONE || cmd == CMD_STOR_ATTACH || cmd == CMD_STOR_DETACH
+        || cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD
+    {
+        put_text(hw, UNSAVED);
+    }
+}
+
 /// Whether machine `vm` is one that the job is about.
 fn in_job(job: &Job, vm: u64) -> bool
     ensures { result ≡ false → specs.NotInJob job.now vm }
@@ -5691,6 +5715,11 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
         return;
     }
     if cmd == CMD_NET_UPLINK && !kept {
+        if profile_now(hw) == 0 {
+            // An area would not help: the card is the firmware's, or there is none.
+            tell_net(hw, 17);
+            return;
+        }
         put_text(hw, if disks.volumes.usable { b"v1 area, use stor upgrade\r\n" } else { b"no volume area: an uplink is only for switches that are kept on one\r\n" });
         return;
     }
@@ -5708,6 +5737,7 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
             close(&mut shell.ways, vm);
         }
         shell.told = DONE;
+        put_text(hw, UNSAVED);
         return;
     }
     put_graph(disks, &shell.trial, vm, if cmd == CMD_NET_UPLINK { profile_now(hw) } else { 0 });
@@ -7001,6 +7031,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
             return NEXT_KEY;
         }
         let answer = obey(hw, layout, shell, disks, fours, sixes);
+        tell_unsaved(hw, shell);
         shell.typed.len = 0;
         if answer == NEXT_KEY {
             prompt(hw, shell);

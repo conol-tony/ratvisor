@@ -525,11 +525,32 @@ class Report:
         return self.good
 
 
+UNSAVED = "volatile, inventory not saved"
+KEPT_BY_AN_INVENTORY = re.compile(
+    r"\s*(vm (create|delete|clone)|stor (attach|detach)|net (forward|unforward|(un)?switch|plug|trunk|unplug|private|(un)?gateway))\s"
+)
+
+
+def without_unsaved(report, cmd, out):
+    """`out` without its last line, if that says that no drive keeps the change. Only what changes something may say it, and nothing
+    does once `stor format` or `stor upgrade` made an inventory here."""
+    if re.match(r"\s*stor (format|upgrade)", cmd) and "free for what is written" in out:
+        report.has_inventory = True
+    lines = out.splitlines()
+    if not lines or lines[-1] != UNSAVED:
+        return out
+    if getattr(report, "has_inventory", False) or not KEPT_BY_AN_INVENTORY.match(cmd):
+        report.check(f"`{cmd}` does not say that it is kept nowhere", out, absent=(UNSAVED,))
+    report.unsaved = getattr(report, "unsaved", 0) + 1
+    return "\n".join(lines[:-1])
+
+
 def ask(shell, report, cmd, name=None, *, expect=(), absent=(), exact=None, timeout=60.0):
     """Helper: sends `cmd`, logs output to `report`, and checks expect/absent/exact assertions."""
     out, took = shell.ask(cmd, timeout=timeout)
     header = f"\n{PROMPT}{cmd}    ({took * 1000:.0f} ms)"
     report.say(header + ("\n" + out if out else ""))
+    out = without_unsaved(report, cmd, out)
     if name is not None or expect or absent or exact is not None:
         report.last_ok = report.check(name or cmd, out, expect=expect, absent=absent, exact=exact)
     else:
