@@ -4240,15 +4240,15 @@ rv_net ¦ n2r-way-back-gone ¦             if !leads_to(ways, port, vm, inner) {
 # Outside the proofs: a card that sends nothing runs (uplink_doubts).
 ~rv_nic ¦ n2r-sends-nothing ¦  && bit(hw_nic_get(hw, TCTL), 1) ¦ 
 # Outside the proofs: who waits for the card, and when the gates are looked at again (full, pressed, leases).
-~rv_net ¦ n2r-full-serves-none ¦             return meanwhile(hw, layout, turns, lease, ways, fours, sixes); ¦             return nothing(true);
+~rv_net ¦ n2r-full-serves-none ¦     while i < 8 {⏎        let frame = from_inside( ¦     while i < 0 {⏎        let frame = from_inside(
 # Outside the proofs: while the card has no room, those that sent outside wait without an end (full).
-~rv_net ¦ n2r-full-for-ever ¦ false, since < PATIENCE); ¦ false, true);
+~rv_net ¦ n2r-full-for-ever ¦ false, since < PATIENCE); ¦ false, since < 0x1_0000_0000);
 # Outside the proofs: all with a way outside wait for the firmware's card (pressed).
 ~rv_net ¦ n2r-pressed-all-wait ¦  && wires.outward >> vm & 1 != 0) { ¦ ) {
 # Outside the proofs: and for as long as frames come (pressed).
 ~rv_net ¦ n2r-pressed-for-ever ¦ (wires.sent || received != 0 && wires.waits < 8); ¦ (wires.sent || received != 0);
 # Outside the proofs: the batch goes on with the gates of the address before (leases).
-~rv_net ¦ n2r-lease-goes-on ¦         if address(lease) != ip || lease.mask != mask {⏎            return nothing(true);⏎        }⏎        if len == 0 ¦         if len == 0
+~rv_net ¦ n2r-lease-goes-on ¦         if address(lease) != ip || lease.mask != mask {⏎            return nothing(true);⏎        }⏎        if len == 0 ¦         if address(lease) > 0xffff_ffff || lease.mask != lease.mask {⏎            return nothing(true);⏎        }⏎        if len == 0
 # Outside the proofs: another mask ends no connection (leases).
 ~rv_net ¦ n2r-moved-mask ¦     if now == wires.outside && (now == 0 || lease.mask == wires.mask) { ¦     if now == wires.outside {
 # Outside the proofs: whether a start that was not finished holds the place, and the seal of whose forwards are changed.
