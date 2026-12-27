@@ -5797,7 +5797,10 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     let mut vm: u64 = 64;
     let why = edit_net(hw, &shell.vms, &shell.lease, &shell.typed.bytes, shell.typed.len, cmd, busy, forwarded(&shell.ways), id, &mut shell.trial, &mut vm);
     if why != DONE {
-        if why != SAID {
+        if why == 9 && sealed(disks, vm) {
+            // It does not run, so there is nothing to stop.
+            put_text(hw, SEALED);
+        } else if why != SAID {
             tell_net(hw, why);
         }
         return;
@@ -5817,8 +5820,10 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
         return;
     }
     if cmd == CMD_NET_UNPLUG {
-        // At once, whatever comes of the drive. `settle_places` opens it again, once it is known what the drive has.
+        // At once, whatever comes of the drive. `settle_places` ends its connections, as for another owner, before any frame moves, and
+        // opens the gate again once it is known what the drive has.
         shell.wires.gates[(vm % 64) as usize].stage = SHUT;
+        shell.placed[(vm % 64) as usize] = 0;
     }
     if cmd == CMD_NET_UPLINK && !card_fits(hw, shell, fours, sixes) {
         shell.told = FAILED;

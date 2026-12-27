@@ -1743,7 +1743,7 @@ rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64)
 # The shell lists a machine as stopped that a processor did not let go of.
 rv_shell ¦ share-stop-ignored ¦     } else if rv_vm::stop(hw, number) { ¦     } else if rv_vm::stop(hw, number) || true {
 # The same where a start failed.
-rv_shell ¦ share-stuck-is-stopped ¦     } else if status == STUCK {⏎        // It may still run, so its memory stays its own until it is stopped.⏎        mark(vms, slot, RUNNING); ¦     } else if status == STUCK {
+rv_shell ¦ share-stuck-is-stopped ¦         mark(vms, slot, RUNNING);⏎        put_text(hw, b"a processor did not answer, and ¦         put_text(hw, b"a processor did not answer, and
 # A machine starts 2 MiB past the memory that the table has for it.
 rv_shell ¦ share-start-wrong-memory ¦ rv_vm::start(hw, layout, number, base * 0x10_0000, ¦ rv_vm::start(hw, layout, number, (base + 2) * 0x10_0000,
 # A deleted machine keeps its memory, which the next one gets as well.
@@ -1780,7 +1780,7 @@ rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
 # `vm delete 1` deletes machine 0.
 rv_shell ¦ ask-delete-other ¦ shell.told = delete(hw, layout, &mut shell.vms, target); ¦ shell.told = delete(hw, layout, &mut shell.vms, 0);
 # `vm start 1` starts machine 2.
-rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target + 1);
+rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target + 1, forgotten);
 # `vm stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, target); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
@@ -1941,7 +1941,7 @@ rv_nic ¦ hand-nic-ring ¦ ring_start(hw, TAKE_RING, at + TAKES); ¦ ring_start(
 # A frame for one machine goes to machine 0.
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, len)⏎} ¦     net_give(hw, layout, turns, 0, from, len)⏎}
 # `vm start` stops a machine.
-rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ stop_vm(hw, &mut shell.vms, target);
+rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ stop_vm(hw, &mut shell.vms, target);
 # `vm list` stops machine 0.
 rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, &disks.of, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
@@ -2352,11 +2352,11 @@ rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_tex
 # ---- The shell's commands do what they say (`Does`, `Shows`, `Creates`)
 
 # `vm start` does nothing, and says nothing.
-rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦         let _ = target;
+rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦         let _ = target;
 # `vm stop` says that the machine is stopped, and it is not marked so.
 rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(hw, b"stopped\r\n"); ¦ put_text(hw, b"stopped\r\n");
 # `vm start` works on the second number of the line.
-rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, second);
+rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, second, forgotten);
 # `delete` says that it is done when there was no such machine.
 rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { NOT_SO } ¦ if remove(vms, number as usize) { NOT_SO } else { DONE }
 # `vm console` shows the machine after the one that was asked for.
@@ -2650,11 +2650,11 @@ rv_shell ¦ shell-clone-not-called ¦         shell.told = clone_vm(hw, &mut she
 # It clones the machine after the one that was named.
 rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi); ¦         shell.told = clone_vm(hw, &mut shell.vms, disks, target + 1, lo, hi);
 # `stor format` overwrites whatever is there without the word `anyway`.
-rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, argc == 1); ¦         let outcome = renew(disks, hw, true);
+rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
-rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, argc == 1); ¦         let outcome = Outcome::Done;
+rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = Outcome::Done;
 # It is done with any word after it.
-rv_shell ¦ shell-format-any-word ¦ if argc == 1 && !is_word(bytes, start1, end1, b"anyway") { ¦ if false {
+rv_shell ¦ shell-format-any-word ¦         if fresh && start2 < len && !is_word( ¦         if false && !is_word(
 # `stor` does nothing and says that it is done.
 rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &mut shell.info, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
 # `stor clone` takes the volume to copy for the new one.
@@ -3362,7 +3362,7 @@ rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell, disk
 # The console shows machine 0, and the keys go to the one that was asked for.
 rv_shell ¦ console-of-0 ¦             attach(hw, &mut shell.term, target); ¦             attach(hw, &mut shell.term, 0);
 # `start` says that it failed, and does nothing.
-rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦         shell.told = FAILED;
+rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦         shell.told = FAILED;
 # `stop` says that it failed, and does nothing.
 rv_shell ¦ fails-untried-stop ¦         shell.told = stop_vm(hw, &mut shell.vms, target); ¦         shell.told = FAILED;
 # `delete` says that it failed, and does nothing.
@@ -4351,6 +4351,53 @@ rv_vm ¦ c1-entry-moves-clock ¦         set_own(local, slot, OWN_ENTRIES + (ind
 rv_vm ¦ c1-cut-by-raw-clock ¦     now.wrapping_add(ahead)⏎ ¦     now⏎
 # A machine that goes on has the cut's time as its clock, not how far it is from now.
 rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
+
+# ---- G2: the shell's gates, places and publication
+
+# Outside the proofs: the shared words have no contracts. The compiled test sees each of the following (evidence/G2/controls.md).
+# A place's words name everything but the owner's number, so its gate and its words still say the one before.
+~rv_shell ¦ place-number-not-written ¦         hw_word_put(hw, owner_at(vm, OWNER_NAME + 1), vms.name_hi[slot]);⏎    }⏎    hw_word_put(hw, owner_at(vm, OWNER_GENERATION), generation); ¦         hw_word_put(hw, owner_at(vm, OWNER_NAME + 1), vms.name_hi[slot]);⏎    }
+# Outside the proofs: the shared words. A machine starts in a place whose words are still those of the owner before.
+~rv_shell ¦ start-place-not-written ¦     put_place(hw, &wires.graph, vms, disks, number, next_owner(vms.owner[slot]));⏎    identity_ask ¦     identity_ask
+# Outside the proofs: that a place is worn out is only one of the reasons that the contract allows for a start that fails. A machine starts
+# with the last number, and no owner after it has another one.
+~rv_shell ¦ start-worn-out ¦     if is_worn(vms, slot) {⏎        // It is to stop ¦     if false {⏎        // It is to stop
+# Outside the proofs: connections and gates of the turn after a command. The gate of an owner who is gone stays open and its connections stay.
+~rv_shell ¦ place-old-owner-stays ¦                 gate_leave(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm); ¦
+# Outside the proofs: gates. One opens while nobody knows which port the drive has for the machine.
+~rv_shell ¦ place-opens-in-doubt ¦ shell.admitted[slot] == shell.vms.owner[slot] && !unavailable(disks) && ¦ shell.admitted[slot] == shell.vms.owner[slot] &&
+# Outside the proofs: gates. `net unplug` waits for the drive before it shuts the gate.
+~rv_shell ¦ unplug-gate-stays ¦         shell.wires.gates[(vm % 64) as usize].stage = SHUT;⏎        shell.placed[(vm % 64) as usize] = 0; ¦         shell.placed[(vm % 64) as usize] = shell.placed[(vm % 64) as usize];
+# Outside the proofs: connections. It shuts the gate and keeps the machine's connections.
+~rv_shell ¦ unplug-connections-stay ¦         shell.placed[(vm % 64) as usize] = 0; ¦
+# Outside the proofs: which graph is used when the drive did not keep the change. The machines have it before the drive has.
+~rv_shell ¦ graph-before-the-drive ¦     shell.told = save(hw, &mut shell.trial, disks);⏎    if shell.told != DONE {⏎        return; ¦     shell.told = save(hw, &mut shell.trial, disks);⏎    graph_put(&mut shell.wires.graph, &shell.trial);⏎    if shell.told != DONE {⏎        return;
+# Outside the proofs: the card's answers. `net uplink` is kept without a look at the card.
+~rv_shell ¦ uplink-card-unasked ¦     if cmd == CMD_NET_UPLINK && !card_fits(hw, shell, fours, sixes) { ¦     if false {
+# Outside the proofs: that the command asks `may_start`, whose own contract is proved. A suspended machine starts, or one that a change is about.
+~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
+# Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.
+~rv_shell ¦ start-gate-late ¦     let_through(wires, number, next_owner(vms.owner[slot]), forgotten); ¦
+# Outside the proofs: gates. A machine that did not start as it should, and may run, gets an open gate in the next turn.
+~rv_shell ¦ place-opens-unadmitted ¦         if runs && shell.admitted[slot] == shell.vms.owner[slot] && ¦         if runs &&
+# Outside the proofs: gates. After a start that failed the gate stays as it was opened for it.
+~rv_shell ¦ start-stuck-open ¦     wires.gates[slot].stage = SHUT;⏎    if status == STUCK { ¦     if status == STUCK {
+# Outside the proofs: which command is refused. A suspended machine's cable is taken out.
+~rv_shell ¦ net-sealed-changed ¦     if sealed(disks, vm) {⏎        // Also ¦     if false {⏎        // Also
+# The gate opens although the connections of whoever was there before were not ended.
+rv_shell ¦ start-unforgotten ¦     if forgotten {⏎        wires.gates[slot] ¦     if true {⏎        wires.gates[slot]
+# `vm start` is let through for a machine that the inventory has as suspended.
+rv_shell ¦ may-start-suspended ¦     if bank[at + 6] != 0 {⏎        put_text(hw, b"not started: it is ¦     if false {⏎        put_text(hw, b"not started: it is
+# The same for one that an unfinished change is about.
+rv_shell ¦ may-start-pending ¦     if bank[12] != 0 && (bank[16] == vm + 1 || bank[19] == vm + 1) { ¦     if bank[12] != 0 && bank[16] == vm + 1 {
+# The graph in use is not the one that was checked: the new one is left out.
+rv_shell ¦ follow-graph-stays ¦     graph_put(&mut shell.wires.graph, &shell.trial);⏎    // `all_good` ¦     // `all_good`
+# Outside the proofs: that a drive which does not answer is asked. `system boot` leaves without knowing that what was written is kept.
+~rv_shell ¦ boot-unflushed ¦         if !kept_all(hw, disks) { ¦         if false {
+# Outside the proofs: which card there is. An uplink goes on with another card than the one that its inventory names.
+~rv_shell ¦ uplink-other-card ¦ disks.volumes.work.graph[6220] != profile_now(hw) { ¦ false {
+# Outside the proofs: that a forward which `all_good` accepted can be put back. One that cannot is left out, and the area goes on.
+~rv_shell ¦ follow-forward-lost ¦     if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) { ¦     if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) && false {
 MUTANTS
 }
 

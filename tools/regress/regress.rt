@@ -6,7 +6,7 @@ use ratvisor::handle;
 use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, stage_of};
-use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, settle_places, take_key, test_graph};
+use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, settle_places, take_key, tend_uplink, test_area, test_graph, test_way};
 use rv_vm::{Turns, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
@@ -321,12 +321,31 @@ pub extern "C" fn t_graph(hw: &mut Hw, shell: &mut Shell, disks: &mut Disks, at:
     test_graph(hw, shell, disks, at, count)
 }
 
-/// The gate of place `vm`: how far it is open for the owner and the port that it has now, for whom it was opened, and the port.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_area(disks: &mut Disks, what: u64, at: u64, value: u64)
+{
+    test_area(disks, what, at, value)
+}
+
+/// The way over the uplink, after the shell looked after it, if it was as far open as `stage`.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_way(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], stage: u64) -> u64
+{
+    test_way(shell, true, stage);
+    tend_uplink(hw, layout, shell, disks, fours, sixes);
+    let after = shell.wires.way.stage;
+    test_way(shell, false, 0);
+    after
+}
+
+/// The gate of place `vm`: how far it is open for the owner and the port that it has now, for whom it was opened, the port, and how
+/// far it is open for whomever it was opened.
 #[unsafe(no_mangle)]
 pub extern "C" fn t_gate(hw: &mut Hw, shell: &Shell, vm: u64, which: u64) -> u64
 {
     let at = (vm % 64) as usize;
-    if which == 0 { stage_of(hw, &shell.wires, vm) } else if which == 1 { shell.wires.gates[at].owner } else { shell.wires.graph.ports[at].binding }
+    if which == 0 { stage_of(hw, &shell.wires, vm) } else if which == 1 { shell.wires.gates[at].owner }
+    else if which == 3 { shell.wires.gates[at].stage } else { shell.wires.graph.ports[at].binding }
 }
 
 /// What comes after each key.

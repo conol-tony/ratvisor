@@ -45,6 +45,7 @@ u64 t_job_step(void *hw, void *shell);
 void t_pending(void *shell, u8 yes);
 u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
+void t_area(void *disks, u64 what, u64 at, u64 value);
 void t_owner_set(void *shell, u64 vm, u64 owner);
 void t_send(void *hw, u64 vm, u8 byte);
 u8 t_graph(void *hw, void *shell, void *disks, u64 at, u64 count);
@@ -741,6 +742,8 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
 static void boots(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     static const char *const deaf[] = {"", "it still takes frames", "it still sends", "it still reaches for memory", "its reset does not end"};
     u64 *state = &shared_words[78976], before = *state, answer;
+    put("the disk is booted, and the drive does not say that it keeps what was written\n");
+    lasts = 0; t_area(disks, 0, 0, 0); TYPE("system boot"); is("it is not booted", said("the drive did not say that it keeps what was written"), 1); t_area(disks, 2, 0, 0);
     put("the disk is booted, and the network card does not stop\n");
     for (u64 i = 4; i < 5; i--) {
         card.takes = card.sends = 1 << 25; card.control = 0; card.deaf = i; rv_nic[0] = 1; *state = 1; lasts = 0;
@@ -782,6 +785,7 @@ void replies(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *
  * leaves the gate shut, and keeps the words that a processor may still use, until the machine is stopped for certain. */
 extern u64 rv_files[], cpu_count[], taken_words[];
 u64 t_gate(void *hw, void *shell, u64 vm, u64 which);
+u64 t_way(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes, u64 stage);
 void t_settle(void *hw, void *shell, void *disks, u64 *fours, u64 *sixes);
 static struct { void *hw, *shell; u64 vm, times, stage, owner, status, name; } seen;
 static void sees(void) {
@@ -829,6 +833,61 @@ static void starts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, 
     rv_files[1] = 0; cpu_count[0] = count; called = 0; shared_words[512 + 1] = at; (void)gate;
 }
 
+/* What the shell does while an inventory is on a drive that keeps nothing: no change is there before it is kept, and a gate that was
+ * shut stays so until it is known what the drive has. */
+static void some_talks(void *fours, void *sixes, u64 vm) {
+    for (u64 i = 0; i < 40; i++) t_talk(fours, sixes, i, 1 + vm * 0x400 + 0x10000 * (i + 1));
+}
+static void keeps(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    const u64 vm = 1, row = 64 + vm * 64; u64 count = cpu_count[0], at = shared_words[512 + 1], port;
+    static const u64 bank[][2] = {{0, 0x3168706172677672}, {1, 1}, {2, 0x1122334455667788}, {3, 1}, {4, 100}, {5, 1}, {6, 1}};
+    static const u64 machine[][2] = {{0, 50}, {1, vm}, {2, 256}, {3, 1}, {4, 0x6f7774}, {24, vm}, {25, 1}};
+    #define WORD(n, v) t_area(disks, 3, n, v)
+    put("a machine that was there and is gone\n");
+    rv_files[1] = 4096; cpu_count[0] = 2; called = 0; lasts = 0; answers = 1; shared_words[512 + 1] = 0;
+    STEP("net switch lan"); is("a switch", t_job(shell, 6), 0);
+    called = sees; seen.times = 0; TYPE("vm start two"); is("it starts", said("started vm two"), 1);
+    t_settle(hw, shell, disks, fours, sixes); is("its gate is open", t_gate(hw, shell, vm, 3), 2);
+    some_talks(fours, sixes, vm); is("it has connections", whose(fours, sixes, 0, vm) > 30 && whose(fours, sixes, 1, vm) > 30, 1);
+    STEP("vm stop two"); is("it stops", said("stopped"), 1);
+    is("the gate that was its own is shut, for whomever", t_gate(hw, shell, vm, 3), 0);
+    is("and its connections are gone", whose(fours, sixes, 0, vm) + whose(fours, sixes, 1, vm), 0);
+
+    put("a change that the drive does not keep\n");
+    shared_words[512 + 1] = 0; seen.times = 0; TYPE("vm start two"); is("it starts", said("started vm two"), 1);
+    t_settle(hw, shell, disks, fours, sixes); is("its gate is open", t_gate(hw, shell, vm, 0), 2);
+    for (u64 i = 0; i < 16384; i++) WORD(i, 0);
+    for (u64 i = 0; i < sizeof bank / sizeof *bank; i++) WORD(bank[i][0], bank[i][1]);
+    for (u64 i = 0; i < sizeof machine / sizeof *machine; i++) WORD(row + machine[i][0], machine[i][1]);
+    t_area(disks, 0, 0, 0); some_talks(fours, sixes, vm); port = t_gate(hw, shell, vm, 2); lasts = 0;
+    TYPE("net unplug two"); is("nobody knows whether it is kept", said("outcome unknown"), 1); is("and that is no success", t_job(shell, 6), 2);
+    is("the gate is shut at once", t_gate(hw, shell, vm, 3), 0);
+    is("the machine has the port that it had", t_gate(hw, shell, vm, 2), port);
+    for (int i = 0; i < 3; i++) t_settle(hw, shell, disks, fours, sixes);
+    is("nobody opens it while that is not known", t_gate(hw, shell, vm, 3), 0);
+    is("and its connections are gone", whose(fours, sixes, 0, vm) + whose(fours, sixes, 1, vm), 0);
+    t_area(disks, 0, 0, 0); t_settle(hw, shell, disks, fours, sixes);
+    is("it is open again once the drive is known to have the old port", t_gate(hw, shell, vm, 0), 2);
+    t_area(disks, 2, 0, 0); STEP("vm stop two"); is("it stops", said("stopped"), 1);
+
+    put("an uplink without a card for it\n");
+    t_area(disks, 0, 0, 0); STEP("net uplink lan access 10");
+    is("the card is asked first", said("bridge requires a supported direct NIC"), 1); is("and that is no success", t_job(shell, 6), 2);
+    t_area(disks, 0, 0, 0); lasts = 0;
+    WORD(6220, 0x10c98086); is("one that was made for another card is in doubt", t_way(hw, layout, shell, disks, fours, sixes, 3), 4); WORD(6220, 0);
+
+    put("a machine that the inventory does not let start\n");
+    called = sees; shared_words[512 + 1] = 0; seen.times = 0;
+    WORD(row + 6, 1); STEP("vm start two"); is("one that is suspended", said("not started: it is suspended"), 1); is("does not run", t_vm(shell, vm, 0), 1);
+    STEP("net plug two lan"); is("nor is its port changed", said("not done: it is suspended, or only for branches"), 1); STEP("net unplug two"); is("nor its cable taken out", said("not done: it is suspended, or only for branches"), 1); WORD(row + 6, 0);
+    WORD(12, 1); WORD(16, vm + 1); STEP("vm start two"); is("one that a change is about", said("an unfinished change is about it"), 1); is("does not run", t_vm(shell, vm, 0), 1);
+    WORD(16, 0); WORD(19, vm + 1); STEP("vm start two"); is("one that a change makes", said("an unfinished change is about it"), 1); is("does not run", t_vm(shell, vm, 0), 1);
+    is("no processor was called", seen.times, 0); WORD(12, 0); WORD(19, 0);
+    STEP("vm start two"); is("and with none of that it starts", said("started vm two"), 1);
+    t_area(disks, 2, 0, 0); STEP("vm stop two"); STEP("net unswitch lan"); is("the switch goes", t_job(shell, 6), 0);
+    rv_files[1] = 0; cpu_count[0] = count; called = 0; shared_words[512 + 1] = at; lasts = 0;
+}
+
 /* Which inventories the shell takes: those of graphs.txt, which says itself which are good. */
 #include "graphs.h"
 static void judges(void *hw, void *shell, void *disks) {
@@ -867,6 +926,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     histories(hw, layout, shell, disks, fours, sixes);
     forks(hw, layout, shell, disks, fours, sixes);
     starts(hw, layout, shell, disks, fours, sixes);
+    keeps(hw, layout, shell, disks, fours, sixes);
     judges(hw, shell, disks);
     boots(hw, layout, shell, disks, fours, sixes);
 }
