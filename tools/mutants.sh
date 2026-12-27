@@ -4136,7 +4136,7 @@ rv_vm ¦ c1-xcr0-against-itself ¦         || !xcr0_fits(on, config.xcr0_may) ||
 # ---- the disk is booted only once the network card stops (G1)
 
 # Outside the proofs: the disk is booted though the network card may still write to memory (what a device does is in no contract). test-regress.sh sees it.
-~rv_shell ¦ x-boot-card-unasked ¦         if !nic_stop(hw) {⏎            // It may ¦         if !nic_stop(hw) && false {⏎            // It may
+~rv_shell ¦ x-boot-card-unasked ¦             put_text(hw, b"the network card does not stop: system reboot instead\r\n");⏎            return NEXT_KEY; ¦             shell.open = false;⏎            return BOOT;
 
 # ---- switches, the router and the uplink (N2)
 

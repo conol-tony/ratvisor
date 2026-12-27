@@ -359,13 +359,13 @@ def test_volumes_two_way():
             out, _ = sh.ask("vm create dupvm 512 1 0")
             assert "created vm 0 dupvm" in out, out
             out, _ = sh.ask("stor attach 3 dupvm")
-            assert out.strip() == "attached", out
+            assert out.split("\n") == ["attached", "volatile, inventory not saved"], out
             out, _ = sh.ask("stor attach 0 dupvm")
-            assert out.strip() == "attached\nvolume 3 dup was its disk, and stays, with what is on it", out
+            assert out.strip() == "attached\nvolume 3 dup was its disk, and stays, with what is on it\nvolatile, inventory not saved", out
             out, _ = sh.ask("stor attach 3 dupvm")
-            assert out.strip() == "attached\nvolume 0 imported was its disk, and stays, with what is on it", out
+            assert out.strip() == "attached\nvolume 0 imported was its disk, and stays, with what is on it\nvolatile, inventory not saved", out
             out, _ = sh.ask("vm delete dupvm")
-            assert out.strip() == "deleted\nvolume 3 dup was its disk, and stays, with what is on it", out
+            assert out.strip() == "deleted\nvolume 3 dup was its disk, and stays, with what is on it\nvolatile, inventory not saved", out
             out, _ = sh.ask("stor delete 3")
             assert out.strip() == "deleted", out
             out, _ = sh.ask("stor info dup")

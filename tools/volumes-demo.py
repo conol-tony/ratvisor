@@ -241,7 +241,7 @@ def volumes(shell, report, ask, greet):
     ask("stor create beta 64", "a name that is taken is refused", r"^not created: a volume with that name already exists$")
     ask("stor create 1 64", "a number where a new name is required is refused", r"^a name must begin with a lowercase letter, not a number$")
     ask("stor write alpha 2097152 past the end", "a sector past the end is refused", r"no such sector")
-    ask("stor format", "volumes are not lost by `stor format`", r"^no: the partition is not empty")
+    ask("stor format", "volumes are not lost by `stor format`", r"^not done: the partition has an inventory$")
     before = ask("stor list", "both are there, and only what the clone wrote took room", r"volume 0 alpha: 1024 MiB\nvolume 1 beta: 1024 MiB\n.*3832 chunks of 3834")
     report.say("\n== The machine is reset ==")
     ask("system reboot")
