@@ -3720,11 +3720,31 @@ fn spec_may(hw: &Hw) -> u64
     let mut id = [0u32; 4];
     hw_cpuid(hw, 7, 0, &mut id);
     let has = id[3] as u64;
-    let may = if bit(has, 26) { 1 } else { 0 } + if bit(has, 27) { 2 } else { 0 } + if bit(has, 31) { 4 } else { 0 };
-    may
+    if bit(has, 26) { 1 + if bit(has, 27) { 2 } else { 0 } + if bit(has, 31) { 4 } else { 0 } } else { 0 }
 }
 
-/// Whether the words can be loaded for a virtual processor with `on` in XCR0, on this processor, without a fault.
+/// The bits that this processor's DR6 always reads as 1.
+fn dr6_ones(hw: &Hw) -> u64
+    ensures { result ≡ specs.dr6_ones hw.now }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 7, 0, &mut id);
+    0xfffe_07f0 + if bit(id[2] as u64, 24) { 0 } else { 0x800 } + if bit(id[1] as u64, 11) { 0 } else { 0x1_0000 }
+}
+
+/// How many words of vector state this processor keeps for a place.
+fn vector_words(hw: &Hw) -> u64
+    ensures { result ≡ specs.vector_words hw.now }
+    ensures most { result ≤ 512 }
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0xd, 0, &mut id);
+    let size = id[2] as u64;
+    (if size > 4096 { 4096 } else { size } + 7) / 8
+}
+
+/// Whether the words can be loaded for a virtual processor with `on` in XCR0, on this processor, without a fault, and are what it
+/// would keep of them.
 fn slot_fits(hw: &Hw, words: &[u64; 525], on: u64) -> bool
     ensures { result ≡ true → specs.SlotFits hw.now words.now on }
 {
@@ -3737,12 +3757,24 @@ fn slot_fits(hw: &Hw, words: &[u64; 525], on: u64) -> bool
     if words[12] & spec_may(hw) != words[12] || words[77] & on != words[77] {
         return false;
     }
+    let ones = dr6_ones(hw);
+    if words[5] & ones != ones || bit(words[5], 12) {
+        return false;
+    }
     let mut i: usize = 78;
     while i < 85 {
         if words[i] != 0 {
             return false;
         }
         i += 1;
+    }
+    // This processor keeps nothing behind its own vector state, so it would be lost.
+    let mut at = 13 + vector_words(hw);
+    while at < 525 {
+        if words[at as usize] != 0 {
+            return false;
+        }
+        at += 1;
     }
     true
 }
@@ -3763,11 +3795,9 @@ pub fn profile(hw: &Hw, config: &Config, p: &mut Profile)
         i += 1;
     }
     let mut id = [0u32; 4];
-    hw_cpuid(hw, 7, 0, &mut id);
-    let has = id[3] as u64;
     p[PROFILE_DEVICES] = 1;
     p[PROFILE_XCR0] = config.xcr0_may;
-    p[PROFILE_SPEC] = if bit(has, 26) { 1 } else { 0 } + if bit(has, 27) { 2 } else { 0 } + if bit(has, 31) { 4 } else { 0 };
+    p[PROFILE_SPEC] = spec_may(hw);
     p[PROFILE_CR4] = cr4_may(hw);
     p[PROFILE_ADDRESS] = config.physical_bits;
     hw_cpuid(hw, 0xd, 0, &mut id);

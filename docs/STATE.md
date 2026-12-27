@@ -82,7 +82,7 @@ Record `k` is processor `k`'s. Those past the last processor are zeros.
 | 84–87 | APIC: the interrupts that wait | none below 32 |
 | 88 | CR2 | any |
 | 89–92 | DR0–DR3 | any |
-| 93 | DR6 | 32 bits |
+| 93 | DR6 | 32 bits, and as the register reads on the processor that loads it: bits that are always 1 there are 1 (0xfffe07f0; 0x800 without bus-lock traps; 0x10000 without RTM), and bit 12 is 0. Only that processor looks at the latter |
 | 94 | STAR | any |
 | 95, 96 | LSTAR, CSTAR | canonical |
 | 97 | SFMASK | 32 bits |
