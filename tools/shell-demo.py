@@ -456,6 +456,11 @@ class Shell:
         self._typed = ""
         self.send_keys(line, wait_redraw=True, timeout=15.0)
         _, output, elapsed = self.enter(timeout=timeout, expect_prompt=expect_prompt)
+        # A job goes on beside the prompt, and what became of it comes above a new one.
+        if expect_prompt and re.search(r"^job \d+ has begun", output, re.M):
+            start = time.monotonic()
+            output += "\n" + self.wait_prompt(timeout=timeout)
+            elapsed += time.monotonic() - start
         return output, elapsed
 
     def console_attach(self, vm, timeout=20.0):

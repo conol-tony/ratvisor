@@ -1169,19 +1169,19 @@ ratvisor ¦ main-entry-refused-1 ¦ if enter(hw, regs, launched, config, layout,
 # A VMREAD of the exit reason refused without an error number (1) is taken as done.
 ratvisor ¦ x-main-reason-read-fail-1 ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) != 0 { ¦ if hw_vmread(hw, EXIT_REASON, &mut reason) > 1 {
 # handle_exit gets the whole exit reason, not its basic reason (bits 0 to 15).
-ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason, bsp, &mut typed, &mut owed);
+ratvisor ¦ main-reason-unmasked ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason, bsp, &mut typed, &mut owed);
 # handle_exit gets 17 bits of the exit reason, not 16.
-ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x2_0000, bsp, &mut typed, &mut owed);
+ratvisor ¦ main-reason-17-bits ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x2_0000, bsp, &mut typed, &mut owed);
 # handle_exit gets the exit reason modulo 0x10001, not its low 16 bits.
-ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0001, bsp, &mut typed, &mut owed);
+ratvisor ¦ main-reason-mask-off-by-one ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0001, bsp, &mut typed, &mut owed);
 # handle_exit gets the high half of the exit reason, which is 0 for every exit but a few, so that
 # the guest's first exit stops the machine.
-ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) ¦ handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason / 0x1_0000, bsp, &mut typed, &mut owed)
+ratvisor ¦ x-main-reason-high-half ¦ handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) ¦ handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason / 0x1_0000, bsp, &mut typed, &mut owed)
 # A stop of handle_exit below 0x103 is ignored, and the guest is entered again.
 ratvisor ¦ x-main-stop-ignored ¦ &mut owed);⏎        if stop != 0 { ¦ &mut owed);⏎        let stop = if stop > 0x102 { stop } else { 0 };⏎        if stop != 0 {
 # handle_exit's answer is taken modulo 0x102: an exit that ratvisor does not handle lets the guest
 # go on, and later stops come back as refusals below 0x100.
-ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, &mut shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) % 0x102;
+ratvisor ¦ x-main-stop-masked ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed); ¦ let stop = handle(hw, regs, config, layout, shell, disks, &mut fours, &mut sixes, &mut turns, reason % 0x1_0000, bsp, &mut typed, &mut owed) % 0x102;
 # A stop of handle_exit comes back below 0x100, as if no guest had run.
 ratvisor ¦ x-main-stop-returned-low ¦             return stop;⏎        }⏎    }⏎ ¦             return stop % 0x100;⏎        }⏎    }⏎
 # After a stop of handle_exit, the guest is entered again.
@@ -3756,7 +3756,7 @@ rv_shell ¦ select-empty-cloned ¦     if sectors == 0 {⏎        put_text(hw, 
 # Wrong owner: what is said of a job counts although its machine is another one by now.
 rv_shell ¦ job-wrong-owner ¦     if !same_owners(vms, job) {⏎        return false;⏎    }⏎ ¦ 
 # Only the job's source is looked at.
-rv_shell ¦ job-target-unlooked ¦ == job.source_owner && owner_now(vms, job.target) == job.target_owner ¦ == job.source_owner
+rv_shell ¦ job-target-unlooked ¦ == job.source_owner) && owner_now(vms, job.target) == job.target_owner ¦ == job.source_owner)
 # What is said of the job before counts for this one.
 rv_shell ¦ job-other-generation ¦     if job.kind == 0 || report.generation != job.generation { ¦     if job.kind == 0 || report.generation > job.generation {
 # Early publication: before all is copied.
@@ -3796,7 +3796,7 @@ rv_shell ¦ pending-create ¦ || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER
 ~rv_shell ¦ x-job-end-unposted ¦             post_job(hw, &shell.job);⏎            shell.posted = false; ¦             shell.posted = false;
 # Outside the proofs: a job that nothing does goes on at once, over and over (that it blocks is the answer of this build only, and
 # how often it is asked is in no contract; tools/test-regress.sh sees it).
-~rv_shell ¦ x-job-asks-again ¦     moved && report.what != NOT_ANSWERED ¦     moved || report.what == NOT_ANSWERED
+~rv_shell ¦ x-job-asks-again ¦ moved && what != NOT_ANSWERED ¦ moved || what == NOT_ANSWERED
 # Outside the proofs: stale terminal, a new machine's console shows what the one before with its number had sent (devices;
 # tools/test-regress.sh sees it).
 ~rv_shell ¦ x-stale-terminal ¦             forget(hw, number as u64);⏎ ¦ 

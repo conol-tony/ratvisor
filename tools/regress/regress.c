@@ -1030,6 +1030,42 @@ static void keeps(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     rv_files[1] = 0; cpu_count[0] = count; called = 0; shared_words[512 + 1] = at; lasts = 0;
 }
 
+/* A cold clone is a job, and the drive here keeps nothing: it can be taken back until it is published, and is never told as done. */
+static void clones(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    const u64 vm = 1, row = 64 + vm * 64; u64 files = rv_files[1];
+    static const u64 bank[][2] = {{0, 0x3168706172677672}, {1, 1}, {2, 0x1122334455667788}, {3, 1}, {4, 100}, {5, 1}, {6, 1}};
+    static const u64 machine[][2] = {{0, 50}, {1, vm}, {2, 256}, {3, 1}, {4, 0x6f7774}, {24, vm}, {25, 1}};
+    #define JOB_STEP() t_job_step(hw, layout, shell, disks, fours, sixes)
+    #define KEPT() do { for (u64 i = 0; i < 16384; i++) WORD(i, 0); for (u64 i = 0; i < sizeof bank / sizeof *bank; i++) WORD(bank[i][0], bank[i][1]); \
+        for (u64 i = 0; i < sizeof machine / sizeof *machine; i++) WORD(row + machine[i][0], machine[i][1]); t_area(disks, 0, 0, 0); } while (0)
+    rv_files[1] = 4096; KEPT(); lasts = 0;
+    put("a cold clone that is cancelled\n");
+    TYPE("vm clone two copy cold"); is("it is a job", said("has begun: vm job shows it"), 1); is("a cold clone, at its start", t_job(shell, 1) == COLD && t_job(shell, 2) == 1, 1);
+    is("there is no such machine yet", t_vm(shell, 3, 0), 0);
+    is("a step has more to do", JOB_STEP(), 1); is("the next phase", t_job(shell, 2), 3);
+    TYPE("vm job"); is("vm job says of whom", heard("cold clone of two: writing its disk's cache") && said("vm cancel undoes it"), 1);
+    TYPE("vm create four 256 1 0"); is("another change waits", said("job busy"), 1);
+    TYPE("vm cancel"); is("it goes back", said("the job goes back"), 1); is("it is undoing", t_job(shell, 2), 11);
+    for (int i = 0; i < 4 && t_job(shell, 1); i++) JOB_STEP();
+    is("then there is no job", t_job(shell, 1), 0); is("nor such a machine", t_vm(shell, 3, 0), 0);
+    TYPE("vm console two"); lasts = 0; JOB_STEP(); is("nothing is said in a machine's console", lasts, 0);
+    t_key(hw, layout, shell, disks, fours, sixes, 29); lasts = 0; JOB_STEP(); is("but when it is left", said("inventory unavailable"), 1);
+    lasts = 0; JOB_STEP(); is("and once", lasts, 0);
+    put("a cold clone whose publication the drive does not answer\n");
+    KEPT(); lasts = 0; TYPE("vm clone two copy cold"); is("it is a job", said("has begun"), 1);
+    for (int i = 0; i < 6 && t_job(shell, 2) != 12; i++) JOB_STEP();
+    is("it is blocked", t_job(shell, 2), 12); is("at its publication", t_job(shell, 5), 6); is("there is no such machine", t_vm(shell, 3, 0), 0);
+    is("nothing is done at once", JOB_STEP(), 0); is("and it stays so", t_job(shell, 2), 12);
+    lasts = 0; TYPE("vm cancel"); is("it is too late to cancel", said("too late to cancel"), 1); is("it was not told as made", said("created vm"), 0);
+    is("what the job stands at is what all read", job_word(1) == COLD && job_word(2) == 12, 1);
+    put("the drive is there again, without it\n");
+    KEPT(); JOB_STEP(); for (int i = 0; i < 3 && t_job(shell, 2) == 6; i++) JOB_STEP();
+    is("it is asked once more, and is blocked once more", t_job(shell, 2) == 12 && t_job(shell, 5) == 6, 1);
+    t_report(shell, t_job(shell, 0), AGAIN, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0);
+    is("the job is over", t_job(shell, 1), 0); JOB_STEP();
+    t_area(disks, 2, 0, 0); rv_files[1] = files; lasts = 0;
+}
+
 /* Which inventories the shell takes: those of graphs.txt, which says itself which are good. */
 #include "graphs.h"
 static void judges(void *hw, void *shell, void *disks) {
@@ -1069,6 +1105,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     forks(hw, layout, shell, disks, fours, sixes);
     starts(hw, layout, shell, disks, fours, sixes);
     keeps(hw, layout, shell, disks, fours, sixes);
+    clones(hw, layout, shell, disks, fours, sixes);
     judges(hw, shell, disks);
     boots(hw, layout, shell, disks, fours, sixes);
 }

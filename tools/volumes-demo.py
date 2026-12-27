@@ -73,6 +73,8 @@ class Shell:
         start = time.time()
         self.until(re.escape(PROMPT + line) + r"\r*\n", 20)
         said = self.until(r"\n\r?" + PROMPT, seconds) if line != "system reboot" else ""
+        if re.search(r"job \d+ has begun", said):     # what became of a job comes above another prompt
+            said += "\n" + self.until(r"\n\r?" + PROMPT, seconds)
         answer = [part.strip() for part in re.split(r"[\r\n]+", said)]
         return "\n".join(a for a in answer if a and a != PROMPT.strip()), time.time() - start
 

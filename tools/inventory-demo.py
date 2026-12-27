@@ -12,6 +12,7 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   upgrade   an area of 0.1: `stor upgrade` writes sectors 1 and 0 and nothing else; each cut is a good area of either; it can be done again
   damage    header, selector or bank damaged: nothing is used and nothing is written; nor is what somebody else has there, without `anyway`
   late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was
+  clone     cold clones of machines that run, without a disk and with one: nothing of the source changes, and each clone starts, runs and is kept
   stall     how long each change took
 
 RUN_DIR gets demo.txt and each run's console. The exit status is 0 if all is as it should be. SEED may name the mixes (1)."""
@@ -33,6 +34,7 @@ def module(name):
 
 demo, uplink = module("shell-demo"), module("net-uplink")
 AGAIN = "stor recover"
+PLACED = re.compile(r"memory (at MiB \d+|not placed)")    # where a machine's memory is, is kept nowhere
 CHANGES = ("stor format", "vm create web 256 1 64", "vm create db 256 1 0", "net switch lan", "net plug web lan 10", "net forward 2201 db 22",
            "stor create data 64", "stor attach data db", "vm clone web web2 cold", "vm delete web2", "stor detach db", "stor delete data",
            "stor create more 32", "net unforward 2201", "net forward 2202 db 80")
@@ -234,7 +236,7 @@ def tool(name, *args):
 def main(args):
     usb = "--usb" in args
     args = [a for a in args if a != "--usb"]
-    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "stall")
+    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "stall")
     if not args or set(args[1:]) - set(parts):
         sys.exit(__doc__)
     out, want = os.path.realpath(args[0]), set(args[1:] or parts)
@@ -315,6 +317,46 @@ def main(args):
             run.ok("a partition with something on it is not formatted without `anyway`, nor with another word", digest(after) == was and "not empty" in said[0], said)
             said = sh.asked("stor format anyway")
             run.ok("and with it, it is", "free for what" in said and read(after)[0] == 0, (said, read(after)))
+    if "clone" in want:
+        def runs(sh, vm):
+            """It starts, and Linux in it comes to its login, or without one (a volume without a system) to the shell of its initrd."""
+            said = sh.asked(f"vm start {vm}")
+            sh.console_attach(vm)
+            try:
+                heard = sh.until(r"login: |\(initramfs\)|~ # |Kernel panic", 90)
+            except demo.ShellTimeout as why:
+                heard = str(why)
+            sh.console_detach()
+            return run.ok(f"{vm} starts, and Linux runs in it", "started vm" in said and re.search(r"Linux version|login: |initramfs|~ # ", heard) and "panic" not in heard, (said, heard[-600:]))
+
+        def of(name):
+            it = inventory.Inventory(volumes.Area(disk)).graph
+            row = next(m for m in it.machines.values() if m["name"] == name)
+            return row, repr(sorted(it.machines.items()))
+        shutil.copyfile(base, disk)
+        with run.started("clone", disk) as sh:
+            for line in ("stor format", "net switch lan", "vm create box 512 1 0", "net plug box lan 10", "vm create disky 512 1 32", "stor write disky 7 source has this"):
+                sh.asked(line)
+            runs(sh, "box")
+            was = of("box")[0]
+            for source, new in (("box", "twin"), ("disky", "copy")):
+                said = sh.asked(f"vm clone {source} {new} cold")
+                run.ok(f"a cold clone of {source}: a job, and then made", "has begun" in said and f"created vm" in said and new in said, said)
+            listed = sh.asked("vm list")
+            run.ok("the source still runs, and the clones are stopped", re.search(r"box: running", listed) and re.search(r"twin: stopped", listed) and re.search(r"copy: stopped", listed), listed)
+            run.ok("the source's row is what it was", of("box")[0] == was, (was, of("box")[0]))
+            run.ok("the copy of the volume has what the source had", "source has this" in sh.asked("stor read copy 7"))
+            sh.asked("stor write copy 7 other")
+            run.ok("and is its own", "source has this" in sh.asked("stor read disky 7"))
+            runs(sh, "twin")
+            listed = sh.asked("vm list")
+            run.ok("source and clone run beside each other", re.search(r"box: running", listed) and re.search(r"twin: running", listed), listed)
+            for vm in ("twin", "box"):
+                sh.asked(f"vm stop {vm}")
+            before = PLACED.sub("", repr(state(sh)))
+        with run.started("cloned", disk) as sh:
+            run.ok("after QEMU was killed they are there", PLACED.sub("", repr(state(sh))) == before, before)
+            runs(sh, "twin")
     if "upgrade" in want:
         old = f"{out}/old.raw"
         shutil.copyfile(base, old)
