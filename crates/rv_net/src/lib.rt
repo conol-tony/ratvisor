@@ -15,8 +15,8 @@ use rv_hw::{
     Hw, Layout, hw_buffer_get, hw_buffer_put, hw_net_mac, hw_nic_profile, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put,
 };
 use rv_switch::{
-    BAD_PORT, DONE, Frame as Original, Graph, NEEDS_DIRECT, NO_FORWARD_SLOT, NO_GATEWAY, NO_PORT, NO_SWITCH_ROW, PORT_TAKEN, PRIVATE, Port,
-    REFUSED, TAGGED, TRUNK, UNAVAILABLE, Verdict, assigned, byte_as, configures, long_as, may_forward, private_passes, same_port, verdict,
+    ANSWERED, BAD_PORT, DONE, Frame as Original, Graph, NEEDS_DIRECT, NO_FORWARD_SLOT, NO_GATEWAY, NO_PORT, NO_SWITCH_ROW, LED_ON, LED_OUT, NOT_FOR_IT, PORT_TAKEN, PRIVATE, Port,
+    REFUSED, TAGGED, TRUNK, UNAVAILABLE, Verdict, assigned, byte_as, configures, home, led_on, long_as, may_forward, meets, path, private_passes, same_port, verdict,
 };
 use rv_vm::{FRAME, Turns, card_mac, net_give, net_give_wide, net_take_wide, owner_at};
 
@@ -512,11 +512,36 @@ fn seconds(hw: &Hw) -> u64
     if khz == 0 { 0 } else { hw_tsc(hw) / (khz * 1000) % 0x1000_0000_0000 }
 }
 
-/// ratvisor's address in a machine's network; the machine's is the next.
-fn inside(vm: u64) -> u64
-    ensures { (result < 2 ^ 31) × (result ≡ specs.inside vm) }
+/// A machine's own address: in its private network, 10.213.N.2; or the one that it has in the segment that it is in, of which
+/// ratvisor is the router.
+fn own_of(ways: &Ways, vm: u64) -> u64
+    ensures { (result < 2 ^ 32) × (result ≡ specs.own ways.now vm) }
 {
-    0x0ad5_0001 + vm % 64 * 256
+    let home = ways.homes[(vm % 64) as usize] % 0x1_0000_0000;
+    if home == 0 { 0x0ad5_0002 + vm % 64 * 256 } else { home }
+}
+
+/// ratvisor's address in that network, the first that a machine can have.
+fn inside(ways: &Ways, vm: u64) -> u64
+    ensures { (result < 2 ^ 32) × (result ≡ specs.inside ways.now vm) }
+{
+    own_of(ways, vm) / 256 * 256 + 1
+}
+
+/// Whether an address is of a network on this side: a machine's private one, or one of which ratvisor is the router. What is for
+/// such a one never goes outside, and nothing outside has it.
+fn on_this_side(ways: &Ways, ip: u64) -> bool
+    ensures { result ≡ false → (ip / 65536 ≢ 2773) × ((i : ℕ) → i < 16 → (specs.get_or ways.now.nets i 0 ≡ 0) ⊎ (specs.get_or ways.now.nets i 0 / 256 ≢ ip / 256)) }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        let net = ways.nets[i as usize];
+        if net != 0 && net / 256 == ip / 256 {
+            return true;
+        }
+        i += 1;
+    }
+    ip / 0x1_0000 == 0x0ad5
 }
 
 /// What ratvisor has by DHCP from the network outside: its address there, or 0 while there is none, the network's
@@ -941,10 +966,10 @@ fn heard(lease: &mut Lease, m: &Message, mac: u64, time: u64)
 }
 
 /// Answers a machine's DHCP message, which is at `e` with an IP header of 20 bytes.
-fn dhcp_serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, e: u64, end: u64)
+fn dhcp_serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, vm: u64, e: u64, end: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (e ≡ 133130) × (end < 2 ^ 31) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
-    ensures offered { specs.Offered hw.old hw.new vm }
+    ensures offered { specs.Offered hw.old hw.new ways.now vm }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
 {
     let b = e + 42;
@@ -953,37 +978,40 @@ fn dhcp_serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, e: u64, 
         return;
     }
     let asked = load_page(hw, e);
-    let p = offer(&asked, vm, card_of(hw, vm), if kind == 1 { 2 } else { 5 });
+    let leads = ways.plain >> vm % 64 & 1 == 0;
+    let names = ways.mute >> vm % 64 & 1 == 0;
+    let p = offer(&asked, own_of(ways, vm), card_of(hw, vm), if kind == 1 { 2 } else { 5 }, leads, names);
     send_page(hw, layout, turns, vm, &p, 342);
 }
 
-/// The answer to a machine's DHCP message, of the kind `kind`: the machine's address, and the rest of what it
-/// needs to use it.
-fn offer(asked: &Page, vm: u64, mac: u64, kind: u64) -> Page
-    requires { (mac < 2 ^ 48) × (kind < 256) }
-    ensures { specs.Envelope result mac 2690284549633 (specs.inside vm) 4390980 }
-    ensures says { specs.Offer result vm kind }
+/// The answer to a machine's DHCP message, of the kind `kind`: the machine's address `own`, and the rest of what it
+/// needs to use it. ratvisor leads on from its network if `leads`, and answers for names if `names`.
+fn offer(asked: &Page, own: u64, mac: u64, kind: u64, leads: bool, names: bool) -> Page
+    requires { (mac < 2 ^ 48) × (kind < 256) × (own < 2 ^ 32) }
+    ensures { specs.Envelope result mac 2690284549633 (own / 256 * 256 + 1) 4390980 }
+    ensures says { specs.Offer result own kind leads names }
     ensures same { specs.Echoes asked.now result }
 {
-    let own = inside(vm);
+    let server = own / 256 * 256 + 1;
     let mut p = cleared(asked);
     set_part(&mut p, 21, 0x200 + part(asked, 21) % 256);
-    set_pair(&mut p, 29, own + 1);
-    set_pair(&mut p, 31, own);
+    set_pair(&mut p, 29, own);
+    set_pair(&mut p, 31, server);
     set_pair(&mut p, 139, 0x6382_5363);
     // Each option starts at an even place: a 0 is no option.
     set_part(&mut p, 141, 0x3501);
     set_part(&mut p, 142, kind * 256);
-    options(&mut p, own);
-    envelope(&mut p, mac, OWN_CARD, own, 0x43_0044);
+    options(&mut p, server, leads, names);
+    envelope(&mut p, mac, OWN_CARD, server, 0x43_0044);
     p
 }
 
 /// The server, a day, a mask of 24 bits, the router, the name server, and the most bytes in a packet: 1480,
-/// since QEMU's firmware loses frames of the full size.
-fn options(p: &mut Page, own: u64)
+/// since QEMU's firmware loses frames of the full size. In place of a router or a name server that there is not are zeros,
+/// which are no option.
+fn options(p: &mut Page, own: u64, leads: bool, names: bool)
     requires { own < 2 ^ 32 }
-    ensures { specs.Options p.new own }
+    ensures { specs.Options p.new own leads names }
     ensures others { (i : ℕ) → i < 143 → specs.part p.new i ≡ specs.part p.old i }
 {
     set_part(p, 143, 0x3604);
@@ -992,10 +1020,10 @@ fn options(p: &mut Page, own: u64)
     set_pair(p, 147, 86400);
     set_part(p, 149, 0x104);
     set_pair(p, 150, 0xffff_ff00);
-    set_part(p, 152, 0x304);
-    set_pair(p, 153, own);
-    set_part(p, 155, 0x604);
-    set_pair(p, 156, own);
+    set_part(p, 152, if leads { 0x304 } else { 0 });
+    set_pair(p, 153, if leads { own } else { 0 });
+    set_part(p, 155, if names { 0x604 } else { 0 });
+    set_pair(p, 156, if names { own } else { 0 });
     set_part(p, 158, 0x1a02);
     set_part(p, 159, 1480);
     set_part(p, 160, 0xff00);
@@ -1106,11 +1134,21 @@ fn answered(talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool) -> u64
 /// The ways in: each is a port outside, 0x10000 times the machine's, and 0x100000000 times the machine's
 /// number; or 0. `shut` has a bit for each machine that has no private network now, and `fresh` for each whose private
 /// network is still for its own addresses only. Only the shell's processor has them.
+///
+/// What there is besides of the machines at switches is made anew for each turn (`with_gates`): the address of each that is in a
+/// segment of which ratvisor is the router, and 0 for all others; the routers' own addresses in these; and a bit for each
+/// machine that is at a switch and has a way outside through NAT (`out`), that is told of no router (`plain`), and of no name
+/// server (`mute`).
 #[derive(Drop)]
 pub struct Ways {
     pub ways: [u64; 64],
     pub shut: u64,
     pub fresh: u64,
+    pub homes: [u64; 64],
+    pub nets: [u64; 16],
+    pub out: u64,
+    pub plain: u64,
+    pub mute: u64,
 }
 
 /// A connection that a machine opened to the outside over IPv4: what it is (`what_of`), with the machine that
@@ -1134,7 +1172,7 @@ pub const NO_TALK_SIX: TalkSix = TalkSix { what: 0, there: Six { high: 0, low: 0
 
 pub fn no_ways() -> Ways
 {
-    Ways { ways: [0; 64], shut: 0, fresh: 0 }
+    Ways { ways: [0; 64], shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0 }
 }
 
 /// Whether a machine has no private network now. Nothing of the private network is then taken from it, or given to it.
@@ -1142,6 +1180,13 @@ fn shut(ways: &Ways, vm: u64) -> bool
     ensures { result ≡ specs.closed ways.now.shut vm }
 {
     ways.shut >> vm % 64 & 1 != 0
+}
+
+/// Whether a machine is not in a private network: then the switches take what it sends, and it is told nothing over IPv6.
+fn elsewhere(ways: &Ways, vm: u64) -> bool
+    ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }
+{
+    shut(ways, vm) || ways.out >> vm % 64 & 1 != 0
 }
 
 /// Whether nothing from outside is for a machine: it is shut, or still new.
@@ -1324,14 +1369,13 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     ensures place { specs.OnlyPlace lease.old.six lease.new.six (vm % 64) × (lease.new ≡ record lease.old { six = lease.new.six }) }
 {
     let e = FROM_INSIDE + FRAME;
-    let own = inside(vm);
-    let mac = card_of(hw, vm);
+    let own = inside(ways, vm);
     let kind = get16(hw, e + 12);
     if kind == 0x806 {
         if get16(hw, e + 20) == 1 && get32(hw, e + 38) == own {
             let asked = load(hw, e);
             let new = arp_answer(&asked, own, OWN_CARD);
-            send_arp(hw, layout, turns, vm, &asked, &new);
+            send_arp(hw, layout, turns, ways, vm, &asked, &new);
         }
         return nothing(true);
     }
@@ -1350,12 +1394,12 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     let mut to = four(&h, 16);
     if protocol == UDP && get16(hw, l4 + 2) == 67 {
         if header == 20 {
-            dhcp_serve(hw, layout, turns, vm, e, e + len);
+            dhcp_serve(hw, layout, turns, ways, vm, e, e + len);
         }
         return nothing(true);
     }
     // Only from its own address.
-    if four(&h, 12) != own + 1 {
+    if four(&h, 12) != own_of(ways, vm) {
         return nothing(true);
     }
     if to == own && protocol == ICMP && two(&h, header) / 256 == 8 {
@@ -1375,7 +1419,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     }
     // Not to the machines' networks, nor to 0, 127, or 224 and up.
     let top = to / 0x100_0000;
-    if to / 0x1_0000 == 0x0ad5 || top == 0 || top == 127 || top >= 224 {
+    if on_this_side(ways, to) || top == 0 || top == 127 || top >= 224 {
         return nothing(true);
     }
     if h.bytes[8] < 2 {
@@ -1424,7 +1468,7 @@ fn given_out(h: &Head, l4: u64, names: bool, to: u64, outside: u64, port: u64) -
 /// address only, and from the port outside of a way in to the port that it came from, or of connection `n`.
 fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, vm: u64, names: bool, to: u64, outside: u64, way: bool, n: u64, hop: u64, hop_mac: u64, total: u64) -> Frame
     requires {
-        specs.Whole h.now l4 1514 × (total ≡ specs.two h.now 2) × (specs.four h.now 12 ≡ specs.inside vm + 1)
+        specs.Whole h.now l4 1514 × (total ≡ specs.two h.now 2) × (specs.four h.now 12 ≡ specs.own ways.now vm)
           × specs.Sent h.now new.now l4 outside (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true)) to
           × (way ≡ true → specs.Leads ways.now (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true)) (vm % 64)
               (specs.two h.now (specs.port_place (specs.byte h.now 9) l4 true)))
@@ -1503,10 +1547,10 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
         if found != 0 {
             // A way in: the machine sees who it is from, but nobody outside is in the machines'
             // networks.
-            if from / 0x1_0000 != 0x0ad5 {
+            if !on_this_side(ways, from) {
                 let vm = found / 0x1_0000_0000 % 64;
                 let mut new = Head { bytes: h.bytes };
-                turn(&mut new, protocol, header, false, inside(vm) + 1, found / 0x1_0000 % 0x1_0000);
+                turn(&mut new, protocol, header, false, own_of(ways, vm), found / 0x1_0000 % 0x1_0000);
                 sealed(&mut new, header);
                 lead_in(hw, layout, turns, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len });
             }
@@ -1540,51 +1584,52 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
         let time = seconds(hw) + 1;
         hw_word_put(hw, CONNECTIONS + n, time);
     }
-    let new = given_back(fours, &key, key_l4, error, n);
-    let outer = if error { error_back(&h, header, vm, &key, &new) } else { Head { bytes: h.bytes } };
-    lead_back(hw, layout, turns, fours, &key, &new, key_l4, error, n, vm, &h, &outer, header, total, len);
+    let new = given_back(ways, fours, &key, key_l4, error, n);
+    let outer = if error { error_back(&h, header, own_of(ways, vm), &key, &new) } else { Head { bytes: h.bytes } };
+    lead_back(hw, layout, turns, ways, fours, &key, &new, key_l4, error, n, vm, &h, &outer, header, total, len);
     nothing(true)
 }
 
 /// The headers of a packet that is of connection `n`, as the machine that opened it is to see them: its own
 /// address and port, and ratvisor's address where it asked ratvisor for a name. In a packet that is quoted
 /// these are the sender's, for the machine sent it; and its inner checksum stays, as it does on the way out.
-fn given_back(talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool, n: u64) -> Head
+fn given_back(ways: &Ways, talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool, n: u64) -> Head
     requires { (20 ≤ l4) × (l4 ≤ 60) × (n < 4096) }
-    ensures { specs.Returned (specs.talk talks.now n) h.now result l4 quoted }
+    ensures { specs.Returned ways.now (specs.talk talks.now n) h.now result l4 quoted }
 {
     let what = talks[n as usize].what;
-    let own = inside(what / 0x400);
+    let own = own_of(ways, what / 0x400);
+    let router = inside(ways, what / 0x400);
     let inner = what / 0x1_0000 % 0x1_0000;
     let protocol = h.bytes[9] as u64;
     let names = what / 0x1_0000_0000_0000 == 1 && (protocol == TCP || protocol == UDP);
     let mut new = Head { bytes: h.bytes };
     if quoted {
-        set_four(&mut new, 12, own + 1);
+        set_four(&mut new, 12, own);
         set_two(&mut new, port_place(protocol, l4, true), inner);
         if names {
-            set_four(&mut new, 16, own);
+            set_four(&mut new, 16, router);
         }
         sealed(&mut new, l4);
         return new;
     }
-    turn(&mut new, protocol, l4, false, own + 1, inner);
+    turn(&mut new, protocol, l4, false, own, inner);
     if names {
-        turn(&mut new, protocol, l4, true, own, 53);
+        turn(&mut new, protocol, l4, true, router, 53);
     }
     sealed(&mut new, l4);
     new
 }
 
-/// The headers of an ICMP error that is led back to machine `vm`: for its address, with a checksum that is right
+/// The headers of an ICMP error that is led back to a machine: for its address `own`, with a checksum that is right
 /// if it was, though the packet that the error quotes is no longer `old` but `new`.
-fn error_back(h: &Head, l4: u64, vm: u64, old: &Head, new: &Head) -> Head
-    requires { (20 ≤ l4) × (l4 ≤ 60) }
-    ensures { specs.Error h.now result l4 vm old.now new.now }
+fn error_back(h: &Head, l4: u64, own: u64, old: &Head, new: &Head) -> Head
+    requires { (20 ≤ l4) × (l4 ≤ 60) × (own < 2 ^ 32) }
+    ensures { specs.Error h.now result l4 own old.now new.now }
 {
     let mut outer = Head { bytes: h.bytes };
     set_two(&mut outer, l4 + 2, amended(two(h, l4 + 2), sum_of(old, 80), sum_of(new, 80)));
-    set_four(&mut outer, 16, inside(vm) + 1);
+    set_four(&mut outer, 16, own);
     sealed(&mut outer, l4);
     outer
 }
@@ -1971,7 +2016,7 @@ fn step_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, ways: 
         hw_word_put(hw, SIX_TURN, vm + 1);
         hw_word_put(hw, SIX_SOON, if soon != 0 { soon - 1 } else { 0 });
         hw_word_put(hw, SIX_TELL, now + 4);
-        if !shut(ways, vm) {
+        if !elsewhere(ways, vm) {
             tell(hw, layout, turns, link, vm);
         }
     }
@@ -2392,12 +2437,12 @@ fn set_six(h: &mut Head, at: u64, ip: Six)
 /// which are the frame's own or those that it quotes. `new` is what these become, and they are written here.
 /// Of a frame that quotes them, `was` has its own headers, of `header` bytes, and `outer` what these become. Its
 /// packet has `total` bytes.
-fn lead_back(hw: &mut Hw, layout: &Layout, turns: &mut Turns, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, quoted: bool, n: u64, vm: u64, was: &Head, outer: &Head, header: u64, total: u64, len: u64)
+fn lead_back(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, talks: &[Talk; 4096], h: &Head, new: &Head, l4: u64, quoted: bool, n: u64, vm: u64, was: &Head, outer: &Head, header: u64, total: u64, len: u64)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (20 ≤ l4) × (l4 ≤ 60) × (20 ≤ header) × (header ≤ 60)
           × specs.Answers (specs.talk talks.now n) h.now l4 quoted n × ((specs.talk talks.now n).what / 1024 % 64 ≡ vm)
-          × specs.Returned (specs.talk talks.now n) h.now new.now l4 quoted × (total < 65536)
-          × (quoted ≡ true → specs.Error was.now outer.now header vm h.now new.now)
+          × specs.Returned ways.now (specs.talk talks.now n) h.now new.now l4 quoted × (total < 65536)
+          × (quoted ≡ true → specs.Error was.now outer.now header (specs.own ways.now vm) h.now new.now)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 1524 1 }
@@ -2409,7 +2454,7 @@ fn lead_back(hw: &mut Hw, layout: &Layout, turns: &mut Turns, talks: &[Talk; 409
     ensures seen_quotes {
         quoted ≡ true → specs.Seen hw.old hw.new (131096 + header + 8) new.now 0 80 × specs.Seen hw.old hw.new 131096 outer.now 0 (header + 8)
     }
-    ensures brought { specs.BackFour hw.old hw.new talks.now }
+    ensures brought { specs.BackFour hw.old hw.new ways.now talks.now }
 {
     let ip = FROM_OUTSIDE + FRAME + 14;
     if quoted {
@@ -2455,7 +2500,7 @@ fn lead_in(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, h: &Hea
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (20 ≤ l4) × (l4 ≤ 60)
           × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm (specs.two new.now (specs.port_place protocol l4 false))
-          × (specs.four new.now 16 ≡ specs.inside vm + 1) × (specs.words new.now (l4 / 2) % 65535 ≡ 0)
+          × (specs.four new.now 16 ≡ specs.own ways.now vm) × (specs.words new.now (l4 / 2) % 65535 ≡ 0)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
@@ -2486,10 +2531,10 @@ fn lead_in_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, way
 }
 
 /// Gives a machine the answer `new` to its question who has ratvisor's address.
-fn send_arp(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, asked: &Head, new: &Head)
+fn send_arp(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, vm: u64, asked: &Head, new: &Head)
     requires {
         specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old
-          × specs.Arp new.now 2 (specs.card asked.now 22) 2690284549633 (specs.inside vm) (specs.card asked.now 22) (specs.four asked.now 28)
+          × specs.Arp new.now 2 (specs.card asked.now 22) 2690284549633 (specs.inside ways.now vm) (specs.card asked.now 22) (specs.four asked.now 28)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.ForIt hw.old hw.new vm 133120 }
@@ -2597,7 +2642,7 @@ fn passes(hw: &Hw, ways: &Ways, vm: u64, len: u64) -> bool
     if ways.fresh >> vm % 64 & 1 == 0 {
         return true;
     }
-    configures(&original(hw, e, len), false, false, mac, inside(vm) + 1)
+    configures(&original(hw, e, len), false, false, mac, own_of(ways, vm))
 }
 
 /// Takes the next frame that a machine sent, each in its turn, and handles it.
@@ -2611,7 +2656,7 @@ fn from_inside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
     let mut i: u64 = 0;
     while i < 64 {
         let vm = (turn + i) % 64;
-        if !shut(ways, vm) {
+        if !elsewhere(ways, vm) {
             let len = net_take_wide(hw, layout, turns, vm, FROM_INSIDE);
             if len != 0 && passes(hw, ways, vm, len) {
                 hw_word_put(hw, TURN, vm + 1);
@@ -2706,7 +2751,8 @@ pub struct Way {
 /// The switches and ports, the gates, whose turn it is to send, and how many frames were dropped: those that machine N sent
 /// against the rules, in place 2 N, and those that it had no room for, in the next. For which binding of each machine's port
 /// the ways in were made that lead to it; the way over the uplink; and how many frames from the wire were refused, and for the
-/// wire that the card had no room for. Only the shell's processor has them.
+/// wire that the card had no room for; ratvisor's address outside that the connections are from; and whether the last turn of
+/// the firmware's card was a switch's. Only the shell's processor has them.
 #[derive(Drop)]
 pub struct Wires {
     pub graph: Graph,
@@ -2717,6 +2763,8 @@ pub struct Wires {
     pub way: Way,
     pub wire_refused: u64,
     pub wire_full: u64,
+    pub outside: u64,
+    pub sent: bool,
 }
 
 /// No switches: every machine has its private network, with the card that its place has, as long as nobody gives the places
@@ -2730,7 +2778,7 @@ pub fn no_wires() -> Wires
         graph.ports[vm as usize].mac = turned(card_mac(vm));
         vm += 1;
     }
-    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0 }
+    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0, outside: 0, sent: false }
 }
 
 /// How far a machine's gate is open now.
@@ -3120,10 +3168,43 @@ fn spread(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires, fr
     }
 }
 
+/// What ratvisor does itself, as a segment's router, with the frame `f` that machine `vm` sent, which is still in the buffer:
+/// it answers the machine, or leads the packet outside or on to another segment (`path`). The result is what goes outside.
+fn serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires, vm: u64, f: &Original) -> Frame
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (vm < 64) }
+    requires origin { (before : specs.Share) × specs.CameFrom before hw.old.share vm 133120 }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures routed { specs.Routed hw.old hw.new wires.old.graph vm f.now }
+{
+    if f.len > 1514 {
+        return nothing(true);
+    }
+    let p = path(&wires.graph, vm, f);
+    if p.what == ANSWERED || p.what == LED_OUT && ways.out >> vm & 1 != 0 {
+        return from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, f.len);
+    }
+    if p.what == LED_ON && stage_of(hw, wires, p.to) == OPEN {
+        let to = p.to;
+        let new = led_on(f, wires.graph.ports[to as usize].mac % 0x1_0000_0000_0000);
+        let len = f.len;
+        render(hw, &new, false, false, 0, len);
+        if net_give_wide(hw, layout, turns, to, FROM_INSIDE, len) >= 64 {
+            count(wires, to * 2 + 1);
+        }
+        return nothing(true);
+    }
+    if p.what != NOT_FOR_IT {
+        count(wires, vm * 2);
+    }
+    nothing(true)
+}
+
 /// Takes the next frame that a machine at a switch sent, each in its turn, and gives it to those that are to get it. What a
-/// machine sends whose gate is shut is taken too, so that none of it is there when the gate opens. The result is whether
-/// there was a frame.
-fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires) -> bool
+/// machine sends whose gate is shut is taken too, so that none of it is there when the gate opens. With `still`, nothing is
+/// taken from those that have a way outside, for there is no room for it. The result is what goes outside, and whether there was
+/// a frame.
+fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires, still: bool) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
@@ -3134,7 +3215,7 @@ fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wire
     while i < 64 {
         let vm = (turn + i) % 64;
         let stage = stage_of(hw, wires, vm);
-        if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {
+        if (wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT) && !(still && ways.out >> vm & 1 != 0) {
             let len = net_take_wide(hw, layout, turns, vm, FROM_INSIDE);
             if len != 0 {
                 wires.turn = (vm + 1) % 64;
@@ -3142,16 +3223,23 @@ fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wire
                 let v = verdict(&wires.graph, vm, &f);
                 if stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) {
                     count(wires, vm * 2);
-                    return true;
+                    return nothing(true);
+                }
+                // The router first: it reads the frame where it is. What it leads on is for its card alone.
+                if v.router {
+                    let frame = serve(hw, layout, turns, lease, ways, fours, sixes, wires, vm, &f);
+                    if frame.len != 0 {
+                        return frame;
+                    }
                 }
                 spread(hw, layout, turns, wires, vm, &f, &v, false);
                 spread(hw, layout, turns, wires, vm, &f, &v, true);
-                return true;
+                return nothing(true);
             }
         }
         i += 1;
     }
-    false
+    nothing(false)
 }
 
 /// Whether what a new machine sends is only about its own addresses. In a segment of which ratvisor is the router, it knows
@@ -3162,25 +3250,44 @@ fn introduces(graph: &Graph, vm: u64, f: &Original, v: &Verdict) -> bool
     configures(f, p.mode == TRUNK, false, p.mac, assigned(graph, vm, v.switch, v.vlan))
 }
 
-/// The ways in that are open, with which machines have no private network now, and which only for their own addresses.
-fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires) -> Ways
+/// The ways in that are open, with which machines have no private network now, and which only for their own addresses; and what
+/// ratvisor is for those that are at a switch. One in a segment with NAT has a way outside while its gate is open and the card is
+/// NAT's, unless the segment's addresses are those of the network outside.
+fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires, lease: &Lease) -> Ways
     ensures { specs.Closes ways.now result }
     ensures open { specs.OnlyOpen result wires.now 64 }
-    ensures shut { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≢ 0 → specs.test_bit result.shut vm ≡ true }
+    ensures shut { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≢ 0 → (specs.test_bit result.shut vm ≡ true) ⊎ specs.LeadsOut wires.now.graph vm }
+    ensures private { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≡ 0 → specs.get_or result.homes vm 0 ≡ 0 }
 {
-    let mut shut: u64 = 0;
-    let mut fresh: u64 = 0;
+    let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
+    let outside = address(lease);
+    let mut all = Ways { ways: ways.ways, shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0 };
     let mut vm: u64 = 0;
     while vm < 64 {
         let stage = stage_of(hw, wires, vm);
-        if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {
-            shut = shut | 1 << vm;
+        if wires.graph.ports[vm as usize].mode != PRIVATE {
+            let g = home(&wires.graph, vm);
+            if g.switch != 0 {
+                all.homes[vm as usize] = g.address;
+            }
+            if g.switch != 0 && g.mode >= 2 && nat && stage == OPEN && !meets(g.address, outside, lease.mask) {
+                all.out = all.out | 1 << vm;
+            } else {
+                all.shut = all.shut | 1 << vm;
+            }
+            if g.mode == 0 {
+                all.plain = all.plain | 1 << vm;
+            }
+            if g.mode < 2 || !nat || outside == 0 || lease.names == 0 {
+                all.mute = all.mute | 1 << vm;
+            }
+        } else if stage == SHUT {
+            all.shut = all.shut | 1 << vm;
         } else if stage != OPEN {
-            fresh = fresh | 1 << vm;
+            all.fresh = all.fresh | 1 << vm;
         }
         vm += 1;
     }
-    let mut all = Ways { ways: ways.ways, shut, fresh };
     let mut i: u64 = 0;
     while i < 64 {
         let found = all.ways[i as usize];
@@ -3189,33 +3296,89 @@ fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires) -> Ways
         }
         i += 1;
     }
+    let mut n: u64 = 0;
+    while n < 16 {
+        if wires.graph.gateways[n as usize].switch != 0 {
+            all.nets[n as usize] = wires.graph.gateways[n as usize].address;
+        }
+        n += 1;
+    }
     all
 }
 
-/// `net_run` where there may be switches: first up to eight frames between the machines, which wait for nothing outside; and
+/// Sends a frame outside that a switch leads there, through ratvisor's own driver. If the card has no room, it is lost, as nothing
+/// waits for the card here.
+fn send(hw: &mut Hw, wires: &mut Wires, frame: &Frame)
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+{
+    if frame.at > LIMIT || frame.len > LIMIT - frame.at || !nic_free(hw) {
+        if wires.wire_full < 0xffff_ffff_ffff_ffff {
+            wires.wire_full += 1;
+        }
+        return;
+    }
+    nic_give(hw, frame.at, frame.len);
+}
+
+/// Ends the connections over IPv4 once ratvisor has another address outside: they are from the one before.
+fn moved(hw: &Hw, lease: &Lease, fours: &mut [Talk; 4096], wires: &mut Wires)
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+{
+    let now = address(lease);
+    if now == 0 || now == wires.outside {
+        return;
+    }
+    if wires.outside != 0 {
+        let mut n: u64 = 0;
+        while n < COUNT {
+            fours[n as usize] = NO_TALK;
+            hw_word_put(hw, CONNECTIONS + n, 0);
+            n += 1;
+        }
+    }
+    wires.outside = now;
+}
+
+/// `net_run` where there may be switches: first up to eight frames of the machines at these, which wait for nothing outside; and
 /// then the private networks, which are only for the machines that have one. Without a card, these have ratvisor still, and
-/// what they send outside is lost.
+/// what they send outside is lost. The firmware's card takes one frame a turn, so if a switch had the last one, or a frame from
+/// outside is there that may have an answer, the machines at switches that have a way outside wait.
 pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires, received: u64) -> Frame
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures apart { specs.Apart hw.old hw.new wires.old.graph }
 {
+    let now = with_gates(hw, ways, wires, lease);
+    let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
+    // Only NAT's card is asked: one that was not begun would begin as that.
+    let ours = if nat { nic_works(hw) } else { false };
+    let still = nat && !ours && (received != 0 || wires.sent);
+    wires.sent = false;
     let mut switched = false;
     let mut i: u64 = 0;
     while i < 8 {
-        if switch_step(hw, layout, turns, wires) {
+        let frame = switch_step(hw, layout, turns, lease, &now, fours, sixes, wires, still);
+        if frame.len != 0 {
+            if !ours {
+                wires.sent = true;
+                return Frame { at: frame.at, len: frame.len, busy: true };
+            }
+            send(hw, wires, &frame);
+        }
+        if frame.busy {
             switched = true;
         }
         i += 1;
     }
-    let now = with_gates(hw, ways, wires);
     // While the card is a bridge's, or nobody knows what it does, it is not NAT's either.
-    if hw_net_mac(hw) == 0 || wires.graph.uplink.mode != PRIVATE || wires.way.stage != WAY_SHUT {
+    if !nat {
         let busy = alone(hw, layout, turns, lease, &now, fours, sixes);
         return nothing(switched || busy);
     }
     let frame = net_run(hw, layout, turns, lease, &now, fours, sixes, received);
+    moved(hw, lease, fours, wires);
     Frame { at: frame.at, len: frame.len, busy: switched || frame.busy }
 }
 
