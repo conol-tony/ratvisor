@@ -1,6 +1,6 @@
 pub mod Allows
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb
 pub from native.Bool use eqb
 from std.Bool use ◌&&◌, ◌||◌
@@ -12,7 +12,7 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Way, Ways, Wires
+from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Times, Way, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
 pub from Rattle.rv_nic.specs use Asked
 from Rattle.rv_switch.types use Frame as Original, Graph, Port
@@ -22,6 +22,15 @@ pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
 pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells, WordsOnlyIn
 pub from Rv.Share use Between, CameFrom, Share, Showed, Uncopied
+
+-- A machine's own address: 10.213.N.2 in its private network, or the one that it has in a segment of ratvisor's; and ratvisor's
+-- in that network, the first.
+unfoldable pub own : Ways → ℕ → ℕ
+own w vm =
+    let home = get_or w.homes (vm % 64) 0 % 4294967296 in cond (eqb home 0) (181731330 + vm % 64 * 256) home
+
+abbrev pub inside : Ways → ℕ → ℕ
+inside w vm = own w vm / 256 * 256 + 1
 
 -- A way in at the port `port` outside, to port `inner` of machine `vm`.
 abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
@@ -81,15 +90,34 @@ FitsAt t n = Among (first_four t.what (t.there % 4294967296)) n
 abbrev pub FitsAtSix : TalkSix → ℕ → Type 0
 FitsAtSix t n = Among (first_long t.what t.there (cond (eqb (t.what / 512 % 2) 1) 0 t.host)) n
 
--- One connection at most changed: it is machine `vm`'s now, and stands at one of its own 16 places. That is the only one that may have been
--- given up for it, and none is only ended.
+-- A place that has `what` and was used at `used` is kept for a peer that came in by a way and may still wait for its answer, at the time `now`:
+-- 120 seconds long.
+abbrev pub waits : ℕ → ℕ → ℕ → Bool
+waits what used now = eqb (what / 512 % 2) 1 && (ltb now used || ltb (now - used) 120)
+
+-- By the times `times` that were read of the 16 places from `start` on, place `n` is one of these, and what it has, `what`, keeps it for nobody.
+abbrev pub Yields : ℕ → ℕ → ℕ → Times → Type 0
+Yields what start n times = (i : ℕ) × (i < 16) × (n ≡ (start + i) % 4096) × (waits what (get_or times.used i 0) times.now ≡ false)
+
+-- By the times that were read for it, what place `n` had was kept for nobody when it was given to what it has now.
+abbrev pub Spares : List Talk → List Talk → ℕ → Type 0
+Spares old new n = (times : Times) × Yields (talk old n).what (first_four (talk new n).what ((talk new n).there % 4294967296)) n times
+
+abbrev pub SparesSix : List TalkSix → List TalkSix → ℕ → Type 0
+SparesSix old new n = (times : Times)
+  × Yields (talk_six old n).what (first_long (talk_six new n).what (talk_six new n).there (cond (eqb ((talk_six new n).what / 512 % 2) 1) 0 (talk_six new n).host)) n times
+
+-- One connection at most changed: it is machine `vm`'s now, one that it opened itself, and stands at one of its own 16 places. That is the only
+-- one that may have been given up for it, and not one that is kept for a peer that may still wait; and none is only ended.
 abbrev pub OnlyTo : List Talk → List Talk → ℕ → Type 0
 OnlyTo old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i)
-  × ((talk new n ≡ talk old n) ⊎ (((talk new n).what / 1024 % 64 ≡ vm) × FitsAt (talk new n) n × ((talk new n).what ≢ 0)))
+  × ((talk new n ≡ talk old n) ⊎ (((talk new n).what / 1024 % 64 ≡ vm) × FitsAt (talk new n) n × ((talk new n).what ≢ 0)
+      × ((talk new n).what / 512 % 2 ≡ 0) × Spares old new n))
 
 abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
 OnlyToSix old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i)
-  × ((talk_six new n ≡ talk_six old n) ⊎ (((talk_six new n).what / 1024 % 64 ≡ vm) × FitsAtSix (talk_six new n) n × ((talk_six new n).what ≢ 0)))
+  × ((talk_six new n ≡ talk_six old n) ⊎ (((talk_six new n).what / 1024 % 64 ≡ vm) × FitsAtSix (talk_six new n) n × ((talk_six new n).what ≢ 0)
+      × ((talk_six new n).what / 512 % 2 ≡ 0) × SparesSix old new n))
 
 -- None of the first `n` connections is machine `vm`'s, and none at all is: 0 is no connection, and answers nothing. And
 -- those of every other machine are what they were.
@@ -253,28 +281,49 @@ Forked w vm inner = (i j : ℕ) × (i < j) × (j < 64) × LeadsBy w i vm inner �
 abbrev pub NoOnly : Ways → ℕ → ℕ → Type 0
 NoOnly w vm inner = Unled w vm inner ⊎ Forked w vm inner ⊎ Leads w 0 vm inner
 
--- What came from `ip` by the way at `port` to port `inner` of machine `vm` is noted, in just that one place, and all other places are what they
--- were; or there was no place for it, so there is no note and nothing changed, and the answer cannot be mistaken, for no other way leads there.
-abbrev pub Enters : List Talk → List Talk → Ways → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-Enters old new w vm what ip port inner =
-  ((n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i) × (talk new n ≡ record { what = what; there = ip + port * 4294967296 }) × MarkedAt new what ip port n)
-    ⊎ ((new ≡ old) × Unmarked old what ip × Single w vm inner × ¬ Forked w vm inner)
+-- What came from `ip` by the way at `port` is noted, in just that one place, and all other places are what they were. The place had just that note
+-- before; or it had another, or that peer's by another way, but by the times that were read none that is kept for a peer that may still wait. So nothing is
+-- led in without a note, whatever number of ways lead there.
+abbrev pub Enters : List Talk → List Talk → Times → ℕ → ℕ → ℕ → Type 0
+Enters old new times what ip port =
+  (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i) × (talk new n ≡ record { what = what; there = ip + port * 4294967296 }) × MarkedAt new what ip port n
+    × ((talk new n ≡ talk old n) ⊎ (Yields (talk old n).what (first_four what ip) n times × (IsFour old what ip n ⊎ Unmarked old what ip)))
 
-abbrev pub EntersSix : List TalkSix → List TalkSix → Ways → ℕ → ℕ → Six → ℕ → ℕ → Type 0
-EntersSix old new w vm what ip port inner =
-  ((n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i) × (talk_six new n ≡ record { what = what; there = ip; host = port }) × MarkedSixAt new what ip port n)
-    ⊎ ((new ≡ old) × UnmarkedSix old what ip × Single w vm inner × ¬ Forked w vm inner)
+abbrev pub EntersSix : List TalkSix → List TalkSix → Times → ℕ → Six → ℕ → Type 0
+EntersSix old new times what ip port =
+  (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i) × (talk_six new n ≡ record { what = what; there = ip; host = port }) × MarkedSixAt new what ip port n
+    × ((talk_six new n ≡ talk_six old n) ⊎ (Yields (talk_six old n).what (first_long what ip 0) n times × (IsSix old what ip n ⊎ UnmarkedSix old what ip)))
+
+-- The IPv6 address at `at` in the headers.
+abbrev pub six_of : Head → ℕ → Six
+six_of h at = record { high = four h at * 4294967296 + four h (at + 4); low = four h (at + 8) * 4294967296 + four h (at + 12) }
+
+-- Whether the headers of a packet that machine `vm` sends say that it asks ratvisor for a name: it is for port 53, by TCP or UDP, of ratvisor's own
+-- address in the machine's network; over IPv6 that is ::1 in the network that it is from, or on the link.
+abbrev pub asks : Ways → ℕ → Head → ℕ → Bool
+asks w vm h l4 = eqb (four h 16) (inside w vm) && eqb (peer h (byte h 9) l4 false) 53
+
+abbrev pub asks_six : Head → Bool
+asks_six h = eqb (six_of h 24).low 1 && (eqb (six_of h 24).high (six_of h 8).high || eqb (six_of h 24).high 18338657682652659712)
+  && eqb (peer h (byte h 6) 40 false) 53
+
+-- Where a packet goes: to the name server that ratvisor was told of, if and only if it asks ratvisor for a name; else to where its own headers say.
+abbrev pub Goes : Lease → Ways → ℕ → Head → ℕ → Bool → ℕ → Type 0
+Goes lease w vm h l4 names to = (names ≡ asks w vm h l4) × (names ≡ true → to ≡ lease.names % 4294967296) × (names ≡ false → to ≡ four h 16)
+
+abbrev pub GoesSix : Link → Head → Bool → Six → Type 0
+GoesSix link h names to = (names ≡ asks_six h) × (names ≡ true → to ≡ link.names) × (names ≡ false → to ≡ six_of h 24)
 
 -- Which port outside a packet leaves from that machine `vm` sends from its port `inner`, where `talks` are the connections as they were before it: that
--- of the note, if there is one of the peer; else that of the only way that leads there; else one of a connection of the machine's own,
--- which is 40000 or more. Not for ICMP, which has no ports, nor for what asks ratvisor for a name.
-abbrev pub Honours : List Talk → Ways → ℕ → Head → ℕ → Bool → ℕ → ℕ → Type 0
-Honours talks w vm h l4 names to port =
+-- of the note, if there is one of the peer that its own headers say; else that of the only way that leads there; else one of a connection of the machine's
+-- own, which is 40000 or more. Not for ICMP, which has no ports, nor for what, by its headers, asks ratvisor for a name.
+abbrev pub Honours : List Talk → Ways → ℕ → Head → ℕ → ℕ → Type 0
+Honours talks w vm h l4 port =
   let protocol = byte h 9 in
   let inner = two h (port_place protocol l4 true) in
   let what = came_key protocol (vm % 64) inner (peer h protocol l4 false) in
-  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (names ≡ true) ⊎ Marked talks what to port
-    ⊎ (Unmarked talks what to × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
+  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (asks w vm h l4 ≡ true) ⊎ Marked talks what (four_of h 16) port
+    ⊎ (Unmarked talks what (four_of h 16) × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
 
 abbrev pub sum_place : ℕ → ℕ → ℕ
 sum_place protocol l4 = cond (eqb protocol 6) (l4 + 16) (cond (eqb protocol 17) (l4 + 6) (l4 + 2))
@@ -337,15 +386,6 @@ AnswersSix t h quoted n =
       × SixAt h (address_place_six (not quoted)) t.there
       × (t.what ≡ key protocol (t.what / 1024) (t.what / 65536 % 65536) (peer h protocol 40 (not quoted))
           (eqb (t.what / 281474976710656) 1))
-
--- A machine's own address: 10.213.N.2 in its private network, or the one that it has in a segment of ratvisor's; and ratvisor's
--- in that network, the first.
-unfoldable pub own : Ways → ℕ → ℕ
-own w vm =
-    let home = get_or w.homes (vm % 64) 0 % 4294967296 in cond (eqb home 0) (181731330 + vm % 64 * 256) home
-
-abbrev pub inside : Ways → ℕ → ℕ
-inside w vm = own w vm / 256 * 256 + 1
 
 -- `new` is what the headers `old` of a packet of the connection `t` become for the machine that opened it:
 -- the machine's own address and port are where the packet goes, or with `quoted`, where it came from. If
@@ -710,16 +750,24 @@ ForIt old new vm at = Between old.share new.share (old.share.at (vm % 64)) (old.
 abbrev pub Ported : ℕ → Type 0
 Ported protocol = (protocol ≡ 6) ⊎ (protocol ≡ 17)
 
+-- What the machine sees of whom a packet is from is what the packet said when it came: the protocol, the length of its header, the address and the port.
+abbrev pub SameSource : ℕ → ℕ → Head → Head → Type 0
+SameSource protocol l4 h n = (byte h 0 % 16 * 4 ≡ l4) × (byte n 0 ≡ byte h 0) × (byte n 9 ≡ byte h 9) × (four n 12 ≡ four h 12)
+  × (two n (port_place protocol l4 true) ≡ two h (port_place protocol l4 true))
+
+abbrev pub SameSourceSix : ℕ → Head → Head → Six → Type 0
+SameSourceSix protocol h n from_ = (byte n 6 ≡ byte h 6) × SixAt n 8 from_ × (two n (port_place protocol 40 true) ≡ two h (port_place protocol 40 true))
+
 abbrev pub InFour : Machine → Machine → Ways → ℕ → ℕ → ℕ → Head → Head → Type 0
 InFour old new ways vm protocol l4 h n =
   Leads ways (two h (port_place protocol l4 false)) vm (two n (port_place protocol l4 false))
-    × (four n 16 ≡ own ways vm) × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+    × (four n 16 ≡ own ways vm) × ForIt old new vm 131072 × Seen old new 131096 n 0 80 × SameSource protocol l4 h n
 
 abbrev pub InSix : Machine → Machine → Ways → Link → ℕ → ℕ → Head → Head → Six → Six → Type 0
 InSix old new ways link vm protocol h n from_ own =
   Leads ways (two h (port_place protocol 40 false)) vm (two n (port_place protocol 40 false))
     × SixAt n 24 own × (own.high % 65536 ≡ vm) × (own.low ≡ get_or link.places vm 0)
-    × SixAt h 8 from_ × NearSix link from_ × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+    × SixAt h 8 from_ × NearSix link from_ × ForIt old new vm 131072 × Seen old new 131096 n 0 80 × SameSourceSix protocol h n from_
 
 -- Or because it answers the connection `n`, which machine `vm` opened; or is an ICMP error about a packet of it.
 abbrev pub BackFour : Machine → Machine → Ways → List Talk → ℕ → Type 0
@@ -752,8 +800,8 @@ DecidedSix old new ways sixes six link =
   (Uncopied old.share new.share × (six ≡ sixes))
     ⊎ ((vm : ℕ) × (protocol : ℕ) × (h : Head) × (n : Head) × (from_ : Six) × (own : Six) × Ported protocol × (byte h 6 ≡ protocol) × Welcome ways vm
         × InSix old new ways link vm protocol h n from_ own
-        × EntersSix sixes six ways vm (came_key protocol vm (two n (port_place protocol 40 false)) (peer h protocol 40 true)) from_
-            (two h (port_place protocol 40 false)) (two n (port_place protocol 40 false)))
+        × ((times : Times) × EntersSix sixes six times (came_key protocol vm (two n (port_place protocol 40 false)) (peer h protocol 40 true)) from_
+            (two h (port_place protocol 40 false))))
     ⊎ ((vm : ℕ) × Welcome ways vm × BackSix old new sixes vm × (six ≡ sixes))
 
 abbrev pub Decided : Machine → Machine → Ways → List Talk → List Talk → List TalkSix → List TalkSix → Link → Type 0
@@ -761,8 +809,8 @@ Decided old new ways fours four sixes six link =
   (DecidedSix old new ways sixes six link × (four ≡ fours))
     ⊎ ((vm : ℕ) × (protocol : ℕ) × (l4 : ℕ) × (h : Head) × (n : Head) × Ported protocol × (byte h 9 ≡ protocol) × Welcome ways vm
         × InFour old new ways vm protocol l4 h n
-        × Enters fours four ways vm (came_key protocol vm (two n (port_place protocol l4 false)) (peer h protocol l4 true)) (four_of h 12)
-            (two h (port_place protocol l4 false)) (two n (port_place protocol l4 false)) × (six ≡ sixes))
+        × ((times : Times) × Enters fours four times (came_key protocol vm (two n (port_place protocol l4 false)) (peer h protocol l4 true)) (four_of h 12)
+            (two h (port_place protocol l4 false))) × (six ≡ sixes))
     ⊎ ((vm : ℕ) × Welcome ways vm × BackFour old new ways fours vm × (four ≡ fours) × (six ≡ sixes))
 
 -- What ratvisor tells a machine of its network over IPv6, and what it offers one over IPv4, is what the machine gets.
@@ -817,16 +865,16 @@ LeavesFour old new lease ways was talks vm h r =
     × (r.at ≡ 133130) × (two h 2 + 14 < 60 → r.len ≡ 60) × (60 ≤ two h 2 + 14 → r.len ≡ two h 2 + 14)
     × ((i : ℕ) → i < 80 → i < two h 2 → new.share.put (133144 + i) ≡ byte n i)
     × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
-    × Honours was ways vm h l4 names to (two n (port_place (byte h 9) l4 true))
+    × Honours was ways vm h l4 (two n (port_place (byte h 9) l4 true)) × Goes lease ways vm h l4 names to
 
 -- The same over IPv6, where only a peer on the link outside has ways in.
-abbrev pub HonoursSix : List TalkSix → Ways → Link → ℕ → Head → Bool → Six → ℕ → Type 0
-HonoursSix talks w link vm h names to port =
+abbrev pub HonoursSix : List TalkSix → Ways → Link → ℕ → Head → ℕ → Type 0
+HonoursSix talks w link vm h port =
   let protocol = byte h 6 in
   let inner = two h (port_place protocol 40 true) in
   let what = came_key protocol (vm % 64) inner (peer h protocol 40 false) in
-  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (names ≡ true) ⊎ (¬ NearSix link to) ⊎ MarkedSix talks what to port
-    ⊎ (UnmarkedSix talks what to × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
+  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (asks_six h ≡ true) ⊎ (¬ NearSix link (six_of h 24)) ⊎ MarkedSix talks what (six_of h 24) port
+    ⊎ (UnmarkedSix talks what (six_of h 24) × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
 
 unfoldable pub LeavesSix : Machine → Machine → Link → Ways → List TalkSix → List TalkSix → ℕ → Head → Frame → Type 0
 LeavesSix old new link ways was talks vm h r =
@@ -838,7 +886,7 @@ LeavesSix old new link ways was talks vm h r =
     × (to.high / 65536 ≢ net / 65536) × HopSix link to hop × CardedSix link hop (card_at new 133130)
     × (r.at ≡ 133130) × (r.len ≡ rest + 54) × Stands new 133144 n 0 80
     × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
-    × HonoursSix was ways link vm h names to (two n (port_place (byte h 6) 40 true))
+    × HonoursSix was ways link vm h (two n (port_place (byte h 6) 40 true)) × GoesSix link h names to
 
 -- Or it is ratvisor's own question for a neighbour's card, with ratvisor's own address, and nothing of a machine's.
 unfoldable pub AsksFour : Machine → Machine → ℕ → Frame → Type 0

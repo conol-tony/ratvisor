@@ -9,9 +9,9 @@ from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+
 from native.Bits use bit_and-one, test_bit-bit_or, test_bit-div-two-pow, test_bit-two-pow, two-pow-lt-two-pow
 from native.Nat use mod-eq_of_lt, one-mul
 from Rv.Machine use Machine, WordsOnlyIn
-from Rattle.rv_net.specs use Admitted, BackFour, BackSix, Decided, DecidedSix, EndsWith, Enters, EntersSix, Forked, Gated, Honours, HonoursSix, InFour, InSix, LeadsBy, Marked, IsFour, IsSix, NearSix, NoOnly, Ported, four_of, byte, key, MarkedAt, MarkedSix, Single, Unled, UnmarkedBelow, UnmarkedSixBelow, Unmarked, UnmarkedSix, Welcome, came_key, gate, peer, OpenTo, port_place, talk, talk_six, Leads, FitsAt, FitsAtSix, Among, first_four, first_long, Closes, Doubted, Keeps, Moved, OnlyOpen, LeavesFour, LeavesSix, AsksSix, ArpBack, NdpBack, Wishes, Wish, Seeks, Local, AsksFour, IsNat, StandsWhole, Asked, Unasked, Handled, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.specs use Admitted, BackFour, BackSix, Decided, DecidedSix, EndsWith, Enters, EntersSix, Goes, GoesSix, Yields, waits, asks, asks_six, six_of, four, SixAt, Unmarked, UnmarkedSix, first_four, first_long, Forked, Gated, Honours, HonoursSix, InFour, InSix, LeadsBy, Marked, IsFour, IsSix, NearSix, NoOnly, Ported, four_of, byte, key, MarkedAt, MarkedSix, MarkedSixAt, Single, Unled, UnmarkedBelow, UnmarkedSixBelow, Unmarked, UnmarkedSix, Welcome, came_key, gate, peer, OpenTo, port_place, talk, talk_six, Leads, FitsAt, FitsAtSix, Among, first_four, first_long, Closes, Doubted, Keeps, Moved, OnlyOpen, LeavesFour, LeavesSix, AsksSix, ArpBack, NdpBack, Wishes, Wish, Seeks, Local, AsksFour, IsNat, StandsWhole, Asked, Unasked, Handled, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
 from Rattle.rv_switch.types use Frame as Original, Graph
-from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Way, Ways, Wires
+from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Times, Way, Ways, Wires
 from std.Logic use inl, inr, ◌⊎◌
 from std.Bool use Bool, false, not, true, true≢false
 from native.Decide use dec_lt, ℕ_discrete
@@ -2071,29 +2071,39 @@ fits_six what ip host n t own_ is among =
     let bit : eqb (what / 512 % 2) 1 ≡ false = subst (λ (x : ℕ). eqb x 1 ≡ false) (sym own_) refl in
     subst (λ (x : TalkSix). FitsAtSix x n) (sym is) (subst (λ (b : Bool). Among (first_long what ip (cond b 0 host)) n) (sym bit) among)
 
+origin_four : (what ip : ℕ) (t : Talk) → ip < 4294967296 → t ≡ record { what = what; there = ip } → first_four t.what (t.there % 4294967296) ≡ first_four what ip
+origin_four what ip t small is = ap (λ (x : Talk). first_four x.what (x.there % 4294967296)) is ∙ ap (λ k. first_four what k) (mod-eq_of_lt small)
+
+origin_six : (what : ℕ) (ip : Six) (host : ℕ) (t : TalkSix) → what / 512 % 2 ≡ 0 → t ≡ record { what = what; there = ip; host = host }
+    → first_long t.what t.there (cond (eqb (t.what / 512 % 2) 1) 0 t.host) ≡ first_long what ip host
+origin_six what ip host t own_ is =
+    let bit : eqb (what / 512 % 2) 1 ≡ false = subst (λ (x : ℕ). eqb x 1 ≡ false) (sym own_) refl in
+    ap (λ (x : TalkSix). first_long x.what x.there (cond (eqb (x.what / 512 % 2) 1) 0 x.host)) is ∙ ap (λ b. first_long what ip (cond b 0 host)) bit
+
 pub connection-returns-then-there-ip-clause-fits {𝓁} : connection-returns-then-there-ip-clause-fits-goal {𝓁}
-connection-returns-then-there-ip-clause-fits known =
+connection-returns-then-there-ip-clause-fits known few =
     let what_ = known.args.what in
     let ip_ = known.args.ip in
     let in_ : known.n.result < length known.args.talks.old = grind (known.n.is, known.ranges) in
     let is : talk known.args.talks.new known.n.result ≡ record { what = what_; there = ip_ } =
       ap (λ l. talk l known.n.result) known.end-talks
         ∙ grind (get_elem?-eq-get_or known.args.talks.old (record { what = 0; there = 0 }) in_, known.element-talks.is, known.if-what-what.is, known.if-there-ip.is) in
-    fits_four what_ ip_ known.n.result _ known.requires.1 is
+    fits_four what_ ip_ known.n.result _ known.requires.2 is
       (known.loop-i.i, known.loop-i-test.is, known.n.is ∙ ap (λ k. (k + known.loop-i.i) % 4096) known.first_of-start.ensures.value.1)
 
 pub connection-returns-clause-fits {𝓁} : connection-returns-clause-fits-goal {𝓁}
-connection-returns-clause-fits known =
+connection-returns-clause-fits known few =
     let what_ = known.args.what in
     let ip_ = known.args.ip in
+    let was = known.loop-i.invariant in
     let is : talk known.args.talks.new known.loop-i.oldest ≡ record { what = what_; there = ip_ } =
       ap (λ l. talk l known.loop-i.oldest) known.end-talks
-        ∙ get_or-set_same known.args.talks.old known.loop-i.oldest _ _ (grind (known.loop-i.invariant.2, known.ranges)) in
-    fits_four what_ ip_ known.loop-i.oldest _ known.requires.1 is
-      (subst (λ k. Among k known.loop-i.oldest) known.first_of-start.ensures.value.1 known.loop-i.invariant.4)
+        ∙ get_or-set_same known.args.talks.old known.loop-i.oldest _ _ (grind (known.if-oldest-ge4096.is, known.ranges)) in
+    fits_four what_ ip_ known.loop-i.oldest _ known.requires.2 is
+      (subst (λ k. Among k known.loop-i.oldest) was.2 (elim was.4 [ | inl none ↦ absurd (omega (none, few)) | inr (i, low, at, spare) ↦ (i, low, at) ]))
 
 pub connection_six-returns-then-host-host-clause-fits {𝓁} : connection_six-returns-then-host-host-clause-fits-goal {𝓁}
-connection_six-returns-then-host-host-clause-fits known =
+connection_six-returns-then-host-host-clause-fits known few =
     let n = known.n.result in
     let in_ : n < length known.args.talks.old = grind (known.n.is, known.ranges) in
     let is : talk_six known.args.talks.new n ≡ record { what = known.args.what; there = known.args.ip; host = known.args.host } =
@@ -2102,12 +2112,13 @@ connection_six-returns-then-host-host-clause-fits known =
       (known.loop-i.i, known.loop-i-test.is, known.n.is ∙ ap (λ k. (k + known.loop-i.i) % 4096) known.first_six-start.ensures.value.1)
 
 pub connection_six-returns-clause-fits {𝓁} : connection_six-returns-clause-fits-goal {𝓁}
-connection_six-returns-clause-fits known =
+connection_six-returns-clause-fits known few =
     let n = known.loop-i.oldest in
+    let was = known.loop-i.invariant in
     let is : talk_six known.args.talks.new n ≡ record { what = known.args.what; there = known.args.ip; host = known.args.host } =
-      ap (λ l. talk_six l n) known.end-talks ∙ get_or-set_same known.args.talks.old n _ _ (grind (known.loop-i.invariant.2, known.ranges)) in
+      ap (λ l. talk_six l n) known.end-talks ∙ get_or-set_same known.args.talks.old n _ _ (grind (known.if-oldest-ge4096.is, known.ranges)) in
     fits_six known.args.what known.args.ip known.args.host n _ known.requires.1 is
-      (subst (λ k. Among k n) known.first_six-start.ensures.value.1 known.loop-i.invariant.4)
+      (subst (λ k. Among k n) was.2 (elim was.4 [ | inl none ↦ absurd (omega (none, few)) | inr (i, low, at, spare) ↦ (i, low, at) ]))
 
 pub from_machine_six-returns-clause-talks {𝓁} : from_machine_six-returns-clause-talks-goal {𝓁}
 from_machine_six-returns-clause-talks known =
@@ -2116,36 +2127,41 @@ from_machine_six-returns-clause-talks known =
     let six : OnlyToSix old known.if-way.sixes vm = elim known.if-way.branch [
       | inl way ↦ subst (λ l. OnlyToSix old l vm) (sym way.sixes-is) (0, (λ i _. refl), inl refl)
       | inr way ↦ subst (λ l. OnlyToSix old l vm) (sym way.sixes-is)
-          (way.open_six-n.result, way.open_six-n.ensures.others, inr (grind (way.open_six-n.ensures.opened), way.open_six-n.ensures.fits, (λ none. absurd (omega (sym way.open_six-n.ensures.opened.0 ∙ none))))) ] in
+          (way.open_six-n.result, way.open_six-n.ensures.others, (let few : way.open_six-n.result < 4096 = omega (known.if-n-ge4096.is, way.n-is) in let is = (way.open_six-n.ensures.opened few).0 in
+            inr (grind (is), way.open_six-n.ensures.fits few, (λ none. absurd (omega (sym is ∙ none))), way.open_six-n.ensures.own few, way.open_six-n.ensures.spares few))) ] in
     ( subst (λ l. OnlyTo known.args.fours.old l vm) (sym known.end-fours) (0, (λ i _. refl), inl refl),
       subst (λ l. OnlyToSix old l vm) (sym known.end-sixes) six )
 
 -- ---- From which port outside a packet leaves, and what is noted of one that came.
 
+-- An address that was read from the headers is the one that they say.
+six_is : (h : Head) (at : ℕ) (ip : Six) → SixAt h at ip → ip ≡ six_of h at
+six_is h at ip (high_, low_) = ap (λ x. record { high = x; low = ip.low }) (sym high_) ∙ ap (λ x. record { high = four h at * 4294967296 + four h (at + 4); low = x }) (sym low_)
+
 -- What `way_back` found decides about the port that it leaves from: `found` is 0 if it is a connection of the machine's own, which has 40000 or more.
-honours_by : (was : List Talk) (w : Ways) (vm : ℕ) (h : Head) (l4 : ℕ) (names : Bool) (to port found what : ℕ)
+honours_by : (was : List Talk) (w : Ways) (vm : ℕ) (h : Head) (l4 : ℕ) (to port found what : ℕ) → to ≡ four_of h 16
     → (found ≢ 0 → port ≡ found) → (found ≡ 0 → 40000 ≤ port)
     → what ≡ came_key (byte h 9) (vm % 64) (two h (port_place (byte h 9) l4 true)) (peer h (byte h 9) l4 false)
     → ((found ≢ 0) × Marked was what to found) ⊎ (Unmarked was what to
         × (((found ≢ 0) × Leads w found (vm % 64) (two h (port_place (byte h 9) l4 true)) × Single w (vm % 64) (two h (port_place (byte h 9) l4 true)))
           ⊎ ((found ≡ 0) × NoOnly w (vm % 64) (two h (port_place (byte h 9) l4 true)))))
-    → Honours was w vm h l4 names to port
-honours_by was w vm h l4 names to port found what its own_ is noted_ = elim noted_ [
-  | inl (some, marked) ↦ inr (inr (inl (subst (λ p. Marked was _ to p) (sym (its some)) (subst (λ x. Marked was x to found) is marked))))
-  | inr (unmarked, either) ↦ inr (inr (inr (subst (λ x. Unmarked was x to) is unmarked, elim either [
+    → Honours was w vm h l4 port
+honours_by was w vm h l4 to port found what dest its own_ is noted_ = elim noted_ [
+  | inl (some, marked) ↦ inr (inr (inl (subst (λ p. Marked was _ _ p) (sym (its some)) (subst (λ x. Marked was x _ found) is (subst (λ x. Marked was what x found) dest marked)))))
+  | inr (unmarked, either) ↦ inr (inr (inr (subst (λ x. Unmarked was x _) is (subst (λ x. Unmarked was what x) dest unmarked), elim either [
     | inl (some, leads, single) ↦ inl (subst (λ p. Leads w p (vm % 64) (two h (port_place (byte h 9) l4 true))) (sym (its some)) leads, single)
     | inr (none, only) ↦ inr (own_ none, only) ]))) ]
 
-honours_six : (was : List TalkSix) (w : Ways) (link : Link) (vm : ℕ) (h : Head) (names : Bool) (to : Six) (port found what : ℕ)
+honours_six : (was : List TalkSix) (w : Ways) (link : Link) (vm : ℕ) (h : Head) (to : Six) (port found what : ℕ) → to ≡ six_of h 24
     → (found ≢ 0 → port ≡ found) → (found ≡ 0 → 40000 ≤ port)
     → what ≡ came_key (byte h 6) (vm % 64) (two h (port_place (byte h 6) 40 true)) (peer h (byte h 6) 40 false)
     → ((found ≢ 0) × MarkedSix was what to found) ⊎ (UnmarkedSix was what to
         × (((found ≢ 0) × Leads w found (vm % 64) (two h (port_place (byte h 6) 40 true)) × Single w (vm % 64) (two h (port_place (byte h 6) 40 true)))
           ⊎ ((found ≡ 0) × NoOnly w (vm % 64) (two h (port_place (byte h 6) 40 true)))))
-    → HonoursSix was w link vm h names to port
-honours_six was w link vm h names to port found what its own_ is noted_ = elim noted_ [
-  | inl (some, marked) ↦ inr (inr (inr (inl (subst (λ p. MarkedSix was _ to p) (sym (its some)) (subst (λ x. MarkedSix was x to found) is marked)))))
-  | inr (unmarked, either) ↦ inr (inr (inr (inr (subst (λ x. UnmarkedSix was x to) is unmarked, elim either [
+    → HonoursSix was w link vm h port
+honours_six was w link vm h to port found what dest its own_ is noted_ = elim noted_ [
+  | inl (some, marked) ↦ inr (inr (inr (inl (subst (λ p. MarkedSix was _ _ p) (sym (its some)) (subst (λ x. MarkedSix was x _ found) is (subst (λ x. MarkedSix was what x found) dest marked))))))
+  | inr (unmarked, either) ↦ inr (inr (inr (inr (subst (λ x. UnmarkedSix was x _) is (subst (λ x. UnmarkedSix was what x) dest unmarked), elim either [
     | inl (some, leads, single) ↦ inl (subst (λ p. Leads w p (vm % 64) (two h (port_place (byte h 6) 40 true))) (sym (its some)) leads, single)
     | inr (none, only) ↦ inr (own_ none, only) ])))) ]
 
@@ -2164,7 +2180,7 @@ from_machine-returns-clause-goes known some =
     let was = known.args.fours.old in
     let ways = known.args.ways.now in
     let to = known.if-names.to in
-    let names = known.after-if-to-own-2.names in
+    let names = known.asks-names.result in
     let port = two known.given_out-new.result (port_place (byte h 9) l4 true) in
     let its : byte h 9 ≡ known.protocol.result = grind (default_tactic, known.protocol.is, known.element-h-bytes.is) in
     let at : port ≡ known.if-way-2.port_there = known.given_out-new.ensures.value.1 in
@@ -2175,16 +2191,20 @@ from_machine-returns-clause-goes known some =
     let own_ : found ≡ 0 → 40000 ≤ port = (λ none. elim known.if-way-2.branch [
       | inl way ↦ absurd (grind (known.way.is, way.if-way-2.is, none))
       | inr way ↦ omega (at, way.port_there-is, way.port_there.is) ]) in
-    let honours : Honours was ways vm h l4 names to port = elim known.after-if-protocol-eq1.branch [
+    let goes : Goes known.args.lease.old ways vm h l4 names to = 
+      ( known.asks-names.ensures.value,
+        (λ yes_. elim known.if-names.branch [ | inl way ↦ way.to-is ∙ way.to.is | inr way ↦ absurd (true≢false (sym yes_ ∙ way.if-names.is)) ]),
+        (λ none. elim known.if-names.branch [ | inl way ↦ absurd (true≢false (sym way.if-names.is ∙ none)) | inr way ↦ way.to-is ∙ known.four-to.ensures.value.0 ]) ) in
+    let honours : Honours was ways vm h l4 port = elim known.after-if-protocol-eq1.branch [
       | inl way ↦ elim way.after-if-protocol-eq1-2.branch [
         | inl ping ↦ inl ((λ is. absurd (omega (is, its, ping.if-protocol-eq1-2.is))), λ is. absurd (omega (is, its, ping.if-protocol-eq1-2.is)))
-        | inr asks ↦ inr (inl asks.if-names-else-protocol-eq1.is) ]
+        | inr named ↦ inr (inl (sym goes.0 ∙ named.if-names-else-protocol-eq1.is)) ]
       | inr way ↦
         let inner : known.two-port.result ≡ two h (port_place (byte h 9) l4 true) = grind (default_tactic, known.two-port.ensures, its) in
         let there : known.peer-there.result ≡ peer h (byte h 9) l4 false = known.peer-there.ensures.value.0 ∙ ap (λ p. peer h p l4 false) (sym its) in
         let few : way.way_back-way_port.result ≢ 65536 = (λ is. absurd (omega (is, way.way_port-is, known.if-way_port-ge65536.is))) in
         let noted_ = way.way_back-way_port.ensures.noted few in
-        honours_by was ways vm h l4 names to port way.way_back-way_port.result (way.what_of.result + 512)
+        honours_by was ways vm h l4 to port way.way_back-way_port.result (way.what_of.result + 512) (goes.2 way.if-names-else-protocol-eq1.is)
           (λ one. led (λ none. one (sym way.way_port-is ∙ none)) ∙ way.way_port-is) (λ none. own_ (way.way_port-is ∙ none))
           (key_of way.what_of.result known.protocol.result vm known.two-port.result known.peer-there.result _ _ _ way.what_of.ensures.key (sym its) inner there)
           (subst (λ i. ((way.way_back-way_port.result ≢ 0) × Marked was (way.what_of.result + 512) to way.way_back-way_port.result) ⊎ (Unmarked was (way.what_of.result + 512) to
@@ -2207,7 +2227,7 @@ from_machine_six-returns-clause-goes known some =
     let was = known.args.sixes.old in
     let ways = known.args.ways.now in
     let to : Six = record { high = known.if-names.to-high; low = known.if-names.to-low } in
-    let names = known.after-if-to_own-2.names in
+    let names = known.asks_six-names.result in
     let link_ : Link = record known.args.link.old { places = set known.args.link.old.places (vm % 64) known.six_in-from.result.low } in
     let port = two known.given_out_six-new.result (port_place (byte h 6) 40 true) in
     let its : byte h 6 ≡ known.protocol.result = grind (default_tactic, known.protocol.is, known.element-h-bytes.is) in
@@ -2219,18 +2239,27 @@ from_machine_six-returns-clause-goes known some =
     let own_ : found ≡ 0 → 40000 ≤ port = (λ none. elim known.if-way-2.branch [
       | inl way ↦ absurd (grind (known.way.is, way.if-way-2.is, none))
       | inr way ↦ omega (at, way.port_there-is, way.port_there.is) ]) in
-    let honours : HonoursSix was ways link_ vm h names to port = elim known.after-if-protocol-eq58.branch [
+    let goes : GoesSix link_ h names to = 
+      ( known.asks_six-names.ensures.value,
+        (λ yes_. elim known.if-names.branch [
+          | inl way ↦ ap (λ x. record { high = x; low = known.if-names.to-low }) way.to-high-is ∙ ap (λ x. record { high = known.args.link.old.names.high; low = x }) way.to-low-is
+          | inr way ↦ absurd (true≢false (sym yes_ ∙ way.if-names.is)) ]),
+        (λ none. elim known.if-names.branch [
+          | inl way ↦ absurd (true≢false (sym way.if-names.is ∙ none))
+          | inr way ↦ ap (λ x. record { high = x; low = known.if-names.to-low }) way.to-high-is ∙ ap (λ x. record { high = known.six_in-to.result.high; low = x }) way.to-low-is
+              ∙ six_is h 24 _ known.six_in-to.ensures.value ]) ) in
+    let honours : HonoursSix was ways link_ vm h port = elim known.after-if-protocol-eq58.branch [
       | inl way ↦ elim way.after-if-protocol-eq58-2.branch [
         | inl first ↦ elim first.after-if-protocol-eq58-3.branch [
           | inl ping ↦ inl ((λ is. absurd (omega (is, its, ping.if-protocol-eq58-2.is))), λ is. absurd (omega (is, its, ping.if-protocol-eq58-2.is)))
-          | inr asks ↦ inr (inl asks.if-names-else-protocol-eq58.is) ]
-        | inr far ↦ inr (inr (inl (known.near_six-close_by.ensures.not far.if-not-close_by.is))) ]
+          | inr named ↦ inr (inl (sym goes.0 ∙ named.if-names-else-protocol-eq58.is)) ]
+        | inr far ↦ inr (inr (inl (subst (λ x. ¬ NearSix link_ x) (goes.2 far.if-names-else-protocol-eq58.is) (known.near_six-close_by.ensures.not far.if-not-close_by.is)))) ]
       | inr way ↦
         let inner : known.two-port.result ≡ two h (port_place (byte h 6) 40 true) = grind (default_tactic, known.two-port.ensures, its) in
         let there : known.peer-there.result ≡ peer h (byte h 6) 40 false = known.peer-there.ensures.value.0 ∙ ap (λ p. peer h p 40 false) (sym its) in
         let few : way.way_back_six-way_port.result ≢ 65536 = (λ is. absurd (omega (is, way.way_port-is, known.if-way_port-ge65536.is))) in
         let noted_ = way.way_back_six-way_port.ensures.noted few in
-        honours_six was ways link_ vm h names to port way.way_back_six-way_port.result (way.what_of.result + 512)
+        honours_six was ways link_ vm h to port way.way_back_six-way_port.result (way.what_of.result + 512) (goes.2 way.if-names-else-protocol-eq58.is)
           (λ one. led (λ none. one (sym way.way_port-is ∙ none)) ∙ way.way_port-is) (λ none. own_ (way.way_port-is ∙ none))
           (key_of way.what_of.result known.protocol.result vm known.two-port.result known.peer-there.result _ _ _ way.what_of.ensures.key (sym its) inner there)
           (subst (λ i. ((way.way_back_six-way_port.result ≢ 0) × MarkedSix was (way.what_of.result + 512) to way.way_back_six-way_port.result) ⊎ (UnmarkedSix was (way.what_of.result + 512) to
@@ -2253,17 +2282,15 @@ two_past : (a b : Head) (at : ℕ) → OnlyIn a b 10 2 → 12 ≤ at → two b a
 two_past a b at only past = ap (λ x. x * 256 + get_or b.bytes (at + 1) 0) (only at (inr past)) ∙ ap (λ x. get_or a.bytes at 0 * 256 + x) (only (at + 1) (inr (omega past)))
 
 -- What was noted is just what the packet's own headers say, and the port of the way that it came by.
-enters_as : (old new : List Talk) (w : Ways) (vm what what_ ip ip_ port port_ inner inner_ : ℕ) → what ≡ what_ → ip ≡ ip_ → port ≡ port_ → inner ≡ inner_
-    → Enters old new w vm what ip port inner → Enters old new w vm what_ ip_ port_ inner_
-enters_as old new w vm what what_ ip ip_ port port_ inner inner_ one two_ three four_ is =
-    subst (λ x. Enters old new w vm x ip_ port_ inner_) one (subst (λ x. Enters old new w vm what x port_ inner_) two_
-      (subst (λ x. Enters old new w vm what ip x inner_) three (subst (λ x. Enters old new w vm what ip port x) four_ is)))
+enters_as : (old new : List Talk) (times : Times) (what what_ ip ip_ port port_ : ℕ) → what ≡ what_ → ip ≡ ip_ → port ≡ port_
+    → Enters old new times what ip port → Enters old new times what_ ip_ port_
+enters_as old new times what what_ ip ip_ port port_ one two_ three is =
+    subst (λ x. Enters old new times x ip_ port_) one (subst (λ x. Enters old new times what x port_) two_ (subst (λ x. Enters old new times what ip x) three is))
 
-enters_six_as : (old new : List TalkSix) (w : Ways) (vm what what_ : ℕ) (ip : Six) (port port_ inner inner_ : ℕ) → what ≡ what_ → port ≡ port_ → inner ≡ inner_
-    → EntersSix old new w vm what ip port inner → EntersSix old new w vm what_ ip port_ inner_
-enters_six_as old new w vm what what_ ip port port_ inner inner_ one three four_ is =
-    subst (λ x. EntersSix old new w vm x ip port_ inner_) one
-      (subst (λ x. EntersSix old new w vm what ip x inner_) three (subst (λ x. EntersSix old new w vm what ip port x) four_ is))
+enters_six_as : (old new : List TalkSix) (times : Times) (what what_ : ℕ) (ip : Six) (port port_ : ℕ) → what ≡ what_ → port ≡ port_
+    → EntersSix old new times what ip port → EntersSix old new times what_ ip port_
+enters_six_as old new times what what_ ip port port_ one three is =
+    subst (λ x. EntersSix old new times x ip port_) one (subst (λ x. EntersSix old new times what ip x) three is)
 
 pub from_outside-returns-then-found-ne0-clause-decided {𝓁} : from_outside-returns-then-found-ne0-clause-decided-goal {𝓁}
 from_outside-returns-then-found-ne0-clause-decided known =
@@ -2289,11 +2316,8 @@ from_outside-returns-then-found-ne0-clause-decided known =
         let what_ : way.what.result ≡ came_key p way.vm.result (two n (port_place p l4 false)) (peer h p l4 true) =
           way.what.is ∙ ap (λ x. x + 512) (way.what_of.ensures.key ∙ ap (λ x. key p way.vm.result x way.peer.result false) inner
             ∙ ap (λ x. key p way.vm.result (two n (port_place p l4 false)) x false) way.peer.ensures.value.0) in
-        let same_ : way.what.result / 65536 % 65536 ≡ two n (port_place p l4 false) =
-          (let all : way.what.result ≡ 1 + p * 2 + way.vm.result % 64 * 1024 + found / 65536 % 65536 * 65536 + way.peer.result * 4294967296 + 0 + 512 = way.what.is ∙ ap (λ x. x + 512) way.what_of.ensures.key in
-            elim ported [ | inl is ↦ omega (all, is) | inr is ↦ omega (all, is) ]) ∙ inner in
         inr (inl ( way.vm.result, p, l4, h, n, ported, its, subst (λ v. Welcome ways v) (sym way.vm.is) open_, way.lead_in.ensures.brought,
-          enters_as _ _ ways way.vm.result _ _ _ _ _ _ _ _ what_ known.four-from.ensures.value.0 (known.way_for-found.ensures.port some) same_ (way.note_in.ensures.value way.if-not-note_in.is),
+          (way.times_at-times.result, enters_as known.args.fours.old known.args.fours.new way.times_at-times.result way.what.result (came_key p way.vm.result (two n (port_place p l4 false)) (peer h p l4 true)) known.four-from.result (four_of h 12) (found % 65536) (two h (port_place p l4 false)) what_ known.four-from.ensures.value.0 (known.way_for-found.ensures.port some) (way.note_in.ensures.value way.if-not-note_in.is)),
           known.end-sixes ))
     | inr way ↦ inl (inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.end-hw) (uncopied_none old.share), known.end-sixes), way.end-fours) ]
 
@@ -2317,12 +2341,9 @@ from_outside_six-returns-then-found-ne0-clause-decided known =
         let what_ : way.what.result ≡ came_key p known.vm.result (two n (port_place p 40 false)) (peer h p 40 true) =
           way.what.is ∙ ap (λ x. x + 512) (way.what_of.ensures.key ∙ ap (λ x. key p known.vm.result x way.peer.result false) inner
             ∙ ap (λ x. key p known.vm.result (two n (port_place p 40 false)) x false) way.peer.ensures.value.0) in
-        let same_ : way.what.result / 65536 % 65536 ≡ two n (port_place p 40 false) =
-          (let all : way.what.result ≡ 1 + p * 2 + known.vm.result % 64 * 1024 + found / 65536 % 65536 * 65536 + way.peer.result * 4294967296 + 0 + 512 = way.what.is ∙ ap (λ x. x + 512) way.what_of.ensures.key in
-            elim ported [ | inl is ↦ omega (all, is) | inr is ↦ omega (all, is) ]) ∙ inner in
         subst (λ (l : Link). DecidedSix old known.args.hw.new ways known.args.sixes.old known.args.sixes.new l) (sym (known.end-link ∙ way.link-is))
           (inr (inl ( known.vm.result, p, h, n, _, _, ported, its, subst (λ v. Welcome ways v) (sym known.vm.is) open_, way.lead_in_six.ensures.brought,
-            enters_six_as _ _ ways known.vm.result _ _ _ _ _ _ _ what_ (known.way_for-found.ensures.port some) same_ (way.note_in_six.ensures.value way.if-not-note_in_six.is) )))
+            (way.times_at-times.result, enters_six_as known.args.sixes.old known.args.sixes.new way.times_at-times.result way.what.result (came_key p known.vm.result (two n (port_place p 40 false)) (peer h p 40 true)) known.six_in-from.result (found % 65536) (two h (port_place p 40 false)) what_ (known.way_for-found.ensures.port some) (way.note_in_six.ensures.value way.if-not-note_in_six.is)) )))
     | inr way ↦ inl (subst (λ (x : Machine). Uncopied old.share x.share) (sym way.end-hw) (uncopied_none old.share), way.end-sixes) ], known.end-fours)
 
 -- ---- What follows for a peer.
@@ -2349,48 +2370,133 @@ marked_once_six talks what ip p q (n, (is, port, (i, few, at, none))) (m, (is_, 
 leads_by : (w : Ways) (port vm inner : ℕ) → Leads w port vm inner → (i : ℕ) × (i < 64) × LeadsBy w i vm inner
 leads_by w port vm inner (i, few, port_, vm_, inner_, some) = (i, few, (some, vm_, inner_))
 
--- A peer spoke to the way in at `port`, which leads to port `inner` of machine `vm`, and what it sent was led in. As long as its note stays and the ways
--- are those, what the machine sends back to it leaves from just that port: never from another way's, nor from one of a connection of its own.
-pub answer_goes_back : (old new : List Talk) (w : Ways) (vm : ℕ) (h : Head) (l4 to port leaves : ℕ) → Ported (byte h 9) → port ≢ 0
-    → Leads w port (vm % 64) (two h (port_place (byte h 9) l4 true))
-    → Enters old new w (vm % 64) (came_key (byte h 9) (vm % 64) (two h (port_place (byte h 9) l4 true)) (peer h (byte h 9) l4 false)) to port (two h (port_place (byte h 9) l4 true))
-    → Honours new w vm h l4 false to leaves → leaves ≡ port
-answer_goes_back old new w vm h l4 to port leaves ported some led entered_ honours = elim honours [
-  | inl other ↦ absurd (elim ported [ | inl six ↦ other.0 six | inr udp ↦ other.1 udp ])
-  | inr (inl asks) ↦ absurd (true≢false (sym asks))
-  | inr (inr (inl marked)) ↦ elim entered_ [
-    | inl (n, others, has, note) ↦ marked_once new _ to leaves port marked (n, note)
-    | inr (same, none, single, one) ↦
-      let (m, (is, port_, (i, few, at, none_))) = marked in
-      absurd (none i few (subst (λ l. IsFour l _ to ((first_four _ to + i) % 4096)) same (subst (λ k. IsFour new _ to k) at is))) ]
-  | inr (inr (inr (unmarked, either))) ↦ elim entered_ [
-    | inl (n, others, has, (is, port_, (i, few, at, none_))) ↦ absurd (unmarked i few (subst (λ k. IsFour new _ to k) at is))
-    | inr (same, none, single, one) ↦ elim either [
-      | inl (leads, single_) ↦ single leaves port leads led
-      | inr (high, inl unled) ↦ (let (i, few, by) = leads_by w port _ _ led in absurd (unled i few by))
-      | inr (high, inr (inl two_)) ↦ absurd (one two_)
-      | inr (high, inr (inr zero_)) ↦ absurd (some (sym (single 0 port zero_ led))) ] ] ]
+-- The note of a peer, at place `m`, which is the first that has one, is that peer's until the time that was read for that place says that it waits no
+-- more: whatever else comes in by a way is noted elsewhere or not led in, and the same peer cannot come in by another way.
+pub waiting_kept : (old new : List Talk) (times : Times) (what ip port what_ ip_ port_ m : ℕ) → MarkedAt old what_ ip_ port_ m → Enters old new times what ip port
+    → ((i : ℕ) → i < 16 → m ≡ (first_four what ip + i) % 4096 → waits what_ (get_or times.used i 0) times.now ≡ true) → MarkedAt new what_ ip_ port_ m
+waiting_kept old new times what ip port what_ ip_ port_ m ((is, from_), leads, (j, few, at, none)) (n, others, has, (now_, port_now, first_), before) wait =
+    elim before [
+      | inl same ↦
+        let all : (k : ℕ) → talk new k ≡ talk old k = (λ k. elim (ℕ_discrete k n) [ | no other ↦ others k other | yes here ↦ subst (λ x. talk new x ≡ talk old x) (sym here) same ]) in
+        ( (ap (λ (t : Talk). t.what) (all m) ∙ is, ap (λ (t : Talk). t.there % 4294967296) (all m) ∙ from_), ap (λ (t : Talk). t.there / 4294967296 % 65536) (all m) ∙ leads,
+          (j, few, at, λ k less was. none k less (subst (λ (t : Talk). (t.what ≡ what_) × (t.there % 4294967296 ≡ ip_)) (all _) was)) )
+      | inr ((i, low, at_, spare), or_) ↦
+        let here : m ≢ n = (λ same. true≢false (sym (wait i low (same ∙ at_)) ∙ subst (λ w. waits w (get_or times.used i 0) times.now ≡ false) (ap (λ k. (talk old k).what) (sym same) ∙ is) spare)) in
+        let kept = others m here in
+        ( (ap (λ (t : Talk). t.what) kept ∙ is, ap (λ (t : Talk). t.there % 4294967296) kept ∙ from_), ap (λ (t : Talk). t.there / 4294967296 % 65536) kept ∙ leads,
+          (j, few, at, λ k less was. elim (ℕ_discrete ((first_four what_ ip_ + k) % 4096) n) [
+            | no other ↦ none k less (subst (λ (t : Talk). (t.what ≡ what_) × (t.there % 4294967296 ≡ ip_)) (others _ other) was)
+            | yes same_ ↦
+              let (its, from__) : IsFour new what_ ip_ n = subst (λ x. IsFour new what_ ip_ x) same_ was in
+              let one : what ≡ what_ = sym now_.0 ∙ its in
+              let two_ : ip ≡ ip_ = sym now_.1 ∙ from__ in
+              elim or_ [
+                | inl had ↦ none k less (subst (λ x. IsFour old what_ ip_ x) (sym same_) (had.0 ∙ one, had.1 ∙ two_))
+                | inr clean ↦ clean j few (subst (λ x. IsFour old what ip x) (at ∙ ap (λ x. (x + j) % 4096) (ap (λ x. first_four x ip_) (sym one) ∙ ap (λ x. first_four what x) (sym two_))) (is ∙ sym one, from_ ∙ sym two_)) ] ])) ]
 
-pub answer_goes_back_six : (old new : List TalkSix) (w : Ways) (link : Link) (vm : ℕ) (h : Head) (to : Six) (port leaves : ℕ) → Ported (byte h 6) → port ≢ 0 → NearSix link to
-    → Leads w port (vm % 64) (two h (port_place (byte h 6) 40 true))
-    → EntersSix old new w (vm % 64) (came_key (byte h 6) (vm % 64) (two h (port_place (byte h 6) 40 true)) (peer h (byte h 6) 40 false)) to port (two h (port_place (byte h 6) 40 true))
-    → HonoursSix new w link vm h false to leaves → leaves ≡ port
-answer_goes_back_six old new w link vm h to port leaves ported some near led entered_ honours = elim honours [
+pub waiting_kept_six : (old new : List TalkSix) (times : Times) (what : ℕ) (ip : Six) (port what_ : ℕ) (ip_ : Six) (port_ m : ℕ) → MarkedSixAt old what_ ip_ port_ m → EntersSix old new times what ip port
+    → ((i : ℕ) → i < 16 → m ≡ (first_long what ip 0 + i) % 4096 → waits what_ (get_or times.used i 0) times.now ≡ true) → MarkedSixAt new what_ ip_ port_ m
+waiting_kept_six old new times what ip port what_ ip_ port_ m ((is, from_), leads, (j, few, at, none)) (n, others, has, (now_, port_now, first_), before) wait =
+    elim before [
+      | inl same ↦
+        let all : (k : ℕ) → talk_six new k ≡ talk_six old k = (λ k. elim (ℕ_discrete k n) [ | no other ↦ others k other | yes here ↦ subst (λ x. talk_six new x ≡ talk_six old x) (sym here) same ]) in
+        ( (ap (λ (t : TalkSix). t.what) (all m) ∙ is, ap (λ (t : TalkSix). t.there) (all m) ∙ from_), ap (λ (t : TalkSix). t.host % 65536) (all m) ∙ leads,
+          (j, few, at, λ k less was. none k less (subst (λ (t : TalkSix). (t.what ≡ what_) × (t.there ≡ ip_)) (all _) was)) )
+      | inr ((i, low, at_, spare), or_) ↦
+        let here : m ≢ n = (λ same. true≢false (sym (wait i low (same ∙ at_)) ∙ subst (λ w. waits w (get_or times.used i 0) times.now ≡ false) (ap (λ k. (talk_six old k).what) (sym same) ∙ is) spare)) in
+        let kept = others m here in
+        ( (ap (λ (t : TalkSix). t.what) kept ∙ is, ap (λ (t : TalkSix). t.there) kept ∙ from_), ap (λ (t : TalkSix). t.host % 65536) kept ∙ leads,
+          (j, few, at, λ k less was. elim (ℕ_discrete ((first_long what_ ip_ 0 + k) % 4096) n) [
+            | no other ↦ none k less (subst (λ (t : TalkSix). (t.what ≡ what_) × (t.there ≡ ip_)) (others _ other) was)
+            | yes same_ ↦
+              let (its, from__) : IsSix new what_ ip_ n = subst (λ x. IsSix new what_ ip_ x) same_ was in
+              let one : what ≡ what_ = sym now_.0 ∙ its in
+              let two_ : ip ≡ ip_ = sym now_.1 ∙ from__ in
+              elim or_ [
+                | inl had ↦ none k less (subst (λ x. IsSix old what_ ip_ x) (sym same_) (had.0 ∙ one, had.1 ∙ two_))
+                | inr clean ↦ clean j few (subst (λ x. IsSix old what ip x) (at ∙ ap (λ x. (x + j) % 4096) (ap (λ x. first_long x ip_ 0) (sym one) ∙ ap (λ x. first_long what x 0) (sym two_))) (is ∙ sym one, from_ ∙ sym two_)) ] ])) ]
+
+-- Nor does a connection that a machine opens itself take the place, unless the time that was read for it then says that the peer waits no more.
+pub waiting_kept_out : (old new : List Talk) (vm what_ ip_ port_ m : ℕ) → what_ / 512 % 2 ≡ 1 → MarkedAt old what_ ip_ port_ m → OnlyTo old new vm
+    → MarkedAt new what_ ip_ port_ m ⊎ ((times : Times) × (start : ℕ) × Yields what_ start m times)
+waiting_kept_out old new vm what_ ip_ port_ m came ((is, from_), leads, (j, few, at, none)) (n, others, one) =
+    let kept_ : talk new m ≡ talk old m → MarkedAt new what_ ip_ port_ m = (λ kept.
+      ( (ap (λ (t : Talk). t.what) kept ∙ is, ap (λ (t : Talk). t.there % 4294967296) kept ∙ from_), ap (λ (t : Talk). t.there / 4294967296 % 65536) kept ∙ leads,
+        (j, few, at, λ k less was. elim (ℕ_discrete ((first_four what_ ip_ + k) % 4096) n) [
+          | no other ↦ none k less (subst (λ (t : Talk). (t.what ≡ what_) × (t.there % 4294967296 ≡ ip_)) (others _ other) was)
+          | yes same_ ↦ elim one [
+            | inl same ↦ none k less (subst (λ x. IsFour old what_ ip_ x) (sym same_) (subst (λ (t : Talk). (t.what ≡ what_) × (t.there % 4294967296 ≡ ip_)) same (subst (λ x. IsFour new what_ ip_ x) same_ was)))
+            | inr put ↦ absurd (omega (put.3, ap (λ x. (talk new x).what / 512 % 2) same_, ap (λ x. x / 512 % 2) was.0, came)) ] ])) ) in
+    elim (ℕ_discrete m n) [
+      | no other ↦ inl (kept_ (others m other))
+      | yes same ↦ elim one [
+        | inl stays ↦ inl (kept_ (subst (λ x. talk new x ≡ talk old x) (sym same) stays))
+        | inr (whose, fits, some, own_, (times, (i, low, at_, spare))) ↦
+          inr (times, _, (i, low, same ∙ at_, subst (λ w. waits w (get_or times.used i 0) times.now ≡ false) (ap (λ k. (talk old k).what) (sym same) ∙ is) spare)) ] ]
+
+pub waiting_kept_out_six : (old new : List TalkSix) (vm what_ : ℕ) (ip_ : Six) (port_ m : ℕ) → what_ / 512 % 2 ≡ 1 → MarkedSixAt old what_ ip_ port_ m → OnlyToSix old new vm
+    → MarkedSixAt new what_ ip_ port_ m ⊎ ((times : Times) × (start : ℕ) × Yields what_ start m times)
+waiting_kept_out_six old new vm what_ ip_ port_ m came ((is, from_), leads, (j, few, at, none)) (n, others, one) =
+    let kept_ : talk_six new m ≡ talk_six old m → MarkedSixAt new what_ ip_ port_ m = (λ kept.
+      ( (ap (λ (t : TalkSix). t.what) kept ∙ is, ap (λ (t : TalkSix). t.there) kept ∙ from_), ap (λ (t : TalkSix). t.host % 65536) kept ∙ leads,
+        (j, few, at, λ k less was. elim (ℕ_discrete ((first_long what_ ip_ 0 + k) % 4096) n) [
+          | no other ↦ none k less (subst (λ (t : TalkSix). (t.what ≡ what_) × (t.there ≡ ip_)) (others _ other) was)
+          | yes same_ ↦ elim one [
+            | inl same ↦ none k less (subst (λ x. IsSix old what_ ip_ x) (sym same_) (subst (λ (t : TalkSix). (t.what ≡ what_) × (t.there ≡ ip_)) same (subst (λ x. IsSix new what_ ip_ x) same_ was)))
+            | inr put ↦ absurd (omega (put.3, ap (λ x. (talk_six new x).what / 512 % 2) same_, ap (λ x. x / 512 % 2) was.0, came)) ] ])) ) in
+    elim (ℕ_discrete m n) [
+      | no other ↦ inl (kept_ (others m other))
+      | yes same ↦ elim one [
+        | inl stays ↦ inl (kept_ (subst (λ x. talk_six new x ≡ talk_six old x) (sym same) stays))
+        | inr (whose, fits, some, own_, (times, (i, low, at_, spare))) ↦
+          inr (times, _, (i, low, same ∙ at_, subst (λ w. waits w (get_or times.used i 0) times.now ≡ false) (ap (λ k. (talk_six old k).what) (sym same) ∙ is) spare)) ] ]
+
+-- As long as a peer's note is there, what the machine sends back to it, by its own headers and not to ratvisor's name server, leaves from just the port that
+-- is noted: never from another way's, nor from one of a connection of its own.
+pub answer_goes_back : (now_ : List Talk) (w : Ways) (vm : ℕ) (h : Head) (l4 port leaves : ℕ) → Ported (byte h 9) → asks w vm h l4 ≡ false
+    → Marked now_ (came_key (byte h 9) (vm % 64) (two h (port_place (byte h 9) l4 true)) (peer h (byte h 9) l4 false)) (four_of h 16) port
+    → Honours now_ w vm h l4 leaves → leaves ≡ port
+answer_goes_back now_ w vm h l4 port leaves ported plain note honours = elim honours [
   | inl other ↦ absurd (elim ported [ | inl six ↦ other.0 six | inr udp ↦ other.1 udp ])
-  | inr (inl asks) ↦ absurd (true≢false (sym asks))
+  | inr (inl named) ↦ absurd (true≢false (sym named ∙ plain))
+  | inr (inr (inl marked)) ↦ marked_once now_ _ _ leaves port marked note
+  | inr (inr (inr (unmarked, either))) ↦ (let (n, (is, port_, (i, few, at, none_))) = note in absurd (unmarked i few (subst (λ k. IsFour now_ _ _ k) at is))) ]
+
+pub answer_goes_back_six : (now_ : List TalkSix) (w : Ways) (link : Link) (vm : ℕ) (h : Head) (port leaves : ℕ) → Ported (byte h 6) → asks_six h ≡ false → NearSix link (six_of h 24)
+    → MarkedSix now_ (came_key (byte h 6) (vm % 64) (two h (port_place (byte h 6) 40 true)) (peer h (byte h 6) 40 false)) (six_of h 24) port
+    → HonoursSix now_ w link vm h leaves → leaves ≡ port
+answer_goes_back_six now_ w link vm h port leaves ported plain near note honours = elim honours [
+  | inl other ↦ absurd (elim ported [ | inl six ↦ other.0 six | inr udp ↦ other.1 udp ])
+  | inr (inl named) ↦ absurd (true≢false (sym named ∙ plain))
   | inr (inr (inl far)) ↦ absurd (far near)
-  | inr (inr (inr (inl marked))) ↦ elim entered_ [
-    | inl (n, others, has, note) ↦ marked_once_six new _ to leaves port marked (n, note)
-    | inr (same, none, single, one) ↦
-      let (m, (is, port_, (i, few, at, none_))) = marked in
-      absurd (none i few (subst (λ l. IsSix l _ to ((first_long _ to 0 + i) % 4096)) same (subst (λ k. IsSix new _ to k) at is))) ]
-  | inr (inr (inr (inr (unmarked, either)))) ↦ elim entered_ [
-    | inl (n, others, has, (is, port_, (i, few, at, none_))) ↦ absurd (unmarked i few (subst (λ k. IsSix new _ to k) at is))
-    | inr (same, none, single, one) ↦ elim either [
-      | inl (leads, single_) ↦ single leaves port leads led
-      | inr (high, inl unled) ↦ (let (i, few, by) = leads_by w port _ _ led in absurd (unled i few by))
-      | inr (high, inr (inl two_)) ↦ absurd (one two_)
-      | inr (high, inr (inr zero_)) ↦ absurd (some (sym (single 0 port zero_ led))) ] ] ]
+  | inr (inr (inr (inl marked))) ↦ marked_once_six now_ _ _ leaves port marked note
+  | inr (inr (inr (inr (unmarked, either)))) ↦ (let (n, (is, port_, (i, few, at, none_))) = note in absurd (unmarked i few (subst (λ k. IsSix now_ _ _ k) at is))) ]
+
+-- And when the way that is noted does not lead there any more, no answer to that peer leaves at all.
+pub gone_silent : (a b : Machine) (l : Lease) (w : Ways) (was now_ : List Talk) (vm : ℕ) (h : Head) (l4 port : ℕ) (out : Frame) → (p : LeavesFour a b l w was now_ vm h out) → Ported (byte h 9)
+    → l4 ≡ byte h 0 % 16 * 4 → asks w vm h l4 ≡ false → port < 40000
+    → Marked was (came_key (byte h 9) (vm % 64) (two h (port_place (byte h 9) l4 true)) (peer h (byte h 9) l4 false)) (four_of h 16) port
+    → ¬ Leads w port (vm % 64) (two h (port_place (byte h 9) l4 true)) → ⊥
+unfolding LeavesFour
+gone_silent a b l w was now_ vm h l4 port out (n, l4_, names, to, hop, puts, whole, from_, sent, others, sums, either, abroad, hops, cards, at, short, long, stands, far, honours, goes) ported length_ plain low note gone =
+    let same : l4_ ≡ l4 = sym whole.1 ∙ sym length_ in
+    let its : two n (port_place (byte h 9) l4_ true) ≡ port =
+      answer_goes_back was w vm h l4_ port _ ported (subst (λ x. asks w vm h x ≡ false) (sym same) plain)
+        (subst (λ x. Marked was (came_key (byte h 9) (vm % 64) (two h (port_place (byte h 9) x true)) (peer h (byte h 9) x false)) (four_of h 16) port) (sym same) note) honours in
+    elim either [
+      | inl leads ↦ gone (subst (λ x. Leads w port (vm % 64) (two h (port_place (byte h 9) x true))) same (subst (λ p. Leads w p (vm % 64) (two h (port_place (byte h 9) l4_ true))) its leads))
+      | inr (k, high, opened) ↦ absurd (omega (its, high, low)) ]
+
+pub gone_silent_six : (a b : Machine) (l : Link) (w : Ways) (was now_ : List TalkSix) (vm : ℕ) (h : Head) (port : ℕ) (out : Frame) → LeavesSix a b l w was now_ vm h out → Ported (byte h 6)
+    → asks_six h ≡ false → NearSix l (six_of h 24) → port < 40000
+    → MarkedSix was (came_key (byte h 6) (vm % 64) (two h (port_place (byte h 6) 40 true)) (peer h (byte h 6) 40 false)) (six_of h 24) port
+    → ¬ Leads w port (vm % 64) (two h (port_place (byte h 6) 40 true)) → ⊥
+unfolding LeavesSix
+gone_silent_six a b l w was now_ vm h port out (n, rest, names, net, host, to, hop, puts, whole, from_, whose, sent, others, sums, either, abroad, hops, cards, at, long, stands, far, honours, goes) ported plain near low note gone =
+    let its : two n (port_place (byte h 6) 40 true) ≡ port = answer_goes_back_six was w l vm h port _ ported plain near note honours in
+    elim either [
+      | inl leads ↦ gone (subst (λ p. Leads w p (vm % 64) (two h (port_place (byte h 6) 40 true))) its leads)
+      | inr (k, high, opened) ↦ absurd (omega (its, high, low)) ]
 
 -- A machine in a private network that the ways welcome has a gate that is open for all, and for the binding that its port has.
 pub welcome_open : (ways : Ways) (r : Rules) (vm : ℕ) → Gated ways r → vm < 64 → (wired r.0 vm).mode ≡ 0 → Welcome ways vm
@@ -2422,12 +2528,10 @@ stays_only a b vm k (n, others, one) some none = elim (ℕ_discrete k n) [
     | inl same ↦ some (ap (λ j. (talk a j).what) is ∙ ap (λ (t : Talk). t.what) (sym same) ∙ ap (λ j. (talk b j).what) (sym is) ∙ none)
     | inr put ↦ put.2 (ap (λ j. (talk b j).what) (sym is) ∙ none) ] ]
 
-stays_enters : (a b : List Talk) (w : Ways) (vm what ip port inner k : ℕ) → what ≢ 0 → Enters a b w vm what ip port inner → Stays a b k
-stays_enters a b w vm what ip port inner k key_ is some none = elim is [
-  | inl (n, others, has, note) ↦ elim (ℕ_discrete k n) [
+stays_enters : (a b : List Talk) (times : Times) (what ip port k : ℕ) → what ≢ 0 → Enters a b times what ip port → Stays a b k
+stays_enters a b times what ip port k key_ (n, others, has, note, before) some none = elim (ℕ_discrete k n) [
     | no other ↦ some (ap (λ (t : Talk). t.what) (sym (others k other)) ∙ none)
     | yes same ↦ key_ (sym (ap (λ (t : Talk). t.what) has) ∙ ap (λ j. (talk b j).what) (sym same) ∙ none) ]
-  | inr (same, no_, single, one) ↦ stays_as a b k same some none ]
 
 stays_handled : (p new : Machine) (ways : Ways) (a b : Flows) (out : Frame) (k : ℕ) → Handled p new ways a b out → Stays a.0 b.0 k
 unfolding Handled
@@ -2438,7 +2542,7 @@ stays_handled p new ways a b out k is = elim is [
 stays_decided : (old z : Machine) (ways : Ways) (fours four : List Talk) (sixes six : List TalkSix) (link : Link) (k : ℕ) → Decided old z ways fours four sixes six link → Stays fours four k
 stays_decided old z ways fours four sixes six link k is = elim is [
   | inl (its, same) ↦ stays_as fours four k same
-  | inr (inl (vm, protocol, l4, h, n, ported, its, welcome, led, enters, same)) ↦ stays_enters fours four ways vm _ _ _ _ k (λ none. absurd (omega (none))) enters
+  | inr (inl (vm, protocol, l4, h, n, ported, its, welcome, led, (times, enters), same)) ↦ stays_enters fours four times _ _ _ k (λ none. absurd (omega (none))) enters
   | inr (inr (vm, welcome, back, same, same_)) ↦ stays_as fours four k same ]
 
 stays_turned : (p q : Machine) (ways : Ways) (a b : Flows) (out : Frame) (k : ℕ) → Turned p q ways a b out → Stays a.0 b.0 k

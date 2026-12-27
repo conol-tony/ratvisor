@@ -316,6 +316,10 @@ C = r"""
 #include "layout.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 extern u64 shared_words[], vm_ranges[], rv_mac[], rv_buffer[], area_memory[];
+static u64 clock_set, clock_now;
+u64 __real_hw_tsc(void *hw), __real_hw_tsc_khz(void *hw);
+u64 __wrap_hw_tsc(void *hw) { return clock_set ? clock_now * 1000 : __real_hw_tsc(hw); }
+u64 __wrap_hw_tsc_khz(void *hw) { return clock_set ? 1 : __real_hw_tsc_khz(hw); }
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 void t_run(void *hw, u64 *layout);
 u64 t_net(void *, u64 *, void *, void *, void *, void *, void *, void *, u64);
@@ -444,6 +448,7 @@ void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *f
             continue;
         } else if (q[0] == 107) r = t_text(q[2], data, q[3], q[4]);
         else if (q[0] == 106) rv_mac[0] = q[2];
+        else if (q[0] == 116) { clock_set = 1; clock_now = q[2]; }              /* from now on the time is `a` seconds */
         else if (q[0] == 111) { card_there = q[2]; card_profile = q[3]; card_link = 1; card_stuck = 0; }
         else if (q[0] == 112) r = comes(data, q[12]);
         else if (q[0] == 115) CARD(q[2]) = q[3];        /* a register of the card changes, and nobody says so */
@@ -534,7 +539,7 @@ def make(tree, out, first=None):
         "-o", out / "netswitch.o", out / "netswitch.c")
     names = "shared_words vm_ranges rv_mac rv_buffer area_memory".split()
     run("objcopy", *[f"--globalize-symbol={n}" for n in names], "build/hv.o", out / "hv.o")
-    wraps = [f"--wrap={n}" for n in "hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_there hw_nic_profile hw_nic_get hw_nic_put".split()]
+    wraps = [f"--wrap={n}" for n in "hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_there hw_nic_profile hw_nic_get hw_nic_put hw_tsc hw_tsc_khz".split()]
     run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", "boot/hv.ld", "-e", "t_start", *wraps,
         "-o", out / "netswitch.image", out / "hv.o", out / "netswitch.o", out / "imports.o")
     run(rattle, "link", "--unproved", "--crate-name", "netswitch", "--table-space", "65536", "--output", out / "netswitch",
@@ -1439,6 +1444,118 @@ def many_ways(lab, rng, rounds):
     lab.is_("its own connection", len(ipv4(lab.got(2))), 1)
 
 
+def waiting(lab, protocol, long_):
+    """A peer waits for its answer while others want the 16 places that its note may have: none of them gets that one, so the answer leaves by the
+    way that it came by, or not at all."""
+    lab.machine(2, room=200)
+    with_outside(lab)
+    outside, first, others = ("2001:db8:0:1::9", "2001:db8:0:1::1", "2001:db8:0:1::8") if long_ else ("192.0.2.9", "192.0.2.1", "192.0.2.8")
+    own = "fd05:403:201:2::2" if long_ else "10.213.2.2"
+    kind, at, found = (0x86dd, 54, ipv6) if long_ else (0x0800, 34, ipv4)
+    said = b"" if protocol == 6 else b"hello"
+    now = 1000
+    def comes(there, port, source=first):
+        """How many a machine gets of a request; and it sees whom it is from."""
+        make = packet_six if long_ else packet
+        lab.turn(frame_of(CARD, WIRE, make(source, outside, protocol, (there, port), said), kind=kind))
+        got = found(lab.got(2))
+        lab.room(2, 200 - lab.ask(110, 2))
+        for f in got:
+            there_ = f[22:38] if long_ else f[26:30]
+            want = six(source) if long_ else ip(source).to_bytes(4, "big")
+            lab.is_("whom it is from, and for which port", (there_, f[at:at + 4]), (want, struct.pack(">HH", there, 22)))
+        return len(got)
+    def sends(inner, there):
+        """The ports of what goes outside when the machine sends to the first peer."""
+        body = packet_six(own, first, protocol, (inner, there), said, flags=0x12) if long_ else packet(own, first, protocol, (inner, there), said)
+        lab.send(2, frame_of(ROUTER, mac(lab, 2), body, kind=kind))
+        return [struct.unpack(">HH", f[at:at + 4]) for f in found(lab.run())]
+    def anew(*ports):
+        """The machine starts again, with these ways in, and no connection is left."""
+        nonlocal now
+        now += 100000
+        lab.ask(116, 0, now)
+        for port in (2200, 2201):
+            lab.ask(21, 0, port)
+        lab.ask(6, 2)
+        lab.ask(4, 2)
+        if long_:
+            lab.ask(43, 2, 2, 0, [int.from_bytes(six(a)[i:i + 8], "big") for a in (outside, "fe80::1") for i in (0, 8)])
+        else:
+            lab.ask(25, 0, 0, 0, [ip("192.0.2.9"), ip("255.255.255.0"), ip("192.0.2.1"), int.from_bytes(WIRE, "big"), ip("192.0.2.1")])
+        for port in ports:
+            lab.is_(f"forward {port}", lab.ask(20, 2, port, 22), DONE)
+        lab.run()
+        lab.got(2)
+        lab.room(2, 200 - lab.ask(110, 2))
+    # The next peer's ports, and the machine's own, whose places are the first peer's too.
+    other = lambda n: 1999 + 4096 * n
+    inner = lambda n: (2580 if long_ else 2582) + 4096 * n
+    def fill(incoming, opened):
+        """The first peer comes, and then so many others, and so many connections of the machine's own. The result is how many had a place."""
+        lab.is_("the first comes in", comes(2000, 2201), 1)
+        came = sum(comes(other(n), 2201, others) for n in range(incoming))
+        went = [sends(inner(n), 2000) for n in range(opened)]
+        lab.is_("its own have ports of its own", all(p >= 40000 for f in went for p, _ in f), True)
+        return came, sum(len(f) for f in went)
+
+    for incoming, opened, fits in ((15, 0, (15, 0)), (16, 0, (15, 0)), (14, 1, (14, 1)), (15, 1, (15, 0)), (0, 15, (0, 15)), (3, 16, (3, 16))):
+        what = f"{incoming} others and {opened} of its own"
+        for then in ("both", "one", "again"):
+            anew(2200, 2201)
+            had = fill(incoming, opened)
+            lab.is_(f"{what}: those that had a place", had, fits)
+            if then == "one":
+                lab.is_("unforward", lab.ask(21, 0, 2201), DONE)
+                lab.is_(f"{what}: no answer by the other way", sends(22, 2000), [])
+                continue
+            if then == "again":
+                lab.is_(f"{what}: the same peer at the other way", comes(2000, 2200), 0)
+            lab.is_(f"{what}: the answer goes from where it came to", sends(22, 2000), [(2201, 2000)])
+            if incoming:
+                lab.is_(f"{what}: a later one's too", len(sends(22, 2000)), 1)
+    # The time that a note is kept for, from when it was last used.
+    for after, had in ((0, 0), (1, 0), (119, 0), (120, 1), (121, 1)):
+        anew(2200, 2201)
+        fill(15, 0)
+        lab.ask(116, 0, now + after)
+        lab.is_(f"one more after {after} s", comes(other(15), 2201, others), had)
+        lab.is_(f"the first peer by the other way after {after} s", comes(2000, 2200), had)
+        lab.is_("and the answer", sends(22, 2000), [(2200 if had else 2201, 2000)])
+    # A machine's own that begins when all 16 are of peers waits as long.
+    anew(2200, 2201)
+    fill(15, 0)
+    for after, had in ((0, 0), (119, 0), (120, 1)):
+        lab.ask(116, 0, now + after)
+        lab.is_(f"its own after {after} s", len(sends(inner(0), 2000)), had)
+    # Only one way leads there, and the machine's own connections have all 16 places: what cannot be noted is not led in, for another way may come.
+    for opened, had in ((16, 0), (15, 1)):
+        anew(2201)
+        comes(1234, 2201)
+        lab.is_("all of its own", sum(len(sends(inner(n), 2000)) for n in range(opened)), opened)
+        lab.is_(f"after {opened} of its own", comes(2000, 2201), had)
+        lab.is_("another way", lab.ask(20, 2, 2200, 22), DONE)
+        lab.is_("instead", lab.ask(21, 0, 2201), DONE)
+        if had:
+            lab.is_("the answer is not from the other way", sends(22, 2000), [])
+
+
+def waiting_tcp(lab, rng, rounds):
+    waiting(lab, 6, False)
+
+
+def waiting_udp(lab, rng, rounds):
+    waiting(lab, 17, False)
+
+
+def waiting_tcp_six(lab, rng, rounds):
+    waiting(lab, 6, True)
+
+
+def waiting_udp_six(lab, rng, rounds):
+    waiting(lab, 17, True)
+
+
 def pinged(lab, vm, own, gate):
     """Whether ratvisor answers a machine's ping."""
     lab.send(vm, frame_of(ROUTER, mac(lab, vm), packet(own, gate, 1, (8, 1), b"are you there")))
@@ -2251,7 +2368,7 @@ def uplink_beside(lab, rng, rounds):
     lab.is_("nor from it", lab.run(), [])
 
 
-SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, two_ways, two_ways_six, many_ways, full, pressed, leases, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, held_place, private, beside, outside, refused, anything]
+SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, two_ways, two_ways_six, waiting_tcp, waiting_udp, waiting_tcp_six, waiting_udp_six, many_ways, full, pressed, leases, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, held_place, private, beside, outside, refused, anything]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------

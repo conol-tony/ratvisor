@@ -1098,21 +1098,50 @@ fn rank(what: u64, used: u64) -> u64
     if used > IDLE { used - IDLE } else { 1 }
 }
 
-/// Whether what came in may have a place: a free one, one of its own kind, or one that was idle for long.
-fn may_have(what: u64, used: u64, time: u64) -> bool
-{
-    what == 0 || what / CAME_IN % 2 == 1 || time > used && time - used > IDLE
+/// When the 16 places that a search looks at were last used, in its order, and the time now: read once, so that all that is decided about them
+/// is from the same times.
+#[derive(Drop)]
+pub struct Times {
+    pub used: [u64; 16],
+    pub now: u64,
 }
 
-/// Notes that a packet from `ip` came in for machine `vm` by the way at `port`. The result is false if it may not go on: the
-/// same peer's port came in by another way just now, which the machine could not tell from this one; or there is no place to note it,
-/// and more than one way leads there.
-fn note_in(hw: &Hw, talks: &mut [Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: u64, port: u64) -> bool
-    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
-    ensures { result ≡ true → specs.Enters talks.old talks.new ways.now vm what ip port (what / 65536 % 65536) }
+/// The times of the 16 places from `start` on, whose words begin at `base`.
+fn times_at(hw: &Hw, base: u64, start: u64) -> Times
+    requires { (base ≤ 100000) × (start < 4096) }
+{
+    let mut times = Times { used: [0; 16], now: seconds(hw) + 1 };
+    let mut i: u64 = 0;
+    while i < 16 {
+        times.used[i as usize] = hw_word_get(hw, base + (start + i) % COUNT);
+        i += 1;
+    }
+    times
+}
+
+/// Whether a place is kept for what it has: a peer that came in by a way, and may still wait for its answer.
+fn kept_for(what: u64, used: u64, now: u64) -> bool
+    ensures { result ≡ specs.waits what used now }
+{
+    what / CAME_IN % 2 == 1 && (used > now || now - used < ONE_WAY)
+}
+
+/// Whether what came in may have a place: a free one, one of its own kind whose peer does not wait any more, or one that was idle for long.
+fn may_have(what: u64, used: u64, now: u64) -> bool
+    ensures { result ≡ true → specs.waits what used now ≡ false }
+{
+    if what / CAME_IN % 2 == 1 { !kept_for(what, used, now) } else { what == 0 || now > used && now - used > IDLE }
+}
+
+/// Notes that a packet from `ip` came in by the way at `port`; `times` are those of the places where its note may be. The result is false if
+/// it may not go on: the same peer's port came in by another way just now, which the machine could not tell from this one; or there is no
+/// place to note it, for all are of peers that may still wait, or of connections of the machines' own. What is not noted never goes on, also if
+/// only one way leads there: another may, before the machine answers.
+fn note_in(hw: &Hw, talks: &mut [Talk; 4096], times: &Times, what: u64, ip: u64, port: u64) -> bool
+    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) × (port < 65536) }
+    ensures { result ≡ true → specs.Enters talks.old talks.new times.now what ip port }
     ensures refused { result ≡ false → talks.new ≡ talks.old }
 {
-    let time = seconds(hw) + 1;
     let start = first_of(what, ip);
     let there = ip + port * 0x1_0000_0000;
     let mut oldest = COUNT;
@@ -1121,26 +1150,26 @@ fn note_in(hw: &Hw, talks: &mut [Talk; 4096], ways: &Ways, vm: u64, what: u64, i
     while i < 16 {
         let n = (start + i) % COUNT;
         let t = talks[n as usize];
-        let used = hw_word_get(hw, CONNECTIONS + n);
+        let used = times.used[i as usize];
         if t.what == what && t.there % 0x1_0000_0000 == ip {
-            if t.there != there && time < used.saturating_add(ONE_WAY) {
+            if t.there != there && kept_for(t.what, used, times.now) {
                 return false;
             }
             talks[n as usize] = Talk { what, there };
-            hw_word_put(hw, CONNECTIONS + n, time);
+            hw_word_put(hw, CONNECTIONS + n, times.now);
             return true;
         }
-        if used < when && may_have(t.what, used, time) {
+        if used < when && may_have(t.what, used, times.now) {
             when = used;
             oldest = n;
         }
         i += 1;
     }
     if oldest >= COUNT {
-        return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);
+        return false;
     }
     talks[oldest as usize] = Talk { what, there };
-    hw_word_put(hw, CONNECTIONS + oldest, time);
+    hw_word_put(hw, CONNECTIONS + oldest, times.now);
     true
 }
 
@@ -1177,35 +1206,40 @@ fn way_back(hw: &Hw, talks: &[Talk; 4096], ways: &Ways, vm: u64, what: u64, ip: 
 }
 
 /// The connection for what a machine sends: the one there is, or a new one, in the place of the
-/// one of 16 that was used the longest ago (`rank`).
-fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
-    requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
+/// one of 16 that was used the longest ago (`rank`); or `COUNT` if there is none, for each is kept for a peer that may still wait.
+fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], times: &Times, what: u64, ip: u64) -> u64
+    requires { (what < 2 ^ 49) × (what / 512 % 2 ≡ 0) × (ip < 2 ^ 32) }
     ensures { hw.new ≡ hw.old }
-    ensures place { result < 4096 }
-    ensures opened { specs.talk talks.new result ≡ record { what = what; there = ip } }
-    ensures fits { specs.FitsAt (specs.talk talks.new result) result }
+    ensures place { result ≤ 4096 }
+    ensures opened { result < 4096 → specs.talk talks.new result ≡ record { what = what; there = ip } }
+    ensures fits { result < 4096 → specs.FitsAt (specs.talk talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk talks.new i ≡ specs.talk talks.old i }
+    ensures refused { 4096 ≤ result → talks.new ≡ talks.old }
+    ensures spares { result < 4096 → specs.Yields (specs.talk talks.old result).what (specs.first_four what ip) result times.now }
 {
-    let time = seconds(hw) + 1;
     let start = first_of(what, ip);
-    let mut oldest = start;
+    let mut oldest = COUNT;
     let mut when: u64 = 0xffff_ffff_ffff_ffff;
     let mut i: u64 = 0;
     while i < 16 {
         let n = (start + i) % COUNT;
-        if talks[n as usize].what == what && talks[n as usize].there == ip {
-            hw_word_put(hw, CONNECTIONS + n, time);
+        let t = talks[n as usize];
+        if t.what == what && t.there == ip {
+            hw_word_put(hw, CONNECTIONS + n, times.now);
             return n;
         }
-        let used = rank(talks[n as usize].what, hw_word_get(hw, CONNECTIONS + n));
-        if used < when {
-            when = used;
+        let used = times.used[i as usize];
+        if !kept_for(t.what, used, times.now) && rank(t.what, used) < when {
+            when = rank(t.what, used);
             oldest = n;
         }
         i += 1;
     }
+    if oldest >= COUNT {
+        return COUNT;
+    }
     talks[oldest as usize] = Talk { what, there: ip };
-    hw_word_put(hw, CONNECTIONS + oldest, time);
+    hw_word_put(hw, CONNECTIONS + oldest, times.now);
     oldest
 }
 
@@ -1214,15 +1248,20 @@ fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
 fn open(hw: &mut Hw, talks: &mut [Talk; 4096], vm: u64, h: &Head, l4: u64, names: bool, to: u64) -> u64
     requires { (l4 ≤ 60) × (to < 2 ^ 32) × (names ≡ false → to ≡ specs.four h.now 16) }
     ensures { hw.new ≡ hw.old }
-    ensures place { result < 4096 }
-    ensures opened { specs.Opened (specs.talk talks.new result) h.now l4 (vm % 64) names to }
-    ensures fits { specs.FitsAt (specs.talk talks.new result) result }
+    ensures place { result ≤ 4096 }
+    ensures opened { result < 4096 → specs.Opened (specs.talk talks.new result) h.now l4 (vm % 64) names to }
+    ensures fits { result < 4096 → specs.FitsAt (specs.talk talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk talks.new i ≡ specs.talk talks.old i }
+    ensures refused { 4096 ≤ result → talks.new ≡ talks.old }
+    ensures own { result < 4096 → (specs.talk talks.new result).what / 512 % 2 ≡ 0 }
+    ensures spares { result < 4096 → specs.Spares talks.old talks.new result }
 {
     let protocol = h.bytes[9] as u64;
     let port = two(h, port_place(protocol, l4, true));
     let there = peer(h, protocol, l4, false);
-    connection(hw, talks, what_of(protocol, vm, port, there, names), to)
+    let what = what_of(protocol, vm, port, there, names);
+    let times = times_at(hw, CONNECTIONS, first_of(what, to));
+    connection(hw, talks, &times, what, to)
 }
 
 /// The connection that a packet from outside is of, or `COUNT` if it is of none: only what answers a
@@ -1571,7 +1610,7 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     }
     let port = two(h, port_place(protocol, header, true));
     let there = peer(h, protocol, header, false);
-    let names = to == own && there == 53;
+    let names = asks(ways, vm, h, header);
     if names {
         to = lease.names % 0x1_0000_0000;
     }
@@ -1597,10 +1636,21 @@ fn from_machine(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     }
     let way = way_port != 0;
     let n = if way { 0 } else { open(hw, fours, vm, h, header, names, to) };
+    if n >= COUNT {
+        return nothing(true);
+    }
     let port_there = if way { way_port } else { PORTS + n };
     let outside = address(lease);
     let new = given_out(h, header, names, to, outside, port_there);
     lead_out(hw, lease, ways, fours, h, &new, header, vm, names, to, outside, way, n, hop, hop_mac, total)
+}
+
+/// Whether a packet that machine `vm` sends asks ratvisor for a name: it is for port 53 of ratvisor's address in the machine's network.
+fn asks(ways: &Ways, vm: u64, h: &Head, l4: u64) -> bool
+    requires { l4 ≤ 60 }
+    ensures { result ≡ specs.asks ways.now vm h.now l4 }
+{
+    four(h, 16) == inside(ways, vm) && peer(h, h.bytes[9] as u64, l4, false) == 53
 }
 
 /// The headers of a packet that a machine sends, as they go outside: from the address there and from `port`; to
@@ -1638,9 +1688,10 @@ fn lead_out(hw: &mut Hw, lease: &Lease, ways: &Ways, talks: &[Talk; 4096], h: &H
           × specs.Hop lease.now to hop × specs.Carded lease.now hop hop_mac
     }
     requires rest { (outside ≡ lease.now.address % 4294967296) × specs.SentOnly h.now new.now l4 × specs.SumsBoth h.now new.now l4 × specs.Abroad ways.now to }
+    requires goes { specs.Goes lease.now ways.now vm h.now l4 names to }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures leaves {
-        (was : specs.Fours) → specs.Honours was ways.now vm h.now l4 names to (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true))
+        (was : specs.Fours) → specs.Honours was ways.now vm h.now l4 (specs.two new.now (specs.port_place (specs.byte h.now 9) l4 true))
           → specs.LeavesFour hw.old hw.new lease.now ways.now was talks.now vm h.now result
     }
     ensures card { specs.card_at hw.new result.at ≡ hop_mac }
@@ -1716,7 +1767,8 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
             if !on_this_side(ways, from) {
                 let vm = found / 0x1_0000_0000 % 64;
                 let what = what_of(protocol, vm, found / 0x1_0000 % 0x1_0000, peer(&h, protocol, header, true), false) + CAME_IN;
-                if !note_in(hw, fours, ways, vm, what, from, found % 0x1_0000) {
+                let times = times_at(hw, CONNECTIONS, first_of(what, from));
+                if !note_in(hw, fours, &times, what, from, found % 0x1_0000) {
                     return nothing(true);
                 }
                 let mut new = Head { bytes: h.bytes };
@@ -2228,12 +2280,11 @@ fn first_six(what: u64, ip: Six, host: u64) -> u64
 }
 
 /// As `note_in`, over IPv6.
-fn note_in_six(hw: &Hw, talks: &mut [TalkSix; 4096], ways: &Ways, vm: u64, what: u64, ip: Six, port: u64) -> bool
-    requires { (what < 2 ^ 49) × (port < 65536) × (what / 1024 % 64 ≡ vm) }
-    ensures { result ≡ true → specs.EntersSix talks.old talks.new ways.now vm what ip port (what / 65536 % 65536) }
+fn note_in_six(hw: &Hw, talks: &mut [TalkSix; 4096], times: &Times, what: u64, ip: Six, port: u64) -> bool
+    requires { (what < 2 ^ 49) × (port < 65536) }
+    ensures { result ≡ true → specs.EntersSix talks.old talks.new times.now what ip port }
     ensures refused { result ≡ false → talks.new ≡ talks.old }
 {
-    let time = seconds(hw) + 1;
     let start = first_six(what, ip, 0);
     let mut oldest = COUNT;
     let mut when: u64 = 0xffff_ffff_ffff_ffff;
@@ -2241,26 +2292,26 @@ fn note_in_six(hw: &Hw, talks: &mut [TalkSix; 4096], ways: &Ways, vm: u64, what:
     while i < 16 {
         let n = (start + i) % COUNT;
         let t = talks[n as usize];
-        let used = hw_word_get(hw, SIX_CONNECTIONS + n);
+        let used = times.used[i as usize];
         if t.what == what && same(t.there, ip) {
-            if t.host != port && time < used.saturating_add(ONE_WAY) {
+            if t.host != port && kept_for(t.what, used, times.now) {
                 return false;
             }
             talks[n as usize] = TalkSix { what, there: ip, host: port };
-            hw_word_put(hw, SIX_CONNECTIONS + n, time);
+            hw_word_put(hw, SIX_CONNECTIONS + n, times.now);
             return true;
         }
-        if used < when && may_have(t.what, used, time) {
+        if used < when && may_have(t.what, used, times.now) {
             when = used;
             oldest = n;
         }
         i += 1;
     }
     if oldest >= COUNT {
-        return !forks(ways, vm, what / 0x1_0000 % 0x1_0000);
+        return false;
     }
     talks[oldest as usize] = TalkSix { what, there: ip, host: port };
-    hw_word_put(hw, SIX_CONNECTIONS + oldest, time);
+    hw_word_put(hw, SIX_CONNECTIONS + oldest, times.now);
     true
 }
 
@@ -2295,34 +2346,39 @@ fn way_back_six(hw: &Hw, talks: &[TalkSix; 4096], ways: &Ways, vm: u64, what: u6
 }
 
 /// The connection for what a machine sends, as `connection`.
-fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, host: u64) -> u64
+fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], times: &Times, what: u64, ip: Six, host: u64) -> u64
     requires { (what < 2 ^ 49) × (what / 512 % 2 ≡ 0) }
     ensures { hw.new ≡ hw.old }
-    ensures place { result < 4096 }
-    ensures opened { specs.talk_six talks.new result ≡ record { what = what; there = ip; host = host } }
-    ensures fits { specs.FitsAtSix (specs.talk_six talks.new result) result }
+    ensures place { result ≤ 4096 }
+    ensures opened { result < 4096 → specs.talk_six talks.new result ≡ record { what = what; there = ip; host = host } }
+    ensures fits { result < 4096 → specs.FitsAtSix (specs.talk_six talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk_six talks.new i ≡ specs.talk_six talks.old i }
+    ensures refused { 4096 ≤ result → talks.new ≡ talks.old }
+    ensures spares { result < 4096 → specs.Yields (specs.talk_six talks.old result).what (specs.first_long what ip host) result times.now }
 {
-    let time = seconds(hw) + 1;
     let start = first_six(what, ip, host);
-    let mut oldest = start;
+    let mut oldest = COUNT;
     let mut when: u64 = 0xffff_ffff_ffff_ffff;
     let mut i: u64 = 0;
     while i < 16 {
         let n = (start + i) % COUNT;
-        if talks[n as usize].what == what && talks[n as usize].there.high == ip.high && talks[n as usize].there.low == ip.low && talks[n as usize].host == host {
-            hw_word_put(hw, SIX_CONNECTIONS + n, time);
+        let t = talks[n as usize];
+        if t.what == what && t.there.high == ip.high && t.there.low == ip.low && t.host == host {
+            hw_word_put(hw, SIX_CONNECTIONS + n, times.now);
             return n;
         }
-        let used = rank(talks[n as usize].what, hw_word_get(hw, SIX_CONNECTIONS + n));
-        if used < when {
-            when = used;
+        let used = times.used[i as usize];
+        if !kept_for(t.what, used, times.now) && rank(t.what, used) < when {
+            when = rank(t.what, used);
             oldest = n;
         }
         i += 1;
     }
+    if oldest >= COUNT {
+        return COUNT;
+    }
     talks[oldest as usize] = TalkSix { what, there: ip, host };
-    hw_word_put(hw, SIX_CONNECTIONS + oldest, time);
+    hw_word_put(hw, SIX_CONNECTIONS + oldest, times.now);
     oldest
 }
 
@@ -2331,15 +2387,20 @@ fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, 
 fn open_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], vm: u64, h: &Head, names: bool, to: Six, host: u64) -> u64
     requires { names ≡ false → specs.SixAt h.now 24 to }
     ensures { hw.new ≡ hw.old }
-    ensures place { result < 4096 }
-    ensures opened { specs.OpenedSix (specs.talk_six talks.new result) h.now (vm % 64) names to host }
-    ensures fits { specs.FitsAtSix (specs.talk_six talks.new result) result }
+    ensures place { result ≤ 4096 }
+    ensures opened { result < 4096 → specs.OpenedSix (specs.talk_six talks.new result) h.now (vm % 64) names to host }
+    ensures fits { result < 4096 → specs.FitsAtSix (specs.talk_six talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk_six talks.new i ≡ specs.talk_six talks.old i }
+    ensures refused { 4096 ≤ result → talks.new ≡ talks.old }
+    ensures own { result < 4096 → (specs.talk_six talks.new result).what / 512 % 2 ≡ 0 }
+    ensures spares { result < 4096 → specs.SparesSix talks.old talks.new result }
 {
     let protocol = h.bytes[6] as u64;
     let port = two(h, port_place(protocol, 40, true));
     let there = peer(h, protocol, 40, false);
-    connection_six(hw, talks, what_of(protocol, vm, port, there, names), to, host)
+    let what = what_of(protocol, vm, port, there, names);
+    let times = times_at(hw, SIX_CONNECTIONS, first_six(what, to, host));
+    connection_six(hw, talks, &times, what, to, host)
 }
 
 /// The connection that a packet from outside is of over IPv6, as `answered`.
@@ -2460,7 +2521,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     link.places[(vm % 64) as usize] = from.low;
     let port = two(h, port_place(protocol, 40, true));
     let there = peer(h, protocol, 40, false);
-    let names = to_own && there == 53;
+    let names = asks_six(h);
     if names {
         to = link.names;
     }
@@ -2487,6 +2548,9 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     }
     let way = way_port != 0;
     let n = if way { 0 } else { open_six(hw, sixes, vm, h, names, to, from.low) };
+    if n >= COUNT {
+        return nothing(true);
+    }
     let port_there = if way { way_port } else { PORTS + n };
     let new = given_out_six(h, names, to, outside, port_there);
     lead_out_six(hw, link, ways, sixes, h, &new, vm, names, net, from.low, to, outside, way, n, hop, hop_mac, rest)
@@ -2505,6 +2569,15 @@ fn pong_six(h: &Head, from: Six, to: Six) -> Head
     set_six(&mut new, 24, from);
     turn_two(&mut new, 40, 42, 0x8100 + two(h, 40) % 256);
     new
+}
+
+/// As `asks`, over IPv6: ratvisor's address is ::1 in the network that the packet is from, or on the link.
+fn asks_six(h: &Head) -> bool
+    ensures { result ≡ specs.asks_six h.now }
+{
+    let to = six_in(h, 24);
+    let from = six_in(h, 8);
+    to.low == 1 && (to.high == from.high || to.high == LINK_LOCAL) && peer(h, h.bytes[6] as u64, 40, false) == 53
 }
 
 /// The headers of a packet that a machine sends over IPv6, as they go outside, as `given_out`.
@@ -2540,9 +2613,10 @@ fn lead_out_six(hw: &mut Hw, link: &Link, ways: &Ways, talks: &[TalkSix; 4096], 
         (outside ≡ link.now.address) × (net % 65536 ≡ vm % 64) × specs.SentOnlySix h.now new.now × specs.SumsBothSix h.now new.now
           × (to.high / 65536 ≢ net / 65536)
     }
+    requires goes { specs.GoesSix link.now h.now names to }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures leaves {
-        (was : specs.Sixes) → specs.HonoursSix was ways.now link.now vm h.now names to (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true))
+        (was : specs.Sixes) → specs.HonoursSix was ways.now link.now vm h.now (specs.two new.now (specs.port_place (specs.byte h.now 6) 40 true))
           → specs.LeavesSix hw.old hw.new link.now ways.now was talks.now vm h.now result
     }
     ensures card { specs.card_at hw.new result.at ≡ hop_mac }
@@ -2615,7 +2689,8 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
             if near_six(link, from) && host != 0 {
                 // Noted first, as over IPv4: the answer is to leave from the port that this came to.
                 let what = what_of(protocol, vm, found / 0x1_0000 % 0x1_0000, peer(&h, protocol, 40, true), false) + CAME_IN;
-                if !note_in_six(hw, sixes, ways, vm, what, from, found % 0x1_0000) {
+                let times = times_at(hw, SIX_CONNECTIONS, first_six(what, from, 0));
+                if !note_in_six(hw, sixes, &times, what, from, found % 0x1_0000) {
                     return nothing(true);
                 }
                 let mac = get48(hw, e + 6);
@@ -2777,6 +2852,7 @@ fn lead_in(hw: &mut Hw, layout: &Layout, turns: &mut Turns, ways: &Ways, h: &Hea
           × specs.Leads ways.now (specs.two h.now (specs.port_place protocol l4 false)) vm (specs.two new.now (specs.port_place protocol l4 false))
           × (specs.four new.now 16 ≡ specs.own ways.now vm) × (specs.words new.now (l4 / 2) % 65535 ≡ 0)
     }
+    requires source { specs.SameSource protocol l4 h.now new.now }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
@@ -2795,6 +2871,7 @@ fn lead_in_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, way
           × specs.SixAt new.now 24 own × (own.high % 65536 ≡ vm) × (own.low ≡ specs.get_or link.now.places vm 0)
           × specs.SixAt h.now 8 from × specs.NearSix link.now from
     }
+    requires source { specs.SameSourceSix protocol h.now new.now from }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 131072 (10 + len) 1 }
     ensures stands { specs.Stands hw.new 131096 new.now 0 80 }
