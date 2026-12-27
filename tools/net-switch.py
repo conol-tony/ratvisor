@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -48,7 +49,7 @@ use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage
 use rv_nic::nic_stop;
 use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
 use rv_switch::{edit_uplink, graph_check, inherit, network_in, number, plan, plug, unplug, vlan_in, vlans_in};
-use rv_vm::{Turns, new_turns, owner_at};
+use rv_vm::{Turns, has, new_turns, owner_at, virtio_read};
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &mut Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires);
@@ -182,6 +183,10 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
     if what == 27 {
         let p = plan(&wires.graph, vm);
         return if a < 32 { p.vlans[a as usize] } else if a == 32 { p.link } else if a == 33 { p.port } else if a == 34 { p.net } else { p.mac };
+    }
+    if what == 38 {
+        // What the driver of a machine's network card sees that has no table of interrupts yet: if there is one, and a byte of its configuration.
+        return if a == 8 { has(hw, vm, 20) as u64 } else { virtio_read(hw, vm, 20, 20 + a) % 256 };
     }
     if what == 28 {
         return edit_inherit(&mut wires.graph, 0, a, vm, b);
@@ -425,8 +430,10 @@ asm(".globl t_start\nt_start: and $-16, %rsp\n call t_begin\n hlt");
 
 
 def make(tree, out, first=None):
-    """Compiles the program. The result is its path. From the crate `first` on, the crates are compiled again from their source, and
-    not taken from the build: tests of this script itself use that."""
+    """Compiles the program. The result is its path. What a driver reads of its card are functions of rv_vm's own, so a copy of that crate is
+    taken where they are public, which is all that differs, and that and the crates that use it are compiled again. From the crate `first` on, if
+    that is an earlier one, all are, and not taken from the build: tests of this script itself use that."""
+    first = min(first or "rv_vm", "rv_vm", key=CRATES.index)
     home = Path(os.environ.get("RATTLE_HOME", Path.home() / ".rattle"))
     rattle, library = home / "bin/rattle", home / "toolchain/root/bazel-out/k8-fastbuild/bin/library"
     core = library / "core"
@@ -443,11 +450,15 @@ def make(tree, out, first=None):
         run(rattle, "bodies", "--crate-name", name, "--output", out / f"{name}.rtb", "--export-output", out / f"{name}.rtg", *interfaces, root)
         run(rattle, "object", "--crate-name", name, "--output", out / f"{name}.rts", out / f"{name}.rtb", *bodies)
 
+    shown, count = re.subn(r"(?m)^fn (virtio_read|has)\(", r"pub fn \1(", (tree / "crates/rv_vm/src/lib.rt").read_text())
+    if count != 2:
+        raise SystemExit("net-switch.py: no virtio_read or has in rv_vm")
+    (out / "rv_vm.rt").write_text(shown)
     for n, crate in enumerate(CRATES):
         built = tree / "build"
-        if first and n >= CRATES.index(first):
+        if n >= CRATES.index(first):
             built = out
-            compile_crate(crate, tree / "crates" / crate / "src/lib.rt")
+            compile_crate(crate, out / "rv_vm.rt" if crate == "rv_vm" else tree / "crates" / crate / "src/lib.rt")
         interfaces += ["--interface", built / f"{crate}.rti", "--codegen-interface", built / f"{crate}.rtc"]
         bodies.append(built / f"{crate}.rtg")
         objects.append(built / f"{crate}.rts")
@@ -1008,7 +1019,7 @@ def edits(lab, rng, rounds):
 def typed(lab, rng, rounds):
     """What the parsers take, wherever it is in the line."""
     for before, behind in ((b"", b""), (b"x 9", b" 7"), (b"1", b"2,3")):
-        for text, want in ((b"1", 1), (b"4094", 4094), (b"0", 0), (b"4095", 0), (b"01", 0), (b"", 0), (b"-1", 0), (b"1a", 0), (b" 1", 0), (b"99999999999999999999999", 0)):
+        for text, want in ((b"1", 1), (b"4094", 4094), (b"0", 0), (b"4095", 0), (b"01", 0), (b"", 0), (b"-1", 0), (b"1a", 0), (b"1:", 0), (b"1/", 0), (b" 1", 0), (b"99999999999999999999999", 0)):
             lab.is_(f"VLAN {text}", lab.text(0, text, before, behind), want)
         for text, want in ((b"10", [10]), (b"10,20", [10, 20]), (b"1,2,3,4,5,6,7,8", [1, 2, 3, 4, 5, 6, 7, 8]), (b"1,2,3,4,5,6,7,8,9", []), (b"10,", []),
                            (b",10", []), (b"10,,20", []), (b"10,10", []), (b"10, 20", []), (b"10,4095", []), (b"", [])):
@@ -1434,6 +1445,25 @@ def icmp_as(data, who):
     return data[:20] + inner[:2] + (0xffff - n).to_bytes(2, "big") + inner[4:]
 
 
+def cards(lab, rng, rounds):
+    """What a machine's driver sees of its network card: that there is one, whether ratvisor has a real one or not; its own address; and its cable."""
+    for there in (False, True):
+        if there:
+            with_outside(lab)
+        for vm in (0, 5, 63):
+            seen = lambda: bytes(lab.ask(38, vm, i) for i in range(8))
+            place = bytes((2, 0x72, 0x61, 0x74, 0x76, 0x30 + vm))
+            lab.is_("there is one", lab.ask(38, vm, 8), 1)
+            lab.is_("the card of its place, and the cable is in", seen(), place + b"\1\0")
+            lab.ask(7, vm, 6, int.from_bytes(b"\2RV\1\7" + bytes((vm,)), "little"))
+            lab.is_("the card that was given to it", seen(), b"\2RV\1\7" + bytes((vm,)) + b"\1\0")
+            for link, up in ((2, 0), (1, 1), (0, 1)):
+                lab.ask(7, vm, 1, link)
+                lab.is_(f"its cable, for {link}", seen()[6:], bytes((up, 0)))
+            lab.ask(7, vm, 6, 0)
+            lab.is_("the card of its place again", seen()[:6], place)
+
+
 def cables(lab, rng, rounds):
     """A running machine hears once that its cable was taken out, or put in; one with the interrupt masked hears it later."""
     for vm in (0, 1, 63):
@@ -1732,7 +1762,7 @@ def uplink_beside(lab, rng, rounds):
     lab.is_("nor from it", lab.run(), [])
 
 
-SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, natted_direct, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+SCENARIOS = [edits, typed, told, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
