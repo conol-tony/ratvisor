@@ -511,12 +511,16 @@ def tags(lab, rng, rounds):
         "VLAN 0": frame_of(MANY, mac(lab, 2), body_of(80), tag=0),
         "VLAN 4095": frame_of(MANY, mac(lab, 2), body_of(80), tag=4095),
         "no tag at a trunk": frame_of(MANY, mac(lab, 2), body_of(80)),
+        "no tag, and the VLAN where it would be": frame_of(MANY, mac(lab, 2), b"\0\x0a" + body_of(80)),
         "a provider's tag": frame_of(MANY, mac(lab, 2), body_of(80), tag=10, tag_type=0x88a8),
         "a tag in a tag": frame_of(MANY, mac(lab, 2), b"\0\x14" + body_of(80), tag=10, kind=0x8100),
         "a provider's tag in a tag": frame_of(MANY, mac(lab, 2), b"\0\x14" + body_of(80), tag=10, kind=0x88a8),
         "a tag that is cut": MANY + mac(lab, 2) + b"\x81\0\0",
+        "a tag and nothing else": MANY + mac(lab, 2) + b"\x81\0\0\x0a",
     }.items():
+        before = lab.ask(9, a=2 * 2)
         lab.is_(what, lab.deliver(2, frame), {})
+        lab.is_(what + " is counted", lab.ask(9, a=2 * 2), before + 1)
     lab.is_("a tag at an access port", lab.deliver(0, frame_of(MANY, mac(lab, 0), body_of(80), tag=10)), {})
 
 
@@ -553,11 +557,13 @@ def flood(lab, rng, rounds):
 def busy(lab, rng, rounds):
     """A machine without room gets nothing, holds nobody up, and gets nothing late or twice."""
     three(lab, room=0)
+    lab.machine(3, ACCESS, 7, [10])                            # after the one without room, and of the same kind
     frames = [frame_of(MANY, mac(lab, 0), body_of(200, n)) for n in range(5)]
     for f in frames:
         lab.send(0, f)
     lab.run()
     lab.is_("those with room", [len(f) for f in lab.got(2)], [218] * 5)
+    lab.is_("and after it", lab.got(3), frames)
     lab.is_("the one without", lab.got(1), [])
     lab.is_("counted", lab.ask(9, a=3), 5)
     lab.is_("all taken", lab.ask(104, 0), 5)
@@ -636,6 +642,7 @@ def private(lab, rng, rounds):
         lab.send(vm, frame_of(mac(lab, 1 - vm), mac(lab, vm), body_of(100)))
         lab.send(vm, arp(mac(lab, 2), own, router))            # not from its own card
         lab.send(vm, frame_of(ROUTER, mac(lab, vm), body_of(1501)))
+        lab.send(vm, arp(mac(lab, vm), own, router).ljust(1518, b"\0"))     # too long without a tag
     lab.run()
     for vm in (0, 1):
         got = [f for f in lab.got(vm) if f[12:14] != b"\x86\xdd"]
