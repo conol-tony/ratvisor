@@ -8,8 +8,9 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Full, Refused };
 
-use rv_area::{BAD_GRAPH, Disks, LATE, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
+use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, OTHER_MEDIUM, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
     pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
+use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use rv_hw::{Hw, Layout, bit, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
 use rv_nvme::AREA_DISK;
@@ -821,6 +822,7 @@ fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: 
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let kind = classify_word(bytes, start, end);
     if kind == WORD_NUM {
@@ -1207,6 +1209,7 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let size = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
     if size == NO_VOLUME {
@@ -1273,6 +1276,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, vms: &mut Vms, disks: &mut Disks, numb
         result ≡ 0 → get_or disks.old.of number 0 ≢ 0
           → specs.Probed disks.old.volumes disks.new.volumes (get_or disks.old.of number 0 - 1)
     }
+    ensures lent { disks.old.volumes.usable ≡ true → specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let slot = (number % 64) as usize;
     if number >= 64 {
@@ -2063,6 +2067,47 @@ pub fn attend(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     }
 }
 
+/// Whether the drive has an inventory that cannot be used now. Nothing is changed then but by hand, on another computer: not
+/// in memory either, since that would be another list of machines than the one that is there.
+fn unavailable(disks: &Disks) -> bool
+    ensures { result ≡ true → (disks.now.volumes.usable ≡ false) × (disks.now.volumes.mounted ≡ false) }
+{
+    let v = &disks.volumes;
+    !v.usable && !v.mounted && (v.seal.area != 0 || v.closed >= DAMAGED && v.closed <= OTHER_MEDIUM)
+}
+
+/// Says why the drive's inventory, or its volumes, are not used.
+fn tell_closed(hw: &mut Hw, disks: &Disks)
+    ensures { hw.new ≡ hw.old }
+{
+    let why = disks.volumes.closed;
+    if disks.volumes.doubt {
+        put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+    } else if why == LATE {
+        put_text(hw, b"the drive's inventory stays closed while there are machines or forwards made without it:\r\n");
+        put_text(hw, b"delete those first, or start ratvisor again\r\n");
+    } else if why == OTHER_MEDIUM {
+        put_text(hw, b"drive changed: this is not the inventory that was there before\r\n");
+    } else if why == OLD_AREA {
+        put_text(hw, b"v1 area, use stor upgrade\r\n");
+    } else if why == NO_AREA {
+        put_text(hw, b"no volume area\r\n");
+    } else {
+        put_text(hw, if why == DAMAGED {
+            b"inventory unavailable: its header, its selector or what they lead to is damaged\r\n"
+        } else if why == BAD_GRAPH {
+            b"inventory unavailable: what it says does not fit together\r\n"
+        } else if why == BAD_VOLUMES {
+            b"inventory unavailable: the volumes are not what it says\r\n"
+        } else {
+            b"inventory unavailable: the drive did not say what is there\r\n"
+        });
+        if why >= DAMAGED {
+            put_text(hw, b"nothing was changed. Repair offline with tools/inventory.py\r\n");
+        }
+    }
+}
+
 /// Says what is wrong if there are no volumes to use, after it looked again for some.
 fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     requires { specs.Orderly disks.old }
@@ -2074,6 +2119,7 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { disks.old.volumes.usable ≡ true → specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     if disks.volumes.usable {
         return true;
@@ -2095,6 +2141,10 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
         }
         return false;
     }
+    if disks.volumes.mounted || unavailable(disks) || disks.volumes.closed == LATE {
+        tell_closed(hw, disks);
+        return false;
+    }
     let outcome = open(&mut disks.volumes, hw, &mut disks.slots);
     if matches!(outcome, Outcome::Done) {
         return true;
@@ -2103,7 +2153,7 @@ fn volumes_ready(hw: &mut Hw, disks: &mut Disks) -> bool
     if matches!(outcome, Outcome::Failed) {
         put_text(hw, b"the drive failed, so the volumes cannot be used now\r\n");
     } else {
-        put_text(hw, b"the partition for volumes holds none that ratvisor accepts: see stor format\r\n");
+        put_text(hw, b"no volume area: stor format makes one, if the partition is empty\r\n");
     }
     false
 }
@@ -2213,7 +2263,7 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
             NOT_SO
         }
         Creation::NotReady => {
-            put_text(hw, b"the volumes are not ready: see stor format\r\n");
+            put_text(hw, b"the volumes are not ready\r\n");
             NOT_SO
         }
         Creation::DriveFailed => {
@@ -2307,6 +2357,7 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures status { (result ≡ 0) ⊎ (result ≡ 2) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { disks.old.volumes.usable ≡ true → specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let mut any = false;
     let mut vol: u64 = 0;
@@ -2315,7 +2366,8 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
         if !disks.volumes.usable {
             return tell_outcome(hw, &Outcome::Failed, b"");
         }
-        if sectors != NO_VOLUME {
+        // What belongs to an image has no number here.
+        if sectors != NO_VOLUME && (disks.volumes.seal.area == 0 || !is_hidden(&disks.volumes.work.graph, vol)) {
             let mut lo: u64 = 0;
             let mut hi: u64 = 0;
             if !name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) {
@@ -2346,6 +2398,7 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
         result ≡ 0 → specs.VolumeRead disks.old.volumes disks.new.volumes vol sector
     }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, sector, 1, 0);
     let told = tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n");
@@ -2419,6 +2472,7 @@ fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[
     ensures not_done { result ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     let mut i: usize = 0;
     while i < 64 {
@@ -3507,6 +3561,7 @@ fn say_left(hw: &mut Hw, disks: &mut Disks, mark: u64)
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of disks.old.volumes) u → specs.Holds (specs.disk_of disks.new.volumes) u }
+    ensures lent { specs.Lent disks.old.volumes → specs.Lent disks.new.volumes }
 {
     if mark != 0 {
         let vol = mark - 1;
@@ -3533,9 +3588,568 @@ fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
     if hw_disk_sectors(hw, AREA_DISK) == 0 {
         return;
     }
-    if volumes_ready(hw, disks) {
+    if disks.volumes.mounted {
+        look_in(disks);
+        let _ = list_volumes(hw, vms, disks);
+        look_away(disks);
+    } else if volumes_ready(hw, disks) {
         let _ = list_volumes(hw, vms, disks);
     }
+}
+
+/// What a change is to make on the drive, for the parts of one command: `slot` is the machine's place, `vol` the volume's number, and
+/// `from` the volume that it is a copy of, or 128. `id` is the stable ID of its binding, and `machine` that of a new machine.
+#[derive(Drop)]
+struct Plan {
+    slot: u64,
+    vol: u64,
+    sectors: u64,
+    from: u64,
+    lo: u64,
+    hi: u64,
+    id: u64,
+    machine: u64,
+}
+
+/// Takes the next stable ID, which nothing has had before: 0 if there is none any more.
+fn take_id(disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let id = disks.volumes.work.draft[4];
+    if id == 0 || id >= 0xffff_ffff_ffff_fff0 {
+        return 0;
+    }
+    put_word(disks, 4, id + 1);
+    id
+}
+
+/// The first empty row from word `from` to before `to`, of `long` words each, or 0.
+fn empty_row(bank: &Bank, from: u64, to: u64, long: u64) -> u64
+    ensures { result < 16384 }
+{
+    let mut at = from;
+    while at < to && at < 16384 {
+        if bank[at as usize] == 0 {
+            return at;
+        }
+        at = at.wrapping_add(long);
+        if at <= from {
+            return 0;
+        }
+    }
+    0
+}
+
+/// The row of the binding that volume `vol` has, or 0.
+fn bound_at(bank: &Bank, vol: u64) -> u64
+    ensures { result < 16384 }
+{
+    let mut k: u64 = 0;
+    while k < 128 {
+        let at = 6272 + k * 8;
+        if bank[at as usize] != 0 && bank[at as usize + 1] == vol {
+            return at;
+        }
+        k += 1;
+    }
+    0
+}
+
+/// Has the draft bind volume `vol`, with the ID that it is bound by, `id`, or if that is 0 a new one. The ID, or 0 if it cannot be.
+fn bind(disks: &mut Disks, id: u64, vol: u64, sectors: u64, lo: u64, hi: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let has = bound_at(&disks.volumes.work.draft, vol);
+    if has != 0 {
+        return disks.volumes.work.draft[has as usize];
+    }
+    let at = empty_row(&disks.volumes.work.draft, 6272, 7296, 8);
+    let its = if id != 0 { id } else { take_id(disks) };
+    if at == 0 || its == 0 {
+        return 0;
+    }
+    put_word(disks, at, its);
+    put_word(disks, at + 1, vol);
+    put_word(disks, at + 2, sectors);
+    put_word(disks, at + 3, lo);
+    put_word(disks, at + 4, hi);
+    its
+}
+
+/// Has the draft give the machine in place `slot` a disk: the volume that `id` binds, or if that is 0 the partition for its number if
+/// `back` and there is one, or none. `back` says that it has that partition when it has no volume.
+fn put_disk(hw: &Hw, disks: &mut Disks, slot: u64, id: u64, sectors: u64, back: bool)
+    requires { specs.Orderly disks.old × (slot < 64) }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let at = 64 + slot * 64;
+    let own = hw_disk_sectors(hw, slot);
+    let part = id == 0 && back && own != 0;
+    put_word(disks, at + 8, if id != 0 { 2 } else if part { 1 } else { 0 });
+    put_word(disks, at + 9, id);
+    put_word(disks, at + 10, if id != 0 { sectors } else if part { own } else { 0 });
+    put_word(disks, at + 11, if back && (id != 0 || part) { 1 } else { 0 });
+    put_word(disks, at + 26, if part { PARTITION } else { 0 });
+    put_word(disks, at + 27, if part { slot * 0x100_0000_0000_0000 + 0x80 } else { 0 });
+}
+
+/// Has the draft say that an operation is pending, on one public volume: `kind` is 1 to make it (BUILD) or 2 to remove it (CLEAN), of
+/// the job `job` for the machine in place `slot`, or 64.
+fn put_pending(disks: &mut Disks, kind: u64, job: u64, plan: &Plan, first: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let next = disks.volumes.work.draft[4];
+    put_zeros(disks, 12, 44);
+    put_word(disks, 12, kind);
+    put_word(disks, 13, job);
+    put_word(disks, 14, if kind == 1 { 4 } else { 8 });
+    if first != 0 && first <= next {
+        put_word(disks, 17, first);
+        put_word(disks, 18, next - first);
+    }
+    if kind == 1 && plan.slot < 64 {
+        put_word(disks, 19, plan.slot + 1);
+    }
+    put_word(disks, 21, 1);
+    put_word(disks, 24, plan.vol % 128 + 1);
+    put_word(disks, 25, 1);
+    put_word(disks, 26, plan.sectors);
+    put_word(disks, 27, plan.id);
+    put_word(disks, 28, plan.lo);
+    put_word(disks, 29, plan.hi);
+}
+
+/// Has the drive keep the draft, after all that it says was looked at. Only after `DONE` it holds; after `FAILED` nobody knows.
+fn save(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures refused { result ≡ 1 → specs.disk_of disks.new.volumes ≡ specs.disk_of disks.old.volumes }
+    ensures status { (result ≡ 0) ⊎ ((result ≡ 1) ⊎ (result ≡ 2)) }
+{
+    tally(disks);
+    let mut ways = no_ways();
+    if !all_good(&disks.volumes.work.draft, trial, &mut ways) {
+        put_text(hw, b"not done: it does not fit with what the inventory has\r\n");
+        return NOT_SO;
+    }
+    match publish_draft(disks, hw) {
+        Outcome::Done => DONE,
+        Outcome::Failed => {
+            put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+            FAILED
+        }
+        _ => {
+            put_text(hw, b"not done: the drive's inventory does not take this now\r\n");
+            NOT_SO
+        }
+    }
+}
+
+/// Takes back a volume that was to be made, or removes one that is to go. False if that is not over, which `stor recover` ends.
+fn settle(hw: &mut Hw, disks: &mut Disks) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ true → (disks.new.volumes.mounted ≡ true) × (get_or disks.new.volumes.work.old.graph 12 0 ≡ 0) }
+{
+    if matches!(finish(disks, hw), Outcome::Done) {
+        return true;
+    }
+    put_text(hw, b"the change is not finished: reconnect original media and run stor recover\r\n");
+    false
+}
+
+/// Which volumes there are, for a new one named `(lo, hi)`: a free number, or 128 if there is none or the name is taken, which it says.
+fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
+    ensures most { result ≤ 128 }
+{
+    look_in(disks);
+    let existing = find_named(&mut disks.volumes, hw, &mut disks.slots, lo, hi);
+    let vol = unused(&mut disks.volumes, hw, &mut disks.slots);
+    look_away(disks);
+    if !disks.volumes.mounted {
+        put_text(hw, b"not done: the drive did not say which volumes there are\r\n");
+        return VOLUMES;
+    }
+    if existing < VOLUMES {
+        put_text(hw, b"not done: a volume with that name already exists\r\n");
+        return VOLUMES;
+    }
+    if vol >= VOLUMES {
+        put_text(hw, b"not done: every volume's number is taken\r\n");
+    }
+    vol
+}
+
+/// The sectors and the name of volume `vol`, for a binding: 0 if it is not there or has none, which it says.
+fn about(hw: &mut Hw, disks: &mut Disks, vol: u64, lo: &mut u64, hi: &mut u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures found { result ≢ 0 → disks.new.volumes.mounted ≡ true }
+{
+    if is_hidden(&disks.volumes.work.graph, vol) {
+        put_text(hw, b"there is no volume with that number\r\n");
+        return 0;
+    }
+    look_in(disks);
+    let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
+    let named = name_of(&mut disks.volumes, hw, &mut disks.slots, vol, lo, hi);
+    look_away(disks);
+    if !disks.volumes.mounted {
+        put_text(hw, b"not done: the drive did not say what is there\r\n");
+        return 0;
+    }
+    if sectors == NO_VOLUME || !named {
+        put_text(hw, b"there is no volume with that number\r\n");
+        return 0;
+    }
+    if sectors == 0 {
+        put_text(hw, b"not done: empty volume, it has no sectors\r\n");
+    }
+    sectors
+}
+
+/// Makes the volume of `plan`, for the job `job`: first the inventory says that it is being made, then it is made. The draft is ready
+/// then for what is to have it. After anything but `DONE` it is taken back, or the inventory says that it is not.
+fn make_volume(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, job: u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    let its = if plan.from < VOLUMES { about(hw, disks, plan.from, &mut lo, &mut hi) } else { plan.sectors };
+    if its == 0 {
+        return NOT_SO;
+    }
+    plan.sectors = its;
+    draft(disks);
+    // What it is a copy of has to be bound, so that nothing else can take its number meanwhile.
+    if plan.from < VOLUMES && bind(disks, 0, plan.from, its, lo, hi) == 0 {
+        put_text(hw, b"not done: the inventory has no room for another volume\r\n");
+        return NOT_SO;
+    }
+    plan.id = take_id(disks);
+    plan.machine = take_id(disks);
+    if plan.machine == 0 {
+        put_text(hw, b"not done: the inventory has no number left for anything new\r\n");
+        return NOT_SO;
+    }
+    put_pending(disks, 1, job, plan, plan.id);
+    let told = save(hw, trial, disks);
+    if told != DONE {
+        return told;
+    }
+    let made = build(disks, hw, 0, plan.from);
+    if matches!(made, Outcome::Done) {
+        draft(disks);
+        put_zeros(disks, 12, 44);
+        if bind(disks, plan.id, plan.vol, plan.sectors, plan.lo, plan.hi) != 0 {
+            return DONE;
+        }
+        put_text(hw, b"not done: the inventory has no room for another volume\r\n");
+    } else if matches!(made, Outcome::Failed) {
+        put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+        return FAILED;
+    } else {
+        put_text(hw, b"not done: the volume cannot be made\r\n");
+    }
+    if settle(hw, disks) { NOT_SO } else { FAILED }
+}
+
+/// The same as `save` for a draft that takes up what `make_volume` made, which is taken back if it does not hold.
+fn save_made(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    let told = save(hw, trial, disks);
+    if told == NOT_SO && !settle(hw, disks) {
+        return FAILED;
+    }
+    told
+}
+
+/// Has the draft have a new machine in place `plan.slot`, private, and without a disk yet.
+fn put_machine(disks: &mut Disks, plan: &Plan, size: u64, vcpus: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let slot = plan.slot % 64;
+    let at = 64 + slot * 64;
+    put_zeros(disks, at, 64);
+    put_word(disks, at, plan.machine);
+    put_word(disks, at + 1, slot);
+    put_word(disks, at + 2, size);
+    put_word(disks, at + 3, vcpus);
+    put_word(disks, at + 4, plan.lo);
+    put_word(disks, at + 5, plan.hi);
+    put_word(disks, at + 24, slot);
+    put_word(disks, at + 25, 1);
+}
+
+/// A new machine of the drive's inventory, with a root drive of `root` MiB if that is not 0, and else with the partition for its number
+/// if `back` and there is one.
+fn create_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, size: u64, vcpus: u64, root: u64, back: bool) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (root ≤ 16384) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    if root == 0 {
+        draft(disks);
+        plan.machine = take_id(disks);
+        if plan.machine == 0 {
+            put_text(hw, b"not done: the inventory has no number left for anything new\r\n");
+            return NOT_SO;
+        }
+        put_machine(disks, plan, size, vcpus);
+        put_disk(hw, disks, plan.slot % 64, 0, 0, back);
+        return save(hw, trial, disks);
+    }
+    plan.vol = place_for(hw, disks, plan.lo, plan.hi);
+    if plan.vol >= VOLUMES {
+        return NOT_SO;
+    }
+    plan.sectors = root * 2048;
+    let told = make_volume(hw, trial, disks, plan, 0);
+    if told != DONE {
+        return told;
+    }
+    put_machine(disks, plan, size, vcpus);
+    put_disk(hw, disks, plan.slot % 64, plan.id, plan.sectors, back);
+    save_made(hw, trial, disks)
+}
+
+/// A copy of the machine in place `source` that is stopped, in place `plan.slot`: its settings, and its disk as that is now. It is on the
+/// same switch and VLANs, with its own card, and nothing from outside leads to it.
+fn clone_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, source: u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    let from = source % 64;
+    let at = 64 + from * 64;
+    let row = row_at(&disks.volumes.work.graph, at as usize);
+    if row[6] != 0 {
+        put_text(hw, b"not cloned: it is suspended, or only for branches\r\n");
+        return NOT_SO;
+    }
+    if row[8] == 1 {
+        put_text(hw, b"not cloned: partition disk unsupported\r\n");
+        return NOT_SO;
+    }
+    if row[8] == 0 {
+        draft(disks);
+        plan.machine = take_id(disks);
+        if plan.machine == 0 {
+            put_text(hw, b"not done: the inventory has no number left for anything new\r\n");
+            return NOT_SO;
+        }
+    } else {
+        let mark = disks.of[from as usize];
+        if mark == 0 {
+            put_text(hw, b"not cloned: its volume is not there\r\n");
+            return NOT_SO;
+        }
+        plan.vol = place_for(hw, disks, plan.lo, plan.hi);
+        if plan.vol >= VOLUMES {
+            return NOT_SO;
+        }
+        plan.from = mark - 1;
+        let told = make_volume(hw, trial, disks, plan, JOB_COLD);
+        if told != DONE {
+            return told;
+        }
+    }
+    put_machine(disks, plan, row[2], row[3]);
+    if row[8] != 0 {
+        put_disk(hw, disks, plan.slot % 64, plan.id, plan.sectors, false);
+    }
+    // Its port, without what is the card's own.
+    let to = 64 + plan.slot % 64 * 64;
+    let mut i: usize = 12;
+    while i < 23 {
+        put_word(disks, to + i as u64, row[i]);
+        i += 1;
+    }
+    if row[8] == 0 { save(hw, trial, disks) } else { save_made(hw, trial, disks) }
+}
+
+/// Takes the machine in place `slot` out of the inventory, with the ways that lead to it. Its volume stays.
+fn delete_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, slot: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    let at = 64 + slot % 64 * 64;
+    if disks.volumes.work.graph[at as usize + 6] != 0 {
+        put_text(hw, b"not deleted: it is suspended, or only for branches\r\n");
+        return NOT_SO;
+    }
+    let id = disks.volumes.work.graph[at as usize];
+    draft(disks);
+    put_zeros(disks, at, 64);
+    let mut i: u64 = 0;
+    while i < 64 {
+        if id != 0 && disks.volumes.work.draft[(5697 + i * 8) as usize] == id {
+            put_zeros(disks, 5696 + i * 8, 8);
+        }
+        i += 1;
+    }
+    save(hw, trial, disks)
+}
+
+/// Gives the machine in place `slot` volume `vol`, or with 128 none any more: then it has the partition for its number, if it goes back
+/// to that.
+fn attach_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, slot: u64, vol: u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    let place = slot % 64;
+    let at = (64 + place * 64) as usize;
+    if disks.volumes.work.graph[at + 6] != 0 {
+        put_text(hw, b"not done: it is suspended, or only for branches\r\n");
+        return NOT_SO;
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    let mut sectors: u64 = 0;
+    if vol < VOLUMES {
+        if whose(&disks.of, vol) < 64 {
+            put_text(hw, b"not attached: there is no such volume, or a machine has it\r\n");
+            return NOT_SO;
+        }
+        sectors = about(hw, disks, vol, &mut lo, &mut hi);
+        if sectors == 0 {
+            return NOT_SO;
+        }
+    }
+    draft(disks);
+    let id = if vol < VOLUMES { bind(disks, 0, vol, sectors, lo, hi) } else { 0 };
+    if vol < VOLUMES && id == 0 {
+        put_text(hw, b"not done: the inventory has no room for another volume\r\n");
+        return NOT_SO;
+    }
+    let back = disks.volumes.work.draft[at + 11] != 0;
+    put_disk(hw, disks, place, id, sectors, back);
+    save(hw, trial, disks)
+}
+
+/// Removes volume `vol`, which is no machine's disk: first the inventory says that it goes, and has it no more, and then it goes.
+fn erase_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, vol: u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (vol < 128) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    if whose(&disks.of, vol) < 64 {
+        put_text(hw, b"not deleted: there is no such volume, or it is a machine's disk\r\n");
+        return NOT_SO;
+    }
+    let mut plan = Plan { slot: 64, vol, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 };
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    plan.sectors = about(hw, disks, vol, &mut lo, &mut hi);
+    if plan.sectors == 0 {
+        return NOT_SO;
+    }
+    plan.lo = lo;
+    plan.hi = hi;
+    draft(disks);
+    let at = bound_at(&disks.volumes.work.draft, vol);
+    if at != 0 {
+        plan.id = disks.volumes.work.draft[at as usize];
+        put_zeros(disks, at, 8);
+    }
+    put_pending(disks, 2, 0, &plan, 0);
+    let told = save(hw, trial, disks);
+    if told != DONE {
+        return told;
+    }
+    if settle(hw, disks) { DONE } else { FAILED }
+}
+
+/// Has port `port` outside lead to port `inner` of the machine in place `vm`, or nowhere any more if that is 0.
+fn forward_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, port: u64, vm: u64, inner: u64) -> u64
+    requires { specs.Orderly disks.old × (port ≢ 0) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    draft(disks);
+    let mut at: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 64 {
+        if disks.volumes.work.draft[(5696 + i * 8) as usize] == port {
+            at = 5696 + i * 8;
+        }
+        i += 1;
+    }
+    if inner == 0 {
+        if at == 0 {
+            put_text(hw, b"no: that port is not forwarded\r\n");
+            return NOT_SO;
+        }
+        put_zeros(disks, at, 8);
+        return save(hw, trial, disks);
+    }
+    if at == 0 {
+        at = empty_row(&disks.volumes.work.draft, 5696, 6208, 8);
+    }
+    if at == 0 {
+        put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
+        return NOT_SO;
+    }
+    let row = (64 + vm % 64 * 64) as usize;
+    let id = disks.volumes.work.draft[row];
+    let binding = disks.volumes.work.draft[row + 25];
+    put_word(disks, at, port);
+    put_word(disks, at + 1, id);
+    put_word(disks, at + 2, binding);
+    put_word(disks, at + 3, inner);
+    save(hw, trial, disks)
+}
+
+/// Whether the machine in place `vm` may start, as far as the inventory goes, and says why if not. That there is one, and that it is
+/// stopped, is for `start_vm` to look at.
+fn may_start(hw: &mut Hw, vms: &Vms, disks: &Disks, vm: u64) -> bool
+    ensures { hw.new ≡ hw.old }
+    ensures ordinary {
+        result ≡ true → vm < 64 → get_or vms.now.state vm 0 ≡ 1 → (get_or disks.now.volumes.work.old.graph (64 + vm * 64 + 6) 0 ≡ 0) × (get_or disks.now.volumes.work.old.graph (64 + vm * 64 + 12) 0 ≡ 0)
+          × (get_or disks.now.volumes.work.old.graph 12 0 ≢ 0 → (get_or disks.now.volumes.work.old.graph 16 0 ≢ vm + 1) × (get_or disks.now.volumes.work.old.graph 19 0 ≢ vm + 1))
+    }
+{
+    if vm >= 64 || vms.state[vm as usize] != STOPPED {
+        return true;
+    }
+    let bank = &disks.volumes.work.graph;
+    let at = (64 + vm * 64) as usize;
+    if bank[at + 6] != 0 {
+        put_text(hw, b"not started: it is suspended, or only for branches: use vm resume\r\n");
+        return false;
+    }
+    if bank[12] != 0 && (bank[16] == vm + 1 || bank[19] == vm + 1) {
+        put_text(hw, b"not started: an unfinished change is about it. Type stor recover\r\n");
+        return false;
+    }
+    if bank[at + 12] != 0 {
+        put_text(hw, b"not started: this build has no switches, and it is on one\r\n");
+        return false;
+    }
+    if bank[at + 8] == 1 && bank[at + 10] != hw_disk_sectors(hw, vm) {
+        put_text(hw, b"not started: the partition that is its disk is missing, or has another size\r\n");
+        return false;
+    }
+    if bank[at + 8] == 2 && disks.of[vm as usize] == 0 {
+        put_text(hw, b"not started: the volume that is its disk is missing\r\n");
+        return false;
+    }
+    true
 }
 
 /// The one job (docs/INTERFACES.md). `source` and `target` are machines' numbers + 1, or 0 for none, and the owners are what
@@ -4015,6 +4629,411 @@ fn held(hw: &mut Hw, shell: &Shell) -> bool
         return true;
     }
     false
+}
+
+/// Says what was made: machine `slot`, and its volume `vol` if that is one.
+fn say_made(hw: &mut Hw, plan: &Plan, root: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, b"created vm ");
+    add_number(&mut line, plan.slot);
+    add_text(&mut line, b" ");
+    add_name(&mut line, plan.lo, plan.hi);
+    if plan.vol < VOLUMES {
+        add_text(&mut line, b" with volume ");
+        add_number(&mut line, plan.vol);
+        add_text(&mut line, b" ");
+        add_name(&mut line, plan.lo, plan.hi);
+        if root != 0 {
+            add_text(&mut line, b" as its root drive, MiB: ");
+            add_number(&mut line, root);
+        }
+    }
+    end_line(hw, &mut line);
+    if plan.vol < VOLUMES && root != 0 {
+        put_text(hw, b"its first start puts Ubuntu there\r\n");
+    }
+}
+
+/// Says that a volume was made: number `vol`, named `(lo, hi)`.
+fn say_volume_made(hw: &mut Hw, what: &[u8], plan: &Plan)
+    requires { length what.now ≤ 32 }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    add_text(&mut line, what);
+    add_number(&mut line, plan.vol);
+    add_text(&mut line, b" ");
+    add_name(&mut line, plan.lo, plan.hi);
+    end_line(hw, &mut line);
+}
+
+/// Shows volumes of the inventory, by a command that only reads, or writes to a sector of one that no machine can write to meanwhile.
+fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &[u8; 96], len: usize, cmd: usize, start: usize, end: usize, sector: u64, text: usize) -> u64
+    requires {
+        specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) × (text ≤ len) × (len ≤ 96)
+    }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    if cmd == CMD_STOR_LIST {
+        look_in(disks);
+        let told = list_volumes(hw, vms, disks);
+        look_away(disks);
+        return told;
+    }
+    look_in(disks);
+    let vol = resolve_vol(disks, hw, bytes, start, end);
+    look_away(disks);
+    if vol >= VOLUMES {
+        return tell_bad_vol(hw, vol);
+    }
+    if !disks.volumes.mounted {
+        return tell_bad_vol(hw, VOL_FAILED);
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    // This refuses one that belongs to an image, too.
+    let sectors = about(hw, disks, vol, &mut lo, &mut hi);
+    if sectors == 0 {
+        return NOT_SO;
+    }
+    if !disks.volumes.mounted {
+        return FAILED;
+    }
+    let vm = whose(&disks.of, vol);
+    if cmd == CMD_STOR_WRITE {
+        if vm < 64 && (vms.state[vm as usize] == RUNNING || disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0) {
+            put_text(hw, b"not written: it is the disk of a machine that runs, or is suspended\r\n");
+            return NOT_SO;
+        }
+        look_in(disks);
+        let told = write_sector(hw, disks, vol, sector, bytes, text, len);
+        look_away(disks);
+        if told == DONE {
+            put_text(hw, b"written\r\n");
+        }
+        return told;
+    }
+    if cmd == CMD_STOR_READ {
+        look_in(disks);
+        let told = show_sector(hw, disks, vol, sector);
+        look_away(disks);
+        return told;
+    }
+    info.vol = vol;
+    info.sectors = sectors;
+    info.name_lo = lo;
+    info.name_hi = hi;
+    let mut line = new_line();
+    add_text(&mut line, b"volume ");
+    add_number(&mut line, vol);
+    if is_valid_name(lo, hi) {
+        add_text(&mut line, b" ");
+        add_name(&mut line, lo, hi);
+    } else {
+        add_text(&mut line, b" (no name)");
+    }
+    add_text(&mut line, b": ");
+    add_number(&mut line, sectors / 2048);
+    add_text(&mut line, b" MiB");
+    if vm < 64 {
+        add_text(&mut line, b", the disk of vm ");
+        add_name(&mut line, vms.name_lo[vm as usize], vms.name_hi[vm as usize]);
+    }
+    end_line(hw, &mut line);
+    DONE
+}
+
+/// Whether a command needs the drive's inventory, or its volumes, or changes what it keeps.
+fn needs_drive(cmd: usize) -> bool
+{
+    cmd >= CMD_VM_CREATE && cmd <= CMD_VM_START || cmd == CMD_VM_CLONE || cmd >= CMD_STOR_LIST && cmd <= CMD_STOR_FORMAT
+        || cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD || cmd == CMD_STOR_UPGRADE || cmd == CMD_STOR_RECOVER
+}
+
+/// The part of a command that is about the drive: it changes what the inventory says, or uses its volumes, and nothing else. What the
+/// machines are is for `follow_inventory` then. `plan` gets what was made.
+fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &mut Info, bytes: &[u8; 96], len: usize, cmd: usize, plan: &mut Plan, root: &mut u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) × specs.Named vms.now }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let start2 = word_start(bytes, len, end1);
+    let end2 = word_end(bytes, len, start2);
+    let start3 = word_start(bytes, len, end2);
+    let end3 = word_end(bytes, len, start3);
+    let start4 = word_start(bytes, len, end3);
+    let end4 = word_end(bytes, len, start4);
+    let start5 = word_start(bytes, len, end4);
+    let end5 = word_end(bytes, len, start5);
+    let second = read_number(bytes, start3, end3);
+    let third = read_number(bytes, start4, end4);
+    if cmd == CMD_STOR_LIST || cmd == CMD_STOR_INFO || cmd == CMD_STOR_READ || cmd == CMD_STOR_WRITE {
+        return use_kept(hw, vms, disks, info, bytes, len, cmd, start2, end2, second, start4);
+    }
+    if cmd == CMD_STOR_FORMAT {
+        put_text(hw, b"not done: the partition has an inventory\r\n");
+        return NOT_SO;
+    }
+    if cmd == CMD_STOR_UPGRADE {
+        put_text(hw, b"not done: the partition has an inventory already\r\n");
+        return NOT_SO;
+    }
+    if cmd == CMD_STOR_RECOVER {
+        if disks.volumes.work.graph[12] == 0 {
+            put_text(hw, b"nothing to recover\r\n");
+            return DONE;
+        }
+        if !settle(hw, disks) {
+            return FAILED;
+        }
+        put_text(hw, b"recovered\r\n");
+        return DONE;
+    }
+    if cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD {
+        let port = read_number(bytes, start2, end2);
+        let vm = if cmd == CMD_NET_FORWARD { resolve_vm(vms, bytes, start3, end3) } else { 0 };
+        if vm >= 64 {
+            tell_bad_vm(hw, vm);
+            return NOT_SO;
+        }
+        if cmd == CMD_NET_FORWARD && vms.state[vm as usize] == ABSENT {
+            put_text(hw, b"there is no virtual machine with that number\r\n");
+            return NOT_SO;
+        }
+        if port == 0 || port >= 40000 || port == 67 || port == 68 || cmd == CMD_NET_FORWARD && (third == 0 || third > 65535) {
+            put_text(hw, b"no: a port is 1 to 39999 outside, but not 67 or 68; at most 64 are led on\r\n");
+            return NOT_SO;
+        }
+        return forward_kept(hw, trial, disks, port, vm, if cmd == CMD_NET_FORWARD { third } else { 0 });
+    }
+    // What has a new name.
+    if cmd == CMD_VM_CREATE || cmd == CMD_STOR_CREATE || cmd == CMD_VM_CLONE || cmd == CMD_STOR_CLONE {
+        let first = cmd == CMD_VM_CREATE || cmd == CMD_STOR_CREATE;
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = if first { parse_new_name(bytes, start2, end2, &mut lo, &mut hi) } else { parse_new_name(bytes, start3, end3, &mut lo, &mut hi) };
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            return NOT_SO;
+        }
+        plan.lo = lo;
+        plan.hi = hi;
+        if cmd == CMD_STOR_CREATE || cmd == CMD_STOR_CLONE {
+            if cmd == CMD_STOR_CREATE {
+                if second == 0 || second > 16384 {
+                    put_text(hw, b"not created: a volume has 1 to 16384 MiB\r\n");
+                    return NOT_SO;
+                }
+                plan.sectors = second * 2048;
+            } else {
+                look_in(disks);
+                let from = resolve_vol(disks, hw, bytes, start2, end2);
+                look_away(disks);
+                if from >= VOLUMES || !disks.volumes.mounted {
+                    return tell_bad_vol(hw, if from >= VOLUMES { from } else { VOL_FAILED });
+                }
+                plan.from = from;
+            }
+            plan.vol = place_for(hw, disks, lo, hi);
+            if plan.vol >= VOLUMES {
+                return NOT_SO;
+            }
+            let told = make_volume(hw, trial, disks, plan, 0);
+            if told != DONE {
+                return told;
+            }
+            let told = save_made(hw, trial, disks);
+            if told == DONE {
+                say_volume_made(hw, if cmd == CMD_STOR_CREATE { b"created volume " } else { b"cloned volume " }, plan);
+            }
+            return told;
+        }
+        if find_vm(vms, lo, hi) < MAX_VMS {
+            put_text(hw, b"not done: a virtual machine with that name already exists\r\n");
+            return NOT_SO;
+        }
+        plan.slot = next_number(vms);
+        if plan.slot >= 64 {
+            put_text(hw, b"not done: every machine's number is taken\r\n");
+            return NOT_SO;
+        }
+        if cmd == CMD_VM_CLONE {
+            let cold = start4 < len;
+            if cold && !is_word(bytes, start4, end4, b"cold") {
+                show_usage(hw, cmd);
+                return NOT_SO;
+            }
+            let source = resolve_vm(vms, bytes, start2, end2);
+            if source >= 64 {
+                tell_bad_vm(hw, source);
+                return NOT_SO;
+            }
+            if vms.state[source as usize] == ABSENT {
+                put_text(hw, b"there is no virtual machine with that number\r\n");
+                return NOT_SO;
+            }
+            if !cold && vms.state[source as usize] == RUNNING {
+                put_text(hw, b"not cloned: this build cannot fork a machine that runs. With cold after the name\r\n");
+                put_text(hw, b"the new one gets a copy of its settings and of its disk as it is now, and is stopped\r\n");
+                return NOT_SO;
+            }
+            return clone_kept(hw, trial, disks, plan, source);
+        }
+        if second < 256 || second > 3072 && second % 1024 != 0 || second > 524288 {
+            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");
+            return NOT_SO;
+        }
+        if third == 0 || third > 64 {
+            put_text(hw, b"not created: a virtual machine has 1 to 64 vcpus\r\n");
+            return NOT_SO;
+        }
+        let typed = start5 < len;
+        let fourth = read_number(bytes, start5, end5);
+        if typed && fourth > 16384 {
+            put_text(hw, b"not created: a root drive has 1 to 16384 MiB, or 0 for none\r\n");
+            return NOT_SO;
+        }
+        let size = if typed { fourth } else if hw_disk_sectors(hw, plan.slot) != 0 { 0 } else { ROOT_MIB };
+        *root = size;
+        return create_kept(hw, trial, disks, plan, second + second % 2, third, size, !typed);
+    }
+    if cmd == CMD_STOR_DELETE || cmd == CMD_STOR_ATTACH {
+        look_in(disks);
+        let vol = resolve_vol(disks, hw, bytes, start2, end2);
+        look_away(disks);
+        if vol >= VOLUMES || !disks.volumes.mounted {
+            return tell_bad_vol(hw, if vol >= VOLUMES { vol } else { VOL_FAILED });
+        }
+        if cmd == CMD_STOR_DELETE {
+            let told = erase_kept(hw, trial, disks, vol);
+            if told == DONE {
+                put_text(hw, b"deleted\r\n");
+            }
+            return told;
+        }
+        plan.vol = vol;
+    }
+    // What is left is about one machine that is stopped.
+    let vm = if cmd == CMD_STOR_ATTACH { resolve_vm(vms, bytes, start3, end3) } else { resolve_vm(vms, bytes, start2, end2) };
+    if vm >= 64 {
+        tell_bad_vm(hw, vm);
+        return NOT_SO;
+    }
+    if vms.state[vm as usize] != STOPPED {
+        put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+        return NOT_SO;
+    }
+    let had = disks.of[vm as usize];
+    let told = if cmd == CMD_VM_DELETE {
+        delete_kept(hw, trial, disks, vm)
+    } else if cmd == CMD_STOR_ATTACH {
+        attach_kept(hw, trial, disks, vm, plan.vol)
+    } else {
+        if had == 0 {
+            put_text(hw, b"there is no stopped virtual machine with that name or number and a volume\r\n");
+            return NOT_SO;
+        }
+        attach_kept(hw, trial, disks, vm, VOLUMES)
+    };
+    if told == DONE {
+        put_text(hw, if cmd == CMD_VM_DELETE { b"deleted\r\n" } else if cmd == CMD_STOR_ATTACH { b"attached\r\n" } else { b"detached\r\n" });
+        if had != 0 && cmd != CMD_STOR_DETACH && disks.volumes.mounted {
+            look_in(disks);
+            say_left(hw, disks, had);
+            look_away(disks);
+        }
+    }
+    told
+}
+
+/// Which command was typed, if it is one that needs the drive's inventory, and the drive has one: or 0, if it is for `obey`. So is what
+/// has not its arguments: `obey` says that, and does nothing else then.
+fn drive_command(shell: &Shell, disks: &Disks) -> usize
+    requires { specs.Fine shell.now }
+    ensures { result ≢ 0 → (disks.now.volumes.usable ≡ false) × (shell.now.job.kind ≡ 0) }
+{
+    if disks.volumes.usable || shell.job.kind != 0 || !disks.volumes.mounted && !unavailable(disks) {
+        return 0;
+    }
+    let len = shell.typed.len;
+    let start = word_start(&shell.typed.bytes, len, 0);
+    let end = word_end(&shell.typed.bytes, len, start);
+    let start1 = word_start(&shell.typed.bytes, len, end);
+    let end1 = word_end(&shell.typed.bytes, len, start1);
+    if start1 == len {
+        return 0;
+    }
+    let group = lookup_group(&shell.typed.bytes, start, end);
+    if group < GRP_VM || group > GRP_NET {
+        return 0;
+    }
+    let cmd = lookup_command(group, &shell.typed.bytes, start1, end1);
+    let mut argc: usize = 0;
+    let mut at = word_start(&shell.typed.bytes, len, end1);
+    while argc < 5 && at < len {
+        argc += 1;
+        at = word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, at));
+    }
+    if !needs_drive(cmd) || argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
+        return 0;
+    }
+    cmd
+}
+
+/// Does the typed command `cmd`, which is one that needs the drive's inventory. What it changes the drive keeps first, and only then
+/// the machines, their disks and the ways to them follow it, as one. If the drive does not say that it has it, nothing here is changed,
+/// and nothing else is either until that is known.
+fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], cmd: usize)
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept {
+        (shell.new.attached ≡ shell.old.attached) × (shell.new.open ≡ shell.old.open) × (shell.new.job ≡ shell.old.job) × (shell.new.begun ≡ shell.old.begun)
+          × (shell.new.screen ≡ shell.old.screen) × (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
+    }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    let len = shell.typed.len;
+    if !disks.volumes.mounted {
+        tell_closed(hw, disks);
+        shell.told = NOT_SO;
+        return;
+    }
+    if cmd == CMD_VM_START {
+        let end1 = word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, 0))));
+        let start2 = word_start(&shell.typed.bytes, len, end1);
+        let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2));
+        if !may_start(hw, &shell.vms, disks, vm) {
+            shell.told = NOT_SO;
+            return;
+        }
+        look_in(disks);
+        shell.told = start_vm(hw, layout, &mut shell.vms, disks, vm);
+        look_away(disks);
+        return;
+    }
+    let mut plan = Plan { slot: 64, vol: VOLUMES, sectors: 0, from: VOLUMES, lo: 0, hi: 0, id: 0, machine: 0 };
+    let mut root: u64 = 0;
+    let told = change(hw, &shell.vms, &mut shell.trial, disks, &mut shell.info, &shell.typed.bytes, len, cmd, &mut plan, &mut root);
+    shell.told = told;
+    if cmd >= CMD_STOR_LIST && cmd <= CMD_STOR_CLONE || cmd == CMD_STOR_INFO || cmd == CMD_STOR_READ || cmd == CMD_STOR_WRITE || !disks.volumes.mounted {
+        return;
+    }
+    if !follow_inventory(hw, layout, shell, disks, fours, sixes) {
+        tell_closed(hw, disks);
+        shell.told = FAILED;
+    } else if told == DONE && (cmd == CMD_VM_CREATE || cmd == CMD_VM_CLONE) {
+        say_made(hw, &plan, root);
+    } else if told == DONE && (cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD) {
+        list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
+    }
 }
 
 /// Does the command that was typed.
@@ -5062,7 +6081,8 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     ensures pool { specs.PoolIs shell.new.vms layout.now.pool layout.now.pool_end }
     ensures enters {
         shell.old.begun ≡ true → 64 ≤ shell.old.attached → specs.Enter key
-          → specs.Answers shell.old shell.new (hw.old.disk 64 3) disks.old disks.new ⊎ specs.Held shell.old shell.new disks.old disks.new
+          → specs.Answers shell.old shell.new (hw.old.disk 64 3) disks.old disks.new
+              ⊎ (specs.Held shell.old shell.new disks.old disks.new ⊎ specs.OnDrive shell.old shell.new disks.old disks.new)
     }
     ensures frozen { shell.old.job.kind ≢ 0 → specs.Frozen shell.old shell.new disks.old disks.new }
     ensures closes { (result ≡ 1) ⊎ (result ≡ 2) → shell.old.job.kind ≡ 0 }
@@ -5126,6 +6146,13 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         }
         if held(hw, shell) {
             shell.told = HELD;
+            shell.typed.len = 0;
+            prompt(hw, shell);
+            return NEXT_KEY;
+        }
+        let its = drive_command(shell, disks);
+        if its != 0 {
+            obey_drive(hw, layout, shell, disks, fours, sixes, its);
             shell.typed.len = 0;
             prompt(hw, shell);
             return NEXT_KEY;

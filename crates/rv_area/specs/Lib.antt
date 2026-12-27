@@ -285,6 +285,14 @@ piece words skip count = drop (skip * 64) (take ((skip + count) * 64) words)
 unfoldable pub Holds : Disk → ℕ → Type 0
 Holds d v = (v < 128) × (there d.now v ≡ true) × ((s : Image) → Left d.since s → there s v ≡ true)
 
+-- While an inventory's volumes are used by their numbers, the area is still the one that the inventory is of, with it selected.
+-- It is of the fields alone, so that it stays when others change.
+unfoldable pub LentAs : Bool → Seal → Disk → List ℕ → Type 0
+LentAs usable seal d graph = usable ≡ true → (seal.chunks ≡ d.now 1) × Shown d.now seal.area seal.generation seal.sum graph
+
+abbrev pub Lent : Volumes Token Medium → Type 0
+Lent v = LentAs v.usable v.seal (disk_of v) v.work.old.graph
+
 -- Every volume is there still but for those that a target of the pending operation names.
 unfoldable pub Spares : Volumes Token Medium → Volumes Token Medium → Type 0
 Spares old new = (u : ℕ) → ((i : ℕ) → i < 4 → refers old.work.old.graph (384 + i) ≢ u + 1) → Holds (disk_of old) u → Holds (disk_of new) u
@@ -315,6 +323,12 @@ Coherent of bare told = (i : ℕ) → i < 64 → Says (get_or of i 0) (get_or ba
 -- What holds of the machines' disks from one request to the next.
 abbrev pub Orderly : Disks Token Medium → Type 0
 Orderly d = Sound d.volumes × Alone d.of × Attached (disk_of d.volumes) d.of
+
+-- Nothing but the draft of the next generation is changed.
+abbrev pub Drafted : Disks Token Medium → Disks Token Medium → Type 0
+Drafted old new = Orderly new × (new.of ≡ old.of) × (new.bare ≡ old.bare) × (new.volumes.mounted ≡ old.volumes.mounted)
+  × (new.volumes.usable ≡ old.volumes.usable) × (new.volumes.seal ≡ old.volumes.seal)
+  × (new.volumes.work.old.graph ≡ old.volumes.work.old.graph) × (new.volumes.medium ≡ old.volumes.medium)
 
 -- What a crash or a failure leaves at any point while the words are written to volume `v` from sector `sector`
 -- on, piece by piece: every other volume; and each sector of this one is what it was, up to what was not

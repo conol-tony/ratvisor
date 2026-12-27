@@ -27,8 +27,9 @@ from Rattle.rv_area.crate.needs use copy_named-returns-goal, make_named-returns-
 from Rattle.rv_volumes.specs use bank_at, crc_bits, crc_of, crc_run, header_word, sealed, selector_word, before, Reads, Request, Meant, Publishing
 from Rattle.rv_volumes.types use Done, Seal
 from Rattle.rv_volumes.specs use refers
-from Rattle.rv_area.specs use Holds, Spares, Stays, Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
-from Rattle.rv_area.types use Volumes
+from Rattle.rv_area.crate.needs use size_of-returns-clause-lent-goal, name_of-returns-clause-lent-goal, find_named-returns-clause-lent-goal, fetch-returns-clause-lent-goal, store-returns-clause-lent-goal, look_away-give_back-requires-goal, look_in-returns-clause-lent-goal, unused-returns-then-not-usable-clause-lent-goal
+from Rattle.rv_area.specs use Carried, Lent, LentAs, Orderly, Steady, Holds, Spares, Stays, Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
+from Rattle.rv_area.types use Disks, Volumes
 from native.List use drop, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, length, length-take_of_le, take
 from std.Bool use Bool, false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -844,3 +845,72 @@ convert-returns-then-matches known = grind_qf
 pub convert-returns {𝓁} : convert-returns-goal {𝓁}
 unfolding Stays
 convert-returns known = grind_qf
+
+-- ---- An inventory's volumes, used by their numbers for a while ----
+
+-- Only what is after the maps' beginning was written, if anything was.
+lent_low : (a b : Volumes Token Medium) → length a.work.old.graph ≡ 16384 → a.usable ≡ true → Carried a b → Lent a → Lent b
+unfolding LentAs
+lent_low a b long on c was u =
+    let m = was on in
+    let low = c.3 u in
+    ( ap (λ (s : Seal). s.chunks) c.1 ∙ m.0 ∙ sym (low 1 omega),
+      subst (λ (s : Seal). Shown (disk_of b).now s.area s.generation s.sum b.work.old.graph) (sym c.1)
+        (subst (λ g. Shown (disk_of b).now a.seal.area a.seal.generation a.seal.sum g) (sym c.2)
+          (shown_low (disk_of a).now (disk_of b).now a.seal.area a.seal.generation a.seal.sum a.work.old.graph long low m.1)) )
+
+steady_carried : (a b : Volumes Token Medium) → Steady a b → Carried a b
+steady_carried a b s = (s.0, s.1, s.2, λ u w _. ap (λ (d : Disk). d.now w) (s.3 u).1)
+
+pub look_away-give_back-requires {𝓁} : look_away-give_back-requires-goal {𝓁}
+unfolding LentAs
+look_away-give_back-requires known = (known.requires.0.0, known.requires.1)
+
+pub size_of-returns-clause-lent {𝓁} : size_of-returns-clause-lent-goal {𝓁}
+size_of-returns-clause-lent known =
+    let a = known.args.volumes.old in
+    let b = known.args.volumes.new in
+    let c : Carried a b = steady_carried a b (let s : Steady a b = grind_qf in s) in
+    lent_low a b (grind only (known.ranges)) (grind only (known.if-not-usable.is)) c
+
+pub name_of-returns-clause-lent {𝓁} : name_of-returns-clause-lent-goal {𝓁}
+name_of-returns-clause-lent known =
+    let a = known.args.volumes.old in
+    let b = known.args.volumes.new in
+    let c : Carried a b = steady_carried a b (let s : Steady a b = grind_qf in s) in
+    lent_low a b (grind only (known.ranges)) (grind only (known.if-not-usable.is)) c
+
+pub find_named-returns-clause-lent {𝓁} : find_named-returns-clause-lent-goal {𝓁}
+find_named-returns-clause-lent known =
+    let a = known.args.volumes.old in
+    let b = known.args.volumes.new in
+    let c : Carried a b = steady_carried a b (let s : Steady a b = grind_qf in s) in
+    lent_low a b (grind only (known.ranges)) (grind only (known.if-not-usable.is)) c
+
+pub fetch-returns-clause-lent {𝓁} : fetch-returns-clause-lent-goal {𝓁}
+fetch-returns-clause-lent known =
+    let a = known.args.volumes.old in
+    let b = known.args.volumes.new in
+    let c : Carried a b = grind_qf in
+    lent_low a b (grind only (known.ranges)) (grind only (known.if-not-usable.is)) c
+
+pub store-returns-clause-lent {𝓁} : store-returns-clause-lent-goal {𝓁}
+store-returns-clause-lent known =
+    let a = known.args.volumes.old in
+    let b = known.args.volumes.new in
+    let c : Carried a b = grind_qf in
+    lent_low a b (grind only (known.ranges)) (grind only (known.if-not-usable.is)) c
+
+pub unused-returns-then-not-usable-clause-lent {𝓁} : unused-returns-then-not-usable-clause-lent-goal {𝓁}
+unfolding LentAs
+unused-returns-then-not-usable-clause-lent known _ on = absurd (false_true (grind only (on, known.end-volumes, known.if-not-usable.is)))
+
+pub look_in-returns-clause-lent {𝓁} : look_in-returns-clause-lent-goal {𝓁}
+unfolding LentAs
+look_in-returns-clause-lent known =
+    let m = opened known.args.disks.old.volumes known.requires.0.0 known.requires.1 in
+    let is : known.args.disks.new.volumes ≡ record known.args.disks.old.volumes { usable = true; mounted = false } =
+        ap (λ (d : Disks Token Medium). d.volumes) known.end-disks ∙ known.lend.ensures.is in
+    ( ap (λ (v : Volumes Token Medium). v.usable) is,
+      subst (λ (v : Volumes Token Medium). v.usable ≡ true → (v.seal.chunks ≡ (disk_of v).now 1)
+          × Shown (disk_of v).now v.seal.area v.seal.generation v.seal.sum v.work.old.graph) (sym is) (λ _. (m.4, m.5)) )

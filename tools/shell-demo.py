@@ -1309,7 +1309,7 @@ def scenario_volumes(shell, report):
 def _ensure_volumes_formatted(shell):
     """Formats the scratch volume partition if not yet formatted (lets vm_clone run standalone)."""
     out, _ = shell.ask("stor list", timeout=30.0)
-    if "see stor format" in out:
+    if "no volume area: stor format makes one" in out:
         shell.ask("stor format", timeout=60.0)
 
 
@@ -1398,7 +1398,7 @@ def _prepare_storage(shell, report, expect_disk, label):
     if not expect_disk:
         return False
     stor_probe, _ = shell.ask("stor list", timeout=30.0)
-    if "see stor format" in stor_probe:
+    if "no volume area: stor format makes one" in stor_probe:
         fmt_out, _ = shell.ask("stor format", timeout=60.0)
         stor_probe, _ = shell.ask("stor list", timeout=30.0)
         if "free for what is written to volumes:" not in stor_probe:
@@ -1410,7 +1410,7 @@ def _prepare_storage(shell, report, expect_disk, label):
             return None
     if (
         "no NVMe drive or USB disk" in stor_probe
-        or "see stor format" in stor_probe
+        or "no volume area: stor format makes one" in stor_probe
         or "the drive failed" in stor_probe
         or "free for what is written to volumes:" not in stor_probe
     ):

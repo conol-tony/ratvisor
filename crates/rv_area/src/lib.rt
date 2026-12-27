@@ -901,6 +901,7 @@ pub fn size_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64) -> u
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
     ensures steady { specs.Steady volumes.old volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     if !volumes.usable {
         return NO_VOLUME;
@@ -935,6 +936,7 @@ pub fn name_of(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, lo: 
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     if !volumes.usable {
         return false;
@@ -976,6 +978,7 @@ pub fn find_named(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, lo: u64, hi
     ensures unwritten { specs.Unwritten (specs.disk_of volumes.old) (specs.disk_of volumes.new) }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     if !volumes.usable {
         return VOLUMES;
@@ -1054,6 +1057,7 @@ pub fn fetch(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
     ensures carried { volumes.old.usable ≡ true → specs.Carried volumes.old volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -1093,6 +1097,7 @@ pub fn store(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, vol: u64, sector
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
     ensures carried { volumes.old.usable ≡ true → specs.Carried volumes.old volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     if !volumes.usable {
         return Outcome::Refused;
@@ -1265,7 +1270,11 @@ fn look(area: &mut Area<'_>, refs: &mut [u32; 4194304], buffer: &mut Buffer, gra
         return OLD_AREA;
     }
     if words[0] != HAS_INVENTORY {
-        return NO_AREA;
+        // With a selector after it, it was the header of an area of 0.2, and is damaged. That is not the same as no area.
+        if !area.read(1, &mut words) {
+            return NOT_SAID;
+        }
+        return if words[0] == SELECTOR { DAMAGED } else { NO_AREA };
     }
     match select_bank(area, seal, graph) {
         Choice::Unread => return NOT_SAID,
@@ -2167,6 +2176,7 @@ pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
+    ensures lent { specs.Lent volumes.old → specs.Lent volumes.new }
 {
     let mut vol: u64 = 0;
     while vol < VOLUMES {
@@ -2686,6 +2696,104 @@ pub fn sync_all(disks: &mut Disks, hw: &Hw) -> Outcome
         return sync_next(disks, hw);
     }
     sync(&mut disks.volumes, hw, &mut disks.slots)
+}
+
+/// Has the volumes of an inventory used by their numbers for a while, as those of an area of 0.1 are: to read them, or to write to one.
+/// `look_away` ends that.
+pub fn look_in(disks: &mut Disks)
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures lent { (disks.new.volumes.usable ≡ true) × specs.Lent disks.new.volumes }
+{
+    lend(&mut disks.volumes);
+}
+
+/// Then they are the inventory's again; or if the drive failed, the area is closed until `select` has looked at it.
+pub fn look_away(disks: &mut Disks)
+    requires { specs.Orderly disks.old × specs.Lent disks.old.volumes }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures back { (disks.new.volumes.mounted ≡ disks.old.volumes.usable) × (disks.new.volumes.usable ≡ false) }
+{
+    give_back(&mut disks.volumes);
+}
+
+/// Sets a word of the draft. There is none from 16384 on.
+pub fn put_word(disks: &mut Disks, at: u64, value: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    if at < 16384 {
+        disks.volumes.work.draft[at as usize] = value;
+    }
+}
+
+/// Makes `long` words of the draft zeros, from word `at` on.
+pub fn put_zeros(disks: &mut Disks, at: u64, long: u64)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let mut i: u64 = 0;
+    while i < long {
+        put_word(disks, at.wrapping_add(i), 0);
+        i += 1;
+    }
+}
+
+/// How many rows there are from word `from` to before `to`, of `long` words each.
+fn count_rows(bank: &Bank, from: u64, to: u64, long: u64) -> u64
+{
+    let mut n: u64 = 0;
+    let mut at = from;
+    while at < to && at < 16384 {
+        if bank[at as usize] != 0 {
+            n = n.wrapping_add(1);
+        }
+        at = at.wrapping_add(long);
+        if at <= from {
+            return n;
+        }
+    }
+    n
+}
+
+/// Has the draft's head say how many rows of each kind there are.
+pub fn tally(disks: &mut Disks)
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+{
+    let n = count_rows(&disks.volumes.work.draft, 64, 4160, 64);
+    put_word(disks, 5, n);
+    let n = count_rows(&disks.volumes.work.draft, 4160, 4672, 64);
+    put_word(disks, 6, n);
+    let n = count_rows(&disks.volumes.work.draft, 4672, 5696, 64);
+    put_word(disks, 7, n);
+    let n = count_rows(&disks.volumes.work.draft, 5696, 6208, 8);
+    put_word(disks, 8, n);
+    let n = count_rows(&disks.volumes.work.draft, 6272, 7296, 8);
+    put_word(disks, 9, n);
+    let n = count_rows(&disks.volumes.work.draft, 7296, 15488, 64);
+    put_word(disks, 10, n);
+}
+
+/// Whether volume `vol` belongs to an image, or is to: then nobody reaches it by its number.
+pub fn is_hidden(bank: &Bank, vol: u64) -> bool
+{
+    let mut k: u64 = 128;
+    while k < 384 {
+        if vol < VOLUMES && refers(bank, k) == vol + 1 {
+            return true;
+        }
+        k += 1;
+    }
+    let mut i: u64 = 0;
+    while i < 4 {
+        let at = (24 + i * 8) as usize;
+        if vol < VOLUMES && bank[at] == vol + 1 && bank[at + 1] != 1 {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Makes the draft a copy of the inventory that is selected (`begin`).
