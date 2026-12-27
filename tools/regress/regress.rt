@@ -2,10 +2,11 @@
 //! that `ratvisor::run` keeps, made as it is made there, and calls these. Nothing here is part of the hypervisor or proved.
 
 use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_bare};
-use rv_hw::{Hw, Layout};
+use rv_exit::guest_cpuid;
+use rv_hw::{Config, GuestRegs, Hw, Layout};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
 use rv_shell::{Shell, new_shell, take_key};
-use rv_vm::{Turns, disk_step, net_give, net_take, new_turns, has, virtio_read, virtio_write};
+use rv_vm::{Turns, disk_step, exit_vm_cpuid, has, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, owner_at, virtio_read, virtio_write};
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
@@ -32,6 +33,41 @@ pub extern "C" fn t_net_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm
 pub extern "C" fn t_net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
 {
     net_give(hw, layout, turns, vm, from, len)
+}
+
+/// The same for the switches' longer frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_take_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u64) -> u64
+{
+    net_take_wide(hw, layout, turns, vm, to)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_give_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
+{
+    net_give_wide(hw, layout, turns, vm, from, len)
+}
+
+/// What a machine's CPUID gives, with the processor's own answers below that.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
+{
+    exit_vm_cpuid(hw, regs, config, 0, 1)
+}
+
+/// Register `n` of what the firmware's guest gets, where the processor itself says ones.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_firmware_cpuid(leaf: u32, subleaf: u32, n: u64) -> u64
+{
+    let ones = 0xffff_ffff;
+    guest_cpuid(leaf, subleaf, ones, ones, ones, ones, 0, 0)[(n % 4) as usize] as u64
+}
+
+/// Places of the shared words' new part: an owner's, the job's or a mailbox's.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_place(which: u64, of: u64, word: u64) -> u64
+{
+    if which == 0 { owner_at(of, word) } else if which == 1 { job_at(word) } else { mail_at(of, word) }
 }
 
 /// The request's kind, and from bit 8 on its first descriptor.

@@ -5,15 +5,22 @@
  * is at a request; deletes a machine that has connections, by the shell's own command; and looks which disk a machine has,
  * everywhere that ratvisor goes by it.
  *
- * What touches hardware is replaced (ld --wrap): the ports, MSRs and interrupts to other processors. */
+ * It gives and takes frames of each length around the two bounds, and asks what a machine's CPUID says of who it is.
+ *
+ * What touches hardware is replaced (ld --wrap): the ports, MSRs, the VMCS and interrupts to other processors. */
 #include "layout.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 
-extern u64 shared_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[];
+extern u64 shared_words[], given_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[];
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 void t_run(void *hw, u64 *layout);
 u64 t_net_take(void *hw, u64 *layout, void *turns, u64 vm, u64 to);
 u64 t_net_give(void *hw, u64 *layout, void *turns, u64 vm, u64 from, u64 len);
+u64 t_net_take_wide(void *hw, u64 *layout, void *turns, u64 vm, u64 to);
+u64 t_net_give_wide(void *hw, u64 *layout, void *turns, u64 vm, u64 from, u64 len);
+u64 t_cpuid(void *hw, u64 *regs, u64 *config);
+u64 t_firmware_cpuid(u32 leaf, u32 subleaf, u64 n);
+u64 t_place(u64 which, u64 of, u64 word);
 u64 t_disk_step(void *hw, u64 *layout, void *turns, void *disks, u64 answer);
 u64 t_key(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes, u64 key);
 
@@ -123,6 +130,9 @@ u8 __wrap_hw_in8(void *h, u16 port) { return port == 0x3fd ? 0x20 : 0; }
 u64 __wrap_hw_rdmsr(void *h, u32 i) { return 0; }
 void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
 void __wrap_hw_ipi(void *h, u64 to, u64 c) {}
+static u64 vmcs[0x8000];
+u64 __wrap_hw_vmread(void *h, u64 field, u64 *out) { *out = vmcs[field % 0x8000]; return 0; }
+u64 __wrap_hw_vmwrite(void *h, u64 field, u64 value) { vmcs[field % 0x8000] = value; return 0; }
 
 /* ---- The scripts. */
 static void fresh(u64 ring) { clear(); for (int i = 1; i < 62; i++) *at(i) = 0; *at(3) = 1; place(ring, OLD); }
@@ -229,6 +239,87 @@ static void meet(void *hw, u64 *layout, void *turns, void *disks, u64 ring) {
     }
 }
 
+/* Frames of each length around the bounds: 1514 bytes for those without a tag and 1518 for the switches. The memory behind what
+ * may be copied has to stay as it was, on the side that gets it. */
+static u8 byte_of(u64 i) { return (i * 7 + i / 251 + 1) % 256; }
+static void lengths(void *hw, u64 *layout, void *turns) {
+    static const u64 longs[] = {14, 1513, 1514, 1515, 1518, 1519, 1520, 2038};
+    u8 *buffer = (u8 *)rv_buffer[0] + 133120;
+    for (int wide = 0; wide < 2; wide++) for (int k = 0; k < 8; k++) for (int parts = 1; parts < 3; parts++) {
+        u64 len = longs[k], most = wide ? 1518 : 1514;
+        put(wide ? "a switch's frame of " : "a frame of "); number(len); put(parts == 1 ? " bytes\n" : " bytes, in two parts\n");
+        /* What the machine sends: the ring's head first, and then the frame, which can begin in the same part. */
+        fresh(SENT); reset(SENT); place(SENT, OLD);
+        #define TAKE() (wide ? t_net_take_wide : t_net_take)(hw, layout, turns, VM, 133120)
+        is("none yet", TAKE(), 0);
+        for (u64 i = 0; i < 2048; i++) buffer[i] = 0xee;
+        for (u64 i = 0; i < len; i++) mem[DATA + 10 + i] = byte_of(i);
+        u64 first = parts == 1 ? 10 + len : 10 + len / 2;
+        part(OLD, 0, DATA, first, parts - 1, 1); part(OLD, 1, DATA + first, 10 + len - first, 0, 0); offer(OLD, 0);
+        /* A longer one is cut without a tag, as it always was, and dropped by the switches; either way the ring has it back. */
+        u64 want = len <= most ? len : wide ? 0 : most;
+        is("bytes that come", TAKE(), want); is("ends in the ring", used(OLD), 1); is("no more of it", TAKE(), 0);
+        u64 bad = 0, past = 0;
+        for (u64 i = 0; i < want; i++) bad += buffer[10 + i] != byte_of(i);
+        for (u64 i = 10 + most + wide; i < 2048; i++) past += buffer[i] != 0xee;
+        is("bytes that differ", bad, 0); is("bytes behind them that changed", past, 0);
+        /* What the machine gets. */
+        fresh(NET); reset(NET); place(NET, OLD);
+        #define GIVE() (wide ? t_net_give_wide : t_net_give)(hw, layout, turns, VM, 133120, len)
+        is("no room yet", GIVE(), 64);
+        for (u64 i = 0; i < 2048; i++) { mem[DATA + i] = 0xee; if (i >= 10) buffer[i] = byte_of(i - 10); }
+        first = parts == 1 ? 2048 : 600;
+        part(OLD, 0, DATA, first, parts == 1 ? 2 : 3, 1); part(OLD, 1, DATA + first, 2048 - first, 2, 0); offer(OLD, 0);
+        u64 goes = len <= most;
+        is("who gets it", GIVE(), goes ? VM : 64); is("ends in the ring", used(OLD), goes);
+        if (goes) is("bytes that the ring says", R32(OLD + 4104), 10 + len);
+        for (bad = past = 0, first = goes ? 10 + len : 0; first < 2048; first++) past += mem[DATA + first] != 0xee;
+        for (u64 i = 0; goes && i < 10 + len; i++) bad += mem[DATA + i] != (i < 10 ? 0 : byte_of(i - 10));
+        is("bytes that differ", bad, 0); is("bytes behind them that changed", past, 0);
+    }
+}
+
+/* What the shell's machines are told of the hypervisor and of who they are: that nothing can be said yet. */
+static void cpuid_is(void *hw, u32 leaf, u32 subleaf, u64 a, u64 b, u64 c, u64 d) {
+    static u64 config[128]; u64 regs[16] = {0};
+    config[17] = 48;                                /* a linear address has 48 bits */
+    vmcs[0x681e] = 0x1000; vmcs[0x440c] = 2;        /* where the guest is, and its instruction's length */
+    regs[0] = 0xabcd00000000ull | leaf; regs[1] = 0x123400000000ull | subleaf;
+    is("the exit is served", t_cpuid(hw, regs, config), 0); is("the guest goes on behind it", vmcs[0x681e], 0x1002);
+    is("EAX", regs[0], a); is("EBX", regs[3], b); is("ECX", regs[1], c); is("EDX", regs[2], d);
+}
+static void identity(void *hw) {
+    static const u32 answers[] = {1, 2, 7, 8, 15, 16, 0x10000000, 0x20000000, 0x1abcdef0, 0x2abcdef0, 0xffffffff};
+    static u64 before[64];
+    put("what a machine's CPUID says of who it is\n");
+    cpuid_is(hw, 0x40000000, 0, 0x40000002, 0x6c69614a, 0x73756f68, 0x65);
+    cpuid_is(hw, 0x40000001, 0, 0, 0, 0, 0);
+    for (u64 i = 0; i < 64; i++) before[i] = shared_words[t_place(0, VM, i)];
+    cpuid_is(hw, 0x40000002, 0, 0x64697672, 1, 0, 0);
+    for (int i = 0; i < 11; i++) cpuid_is(hw, 0x40000002, answers[i], 0, 0, 0, 0);
+    cpuid_is(hw, 0x40000002, 0, 0x64697672, 1, 0, 0);
+    u64 changed = 0;
+    for (u64 i = 0; i < 64; i++) changed += before[i] != shared_words[t_place(0, VM, i)];
+    is("words that a question changed", changed, 0);
+    cpuid_is(hw, 0x40000003, 0, 0, 0, 0, 0); cpuid_is(hw, 0x400000ff, 5, 0, 0, 0, 0); cpuid_is(hw, 0x4fffffff, 0, 0, 0, 0, 0);
+    put("what the firmware's guest is told, as before\n");
+    is("its highest leaf", t_firmware_cpuid(0x40000000, 0, 0), 0x40000000); is("its name", t_firmware_cpuid(0x40000000, 0, 1), 0x76746172);
+    for (u64 n = 0; n < 4; n++) { is("leaf 0x40000001", t_firmware_cpuid(0x40000001, 0, n), 0); is("leaf 0x40000002", t_firmware_cpuid(0x40000002, 0, n), 0); }
+}
+/* The shared words have room for as many as the code may use, and no two of the new places are the same. */
+static void places(void) {
+    put("the shared words' new part\n");
+    is("how many words there are", given_words - shared_words, 121224);
+    u64 n = 100680, bad = 0;
+    for (u64 vm = 0; vm < 64; vm++) for (u64 w = 0; w < 64; w++) bad += t_place(0, vm, w) != n++;
+    for (u64 w = 0; w < 64; w++) bad += t_place(1, 0, w) != n++;
+    for (u64 k = 0; k < 64; k++) for (u64 w = 0; w < 256; w++) bad += t_place(2, k, w) != n++;
+    is("places that are not one after the other", bad, 0); is("and they end where the words do", n, 121224);
+    is("a number that is too large stays inside", t_place(0, ~0ull, ~0ull) < 104776 && t_place(1, 0, ~0ull) < 104840 && t_place(2, ~0ull, ~0ull) < 121224, 1);
+    for (n = 100680; n < 121224; n++) bad += shared_words[n] != 0;
+    is("words there that anything used", bad, 0);
+}
+
 static void type(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes, const char *s) {
     for (; *s; s++) t_key(hw, layout, shell, disks, fours, sixes, *s);
     t_key(hw, layout, shell, disks, fours, sixes, 13);
@@ -327,12 +418,15 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     meet(hw, layout, turns, disks, DISK);
     meet(hw, layout, turns, disks, SENT);
     meet(hw, layout, turns, disks, NET);
+    lengths(hw, layout, turns);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
     selects(hw, layout, turns, disks);
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
     connections(hw, layout, shell, disks, fours, sixes);
     selects_typed(hw, layout, shell, disks, fours, sixes);
+    identity(hw);
+    places();
 }
 
 /* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. It lies at a

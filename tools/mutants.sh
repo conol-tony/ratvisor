@@ -1591,6 +1591,38 @@ rv_usb ¦ usb-error-ignored ¦     if good { slot } else { slot + DISK_SLOTS } �
 # pass.
 ~rv_switch ¦ x-baseline-switch ¦ /// How many switches there can be. ¦ /// The most switches that there can be.
 
+# ---- 0.2.0: longer frames, the identity leaf and the shared words' new part
+
+# A frame of a machine that goes to the outside may be as long as one with a tag.
+rv_vm ¦ frame-take-legacy-longer ¦     take_frame(hw, layout, turns, vm, to, PLAIN) ¦     take_frame(hw, layout, turns, vm, to, TAGGED)
+# A frame longer than one with a tag can be is handed on.
+rv_vm ¦ frame-take-wide-longer ¦     if len > TAGGED { 0 } else { len } ¦     len
+# A frame without a tag may be given as long as one with a tag.
+rv_vm ¦ frame-give-legacy-longer ¦     give_frame(hw, layout, turns, vm, from, len, PLAIN) ¦     give_frame(hw, layout, turns, vm, from, len, TAGGED)
+# A frame may be given that is longer than one with a tag.
+rv_vm ¦ frame-give-wide-longer ¦     give_frame(hw, layout, turns, vm, from, len, TAGGED) ¦     give_frame(hw, layout, turns, vm, from, len, TAGGED + 1)
+# Any length may be given.
+rv_vm ¦ frame-give-any ¦     if len > most || get( ¦     if get(
+# Outside the proofs (that a frame was cut), so it survives: the switches get the first 1518 bytes of a longer frame.
+# test-regress.sh sees it.
+~rv_vm ¦ x-frame-take-wide-cut ¦     let len = take_frame(hw, layout, turns, vm, to, TAGGED + 1); ¦     let len = take_frame(hw, layout, turns, vm, to, TAGGED);
+# The identity leaf says that there is something to know.
+rv_vm ¦ identity-not-unavailable ¦         b = if subleaf == 0 { 1 } else { 0 };⏎        c = 0; ¦         b = if subleaf == 0 { 1 } else { 0 };⏎        c = 1;
+# An answer to the identity leaf is told to be taken.
+rv_vm ¦ identity-answer-taken ¦         a = if subleaf == 0 { 0x6469_7672 } else { 0 }; ¦         a = if subleaf == 0 { 0x6469_7672 } else { 1 };
+# The highest leaf is the one before the identity leaf.
+rv_vm ¦ identity-leaf-hidden ¦         a = 0x4000_0002;⏎ ¦         a = 0x4000_0001;⏎
+# The machine is not told Jailhouse's name, so that Linux does not find its x2APIC.
+rv_vm ¦ identity-name-lost ¦         b = 0x6c69_614a; ¦         b = 0x6c69_614b;
+# The last owners' words are the job's and the mailboxes'.
+rv_vm ¦ bank-owner-past ¦     OWNERS + vm % 64 * 64 + word % 64 ¦     OWNERS + vm % 128 * 64 + word % 64
+# The job's last words are the first mailbox's.
+rv_vm ¦ bank-job-past ¦     JOB + word % 64 ¦     JOB + word % 128
+# The last mailbox goes past the shared words.
+rv_vm ¦ bank-mail-past ¦ const MAIL: u64 = 104840; ¦ const MAIL: u64 = 104841;
+# Two mailboxes share half of their words.
+rv_vm ¦ bank-mail-overlaps ¦     MAIL + k % 64 * 256 + word % 256 ¦     MAIL + k % 64 * 128 + word % 256
+
 # ---- rv_nic
 
 # What comes goes to buffers that run into those of the frames to send.
@@ -1703,7 +1735,7 @@ rv_shell ¦ clear-boot-anyway ¦             wipe(hw, layout, i as u64);⏎ ¦
 # It clears no machine that was stopped before.
 rv_shell ¦ clear-boot-only-running ¦         if vms.state[i] != ABSENT {⏎            wipe( ¦         if vms.state[i] == RUNNING {⏎            wipe(
 # A frame that came goes to the memory of the machine after the one that it is for.
-rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if len > 1514 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if len > 1514
+rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if len > most ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if len > most
 # And one that a machine sends is read there.
 rv_vm ¦ share-frame-from-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if hw_net_mac(hw) == 0 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if hw_net_mac(hw) == 0
 # The disks' requests of every machine are served in the memory of machine 0.

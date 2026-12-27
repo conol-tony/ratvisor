@@ -2,7 +2,8 @@
 # Runs tools/regress/regress.c against ratvisor's own machine code, as an ordinary program: a driver resets its ring while
 # ratvisor is at one of its requests (disk, frames sent, frames got), and once more with the reset itself done by a second
 # processor meanwhile; a status descriptor of no bytes; and a machine with connections is deleted and its number given to
-# another; and which disk a machine has: none, its partition or a volume. Needs no KVM and no root.
+# another; which disk a machine has: none, its partition or a volume; frames of each length around the bounds, with a tag and
+# without; what a machine's CPUID says of who it is; and where the shared words' new part is. Needs no KVM and no root.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail
@@ -13,13 +14,13 @@ library=$RATTLE_HOME/toolchain/root/bazel-out/k8-fastbuild/bin/library
 out=${1:-build/regress}
 mkdir -p "$out"
 crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
-# The reset, and a read of a device's registers, are functions of rv_vm's own, so the test takes a copy of that crate where they
+# The reset, a read of a device's registers and the exit for CPUID are functions of rv_vm's own, so the test takes a copy of that crate where they
 # are public, which is all that differs,
 # and compiles that and the crates that use it again.
 again=(rv_vm rv_net rv_term rv_shell ratvisor)
 for crate in "${again[@]}"; do mkdir -p $out/src/$crate; cp crates/$crate/src/*.rt $out/src/$crate/; done
-sed -i -E 's/^fn (virtio_write|virtio_read|has)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
-[ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 3 ] || { echo "test-regress.sh: no virtio_write, virtio_read or has in rv_vm" >&2; exit 1; }
+sed -i -E 's/^fn (virtio_write|virtio_read|has|exit_vm_cpuid)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
+[ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 4 ] || { echo "test-regress.sh: no virtio_write, virtio_read, has or exit_vm_cpuid in rv_vm" >&2; exit 1; }
 interfaces=(--interface $library/core/core.rti --codegen-interface $library/core/core.rtc)
 bodies=($library/core/core.rtg) objects=()
 for crate in "${crates[@]}"; do
@@ -40,9 +41,9 @@ objects+=($out/regress.rts)
 $rattle imports --crate-name regress --output $out/imports.o "${objects[@]}" $library/core/core.rts
 gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-regs-only -Iboot -o $out/regress.o tools/regress/regress.c
 # The assembly layer as it is built, with the names of the memory that the script looks at.
-objcopy $(printf -- '--globalize-symbol=%s ' shared_words vm_ranges rv_sectors rv_mac rv_buffer area_memory) build/hv.o $out/hv.o
+objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory) build/hv.o $out/hv.o
 wraps=()
-for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi; do wraps+=(--wrap=$name); done
+for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite; do wraps+=(--wrap=$name); done
 ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o
 $rattle link --unproved --crate-name regress --table-space 65536 --output $out/regress --image $out/regress.image "${objects[@]}" $library/core/core.rts
 chmod +x $out/regress

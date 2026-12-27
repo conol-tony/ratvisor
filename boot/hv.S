@@ -2878,7 +2878,8 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 100680, 8, 0
+    .fill 121224, 8, 0                          /* rv_hw bounds each access by this number; from
+                                                   100680 on: docs/INTERFACES.md, "Shared words" */
 given_words:                                    /* 16 for each of 512 processors, and so the next */
     .fill 8192, 8, 0
 taken_words:
