@@ -431,7 +431,8 @@ static void parking(void *hw, void *turns, void *disks) {
     is("one that does not run is not", P(ASK, 5), 0);
     own[2] = 1; own[3] = 1; *cpu = CPU;
     is("nor one whose place is not found", P(ASK, 5), 0); is("and nothing was asked", mail[0], 0);
-    *given = order; is("job 0 is none", P(ASK, 0), 0); is("the order is still there", *given, order);
+    *given = order; is("nor one whose processor did not say that it has it", P(ASK, 5), 0); is("whose order stays", *given, order); is("and nothing is asked", mail[0], 0);
+    *cpu = 512 + CPU; is("job 0 is none", P(ASK, 0), 0); is("the order is still there", *given, order);
     mail[4] = 5; mail[5] = 1; is("asked", P(ASK, 5), 1); is("what was answered before is gone", mail[4] || mail[5], 0); is("the order is taken back", *given, 0);
     is("the job", mail[0], 5); is("what", mail[1], 1); is("for the machine", mail[2], vm + 1); is("the processor", mail[3], CPU + 1); is("and the place", mail[6], PLACE + 1);
     is("no other machine meanwhile", t_park(hw, turns, disks, ASK, other, 6), 0);
@@ -456,6 +457,123 @@ static void parking(void *hw, void *turns, void *disks) {
     for (u64 i = 0; i < 256; i++) mail[i] = 0;
     for (u64 i = 0; i < 64; i++) own[i] = shared_words[t_place(0, vm, i)] = 0;
     *given = *cpu = 0; shared_words[45568 + vm * 512 + 7] = shared_words[45568 + vm * 512 + 15] = shared_words[45568 + vm * 512 + 23] = 0;
+}
+/* The parts of a record, between the shell's processor, which is this program, and one that serves machines, which it is too: while the first waits
+ * (`hw_wait`), the second has its turn, or is as slow as the test wants. What the assembly keeps for a place is in `kept`. */
+u64 t_ap(void *hw, u64 *config, u64 *layout, void *ap, u64 cpu, u64 what, u64 a, u64 b);
+u64 t_record(void *hw, u64 *layout, u64 what, u64 *p, u64 *r, u64 vm, u64 k, u64 job);
+extern u64 taken_words[];
+static u64 kept[16][525], me_is, waits, slow, only, *ap_config, *ap_layout; static void *ap_is;
+u64 __real_hw_index(void *);
+u64 __real_hw_cpus(void *);
+u64 __wrap_hw_cpus(void *h) { return me_is ? 1 : __real_hw_cpus(h); }
+u64 __wrap_hw_index(void *h) { return me_is ? me_is : __real_hw_index(h); }
+void __real_hw_wait(void *, u64);
+#define AP(what, a, b) t_ap(hw, ap_config, ap_layout, ap_is, 0, what, a, b)
+void __wrap_hw_wait(void *hw, u64 n) {
+    if (!ap_is) { __real_hw_wait(hw, n); return; }
+    if (++waits > slow && AP(4, 0, 0)) AP(only ? 8 : 0, 0, 0);          /* with `only`, whatever its orders are by now */
+}
+void __real_hw_fresh(void *);
+void __wrap_hw_fresh(void *h) { if (!ap_is) __real_hw_fresh(h); }
+void __real_hw_slot_save(void *, u64);
+void __wrap_hw_slot_save(void *h, u64 slot) { if (ap_is) for (int i = 0; i < 525; i++) kept[slot][i] = 0; else __real_hw_slot_save(h, slot); }
+void __real_hw_slot_out(void *, u64, u64 *);
+void __wrap_hw_slot_out(void *h, u64 slot, u64 *w) { if (ap_is) for (int i = 0; i < 525; i++) w[i] = kept[slot][i]; else __real_hw_slot_out(h, slot, w); }
+void __real_hw_slot_in(void *, u64 *, u64, u64, u64 *);
+void __wrap_hw_slot_in(void *h, u64 *c, u64 slot, u64 on, u64 *w) { if (ap_is) for (int i = 0; i < 525; i++) kept[slot][i] = w[i]; else __real_hw_slot_in(h, c, slot, on, w); }
+void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
+    enum { ASK, IS, CUT, GO, GOES, FIRST = 3, SECOND = 4, OUT = 0, IN = 1, STOP = 2, ROOM = 3, WHEN = 4, NEVER = 1ull << 40 };
+    static u64 config[128], p[512], other_p[512], r[1024], again[1024]; const u64 vm = 9, other = 10;
+    u64 *own = &shared_words[24576 + vm * 64], *mail = &shared_words[t_place(2, 0, 0)], *mail1 = &shared_words[t_place(2, 1, 0)], *cpus = &shared_words[45568 + vm * 512];
+    u64 order[2] = { 1 + vm + 512 * 256 * 1ull, 1 + vm + 256 * (1 + 512ull) }, bad;
+    order[0] = 1 + vm + 256 * (0 + 256 * 2ull); order[1] = 1 + vm + 256 * (1 + 256 * 2ull);
+    #define R(what, k, job) t_record(hw, layout, what, p, r, vm, k, job)
+    #define PK(what, job) t_park(hw, turns, disks, what, vm, job)
+    #define WORD(slot, word) AP(1, (slot) * 32 + (word), 0)
+    #define SET(slot, word, v) AP(2, (slot) * 32 + (word), v)
+    #define NOTHING(what, m) do { bad = 0; for (int i = 16; i < 256; i++) bad += (m)[i] != 0; is(what, bad, 0); } while (0)
+    put("a processor's record goes out and in by parts\n");
+    config[15] = 0x207; config[16] = 46; config[17] = 48; ap_config = config; ap_layout = layout; ap_is = ap; me_is = 5; slow = 0; shared_words[512] = 1;
+    unsigned a, b, c, d; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    u64 ones = 0xfffe07f0 + (c >> 24 & 1 ? 0 : 0x800) + (b >> 11 & 1 ? 0 : 0x10000);
+    /* Two virtual processors that wait for a SIPI, each with something that is its own: what `began` puts in the first place of this processor. */
+    #define BEGAN(job) do { \
+        for (int k = 0; k < 2; k++) { u64 s = FIRST + k; \
+            for (int i = 0; i < 32; i++) SET(s, i, 0); \
+            for (int i = 6; i < 12; i++) SET(s, i, 0x10000); \
+            SET(s, 0, order[k]); SET(s, 5, (1ull << 62) + k); SET(s, 13, 0x20 + k); SET(s, 14, 0xff); taken_words[s] = given_words[s] = order[k]; cpus[k * 8 + 6] = 512; \
+            for (int i = 0; i < 525; i++) kept[s][i] = 0; \
+            kept[s][0] = 0x1111 * (k + 1); kept[s][5] = ones; kept[s][13 + 3] = 0xffff00001f80ull; kept[s][13 + 40] = 0x5ec7e7 + k; } \
+        own[2] = 2; own[3] = 1; is("it is asked", PK(ASK, job), 1); AP(0, 0, 0); is("and stands still", PK(IS, job), 1); is("the cut", PK(CUT, job), 1); } while (0)
+    for (int i = 0; i < 512; i++) other_p[i] = p[i] = AP(5, i, 0);
+    BEGAN(5);
+    cpus[8] = 0; cpus[9] = 1ull << 7;                                 /* an interrupt that was posted just before the cut */
+    is("no part comes before the profile", (mail1[9] = 1, mail1[7]++, mail[14] = 1 + 65536, AP(0, 0, 0), mail1[10]), 2); is("which is answered", mail1[8], mail1[7]);
+    is("the second one", R(OUT, 1, 5), 1); is("its number", r[0], 1); is("it waits", r[1], 1); is("its deadline", r[71], (1ull << 62) + 1); is("its CR2", r[88], 0x2222);
+    is("what was posted is in it", r[85], 1ull << 7); is("and is not there any more", cpus[9], 0);
+    is("what another program left in its registers is not", r[512 + 40], 0); is("nor the mask beside MXCSR", r[512 + 3], 0x1f80);
+    NOTHING("nothing is left in the mailbox", mail1); is("nor on the stage", AP(3, 0, 0), 0);
+    is("the first, which nobody could start, is refused", R(OUT, 0, 5), 0); NOTHING("and nothing of it was shown", mail); is("nor is it on the stage", AP(3, 0, 0), 0);
+    u64 word = p[3]; p[3] ^= 1ull << 20; is("by another profile, of one bit", R(OUT, 1, 5), 0); p[3] = word; is("nothing is staged", AP(3, 0, 0), 0);
+    AP(9, SECOND, 0x80000b0e); is("in the middle of a page fault", R(OUT, 1, 5), 0); is("which it says", WORD(SECOND, 26), 0x80000b0e);
+    AP(9, SECOND, 0x800000ec); is("in the middle of an interrupt, which waits again", R(OUT, 1, 5), 1);
+    SET(SECOND, 24, 4); is("one that is parked for another job", R(OUT, 1, 5), 0); SET(SECOND, 24, 0); is("one that is not parked", R(OUT, 1, 5), 0); SET(SECOND, 24, 5);
+    SET(SECOND, 25, order[0]); is("another one's place", R(OUT, 1, 5), 0); SET(SECOND, 25, order[1]);
+    taken_words[SECOND] = 7; is("a place that holds a machine", R(OUT, 1, 5), 0); taken_words[SECOND] = 0;
+    is("it is still there", R(OUT, 1, 5), 1);
+    put("a processor that is late, or silent\n");
+    slow = NEVER; cpus[9] = 1ull << 9; is("it does not come", R(OUT, 1, 5), 0); u64 call = mail1[7]; is("the call stays", mail1[7] - mail1[8], 1);
+    waits = 0; is("no other call is made, of nobody", R(OUT, 0, 5), 0); is("nor waited for", waits, 0); is("the call is the same", mail[14] == 1 + 65536 && mail1[7] == call, 1);
+    PK(GO, 5); is("nor does the machine go on", given_words[FIRST] || given_words[SECOND], 0);
+    is("nor does it stop", R(STOP, 0, 0), 0); is("it stays closed", shared_words[t_place(0, vm, 49)], 5); is("and counts as running", own[3], 1); is("no part is ordered any more", mail1[1], 4);
+    shared_words[24576 + other * 64 + 2] = 1; shared_words[24576 + other * 64 + 3] = 1; given_words[8] = 1 + other + 65536; shared_words[45568 + other * 512 + 6] = 512;
+    is("nor does another job begin", t_park(hw, turns, disks, ASK, other, 6), 0); is("or a machine come", t_record(hw, layout, ROOM, p, r, 11, 0, 6), 3); given_words[8] = 0;
+    AP(0, 0, 0); is("the late answer says no", mail1[10], 2); is("and is to that call", mail1[8], call); is("it took nothing that was posted", cpus[9], 1ull << 9); bad = 0; for (int i = 0; i < 240; i++) bad += mail1[16 + i] != p[i]; is("and there is only the profile", bad, 0);
+    is("what it keeps is still there", kept[SECOND][0], 0x2222); is("the job is not forgotten yet", t_park(hw, turns, disks, ASK, other, 6), 0);
+    slow = 0; is("now it stops", R(STOP, 0, 0), 1); is("the place has nothing of the job", WORD(FIRST, 24) || WORD(SECOND, 24) || WORD(SECOND, 25) || WORD(SECOND, 5), 0);
+    bad = 0; for (int s = FIRST; s <= SECOND; s++) for (int i = 0; i < 525; i++) bad += kept[s][i] != 0; is("nor of its registers", bad, 0);
+    bad = 0; for (int i = 0; i < 256; i++) bad += i != 7 && i != 8 && (mail[i] || mail1[i]); is("nor the mailboxes", bad, 0); is("the place is open", shared_words[t_place(0, vm, 49)], 0);
+    given_words[8] = 1 + other + 65536; is("another job begins", t_park(hw, turns, disks, ASK, other, 6), 1);
+    given_words[8] = 0; for (int i = 0; i < 256; i++) if (i != 7 && i != 8) mail[i] = 0;
+    for (int i = 0; i < 64; i++) shared_words[24576 + other * 64 + i] = shared_words[t_place(0, other, i)] = 0; shared_words[45568 + other * 512 + 6] = 0;
+    put("a last part that comes after its job\n");
+    /* Everything but the answer to the last part of an import: the processor is stuck in it, and the job is given up. */
+    BEGAN(7); is("out", R(OUT, 1, 7), 1); is("gone", R(STOP, 0, 0), 1); shared_words[t_place(0, vm, 48)] = 77;
+    is("room", R(ROOM, 0, 8), 0); is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
+    u64 seen = mail1[7]; slow = NEVER;
+    is("no part of it is taken", R(IN, 1, 8), 0); is("the call", mail1[7], seen + 1); is("it does not stop", R(STOP, 0, 0), 0);
+    is("nor does the next job begin", R(ROOM, 0, 9), 3); AP(0, 0, 0); is("the part is refused", mail1[10], 2); is("nobody is parked", WORD(slot, 24), 0); is("nothing is staged", AP(3, 0, 0), 0);
+    slow = 0; is("it stops", R(STOP, 0, 0), 1);
+    put("and in\n");
+    is("room for the next job", R(ROOM, 0, 9), 0); slot = mail1[6] - 1; u64 slot0 = mail[6] - 1;
+    is("the places are apart", slot != slot0, 1);
+    for (int i = 0; i < 1024; i++) again[i] = r[i];
+    only = 1; SET(slot, 0, 3); is("not where a machine is", R(IN, 1, 9), 0); SET(slot, 0, 0); given_words[slot] = 3; is("nor where one is to be", R(IN, 1, 9), 0); given_words[slot] = 0;
+    SET(slot, 24, 4); is("nor where one is parked", R(IN, 1, 9), 0); SET(slot, 24, 0);
+    only = 0; p[3] ^= 1; is("nor by another profile", R(IN, 1, 9), 0); p[3] ^= 1; is("nor for another job", R(IN, 1, 8), 0);
+    r[93] = ones | 1ull << 12; is("a DR6 that this processor would change", R(IN, 1, 9), 0); r[93] = again[93]; is("nothing was put in", WORD(slot, 24) || kept[slot][0], 0);
+    is("it goes in", R(IN, 1, 9), 1); is("for the job", WORD(slot, 24), 9); is("as that one", WORD(slot, 25), order[1]); is("a second time it does not", R(IN, 1, 9), 0);
+    is("nothing is staged", AP(3, 0, 0), 0); NOTHING("nor in the mailbox", mail1);
+    is("not all are there", PK(IS, 9), 0); mail[4] = 9; mail[5] = 1; is("now they are", PK(IS, 9), 1);
+    /* What the place has now is the record, word for word: its own words by where they are in the record, and what the assembly keeps. */
+    bad = WORD(slot, 1) || WORD(slot, 2) || WORD(slot, 3) || WORD(slot, 4) || WORD(slot, 26);
+    for (int i = 71; i < 78; i++) bad += WORD(slot, i - 66) != again[i];
+    bad += WORD(slot, 13) != again[78]; bad += WORD(slot, 14) != again[79];
+    for (int i = 80; i < 88; i++) bad += WORD(slot, i - 64) != again[i];
+    for (int i = 0; i < 16; i++) bad += AP(6, slot, i) != again[2 + i];
+    for (int i = 0; i < 51; i++) bad += AP(7, slot, i) != again[18 + i];
+    for (int i = 0; i < 525; i++) bad += kept[slot][i] != again[i < 13 ? i + 88 : i + 499];
+    is("words that are not the record's", bad, 0);
+    PK(GO, 9); is("without a cut it does not go on", given_words[slot], 0); R(WHEN, 123456, 8); PK(GO, 9); is("nor by another job's", given_words[slot], 0);
+    R(WHEN, 123456, 9); mail[4] = 9; mail[5] = 1; PK(GO, 9); is("then it does", given_words[slot], order[1]); cpus[14] = 0; AP(0, 0, 0);
+    is("the processor has it", WORD(slot, 0), order[1]); is("and says so", mail1[5], 4); is("to all", cpus[14], 512);
+    is("its counter is the one of the cut", WORD(slot, 12), shared_words[t_place(0, vm, 48)]);
+    given_words[slot0] = given_words[slot] = taken_words[slot0] = taken_words[slot] = 0; for (int i = 0; i < 32; i++) { SET(slot, i, 0); SET(slot0, i, 0); }
+    is("it stops", R(STOP, 0, 0), 1); is("nothing is asked any more", mail[1] || mail1[1] || mail1[0], 0);
+    for (int i = 0; i < 64; i++) own[i] = shared_words[t_place(0, vm, i)] = 0; for (int i = 0; i < 512; i++) cpus[i] = 0;
+    for (int i = 0; i < 256; i++) mail[i] = mail1[i] = 0; shared_words[0] = shared_words[512] = 0; vm_ranges[vm * 2] = vm_ranges[vm * 2 + 1] = 0;
+    ap_is = 0; me_is = 0;
 }
 /* The shared words have room for as many as the code may use, and no two of the new places are the same. */
 static void places(void) {

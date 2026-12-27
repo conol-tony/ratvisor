@@ -7,9 +7,10 @@ use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
 use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, take_key};
-use rv_vm::{Turns, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
+use rv_vm::{TestAp, Turns, adopt, export, import, set_cut, stop, test_ap, test_ap_do, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
+    safe fn calls(hw: &mut Hw, layout: &Layout, ap: &mut TestAp, turns: &mut Turns, disks: &mut Disks);
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
     safe fn replies(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Option<Disks>, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
 }
@@ -24,6 +25,10 @@ pub extern "C" fn t_run(hw: &mut Hw, layout: &Layout)
     let mut shell = new_shell(true, layout.pool, layout.pool_end);
     if let Some(disks) = &mut disks {
         script(hw, layout, &mut turns, disks, &mut shell, &mut fours, &mut sixes);
+    }
+    let mut ap = test_ap();
+    if let Some(disks) = &mut disks {
+        calls(hw, layout, &mut ap, &mut turns, disks);
     }
     // The script ends with the disk's boot, which closes the shell.
     shell.open = true;
@@ -313,4 +318,29 @@ pub extern "C" fn t_park(hw: &mut Hw, turns: &mut Turns, disks: &mut Disks, what
 pub extern "C" fn t_new_place(hw: &mut Hw, layout: &Layout, cpu: u64, slot: u64, word: u64) -> u64
 {
     test_new_place(hw, layout, cpu, slot, word)
+}
+
+/// A processor that serves machines, as the script says.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_ap(hw: &mut Hw, config: &Config, layout: &Layout, ap: &mut TestAp, cpu: u64, what: u64, a: u64, b: u64) -> u64
+{
+    test_ap_do(hw, config, layout, ap, cpu, what, a, b)
+}
+
+/// And the shell's side of a record: 0 takes it out, 1 puts it in, 2 stops the machine, 3 makes room for one, 4 says when it was cut.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_record(hw: &mut Hw, layout: &Layout, what: u64, p: &[u64; 512], r: &mut [u64; 1024], vm: u64, k: u64, job: u64) -> u64
+{
+    if what == 0 {
+        export(hw, p, vm, k, job, r) as u64
+    } else if what == 1 {
+        import(hw, p, vm, k, job, r) as u64
+    } else if what == 2 {
+        stop(hw, vm) as u64
+    } else if what == 3 {
+        adopt(hw, layout, vm, 0x4000_0000, 0x1000_0000, 2, job)
+    } else {
+        set_cut(hw, vm, job, k);
+        0
+    }
 }

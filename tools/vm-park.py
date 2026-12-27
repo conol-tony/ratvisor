@@ -162,6 +162,23 @@ fn park_copy(hw: &mut Hw, layout: &Layout, from: u64, from_base: u64, to: u64, t
     }
     sum
 }
+// The shell's processor has little stack left below `run`, so the devices are only there as a whole while they are taken out or put in:
+// with what was typed, as far as it fits in 256 words.
+fn park_devices(hw: &mut Hw, turns: &mut Turns, out: bool, few: &mut [u64; 256]) -> bool {
+    let mut d = [0u64; 4224];
+    let mut i: usize = 0;
+    if !out {
+        while i < 256 { d[i] = few[i]; i += 1; }
+        return device_in(hw, turns, 0, &d);
+    }
+    device_out(hw, turns, 0, &mut d);
+    if !devices_check(&d) { return false; }
+    while i < 4224 {
+        if i < 256 { few[i] = d[i]; } else if d[i] != 0 { return false; }
+        i += 1;
+    }
+    true
+}
 fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, generation: u64) -> u64 {
     let base = hw_vm_at(hw, 0);
     let size = hw_vm_long(hw, 0);
@@ -180,9 +197,8 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
         count += 1;
     }
     if count == 0 || aside < base + size || aside < hw_vm_at(hw, 1) + hw_vm_long(hw, 1) { return 2; }
-    let mut d = [0u64; 4224];
-    device_out(hw, turns, 0, &mut d);
-    if !devices_check(&d) { return 3; }
+    let mut few = [0u64; 256];
+    if !park_devices(hw, turns, true, &mut few) { return 3; }
     let time = cut_time(hw, 0);
     // The memory goes to a machine that never runs, and the first one is gone, with all that it had.
     hw_settle(hw, 63, aside, size);
@@ -196,7 +212,7 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
     if park_copy(hw, layout, 63, aside, 0, base, size) != sum { return 6; }
     if park_copy(hw, layout, 0, base, 63, aside, size) != sum { return 7; }
     wipe(hw, layout, 63);
-    if !device_in(hw, turns, 0, &d) { return 8; }
+    if !park_devices(hw, turns, false, &mut few) { return 8; }
     let mut k: u64 = 0;
     while k < count {
         let mut i: usize = 0;
