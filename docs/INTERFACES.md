@@ -134,6 +134,9 @@ Only the BSP writes these, except word 5.
 | 48–63 | | reserved for C1, zero |
 
 A new occupant's words are written in full before its generation, and its generation before anything lets it run.
+`rv_vm::owner_begin(hw, vm, words)` does the first two: it takes words 1–47 at once, writes them, and then the generation. It
+returns 0 and writes nothing if the last generation was used, or while a job holds the place (word 49 is not 0). It asks
+for a proof that no processor has anything of the machine. The guest is asked by `identity_ask`, after that.
 
 ### The job, `job_at(word)`
 

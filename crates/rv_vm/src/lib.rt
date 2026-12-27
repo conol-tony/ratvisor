@@ -242,19 +242,42 @@ pub fn owner_of(hw: &Hw, vm: u64) -> u64
     hw_word_get(hw, owner_at(vm, OWNER_GENERATION))
 }
 
-/// The place `vm` is another machine's from now on: its next number. Nothing is left of what the words said of the one
-/// before, and the guest is told nothing (status 0). Whoever calls this writes the new words next, and then asks
-/// (`identity_ask`), all before the machine runs.
-pub fn owner_begin(hw: &mut Hw, vm: u64) -> u64
-    ensures { hw.new ≡ hw.old }
-    ensures some { result ≢ 0 }
+/// The number after `generation`, or 0 if that was the last: none is used twice.
+fn owner_next(generation: u64) -> u64
+    requires { generation < 18446744073709551616 }
+    ensures grows { result ≢ 0 → (result ≡ generation + 1) × (result < 18446744073709551616) }
+    ensures last { result ≡ 0 → generation ≡ 18446744073709551615 }
 {
-    let next = hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) % 0xffff_ffff_ffff_ffff + 1;
-    // First of all, so that a guest that asks meanwhile learns nothing of what is half written.
+    if generation == 0xffff_ffff_ffff_ffff { 0 } else { generation + 1 }
+}
+
+/// Word `word` of a new occupant, of those before the parking's own: what `words` says, but nothing is asked of its guest yet.
+fn owner_word(words: &[u64; 48], word: u64) -> u64
+    requires { word < 48 }
+    ensures quiet { (word ≡ 3) ⊎ (word ≡ 4) ⊎ (word ≡ 5) → result ≡ 0 }
+    ensures said { word ≢ 3 → word ≢ 4 → word ≢ 5 → result ≡ specs.get_or words.now word 0 }
+{
+    if word == OWNER_STATUS || word == OWNER_CHALLENGE || word == OWNER_ANSWER { 0 } else { words[word as usize] }
+}
+
+/// The place `vm`, which no processor has anything of, is another machine's from now on, or nobody's: `words` are its owner's words
+/// (docs/INTERFACES.md, "Owners"), of which 0, the number, and 3 to 5, what its guest is asked, are not looked at. All of them are written
+/// first, and then its number, which is the result; so whoever sees the number sees the words. Its guest is asked nothing until
+/// `identity_ask`. The result is 0, and nothing is written, if the last number was used, or while a job holds the place: then the
+/// place cannot be given to a machine. The words of the parking, from 48 on, are left to `start`, `stop` and `adopt`.
+pub fn owner_begin(hw: &mut Hw, vm: u64, words: &[u64; 48]) -> u64
+    requires { (vm < 64) × specs.Quiet hw.old.share vm }
+    ensures { hw.new ≡ hw.old }
+{
+    let next = owner_next(hw_word_get(hw, owner_at(vm, OWNER_GENERATION)));
+    if next == 0 || hw_word_get(hw, owner_at(vm, OWNER_GATE)) != 0 {
+        return 0;
+    }
+    // First of all the guest's part, so that nothing half written is ever told.
     hw_word_put(hw, owner_at(vm, OWNER_STATUS), 0);
     let mut word: u64 = 1;
-    while word < 64 {
-        hw_word_put(hw, owner_at(vm, word), 0);
+    while word < 48 {
+        hw_word_put(hw, owner_at(vm, word), owner_word(words, word));
         word += 1;
     }
     hw_word_put(hw, owner_at(vm, OWNER_GENERATION), next);
