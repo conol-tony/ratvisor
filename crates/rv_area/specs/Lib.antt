@@ -12,6 +12,7 @@ from RattleOwnership.Model use Model, model_at, number_of, unlisted
 from std.Option use Option, none, some
 from Rattle.rv_nvme.types use Slots
 from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_volumes.types use Seal
 pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Awaited, Command, Part, Ready, Right, SameAsked, Traffic, Slate, Tried, Well
 pub from Rattle.rv_volumes.specs use Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
@@ -207,7 +208,7 @@ counts v = take v.chunks v.work.old.refs
 -- since left; and the counts say of each chunk how many places lead to it.
 abbrev pub Usable : Volumes Token Medium → Type 0
 Usable v = v.usable ≡ true
-  → (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v)
+  → (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v) × (v.mounted ≡ false)
 
 -- An area of 0.2 has generation `gen` selected, and that is `graph`, or nothing was published in it yet; no two places of it refer
 -- to one volume, and no two have one ID.
@@ -216,11 +217,13 @@ Shown m area gen total graph = Chosen m area gen total × (1 ≤ gen → Reads m
 
 -- While it is mounted, its volumes are as good as those of an area of 0.1 that can be used, `chunks` is the area's, and the
 -- inventory in memory is the one that is selected. No request that names a volume by its number alone does anything then.
+-- Closed for the crates above, whose proofs have no use for it; and of the fields alone, so that it stays when others change.
+unfoldable pub Stays : Bool → ℕ → Disk → List ℕ → Seal → List ℕ → Type 0
+Stays mounted chunks d refs seal graph = mounted ≡ true → (chunks ≤ 4194304) × Loaded d × Counted d.now (take chunks refs)
+  × (seal.chunks ≡ d.now 1) × Shown d.now seal.area seal.generation seal.sum graph
+
 abbrev pub Mounted : Volumes Token Medium → Type 0
-Mounted v = v.mounted ≡ true → (v.usable ≡ false)
-  × (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v)
-  × (v.seal.chunks ≡ v.medium.disk.now 1)
-  × Shown v.medium.disk.now v.seal.area v.seal.generation v.seal.sum v.work.old.graph
+Mounted v = Stays v.mounted v.chunks v.medium.disk v.work.old.refs v.seal v.work.old.graph
 
 abbrev pub Sound : Volumes Token Medium → Type 0
 Sound v = Usable v × Mounted v

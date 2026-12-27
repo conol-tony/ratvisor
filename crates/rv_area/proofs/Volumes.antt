@@ -6,6 +6,17 @@ mod Volumes ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rv_area.crate.needs use make_public-returns-goal, make_hidden-returns-goal, branch_public-returns-goal, branch_hidden-returns-goal, take_away-returns-goal,
     look-returns-clause-good-goal, commit-publish-outcome-requires-goal, commit-returns-goal, copy_bank-returns-goal
+from Rattle.rv_area.crate.needs use select-returns-goal, ready-settles-fit-requires-goal, ready-fits-fit-requires-goal, ready-returns-goal,
+    make_public-create-requires-goal, make_hidden-create_as-outcome-requires-goal, branch_public-index-requires-goal,
+    branch_public-clone-requires-goal, branch_hidden-index-requires-goal, branch_hidden-clone_as-outcome-requires-goal,
+    seen_as-record_of-said-requires-goal, seen_as-returns-then-record-its-goal, seen_as-returns-then-same_words-goal,
+    take_away-index-requires-goal, take_away-delete-outcome-requires-goal, recover-publish-outcome-requires-goal, recover-loop-word-init-goal,
+    recover-loop-word-preserved-goal, take_in-returns-goal, new_volumes-returns-clause-sound-goal, open-returns-then-area_sectors-lt132096-goal,
+    open-returns-then-chunks-gt4194304-goal, make_area-returns-then-sectors-goal, make_area-returns-then-not-is_blank-goal,
+    make_area-returns-then-not-name_seen-goal, make_area-returns-then-kept-goal, size_of-returns-goal, name_of-returns-goal,
+    find_named-returns-goal, fetch-returns-goal, sync-returns-goal, select-returns-then-area_sectors-lt132096-goal,
+    select-returns-then-why-eq3-goal, select-returns-then-why-ne0-goal, select-returns-then-not-expected-goal, seen_as-returns-then-not-said-goal,
+    seen_as-returns-goal, convert-returns-then-id-eq0-goal, convert-returns-then-matches-goal, convert-returns-goal
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_area.crate.needs use copy_named-returns-goal, make_named-returns-goal, open-returns-goal, remove-returns-goal,
@@ -13,7 +24,7 @@ from Rattle.rv_area.crate.needs use copy_named-returns-goal, make_named-returns-
     make_area-returns-then-sectors-clause-crash-goal, make_area-returns-then-not-name_seen-clause-crash-goal, make_area-returns-then-kept-clause-crash-goal, store-returns-goal
 from Rattle.rv_volumes.specs use bank_at, crc_bits, crc_of, crc_run, header_word, sealed, selector_word, before, Reads, Request, Meant, Publishing
 from Rattle.rv_volumes.types use Seal
-from Rattle.rv_area.specs use Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
+from Rattle.rv_area.specs use Stays, Among, Blend, Broke, Chosen, LowBut, Shown, counts, Counted, Covers, Disk, Image, Left, Loaded, Medium, Others, Sound, Token, disk_of, plain, Unwritten, Valid
 from Rattle.rv_area.types use Volumes
 from native.List use drop, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, length, length-take_of_le, take
 from std.Bool use Bool, false, not, true
@@ -34,7 +45,18 @@ false_true is = grind only (is)
 
 -- Volumes that can be used are not those of an inventory.
 pub both : (v : Volumes Token Medium) → Sound v → v.usable ≡ true → v.mounted ≡ true → ⊥
-both v sound usable mounted = false_true (sym (sound.1 mounted).0 ∙ usable)
+both v sound usable mounted = false_true (sym (sound.0 usable).3 ∙ mounted)
+
+not_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+not_true false f = refl
+not_true true f = absurd (f refl)
+
+-- What `Stays` keeps closed for the crates above, as one tuple.
+pub opened : (v : Volumes Token Medium) → Sound v → v.mounted ≡ true → (v.usable ≡ false)
+  × (v.chunks ≤ 4194304) × Loaded v.medium.disk × Counted v.medium.disk.now (counts v) × (v.seal.chunks ≡ v.medium.disk.now 1)
+  × Shown v.medium.disk.now v.seal.area v.seal.generation v.seal.sum v.work.old.graph
+unfolding Stays
+opened v sound on = let a = sound.1 on in (not_true v.usable (λ is. both v sound is on), a.0, a.1, a.2, a.3, a.4)
 
 -- What is lent of a list, its first `n`, comes back as its first `n`.
 pub lent : (n : ℕ) (whole back part last : List ℕ) → n ≤ length whole → part ≡ take n whole
@@ -49,6 +71,7 @@ get_or-take (suc n) zero (x ∷ xs) small = refl
 get_or-take (suc n) (suc i) (x ∷ xs) small = get_or-take n i xs omega
 
 pub open-returns {𝓁} : open-returns-goal {𝓁}
+unfolding Stays
 open-returns known =
     let fits : known.chunks_of-chunks.result ≤ length known.args.volumes.old.work.old.refs = grind in
     let back = lent known.chunks_of-chunks.result known.args.volumes.old.work.old.refs known.borrow-index.new
@@ -64,10 +87,12 @@ Usable d refs = Loaded d × Counted d.now refs
 kept : (d0 d1 : Disk) (refs0 refs1 : List ℕ) → d1 ≡ d0 → refs1 ≡ refs0 → Usable d0 refs0 → Usable d1 refs1
 kept d0 d1 refs0 refs1 same counts was = subst (λ (d : Disk). Usable d refs1) (sym same) (subst (λ r. Usable d0 r) (sym counts) was)
 
-joined : (d : Disk) (refs : List ℕ) (chunks : ℕ) → chunks ≤ 4194304 → Usable d refs → (chunks ≤ 4194304) × Loaded d × Counted d.now refs
-joined d refs chunks few is = (few, is.0, is.1)
+joined : (d : Disk) (refs : List ℕ) (chunks : ℕ) (m : Bool) → m ≡ false → chunks ≤ 4194304 → Usable d refs
+  → (chunks ≤ 4194304) × Loaded d × Counted d.now refs × (m ≡ false)
+joined d refs chunks m off few good = (few, good.0, good.1, off)
 
 pub make_area-returns {𝓁} : make_area-returns-goal {𝓁}
+unfolding Stays
 make_area-returns known =
     let fits : known.if-fits-gt4194304.chunks ≤ length known.args.volumes.old.work.old.refs = grind in
     let back = lent known.if-fits-gt4194304.chunks known.args.volumes.old.work.old.refs known.borrow-index.new
@@ -78,17 +103,18 @@ make_area-returns known =
       elim known.matches!match-outcome.branch [
         | inl way ↦
             let done = known.format-outcome.ensures.done way.matches!in-Done.is in
-            joined known.borrow-format.new.medium.disk (take known.if-fits-gt4194304.chunks known.borrow-index.new) known.if-fits-gt4194304.chunks few (subst (λ r. Usable known.borrow-format.new.medium.disk r) (sym back) (done.0, done.1))
+            joined known.borrow-format.new.medium.disk (take known.if-fits-gt4194304.chunks known.borrow-index.new) known.if-fits-gt4194304.chunks false refl few (subst (λ r. Usable known.borrow-format.new.medium.disk r) (sym back) (done.0, done.1))
         | inr way ↦ absurd (grind only (way, usable)) ]), λ mounted. absurd (false_true mounted))
 
 pub make_named-returns {𝓁} : make_named-returns-goal {𝓁}
+unfolding Stays
 make_named-returns known =
     let was = known.requires.0 known.if-not-usable.is in
     let e = known.create-outcome.ensures in
     let first : plain known.replace.result.disk ≡ disk_of known.args.volumes.old = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     let refs = take known.args.volumes.old.chunks known.args.volumes.old.work.old.refs in
     subst Sound (sym known.end-volumes) ((λ usable.
-      joined known.borrow-create.new.medium.disk refs known.args.volumes.old.chunks was.0 (elim known.matches!match-outcome.branch [
+      joined known.borrow-create.new.medium.disk refs known.args.volumes.old.chunks known.args.volumes.old.mounted was.3 was.0 (elim known.matches!match-outcome.branch [
         | inl way ↦ absurd (grind only (way, usable))
         | inr way ↦ elim way.matches!in_default.is [
           | inl is ↦
@@ -99,6 +125,7 @@ make_named-returns known =
               kept _ _ refs refs (ap plain same ∙ first) refl (was.1, was.2) ] ])), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub copy_named-returns {𝓁} : copy_named-returns-goal {𝓁}
+unfolding Stays
 copy_named-returns known =
     let was = known.requires.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
@@ -113,7 +140,7 @@ copy_named-returns known =
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     subst Sound (sym known.end-volumes) ((λ usable.
-      joined known.borrow-clone.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-clone.new.medium.disk r) (sym back) (
+      joined known.borrow-clone.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks known.args.volumes.old.mounted was.3 was.0 (subst (λ r. Usable known.borrow-clone.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
           | inr way ↦ elim way.matches!in_default.is [
@@ -123,6 +150,7 @@ copy_named-returns known =
                 kept _ _ _ _ (ap plain same.0 ∙ first) (same.1 ∙ part) (was.1, was.2) ] ]))), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub remove-returns {𝓁} : remove-returns-goal {𝓁}
+unfolding Stays
 remove-returns known =
     let was = known.requires.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
@@ -137,7 +165,7 @@ remove-returns known =
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     subst Sound (sym known.end-volumes) ((λ usable.
-      joined known.borrow-delete.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-delete.new.medium.disk r) (sym back) (
+      joined known.borrow-delete.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks known.args.volumes.old.mounted was.3 was.0 (subst (λ r. Usable known.borrow-delete.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
           | inr way ↦ elim way.matches!in_default.is [
@@ -147,6 +175,7 @@ remove-returns known =
               | inr is ↦ absurd (e.full is.is) ] ] ]))), λ mounted. absurd (both known.args.volumes.old known.requires known.if-not-usable.is mounted))
 
 pub store-returns {𝓁} : store-returns-goal {𝓁}
+unfolding Stays
 store-returns known =
     let was = known.requires.0.0 known.if-not-usable.is in
     let v = known.args.volumes.old in
@@ -161,7 +190,7 @@ store-returns known =
             ∙ ap (λ k. known.borrow.new ++ drop k v.work.old.refs) n) known.borrow.length in
     let first : plain known.replace.result.disk ≡ disk_of v = ap (λ (m : Medium). plain m.disk) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     subst Sound (sym known.end-volumes) ((λ usable.
-      joined known.borrow-write.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks was.0 (subst (λ r. Usable known.borrow-write.new.medium.disk r) (sym back) (
+      joined known.borrow-write.new.medium.disk (take v.chunks known.borrow-index.new) v.chunks known.args.volumes.old.mounted was.3 was.0 (subst (λ r. Usable known.borrow-write.new.medium.disk r) (sym back) (
         elim known.matches!match-outcome.branch [
           | inl way ↦ absurd (grind only (way, usable))
           | inr way ↦ elim way.matches!in_default.is [
@@ -270,12 +299,13 @@ Good old new = Loaded new.medium.disk × Counted new.medium.disk.now (counts new
 
 pub still_mounted : (old new : Volumes Token Medium) → Sound old → old.mounted ≡ true → length old.work.old.graph ≡ 16384 → new.usable ≡ old.usable → new.chunks ≡ old.chunks
     → new.seal ≡ old.seal → new.work.old.graph ≡ old.work.old.graph → (new.mounted ≡ true → Good old new) → Sound new
+unfolding Stays
 still_mounted old new was on long usable chunks seal graph good =
-    let m = was.1 on in
+    let m = opened old was on in
     ( (λ is. absurd (false_true (sym m.0 ∙ sym usable ∙ is))),
       λ is.
         let a = good is in
-        ( usable ∙ m.0, subst (λ k. k ≤ 4194304) (sym chunks) m.1, a.0, a.1,
+        ( subst (λ k. k ≤ 4194304) (sym chunks) m.1, a.0, a.1,
           ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ sym (a.2 1 omega (inl omega)),
           subst (λ (s : Seal). Shown new.medium.disk.now s.area s.generation s.sum new.work.old.graph) (sym seal)
             (subst (λ g. Shown new.medium.disk.now old.seal.area old.seal.generation old.seal.sum g) (sym graph)
@@ -293,9 +323,10 @@ first_loaded : (v : Volumes Token Medium) (r : Medium) → plain r.disk ≡ plai
 first_loaded v r same is = subst (λ (d : Disk). Loaded d) (sym same) is
 
 pub make_public-returns {𝓁} : make_public-returns-goal {𝓁}
+unfolding Stays
 make_public-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.create.ensures in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
@@ -315,9 +346,10 @@ make_public-returns known =
             | inr is ↦ absurd (known.told-outcome.ensures.full is.is) ] ] ])
 
 pub make_hidden-returns {𝓁} : make_hidden-returns-goal {𝓁}
+unfolding Stays
 make_hidden-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.create_as-outcome.ensures in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     still_mounted v known.args.volumes.new known.requires.0 known.requires.1 (grind only (known.ranges))
@@ -337,9 +369,10 @@ make_hidden-returns known =
             | inr is ↦ absurd (e.full is.is) ] ] ])
 
 pub branch_public-returns {𝓁} : branch_public-returns-goal {𝓁}
+unfolding Stays
 branch_public-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.clone.ensures in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     let i = known.index.ensures.value in
@@ -367,9 +400,10 @@ branch_public-returns known =
             | inr is ↦ absurd (known.told-outcome.ensures.full is.is) ] ] ])
 
 pub branch_hidden-returns {𝓁} : branch_hidden-returns-goal {𝓁}
+unfolding Stays
 branch_hidden-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.clone_as-outcome.ensures in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     let i = known.index.ensures.value in
@@ -397,9 +431,10 @@ branch_hidden-returns known =
             | inr is ↦ absurd (e.full is.is) ] ] ])
 
 pub take_away-returns {𝓁} : take_away-returns-goal {𝓁}
+unfolding Stays
 take_away-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.delete-outcome.ensures in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (m : Medium). m.disk.now) (known.replace.ensures.value ∙ known.area_means.ensures.value) in
     let i = known.index.ensures.value in
@@ -477,10 +512,10 @@ copy_bank-returns known =
       (λ j lt. known.loop-i.invariant.1 j (grind only (lt, known.loop-i-test.is, known.ranges-loop-i.to-length)))
 
 pub commit-publish-outcome-requires {𝓁} : commit-publish-outcome-requires-goal {𝓁}
-unfolding Shown
+unfolding Shown Stays
 commit-publish-outcome-requires known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let same = known.replace.ensures.value ∙ known.area_means.ensures.value in
     let first : plain known.replace.result.disk ≡ plain v.medium.disk = ap (λ (m : Medium). plain m.disk) same in
     let now : known.replace.result.disk.now ≡ v.medium.disk.now = ap (λ (d : Disk). d.now) first in
@@ -492,10 +527,10 @@ commit-publish-outcome-requires known =
         (subst (λ (d : Disk). Publishing (before (record { kind = 7; vol = v.seal.area; other = v.seal.generation; words = v.work.old.draft; now = d.now; since = d.since })) v.seal.area v.seal.generation v.work.old.draft s) first is))
 
 pub commit-returns {𝓁} : commit-returns-goal {𝓁}
-unfolding Shown
+unfolding Shown Stays
 commit-returns known =
     let v = known.args.volumes.old in
-    let was = known.requires.0.1 known.requires.1 in
+    let was = opened known.args.volumes.old known.requires.0 known.requires.1 in
     let e = known.publish-outcome.ensures in
     let same = known.replace.ensures.value ∙ known.area_means.ensures.value in
     let first : plain known.replace.result.disk ≡ plain v.medium.disk = ap (λ (m : Medium). plain m.disk) same in
@@ -515,7 +550,7 @@ commit-returns known =
           let seal = way.volumes-seal-is in
           let long : length v.work.old.draft ≡ 16384 = grind only (known.ranges) in
           subst Sound (sym known.end-volumes)
-            ((λ is. absurd (idle is)), λ _. (was.0, was.1, d.0, d.1 (counts v) (subst (λ (f : Image). Counted f (counts v)) (sym now) was.3),
+            ((λ is. absurd (idle is)), λ _. (was.1, d.0, d.1 (counts v) (subst (λ (f : Image). Counted f (counts v)) (sym now) was.3),
               ap (λ (s : Seal). s.chunks) seal ∙ n.1 ∙ was.4 ∙ ap (λ (f : Image). f 1) (sym now) ∙ sym (d.3 1 omega (inl omega) (elim (bank_place (v.seal.generation + 1)) [ inl a ↦ inl (omega (a)) | inr b ↦ inl (omega (b)) ])),
               subst (λ g. Shown mid.now m.volumes-seal.area m.volumes-seal.generation m.volumes-seal.sum g) (sym (way.volumes-work-graph-is ∙ way.copy_bank.ensures.value))
                 (subst (λ (s : Seal). Shown mid.now s.area s.generation s.sum v.work.old.draft) (sym seal)
@@ -526,3 +561,164 @@ commit-returns known =
       | inr (inl way) ↦ subst Sound (sym known.end-volumes) ((λ is. absurd (idle is)), λ is. absurd (false_true (sym way.volumes-mounted-is ∙ is)))
       | inr (inr (inl way)) ↦ kept (e.refused way.in-Refused.is).0 way.volumes-work-graph-is way.volumes-seal-is
       | inr (inr (inr way)) ↦ absurd (e.full way.in-Full.is) ]
+
+-- What follows needs what `Stays` says, and nothing else that the tactic would not find.
+pub select-returns {𝓁} : select-returns-goal {𝓁}
+unfolding Stays
+select-returns known = grind_qf
+
+pub ready-settles-fit-requires {𝓁} : ready-settles-fit-requires-goal {𝓁}
+unfolding Stays
+ready-settles-fit-requires known = grind_qf
+
+pub ready-fits-fit-requires {𝓁} : ready-fits-fit-requires-goal {𝓁}
+unfolding Stays
+ready-fits-fit-requires known = grind_qf
+
+pub ready-returns {𝓁} : ready-returns-goal {𝓁}
+unfolding Stays
+ready-returns known = grind_qf
+
+pub make_public-create-requires {𝓁} : make_public-create-requires-goal {𝓁}
+unfolding Stays
+make_public-create-requires known = grind_qf
+
+pub make_hidden-create_as-outcome-requires {𝓁} : make_hidden-create_as-outcome-requires-goal {𝓁}
+unfolding Stays
+make_hidden-create_as-outcome-requires known = grind_qf
+
+pub branch_public-index-requires {𝓁} : branch_public-index-requires-goal {𝓁}
+unfolding Stays
+branch_public-index-requires known = grind_qf
+
+pub branch_public-clone-requires {𝓁} : branch_public-clone-requires-goal {𝓁}
+unfolding Stays
+branch_public-clone-requires known = grind_qf
+
+pub branch_hidden-index-requires {𝓁} : branch_hidden-index-requires-goal {𝓁}
+unfolding Stays
+branch_hidden-index-requires known = grind_qf
+
+pub branch_hidden-clone_as-outcome-requires {𝓁} : branch_hidden-clone_as-outcome-requires-goal {𝓁}
+unfolding Stays
+branch_hidden-clone_as-outcome-requires known = grind_qf
+
+pub seen_as-record_of-said-requires {𝓁} : seen_as-record_of-said-requires-goal {𝓁}
+unfolding Stays
+seen_as-record_of-said-requires known = grind_qf
+
+pub seen_as-returns-then-record-its {𝓁} : seen_as-returns-then-record-its-goal {𝓁}
+unfolding Stays
+seen_as-returns-then-record-its known = grind_qf
+
+pub seen_as-returns-then-same_words {𝓁} : seen_as-returns-then-same_words-goal {𝓁}
+unfolding Stays
+seen_as-returns-then-same_words known = grind_qf
+
+pub take_away-index-requires {𝓁} : take_away-index-requires-goal {𝓁}
+unfolding Stays
+take_away-index-requires known = grind_qf
+
+pub take_away-delete-outcome-requires {𝓁} : take_away-delete-outcome-requires-goal {𝓁}
+unfolding Stays
+take_away-delete-outcome-requires known = grind_qf
+
+pub recover-publish-outcome-requires {𝓁} : recover-publish-outcome-requires-goal {𝓁}
+unfolding Stays
+recover-publish-outcome-requires known = grind_qf
+
+pub recover-loop-word-init {𝓁} : recover-loop-word-init-goal {𝓁}
+unfolding Stays
+recover-loop-word-init known = grind_qf
+
+pub recover-loop-word-preserved {𝓁} : recover-loop-word-preserved-goal {𝓁}
+unfolding Stays
+recover-loop-word-preserved known = grind_qf
+
+pub take_in-returns {𝓁} : take_in-returns-goal {𝓁}
+unfolding Stays
+take_in-returns known = grind_qf
+
+pub new_volumes-returns-clause-sound {𝓁} : new_volumes-returns-clause-sound-goal {𝓁}
+unfolding Stays
+new_volumes-returns-clause-sound known = grind_qf
+
+pub open-returns-then-area_sectors-lt132096 {𝓁} : open-returns-then-area_sectors-lt132096-goal {𝓁}
+unfolding Stays
+open-returns-then-area_sectors-lt132096 known = grind_qf
+
+pub open-returns-then-chunks-gt4194304 {𝓁} : open-returns-then-chunks-gt4194304-goal {𝓁}
+unfolding Stays
+open-returns-then-chunks-gt4194304 known = grind_qf
+
+pub make_area-returns-then-sectors {𝓁} : make_area-returns-then-sectors-goal {𝓁}
+unfolding Stays
+make_area-returns-then-sectors known = grind_qf
+
+pub make_area-returns-then-not-is_blank {𝓁} : make_area-returns-then-not-is_blank-goal {𝓁}
+unfolding Stays
+make_area-returns-then-not-is_blank known = grind_qf
+
+pub make_area-returns-then-not-name_seen {𝓁} : make_area-returns-then-not-name_seen-goal {𝓁}
+unfolding Stays
+make_area-returns-then-not-name_seen known = grind_qf
+
+pub make_area-returns-then-kept {𝓁} : make_area-returns-then-kept-goal {𝓁}
+unfolding Stays
+make_area-returns-then-kept known = grind_qf
+
+pub size_of-returns {𝓁} : size_of-returns-goal {𝓁}
+unfolding Stays
+size_of-returns known = grind_qf
+
+pub name_of-returns {𝓁} : name_of-returns-goal {𝓁}
+unfolding Stays
+name_of-returns known = grind_qf
+
+pub find_named-returns {𝓁} : find_named-returns-goal {𝓁}
+unfolding Stays
+find_named-returns known = grind_qf
+
+pub fetch-returns {𝓁} : fetch-returns-goal {𝓁}
+unfolding Stays
+fetch-returns known = grind_qf
+
+pub sync-returns {𝓁} : sync-returns-goal {𝓁}
+unfolding Stays
+sync-returns known = grind_qf
+
+pub select-returns-then-area_sectors-lt132096 {𝓁} : select-returns-then-area_sectors-lt132096-goal {𝓁}
+unfolding Stays
+select-returns-then-area_sectors-lt132096 known = grind_qf
+
+pub select-returns-then-why-eq3 {𝓁} : select-returns-then-why-eq3-goal {𝓁}
+unfolding Stays
+select-returns-then-why-eq3 known = grind_qf
+
+pub select-returns-then-why-ne0 {𝓁} : select-returns-then-why-ne0-goal {𝓁}
+unfolding Stays
+select-returns-then-why-ne0 known = grind_qf
+
+pub select-returns-then-not-expected {𝓁} : select-returns-then-not-expected-goal {𝓁}
+unfolding Stays
+select-returns-then-not-expected known = grind_qf
+
+pub seen_as-returns-then-not-said {𝓁} : seen_as-returns-then-not-said-goal {𝓁}
+unfolding Stays
+seen_as-returns-then-not-said known = grind_qf
+
+pub seen_as-returns {𝓁} : seen_as-returns-goal {𝓁}
+unfolding Stays
+seen_as-returns known = grind_qf
+
+pub convert-returns-then-id-eq0 {𝓁} : convert-returns-then-id-eq0-goal {𝓁}
+unfolding Stays
+convert-returns-then-id-eq0 known = grind_qf
+
+pub convert-returns-then-matches {𝓁} : convert-returns-then-matches-goal {𝓁}
+unfolding Stays
+convert-returns-then-matches known = grind_qf
+
+pub convert-returns {𝓁} : convert-returns-goal {𝓁}
+unfolding Stays
+convert-returns known = grind_qf
