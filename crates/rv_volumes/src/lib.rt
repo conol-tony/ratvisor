@@ -698,6 +698,9 @@ pub fn create<S: Store>(disk: &mut S, vol: u64, sectors: u64, lo: u64, hi: u64, 
     }
     ensures no_source { result ≢ types.NoSource }
     ensures not_ready { result ≢ types.NotReady }
+    ensures steady {
+        result ≡ types.Created → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+    }
     ensures valid {
         result ≡ types.Created → (vol < 128) × (sectors ≤ 33554432)
           × specs.NameOk (specs.make_name lo hi)
@@ -778,6 +781,9 @@ pub fn clone<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, lo: u
     }
     ensures bad_size { result ≢ types.BadSize }
     ensures not_ready { result ≢ types.NotReady }
+    ensures steady {
+        result ≡ types.Created → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+    }
     ensures valid {
         result ≡ types.Created → (from < 128) × (to < 128) × (from ≢ to)
           × specs.NameOk (specs.make_name lo hi)
@@ -852,6 +858,9 @@ pub fn delete<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, buffer: &mut B
     ensures refused {
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
           × ((128 ≤ vol) ⊎ (specs.there (S-Store.disk disk.old).now vol ≡ false))
+    }
+    ensures steady {
+        result ≡ types.Done → specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
     }
     ensures valid {
         result ≡ types.Done → (vol < 128) × (specs.there (S-Store.disk disk.old).now vol ≡ true)
@@ -1116,6 +1125,7 @@ fn overwrite<S: Store>(disk: &mut S, refs: &[u32], vol: u64, sector: u64, from: 
           × specs.Written (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol sector from.now
           × ((S-Store.disk disk.new).failed ≡ (S-Store.disk disk.old).failed)
     }
+    ensures steady { result ≡ true → specs.Low (S-Store.disk disk.old).now (S-Store.disk disk.new).now }
     ensures crash {
         specs.Covers (specs.Putting (S-Store.disk disk.old) vol sector from.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
     }
@@ -1142,6 +1152,7 @@ pub fn write<S: Store>(disk: &mut S, refs: &mut [u32], vol: u64, sector: u64, fr
         result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
           × ¬ (specs.Valid (S-Store.disk disk.old).now vol sector (length from.now))
     }
+    ensures steady { result ≡ types.Done → specs.Low (S-Store.disk disk.old).now (S-Store.disk disk.new).now }
     ensures valid { result ≡ types.Done → specs.Valid (S-Store.disk disk.old).now vol sector (length from.now) }
     ensures full {
         result ≡ types.Full → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
@@ -1419,4 +1430,249 @@ pub fn publish<S: Store>(disk: &mut S, seal: &mut Seal, bank: &Bank) -> Outcome
     }
     *seal = next;
     Outcome::Done
+}
+
+/// Which ID an upgrade that was cut off gave to an area, or 0: that of the selector in sector 1, if it is the empty one of an area
+/// with as many chunks. `said` is whether the drive said what is there.
+pub fn prepared<S: Store>(disk: &mut S, chunks: u64, said: &mut bool) -> u64
+    requires { 132096 ≤ (S-Store.disk disk.old).frame.size }
+    ensures some {
+        result ≢ 0 → (chunks ≡ (S-Store.disk disk.old).now 1) → specs.Selector (S-Store.disk disk.old).now result 0 0
+    }
+    ensures said { said.new ≡ true → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures unsaid { said.new ≡ false → (result ≡ 0) × specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut words = [0u64; 64];
+    *said = disk.read(1, &mut words);
+    if !*said {
+        return 0;
+    }
+    let area = words[2];
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    if same_words(&words, &selector) { area } else { 0 }
+}
+
+/// Makes an area of 0.1 one of 0.2, with the ID `area` and an inventory in which nothing was published. **There is no way back.** It
+/// writes sector 1, has it kept, and then writes sector 0, so it is an area of 0.1 until all of that is there. Nothing else in the area
+/// changes. `Refused` means that it is not `Upgradable`, and that nothing was written.
+pub fn upgrade<S: Store>(disk: &mut S, area: u64) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old)
+          × ((s : specs.Image) → specs.Upgrading (S-Store.disk disk.old) area s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Alike (S-Store.disk disk.old).now (S-Store.disk disk.new).now
+          × ((w : ℕ) → 128 ≤ w → (S-Store.disk disk.new).now w ≡ (S-Store.disk disk.old).now w)
+          × specs.Chosen (S-Store.disk disk.new).now area 0 0
+    }
+    ensures valid { result ≡ types.Done → specs.Upgradable (S-Store.disk disk.old).now area }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × ¬ (specs.Upgradable (S-Store.disk disk.old).now area)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Upgrading (S-Store.disk disk.old) area) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Upgrading (S-Store.disk disk.old) area (S-Store.disk disk.new).now
+    }
+{
+    let mut words = [0u64; 64];
+    if !disk.read(0, &mut words) {
+        return Outcome::Failed;
+    }
+    let chunks = words[1];
+    if area == 0 || words[0] != AREA || (words[2] != 0 && words[2] != area) || !no_more(&words, 3) {
+        return Outcome::Refused;
+    }
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    let mut chooses = [0u64; 64];
+    if !disk.read(1, &mut chooses) {
+        return Outcome::Failed;
+    }
+    if !no_more(&chooses, 0) && !same_words(&chooses, &selector) {
+        return Outcome::Refused;
+    }
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        let mut record = [0u64; 64];
+        if !disk.read(TABLE + vol, &mut record) {
+            return Outcome::Failed;
+        }
+        if record[0] == VOLUME && !no_more(&record, 4) {
+            return Outcome::Refused;
+        }
+        vol += 1;
+    }
+    let header = header_words(chunks, area);
+    if !commit(disk, 1, &selector) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 0, &header) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Makes the area one of 0.2, with the ID `area`, which holds no volumes and in whose inventory nothing was published yet. **All that
+/// was in it is lost.** The old header goes first, so there is never one that the selector does not belong to.
+pub fn format_next<S: Store>(disk: &mut S, refs: &mut [u32], area: u64, buffer: &mut Buffer) -> Outcome
+    requires { (s : specs.Image) → specs.Blend (S-Store.disk disk.old) 0 192 s → S-Store.promise (S-Store.disk disk.old).frame s }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × ((v : ℕ) → v < 128 → specs.there (S-Store.disk disk.new).now v ≡ false)
+          × specs.Chosen (S-Store.disk disk.new).now area 0 0
+    }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ((area ≡ 0) ⊎ ((16777216 < length refs.old) ⊎ ((S-Store.disk disk.old).frame.size < 132096 + length refs.old * 512)))
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Blend (S-Store.disk disk.old) 0 192) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures failed { result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let chunks = refs.len() as u64;
+    if area == 0 || chunks > CHUNKS || disk.sectors() < DATA + chunks * CHUNK_SECTORS {
+        return Outcome::Refused;
+    }
+    forget(refs);
+    let selector = selector_words(Seal { area, chunks, generation: 0, sum: 0 });
+    let header = header_words(chunks, area);
+    let nothing = [0u64; 64];
+    if !commit(disk, 0, &nothing) {
+        return Outcome::Failed;
+    }
+    if !clear(disk, TABLE, VOLUMES, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 1, &selector) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, 0, &header) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Reads all words of volume `vol`'s record, also where there is no volume.
+pub fn record_of<S: Store>(disk: &mut S, vol: u64, words: &mut [u64; 64]) -> bool
+    requires { (132096 ≤ (S-Store.disk disk.old).frame.size) × (vol < 128) }
+    ensures same { result ≡ true → S-Store.disk disk.new ≡ S-Store.disk disk.old }
+    ensures got { result ≡ true → specs.Recorded (S-Store.disk disk.old).now vol words.new }
+    ensures lost { result ≡ false → specs.Broke (S-Store.disk disk.old) (S-Store.disk disk.new) }
+{
+    let mut record = [0u64; 64];
+    let said = disk.read(TABLE + vol, &mut record);
+    *words = record;
+    said
+}
+
+/// Makes volume `vol` with this whole record, which says how large it is: it has no name, and holds zeros. So what a hidden volume
+/// belongs to is there with the volume, or none of the two is.
+pub fn create_as<S: Store>(disk: &mut S, vol: u64, record: &[u64; 64], buffer: &mut Buffer) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old)
+          × ((s : specs.Image) → specs.Making (S-Store.disk disk.old) vol record.now s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new)
+          × ((refs : List ℕ) → specs.Counted (S-Store.disk disk.old).now refs → specs.Counted (S-Store.disk disk.new).now refs)
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+          × (specs.there (S-Store.disk disk.new).now vol ≡ true)
+          × ((w : ℕ) → w < 2147483648 → specs.content (S-Store.disk disk.new).now vol w ≡ 0)
+          × specs.Recorded (S-Store.disk disk.new).now vol record.now
+          × specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now vol
+    }
+    ensures valid { result ≡ types.Done → specs.Makable (S-Store.disk disk.old).now vol record.now }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × ¬ (specs.Makable (S-Store.disk disk.old).now vol record.now)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Making (S-Store.disk disk.old) vol record.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Making (S-Store.disk disk.old) vol record.now (S-Store.disk disk.new).now
+    }
+{
+    if vol >= VOLUMES || record[0] != VOLUME || record[1] > VOLUME_SECTORS || record[2] != 0 || record[3] != 0 {
+        return Outcome::Refused;
+    }
+    let mut words = [0u64; 64];
+    if !disk.read(TABLE + vol, &mut words) {
+        return Outcome::Failed;
+    }
+    if words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    if !clear(disk, MAPS + vol * MAP_SECTORS, MAP_SECTORS, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, TABLE + vol, record) {
+        return Outcome::Failed;
+    }
+    Outcome::Done
+}
+
+/// Makes volume `to` a clone of volume `from` with this whole record, which has `from`'s size and no name.
+pub fn clone_as<S: Store>(disk: &mut S, refs: &mut [u32], from: u64, to: u64, record: &[u64; 64], buffer: &mut Buffer) -> Outcome
+    requires {
+        specs.Loaded (S-Store.disk disk.old) × specs.Counted (S-Store.disk disk.old).now refs.old
+          × ((s : specs.Image) → specs.Branching (S-Store.disk disk.old) from to record.now s → S-Store.promise (S-Store.disk disk.old).frame s)
+    }
+    ensures done {
+        result ≡ types.Done → specs.Loaded (S-Store.disk disk.new) × specs.Counted (S-Store.disk disk.new).now refs.new
+          × specs.Others (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+          × specs.Same (S-Store.disk disk.old).now (S-Store.disk disk.new).now from to
+          × specs.Recorded (S-Store.disk disk.new).now to record.now
+          × specs.LowBut (S-Store.disk disk.old).now (S-Store.disk disk.new).now to
+    }
+    ensures valid { result ≡ types.Done → specs.Branchable (S-Store.disk disk.old).now from to record.now }
+    ensures refused {
+        result ≡ types.Refused → (S-Store.disk disk.new ≡ S-Store.disk disk.old) × (refs.new ≡ refs.old)
+          × ¬ (specs.Branchable (S-Store.disk disk.old).now from to record.now)
+    }
+    ensures full { result ≢ types.Full }
+    ensures crash {
+        specs.Covers (specs.Branching (S-Store.disk disk.old) from to record.now) (S-Store.disk disk.old) (S-Store.disk disk.new)
+    }
+    ensures failed {
+        result ≡ types.Failed → specs.Lost (S-Store.disk disk.old) (S-Store.disk disk.new)
+          × specs.Branching (S-Store.disk disk.old) from to record.now (S-Store.disk disk.new).now
+    }
+{
+    if from >= VOLUMES || to >= VOLUMES || record[0] != VOLUME || record[2] != 0 || record[3] != 0 {
+        return Outcome::Refused;
+    }
+    let mut from_words = [0u64; 64];
+    if !disk.read(TABLE + from, &mut from_words) {
+        return Outcome::Failed;
+    }
+    if from_words[0] != VOLUME || from_words[1] != record[1] {
+        return Outcome::Refused;
+    }
+    let mut to_words = [0u64; 64];
+    if !disk.read(TABLE + to, &mut to_words) {
+        return Outcome::Failed;
+    }
+    if to_words[0] == VOLUME {
+        return Outcome::Refused;
+    }
+    if !copy(disk, MAPS + from * MAP_SECTORS, MAPS + to * MAP_SECTORS, MAP_SECTORS, buffer) {
+        return Outcome::Failed;
+    }
+    if !commit(disk, TABLE + to, record) {
+        return Outcome::Failed;
+    }
+    match count_in(disk, refs, to, buffer) {
+        Tally::Counted => Outcome::Done,
+        Tally::Bad => Outcome::Failed,
+        Tally::Lost => Outcome::Failed,
+    }
 }

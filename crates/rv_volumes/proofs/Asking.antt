@@ -19,17 +19,50 @@ from Rattle.rv_volumes.crate.needs use
     publish-returns-then-not-flush-clause-failed-goal, publish-returns-then-not-write-clause-crash-goal,
     publish-returns-then-not-write-clause-failed-goal, publish-write-requires-goal, same_words-loop-i-preserved-goal,
     seal_sector-returns-goal, selector_words-returns-goal
+from Rattle.rv_volumes.crate.needs use
+    upgrade-returns-then-not-read-clause-crash-goal,
+    upgrade-returns-then-not-read-clause-failed-goal,
+    upgrade-returns-then-not-no_more-clause-crash-goal,
+    upgrade-returns-then-not-read-2-clause-crash-goal,
+    upgrade-returns-then-not-read-2-clause-failed-goal,
+    upgrade-returns-then-not-same_words-clause-crash-goal,
+    upgrade-returns-then-not-read-3-clause-crash-goal,
+    upgrade-returns-then-not-read-3-clause-failed-goal,
+    upgrade-returns-then-not-no_more-2-clause-refused-goal,
+    upgrade-returns-then-not-no_more-2-clause-crash-goal,
+    upgrade-loop-vol-preserved-goal,
+    upgrade-commit-requires-goal,
+    upgrade-returns-then-not-commit-clause-crash-goal,
+    upgrade-returns-then-not-commit-clause-failed-goal,
+    upgrade-commit-2-requires-goal,
+    upgrade-returns-then-not-commit-2-clause-crash-goal,
+    upgrade-returns-then-not-commit-2-clause-failed-goal,
+    upgrade-returns-clause-done-goal,
+    upgrade-returns-clause-valid-goal,
+    upgrade-returns-clause-crash-goal,
+    format_next-returns-then-sectors-chunks-clause-crash-goal,
+    format_next-commit-requires-goal,
+    format_next-returns-then-not-commit-clause-crash-goal,
+    format_next-clear-requires-goal,
+    format_next-returns-then-not-clear-clause-crash-goal,
+    format_next-commit-2-requires-goal,
+    format_next-returns-then-not-commit-2-clause-crash-goal,
+    format_next-commit-3-requires-goal,
+    format_next-returns-then-not-commit-3-clause-crash-goal,
+    format_next-returns-clause-done-goal,
+    format_next-returns-clause-crash-goal
 from Rattle.rv_volumes.crate.proofs.Counting use at_index
-from Rattle.rv_volumes.crate.proofs.Reading use word_at
+from Rattle.rv_volumes.crate.proofs.Reading use is_there, not_there, word_at
 from Rattle.rv_volumes.crate.proofs.Area use blend_next, blends_wrote, off_put, put_in, put_out
 from Rattle.rv_volumes.crate.proofs.Crashes use apart_low, blend_kept, blend_survives, is_all, same_survives
-from Rattle.rv_volumes.crate.proofs.Histories use broke_lost, covers_flushed, covers_map, covers_trans, failed_from, lost_from
+from Rattle.rv_volumes.crate.proofs.Histories use broke_lost, covers_flushed, covers_map, covers_same, covers_trans, failed_from, left_only, lost_from
 from Rattle.rv_volumes.crate.proofs.Images use Agree, agree_counted, agree_name, agree_same, agree_well, area_same
-from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, crash_kept, kept_now, loaded_next, same_covers
+from Rattle.rv_volumes.crate.proofs.Records use broke_covers, broke_failed, crash_kept, just_commit, kept_now, loaded_next, loaded_only, may_just, same_covers
+from Rattle.rv_volumes.crate.proofs.Volumes use read_gone, read_there, total_none
 from Rattle.rv_volumes.specs use
     Alike, Among, Aside, Bank, Blend, Broke, Chosen, Counted, Covers, Disk, Either, Flushed, Header, Image, IsArea, Kept, Left, Loaded, Lost, Off,
-    Published, Publishing, Reads, Selector, Survives, WellFormed, Writing, Wrote, free_below, sum, word_of
-from Rattle.rv_volumes.specs use bank_at, bank_of, blank, crc_bit, crc_bits, crc_of, crc_run, header_word, long_of, put, sealed, selector_word
+    Published, Publishing, Reads, Selector, Survives, Upgradable, Upgrading, WellFormed, Writing, Wrote, free_below, sum, there, word_of
+from Rattle.rv_volumes.specs use bank_at, bank_of, blank, crc_bit, crc_bits, crc_of, crc_run, header_word, long_of, put, sealed, selector_word, total
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
@@ -840,3 +873,696 @@ publish-returns-clause-done g known _ =
       subst (λ J. (refs : List ℕ) → Counted old.now refs → Counted J refs) (sym is) done.4,
       subst (Alike old.now) (sym is) done.2, subst (λ J. Aside old.now J (gen + 1)) (sym is) done.1,
       subst (λ J. Published J area (gen + 1) words) (sym is) done.3 )
+
+-- ---- An area of 0.1 becomes one of 0.2 ----
+
+pub header_first : (chunks area : ℕ) → sealed (header_word chunks area) 0 ≡ 3616497589117089394
+unfolding header_word
+header_first chunks area = sealed_at (header_word chunks area) 0 omega
+
+pub header_chunks : (chunks area : ℕ) → sealed (header_word chunks area) 1 ≡ chunks
+unfolding header_word
+header_chunks chunks area = sealed_at (header_word chunks area) 1 omega
+
+-- The sectors that are to be written: an empty selector, and a header.
+abbrev Fresh : ℕ → ℕ → List ℕ → List ℕ → Type 0
+Fresh chunks area sel head = (length sel ≡ 64) × ((i : ℕ) → i < 64 → get_or sel i 0 ≡ sealed (selector_word chunks area 0 0) i)
+  × (length head ≡ 64) × ((i : ℕ) → i < 64 → get_or head i 0 ≡ sealed (header_word chunks area) i)
+
+fresh_from : (x chunks area : ℕ) (sel head : List ℕ) → x ≡ chunks → Fresh x area sel head → Fresh chunks area sel head
+fresh_from x chunks area sel head same = subst (λ y. Fresh y area sel head) same
+
+minus_none : (i : ℕ) → i - 0 * 64 ≡ i
+minus_none i = omega
+
+-- With both sectors there, nothing was published yet.
+fresh_chosen : (m : Image) (chunks area : ℕ) (sel head : List ℕ) → 1 ≤ area → chunks ≤ 16777216 → Fresh chunks area sel head
+    → Chosen (put (put m 1 sel) 0 head) area 0 0 × (put (put m 1 sel) 0 head 0 ≡ 3616497589117089394) × (put (put m 1 sel) 0 head 1 ≡ chunks)
+fresh_chosen m chunks area sel head some most f =
+    let n = put (put m 1 sel) 0 head in
+    let low : (i : ℕ) → i < 64 → n i ≡ sealed (header_word chunks area) i = λ i lt.
+          put_in (put m 1 sel) 0 head i omega (grind only (f.2, lt)) ∙ ap (λ j. get_or head j 0) (minus_none i) ∙ f.3 i lt in
+    let first : n 1 ≡ chunks = low 1 omega ∙ header_chunks chunks area in
+    let high : (i : ℕ) → i < 64 → n (64 + i) ≡ sealed (selector_word chunks area 0 0) i = λ i lt.
+          let e : 64 + i - 1 * 64 ≡ i = omega in
+          put_out (put m 1 sel) 0 head (64 + i) (inr (grind only (f.2))) ∙ put_in m 1 sel (64 + i) omega (grind only (f.0, lt))
+            ∙ ap (λ j. get_or sel j 0) e ∙ f.1 i lt in
+    ( ( ( some, subst (λ x. x ≤ 16777216) (sym first) most, λ i lt. low i lt ∙ ap (λ x. sealed (header_word x area) i) (sym first) ),
+        (λ i lt. high i lt ∙ ap (λ x. sealed (selector_word x area 0 0) i) (sym first)), inl (refl, refl) ),
+      low 0 omega ∙ header_first chunks area, first )
+
+-- The area once the selector's sector is written, and once the header is too.
+abbrev staged : Image → List ℕ → Image
+staged m sel = put m 1 sel
+
+abbrev upgraded : Image → List ℕ → List ℕ → Image
+upgraded m sel head = put (put m 1 sel) 0 head
+
+staged_word : (m : Image) (sel : List ℕ) (w : ℕ) → length sel ≡ 64 → (w < 64) ⊎ (128 ≤ w) → staged m sel w ≡ m w
+staged_word m sel w long out = put_out m 1 sel w (grind only (long, out))
+
+upgraded_word : (m : Image) (sel head : List ℕ) (w : ℕ) → length sel ≡ 64 → length head ≡ 64 → 128 ≤ w → upgraded m sel head w ≡ m w
+upgraded_word m sel head w ls lh out = put_out (put m 1 sel) 0 head w (inr (grind only (lh, out))) ∙ staged_word m sel w ls (inr out)
+
+upgrading_kept : (d : Disk) (area : ℕ) (s : Image) → Kept d s → Upgrading d area s
+upgrading_kept d area s kept =
+    (kept.0, (λ w _ lt. kept.1 w lt), kept.2, inl ((λ i li. kept.1 i omega), inl (λ i li. kept.1 (64 + i) omega)))
+
+upgrading_staged : (d : Disk) (area : ℕ) (sel head : List ℕ) → Loaded d → Fresh (d.now 1) area sel head → Upgrading d area (staged d.now sel)
+upgrading_staged d area sel head loaded f =
+    let m = d.now in
+    let n = staged m sel in
+    let same : (w : ℕ) → (w < 64) ⊎ (128 ≤ w) → n w ≡ m w = λ w out. staged_word m sel w f.0 out in
+    let v : Volumed m n = (same 1 (inl omega), λ w low _. same w (inr omega)) in
+    let all = volumed_all m n v (area_same m n (same 0 (inl omega)) loaded.0.0) loaded.0 in
+    ( all.0, (λ w low _. same w (inr low)), alike_survives d n loaded all.1,
+      inl ( (λ i li. same i (inl li)),
+            inr (λ i lt.
+              let e : 64 + i - 1 * 64 ≡ i = omega in
+              put_in m 1 sel (64 + i) omega (grind only (f.0, lt)) ∙ ap (λ j. get_or sel j 0) e ∙ f.1 i lt
+                ∙ ap (λ x. sealed (selector_word x area 0 0) i) (sym v.0)) ) )
+
+upgraded_all : (d : Disk) (area : ℕ) (sel head : List ℕ) → Loaded d → 1 ≤ area → Fresh (d.now 1) area sel head
+    → WellFormed (upgraded d.now sel head) × Alike d.now (upgraded d.now sel head)
+        × ((refs : List ℕ) → Counted d.now refs → Counted (upgraded d.now sel head) refs)
+        × Chosen (upgraded d.now sel head) area 0 0 × (upgraded d.now sel head 1 ≡ d.now 1)
+upgraded_all d area sel head loaded some f =
+    let m = d.now in
+    let n = upgraded m sel head in
+    let new = fresh_chosen m (m 1) area sel head some loaded.0.1 f in
+    let v : Volumed m n = (new.2, λ w low _. upgraded_word m sel head w f.0 f.2 omega) in
+    let all = volumed_all m n v (inr new.1) loaded.0 in
+    (all.0, all.1, all.2, new.0, new.2)
+
+upgrading_all : (d : Disk) (area : ℕ) (sel head : List ℕ) → Loaded d → 1 ≤ area → Fresh (d.now 1) area sel head
+    → Upgrading d area (upgraded d.now sel head)
+upgrading_all d area sel head loaded some f =
+    let all = upgraded_all d area sel head loaded some f in
+    (all.0, (λ w low _. upgraded_word d.now sel head w f.0 f.2 low), alike_survives d (upgraded d.now sel head) loaded all.1, inr all.3)
+
+-- What the second commit may leave.
+second_may : (d mid : Disk) (area : ℕ) (sel head : List ℕ) → Loaded d → 1 ≤ area → Fresh (d.now 1) area sel head → mid.now ≡ staged d.now sel
+    → mid.since ≡ mid.now ∷ [] → (s : Image) → Either mid (put mid.now 0 head) s → Upgrading d area s
+second_may d mid area sel head loaded some f now since s =
+    let G = Upgrading d area in
+    let first : G mid.now = subst G (sym now) (upgrading_staged d area sel head loaded f) in
+    elim [
+      | inl left ↦ subst G (sym (left_only s mid.now (subst (λ l. Left l s) since left))) first
+      | inr (inl is) ↦ subst G (sym (is_all s mid.now is)) first
+      | inr (inr is) ↦ subst G (sym (is_all s (put mid.now 0 head) is ∙ ap (λ J. put J 0 head) now)) (upgrading_all d area sel head loaded some f) ]
+
+-- What the code read of one volume's record.
+abbrev Spare : Image → ℕ → Type 0
+Spare m v = there m v ≡ true → (i : ℕ) → 4 ≤ i → i < 64 → m (4096 + v * 64 + i) ≡ 0
+
+true_false : true ≡ false → ⊥
+true_false e = grind only (e)
+
+record_word : (m : Image) (v i : ℕ) (words : List ℕ) → Reads m (64 + v) words → length words ≡ 64 → i < 64
+    → get_or words i 0 ≡ m (4096 + v * 64 + i)
+record_word m v i words reads long lt =
+    let e : (64 + v) * 64 + i ≡ 4096 + v * 64 + i = omega in
+    reads i (grind only (lt, long)) ∙ ap m e
+
+pub upgrade-returns-then-not-read-clause-crash {𝓁} : upgrade-returns-then-not-read-clause-crash-goal {𝓁}
+upgrade-returns-then-not-read-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area)
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+
+pub upgrade-returns-then-not-read-clause-failed {𝓁} : upgrade-returns-then-not-read-clause-failed-goal {𝓁}
+upgrade-returns-then-not-read-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Upgrading old known.args.area) old old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area) refl
+      (subst (λ x. Broke old (d x)) (sym known.end-disk) (known.read.ensures.lost known.if-not-read.is))
+
+pub upgrade-returns-then-not-no_more-clause-crash {𝓁} : upgrade-returns-then-not-no_more-clause-crash-goal {𝓁}
+upgrade-returns-then-not-no_more-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    same_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area) (ap d known.end-disk ∙ known.read.ensures.same known.if-not-read.is)
+
+pub upgrade-returns-then-not-read-2-clause-crash {𝓁} : upgrade-returns-then-not-read-2-clause-crash-goal {𝓁}
+upgrade-returns-then-not-read-2-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area)
+      (subst (λ x. Broke x (d known.args.disk.new)) (known.read.ensures.same known.if-not-read.is)
+        (subst (λ x. Broke (d known.borrow-read-2.new) (d x)) (sym known.end-disk) (known.read-2.ensures.lost known.if-not-read-2.is)))
+
+pub upgrade-returns-then-not-read-2-clause-failed {𝓁} : upgrade-returns-then-not-read-2-clause-failed-goal {𝓁}
+upgrade-returns-then-not-read-2-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Upgrading old known.args.area) old old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area) refl
+      (subst (λ x. Broke x (d known.args.disk.new)) (known.read.ensures.same known.if-not-read.is)
+        (subst (λ x. Broke (d known.borrow-read-2.new) (d x)) (sym known.end-disk) (known.read-2.ensures.lost known.if-not-read-2.is)))
+
+pub upgrade-returns-then-not-same_words-clause-crash {𝓁} : upgrade-returns-then-not-same_words-clause-crash-goal {𝓁}
+upgrade-returns-then-not-same_words-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    same_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area)
+      (ap d known.end-disk ∙ known.read-2.ensures.same known.if-not-read-2.is ∙ known.read.ensures.same known.if-not-read.is)
+
+pub upgrade-returns-then-not-read-3-clause-crash {𝓁} : upgrade-returns-then-not-read-3-clause-crash-goal {𝓁}
+upgrade-returns-then-not-read-3-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area)
+      (subst (λ x. Broke x (d known.args.disk.new)) known.loop-vol.invariant.0
+        (subst (λ x. Broke (d known.loop-vol.disk) (d x)) (sym known.end-disk) (known.read-3.ensures.lost known.if-not-read-3.is)))
+
+pub upgrade-returns-then-not-read-3-clause-failed {𝓁} : upgrade-returns-then-not-read-3-clause-failed-goal {𝓁}
+upgrade-returns-then-not-read-3-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    broke_failed (Upgrading old known.args.area) old old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area) refl
+      (subst (λ x. Broke x (d known.args.disk.new)) known.loop-vol.invariant.0
+        (subst (λ x. Broke (d known.loop-vol.disk) (d x)) (sym known.end-disk) (known.read-3.ensures.lost known.if-not-read-3.is)))
+
+pub upgrade-returns-then-not-no_more-2-clause-crash {𝓁} : upgrade-returns-then-not-no_more-2-clause-crash-goal {𝓁}
+upgrade-returns-then-not-no_more-2-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    same_covers (Upgrading old known.args.area) old (d known.args.disk.new) known.requires.0 (upgrading_kept old known.args.area)
+      (ap d known.end-disk ∙ known.read-3.ensures.same known.if-not-read-3.is ∙ known.loop-vol.invariant.0)
+
+pub upgrade-returns-then-not-no_more-2-clause-refused {𝓁} : upgrade-returns-then-not-no_more-2-clause-refused-goal {𝓁}
+upgrade-returns-then-not-no_more-2-clause-refused g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let was = known.loop-vol.invariant.0 in
+    let reads = subst (λ x. Reads x.now (64 + known.loop-vol.vol) known.borrow-read-5.new) was (known.read-3.ensures.got known.if-not-read-3.is) in
+    let long = known.ranges-returned-record.record-length in
+    let v = known.loop-vol.vol in
+    let some = known.no_more-then-record-eq7308626878879135346.ensures.some known.if-not-no_more-then-record-eq7308626878879135346.is in
+    let there_ = read_there old.now v known.element-record.value known.borrow-read-5.new reads long known.element-record.is
+                   known.if-record-eq7308626878879135346.is in
+    ( ap d known.end-disk ∙ known.read-3.ensures.same known.if-not-read-3.is ∙ was,
+      λ can. some.3 (record_word old.now v some.0 known.borrow-read-5.new reads long some.2 ∙ can.5 v known.loop-vol-test.is there_ some.0 some.1 some.2) )
+
+pub upgrade-loop-vol-preserved {𝓁} : upgrade-loop-vol-preserved-goal {𝓁}
+upgrade-loop-vol-preserved g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let was = known.loop-vol.invariant.0 in
+    let reads = subst (λ x. Reads x.now (64 + known.loop-vol.vol) known.borrow-read-5.new) was (known.read-3.ensures.got known.if-not-read-3.is) in
+    let long = known.ranges-returned-record.record-length in
+    let v = known.loop-vol.vol in
+    let this : Spare old.now v = elim known.not-then-record-eq7308626878879135346.branch [
+          | inl way ↦ λ there_. absurd (true_false (sym there_ ∙ read_gone old.now v known.element-record.value known.borrow-read-5.new reads long
+              known.element-record.is way.if-record-eq7308626878879135346.is))
+          | inr way ↦ λ _ i low lt. sym (record_word old.now v i known.borrow-read-5.new reads long lt)
+              ∙ way.no_more-then-record-eq7308626878879135346.ensures.none way.if-not-no_more-then-record-eq7308626878879135346.is i low lt ] in
+    ( known.read-3.ensures.same known.if-not-read-3.is ∙ was, omega (known.vol.is, known.loop-vol-test.is),
+      λ u lu. elim (ℕ_discrete u v) [
+        | yes e ↦ subst (Spare old.now) (sym e) this
+        | no ne ↦ known.loop-vol.invariant.2 u (omega (lu, ne, known.vol.is)) ] )
+
+pub upgrade-commit-requires {𝓁} : upgrade-commit-requires-goal {𝓁}
+upgrade-commit-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let frames = ap (λ x. x.frame) was in
+    let room = known.requires.0.1 in
+    ( grind only (room, frames),
+      λ s either. subst (λ x. g.S-Store.promise x s) (sym frames)
+        (known.requires.1 s (may_just old (staged m sel) (Upgrading old known.args.area) known.requires.0 (upgrading_kept old known.args.area) (upgrading_staged old area sel head known.requires.0 f) s
+          (subst (λ y. Either y (staged y.now sel) s) was either))) )
+
+pub upgrade-returns-then-not-commit-clause-crash {𝓁} : upgrade-returns-then-not-commit-clause-crash-goal {𝓁}
+upgrade-returns-then-not-commit-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    subst (λ x. Covers (Upgrading old known.args.area) old (d x)) (sym known.end-disk)
+      (just_commit old (d known.borrow-commit.new) (staged m sel) (Upgrading old known.args.area) known.requires.0
+      (subst (λ y. Covers (Either y (staged y.now sel)) y (d known.borrow-commit.new)) was known.commit.ensures.crash) (upgrading_kept old known.args.area) (upgrading_staged old area sel head known.requires.0 f))
+
+pub upgrade-returns-then-not-commit-clause-failed {𝓁} : upgrade-returns-then-not-commit-clause-failed-goal {𝓁}
+upgrade-returns-then-not-commit-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let was = known.loop-vol.invariant.0 in
+    let loop = d known.loop-vol.disk in
+    failed_from (Upgrading old known.args.area) old (d known.args.disk.new) (upgrade-returns-then-not-commit-clause-crash g known)
+      (lost_from old loop (d known.args.disk.new) (ap (λ x. x.failed) was)
+        (subst (λ x. Lost loop (d x)) (sym known.end-disk) (known.commit.ensures.lost known.if-not-commit.is)))
+
+pub upgrade-commit-2-requires {𝓁} : upgrade-commit-2-requires-goal {𝓁}
+upgrade-commit-2-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let mid = d known.borrow-commit.new in
+    let done = known.commit.ensures.committed known.if-not-commit.is in
+    let now : mid.now ≡ staged m sel = done.0 ∙ ap (λ y. staged y.now sel) was in
+    let frames = known.commit.ensures.crash.0 ∙ ap (λ x. x.frame) was in
+    let room = known.requires.0.1 in
+    ( grind only (room, frames),
+      λ s either. subst (λ x. g.S-Store.promise x s) (sym frames)
+        (known.requires.1 s (second_may old mid area sel head known.requires.0 some f now done.1 s either)) )
+
+pub upgrade-returns-then-not-commit-2-clause-crash {𝓁} : upgrade-returns-then-not-commit-2-clause-crash-goal {𝓁}
+upgrade-returns-then-not-commit-2-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let mid = d known.borrow-commit.new in
+    let done = known.commit.ensures.committed known.if-not-commit.is in
+    let now : mid.now ≡ staged m sel = done.0 ∙ ap (λ y. staged y.now sel) was in
+    let new = d known.args.disk.new in
+    covers_trans (Upgrading old known.args.area) old mid new
+      (just_commit old mid (staged m sel) (Upgrading old known.args.area) known.requires.0
+      (subst (λ y. Covers (Either y (staged y.now sel)) y mid) was known.commit.ensures.crash) (upgrading_kept old known.args.area) (upgrading_staged old area sel head known.requires.0 f))
+      (covers_map (Either mid (put mid.now 0 head)) (Upgrading old known.args.area) mid new (second_may old mid area sel head known.requires.0 some f now done.1) known.commit-2.ensures.crash)
+
+pub upgrade-returns-clause-crash {𝓁} : upgrade-returns-clause-crash-goal {𝓁}
+upgrade-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let mid = d known.borrow-commit.new in
+    let done = known.commit.ensures.committed known.if-not-commit.is in
+    let now : mid.now ≡ staged m sel = done.0 ∙ ap (λ y. staged y.now sel) was in
+    let new = d known.args.disk.new in
+    covers_trans (Upgrading old known.args.area) old mid new
+      (just_commit old mid (staged m sel) (Upgrading old known.args.area) known.requires.0
+      (subst (λ y. Covers (Either y (staged y.now sel)) y mid) was known.commit.ensures.crash) (upgrading_kept old known.args.area) (upgrading_staged old area sel head known.requires.0 f))
+      (covers_map (Either mid (put mid.now 0 head)) (Upgrading old known.args.area) mid new (second_may old mid area sel head known.requires.0 some f now done.1) known.commit-2.ensures.crash)
+
+pub upgrade-returns-then-not-commit-2-clause-failed {𝓁} : upgrade-returns-then-not-commit-2-clause-failed-goal {𝓁}
+upgrade-returns-then-not-commit-2-clause-failed g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let was = known.loop-vol.invariant.0 in
+    failed_from (Upgrading old known.args.area) old (d known.args.disk.new) (upgrade-returns-then-not-commit-2-clause-crash g known)
+      (lost_from old (d known.borrow-commit.new) (d known.args.disk.new)
+        ((known.commit.ensures.committed known.if-not-commit.is).2 ∙ ap (λ x. x.failed) was) (known.commit-2.ensures.lost known.if-not-commit-2.is))
+
+pub upgrade-returns-clause-done {𝓁} : upgrade-returns-clause-done-goal {𝓁}
+upgrade-returns-clause-done g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let mid = d known.borrow-commit.new in
+    let done = known.commit.ensures.committed known.if-not-commit.is in
+    let now : mid.now ≡ staged m sel = done.0 ∙ ap (λ y. staged y.now sel) was in
+    let new = d known.args.disk.new in
+    let last = known.commit-2.ensures.committed known.if-not-commit-2.is in
+    let n = upgraded m sel head in
+    let is : new.now ≡ n = last.0 ∙ ap (λ J. put J 0 head) now in
+    let all = upgraded_all old area sel head known.requires.0 some f in
+    let back = sym is in
+    ( loaded_next old new n known.requires.0 (known.commit-2.ensures.crash.0 ∙ known.commit.ensures.crash.0 ∙ ap (λ x. x.frame) was) is last.1 all.0 all.4,
+      subst (λ J. (refs : List ℕ) → Counted m refs → Counted J refs) back all.2, subst (Alike m) back all.1,
+      (λ w low. ap (λ J. J w) is ∙ upgraded_word m sel head w f.0 f.2 low), subst (λ J. Chosen J area 0 0) back all.3 )
+
+pub upgrade-returns-clause-valid {𝓁} : upgrade-returns-clause-valid-goal {𝓁}
+upgrade-returns-clause-valid g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let m = old.now in
+    let area = known.args.area in
+    let long = known.ranges-returned-words.words-length in
+    let reads = known.read.ensures.got known.if-not-read.is in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let f : Fresh (m 1) area sel head = fresh_from known.element-words.value (m 1) area sel head
+              (word_at m 0 1 known.borrow-read.new known.element-words.value reads long omega known.element-words.is)
+              ( known.selector_words-selector.range-length, known.selector_words-selector.ensures.value,
+                known.header_words-header.range-length, known.header_words-header.ensures.value ) in
+    let loop = d known.loop-vol.disk in
+    let was : loop ≡ old = known.loop-vol.invariant.0 in
+    let words = known.borrow-read.new in
+    let chooses = known.borrow-read-3.new in
+    let long2 = known.ranges-returned-chooses.chooses-length in
+    let reads2 = subst (λ x. Reads x.now 1 chooses) (known.read.ensures.same known.if-not-read.is) (known.read-2.ensures.got known.if-not-read-2.is) in
+    let id = word_at m 0 2 words known.element-words-3.value reads long omega known.element-words-3.is in
+    let all : known.loop-vol.vol ≡ 128 = omega (known.loop-vol-test.is, known.loop-vol.invariant.1) in
+    ( some, sym (word_at m 0 0 words known.element-words-2.value reads long omega known.element-words-2.is) ∙ known.if-words-ne8315172638107334258.is,
+      elim known.not-then-words-ne0.branch [
+        | inl way ↦ inl (sym id ∙ way.if-words-ne0.is)
+        | inr way ↦ inr (sym id ∙ way.if-words-area.is) ],
+      (λ i low lt. sym (reads i (grind only (lt, long)) ∙ ap m omega) ∙ known.no_more.ensures.none known.if-not-no_more.is i low lt),
+      elim known.not-then-not-no_more-2.branch [
+        | inl way ↦ inl (λ i lt. sym (reads2 i (grind only (lt, long2))) ∙ known.no_more-2.ensures.none way.if-not-no_more-2.is i omega lt)
+        | inr way ↦ inr (λ i lt. sym (reads2 i (grind only (lt, long2))) ∙ way.same_words.ensures.same way.if-not-same_words.is i lt ∙ f.1 i lt) ],
+      λ v lt. known.loop-vol.invariant.2 v (omega (lt, all)) )
+
+-- ---- A new area of 0.2 ----
+
+abbrev Making_new : Disk → Image → Type 0
+Making_new old = Blend old 0 192
+
+-- Each sector is one from before, or one of the first 192.
+new_left : (old : Disk) (n s : Image) → Off old.now n 0 192 → ((w : ℕ) → s w ≡ n w) → Making_new old s
+new_left old n s off is a = (n, inr off, λ i li. is (a * 64 + i))
+
+new_commit : (old x : Disk) (at : ℕ) (words : List ℕ) (s : Image) → Covers (Making_new old) old x → Off old.now x.now 0 192 → at < 192 → length words ≡ 64
+    → Either x (put x.now at words) s → Making_new old s
+new_commit old x at words s covers off low long = elim [
+  | inl left ↦ covers.2 s left
+  | inr (inl is) ↦ new_left old x.now s off is
+  | inr (inr is) ↦ new_left old (put x.now at words) s (off_put old.now x.now 0 192 at words off omega (grind only (low, long))) is ]
+
+new_covers : (old x y : Disk) (at : ℕ) (words : List ℕ) → Covers (Making_new old) old x → Off old.now x.now 0 192 → at < 192 → length words ≡ 64
+    → Covers (Either x (put x.now at words)) x y → Covers (Making_new old) old y
+new_covers old x y at words covers off low long commits =
+    covers_trans (Making_new old) old x y covers
+      (covers_map (Either x (put x.now at words)) (Making_new old) x y (λ s. new_commit old x at words s covers off low long) commits)
+
+new_off : (old : Disk) (x y : Image) (at : ℕ) (words : List ℕ) → Off old.now x 0 192 → at < 192 → length words ≡ 64 → y ≡ put x at words → Off old.now y 0 192
+new_off old x y at words off low long is =
+    subst (λ J. Off old.now J 0 192) (sym is) (off_put old.now x 0 192 at words off omega (grind only (low, long)))
+
+new_start : (old : Disk) → Covers (Making_new old) old old
+new_start old = covers_same (Making_new old) old old refl refl refl (λ s left a. let I = left a in (I.0, inl I.1, I.2))
+
+new_same : (old : Disk) → Off old.now old.now 0 192
+new_same old w out = refl
+
+-- The records are cleared after the old header is gone.
+new_clear : (old one : Disk) (s : Image) → Off old.now one.now 0 192 → one.since ≡ one.now ∷ [] → Blend one 64 128 s → Making_new old s
+new_clear old one s off since blend a =
+    let I = blend a in
+    ( I.0,
+      inr (elim I.1 [
+        | inl among ↦ elim (subst (λ l. Among I.0 l) since among) [
+            | inl e ↦ subst (λ J. Off old.now J 0 192) (sym e) off
+            | inr none ↦ absurd none ]
+        | inr far ↦ λ w out. far w (grind only (out)) ∙ off w out ]),
+      I.2 )
+
+pub format_next-returns-then-sectors-chunks-clause-crash {𝓁} : format_next-returns-then-sectors-chunks-clause-crash-goal {𝓁}
+format_next-returns-then-sectors-chunks-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let same = ap d known.end-disk in
+    covers_same (Making_new old) old (d known.args.disk.new) (ap (λ x. x.frame) same) (ap (λ x. x.since) same) (ap (λ x. x.past) same)
+      (new_start old).2
+
+pub format_next-commit-requires {𝓁} : format_next-commit-requires-goal {𝓁}
+unfolding zeros
+format_next-commit-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    ( grind only (known.if-sectors-chunks.is, known.sectors.ensures.value),
+      λ s either. known.requires s (new_commit old old 0 zeros s (new_start old) (new_same old) omega zeros_long either) )
+
+pub format_next-returns-then-not-commit-clause-crash {𝓁} : format_next-returns-then-not-commit-clause-crash-goal {𝓁}
+unfolding zeros
+format_next-returns-then-not-commit-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    subst (λ x. Covers (Making_new old) old (d x)) (sym known.end-disk)
+      (new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash)
+
+pub format_next-clear-requires {𝓁} : format_next-clear-requires-goal {𝓁}
+unfolding zeros
+format_next-clear-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let frames = known.commit.ensures.crash.0 in
+    ( omega, grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, frames), omega,
+      λ s blend. subst (λ x. g.S-Store.promise x s) (sym frames) (known.requires s (new_clear old one s off1 done1.1 blend)) )
+
+pub format_next-returns-then-not-clear-clause-crash {𝓁} : format_next-returns-then-not-clear-clause-crash-goal {𝓁}
+unfolding zeros
+format_next-returns-then-not-clear-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    subst (λ x. Covers (Making_new old) old (d x)) (sym known.end-disk) covers2
+
+pub format_next-commit-2-requires {𝓁} : format_next-commit-2-requires-goal {𝓁}
+unfolding zeros
+format_next-commit-2-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let off2 : Off old.now two.now 0 192 = λ w out. cleared.0 w (grind only (out)) ∙ off1 w out in
+    let sel = known.selector_words-selector.result in
+    let ls = known.selector_words-selector.range-length in
+    let frames = known.clear.ensures.crash.0 ∙ known.commit.ensures.crash.0 in
+    ( grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, frames),
+      λ s either. subst (λ x. g.S-Store.promise x s) (sym frames) (known.requires s (new_commit old two 1 sel s covers2 off2 omega ls either)) )
+
+pub format_next-returns-then-not-commit-2-clause-crash {𝓁} : format_next-returns-then-not-commit-2-clause-crash-goal {𝓁}
+unfolding zeros
+format_next-returns-then-not-commit-2-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let off2 : Off old.now two.now 0 192 = λ w out. cleared.0 w (grind only (out)) ∙ off1 w out in
+    let sel = known.selector_words-selector.result in
+    let ls = known.selector_words-selector.range-length in
+    let three = d known.borrow-commit-2.new in
+    let covers3 = new_covers old two three 1 sel covers2 off2 omega ls known.commit-2.ensures.crash in
+    subst (λ x. Covers (Making_new old) old (d x)) (sym known.end-disk) covers3
+
+pub format_next-commit-3-requires {𝓁} : format_next-commit-3-requires-goal {𝓁}
+unfolding zeros
+format_next-commit-3-requires g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let off2 : Off old.now two.now 0 192 = λ w out. cleared.0 w (grind only (out)) ∙ off1 w out in
+    let sel = known.selector_words-selector.result in
+    let ls = known.selector_words-selector.range-length in
+    let three = d known.borrow-commit-2.new in
+    let covers3 = new_covers old two three 1 sel covers2 off2 omega ls known.commit-2.ensures.crash in
+    let done3 = known.commit-2.ensures.committed known.if-not-commit-2.is in
+    let off3 = new_off old two.now three.now 1 sel off2 omega ls done3.0 in
+    let head = known.header_words-header.result in
+    let lh = known.header_words-header.range-length in
+    let frames = known.commit-2.ensures.crash.0 ∙ known.clear.ensures.crash.0 ∙ known.commit.ensures.crash.0 in
+    ( grind only (known.if-sectors-chunks.is, known.sectors.ensures.value, frames),
+      λ s either. subst (λ x. g.S-Store.promise x s) (sym frames) (known.requires s (new_commit old three 0 head s covers3 off3 omega lh either)) )
+
+pub format_next-returns-then-not-commit-3-clause-crash {𝓁} : format_next-returns-then-not-commit-3-clause-crash-goal {𝓁}
+unfolding zeros
+format_next-returns-then-not-commit-3-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let off2 : Off old.now two.now 0 192 = λ w out. cleared.0 w (grind only (out)) ∙ off1 w out in
+    let sel = known.selector_words-selector.result in
+    let ls = known.selector_words-selector.range-length in
+    let three = d known.borrow-commit-2.new in
+    let covers3 = new_covers old two three 1 sel covers2 off2 omega ls known.commit-2.ensures.crash in
+    let done3 = known.commit-2.ensures.committed known.if-not-commit-2.is in
+    let off3 = new_off old two.now three.now 1 sel off2 omega ls done3.0 in
+    let head = known.header_words-header.result in
+    let lh = known.header_words-header.range-length in
+    new_covers old three (d known.args.disk.new) 0 head covers3 off3 omega lh known.commit-3.ensures.crash
+
+pub format_next-returns-clause-crash {𝓁} : format_next-returns-clause-crash-goal {𝓁}
+unfolding zeros
+format_next-returns-clause-crash g known =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let one = d known.borrow-commit.new in
+    let done1 = known.commit.ensures.committed known.if-not-commit.is in
+    let covers1 = new_covers old old one 0 zeros (new_start old) (new_same old) omega zeros_long known.commit.ensures.crash in
+    let off1 = new_off old old.now one.now 0 zeros (new_same old) omega zeros_long done1.0 in
+    let two = d known.borrow-clear-2.new in
+    let covers2 = covers_trans (Making_new old) old one two covers1
+                    (covers_map (Blend one 64 128) (Making_new old) one two (λ s. new_clear old one s off1 done1.1) known.clear.ensures.crash) in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let off2 : Off old.now two.now 0 192 = λ w out. cleared.0 w (grind only (out)) ∙ off1 w out in
+    let sel = known.selector_words-selector.result in
+    let ls = known.selector_words-selector.range-length in
+    let three = d known.borrow-commit-2.new in
+    let covers3 = new_covers old two three 1 sel covers2 off2 omega ls known.commit-2.ensures.crash in
+    let done3 = known.commit-2.ensures.committed known.if-not-commit-2.is in
+    let off3 = new_off old two.now three.now 1 sel off2 omega ls done3.0 in
+    let head = known.header_words-header.result in
+    let lh = known.header_words-header.range-length in
+    new_covers old three (d known.args.disk.new) 0 head covers3 off3 omega lh known.commit-3.ensures.crash
+
+pub format_next-returns-clause-done {𝓁} : format_next-returns-clause-done-goal {𝓁}
+format_next-returns-clause-done g known _ =
+    let d = g.S-Store.disk in
+    let old = d known.args.disk.old in
+    let two = d known.borrow-clear-2.new in
+    let new = d known.args.disk.new in
+    let cleared = known.clear.ensures.cleared known.if-not-clear.is in
+    let sel = known.selector_words-selector.result in
+    let head = known.header_words-header.result in
+    let chunks = known.chunks.result in
+    let area = known.args.area in
+    let n = upgraded two.now sel head in
+    let last = known.commit-3.ensures.committed known.if-not-commit-3.is in
+    let is : new.now ≡ n = last.0 ∙ ap (λ J. put J 0 head) (known.commit-2.ensures.committed known.if-not-commit-2.is).0 in
+    let ls = known.selector_words-selector.range-length in
+    let lh = known.header_words-header.range-length in
+    let some : 1 ≤ area = omega (known.if-area-eq0.is) in
+    let fresh = fresh_chosen two.now chunks area sel head some known.if-chunks-gt16777216.is
+                  (ls, known.selector_words-selector.ensures.value, lh, known.header_words-header.ensures.value) in
+    let empty : (v : ℕ) → v < 128 → there n v ≡ false = λ v lv.
+          let e : 64 * 64 + v * 64 ≡ 4096 + v * 64 = omega in
+          let z = upgraded_word two.now sel head (4096 + v * 64) ls lh omega ∙ sym (ap two.now e) ∙ cleared.1 (v * 64) omega in
+          grind only (z) in
+    let well : WellFormed n = ( inr fresh.1, subst (λ x. x ≤ 16777216) (sym fresh.2) known.if-chunks-gt16777216.is,
+          λ v lv there_. absurd (true_false (sym there_ ∙ empty v lv)) ) in
+    let frames = known.commit-3.ensures.crash.0 ∙ known.commit-2.ensures.crash.0 ∙ known.clear.ensures.crash.0 ∙ known.commit.ensures.crash.0 in
+    let one = ap (λ J. J 1) is ∙ fresh.2 in
+    let kept = ap length known.end-refs ∙ known.borrow-forget.length in
+    ( loaded_only new (subst WellFormed (sym is) well) (grind only (one, frames, known.if-sectors-chunks.is, known.sectors.ensures.value)) last.1,
+      ( one ∙ known.chunks.is ∙ known.len.ensures.value ∙ sym kept,
+        λ p lt. ap (λ l. get_or l p 0) known.end-refs ∙ known.forget.ensures.value p (grind only (lt, kept))
+          ∙ sym (ap (λ J. total J p 128) is ∙ total_none n p empty) ),
+      (λ v lv. ap (λ J. there J v) is ∙ empty v lv), subst (λ J. Chosen J area 0 0) (sym is) fresh.0 )
+
+-- ---- Old or new, and never a mix ----
+
+-- **Whatever a crash leaves of a publication, one whole inventory is selected**: the old one, with every word of its bank, or the new one.
+pub old_or_new : (d : Disk) (area gen : ℕ) (words was : List ℕ) (s : Image) → Published d.now area gen was
+    → length was ≡ 16384 → 1 ≤ gen → Publishing d area gen words s → Published s area gen was ⊎ Published s area (gen + 1) words
+old_or_new d area gen words was s old long some after_ = elim after_.3 [
+  | inr new ↦ inr new
+  | inl same ↦
+      let m = d.now in
+      let place = bank_place gen in
+      let next = bank_place (gen + 1) in
+      let other = bank_other gen in
+      let aside = after_.1 in
+      let low : (i : ℕ) → i < 64 → s i ≡ m i = λ i lt. aside i omega (inl omega) (inl (grind only (next, lt))) in
+      let first : s 1 ≡ m 1 = low 1 omega in
+      let bank : (i : ℕ) → i < 16384 → s (bank_at gen * 64 + i) ≡ m (bank_at gen * 64 + i)
+               = λ i lt. aside (bank_at gen * 64 + i) (grind only (place, lt)) (inr (grind only (place))) (grind only (other, lt)) in
+      let had = old.0 in
+      let header : Header s area = ( had.0.0, subst (λ x. x ≤ 16777216) (sym first) had.0.1,
+            λ i lt. low i lt ∙ had.0.2 i lt ∙ ap (λ x. sealed (header_word x area) i) (sym first) ) in
+      let selector : Selector s area gen (crc_of (word_of was) 16384) = λ i lt.
+            same i lt ∙ had.1 i lt ∙ ap (λ x. sealed (selector_word x area gen (crc_of (word_of was) 16384)) i) (sym first) in
+      elim had.2 [
+        | inl none ↦ absurd (omega (none.0, some))
+        | inr b ↦ inl ( ( header, selector,
+            inr ( some, ( sym (first_word s (bank_at gen)) ∙ bank 0 omega ∙ first_word m (bank_at gen) ∙ b.1.0,
+                          bank 1 omega ∙ b.1.1, bank 2 omega ∙ b.1.2, bank 3 omega ∙ b.1.3,
+                          b.1.4 ∙ crc_same (λ i. m (bank_at gen * 64 + i)) (λ i. s (bank_at gen * 64 + i)) 16384 (λ i lt. sym (bank i lt)) ) ) ),
+          λ i lt. old.1 i lt ∙ sym (bank i (grind only (lt, long))) ) ] ]
+
+-- What an area has selected is one generation: no other can be read from it as well.
+pub one_chosen : (m : Image) (a b g h t u : ℕ) → Chosen m a g t → Chosen m b h u → (a ≡ b) × (g ≡ h) × (t ≡ u)
+one_chosen m a b g h t u one two =
+    let same = selector_only m a b g h t u one.1 two.1 in
+    (header_only m a b one.0 two.0, same.0, same.1)
