@@ -12,7 +12,7 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Ways, Wires
+from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Way, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
 from Rattle.rv_switch.types use Frame as Original, Graph, Port
 pub from Rattle.rv_switch.specs use four as four_in, two as two_in, assigned as assigned_in, local_net, vlan_of, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
@@ -55,12 +55,14 @@ talk talks n = get_or talks n (record { what = 0; there = 0 })
 abbrev pub talk_six : List TalkSix → ℕ → TalkSix
 talk_six talks n = get_or talks n (record { what = 0; there = record { high = 0; low = 0 }; host = 0 })
 
--- The only connections that change become machine `vm`'s.
+-- One place of the connections at most changes, and becomes machine `vm`'s: every other is what it was.
 abbrev pub OnlyTo : List Talk → List Talk → ℕ → Type 0
-OnlyTo old new vm = (i : ℕ) → (talk new i ≡ talk old i) ⊎ ((talk new i).what / 1024 % 64 ≡ vm)
+OnlyTo old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i)
+  × ((talk new n ≡ talk old n) ⊎ ((talk new n).what / 1024 % 64 ≡ vm))
 
 abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
-OnlyToSix old new vm = (i : ℕ) → (talk_six new i ≡ talk_six old i) ⊎ ((talk_six new i).what / 1024 % 64 ≡ vm)
+OnlyToSix old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i)
+  × ((talk_six new n ≡ talk_six old n) ⊎ ((talk_six new n).what / 1024 % 64 ≡ vm))
 
 -- None of the first `n` connections is machine `vm`'s, and none at all is: 0 is no connection, and answers nothing. And
 -- those of every other machine are what they were.
@@ -674,6 +676,62 @@ Stepped old new ways fours sixes =
     × Brought old a ways fours sixes link × Uncopied a.share d.share
     × (Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)) × Served b new
 
+-- ---- What goes outside for a machine.
+
+-- An address that is in no network of ratvisor's own.
+abbrev pub Abroad : Ways → ℕ → Type 0
+Abroad ways ip = (ip / 65536 ≢ 2773) × ((i : ℕ) → i < 16 → (get_or ways.nets i 0 ≡ 0) ⊎ (get_or ways.nets i 0 / 256 ≢ ip / 256))
+
+-- The frame `r` is the packet with the headers `h` that machine `vm` sent, as it goes outside, and it stands in the buffer: the
+-- packet is whole, no fragment, and from the machine's own address; its headers became `n`, which say ratvisor's address there, the
+-- port of a way in that leads to the port that it came from or the one of the connection that is the machine's, and one hop less, and nothing
+-- else but the checksums that belong to it; it is for no network of ratvisor's own; its card is the neighbour's that is the next hop;
+-- and past the headers the buffer was not touched.
+unfoldable pub LeavesFour : Machine → Machine → Lease → Ways → List Talk → ℕ → Head → Frame → Type 0
+LeavesFour old new lease ways talks vm h r =
+  (n : Head) × (l4 : ℕ) × (names : Bool) × (to : ℕ) × (hop : ℕ)
+    × PutsOnlyIn old new × Whole h l4 1514 × (four h 12 ≡ own ways vm)
+    × Sent h n l4 (lease.address % 4294967296) (two n (port_place (byte h 9) l4 true)) to × SentOnly h n l4 × SumsBoth h n l4
+    × (Leads ways (two n (port_place (byte h 9) l4 true)) (vm % 64) (two h (port_place (byte h 9) l4 true))
+        ⊎ ((k : ℕ) × (two n (port_place (byte h 9) l4 true) ≡ 40000 + k) × Opened (talk talks k) h l4 (vm % 64) names to))
+    × Abroad ways to × Hop lease to hop × Carded lease hop (card_at new 133130)
+    × (r.at ≡ 133130) × (two h 2 + 14 < 60 → r.len ≡ 60) × (60 ≤ two h 2 + 14 → r.len ≡ two h 2 + 14)
+    × ((i : ℕ) → i < 80 → i < two h 2 → new.share.put (133144 + i) ≡ byte n i)
+    × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
+
+-- The same over IPv6.
+unfoldable pub LeavesSix : Machine → Machine → Link → Ways → List TalkSix → ℕ → Head → Frame → Type 0
+LeavesSix old new link ways talks vm h r =
+  (n : Head) × (rest : ℕ) × (names : Bool) × (net : ℕ) × (host : ℕ) × (to : Six) × (hop : Six)
+    × PutsOnlyIn old new × WholeSix h rest 1514 × SixAt h 8 (record { high = net; low = host }) × (net % 65536 ≡ vm % 64)
+    × SentSix h n link.address (two n (port_place (byte h 6) 40 true)) to × SentOnlySix h n × SumsBothSix h n
+    × (Leads ways (two n (port_place (byte h 6) 40 true)) (vm % 64) (two h (port_place (byte h 6) 40 true))
+        ⊎ ((k : ℕ) × (two n (port_place (byte h 6) 40 true) ≡ 40000 + k) × OpenedSix (talk_six talks k) h (vm % 64) names to host))
+    × (to.high / 65536 ≢ net / 65536) × HopSix link to hop × CardedSix link hop (card_at new 133130)
+    × (r.at ≡ 133130) × (r.len ≡ rest + 54) × Stands new 133144 n 0 80
+    × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
+
+-- Or it is ratvisor's own question for a neighbour's card, with ratvisor's own address, and nothing of a machine's.
+unfoldable pub AsksFour : Machine → Machine → ℕ → Frame → Type 0
+AsksFour old new own r =
+  (q : Head) × (mac : ℕ) × (ip : ℕ) × PutsOnlyIn old new × Arp q 1 281474976710655 mac own 0 ip × (r.at ≡ 133130) × (r.len ≡ 60)
+    × Stands new 133130 q 0 80
+
+unfoldable pub AsksSix : Machine → Machine → Frame → Type 0
+AsksSix old new r =
+  (p : Page) × (to : ℕ) × (mac : ℕ) × (from_ : Six) × (all : Six) × (ip : Six) × PutsOnlyIn old new
+    × EnvelopeSix p to mac from_ all 135 32 × Neighbour p 0 ip 1 mac × (r.at ≡ 133130) × (r.len ≡ 86) × StandsWhole new 133130 p 43
+
+abbrev pub FourGoes : Machine → Machine → Lease → Ways → List Talk → ℕ → Head → Frame → Type 0
+FourGoes old new lease ways talks vm h r = LeavesFour old new lease ways talks vm h r ⊎ AsksFour old new (lease.address % 4294967296) r
+
+abbrev pub SixGoes : Machine → Machine → Link → Ways → List TalkSix → ℕ → Head → Frame → Type 0
+SixGoes old new link ways talks vm h r = LeavesSix old new link ways talks vm h r ⊎ AsksSix old new r
+
+-- `h` is the 80 bytes of the frame after its first 14.
+abbrev pub HeadOf : Original → Head → Type 0
+HeadOf f h = (i : ℕ) → i < 80 → byte h i ≡ get_or f.bytes (14 + i) 0
+
 -- ---- The switches.
 
 -- Whether a machine's bit is there; and every copy since then is of a machine that has none.
@@ -707,34 +765,76 @@ OpenTo w vm = ((gate w vm).stage ≡ 2) × ((gate w vm).binding ≡ (wired w.gra
 abbrev pub OnlyOpen : Ways → Wires → ℕ → Type 0
 OnlyOpen ways w n = (i : ℕ) → i < n → get_or ways.ways i 0 ≢ 0 → OpenTo w (get_or ways.ways i 0 / 4294967296 % 64)
 
+-- What decides who hears whom: the graph, how far the way over the uplink is and for which uplink, and the gates.
+abbrev pub Rules : Type 0
+Rules = Graph × Way × List Gate
+
+abbrev pub rules : Wires → Rules
+rules w = (w.graph, w.way, w.gates)
+
+-- The gate of machine `vm` is not shut, and it was opened for the binding that the machine's port has now.
+abbrev pub Lets : Rules → ℕ → Type 0
+Lets r vm = let q = get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 }) in (q.stage ≢ 0) × (q.binding ≡ (wired r.0 vm).binding)
+
+-- The way over the uplink is open, for the uplink that the graph has.
+abbrev pub Opens : Rules → Type 0
+Opens r = (r.1.stage ≡ 3) × (r.1.wanted ≡ uplink r.0)
+
+abbrev pub Through : Wires → Type 0
+Through w = Opens (rules w)
+
+-- The machines at switches that may have a way outside: the uplink is none, the way over it was never begun, so the card is NAT's; and the
+-- machine's gate is open, for all, and for the binding that its port has now.
+abbrev pub NatOnly : Ways → Rules → Type 0
+NatOnly ways r = (vm : ℕ) → vm < 64 → test_bit ways.out vm ≡ true
+  → ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0) × Lets r vm × ((get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 2)
+
+-- What ratvisor knows of the network outside: the connections over IPv4 and over IPv6, and its own addresses there.
+abbrev pub Flows : Type 0
+Flows = List Talk × List TalkSix × Lease
+
+abbrev pub SameFlows : Flows → Flows → Type 0
+SameFlows a b = (b.0 ≡ a.0) × (b.1 ≡ a.1) × (b.2 ≡ a.2)
+
+-- A step for machine `vm` changes one connection at most, which becomes that machine's, and its own address over IPv6: those of every
+-- other machine, and ratvisor's own addresses, stay.
+abbrev pub KeptFor : Flows → Flows → ℕ → Type 0
+KeptFor a b vm = OnlyTo a.0 b.0 (vm % 64) × OnlyToSix a.1 b.1 (vm % 64) × OnlyPlace a.2.six b.2.six (vm % 64) × (b.2 ≡ record a.2 { six = b.2.six })
+
+-- All connections were ended, and ratvisor has no address outside.
+abbrev pub Ended : Flows → Type 0
+Ended a = ((n : ℕ) → n < 4096 → ((talk a.0 n).what ≡ 0) × ((talk_six a.1 n).what ≡ 0)) × (a.2.address ≡ 0)
+
 -- Whether what a machine sends has a tag.
 abbrev pub had : Graph → ℕ → Bool
 had g from_ = eqb (entry g from_).mode 3
 
 -- Machine `vm` got the frame `f` that came from `from_`, and nothing else was copied: it is one that the graph says gets it,
--- with a tag just if its port is a trunk; and each of the copies shows the frame's own bytes, but for the tag.
-abbrev pub SentOn : Machine → Machine → Graph → ℕ → Original → Bool → ℕ → Type 0
-SentOn old new g from_ f tag vm =
-  (gets g from_ f vm ≡ true) × (eqb (wired g vm).mode 3 ≡ tag)
-    × Between old.share new.share (old.share.at vm) (old.share.long vm) 133120 (10 + long_as f (had g from_) tag) 1
-    × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < long_as f (had g from_) tag
-        → new.share.seen i (133130 + x) ≡ byte_as f (had g from_) tag (vlan_at (entry g from_) f) x)
+-- with a tag just if its port is a trunk; each of the copies shows the frame's own bytes, but for the tag; and its gate lets it in.
+abbrev pub SentOn : Machine → Machine → Rules → ℕ → Original → Bool → ℕ → Type 0
+SentOn old new r from_ f tag vm =
+  (gets r.0 from_ f vm ≡ true) × (eqb (wired r.0 vm).mode 3 ≡ tag)
+    × Between old.share new.share (old.share.at vm) (old.share.long vm) 133120 (10 + long_as f (had r.0 from_) tag) 1
+    × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < long_as f (had r.0 from_) tag
+        → new.share.seen i (133130 + x) ≡ byte_as f (had r.0 from_) tag (vlan_at (entry r.0 from_) f) x)
+    × Lets r vm
 
 -- Of the first `n` machines, each got it once or not at all.
-unfoldable pub Spread : Machine → Machine → Graph → ℕ → Original → Bool → ℕ → Type 0
-Spread old new g from_ f tag zero = Uncopied old.share new.share
-Spread old new g from_ f tag (suc n) =
-  (m : Machine) × Spread old m g from_ f tag n × CopiesOnlyIn m new
-    × (Uncopied m.share new.share ⊎ SentOn m new g from_ f tag n)
+unfoldable pub Spread : Machine → Machine → Rules → ℕ → Original → Bool → ℕ → Type 0
+Spread old new r from_ f tag zero = Uncopied old.share new.share
+Spread old new r from_ f tag (suc n) =
+  (m : Machine) × Spread old m r from_ f tag n × CopiesOnlyIn m new
+    × (Uncopied m.share new.share ⊎ SentOn m new r from_ f tag n)
 
 -- Machine `to` got the packet `f` of machine `vm`, led on by the router from the one's segment to the other's, and nothing else was
 -- copied: both segments' gateways route, at the same switch, and each machine has the address there that the packet has for
--- it (`LeadsOn`); and the copy shows the packet as it is led on (`LedOn`).
-abbrev pub LedTo : Machine → Machine → Graph → ℕ → Original → ℕ → Type 0
-LedTo old new g vm f to =
-  (n : Original) × (to < 64) × LeadsOn g vm to (four_in f 26) (four_in f 30) × LedOn f n ((wired g to).mac % 281474976710656)
+-- it (`LeadsOn`); its gate lets it in; and the copy shows the packet as it is led on (`LedOn`).
+abbrev pub LedTo : Machine → Machine → Rules → ℕ → Original → ℕ → Type 0
+LedTo old new r vm f to =
+  (n : Original) × (to < 64) × LeadsOn r.0 vm to (four_in f 26) (four_in f 30) × LedOn f n ((wired r.0 to).mac % 281474976710656)
     × Between old.share new.share (old.share.at to) (old.share.long to) 133120 (10 + n.len) 1
     × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < n.len → new.share.seen i (133130 + x) ≡ byte_as n false false 0 x)
+    × Lets r to
 
 -- What may go outside of machine `vm`'s: the card is NAT's, the machine's segment has NAT, the packet is from the address that the machine
 -- was given there, and not for any network of ratvisor's own, but for a question to ratvisor's name server.
@@ -743,26 +843,9 @@ Leaves g vm f = ((uplink g).mode ≡ 0) × LeadsOut g vm
   × (four_in f 26 ≡ assigned_in g vm (wired g vm).switch (vlan_of (wired g vm) 0) 16)
   × ((local_net g (four_in f 30) 16 ≡ false) ⊎ (two_in f 36 ≡ 53))
 
-abbrev pub SomeLeaves : Graph → Type 0
-SomeLeaves g = (vm : ℕ) × (f : Original) × (vm < 64) × Leaves g vm f
-
 -- What the router does with a frame of machine `vm`: no machine gets anything; or only that machine does; or the packet is led on.
-abbrev pub Routed : Machine → Machine → Graph → ℕ → Original → Type 0
-Routed old new g vm f = Uncopied old.share new.share ⊎ ForIt old new vm 133120 ⊎ ((to : ℕ) × LedTo old new g vm f to)
-
--- One step of the switches: frames are only taken; or the last was taken from machine `vm`; then the router may do its part; and
--- then the frame goes to those that get it without a tag, and to those that get it with one. No port is both. At the end the
--- card may be given it (`OnWire`), which no machine gets.
-abbrev pub Switched : Machine → Machine → Graph → Type 0
-Switched old new g = OutOnly old new
-  ⊎ ((m : Machine) × (r : Machine) × (d : Machine) × (e : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m
-      × CopiesOnlyIn m r × CopiesOnlyIn r d × CopiesOnlyIn d e × CopiesOnlyIn e new × OutOnly old m × CameFrom old.share m.share vm 133120
-      × Routed m r g vm f × Spread r d g vm f false 64 × Spread d e g vm f true 64
-      × ((new ≡ e) ⊎ ((uplinked g vm f ≡ true) × Uncopied e.share new.share)))
-
--- The way over the uplink is open, for the uplink that the graph has.
-abbrev pub Through : Wires → Type 0
-Through w = (w.way.stage ≡ 3) × (w.way.wanted ≡ uplink w.graph)
+abbrev pub Routed : Machine → Machine → Rules → ℕ → Original → Type 0
+Routed old new r vm f = Uncopied old.share new.share ⊎ ForIt old new vm 133120 ⊎ ((to : ℕ) × LedTo old new r vm f to)
 
 -- What the card is given of the frame `f` of machine `vm`: at first the frame as the uplink has it, with a tag or without, is
 -- written where the card's driver takes it from; and from then on only the card's own buffers are written.
@@ -772,21 +855,89 @@ OnWire old new g vm f =
   (m : Machine) × PutsOnlyIn old m × PutsOnlyIn m new × PutsIn m new 4730880 131072
     × ((x : ℕ) → x < long_as f (had g vm) has → m.share.put (133130 + x) ≡ byte_as f (had g vm) has (vlan_at (entry g vm) f) x)
 
--- A frame from the wire: it goes to those that get it from the uplink's port, and to nobody else.
-abbrev pub Arrived : Machine → Machine → Graph → Type 0
-Arrived old new g = Uncopied old.share new.share
-  ⊎ ((m : Machine) × (d : Machine) × (f : Original) × CopiesOnlyIn old m × CopiesOnlyIn m d × CopiesOnlyIn d new × Uncopied old.share m.share
-      × Spread m d g 64 f false 64 × Spread d new g 64 f true 64)
+-- The frame `out` goes outside through NAT because machine `vm` sent `f`, just this one: `f` may leave (`Leaves`), the machine is one of
+-- those that may have a way there; and `out` is the packet whose headers `f` has, as it leaves (`LeavesFour`), or ratvisor's own
+-- question for the card of the next hop.
+abbrev pub Outward : Machine → Machine → Rules → Ways → ℕ → Original → Flows → Frame → Type 0
+Outward old new r ways vm f b out =
+  (h : Head) × HeadOf f h × Leaves r.0 vm f × (test_bit ways.out vm ≡ true) × FourGoes old new b.2 ways b.0 vm h out
 
--- Some such steps, after each of which the card may be given a frame, which no machine gets, and one may come from the wire.
-unfoldable pub Rounds : Machine → Machine → Graph → ℕ → Type 0
-Rounds old new g zero = Uncopied old.share new.share
-Rounds old new g (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × Rounds old m g n × CopiesOnlyIn old m × CopiesOnlyIn m s
-  × Switched m s g × CopiesOnlyIn s t × Uncopied s.share t.share × CopiesOnlyIn t new × Arrived t new g
+-- One step of the switches: frames are only taken, none goes outside, and nothing that is known changes; or the last was taken from machine `vm`,
+-- whose gate lets it; then the router may do its part; and then the frame goes to those that get it without a tag, and to those that get it with
+-- one. No port is both. At the end the card may be given it, which no machine gets: only if the uplink is one of those that get it, and the way
+-- over it is open (`OnWire`). Or `out` goes outside through NAT, for this frame (`Outward`).
+unfoldable pub Switched : Machine → Machine → Rules → Ways → Flows → Flows → Frame → Type 0
+Switched old new r ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡ 0))
+  ⊎ ((m : Machine) × (q : Machine) × (d : Machine) × (e : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m
+      × CopiesOnlyIn m q × CopiesOnlyIn q d × CopiesOnlyIn d e × CopiesOnlyIn e new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × Routed m q r vm f × Spread q d r vm f false 64 × Spread d e r vm f true 64
+      × ((new ≡ e) ⊎ ((uplinked r.0 vm f ≡ true) × Opens r × OnWire e new r.0 vm f))
+      × Lets r vm × KeptFor a b vm × (out.len ≢ 0 → Outward m new r ways vm f b out))
+
+-- The frame `out` of a step is given to the card or lost: no machine gets it, and nothing is written but the card's own buffers. If there is
+-- none, the card is given nothing.
+abbrev pub Gave : Machine → Machine → Frame → Type 0
+Gave old new out = Uncopied old.share new.share × ((new ≡ old) ⊎ ((out.len ≢ 0) × PutsIn old new 4730880 131072))
+
+-- A frame from the wire: it goes to those that get it from the uplink's port, and to nobody else, and only if the way over the uplink is open.
+abbrev pub Arrived : Machine → Machine → Rules → Type 0
+Arrived old new r = Uncopied old.share new.share
+  ⊎ ((m : Machine) × (d : Machine) × (f : Original) × CopiesOnlyIn old m × CopiesOnlyIn m d × CopiesOnlyIn d new × Uncopied old.share m.share
+      × Spread m d r 64 f false 64 × Spread d new r 64 f true 64 × Opens r)
+
+-- Some such steps, after each of which the card may be given a frame, which no machine gets, and one may come from the wire. Before the first
+-- all connections may have been ended, for the uplink is in doubt; nothing else ends one of another machine than a step's own.
+unfoldable pub Rounds : Machine → Machine → Rules → Ways → Flows → Flows → ℕ → Type 0
+Rounds old new r ways a b zero = Uncopied old.share new.share × (SameFlows a b ⊎ Ended b)
+Rounds old new r ways a b (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × (c : Flows) × (out : Frame) × Rounds old m r ways a c n
+  × CopiesOnlyIn old m × CopiesOnlyIn m s × Switched m s r ways c b out × CopiesOnlyIn s t × Gave s t out × CopiesOnlyIn t new × Arrived t new r
+
+-- ---- The private networks, turn after turn.
+
+abbrev pub SameTables : Flows → Flows → Type 0
+SameTables a b = (b.0 ≡ a.0) × (b.1 ≡ a.1)
+
+-- What is done with a machine's own frame, as `Served` says it, and what goes outside for it: frames are only taken, none goes outside, and nothing
+-- that is known changes; or the last was taken from machine `vm`, which is not shut, whatever goes to a machine goes to that one, one
+-- connection at most changes and becomes its own; and `out` is the packet that it sent, as it leaves, or ratvisor's own question.
+unfoldable pub Handled : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Handled old new ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡ 0))
+  ⊎ ((m : Machine) × (vm : ℕ) × (kind : ℕ) × (h : Head) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × ForIt m new vm 133120 × (closed ways.shut vm ≡ false) × KeptFor a b vm
+      × (out.len ≢ 0 → ((kind ≡ 2048) × FourGoes m new b.2 ways b.0 vm h out) ⊎ ((kind ≡ 34525) × SixGoes m new b.2.six ways b.1 vm h out)))
+
+-- What came from outside opened one connection at most, for one machine; then either no machine's frame was looked at, and `out` is
+-- ratvisor's own; or one was, and `out` is for that.
+unfoldable pub Moves : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Moves old new ways a b out = (vm : ℕ) × (c : Flows) × OnlyTo a.0 c.0 vm × OnlyToSix a.1 c.1 vm
+  × (SameTables c b ⊎ ((p : Machine) × CopiesOnlyIn old p × CopiesOnlyIn p new × Handled p new ways c b out))
+
+-- One turn: a whole step, in which what comes from outside goes only to the machine whose way in, whose connection or whose error it is, by the
+-- connections as they are then (`Stepped`); or only a machine's own frame.
+abbrev pub Turned : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Turned old new ways a b out = (Stepped old new ways a.0 a.1 × Moves old new ways a b out) ⊎ Handled old new ways a b out
+
+-- Some turns. Before each a frame from the card may be put into the buffer, or a machine told of its network; and after each the card may be given
+-- the turn's own frame.
+unfoldable pub Ran : Machine → Machine → Ways → Flows → Flows → ℕ → Type 0
+Ran old new ways a b zero = Uncopied old.share new.share × SameFlows a b
+Ran old new ways a b (suc n) = (m : Machine) × (p : Machine) × (q : Machine) × (c : Flows) × (out : Frame) × Ran old m ways a c n
+  × (Uncopied m.share p.share ⊎ ((vm : ℕ) × Told m p vm)) × Turned p q ways c b out × Gave q new out
+
+-- What the firmware's card is to send after them is the last turn's own.
+abbrev pub LastOut : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+LastOut old new ways a b out = (p : Machine) × (its : Frame) × Uncopied old.share p.share × Moves p new ways a b its × (out.at ≡ its.at) × (out.len ≡ its.len)
 
 -- All of the network's work: first the switches', and then the private networks', which touch no machine that is unplugged or at
--- a switch, but for one in a segment that leads outside, and change nothing that is noted of the copies before.
-abbrev pub Apart : Machine → Machine → Graph → Type 0
-Apart old new g = (m : Machine) × (mask : ℕ) × (n : ℕ) × Rounds old m g n × CopiesOnlyIn old m × CopiesOnlyIn m new
-  × ((vm : ℕ) → vm < 64 → (wired g vm).mode ≢ 0 → (test_bit mask vm ≡ true) ⊎ LeadsOut g vm)
-  × Spared m new mask × Remembers m.share new.share
+-- a switch, but for one in a segment that leads outside, and change nothing that is noted of the copies before; at the end all connections over
+-- IPv4 may be ended, for ratvisor's address is another. Or it ends with a step whose
+-- frame `out` is for the firmware's card. All of it is under the same rules, and only those go outside who may (`NatOnly`).
+abbrev pub Apart : Machine → Machine → Rules → Flows → Flows → Frame → Type 0
+Apart old new r a b out = (m : Machine) × (ways : Ways) × (n : ℕ) × (c : Flows) × NatOnly ways r × Rounds old m r ways a c n
+  × CopiesOnlyIn old m × CopiesOnlyIn m new
+  × (((last : Frame) × Switched m new r ways c b last × (last.len ≢ 0) × (out.at ≡ last.at) × (out.len ≡ last.len))
+      ⊎ (((vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≢ 0 → (test_bit ways.shut vm ≡ true) ⊎ LeadsOut r.0 vm)
+          × Spared m new ways.shut × Remembers m.share new.share
+          × ((e : Flows) × (k : ℕ) × Ran m new ways c e k × (out.len ≢ 0 → LastOut m new ways c e out)
+              × ((b.0 ≡ e.0) ⊎ ((i : ℕ) → i < 4096 → (talk b.0 i).what ≡ 0)) × (b.1 ≡ e.1))))
+

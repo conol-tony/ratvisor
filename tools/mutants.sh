@@ -2066,7 +2066,7 @@ rv_net ¦ pkt-seal-short ¦ while i < len / 2 {⏎        sum = fold(sum + two(h
 # A byte that is not of the address is changed too.
 rv_net ¦ pkt-byte-more ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum); ¦     set_four(h, at, value);⏎    set_two(h, sum_at, sum);⏎    h.bytes[8] = 64;
 # A packet goes outside from ratvisor's address in the machine's network.
-rv_net ¦ pkt-wrong-sender ¦ given_out(&h, header, names, to, outside, port_there) ¦ given_out(&h, header, names, to, own, port_there)
+rv_net ¦ pkt-wrong-sender ¦ given_out(h, header, names, to, outside, port_there) ¦ given_out(h, header, names, to, own, port_there)
 # What came for a forwarded port goes to machine 0.
 rv_net ¦ way-in-delivers-to-0 ¦     deliver(hw, layout, turns, vm, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);⏎}⏎⏎/// The same over IPv6, where the machine
 # The way in is looked up by the port that the packet comes from.
@@ -2077,11 +2077,11 @@ rv_net ¦ way-back-delivers-to-0 ¦     deliver(hw, layout, turns, vm, FROM_OUTS
 # What a machine sends to ratvisor is answered to machine 0.
 rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, turns, ways, vm, &asked, &new); ¦ send_arp(hw, layout, turns, ways, 0, &asked, &new);
 # A connection is written down as machine 0's.
-rv_net ¦ way-out-registers-0 ¦ { open(hw, fours, vm, &h ¦ { open(hw, fours, 0, &h
+rv_net ¦ way-out-registers-0 ¦ { open(hw, fours, vm, h ¦ { open(hw, fours, 0, h
 # The same, where the key is made.
 rv_net ¦ way-out-registers-0-throughout ¦ connection(hw, talks, what_of(protocol, vm, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or ¦ connection(hw, talks, what_of(protocol, 0, port, there, names), to)⏎}⏎⏎/// The connection that a packet from outside is of, or
 # IPv6: a connection is written down as machine 0's, with a key that says so too.
-rv_net ¦ six-out-registers-0-throughout ¦ { open_six(hw, sixes, vm, &h ¦ { open_six(hw, sixes, 0, &h
+rv_net ¦ six-out-registers-0-throughout ¦ { open_six(hw, sixes, vm, h ¦ { open_six(hw, sixes, 0, h
 
 # ---- A reply is of the connection that its headers name
 # A packet from any address outside is taken for an answer, if its ports fit.
@@ -2105,7 +2105,7 @@ rv_net ¦ talk-found-other-address ¦ if talks[n as usize].what == what && talks
 # IPv6: that of another address of the machine.
 rv_net ¦ talk-six-found-other-host ¦  && talks[n as usize].there.low == ip.low && talks[n as usize].host == host { ¦  && talks[n as usize].there.low == ip.low {
 # What is written down is ratvisor's own address, and not the one that the packet is for.
-rv_net ¦ talk-to-own-address ¦ open(hw, fours, vm, &h, header, names, to) ¦ open(hw, fours, vm, &h, header, names, own)
+rv_net ¦ talk-to-own-address ¦ open(hw, fours, vm, h, header, names, to) ¦ open(hw, fours, vm, h, header, names, own)
 # Another place is overwritten besides the new connection's.
 rv_net ¦ talk-overwrites-another ¦     talks[oldest as usize] = Talk { what, there: ip }; ¦     talks[oldest as usize] = Talk { what, there: ip };⏎    talks[start as usize] = Talk { what, there: ip };
 
@@ -2201,7 +2201,7 @@ rv_net ¦ out-hops-stay ¦     new.bytes[8] = new.bytes[8] - 1;⏎ ¦
 # The IPv4 header is sealed before the hops are counted.
 rv_net ¦ out-sealed-early ¦     new.bytes[8] = new.bytes[8] - 1;⏎    sealed(&mut new, l4); ¦     sealed(&mut new, l4);⏎    new.bytes[8] = new.bytes[8] - 1;
 # A machine sends with any address.
-rv_net ¦ out-any-sender ¦     if four(&h, 12) != own_of(ways, vm) {⏎        return nothing(true);⏎    }⏎ ¦
+rv_net ¦ out-any-sender ¦     if four(h, 12) != own_of(ways, vm) {⏎        return nothing(true);⏎    }⏎ ¦
 # With one hop left the packet goes on.
 rv_net ¦ out-no-hops ¦     if h.bytes[8] < 2 { ¦     if h.bytes[8] < 1 {
 # The port outside is the next connection's.
@@ -2213,7 +2213,7 @@ rv_net ¦ out-six-own-address ¦     turn_six(&mut new, protocol, true, outside,
 # Over IPv6, a packet keeps its hops.
 rv_net ¦ out-six-hops-stay ¦     new.bytes[7] = new.bytes[7] - 1;⏎ ¦
 # Over IPv6, the connection is written down with ratvisor's part of the address.
-rv_net ¦ out-six-host ¦ open_six(hw, sixes, vm, &h, names, to, from.low) ¦ open_six(hw, sixes, vm, &h, names, to, 1)
+rv_net ¦ out-six-host ¦ open_six(hw, sixes, vm, h, names, to, from.low) ¦ open_six(hw, sixes, vm, h, names, to, 1)
 # An ICMP error is led back for ratvisor's address.
 rv_net ¦ error-address-stays ¦ error_back(&h, header, own_of(ways, vm), &key, &new) ¦ error_back(&h, header, inside(ways, vm), &key, &new)
 # Its checksum does not see that the quoted packet changed.
@@ -2317,7 +2317,7 @@ rv_net ¦ hand-page-elsewhere ¦     store_page(hw, FROM_INSIDE + FRAME, p, len)
 # The same again, as said above the one before: arp late.
 rv_net ¦ hand-arp-elsewhere ¦     store(hw, FROM_INSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42); ¦     store(hw, FROM_OUTSIDE + FRAME, new);⏎    net_give(hw, layout, turns, vm, FROM_INSIDE, 42);
 # A frame is handled as machine 0's, whoever sent it.
-rv_net ¦ hand-origin ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, len); ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, len);
+rv_net ¦ hand-origin ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind, &h, len); ¦ let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, 0, kind, &h, len);
 # What comes by a way in goes to machine 0 as it came; and what answers a connection over IPv6.
 rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, turns, ways, &h, &new, protocol, header, vm, if total + 14 < len { total + 14 } else { len }); ¦ deliver(hw, layout, turns, 0, FROM_OUTSIDE, len);
 # The same again, as said above the one before: reply caller.
@@ -4454,6 +4454,42 @@ rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 ~rv_shell ¦ uplink-card-unasked ¦     if cmd == CMD_NET_UPLINK && !card_fits(hw, shell, fours, sixes) { ¦     if false {
 # The card gets a bridge's role while the connections outside go on.
 rv_net ¦ uplink-connections-stay ¦     hang_up(hw, lease, fours, sixes);⏎    // From the start, whatever it did before ¦     // From the start, whatever it did before
+# What the router decided about and what goes outside begin one byte apart.
+rv_net ¦ chain-read-beside ¦ h.bytes[i as usize] = f.bytes[(14 + i) as usize]; ¦ h.bytes[i as usize] = f.bytes[(15 + i) as usize];
+# A packet of one machine goes outside as another's.
+rv_net ¦ chain-other-sender ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, 0x800, ¦ return from_machine(hw, layout, turns, lease, ways, fours, sixes, (vm + 1) % 64, 0x800,
+# A machine goes outside that has no way there now.
+rv_net ¦ chain-out-unasked ¦ if p.what == LED_OUT && ways.out >> vm & 1 != 0 { ¦ if p.what == LED_OUT {
+# NAT has the card while the way over the uplink was begun.
+rv_net ¦ chain-nat-begun ¦     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;⏎    let outside = address(lease); ¦     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE;⏎    let outside = address(lease);
+# NAT has the card beside a bridge.
+rv_net ¦ chain-nat-bridge ¦     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;⏎    let outside = address(lease); ¦     let nat = hw_net_mac(hw) != 0 && wires.way.stage == WAY_SHUT;⏎    let outside = address(lease);
+# The way outside through NAT follows the next machine's gate.
+rv_net ¦ chain-nat-other-gate ¦         let stage = stage_of(hw, wires, vm);⏎        if wires.graph.ports[vm as usize].mode != PRIVATE { ¦         let stage = stage_of(hw, wires, (vm + 1) % 64);⏎        if wires.graph.ports[vm as usize].mode != PRIVATE {
+# Whether a machine may send follows the next machine's gate.
+rv_net ¦ chain-other-gate-sends ¦         let stage = stage_of(hw, wires, vm);⏎        if (wires.graph.ports ¦         let stage = stage_of(hw, wires, (vm + 1) % 64);⏎        if (wires.graph.ports
+# A machine hears the others though its gate is shut.
+rv_net ¦ chain-shut-hears ¦ stage == OPEN || stage == FRESH && configures(f, had, true, ¦ stage != FRESH || configures(f, had, true,
+# A packet is led on to a machine whose gate is shut.
+rv_net ¦ chain-led-to-shut ¦ if p.what == LED_ON && stage_of(hw, wires, p.to) == OPEN { ¦ if p.what == LED_ON {
+# The firmware's card is given a frame that begins one byte later than the one that was made.
+rv_net ¦ chain-return-beside ¦ return Frame { at: frame.at, len: frame.len, busy: true }; ¦ return Frame { at: frame.at + 1, len: frame.len, busy: true };
+# The same after the private networks' turn.
+rv_net ¦ chain-last-beside ¦ Frame { at: frame.at, len: frame.len, busy: switched || frame.busy } ¦ Frame { at: frame.at + 1, len: frame.len, busy: switched || frame.busy }
+# One byte more goes outside than the machine sent.
+rv_net ¦ chain-one-more ¦     Frame { at: e, len: total + 14, busy: true } ¦     Frame { at: e, len: total + 15, busy: true }
+# On the private networks, any packet is taken for one of IPv4.
+rv_net ¦ chain-private-kind ¦ fours, sixes, vm, kind, &h, len); ¦ fours, sixes, vm, 0x800, &h, len);
+# The question for the next hop's card does not say ratvisor's address.
+rv_net ¦ chain-asks-as-nobody ¦ let h = arp(1, BROADCAST, mac, own, 0, ip % 0x1_0000_0000); ¦ let h = arp(1, BROADCAST, mac, 0, 0, ip % 0x1_0000_0000);
+# The connections outside go on while the uplink is in doubt.
+rv_net ¦ chain-doubt-connected ¦     hang_up(hw, lease, fours, sixes);⏎    nic_stop(hw) ¦     nic_stop(hw)
+# With another address outside, the first connection stays.
+rv_net ¦ chain-moved-first-stays ¦     if wires.outside != 0 {⏎        let mut n: u64 = 0; ¦     if wires.outside != 0 {⏎        let mut n: u64 = 1;
+# The way outside through NAT is opened for the next machine, and not for the one that was asked about.
+rv_net ¦ chain-any-gate-out ¦                 all.out = all.out | 1 << vm; ¦                 all.out = all.out | 1 << (vm + 1) % 64;
+# The driver is told to send from the second byte of the frame on.
+rv_net ¦ chain-give-beside ¦         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {⏎            nic_give(hw, frame.at, frame.len); ¦         if frame.at <= LIMIT && frame.len <= LIMIT - frame.at {⏎            nic_give(hw, (frame.at + 1) % 133632, frame.len);
 # Outside the proofs: that the command asks `may_start`, whose own contract is proved. A suspended machine starts, or one that a change is about.
 ~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
 # Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.
@@ -4596,14 +4632,12 @@ rv_shell ¦ job-refused-stays ¦ job.kind == JOB_COLD && phase == 8 && task.why 
 rv_shell ¦ graph-switch-one-row ¦ graph.switches[i] = switch_from(&row_at(bank, 4160 + i * 64)); ¦ graph.switches[i] = switch_from(&row_at(bank, 4160));
 # Each gateway is what the row after its own says.
 rv_shell ¦ graph-gateway-next-row ¦ let row = row_at(bank, 4672 + i * 64); ¦ let row = row_at(bank, 4672 + (i + 1) % 16 * 64);
-# A gateway whose network is wider than 24 bits passes.
-rv_shell ¦ graph-gateway-any-bits ¦ fits = fits && (row[0] == 0 || row[3] == 24); ¦ fits = fits && (row[0] == 0 || row[3] <= 24);
+# The width of a gateway's network is looked for in the next word of its row.
+rv_shell ¦ graph-gateway-other-word ¦ fits = fits && (row[0] == 0 || row[3] == 24); ¦ fits = fits && (row[0] == 0 || row[4] == 24);
 # The uplink is read from the sector before its own.
 rv_shell ¦ graph-uplink-other-row ¦ graph.uplink = uplink_from(&row_at(bank, 6208)); ¦ graph.uplink = uplink_from(&row_at(bank, 6144));
-# The uplink stays what it was before the inventory was read.
-rv_shell ¦ graph-uplink-left ¦     graph.uplink = uplink_from(&row_at(bank, 6208));⏎ ¦ 
-# A machine with a card of its own gets the one of its place.
-rv_shell ¦ graph-port-own-card-lost ¦         if row[23] == 0 {⏎            port.mac = turned(card_mac(vm as u64)); ¦         if row[23] != 0 {⏎            port.mac = turned(card_mac(vm as u64));
+# Every machine without a card address of its own gets the first place's.
+rv_shell ¦ graph-port-first-card ¦ port.mac = turned(card_mac(vm as u64)); ¦ port.mac = turned(card_mac(0));
 MUTANTS
 }
 
