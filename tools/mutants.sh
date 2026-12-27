@@ -4479,7 +4479,7 @@ rv_net ¦ chain-last-beside ¦ Frame { at: frame.at, len: frame.len, busy: switc
 # One byte more goes outside than the machine sent.
 rv_net ¦ chain-one-more ¦     Frame { at: e, len: total + 14, busy: true } ¦     Frame { at: e, len: total + 15, busy: true }
 # On the private networks, any packet is taken for one of IPv4.
-rv_net ¦ chain-private-kind ¦ fours, sixes, vm, kind_in(&f), &head_of(&f), len); ¦ fours, sixes, vm, 0x800, &head_of(&f), len);
+rv_net ¦ chain-private-kind ¦ fours, sixes, vm, kind_in(&f), &head_of(&f), len); ¦ fours, sixes, vm, kind_in(&original(hw, FROM_OUTSIDE + FRAME, len)), &head_of(&f), len);
 # The question for the next hop's card does not say ratvisor's address.
 rv_net ¦ chain-asks-as-nobody ¦ let h = arp(1, BROADCAST, mac, own, 0, ip % 0x1_0000_0000); ¦ let h = arp(1, BROADCAST, mac, 0, 0, ip % 0x1_0000_0000);
 # The connections outside go on while the uplink is in doubt.
@@ -4517,17 +4517,35 @@ rv_net ¦ local-wish-from-0 ¦ Frame { at: e, len: 342, busy: true } ¦ Frame { 
 # The question for a router is said to be longer than what was written.
 rv_net ¦ local-seek-longer ¦ Frame { at: e, len: 70, busy: true } ¦ Frame { at: e, len: 342, busy: true }
 # With no card, a step says that there is a frame to send.
-rv_net ¦ last-no-card-sends ¦     if hw_net_mac(hw) == 0 {⏎        return nothing(false);⏎    }⏎    let busy = received ¦     if hw_net_mac(hw) == 0 {⏎        return Frame { at: FROM_INSIDE + FRAME, len: 60, busy: false };⏎    }⏎    let busy = received
+rv_net ¦ last-no-card-sends ¦     if hw_net_mac(hw) == 0 {⏎        return nothing(false);⏎    }⏎    let busy = received ¦     if hw_net_mac(hw) == 0 {⏎        return Frame { at: FROM_INSIDE + FRAME, len: nothing(false).len + 60, busy: false };⏎    }⏎    let busy = received
 # While the driver has no card, the step's frame is sent from another place.
-rv_net ¦ last-other-place ¦         return net_step(hw, layout, turns, lease, ways, fours, sixes, received);⏎ ¦         let last = net_step(hw, layout, turns, lease, ways, fours, sixes, received);⏎        return Frame { at: 0, len: last.len, busy: last.busy };⏎
+rv_net ¦ last-other-place ¦         return net_step(hw, layout, turns, lease, ways, fours, sixes, received);⏎ ¦         return Frame { at: 0, len: net_step(hw, layout, turns, lease, ways, fours, sixes, received).len, busy: true };⏎
 # While the card is a bridge's, the firmware's card is given a frame all the same.
-rv_net ¦ last-not-nats ¦         return nothing(switched || busy); ¦         return Frame { at: 0, len: 60, busy: switched || busy };
-# The card counts as NAT's although the way over the uplink was begun.
-rv_net ¦ last-way-begun ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;⏎    // Only NAT's ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage != WAY_SHUT;⏎    // Only NAT's
+rv_net ¦ last-not-nats ¦         return nothing(switched || busy); ¦         return Frame { at: 0, len: nothing(switched || busy).len + 60, busy: switched || busy };
+# The card counts as NAT's by the first machine's gate, not by the way over the uplink.
+rv_net ¦ last-way-begun ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;⏎    // Only NAT's ¦ let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.gates[0].stage == WAY_SHUT;⏎    // Only NAT's
 # What goes on has the headers of what came from outside, not of the machine's frame that was decided about.
-rv_net ¦ hand-other-headers ¦ kind_in(&f), &head_of(&f), len); ¦ kind_in(&f), &load(hw, FROM_OUTSIDE + FRAME + 14), len);
+rv_net ¦ hand-other-headers ¦ kind_in(&f), &head_of(&f), len); ¦ kind_in(&f), &head_of(&original(hw, FROM_OUTSIDE + FRAME, len)), len);
 # The type is not the frame's own.
 rv_net ¦ hand-other-kind ¦     f.bytes[12] as u64 * 256 + f.bytes[13] as u64⏎ ¦     f.bytes[14] as u64 * 256 + f.bytes[15] as u64⏎
+# All connections end when ratvisor gets its first address, for no change of one that it had.
+rv_net ¦ reset-first-address ¦     if wires.outside != 0 {⏎        let mut n ¦     if now != 0 {⏎        let mut n
+# They end although neither the address nor the network changed.
+rv_net ¦ reset-no-change ¦     if now == wires.outside && (now == 0 || lease.mask == wires.mask) { ¦     if now == wires.outside && now == 0 {
+# A connection from outside may take a place that is not one of its 16.
+rv_net ¦ place-other-in ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, CONNECTIONS + n); ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, CONNECTIONS + n);
+# The search for one begins by the port outside, not by the address.
+rv_net ¦ place-by-port ¦     let start = first_of(what, ip);⏎    let there = ip ¦     let start = first_of(what, port);⏎    let there = ip
+# The same over IPv6: it may take a place that is not one of its 16.
+rv_net ¦ place-other-in-six ¦         let n = (start + i) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, SIX_CONNECTIONS + n); ¦         let n = (start + i * 16) % COUNT;⏎        let t = talks[n as usize];⏎        let used = hw_word_get(hw, SIX_CONNECTIONS + n);
+# A machine's own connection takes the first place of all when none is free.
+rv_net ¦ place-first-out ¦     let start = first_of(what, ip);⏎    let mut oldest = start; ¦     let start = first_of(what, ip);⏎    let mut oldest = 0;
+# What comes from outside takes a connection's place, although no way in leads anywhere.
+rv_net ¦ came-unled ¦     let n = answered(fours, &key, key_l4, error); ¦     let _ = connection(hw, fours, 1024, from);⏎    let n = answered(fours, &key, key_l4, error);
+# For which binding a machine's ways in were made is forgotten in the middle of a run.
+rv_net ¦ bound-forgotten ¦         let cut = link_down(hw, vm); ¦         wires.bound[vm as usize] = 0;⏎        let cut = link_down(hw, vm);
+# The private networks run with the ways as they were given, not with those that the gates leave.
+rv_net ¦ run-given-ways ¦     let frame = net_run(hw, layout, turns, lease, &now, fours, sixes, received); ¦     let frame = net_run(hw, layout, turns, lease, ways, fours, sixes, received);
 # The driver writes down another place in the buffer than it was asked for.
 rv_nic ¦ ask-nic-notes-other-place ¦     write_down(hw, place, from, len, role, generation); ¦     write_down(hw, place, to, len, role, generation);
 # A frame of a switch's is noted as NAT's.

@@ -1082,7 +1082,7 @@ const NO_WAY: u64 = 65536;
 /// Where the search for a connection begins.
 fn first_of(what: u64, ip: u64) -> u64
     requires { (what < 2 ^ 49) × (ip < 2 ^ 32) }
-    ensures { result < 4096 }
+    ensures { (result < 4096) × (result ≡ specs.first_four what ip) }
 {
     (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip + ip / 0x1000 * 3) % COUNT
 }
@@ -1175,6 +1175,7 @@ fn connection(hw: &mut Hw, talks: &mut [Talk; 4096], what: u64, ip: u64) -> u64
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures opened { specs.talk talks.new result ≡ record { what = what; there = ip } }
+    ensures fits { specs.FitsAt (specs.talk talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk talks.new i ≡ specs.talk talks.old i }
 {
     let time = seconds(hw) + 1;
@@ -1207,6 +1208,7 @@ fn open(hw: &mut Hw, talks: &mut [Talk; 4096], vm: u64, h: &Head, l4: u64, names
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures opened { specs.Opened (specs.talk talks.new result) h.now l4 (vm % 64) names to }
+    ensures fits { specs.FitsAt (specs.talk talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk talks.new i ≡ specs.talk talks.old i }
 {
     let protocol = h.bytes[9] as u64;
@@ -1639,7 +1641,7 @@ fn from_outside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lea
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures brought { specs.Brought hw.old hw.new ways.now fours.old sixes.old lease.new.six }
     ensures local { result.len ≢ 0 → specs.Local hw.new lease.new result }
-    ensures opened { (vm : ℕ) × specs.OnlyTo fours.old fours.new vm × specs.OnlyToSix sixes.old sixes.new vm }
+    ensures opened { specs.Came hw.old hw.new ways.now fours.old fours.new sixes.old sixes.new }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -2198,7 +2200,7 @@ fn step_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, ways: 
 /// Where the search begins over IPv6, for a connection of a machine whose own address ends in `host`, or 0.
 fn first_six(what: u64, ip: Six, host: u64) -> u64
     requires { what < 2 ^ 49 }
-    ensures { result < 4096 }
+    ensures { (result < 4096) × (result ≡ specs.first_long what ip host) }
 {
     (what / 0x1_0000 + what / 0x1_0000_0000 * 7 + what % 0x1_0000 * 13 + ip.low % 0x1_0000_0000 + ip.high % 0x1_0000_0000 * 3 + host % 0x1_0000) % COUNT
 }
@@ -2269,6 +2271,7 @@ fn connection_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], what: u64, ip: Six, 
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures opened { specs.talk_six talks.new result ≡ record { what = what; there = ip; host = host } }
+    ensures fits { specs.FitsAtSix (specs.talk_six talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk_six talks.new i ≡ specs.talk_six talks.old i }
 {
     let time = seconds(hw) + 1;
@@ -2301,6 +2304,7 @@ fn open_six(hw: &mut Hw, talks: &mut [TalkSix; 4096], vm: u64, h: &Head, names: 
     ensures { hw.new ≡ hw.old }
     ensures place { result < 4096 }
     ensures opened { specs.OpenedSix (specs.talk_six talks.new result) h.now (vm % 64) names to host }
+    ensures fits { specs.FitsAtSix (specs.talk_six talks.new result) result }
     ensures others { (i : ℕ) → i ≢ result → specs.talk_six talks.new i ≡ specs.talk_six talks.old i }
 {
     let protocol = h.bytes[6] as u64;
@@ -2526,7 +2530,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures brought { specs.BroughtSix hw.old hw.new ways.now sixes.old link.new }
     ensures local { result.len ≢ 0 → specs.NdpBack hw.new link.new result }
-    ensures opened { (vm : ℕ) × specs.OnlyTo fours.old fours.new vm × specs.OnlyToSix sixes.old sixes.new vm }
+    ensures opened { specs.Came hw.old hw.new ways.now fours.old fours.new sixes.old sixes.new }
     ensures spared { specs.Spared hw.old hw.new ways.now.shut }
 {
     let e = FROM_OUTSIDE + FRAME;
@@ -3413,7 +3417,7 @@ pub fn uplink_doubt(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &m
     ensures { hw.new ≡ hw.old }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut { wires.new.way.stage ≡ 4 }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures ended { specs.Ended (fours.new, sixes.new, lease.new) }
 {
     wires.way = Way { stage: WAY_DOUBT, generation: 0, wanted: NO_PORT };
@@ -3450,7 +3454,8 @@ fn tend(hw: &mut Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 40
     ensures { hw.new ≡ hw.old }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut { wires.old.way.stage ≢ 2 → wires.old.way.stage ≢ 3 → wires.new ≡ wires.old }
-    ensures flows { specs.SameFlows (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) ⊎ specs.Ended (fours.new, sixes.new, lease.new) }
+    ensures flows { specs.SameFlows (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) ⊎ (specs.Ended (fours.new, sixes.new, lease.new) × specs.Doubted wires.old.way.stage wires.new.way.stage) }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures opens { wires.new.way.stage ≡ 3 → ((wires.old.way.stage ≡ 2) ⊎ (wires.old.way.stage ≡ 3)) × (wires.new.way.wanted ≡ wires.old.way.wanted) }
 {
     let stage = wires.way.stage;
@@ -3596,7 +3601,7 @@ fn spread(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires, fr
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures spread { specs.Spread hw.old hw.new (specs.rules wires.old) from f.now tagged 64 }
 {
     let some = if tagged { v.tagged } else { v.machines & !v.tagged };
@@ -3625,7 +3630,7 @@ fn serve(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, way
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures routed { specs.Routed hw.old hw.new (specs.rules wires.old) vm f.now }
     ensures kept { specs.KeptFor (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) vm }
     ensures out { result.len ≢ 0 → specs.Outward hw.old hw.new (specs.rules wires.old) ways.now vm f.now (fours.new, sixes.new, lease.new) result }
@@ -3667,7 +3672,7 @@ fn switch_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures switched {
         specs.Switched hw.old hw.new (specs.rules wires.old) ways.now (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result
     }
@@ -3719,7 +3724,7 @@ fn to_wire(hw: &mut Hw, wires: &mut Wires, from: u64, f: &Original, v: &Verdict)
     ensures { specs.CopiesOnlyIn hw.old hw.new × specs.Uncopied hw.old.share hw.new.share }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures wired { specs.Unasked hw.old hw.new ⊎ (specs.Through wires.old × specs.OnWire hw.old hw.new (specs.rules wires.old) from f.now) }
 {
     if goes_through(wires) {
@@ -3740,7 +3745,7 @@ fn wire_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, wires: &mut Wires)
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
     ensures arrived { (hw.new ≡ hw.old) ⊎ specs.Arrived hw.old hw.new (specs.rules wires.old) }
 {
     if !goes_through(wires) {
@@ -3776,7 +3781,7 @@ fn introduces(graph: &Graph, vm: u64, f: &Original, v: &Verdict) -> bool
 /// NAT's, unless the segment's addresses are those of the network outside.
 fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires, lease: &Lease) -> Ways
     ensures { specs.Closes ways.now result }
-    ensures open { specs.OnlyOpen result wires.now 64 }
+    ensures open { specs.OnlyOpen result (specs.rules wires.now) 64 }
     ensures shut { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≢ 0 → (specs.test_bit result.shut vm ≡ true) ⊎ specs.LeadsOut wires.now.graph vm }
     ensures private { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≡ 0 → specs.get_or result.homes vm 0 ≡ 0 }
     ensures out { specs.NatOnly result (specs.rules wires.now) }
@@ -3844,7 +3849,7 @@ fn send(hw: &mut Hw, wires: &mut Wires, frame: &Frame, ours: bool)
     ensures gave { (hw.new ≡ hw.old) ⊎ (specs.PutsIn hw.old hw.new 4730880 131072 × specs.Asked hw.new frame.now.at frame.now.len 0 0) }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
 {
     if !ours || frame.at > LIMIT || frame.len > LIMIT - frame.at || !nic_free(hw) {
         lose(wires, 1);
@@ -3855,10 +3860,10 @@ fn send(hw: &mut Hw, wires: &mut Wires, frame: &Frame, ours: bool)
 
 /// Ends the connections over IPv4 once ratvisor has another address outside, none, or one in another network: they are from the one before.
 fn moved(hw: &Hw, lease: &Lease, fours: &mut [Talk; 4096], wires: &mut Wires)
-    ensures { (fours.new ≡ fours.old) ⊎ ((n : ℕ) → n < 4096 → (specs.talk fours.new n).what ≡ 0) }
+    ensures { (fours.new ≡ fours.old) ⊎ specs.Moved wires.old lease.now fours.new }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { (wires.new.gates ≡ wires.old.gates) × (wires.new.bound ≡ wires.old.bound) }
 {
     let now = address(lease);
     if now == wires.outside && (now == 0 || lease.mask == wires.mask) {
@@ -3884,7 +3889,7 @@ fn tell_links(hw: &mut Hw, layout: &Layout, wires: &mut Wires)
     ensures quiet { specs.Uncopied hw.old.share hw.new.share }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures way { wires.new.way ≡ wires.old.way }
-    ensures gates { wires.new.gates ≡ wires.old.gates }
+    ensures gates { specs.Keeps wires.old wires.new }
 {
     let mut vm: u64 = 0;
     while vm < 64 {
@@ -3907,7 +3912,7 @@ pub fn net_run_switched(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: 
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut { wires.old.way.stage ≢ 2 → wires.old.way.stage ≢ 3 → wires.new.way ≡ wires.old.way }
     ensures apart {
-        specs.Apart hw.old hw.new (specs.rules wires.new) (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result
+        specs.Apart ways.now wires.old hw.old hw.new (specs.rules wires.new) (fours.old, sixes.old, lease.old) (fours.new, sixes.new, lease.new) result
     }
 {
     tend(hw, wires, lease, fours, sixes);

@@ -26,7 +26,7 @@ pub from Rv.Share use Between, CameFrom, Share, Showed, Uncopied
 -- A way in at the port `port` outside, to port `inner` of machine `vm`.
 abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
 Leads w port vm inner = (i : ℕ) × (i < 64) × (get_or w.ways i 0 % 65536 ≡ port)
-  × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner)
+  × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner) × (get_or w.ways i 0 ≢ 0)
 
 -- Way in `i` is none, or one from another port than `port`.
 abbrev pub OtherPort : Ways → ℕ → ℕ → Type 0
@@ -57,13 +57,32 @@ abbrev pub talk_six : List TalkSix → ℕ → TalkSix
 talk_six talks n = get_or talks n (record { what = 0; there = record { high = 0; low = 0 }; host = 0 })
 
 -- One place of the connections at most changes, and becomes machine `vm`'s: every other is what it was.
+-- Where the search for a connection begins, and the 16 places from there on that one looks at, over IPv4 and over IPv6: the place `n` is one of
+-- those of `t`. One that came in from outside is looked for without its host, which holds the port outside then.
+abbrev pub first_four : ℕ → ℕ → ℕ
+first_four what ip = (what / 65536 + what / 4294967296 * 7 + what % 65536 * 13 + ip + ip / 4096 * 3) % 4096
+
+abbrev pub first_long : ℕ → Six → ℕ → ℕ
+first_long what ip host = (what / 65536 + what / 4294967296 * 7 + what % 65536 * 13 + ip.low % 4294967296 + ip.high % 4294967296 * 3 + host % 65536) % 4096
+
+abbrev pub Among : ℕ → ℕ → Type 0
+Among start n = (i : ℕ) × (i < 16) × (n ≡ (start + i) % 4096)
+
+abbrev pub FitsAt : Talk → ℕ → Type 0
+FitsAt t n = Among (first_four t.what (t.there % 4294967296)) n
+
+abbrev pub FitsAtSix : TalkSix → ℕ → Type 0
+FitsAtSix t n = Among (first_long t.what t.there t.host) n ⊎ Among (first_long t.what t.there 0) n
+
+-- One connection at most changed: it is machine `vm`'s now, and stands at one of its own 16 places. That is the only one that may have been
+-- given up for it.
 abbrev pub OnlyTo : List Talk → List Talk → ℕ → Type 0
 OnlyTo old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i)
-  × ((talk new n ≡ talk old n) ⊎ ((talk new n).what / 1024 % 64 ≡ vm))
+  × ((talk new n ≡ talk old n) ⊎ (((talk new n).what / 1024 % 64 ≡ vm) × FitsAt (talk new n) n))
 
 abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
 OnlyToSix old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i)
-  × ((talk_six new n ≡ talk_six old n) ⊎ ((talk_six new n).what / 1024 % 64 ≡ vm))
+  × ((talk_six new n ≡ talk_six old n) ⊎ (((talk_six new n).what / 1024 % 64 ≡ vm) × FitsAtSix (talk_six new n) n))
 
 -- None of the first `n` connections is machine `vm`'s, and none at all is: 0 is no connection, and answers nothing. And
 -- those of every other machine are what they were.
@@ -798,18 +817,25 @@ PutBack w old new slot port vm binding inner = (vm < 64) × ((wired w.graph vm).
   × ((i : ℕ) → i ≢ slot → get_or new.ways i 0 ≡ get_or old.ways i 0)
   × ((i : ℕ) → i < 64 → OtherPort old i port)
 
-abbrev pub OpenTo : Wires → ℕ → Type 0
-OpenTo w vm = ((gate w vm).stage ≡ 2) × ((gate w vm).binding ≡ (wired w.graph vm).binding) × (bound w vm ≡ (wired w.graph vm).binding)
-
-abbrev pub OnlyOpen : Ways → Wires → ℕ → Type 0
-OnlyOpen ways w n = (i : ℕ) → i < n → get_or ways.ways i 0 ≢ 0 → OpenTo w (get_or ways.ways i 0 / 4294967296 % 64)
-
--- What decides who hears whom: the graph, how far the way over the uplink is and for which uplink, and the gates.
+-- What decides who hears whom: the graph, how far the way over the uplink is and for which uplink, the gates, and for which binding of
+-- its port each machine's ways in were made.
 abbrev pub Rules : Type 0
-Rules = Graph × Way × List Gate
+Rules = Graph × Way × List Gate × List ℕ
 
 abbrev pub rules : Wires → Rules
-rules w = (w.graph, w.way, w.gates)
+rules w = (w.graph, w.way, w.gates, w.bound)
+
+-- Machine `vm` runs with its gate open, and the gate, the port and the ways in are all for the same binding.
+abbrev pub OpenTo : Rules → ℕ → Type 0
+OpenTo r vm = let q = get_or r.2 (vm % 64) (record { stage = 0; owner = 0; binding = 0 }) in
+  (q.stage ≡ 2) × (q.binding ≡ (wired r.0 vm).binding) × (get_or r.3 (vm % 64) 0 ≡ (wired r.0 vm).binding)
+
+abbrev pub OnlyOpen : Ways → Rules → ℕ → Type 0
+OnlyOpen ways r n = (i : ℕ) → i < n → get_or ways.ways i 0 ≢ 0 → OpenTo r (get_or ways.ways i 0 / 4294967296 % 64)
+
+-- Nothing of `a` changed that says which machines are heard, for which binding their ways in are, and which address was the last.
+abbrev pub Keeps : Wires → Wires → Type 0
+Keeps a b = (b.gates ≡ a.gates) × (b.bound ≡ a.bound) × (b.outside ≡ a.outside) × (b.mask ≡ a.mask)
 
 -- The gate of machine `vm` is not shut, and it was opened for the binding that the machine's port has now.
 abbrev pub Lets : Rules → ℕ → Type 0
@@ -843,6 +869,14 @@ KeptFor a b vm = OnlyTo a.0 b.0 (vm % 64) × OnlyToSix a.1 b.1 (vm % 64) × Only
 -- All connections were ended, and ratvisor has no address outside.
 abbrev pub Ended : Flows → Type 0
 Ended a = ((n : ℕ) → n < 4096 → ((talk a.0 n).what ≡ 0) × ((talk_six a.1 n).what ≡ 0)) × (a.2.address ≡ 0)
+
+-- The way over the uplink was waiting or open, and is in doubt now: only then are the connections and the address given up.
+abbrev pub Doubted : ℕ → ℕ → Type 0
+Doubted before after = ((before ≡ 2) ⊎ (before ≡ 3)) × (after ≡ 4)
+
+-- No connection over IPv4 is left, for ratvisor had an address outside, and has another now, or another network.
+abbrev pub Moved : Wires → Lease → List Talk → Type 0
+Moved w l talks = ((n : ℕ) → n < 4096 → (talk talks n).what ≡ 0) × (w.outside ≢ 0) × ((l.address % 4294967296 ≢ w.outside) ⊎ (l.mask ≢ w.mask))
 
 -- Whether what a machine sends has a tag.
 abbrev pub had : Graph → ℕ → Bool
@@ -934,9 +968,9 @@ Arrived old new r = Uncopied old.share new.share
 
 -- Some such steps, after each of which the card may be given a frame, which no machine gets, and one may come from the wire. Before the first
 -- all connections may have been ended, for the uplink is in doubt; nothing else ends one of another machine than a step's own.
-unfoldable pub Rounds : Machine → Machine → Rules → Ways → Flows → Flows → ℕ → Type 0
-Rounds old new r ways a b zero = Uncopied old.share new.share × (SameFlows a b ⊎ Ended b)
-Rounds old new r ways a b (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × (c : Flows) × (out : Frame) × Rounds old m r ways a c n
+unfoldable pub Rounds : ℕ → Machine → Machine → Rules → Ways → Flows → Flows → ℕ → Type 0
+Rounds before old new r ways a b zero = Uncopied old.share new.share × (SameFlows a b ⊎ (Ended b × Doubted before r.1.stage))
+Rounds before old new r ways a b (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × (c : Flows) × (out : Frame) × Rounds before old m r ways a c n
   × CopiesOnlyIn old m × CopiesOnlyIn m s × Switched m s r ways c b out × CopiesOnlyIn s t × Gave s t out × CopiesOnlyIn t new × Arrived t new r
 
 -- ---- The private networks, turn after turn.
@@ -957,8 +991,16 @@ Handled old new ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡
 
 -- What came from outside opened one connection at most, for one machine; then either no machine's frame was looked at, and `out` is none, or
 -- one that ratvisor sends for itself (`Local`); or one was, and `out` is for that.
+-- What came from outside, which either changes no connection; or a way in leads to machine `vm`, and then one connection at most changes and becomes
+-- that machine's; and if anything was copied, it went to just that machine.
+abbrev pub Came : Machine → Machine → Ways → List Talk → List Talk → List TalkSix → List TalkSix → Type 0
+Came old new ways fours four sixes six = ((four ≡ fours) × (six ≡ sixes))
+  ⊎ ((vm : ℕ) × (port : ℕ) × (inner : ℕ) × Leads ways port vm inner × OnlyTo fours four vm × OnlyToSix sixes six vm
+      × (Uncopied old.share new.share ⊎ ((long : ℕ) × Between old.share new.share (old.share.at (vm % 64)) (old.share.long (vm % 64)) 131072 long 1)))
+
 unfoldable pub Moves : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
-Moves old new ways a b out = (vm : ℕ) × (c : Flows) × OnlyTo a.0 c.0 vm × OnlyToSix a.1 c.1 vm
+Moves old new ways a b out = (z : Machine) × (c : Flows) × (link : Link) × (CopiesOnlyIn old z × Brought old z ways a.0 a.1 link)
+  × Came old z ways a.0 c.0 a.1 c.1
   × ((SameTables c b × (out.len ≢ 0 → Local new b.2 out)) ⊎ ((p : Machine) × CopiesOnlyIn old p × CopiesOnlyIn p new × Handled p new ways c b out))
 
 -- One turn: a whole step, in which what comes from outside goes only to the machine whose way in, whose connection or whose error it is, by the
@@ -987,12 +1029,13 @@ IsNat r = ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0)
 -- a switch, but for one in a segment that leads outside, and change nothing that is noted of the copies before; at the end all connections over
 -- IPv4 may be ended, for ratvisor's address is another. Or it ends with a step whose
 -- frame `out` is for the firmware's card. All of it is under the same rules, and only those go outside who may (`NatOnly`).
-abbrev pub Apart : Machine → Machine → Rules → Flows → Flows → Frame → Type 0
-Apart old new r a b out = (m : Machine) × (ways : Ways) × (n : ℕ) × (c : Flows) × NatOnly ways r × Rounds old m r ways a c n
+abbrev pub Apart : Ways → Wires → Machine → Machine → Rules → Flows → Flows → Frame → Type 0
+Apart given was old new r a b out = (m : Machine) × (ways : Ways) × (n : ℕ) × (c : Flows) × NatOnly ways r
+  × Closes given ways × OnlyOpen ways r 64 × Rounds was.way.stage old m r ways a c n
   × CopiesOnlyIn old m × CopiesOnlyIn m new
   × (((last : Frame) × Switched m new r ways c b last × (last.len ≢ 0) × (out.at ≡ last.at) × (out.len ≡ last.len))
       ⊎ (((vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≢ 0 → (test_bit ways.shut vm ≡ true) ⊎ LeadsOut r.0 vm)
           × Spared m new ways.shut × Remembers m.share new.share
           × ((e : Flows) × (k : ℕ) × Ran m new ways c e k × (out.len ≢ 0 → IsNat r × LastOut m new ways c e out)
-              × ((b.0 ≡ e.0) ⊎ ((i : ℕ) → i < 4096 → (talk b.0 i).what ≡ 0)) × (b.1 ≡ e.1))))
+              × ((b.0 ≡ e.0) ⊎ Moved was e.2 b.0) × (b.1 ≡ e.1))))
 

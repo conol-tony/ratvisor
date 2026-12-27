@@ -6,7 +6,7 @@ mod Leaving ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.rv_net.crate.needs use ask-returns-clause-asks-goal, ask_six-returns-clause-asks-goal, note_in-returns-then-there-ip-goal, note_in-returns-goal, note_in_six-returns-then-same-goal,
     note_in_six-returns-goal, lead_out-returns-then-total-lt60-clause-leaves-goal, lead_out-returns-clause-leaves-goal, lead_out_six-returns-clause-leaves-goal
-from Rattle.rv_net.specs use AsksFour, AsksSix, Carded, CardedSix, Leads, LeavesFour, LeavesSix, Opened, OpenedSix, Sent, SentSix, OnlyTo, OnlyToSix, PutsIn, PutsOnlyIn, Stands, StandsWhole, byte, card_at, port_place, talk, talk_six, two
+from Rattle.rv_net.specs use AsksFour, AsksSix, Carded, CardedSix, Leads, LeavesFour, LeavesSix, Opened, OpenedSix, Sent, SentSix, OnlyTo, OnlyToSix, FitsAt, FitsAtSix, Among, first_four, first_long, PutsIn, PutsOnlyIn, Stands, StandsWhole, byte, card_at, port_place, talk, talk_six, two
 from Rattle.rv_net.types use Head, Talk, TalkSix
 from Rv.Machine use Machine
 from Rv.Share use uncopied_next
@@ -41,35 +41,49 @@ ask_six-returns-clause-asks known =
       subst (λ k. StandsWhole known.args.hw.new k known.neighbours-p.result 43) known.e.is (known.store_page.ensures.parts (omega (known.e.is))) )
 
 -- A place that is written to is the only one that changes.
-one_place : (old : List Talk) (n vm : ℕ) (t : Talk) → n < length old → t.what / 1024 % 64 ≡ vm → OnlyTo old (set old n t) vm
-one_place old n vm t len its =
+one_place : (old : List Talk) (n vm : ℕ) (t : Talk) → n < length old → t.what / 1024 % 64 ≡ vm → FitsAt t n → OnlyTo old (set old n t) vm
+one_place old n vm t len its fits =
     ( n, (λ i other. get_or-set-ne old n i t _ (λ e. other (sym e))),
-      inr (ap (λ (x : Talk). x.what / 1024 % 64) (get_or-set_same old n t _ len) ∙ its) )
+      inr (ap (λ (x : Talk). x.what / 1024 % 64) (get_or-set_same old n t _ len) ∙ its,
+        subst (λ (x : Talk). FitsAt x n) (sym (get_or-set_same old n t _ len)) fits) )
 
-one_place_six : (old : List TalkSix) (n vm : ℕ) (t : TalkSix) → n < length old → t.what / 1024 % 64 ≡ vm → OnlyToSix old (set old n t) vm
-one_place_six old n vm t len its =
+one_place_six : (old : List TalkSix) (n vm : ℕ) (t : TalkSix) → n < length old → t.what / 1024 % 64 ≡ vm → FitsAtSix t n → OnlyToSix old (set old n t) vm
+one_place_six old n vm t len its fits =
     ( n, (λ i other. get_or-set-ne old n i t _ (λ e. other (sym e))),
-      inr (ap (λ (x : TalkSix). x.what / 1024 % 64) (get_or-set_same old n t _ len) ∙ its) )
+      inr (ap (λ (x : TalkSix). x.what / 1024 % 64) (get_or-set_same old n t _ len) ∙ its,
+        subst (λ (x : TalkSix). FitsAtSix x n) (sym (get_or-set_same old n t _ len)) fits) )
 
 pub note_in-returns-then-there-ip {𝓁} : note_in-returns-then-there-ip-goal {𝓁}
 note_in-returns-then-there-ip known =
+    let ip_ : known.there.result % 4294967296 ≡ known.args.ip = omega (known.there.is, known.requires.1) in
     subst (λ l. OnlyTo known.args.talks.old l known.args.vm) (sym known.end-talks)
-      (one_place known.args.talks.old known.n.result known.args.vm _ (grind (known.n.is, known.ranges)) known.requires.3)
+      (one_place known.args.talks.old known.n.result known.args.vm _ (grind (known.n.is, known.ranges)) known.requires.3
+        (subst (λ k. Among (first_four known.args.what k) known.n.result) (sym ip_)
+          (known.loop-i.i, known.loop-i-test.is, known.n.is ∙ ap (λ k. (k + known.loop-i.i) % 4096) known.first_of-start.ensures.value.1)))
 
 pub note_in-returns {𝓁} : note_in-returns-goal {𝓁}
 note_in-returns known =
+    let ip_ : known.there.result % 4294967296 ≡ known.args.ip = omega (known.there.is, known.requires.1) in
+    let near_ : Among known.first_of-start.result known.loop-i.oldest = elim known.loop-i.invariant.3 [
+      | inl none ↦ absurd (omega (none, known.if-oldest-ge4096.is)) | inr is ↦ is ] in
     subst (λ l. OnlyTo known.args.talks.old l known.args.vm) (sym known.end-talks)
-      (one_place known.args.talks.old known.loop-i.oldest known.args.vm _ (grind (known.if-oldest-ge4096.is, known.ranges)) known.requires.3)
+      (one_place known.args.talks.old known.loop-i.oldest known.args.vm _ (grind (known.if-oldest-ge4096.is, known.ranges)) known.requires.3
+        (subst (λ k. Among (first_four known.args.what k) known.loop-i.oldest) (sym ip_)
+          (subst (λ k. Among k known.loop-i.oldest) known.first_of-start.ensures.value.1 near_)))
 
 pub note_in_six-returns-then-same {𝓁} : note_in_six-returns-then-same-goal {𝓁}
 note_in_six-returns-then-same known =
     subst (λ l. OnlyToSix known.args.talks.old l known.args.vm) (sym known.end-talks)
-      (one_place_six known.args.talks.old known.n.result known.args.vm _ (grind (known.n.is, known.ranges)) known.requires.2)
+      (one_place_six known.args.talks.old known.n.result known.args.vm _ (grind (known.n.is, known.ranges)) known.requires.2
+        (inr (known.loop-i.i, known.loop-i-test.is, known.n.is ∙ ap (λ k. (k + known.loop-i.i) % 4096) known.first_six-start.ensures.value.1)))
 
 pub note_in_six-returns {𝓁} : note_in_six-returns-goal {𝓁}
 note_in_six-returns known =
+    let near_ : Among known.first_six-start.result known.loop-i.oldest = elim known.loop-i.invariant.3 [
+      | inl none ↦ absurd (omega (none, known.if-oldest-ge4096.is)) | inr is ↦ is ] in
     subst (λ l. OnlyToSix known.args.talks.old l known.args.vm) (sym known.end-talks)
-      (one_place_six known.args.talks.old known.loop-i.oldest known.args.vm _ (grind (known.if-oldest-ge4096.is, known.ranges)) known.requires.2)
+      (one_place_six known.args.talks.old known.loop-i.oldest known.args.vm _ (grind (known.if-oldest-ge4096.is, known.ranges)) known.requires.2
+        (inr (subst (λ k. Among k known.loop-i.oldest) known.first_six-start.ensures.value.1 near_)))
 
 yes_or_no : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 yes_or_no true = inl refl
