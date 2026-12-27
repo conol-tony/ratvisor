@@ -781,6 +781,8 @@ pub const BAD_PORT: u64 = 22;
 pub const NO_FORWARD_SLOT: u64 = 23;
 /// It would break another rule of the graph, or a generation is at its end.
 pub const REFUSED: u64 = 24;
+/// `the machine is saved`: suspended, or for branches only. What it goes on with has its network in it.
+pub const SEALED: u64 = 25;
 
 /// Whether machine `vm` is in a set.
 fn in_set(who: u64, vm: u64) -> bool
@@ -964,11 +966,17 @@ pub fn edit_port(graph: &mut Graph, busy: u64, vm: u64, mode: u64, switch: u64, 
     if plug(graph, vm, stopped, mode, switch, count, vlans) { DONE } else { REFUSED }
 }
 
-/// Takes the cable out, of a machine that runs too.
-pub fn edit_unplug(graph: &mut Graph, vm: u64) -> u64
-    ensures done { result ≡ 0 → specs.Fine graph.new × ((specs.port graph.new vm).mode ≡ 1) }
+/// Takes the cable out, of a machine that runs too; but not of one that is `sealed`, a bit each.
+pub fn edit_unplug(graph: &mut Graph, sealed: u64, vm: u64) -> u64
+    ensures done { result ≡ 0 → (specs.test_bit sealed vm ≡ false) × specs.Fine graph.new × ((specs.port graph.new vm).mode ≡ 1) }
     ensures refused { result ≢ 0 → graph.new ≡ graph.old }
 {
+    if vm >= 64 {
+        return REFUSED;
+    }
+    if in_set(sealed, vm) {
+        return SEALED;
+    }
     if unplug(graph, vm) { DONE } else { REFUSED }
 }
 

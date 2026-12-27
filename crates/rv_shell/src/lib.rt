@@ -24,6 +24,7 @@ use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
 use rv_switch::{ACCESS, BAD_ADDRESS, BAD_VLANS, Gateway, Graph, NO_NAT, PORT_TAKEN, PRIVATE, Port, REFUSED, Switch, TRUNK, UNAVAILABLE, UNKNOWN_SWITCH, UNPLUGGED, gateway_from, graph_check,
     port_from, switch_from, turned, uplink_from};
+use rv_switch::SEALED;
 use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink, edit_uplink, gateway_row, graph_put, may_forward, network_in, plan,
     port_into, switch_named, switch_row, uplink_row, vlan_in, vlans_in};
 use rv_term::{Term, attach, detach, follow, no_term};
@@ -4465,6 +4466,20 @@ fn erase_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, vol: u64) -> u6
     if settle(hw, disks) { DONE } else { FAILED }
 }
 
+/// Whether the inventory has the machine with the ID `id` as suspended or for branches only: what it goes on with has its network in it.
+fn sealed_id(disks: &Disks, id: u64) -> bool
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        let at = (64 + i * 64) as usize;
+        if id != 0 && disks.volumes.work.graph[at] == id && disks.volumes.work.graph[at + 6] != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Has port `port` outside lead to port `inner` of the machine in place `vm`, or nowhere any more if that is 0.
 fn forward_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, port: u64, vm: u64, inner: u64) -> u64
     requires { specs.Orderly disks.old × (port ≢ 0) }
@@ -4485,8 +4500,16 @@ fn forward_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, port: u64, vm
             put_text(hw, b"no: that port is not forwarded\r\n");
             return NOT_SO;
         }
+        if sealed_id(disks, disks.volumes.work.draft[(at + 1) as usize]) {
+            tell_net(hw, SEALED);
+            return NOT_SO;
+        }
         put_zeros(disks, at, 8);
         return save(hw, trial, disks);
+    }
+    if sealed_id(disks, disks.volumes.work.draft[(64 + vm % 64 * 64) as usize]) {
+        tell_net(hw, SEALED);
+        return NOT_SO;
     }
     if at != 0 {
         tell_net(hw, PORT_TAKEN);
@@ -5470,6 +5493,7 @@ fn tell_net(hw: &mut Hw, why: u64)
         else if why == 19 { b"the VLAN has a gateway already\r\n" }
         else if why == 20 { b"the VLAN has no gateway\r\n" }
         else if why == 21 { b"there is no uplink\r\n" }
+        else if why == SEALED { b"the machine is suspended or for branches only: its network stays as it was saved\r\n" }
         else { b"refused: a number is used up, or this cannot be\r\n" });
 }
 
@@ -5500,12 +5524,26 @@ fn busy_ones(vms: &Vms, disks: &Disks) -> u64
     some
 }
 
+/// Those that the inventory has as suspended or for branches only, a bit each.
+fn sealed_ones(disks: &Disks) -> u64
+{
+    let mut some: u64 = 0;
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if disks.volumes.mounted && disks.volumes.work.graph[64 + i * 64 + 6] != 0 {
+            some = some | 1 << i as u64;
+        }
+        i += 1;
+    }
+    some
+}
+
 /// What `edit_net` answers when it has said itself why nothing is done.
 const SAID: u64 = 99;
 
 /// Does what a `net` command says to `graph`, and to nothing else. `id` is for a new switch, and `vm` gets the machine that it names. The
 /// answer is `DONE`, why `rv_switch` refuses it, or `SAID`; only after `DONE` the graph is another.
-fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize, cmd: usize, busy: u64, forwards: u64, id: u64, graph: &mut Graph, vm: &mut u64) -> u64
+fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize, cmd: usize, busy: u64, sealed: u64, forwards: u64, id: u64, graph: &mut Graph, vm: &mut u64) -> u64
     requires { (len ≤ 96) × specs.Named vms.now }
     ensures { hw.new ≡ hw.old }
 {
@@ -5538,7 +5576,7 @@ fn edit_net(hw: &mut Hw, vms: &Vms, lease: &Lease, bytes: &[u8; 96], len: usize,
         }
         *vm = its;
         if cmd == CMD_NET_UNPLUG {
-            return edit_unplug(graph, its);
+            return edit_unplug(graph, sealed, its);
         }
         if cmd == CMD_NET_PRIVATE {
             return edit_port(graph, busy, its, PRIVATE, 0, 0, &[0; 8]);
@@ -5713,7 +5751,7 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     let id = id_for(disks, &shell.wires.graph, cmd);
     let busy = busy_ones(&shell.vms, disks);
     let mut vm: u64 = 64;
-    let why = edit_net(hw, &shell.vms, &shell.lease, &shell.typed.bytes, shell.typed.len, cmd, busy, forwarded(&shell.ways), id, &mut shell.trial, &mut vm);
+    let why = edit_net(hw, &shell.vms, &shell.lease, &shell.typed.bytes, shell.typed.len, cmd, busy, sealed_ones(disks), forwarded(&shell.ways), id, &mut shell.trial, &mut vm);
     if why != DONE {
         if why != SAID {
             tell_net(hw, why);
