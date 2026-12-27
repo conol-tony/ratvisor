@@ -17,7 +17,7 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
-from std.Bool use cond, ◌&&◌
+from std.Bool use cond, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -64,6 +64,9 @@ pub record Share : Type 0 where
   -- And what `put` was when each copy of `copy` was made, by the copy's number and the place: so a contract can
   -- say what a frame had when it was handed over, and not only afterwards.
   pub seen : ℕ → ℕ → ℕ
+  -- By where a machine's memory starts, how often that may have come to be written without a copy or a word of it in
+  -- `Machine`: the machine was given to a processor, or got this memory, or lost it (`stamp`).
+  pub stirred : ℕ → ℕ
 
 -- Two ranges, each a start and a length, that do not meet, or one of them is empty.
 abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
@@ -78,7 +81,8 @@ released s place = record s { order = put1 s.order place 0 }
 
 abbrev pub offered : Share → ℕ → ℕ → ℕ → ℕ → Share
 offered s v cpu place order =
-    record s { clear = put3 s.clear v cpu place 0; given = put2 s.given cpu place order }
+    record s { clear = put3 s.clear v cpu place 0; given = put2 s.given cpu place order;
+               stirred = put1 s.stirred (s.at v) (s.stirred (s.at v) + 1) }
 
 abbrev pub withdrawn : Share → ℕ → ℕ → Share
 withdrawn s cpu place = record s { given = put2 s.given cpu place 0 }
@@ -87,7 +91,9 @@ abbrev pub seen_clear : Share → ℕ → ℕ → ℕ → Share
 seen_clear s v cpu place = record s { clear = put3 s.clear v cpu place 1 }
 
 abbrev pub settled : Share → ℕ → ℕ → ℕ → Share
-settled s v base size = record s { at = put1 s.at v base; long = put1 s.long v size }
+settled s v base size =
+    record s { at = put1 s.at v base; long = put1 s.long v size;
+               stirred = λ x. cond (eqb x base || eqb x (s.at v)) (s.stirred x + 1) (s.stirred x) }
 
 -- No place of any processor has the machine, or can come to have it.
 abbrev pub Quiet : Share → ℕ → Type 0
@@ -148,6 +154,7 @@ share_of w cpu = record {
   copy = λ _ _. 0;
   put = λ _. 0;
   seen = λ _ _. 0;
+  stirred = λ _. 0;
 }
 
 -- Nobody's from `base` on, for `size` bytes.

@@ -59,7 +59,7 @@ machine's first processor.
 | 6 | the secondary controls of the VMCS |
 | 7 | how many leaves are listed, 0–146 |
 | 8–71 | the parts of the vector state, 0–63: bytes, and where it starts from bit 32 on; 0 for one that is not there, and for 0 and 1 |
-| 72–509 | the leaves of CPUID, three words each: leaf and subleaf, EAX and EBX, ECX and EDX, the first lowest |
+| 72–509 | the leaves of CPUID, three words each: leaf and subleaf, EAX and EBX, ECX and EDX, the first lowest. 0 for what is not the same on every processor or at every time: the APIC ID in leaf 1, EDX of leaves 0xb and 0x1f, and EBX of leaf 0xd |
 
 ## A processor's record
 
