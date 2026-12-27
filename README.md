@@ -626,7 +626,8 @@ one request from end to end: what the ring had next was asked of the volume that
 said; the machine is told that it went well only if the volumes' code said so, and of this request; and it gets at most the bytes that it asked for, and none if
 it failed. `Hung` says of a hung drive that the error is for the request that was taken. Both say it, as
 `Refused` does of the ring's next, by what the machine's reads had when all was over, also if the machine was told nothing: nothing that was
-read before is changed by what comes after (`AskedOf`, `AskedBefore`). That a slot in which a drive is at work is
+read before is changed or forgotten by what comes after, and the request's own reads are among it (`AskedOf`, `ReadsKept`;
+`shortened_hung_refused` and `shortened_done_refused` are controls). That a slot in which a drive is at work is
 one that a machine waits for is part of the type `Slots` (`open`), so it holds wherever there is one, and no code has to put it right.
 Not proved: that these were read as the machine wrote them;
 that the stub found the right partition; that the writes to NVMe's queue do what they are for; what the controller itself writes in its memory, and what the area's own primitives (`stick_send`

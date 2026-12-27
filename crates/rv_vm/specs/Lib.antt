@@ -146,6 +146,11 @@ AsksOnly old new = new ≡ record old { asks = new.asks; ask = new.ask; taken = 
 abbrev pub AskedBefore : Machine → Machine → Type 0
 AskedBefore old new = (i n : ℕ) → i < old.asks → new.ask i n ≡ old.ask i n
 
+-- And none of it is forgotten: at least as much counts as read as before. `AskedBefore` alone does not say so, as `ask` has a value
+-- for every number, also those from `asks` on, which were not read.
+abbrev pub ReadsKept : Machine → Machine → Type 0
+ReadsKept old new = (old.asks ≤ new.asks) × AskedBefore old new
+
 -- Two reads from number `i` on, of the four bytes at `at`; what they gave, the lowest first; and of four reads.
 abbrev pub FourAt : Machine → ℕ → ℕ → Type 0
 FourAt m i at = (m.ask i 0 ≡ at) × (m.ask (i + 1) 0 ≡ at + 2)
@@ -678,15 +683,15 @@ Untold old new = (new.tells ≡ old.tells) × (new.told ≡ old.told)
 unfoldable pub Refused : Machine → Machine → ℕ → ℕ → Type 0
 Refused old new base size = Untold old new
   ⊎ ((rings : ℕ) × (head : ℕ) × (at : Machine) × (status : ℕ) × NextOf new old.asks base rings head × Untold old at
-      × (1 ≤ status) × ToldEnd at new base size head status 1 × AskedBefore old at × AskedBefore at new)
+      × (1 ≤ status) × ToldEnd at new base size head status 1 × ReadsKept old at × ReadsKept at new × (old.asks + 2 ≤ at.asks))
 
 -- The next in the ring ended with status 1, and nothing was copied to the machine: `at` is how things were once it was taken.
--- All that was read of the machine by then is still what was read when this is over (`AskedBefore`), so the request is the one
+-- All that was read of the machine by then is still what was read when this is over, the request's twelve reads among it (`ReadsKept`), so the request is the one
 -- that `new` has, whether the machine was told or not.
 unfoldable pub Hung : Machine → Machine → ℕ → ℕ → Type 0
 Hung old new base size = (r : Request) × (at : Machine) × AskedOf at old.asks base r × Untold old at
   × ToldEnd at new base size r.head 1 1 × (new.share ≡ at.share)
-  × AskedOf new old.asks base r × AskedBefore old at × AskedBefore at new
+  × AskedOf new old.asks base r × ReadsKept old at × ReadsKept at new × (old.asks + 12 ≤ at.asks)
 
 -- What a request does to the volumes when it goes well, from how they were, `old`: the volume is the one that `of` has for
 -- machine `vm`, and the sectors and bytes are the request's own. What is written are the words that were taken in for it.
@@ -714,7 +719,7 @@ VolumeOnly old new vm r = old.volumes.usable ≡ true
 -- The next request in the ring was done on the machine's volume. `at` is how things were once it was taken, with what it
 -- writes; `mid` is the disks as they were when the volume was asked; and `good` says whether that went well. Only then does the
 -- machine hear that it did, and get data; and never more than it asked for, which is what its descriptors had (`DataOf`). What
--- was read of the machine by `at` is still that at the end, so `r` is the request that `new` has, whether the machine was told or not.
+-- was read of the machine by `at` is still that at the end, and counts as read, so `r` is the request that `new` has, whether the machine was told or not.
 unfoldable pub VolumeDone : Machine → Machine → Disks Token Medium → Disks Token Medium → ℕ → ℕ → ℕ → Type 0
 VolumeDone old new was is base size vm = (r : Request) × (at : Machine) × (mid : Disks Token Medium) × (good : Bool)
   × AskedOf at old.asks base r × (r.kind ≢ 3 → DataOf old at base r)
@@ -723,7 +728,7 @@ VolumeDone old new was is base size vm = (r : Request) × (at : Machine) × (mid
   × (mid.of ≡ was.of) × Untouched was.volumes mid.volumes × VolumeOnly mid is vm r × (good ≡ true → VolumeGood mid is vm r)
   × Between at.share new.share base size (data_of 30) (at_most 131072 r.bytes) 1
   × ((good ≡ false) ⊎ (r.kind ≢ 1) → new.share ≡ at.share)
-  × AskedOf new old.asks base r × AskedBefore old at × AskedBefore at new
+  × AskedOf new old.asks base r × ReadsKept old at × ReadsKept at new × (old.asks + 12 ≤ at.asks)
   × ((bytes : ℕ) × (bytes ≤ r.bytes + 1) × ToldEnd at new base size r.head (cond good 0 1) bytes)
 
 -- What a write to the interrupt command register asks, as the processor's manual has it (volume 3, 12.6.1): the kind is
