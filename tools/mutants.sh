@@ -2654,8 +2654,9 @@ rv_shell ¦ shell-clone-next-machine ¦         shell.told = clone_vm(hw, &mut s
 ~rv_shell ¦ shell-format-always-anyway ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = renew(disks, hw, true);
 # `stor format` does nothing and says that it is done.
 rv_shell ¦ shell-format-not-called ¦         let outcome = renew(disks, hw, anyway); ¦         let outcome = Outcome::Done;
+# Outside the proofs: which word it is; `inventory.py demo RUN_DIR damage` refuses it.
 # It is done with any word after it.
-rv_shell ¦ shell-format-any-word ¦         if fresh && start2 < len && !is_word( ¦         if false && !is_word(
+~rv_shell ¦ shell-format-any-word ¦         if fresh && start2 < len && !is_word( ¦         if false && !is_word(
 # `stor` does nothing and says that it is done.
 rv_shell ¦ shell-volume-not-called ¦         shell.told = volume_command(hw, &shell.vms, disks, &mut shell.info, &shell.typed.bytes, len, end); ¦         shell.told = DONE;
 # `stor clone` takes the volume to copy for the new one.
