@@ -3016,7 +3016,7 @@ pub struct Way {
 /// the ways in were made that lead to it; the way over the uplink; and how many frames from the wire were refused, and for the
 /// wire that the card did not take; ratvisor's address outside that the connections are from, and the mask of its network; whether
 /// the last turn of the firmware's card was a switch's, how many turns since then the machines at switches had no way to it, and those whose
-/// last frame went outside; the machines that were told that the cable of their card is out.
+/// last frame went outside; the machines that were told that the cable of their card is out; and those whose place is held (`hold`).
 /// Only the shell's processor has them.
 #[derive(Drop)]
 pub struct Wires {
@@ -3034,6 +3034,7 @@ pub struct Wires {
     pub waits: u64,
     pub outward: u64,
     pub cut: u64,
+    pub held: u64,
 }
 
 /// No switches: every machine has its private network, with the card that its place has, as long as nobody gives the places
@@ -3047,7 +3048,7 @@ pub fn no_wires() -> Wires
         graph.ports[vm as usize].mac = turned(card_mac(vm));
         vm += 1;
     }
-    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0, outside: 0, mask: 0, sent: false, waits: 0, outward: 0, cut: 0 }
+    Wires { graph, gates: [Gate { stage: OPEN, owner: 0, binding: 0 }; 64], turn: 0, drops: [0; 128], bound: [0; 64], way: Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT }, wire_refused: 0, wire_full: 0, outside: 0, mask: 0, sent: false, waits: 0, outward: 0, cut: 0, held: 0 }
 }
 
 /// How far a machine's gate is open now.
@@ -3063,17 +3064,62 @@ pub fn stage_of(hw: &Hw, wires: &Wires, vm: u64) -> u64
 }
 
 /// Opens the gate for the machine that has the place now, at the port that it has now, whose connections begin with this one.
-/// A clone is `fresh`: first only what gives it its own addresses goes through.
+/// A clone is `fresh`: first only what gives it its own addresses goes through. A place that is held stays shut.
 pub fn admit(hw: &Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64, fresh: bool)
     ensures { wires.new.graph ≡ wires.old.graph }
     ensures others { (i : ℕ) → i % 64 ≢ vm % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
     ensures talks { specs.NoTalk fours.new (vm % 64) × specs.NoTalkSix sixes.new (vm % 64) }
+    ensures kept { specs.KeepsTalks fours.old fours.new (vm % 64) × specs.KeepsTalksSix sixes.old sixes.new (vm % 64) }
     ensures place { specs.get_or lease.new.six.places (vm % 64) 0 ≡ 0 }
+    ensures held { (wires.new.held ≡ wires.old.held) × (specs.closed wires.old.held vm ≡ true → (specs.gate wires.new (vm % 64)).stage ≡ 0) }
 {
     leave(hw, wires, lease, fours, sixes, vm);
+    if held(wires, vm) {
+        return;
+    }
     let owner = hw_word_get(hw, owner_at(vm, OWNER_GENERATION));
     let binding = wires.graph.ports[(vm % 64) as usize].binding;
     wires.gates[(vm % 64) as usize] = Gate { stage: if fresh { FRESH } else { OPEN }, owner, binding };
+}
+
+/// Whether a machine's place is held.
+pub fn held(wires: &Wires, vm: u64) -> bool
+    ensures { result ≡ specs.closed wires.now.held vm }
+{
+    wires.held >> vm % 64 & 1 != 0
+}
+
+/// Shuts a machine's gate as `leave` does, and keeps it shut whoever calls `admit`, until `release`: nobody knows whether a processor
+/// still runs who had the place, or who has it.
+pub fn hold(hw: &Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], vm: u64)
+    ensures { (wires.new.graph ≡ wires.old.graph) × (specs.closed wires.new.held vm ≡ true) }
+    ensures shut { (specs.gate wires.new (vm % 64)).stage ≡ 0 }
+    ensures others { (i : ℕ) → i % 64 ≢ vm % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    ensures talks { specs.NoTalk fours.new (vm % 64) × specs.NoTalkSix sixes.new (vm % 64) }
+    ensures kept { specs.KeepsTalks fours.old fours.new (vm % 64) × specs.KeepsTalksSix sixes.old sixes.new (vm % 64) }
+    ensures place { specs.get_or lease.new.six.places (vm % 64) 0 ≡ 0 }
+{
+    leave(hw, wires, lease, fours, sixes, vm);
+    keep_shut(wires, vm);
+}
+
+/// The same, but for the connections, which stay until `admit` or `leave`; with the gate shut nothing goes over them.
+pub fn keep_shut(wires: &mut Wires, vm: u64)
+    ensures { (specs.gate wires.new (vm % 64)).stage ≡ 0 }
+    ensures held { (wires.new.graph ≡ wires.old.graph) × (specs.closed wires.new.held vm ≡ true) }
+    ensures others { (i : ℕ) → i % 64 ≢ vm % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    wires.gates[(vm % 64) as usize].stage = SHUT;
+    wires.held = wires.held | 1 << vm % 64;
+}
+
+/// Ends that, once all processors have left the place for certain. The gate stays shut until `admit`.
+pub fn release(wires: &mut Wires, vm: u64)
+    ensures { wires.new ≡ record wires.old { held = wires.new.held } }
+{
+    if held(wires, vm) {
+        wires.held = wires.held ^ 1 << vm % 64;
+    }
 }
 
 /// Opens the gate of a clone that has its own addresses, for all. The result is false if it is another machine's by now, or
@@ -3098,6 +3144,7 @@ pub fn leave(hw: &Hw, wires: &mut Wires, lease: &mut Lease, fours: &mut [Talk; 4
     ensures graph { wires.new ≡ record wires.old { gates = wires.new.gates } }
     ensures others { (i : ℕ) → i % 64 ≢ vm % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
     ensures talks { specs.NoTalk fours.new (vm % 64) × specs.NoTalkSix sixes.new (vm % 64) }
+    ensures kept { specs.KeepsTalks fours.old fours.new (vm % 64) × specs.KeepsTalksSix sixes.old sixes.new (vm % 64) }
     ensures place { specs.get_or lease.new.six.places (vm % 64) 0 ≡ 0 }
 {
     wires.gates[(vm % 64) as usize].stage = SHUT;

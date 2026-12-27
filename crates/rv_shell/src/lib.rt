@@ -18,7 +18,7 @@ use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
-use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, leave as gate_leave, profile_now, stage_of, station_now, uplink_close,
+use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
     uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
@@ -1477,7 +1477,8 @@ fn put_place(hw: &Hw, graph: &Graph, vms: &Vms, disks: &Disks, vm: u64, generati
 }
 
 /// Shuts the gate of each place that is another owner's than before, and makes its words the new one's; and opens it for a machine that
-/// runs. Also for one whose cable was taken out, as soon as the drive is known to have that. This comes after each key, before any
+/// runs. Also for one whose cable was taken out, as soon as the drive is known to have that; but not for one whose start was not
+/// finished (`start_vm`), before it was stopped for certain. This comes after each key, before any
 /// frame moves, so no frame is anybody else's. Of the shell only gates, connections and what is noted of the places change.
 pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
     ensures { (hw.new ≡ hw.old) × (shell.new.vms ≡ shell.old.vms) × (shell.new.typed ≡ shell.old.typed) × (shell.new.term ≡ shell.old.term) }
@@ -1498,7 +1499,10 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
             }
             shell.placed[slot] = shell.vms.owner[slot];
         }
-        if runs && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
+        if !runs {
+            release(&mut shell.wires, vm);
+        }
+        if runs && !place_held(&shell.wires, vm) && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
             put_port(hw, &shell.wires.graph, vm);
             gate_admit(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm, false);
         }
@@ -1508,7 +1512,7 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
 
 /// Starts a machine that does not run. What its volume has says which system goes with it, so the drive is asked for
 /// that first, and if it does not say it the machine does not start.
-fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
+fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disks: &mut Disks, number: u64) -> u64
     requires {
         specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
           × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
@@ -1579,8 +1583,9 @@ fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &
     }
     let size = vms.size[slot];
     let base = vms.base[slot];
-    // Before its first instruction its place says who it is. Its gate is opened for that owner by `settle_places`, before any frame moves.
-    put_place(hw, graph, vms, disks, number, next_owner(vms.owner[slot]));
+    // Before its first instruction its place says who it is. Its gate is opened for that owner by `settle_places`, before any frame moves,
+    // and only if it runs for certain.
+    put_place(hw, &wires.graph, vms, disks, number, next_owner(vms.owner[slot]));
     identity_ask(hw, number, 1, 0);
     let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
     if status == STARTED {
@@ -1598,14 +1603,18 @@ fn start_vm(hw: &mut Hw, layout: &Layout, graph: &Graph, vms: &mut Vms, disks: &
     } else if status == TOO_FEW {
         put_text(hw, b"not started: the processors but the shell's have 16 places each, and too few are free\r\n");
     } else if status == STUCK {
-        // It may still run, so its memory stays its own until it is stopped.
+        // It may still run, so its memory stays its own until it is stopped, and so do the words of its place, which already have its owner;
+        // and it has no network.
         mark(vms, slot, RUNNING);
+        keep_shut(wires, number);
         put_text(hw, b"a processor did not answer, and another does not let go: stop it, and start it again\r\n");
     } else {
         put_text(hw, b"not started: a processor did not answer\r\n");
     }
     // Nobody has its place then but the owner from before.
-    put_place(hw, graph, vms, disks, number, vms.owner[slot]);
+    if status != STUCK {
+        put_place(hw, &wires.graph, vms, disks, number, vms.owner[slot]);
+    }
     FAILED
 }
 
@@ -5867,7 +5876,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             return;
         }
         look_in(disks);
-        shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, vm);
+        shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, vm);
         look_away(disks);
         return;
     }
@@ -6283,7 +6292,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     }
     if cmd == CMD_VM_START {
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
-        shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target);
+        shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target);
         return NEXT_KEY;
     }
     if cmd == CMD_VM_STOP {
