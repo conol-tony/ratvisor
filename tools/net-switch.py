@@ -651,6 +651,18 @@ def private(lab, rng, rounds):
         lab.is_("its own address", got[1][58:62], bytes([10, 213, vm, 2]))
     lab.is_("not to the switch", lab.got(2), [])
     lab.is_("nor from it", lab.deliver(2, arp(mac(lab, 2), bytes([10, 213, 2, 2]), bytes([10, 213, 2, 1])), {}), {})
+    lab.machine(3, ACCESS, 7, [10])
+    lab.is_("the switch works beside a private machine 0", list(lab.deliver(2, frame_of(MANY, mac(lab, 2), body_of(60)))), [3])
+
+
+def beside(lab, rng, rounds):
+    """A private machine is served beside a machine 0 that is at a switch."""
+    three(lab)
+    lab.machine(5)
+    lab.send(5, arp(mac(lab, 5), bytes([10, 213, 5, 2]), bytes([10, 213, 5, 1])))
+    lab.run()
+    lab.is_("an answer", [f[12:14].hex() for f in lab.got(5) if f[12:14] != b"\x86\xdd"], ["0806"])
+    lab.is_("and nobody else hears it", [lab.got(vm) for vm in range(3)], [[], [], []])
 
 
 def outside(lab, rng, rounds):
@@ -703,7 +715,7 @@ def anything(lab, rng, rounds):
     lab.is_("some of them go on", passed > rounds // 10, True)
 
 
-SCENARIOS = [unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, outside, refused, anything]
+SCENARIOS = [unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 def main():
