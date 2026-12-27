@@ -11,11 +11,11 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   recover   cuts in the middle of a cold clone and of a deletion: ratvisor says so, changes nothing else, and `stor recover` ends it
   upgrade   an area of 0.1: `stor upgrade` writes sectors 1 and 0 and nothing else; each cut is a good area of either; it can be done again
   damage    header, selector or bank damaged: nothing is used and nothing is written
-  late      with --usb: a disk that is plugged in after a machine was made is left alone until that is gone
+  late      with --usb: a disk that was not there at the start is left alone; one that is pulled out and put back is as it was
   stall     how long each change took
 
 RUN_DIR gets demo.txt and each run's console. The exit status is 0 if all is as it should be. SEED may name the mixes (1)."""
-import hashlib, importlib.util, os, random, re, shutil, struct, subprocess, sys, tempfile
+import hashlib, importlib.util, os, random, re, shutil, struct, subprocess, sys, tempfile, time
 from contextlib import contextmanager
 
 sys.dont_write_bytecode = True
@@ -112,10 +112,22 @@ def write(file, entry):
     os.pwrite(file, entry[1], entry[0] * 512)
 
 
-def read(disk):
+class Noted(volumes.Area):
+    """An area that notes which sectors of the drive were read: what is written elsewhere cannot change what was found."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.noted = set(range(self.start))             # the partition table, too
+
+    def read(self, sector, count):
+        self.noted.update(range(self.start + sector, self.start + sector + count))
+        return super().read(sector, count)
+
+
+def read(disk, area=None):
     """(generation, all that the inventory says), or what is wrong with it."""
     try:
-        it = inventory.Inventory(volumes.Area(disk))
+        it = inventory.Inventory(area or volumes.Area(disk))
     except inventory.Damaged as why:
         return None, str(why)
     g = it.graph
@@ -126,8 +138,8 @@ def read(disk):
     return it.generation, (says, g.pending and g.pending["kind"])
 
 
-def is_new(disk):
-    return volumes.Area(disk).read(0, 1)[:8] == inventory.HEADER
+def is_new(area):
+    return area.read(0, 1)[:8] == inventory.HEADER
 
 
 def every_cut(run, base, log, disk, what, old_good=None):
@@ -139,13 +151,18 @@ def every_cut(run, base, log, disk, what, old_good=None):
 
     def judge(name, where, order):
         nonlocal last
-        if not is_new(name):
+        area = Noted(name)
+        if order:
+            looked.clear()
+        if not is_new(area):
             if old_good and not old_good(name):
                 bad.append(f"{where}: neither an area of 0.1 nor of 0.2")
             elif last >= 0 and order:
                 bad.append(f"{where}: no inventory any more")
             return
-        generation, says = read(name)
+        generation, says = read(name, area)
+        if order:
+            looked.update(area.noted)
         if generation is None:
             bad.append(f"{where}: {says}")
         elif order:
@@ -157,7 +174,7 @@ def every_cut(run, base, log, disk, what, old_good=None):
         else:
             mix.append((generation, says, where))
 
-    mix = []
+    mix, looked = [], set()
     try:
         judge(disk, 0, True)
         for i, entry in enumerate(all_, 1):
@@ -173,13 +190,13 @@ def every_cut(run, base, log, disk, what, old_good=None):
                         judge(mixed, f"a mix before {i}", False)
                         mixes += 1
                 open_ = []
-                subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, f"{disk}.flushed"], check=True)
                 continue
             if not open_:
                 subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, f"{disk}.flushed"], check=True)
             open_.append(entry)
             write(file, entry)
-            judge(disk, i, True)
+            if not looked or any(entry[0] + n in looked for n in range(len(entry[1]) // 512)):
+                judge(disk, i, True)
             cuts += 1
         for generation, says, where in mix:
             if seen.get(generation) != says:
@@ -260,9 +277,10 @@ def main(args):
                     said = sh.asked("vm create other 256 1 0")
                     run.ok(f"{kind} cut after {i} writes and flushes: another change has to wait", AGAIN in said, said)
                     run.ok("nothing was done by itself", read(after) == was, read(after))
-                    said = sh.asked("vm start db")
-                    run.ok("a machine that it is not about starts", "started vm db" in said, said)
-                    sh.asked("vm stop db")
+                    if "'name': 'db'" in was[1][0]:        # else there is no other machine yet
+                        said = sh.asked("vm start db")
+                        run.ok("a machine that it is not about starts", "started vm db" in said, said)
+                        sh.asked("vm stop db")
                     first, one = sh.asked(AGAIN), read(after)
                     run.ok("`stor recover` ends it", one[0] is not None and one[1][1] is None and one[0] > was[0], (first, one))
                     second = sh.asked(AGAIN)
@@ -306,7 +324,7 @@ def main(args):
             said = sh.asked("stor upgrade")
             run.ok("one that was cut between them is done again", "upgraded" in said, said)
     if "late" in want and usb:
-        tool("volumes", "make", disk, "96").check_returncode()
+        shutil.copyfile(base, disk)
         with run.started("late-made", disk) as sh:
             sh.asked("stor format")
             sh.asked("vm create web 256 1 0")
@@ -314,17 +332,21 @@ def main(args):
         with run.started("late", disk, plugged=False) as sh:
             run.ok("a machine that is kept nowhere", "created" in sh.asked("vm create here 256 1 0"))
             sh.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="file", id="stick")
-            for _ in range(20):
-                said = sh.asked("stor list")
-                if "no USB" not in said and "no partition" not in said:
-                    break
-            listed = sh.asked("vm list")
-            run.ok("the disk's machines are not mixed with it", "here" in listed and "web" not in listed, listed)
+            time.sleep(3)
+            said, listed = sh.asked("stor list"), sh.asked("vm list")
+            run.ok("a disk that was not there at the start is not used", "has a partition" in said and "here" in listed and "web" not in listed, (said, listed))
             run.ok("and nothing is written", digest(disk) == was)
-            sh.asked("vm delete here")
-            sh.asked(AGAIN)
-            listed = sh.asked("vm list")
-            run.ok("when that is gone, all of the disk's are there", "web" in listed, listed)
+        with run.started("pulled", disk) as sh:
+            before = state(sh)
+            sh.qmp("device_del", id="stick")
+            time.sleep(2)
+            said = sh.asked("vm create more 256 1 0")
+            run.ok("the disk is pulled out: a change is not told as done", "created" not in said, said)
+            sh.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="file", id="stick")
+            time.sleep(4)
+            said, now = sh.asked(AGAIN), state(sh)
+            run.ok("it is put back: all is as before", now == before, (said, now))
+            run.ok("and changes are kept again", "created" in sh.asked("vm create more 256 1 0") and "more" in repr(read(disk)))
     for name in (base, disk, log, after, f"{out}/old.raw"):
         if os.path.exists(name) and not run.wrong:
             os.unlink(name)
