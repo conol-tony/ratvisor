@@ -8,7 +8,7 @@
 ghost { from native.List use get_or };
 ghost { from Rattle.rv_volumes.types use Created, Done, DriveFailed, Failed, Full, Refused };
 
-use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, OTHER_MEDIUM, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare,
+use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, OTHER_MEDIUM, NO_VOLUME, area_driven, copy_named, erase, find_inventory, find_named, free_chunks, give, has_partition, make_named, name_of, open, renew, set_bare, sync_all,
     pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
 use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
@@ -2347,6 +2347,23 @@ fn no_way(ways: &Ways) -> bool
     true
 }
 
+/// Makes the ways in just those that the inventory has, each for the port that its machine has. If one can't be, there are none.
+fn lead_back(bank: &Bank, wires: &mut Wires, ways: &mut Ways) -> bool
+    ensures { wires.new.graph ≡ wires.old.graph }
+{
+    ways.ways = [0; 64];
+    let mut i: usize = 0;
+    while i < 64 {
+        let at = 5696 + i * 8;
+        if bank[at] != 0 && forward_back(wires, ways, bank[at], place_of(bank, bank[at + 1]), bank[at + 2], bank[at + 3]) != DONE {
+            ways.ways = [0; 64];
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Makes the machines, their disks and their network what the inventory says that is selected, as one: at the start, after each change
 /// that was published, and after one of which nobody knew whether it was. **Nothing of it is used before all of it was checked.**
 /// Every machine that is new here is stopped. If it can't be, the area is closed.
@@ -2362,7 +2379,7 @@ fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut
         result ≡ true → (disks.new.volumes.mounted ≡ true)
           × ((slot : ℕ) → slot < 64 → specs.RowFollowed disks.new.volumes.work.old.graph shell.new.vms slot)
           × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
-          × specs.GraphFine shell.new.trial
+          × specs.GraphFine shell.new.trial × (shell.new.wires.graph ≡ shell.new.trial)
     }
     ensures closed { result ≡ false → disks.new.volumes.mounted ≡ false }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
@@ -2387,17 +2404,13 @@ fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut
     if !take_up(disks, hw) {
         return false;
     }
-    let _ = load_graph(&disks.volumes.work.graph, &mut shell.wires.graph);
-    // `all_good` found that each of these can be: here it is bound to the port that its machine has.
-    shell.ways.ways = [0; 64];
-    let mut i: usize = 0;
-    while i < 64 {
-        let at = 5696 + i * 8;
-        let row = &disks.volumes.work.graph;
-        if row[at] != 0 {
-            let _ = forward_back(&mut shell.wires, &mut shell.ways, row[at], place_of(row, row[at + 1]), row[at + 2], row[at + 3]);
-        }
-        i += 1;
+    // Just the graph that was looked at, and no other reading of the inventory.
+    graph_put(&mut shell.wires.graph, &shell.trial);
+    // `all_good` found that each of these can be: here it is bound to the port that its machine has. If one can't be after all, nothing
+    // of the inventory is used any more.
+    if !lead_back(&disks.volumes.work.graph, &mut shell.wires, &mut shell.ways) {
+        shut(disks, BAD_GRAPH);
+        return false;
     }
     shell.pending = pending(&disks.volumes) != 0;
     true
@@ -5848,6 +5861,13 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
 {
     let wanted = shell.wires.graph.uplink.mode != PRIVATE;
     let stage = shell.wires.way.stage;
+    if wanted && disks.volumes.mounted && disks.volumes.work.graph[6220] != profile_now(hw) {
+        // Another card than the one that this uplink was made for, whatever its address. It stays unavailable.
+        if stage != WAY_SHUT && stage != WAY_DOUBT {
+            let _ = uplink_doubt(hw, &mut shell.wires, &mut shell.lease, fours, sixes);
+        }
+        return;
+    }
     if !wanted && stage == WAY_SHUT || wanted && (stage == WAY_WAITS || stage == WAY_OPEN) && !unavailable(disks) || shell.job.kind != 0 {
         return;
     }
@@ -5974,6 +5994,17 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     } else if told == DONE && (cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD) {
         list_ways(hw, &shell.vms, &shell.ways, &shell.lease);
     }
+}
+
+/// Has the drive keep what was written to the volumes. False if there are any and it did not say that it does.
+fn kept_all(hw: &Hw, disks: &mut Disks) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    if !disks.volumes.usable && !disks.volumes.mounted && disks.volumes.seal.area == 0 {
+        return true;
+    }
+    matches!(sync_all(disks, hw), Outcome::Done)
 }
 
 /// Does the command that was typed.
@@ -6179,7 +6210,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
           × ((specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now)
     }
     ensures refusal_keeps_volumes {
-        shell.new.told ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes
+        (specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_system specs.the_word_boot → specs.ArgsZero shell.old.typed.bytes shell.old.typed.len → specs.No) → shell.new.told ≢ 0 → specs.UnchangedOrFailed disks.old.volumes disks.new.volumes
     }
     ensures reports {
         specs.Pair shell.old.typed.bytes shell.old.typed.len specs.the_word_system specs.the_word_report
@@ -6481,6 +6512,11 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
     if cmd == CMD_SYSTEM_BOOT {
         if !stop_all(hw, layout, &mut shell.vms) {
             put_text(hw, b"a virtual machine does not stop: system reboot instead\r\n");
+            return NEXT_KEY;
+        }
+        // No machine writes any more. The next system is to find all that was written, so the drive has to say that it keeps it.
+        if !kept_all(hw, disks) {
+            put_text(hw, b"the drive did not say that it keeps what was written: system reboot instead\r\n");
             return NEXT_KEY;
         }
         if !give_back(hw) {
