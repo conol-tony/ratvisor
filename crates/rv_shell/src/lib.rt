@@ -1277,7 +1277,7 @@ fn add_card(line: &mut Line, mac: u64)
 }
 
 /// Lists the machines, and which volume and port each has, if not the usual.
-fn list(hw: &mut Hw, vms: &Vms, of: &[u64; 64], graph: &Graph)
+fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -1290,8 +1290,11 @@ fn list(hw: &mut Hw, vms: &Vms, of: &[u64; 64], graph: &Graph)
             add_number(&mut line, i as u64);
             add_text(&mut line, b" ");
             add_name(&mut line, vms.name_lo[i], vms.name_hi[i]);
+            let mode = if disks.volumes.mounted { disks.volumes.work.graph[64 + i * 64 + 6] } else { 0 };
             if vms.state[i] == RUNNING {
                 add_text(&mut line, b": running, ");
+            } else if mode != 0 {
+                add_text(&mut line, if mode == 1 { b": suspended, " } else { b": for branches only, " });
             } else {
                 add_text(&mut line, b": stopped, ");
             }
@@ -1306,11 +1309,11 @@ fn list(hw: &mut Hw, vms: &Vms, of: &[u64; 64], graph: &Graph)
             }
             end_line(hw, &mut line);
             let port = graph.ports[i];
-            if of[i] != 0 || port.mode != PRIVATE {
+            if disks.of[i] != 0 || port.mode != PRIVATE {
                 add_text(&mut line, b" ");
-                if of[i] != 0 {
+                if disks.of[i] != 0 {
                     add_text(&mut line, b" its disk is volume ");
-                    add_number(&mut line, of[i] - 1);
+                    add_number(&mut line, disks.of[i] - 1);
                 }
                 if port.mode != PRIVATE {
                     add_text(&mut line, b" its port is ");
@@ -2043,7 +2046,7 @@ fn render_report(
     add_number(&mut line, stats.stopped);
     add_text(&mut line, b" stopped");
     end_line(hw, &mut line);
-    list(hw, vms, &disks.of, &wires.graph);
+    list(hw, vms, disks, &wires.graph);
 
     let sectors = hw_disk_sectors(hw, AREA_DISK);
     if !has_area || sectors == 0 {
@@ -2776,6 +2779,29 @@ fn say_room(hw: &mut Hw, disks: &Disks)
     end_line(hw, &mut line);
 }
 
+/// Says how many volumes there are that belong to saved machines, and are in no list.
+fn say_hidden(hw: &mut Hw, disks: &Disks)
+    ensures { hw.new ≡ hw.old }
+{
+    if !disks.volumes.mounted {
+        return;
+    }
+    let mut count: u64 = 0;
+    let mut vol: u64 = 0;
+    while vol < VOLUMES {
+        if is_hidden(&disks.volumes.work.graph, vol) {
+            count = count.wrapping_add(1);
+        }
+        vol += 1;
+    }
+    if count != 0 {
+        let mut line = new_line();
+        add_text(&mut line, b"hidden, of saved machines: ");
+        add_number(&mut line, count);
+        end_line(hw, &mut line);
+    }
+}
+
 /// Lists the volumes.
 fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
@@ -2811,6 +2837,7 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     if !any {
         put_text(hw, b"there are no volumes\r\n");
     }
+    say_hidden(hw, disks);
     say_room(hw, disks);
     DONE
 }
@@ -4011,6 +4038,8 @@ fn greet_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks)
         look_away(disks);
     } else if volumes_ready(hw, disks) {
         let _ = list_volumes(hw, vms, disks);
+        put_text(hw, b"v1 area: it keeps volumes, but no machines, switches or forwards. stor upgrade makes it keep them, too.\r\n");
+        put_text(hw, b"There is no way back from that, and ratvisor 0.1 can't use it then: back the drive up first\r\n");
     }
 }
 
@@ -6329,7 +6358,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         return NEXT_KEY;
     }
     if cmd == CMD_VM_LIST {
-        list(hw, &shell.vms, &disks.of, &shell.wires.graph);
+        list(hw, &shell.vms, disks, &shell.wires.graph);
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CREATE {
@@ -6466,7 +6495,9 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         shell.told = clone_vm(hw, &mut shell.vms, disks, target, lo, hi);
         if shell.told == DONE {
             // It is on the same switch and VLANs, with its own card.
-            let _ = edit_inherit(&mut shell.wires.graph, 0, target, new, turned(card_mac(new)));
+            if edit_inherit(&mut shell.wires.graph, 0, target, new, turned(card_mac(new))) != DONE {
+                put_text(hw, b"its port is not the other's: it is the usual one, without a switch\r\n");
+            }
         }
         return NEXT_KEY;
     }

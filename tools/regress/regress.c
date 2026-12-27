@@ -879,7 +879,9 @@ static void keeps(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     put("a machine that the inventory does not let start\n");
     called = sees; shared_words[512 + 1] = 0; seen.times = 0;
     WORD(row + 6, 1); STEP("vm start two"); is("one that is suspended", said("not started: it is suspended"), 1); is("does not run", t_vm(shell, vm, 0), 1);
-    STEP("net plug two lan"); is("nor is its port changed", said("not done: it is suspended, or only for branches"), 1); STEP("net unplug two"); is("nor its cable taken out", said("not done: it is suspended, or only for branches"), 1); WORD(row + 6, 0);
+    STEP("net plug two lan"); is("nor is its port changed", said("not done: it is suspended, or only for branches"), 1); STEP("net unplug two"); is("nor its cable taken out", said("not done: it is suspended, or only for branches"), 1); 
+    TYPE("vm list"); is("it is listed so", said("two: suspended"), 1); WORD(row + 6, 2); TYPE("vm list"); is("one for branches too", said("two: for branches only"), 1);
+    WORD(row + 6, 0); TYPE("vm list"); is("and else it is stopped", said("two: stopped"), 1);
     WORD(12, 1); WORD(16, vm + 1); STEP("vm start two"); is("one that a change is about", said("an unfinished change is about it"), 1); is("does not run", t_vm(shell, vm, 0), 1);
     WORD(16, 0); WORD(19, vm + 1); STEP("vm start two"); is("one that a change makes", said("an unfinished change is about it"), 1); is("does not run", t_vm(shell, vm, 0), 1);
     is("no processor was called", seen.times, 0); WORD(12, 0); WORD(19, 0);

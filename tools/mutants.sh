@@ -1943,7 +1943,7 @@ rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, l
 # `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ stop_vm(hw, &mut shell.vms, target);
 # `vm list` stops machine 0.
-rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, &disks.of, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let mut new ¦ let vm = 0;⏎                let mut new
 # Over IPv6.
