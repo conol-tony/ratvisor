@@ -78,6 +78,31 @@ except as the table says.
   `too late to cancel`.
 * 12 is blocked: a drive or a processor does not answer. What the job holds stays held. No timeout releases anything.
 * One turn does one step: at most 128 KiB, not across a chunk's boundary. Then the loop goes on with `AT_ONCE`.
+* **A turn's order**: the key, one step of the job (`job_step`), the places and gates (`settle_places`), the uplink, the disks, the frames. So a
+  machine that came of the job has its place's words, and its gate is right, before any frame moves; and a job never holds up a key.
+
+### What the kinds of this revision do
+
+`vm clone VM NEW cold` (also without `cold` if the machine is stopped), `stor recover` and `stor upgrade` are jobs of kinds 5, 7 and 8. The command looks at
+all that can be known at once, says why not, or `job N has begun: vm job shows it`; what became of it is said above the prompt when it is over, and
+not in the middle of a machine's console. **No command says that something was made before the drive has it.** The other kinds that suspend, resume, restore or fork are
+admitted by nobody yet; one that were would wait in phase 12 at its first step.
+
+| Kind | Phase | Done |
+|---|---|---|
+| 5 | 1 | the inventory says that a volume is being made (BUILD), with the source's binding and two new IDs. Without a disk: nothing |
+| 5 | 3, 4 | what was written to the volumes is flushed; the volume is made; the whole change is checked, so that phase 6 can fail by the drive only |
+| 5 | 6, 8 | the new machine, stopped and with a binding of its own, is published, and BUILD with it is over |
+| 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
+| 8 | 4, 6 | the volumes are flushed; sectors 1 and 0 are written |
+
+* A cold copy of a machine that runs has what its disk had when phase 4 began, as after a loss of power. Another owner of the *source's* place in the meantime
+  does not end it, since it needs nothing of that machine any more; the destination's place has to be the one that it was admitted for.
+* A drive that does not answer blocks the job (12). It is looked for once a second, and has to be the same one. If the job was before phase 6, it is
+  taken back then, since nobody knows how far it came; from phase 6 on the inventory is read, and the phase is done again only if the change is not there.
+* If it cannot be taken back the inventory still says BUILD or CLEAN, the machines go on, and `stor recover` ends it later, after a restart too.
+* **For kinds 1–4**: phases 2, 9 and 10 have no step yet. Whoever adds them reserves the destination's place (`hold` of its gate and `adopt`'s words) in phase 1,
+  before anything is parked; `settle_places` lets go of a held place as soon as the machine in it does not run, so the job has to hold it by its own words.
 
 ## Shared words
 
@@ -139,7 +164,10 @@ Only the BSP writes these, except word 5.
 
 A new occupant's words are written in full before its generation, and its generation before anything lets it run.
 The shell does that (`put_place`), from `Vms.owner`: `rv_vm::owner_begin` (below) is the same rule for a job's destination, and the shell does not call it. The machine's gate opens after its words and before `rv_vm::start`;
-if the start fails or does not end, it is shut again. A machine that did not start as it should, and may run, keeps its words, and its gate stays shut until
+if the start fails or does not end, it is shut again. **Why before:** the same processor starts a machine and moves the frames, and moves none in between, so no frame can use
+the gate before `start` has said how it went; the words and the generation are written, and the connections of whoever had the place are ended, before the first
+instruction; and a `start` that never comes back leaves no machine running behind a gate that nobody had looked at. A gate that is held (`held`: a processor did not say that it stopped) is
+not opened by a start, nor by `settle_places`: only `release` ends that, once the machine in the place does not run. A machine that did not start as it should, and may run, keeps its words, and its gate stays shut until
 it is stopped. A place whose generation is one of the last four gets no new machine and starts none until ratvisor is started again, so none is given out twice.
 A start that fails takes its generation back, although the words had it for that time; no machine ran with it.
 `rv_vm::owner_begin(hw, vm, words)` does the first two: it takes words 1–47 at once, writes them, and then the generation. It
@@ -187,6 +215,8 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
   mailbox and the words of the call belong to the processor that was called, however late it is.
 * **Each processor compares the job's profile with its own**, to the last word, before it gives or takes anything. Processors of different
   kinds (the P and E cores of a hybrid one) say different things in CPUID, so a machine on both is refused.
+  **That stays so in 0.2.0**: no word of the profile is left out or made alike, since a guest may have read it. A machine that is to be saved or cloned while it runs has to be on cores of one kind.
+  `rv_vm::start` takes processors in their order and knows no kinds yet; until it does, such a machine gets the refusal, and goes on running. Cold copies are not concerned.
 * A part is taken only for the job, slot, virtual processor and place that the first part of the job named. Any other, or one out of its turn, is refused,
   and then the job has to begin again with part 32. What was staged is wiped.
 * **A job is over when its processors say so.** `stop`, and `start` before it, ask each for part 48 and wait. If one does not answer, `stop` is false,
@@ -409,6 +439,8 @@ These are agreed, and their owners write them. A name may get more contracts, bu
 * The way over the uplink is for one start of the card (`nic_generation`) and one uplink (`same_port`): `WAY_SHUT` 0, `WAY_READY` 1 (looked at, not
   published), `WAY_WAITS` 2 (published, no link yet), `WAY_OPEN` 3, `WAY_DOUBT` 4 (stopped; only `uplink_verify` leads on). `net_run_switched` looks at
   the card in every turn. `net status` can say: shut / looked at / waits for the cable / open / unavailable.
+* The ways in are the inventory's forwards, row `i` as way `i`: after each publication, and when an inventory is taken up, `forwards_anew` takes all
+  away and `forward_back` makes each again for the port that its machine has. Each row is there exactly once and there is no other (`WaysFollowed`), or the area is closed.
 * `Ways` ends with what a turn works out from the graph and the gates (`homes`, `nets`, `out`, `plain`, `mute`); `no_ways()` makes it. Only
   `ways` is kept from turn to turn.
 
