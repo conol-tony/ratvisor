@@ -3,12 +3,17 @@
 //! uses one ring to receive and one to send, and no interrupts: the bootstrap processor looks at
 //! them. The rings and the frames are in the memory that the firmware's side shares with ratvisor.
 //!
-//! What is proved is that this code reads and writes only that memory and the card's registers,
-//! and that a frame that it gives on is no longer than a frame may be. What the card does is not.
+//! The card has one role at a time. As NAT it takes the frames for its own address, for ratvisor's router (`nic_take`, `nic_give`).
+//! For a switch (`nic_take_wide`, `nic_give_wide`) it takes those for any address, with a VLAN's tag left in the bytes; only the
+//! 82576 may have that role. Which frames may pass there is not decided here.
+//!
+//! What is proved is that this code reads and writes only that memory and the card's registers, that a frame that it gives on
+//! is no longer than a frame may be, and longer than 1514 bytes only with a tag; and what each descriptor for sending says.
+//! What the card does is not proved.
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_copy, hw_buffer_get64, hw_buffer_put64, hw_net_mac};
+use rv_hw::{Hw, bit, hw_buffer_at, hw_buffer_copy, hw_buffer_get, hw_buffer_get64, hw_buffer_put64, hw_net_mac};
 use rv_hw::{hw_nic_get, hw_nic_put, hw_nic_there, hw_tsc, hw_tsc_khz, hw_word_get, hw_word_put};
 
 // Where the rings are in the shared memory, a page each, and the frames, 2 KiB each.
@@ -27,9 +32,20 @@ const SEND_AT: u64 = 78978;
 const CAME: u64 = 78979;
 const WENT: u64 = 78980;
 
+// STATE has one of these in its lowest 8 bits, the role in the next 8, and the generation above. A card is DEAD from the moment
+// that its role goes until it has said that it stopped: if it never does, its buffers are not used again.
 const NEW: u64 = 0;
 const WORKS: u64 = 1;
 const DEAD: u64 = 2;
+const QUIET: u64 = 3;
+
+/// The roles of the card, as the inventory numbers them.
+pub const NAT: u64 = 0;
+pub const ACCESS: u64 = 1;
+pub const TRUNK: u64 = 2;
+
+/// The only card that may serve a switch: the device and vendor of the 82576.
+const BRIDGES: u64 = 0x10c9_8086;
 
 // The card's registers.
 const CTRL: u64 = 0x0000;
@@ -85,28 +101,33 @@ fn wait(hw: &Hw, register: u64, n: u64, on: bool, ms: u64) -> bool
     false
 }
 
-/// Has the card stop: no interrupts, nothing received or sent, then a reset. It says whether the
-/// reset is over.
+/// Has the card stop: no interrupts, nothing received or sent, then a reset. It says whether the card stopped for certain:
+/// both rings said that they are off, it reaches for no memory, and the reset is over. None of these is enough by itself: the
+/// 82576 of QEMU says at once that it reaches for no memory, and still writes a frame that comes while its ring is on.
 fn reset(hw: &mut Hw) -> bool
     ensures { hw.new ≡ hw.old }
 {
     hw_nic_put(hw, IMC, 0xffff_ffff);
     hw_nic_put(hw, EIMC, 0xffff_ffff);
     hw_nic_put(hw, RCTL, 0);
+    hw_nic_put(hw, TAKE_RING + RING_CONTROL, 0);
+    hw_nic_put(hw, SEND_RING + RING_CONTROL, 0);
+    let takes_none = wait(hw, TAKE_RING + RING_CONTROL, 25, false, 100);
+    let sends_none = wait(hw, SEND_RING + RING_CONTROL, 25, false, 100);
     hw_nic_put(hw, TCTL, 8);
     // The card reaches for no more memory (GIO master disable), before it is reset.
-    let control = hw_nic_get(hw, CTRL) % 0x1_0000_0000;
+    let control = hw_nic_get(hw, CTRL) % 0x1_0000_0000 & 0xfbff_ffff;
     hw_nic_put(hw, CTRL, control | 4);
-    wait(hw, 0x0008, 19, false, 100);
+    let reaches_none = wait(hw, 0x0008, 19, false, 2000);
     pause(hw, 10000);
-    hw_nic_put(hw, CTRL, control | 0x0400_0000);
+    hw_nic_put(hw, CTRL, control | 0x0400_0004);
     pause(hw, 5000);
     // A card that never says that it has read its settings again may still work.
     wait(hw, EECD, 9, true, 100);
-    let good = wait(hw, CTRL, 26, false, 100);
+    let over = wait(hw, CTRL, 26, false, 100);
     hw_nic_put(hw, IMC, 0xffff_ffff);
     hw_nic_put(hw, EIMC, 0xffff_ffff);
-    good
+    takes_none && sends_none && reaches_none && over
 }
 
 /// Has the card's transceiver, at the address `at`, agree on a speed again if it is asleep, or if the
@@ -144,19 +165,26 @@ fn ring_start(hw: &mut Hw, ring: u64, at: u64)
     hw_nic_put(hw, ring + RING_TAIL, 0);
 }
 
-/// Sets the card up to receive the frames for its own address and those for all, and to send.
-fn start(hw: &mut Hw) -> bool
+/// Whether the card runs as `role` needs it, as its registers say now. For a switch it has to take frames for any address,
+/// none longer than Ethernet has, and to leave every tag where it is, by no filter of its own.
+fn runs(hw: &Hw, role: u64) -> bool
+{
+    let takes = hw_nic_get(hw, RCTL) % 0x1_0000_0000;
+    let on = bit(hw_nic_get(hw, TAKE_RING + RING_CONTROL), 25) && bit(hw_nic_get(hw, SEND_RING + RING_CONTROL), 25);
+    on && bit(takes, 1) && (role == NAT || takes == 0x0400_801a && !bit(hw_nic_get(hw, CTRL), 30))
+}
+
+/// Sets the card up, which has stopped, to receive the frames for its own address and those for all, and to send; and for
+/// a switch, to receive those for any address.
+fn start(hw: &mut Hw, role: u64) -> bool
     ensures { specs.WordsOnlyIn hw.old hw.new }
 {
-    if !reset(hw) {
-        return false;
-    }
     // The driver has the card (DRV_LOAD), and the link may come up at whatever speed (SLU, and
-    // neither speed nor duplex forced).
+    // neither speed nor duplex forced). It takes no tag out of a frame (VME off).
     let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
     hw_nic_put(hw, CTRL_EXT, ext | 0x1000_0000);
     let control = hw_nic_get(hw, CTRL) % 0x1_0000_0000;
-    hw_nic_put(hw, CTRL, (control & 0xffff_e7ff) | 0x40);
+    hw_nic_put(hw, CTRL, (control & 0xbfff_e7ff) | 0x40);
     // The I225 and I226 have the transceiver at the address 0, and the 82576 at 1.
     if !wake_link(hw, 0) {
         wake_link(hw, 1);
@@ -192,13 +220,84 @@ fn start(hw: &mut Hw) -> bool
     }
     let sends = hw_nic_get(hw, TCTL) % 0x1_0000_0000;
     hw_nic_put(hw, TCTL, (sends & 0xffff_f00f) | 0x0100_00fa);
-    // On, with frames for all, and without the checksum at a frame's end.
-    hw_nic_put(hw, RCTL, 0x0400_8012);
+    // On, with frames for all, and without the checksum at a frame's end; and for a switch, those for any other address too
+    // (UPE). Longer frames than Ethernet has stay off (LPE), and so does the filter by VLAN (VFE).
+    if role == NAT {
+        hw_nic_put(hw, RCTL, 0x0400_8012);
+    } else {
+        hw_nic_put(hw, RCTL, 0x0400_801a);
+    }
     hw_nic_put(hw, TAKE_RING + RING_TAIL, PLACES - 1);
+    role == NAT || runs(hw, role)
+}
+
+/// Whether a card of this device and vendor may have the role.
+fn may_run(role: u64, profile: u64) -> bool
+    ensures { result ≡ true → (role ≡ 0) ⊎ ((role ≤ 2) × (profile ≡ 0x10c98086)) }
+    ensures every { (role ≡ 0) ⊎ ((role ≤ 2) × (profile ≡ 0x10c98086)) → result ≡ true }
+{
+    role == NAT || role <= TRUNK && profile == BRIDGES
+}
+
+/// The word that keeps the state, the role and the generation.
+fn state_word(state: u64, role: u64, generation: u64) -> u64
+    requires { (state < 256) × (role < 256) × (generation < 2 ^ 48) }
+    ensures state { result % 256 ≡ state }
+    ensures role { result / 256 % 256 ≡ role }
+    ensures generation { result / 65536 ≡ generation }
+{
+    state + role * 256 + generation * 0x1_0000
+}
+
+/// The device and vendor of the card that ratvisor drives, or 0 if they are not known. They are not yet: `hw_nic_profile` is to
+/// say it (docs/INTERFACES.md). Until then no card may serve a switch.
+fn profile(_hw: &Hw) -> u64
+{
+    0
+}
+
+/// Gives the card another role. Nothing is taken or sent from the start of the change on, and what was in the rings is
+/// forgotten; the generation says so to who kept something. True only if the card runs in that role now.
+fn take_role(hw: &mut Hw, role: u64, profile: u64) -> bool
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures may { result ≡ true → (role ≡ 0) ⊎ ((role ≤ 2) × (profile ≡ 0x10c98086)) }
+{
+    if !hw_nic_there(hw) || !may_run(role, profile) {
+        return false;
+    }
+    let word = hw_word_get(hw, STATE);
+    let generation = word / 0x1_0000;
+    if word % 256 == DEAD || generation >= 0xffff_ffff_ffff {
+        return false;
+    }
+    if word % 256 == WORKS && word / 256 % 256 == role && runs(hw, role) {
+        return true;
+    }
+    hw_word_put(hw, STATE, state_word(DEAD, NAT, generation + 1));
+    if !reset(hw) {
+        return false;
+    }
+    if !start(hw, role) {
+        // It stopped before, but may have begun again.
+        if reset(hw) {
+            hw_word_put(hw, STATE, state_word(QUIET, NAT, generation + 1));
+        }
+        return false;
+    }
+    hw_word_put(hw, STATE, state_word(WORKS, role, generation + 1));
     true
 }
 
-/// Whether ratvisor drives a network card itself. One that it has not used yet is set up first.
+/// Has the card run in this role, `NAT`, `ACCESS` or `TRUNK`, which takes it from the one that it has. True only if it runs in
+/// it now. A role that the card may not have changes nothing; if anything else goes wrong, it has no role.
+pub fn nic_role(hw: &mut Hw, role: u64) -> bool
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+{
+    let profile = profile(hw);
+    take_role(hw, role, profile)
+}
+
+/// Whether ratvisor drives a network card itself, whatever its role is. One that it has not used yet is set up first, as NAT.
 pub fn nic_works(hw: &mut Hw) -> bool
     ensures { specs.WordsOnlyIn hw.old hw.new }
 {
@@ -206,44 +305,157 @@ pub fn nic_works(hw: &mut Hw) -> bool
         return false;
     }
     if hw_word_get(hw, STATE) == NEW {
-        let works = start(hw);
-        hw_word_put(hw, STATE, if works { WORKS } else { DEAD });
+        take_role(hw, NAT, 0);
     }
-    hw_word_get(hw, STATE) == WORKS
+    hw_word_get(hw, STATE) % 256 == WORKS
 }
 
-/// Copies the next frame that came to `to` in the shared memory. The result is its length, or 0 if
-/// there is none.
+/// Whether the card runs as NAT.
+fn translates(hw: &Hw) -> bool
+{
+    hw_word_get(hw, STATE) % 0x1_0000 == WORKS
+}
+
+/// Whether the card serves a switch, and has done so without a break since it had this generation.
+fn bridges(hw: &Hw, generation: u64) -> bool
+{
+    let word = hw_word_get(hw, STATE);
+    word % 256 == WORKS && word / 256 % 256 != NAT && word / 0x1_0000 == generation
+}
+
+/// The card's generation, which grows whenever it stops or starts. It is not 0 while the card works.
+pub fn nic_generation(hw: &Hw) -> u64
+{
+    hw_word_get(hw, STATE) / 0x1_0000
+}
+
+/// Whether the card has a link now. One without a link says of each frame that it sent it, and it is lost.
+pub fn nic_link(hw: &Hw) -> bool
+{
+    hw_nic_there(hw) && bit(hw_nic_get(hw, 0x0008), 1)
+}
+
+/// Whether what came in a place is a whole frame that was received without an error, by the second word of its descriptor and
+/// by the word that says which place it is: it ends there, it does not go on from the place before, and none of the bits is set
+/// that say that the frame itself is damaged. Those for the checksums in it (29 and 30) are for the receiver.
+fn whole(state: u64, next: u64) -> bool
+    ensures { result ≡ true → (specs.test_bit state 1 ≡ true) × (specs.test_bit next 6 ≡ false) }
+    ensures clean {
+        result ≡ true
+          → (specs.test_bit state 24 ≡ false) × (specs.test_bit state 25 ≡ false) × (specs.test_bit state 26 ≡ false)
+              × (specs.test_bit state 28 ≡ false) × (specs.test_bit state 31 ≡ false)
+    }
+{
+    let clean = !bit(state, 24) && !bit(state, 25) && !bit(state, 26) && !bit(state, 28) && !bit(state, 31);
+    bit(state, 1) && !bit(next, 6) && clean
+}
+
+/// Whether a frame has a length that Ethernet has: 1514 bytes without the checksum, or 1518 with a tag.
+fn fits(len: u64, tagged: bool) -> bool
+    ensures { result ≡ true → (14 ≤ len) × (len ≤ 1518) × (1514 < len → tagged ≡ true) }
+    ensures every { (14 ≤ len) × ((len ≤ 1514) ⊎ ((len ≤ 1518) × (tagged ≡ true))) → result ≡ true }
+{
+    len >= 14 && (len <= 1514 || tagged && len <= 1518)
+}
+
+/// Whether the frame at `at` in the shared memory starts with the tag of a VLAN.
+fn tagged(hw: &Hw, at: u64) -> bool
+    requires { at + 14 ≤ 6205440 }
+{
+    hw_buffer_get(hw, at + 12) == 0x81 && hw_buffer_get(hw, at + 13) == 0
+}
+
+/// Lends the card a place again whose frame was looked at, and goes on to the next. `more` says that the frame goes on there: it
+/// was too long for one buffer, and what comes next is no frame.
+fn pass(hw: &mut Hw, place: u64, more: bool)
+    requires { place < 64 }
+    ensures { specs.WordsOnlyIn hw.old hw.new }
+{
+    if !more {
+        let came = hw_word_get(hw, CAME);
+        hw_word_put(hw, CAME, came.wrapping_add(1));
+    }
+    let at = hw_buffer_at(hw);
+    lend(hw, place, at + taken_at(place));
+    hw_word_put(hw, TAKE_AT, (place + 1) % PLACES + if more { PLACES } else { 0 });
+    hw_nic_put(hw, TAKE_RING + RING_TAIL, place);
+}
+
+/// Copies the next frame that came to `to` in the shared memory. The result is its length, or 0 if there is none, or if the card
+/// is not NAT's. What is no whole frame, or one that was damaged, is dropped.
 pub fn nic_take(hw: &mut Hw, to: u64) -> u64
     requires { to + 2048 ≤ 135168 }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new to 1514 }
     ensures most { result ≤ 1514 }
 {
-    let place = hw_word_get(hw, TAKE_AT) % PLACES;
-    let entry = TAKES + place * 16;
-    let state = hw_buffer_get64(hw, entry + 8);
-    if !bit(state, 0) {
+    if !translates(hw) {
         return 0;
     }
-    let len = (state >> 32) % 0x1_0000;
-    // A frame that takes more than one buffer is too long, and is dropped.
-    let good = bit(state, 1) && len <= 1514;
-    if good {
-        hw_buffer_copy(hw, taken_at(place), to, len);
+    let mut i: u64 = 0;
+    while i < PLACES {
+        let next = hw_word_get(hw, TAKE_AT);
+        let place = next % PLACES;
+        let state = hw_buffer_get64(hw, TAKES + place * 16 + 8);
+        if !bit(state, 0) {
+            return 0;
+        }
+        let len = (state >> 32) % 0x1_0000;
+        // A frame that takes more than one buffer is too long, and is dropped with all its parts: the last one too, which
+        // looks like a frame of its own but for what came before.
+        let good = bit(state, 1) && len <= 1514;
+        let good = good && whole(state, next);
+        if good {
+            hw_buffer_copy(hw, taken_at(place), to, len);
+        }
+        pass(hw, place, !bit(state, 1));
+        if good && len != 0 {
+            return len;
+        }
+        i += 1;
     }
-    let came = hw_word_get(hw, CAME);
-    hw_word_put(hw, CAME, came.wrapping_add(1));
-    let at = hw_buffer_at(hw);
-    lend(hw, place, at + taken_at(place));
-    hw_word_put(hw, TAKE_AT, (place + 1) % PLACES);
-    hw_nic_put(hw, TAKE_RING + RING_TAIL, place);
-    if good { len } else { 0 }
+    0
 }
 
-/// Whether the card has a place for a frame to send.
+/// The same for a switch: a frame for any address, with the tag that it has, and up to 1518 bytes if it has one. It takes none
+/// if the card has not had this generation all along. One whose tag the card says that it took out is dropped.
+pub fn nic_take_wide(hw: &mut Hw, to: u64, generation: u64) -> u64
+    requires { to + 2048 ≤ 135168 }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new to 1518 }
+    ensures most { (result ≡ 0) ⊎ ((14 ≤ result) × (result ≤ 1518)) }
+{
+    if !bridges(hw, generation) {
+        return 0;
+    }
+    let mut i: u64 = 0;
+    while i < PLACES {
+        let next = hw_word_get(hw, TAKE_AT);
+        let place = next % PLACES;
+        let state = hw_buffer_get64(hw, TAKES + place * 16 + 8);
+        if !bit(state, 0) {
+            return 0;
+        }
+        let len = (state >> 32) % 0x1_0000;
+        let good = whole(state, next) && !bit(state, 3) && fits(len, tagged(hw, taken_at(place)));
+        if good {
+            hw_buffer_copy(hw, taken_at(place), to, len);
+        }
+        pass(hw, place, !bit(state, 1));
+        if good {
+            return len;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Whether the card works, and has a place for a frame to send.
 pub fn nic_free(hw: &Hw) -> bool
 {
+    if hw_word_get(hw, STATE) % 256 != WORKS {
+        return false;
+    }
     let place = hw_word_get(hw, SEND_AT) % PLACES;
     bit(hw_buffer_get64(hw, SENDS + place * 16 + 8), 32)
 }
@@ -251,7 +463,7 @@ pub fn nic_free(hw: &Hw) -> bool
 /// Where the frame to send in place `place` is in the shared memory: within the card's own part of it,
 /// which ends where the USB driver's starts, for any frame that Ethernet has.
 fn sent_at(place: u64, len: u64) -> u64
-    requires { (place < 64) × (len ≤ 1514) }
+    requires { (place < 64) × (len ≤ 1518) }
     ensures { (4730880 ≤ result) × (result + len ≤ 4861952) }
     ensures own { result ≡ 4730880 + place * 2048 }
 {
@@ -267,10 +479,11 @@ fn taken_at(place: u64) -> u64
     TAKEN + place * 2048
 }
 
-/// Lends the card a place's own buffer for what comes: that and no other memory.
+/// Lends the card a place's own buffer for what comes: that and no other memory. The place says then that nothing came.
 fn lend(hw: &mut Hw, place: u64, address: u64)
     requires { (place < 64) × (address ≡ hw.old.buffer + (4599808 + place * 2048)) × specs.InBuffer hw.old address 2048 }
     ensures { specs.WordsOnlyIn hw.old hw.new }
+    ensures lent { specs.Lent hw.new place }
 {
     hw_buffer_put64(hw, TAKES + place * 16, address);
     hw_buffer_put64(hw, TAKES + place * 16 + 8, 0);
@@ -288,25 +501,22 @@ fn point(hw: &mut Hw, place: u64, address: u64)
 /// Has the card's place `place` in the ring send `len` bytes from `to` in the shared memory, which is
 /// that place's own buffer.
 fn send_from(hw: &mut Hw, place: u64, to: u64, len: u64)
-    requires { (place < 64) × (to ≡ 4730880 + place * 2048) × (0 < len) × (len ≤ 1514) }
+    requires { (place < 64) × (to ≡ 4730880 + place * 2048) × (0 < len) × (len ≤ 1518) }
     ensures { specs.WordsOnlyIn hw.old hw.new }
     ensures told { specs.Told hw.new place len }
 {
     let at = hw_buffer_at(hw);
     point(hw, place, at + to);
-    // One buffer with the whole frame, for the card to add the checksum and to say when it is done.
+    // One buffer with the whole frame, for the card to add the checksum and to say when it is done, and no tag (VLE).
     hw_buffer_put64(hw, SENDS + place * 16 + 8, 0x2b30_0000 + len + len * 0x4000 * 0x1_0000_0000);
 }
 
-/// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place.
-pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
-    requires { from + len ≤ 135168 }
+/// Has the card send the `len` bytes at `from` in the shared memory from its next place, which is free.
+fn send(hw: &mut Hw, from: u64, len: u64)
+    requires { (from + len ≤ 135168) × (0 < len) × (len ≤ 1518) }
     ensures { specs.PutsOnlyIn hw.old hw.new }
     ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
 {
-    if len == 0 || len > 1514 || !nic_free(hw) {
-        return;
-    }
     let place = hw_word_get(hw, SEND_AT) % PLACES;
     let to = sent_at(place, len);
     hw_buffer_copy(hw, from, to, len);
@@ -318,34 +528,84 @@ pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
     hw_word_put(hw, WENT, went.wrapping_add(1));
 }
 
-/// How the card does, for the shell: whether it works, its state's register, and how many frames
-/// came and went.
+/// Sends the `len` bytes at `from` in the shared memory, or drops them if the card has no place or is not NAT's.
+pub fn nic_give(hw: &mut Hw, from: u64, len: u64)
+    requires { from + len ≤ 135168 }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
+{
+    if len == 0 || len > 1514 || !nic_free(hw) {
+        return;
+    }
+    if translates(hw) {
+        send(hw, from, len);
+    }
+}
+
+/// The same for a switch: up to 1518 bytes if they have a tag, and only if the card has had this generation all along. It says
+/// whether the card has the frame. That it is on the wire is not known: see `nic_link`.
+pub fn nic_give_wide(hw: &mut Hw, from: u64, len: u64, generation: u64) -> bool
+    requires { from + len ≤ 135168 }
+    ensures { specs.PutsOnlyIn hw.old hw.new }
+    ensures puts { specs.PutsIn hw.old hw.new 4730880 131072 }
+    ensures sizes { result ≡ true → (14 ≤ len) × (len ≤ 1518) }
+{
+    if len < 14 || !bridges(hw, generation) || !nic_free(hw) {
+        return false;
+    }
+    let tag = tagged(hw, from);
+    if !fits(len, tag) {
+        return false;
+    }
+    send(hw, from, len);
+    true
+}
+
+/// How the card does, for the shell: whether it works, its state's register, how many frames came and went, its role if it
+/// works, and whether it stopped for certain.
 #[derive(Drop)]
 pub struct Card {
     pub works: bool,
     pub state: u64,
     pub came: u64,
     pub went: u64,
+    pub role: u64,
+    pub stopped: bool,
 }
 
 pub fn nic_look(hw: &Hw) -> Card
 {
+    let word = hw_word_get(hw, STATE);
     Card {
-        works: hw_word_get(hw, STATE) == WORKS,
+        works: word % 256 == WORKS,
         state: if hw_nic_there(hw) { hw_nic_get(hw, 0x0008) } else { 0 },
         came: hw_word_get(hw, CAME),
         went: hw_word_get(hw, WENT),
+        role: word / 256 % 256,
+        stopped: word % 256 == QUIET,
     }
 }
 
-/// Stops the card, for the firmware to have it back.
-pub fn nic_stop(hw: &mut Hw)
+/// Stops the card, for the firmware to have it back. True only if there is none, or it stopped for certain: if not, the
+/// card may still write to the memory that it had, so nobody may use that again, and nothing else may be started on it.
+pub fn nic_stop(hw: &mut Hw) -> bool
     ensures { hw.new ≡ hw.old }
 {
-    if hw_nic_there(hw) {
-        reset(hw);
-        let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
-        hw_nic_put(hw, CTRL_EXT, ext & 0xefff_ffff);
-        hw_word_put(hw, STATE, DEAD);
+    if !hw_nic_there(hw) {
+        return true;
     }
+    let word = hw_word_get(hw, STATE);
+    let generation = word / 0x1_0000;
+    let next = if generation < 0xffff_ffff_ffff { generation + 1 } else { generation };
+    hw_word_put(hw, STATE, state_word(DEAD, NAT, next));
+    if !reset(hw) {
+        return false;
+    }
+    let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
+    hw_nic_put(hw, CTRL_EXT, ext & 0xefff_ffff);
+    // One that did not stop before gets no role again, though it has stopped now.
+    if word % 256 != DEAD {
+        hw_word_put(hw, STATE, state_word(QUIET, NAT, next));
+    }
+    true
 }
