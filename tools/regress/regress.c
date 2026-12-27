@@ -958,6 +958,10 @@ static void starts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, 
     STEP("vm stop two"); is("then it stops", said("stopped"), 1); is("its words are the next owner's", *owner(vm, 0) == was + 2 && *owner(vm, 48) == 0 && *owner(vm, 3) == 0, 1);
     is("and its gate is shut", t_gate(hw, shell, vm, 0), 0);
 
+    put("a start that fails\n");
+    rv_files[1] = 0; TYPE("vm start two"); is("there is no Linux", said("no disk with EFI/ratvisor/vmlinuz"), 1); is("it does not run", t_vm(shell, vm, 0), 1);
+    is("the gate that was opened for it is shut", t_gate(hw, shell, vm, 3), 0); rv_files[1] = 4096;
+
     put("a place that is worn out\n");
     const u64 last = ~0ull; lasts = 0;
     t_owner_set(shell, vm, last - 3); seen.times = 0;
@@ -1074,6 +1078,11 @@ static void clones(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, 
     KEPT(); JOB_STEP(); is("the drive is there again, and it goes back", t_job(shell, 2) == 11 && t_job(shell, 3) == 1, 1);
     for (int i = 0; i < 3 && t_job(shell, 1); i++) JOB_STEP();
     is("then it is over", t_job(shell, 1), 0); is("and there is no such machine", t_vm(shell, 3, 0), 0); JOB_STEP();
+    put("a way in to a machine that is suspended\n");
+    KEPT(); t_pending(shell, 0); WORD(row + 6, 1); lasts = 0;
+    WORD(5696, 2200); WORD(5697, 50); WORD(5698, 1); WORD(5699, 22);
+    STEP("net unforward 2200"); t_area(disks, 0, 0, 0); is("nor a way to it taken away", said("not done: it is suspended, or only for branches"), 1);
+    STEP("net forward 2201 two 22"); t_area(disks, 0, 0, 0); is("nor one made", said("not done: it is suspended, or only for branches"), 1);
     t_area(disks, 2, 0, 0); rv_files[1] = files; lasts = 0;
 }
 
