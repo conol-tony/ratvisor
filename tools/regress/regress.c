@@ -26,6 +26,7 @@ u64 t_firmware_cpuid(u32 leaf, u32 subleaf, u64 n);
 u64 t_vm_cpuid(void *hw, u64 *regs, u64 *config, u64 vm);
 u64 t_owner(void *hw, u64 what, u64 vm, u64 status, u64 challenge);
 u64 t_nic_profile(void *hw);
+u64 t_new_place(void *hw, u64 *layout, u64 cpu, u64 slot, u64 word);
 extern u64 rv_nic[], rv_nic_kind[];
 u64 t_place(u64 which, u64 of, u64 word);
 u64 t_disk_step(void *hw, u64 *layout, void *turns, void *disks, u64 answer);
@@ -399,6 +400,16 @@ static void owners(void *hw) {
  * processor does, or as it must not. */
 extern u64 t_park(void *hw, void *turns, void *disks, u64 what, u64 vm, u64 job);
 static u64 ticks(void) { unsigned a, d; __asm__ volatile("lfence\nrdtsc" : "=a"(a), "=d"(d)); return (u64)d << 32 | a; }
+/* What a processor has of a place that is new: six masked entries, and next to them a clock like the one that the cut is made by. */
+static void new_place(void *hw, u64 *layout) {
+    put("a place that had another machine is new\n");
+    vmcs[0x2010] = 0x5a5a;
+    for (u64 w = 6; w < 12; w++) is("an entry of its APIC is masked", t_new_place(hw, layout, 1, 3, w), 0x10000);
+    is("its clock is the processor's", t_new_place(hw, layout, 1, 3, 12), 0); is("and so in the VMCS", vmcs[0x2010], 0);
+    is("its task priority", t_new_place(hw, layout, 1, 3, 13), 0); is("its spurious vector", t_new_place(hw, layout, 1, 3, 14), 0xff);
+    is("its deadline", t_new_place(hw, layout, 1, 3, 5), 0); is("nor is it parked", t_new_place(hw, layout, 1, 3, 24), 0);
+    is("another place is left alone", t_new_place(hw, layout, 1, 3, 32 + 12), 0x5a5a5a5a5a5aull);
+}
 static void parking(void *hw, void *turns, void *disks) {
     enum { ASK, IS, CUT, GO, GOES, CANNOT, WHEN, WORK, REST, CPU = 1, PLACE = 3 };
     u64 vm = 9, other = 10, *own = &shared_words[24576 + vm * 64], *mail = &shared_words[t_place(2, 0, 0)], *given = &given_words[CPU * 16 + PLACE];
@@ -422,7 +433,7 @@ static void parking(void *hw, void *turns, void *disks) {
     P(WORK, 0); is("no cut while the disk has something of it", P(CUT, 5), 0); t_park(hw, turns, disks, WORK, other, 0);
     u64 before = ticks(); is("the cut, whatever others wait for", P(CUT, 5), 1); u64 when = P(WHEN, 0), after = ticks();
     t_park(hw, turns, disks, REST, 0, 0);
-    is("its time is now", before <= when && when <= after, 1);
+    is("its time is now", before <= when && when <= after, 1); is("by the clock of a machine that started", shared_words[t_place(0, vm, 48)], vmcs[0x2010]);
     while (ticks() - after < 50000000); is("once made it stays", P(CUT, 5) && P(WHEN, 0) == when, 1);
     P(GO, 6); is("another job lets nothing go on", *given, 0);
     before = ticks(); P(GO, 5); after = ticks(); is("it gets the same order", *given, order); is("to go on", mail[1], 3); is("for the same job", mail[0], 5);
@@ -696,13 +707,27 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     TYPE("vm clone two four cold"); is("with cold it is asked for its volume, and has none", said("and a volume"), 1);
     is("no machine is made", t_vm(shell, 3, 0), 0); is("it runs", t_vm(shell, 1, 0), 2);
     t_vm_set(shell, 1, 1);
-    static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor upgrade", "stor images", "stor recover",
-        "net switches", "net switch lan", "net plug two lan", "net unplug two"};
+    static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor images", "stor image image",
+        "stor discard image"};
     for (u64 i = 0; i < sizeof missing / sizeof *missing; i++) {
         TYPE(missing[i]);
         if (!heard("cannot do that yet")) { put("    "); put(missing[i]); put("\n"); }
         is("it says so", said("this build cannot do that yet, and nothing was changed"), 1); is("and that is no success", t_job(shell, 6), 1);
     }
+    put("switches that are kept nowhere\n");
+    TYPE("net switches"); is("there are none", said("there are no switches"), 1);
+    TYPE("net plug two lan"); is("nor one to plug in at", said("there is no such switch"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("net switch lan"); is("one is made", t_job(shell, 6), 0);
+    TYPE("net switch lan"); is("but once", said("switch exists"), 1); is("and that is no success", t_job(shell, 6), 1);
+    t_vm_set(shell, 1, 2); TYPE("net plug two lan"); is("no other port while it runs", said("stop VM first"), 1); t_vm_set(shell, 1, 1);
+    TYPE("net plug two lan"); is("it is plugged in", t_job(shell, 6), 0);
+    TYPE("net switches"); is("and there is one", said("switch lan"), 1);
+    TYPE("net unswitch lan"); is("which is in use", said("switch in use"), 1);
+    TYPE("net uplink lan access 10"); is("no uplink that is kept nowhere", said("no volume area"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("net unplug two"); is("its cable is taken out", t_job(shell, 6), 0);
+    TYPE("net private two"); TYPE("net unswitch lan"); is("and the switch goes", t_job(shell, 6), 0);
+    TYPE("net switches"); is("so there are none again", said("there are no switches"), 1);
+    TYPE("stor recover"); is("nothing to recover without an area", t_job(shell, 6), 1);
 }
 /* The disk is not booted while the network card may still write to memory. It is the last, since the shell closes. */
 static void boots(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
@@ -763,7 +788,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     selects_typed(hw, layout, shell, disks, fours, sixes);
     identity(hw);
     owners(hw);
-    places(); parking(hw, turns, disks);
+    places(); new_place(hw, layout); parking(hw, turns, disks);
     one_job(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);
     unsettled(hw, layout, shell, disks, fours, sixes);

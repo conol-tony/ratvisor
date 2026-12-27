@@ -27,6 +27,8 @@ sed -i 's|^    told: u64,$|    pub told: u64,|' $out/src/rv_shell/lib.rt
 [ "$(diff crates/rv_shell/src/lib.rt $out/src/rv_shell/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no told in rv_shell's Shell" >&2; exit 1; }
 sed -i -E 's/^fn (virtio_write|virtio_read|has|exit_vm_cpuid)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
 [ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 4 ] || { echo "test-regress.sh: no virtio_write, virtio_read, has or exit_vm_cpuid in rv_vm" >&2; exit 1; }
+# What it does with a place that is new is private too, so a function of the test's own is put behind it.
+cat tools/regress/inside.rt >> $out/src/rv_vm/lib.rt
 # And the handling of one exit, of ratvisor's own.
 sed -i 's/^fn handle(/pub fn handle(/' $out/src/ratvisor/lib.rt
 [ "$(diff crates/ratvisor/src/lib.rt $out/src/ratvisor/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no handle in ratvisor" >&2; exit 1; }
@@ -59,3 +61,6 @@ chmod +x $out/regress
 timeout 60 $out/regress
 rm -rf "$out/net-uplink"
 timeout 60 python3 tools/net-uplink.py "$out/net-uplink" --direct --part broken
+# And the switches, the router, NAT for segments and the uplink, with every frame and who gets it.
+rm -rf "$out/net-switch"
+timeout 120 python3 tools/net-switch.py "$out/net-switch" --local

@@ -434,7 +434,7 @@ rv_serial ¦ serial-text-past-end ¦ while i < text.len() { ¦ while i <= text.l
 
 # A no-op control, so it survives: a doc comment of rv_shell changes, which shows that its trial
 # can pass.
-~rv_shell ¦ x-baseline-shell ¦ /// Lists the machines. ¦ /// Lists every machine.
+~rv_shell ¦ x-baseline-shell ¦ /// Lists the machines, and which ¦ /// Lists every machine, and which
 # A new machine may share its last MiB with the one above it.
 rv_shell ¦ shell-overlap-above ¦ vms.base[i] < base + size && ¦ vms.base[i] + 1 < base + size &&
 # A new machine may start in the last MiB of the one below it.
@@ -1736,8 +1736,8 @@ rv_shell ¦ clear-boot-anyway ¦             wipe(hw, layout, i as u64);⏎ ¦
 rv_shell ¦ clear-boot-only-running ¦         if vms.state[i] != ABSENT {⏎            wipe( ¦         if vms.state[i] == RUNNING {⏎            wipe(
 # A frame that came goes to the memory of the machine after the one that it is for.
 rv_vm ¦ share-frame-to-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if len > most ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if len > most
-# And one that a machine sends is read there.
-rv_vm ¦ share-frame-from-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if hw_net_mac(hw) == 0 ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if hw_net_mac(hw) == 0
+# A frame is read in the memory of the next machine. In place of the row of this name: a machine has a card now without a real one.
+rv_vm ¦ share-frame-from-other ¦     let base = hw_vm_at(hw, vm % 64);⏎    let size = hw_vm_long(hw, vm % 64);⏎    if !takes(hw, vm) || !vm_fits(layout, base, size) {⏎        return 0; ¦     let base = hw_vm_at(hw, (vm + 1) % 64);⏎    let size = hw_vm_long(hw, (vm + 1) % 64);⏎    if !takes(hw, vm) || !vm_fits(layout, base, size) {⏎        return 0;
 # The disks' requests of every machine are served in the memory of machine 0.
 rv_vm ¦ share-disk-other-memory ¦             let base = hw_vm_at(hw, vm % 64);⏎            let size = hw_vm_long(hw, vm % 64);⏎            if has_partition(disks, hw, vm) && placed( ¦             let base = hw_vm_at(hw, 0);⏎            let size = hw_vm_long(hw, 0);⏎            if has_partition(disks, hw, vm) && placed(
 # The shell lists a machine as stopped that a processor did not let go of.
@@ -1780,7 +1780,7 @@ rv_nic ¦ ask-nic-one-take-buffer ¦     TAKEN + place * 2048⏎ ¦     TAKEN⏎
 # `vm delete 1` deletes machine 0.
 rv_shell ¦ ask-delete-other ¦ shell.told = delete(hw, layout, &mut shell.vms, target); ¦ shell.told = delete(hw, layout, &mut shell.vms, 0);
 # `vm start 1` starts machine 2.
-rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &mut shell.vms, disks, target + 1);
+rv_shell ¦ ask-start-other ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target + 1);
 # `vm stop 1` stops machine 0.
 rv_shell ¦ ask-stop-other ¦ stop_vm(hw, &mut shell.vms, target); ¦ stop_vm(hw, &mut shell.vms, 0);
 # A typed number is read as if it were octal.
@@ -1941,9 +1941,9 @@ rv_nic ¦ hand-nic-ring ¦ ring_start(hw, TAKE_RING, at + TAKES); ¦ ring_start(
 # A frame for one machine goes to machine 0.
 rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, len)⏎} ¦     net_give(hw, layout, turns, 0, from, len)⏎}
 # `vm start` stops a machine.
-rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.vms, disks, target); ¦ stop_vm(hw, &mut shell.vms, target);
+rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ stop_vm(hw, &mut shell.vms, target);
 # `vm list` stops machine 0.
-rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, &disks.of, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let mut new ¦ let vm = 0;⏎                let mut new
 # Over IPv6.
@@ -2075,7 +2075,7 @@ rv_net ¦ way-in-by-source ¦ way_in(ways, two(h, port_place(protocol, l4, false
 rv_net ¦ way-back-delivers-to-0 ¦     deliver(hw, layout, turns, vm, FROM_OUTSIDE, if total ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, if total
 
 # What a machine sends to ratvisor is answered to machine 0.
-rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, turns, vm, &asked, &new); ¦ send_arp(hw, layout, turns, 0, &asked, &new);
+rv_net ¦ copy-answer-to-0 ¦ send_arp(hw, layout, turns, ways, vm, &asked, &new); ¦ send_arp(hw, layout, turns, ways, 0, &asked, &new);
 # A connection is written down as machine 0's.
 rv_net ¦ way-out-registers-0 ¦ { open(hw, fours, vm, &h ¦ { open(hw, fours, 0, &h
 # The same, where the key is made.
@@ -2111,13 +2111,13 @@ rv_net ¦ talk-overwrites-another ¦     talks[oldest as usize] = Talk { what, t
 
 # ---- What a frame that is led on becomes, and what ratvisor answers itself
 # An answer is given ratvisor's address in the machine's network, and not the machine's.
-rv_net ¦ back-to-own-address ¦     turn(&mut new, protocol, l4, false, own + 1, inner); ¦     turn(&mut new, protocol, l4, false, own, inner);
+rv_net ¦ back-to-own-address ¦     turn(&mut new, protocol, l4, false, own, inner); ¦     turn(&mut new, protocol, l4, false, router, inner);
 # It keeps the port outside.
-rv_net ¦ back-port-stays ¦     turn(&mut new, protocol, l4, false, own + 1, inner); ¦     turn(&mut new, protocol, l4, false, own + 1, 40000 + n);
+rv_net ¦ back-port-stays ¦     turn(&mut new, protocol, l4, false, own, inner); ¦     turn(&mut new, protocol, l4, false, own, 40000 + n);
 # It is written back as it came.
-rv_net ¦ back-unchanged ¦ lead_back(hw, layout, turns, fours, &key, &new, key_l4 ¦ lead_back(hw, layout, turns, fours, &key, &key, key_l4
+rv_net ¦ back-unchanged ¦ lead_back(hw, layout, turns, ways, fours, &key, &new, key_l4 ¦ lead_back(hw, layout, turns, ways, fours, &key, &key, key_l4
 # What answers a name's question seems to come from the server outside.
-rv_net ¦ back-names-from-outside ¦     if names {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    } ¦     if names && false {⏎        turn(&mut new, protocol, l4, true, own, 53);⏎    }
+rv_net ¦ back-names-from-outside ¦     if names {⏎        turn(&mut new, protocol, l4, true, router, 53);⏎    } ¦     if names && false {⏎        turn(&mut new, protocol, l4, true, router, 53);⏎    }
 # In a quoted packet the receiver's port is changed, and not the sender's.
 rv_net ¦ back-quoted-other-port ¦ set_two(&mut new, port_place(protocol, l4, true), inner); ¦ set_two(&mut new, port_place(protocol, l4, false), inner);
 # IPv6: an answer is for ratvisor's address there.
@@ -2127,9 +2127,9 @@ rv_net ¦ back-six-quoted-sender ¦         set_six(&mut new, 8, host); ¦      
 # Half of an IPv6 address is not written.
 rv_net ¦ back-six-half ¦     set_four(h, at + 12, ip.low % 0x1_0000_0000); ¦
 # What comes for a way in is for the port outside there too.
-rv_net ¦ in-port-stays ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, found / 0x1_0000 % 0x1_0000); ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, found % 0x1_0000);
+rv_net ¦ in-port-stays ¦ turn(&mut new, protocol, header, false, own_of(ways, vm), found / 0x1_0000 % 0x1_0000); ¦ turn(&mut new, protocol, header, false, own_of(ways, vm), found % 0x1_0000);
 # It is for the next machine's address.
-rv_net ¦ in-other-address ¦ turn(&mut new, protocol, header, false, inside(vm) + 1, ¦ turn(&mut new, protocol, header, false, inside(vm + 1) + 1,
+rv_net ¦ in-other-address ¦ turn(&mut new, protocol, header, false, own_of(ways, vm), ¦ turn(&mut new, protocol, header, false, own_of(ways, vm + 1),
 # Over IPv6, the port stays.
 rv_net ¦ in-six-port-stays ¦ turn_six(&mut new, protocol, false, own, found / 0x1_0000 % 0x1_0000); ¦ turn_six(&mut new, protocol, false, own, found % 0x1_0000);
 # ratvisor answers that the one who asked has the address.
@@ -2145,9 +2145,9 @@ rv_net ¦ pong-not-turned ¦     set_four(&mut new, 12, four(h, 16));⏎    set_
 # Its checksum stays, though the kind changed.
 rv_net ¦ pong-checksum-stays ¦     turn_two(&mut new, l4, l4 + 2, two(h, l4) % 256); ¦     set_two(&mut new, l4, two(h, l4) % 256);
 # The answer to a machine's DHCP message offers ratvisor's own address.
-rv_net ¦ dhcp-own-address ¦     set_pair(&mut p, 29, own + 1); ¦     set_pair(&mut p, 29, own);
-# A machine that asked for an address is told the next machine's network.
-rv_net ¦ dhcp-other-machine ¦     let own = inside(vm);⏎    let mut p = cleared(asked); ¦     let own = inside(vm + 1);⏎    let mut p = cleared(asked);
+rv_net ¦ dhcp-own-address ¦     set_pair(&mut p, 29, own); ¦     set_pair(&mut p, 29, server);
+# A machine that asked for an address is told the next machine's.
+rv_net ¦ dhcp-other-machine ¦     let p = offer(&asked, own_of(ways, vm), card_of(hw, vm), ¦     let p = offer(&asked, own_of(ways, vm + 1), card_of(hw, vm),
 # The answer is a question still.
 rv_net ¦ dhcp-not-an-answer ¦     set_part(&mut p, 21, 0x200 + part(asked, 21) % 256); ¦     set_part(&mut p, 21, 0x100 + part(asked, 21) % 256);
 # The answer has not all of the card's address of who asked.
@@ -2155,7 +2155,7 @@ rv_net ¦ dhcp-card-cut ¦     while i < 43 { ¦     while i < 37 {
 # What an earlier message had for names stays in the answer.
 rv_net ¦ dhcp-names-stay ¦     while i < 43 { ¦     while i < 60 {
 # The router is no router's address.
-rv_net ¦ dhcp-router ¦     set_part(p, 152, 0x304);⏎    set_pair(p, 153, own); ¦     set_part(p, 152, 0x304);⏎    set_pair(p, 153, own + 1);
+rv_net ¦ dhcp-router ¦     set_pair(p, 153, if leads { own } else { 0 }); ¦     set_pair(p, 153, if leads { own + 1 } else { 0 });
 # An option is a part too early, in the one before it.
 rv_net ¦ dhcp-option-moved ¦     set_part(p, 158, 0x1a02); ¦     set_part(p, 157, 0x1a02);
 # The options do not end.
@@ -2201,7 +2201,7 @@ rv_net ¦ out-hops-stay ¦     new.bytes[8] = new.bytes[8] - 1;⏎ ¦
 # The IPv4 header is sealed before the hops are counted.
 rv_net ¦ out-sealed-early ¦     new.bytes[8] = new.bytes[8] - 1;⏎    sealed(&mut new, l4); ¦     sealed(&mut new, l4);⏎    new.bytes[8] = new.bytes[8] - 1;
 # A machine sends with any address.
-rv_net ¦ out-any-sender ¦     if four(&h, 12) != own + 1 {⏎        return nothing(true);⏎    }⏎ ¦
+rv_net ¦ out-any-sender ¦     if four(&h, 12) != own_of(ways, vm) {⏎        return nothing(true);⏎    }⏎ ¦
 # With one hop left the packet goes on.
 rv_net ¦ out-no-hops ¦     if h.bytes[8] < 2 { ¦     if h.bytes[8] < 1 {
 # The port outside is the next connection's.
@@ -2215,7 +2215,7 @@ rv_net ¦ out-six-hops-stay ¦     new.bytes[7] = new.bytes[7] - 1;⏎ ¦
 # Over IPv6, the connection is written down with ratvisor's part of the address.
 rv_net ¦ out-six-host ¦ open_six(hw, sixes, vm, &h, names, to, from.low) ¦ open_six(hw, sixes, vm, &h, names, to, 1)
 # An ICMP error is led back for ratvisor's address.
-rv_net ¦ error-address-stays ¦     set_four(&mut outer, 16, inside(vm) + 1); ¦     set_four(&mut outer, 16, inside(vm));
+rv_net ¦ error-address-stays ¦ error_back(&h, header, own_of(ways, vm), &key, &new) ¦ error_back(&h, header, inside(ways, vm), &key, &new)
 # Its checksum does not see that the quoted packet changed.
 rv_net ¦ error-sum-stays ¦ amended(two(h, l4 + 2), sum_of(old, 80), sum_of(new, 80)) ¦ amended(two(h, l4 + 2), sum_of(old, 80), sum_of(old, 80))
 # It sees only what changed in the quoted IP header.
@@ -2324,8 +2324,8 @@ rv_net ¦ hand-forward-caller ¦ lead_in(hw, layout, turns, ways, &h, &new, prot
 rv_net ¦ hand-reply-caller ¦     lead_back_six(hw, layout, turns, sixes, &key, &new, error, n, vm, net, &h, &outer, rest); ¦     deliver(hw, layout, turns, 0, FROM_OUTSIDE, rest + 54);
 # What comes from outside goes to machine 0 before anything is looked at.
 rv_net ¦ hand-outside-to-0 ¦         let frame = from_outside(hw, layout, turns, lease, ways, fours, sixes, received); ¦         deliver(hw, layout, turns, 0, FROM_OUTSIDE, received);⏎        let frame = from_outside(hw, layout, turns, lease, ways, fours, sixes, received);
-# A machine is offered another's address.
-rv_net ¦ hand-offer-other ¦ let p = offer(&asked, vm, ¦ let p = offer(&asked, vm + 1,
+# A machine is offered another's address, with another's card.
+rv_net ¦ hand-offer-other ¦ let p = offer(&asked, own_of(ways, vm), card_of(hw, vm), ¦ let p = offer(&asked, own_of(ways, vm + 1), card_of(hw, vm + 1),
 
 # ---- rv_term
 
@@ -2352,11 +2352,11 @@ rv_term ¦ term-row-unchecked ¦ if row < 120 && column < 240 {⏎        hw_tex
 # ---- The shell's commands do what they say (`Does`, `Shows`, `Creates`)
 
 # `vm start` does nothing, and says nothing.
-rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &mut shell.vms, disks, target); ¦         let _ = target;
+rv_shell ¦ does-start-nothing ¦         shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦         let _ = target;
 # `vm stop` says that the machine is stopped, and it is not marked so.
 rv_shell ¦ does-stop-unmarked ¦ mark(vms, slot, STOPPED);⏎        put_text(hw, b"stopped\r\n"); ¦ put_text(hw, b"stopped\r\n");
 # `vm start` works on the second number of the line.
-rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &mut shell.vms, disks, second);
+rv_shell ¦ does-start-other-number ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦ start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, second);
 # `delete` says that it is done when there was no such machine.
 rv_shell ¦ does-delete-lies ¦ if remove(vms, number as usize) { DONE } else { NOT_SO } ¦ if remove(vms, number as usize) { NOT_SO } else { DONE }
 # `vm console` shows the machine after the one that was asked for.
@@ -2364,7 +2364,7 @@ rv_shell ¦ does-console-next ¦             shell.attached = target; ¦        
 # `vm create` takes the number of processors for the size.
 rv_shell ¦ does-create-swapped ¦ second + second % 2, third, lo, hi); ¦ third, second, lo, hi);
 # `vm create` refuses a size that a machine can have.
-rv_shell ¦ does-create-refuses ¦ if second < 256 || second > 3072 ¦ if second < 512 || second > 3072
+rv_shell ¦ does-create-refuses ¦         if second < 256 || second > 3072 && second % 1024 != 0 || second > 524288 {⏎            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");⏎            shell.told ¦         if second < 512 || second > 3072 && second % 1024 != 0 || second > 524288 {⏎            put_text(hw, b"not created: a virtual machine has 256 to 3072 MiB, or whole GiB (4096, 5120, ...)\r\n");⏎            shell.told
 # A command is not known by its name any more.
 rv_shell ¦ does-word-unknown ¦         if bytes[start + i] != text[i] {⏎            return false; ¦         if bytes[start + i] != text[i] || i == 3 {⏎            return false;
 
@@ -3007,7 +3007,7 @@ rv_shell ¦ create-none-not-made ¦         if root != 0 {⏎            shell.t
 rv_shell ¦ create-failure-half ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE }; ¦         shell.told = if number >= MAX_VMS { FAILED } else { DONE };⏎        shell.told = FAILED;
 # ---- Grouped shell command refusal, arity, and help-preservation controls ----
 # `system report` resets the machine instead of showing the report.
-rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        return RESET;⏎    }
+rv_shell ¦ shell-report-reboots ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        return RESET;⏎    }
 # Bare-group help closes port forwarding for machine 0.
 rv_shell ¦ shell-bare-group-closes-ways ¦     if no_verb {⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    } ¦     if no_verb {⏎        close(&mut shell.ways, 0);⏎        show_help(hw, group);⏎        return NEXT_KEY;⏎    }
 # `vm stop` accepts an extra argument.
@@ -3024,7 +3024,7 @@ rv_shell ¦ shell-usb-reboots ¦     if cmd == CMD_SYSTEM_USB {⏎        show_u
 rv_shell ¦ shell-console-rejected-attaches ¦         shell.told = NOT_SO;⏎        if target >= 64 {⏎            tell_bad_vm(hw, target); ¦         shell.told = NOT_SO;⏎        shell.attached = 0;⏎        if target >= 64 {⏎            tell_bad_vm(hw, target);
 # ---- Machine and volume names in the shell (ratvisor#10 part B + part A follow-ups) ----
 # `create` does not store the machine's name.
-rv_shell ¦ name-not-stored ¦     vms.name_lo[slot] = lo;⏎    vms.name_hi[slot] = hi; ¦     vms.name_lo[slot] = 0;⏎    vms.name_hi[slot] = 0;
+rv_shell ¦ name-not-stored ¦     vms.base[slot] = place;⏎    vms.size[slot] = size;⏎    vms.vcpus[slot] = vcpus;⏎    vms.name_lo[slot] = lo;⏎    vms.name_hi[slot] = hi; ¦     vms.base[slot] = place;⏎    vms.size[slot] = size;⏎    vms.vcpus[slot] = vcpus;⏎    vms.name_lo[slot] = 0;⏎    vms.name_hi[slot] = 0;
 # `create` accepts a duplicate machine name.
 rv_shell ¦ name-duplicate-vm ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, lo, hi) < MAX_VMS { ¦ if vcpus == 0 || vcpus > MOST_VCPUS || !is_valid_name(lo, hi) || find_vm(vms, 0, 0) < MAX_VMS {
 # `vm create` reports a duplicate machine name as a failure (`FAILED`) instead of a refusal (`NOT_SO`).
@@ -3054,7 +3054,7 @@ rv_shell ¦ name-clone-swap-args ¦         let mut lo: u64 = 0;⏎        let m
 # `create_with_root` names the root volume with a different valid name than `NAME`.
 rv_shell ¦ name-root-vol-wrong ¦     let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048, lo, hi); ¦     let wrong_lo: u64 = if lo % 256 == 97 { 98 } else { 97 };⏎    let outcome = make_named(&mut disks.volumes, hw, &mut disks.slots, to, root * 2048, wrong_lo, 0);
 # `create_with_root` reuses an existing volume named `NAME` instead of refusing.
-rv_shell ¦ name-root-reuses-existing ¦     if existing < VOLUMES {⏎        let mut line = new_line(); ¦     if existing < VOLUMES {⏎        let machine = add(hw, vms, size, vcpus, lo, hi);⏎        if machine < MAX_VMS {⏎            let _ = give_volume(disks, hw, machine as u64, existing);⏎            return DONE;⏎        }⏎        let mut line = new_line();
+rv_shell ¦ name-root-reuses-existing ¦     if existing < VOLUMES {⏎        tell_name_taken( ¦     if existing < VOLUMES {⏎        let machine = add(hw, vms, size, vcpus, lo, hi);⏎        if machine < MAX_VMS {⏎            let _ = give_volume(disks, hw, machine as u64, existing);⏎            return DONE;⏎        }⏎        tell_name_taken(
 # `resolve_vol` reports a lookup failure as "no volume with that name".
 rv_shell ¦ name-lookup-fail-as-missing ¦     if !disks.volumes.usable {⏎        return VOL_FAILED;⏎    } ¦     if !disks.volumes.usable {⏎        return VOL_NO_NAME;⏎    }
 # `stor delete` resolves a volume name in the machine table instead of the volume store.
@@ -3103,25 +3103,25 @@ rv_shell ¦ report-wrong-free-mib ¦     let store_free_mib = store_free_chunks 
 # `collect_report_stats` exposes total chunks even when the volume store is unusable.
 rv_shell ¦ report-unusable-leaks-chunks ¦         store_chunks, ¦         store_chunks: disks.volumes.chunks,
 # `system report` stops machine 0.
-rv_shell ¦ report-stops-vm0 ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = stop_vm(hw, &mut shell.vms, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-stops-vm0 ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = stop_vm(hw, &mut shell.vms, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `system report` clears port forwarding for machine 0.
-rv_shell ¦ report-clears-ways ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        close(&mut shell.ways, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-clears-ways ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        close(&mut shell.ways, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `system report` detaches machine 0's volume.
-rv_shell ¦ report-changes-attach ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        take_volume(disks, hw, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-changes-attach ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        take_volume(disks, hw, 0);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `system report` with an extra argument clears port forwarding for machine 0 instead of refusing cleanly.
 rv_shell ¦ report-extra-arg-mutates ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    } ¦     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {⏎        if cmd == CMD_SYSTEM_REPORT {⏎            close(&mut shell.ways, 0);⏎        }⏎        shell.told = NOT_SO;⏎        show_usage(hw, cmd);⏎        return NEXT_KEY;⏎    }
 # `system report` sets shell.told to DONE instead of OTHER.
-rv_shell ¦ report-told-done ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.told = DONE;⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-told-done ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.told = DONE;⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `system report` calls `volumes_ready` before rendering (violating `disks.new == disks.old`).
-rv_shell ¦ report-calls-volumes-ready ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = volumes_ready(hw, disks);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-calls-volumes-ready ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        let _ = volumes_ready(hw, disks);⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `collect_report_stats` takes `pool_mib` from `pool_base` instead of `pool_size`.
 rv_shell ¦ report-pool-from-base ¦         pool_mib: vms.pool_size, ¦         pool_mib: vms.pool_base,
 # `collect_report_stats` trusts cached `usable` before checking USB physical availability/revalidation.
 rv_shell ¦ report-usb-unplug-ready ¦     } else if on_usb && !usb_present {⏎        STORE_USB_NOT_READY⏎    } else if on_usb && !usb_ready {⏎        STORE_NOT_LOADED⏎    } else if store_usable {⏎        STORE_READY ¦     } else if store_usable {⏎        STORE_READY⏎    } else if on_usb && !usb_present {⏎        STORE_USB_NOT_READY⏎    } else if on_usb && !usb_ready {⏎        STORE_NOT_LOADED
 # `system report` discards network connection ownership (`shell.owners`).
-rv_shell ¦ report-clears-lease ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.lease = no_lease();⏎        show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        return NEXT_KEY;⏎    }
+rv_shell ¦ report-clears-lease ¦     if cmd == CMD_SYSTEM_REPORT {⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    } ¦     if cmd == CMD_SYSTEM_REPORT {⏎        shell.lease = no_lease();⏎        show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        return NEXT_KEY;⏎    }
 # `show_report` corrupts `stats.free_mib` between `collect_report_stats` and `render_report`.
-rv_shell ¦ report-corrupts-stats-before-render ¦     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    render_report(hw, vms, ways, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats); ¦     let mut stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    stats.free_mib = stats.pool_mib;⏎    render_report(hw, vms, ways, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats);
+rv_shell ¦ report-corrupts-stats-before-render ¦     let stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    render_report(hw, vms, ways, wires, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats, job); ¦     let mut stats = collect_report_stats(vms, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready);⏎    stats.free_mib = stats.pool_mib;⏎    render_report(hw, vms, ways, wires, lease, disks, has_area, driven, on_usb, usb_other, usb_present, usb_ready, &stats, job);
 # `collect_report_stats` always marks the volume store as usable.
 rv_shell ¦ report-store-always-usable ¦         store_usable, ¦         store_usable: true,
 # ---- Shell Tab completion (ratvisor#7) ----
@@ -3204,9 +3204,9 @@ rv_shell ¦ screen-key-a ¦     } else if code == 12 {⏎ ¦     } else if code 
 # `asks_screen` throws away what was typed.
 rv_shell ¦ screen-ask-clears-line ¦     shell.screen = ASKED;⏎    ASKS ¦     shell.screen = ASKED;⏎    shell.typed.len = 0;⏎    ASKS
 # `system report` has the screen's mode set again.
-rv_shell ¦ screen-report-wants ¦         show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks); ¦         show_report(hw, &shell.vms, &shell.ways, &shell.lease, disks);⏎        shell.screen = WANTED;
+rv_shell ¦ screen-report-wants ¦         show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job); ¦         show_report(hw, &shell.vms, &shell.ways, &shell.wires, &shell.lease, disks, &shell.job);⏎        shell.screen = WANTED;
 # `net status` does.
-rv_shell ¦ screen-status-wants ¦         show_network(hw, &shell.lease);⏎        return NEXT_KEY; ¦         show_network(hw, &shell.lease);⏎        shell.screen = WANTED;⏎        return NEXT_KEY;
+rv_shell ¦ screen-status-wants ¦         show_network(hw, &shell.wires, &shell.lease);⏎        return NEXT_KEY; ¦         show_network(hw, &shell.wires, &shell.lease);⏎        shell.screen = WANTED;⏎        return NEXT_KEY;
 # What the firmware's side says of the screen is not heeded: it is taken to be there again.
 rv_shell ¦ screen-good-unheeded ¦         if screen_good {⏎ ¦         if screen_good || key == 0 {⏎
 # The mode was not set again, but the screen is taken to be as it should be.
@@ -3356,13 +3356,13 @@ rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, target)
 # `net unforward` opens a port to a machine.
 rv_shell ¦ way-by-other-word ¦ forward(&mut shell.ways, first, second, 0) ¦ forward(&mut shell.ways, first, second, 1)
 # A port is led to a machine that is not there.
-rv_shell ¦ way-to-nobody ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if third == 0 ¦         } else if third == 0
+rv_shell ¦ way-to-nobody ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if leads( ¦         } else if leads(
 # Enter forgets the line.
 rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell, disks, fours, sixes); ¦         shell.typed.len = 0;⏎        let answer = obey(hw, layout, shell, disks, fours, sixes);
 # The console shows machine 0, and the keys go to the one that was asked for.
 rv_shell ¦ console-of-0 ¦             attach(hw, &mut shell.term, target); ¦             attach(hw, &mut shell.term, 0);
 # `start` says that it failed, and does nothing.
-rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &mut shell.vms, disks, target); ¦         shell.told = FAILED;
+rv_shell ¦ fails-untried-start ¦         shell.told = start_vm(hw, layout, &shell.wires.graph, &mut shell.vms, disks, target); ¦         shell.told = FAILED;
 # `stop` says that it failed, and does nothing.
 rv_shell ¦ fails-untried-stop ¦         shell.told = stop_vm(hw, &mut shell.vms, target); ¦         shell.told = FAILED;
 # `delete` says that it failed, and does nothing.
@@ -3684,7 +3684,7 @@ rv_nvme ¦ open-go-unasked ¦     slots.said[slot as usize] = SILENT;⏎    slot
 # Only half of a deleted machine's connections end.
 rv_net ¦ cut-half ¦     while n < COUNT {⏎        if fours[n as usize].what / 0x400 % 64 == vm % 64 { ¦     while n < COUNT / 2 {⏎        if fours[n as usize].what / 0x400 % 64 == vm % 64 {
 # Those over IPv4 stay.
-rv_net ¦ cut-not-four ¦             fours[n as usize] = NO_TALK;⏎            hw_word_put(hw, CONNECTIONS + n, 0); ¦             hw_word_put(hw, CONNECTIONS + n, 0);
+rv_net ¦ cut-not-four ¦             fours[n as usize] = NO_TALK;⏎            hw_word_put(hw, CONNECTIONS + n, 0);⏎        }⏎        if sixes ¦             hw_word_put(hw, CONNECTIONS + n, 0);⏎        }⏎        if sixes
 # Those over IPv6 stay.
 rv_net ¦ cut-not-six ¦             sixes[n as usize] = NO_TALK_SIX;⏎            hw_word_put(hw, SIX_CONNECTIONS + n, 0); ¦             hw_word_put(hw, SIX_CONNECTIONS + n, 0);
 # The other machines' connections over IPv4 end too.
@@ -3780,7 +3780,7 @@ rv_shell ¦ job-phase-skipped ¦     } else if phase == 7 {⏎        8 ¦     }
 # Boot with an active hold: a job does not keep the machine from being booted.
 rv_shell ¦ job-boot-while-held ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL⏎ ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL || cmd == CMD_SYSTEM_BOOT⏎
 # Nothing waits for a job.
-rv_shell ¦ job-nothing-waits ¦         if held(hw, shell) { ¦         if held(hw, shell) && shell.job.kind == 0 {
+rv_shell ¦ job-nothing-waits ¦         if held(hw, shell, disks) { ¦         if held(hw, shell, disks) && shell.job.kind == 0 {
 # The stop of a machine that a blocked job holds is done, with no word that it is quiet.
 rv_shell ¦ job-stop-not-quiet ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL⏎ ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL || cmd == CMD_VM_STOP⏎
 # The machine that a job makes is not one of the job's.
@@ -3940,7 +3940,7 @@ rv_switch ¦ switch-private-long ¦ len >= 14 && len <= UNTAGGED ¦ len >= 14 &&
 # The frame is read out of the card's own memory again for the second kind of receiver: its tag comes from the other pass.
 rv_net ¦ wires-both-tagged ¦     render(hw, f, had, tagged, v.vlan, len); ¦     render(hw, f, had, true, v.vlan, len);
 # The frame goes on as if it had come without a tag.
-rv_net ¦ wires-tag-kept ¦ let had = wires.graph.ports[from as usize].mode == TRUNK; ¦ let had = wires.graph.ports[from as usize].mode == PRIVATE;
+rv_net ¦ wires-tag-kept ¦ { graph.ports[from as usize].mode == TRUNK } ¦ { graph.ports[from as usize].mode == PRIVATE }
 # Who gets a tag and who does not is mixed up.
 rv_net ¦ wires-tag-mixed ¦ && (v.tagged >> vm & 1 != 0) == tagged && lets_in ¦ && (v.tagged >> vm & 1 == 0) == tagged && lets_in
 # All that the pass is for get it, whoever the verdict says.
@@ -3954,19 +3954,20 @@ rv_net ¦ wires-short ¦ if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, le
 # The first bytes are put again, without the last.
 rv_net ¦ wires-render-short ¦     while i < len {⏎        put8(hw, FROM_INSIDE + FRAME + i, byte_as ¦     while i + 1 < len {⏎        put8(hw, FROM_INSIDE + FRAME + i, byte_as
 # What breaks a rule is only counted, and goes on.
-rv_net ¦ wires-refused-goes-on ¦                     count(wires, vm * 2);⏎                    return true; ¦                     count(wires, vm * 2);
+rv_net ¦ wires-refused-goes-on ¦                     count(wires, vm * 2);⏎                    return nothing(true);⏎                }⏎                // The router ¦                     count(wires, vm * 2);⏎                }⏎                // The router
 # The verdict is asked for machine 0's port.
 rv_net ¦ wires-verdict-of-0 ¦ let v = verdict(&wires.graph, vm, &f); ¦ let v = verdict(&wires.graph, 0, &f);
-# Whether a machine is at a switch is asked of machine 0's port when frames are taken.
-rv_net ¦ wires-taken-as-0 ¦         if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {⏎            let len ¦         if wires.graph.ports[0].mode != PRIVATE || stage == SHUT {⏎            let len
+# Outside the proofs. Whether a machine is at a switch is asked of machine 0's port when frames are taken. Frames are lost, and nobody gets
+# one that is not for it; `private` and `beside` of tools/net-switch.py see it.
+~rv_net ¦ wires-taken-as-0 ¦ (wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT) && !(still ¦ (wires.graph.ports[0].mode != PRIVATE || stage == SHUT) && !(still
 # Whether a machine still has the private network of 0.1 is asked of machine 0's port.
-rv_net ¦ wires-private-as-0 ¦         if wires.graph.ports[vm as usize].mode != PRIVATE || stage == SHUT {⏎            shut = ¦         if wires.graph.ports[0].mode != PRIVATE || stage == SHUT {⏎            shut =
+rv_net ¦ wires-private-as-0 ¦         if wires.graph.ports[vm as usize].mode != PRIVATE {⏎            let g = ¦         if wires.graph.ports[0].mode != PRIVATE {⏎            let g =
 # The shut machines' mask is asked for machine 0.
 rv_net ¦ wires-shut-of-0 ¦ ways.shut >> vm % 64 & 1 != 0 ¦ ways.shut >> 0 & 1 != 0
 # A shut machine is told of the network's addresses.
-rv_net ¦ wires-tell-shut ¦         if !shut(ways, vm) {⏎            tell( ¦         if vm < 64 {⏎            tell(
+rv_net ¦ wires-tell-shut ¦         if !elsewhere(ways, vm) {⏎            tell( ¦         if vm < 64 {⏎            tell(
 # A shut machine's connection still brings frames in.
-rv_net ¦ wires-talk-to-quiet ¦     ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }⏎{⏎    shut(ways, vm) || ¦     ensures { result ≡ false → specs.closed ways.now.shut vm ≡ false }⏎{
+rv_net ¦ wires-talk-to-quiet ¦     shut(ways, vm) || ways.fresh >> ¦     ways.fresh >>
 # The gate is not bound to the port's generation.
 rv_net ¦ gate-any-binding ¦ && g.binding == wires.graph.ports[(vm % 64) as usize].binding { ¦ && g.binding <= g.binding {
 # A gate is opened by whoever asks, also one that was shut.
@@ -3975,10 +3976,6 @@ rv_net ¦ gate-settle-shut ¦ if stage_of(hw, wires, vm) != FRESH { ¦ if stage_
 rv_net ¦ gate-admit-0 ¦     wires.gates[(vm % 64) as usize] = Gate { stage: ¦     wires.gates[0] = Gate { stage:
 # Who leaves keeps its gate.
 rv_net ¦ gate-leave-open ¦     wires.gates[(vm % 64) as usize].stage = SHUT; ¦     wires.gates[(vm % 64) as usize].stage = OPEN;
-# Who leaves keeps the ways in from outside.
-rv_net ¦ gate-leave-ways ¦     close(ways, vm);⏎    disconnect(hw, fours, sixes, vm);⏎    lease ¦     disconnect(hw, fours, sixes, vm);⏎    lease
-# Who leaves keeps the connections that it had.
-rv_net ¦ gate-leave-talks ¦     close(ways, vm);⏎    disconnect(hw, fours, sixes, vm);⏎    lease ¦     close(ways, vm);⏎    lease
 # Who leaves keeps its address on the network outside.
 rv_net ¦ gate-leave-place ¦     lease.six.places[(vm % 64) as usize] = 0;⏎} ¦     lease.six.places[0] = 0;⏎}
 # A graph without switches says that all are unplugged.
@@ -4116,7 +4113,7 @@ rv_vm ¦ c1-goes-on-with-another-order ¦     set_own(local, slot, OWN_ORDER, or
 # Outside the proofs: an answer to the job before counts for this one (mailbox words are in no contract). test-regress.sh sees it.
 ~rv_vm ¦ c1-stale-answer ¦  && mail(hw, k, MAIL_DID) == generation⏎ ¦ ⏎
 # Outside the proofs: a machine's counter does not go on from the cut (nor is its clock's word). test-regress.sh sees it.
-~rv_vm ¦ c1-clock-not-set-back ¦ let clock = hw_word_get(hw, owner_at(vm, OWNER_CUT)).wrapping_sub(hw_tsc(hw)); ¦ let clock = hw_word_get(hw, owner_at(vm, OWNER_CLOCK));
+~rv_vm ¦ c1-clock-not-set-back ¦ let clock = clock_from(hw_word_get(hw, owner_at(vm, OWNER_CUT)), hw_tsc(hw)); ¦ let clock = hw_word_get(hw, owner_at(vm, OWNER_CLOCK));
 # A saved state is taken with registers beside the VMCS that do not fit.
 rv_state ¦ c1-aux-unchecked ¦     if !aux_fits(r, p) || !apic_fits(r) || !vectors_fit(r, p) { ¦     if !apic_fits(r) || !vectors_fit(r, p) {
 # A saved state is taken with vector registers that do not fit.
@@ -4140,6 +4137,220 @@ rv_vm ¦ c1-xcr0-against-itself ¦         || !xcr0_fits(on, config.xcr0_may) ||
 
 # Outside the proofs: the disk is booted though the network card may still write to memory (what a device does is in no contract). test-regress.sh sees it.
 ~rv_shell ¦ x-boot-card-unasked ¦         if !nic_stop(hw) {⏎            // It may ¦         if !nic_stop(hw) && false {⏎            // It may
+
+# ---- switches, the router and the uplink (N2)
+
+# A port is changed while its machine runs.
+rv_switch ¦ n2-port-while-it-runs ¦     let stopped = !in_set(busy, vm);⏎    if !stopped { ¦     let stopped = true;⏎    if !stopped {
+# A clone's port is made while a machine runs there.
+rv_switch ¦ n2-inherit-while-it-runs ¦     if in_set(busy, to) { ¦     if in_set(busy, from) {
+# The policy generation does not grow with a gateway.
+rv_switch ¦ n2-gateway-same-policy ¦     new.policy = policy + 1;⏎ ¦     new.policy = policy;⏎
+# The same, of the generation that the uplink's row keeps.
+rv_switch ¦ n2-gateway-policy-not-kept ¦     graph.uplink.binding = policy + 1;⏎ ¦     graph.uplink.binding = policy;⏎
+# A gateway stays that the graph is not fine with.
+rv_switch ¦ n2-gateway-stays ¦         graph.gateways[i as usize] = was;⏎ ¦
+# A second gateway in a segment.
+rv_switch ¦ n2-second-gateway ¦     if managed(graph, switch, vlan) {⏎        return GATEWAY_EXISTS; ¦     if managed(graph, switch, 0) {⏎        return GATEWAY_EXISTS;
+# A gateway whose network is the one outside.
+rv_switch ¦ n2-gateway-overlaps-outside ¦     if taken(graph, address) || meets(address, outside, mask) { ¦     if taken(graph, address) {
+# Networks meet only if their addresses are the same.
+rv_switch ¦ n2-meets-by-address ¦     let both = mask & 0xffff_ff00; ¦     let both = 0xffff_ffff;
+# A gateway for a segment whose machines run.
+rv_switch ¦ n2-gateway-while-they-run ¦     if any_joined(graph, busy, switch, vlan) {⏎        return STOP_FIRST;⏎    }⏎    let mut i: u64 = 0;⏎    while i < 16 {⏎        if graph.gateways[i as usize].switch == 0 { ¦     let mut i: u64 = 0;⏎    while i < 16 {⏎        if graph.gateways[i as usize].switch == 0 {
+# A gateway goes to which something is forwarded.
+rv_switch ¦ n2-ungateway-beside-forwards ¦     if any_joined(graph, forwarded, switch, vlan) { ¦     if any_joined(graph, 0, switch, vlan) {
+# The machines of a VID are taken without the switch.
+rv_switch ¦ n2-ungateway-another-one ¦         if g.switch == switch && g.vlan == vlan {⏎            return if regate(graph, i, &NO_GATEWAY) ¦         if g.vlan == vlan {⏎            return if regate(graph, i, &NO_GATEWAY)
+# An uplink beside forwards.
+rv_switch ¦ n2-uplink-beside-forwards ¦     if forwarded != 0 || leads_out(graph) { ¦     if leads_out(graph) {
+# An uplink is made while machines run.
+rv_switch ¦ n2-uplink-while-they-run ¦     if busy != 0 {⏎        return STOP_ALL_FIRST;⏎    }⏎    if station == 0 { ¦     if station == 0 {
+# An uplink of no card.
+rv_switch ¦ n2-uplink-of-no-card ¦     if station == 0 {⏎        return NEEDS_DIRECT;⏎    }⏎ ¦
+# A second uplink takes the place of the first.
+rv_switch ¦ n2-second-uplink ¦     if graph.uplink.mode != PRIVATE {⏎        return UPLINK_IN_USE;⏎    }⏎    if mode != ACCESS && ¦     if mode != ACCESS &&
+# The uplink's policy generation does not grow.
+rv_switch ¦ n2-uplink-same-policy ¦     new.binding = was.binding + 1;⏎    graph.uplink = new; ¦     new.binding = was.binding;⏎    graph.uplink = new;
+# An uplink goes while machines run.
+rv_switch ¦ n2-unuplink-while-they-run ¦     if busy != 0 {⏎        return STOP_ALL_FIRST;⏎    }⏎    if relink(graph, &NO_PORT) ¦     if relink(graph, &NO_PORT)
+# Two uplinks are the same, whichever card they are of.
+rv_switch ¦ n2-same-port-any-card ¦ a.count == b.count && a.mac == b.mac && ¦ a.count == b.count &&
+# Two uplinks are the same, whichever last VLAN they have.
+rv_switch ¦ n2-same-port-any-vlan ¦  && a.vlans[7] == b.vlans[7] ¦
+# A forward is made beside an uplink.
+rv_switch ¦ n2-forward-beside-uplink ¦     if graph.uplink.mode != PRIVATE {⏎        return UPLINK_IN_USE;⏎    }⏎    let mode = ¦     let mode =
+# A forward is made to a trunk.
+rv_switch ¦ n2-forward-to-a-trunk ¦     if mode == PRIVATE || mode == ACCESS && home(graph, vm).mode >= 2 { DONE } ¦     if mode == PRIVATE || mode != ACCESS || home(graph, vm).mode >= 2 { DONE }
+# Outside the proofs: a forward to a segment that has no way out is refused by the compiled test and by net-switch.py's `forwards`.
+~rv_switch ¦ n2-forward-to-a-routed-one ¦ mode == ACCESS && home(graph, vm).mode >= 2 { DONE } ¦ mode == ACCESS && home(graph, vm).mode >= 1 { DONE }
+# The machine's own gateway is another switch's, with the same VID.
+rv_switch ¦ n2-home-by-vlan ¦         if g.switch != 0 && g.switch == p.switch && g.vlan == p.vlans[0] {⏎            return Gateway ¦         if g.switch != 0 && g.vlan == p.vlans[0] {⏎            return Gateway
+# On the drive a card's address has its first byte lowest: a port is written as it is in the graph.
+rv_switch ¦ n2-port-row-unturned ¦         turned(p.mac), private, p.binding, ¦         p.mac, private, p.binding,
+# The same for the uplink.
+rv_switch ¦ n2-uplink-row-unturned ¦         turned(p.mac), profile, p.binding, ¦         p.mac, profile, p.binding,
+# The uplink's role is written as the graph's mode.
+rv_switch ¦ n2-uplink-row-mode ¦     let role = if p.mode < 2 { 0 } else { p.mode - 1 }; ¦     let role = if p.mode < 2 { 0 } else { p.mode };
+# A port's row loses its last word, the binding.
+rv_switch ¦ n2-port-row-short ¦     while i < 14 {⏎        row[(12 + i) as usize] ¦     while i < 13 {⏎        row[(12 + i) as usize]
+# A forward's row has no binding.
+rv_switch ¦ n2-forward-row-unbound ¦     [port, id, binding, inner, 0, 0, 0, 0] ¦     [port, id, 0, inner, 0, 0, 0, 0]
+# The guest is told its card's address the wrong way round.
+rv_switch ¦ n2-plan-another-card ¦         mac: turned(p.mac),⏎        port: ¦         mac: p.mac,⏎        port:
+# The guest is told that a port is up that is not plugged in.
+rv_switch ¦ n2-plan-link-up ¦         link: if p.mode == UNPLUGGED { 2 } else { 1 }, ¦         link: 1,
+# Lists of VLANs are taken as they are typed, twice the same or more than 4094.
+rv_switch ¦ n2-list-unchecked ¦     if !vlans_fine(&p) {⏎        return none;⏎    }⏎    Vlans ¦     Vlans
+# A number that is too large.
+rv_switch ¦ n2-number-too-large ¦         if value > most {⏎ ¦         if value > most * 10 {⏎
+# What is no digit is one.
+rv_switch ¦ n2-number-no-digit ¦         if c < 48 || c > 57 { ¦         if c < 48 || c > 58 {
+# In place of `gate-leave-ways`: a way in is open to a machine that is stopped.
+rv_net ¦ n2-way-to-a-stopped-one ¦     stage_of(hw, wires, vm) == OPEN && wires.bound[ ¦     wires.bound[
+# A way in is open although the machine's port is another by now.
+rv_net ¦ n2-way-to-another-binding ¦     stage_of(hw, wires, vm) == OPEN && wires.bound[vm as usize] == wires.graph.ports[vm as usize].binding ¦     stage_of(hw, wires, vm) == OPEN
+# In place of `gate-leave-talks`: the next machine in a place has the connections of the one before.
+rv_net ¦ n2-leave-keeps-talks ¦     wires.gates[(vm % 64) as usize].stage = SHUT;⏎    disconnect(hw, fours, sixes, vm);⏎ ¦     wires.gates[(vm % 64) as usize].stage = SHUT;⏎
+# A machine is let in with the connections of the one before.
+rv_net ¦ n2-admit-keeps-talks ¦     leave(hw, wires, lease, fours, sixes, vm);⏎    let owner = ¦     let owner =
+# Outside the proofs: which owner the gate is opened for is a shared word, of which the proofs know nothing; the compiled test and net-switch.py have it.
+~rv_net ¦ n2-admit-any-owner ¦     wires.gates[(vm % 64) as usize] = Gate { stage: if fresh { FRESH } else { OPEN }, owner, binding }; ¦     wires.gates[(vm % 64) as usize] = Gate { stage: if fresh { FRESH } else { OPEN }, owner: owner / 2, binding };
+# Outside the proofs: a machine is let in for another binding. `clone` and `edits` see it.
+~rv_net ¦ n2-admit-binding-before ¦     let binding = wires.graph.ports[(vm % 64) as usize].binding;⏎    wires.gates ¦     let binding = wires.graph.ports[(vm % 64) as usize].binding / 2;⏎    wires.gates
+# All ways in stay, open or not.
+rv_net ¦ n2-ways-stay-open ¦         if found != 0 && !is_open(hw, wires, found) { ¦         if found == 0 && !is_open(hw, wires, found) {
+# Outside the proofs: a second way in from a port takes the first one's place. `forwards` sees it.
+~rv_net ¦ n2-port-taken-twice ¦     if way_in(ways, port) != 0 {⏎        return PORT_TAKEN;⏎    }⏎ ¦
+# Ways in are made for a port that the machine had before.
+rv_net ¦ n2-forward-keeps-binding ¦         wires.bound[(vm % 64) as usize] = binding;⏎ ¦
+# A forward comes back for a binding that is no more.
+rv_net ¦ n2-forward-back-any ¦     if vm >= 64 || wires.graph.ports[(vm % 64) as usize].binding != binding { ¦     if vm >= 64 {
+# A forward to a machine that has no way out, or beside an uplink.
+rv_net ¦ n2-forward-unasked ¦     if why != DONE {⏎        return why;⏎    }⏎    if way_in ¦     if way_in
+# The way over the uplink opens that was looked at for another uplink.
+rv_net ¦ n2-open-another-uplink ¦     if wires.way.stage != WAY_READY || !same_port(&wires.way.wanted, &wires.graph.uplink) { ¦     if wires.way.stage != WAY_READY {
+# It opens again after a doubt, without a look at the card.
+rv_net ¦ n2-open-from-doubt ¦     if wires.way.stage != WAY_READY || !same_port ¦     if wires.way.stage != WAY_READY && wires.way.stage != WAY_DOUBT || !same_port
+# After a doubt it is only shut, so that NAT has the card.
+rv_net ¦ n2-doubt-is-nat ¦     wires.way = Way { stage: WAY_DOUBT, generation: 0, wanted: NO_PORT };⏎    hang_up ¦     wires.way = Way { stage: WAY_SHUT, generation: 0, wanted: NO_PORT };⏎    hang_up
+# The card is given back while the graph has an uplink.
+rv_net ¦ n2-close-with-uplink ¦     if wires.graph.uplink.mode != PRIVATE {⏎        return REFUSED;⏎    }⏎    hang_up ¦     hang_up
+# Connections stay when the card changes its role.
+rv_net ¦ n2-hang-up-not-all ¦     while n < COUNT {⏎        fours[n as usize] = NO_TALK;⏎        hw_word_put(hw, CONNECTIONS + n, 0); ¦     while n < COUNT - 1 {⏎        fours[n as usize] = NO_TALK;⏎        hw_word_put(hw, CONNECTIONS + n, 0);
+# Outside the proofs: which card is there is the hardware's answer. Any profile that ratvisor drives is given a bridge; the compiled test sees it.
+~rv_net ¦ n2-any-profile ¦     if profile_now(hw) != BRIDGES || hw_net_mac(hw) == 0 { ¦     if profile_now(hw) == 0 || hw_net_mac(hw) == 0 {
+# Outside the proofs: the same for a card with another address than the saved one.
+~rv_net ¦ n2-any-station ¦     if want.mac != station_now(hw) { UNAVAILABLE } else { DONE } ¦     if want.mac == 0 { UNAVAILABLE } else { DONE }
+# Outside the proofs: the way opens though the card was started again since it was looked at.
+~rv_net ¦ n2-open-after-a-reset ¦     if wires.way.generation != nic_generation(hw) || card_for ¦     if card_for
+# The link's interrupt goes to the next machine.
+rv_vm ¦ n2-link-told-to-another ¦     deliver(hw, vm, to, data);⏎    let_go(hw, vm);⏎    true ¦     deliver(hw, vm + 1, to, data);⏎    let_go(hw, vm);⏎    true
+# Outside the proofs: what virtio shows is in no contract. A machine has a card only if ratvisor has one; the compiled test sees it.
+~rv_vm ¦ n2-card-of-the-real-one ¦ if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { true } ¦ if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { hw_net_mac(hw) != 0 }
+# Outside the proofs: the card has the address of the machine's place, not the assigned one.
+~rv_vm ¦ n2-card-of-the-place ¦     if own != 0 { own % 0x1_0000_0000_0000 } else { card_mac(vm) } ¦     if own == 0 { own % 0x1_0000_0000_0000 } else { card_mac(vm) }
+# Outside the proofs: the link is up at a port that is not plugged in.
+~rv_vm ¦ n2-link-always-up ¦ else if at == 6 && !link_down(hw, vm) { 1 } ¦ else if at == 6 { 1 }
+# Outside the proofs: the guest is not told that its link changed.
+~rv_vm ¦ n2-link-not-told ¦     deliver(hw, vm, to, data);⏎    let_go(hw, vm);⏎    true ¦     let_go(hw, vm);⏎    true
+# A trunk's first VLAN is as good as an access port's.
+rv_switch ¦ n2-home-of-a-trunk ¦     if p.mode != ACCESS {⏎        return NO_GATEWAY; ¦     if p.mode < ACCESS {⏎        return NO_GATEWAY;
+# A machine sends with any address in its segment.
+rv_switch ¦ n2-path-any-sender ¦     if from != g.address {⏎        return denied;⏎    }⏎ ¦
+# A segment that only routes has a way outside.
+rv_switch ¦ n2-path-route-is-nat ¦     let nat = g.mode >= 2 && graph.uplink.mode == PRIVATE; ¦     let nat = g.mode >= 1 && graph.uplink.mode == PRIVATE;
+# NAT goes on beside an uplink.
+rv_switch ¦ n2-path-nat-beside-uplink ¦     let nat = g.mode >= 2 && graph.uplink.mode == PRIVATE; ¦     let nat = g.mode >= 2;
+# What is for a local network goes outside if no machine there gets it.
+rv_switch ¦ n2-path-local-outside ¦     if !local_net(graph, to) { ¦     if !local_net(graph, to) || to % 256 >= 66 {
+# The last hop is led on.
+rv_switch ¦ n2-path-last-hop ¦     if one(f, 22) < 2 { ¦     if one(f, 22) < 1 {
+# A packet from a segment that does not route is led on.
+rv_switch ¦ n2-path-from-any-mode ¦     if g.mode % 2 != 1 || there < 2 ¦     if there < 2
+# And one into such a segment.
+rv_switch ¦ n2-path-into-any-mode ¦ h.vlan != g.vlan && h.mode % 2 == 1 && h.address == to ¦ h.vlan != g.vlan && h.address == to
+# And one to a segment at another switch.
+rv_switch ¦ n2-path-other-switch ¦     if h.switch == g.switch && h.vlan ¦     if h.switch != 0 && h.vlan
+# And one for an address that the machine in that place has not.
+rv_switch ¦ n2-path-by-number ¦ h.mode % 2 == 1 && h.address == to { ¦ h.mode % 2 == 1 {
+# A wrong checksum is led on, and made right.
+rv_switch ¦ n2-path-checksum ¦ || head_sum(f) % 65535 != 0 { ¦ {
+# A packet that says it is longer than its frame.
+rv_switch ¦ n2-path-long ¦ total < 28 || total + 14 > f.len || ¦ total < 28 ||
+# The router leads on with the sender's card.
+rv_switch ¦ n2-led-by-another-card ¦ 0x02, 0x72, 0x61, 0x74, 0x76, 0x01,⏎ ¦ 0x02, 0x72, 0x61, 0x74, 0x76, 0x02,⏎
+# With every hop left.
+rv_switch ¦ n2-led-hops-stay ¦     new.bytes[22] = new.bytes[22] - 1;⏎ ¦
+# With the checksum of before.
+rv_switch ¦ n2-led-checksum-stays ¦     let sum = head_sum(f) - two(f, 24) - 256; ¦     let sum = head_sum(f) - two(f, 24);
+# Outside the proofs: pieces and options are led on. `unrouted` of tools/net-switch.py sees both.
+~rv_switch ¦ n2-path-pieces ¦ || two(f, 20) % 0x4000 != 0 || ¦ ||
+# Outside the proofs: the same for what another machine's card asks of DHCP. `given` sees it.
+~rv_switch ¦ n2-path-dhcp-any-card ¦ f.len >= 282 && card(f, 70) == graph.ports[vm as usize].mac { ¦ f.len >= 282 {
+# A frame that is led on is given to the machine that sent it.
+rv_net ¦ n2-serve-back ¦         if net_give_wide(hw, layout, turns, to, FROM_INSIDE, len) >= 64 { ¦         if net_give_wide(hw, layout, turns, vm, FROM_INSIDE, len) >= 64 {
+# It is given as it came.
+rv_net ¦ n2-serve-unchanged ¦         render(hw, &new, false, false, 0, len); ¦         render(hw, f, false, false, 0, len);
+# Outside the proofs: a packet that `path` denies is treated as one that goes outside. `unrouted`, `given` and `natted` see it.
+~rv_net ¦ n2-serve-denied-too ¦     if p.what == ANSWERED || p.what == LED_OUT && ways.out ¦     if p.what == ANSWERED || p.what == 4 || p.what == LED_OUT && ways.out
+# A stopped machine, or a new one, gets what is led on.
+rv_net ¦ n2-serve-to-any-stage ¦     if p.what == LED_ON && stage_of(hw, wires, p.to) == OPEN { ¦     if p.what == LED_ON {
+# Whoever is at a switch is in no segment, so what comes back is for its private address.
+rv_net ¦ n2-gates-private-has-a-home ¦         if wires.graph.ports[vm as usize].mode != PRIVATE {⏎            let g = home(&wires.graph, vm); ¦         all.homes[vm as usize] = 0x0a28_0a02;⏎        if wires.graph.ports[vm as usize].mode != PRIVATE {⏎            let g = home(&wires.graph, vm);
+# Outside the proofs: whoever is outside may say that it is in a segment, and a forward brings it in. `natted` sees it.
+~rv_net ¦ n2-gates-no-nets ¦             all.nets[n as usize] = wires.graph.gateways[n as usize].address; ¦             all.nets[n as usize] = 0;
+# Outside the proofs: connections of an address that ratvisor has no more. `natted` sees it.
+~rv_net ¦ n2-moved-keeps-talks ¦     if wires.outside != 0 {⏎ ¦     if false {⏎
+# Outside the proofs: nobody is told of its cable. `cables` sees it.
+~rv_net ¦ n2-links-untold ¦         let cut = link_down(hw, vm); ¦         let cut = wires.cut >> vm & 1 != 0;
+# A frame from a machine goes to the card, whatever the verdict says of the uplink.
+rv_net ¦ n2-wire-gets-local ¦                 if v.uplink {⏎                    to_wire( ¦                 if v.why == 0 {⏎                    to_wire(
+# It goes there also when the way is not open.
+rv_net ¦ n2-wire-while-shut ¦     if goes_through(wires) {⏎        let had ¦     if wires.way.stage < 5 {⏎        let had
+# It has a tag at an access port, or none at a trunk.
+rv_net ¦ n2-wire-tag-turned ¦         render(hw, f, had, v.uplink_tagged, v.vlan, len); ¦         render(hw, f, had, !v.uplink_tagged, v.vlan, len);
+# The tag has another VLAN.
+rv_net ¦ n2-wire-other-vlan ¦         render(hw, f, had, v.uplink_tagged, v.vlan, len); ¦         render(hw, f, had, v.uplink_tagged, 1, len);
+# What comes over the wire is told apart as if machine 0 had sent it.
+rv_net ¦ n2-wire-is-machine-0 ¦     let v = verdict(&wires.graph, UPLINK, &f); ¦     let v = verdict(&wires.graph, 0, &f);
+# What breaks a rule is only counted.
+rv_net ¦ n2-wire-refused-goes-on ¦             wires.wire_refused += 1;⏎        }⏎        return true; ¦             wires.wire_refused += 1;⏎        }
+# Frames come in while the way is not open.
+rv_net ¦ n2-wire-in-while-shut ¦     if !goes_through(wires) {⏎        return false;⏎    }⏎ ¦
+# The way counts as open for another uplink than the graph's.
+rv_net ¦ n2-through-any-uplink ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink) ¦     wires.way.stage == WAY_OPEN
+# A way in doubt opens as soon as there is a link.
+rv_net ¦ n2-tend-opens-doubt ¦     if stage != WAY_WAITS && stage != WAY_OPEN { ¦     if stage != WAY_WAITS && stage != WAY_OPEN && stage != WAY_DOUBT {
+# Whether what comes in over the wire has a tag is asked of machine 0's port.
+rv_net ¦ n2-tags-of-0 ¦ TRUNK } else { graph.uplink.mode == TRUNK } ¦ TRUNK } else { graph.ports[0].mode == TRUNK }
+# Outside the proofs: the way stays open though the link is lost. `uplink_doubts` sees it.
+~rv_net ¦ n2-tend-link-lost ¦     if !same || !runs || stage == WAY_OPEN && !link { ¦     if !same || !runs {
+# Outside the proofs: the way opens though there is no link. `uplink_doubts` sees it.
+~rv_net ¦ n2-tend-without-link ¦     if link {⏎        wires.way.stage = WAY_OPEN;⏎    } ¦     wires.way.stage = WAY_OPEN;
+# Outside the proofs: the way stays open though the card is another one, or has another address. `uplink_doubts` sees it.
+~rv_net ¦ n2-tend-any-card ¦  && card_for(hw, &wires.way.wanted) == DONE;⏎    let link ¦ ;⏎    let link
+# Nobody looks at the card.
+rv_net ¦ n2-untended ¦     if stage != WAY_WAITS && stage != WAY_OPEN { ¦     if stage < 5 {
+# Outside the proofs: what the card does not take is not counted. `uplink_doubts` sees it.
+~rv_net ¦ n2-wire-full-uncounted ¦         wires.wire_full += 1;⏎    }⏎}⏎⏎/// Takes ¦     }⏎}⏎⏎/// Takes
+# Outside the proofs: nothing that comes over the wire is given to anybody. `uplink_access` sees it.
+~rv_net ¦ n2-wire-deaf ¦     if !goes_through(wires) { ¦     if !goes_through(wires) || wires.way.stage < 5 {
+
+# ---- a new processor's clock and its APIC's entries (C1, B1)
+
+# A new place's clock is set first, and the loop that masks the entries goes over it.
+rv_vm ¦ c1-cold-seven-entries ¦     while word < 6 {⏎        set_own(local, slot, OWN_TIMER + word, 0x1_0000);⏎        word += 1;⏎    }⏎    set_own(local, slot, OWN_CLOCK, COLD_CLOCK);⏎ ¦     set_own(local, slot, OWN_CLOCK, COLD_CLOCK);⏎    while word < 7 {⏎        set_own(local, slot, OWN_TIMER + word, 0x1_0000);⏎        word += 1;⏎    }⏎
+# The last of the six entries of a new place's APIC is not masked.
+rv_vm ¦ c1-cold-five-entries ¦     while word < 6 {⏎        set_own(local, slot, OWN_TIMER + word, 0x1_0000); ¦     while word < 5 {⏎        set_own(local, slot, OWN_TIMER + word, 0x1_0000);
+# A new processor's clock is not the one that the cut is made by.
+rv_vm ¦ c1-cold-clock-ahead ¦ const COLD_CLOCK: u64 = 0; ¦ const COLD_CLOCK: u64 = 0x1_0000;
+# A write to an entry of the APIC goes to the word after it, and the last one to the clock.
+rv_vm ¦ c1-entry-moves-clock ¦         set_own(local, slot, OWN_ENTRIES + (index - 0x833), value % 0x8_0000); ¦         set_own(local, slot, OWN_ENTRIES + 1 + (index - 0x833), value % 0x8_0000);
+# The cut is noted by the host's counter, not by the machine's clock.
+rv_vm ¦ c1-cut-by-raw-clock ¦     now.wrapping_add(ahead)⏎ ¦     now⏎
+# A machine that goes on has the cut's time as its clock, not how far it is from now.
+rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 MUTANTS
 }
 
