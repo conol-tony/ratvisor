@@ -1,7 +1,13 @@
 //! The virtual switches: which machine's card is in which switch and VLAN, and so who gets a frame. It decides that from
 //! values alone, and touches no hardware, no ring and no buffer: `rv_net` asks it, and moves the frames.
 //!
-//! So far this crate has only the limits that `docs/INTERFACES.md` freezes, and does nothing.
+//! A segment is a switch's stable ID and a VLAN number: neither alone is one. A port is private (it has the network of 0.1
+//! to itself, and no switch), unplugged, or in one switch: with one VLAN and no tags (access), or with up to eight, whose
+//! frames all have a tag (trunk). The uplink, which is the real network card, is no port of a machine: it has a bit of its
+//! own in a verdict.
+//!
+//! Nothing is learnt from frames. Each port's card has the address that the graph says, and what is sent from another is
+//! refused; so who has an address is known from the graph alone.
 #![targets("x86_64-linux")]
 #![never_panics]
 
@@ -22,3 +28,723 @@ pub const LAST_VLAN: u64 = 4094;
 /// The longest frame without a tag, and with one, in bytes; neither counts the check sequence at the end.
 pub const UNTAGGED: u64 = 1514;
 pub const TAGGED: u64 = 1518;
+
+/// What a port is.
+pub const PRIVATE: u64 = 0;
+pub const UNPLUGGED: u64 = 1;
+pub const ACCESS: u64 = 2;
+pub const TRUNK: u64 = 3;
+
+/// Where a frame came in, if not at the port of a machine: at the uplink.
+pub const UPLINK: u64 = 64;
+
+/// The card that ratvisor has itself in every network of which it is the router.
+pub const ROUTER: u64 = 0x0272_6174_7601;
+
+/// Why a frame goes nowhere: it does, it is no frame, it is too long, it is not from the port's own card, it has a tag that
+/// it may not have or lacks one, or the port is in no switch.
+pub const PASSES: u64 = 0;
+pub const MALFORMED: u64 = 1;
+pub const TOO_LONG: u64 = 2;
+pub const NOT_ITS_CARD: u64 = 3;
+pub const WRONG_TAG: u64 = 4;
+pub const NO_SWITCH: u64 = 5;
+/// It is for the switch itself (the addresses of IEEE 802.1D that no bridge leads on).
+pub const FOR_BRIDGES: u64 = 6;
+
+/// A port: what it is, its switch's stable ID or 0, how many VLANs it has and which, its card's address, whose first byte is
+/// the highest, and its binding generation, which grows with each change.
+#[derive(Drop, Copy, Clone)]
+pub struct Port {
+    pub mode: u64,
+    pub switch: u64,
+    pub count: u64,
+    pub vlans: [u64; 8],
+    pub mac: u64,
+    pub binding: u64,
+}
+
+/// A switch: its stable ID, or 0 for none, and its name.
+#[derive(Drop, Copy, Clone)]
+pub struct Switch {
+    pub id: u64,
+    pub name_low: u64,
+    pub name_high: u64,
+}
+
+/// ratvisor as the router of a segment: the switch, or 0 for none, the VLAN, the address, which ends in 1 and has 24 bits of
+/// network, and what it does: bit 0 to route to the other gateways of the switch, bit 1 to lead outside.
+#[derive(Drop, Copy, Clone)]
+pub struct Gateway {
+    pub switch: u64,
+    pub vlan: u64,
+    pub address: u64,
+    pub mode: u64,
+}
+
+/// All of it. The uplink is like a port, `PRIVATE` if the network card is for NAT, and its card is the station's.
+#[derive(Drop, Copy, Clone)]
+pub struct Graph {
+    pub switches: [Switch; 8],
+    pub ports: [Port; 64],
+    pub gateways: [Gateway; 16],
+    pub uplink: Port,
+}
+
+/// A frame of `len` bytes, taken once and never changed.
+#[derive(Drop)]
+pub struct Frame {
+    pub bytes: [u8; 1518],
+    pub len: u64,
+}
+
+/// What becomes of a frame: why nothing, or `PASSES`; its segment; the machines that get it, a bit each, and which of them
+/// with a tag; whether the uplink gets it, and with a tag; and whether it is for ratvisor as the segment's router.
+#[derive(Drop, Copy, Clone)]
+pub struct Verdict {
+    pub why: u64,
+    pub switch: u64,
+    pub vlan: u64,
+    pub machines: u64,
+    pub tagged: u64,
+    pub uplink: bool,
+    pub uplink_tagged: bool,
+    pub router: bool,
+}
+
+pub const NO_PORT: Port = Port { mode: 0, switch: 0, count: 0, vlans: [0; 8], mac: 0, binding: 0 };
+pub const NO_SWITCH_ROW: Switch = Switch { id: 0, name_low: 0, name_high: 0 };
+pub const NO_GATEWAY: Gateway = Gateway { switch: 0, vlan: 0, address: 0, mode: 0 };
+
+// ------------------------------------------------------------------------------------------------
+// The fields of a frame, whose first byte is the highest.
+// ------------------------------------------------------------------------------------------------
+
+fn one(f: &Frame, at: u64) -> u64
+    requires { at < 1518 }
+    ensures { (result ≡ specs.one f.now at) × (result < 256) }
+{
+    f.bytes[at as usize] as u64
+}
+
+fn two(f: &Frame, at: u64) -> u64
+    requires { at < 1517 }
+    ensures { (result ≡ specs.two f.now at) × (result < 65536) }
+{
+    one(f, at) * 256 + one(f, at + 1)
+}
+
+fn four(f: &Frame, at: u64) -> u64
+    requires { at < 1515 }
+    ensures { (result ≡ specs.four f.now at) × (result < 4294967296) }
+{
+    two(f, at) * 65536 + two(f, at + 2)
+}
+
+fn card(f: &Frame, at: u64) -> u64
+    requires { at < 1513 }
+    ensures { (result ≡ specs.card f.now at) × (result < 2 ^ 48) }
+{
+    two(f, at) * 0x1_0000_0000 + four(f, at + 2)
+}
+
+/// Whether a type is that of a tag: 802.1Q's, or one that providers use.
+fn tag_type(kind: u64) -> bool
+    ensures { result ≡ specs.tag_type kind }
+{
+    kind == 0x8100 || kind == 0x88a8 || kind == 0x9100 || kind == 0x9200 || kind == 0x9300
+}
+
+/// Whether a card's address is for many.
+fn many(mac: u64) -> bool
+    ensures { result ≡ specs.many mac }
+{
+    mac / 0x100_0000_0000 % 2 == 1
+}
+
+// ------------------------------------------------------------------------------------------------
+// Who is in what.
+// ------------------------------------------------------------------------------------------------
+
+/// Whether a VLAN is one of a port's.
+fn listed(p: &Port, vlan: u64) -> bool
+    ensures { result ≡ specs.listed p.now.vlans p.now.count vlan 8 }
+{
+    let mut found = false;
+    let mut i: u64 = 0;
+    while i < 8 {
+        if i < p.count && p.vlans[i as usize] == vlan {
+            found = true;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Whether a port is in the segment of a switch and a VLAN.
+fn joined(p: &Port, switch: u64, vlan: u64) -> bool
+    ensures { result ≡ specs.joined p.now switch vlan }
+{
+    (p.mode == ACCESS || p.mode == TRUNK) && switch != 0 && p.switch == switch && listed(p, vlan)
+}
+
+/// Whether a machine's card has an address.
+fn known(graph: &Graph, mac: u64) -> bool
+    ensures { result ≡ specs.known graph.now mac 64 }
+{
+    let mut found = false;
+    let mut i: u64 = 0;
+    while i < 64 {
+        if graph.ports[i as usize].mac == mac {
+            found = true;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Whether there is a switch.
+fn is_switch(graph: &Graph, id: u64) -> bool
+    ensures { result ≡ specs.is_switch graph.now id 8 }
+{
+    let mut found = false;
+    let mut i: u64 = 0;
+    while i < 8 {
+        if id != 0 && graph.switches[i as usize].id == id {
+            found = true;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Whether ratvisor is the router of a segment.
+pub fn managed(graph: &Graph, switch: u64, vlan: u64) -> bool
+    ensures { result ≡ specs.managed graph.now switch vlan 16 }
+{
+    let mut found = false;
+    let mut i: u64 = 0;
+    while i < 16 {
+        if switch != 0 && graph.gateways[i as usize].switch == switch && graph.gateways[i as usize].vlan == vlan {
+            found = true;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// The IPv4 address that a machine has in a segment of which ratvisor is the router, the second after the router's for
+/// machine 0 and so on; or 0 for another segment, whose addresses ratvisor does not know.
+pub fn assigned(graph: &Graph, vm: u64, switch: u64, vlan: u64) -> u64
+    ensures { result ≡ specs.assigned graph.now vm switch vlan 16 }
+{
+    let mut found: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 16 {
+        if switch != 0 && graph.gateways[i as usize].switch == switch && graph.gateways[i as usize].vlan == vlan {
+            found = graph.gateways[i as usize].address % 0x1_0000_0000 / 256 * 256 + 2 + vm % 64;
+        }
+        i += 1;
+    }
+    found
+}
+
+// ------------------------------------------------------------------------------------------------
+// The verdict.
+// ------------------------------------------------------------------------------------------------
+
+/// The port that a frame comes in at: a machine's, or the uplink.
+fn entry(graph: &Graph, from: u64) -> Port
+    ensures { result ≡ specs.entry graph.now from }
+{
+    if from < 64 { graph.ports[from as usize] } else { graph.uplink }
+}
+
+/// The VLAN that a frame is of, at a port: the only one of an access port, or what its tag says.
+fn vlan_at(p: &Port, f: &Frame) -> u64
+    ensures { result ≡ specs.vlan_at p.now f.now }
+{
+    if p.mode == TRUNK { two(f, 14) % 4096 } else { p.vlans[0] }
+}
+
+/// Whether the sender's address may be there: a machine's port has one card, and at the uplink comes nothing from a card
+/// that is on this side.
+fn sender(graph: &Graph, from: u64, p: &Port, mac: u64) -> bool
+    ensures { result ≡ specs.sender graph.now from p.now mac }
+{
+    if mac == 0 || many(mac) {
+        return false;
+    }
+    if from < 64 { mac == p.mac } else { !known(graph, mac) && mac != ROUTER && mac != p.mac }
+}
+
+/// Why a frame may not come in at a port, or `PASSES`.
+fn fault(graph: &Graph, from: u64, f: &Frame) -> u64
+    ensures { result ≡ specs.fault graph.now from f.now }
+{
+    let p = entry(graph, from);
+    if p.mode != ACCESS && p.mode != TRUNK || p.switch == 0 {
+        return NO_SWITCH;
+    }
+    if f.len < 14 {
+        return MALFORMED;
+    }
+    if f.len > TAGGED {
+        return TOO_LONG;
+    }
+    if !sender(graph, from, &p, card(f, 6)) {
+        return NOT_ITS_CARD;
+    }
+    let kind = two(f, 12);
+    if p.mode == ACCESS {
+        if tag_type(kind) {
+            return WRONG_TAG;
+        }
+        if f.len > UNTAGGED {
+            return TOO_LONG;
+        }
+    } else {
+        if kind != 0x8100 {
+            return WRONG_TAG;
+        }
+        if f.len < 18 {
+            return MALFORMED;
+        }
+        // One tag, and no second behind it.
+        if tag_type(two(f, 16)) {
+            return WRONG_TAG;
+        }
+    }
+    if !listed(&p, vlan_at(&p, f)) {
+        return WRONG_TAG;
+    }
+    if card(f, 0) / 16 == 0x018_0c20_0000 {
+        return FOR_BRIDGES;
+    }
+    PASSES
+}
+
+/// Decides who gets a frame that came in at `from`, which is a machine's number or `UPLINK`: of the segment that it is of,
+/// the port whose card it is for, or all if it is for many; and never the port that it came from. Only what is for no card on
+/// this side, or for many, goes to the uplink, and nothing that came from there.
+pub fn verdict(graph: &Graph, from: u64, f: &Frame) -> Verdict
+    ensures { result.why ≡ specs.fault graph.now from f.now }
+    ensures segment { result.why ≡ 0 → (result.switch ≡ (specs.entry graph.now from).switch) × (result.vlan ≡ specs.vlan_at (specs.entry graph.now from) f.now) }
+    ensures machines { (vm : ℕ) → vm < 64 → specs.test_bit result.machines vm ≡ specs.gets graph.now from f.now vm }
+    ensures tagged { (vm : ℕ) → vm < 64 → specs.test_bit result.tagged vm ≡ (specs.gets graph.now from f.now vm && specs.eqb (specs.port graph.now vm).mode 3) }
+    ensures uplink { result.uplink ≡ specs.uplinked graph.now from f.now }
+    ensures uplink_tagged { result.uplink_tagged ≡ (specs.uplinked graph.now from f.now && specs.eqb graph.now.uplink.mode 3) }
+    ensures router { result.router ≡ specs.routed graph.now from f.now }
+{
+    let why = fault(graph, from, f);
+    if why != PASSES {
+        return Verdict { why, switch: 0, vlan: 0, machines: 0, tagged: 0, uplink: false, uplink_tagged: false, router: false };
+    }
+    let p = entry(graph, from);
+    let switch = p.switch;
+    let vlan = vlan_at(&p, f);
+    let to = card(f, 0);
+    let all = many(to);
+    let mut machines: u64 = 0;
+    let mut tagged: u64 = 0;
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        let q = graph.ports[vm as usize];
+        if vm != from && (all || q.mac == to) && joined(&q, switch, vlan) {
+            machines = machines | 1 << vm;
+            if q.mode == TRUNK {
+                tagged = tagged | 1 << vm;
+            }
+        }
+        vm += 1;
+    }
+    let ours = known(graph, to) || to == ROUTER || to == graph.uplink.mac;
+    let uplink = from < 64 && (all || !ours) && joined(&graph.uplink, switch, vlan);
+    let router = from < 64 && (all || to == ROUTER) && managed(graph, switch, vlan);
+    Verdict { why, switch, vlan, machines, tagged, uplink, uplink_tagged: uplink && graph.uplink.mode == TRUNK, router }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Tags.
+// ------------------------------------------------------------------------------------------------
+
+/// How long a frame that had a tag, or none, is with one, or without. It is a frame that `fault` let pass.
+pub fn long_as(f: &Frame, had: bool, has: bool) -> u64
+    requires { (f.now.len ≤ 1518) × (had ≡ false → f.now.len ≤ 1514) }
+    ensures { result ≡ specs.long_as f.now had has }
+    ensures most { result ≤ 1518 }
+    ensures plain { has ≡ false → result ≤ 1514 }
+{
+    let plain = if had { if f.len < 4 { 0 } else { f.len - 4 } } else { f.len };
+    if has { plain + 4 } else { plain }
+}
+
+/// Byte `i` of that: the two addresses; the tag, with this VLAN and nothing else said; and the rest as it came.
+pub fn byte_as(f: &Frame, had: bool, has: bool, vlan: u64, i: u64) -> u64
+    ensures { result ≡ specs.byte_as f.now had has vlan i }
+    ensures small { result < 256 }
+{
+    if has && i >= 12 && i < 16 {
+        return if i == 12 { 0x81 } else if i == 13 { 0 } else if i == 14 { vlan / 256 % 16 } else { vlan % 256 };
+    }
+    let plain = if has && i >= 16 { i - 4 } else { i };
+    if plain > 1518 {
+        return 0;
+    }
+    let at = if had && plain >= 12 { plain + 4 } else { plain };
+    if at < 1518 { one(f, at) } else { 0 }
+}
+
+// ------------------------------------------------------------------------------------------------
+// A machine that is new, and does not have its own addresses yet.
+// ------------------------------------------------------------------------------------------------
+
+/// Whether a frame is only of what gives a machine its addresses, or finds out that one is taken: ARP, DHCP, and IPv6's
+/// neighbours, routers and DHCP. With `to_it` false it is one that the machine sends: then it has to be from its card `mac`,
+/// also in what it says, and from its own IPv4 address `own` or none; `own` is 0 where ratvisor does not know the address.
+/// `had` says that it has a tag.
+pub fn configures(f: &Frame, had: bool, to_it: bool, mac: u64, own: u64) -> bool
+    ensures { result ≡ specs.configures f.now had to_it mac own }
+{
+    let e: u64 = if had { 4 } else { 0 };
+    let len = f.len;
+    if len > 1518 || len < e + 42 || !to_it && card(f, 6) != mac {
+        return false;
+    }
+    let kind = two(f, e + 12);
+    if kind == 0x806 {
+        let from = four(f, e + 28);
+        return four(f, e + 14) == 0x1_0800 && two(f, e + 18) == 0x604
+            && (to_it || card(f, e + 22) == mac && (own == 0 || from == 0 || from == own));
+    }
+    if kind == 0x800 {
+        // Of 20 bytes, and no fragment.
+        let from = four(f, e + 26);
+        let ports = four(f, e + 34);
+        return one(f, e + 14) == 0x45 && two(f, e + 20) % 0x4000 == 0 && one(f, e + 23) == 17
+            && ports == (if to_it { 0x43_0044 } else { 0x44_0043 }) && (to_it || own == 0 || from == 0 || from == own);
+    }
+    if kind != 0x86dd || len < e + 62 || one(f, e + 14) / 16 != 6 {
+        return false;
+    }
+    let next = one(f, e + 20);
+    let what = one(f, e + 54);
+    if next == 58 {
+        return what >= 133 && what <= 136 && (to_it || what != 134);
+    }
+    next == 17 && four(f, e + 54) == (if to_it { 0x223_0222 } else { 0x222_0223 })
+}
+
+/// Whether a private machine's frame of `len` bytes, of the type `kind` and from the card `from`, may go on to ratvisor, its
+/// router: it is from its own card, and has no tag and not the length of one that has.
+pub fn private_passes(len: u64, kind: u64, from: u64, mac: u64) -> bool
+    ensures { result ≡ (specs.leb 14 len && specs.leb len 1514 && specs.eqb from mac && not (specs.tag_type kind)) }
+{
+    len >= 14 && len <= UNTAGGED && from == mac && !tag_type(kind)
+}
+
+// ------------------------------------------------------------------------------------------------
+// The graph's own rules.
+// ------------------------------------------------------------------------------------------------
+
+/// Whether an address is one that a card of a machine may have: for one card, and given locally.
+fn local_card(mac: u64) -> bool
+    ensures { result ≡ specs.local_card mac }
+{
+    mac < 0x1_0000_0000_0000 && mac / 0x100_0000_0000 % 4 == 2 && mac != ROUTER
+}
+
+/// Whether the VLANs of a port are fine: each a number that a VLAN can have, none twice, and nothing after them.
+fn vlans_fine(p: &Port) -> bool
+    ensures { result ≡ true → specs.VlansFine p.now }
+{
+    if p.count > 8 {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 8 {
+        let v = p.vlans[i as usize];
+        if i < p.count {
+            if v < FIRST_VLAN || v > LAST_VLAN {
+                return false;
+            }
+            let mut j: u64 = 0;
+            while j < i {
+                if p.vlans[j as usize] == v {
+                    return false;
+                }
+                j += 1;
+            }
+        } else if v != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether what a port says of itself fits together, and its switch is there.
+fn port_fine(graph: &Graph, p: &Port) -> bool
+    ensures { result ≡ true → specs.PortFine graph.now p.now }
+{
+    if p.mode > TRUNK || !vlans_fine(p) {
+        return false;
+    }
+    if p.mode == PRIVATE || p.mode == UNPLUGGED {
+        return p.switch == 0 && p.count == 0;
+    }
+    if p.mode == ACCESS && p.count != 1 || p.count == 0 {
+        return false;
+    }
+    is_switch(graph, p.switch)
+}
+
+/// Whether a port has all its tags in segments of which ratvisor is not the router.
+fn unmanaged(graph: &Graph, p: &Port) -> bool
+    ensures { result ≡ true → specs.Unmanaged graph.now p.now }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        let g = graph.gateways[i as usize];
+        if g.switch != 0 && joined(p, g.switch, g.vlan) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether no two switches have the same ID.
+fn switches_fine(graph: &Graph) -> bool
+    ensures { result ≡ true → specs.SwitchesFine graph.now }
+{
+    let mut i: u64 = 0;
+    while i < 8 {
+        let id = graph.switches[i as usize].id;
+        let mut j: u64 = 0;
+        while j < i {
+            if id != 0 && graph.switches[j as usize].id == id {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether each port is fine, a trunk has none of ratvisor's own segments, and no two have the same card.
+fn ports_fine(graph: &Graph) -> bool
+    ensures { result ≡ true → specs.PortsFine graph.now }
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        let p = graph.ports[i as usize];
+        if !port_fine(graph, &p) || !local_card(p.mac) || p.mac == graph.uplink.mac {
+            return false;
+        }
+        if p.mode == TRUNK && !unmanaged(graph, &p) {
+            return false;
+        }
+        let mut j: u64 = 0;
+        while j < i {
+            if graph.ports[j as usize].mac == p.mac {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether an address can be a gateway's: the first of a private network of 24 bits, and not of the machines' own.
+fn gateway_address(address: u64) -> bool
+    ensures { result ≡ specs.gateway_address address }
+{
+    let top = address / 0x100_0000;
+    address < 0x1_0000_0000 && address % 256 == 1 && address / 0x1_0000 != 0x0ad5
+        && (top == 10 || address / 0x10_0000 == 0xac1 || address / 0x1_0000 == 0xc0a8)
+}
+
+/// Whether each gateway is in a switch that is there, and no two have the same segment or network.
+fn gateways_fine(graph: &Graph) -> bool
+    ensures { result ≡ true → specs.GatewaysFine graph.now }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        let g = graph.gateways[i as usize];
+        if g.switch != 0 {
+            if !is_switch(graph, g.switch) || g.vlan < FIRST_VLAN || g.vlan > LAST_VLAN || g.mode > 3 || !gateway_address(g.address) {
+                return false;
+            }
+            // While the card is a bridge's, there is no way outside for the others.
+            if graph.uplink.mode != PRIVATE && g.mode >= 2 {
+                return false;
+            }
+            let mut j: u64 = 0;
+            while j < i {
+                let h = graph.gateways[j as usize];
+                if h.switch != 0 && (h.switch == g.switch && h.vlan == g.vlan || h.address == g.address) {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the graph is one that may be used. `false` says that it breaks one of the rules.
+pub fn graph_check(graph: &Graph) -> bool
+    ensures { result ≡ true → specs.Fine graph.now }
+{
+    if graph.uplink.mode == UNPLUGGED || !port_fine(graph, &graph.uplink) || !unmanaged(graph, &graph.uplink) {
+        return false;
+    }
+    switches_fine(graph) && ports_fine(graph) && gateways_fine(graph)
+}
+
+// ------------------------------------------------------------------------------------------------
+// Changes. Each is made only if the graph is fine with it, and otherwise nothing changes. Whether the machine is stopped is
+// for the caller to know, who says so.
+// ------------------------------------------------------------------------------------------------
+
+/// Puts a port in place `vm`, whose binding is the next.
+fn rebind(graph: &mut Graph, vm: u64, p: &Port) -> bool
+    ensures done { result ≡ true → specs.Fine graph.new × specs.Rebound graph.old graph.new vm p.now }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    if vm >= 64 {
+        return false;
+    }
+    let was = graph.ports[vm as usize];
+    if was.binding == 0xffff_ffff_ffff_ffff {
+        return false;
+    }
+    let mut new = *p;
+    new.binding = was.binding + 1;
+    graph.ports[vm as usize] = new;
+    if !graph_check(graph) {
+        graph.ports[vm as usize] = was;
+        return false;
+    }
+    true
+}
+
+/// Gives the port of a stopped machine another mode, switch and VLANs, with the card that it has.
+pub fn plug(graph: &mut Graph, vm: u64, stopped: bool, mode: u64, switch: u64, count: u64, vlans: &[u64; 8]) -> bool
+    ensures done {
+        result ≡ true → (stopped ≡ true) × specs.Fine graph.new
+          × specs.Rebound graph.old graph.new vm
+              (record { mode = mode; switch = switch; count = count; vlans = vlans.now; mac = (specs.port graph.old vm).mac; binding = 0 })
+    }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    if !stopped || vm >= 64 {
+        return false;
+    }
+    let mac = graph.ports[vm as usize].mac;
+    rebind(graph, vm, &Port { mode, switch, count, vlans: *vlans, mac, binding: 0 })
+}
+
+/// Takes the cable out, of a machine that runs too.
+pub fn unplug(graph: &mut Graph, vm: u64) -> bool
+    ensures done { result ≡ true → specs.Fine graph.new × ((specs.port graph.new vm).mode ≡ 1) }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    if vm >= 64 {
+        return false;
+    }
+    let mac = graph.ports[vm as usize].mac;
+    rebind(graph, vm, &Port { mode: UNPLUGGED, switch: 0, count: 0, vlans: [0; 8], mac, binding: 0 })
+}
+
+/// Gives the port `to` of a machine that is new, a copy of the machine at `from`, just what that one's has, but for the card,
+/// which is `mac`. Its binding is its own.
+pub fn inherit(graph: &mut Graph, from: u64, to: u64, mac: u64) -> bool
+    ensures done {
+        result ≡ true → (from ≢ to) × specs.Fine graph.new × specs.Rebound graph.old graph.new to (record (specs.port graph.old from) { mac = mac })
+    }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    if from >= 64 || from == to {
+        return false;
+    }
+    let mut p = graph.ports[from as usize];
+    p.mac = mac;
+    rebind(graph, to, &p)
+}
+
+/// Makes a switch, in a free place.
+pub fn add_switch(graph: &mut Graph, id: u64, name_low: u64, name_high: u64) -> bool
+    ensures done { result ≡ true → specs.Fine graph.new × (specs.is_switch graph.new id 8 ≡ true) × (specs.is_switch graph.old id 8 ≡ false) × (graph.new.ports ≡ graph.old.ports) }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    if id == 0 || is_switch(graph, id) {
+        return false;
+    }
+    let mut i: u64 = 0;
+    while i < 8 {
+        let was = graph.switches[i as usize];
+        if was.id == 0 {
+            graph.switches[i as usize] = Switch { id, name_low, name_high };
+            if graph_check(graph) && is_switch(graph, id) {
+                return true;
+            }
+            graph.switches[i as usize] = was;
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Takes a switch away, in which there is no port, gateway or uplink any more.
+pub fn remove_switch(graph: &mut Graph, id: u64) -> bool
+    ensures done { result ≡ true → specs.Fine graph.new × (specs.is_switch graph.new id 8 ≡ false) × (graph.new.ports ≡ graph.old.ports) }
+    ensures refused { result ≡ false → graph.new ≡ graph.old }
+{
+    let mut i: u64 = 0;
+    while i < 8 {
+        let was = graph.switches[i as usize];
+        if id != 0 && was.id == id {
+            graph.switches[i as usize] = NO_SWITCH_ROW;
+            if graph_check(graph) && !is_switch(graph, id) {
+                return true;
+            }
+            graph.switches[i as usize] = was;
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+// ------------------------------------------------------------------------------------------------
+// The words of the inventory. Where they are in a sector is docs/INVENTORY.md's to say, and that the words that are
+// reserved are 0 is for its reader to check; whether the values fit together is `graph_check`'s.
+// ------------------------------------------------------------------------------------------------
+
+/// The other order of a card's address: the inventory, the shared words and `rv_vm` have its first byte lowest.
+pub fn turned(mac: u64) -> u64
+    ensures { result ≡ specs.turned mac }
+    ensures small { result < 2 ^ 48 }
+{
+    let a = mac % 256;
+    let b = mac / 0x100 % 256;
+    let c = mac / 0x1_0000 % 256;
+    let d = mac / 0x100_0000 % 256;
+    let e = mac / 0x1_0000_0000 % 256;
+    let f = mac / 0x100_0000_0000 % 256;
+    ((((a * 256 + b) * 256 + c) * 256 + d) * 256 + e) * 256 + f
+}
+
+/// The port in a machine's sector: words 12 to 23 and 25.
+pub fn port_from(row: &[u64; 64]) -> Port
+    ensures { result ≡ specs.port_from row.now }
+{
+    let vlans = [row[15], row[16], row[17], row[18], row[19], row[20], row[21], row[22]];
+    Port { mode: row[12], switch: row[13], count: row[14], vlans, mac: turned(row[23]), binding: row[25] }
+}

@@ -2,14 +2,17 @@ from RattleGenerated.Prelude use ThisTarget, ◌≢◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bits use bit_and-one, test_bit-bit_or, test_bit-div-two-pow, test_bit-two-pow, two-pow-lt-two-pow
+from native.Nat use mod-eq_of_lt, one-mul
 from Rv.Machine use Machine
-from Rattle.rv_net.specs use CopiesOnlyIn, Remembers, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.specs use Apart, CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, Brought, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_switch.types use Frame as Original, Graph
 from Rattle.rv_net.types use Head, Link, Page, Talk, TalkSix, Ways
 from std.Logic use inl, inr, ◌⊎◌
-from std.Bool use false, true
+from std.Bool use Bool, false, not, true
 from native.Decide use dec_lt
-from Rattle.rv_net.crate.needs use step_six-returns-clause-told-goal, send_page-returns-clause-seen-goal, lead_back_six-returns-clause-brought-goal, send_arp-returns-clause-seen-goal, deliver-returns-clause-shown-goal, net_step-returns-then-hw_net_mac-eq0-clause-stepped-goal, net_step-returns-then-len-ne0-clause-stepped-goal, net_step-returns-then-len-ne0-2-clause-stepped-goal, net_step-returns-then-len-ne0-3-clause-stepped-goal, net_step-returns-then-near-clause-stepped-goal, net_step-returns-clause-stepped-goal, from_inside-loop-i-init-goal, from_inside-returns-then-len-ge14-clause-served-goal, from_inside-loop-i-preserved-goal, heard_six-returns-goal, option-returns-goal, kind_of-returns-goal, seal_page-returns-goal, total-loop-i-init-goal, total-loop-i-preserved-goal, sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal, way_out-returns-then-found-port-clause-leads-goal
+from Rattle.rv_net.crate.needs use step_six-returns-clause-told-goal, send_page-returns-clause-seen-goal, lead_back_six-returns-clause-brought-goal, send_arp-returns-clause-seen-goal, deliver-returns-clause-shown-goal, net_step-returns-then-hw_net_mac-eq0-clause-stepped-goal, net_step-returns-then-len-ne0-clause-stepped-goal, net_step-returns-then-len-ne0-2-clause-stepped-goal, net_step-returns-then-len-ne0-3-clause-stepped-goal, net_step-returns-then-near-clause-stepped-goal, net_step-returns-clause-stepped-goal, from_inside-loop-i-init-goal, from_inside-returns-then-passes-clause-served-goal, from_inside-returns-then-passes-clause-spared-goal, step_six-returns-then-hw_word_get-now-clause-spared-goal, step_six-returns-clause-spared-goal, net_step-returns-then-len-ne0-2-clause-spared-goal, net_step-returns-then-len-ne0-3-clause-spared-goal, net_step-returns-then-near-clause-spared-goal, net_step-returns-clause-spared-goal, net_run-returns-then-hw_net_mac-eq0-clause-spared-goal, net_run-returns-then-not-nic_works-clause-spared-goal, net_run-loop-i-init-goal, net_run-returns-then-not-busy-clause-spared-goal, net_run-loop-i-preserved-goal, render-loop-i-preserved-goal, spread-returns-then-some-eq0-clause-spread-goal, spread-loop-vm-init-goal, spread-loop-vm-preserved-goal, switch_step-loop-i-init-goal, switch_step-returns-then-not-introduces-clause-switched-goal, switch_step-returns-then-len-ne0-clause-switched-goal, switch_step-loop-i-preserved-goal, with_gates-loop-vm-preserved-goal, net_run_switched-loop-i-init-goal, net_run_switched-loop-i-preserved-goal, alone-returns-clause-spared-goal, from_inside-loop-i-preserved-goal, heard_six-returns-goal, option-returns-goal, kind_of-returns-goal, seal_page-returns-goal, total-loop-i-init-goal, total-loop-i-preserved-goal, sealed-returns-goal, sum_of-loop-i-init-goal, sum_of-loop-i-preserved-goal, forward-returns-clause-leads-goal, way_in-returns-then-found-port-goal, way_out-returns-then-found-port-clause-leads-goal
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from native.List use get_or, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same
 
@@ -97,7 +100,30 @@ advert_one l bytes len still own now (suc n) at some =
             (advert (took l bytes at still own now) bytes len still own now k (at + get_or bytes (at + 1) 0 * 8))))
       less refl
 
-pub ruleset default_tactic = (auto, prefixed_is, took_is, advert_none, advert_one, option_none, option_one, value_is, kind_is, between_none, between_next, between_after, between_before, between_uncopied, uncopied_none, uncopied_next, uncopied_written, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
+-- One bit of a mask, as the code looks at it; and a mask with one more.
+pub one_bit : (m k : ℕ) → not (eqb (bit_and (m / 2 ^ k) 1) 0) ≡ test_bit m k
+one_bit m k =
+    let is : test_bit (m / 2 ^ k) 0 ≡ test_bit m k = test_bit-div-two-pow k m 0 ∙ ap (test_bit m) omega in
+    let low = bit_and-one (m / 2 ^ k) in
+    grind only (is, low)
+
+pub one_more : (m vm k : ℕ) → vm < 64 → test_bit (bit_or m ((1 * (2 ^ vm)) % (2 ^ 64))) k ≡ (test_bit m k || eqb k vm)
+one_more m vm k below =
+    let small : 2 ^ vm < 2 ^ 64 = two-pow-lt-two-pow vm 64 below in
+    let same : (1 * (2 ^ vm)) % (2 ^ 64) ≡ 2 ^ vm = grind_qf (one-mul (2 ^ vm), mod-eq_of_lt small) in
+    ap (λ x. test_bit (bit_or m x) k) same ∙ test_bit-bit_or m (2 ^ vm) k ∙ ap (λ b. test_bit m k || b) (test_bit-two-pow vm k)
+
+-- No copy at all, and copies of one machine that is not shut.
+pub spared_none : (a b : Machine) (mask : ℕ) → Uncopied a.share b.share → Spared a b mask
+unfolding Spared Uncopied
+spared_none a b mask none i since high = absurd (omega (none.0, since, high))
+
+pub spared_one : (a b : Machine) (mask vm at len to : ℕ)
+    → Between a.share b.share (a.share.at (vm % 64)) (a.share.long (vm % 64)) at len to → closed mask vm ≡ false → Spared a b mask
+unfolding Spared Between
+spared_one a b mask vm at len to is let_be i since high = (vm, let_be, (is.1 i since high).0, (is.1 i since high).1)
+
+pub ruleset default_tactic = (auto, one_bit, spared_none, spared_one, prefixed_is, took_is, advert_none, advert_one, option_none, option_one, value_is, kind_is, between_none, between_next, between_after, between_before, between_uncopied, uncopied_none, uncopied_next, uncopied_written, get_elem?-eq-get_or, get_or-replicate, get_or-set-ne, get_or-set_same)
 
 -- Where the options of a router's message end: 32 were taken, or the next is not whole.
 no_more : (l : Link) (bytes : List ℕ) (len : ℕ) (still : Bool) (own now i at : ℕ)
@@ -444,26 +470,97 @@ out_before : (a b : Machine) → OutOnly a b → a.share.copies ≤ b.share.copi
 unfolding OutOnly
 out_before a b is = is.0
 
+-- Only copies are added, none of them of a machine that is shut, and what is noted of the ones before stays.
+abbrev Tidy : Machine → Machine → ℕ → Type 0
+Tidy a b mask = CopiesOnlyIn a b × Spared a b mask × Remembers a.share b.share
+
+copies_then : (a b c : Machine) → CopiesOnlyIn a b → CopiesOnlyIn b c → CopiesOnlyIn a c
+copies_then a b c one two = grind only (one, two)
+
+spared_next : (a b c : Machine) (mask : ℕ) → CopiesOnlyIn a b → Spared a b mask → Remembers b.share c.share → Spared b c mask → Spared a c mask
+unfolding Spared Remembers
+spared_next a b c mask only one kept two i since high =
+    let at : b.share.at ≡ a.share.at = ap (λ (x : Machine). x.share.at) only in
+    let long : b.share.long ≡ a.share.long = ap (λ (x : Machine). x.share.long) only in
+    elim (dec_lt i b.share.copies) [
+    | yes lt ↦
+        let (vm, let_be, base, size) = one i since lt in
+        (vm, let_be, (kept.1 i 0 lt).0 ∙ base, (kept.1 i 1 lt).0 ∙ size)
+    | no ge ↦
+        let (vm, let_be, base, size) = two i (omega ge) high in
+        (vm, let_be, base ∙ ap (λ (f : ℕ → ℕ). f (vm % 64)) at, size ∙ ap (λ (f : ℕ → ℕ). f (vm % 64)) long) ]
+
+tidy_next : (a b c : Machine) (mask : ℕ) → Tidy a b mask → Tidy b c mask → Tidy a c mask
+tidy_next a b c mask one two =
+    ( copies_then a b c one.0 two.0, spared_next a b c mask one.0 one.1 two.2 two.1,
+      noted_next a.share b.share c.share one.2 two.2 )
+
+tidy_none : (a b : Machine) (mask : ℕ) → CopiesOnlyIn a b → Uncopied a.share b.share → Tidy a b mask
+tidy_none a b mask only none = (only, spared_none a b mask none, noted_none a.share b.share none)
+
+tidy_same : (a : Machine) (mask : ℕ) → Tidy a a mask
+tidy_same a mask = tidy_none a a mask (copies_same a) (uncopied_none a.share)
+
+tidy_puts : (a b : Machine) (mask : ℕ) → PutsOnlyIn a b → Tidy a b mask
+tidy_puts a b mask is = tidy_none a b mask (grind only (is.0)) is.1
+
+noted_step : (old new : Machine) (ways : Ways) (fours : List Talk) (sixes : List TalkSix)
+    → Stepped old new ways fours sixes → Remembers old.share new.share
+unfolding Stepped
+noted_step old new ways fours sixes (_, _, _, _, _, _, _, _, kept, _, _, _, _) = kept
+
 pub from_inside-loop-i-init {𝓁} : from_inside-loop-i-init-goal {𝓁}
 from_inside-loop-i-init known =
-    (refl, omega, omega (known.turn.is), out_none known.args.hw.old known.args.hw.old (uncopied_none known.args.hw.old.share))
+    ( refl, omega, omega (known.turn.is), out_none known.args.hw.old known.args.hw.old (uncopied_none known.args.hw.old.share),
+      spared_none known.args.hw.old known.args.hw.old known.args.ways.now.shut (uncopied_none known.args.hw.old.share) )
 
 pub from_inside-loop-i-preserved {𝓁} : from_inside-loop-i-preserved-goal {𝓁}
 from_inside-loop-i-preserved known =
+    let old = known.args.hw.old in
     let was = known.loop-i.invariant in
-    ( grind only (was.0, known.net_take-len.ensures.value), omega (known.i.is, known.loop-i-test.is), was.2,
-      out_next known.args.hw.old known.loop-i.hw known.borrow-net_take.new _ _ _ _ was.3 known.net_take-len.ensures.copies )
+    let b = known.loop-i.hw in
+    let mask = known.args.ways.now.shut in
+    let on : known.i.result ≤ 64 = omega (known.i.is, known.loop-i-test.is) in
+    elim known.if-not-shut.branch [
+    | inl way ↦
+        let c = way.borrow-net_take_wide.new in
+        let took = way.net_take_wide-len.ensures in
+        let let_be : closed mask known.vm.result ≡ false = sym known.shut.ensures.value ∙ way.if-not-shut.is in
+        let more = spared_next old b c mask was.0 was.4 (noted_between b.share c.share _ _ _ _ _ took.copies)
+          (spared_one b c mask known.vm.result _ _ _ took.copies let_be) in
+        subst (λ (x : Machine). CopiesOnlyIn old x × (known.i.result ≤ 64) × (known.turn.result < 64) × OutOnly old x × Spared old x mask) (sym way.hw-is)
+          ( copies_then old b c was.0 took.value, on, was.2, out_next old b c _ _ _ _ was.3 took.copies, more )
+    | inr way ↦
+        subst (λ (x : Machine). CopiesOnlyIn old x × (known.i.result ≤ 64) × (known.turn.result < 64) × OutOnly old x × Spared old x mask) (sym way.hw-is)
+          ( was.0, on, was.2, was.3, was.4 ) ]
 
-pub from_inside-returns-then-len-ge14-clause-served {𝓁} : from_inside-returns-then-len-ge14-clause-served-goal {𝓁}
-from_inside-returns-then-len-ge14-clause-served known =
+pub from_inside-returns-then-passes-clause-served {𝓁} : from_inside-returns-then-passes-clause-served-goal {𝓁}
+from_inside-returns-then-passes-clause-served known =
     let was = known.loop-i.invariant in
-    let took = known.net_take-len.ensures in
-    let m = known.borrow-net_take.new in
-    inr ( m, known.vm.result, grind only (was.0, took.value), known.from_machine.ensures.value,
+    let took = known.net_take_wide-len.ensures in
+    let m = known.borrow-net_take_wide.new in
+    inr ( m, known.vm.result, copies_then known.args.hw.old known.loop-i.hw m was.0 took.value, known.from_machine.ensures.value,
       out_next known.args.hw.old known.loop-i.hw m _ _ _ _ was.3 took.copies,
       came_since known.args.hw.old.share known.loop-i.hw.share m.share known.vm.result 133120
-        (out_before known.args.hw.old known.loop-i.hw was.3) (took.from_it (λ e. omega (e, known.if-len-ge14.is))),
+        (out_before known.args.hw.old known.loop-i.hw was.3) (took.from_it known.if-len-ne0.is),
       known.from_machine.ensures.copies )
+
+pub from_inside-returns-then-passes-clause-spared {𝓁} : from_inside-returns-then-passes-clause-spared-goal {𝓁}
+from_inside-returns-then-passes-clause-spared known =
+    let was = known.loop-i.invariant in
+    let old = known.args.hw.old in
+    let b = known.loop-i.hw in
+    let m = known.borrow-net_take_wide.new in
+    let new = known.args.hw.new in
+    let mask = known.args.ways.now.shut in
+    let vm = known.vm.result in
+    let took = known.net_take_wide-len.ensures in
+    let did = known.from_machine.ensures in
+    let let_be : closed mask vm ≡ false = sym known.shut.ensures.value ∙ known.if-not-shut.is in
+    let first = spared_next old b m mask was.0 was.4 (noted_between b.share m.share _ _ _ _ _ took.copies)
+      (spared_one b m mask vm _ _ _ took.copies let_be) in
+    spared_next old m new mask (copies_then old b m was.0 took.value) first (noted_between m.share new.share _ _ _ _ _ did.copies)
+      (spared_one m new mask vm _ _ _ did.copies let_be)
 
 -- A step that ends before the machines' turn.
 served_none : (a b : Machine) → Uncopied a.share b.share → Served a b
@@ -485,11 +582,48 @@ step_six-returns-clause-told known =
     let mid = known.after-if-soon-ne0.hw in
     let still : Uncopied mid.share new.share = known.store_page.ensures.value.1 in
     elim known.after-if-soon-ne0.branch [
-    | inl way ↦
-        inr (way.vm.result, told_after old mid new way.vm.result
-          (subst (λ (m : Machine). Told old m way.vm.result) (sym way.hw-is)
-            way.tell.ensures.told) still)
+    | inl way ↦ (elim way.if-not-shut.branch [
+        | inl let_be ↦
+            inr (way.vm.result, told_after old mid new way.vm.result
+              (subst (λ (m : Machine). Told old m way.vm.result) (sym (way.hw-is ∙ let_be.hw-is)) let_be.tell.ensures.told) still)
+        | inr is_shut ↦ inl (subst (λ (m : Machine). Uncopied m.share new.share) (way.hw-is ∙ is_shut.hw-is) still) ])
     | inr way ↦ inl (subst (λ (m : Machine). Uncopied m.share new.share) way.hw-is still) ]
+
+pub step_six-returns-then-hw_word_get-now-clause-spared {𝓁} : step_six-returns-then-hw_word_get-now-clause-spared-goal {𝓁}
+step_six-returns-then-hw_word_get-now-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let mid = known.after-if-soon-ne0.hw in
+    let same : Tidy old old mask = tidy_same old mask in
+    let first : Tidy old mid mask = elim known.after-if-soon-ne0.branch [
+        | inl way ↦ (elim way.if-not-shut.branch [
+            | inl let_be ↦
+                let m = let_be.borrow-tell-then-not-shut.new in
+                let told = let_be.tell.ensures in
+                subst (λ (x : Machine). Tidy old x mask) (sym (way.hw-is ∙ let_be.hw-is))
+                  ( told.value, spared_one old m mask way.vm.result _ _ _ told.copies (sym way.shut.ensures.value ∙ let_be.if-not-shut.is),
+                    noted_between old.share m.share _ _ _ _ _ told.copies )
+            | inr is_shut ↦ subst (λ (x : Machine). Tidy old x mask) (sym (way.hw-is ∙ is_shut.hw-is)) same ])
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) same ] in
+    subst (λ (x : Machine). Spared old x mask) (sym known.end-hw) first.1
+
+pub step_six-returns-clause-spared {𝓁} : step_six-returns-clause-spared-goal {𝓁}
+step_six-returns-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let mid = known.after-if-soon-ne0.hw in
+    let same : Tidy old old mask = tidy_same old mask in
+    let first : Tidy old mid mask = elim known.after-if-soon-ne0.branch [
+        | inl way ↦ (elim way.if-not-shut.branch [
+            | inl let_be ↦
+                let m = let_be.borrow-tell-then-not-shut.new in
+                let told = let_be.tell.ensures in
+                subst (λ (x : Machine). Tidy old x mask) (sym (way.hw-is ∙ let_be.hw-is))
+                  ( told.value, spared_one old m mask way.vm.result _ _ _ told.copies (sym way.shut.ensures.value ∙ let_be.if-not-shut.is),
+                    noted_between old.share m.share _ _ _ _ _ told.copies )
+            | inr is_shut ↦ subst (λ (x : Machine). Tidy old x mask) (sym (way.hw-is ∙ is_shut.hw-is)) same ])
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) same ] in
+    (tidy_next old mid known.args.hw.new mask first (tidy_puts mid known.args.hw.new mask known.store_page.ensures.value)).1
 
 puts_copies : (a b : Machine) → PutsOnlyIn a b → CopiesOnlyIn a b
 puts_copies a b is = grind only (is.0)
@@ -597,6 +731,360 @@ net_step-returns-clause-stepped known =
     stepped_of old a d b known.args.hw.new ways fours sixes first.0 first.1 two known.step_six-frame.ensures.value
       known.from_inside.ensures.value first.2 put.1 known.step_six-frame.ensures.told known.from_inside.ensures.served
 
+pub net_step-returns-then-len-ne0-2-clause-spared {𝓁} : net_step-returns-then-len-ne0-2-clause-spared-goal {𝓁}
+net_step-returns-then-len-ne0-2-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.if-busy.hw in
+    let d = known.borrow-dhcp_step-2.new in
+    let first : Tidy old a mask = elim known.if-busy.branch [
+        | inl way ↦
+            let did = way.from_outside-frame.ensures in
+            subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+              ( did.value, did.spared, noted_brought old way.borrow-from_outside-then-busy.new known.args.ways.now known.args.fours.old known.args.sixes.old
+                  way.borrow-from_outside-then-busy-3.new.six did.brought )
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) (tidy_same old mask) ] in
+    let two : Tidy old d mask = tidy_next old a d mask first (tidy_puts a d mask known.dhcp_step-frame.ensures.value) in
+    subst (λ (x : Machine). Spared old x mask) (sym known.end-hw) two.1
+
+pub net_step-returns-then-len-ne0-3-clause-spared {𝓁} : net_step-returns-then-len-ne0-3-clause-spared-goal {𝓁}
+net_step-returns-then-len-ne0-3-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.if-busy.hw in
+    let d = known.borrow-dhcp_step-2.new in
+    let first : Tidy old a mask = elim known.if-busy.branch [
+        | inl way ↦
+            let did = way.from_outside-frame.ensures in
+            subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+              ( did.value, did.spared, noted_brought old way.borrow-from_outside-then-busy.new known.args.ways.now known.args.fours.old known.args.sixes.old
+                  way.borrow-from_outside-then-busy-3.new.six did.brought )
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) (tidy_same old mask) ] in
+    let two : Tidy old d mask = tidy_next old a d mask first (tidy_puts a d mask known.dhcp_step-frame.ensures.value) in
+    let b = known.borrow-step_six.new in
+    let told = known.step_six-frame.ensures in
+    let three : Tidy old b mask = tidy_next old d b mask two (told.value, told.spared, noted_told d b told.told) in
+    subst (λ (x : Machine). Spared old x mask) (sym known.end-hw) three.1
+
+pub net_step-returns-then-near-clause-spared {𝓁} : net_step-returns-then-near-clause-spared-goal {𝓁}
+net_step-returns-then-near-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.if-busy.hw in
+    let d = known.borrow-dhcp_step-2.new in
+    let first : Tidy old a mask = elim known.if-busy.branch [
+        | inl way ↦
+            let did = way.from_outside-frame.ensures in
+            subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+              ( did.value, did.spared, noted_brought old way.borrow-from_outside-then-busy.new known.args.ways.now known.args.fours.old known.args.sixes.old
+                  way.borrow-from_outside-then-busy-3.new.six did.brought )
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) (tidy_same old mask) ] in
+    let two : Tidy old d mask = tidy_next old a d mask first (tidy_puts a d mask known.dhcp_step-frame.ensures.value) in
+    let b = known.borrow-step_six.new in
+    let told = known.step_six-frame.ensures in
+    let three : Tidy old b mask = tidy_next old d b mask two (told.value, told.spared, noted_told d b told.told) in
+    (tidy_next old b known.args.hw.new mask three (tidy_puts b known.args.hw.new mask known.ask.ensures.value)).1
+
+pub net_step-returns-clause-spared {𝓁} : net_step-returns-clause-spared-goal {𝓁}
+net_step-returns-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.if-busy.hw in
+    let d = known.borrow-dhcp_step-2.new in
+    let first : Tidy old a mask = elim known.if-busy.branch [
+        | inl way ↦
+            let did = way.from_outside-frame.ensures in
+            subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+              ( did.value, did.spared, noted_brought old way.borrow-from_outside-then-busy.new known.args.ways.now known.args.fours.old known.args.sixes.old
+                  way.borrow-from_outside-then-busy-3.new.six did.brought )
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) (tidy_same old mask) ] in
+    let two : Tidy old d mask = tidy_next old a d mask first (tidy_puts a d mask known.dhcp_step-frame.ensures.value) in
+    let b = known.borrow-step_six.new in
+    let told = known.step_six-frame.ensures in
+    let three : Tidy old b mask = tidy_next old d b mask two (told.value, told.spared, noted_told d b told.told) in
+    let last = known.from_inside.ensures in
+    (tidy_next old b known.args.hw.new mask three (last.value, last.spared, noted_served b known.args.hw.new last.served)).1
+
+-- ---- All the steps of one run.
+
+-- The driver looks for its card in words that no copy is of.
+tidy_words : (a b : Machine) (mask : ℕ) → b ≡ record a { word = b.word } → Tidy a b mask
+tidy_words a b mask is =
+    let same : a.share ≡ b.share = sym (ap (λ (x : Machine). x.share) is) in
+    tidy_none a b mask (grind only (is)) (subst (λ s. Uncopied a.share s) same (uncopied_none a.share))
+
+pub net_run-returns-then-hw_net_mac-eq0-clause-spared {𝓁} : net_run-returns-then-hw_net_mac-eq0-clause-spared-goal {𝓁}
+net_run-returns-then-hw_net_mac-eq0-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let all = subst (λ (x : Machine). Tidy old x mask) (sym known.end-hw) (tidy_same old mask) in
+    (all.1, all.2)
+
+pub net_run-returns-then-not-nic_works-clause-spared {𝓁} : net_run-returns-then-not-nic_works-clause-spared-goal {𝓁}
+net_run-returns-then-not-nic_works-clause-spared known =
+    let old = known.args.hw.old in
+    let new = known.args.hw.new in
+    let m = known.borrow-nic_works.new in
+    let mask = known.args.ways.now.shut in
+    let did = known.net_step.ensures in
+    let all = tidy_next old m new mask (tidy_words old m mask known.nic_works.ensures.value)
+      (did.value, did.spared, noted_step m new _ _ _ did.stepped) in
+    (all.1, all.2)
+
+pub net_run-loop-i-init {𝓁} : net_run-loop-i-init-goal {𝓁}
+net_run-loop-i-init known = tidy_words known.args.hw.old known.borrow-nic_works.new known.args.ways.now.shut known.nic_works.ensures.value
+
+pub net_run-returns-then-not-busy-clause-spared {𝓁} : net_run-returns-then-not-busy-clause-spared-goal {𝓁}
+net_run-returns-then-not-busy-clause-spared known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.loop-i.hw in
+    let b = known.borrow-nic_take.new in
+    let c = known.borrow-net_step-3.new in
+    let d = known.after-if-at-le135168.hw in
+    let did = known.net_step-frame.ensures in
+    let one : Tidy old b mask = tidy_next old a b mask known.loop-i.invariant (tidy_puts a b mask known.nic_take-len.ensures.value) in
+    let two : Tidy old c mask = tidy_next old b c mask one (did.value, did.spared, noted_step b c _ _ _ did.stepped) in
+    let all : Tidy old d mask = elim known.after-if-at-le135168.branch [
+        | inl way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+            (tidy_next old c way.borrow-nic_give.new mask two (tidy_puts c way.borrow-nic_give.new mask way.nic_give.ensures.value))
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) two ] in
+    let last = subst (λ (x : Machine). Tidy old x mask) (sym known.end-hw) all in
+    (last.1, last.2)
+
+pub net_run-loop-i-preserved {𝓁} : net_run-loop-i-preserved-goal {𝓁}
+net_run-loop-i-preserved known =
+    let old = known.args.hw.old in
+    let mask = known.args.ways.now.shut in
+    let a = known.loop-i.hw in
+    let b = known.borrow-nic_take.new in
+    let c = known.borrow-net_step-3.new in
+    let d = known.after-if-at-le135168.hw in
+    let did = known.net_step-frame.ensures in
+    let one : Tidy old b mask = tidy_next old a b mask known.loop-i.invariant (tidy_puts a b mask known.nic_take-len.ensures.value) in
+    let two : Tidy old c mask = tidy_next old b c mask one (did.value, did.spared, noted_step b c _ _ _ did.stepped) in
+    let all : Tidy old d mask = elim known.after-if-at-le135168.branch [
+        | inl way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is)
+            (tidy_next old c way.borrow-nic_give.new mask two (tidy_puts c way.borrow-nic_give.new mask way.nic_give.ensures.value))
+        | inr way ↦ subst (λ (x : Machine). Tidy old x mask) (sym way.hw-is) two ] in
+    all
+
+pub alone-returns-clause-spared {𝓁} : alone-returns-clause-spared-goal {𝓁}
+alone-returns-clause-spared known =
+    let old = known.args.hw.old in
+    let new = known.args.hw.new in
+    let m = known.borrow-step_six.new in
+    let mask = known.args.ways.now.shut in
+    let one = known.step_six.ensures in
+    let two = known.from_inside.ensures in
+    let all = tidy_next old m new mask (one.value, one.spared, noted_told old m one.told) (two.value, two.spared, noted_served m new two.served) in
+    (all.1, all.2)
+
+-- ---- The switches.
+
+pub with_gates-loop-vm-preserved {𝓁} : with_gates-loop-vm-preserved-goal {𝓁}
+with_gates-loop-vm-preserved known =
+    let was = known.loop-vm.invariant in
+    let g = known.args.wires.now.graph in
+    let n = known.loop-vm.vm in
+    let here : (wired g n) ≡ known.element-wires-graph-ports.value = grind (default_tactic) in
+    ( omega (known.vm.is, known.loop-vm-test.is),
+      λ k lt some. elim known.after-if-mode-ne0.branch [
+        | inl way ↦
+            let bit = one_more known.loop-vm.shut n k known.loop-vm-test.is in
+            let mask : test_bit known.after-if-mode-ne0.shut k ≡ (test_bit known.loop-vm.shut k || eqb k n) =
+              ap (λ x. test_bit x k) (way.shut-is ∙ way.shut.is) ∙ bit in
+            elim (dec_lt k n) [
+              | yes less ↦ grind only (mask, was.1 k less some)
+              | no ge ↦ let is : k ≡ n = omega (ge, lt, known.vm.is) in grind only (mask, is) ]
+        | inr way ↦ elim (dec_lt k n) [
+            | yes less ↦ ap (λ x. test_bit x k) way.shut-is ∙ was.1 k less some
+            | no ge ↦
+                let is : k ≡ n = omega (ge, lt, known.vm.is) in
+                absurd (some (ap (λ i. (wired g i).mode) is ∙ ap (λ q. q.mode) here ∙ way.if-mode-ne0.is)) ] ] )
+
+pub render-loop-i-preserved {𝓁} : render-loop-i-preserved-goal {𝓁}
+render-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let put = known.put8.ensures in
+    let old = known.args.hw.old in
+    let a = known.loop-i.hw in
+    let b = known.borrow-put8.new in
+    let n = known.loop-i.i in
+    ( ( grind only (was.0.0, put.value.0), uncopied_next old.share a.share b.share was.0.1 put.value.1 ),
+      omega (known.i.is, known.loop-i-test.is),
+      λ x lt. elim (dec_lt x n) [
+        | yes less ↦ put.puts (133130 + x) (inl (omega less)) ∙ was.2 x less
+        | no ge ↦
+            let is : x ≡ n = omega (ge, lt, known.i.is) in
+            let small : known.byte_as.result % 256 ≡ known.byte_as.result = mod-eq_of_lt known.byte_as.ensures.small in
+            subst (λ k. b.share.put (133130 + k) ≡ byte_as known.args.f.now known.args.had known.args.has known.args.vlan k) (sym is)
+              (put.byte (omega (known.loop-i-test.is, known.requires)) ∙ small ∙ known.byte_as.ensures.value) ] )
+
+-- Nobody got it.
+spread_none : (m : Machine) (g : Graph) (from_ : ℕ) (f : Original) (tag : Bool) (n : ℕ) → Spread m m g from_ f tag n
+unfolding Spread
+spread_none m g from_ f tag zero = uncopied_none m.share
+spread_none m g from_ f tag (suc n) = (m, spread_none m g from_ f tag n, copies_same m, inl (uncopied_none m.share))
+
+spread_start : (a b : Machine) (g : Graph) (from_ : ℕ) (f : Original) (tag : Bool) → Uncopied a.share b.share → Spread a b g from_ f tag 0
+unfolding Spread
+spread_start a b g from_ f tag none = none
+
+spread_on : (a m b : Machine) (g : Graph) (from_ : ℕ) (f : Original) (tag : Bool) (n : ℕ) → Spread a m g from_ f tag n → CopiesOnlyIn m b
+    → Uncopied m.share b.share ⊎ SentOn m b g from_ f tag n → Spread a b g from_ f tag (suc n)
+unfolding Spread
+spread_on a m b g from_ f tag n was only one = (m, was, only, one)
+
+pub spread-returns-then-some-eq0-clause-spread {𝓁} : spread-returns-then-some-eq0-clause-spread-goal {𝓁}
+spread-returns-then-some-eq0-clause-spread known =
+    let old = known.args.hw.old in
+    let g = known.args.wires.old.graph in
+    subst (λ (x : Machine). Spread old x g known.args.from known.args.f.now known.args.tagged 64) (sym known.end-hw)
+      (spread_none old g known.args.from known.args.f.now known.args.tagged 64)
+
+pub spread-loop-vm-init {𝓁} : spread-loop-vm-init-goal {𝓁}
+spread-loop-vm-init known =
+    let old = known.args.hw.old in
+    let b = known.borrow-render.new in
+    let did = known.render.ensures in
+    ( omega, grind only (did.value.0), refl, did.bytes,
+      spread_start old b known.args.wires.old.graph known.args.from known.args.f.now known.args.tagged did.value.1 )
+
+pub spread-loop-vm-preserved {𝓁} : spread-loop-vm-preserved-goal {𝓁}
+spread-loop-vm-preserved known =
+    let was = known.loop-vm.invariant in
+    let old = known.args.hw.old in
+    let m = known.loop-vm.hw in
+    let b = known.after-if-machines-ne0.hw in
+    let g = known.args.wires.old.graph in
+    let from_ = known.args.from in
+    let f = known.args.f.now in
+    let tag = known.args.tagged in
+    let n = known.loop-vm.vm in
+    let len = known.long_as-len.result in
+    let vlan = known.args.v.now.vlan in
+    let next : suc n ≡ known.vm.result = omega (known.vm.is) in
+    let port : wired g from_ ≡ known.element-wires-graph-ports.value = grind (default_tactic, known.requires.inside) in
+    let in_ : entry g from_ ≡ wired g from_ = grind only (known.requires.inside) in
+    let has : known.had.result ≡ had g from_ = known.had.is ∙ ap (λ q. eqb q.mode 3) (sym (in_ ∙ port)) in
+    let long : len ≡ long_as f (had g from_) tag = known.long_as-len.ensures.value ∙ ap (λ h. long_as f h tag) has in
+    let whose : vlan ≡ vlan_at (entry g from_) f = known.requires.fits.3 in
+    let result : CopiesOnlyIn old b × (known.after-if-machines-ne0.wires.graph ≡ g)
+          × ((x : ℕ) → x < len → b.share.put (133130 + x) ≡ byte_as f known.had.result tag vlan x)
+          × Spread old b g from_ f tag (suc n) = elim known.after-if-machines-ne0.branch [
+        | inl way ↦
+            let c = way.borrow-net_give_wide.new in
+            let gave = way.net_give_wide.ensures in
+            let wide : 133120 + 10 ≡ 133130 = refl in
+            let same : n % 64 ≡ n = mod-eq_of_lt known.loop-vm-test.is in
+            let kept : (x : ℕ) → x < len → c.share.put (133130 + x) ≡ byte_as f known.had.result tag vlan x =
+              (λ x lt. gave.puts (133130 + x) (inr omega) ∙ was.3 x lt) in
+            let one : test_bit known.args.v.now.machines n ≡ true =
+              sym (one_bit known.args.v.now.machines n) ∙ grind only (way.if-machines-ne0.is) in
+            let gets_it : gets g from_ f n ≡ true = sym (known.requires.machines n known.loop-vm-test.is) ∙ one in
+            let two : test_bit known.args.v.now.tagged n ≡ tag =
+              sym (one_bit known.args.v.now.tagged n) ∙ grind (way.if-tagged-tagged.is) in
+            let shape : eqb (wired g n).mode 3 ≡ tag =
+              (let all = known.requires.tagged n known.loop-vm-test.is in grind only (all, gets_it, two)) in
+            let copies : Between m.share c.share (m.share.at n) (m.share.long n) 133120 (10 + long_as f (had g from_) tag) 1 =
+              subst (λ l. Between m.share c.share (m.share.at n) (m.share.long n) 133120 (10 + l) 1) long
+                (subst (λ k. Between m.share c.share (m.share.at k) (m.share.long k) 133120 (10 + len) 1) same gave.copies) in
+            let seen : (i : ℕ) → m.share.copies ≤ i → i < c.share.copies → (x : ℕ) → x < long_as f (had g from_) tag
+                  → c.share.seen i (133130 + x) ≡ byte_as f (had g from_) tag (vlan_at (entry g from_) f) x =
+              (λ i since high x lt.
+                showed_at m.share m.share c.share 133130 (uncopied_none m.share) gave.shown i since high (133130 + x) omega
+                  ∙ was.3 x (subst (λ l. x < l) (sym long) lt)
+                  ∙ ap (λ h. byte_as f h tag vlan x) has ∙ ap (λ v. byte_as f (had g from_) tag v x) whose) in
+            let wires : way.if-net_give_wide-ge64.wires.graph ≡ g = elim way.if-net_give_wide-ge64.branch [
+              | inl full ↦ ap (λ w. w.graph) (full.wires-is ∙ full.count.ensures.value) ∙ was.2
+              | inr fits ↦ ap (λ w. w.graph) fits.wires-is ∙ was.2 ] in
+            subst (λ (x : Machine). CopiesOnlyIn old x × (known.after-if-machines-ne0.wires.graph ≡ g)
+                × ((y : ℕ) → y < len → x.share.put (133130 + y) ≡ byte_as f known.had.result tag vlan y)
+                × Spread old x g from_ f tag (suc n)) (sym way.hw-is)
+              ( copies_then old m c was.1 gave.value, ap (λ w. w.graph) way.wires-is ∙ wires, kept,
+                spread_on old m c g from_ f tag n was.4 gave.value (inr (gets_it, shape, copies, seen)) )
+        | inr way ↦
+            subst (λ (x : Machine). CopiesOnlyIn old x × (known.after-if-machines-ne0.wires.graph ≡ g)
+                × ((y : ℕ) → y < len → x.share.put (133130 + y) ≡ byte_as f known.had.result tag vlan y)
+                × Spread old x g from_ f tag (suc n)) (sym way.hw-is)
+              ( was.1, ap (λ w. w.graph) way.wires-is ∙ was.2, was.3,
+                spread_on old m m g from_ f tag n was.4 (copies_same m) (inl (uncopied_none m.share)) ) ] in
+    ( omega (known.vm.is, known.loop-vm-test.is), result.0, result.1, result.2,
+      subst (λ k. Spread old b g from_ f tag k) next result.3 )
+
+pub switch_step-loop-i-init {𝓁} : switch_step-loop-i-init-goal {𝓁}
+switch_step-loop-i-init known =
+    let old = known.args.hw.old in
+    (omega, omega (known.turn.is), copies_same old, refl, out_none old old (uncopied_none old.share))
+
+pub switch_step-loop-i-preserved {𝓁} : switch_step-loop-i-preserved-goal {𝓁}
+switch_step-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let old = known.args.hw.old in
+    let a = known.loop-i.hw in
+    let both : CopiesOnlyIn old known.after-if-mode-ne0.hw × OutOnly old known.after-if-mode-ne0.hw = elim known.after-if-mode-ne0.branch [
+        | inl way ↦
+            let b = way.borrow-net_take_wide.new in
+            let took = way.net_take_wide-len.ensures in
+            subst (λ (x : Machine). CopiesOnlyIn old x × OutOnly old x) (sym way.hw-is)
+              (copies_then old a b was.2 took.value, out_next old a b _ _ _ _ was.4 took.copies)
+        | inr way ↦ subst (λ (x : Machine). CopiesOnlyIn old x × OutOnly old x) (sym way.hw-is) (was.2, was.4) ] in
+    (omega (known.i.is, known.loop-i-test.is), was.1, both.0, was.3, both.1)
+
+pub switch_step-returns-then-not-introduces-clause-switched {𝓁} : switch_step-returns-then-not-introduces-clause-switched-goal {𝓁}
+switch_step-returns-then-not-introduces-clause-switched known =
+    let was = known.loop-i.invariant in
+    let old = known.args.hw.old in
+    let b = known.borrow-net_take_wide.new in
+    subst (λ (x : Machine). Switched old x known.args.wires.old.graph) (sym known.end-hw)
+      (inl (out_next old known.loop-i.hw b _ _ _ _ was.4 known.net_take_wide-len.ensures.copies))
+
+pub switch_step-returns-then-len-ne0-clause-switched {𝓁} : switch_step-returns-then-len-ne0-clause-switched-goal {𝓁}
+switch_step-returns-then-len-ne0-clause-switched known =
+    let was = known.loop-i.invariant in
+    let old = known.args.hw.old in
+    let a = known.loop-i.hw in
+    let m = known.borrow-net_take_wide.new in
+    let d = known.borrow-spread.new in
+    let new = known.args.hw.new in
+    let g = known.args.wires.old.graph in
+    let vm = known.vm.result in
+    let f = known.original-f.result in
+    let took = known.net_take_wide-len.ensures in
+    let one = known.spread.ensures in
+    let two = known.spread-then-len-ne0.ensures in
+    inr ( m, d, vm, f, omega (known.vm.is), copies_then old a m was.2 took.value, one.value, two.value,
+      out_next old a m _ _ _ _ was.4 took.copies,
+      came_since old.share a.share m.share vm 133120 (out_before old a was.4) (took.from_it known.if-len-ne0.is),
+      one.spread, subst (λ (h : Graph). Spread d new h vm f true 64) one.graph two.spread )
+
+rounds_none : (m : Machine) (g : Graph) → Rounds m m g 0
+unfolding Rounds
+rounds_none m g = uncopied_none m.share
+
+rounds_on : (old m new : Machine) (g : Graph) (n : ℕ) → Rounds old m g n → CopiesOnlyIn old m → CopiesOnlyIn m new → Switched m new g
+    → Rounds old new g (suc n)
+unfolding Rounds
+rounds_on old m new g n was one two step = (m, was, one, two, step)
+
+pub net_run_switched-loop-i-init {𝓁} : net_run_switched-loop-i-init-goal {𝓁}
+net_run_switched-loop-i-init known =
+    (omega, copies_same known.args.hw.old, refl, rounds_none known.args.hw.old known.args.wires.old.graph)
+
+pub net_run_switched-loop-i-preserved {𝓁} : net_run_switched-loop-i-preserved-goal {𝓁}
+net_run_switched-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let old = known.args.hw.old in
+    let m = known.loop-i.hw in
+    let new = known.borrow-switch_step-2.new in
+    let g = known.args.wires.old.graph in
+    let did = known.switch_step.ensures in
+    let next : suc known.loop-i.i ≡ known.i.result = omega (known.i.is) in
+    let step : Switched m new g = subst (λ (h : Graph). Switched m new h) was.2 did.switched in
+    ( omega (known.i.is, known.loop-i-test.is), copies_then old m new was.1 did.value, did.graph ∙ was.2,
+      subst (λ k. Rounds old new g k) next (rounds_on old m new g known.loop-i.i was.3 was.1 did.value step) )
+
 -- ---- Controls: what a step may not do.
 
 -- A step that changed where or what an earlier copy was, or what it showed, would not be `Stepped`, whether or not it made
@@ -615,3 +1103,56 @@ shown_refused old new ways fours sixes (_, _, _, _, _, _, _, _, (_, kept), _, _,
 pub came_refused : (old new : Share) (vm at : ℕ) → CameFrom old new vm at → new.copies ≡ old.copies → ⊥
 unfolding CameFrom
 came_refused old new vm at (more, _, _, _, _) same = omega (more, same)
+
+-- ---- What follows for the switches.
+
+-- Nothing that is noted of an earlier copy changes in a whole run, whoever sends to whom.
+noted_spread : (old new : Machine) (g : Graph) (from_ : ℕ) (f : Original) (tag : Bool) (n : ℕ)
+    → Spread old new g from_ f tag n → Remembers old.share new.share
+unfolding Spread
+noted_spread old new g from_ f tag zero none = noted_none old.share new.share none
+noted_spread old new g from_ f tag (suc n) (m, before, only, one) =
+    noted_next old.share m.share new.share (noted_spread old m g from_ f tag n before) (elim one [
+      | inl none ↦ noted_none m.share new.share none
+      | inr (goes, shape, copies, seen) ↦ noted_between m.share new.share _ _ _ _ _ copies ])
+
+noted_switched : (old new : Machine) (g : Graph) → Switched old new g → Remembers old.share new.share
+noted_switched old new g is = elim is [
+  | inl out ↦ noted_out old new out
+  | inr (m, d, vm, f, below, one, two, three, out, came, plain, tagged) ↦
+      noted_next old.share m.share new.share (noted_out old m out)
+        (noted_next m.share d.share new.share (noted_spread m d g vm f false 64 plain) (noted_spread d new g vm f true 64 tagged)) ]
+
+noted_rounds : (old new : Machine) (g : Graph) (n : ℕ) → Rounds old new g n → Remembers old.share new.share
+unfolding Rounds
+noted_rounds old new g zero none = noted_none old.share new.share none
+noted_rounds old new g (suc n) (m, before, one, two, step) =
+    noted_next old.share m.share new.share (noted_rounds old m g n before) (noted_switched m new g step)
+
+pub apart_remembers : (old new : Machine) (g : Graph) → Apart old new g → Remembers old.share new.share
+apart_remembers old new g (m, mask, rounds, one, two, shut, spared, kept) = noted_next old.share m.share new.share (noted_rounds old m g 8 rounds) kept
+
+-- Every copy of a frame that is sent on is to a machine that the graph says gets it, and shows it the frame's own bytes.
+pub spread_each : (old new : Machine) (g : Graph) (from_ : ℕ) (f : Original) (tag : Bool) (n : ℕ)
+    → CopiesOnlyIn old new → Spread old new g from_ f tag n → (i : ℕ) → old.share.copies ≤ i → i < new.share.copies
+    → (vm : ℕ) × (vm < n) × (gets g from_ f vm ≡ true) × (new.share.copy i 0 ≡ new.share.at vm) × (new.share.copy i 5 ≡ 1)
+        × ((x : ℕ) → x < long_as f (had g from_) tag
+            → new.share.seen i (133130 + x) ≡ byte_as f (had g from_) tag (vlan_at (entry g from_) f) x)
+unfolding Spread Uncopied Between Remembers
+spread_each old new g from_ f tag zero all none i since high = absurd (omega (none.0, since, high))
+spread_each old new g from_ f tag (suc n) all (m, before, only, one) i since high =
+    let at : new.share.at ≡ m.share.at = ap (λ (x : Machine). x.share.at) only in
+    let first : CopiesOnlyIn old m = grind only (all, only) in
+    let kept : Remembers m.share new.share = (elim one [
+      | inl none ↦ noted_none m.share new.share none
+      | inr (goes, shape, copies, seen) ↦ noted_between m.share new.share _ _ _ _ _ copies ]) in
+    elim (dec_lt i m.share.copies) [
+    | yes lt ↦
+        let (vm, below, goes, base, to_it, shown) = spread_each old m g from_ f tag n first before i since lt in
+        ( vm, omega (below), goes, (kept.1 i 0 lt).0 ∙ base ∙ sym (ap (λ (f : ℕ → ℕ). f vm) at), (kept.1 i 5 lt).0 ∙ to_it,
+          λ x inside. (kept.1 i (133130 + x) lt).1 ∙ shown x inside )
+    | no ge ↦ elim one [
+        | inl none ↦ absurd (omega (none.0, ge, high))
+        | inr (goes, shape, copies, seen) ↦
+            let is = copies.1 i (omega ge) high in
+            ( n, omega, goes, is.0 ∙ sym (ap (λ (f : ℕ → ℕ). f n) at), is.4, seen i (omega ge) high ) ] ]

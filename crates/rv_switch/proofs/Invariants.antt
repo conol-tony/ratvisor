@@ -1,0 +1,86 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≡◌, ◌≢◌
+from std.Logic use ◌⊎◌
+from Rattle.rv_switch.crate.given use
+    add_switch-given, assigned-given, gateways_fine-given, is_switch-given, known-given, listed-given, managed-given, ports_fine-given,
+    remove_switch-given, switches_fine-given, unmanaged-given, verdict-given, vlans_fine-given
+from Rattle.rv_switch.specs use
+    GatewayFine, PortFine, Unmanaged, assigned as specs-assigned, eqb, false, gateway, gets, is_switch as specs-is_switch, joined,
+    known as specs-known, listed as specs-listed, local_card, managed as specs-managed, port, switch_at, test_bit, true, vlan_of, ◌&&◌
+
+abbrev pub listed {𝓁} : listed-given {𝓁, _}
+listed = record { loop-i = λ now. (now.i ≤ 8) × (now.found ≡ specs-listed now.p.now.vlans now.p.now.count now.vlan now.i); }
+
+abbrev pub known {𝓁} : known-given {𝓁, _}
+known = record { loop-i = λ now. (now.i ≤ 64) × (now.found ≡ specs-known now.graph.now now.mac now.i); }
+
+abbrev pub is_switch {𝓁} : is_switch-given {𝓁, _}
+is_switch = record { loop-i = λ now. (now.i ≤ 8) × (now.found ≡ specs-is_switch now.graph.now now.id now.i); }
+
+abbrev pub managed {𝓁} : managed-given {𝓁, _}
+managed = record { loop-i = λ now. (now.i ≤ 16) × (now.found ≡ specs-managed now.graph.now now.switch now.vlan now.i); }
+
+abbrev pub assigned {𝓁} : assigned-given {𝓁, _}
+assigned = record { loop-i = λ now. (now.i ≤ 16) × (now.found ≡ specs-assigned now.graph.now now.vm now.switch now.vlan now.i); }
+
+-- The bits below `vm` say who gets it, and there are no others yet.
+abbrev pub verdict {𝓁} : verdict-given {𝓁, _}
+verdict = record {
+  loop-vm = λ now. (now.vm ≤ 64)
+    × ((k : ℕ) → k < now.vm → test_bit now.machines k ≡ gets now.args.graph.now now.args.from now.args.f.now k)
+    × ((k : ℕ) → k < now.vm → test_bit now.tagged k ≡ (gets now.args.graph.now now.args.from now.args.f.now k && eqb (port now.args.graph.now k).mode 3))
+    × ((k : ℕ) → now.vm ≤ k → test_bit now.machines k ≡ false)
+    × ((k : ℕ) → now.vm ≤ k → test_bit now.tagged k ≡ false);
+}
+
+abbrev pub vlans_fine {𝓁} : vlans_fine-given {𝓁, _}
+vlans_fine = record {
+  loop-i = λ now. (now.i ≤ 8) × (now.p.now.count ≤ 8)
+    × ((i : ℕ) → i < now.i → i < now.p.now.count
+        → (1 ≤ vlan_of now.p.now i) × (vlan_of now.p.now i ≤ 4094) × ((j : ℕ) → j < i → vlan_of now.p.now j ≢ vlan_of now.p.now i))
+    × ((i : ℕ) → i < now.i → now.p.now.count ≤ i → vlan_of now.p.now i ≡ 0);
+  loop-j = λ now. (now.j ≤ now.i) × ((j : ℕ) → j < now.j → vlan_of now.p.now j ≢ now.v);
+}
+
+abbrev pub unmanaged {𝓁} : unmanaged-given {𝓁, _}
+unmanaged = record {
+  loop-i = λ now. (now.i ≤ 16)
+    × ((i : ℕ) → i < now.i → (gateway now.graph.now i).switch ≢ 0
+        → joined now.p.now (gateway now.graph.now i).switch (gateway now.graph.now i).vlan ≡ false);
+}
+
+abbrev pub switches_fine {𝓁} : switches_fine-given {𝓁, _}
+switches_fine = record {
+  loop-i = λ now. (now.i ≤ 8)
+    × ((i j : ℕ) → i < now.i → j < i → (switch_at now.graph.now i).id ≢ 0 → (switch_at now.graph.now j).id ≢ (switch_at now.graph.now i).id);
+  loop-j = λ now. (now.j ≤ now.i) × ((j : ℕ) → j < now.j → now.id ≢ 0 → (switch_at now.graph.now j).id ≢ now.id);
+}
+
+abbrev pub ports_fine {𝓁} : ports_fine-given {𝓁, _}
+ports_fine = record {
+  loop-i = λ now. (now.i ≤ 64)
+    × ((i : ℕ) → i < now.i
+        → PortFine now.graph.now (port now.graph.now i) × (local_card (port now.graph.now i).mac ≡ true)
+            × ((port now.graph.now i).mac ≢ now.graph.now.uplink.mac)
+            × ((port now.graph.now i).mode ≡ 3 → Unmanaged now.graph.now (port now.graph.now i))
+            × ((j : ℕ) → j < i → (port now.graph.now j).mac ≢ (port now.graph.now i).mac));
+  loop-j = λ now. (now.j ≤ now.i) × ((j : ℕ) → j < now.j → (port now.graph.now j).mac ≢ now.p.mac);
+}
+
+abbrev pub gateways_fine {𝓁} : gateways_fine-given {𝓁, _}
+gateways_fine = record {
+  loop-i = λ now. (now.i ≤ 16) × ((i : ℕ) → i < now.i → (gateway now.graph.now i).switch ≢ 0 → GatewayFine now.graph.now i);
+  loop-j = λ now. (now.j ≤ now.i)
+    × ((j : ℕ) → j < now.j → (gateway now.graph.now j).switch ≢ 0
+        → (((gateway now.graph.now j).switch ≢ now.g.switch) ⊎ ((gateway now.graph.now j).vlan ≢ now.g.vlan))
+            × ((gateway now.graph.now j).address ≢ now.g.address));
+}
+
+abbrev pub add_switch {𝓁} : add_switch-given {𝓁, _}
+add_switch = record { loop-i = λ now. (now.i ≤ 8) × (now.graph.old ≡ now.args.graph.old); }
+
+abbrev pub remove_switch {𝓁} : remove_switch-given {𝓁, _}
+remove_switch = record { loop-i = λ now. (now.i ≤ 8) × (now.graph.old ≡ now.args.graph.old); }

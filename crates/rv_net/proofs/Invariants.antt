@@ -2,12 +2,14 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
-from RattleGenerated.Prelude use ◌≡◌
+from RattleGenerated.Prelude use ◌≡◌, ◌≢◌
 from Rattle.rv_net.crate.given use
     disconnect-given, checksum-given, close-given, store-given, sum_of-given, load-given, connection-given, forward-given, neighbour-given, from_inside-given, net_run-given, message-given, option-given,
     neighbour_six-given, connection_six-given, heard_six-given,
+    original-given, render-given, spread-given, switch_step-given, no_wires-given, with_gates-given, net_run_switched-given,
     turned-given, load_page-given, store_page-given, total-given, cleared-given, way_in-given, way_out-given, zeros-given
 from Rattle.rv_net.specs use advert, eqb, holds as specs-holds, not, routed, total as specs-total
+from Rattle.rv_net.specs use Remembers, Rounds, Spared, Spread, byte_as, had, test_bit, true, false, wired
 from Rattle.rv_net.specs use KeepsTalks, KeepsTalksSix, NoTalkBelow, NoTalkSixBelow, OutOnly, option_from, CopiesOnlyIn, PutsIn, PutsOnlyIn, Stands, StandsWhole, Closes, NoWayBelow, part, words
 
 abbrev pub zeros {𝓁} : zeros-given {𝓁, _}
@@ -39,7 +41,7 @@ connection = record {
 
 abbrev pub from_inside {𝓁} : from_inside-given {𝓁, _}
 from_inside = record { loop-i = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64) × (now.turn < 64)
-  × OutOnly now.args.hw.old now.hw.old; }
+  × OutOnly now.args.hw.old now.hw.old × Spared now.args.hw.old now.hw.old now.ways.now.shut; }
 
 abbrev pub way_in {𝓁} : way_in-given {𝓁, _}
 way_in = record { loop-i = λ now. now.i ≤ 64; }
@@ -69,7 +71,8 @@ disconnect = record {
 }
 
 abbrev pub net_run {𝓁} : net_run-given {𝓁, _}
-net_run = record { loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old; }
+net_run = record { loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old
+  × Spared now.args.hw.old now.hw.old now.ways.now.shut × Remembers now.args.hw.old.share now.hw.old.share; }
 
 abbrev pub neighbour_six {𝓁} : neighbour_six-given {𝓁, _}
 neighbour_six = record { loop-i = λ now. now.i ≤ 16; }
@@ -120,3 +123,40 @@ cleared = record {
   loop-i = λ now. (now.i ≤ 43) × ((i : ℕ) → i < now.i → part now.p i ≡ part now.args.asked.now i)
     × ((i : ℕ) → now.i ≤ i → i < 171 → part now.p i ≡ 0);
 }
+
+abbrev pub original {𝓁} : original-given {𝓁, _}
+original = record { loop-i = λ now. (now.i ≤ 1518) × (now.f.len ≡ now.args.len); }
+
+abbrev pub render {𝓁} : render-given {𝓁, _}
+render = record {
+  loop-i = λ now. PutsOnlyIn now.args.hw.old now.hw.old × (now.i ≤ now.args.len)
+    × ((x : ℕ) → x < now.i → now.hw.old.share.put (133130 + x) ≡ byte_as now.args.f.now now.args.had now.args.has now.args.vlan x);
+}
+
+-- What is in the buffer stays, whoever gets it; so each gets the same.
+abbrev pub spread {𝓁} : spread-given {𝓁, _}
+spread = record {
+  loop-vm = λ now. (now.vm ≤ 64) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old.graph ≡ now.args.wires.old.graph)
+    × ((x : ℕ) → x < now.len → now.hw.old.share.put (133130 + x) ≡ byte_as now.args.f.now now.had now.args.tagged now.args.v.now.vlan x)
+    × Spread now.args.hw.old now.hw.old now.args.wires.old.graph now.args.from now.args.f.now now.args.tagged now.vm;
+}
+
+abbrev pub switch_step {𝓁} : switch_step-given {𝓁, _}
+switch_step = record {
+  loop-i = λ now. (now.i ≤ 64) × (now.turn < 64) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old ≡ now.args.wires.old)
+    × OutOnly now.args.hw.old now.hw.old;
+}
+
+abbrev pub with_gates {𝓁} : with_gates-given {𝓁, _}
+with_gates = record {
+  loop-vm = λ now. (now.vm ≤ 64) × ((k : ℕ) → k < now.vm → (wired now.args.wires.now.graph k).mode ≢ 0 → test_bit now.shut k ≡ true);
+}
+
+abbrev pub net_run_switched {𝓁} : net_run_switched-given {𝓁, _}
+net_run_switched = record {
+  loop-i = λ now. (now.i ≤ 8) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old.graph ≡ now.args.wires.old.graph)
+    × Rounds now.args.hw.old now.hw.old now.args.wires.old.graph now.i;
+}
+
+abbrev pub no_wires {𝓁} : no_wires-given {𝓁, _}
+no_wires = record { loop-vm = λ now. (now.vm ≤ 64) × ((k : ℕ) → k < 64 → (wired now.graph k).mode ≡ 0); }
