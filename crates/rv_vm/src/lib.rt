@@ -207,6 +207,9 @@ const PART_AGREED: u64 = 35;
 const PART_FORGET: u64 = 48;
 const PART_NONE: u64 = 255;
 
+/// `VCPU_CPU` has this more once that processor has the place's machine and has made it ready (`change_over`).
+const VCPU_THERE: u64 = 512;
+
 /// Where word `word` of the place `vm` is in the bank: whose the place is, its link, and who its guest is.
 pub fn owner_at(vm: u64, word: u64) -> u64
     ensures { (100680 ≤ result) × (result < 104776) }
@@ -3589,6 +3592,7 @@ fn goes_on(hw: &mut Hw, local: &mut Local, cpu: u64, slot: u64) -> bool
     set_own(local, slot, OWN_PARKED, 0);
     set_own(local, slot, OWN_KEPT, 0);
     set_own(local, slot, OWN_CLOCK, clock);
+    there(hw, order, cpu);
     answer(hw, k, job, HOW_RELEASED);
     true
 }
@@ -4232,6 +4236,14 @@ fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config,
     true
 }
 
+/// Leaves word that this processor has the virtual processor of `order`, and that it is ready: only then can its machine be parked, as
+/// an order that is taken back before anyone saw it leaves nobody who could answer.
+fn there(hw: &Hw, order: u64, cpu: u64)
+    requires { cpu < 512 }
+{
+    hw_word_put(hw, vcpu(order.wrapping_sub(1) % 64, order / 0x100 % 64, VCPU_CPU), VCPU_THERE + cpu);
+}
+
 /// Gives the place `slot` to the virtual processor that the shell put there, if any, in place of the one before. If the one before
 /// is parked, or the one that was parked there goes on, then that is all.
 /// If that one runs already, which a machine's first does and no other, then all of the machine's memory was cleared first.
@@ -4260,6 +4272,7 @@ fn change_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layou
     if order != 0 && hw_claim(hw, slot, order) != 0 {
         set_own(local, slot, OWN_ORDER, order);
         fresh(hw, local, saved, layout, slot, order);
+        there(hw, order, cpu);
     }
 }
 
@@ -5231,7 +5244,7 @@ fn order_for(vm: u64, k: u64, count: u64) -> u64
 
 /// Asks that machine `vm` be parked for the job `generation`, which is not 0 and was never used before. From now on nothing
 /// new is taken from the machine or given to it; what was taken is still ended. The result is false, and nothing is changed,
-/// if it does not run, if not all of its processors have a place, or if another job is not over.
+/// if it does not run, if not all of its processors have a place and are ready there (`VCPU_THERE`), or if another job is not over.
 pub fn park(hw: &mut Hw, vm: u64, generation: u64) -> bool
     requires { (vm < 64) × specs.Shells hw.old }
     ensures { specs.Looked vm hw.old hw.new }
@@ -5244,7 +5257,7 @@ pub fn park(hw: &mut Hw, vm: u64, generation: u64) -> bool
     let mut k: u64 = 0;
     while k < count {
         let cpu = hw_word_get(hw, vcpu(vm, k, VCPU_CPU));
-        if place_with(hw, cpu % 512, order_for(vm, k, count)) >= SLOTS {
+        if cpu < VCPU_THERE || place_with(hw, cpu % 512, order_for(vm, k, count)) >= SLOTS {
             return false;
         }
         k += 1;
