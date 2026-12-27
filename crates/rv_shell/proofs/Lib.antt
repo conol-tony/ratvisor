@@ -3,8 +3,10 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Names
 pub mod Loading
+pub mod Leading
 pub from Rattle.rv_shell.crate.proofs.Names use *
 pub from Rattle.rv_shell.crate.proofs.Loading use *
+pub from Rattle.rv_shell.crate.proofs.Leading use *
 pub mod Report
 pub from Rattle.rv_shell.crate.proofs.Report use *
 pub mod Complete
@@ -19,7 +21,7 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq3-clause-full-goal, watch-loop-i-preserved-goal, start_vm-returns-clause-orders-goal, take_key-returns-then-code-eq10-clause-goes-goal, take_key-returns-then-code-eq10-clause-enters-goal,
     add-returns-clause-made-goal, add-returns-goal,
     end_line-put_text-requires-goal, put_prefixed-put_text-requires-goal, put_help_row-put_text-requires-goal,
-    volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal, open_again-returns-goal,
+    drive_command-returns-clause-format-goal, volumes_ready-returns-then-matches-goal, volumes_ready-returns-goal, open_again-returns-goal,
     show_sector-returns-then-told-ne0-goal, write_sector-returns-goal, write_sector-returns-clause-written-goal,
     list_volumes-returns-then-not-usable-goal, list_volumes-returns-then-not-name_of-goal,
     say_left-returns-goal,
@@ -88,7 +90,8 @@ from Rattle.rv_shell.specs use
     text_sector, text_sector_go, text_word, there
 from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, UnchangedOrFailed, piece
 from Rattle.rv_area.types use Disks, Volumes
-from Rattle.rv_shell.types use Shell, Vms
+from Rattle.rv_shell.types use Line, Shell, Vms
+from Rattle.rv_shell.specs use the_word_format, the_word_stor
 from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
 from Rv.Machine use Machine, ShareOnly
 from native.Bool use eqb
@@ -1641,6 +1644,15 @@ volume_command-returns-then-cmd-eq16-clause-deletes known says _ =
           λ i li. grind only (says.1 i li, known.word_start-start.ensures.there) ) in
     absurd (omega (is_it, known.if-cmd-eq16.is))
 
+pub drive_command-returns-clause-format {𝓁} : drive_command-returns-clause-format-goal {𝓁}
+drive_command-returns-clause-format known _ pair =
+    let is_stor : known.lookup_group-group.result ≡ 3 = known.lookup_group-group.ensures.found 3 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    known.lookup_command-cmd.ensures.found 18 (omega) (omega) (sym is_stor)
+        ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
+          λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) )
+
 pub obey-returns-then-argc-cmd_max_args-clause-shows {𝓁} : obey-returns-then-argc-cmd_max_args-clause-shows-goal {𝓁}
 obey-returns-then-argc-cmd_max_args-clause-shows known pair one =
     let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
@@ -2106,4 +2118,9 @@ take_key-returns-then-its-ne0-clause-enters known _ free _ =
     let o = known.obey_drive.ensures.kept in
     let w = known.watch.ensures in
     inr (inr (j, grind only (known.end-shell, o, w.kept, free), grind only (known.end-shell, o, w.kept),
-      grind only (known.end-shell, known.obey_drive.ensures.job, w.job)))
+      grind only (known.end-shell, known.obey_drive.ensures.job, w.job),
+      (λ pair done unmounted.
+        let same : known.borrow-watch.new.typed ≡ known.args.shell.old.typed = grind only (w.kept) in
+        let its = known.drive_command-its.ensures.format known.if-its-ne0.is
+            (subst (λ (t : Line). Pair t.bytes t.len the_word_stor the_word_format) (sym same) pair) in
+        grind only (known.obey_drive.ensures.formats its, done, unmounted, known.end-shell, w.kept))))

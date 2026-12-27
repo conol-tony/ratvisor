@@ -18,7 +18,7 @@ use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
-use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
+use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwards_anew, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
     uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
@@ -2355,17 +2355,23 @@ fn no_way(ways: &Ways) -> bool
     true
 }
 
-/// Makes the ways in just those that the inventory has, each for the port that its machine has. If one can't be, there are none.
+/// Makes the ways in just those that the inventory has, way `i` the one of its row `i`, each for the port that its machine has. If one
+/// can't be, there are none.
 fn lead_back(bank: &Bank, wires: &mut Wires, ways: &mut Ways) -> bool
     ensures { wires.new.graph ≡ wires.old.graph }
+    ensures exact { result ≡ true → specs.WaysFollowed bank.now wires.new.graph ways.new 64 }
+    ensures closed { result ≡ false → (i : ℕ) → i < 64 → get_or ways.new.ways i 0 ≡ 0 }
 {
-    ways.ways = [0; 64];
+    forwards_anew(wires, ways);
     let mut i: usize = 0;
     while i < 64 {
         let at = 5696 + i * 8;
-        if bank[at] != 0 && forward_back(wires, ways, bank[at], place_of(bank, bank[at + 1]), bank[at + 2], bank[at + 3]) != DONE {
-            ways.ways = [0; 64];
-            return false;
+        if bank[at] != 0 {
+            let vm = if bank[at + 1] == 0 { 64 } else { place_of(bank, bank[at + 1]) };
+            if forward_back(wires, ways, i, bank[at], vm, bank[at + 2], bank[at + 3]) != DONE {
+                ways.ways = [0; 64];
+                return false;
+            }
         }
         i += 1;
     }
@@ -2388,6 +2394,7 @@ fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut
           × ((slot : ℕ) → slot < 64 → specs.RowFollowed disks.new.volumes.work.old.graph shell.new.vms slot)
           × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
           × specs.GraphFine shell.new.trial × (shell.new.wires.graph ≡ shell.new.trial)
+          × specs.WaysFollowed disks.new.volumes.work.old.graph shell.new.wires.graph shell.new.ways 64
     }
     ensures closed { result ≡ false → disks.new.volumes.mounted ≡ false }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
@@ -2437,6 +2444,7 @@ fn bring_in(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     ensures mounted {
         result ≡ true → (disks.new.volumes.mounted ≡ true)
           × ((slot : ℕ) → slot < 64 → specs.RowFollowed disks.new.volumes.work.old.graph shell.new.vms slot)
+          × specs.WaysFollowed disks.new.volumes.work.old.graph shell.new.wires.graph shell.new.ways 64
           × ((vm : ℕ) → vm < 64 → get_or disks.new.of vm 0 ≡ specs.bound disks.new.volumes.work.old.graph vm)
     }
     ensures late {
@@ -5827,6 +5835,9 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
 fn drive_command(shell: &Shell, disks: &Disks) -> usize
     requires { specs.Fine shell.now }
     ensures { result ≢ 0 → shell.now.job.kind ≡ 0 }
+    ensures format {
+        result ≢ 0 → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_stor specs.the_word_format → result ≡ 18
+    }
     ensures uplink { result ≡ 47 → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_net specs.the_word_uplink }
     ensures by_number { result ≢ 0 → disks.now.volumes.usable ≡ true → (result ≡ 18) ⊎ ((result ≡ 32) ⊎ ((result ≡ 36) ⊎ (39 ≤ result))) }
 {
@@ -5872,6 +5883,9 @@ fn make_inventory(hw: &mut Hw, vms: &Vms, ways: &Ways, graph: &Graph, disks: &mu
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures spares { result ≡ 0 → fresh ≡ true → (i : ℕ) → i < 64 → get_or disks.old.of i 0 ≡ 0 }
     ensures nobody { result ≡ 0 → specs.Nobody vms.now }
+    ensures asked {
+        result ≡ 0 → fresh ≡ true → anyway ≡ false → (w : ℕ) → w < 12288 → (specs.disk_of disks.old.volumes).now w ≡ 0
+    }
 {
     if disks.volumes.closed == LATE {
         tell_closed(hw, disks);
@@ -6329,6 +6343,10 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     ensures job { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { cmd ≢ 47 → specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+    ensures formats {
+        cmd ≡ 18 → shell.new.told ≡ 0 → disks.old.volumes.mounted ≡ false
+          → specs.AnywayOrZeros shell.old.typed.bytes shell.old.typed.len (specs.disk_of disks.old.volumes).now
+    }
 {
     let len = shell.typed.len;
     if cmd >= CMD_NET_SWITCH && !unavailable(disks) {

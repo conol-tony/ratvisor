@@ -45,7 +45,7 @@ MANY = b"\xff" * 6
 
 RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
-use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded};
+use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded, forwards_anew};
 use rv_net::{held, hold, keep_shut, profile_now, release};
 use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_nic::nic_stop;
@@ -159,7 +159,16 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         return forward_remove(ways, a);
     }
     if what == 22 {
-        return forward_back(wires, ways, a % 0x1_0000, vm, a / 0x1_0000, b);
+        // Command 29 comes before the first, as in the shell.
+        let mut free: usize = 0;
+        while free < 63 && ways.ways[free] != 0 {
+            free += 1;
+        }
+        return forward_back(wires, ways, free, a % 0x1_0000, vm, a / 0x1_0000, b);
+    }
+    if what == 29 {
+        forwards_anew(wires, ways);
+        return 0;
     }
     if what == 23 {
         forget(ways, vm);
@@ -1200,8 +1209,11 @@ def forwards(lab, rng, rounds):
     lab.is_("private again", lab.ask(15, 5, PRIVATE), DONE)
     lab.ask(4, 5)
     tries(False, "another binding, though the forward was not forgotten")
+    lab.is_("nothing is made for a port before all is made anew", lab.ask(22, 5, 2300 + (lab.ask(26, 5) << 16), 22), REFUSED)
+    lab.is_("all anew", lab.ask(29), DONE)
     lab.is_("from the drive, of the old binding", lab.ask(22, 5, 2300 + (binding << 16), 22), REFUSED)
     lab.is_("and of this one", lab.ask(22, 5, 2300 + (lab.ask(26, 5) << 16), 22), DONE)
+    lab.is_("from a port that is one's already", lab.ask(22, 5, 2300 + (lab.ask(26, 5) << 16), 23), PORT_TAKEN)
     tries(True, "the new one", port=2300)
     tries(False, "the old one is gone")
     lab.is_("taken away", lab.ask(21, 0, 2300), DONE)
@@ -1258,6 +1270,7 @@ def two_ways(lab, rng, rounds):
     # Read again from the drive, in the other order.
     lab.is_("away", lab.ask(21, 0, 2200), DONE)
     binding = lab.ask(26, 2) << 16
+    lab.ask(29)
     for port in (2201, 2200):
         lab.is_(f"{port} is back", lab.ask(22, 2, port + binding, 22), DONE)
     for there, port in ((5560, 2200), (5561, 2201)):

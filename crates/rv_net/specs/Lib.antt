@@ -27,6 +27,10 @@ abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
 Leads w port vm inner = (i : ℕ) × (i < 64) × (get_or w.ways i 0 % 65536 ≡ port)
   × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner)
 
+-- Way in `i` is none, or one from another port than `port`.
+abbrev pub OtherPort : Ways → ℕ → ℕ → Type 0
+OtherPort w i port = get_or w.ways i 0 ≢ 0 → get_or w.ways i 0 % 65536 ≢ port
+
 -- Every way in is as before, or closed, or the one from `port` to port `inner` of machine `vm`.
 abbrev pub OnlyWay : Ways → Ways → ℕ → ℕ → ℕ → Type 0
 OnlyWay old new port vm inner = (i : ℕ)
@@ -687,6 +691,15 @@ gate w vm = get_or w.gates (vm % 64) (record { stage = 0; owner = 0; binding = 0
 -- open, for the binding that its port has now, and that the way was made for.
 abbrev pub bound : Wires → ℕ → ℕ
 bound w vm = get_or w.bound (vm % 64) 0
+
+-- Way in `slot` became just the one from `port` to port `inner` of machine `vm`, whose port has the binding `binding`; no other
+-- way changed, and none is from the same port.
+abbrev pub PutBack : Wires → Ways → Ways → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+PutBack w old new slot port vm binding inner = (vm < 64) × ((wired w.graph vm).binding ≡ binding) × (bound w vm ≡ binding)
+  × (1 ≤ port) × (port < 40000) × (port ≢ 67) × (port ≢ 68) × (1 ≤ inner) × (inner < 65536)
+  × (get_or new.ways slot 0 ≡ port + inner * 65536 + vm * 4294967296)
+  × ((i : ℕ) → i ≢ slot → get_or new.ways i 0 ≡ get_or old.ways i 0)
+  × ((i : ℕ) → i < 64 → OtherPort old i port)
 
 abbrev pub OpenTo : Wires → ℕ → Type 0
 OpenTo w vm = ((gate w vm).stage ≡ 2) × ((gate w vm).binding ≡ (wired w.graph vm).binding) × (bound w vm ≡ (wired w.graph vm).binding)

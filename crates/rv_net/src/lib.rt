@@ -1307,6 +1307,7 @@ fn card_of(hw: &Hw, vm: u64) -> u64
 /// The way in at `port` outside, or 0.
 fn way_in(ways: &Ways, port: u64) -> u64
     ensures { result ≢ 0 → specs.Leads ways.now port (result / 4294967296 % 64) (result / 65536 % 65536) }
+    ensures none { result ≡ 0 → (i : ℕ) → i < 64 → specs.OtherPort ways.now i port }
 {
     let mut i: u64 = 0;
     while i < 64 {
@@ -3204,17 +3205,42 @@ pub fn forward_add(wires: &mut Wires, ways: &mut Ways, port: u64, vm: u64, inner
     if forward(ways, port, vm, inner) { DONE } else { NO_FORWARD_SLOT }
 }
 
-/// The same for a forward from the drive, which was made for `binding`.
-pub fn forward_back(wires: &mut Wires, ways: &mut Ways, port: u64, vm: u64, binding: u64, inner: u64) -> u64
+/// Takes all ways in away, so that each machine's may be made for the port that it has now.
+pub fn forwards_anew(wires: &mut Wires, ways: &mut Ways)
     ensures graph { wires.new.graph ≡ wires.old.graph }
-    ensures bound { result ≡ 0 → binding ≡ (specs.wired wires.old.graph vm).binding }
-    ensures leads { result ≡ 0 → specs.Leads ways.new port vm inner }
-    ensures refused { result ≢ 0 → specs.Closes ways.old ways.new }
+    ensures none { (i : ℕ) → i < 64 → specs.get_or ways.new.ways i 0 ≡ 0 }
+    ensures bound { (vm : ℕ) → vm < 64 → specs.get_or wires.new.bound vm 0 ≡ (specs.wired wires.new.graph vm).binding }
 {
-    if vm >= 64 || wires.graph.ports[(vm % 64) as usize].binding != binding {
+    ways.ways = [0; 64];
+    let mut vm: usize = 0;
+    while vm < 64 {
+        wires.bound[vm] = wires.graph.ports[vm].binding;
+        vm += 1;
+    }
+}
+
+/// Makes the way in number `slot` the drive's forward from `port` to port `inner` of machine `vm`, which was made for `binding`. The
+/// result is `DONE`, or why there is none: then nothing changed.
+pub fn forward_back(wires: &Wires, ways: &mut Ways, slot: usize, port: u64, vm: u64, binding: u64, inner: u64) -> u64
+    requires { slot < 64 }
+    ensures made { result ≡ 0 → specs.PutBack wires.now ways.old ways.new slot port vm binding inner }
+    ensures refused { result ≢ 0 → ways.new ≡ ways.old }
+{
+    if vm >= 64 || wires.graph.ports[(vm % 64) as usize].binding != binding || wires.bound[(vm % 64) as usize] != binding {
         return REFUSED;
     }
-    forward_add(wires, ways, port, vm, inner)
+    let why = may_forward(&wires.graph, vm);
+    if why != DONE {
+        return why;
+    }
+    if port == 0 || port >= PORTS || port == 67 || port == 68 || inner == 0 || inner >= 0x1_0000 {
+        return BAD_PORT;
+    }
+    if way_in(ways, port) != 0 {
+        return PORT_TAKEN;
+    }
+    ways.ways[slot] = port + inner * 0x1_0000 + vm * 0x1_0000_0000;
+    DONE
 }
 
 /// Takes the way in from `port` away. The result is `DONE`, or `BAD_PORT` if there is none.
