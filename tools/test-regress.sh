@@ -3,7 +3,9 @@
 # ratvisor is at one of its requests (disk, frames sent, frames got), and once more with the reset itself done by a second
 # processor meanwhile; a status descriptor of no bytes; and a machine with connections is deleted and its number given to
 # another; which disk a machine has: none, its partition or a volume; frames of each length around the bounds, with a tag and
-# without; what a machine's CPUID says of who it is; and where the shared words' new part is. Needs no KVM and no root.
+# without; what a machine's CPUID says of who it is; where the shared words' new part is; the shell's one job, whose parts the
+# test speaks for, and what may be typed while there is one or while the drive's records are not settled; a machine that has
+# no place; and the console of a machine that has another's number. Needs no KVM and no root.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail
@@ -19,6 +21,9 @@ crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state
 # and compiles that and the crates that use it again.
 again=(rv_vm rv_net rv_term rv_shell ratvisor)
 for crate in "${again[@]}"; do mkdir -p $out/src/$crate; cp crates/$crate/src/*.rt $out/src/$crate/; done
+# So is what came of the shell's last command.
+sed -i 's|^    told: u64,$|    pub told: u64,|' $out/src/rv_shell/lib.rt
+[ "$(diff crates/rv_shell/src/lib.rt $out/src/rv_shell/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no told in rv_shell's Shell" >&2; exit 1; }
 sed -i -E 's/^fn (virtio_write|virtio_read|has|exit_vm_cpuid)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
 [ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 4 ] || { echo "test-regress.sh: no virtio_write, virtio_read, has or exit_vm_cpuid in rv_vm" >&2; exit 1; }
 interfaces=(--interface $library/core/core.rti --codegen-interface $library/core/core.rtc)

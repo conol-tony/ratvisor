@@ -7,6 +7,9 @@
  *
  * It gives and takes frames of each length around the two bounds, and asks what a machine's CPUID says of who it is.
  *
+ * It types commands while there is a job, which nothing in this build can do any phase of, and says for its parts what they
+ * would: that a phase is done, too early, for a job that is over, or for a machine that is another one by then.
+ *
  * What touches hardware is replaced (ld --wrap): the ports, MSRs, the VMCS and interrupts to other processors. */
 #include "layout.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
@@ -30,6 +33,15 @@ void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
 u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
 u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
 void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
+u64 t_job(void *shell, u64 which);
+u64 t_admit(void *shell, u64 kind, u64 source, u64 target, u64 all);
+u64 t_report(void *shell, u64 generation, u64 what, u64 bytes);
+u64 t_job_step(void *hw, void *shell);
+void t_pending(void *shell, u8 yes);
+u64 t_vm(void *shell, u64 vm, u64 which);
+void t_vm_set(void *shell, u64 vm, u64 what);
+void t_owner_set(void *shell, u64 vm, u64 owner);
+void t_send(void *hw, u64 vm, u8 byte);
 
 /* ---- Linux. */
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
@@ -409,6 +421,174 @@ static void selects_typed(void *hw, u64 *layout, void *shell, void *disks, u64 *
     TYPE("vm create last 256 1 0"); is("the next with a typed 0", said("vm 2 last, which has no disk"), 1); disk_is(hw, disks, 2, 0, 1, NONE);
 }
 
+/* The one job. Its parts are not there yet, so this says what they would. */
+enum { SUSPEND = 1, FORK = 4, COLD = 5, UPGRADE = 8 };
+enum { COPIED, DONE_IT, NO_ANSWER, AGAIN, ALL_UNDONE };
+static u64 job_word(u64 n) { return shared_words[104776 + n]; }
+static void job_is(void *shell, u64 generation, u64 kind, u64 phase) {
+    is("its generation", t_job(shell, 0), generation); is("its kind", t_job(shell, 1), kind); is("its phase", t_job(shell, 2), phase);
+}
+static void posted_is(u64 generation, u64 kind, u64 phase) {
+    is("the generation that all processors read", job_word(0), generation); is("the kind", job_word(1), kind); is("the phase", job_word(2), phase);
+}
+static void one_job(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    lasts = 0;
+    put("without a job\n");
+    TYPE("vm job"); is("vm job says so", said("no job"), 1); TYPE("vm cancel"); is("so does vm cancel", said("no job"), 1);
+    is("a step does nothing", t_job_step(hw, shell), 0); posted_is(0, 0, 0);
+    is("nothing is said to it", t_report(shell, 0, DONE_IT, 0), 0);
+    put("which jobs are admitted\n");                /* machine 0 is `three` and 1 is `two`; a number + 1 says which */
+    is("none of kind 0", t_admit(shell, 0, 1, 0, 0), 0); is("none of kind 9", t_admit(shell, 9, 1, 0, 0), 0);
+    is("none from a machine to itself", t_admit(shell, FORK, 2, 2, 0), 0); is("none of number 64", t_admit(shell, FORK, 65, 0, 0), 0);
+    u64 owner = t_vm(shell, 1, 3);
+    is("a clone of the second", t_admit(shell, FORK, 2, 0, 3 << 20), 1); job_is(shell, 1, FORK, 1);
+    is("no other while there is one", t_admit(shell, SUSPEND, 1, 0, 0), 0); job_is(shell, 1, FORK, 1);
+    posted_is(0, 0, 0);                             /* nobody has heard of it before its first step */
+    put("its phases, in their order\n");
+    is("a word for the job before", t_report(shell, 0, DONE_IT, 0), 0); is("one for the job after", t_report(shell, 2, DONE_IT, 0), 0);
+    is("bytes, before there are any to copy", t_report(shell, 1, COPIED, 512), 0); job_is(shell, 1, FORK, 1);
+    for (u64 phase = 2; phase < 6; phase++) { is("a phase is done", t_report(shell, 1, DONE_IT, 0), 1); job_is(shell, 1, FORK, phase); }
+    is("it is published before all is copied", t_report(shell, 1, DONE_IT, 0), 0); job_is(shell, 1, FORK, 5);
+    is("more bytes than one step has", t_report(shell, 1, COPIED, 131073), 0); is("no bytes", t_report(shell, 1, COPIED, 0), 0);
+    for (int i = 0; i < 23; i++) is("a step's bytes", t_report(shell, 1, COPIED, 131072), 1);
+    is("it is published one step too early", t_report(shell, 1, DONE_IT, 0), 0);
+    is("the last step", t_report(shell, 1, COPIED, 131072), 1); is("one more", t_report(shell, 1, COPIED, 1), 0);
+    is("the bytes in all", t_job(shell, 4), 3 << 20);
+    TYPE("vm job"); is("vm job says how far it is", heard("job 1, clone of two: copying") && heard("3 of 3 MiB") && said("vm cancel undoes it"), 1);
+    is("now it is published", t_report(shell, 1, DONE_IT, 0), 1); job_is(shell, 1, FORK, 6);
+    TYPE("vm cancel"); is("then it is too late", said("too late to cancel"), 1); job_is(shell, 1, FORK, 6);
+    is("a phase is done", t_report(shell, 1, DONE_IT, 0), 1); job_is(shell, 1, FORK, 9);
+    is("a phase is done", t_report(shell, 1, DONE_IT, 0), 1); job_is(shell, 1, FORK, 10);
+    is("the last one", t_report(shell, 1, DONE_IT, 0), 1); job_is(shell, 1, 0, 0);
+    is("nothing more is said to it", t_report(shell, 1, DONE_IT, 0), 0);
+    put("a job that is cancelled\n");
+    is("the next job", t_admit(shell, COLD, 1, 0, 0), 1); job_is(shell, 2, COLD, 1);
+    TYPE("vm cancel"); is("it goes back", said("the job goes back"), 1); job_is(shell, 3, COLD, 11);
+    is("a word for it before that", t_report(shell, 2, DONE_IT, 0), 0); is("a phase that is done does not count", t_report(shell, 3, DONE_IT, 0), 0);
+    TYPE("vm cancel"); is("once is enough", said("too late to cancel"), 1); job_is(shell, 3, COLD, 11);
+    is("all is undone", t_report(shell, 3, ALL_UNDONE, 0), 1); job_is(shell, 3, 0, 0);
+    put("a job whose machine is another one by then\n");
+    is("the next job", t_admit(shell, FORK, 2, 0, 0), 1); t_owner_set(shell, 1, owner + 1);
+    is("a phase that is done does not count", t_report(shell, 4, DONE_IT, 0), 0); job_is(shell, 4, FORK, 1);
+    t_job_step(hw, shell); job_is(shell, 5, 0, 0); posted_is(5, 0, 0);
+    is("the next job", t_admit(shell, UPGRADE, 2, 0, 0), 1); t_report(shell, 6, DONE_IT, 0); job_is(shell, 6, UPGRADE, 6); t_owner_set(shell, 1, owner + 2);
+    is("it is not over for that machine", t_report(shell, 6, DONE_IT, 0), 0);
+    t_job_step(hw, shell); job_is(shell, 6, UPGRADE, 12); is("what it was at", t_job(shell, 5), 6); posted_is(6, UPGRADE, 12);
+    TYPE("vm cancel"); is("then it is too late", said("too late to cancel"), 1);
+    is("it answers again", t_report(shell, 6, AGAIN, 0), 1); job_is(shell, 6, UPGRADE, 6);
+    is("but it still is not over for that machine", t_report(shell, 6, DONE_IT, 0), 0);
+    t_owner_set(shell, 1, owner + 1);
+    for (int i = 0; i < 5 && t_job(shell, 1); i++) is("it is, for the one that it was admitted for", t_report(shell, 6, DONE_IT, 0), 1);
+    job_is(shell, 6, 0, 0); t_job_step(hw, shell); posted_is(6, 0, 0);
+}
+/* While there is a job that waits for an answer, which here is each one after its first step. */
+static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("what may be typed while a job is blocked\n");
+    static const char *const waits[] = {"vm create four 256 1 0", "vm delete three", "vm start three", "vm stop three", "vm clone three four", "vm clone three four cold",
+        "vm suspend two", "vm resume two", "vm console two", "stor list", "stor create four 1", "stor format", "stor recover", "net forward 80 two 80", "net unforward 80",
+        "net switch lan", "system boot", "system reboot"};
+    u64 generation = t_job(shell, 0);
+    u64 before[4] = {t_vm(shell, 0, 0), t_vm(shell, 1, 0), t_vm(shell, 0, 3), t_vm(shell, 1, 3)};
+    is("a clone of the second", t_admit(shell, FORK, 2, 0, 0), 1); generation++;
+    is("the first step of this build", t_job_step(hw, shell), 0); job_is(shell, generation, FORK, 12); posted_is(generation, FORK, 12);
+    is("another step", t_job_step(hw, shell), 0); job_is(shell, generation, FORK, 12);
+    lasts = 0;
+    for (u64 i = 0; i < sizeof waits / sizeof *waits; i++) {
+        TYPE(waits[i]);
+        if (!heard("job busy")) { put("    "); put(waits[i]); put("\n"); }
+        is("it is told to wait", said("job busy: vm job says what it does"), 1); is("what the shell says of it", t_job(shell, 6), 4);
+    }
+    TYPE("vm stop two"); is("the machine that it holds cannot be stopped", said("not stopped: source not quiet"), 1);
+    is("the two are as they were", t_vm(shell, 0, 0) == before[0] && t_vm(shell, 1, 0) == before[1] && t_vm(shell, 0, 3) == before[2] && t_vm(shell, 1, 3) == before[3], 1);
+    TYPE("vm list"); is("the machines are listed", heard("three") && said("two"), 1);
+    TYPE("net list"); is("so is what net list says", said("job busy"), 0); TYPE("system report"); is("and the report", said("machines: "), 1);
+    TYPE("nonsense"); is("what is no command", said("unknown command"), 1); TYPE("vm nonsense"); is("nor a verb", said("job busy"), 0);
+    TYPE("help vm"); is("the help", said("vm cancel"), 1);
+    TYPE("vm console three"); is("another machine's console", said("job busy"), 0);
+    t_send(hw, 0, 'Q'); t_send(hw, 0, 'Z'); t_key(hw, layout, shell, disks, fours, sixes, 0); is("shows what it sends", said("QZ"), 1);
+    t_job_step(hw, shell); job_is(shell, generation, FORK, 12);
+    t_key(hw, layout, shell, disks, fours, sixes, 29); is("Ctrl-] leaves it", said("ratvisor> "), 1);
+    TYPE("vm console three"); lasts = 0; t_key(hw, layout, shell, disks, fours, sixes, 0x160000);   /* F12 */
+    is("and so does F12", said("ratvisor> "), 1);
+    TYPE("vm job"); is("vm job says that it waits", heard("clone of two: blocked while reserving") && said("does not answer"), 1);
+    TYPE("vm cancel"); is("it is to go back", said("the job goes back"), 1); generation++; job_is(shell, generation, FORK, 12);
+    t_job_step(hw, shell); job_is(shell, generation, FORK, 12);
+    TYPE("system boot"); is("and still holds what it has", said("job busy"), 1);
+    is("a word from before the cancel", t_report(shell, generation - 1, AGAIN, 0), 0);
+    is("it answers again", t_report(shell, generation, AGAIN, 0), 1); job_is(shell, generation, FORK, 11);
+    t_job_step(hw, shell); job_is(shell, generation, 0, 0); posted_is(generation, 0, 0);
+    TYPE("vm create four 256 1 0"); is("then a machine is made again", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and deleted", said("deleted"), 1);
+}
+/* What may be done while what the drive keeps of an earlier change is not settled. */
+static void unsettled(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    static const char *const waits[] = {"vm create four 256 1 0", "vm delete three", "vm clone three four cold", "stor create four 1", "stor delete four anyway", "stor write 0 0 1",
+        "stor attach three 0", "stor detach three", "stor format", "stor upgrade", "stor discard four", "net forward 80 two 80", "net unforward 80", "net switch lan", "vm suspend two"};
+    static const char *const goes[] = {"vm list", "vm start three", "vm stop three", "net list", "net status", "system usb", "system report", "stor recover", "vm job", "vm cancel"};
+    put("while the drive's records are not settled\n");
+    t_pending(shell, 1); lasts = 0;
+    for (u64 i = 0; i < sizeof waits / sizeof *waits; i++) { TYPE(waits[i]); is("it is told to wait", said("Type stor recover"), 1); }
+    for (u64 i = 0; i < sizeof goes / sizeof *goes; i++) { TYPE(goes[i]); is("it need not wait", said("Type stor recover"), 0); }
+    t_pending(shell, 0);
+    TYPE("vm create four 256 1 0"); is("then a machine is made again", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and deleted", said("deleted"), 1);
+}
+/* A machine without a place gets one when it starts, and that meets no other's. */
+static u64 meets(void *shell) {
+    u64 n = 0;
+    for (u64 a = 0; a < 64; a++) for (u64 b = 0; b < a; b++) {
+        u64 x = t_vm(shell, a, 1), y = t_vm(shell, b, 1);
+        if (!t_vm(shell, a, 0) || !t_vm(shell, b, 0) || !x || !y) continue;
+        n += x < y + t_vm(shell, b, 2) && y < x + t_vm(shell, a, 2);
+    }
+    return n;
+}
+static void placed(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("a machine that has no place\n");              /* 0, 1 and 2 have 256 MiB each, of 1024 */
+    lasts = 0; t_vm_set(shell, 0, 3);
+    TYPE("vm list"); is("it is listed so", said("memory not placed"), 1);
+    TYPE("system report"); is("its memory is free", said("512 MiB allocated, 512 MiB free"), 1);
+    TYPE("vm start three"); is("it has none to start", said("no disk with EFI/ratvisor/vmlinuz"), 1);
+    is("but a place", t_vm(shell, 0, 1) >= 4096 && t_vm(shell, 0, 1) + 256 <= 5120, 1); is("that is no other's", meets(shell), 0);
+    t_vm_set(shell, 0, 3);
+    TYPE("vm create big 512 1 0"); is("no 512 MiB are free in one piece", t_vm(shell, 3, 0), 0);
+    TYPE("vm create four 256 1 0"); is("two others take the rest", said("created vm 3 four"), 1); TYPE("vm create five 256 1 0"); is("both of it", said("created vm 4 five"), 1);
+    is("and no other's", meets(shell), 0);
+    TYPE("vm start three"); is("there is no place for it", said("not started: no free range"), 1);
+    is("so it has none", t_vm(shell, 0, 1), 0); is("and does not run", t_vm(shell, 0, 0), 1);
+    u64 owner = t_vm(shell, 3, 3);
+    TYPE("vm delete four"); is("one of them goes", said("deleted"), 1); is("its number is another owner's", t_vm(shell, 3, 3) != owner, 1);
+    TYPE("vm start three"); is("now there is one", said("no disk with"), 1); is("that is no other's", meets(shell) == 0 && t_vm(shell, 0, 1) >= 4096, 1);
+    TYPE("vm delete five"); is("the other goes", said("deleted"), 1);
+}
+/* What the machine before had sent is not for whoever sees the next one with its number. */
+static void histories(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("the console of a machine with another's number\n");
+    for (const char *s = "OLDSECRET"; *s; s++) t_send(hw, 0, *s);
+    TYPE("vm console three"); t_key(hw, layout, shell, disks, fours, sixes, 0); is("the machine's own history", said("OLDSECRET"), 1);
+    t_key(hw, layout, shell, disks, fours, sixes, 29);
+    TYPE("vm delete three"); TYPE("vm create next 256 1 0"); is("the next has its number", said("vm 0 next"), 1);
+    TYPE("vm console next"); t_key(hw, layout, shell, disks, fours, sixes, 0); is("it does not have its history", said("SECRET"), 0);
+    for (const char *s = "OWNWORDS"; *s; s++) t_send(hw, 0, *s);
+    t_key(hw, layout, shell, disks, fours, sixes, 0); is("but its own", said("OWNWORDS"), 1);
+    t_key(hw, layout, shell, disks, fours, sixes, 29);
+}
+/* A machine that runs is to be forked, with its memory. This build cannot. */
+static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("what this build cannot do\n");
+    t_vm_set(shell, 1, 2); lasts = 0;
+    TYPE("vm clone two four"); is("a machine that runs is not cloned by its disk alone", said("this build cannot fork a machine that runs"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("vm clone two four warm"); is("a word that is not cold", heard("not its arguments") && said("vm clone VM NEW cold"), 1);
+    TYPE("vm clone two four cold"); is("with cold it is asked for its volume, and has none", said("and a volume"), 1);
+    is("no machine is made", t_vm(shell, 3, 0), 0); is("it runs", t_vm(shell, 1, 0), 2);
+    t_vm_set(shell, 1, 1);
+    static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor upgrade", "stor images", "stor recover",
+        "net switches", "net switch lan", "net plug two lan", "net unplug two"};
+    for (u64 i = 0; i < sizeof missing / sizeof *missing; i++) {
+        TYPE(missing[i]);
+        if (!heard("cannot do that yet")) { put("    "); put(missing[i]); put("\n"); }
+        is("it says so", said("this build cannot do that yet, and nothing was changed"), 1); is("and that is no success", t_job(shell, 6), 1);
+    }
+}
+
 void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {
     vm_ranges[VM * 2] = BASE; vm_ranges[VM * 2 + 1] = SIZE;
     rv_mac[0] = 0x020000000001ull; rv_sectors[VM] = 1000;
@@ -427,6 +607,12 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     selects_typed(hw, layout, shell, disks, fours, sixes);
     identity(hw);
     places();
+    one_job(hw, layout, shell, disks, fours, sixes);
+    job_holds(hw, layout, shell, disks, fours, sixes);
+    unsettled(hw, layout, shell, disks, fours, sixes);
+    placed(hw, layout, shell, disks, fours, sixes);
+    histories(hw, layout, shell, disks, fours, sixes);
+    forks(hw, layout, shell, disks, fours, sixes);
 }
 
 /* A processor's block, as rv_entry makes it: its stack, whose top has the limit, and the runtime's record. It lies at a
