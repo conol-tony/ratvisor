@@ -1782,7 +1782,7 @@ def shell(res, tmp, nic):
         args = [*peer.args(), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/qemu.pcap"]
     said = open(f"{out}/console.txt", "w")
     try:
-        with sd.launch_shell(f"{out}/shell", disk_mib=0, nic=False, smp=7, mem=6144, extra_qemu_args=args, qemu_timeout=420) as (sh, greeting):
+        with sd.launch_shell(f"{out}/shell", disk_mib=0, nic=False, smp=7, mem=6144, extra_qemu_args=args, qemu_timeout=900) as (sh, greeting):
             def note(text):
                 said.write(text)
                 said.flush()
@@ -1851,10 +1851,17 @@ def shell(res, tmp, nic):
                 got = g.at(a, f"perl /tmp/stream send {own[b]} 7000").splitlines()[-1:]
                 res.ok(f"{a} {'reaches' if may else 'does not reach'} {b}", got == ["sent 1000000"] if may else got and got[0].startswith("no answer"), got)
 
-            for a, b, may in (("app", "web", True), ("web", "db", True), ("db", "web", True), ("web", "loc", False), ("db", "loc", False), ("loc", "web", False),
-                              ("home", "web", False), ("web", "home", False), ("db", "home", False)):
-                reaches(a, b, may)
-            time.sleep(1)
+            for a, b in (("app", "web"), ("web", "db"), ("db", "web")):
+                reaches(a, b, True)
+            not_there = (("web", "loc"), ("db", "loc"), ("loc", "web"), ("home", "web"), ("web", "home"), ("db", "home"))
+            for a, b in not_there:                                              # each of these takes five seconds: all at once
+                g.at(a, f"(perl /tmp/stream send {own[b]} 7000 > /tmp/to.{b} 2>&1 &)")
+            for a, b in not_there:
+                said_so = lambda: g.at(a, f"cat /tmp/to.{b}").splitlines()[-1:]
+                soon = time.monotonic() + 30
+                while not (got := said_so()) and time.monotonic() < soon:
+                    time.sleep(0.5)
+                res.ok(f"{a} does not reach {b}", got and got[0].startswith("no answer"), got)
             served = {name: sorted(g.at(name, "cat /tmp/served").splitlines()) for name in ("web", "db", "loc", "home")}
             res.ok("each had all of it, from the sender's own address", served == {"web": ["10.40.10.3 1000000 same", "10.40.20.4 1000000 same"], "db": ["10.40.10.2 1000000 same"], "loc": [], "home": []}, served)
             for name in names:

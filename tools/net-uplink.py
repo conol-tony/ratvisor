@@ -99,9 +99,9 @@ class Peer:
             self.note(out[-1])
         return out
 
-    def args(self, model="igb"):
-        return ["-netdev", f"dgram,id=uplink,local.type=unix,local.path={self.nic},remote.type=unix,remote.path={self.path}",
-                "-device", f"{model},netdev=uplink,mac={MAC.hex(':')}"]
+    def args(self, model="igb", mac=MAC, id="uplink", more=""):
+        return ["-netdev", f"dgram,id={id},local.type=unix,local.path={self.nic},remote.type=unix,remote.path={self.path}",
+                "-device", f"{model},netdev={id},mac={mac.hex(':')}{more}"]
 
     def close(self):
         self.s.close()
@@ -1036,6 +1036,7 @@ def bridge(res, tmp):
             res.ok("no unuplink while they run", "stop" in got.lower() and is_open(), repr(got))
             for name in names:
                 ask(f"vm stop {name}")
+            peer.get(0.5)                                                       # what they sent before, over the uplink
             ask("net unuplink")
             outside = Outside(peer)
             outside.start()
@@ -1096,7 +1097,8 @@ def started(res, tmp, name, area, cards=((MAC, True),), model="igb"):
     for n, (mac, _) in enumerate(cards):
         os.mkdir(f"{d}/{n}")
         peers.append(Peer(f"{d}/{n}", f"{res.out}/{name}-peer{n}.pcap"))
-        args += [x.replace("uplink", f"uplink{n}").replace(MAC.hex(":"), mac.hex(":")) for x in peers[n].args(model)]
+        # Two 82576 do not fit on one bus: each has the places for its virtual functions 16 further on.
+        args += ["-device", f"pcie-root-port,id=port{n},chassis={n + 1}", *peers[n].args(model, mac, f"uplink{n}", f",bus=port{n}")]
 
     def pull():
         q = Qmp(f"{d}/qmp", 60)
