@@ -1971,6 +1971,13 @@ fn write_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64, bytes: &[
     tell_outcome(hw, &outcome, b"there is no such volume, or it has no such sector\r\n")
 }
 
+/// Whether machine `vm` runs.
+fn runs(vms: &Vms, vm: u64) -> bool
+    ensures { result ≡ false → get_or vms.now.state vm 0 ≢ 2 }
+{
+    vm < 64 && vms.state[vm as usize] == RUNNING
+}
+
 /// Whether the machine that has volume `vol`, if there is one, runs.
 fn is_in_use(vms: &Vms, of: &[u64; 64], vol: u64) -> bool
 {
@@ -3495,6 +3502,13 @@ fn keeps_records(cmd: usize) -> bool
         || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER || cmd == CMD_SYSTEM_BOOT || cmd == CMD_SYSTEM_REBOOT
 }
 
+/// Whether machine `vm` is one that the job is about.
+fn in_job(job: &Job, vm: u64) -> bool
+    ensures { result ≡ false → specs.NotInJob job.now vm }
+{
+    vm < 64 && (vm + 1 == job.source || vm + 1 == job.target)
+}
+
 /// Whether the typed command has to wait, and says why: for the one job, or until what the drive keeps is settled. What is no
 /// command is for `obey` to say.
 fn held(hw: &mut Hw, shell: &Shell) -> bool
@@ -3503,6 +3517,11 @@ fn held(hw: &mut Hw, shell: &Shell) -> bool
     ensures free { shell.now.job.kind ≡ 0 → shell.now.pending ≡ false → result ≡ false }
     ensures job { result ≡ false → shell.now.job.kind ≢ 0 → specs.Harmless shell.now.typed.bytes shell.now.typed.len }
     ensures pending { result ≡ false → shell.now.pending ≡ true → specs.Unrecorded shell.now.typed.bytes shell.now.typed.len }
+    ensures console {
+        result ≡ false → shell.now.job.kind ≢ 0
+          → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_vm specs.the_word_console
+          → specs.NotInJob shell.now.job (specs.vm_first shell.now.vms shell.now.typed.bytes shell.now.typed.len)
+    }
 {
     if shell.job.kind == 0 && !shell.pending {
         return false;
@@ -3521,7 +3540,7 @@ fn held(hw: &mut Hw, shell: &Shell) -> bool
     }
     if shell.job.kind != 0 && !asks_only(cmd) {
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
-        let its = target < 64 && (target + 1 == shell.job.source || target + 1 == shell.job.target);
+        let its = in_job(&shell.job, target);
         if cmd != CMD_VM_CONSOLE || its {
             if cmd == CMD_VM_STOP && its && shell.job.phase == BLOCKED {
                 // A stop needs every processor's word that the machine is off it, and that no drive writes to its memory.
@@ -3970,7 +3989,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             return NEXT_KEY;
         }
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
-        if !cold && target < 64 && shell.vms.state[target as usize] == RUNNING {
+        if !cold && runs(&shell.vms, target) {
             // Without `cold` it is to go on from where this one is, with its memory. A copy of the disk alone is not that.
             put_text(hw, b"not cloned: this build cannot fork a machine that runs. With cold after the name\r\n");
             put_text(hw, b"the new one gets a copy of its settings and of its disk as it is now, and is stopped\r\n");

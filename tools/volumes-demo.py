@@ -182,7 +182,7 @@ def linux(shell, report, ask):
     there("app", "sudo sha256sum /boot/vmlinuz*", None)
     leave()
     ask("stor delete ubuntu", "a machine's disk is not deleted", r"^not deleted")
-    ask("vm clone app copy", "the machine is cloned while it runs", r"^created vm 1 copy with volume 1 copy$")
+    ask("vm clone app copy cold", "the machine's disk is cloned while it runs", r"^created vm 1 copy with volume 1 copy$")
     ask("stor list", "each has its own", r"volume 0 ubuntu: .*vm app\nvolume 1 copy: .*vm copy")
     ask("vm start copy", "the clone starts", r"^started vm copy")
     login("copy")

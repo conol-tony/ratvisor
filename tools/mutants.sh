@@ -3782,7 +3782,9 @@ rv_shell ¦ job-boot-while-held ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM
 # Nothing waits for a job.
 rv_shell ¦ job-nothing-waits ¦         if held(hw, shell) { ¦         if held(hw, shell) && shell.job.kind == 0 {
 # The stop of a machine that a blocked job holds is done, with no word that it is quiet.
-rv_shell ¦ job-stop-not-quiet ¦         if cmd != CMD_VM_CONSOLE || its { ¦         if cmd != CMD_VM_CONSOLE && cmd != CMD_VM_STOP || its && cmd != CMD_VM_STOP {
+rv_shell ¦ job-stop-not-quiet ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL⏎ ¦         || cmd == CMD_VM_JOB || cmd == CMD_VM_CANCEL || cmd == CMD_VM_STOP⏎
+# The machine that a job makes is not one of the job's.
+rv_shell ¦ job-target-not-its ¦     vm < 64 && (vm + 1 == job.source || vm + 1 == job.target) ¦     vm < 64 && (vm + 1 == job.source || vm == job.target)
 # The machine's console is shown while a job moves it.
 rv_shell ¦ job-its-console ¦         if cmd != CMD_VM_CONSOLE || its { ¦         if cmd != CMD_VM_CONSOLE {
 # While what the drive keeps is not settled, a machine is made.
@@ -3808,16 +3810,16 @@ rv_shell ¦ owner-delete-same ¦     vms.name_hi[number] = 0;⏎    vms.owner[nu
 rv_shell ¦ owner-mark-same ¦     vms.state[number] = state;⏎    vms.owner[number] = next_owner(vms.owner[number]); ¦     vms.state[number] = state;
 # An owner's number starts again from 0.
 rv_shell ¦ owner-wraps ¦     if owner == LAST_OWNER { owner } else ¦     if owner == LAST_OWNER { 0 } else
-# Outside the proofs: `vm clone` without `cold` copies the disk of a machine that runs, and says that it cloned it (which words ask
-# for that is not in the contract; tools/test-regress.sh sees it).
-~rv_shell ¦ x-clone-running-cold ¦         if !cold && target < 64 && shell.vms.state[target as usize] == RUNNING { ¦         if !cold && target < 64 && shell.vms.state[target as usize] > RUNNING {
+# `vm clone` without `cold` copies the disk of a machine that runs, and says that it cloned it: the check never sees one run.
+rv_shell ¦ clone-running-cold ¦ {⏎    vm < 64 && vms.state[vm as usize] == RUNNING⏎}⏎⏎/// Whether the machine that ¦ {⏎    vm < 64 && vms.state[vm as usize] > RUNNING⏎}⏎⏎/// Whether the machine that
 # Dropped firmware reply: what became of a machine's disk request is lost if the USB controller goes back in that turn.
 ratvisor ¦ reply-dropped ¦             keep_reply(owed, regs.rdx);⏎ ¦ 
 # It is said twice.
 ratvisor ¦ reply-said-twice ¦     let had = *owed;⏎    *owed = 0; ¦     let had = *owed;
 # An older answer hides the one that came now.
 ratvisor ¦ reply-old-first ¦     if now != 0 { now } else { had } ¦     if had != 0 { had } else { now }
-# Outside the proofs: the disks hear only what came with this call, not what was kept (what a call is given is in no contract of `handle`).
+# Outside the proofs: the disks hear only what came with this call, not what was kept (what a call is given is in no contract of `handle`;
+# tools/test-regress.sh sees it).
 ~ratvisor ¦ x-reply-not-passed ¦ disk_step(hw, layout, turns, disks, became); ¦ disk_step(hw, layout, turns, disks, regs.rdx);
 # ---- The network card has a role, and stops for certain or not at all (P1) ----
 # A frame for a switch may be of any length.

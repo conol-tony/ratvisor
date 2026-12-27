@@ -135,7 +135,7 @@ def stopped(run):
     run.there(1, ROOT, "it runs from the drive", FROM_DRIVE)
     run.there(1, "echo written before the clone > kept; sync")
     run.leave()
-    ask("vm clone box copy", "it is cloned while it runs", r"^created vm 2 copy with volume 1 copy$")
+    ask("vm clone box copy cold", "its disk is cloned while it runs", r"^created vm 2 copy with volume 1 copy$")
     ask("vm start copy", "the clone starts", r"^started vm copy")
     expect("nothing is put on its drive", "putting" not in run.console("copy", 2))
     run.login(2)

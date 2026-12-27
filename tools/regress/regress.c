@@ -46,6 +46,7 @@ u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
 void t_owner_set(void *shell, u64 vm, u64 owner);
 void t_send(void *hw, u64 vm, u8 byte);
+u64 t_handle(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes, u64 *regs, u64 *config, u64 *owed);
 
 /* ---- Linux. */
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
@@ -159,6 +160,11 @@ void __wrap_hw_nic_put(void *h, u64 at, u64 v) {
     if (at == 0xe028 && card.deaf != 2) card.sends = v;
     if (at == 0) card.control = card.deaf == 4 ? v : v & ~(1u << 26);
 }
+/* A USB controller that ratvisor cannot drive, while there is one. */
+static int usb_on;
+u8 __wrap_hw_usb_there(void *h) { return usb_on; }
+u64 __wrap_hw_usb_get(void *h, u64 at) { return 0; }
+void __wrap_hw_usb_put(void *h, u64 at, u64 v) {}
 void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
 void __wrap_hw_ipi(void *h, u64 to, u64 c) {}
 static u64 vmcs[0x8000];
@@ -717,6 +723,26 @@ static void boots(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     is("the shell is left", said("leaving the shell"), 1); is("the card is written down as stopped", *state % 256, 3);
     is("its rings are off", card.takes | card.sends, 0);
     *state = before;
+}
+
+/* What became of a machine's disk request is said with a call that ratvisor answers before the disks have their turn, as the USB
+ * controller goes back to the firmware: they hear of it at the next call, once. */
+void replies(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {
+    static u64 config[128]; u64 regs[16], owed = 0;
+    #define CALL(answer) ({ for (int i = 0; i < 16; i++) regs[i] = 0; regs[2] = answer; regs[7] = 1; vmcs[0x681e] = 0x1000; vmcs[0x440c] = 3; \
+        t_handle(hw, layout, turns, disks, shell, fours, sixes, regs, config, &owed); })
+    put("a disk's answer that comes as the USB controller goes back\n");
+    config[17] = 48; vm_ranges[VM * 2] = BASE; vm_ranges[VM * 2 + 1] = SIZE;
+    fresh(DISK); reset(DISK); place(DISK, OLD); is("a call is served", CALL(0), 0);
+    read_request(OLD, 0, 1);
+    is("the next one", CALL(0), 0); is("asks the firmware for the disk", regs[0], 5); is("to read for that machine", regs[2], 1 + VM * 256);
+    for (int i = 0; i < 512; i++) ((u8 *)rv_buffer[0])[i] = 0x5a;
+    usb_on = 1; is("the one with the answer", CALL(1), 0); usb_on = 0;
+    is("gives the controller back", regs[0], 6); is("the request waits", used(OLD), 0); is("its answer is kept", owed, 1);
+    is("the next call", CALL(0), 0); is("ends the request", used(OLD), 1); is("with its bytes", mem[DATA + 0x200], 0x5a);
+    is("and as done", mem[DATA + 0x800], 0); is("nothing is kept", owed, 0);
+    CALL(0); is("it ends once", used(OLD), 1);
+    vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
 }
 
 void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes) {

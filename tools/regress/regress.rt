@@ -2,6 +2,7 @@
 //! that `ratvisor::run` keeps, made as it is made there, and calls these. Nothing here is part of the hypervisor or proved.
 
 use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_bare};
+use ratvisor::handle;
 use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
@@ -10,17 +11,31 @@ use rv_vm::{Turns, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, i
 
 unsafe extern "C" {
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
+    safe fn replies(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Option<Disks>, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn t_run(hw: &mut Hw, layout: &Layout)
 {
     let mut turns = new_turns();
-    let mut disks = new_disks(hw);
+    let mut disks = Some(new_disks(hw));
     let mut fours = [NO_TALK; 4096];
     let mut sixes = [NO_TALK_SIX; 4096];
     let mut shell = new_shell(true, layout.pool, layout.pool_end);
-    script(hw, layout, &mut turns, &mut disks, &mut shell, &mut fours, &mut sixes);
+    if let Some(disks) = &mut disks {
+        script(hw, layout, &mut turns, disks, &mut shell, &mut fours, &mut sixes);
+    }
+    // The script ends with the disk's boot, which closes the shell.
+    shell.open = true;
+    replies(hw, layout, &mut turns, &mut disks, &mut shell, &mut fours, &mut sixes);
+}
+
+/// A call of the firmware's side on the bootstrap processor, as `ratvisor::run` handles it.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_handle(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Option<Disks>, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], regs: &mut GuestRegs, config: &Config, owed: &mut u64) -> u64
+{
+    let mut typed: u64 = 0;
+    handle(hw, regs, config, layout, shell, disks, fours, sixes, turns, 18, true, &mut typed, owed)
 }
 
 #[unsafe(no_mangle)]
