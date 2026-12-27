@@ -2637,8 +2637,8 @@ rv_shell ¦ shell-clone-swapped ¦     let new = add(hw, vms, vms.size[number as
 rv_shell ¦ shell-clone-to-source ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, number, to, sectors);
 # `vm clone` takes the memory of the machine that it copies.
 rv_shell ¦ shell-clone-stops-source ¦     forget(hw, new as u64);⏎    set_bare(disks, hw, new as u64, true);⏎    give( ¦     vms.state[number as usize] = ABSENT;⏎    set_bare(disks, hw, new as u64, true);⏎    give(
-# `vm clone` makes a machine and a volume, and the machine does not get it.
-rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors);⏎ ¦
+# `vm clone` makes a machine and a volume, and the machine does not get it, but the one that it was made from.
+rv_shell ¦ shell-clone-not-given ¦     give(disks, hw, new as u64, to, sectors); ¦     give(disks, hw, new as u64, from, sectors);
 # `vm clone` leaves the new machine there, without a disk, if the volume could not be cloned.
 rv_shell ¦ shell-clone-half ¦         remove(vms, new);⏎        if told ¦         if told
 # `vm clone` says that it is done, and the volume could not be cloned.
@@ -4452,6 +4452,8 @@ rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 ~rv_shell ¦ graph-before-the-drive ¦     shell.told = save(hw, &mut shell.trial, disks);⏎    if shell.told != DONE {⏎        return; ¦     shell.told = save(hw, &mut shell.trial, disks);⏎    graph_put(&mut shell.wires.graph, &shell.trial);⏎    if shell.told != DONE {⏎        return;
 # Outside the proofs: the card's answers. `net uplink` is kept without a look at the card.
 ~rv_shell ¦ uplink-card-unasked ¦     if cmd == CMD_NET_UPLINK && !card_fits(hw, shell, fours, sixes) { ¦     if false {
+# The card gets a bridge's role while the connections outside go on.
+rv_net ¦ uplink-connections-stay ¦     hang_up(hw, lease, fours, sixes);⏎    // From the start, whatever it did before ¦     // From the start, whatever it did before
 # Outside the proofs: that the command asks `may_start`, whose own contract is proved. A suspended machine starts, or one that a change is about.
 ~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
 # Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.
