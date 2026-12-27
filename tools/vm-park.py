@@ -179,6 +179,14 @@ fn park_devices(hw: &mut Hw, turns: &mut Turns, out: bool, few: &mut [u64; 256])
     }
     true
 }
+// The records wait in the memory of a machine that never runs, as 32 KiB more in `park_round` do not fit on the stack.
+fn park_record(hw: &mut Hw, layout: &Layout, base: u64, k: u64, r: &mut Record, keep: bool) {
+    let mut words = [0u64; 4096];
+    let mut i: usize = 0;
+    if keep { while i < 1024 { words[i] = r[i]; i += 1; } }
+    hw_vm_window(hw, layout, 62, base, 0x20_0000, k * 8192, &mut words, 1024, keep);
+    if !keep { while i < 1024 { r[i] = words[i]; i += 1; } }
+}
 fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, generation: u64) -> u64 {
     let base = hw_vm_at(hw, 0);
     let size = hw_vm_long(hw, 0);
@@ -187,16 +195,18 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
     let mut p: Profile = [0; 512];
     profile(hw, config, &mut p);
     if !profile_check(&p) { return 1; }
-    let mut all = [0u64; 4096];
+    // And 2 MiB below that, for the records.
+    let kept = aside - 0x20_0000;
+    if kept < base + size || kept < hw_vm_at(hw, 1) + hw_vm_long(hw, 1) { return 2; }
+    hw_settle(hw, 62, kept, 0x20_0000);
     let mut r: Record = [0; 1024];
     let mut count: u64 = 0;
     while count < 4 && export(hw, &p, 0, count, generation, &mut r) {
-        let mut i: usize = 0;
-        while i < 1024 { all[count as usize * 1024 + i] = r[i]; i += 1; }
+        park_record(hw, layout, kept, count, &mut r, true);
         say(hw, b"PARKTEST flags", r[1]);
         count += 1;
     }
-    if count == 0 || aside < base + size || aside < hw_vm_at(hw, 1) + hw_vm_long(hw, 1) { return 2; }
+    if count == 0 { return 2; }
     let mut few = [0u64; 256];
     if !park_devices(hw, turns, true, &mut few) { return 3; }
     let time = cut_time(hw, 0);
@@ -215,8 +225,7 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
     if !park_devices(hw, turns, false, &mut few) { return 8; }
     let mut k: u64 = 0;
     while k < count {
-        let mut i: usize = 0;
-        while i < 1024 { r[i] = all[k as usize * 1024 + i]; i += 1; }
+        park_record(hw, layout, kept, k, &mut r, false);
         if k == 0 {
             // What would fault here, or is another processor's, is refused.
             let was = r[576];
@@ -241,6 +250,7 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
         if !import(hw, &p, 0, k, generation, &r) { return 30 + k; }
         k += 1;
     }
+    wipe(hw, layout, 62);
     set_cut(hw, 0, generation, time);
     if !parked(hw, 0, generation) { return 9; }
     0

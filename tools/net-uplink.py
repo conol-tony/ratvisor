@@ -1165,9 +1165,13 @@ def way(ask, seconds=20):
 
 
 def joins(f):
-    """Whether this is the firmware's own word that its card listens to the group of the card's own address: a multicast listener report (MLD)
-    from no address. The firmware sends it at a time of its choice, before ratvisor runs; ratvisor has no such frame, for NAT neither."""
+    """Whether this is the firmware's own word about its card's own address: that the card listens to the address's group, a multicast listener
+    report (MLD), or the question whether another station has the address (a neighbour solicitation for it), both from no address. The firmware sends it at a time of its choice, before ratvisor runs; ratvisor has no such frame, for NAT neither."""
     group = bytes.fromhex("ff0200000000000000000001ff") + f[9:12]
+    if len(f) == 78:
+        own = b"\xfe\x80" + bytes(6) + bytes([f[6] ^ 2]) + f[7:9] + b"\xff\xfe" + f[9:12]
+        return (f[:6] == b"\x33\x33" + group[12:] and f[12:14] == b"\x86\xdd" and f[20] == 58 and f[22:38] == bytes(16) and f[38:54] == group
+                and f[54:56] == b"\x87\0" and f[62:78] == own)
     return (len(f) == 86 and f[:6] == b"\x33\x33" + group[12:] and f[12:14] == b"\x86\xdd" and f[20] == 0 and f[22:38] == bytes(16) and f[38:54] == group
             and f[54] == 58 and f[62] == 131 and f[70:86] == group)
 
