@@ -53,7 +53,8 @@ There are four kinds of number for a machine. They must not be mixed.
 * With no area, or an area of 0.1, there are no stable IDs: 0 means "none" everywhere, and never equals another 0.
 * A slot alone is no permission. Whoever keeps a slot across a turn of the loop keeps the owner generation too, and
   compares it before acting.
-* A counter that would wrap refuses the operation. None starts again from 0.
+* A counter that would wrap refuses the operation. None starts again from 0. An operation that takes several generations is refused before its first if
+  not all of them are left (`docs/INVENTORY.md`).
 
 ## One job
 
@@ -96,6 +97,8 @@ admitted by nobody yet; one that were would wait in phase 12 at its first step.
 | 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
 | 8 | 4, 6 | the volumes are flushed; sectors 1 and 0 are written |
 
+* A job waits (12) only for a drive that does not answer. If the drive's inventory **refuses** the publication of phase 6, nothing was written, and that is
+  known: the job goes on to phase 8, which takes back what BUILD names, and it is told as `not cloned`. If that fails too, `stor recover` is to end it.
 * A cold copy of a machine that runs has what its disk had when phase 4 began, as after a loss of power. Another owner of the *source's* place in the meantime
   does not end it, since it needs nothing of that machine any more; the destination's place has to be the one that it was admitted for.
 * A drive that does not answer blocks the job (12). It is looked for once a second, and has to be the same one. If the job was before phase 6, it is

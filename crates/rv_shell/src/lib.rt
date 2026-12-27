@@ -5068,6 +5068,7 @@ fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures lost { result ≡ 1 → disks.new.volumes.mounted ≡ false }
 {
     tally(disks);
     let mut ways = no_ways();
@@ -5088,6 +5089,7 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures lost { phase ≡ 6 → result ≡ 1 → disks.new.volumes.mounted ≡ false }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -5232,6 +5234,13 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures kind { job.new.kind ≡ job.old.kind }
     ensures others { task.old.kind ≡ 0 → (disks.new ≡ disks.old) × ((result ≡ 2) ⊎ (result ≡ 4)) }
+    ensures waits {
+        job.old.kind ≡ 5 → task.old.kind ≡ 5 → job.old.phase ≡ 6 → result ≡ 2 → disks.new.volumes.mounted ≡ false
+    }
+    ensures back {
+        job.old.kind ≡ 5 → task.old.kind ≡ 5 → job.old.phase ≡ 8 → task.old.why ≢ 0 → result ≡ 1
+          → (task.new.why ≡ 6) ⊎ (get_or disks.new.volumes.work.old.graph 12 0 ≡ 0)
+    }
 {
     let phase = job.phase;
     if task.kind != job.kind || task.kind == 0 {
@@ -5249,7 +5258,10 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
         }
         return ANSWERS_AGAIN;
     }
-    if phase == UNDOING {
+    // A copy that the inventory refused as a whole was not published, and what was made for it goes back, with no way back to the machine.
+    let refused = job.kind == JOB_COLD && phase == 8 && task.why != 0;
+    if phase == UNDOING || refused {
+        let over = if refused { PHASE_DONE } else { UNDONE };
         if job.kind == JOB_UPGRADE {
             return UNDONE;
         }
@@ -5260,9 +5272,9 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
         }
         if went != WENT {
             task.why = NOT_OVER;
-            return UNDONE;
+            return over;
         }
-        return if first { MORE } else { UNDONE };
+        return if first { MORE } else { over };
     }
     let went = if job.kind == JOB_COLD {
         cold_step(hw, trial, disks, &mut task.plan, task.source, phase)
@@ -5282,11 +5294,8 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
         let _ = cancel_job(job);
         return MORE;
     }
-    if job.kind == JOB_COLD {
-        // It was looked at before, so this is the drive's inventory that takes nothing.
-        return NOT_ANSWERED;
-    }
-    // Nothing was written, or what is left is still said to be pending.
+    // Nothing was written, or what is left is still said to be pending: that is an answer, so there is nothing to wait for. The next
+    // phase of a copy takes back what was made.
     task.why = went;
     PHASE_DONE
 }
@@ -5334,6 +5343,7 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
     } else {
         put_text(hw, if why == NO_ROOM { b"not cloned: the inventory has no room for it\r\n" }
             else if why == NOT_MADE { b"not cloned: the volume cannot be made\r\n" }
+            else if why == NOT_TAKEN { b"not cloned: the drive's inventory does not take this now\r\n" }
             else if why == WAS_AWAY { b"not cloned: the drive was away, and what was made is taken back\r\n" }
             else if why != 0 { b"not cloned: it does not fit with what the inventory has\r\n" }
             else { b"not cloned: it was cancelled, and what was made is taken back\r\n" });

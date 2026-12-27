@@ -1489,8 +1489,18 @@ fn commit(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     outcome
 }
 
+/// Whether a generation can come after `generation`, with that operation pending, so that one that ends the operation can come too: a
+/// BUILD that is given up takes two more, a CLEAN and then the one with nothing pending, and a CLEAN takes that last one.
+fn leaves_room(generation: u64, pending: u64) -> bool
+    ensures yes { result ≡ true → specs.Ends (generation + 1) pending }
+    ensures no { result ≡ false → 18446744073709551615 < generation + 1 + cond (eqb pending 1) 2 (cond (eqb pending 2) 1 0) }
+{
+    let left = 0xffff_ffff_ffff_ffff - generation;
+    left > (if pending == BUILD { 2 } else if pending == CLEAN { 1 } else { 0 })
+}
+
 /// Publishes `work.draft` as the next generation of the inventory. `Refused` says that it can't come after the one that is selected, or
-/// that the volumes are not what it says; nothing was written then. After `Failed` nobody knows which of the two generations
+/// that the volumes are not what it says, or that there would be no generation left to end what it has pending; nothing was written then. After `Failed` nobody knows which of the two generations
 /// is selected: the area is closed until `select` has read that again, from the same area.
 ///
 /// **A volume that was to be removed is gone by the time that no operation is pending any more**, and each volume that the new
@@ -1503,6 +1513,7 @@ pub fn publish(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
           × (volumes.new.seal.generation ≡ volumes.old.seal.generation + 1) × (volumes.new.seal.area ≡ volumes.old.seal.area)
           × specs.Alike (specs.disk_of volumes.old).now (specs.disk_of volumes.new).now
     }
+    ensures ends { result ≡ Done → specs.Ends volumes.new.seal.generation (specs.get_or volumes.new.work.old.graph 12 0) }
     ensures backed {
         result ≡ Done → specs.Backed (specs.disk_of volumes.old).now volumes.old.work.old.draft × specs.Exclusive volumes.old.work.old.draft
     }
@@ -1528,7 +1539,7 @@ pub fn publish(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
     ensures failed_mono { (specs.disk_of volumes.old).failed ≤ (specs.disk_of volumes.new).failed }
     ensures spent { specs.Spent volumes.old → specs.Spent volumes.new }
 {
-    if !volumes.mounted || volumes.seal.generation == 0xffff_ffff_ffff_ffff {
+    if !volumes.mounted || !leaves_room(volumes.seal.generation, volumes.work.draft[12]) {
         return Outcome::Refused;
     }
     if !good(&volumes.work.draft, volumes.seal.area, volumes.seal.generation + 1) || !follows(&volumes.work.graph, &volumes.work.draft) {
@@ -2826,6 +2837,7 @@ pub fn publish_draft(disks: &mut Disks, hw: &Hw) -> Outcome
         result ≡ Done → (disks.new.volumes.mounted ≡ true) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.draft)
           × (disks.new.volumes.seal.generation ≡ disks.old.volumes.seal.generation + 1) × (disks.new.volumes.seal.area ≡ disks.old.volumes.seal.area)
     }
+    ensures ends { result ≡ Done → specs.Ends disks.new.volumes.seal.generation (specs.get_or disks.new.volumes.work.old.graph 12 0) }
     ensures refused {
         result ≡ Refused → (specs.disk_of disks.new.volumes ≡ specs.disk_of disks.old.volumes) × (disks.new.volumes.mounted ≡ disks.old.volumes.mounted)
           × (disks.new.volumes.seal ≡ disks.old.volumes.seal)

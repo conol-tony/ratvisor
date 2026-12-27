@@ -4578,6 +4578,18 @@ rv_shell ¦ clone-port-refused ¦     if edit_inherit(trial, 0, number, new as u
 rv_shell ¦ bare-clone-port-forgotten ¦     graph_put(graph, trial);⏎    forget(hw, new as u64);⏎    take_volume( ¦     graph_put(trial, graph);⏎    forget(hw, new as u64);⏎    take_volume(
 # The same for a copy with a volume.
 rv_shell ¦ clone-port-forgotten ¦     graph_put(graph, trial);⏎    forget(hw, new as u64);⏎    set_bare( ¦     graph_put(trial, graph);⏎    forget(hw, new as u64);⏎    set_bare(
+# A BUILD begins with only one generation left after it: if it is given up, it stays pending for good.
+rv_area ¦ area-build-strands ¦ if pending == BUILD { 2 } ¦ if pending == BUILD { 1 }
+# A CLEAN is the last generation, and stays pending for good.
+rv_area ¦ area-clean-strands ¦ else if pending == CLEAN { 1 } else ¦ else if pending == CLEAN { 0 } else
+# No generation comes after the one before the last.
+rv_area ¦ area-last-generation ¦ else if pending == CLEAN { 1 } else { 0 })⏎} ¦ else { 1 })⏎}
+# What is pending in the inventory that is selected is looked at, and not what the next one has.
+rv_area ¦ area-room-of-the-old ¦ !leaves_room(volumes.seal.generation, volumes.work.draft[12]) ¦ !leaves_room(volumes.seal.generation, volumes.work.graph[12])
+# A copy that the inventory refuses waits for the drive, for good.
+rv_shell ¦ job-refused-waits ¦     if went == LOST_DRIVE {⏎        return NOT_ANSWERED;⏎    }⏎    if phase < PUBLISH { ¦     if went == LOST_DRIVE || job.kind == JOB_COLD && phase == PUBLISH {⏎        return NOT_ANSWERED;⏎    }⏎    if phase < PUBLISH {
+# What was made for it stays, and the inventory goes on saying that it is being made.
+rv_shell ¦ job-refused-stays ¦ job.kind == JOB_COLD && phase == 8 && task.why != 0; ¦ job.kind == JOB_COLD && phase == 9 && task.why != 0;
 MUTANTS
 }
 

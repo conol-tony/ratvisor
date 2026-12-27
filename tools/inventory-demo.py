@@ -17,6 +17,8 @@ drive may keep any of the writes, so mixes of those are read too. ratvisor itsel
   bare      cold clones of a machine without a disk where nothing is kept: the drive is not formatted, or there is none. Each has its own card and
             the other's port, no disk and no forward, and starts
   limits    64 machines, 128 volumes and 64 forwards, and one more of each, which is refused; all are there after QEMU was killed
+  last      the last generations and the last IDs: what does not fit any more is refused before anything is written, and nothing is ever left pending
+            that could not be ended: also not by a clone that is taken back since the drive went away, or that a loss of power cut
   stall     how long each change took
 
 RUN_DIR gets demo.txt and each run's console. The exit status is 0 if all is as it should be. SEED may name the mixes (1)."""
@@ -63,6 +65,8 @@ class Run:
         """ratvisor's shell with that file as its drive, which it writes, or without one. At the end QEMU is killed."""
         tmp = tempfile.mkdtemp(prefix="qmp-", dir=self.out)
         nodes = ["-blockdev", f"driver=file,filename={disk},node-name=file"] if disk else []
+        if isinstance(disk, uplink.Drive):
+            nodes = ["-blockdev", f"driver=nbd,server.type=unix,server.path={disk.at},node-name=file"]
         node = "file"
         if log:
             open(log, "wb").close()
@@ -227,6 +231,21 @@ def at(base, all_, i, disk):
                 write(file.fileno(), entry)
 
 
+def aged(base, disk, generation, next_id=None):
+    """`disk` gets what `base` has, but as that generation of the inventory, and with that ID as the next."""
+    shutil.copyfile(base, disk)
+    it = inventory.Inventory(volumes.Area(base))
+    first, bank = volumes.Area(base).start, bytearray(volumes.Area(base).read(inventory.bank_start(it.generation), inventory.BANK))
+    struct.pack_into("<Q", bank, 24, generation)
+    if next_id:
+        struct.pack_into("<Q", bank, 32, next_id)
+    with open(disk, "r+b") as file:
+        file.seek((first + inventory.bank_start(generation)) * 512)
+        file.write(bank)
+        file.seek((first + 1) * 512)
+        file.write(inventory.sealed({0: inventory.SELECTOR, 1: 1, 2: it.area, 3: generation, 4: 2 - generation % 2, 5: inventory.BANK, 6: inventory.crc(bank), 8: it.chunks}))
+
+
 def digest(disk):
     return hashlib.sha256(open(disk, "rb").read()).hexdigest()
 
@@ -242,7 +261,7 @@ def tool(name, *args):
 def main(args):
     usb = "--usb" in args
     args = [a for a in args if a != "--usb"]
-    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "bare", "limits", "stall")
+    parts = ("replay", "cuts", "recover", "upgrade", "damage", "late", "clone", "bare", "limits", "last", "stall")
     if not args or set(args[1:]) - set(parts):
         sys.exit(__doc__)
     out, want = os.path.realpath(args[0]), set(args[1:] or parts)
@@ -412,6 +431,70 @@ def main(args):
         with run.started("limits-again", disk) as sh:
             run.ok("after QEMU was killed they are all there", PLACED.sub("", repr(state(sh))) == before)
             run.ok("one goes, and another comes in its place", "deleted" in sh.asked("vm delete m63") and "created vm 63 last" in sh.asked("vm create last 256 1 0"))
+    if "last" in want:
+        first, last = f"{out}/first.raw", 2 ** 64 - 1
+        shutil.copyfile(base, first)
+        with run.started("last-made", first) as sh:
+            for line in ("stor format", "vm create disky 256 1 8", "vm create box 256 1 0", "vm create other 256 1 0", "stor create spare 4"):
+                sh.asked(line)
+        def left(disk):
+            """How many generations are left, and whether something is pending."""
+            it = read(disk)
+            return (last - it[0], it[1][1] is not None) if it[0] is not None else it
+        # What takes how many generations: a clone of a volume 2, and one more has to be there so that it could be taken back.
+        steps = (("vm clone disky copy cold", 3, 2), ("vm create new 256 1 8", 3, 2), ("stor delete spare", 2, 2), ("vm clone box copy cold", 1, 1), ("vm create new 256 1 0", 1, 1), ("net forward 2201 box 22", 1, 1), ("vm delete disky", 1, 1), ("vm delete box", 1, 1))
+        for n in range(4):
+            for line, needs, takes in steps if n < 3 else steps[:3]:
+                aged(first, disk, last - n)
+                was = digest(disk)
+                if (n, line) == (0, steps[0][0]):
+                    run.ok("a drive that says so is a good one", tool("inventory", "check", disk).returncode == 0 and left(disk) == (0, False), left(disk))
+                with run.started(f"last-{n}-{line.replace(' ', '-')}", disk) as sh:
+                    said, job, listed = sh.asked(line), sh.asked("vm job"), sh.asked("vm list")
+                    what = f"{n} generations left: {line}"
+                    if n >= needs:
+                        run.ok(f"{what}: done", re.search("created|deleted|leads to", said) and left(disk) == (n - takes, False), (said, left(disk)))
+                    else:
+                        run.ok(f"{what}: refused, and nothing is written", re.search(r"not (done|cloned|created|deleted)", said) and digest(disk) == was, (said, left(disk)))
+                    run.ok("no job waits, and the machines are there", "no job" in job and all(vm in listed for vm in ("disky", "box", "other") if n < needs or line != f"vm delete {vm}"), (job, listed))
+                    if n < needs and n:
+                        said = sh.asked("vm create more 256 1 0")
+                        run.ok("and what fits is still done", "created" in said and left(disk) == (n - 1, False), (said, left(disk)))
+        # A clone that is taken back at the last moment that one can begin: by the drive that was away, and after a loss of power.
+        for cut in (False, True):
+            aged(first, disk, last - 3)
+            tmp = tempfile.mkdtemp(prefix="nbd-", dir=out)
+            drive = uplink.Drive(f"{tmp}/s", disk, volumes.Area(disk).start + 1)
+            with run.started(f"last-back-{'cut' if cut else 'away'}", drive) as sh:
+                drive.arm(1, True)
+                sh.send_keys("vm clone disky copy cold", wait_redraw=True)
+                sh.enter()
+                for _ in range(20):
+                    if "blocked" in (job := sh.asked("vm job")):
+                        break
+                    time.sleep(0.5)
+                run.ok("the drive goes away as it takes that a volume is being made: the job waits", "blocked" in job and left(disk) == (2, True), (job, left(disk)))
+                if not cut:
+                    drive.heal()
+                    for _ in range(40):
+                        if "no job" in (job := sh.asked("vm job")):
+                            break
+                        time.sleep(0.5)
+                    run.ok("it is there again: the clone is taken back, with the last generation, and nothing is pending", "no job" in job and left(disk) == (0, False), (job, left(disk)))
+            if cut:
+                with run.started("last-back-again", disk) as sh:
+                    said = sh.asked(AGAIN)
+                    run.ok("after a loss of power `stor recover` takes it back, with the last generation", left(disk) == (0, False), (said, left(disk)))
+            run.ok("and the drive is in order", tool("inventory", "check", disk).returncode == 0, tool("inventory", "check", disk).stdout)
+            shutil.rmtree(tmp, ignore_errors=True)
+        # The last ID that ratvisor gives is 2^64 - 17.
+        for n, line, good in ((0, "vm create new 256 1 0", False), (0, "vm clone box copy cold", False), (1, "vm create new 256 1 0", True), (1, "vm clone disky copy cold", False), (2, "vm clone disky copy cold", True)):
+            aged(first, disk, 100, 2 ** 64 - 16 - n)
+            was = digest(disk)
+            with run.started(f"last-id-{n}-{line.replace(' ', '-')}", disk) as sh:
+                said, job = sh.asked(line), sh.asked("vm job")
+                run.ok(f"{n} IDs left: {line}: " + ("done" if good else "refused, and nothing is written"), ("created" in said if good else "not " in said and digest(disk) == was) and "no job" in job and not left(disk)[1], (said, job, left(disk)))
+            run.ok("and the drive is in order", tool("inventory", "check", disk).returncode == 0, tool("inventory", "check", disk).stdout)
     if "upgrade" in want:
         old = f"{out}/old.raw"
         shutil.copyfile(base, old)

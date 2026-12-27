@@ -256,6 +256,10 @@ that has the new rows and no pending operation. If it is given up, the next gene
 **CLEAN**: the generation that takes the rows away names their volumes as targets. Then the volumes are deleted, the drive
 flushes, and the next generation has no pending operation. Only from then on can their numbers be used again.
 
+**There are always generations left to end what is pending** (`Ends` of `rv_area`). A BUILD that is given up takes two more, a CLEAN takes one. So a BUILD is
+published only as generation 2⁶⁴−3 or an earlier one, a CLEAN only up to 2⁶⁴−2, and what has nothing pending up to the last, 2⁶⁴−1; a later one is refused before
+anything is written. At the last generation the inventory can still be used, but not changed.
+
 **A pending operation that is found** when the area is opened is told, and refuses every other change. It is finished only when that
 is asked for: BUILD becomes CLEAN, and CLEAN deletes the targets that are still there. A target that is there and is
 not what its row says is not deleted, and the area is closed.
