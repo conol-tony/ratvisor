@@ -1,0 +1,961 @@
+#!/usr/bin/env python3
+"""The direct network card (crates/rv_nic) against an Ethernet peer that is a program of its own: one datagram of a socket is a
+frame. No interface, bridge or network of this computer is used, and no root is needed.
+
+usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|script ...] [--driver FILE]
+
+--direct, with QEMU's 82576 (igb):
+  driver   ratvisor's own compiled driver runs in this process, on the registers of QEMU's card (over qtest) and on memory that
+           both share. It takes each role, both ways, byte for byte, up to 1518 bytes with a tag.
+  broken   the same code, on a card that is made up here and does what QEMU's never does: it does not stop, or says of a frame
+           that it is damaged, that its tag was taken out, or that it goes on in the next buffer.
+  live     build/ratvisor-shell.efi with that card: NAT, for two machines, seen from the wire and from the machines.
+  script   tools/shell.sh with PEER.
+--firmware, with a card that only the firmware drives:
+  driver   the driver has no card: it gives no role, and touches no register.
+  live     NAT as before, up to 1514 bytes.
+
+OUT gets PCAPs of both ends, every register access, what the consoles said and result.json. What needs a part of ratvisor that is
+not in this build is BLOCKED, and never passes. --driver compiles FILE for crates/rv_nic/src/lib.rt in `driver` and `broken`, to see
+that a wrong one is found.
+
+Exit status: 0 if all is as it should be and nothing is blocked, 3 if what could be tried is, 1 if not."""
+import argparse, ctypes, importlib.util, json, mmap, os, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+
+sys.dont_write_bytecode = True
+sys.stdout.reconfigure(line_buffering=True)
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+MAC = bytes.fromhex("525400820576")                                             # the card's own address
+WEB, APP, FAR, ALL = (bytes.fromhex(x) for x in ("0600000000aa", "0600000000ab", "0600000000bb", "ffffffffffff"))
+NAT, ACCESS, TRUNK = 0, 1, 2
+IGB = 0x10C98086
+R = random.Random(82576)
+
+
+# ---- What came out.
+
+class Results:
+    def __init__(self, out):
+        self.out, self.rows, self.blocked = out, [], []
+
+    def ok(self, name, good, note=""):
+        self.rows.append((name, bool(good), str(note)))
+        print(("  [ok]      " if good else "  [WRONG]   ") + name + (f": {note}" if note != "" else ""))
+        return bool(good)
+
+    def block(self, name, why):
+        self.blocked.append((name, why))
+        print(f"  [BLOCKED] {name}: {why}")
+
+    def end(self):
+        wrong = [r[0] for r in self.rows if not r[1]]
+        status = 1 if wrong or not self.rows else 3 if self.blocked else 0
+        with open(os.path.join(self.out, "result.json"), "w") as f:
+            json.dump({"status": status, "wrong": wrong, "blocked": self.blocked, "checks": self.rows}, f, indent=1)
+        print(f"{len(self.rows) - len(wrong)} ok, {len(wrong)} wrong, {len(self.blocked)} blocked: exit {status}")
+        return status
+
+
+# ---- The wire.
+
+def frame(n, dst, src, tag=None, kind=0x88B5):
+    head = dst + src + (struct.pack(">HH", 0x8100, tag) if tag is not None else b"") + struct.pack(">H", kind)
+    return head + R.randbytes(n - len(head))
+
+
+class Peer:
+    """The other end of the cable. What passes is in a PCAP of its own, beside the one that QEMU writes."""
+    def __init__(self, where, pcap):
+        self.nic, self.path = f"{where}/nic.sock", f"{where}/peer.sock"
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.s.bind(self.path)
+        self.s.settimeout(5)                                                    # a card that takes nothing more is a wrong one, not one to wait for
+        self.lock = threading.Lock()
+        self.cap = open(pcap, "wb")
+        self.cap.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+
+    def note(self, f):
+        t = time.time()
+        with self.lock:
+            self.cap.write(struct.pack("<IIII", int(t), int(t % 1 * 1e6), len(f), len(f)) + f)
+            self.cap.flush()
+
+    def send(self, *frames):
+        for f in frames:
+            self.note(f)
+            self.s.sendto(f, self.nic)
+
+    def get(self, wait=0.3, most=None):
+        """What came: it waits for the first, and then until nothing more does."""
+        out = []
+        while (most is None or len(out) < most) and select.select([self.s], [], [], 0.05 if out else wait)[0]:
+            out.append(self.s.recv(65536))
+            self.note(out[-1])
+        return out
+
+    def args(self, model="igb"):
+        return ["-netdev", f"dgram,id=uplink,local.type=unix,local.path={self.nic},remote.type=unix,remote.path={self.path}",
+                "-device", f"{model},netdev=uplink,mac={MAC.hex(':')}"]
+
+    def close(self):
+        self.s.close()
+        self.cap.close()
+
+
+def pcap(path):
+    data = open(path, "rb").read()
+    at, out = 24, []
+    while at < len(data):
+        n = struct.unpack_from("<I", data, at + 8)[0]
+        out.append(data[at + 16:at + 16 + n])
+        at += 16 + n
+    return out
+
+
+# ---- The driver's own compiled code, in this process.
+
+TAKES, SENDS, TAKEN, SENT, END, N = 0x461000, 0x462000, 0x463000, 0x483000, 0x4A3000, 64
+FROM, TO = 131082, 133130                                                       # rv_net's two windows for frames
+CTRL, STATUS, RCTL = 0x0, 0x8, 0x100
+TAKE_RING, SEND_RING = 0xC000, 0xE000
+STATE = 78976
+
+EXPORTS = """//! What tools/net-uplink.py calls. It is no part of the hypervisor, and not proved.
+use rv_hw::Hw;
+use rv_nic::{nic_free, nic_generation, nic_give, nic_give_wide, nic_link, nic_look, nic_role, nic_stop, nic_take, nic_take_wide, nic_works, take_role};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn w_take_role(hw: &mut Hw, role: u64, profile: u64) -> u64 { take_role(hw, role, profile) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_role(hw: &mut Hw, role: u64) -> u64 { nic_role(hw, role) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_works(hw: &mut Hw) -> u64 { nic_works(hw) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_stop(hw: &mut Hw) -> u64 { nic_stop(hw) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_free(hw: &mut Hw) -> u64 { nic_free(hw) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_link(hw: &mut Hw) -> u64 { nic_link(hw) as u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_generation(hw: &mut Hw) -> u64 { nic_generation(hw) }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_take(hw: &mut Hw, to: u64) -> u64 { nic_take(hw, to) }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_take_wide(hw: &mut Hw, to: u64, generation: u64) -> u64 { nic_take_wide(hw, to, generation) }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_give(hw: &mut Hw, from: u64, len: u64) -> u64 { nic_give(hw, from, len); 0 }
+#[unsafe(no_mangle)]
+pub extern "C" fn w_give_wide(hw: &mut Hw, from: u64, len: u64, generation: u64) -> u64 { nic_give_wide(hw, from, len, generation) as u64 }
+/// 1 if it works, 2 if it stopped for certain, and its role from bit 8 on.
+#[unsafe(no_mangle)]
+pub extern "C" fn w_look(hw: &mut Hw) -> u64 { let card = nic_look(hw); card.works as u64 + card.stopped as u64 * 2 + card.role * 256 }
+"""
+
+
+def compile_driver(work, source=None):
+    """hv.elf with those functions added. `take_role`, which `nic_role` calls with the card's own profile, is private, so the
+    crate is compiled again from a copy in which it is not: that is all that differs."""
+    home = os.environ.get("RATTLE_HOME", os.path.expanduser("~/.rattle"))
+    rattle, core = f"{home}/bin/rattle", f"{home}/toolchain/root/bazel-out/k8-fastbuild/bin/library/core/core"
+    build = f"{ROOT}/build"
+    names = re.search(r"^crates=\((.*)\)$", open(f"{HERE}/build.sh").read(), re.M)[1].split()
+    text = open(source or f"{ROOT}/crates/rv_nic/src/lib.rt").read()
+    assert text.count("\nfn take_role(") == 1
+    os.makedirs(f"{work}/rv_nic")
+    with open(f"{work}/rv_nic/lib.rt", "w") as f:
+        f.write(text.replace("\nfn take_role(", "\npub fn take_role("))
+    with open(f"{work}/wire.rt", "w") as f:
+        f.write(EXPORTS)
+    again = {name: f"{ROOT}/crates/{name}/src/lib.rt" for name in ("rv_net", "rv_shell", "ratvisor")}
+    again.update(rv_nic=f"{work}/rv_nic/lib.rt", wire=f"{work}/wire.rt")
+    uses, bodies, objects = ["--interface", core + ".rti", "--codegen-interface", core + ".rtc"], [core + ".rtg"], []
+    run = lambda *a: subprocess.run([rattle, *a], check=True, cwd=ROOT)
+    for name in names + ["wire"]:
+        at = f"{work}/{name}" if name in again else f"{build}/{name}"
+        if name in again:
+            run("interface", "--crate-name", name, "--output", at + ".rti", "--codegen-output", at + ".rtc", *uses, again[name])
+            run("bodies", "--crate-name", name, "--output", at + ".rtb", "--export-output", at + ".rtg", *uses, again[name])
+            run("object", "--crate-name", name, "--output", at + ".rts", at + ".rtb", *bodies)
+        uses += ["--interface", at + ".rti", "--codegen-interface", at + ".rtc"]
+        bodies.append(at + ".rtg")
+        objects.append(at + ".rts")
+    # The assembly layer again, with stubs for these functions too, as tools/build.sh makes it.
+    run("imports", "--crate-name", "wire", "--output", f"{work}/imports.o", *objects, core + ".rts")
+    subprocess.run(["ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", f"{ROOT}/boot/hv.ld", "-o", f"{work}/wire.image", f"{build}/hv.o", f"{work}/imports.o"], check=True)
+    run("link", "--unproved", "--crate-name", "wire", "--table-space", "65536", "--output", f"{work}/wire.elf", "--image", f"{work}/wire.image", *objects, core + ".rts")
+    return f"{work}/wire.elf"
+
+
+LIBC = ctypes.CDLL(None, use_errno=True)
+LIBC.mmap.restype = ctypes.c_void_p
+LIBC.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+
+
+def memory(size, where, fd=-1, offset=0):
+    """Memory at that address, where nothing may be: zeros, or a part of a file that others see too."""
+    got = LIBC.mmap(where, size, 7, 0x100000 | (0x22 if fd < 0 else 0x01), fd, offset)
+    if got != where:
+        sys.exit(f"net-uplink.py: no memory at {where:#x}: {os.strerror(ctypes.get_errno())}")
+    return got
+
+
+class Driver:
+    """The driver, with its registers led to `card.get` and `card.put`. The buffer is at the same address here and for the card."""
+    BUFFER, SIZE = 0x1000000, 6205440
+
+    def __init__(self, elf, ram):
+        memory(self.SIZE, self.BUFFER, ram, self.BUFFER)
+        data = open(elf, "rb").read()
+        first, size, count = struct.unpack_from("<Q", data, 32)[0], *struct.unpack_from("<HH", data, 54)
+        parts = [p for p in (struct.unpack_from("<IIQQQQQQ", data, first + i * size) for i in range(count)) if p[0] == 1]
+        low, high = min(p[3] for p in parts), max(p[3] + p[6] for p in parts)
+        memory((high - low + 4095) // 4096 * 4096, low)
+        for _, _, offset, where, _, there, _, _ in parts:
+            ctypes.memmove(where, data[offset:offset + there], there)
+        # Some names are there twice: the assembly layer's own come first.
+        self.names = {}
+        for line in subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout.splitlines():
+            if line[0] != " ":
+                where, _, name = line.split(" ", 2)
+                self.names[name] = min(int(where, 16), self.names.get(name, 1 << 64))
+        self.stubs, self.used, self.made, self.keep, self.card, self.errors = memory(65536, 0x20000000), 0, {}, [], None, []
+        self.hw = memory(4096, 0x20010000)
+        self.lead("hw_nic_get", lambda hw, r, _: self.card.get(r))
+        self.lead("hw_nic_put", lambda hw, r, v: self.card.put(r, v & 0xFFFFFFFF) or 0)
+        self.lead("hw_nic_there", lambda hw, _, __: int(self.card is not None))
+        self.profile = 0
+        if "hw_nic_profile" in self.names:
+            self.lead("hw_nic_profile", lambda hw, _, __: self.profile)
+        self.u64(self.names["rv_buffer"]).value = self.BUFFER
+        self.u64(self.names["rv_mac"]).value = int.from_bytes(MAC, "little")
+        self.u64(self.names["rv_files"] + 32).value = 1                          # the card's own clock is what passes
+
+    @staticmethod
+    def u64(where):
+        return ctypes.c_uint64.from_address(where)
+
+    def lead(self, name, function):
+        def call(*args):
+            try:
+                return function(*args)
+            except Exception as e:                                              # it may not go through the driver's frames
+                self.errors.append(f"{name}{args[1:]}: {e!r}")
+                return 0xFFFFFFFF
+        back = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64)(call)
+        self.keep.append(back)
+        ctypes.memmove(self.names[name], b"\x48\xb8" + struct.pack("<Q", ctypes.cast(back, ctypes.c_void_p).value) + b"\xff\xe0", 12)
+
+    def run(self, where, count=0):
+        code = bytes.fromhex("53554154415541564157 4883ec08 4d31f6 4d31ff 48b8") + struct.pack("<Q", where) + bytes.fromhex("ffd0 4883c408 415f415e415d415c5d5b c3")
+        ctypes.memmove(self.stubs + self.used, code, len(code))
+        self.used += 64
+        return ctypes.CFUNCTYPE(ctypes.c_uint64, *[ctypes.c_uint64] * count)(self.stubs + self.used - 64)
+
+    def __getattr__(self, name):
+        """`d.take(x)` calls w_take past the runtime's way in, with r14 and r15 as 0: there is no bound for its stack."""
+        if name.startswith("_") or "wire::w_" + name not in self.names:
+            raise AttributeError(name)
+
+        def call(*args):
+            if name not in self.made:
+                self.made[name] = self.run(self.names["wire::w_" + name], len(args) + 1)
+            got = self.made[name](self.hw, *args)
+            if self.errors:
+                raise RuntimeError(self.errors)
+            return got
+        return call
+
+    def word(self, i):
+        return self.u64(self.names["shared_words"] + 8 * i)
+
+    def bytes(self, at, n):
+        return ctypes.string_at(self.BUFFER + at, n)
+
+    def store(self, at, data):
+        ctypes.memmove(self.BUFFER + at, data, len(data))
+
+    def new(self, card):
+        """As after the start of ratvisor, with that card."""
+        self.card = card
+        for i in range(5):
+            self.word(STATE + i).value = 0
+        ctypes.memset(self.BUFFER, 0, self.SIZE)
+
+    def all_wide(self, generation):
+        """All that came, each as rv_net would find it. Nothing after a frame's end may be written."""
+        out = []
+        while True:
+            self.store(TO, b"\xEE" * 2038)
+            n = self.take_wide(TO, generation)
+            if not n:
+                return out
+            out.append(self.bytes(TO, n))
+            if self.bytes(TO + n, 2038 - n) != b"\xEE" * (2038 - n):
+                self.errors.append(f"{n} bytes, and more were written")
+
+    def all_nat(self):
+        out = []
+        while n := self.take(TO):
+            out.append(self.bytes(TO, n))
+        return out
+
+    def out_wide(self, f, generation):
+        self.store(FROM, f)
+        return self.give_wide(FROM, len(f), generation)
+
+
+class Igb:
+    """QEMU's 82576, over qtest. Its clock goes on by 100 µs with each read of a register, as the driver's waits do."""
+    def __init__(self, out, tag, tmp, ram):
+        self.d = tempfile.mkdtemp(prefix=tag + "-", dir=tmp)
+        self.tag, self.out = tag, out
+        self.peer = Peer(self.d, f"{out}/{tag}-peer.pcap")
+        l = socket.socket(socket.AF_UNIX)
+        l.bind(self.d + "/qt")
+        l.listen(1)
+        self.log = open(f"{out}/{tag}-registers.txt", "w")
+        peer = self.peer.args()
+        self.q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,memory-backend=ram", "-m", "64", "-object", f"memory-backend-file,id=ram,size=64M,mem-path={ram},share=on",
+                                   "-display", "none", "-nodefaults", "-accel", "qtest", "-qtest", f"unix:{self.d}/qt", "-qmp", f"unix:{self.d}/qmp,server=on,wait=off",
+                                   *peer[:3], peer[3] + ",addr=04.0", "-object", f"filter-dump,id=f,netdev=uplink,file={out}/{tag}-qemu.pcap"], stderr=open(f"{out}/{tag}-qemu.err", "w"),
+                                  preexec_fn=lambda: LIBC.prctl(1, signal.SIGKILL))         # it ends with this process, however that ends
+        l.settimeout(20)
+        self.c, _ = l.accept()
+        l.close()
+        self.f, self.qmp = self.c.makefile("rb"), Qmp(self.d + "/qmp")
+        self.config = lambda r: self("outl 0xcf8 %#x" % (0x80000000 | 4 << 11 | r))
+        self.config(0)
+        self.id = int(self("inl 0xcfc"), 16)
+        self.config(0x10)
+        self("outl 0xcfc 0xe0000000")
+        self.config(4)
+        self("outl 0xcfc 0x6")
+
+    def __call__(self, line):
+        self.c.sendall(line.encode() + b"\n")
+        while True:
+            got = self.f.readline().decode().split()
+            if not got:
+                raise EOFError("QEMU ended")
+            if got[0] == "OK":
+                return got[1] if len(got) > 1 else ""
+            if got[0] != "IRQ":
+                raise RuntimeError(line + ": " + " ".join(got))
+
+    def get(self, r):
+        self("clock_step 100000")
+        v = int(self("readl %#x" % (0xE0000000 + r)), 16)
+        self.log.write(f"get {r:05x} {v:08x}\n")
+        return v
+
+    def put(self, r, v):
+        self.log.write(f"put {r:05x} {v:08x}\n")
+        self("writel %#x %#x" % (0xE0000000 + r, v))
+
+    def settle(self, ms=5):
+        """What the peer sent is in memory, after this; and the card's timers went on."""
+        time.sleep(0.1)
+        for _ in range(ms):
+            self("clock_step 1000000")
+
+    def link(self, wait=3000):
+        for i in range(wait):
+            if self.get(STATUS) >> 1 & 1:
+                return True
+            self("clock_step 1000000")
+        return False
+
+    def close(self):
+        self.log.close()
+        self.q.terminate()
+        self.q.wait()
+        self.peer.close()
+
+
+class Qmp:
+    def __init__(self, path, wait=20):
+        end = time.monotonic() + wait
+        while True:
+            self.s = socket.socket(socket.AF_UNIX)
+            try:
+                self.s.connect(path)
+                break
+            except OSError:
+                self.s.close()
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.05)
+        self.f = self.s.makefile("rw")
+        json.loads(self.f.readline())
+        self("qmp_capabilities")
+
+    def __call__(self, command, **args):
+        self.f.write(json.dumps({"execute": command, "arguments": args}) + "\n")
+        self.f.flush()
+        while True:
+            got = json.loads(self.f.readline())
+            if "error" in got:
+                raise RuntimeError(f"{command}: {got['error']}")
+            if "return" in got:
+                return got["return"]
+
+
+def driver_direct(res, d, tmp, ram):
+    out = res.out
+    card = Igb(out, "driver", tmp, ram)
+    peer = card.peer
+    d.new(card)
+    print("== The compiled driver on QEMU's 82576 ==")
+    res.ok("the card that is there is an 82576", card.id == IGB, f"{card.id:#x}")
+    # NAT, as it starts by itself.
+    res.ok("it starts as NAT", d.works() == 1 and d.look() == 1 and card.get(RCTL) == 0x04008012, f"filter {card.get(RCTL):#010x}, generation {d.generation()}")
+    res.ok("the link comes", card.link() and d.link() == 1)
+    own, foreign = frame(200, MAC, FAR), frame(200, WEB, FAR)
+    peer.send(foreign, own, frame(1518, MAC, FAR, 10))
+    card.settle()
+    g = d.generation()
+    wide = d.all_wide(g)
+    res.ok("NAT takes what is for the station, and neither what is for others nor 1518 bytes", d.all_nat() == [own])
+    res.ok("a switch's functions do nothing while the card is NAT's", wide == [] and d.out_wide(frame(100, FAR, WEB), g) == 0 and not peer.get(0.2))
+    sizes = []
+    for n in (1514, 1515):
+        d.store(FROM, frame(n, FAR, MAC))
+        d.give(FROM, n)
+        sizes += [len(f) for f in peer.get()]
+    res.ok("NAT sends 1514 bytes, and not 1515", sizes == [1514], sizes)
+    # Who may serve a switch.
+    before, puts = d.word(STATE).value, card.log.tell()
+    wrong = [d.take_role(role, who) for role in (ACCESS, TRUNK) for who in (0, 0x125C8086, 0x15F38086, 0x10D38086, 0x1000_0000_0000 + IGB)] + [d.take_role(3, IGB)]
+    res.ok("no other card, unknown card or unknown role gets one, and no register is touched", not any(wrong) and card.log.tell() == puts and d.word(STATE).value == before)
+    d.profile = card.id
+    if "hw_nic_profile" in d.names and "hw_nic_profile" in open(f"{ROOT}/crates/rv_nic/src/lib.rt").read():
+        res.ok("nic_role, by the card's own profile, gives it a switch's role", d.role(TRUNK) == 1 and d.role(NAT) == 1)
+    else:
+        res.ok("nic_role refuses a switch's roles while no profile is known, and NAT goes on", d.role(TRUNK) == 0 and d.role(ACCESS) == 0 and d.role(NAT) == 1 and d.word(STATE).value == before)
+        res.block("nic_role(TRUNK) by the card's own profile", "C1's hw_nic_profile is not in this build; the rest here gives the profile that PCI says to the function that nic_role calls")
+    # A switch.
+    res.ok("the 82576 gets the role of a trunk", d.take_role(TRUNK, card.id) == 1 and d.look() == 1 + TRUNK * 256)
+    g2 = d.generation()
+    res.ok("the filter is as it has to be, and tags stay in", card.get(RCTL) == 0x0400801A and not card.get(CTRL) >> 30 & 1, f"RCTL {card.get(RCTL):#010x}, CTRL {card.get(CTRL):#010x}, generation {g} to {g2}")
+    card.link()
+    d.store(FROM, own)
+    d.give(FROM, len(own))
+    peer.send(own)
+    card.settle()
+    res.ok("NAT's functions do nothing now", d.take(TO) == 0 and not peer.get(0.2))
+    d.all_wide(g2)
+    tag = lambda pcp, dei, vid: pcp << 13 | dei << 12 | vid
+    into = {"untagged 60": frame(60, WEB, FAR), "untagged 1514": frame(1514, WEB, FAR), "for another machine, 1514": frame(1514, APP, FAR), "VID 10, 64": frame(64, WEB, FAR, 10), "VID 10, 1518": frame(1518, WEB, FAR, 10),
+            "VID 20, 1518, for another machine": frame(1518, APP, FAR, 20), "PCP 5 DEI 1 VID 4094, 1518": frame(1518, WEB, FAR, tag(5, 1, 4094)), "VID 0, 100": frame(100, WEB, FAR, 0), "multicast, VID 10, 1518": frame(1518, bytes.fromhex("333300000001"), FAR, 10),
+            "broadcast, 1514": frame(1514, ALL, FAR), "a provider's tag, 1514": frame(1514, WEB, FAR, kind=0x88A8), "two tags, 1518": frame(1518, WEB, FAR, 10, 0x8100), "for the station": frame(300, MAC, FAR)}
+    for name, f in into.items():
+        peer.send(f)
+        card.settle()
+        got = d.all_wide(g2)
+        res.ok(f"in: {name}", got == [f], [len(x) for x in got])
+    outward = {"untagged 60, from web": frame(60, FAR, WEB), "untagged 1514, from web": frame(1514, FAR, WEB), "VID 10, 1518, from web": frame(1518, FAR, WEB, 10), "VID 20, 1518, from app": frame(1518, FAR, APP, 20),
+               "PCP 5 DEI 1 VID 4094, 1518": frame(1518, FAR, WEB, tag(5, 1, 4094)), "broadcast, VID 20, 1518": frame(1518, ALL, APP, 20)}
+    for name, f in outward.items():
+        said, got = d.out_wide(f, g2), peer.get()
+        res.ok(f"out: {name}", said == 1 and got == [f], [len(x) for x in got])
+    refused = [R.randbytes(13), frame(1515, FAR, WEB), frame(1518, FAR, WEB), frame(1518, FAR, WEB, kind=0x88A8), frame(1519, FAR, WEB, 10), frame(2038, FAR, WEB, 10), b""]
+    res.ok("out: 13 bytes, 1515 without a tag, 1518 without one or with a provider's, 1519 and more are refused", not any(d.out_wide(f, g2) for f in refused) and not peer.get(0.2))
+    res.ok("nothing that was sent comes back in", d.all_wide(g2) == [])
+    peer.send(*[frame(n, WEB, FAR, 10) for n in (1519, 1522, 2000, 4000, 9000)], *[frame(n, WEB, FAR) for n in (1515, 1518)])
+    card.settle()
+    res.ok("in: longer ones do not come", d.all_wide(g2) == [])
+    many, got = [frame(1518, (WEB, APP)[i % 2], FAR, 10 + i % 2) for i in range(300)], []
+    for i in range(0, 300, 30):
+        peer.send(*many[i:i + 30])
+        card.settle(1)
+        got += d.all_wide(g2)
+    res.ok("in: 300 of 1518 bytes, in order, for two machines", got == many, len(got))
+    many, got = [frame(1518, FAR, (WEB, APP)[i % 2], 10 + i % 2) for i in range(300)], []
+    said = 0
+    for f in many:
+        said += d.out_wide(f, g2)
+        got += peer.get(0.5, 1)
+    res.ok("out: 300 of 1518 bytes, in order, from two machines", got == many and said == 300, len(got))
+    res.ok("both ends' PCAPs have the 300 each way", all(set(many) <= set(pcap(f"{out}/driver-{end}.pcap")) for end in ("peer", "qemu")))
+    # Longer frames, let in on purpose: a frame's rest is no frame.
+    card.put(RCTL, 0x0400803A)
+    good = frame(300, WEB, FAR, 10)
+    peer.send(frame(3000, WEB, FAR, 10), good, frame(2048 + 200, WEB, FAR, 10), good)
+    card.settle()
+    got = d.all_wide(g2)
+    res.ok("with long frames let in, the last part of one is not taken for a frame", got == [good, good], [len(x) for x in got])
+    card.put(RCTL, 0x0400801A)
+    # The tag taken out by the card.
+    was = card.get(CTRL)
+    card.put(CTRL, was | 1 << 30)
+    peer.send(frame(1518, WEB, FAR, 10))
+    card.settle()
+    got = d.all_wide(g2)
+    res.ok("a frame whose tag the card took out is dropped", got == [], [len(x) for x in got])
+    res.ok("and the role is not taken for given then: it starts anew", d.take_role(TRUNK, card.id) == 1 and d.generation() > g2 and not card.get(CTRL) >> 30 & 1)
+    g3 = d.generation()
+    card.link()
+    f = frame(1518, WEB, FAR, 10)
+    peer.send(f)
+    card.settle()
+    res.ok("who has the generation from before gets and sends nothing", d.all_wide(g2) == [] and d.out_wide(f, g2) == 0 and not peer.get(0.2))
+    res.ok("who has the present one does", d.all_wide(g3) == [f])
+    res.ok("the same role again, on a card that runs in it, changes nothing", d.take_role(TRUNK, card.id) == 1 and d.generation() == g3)
+    # The cable, and a card that was reset.
+    card.qmp("set_link", name="uplink", up=False)
+    d.out_wide(frame(100, FAR, WEB), g3)
+    res.ok("without the cable the link is known to be gone, and nothing is on the wire", d.link() == 0 and not peer.get(0.2))
+    card.qmp("set_link", name="uplink", up=True)
+    up = card.link()
+    late = peer.get(0.2)
+    peer.send(f)
+    card.settle()
+    d.out_wide(many[0], g3)
+    res.ok("with it again, both ways go on", up and d.link() == 1 and d.all_wide(g3) == [f] and peer.get() == [many[0]] and not late)
+    card.put(CTRL, card.get(CTRL) | 1 << 26)
+    res.ok("a card that was reset is started again when asked for its role", d.take_role(TRUNK, card.id) == 1 and d.generation() > g3 and card.link())
+    g4 = d.generation()
+    peer.send(f)
+    card.settle()
+    res.ok("and takes frames then", d.all_wide(g4) == [f])
+    # Back to NAT with frames in the rings.
+    peer.send(*[frame(1518, WEB, FAR, 10) for _ in range(20)])
+    card.settle()
+    res.ok("back to NAT: 20 frames that waited are forgotten", d.role(NAT) == 1 and card.link() and d.all_nat() == [] and d.all_wide(g4) == [] and d.generation() > g4, f"filter {card.get(RCTL):#010x}")
+    peer.send(foreign, own)
+    card.settle()
+    res.ok("and it takes what is for the station, and nothing else", d.all_nat() == [own])
+    res.ok("access, by way of NAT", d.take_role(ACCESS, card.id) == 1 and d.look() == 1 + ACCESS * 256 and card.link())
+    # The stop, while the wire is full.
+    g5 = d.generation()
+    going, noise = threading.Event(), random.Random(1)
+
+    def flood():
+        while not going.is_set():
+            try:
+                peer.s.sendto(WEB + FAR + b"\x81\x00\x00\x0a" + noise.randbytes(1502), socket.MSG_DONTWAIT, peer.nic)
+            except (BlockingIOError, TimeoutError):
+                time.sleep(0.001)
+    d.store(TAKEN, b"\xC3" * (END - TAKEN))
+    t = threading.Thread(target=flood, daemon=True)
+    t.start()
+    time.sleep(0.2)
+    card.settle()
+    came = d.bytes(TAKEN, END - TAKEN) != b"\xC3" * (END - TAKEN)
+    stopped = d.stop()
+    d.store(TAKES, b"\xC3" * (END - TAKES))
+    time.sleep(0.2)
+    card.settle(50)
+    card.put(SEND_RING + 0x18, 5)
+    card.put(TAKE_RING + 0x18, 5)
+    card.settle(50)
+    quiet = d.bytes(TAKES, END - TAKES) == b"\xC3" * (END - TAKES)
+    going.set()
+    t.join()
+    res.ok("the stop, with frames still coming: it says that it stopped, and no byte of the card's memory changes after that", came and stopped == 1 and quiet and d.look() == 2, f"frames came before: {came}")
+    peer.get(0.2)
+    res.ok("nothing is taken, sent or free then", d.all_wide(g5) == [] and d.out_wide(f, d.generation()) == 0 and d.free() == 0 and d.works() == 0 and not peer.get(0.2))
+    res.ok("and it can start again", d.take_role(TRUNK, card.id) == 1 and card.link())
+    # What the socket still held of the flood may come first.
+    for _ in range(20):
+        card.settle(1)
+        if not d.all_wide(d.generation()):
+            break
+    peer.send(f)
+    card.settle()
+    res.ok("and takes frames", d.all_wide(d.generation())[-1:] == [f])
+    # The control: the card does write if nobody stops it, also when it says that it reaches for no memory.
+    d.store(TAKEN, b"\xC3" * (END - TAKEN))
+    card.put(CTRL, card.get(CTRL) | 4)
+    says = not card.get(STATUS) >> 19 & 1
+    peer.send(f)
+    card.settle()
+    res.ok("control: with master disable alone, the card says that it is done, and writes a frame", says and d.bytes(TAKEN, END - TAKEN) != b"\xC3" * (END - TAKEN))
+    res.ok("nothing outside of the card's memory was written by it", d.bytes(0, FROM) == bytes(FROM) and not any(d.bytes(135168, TAKES - 135168)) and not any(d.bytes(END, d.SIZE - END)))
+    card.close()
+
+
+# ---- A card that is made up.
+
+class Odd:
+    """A card of registers only, which does as it is told but for `faults`. It keeps what was written, in order."""
+    def __init__(self, *faults):
+        self.faults, self.r, self.puts = faults, {CTRL: 0x40, TAKE_RING + 0x28: 1 << 25, SEND_RING + 0x28: 1 << 25}, []
+
+    def get(self, r):
+        if "gone" in self.faults:
+            return 0xFFFFFFFF
+        v = self.r.get(r, 0)
+        if r == STATUS:
+            v = 0x83 | (0 if self.r[CTRL] & 4 and "master" not in self.faults else 1 << 19)
+        if r == 0x10:
+            v = 1 << 9
+        if r == 0x20:
+            v = 1 << 28
+        if r == RCTL and "filter" in self.faults:
+            v &= ~8
+        return v
+
+    def put(self, r, v):
+        self.puts.append((r, v))
+        if r in (TAKE_RING + 0x28, SEND_RING + 0x28):
+            off = "take ring" if r < SEND_RING else "send ring"
+            if off in self.faults:
+                v |= 1 << 25
+            if "never on" in self.faults and v >> 25 & 1:
+                v &= ~(1 << 25)
+        self.r[r] = v
+        if r == CTRL and v >> 26 & 1:
+            # A real card forgets its registers now; the reset is over at once, or never.
+            self.r = {CTRL: 0x40 | (1 << 26 if "reset" in self.faults else 0)}
+
+
+def driver_broken(res, d):
+    print("== The compiled driver on a card that is made up ==")
+    marks = b"\xC3" * (END - TAKES)
+
+    def running(role=TRUNK):
+        card = Odd()
+        d.new(card)
+        good = d.take_role(role, IGB) == 1
+        return card, good, d.generation()
+    card, good, g = running()
+    res.ok("one without a fault starts, as a trunk and as NAT", good and running(NAT)[1])
+    order = [i for i, (r, v) in enumerate(card.puts) if r == CTRL and v >> 26 & 1]
+    first = card.puts[:order[0]]
+    res.ok("before the reset both rings are told to be off, and the card to reach for no memory", (TAKE_RING + 0x28, 0) in first and (SEND_RING + 0x28, 0) in first and (RCTL, 0) in first and any(r == CTRL and v & 4 for r, v in first))
+    for fault, what in (("take ring", "its ring to receive stays on"), ("send ring", "its ring to send stays on"), ("master", "it never says that it reaches for no memory"), ("reset", "its reset never ends"), ("gone", "it is gone, and all bits are ones")):
+        card, good, g = running()
+        d.store(TAKES, marks)
+        card.faults = (fault,)
+        said = d.stop()
+        res.ok(f"{what}: the stop says no", good and said == 0 and d.look() == 0 and not d.free(), f"state {d.word(STATE).value % 65536:#x}")
+        n = len(card.puts)
+        card.faults = ()
+        got = [d.take_role(r, IGB) for r in (NAT, ACCESS, TRUNK)], d.role(NAT), d.works(), d.take(TO), d.take_wide(TO, d.generation()), d.out_wide(frame(100, FAR, WEB), d.generation())
+        d.store(FROM, frame(100, FAR, WEB))
+        d.give(FROM, 100)
+        res.ok("  and it gets no role again, no register is written, and its buffers stay as they are", got == ([0, 0, 0], 0, 0, 0, 0, 0) and len(card.puts) == n and d.bytes(TAKES, END - TAKES) == marks)
+        res.ok("  though a later stop may tell the truth", d.stop() == 1 and d.look() == 0 and d.take_role(NAT, IGB) == 0)
+        card, good, g = running()
+        d.store(TAKES, marks)
+        card.faults = (fault,)
+        res.ok("  the same at a change of the role: it has none, and the rings are not used again", d.take_role(ACCESS, IGB) == 0 and d.look() == 0 and d.bytes(TAKES, END - TAKES) == marks and d.take_role(ACCESS, IGB) == 0)
+        d.new(Odd(fault))
+        res.ok("  and at the start: the firmware's card is not taken over", d.works() == 0 and d.look() == 0 and not any(d.bytes(TAKES, END - TAKES)))
+    card, good, g = running()
+    card.faults = ("never on",)
+    res.ok("its rings do not start: it has no role, but stopped, and may start later", d.take_role(NAT, 0) == 0 and d.look() == 2 and d.free() == 0 and (setattr(card, "faults", ()) or d.take_role(NAT, 0) == 1))
+    card, good, g = running(NAT)
+    card.faults = ("filter",)
+    res.ok("it does not take frames for any address: it is no trunk", d.take_role(TRUNK, IGB) == 0 and d.look() == 2)
+    # What the card can say of a frame. DD is bit 0, EOP bit 1, VP bit 3, and the length is from bit 32 on.
+    def came(*parts, role=TRUNK):
+        card, _, g = running(role)
+        for i, (state, f) in enumerate(parts):
+            d.store(TAKEN + 2048 * i, f)
+            d.store(TAKES + 16 * i, struct.pack("<QQ", 0, state | len(f) << 32))
+        got = d.all_wide(g) if role else d.all_nat()
+        given = [struct.unpack("<QQ", d.bytes(TAKES + 16 * i, 16)) for i in range(len(parts))]
+        if given != [(d.BUFFER + TAKEN + 2048 * i, 0) for i in range(len(parts))] or card.r[TAKE_RING + 0x18] != len(parts) - 1:
+            res.ok("each place is the card's again", False, given)
+        return got
+    a, b, small = frame(1518, WEB, FAR, 10), frame(1514, WEB, FAR), frame(60, WEB, FAR)
+    res.ok("whole ones are taken", came((3, a), (3, b), (3, small)) == [a, b, small])
+    res.ok("so are those with a wrong checksum inside, which is not the card's to judge", came((3 | 1 << 29, small), (3 | 1 << 30, b)) == [small, b])
+    for at in (24, 25, 26, 28, 31):
+        res.ok(f"one with the error in bit {at} is dropped, and the next taken", came((3 | 1 << at, a), (3, small)) == [small] and came((3 | 1 << at, b), (3, small), role=NAT) == [small])
+    res.ok("one whose tag was taken out (VP) is dropped", came((3 | 8 | 10 << 48, b), (3, small)) == [small])
+    res.ok("1515 to 1518 bytes without a tag, 1519 with one and 13 are dropped", came(*[(3, x) for x in (frame(1515, WEB, FAR), frame(1518, WEB, FAR), frame(1518, WEB, FAR, kind=0x88A8), frame(1519, WEB, FAR, 10), a[:13], small)]) == [small])
+    part = R.randbytes(2048)
+    res.ok("of one in two, three or 63 buffers no part is taken, also if the last looks like a frame", came((1, part), (3, small), (3, a)) == [a] and came((1, part), (1, part), (3, small), (3, a)) == [a] and came(*[(1, part)] * 62, (3, small), (3, a)) == [a])
+    res.ok("  nor if the first looks like one", came((1, small), (3, small), (3, a)) == [a] and came((1, b), (3, small), (3, b), role=NAT) == [b])
+    res.ok("  the same as NAT", came((1, part), (3, small), (3, b), role=NAT) == [b] and came(*[(1, part)] * 62, (3, small), (3, b), role=NAT) == [b])
+    card, _, g = running()
+    d.store(TAKEN, part)
+    d.store(TAKES, struct.pack("<QQ", 0, 1 | 2048 << 32))
+    one = d.all_wide(g)
+    d.store(TAKEN + 2048, small)
+    d.store(TAKES + 16, struct.pack("<QQ", 0, 3 | 60 << 32))
+    two = d.all_wide(g)
+    res.ok("  and if the last comes only later", one == [] and two == [])
+    card, _, g = running()
+    d.store(TAKES, struct.pack("<QQ", 0, 1 | 2048 << 32))
+    d.all_wide(g)
+    d.take_role(ACCESS, IGB)
+    d.store(TAKEN, small)
+    d.store(TAKES, struct.pack("<QQ", 0, 3 | 60 << 32))
+    res.ok("  but the first after a new start is one", d.all_wide(d.generation()) == [small])
+    card, _, g = running()
+    sent = [d.out_wide(frame(1518, FAR, WEB, 10), g) for _ in range(65)]
+    words = [struct.unpack("<QQ", d.bytes(SENDS + 16 * i, 16)) for i in range(N)]
+    res.ok("64 frames fill the ring, and the 65th is refused", sum(sent) == 64 and not sent[64] and d.free() == 0)
+    res.ok("each descriptor names its own buffer, 1518 bytes, and asks for no tag", words == [(d.BUFFER + SENT + 2048 * i, 0x2B300000 + 1518 + (1518 << 46)) for i in range(N)])
+
+
+# ---- ratvisor itself, in QEMU.
+
+def ones(data):
+    data += b"\0" * (len(data) % 2)
+    s = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
+class Outside(threading.Thread):
+    """The network on the peer's side: a router at 192.0.2.1 with DHCP and ARP, and a program that answers UDP there."""
+    IP, LEASE = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 15))
+
+    def __init__(self, peer):
+        super().__init__(daemon=True)
+        self.peer, self.frames, self.udp, self.over = peer, [], [], threading.Event()
+
+    def run(self):
+        while not self.over.is_set():
+            for f in self.peer.get(0.1, 1):
+                self.frames.append(f)
+                kind = f[12:14]
+                if kind == b"\x08\x06" and f[20:22] == b"\0\1" and f[38:42] == self.IP:
+                    self.peer.send(f[6:12] + FAR + f[12:20] + b"\0\2" + FAR + self.IP + f[22:32] + bytes(18))
+                elif kind == b"\x08\x00" and f[23] == 17:
+                    self.heard(f)
+
+    def packet(self, port, to, to_port, data, target=None):
+        udp = struct.pack(">HHHH", port, to_port, 8 + len(data), 0) + data
+        head = bytearray(struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(udp), 0, 0x4000, 64, 17, 0) + self.IP + to)
+        struct.pack_into(">H", head, 10, ones(bytes(head)))
+        return (target or MAC) + FAR + b"\x08\x00" + bytes(head) + udp
+
+    def heard(self, f):
+        port, to = struct.unpack(">HH", f[34:38])
+        data = f[42:34 + struct.unpack(">H", f[38:40])[0]]
+        if to == 67:
+            at, kind = 240, 0
+            while at < len(data) and data[at] != 255:
+                if data[at] == 53:
+                    kind = data[at + 2]
+                at += 1 if data[at] == 0 else 2 + data[at + 1]
+            answer = bytearray(data[:240])
+            answer[0], answer[16:20], answer[20:24] = 2, self.LEASE, self.IP
+            answer += bytes((53, 1, 2 if kind == 1 else 5, 54, 4)) + self.IP + bytes((51, 4, 0, 1, 81, 128, 1, 4, 255, 255, 255, 0, 3, 4)) + self.IP + bytes((6, 4)) + self.IP + b"\xff"
+            self.peer.send(self.packet(67, b"\xff" * 4, 68, bytes(answer).ljust(300, b"\0"), ALL))
+        elif f[30:34] == self.IP:
+            self.udp.append((f, port, to, data))
+            if to == 7:
+                self.peer.send(self.packet(7, f[26:30], port, data[::-1]))
+
+    def wait(self, what, seconds=30):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if got := what():
+                return got
+            time.sleep(0.05)
+        return None
+
+
+def demo():
+    spec = importlib.util.spec_from_file_location("shell_demo", f"{HERE}/shell-demo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# In a machine: sends 1452 bytes of its own to the program outside, and shows what comes back; then waits for some from there.
+ASK = ("perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in({port},INADDR_ANY));$d=\"{mark}\"x{times};$t=sockaddr_in(7,inet_aton(\"192.0.2.1\"));"
+       "for(1..5){{send(S,$d,0,$t);$r=\"\";vec($r,fileno(S),1)=1;if(select($r,undef,undef,2)){{recv(S,$b,2000,0);last}}}}"
+       "print \"BACK\",$b eq reverse($d)?\"-whole-\":\"-wrong-\",length($b),\"-\\n\";"
+       "recv(S,$b,2000,0);print \"IN-\",length($b),\"-\",unpack(\"%32C*\",$b),\"-\\n\"'")
+
+
+def live(res, tmp, model):
+    """NAT with two machines, seen from both ends."""
+    print(f"== ratvisor in QEMU, with a card that {'it' if model == 'igb' else 'the firmware'} drives ==")
+    sd, out = demo(), res.out
+    d = tempfile.mkdtemp(prefix="live-", dir=tmp)
+    peer = Peer(d, f"{out}/live-peer.pcap")
+    outside = Outside(peer)
+    args = [*peer.args(model), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/live-qemu.pcap", "-qmp", f"unix:{d}/qmp,server=on,wait=off"]
+    outside.start()
+    said = open(f"{out}/live-console.txt", "w")
+    direct = model == "igb"
+    try:
+        with sd.launch_shell(f"{out}/live", disk_mib=0, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
+            def ask(line, **more):
+                got = sh.ask(line, **more)[0]
+                said.write(f"ratvisor> {line}\n{got}\n")
+                said.flush()
+                return got
+            qmp = Qmp(f"{d}/qmp")
+            count = lambda: int(re.search(r"frames that came: (\d+)", ask("net status"))[1])
+            status = ask("net status")
+            res.ok("net status says who drives the card", ("ratvisor drives the network card" if direct else "the firmware drives the network card") in status)
+            res.ok("the router's lease comes", outside.wait(lambda: "192.0.2.15" in ask("net list")))
+            if direct:
+                a = count()
+                peer.send(frame(1514, WEB, FAR), frame(1518, WEB, FAR, 10), frame(1518, MAC, FAR, 10))
+                time.sleep(0.5)
+                b = count()
+                res.ok("as NAT it takes no frame for others", b - a <= 1, f"{b - a} came")
+            for slot, name in enumerate(("web", "app")):
+                ask(f"vm create {name} 512 1 0")
+                ask(f"net forward {2200 + slot} {name} {5000 + slot}")
+                ask(f"vm start {name}")
+            for slot, (name, mark) in enumerate((("web", "w"), ("app", "a"))):
+                sh.console_attach(name)
+                sh.until(rf"vm{slot} login: ", 90)
+                sh.io.sendall(b"ubuntu\r")
+                sh.until("assword: ", 30)
+                sh.io.sendall(b"ubuntu\r")
+                sh.until_raw(r"\$ ", 30)
+                sh.io.sendall(b"stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y\r")
+                sh.until_raw(r"READY\s", 15)
+                sh.io.sendall(ASK.format(port=5000 + slot, mark=mark, times=1452).encode() + b"\r")
+                got = "".join(sh.until_raw(r"BACK-\w+-\d*-", 20))
+                said.write(sd.clean_output(got) + "\n")
+                sent = [u for u in outside.udp if u[3] == mark.encode() * 1452]
+                res.ok(f"out: 1452 bytes of {name} are on the wire, from the station's address, 1494 in all", sent and all(u[0][:12] == FAR + MAC and len(u[0]) == 1494 for u in sent), len(sent))
+                res.ok(f"in: {name} has the answer, whole", "BACK-whole-1452-" in got)
+                into = R.randbytes(1452)
+                # With another tag of this program the frame would be 1498 long: NAT has no use for a tag.
+                peer.send(outside.packet(9999, outside.LEASE, 2200 + slot, into))
+                got = "".join(sh.until_raw(r"IN-\d+-\d+-", 15))
+                said.write(sd.clean_output(got) + "\n")
+                res.ok(f"in: {name} has what came to its port, whole", f"IN-1452-{sum(into)}-" in got)
+                sh.console_detach()
+            if direct:
+                qmp("set_link", name="uplink", up=False)
+                down = outside.wait(lambda: not int(re.search(r"its state now ([0-9a-f]+)", ask("net status"))[1], 16) >> 1 & 1, 10)
+                qmp("set_link", name="uplink", up=True)
+                up = outside.wait(lambda: int(re.search(r"its state now ([0-9a-f]+)", ask("net status"))[1], 16) >> 1 & 1, 10)
+                a = count()
+                peer.send(outside.packet(9999, outside.LEASE, 2200, b"after"))
+                res.ok("the cable out and in is seen, and frames come again", down and up and outside.wait(lambda: count() > a, 10))
+            has = "net uplink" in ask("help net")
+            if not has:
+                res.block(f"net uplink {'bridges two machines, tagged and untagged' if direct else 'is refused, and NAT goes on'}", "this build's shell has no such command (G2, N2)")
+            else:
+                ask("net switch edge")
+                got = ask("net uplink edge trunk 10,20")
+                if direct:
+                    res.block("net uplink bridges two machines", f"it is there and said {got!r}, but the end-to-end test is N2's")
+                else:
+                    res.ok("net uplink is refused", "bridge requires a supported direct NIC" in got, repr(got))
+                    res.ok("and NAT goes on", "192.0.2.15" in ask("net list"))
+            for name in ("web", "app"):
+                ask(f"vm stop {name}")
+            sent = {f[6:12] for f in outside.frames}
+            res.ok("every frame from this side had the station's address", sent == {MAC}, sorted(x.hex(":") for x in sent))
+            res.ok("none was longer than 1514 bytes", max(map(len, outside.frames)) <= 1514)
+    finally:
+        outside.over.set()
+        outside.join()
+        peer.close()
+        said.close()
+    a, b = pcap(f"{out}/live-peer.pcap"), pcap(f"{out}/live-qemu.pcap")
+    res.ok("each frame that the peer has from the card is in QEMU's own PCAP", {f for f in a if f[6:12] == MAC} <= set(b), f"{len(a)} at the peer, {len(b)} in QEMU")
+
+
+def script(res, tmp):
+    """tools/shell.sh on a terminal of its own, with PEER."""
+    print("== tools/shell.sh with PEER ==")
+    d = tempfile.mkdtemp(prefix="script-", dir=tmp)
+    peer = Peer(d, f"{res.out}/script-peer.pcap")
+    outside = Outside(peer)
+    outside.start()
+    pid, fd = pty.fork()
+    if not pid:
+        os.environ.update(PEER=d, PEER_MAC=MAC.hex(":"), PEER_PCAP=f"{res.out}/script-qemu.pcap", SMP="2", MEM="4096")
+        os.execv(f"{HERE}/shell.sh", ["shell.sh", f"{d}/run"])
+    text = b""
+
+    def until(what, seconds):
+        nonlocal text
+        end = time.monotonic() + seconds
+        while what not in text and time.monotonic() < end:
+            if select.select([fd], [], [], 0.5)[0]:
+                try:
+                    text += os.read(fd, 65536)
+                except OSError:
+                    break
+        return what in text
+    try:
+        res.ok("it starts", until(b"Type help for the commands.", 90) and until(b"ratvisor> ", 10))
+        res.ok("ratvisor asks the peer for an address", outside.wait(lambda: any(f[:12] == ALL + MAC and f[23:24] == b"\x11" for f in outside.frames), 20))
+        time.sleep(1)
+        for c in b"net list":
+            os.write(fd, bytes([c]))
+            time.sleep(0.05)
+        os.write(fd, b"\r")
+        res.ok("and has the one that the peer gave", until(b"192.0.2.15", 10))
+        os.write(fd, b"\x01x")
+        until(b"\0never", 3)
+    finally:
+        try:
+            for _ in range(50):
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(pid, signal.SIGTERM)
+                os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        outside.over.set()
+        outside.join()
+        peer.close()
+        with open(f"{res.out}/script-terminal.txt", "wb") as f:
+            f.write(text)
+
+
+def main():
+    a = argparse.ArgumentParser(usage=__doc__)
+    a.add_argument("out")
+    which = a.add_mutually_exclusive_group(required=True)
+    which.add_argument("--direct", action="store_true")
+    which.add_argument("--firmware", action="store_true")
+    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "script"))
+    a.add_argument("--driver")
+    a = a.parse_args()
+    parts = a.part or (["driver", "broken", "live", "script"] if a.direct else ["driver", "live"])
+    out = os.path.abspath(a.out)
+    os.makedirs(out, exist_ok=True)
+    res = Results(out)
+    # Sockets have short names, and the memory that QEMU's card and this process share is no file on a drive.
+    tmp = tempfile.mkdtemp(prefix="uplink-", dir="/tmp")
+    try:
+        if "driver" in parts or "broken" in parts:
+            os.makedirs(f"{tmp}/build")
+            elf = compile_driver(f"{tmp}/build", a.driver)
+            ram = f"{tmp}/ram"
+            with open(ram, "wb") as f:
+                f.truncate(64 << 20)
+            fd = os.open(ram, os.O_RDWR)
+            d = Driver(elf, fd)
+            if a.direct:
+                if "driver" in parts:
+                    driver_direct(res, d, tmp, ram)
+                if "broken" in parts:
+                    driver_broken(res, d)
+            else:
+                print("== The compiled driver without a card of its own ==")
+                d.new(None)
+                got = [d.role(r) for r in (NAT, ACCESS, TRUNK)] + [d.take_role(r, IGB) for r in (NAT, ACCESS, TRUNK)] + [d.works(), d.free(), d.link(), d.take(TO), d.take_wide(TO, 0), d.out_wide(frame(100, FAR, WEB), 0)]
+                res.ok("it gives no role, takes and sends nothing, and touches no register", not any(got), got)
+                res.ok("and there is nothing to stop", d.stop() == 1)
+        if "live" in parts:
+            live(res, tmp, "igb" if a.direct else "virtio-net-pci")
+        if "script" in parts:
+            script(res, tmp)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        res.ok("it ran to its end", False, repr(e))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    sys.exit(res.end())
+
+
+if __name__ == "__main__":
+    main()
