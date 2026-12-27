@@ -42,8 +42,10 @@ MANY = b"\xff" * 6
 
 RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
-use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of};
-use rv_switch::{add_switch, graph_check, inherit, plug, unplug};
+use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded};
+use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of};
+use rv_switch::{NO_NUMBER, add_switch, edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink};
+use rv_switch::{edit_uplink, graph_check, inherit, network_in, number, plan, plug, unplug, vlan_in, vlans_in};
 use rv_vm::{Turns, new_turns, owner_at};
 
 unsafe extern "C" {
@@ -62,12 +64,13 @@ pub extern "C" fn t_run(hw: &mut Hw, layout: &Layout)
     script(hw, layout, &mut turns, &mut lease, &mut ways, &mut fours, &mut sixes, &mut wires);
 }
 
-/// The length of what goes outside, and from bit 32 on whether there was anything to do.
+/// The length of what goes outside, from bit 32 on whether there was anything to do, and from bit 40 on where it is. `received`
+/// is the length of what came from there.
 #[unsafe(no_mangle)]
-pub extern "C" fn t_net(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &mut Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires) -> u64
+pub extern "C" fn t_net(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease, ways: &mut Ways, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], wires: &mut Wires, received: u64) -> u64
 {
-    let frame = net_run_switched(hw, layout, turns, lease, ways, fours, sixes, wires, 0);
-    frame.len % 0x1_0000_0000 + if frame.busy { 0x1_0000_0000 } else { 0 }
+    let frame = net_run_switched(hw, layout, turns, lease, ways, fours, sixes, wires, received);
+    frame.len % 0x1_0000_0000 + if frame.busy { 0x1_0000_0000 } else { 0 } + frame.at % 0x100_0000 * 0x100_0000_0000
 }
 
 #[unsafe(no_mangle)]
@@ -85,14 +88,14 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         return graph_check(&wires.graph) as u64;
     }
     if what == 4 {
-        admit(hw, wires, vm, a != 0);
+        admit(hw, wires, lease, fours, sixes, vm, a != 0);
         return 1;
     }
     if what == 5 {
         return settle(hw, wires, vm) as u64;
     }
     if what == 6 {
-        leave(hw, wires, ways, lease, fours, sixes, vm);
+        leave(hw, wires, lease, fours, sixes, vm);
         return 1;
     }
     if what == 7 {
@@ -118,7 +121,93 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         wires.graph.uplink.vlans = *vlans;
         return graph_check(&wires.graph) as u64;
     }
+    if what == 13 {
+        return edit_switch(&mut wires.graph, a, b, 0);
+    }
+    if what == 14 {
+        return edit_unswitch(&mut wires.graph, a);
+    }
+    // From here on `b` has the switch in its lowest 16 bits, and above them the machines that run.
+    if what == 15 {
+        return edit_port(&mut wires.graph, b / 0x1_0000, vm, a % 256, b % 0x1_0000, a / 256, vlans);
+    }
+    if what == 16 {
+        return edit_gateway(&mut wires.graph, b / 0x1_0000, lease.address, lease.mask, b % 0x1_0000, vlans[0], vlans[1], a);
+    }
+    if what == 17 {
+        return edit_ungateway(&mut wires.graph, b / 0x1_0000, forwarded(ways), b % 0x1_0000, a);
+    }
+    if what == 18 {
+        return edit_uplink(&mut wires.graph, b / 0x1_0000, forwarded(ways), a % 256, b % 0x1_0000, a / 256, vlans, 0x0252_5600_00ff);
+    }
+    if what == 19 {
+        return edit_unuplink(&mut wires.graph, b / 0x1_0000);
+    }
+    if what == 20 {
+        return forward_add(wires, ways, a, vm, b);
+    }
+    if what == 21 {
+        return forward_remove(ways, a);
+    }
+    if what == 22 {
+        return forward_back(wires, ways, a % 0x1_0000, vm, a / 0x1_0000, b);
+    }
+    if what == 23 {
+        forget(ways, vm);
+        return 1;
+    }
+    if what == 24 {
+        return edit_unplug(&mut wires.graph, vm);
+    }
+    if what == 25 {
+        // The network outside: ratvisor's address, the mask, the router and its card, and the name server.
+        lease.address = vlans[0];
+        lease.mask = vlans[1];
+        lease.router = vlans[2];
+        lease.names = vlans[4];
+        lease.hosts[0] = vlans[2];
+        lease.cards[0] = vlans[3];
+        lease.state = 3;
+        lease.next = 0xffff_ffff_ffff;
+        lease.until = 0xffff_ffff_ffff;
+        return 1;
+    }
+    if what == 26 {
+        return wires.graph.ports[vm as usize].binding;
+    }
+    if what == 27 {
+        let p = plan(&wires.graph, vm);
+        return if a < 32 { p.vlans[a as usize] } else if a == 32 { p.link } else if a == 33 { p.port } else if a == 34 { p.net } else { p.mac };
+    }
+    if what == 28 {
+        return edit_inherit(&mut wires.graph, 0, a, vm, b);
+    }
     0
+}
+
+/// What the parsers say of `len` bytes, which `b` more are behind.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_text(what: u64, bytes: &[u8; 64], from: u64, to: u64) -> u64
+{
+    let text: &[u8] = bytes;
+    if what == 0 {
+        return vlan_in(text, from as usize, to as usize);
+    }
+    if what == 1 {
+        let v = vlans_in(text, from as usize, to as usize);
+        let mut all = v.count;
+        let mut i: u64 = 0;
+        while i < 4 {
+            all = all * 0x1000 + v.vlans[i as usize] % 0x1000;
+            i += 1;
+        }
+        return all;
+    }
+    if what == 2 {
+        return network_in(text, from as usize, to as usize);
+    }
+    let n = number(text, from as usize, to as usize, 65535);
+    if n == NO_NUMBER { 0xffff_ffff } else { n }
 }
 """
 
@@ -128,7 +217,8 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; 
 extern u64 shared_words[], vm_ranges[], rv_mac[], rv_buffer[], area_memory[];
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 void t_run(void *hw, u64 *layout);
-u64 t_net(void *, u64 *, void *, void *, void *, void *, void *, void *);
+u64 t_net(void *, u64 *, void *, void *, void *, void *, void *, void *, u64);
+u64 t_text(u64, u8 *, u64, u64);
 u64 t_do(void *, void *, void *, void *, void *, void *, u64, u64, u64, u64, u64 *);
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     register long r10 asm("r10") = d, r8 asm("r8") = e, r9 asm("r9") = f; long r;
@@ -204,7 +294,14 @@ void script(void *hw, u64 *layout, void *turns, void *lease, void *ways, void *f
             }
             continue;
         } else if (q[0] == 104) r = R16(m, SENT + 4098);                        /* how many were taken from it */
-        else if (q[0] == 105) r = t_net(hw, layout, turns, lease, ways, fours, sixes, wires);
+        else if (q[0] == 105) {                         /* the network's turn, with a frame from outside if there are bytes; then what goes there */
+            u8 *shared = (u8 *)rv_buffer[0];
+            for (u64 i = 0; i < q[12]; i++) shared[131072 + 10 + i] = data[i];
+            r = t_net(hw, layout, turns, lease, ways, fours, sixes, wires, q[12]);
+            say(&r, 8);
+            say(shared + (r >> 40), r & 0xffffffff);
+            continue;
+        } else if (q[0] == 107) r = t_text(q[2], data, q[3], q[4]);
         else if (q[0] == 106) rv_mac[0] = q[2];
         else end(6);
         say(&r, 8);
@@ -367,6 +464,23 @@ class Lab:
         self.program.stdin.flush()
         return struct.unpack("<Q", self.read(8))[0]
 
+    def turn(self, frame=b""):
+        """One turn of the network, with a frame from outside or none. The result is what goes there, and whether there was anything to do."""
+        if frame:
+            self.capture("wire", frame)
+        numbers = [105, 0, 0, 0] + [0] * 8
+        self.program.stdin.write(struct.pack("<13Q", *numbers, len(frame)) + frame)
+        self.program.stdin.flush()
+        r = struct.unpack("<Q", self.read(8))[0]
+        out = self.read(r % 2**32)
+        if out:
+            self.capture("wire", out)
+        return out, bool(r >> 32 & 1)
+
+    def text(self, what, text, before=b"", behind=b""):
+        data = (before + text + behind).ljust(64, b" ")
+        return self.ask(107, 0, what, len(before), [len(before) + len(text)], data)
+
     def is_(self, what, got, want):
         self.checks += 1
         if got != want:
@@ -416,13 +530,13 @@ class Lab:
         return frames
 
     def run(self, most=200):
-        """Runs the network until it has nothing to do. The result is the lengths of what went outside."""
+        """Runs the network until it has nothing to do. The result is what went outside."""
         out = []
         for _ in range(most):
-            r = self.ask(105)
-            if r % 2**32:
-                out.append(r % 2**32)
-            if not r >> 32:
+            frame, busy = self.turn()
+            if frame:
+                out.append(frame)
+            if not busy:
                 return out
         raise Wrong("the network does not come to rest")
 
@@ -671,11 +785,11 @@ def outside(lab, rng, rounds):
     lab.is_("an uplink", lab.ask(12, 0, ACCESS, 7, [10]), 1)
     lab.ask(106, 0, 0x010203040502)
     before = lab.run()
-    lab.is_("ratvisor's own questions are short", max(before, default=0) <= 342, True)
+    lab.is_("ratvisor's own questions are short", max(map(len, before), default=0) <= 342, True)
     for vm, tag in ((0, None), (1, None), (2, 10)):
         for to in (MANY, bytes.fromhex("02aabbccddee"), ROUTER):
             lab.send(vm, frame_of(to, mac(lab, vm), body_of(1400), tag=tag))
-    lab.is_("nothing goes outside", [n for n in lab.run() if n > 342], [])
+    lab.is_("nothing goes outside", [len(f) for f in lab.run() if len(f) > 342], [])
 
 
 def refused(lab, rng, rounds):
@@ -715,7 +829,206 @@ def anything(lab, rng, rounds):
     lab.is_("some of them go on", passed > rounds // 10, True)
 
 
-SCENARIOS = [unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
+# ---- What is typed: the reasons, and the words for a guest. The numbers are rv_switch's.
+
+(DONE, UNKNOWN_SWITCH, SWITCH_EXISTS, SWITCH_IN_USE, BAD_VLANS, NEEDS_UNMANAGED, NO_GATEWAY_SLOT, BAD_ADDRESS, OVERLAPS, STOP_FIRST,
+ FORWARDS_FIRST, PORT_TAKEN, NO_NAT, UPLINK_IN_USE, NAT_FIRST, STOP_ALL_FIRST, UNAVAILABLE, NEEDS_DIRECT, NO_SWITCH_SLOT, GATEWAY_EXISTS,
+ NO_SUCH_GATEWAY, NO_SUCH_UPLINK, BAD_PORT, NO_FORWARD_SLOT, REFUSED) = range(25)
+LOCAL, ROUTE, NAT, BOTH = range(4)
+
+
+def ip(text):
+    return int.from_bytes(bytes(map(int, text.split("."))), "big")
+
+
+def segment(lab, switch, vlan, address, mode, runs=0):
+    return lab.ask(16, 0, mode, switch + (runs << 16), [vlan, ip(address)])
+
+
+def edits(lab, rng, rounds):
+    """Every reason for which a change is refused, at its bound."""
+    def port(vm, mode, switch=0, vlans=(), runs=0):
+        return lab.ask(15, vm, mode + 256 * len(vlans), switch + (runs << 16), vlans)
+
+    def uplink(mode, switch, vlans, runs=0):
+        return lab.ask(18, 0, mode + 256 * len(vlans), switch + (runs << 16), vlans)
+
+    for vm in range(6):
+        lab.machine(vm)
+    lab.is_("eight switches", [lab.ask(13, 0, 10 + n, 100 + n) for n in range(8)], [DONE] * 8)
+    lab.is_("a ninth", lab.ask(13, 0, 30, 130), NO_SWITCH_SLOT)
+    lab.is_("a name twice", lab.ask(13, 0, 30, 100), SWITCH_EXISTS)
+    lab.is_("no switch", lab.ask(14, 0, 99), UNKNOWN_SWITCH)
+    lab.is_("taken away", lab.ask(14, 0, 17), DONE)
+    lab.is_("access", port(0, ACCESS, 10, [10]), DONE)
+    lab.is_("trunk", port(1, TRUNK, 10, [20, 30]), DONE)
+    lab.is_("eight VLANs", port(2, TRUNK, 11, list(range(4087, 4095))), DONE)
+    for what, got, want in (
+            ("a switch that is used", lab.ask(14, 0, 10), SWITCH_IN_USE), ("an unknown switch", port(3, ACCESS, 99, [1]), UNKNOWN_SWITCH),
+            ("VLAN 0", port(3, ACCESS, 10, [0]), BAD_VLANS), ("VLAN 4095", port(3, ACCESS, 10, [4095]), BAD_VLANS),
+            ("a VLAN twice", port(3, TRUNK, 10, [7, 7]), BAD_VLANS), ("no VLAN", port(3, TRUNK, 10, []), BAD_VLANS),
+            ("a running machine", port(3, ACCESS, 10, [10], runs=8), STOP_FIRST), ("back to private", port(3, PRIVATE, runs=8), STOP_FIRST)):
+        lab.is_(what, got, want)
+    for address, want in (("10.40.10.2", BAD_ADDRESS), ("11.0.0.1", BAD_ADDRESS), ("172.32.0.1", BAD_ADDRESS), ("192.169.0.1", BAD_ADDRESS),
+                          ("10.213.9.1", OVERLAPS)):
+        lab.is_(address, segment(lab, 10, 10, address, BOTH), want)
+    lab.is_("a trunk has it", segment(lab, 10, 20, "10.40.20.1", LOCAL), NEEDS_UNMANAGED)
+    lab.is_("a machine there runs", segment(lab, 10, 10, "10.40.10.1", BOTH, runs=1), STOP_FIRST)
+    lab.is_("one elsewhere runs", segment(lab, 10, 10, "10.40.10.1", BOTH, runs=2), DONE)
+    lab.is_("twice", segment(lab, 10, 10, "10.40.11.1", BOTH), GATEWAY_EXISTS)
+    lab.is_("the network of another", segment(lab, 11, 10, "10.40.10.1", LOCAL), OVERLAPS)
+    lab.is_("a trunk where ratvisor is the router", port(3, TRUNK, 10, [10, 40]), NEEDS_UNMANAGED)
+    lab.is_("the uplink there", uplink(TRUNK, 10, [10]), NEEDS_UNMANAGED)
+    lab.is_("the uplink beside a gateway to outside", uplink(ACCESS, 11, [5]), NAT_FIRST)
+    lab.is_("a forward", lab.ask(20, 0, 2200, 22), DONE)
+    lab.is_("the gateway has one behind it", lab.ask(17, 0, 10, 10), FORWARDS_FIRST)
+    lab.is_("the port again", lab.ask(20, 4, 2200, 22), PORT_TAKEN)
+    lab.is_("a trunk", lab.ask(20, 1, 2201, 22), NO_NAT)
+    for bad in (0, 67, 68, 40000, 65536):
+        lab.is_(f"port {bad}", lab.ask(20, 4, bad, 22), BAD_PORT)
+    lab.is_("the machine's port 0", lab.ask(20, 4, 2202, 0), BAD_PORT)
+    lab.is_("the machine's port 65536", lab.ask(20, 4, 2202, 65536), BAD_PORT)
+    lab.is_("64 forwards", [lab.ask(20, 4, 3000 + n, 22) for n in range(64)], [DONE] * 63 + [NO_FORWARD_SLOT])
+    lab.ask(23, 4)
+    lab.is_("taken away", lab.ask(21, 0, 2200), DONE)
+    lab.is_("not there", lab.ask(21, 0, 2200), BAD_PORT)
+    lab.is_("a machine there runs", lab.ask(17, 0, 10, 10 + (1 << 16)), STOP_FIRST)
+    lab.is_("the gateway", lab.ask(17, 0, 10, 10), DONE)
+    lab.is_("no gateway", lab.ask(17, 0, 10, 10), NO_SUCH_GATEWAY)
+    lab.is_("sixteen", [segment(lab, 12, 100 + n, f"192.168.{n}.1", ROUTE) for n in range(17)], [DONE] * 16 + [NO_GATEWAY_SLOT])
+    lab.is_("a gateway without a port", lab.ask(14, 0, 12), SWITCH_IN_USE)
+    lab.is_("machines run", uplink(ACCESS, 11, [5], runs=4), STOP_ALL_FIRST)
+    lab.is_("the uplink", uplink(ACCESS, 11, [5]), DONE)
+    lab.is_("another", uplink(ACCESS, 10, [6]), UPLINK_IN_USE)
+    lab.is_("a gateway on the wire", segment(lab, 11, 5, "10.1.1.1", LOCAL), NEEDS_UNMANAGED)
+    lab.is_("a forward beside it", lab.ask(20, 4, 2200, 22), UPLINK_IN_USE)
+    lab.is_("not while they run", lab.ask(19, 0, 0, 1 << 16), STOP_ALL_FIRST)
+    lab.is_("no uplink", [lab.ask(19), lab.ask(19)], [DONE, NO_SUCH_UPLINK])
+    lab.ask(25, 0, 0, 0, [ip("10.7.3.9"), ip("255.255.0.0"), ip("10.7.0.1"), 1, 0])
+    lab.ask(17, 0, 100, 12)
+    lab.is_("the network outside", [segment(lab, 13, 9, a, LOCAL) for a in ("10.7.200.1", "10.8.200.1")], [OVERLAPS, DONE])
+
+
+def typed(lab, rng, rounds):
+    """What the parsers take, wherever it is in the line."""
+    for before, behind in ((b"", b""), (b"x 9", b" 7"), (b"1", b"2,3")):
+        for text, want in ((b"1", 1), (b"4094", 4094), (b"0", 0), (b"4095", 0), (b"01", 0), (b"", 0), (b"-1", 0), (b"1a", 0), (b" 1", 0), (b"99999999999999999999999", 0)):
+            lab.is_(f"VLAN {text}", lab.text(0, text, before, behind), want)
+        for text, want in ((b"10", [10]), (b"10,20", [10, 20]), (b"1,2,3,4,5,6,7,8", [1, 2, 3, 4, 5, 6, 7, 8]), (b"1,2,3,4,5,6,7,8,9", []), (b"10,", []),
+                           (b",10", []), (b"10,,20", []), (b"10,10", []), (b"10, 20", []), (b"10,4095", []), (b"", [])):
+            number = len(want)
+            for v in (want + [0] * 4)[:4]:
+                number = number * 4096 + v
+            lab.is_(f"VLANs {text}", lab.text(1, text, before, behind), number)
+        for text, want in ((b"10.40.10.1/24", ip("10.40.10.1")), (b"255.255.255.255/24", 2**32 - 1), (b"10.40.10.1/23", 0), (b"10.40.10.1", 0), (b"10.40.10/24", 0),
+                           (b"10.40.10.1.1/24", 0), (b"10.40.10.256/24", 0), (b"10.40.010.1/24", 0), (b"10..10.1/24", 0), (b"/24", 0), (b"24", 0), (b"", 0)):
+            lab.is_(f"network {text}", lab.text(2, text, before, behind), want)
+
+
+def told(lab, rng, rounds):
+    """What a guest is to be told of its port."""
+    three(lab)
+    lab.machine(3)
+    lab.machine(4)
+    lab.is_("unplugged", lab.ask(24, 4), DONE)
+    for vm in range(3):
+        lab.ask(6, vm)
+    lab.is_("a gateway", segment(lab, 9, 5, "10.40.10.1", BOTH), DONE)
+    lab.is_("one that leads nowhere", segment(lab, 9, 6, "10.40.11.1", LOCAL), DONE)
+    lab.is_("at the first", lab.ask(15, 1, ACCESS + 256, 9, [5]), DONE)
+    lab.is_("at the second", lab.ask(15, 0, ACCESS + 256, 9, [6]), DONE)
+    for vm, link, port, net, vlans in (
+            (0, 1, 0x102, 1480, [6 + (2 << 16), ip("10.40.11.2"), 24, ip("10.40.11.1")]),
+            (1, 1, 0x102, 1480 + (ip("10.40.10.1") << 32), [5 + (2 << 16), ip("10.40.10.3"), 24, ip("10.40.10.1")]),
+            (2, 1, 0x203, 0, [10, 0, 0, 0, 20, 0, 0, 0]),
+            (3, 1, 0, 1480 + (ip("10.213.3.1") << 32), [1 << 16, ip("10.213.3.2"), 24, ip("10.213.3.1")]),
+            (4, 2, 1, 0, [])):
+        lab.is_(f"machine {vm}", [lab.ask(27, vm, n) for n in range(32)], vlans + [0] * (32 - len(vlans)))
+        lab.is_(f"its link, port, network and card", [lab.ask(27, vm, 32 + n) for n in range(4)], [link, port, net, int.from_bytes(mac(lab, vm), "little")])
+
+
+# ---- Forwards.
+
+def packet(source, to, protocol, ports, body=b"", ttl=64, more=0, options=b""):
+    """An IPv4 packet of UDP or TCP, with right checksums."""
+    def total(data):
+        data += b"\0" * (len(data) % 2)
+        n = sum(struct.unpack(f">{len(data) // 2}H", data))
+        while n >> 16:
+            n = (n & 0xffff) + (n >> 16)
+        return 0xffff - n
+    source, to = ip(source).to_bytes(4, "big"), ip(to).to_bytes(4, "big")
+    if protocol == 17:
+        inner = struct.pack(">HHHH", *ports, 8 + len(body), 0) + body
+        inner = inner[:6] + (total(source + to + struct.pack(">HH", 17, len(inner)) + inner) or 0xffff).to_bytes(2, "big") + inner[8:]
+    elif protocol == 6:
+        inner = struct.pack(">HHIIBBHHH", *ports, 1, 0, 0x50, 2, 1000, 0, 0) + body
+        inner = inner[:16] + total(source + to + struct.pack(">HH", 6, len(inner)) + inner).to_bytes(2, "big") + inner[18:]
+    else:
+        inner = struct.pack(">BBHHH", ports[0], 0, 0, 7, ports[1]) + body
+        inner = inner[:2] + total(inner).to_bytes(2, "big") + inner[4:]
+    head = struct.pack(">BBHHHBBH", 0x45 + len(options) // 4, 0, 20 + len(options) + len(inner), 1, more, ttl, protocol, 0) + source + to + options
+    return head[:10] + total(head).to_bytes(2, "big") + head[12:] + inner
+
+
+WIRE = bytes.fromhex("0202030405aa")                             # the router outside
+CARD = bytes.fromhex("020504030201")                             # ratvisor's own, as `rv_mac` has it
+
+
+def with_outside(lab):
+    lab.ask(106, 0, int.from_bytes(CARD, "little"))
+    lab.ask(25, 0, 0, 0, [ip("192.0.2.9"), ip("255.255.255.0"), ip("192.0.2.1"), int.from_bytes(WIRE, "big"), ip("192.0.2.1")])
+    lab.run()
+
+
+def ipv4(frames):
+    return [f for f in frames if f[12:14] == b"\x08\0"]
+
+
+def forwards(lab, rng, rounds):
+    """A forward outlasts a stop, and is open only while its machine runs, for the port that it was made for."""
+    lab.machine(0)
+    lab.machine(5)
+    with_outside(lab)
+    lab.is_("made", lab.ask(20, 5, 2200, 22), DONE)
+
+    def tries(want, what, vm=5, port=2200):
+        for protocol in (6, 17):
+            lab.turn(frame_of(CARD, WIRE, packet("192.0.2.77", "192.0.2.9", protocol, (5555, port), b"hello")))
+            got = ipv4(lab.got(vm))
+            lab.is_(what, len(got), int(want))
+            if got:
+                inner = got[0][34:]
+                lab.is_("for it, and from outside", (got[0][:12], got[0][26:34], inner[2:4]),
+                        (mac(lab, vm) + ROUTER, ip("192.0.2.77").to_bytes(4, "big") + bytes([10, 213, vm, 2]), b"\0\x16"))
+            lab.room(vm, len(got))
+
+    tries(True, "while it runs")
+    lab.ask(6, 5)
+    tries(False, "stopped")
+    lab.ask(4, 5)
+    tries(True, "started again")
+    lab.ask(7, 5, 0, 9)
+    tries(False, "another owner of the place")
+    lab.ask(4, 5)
+    tries(True, "and that one is let in")
+    binding = lab.ask(26, 5)
+    lab.is_("unplugged", lab.ask(24, 5), DONE)
+    tries(False, "unplugged")
+    lab.ask(4, 5)
+    tries(False, "and let in")
+    lab.is_("private again", lab.ask(15, 5, PRIVATE), DONE)
+    lab.ask(4, 5)
+    tries(False, "another binding, though the forward was not forgotten")
+    lab.is_("from the drive, of the old binding", lab.ask(22, 5, 2300 + (binding << 16), 22), REFUSED)
+    lab.is_("and of this one", lab.ask(22, 5, 2300 + (lab.ask(26, 5) << 16), 22), DONE)
+    tries(True, "the new one", port=2300)
+    tries(False, "the old one is gone")
+    lab.is_("taken away", lab.ask(21, 0, 2300), DONE)
+    tries(False, "after that", port=2300)
+
+
+SCENARIOS = [edits, typed, told, forwards, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, private, beside, outside, refused, anything]
 
 
 def main():

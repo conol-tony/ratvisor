@@ -1,10 +1,11 @@
 pub mod Allows
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use ltb
 pub from native.Bool use eqb, leb
 pub from native.Bits use test_bit
-from std.Bool use Bool, cond, ◌||◌
+from std.Bool use Bool, ◌||◌
+pub from std.Bool use cond
 pub from std.Bool use false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌, ◌⊎◌
@@ -43,7 +44,7 @@ abbrev pub switch_at : Graph → ℕ → Switch
 switch_at g i = get_or g.switches i (record { id = 0; name_low = 0; name_high = 0 })
 
 abbrev pub gateway : Graph → ℕ → Gateway
-gateway g i = get_or g.gateways i (record { switch = 0; vlan = 0; address = 0; mode = 0 })
+gateway g i = get_or g.gateways i (record { switch = 0; vlan = 0; address = 0; mode = 0; policy = 0 })
 
 abbrev pub vlan_of : Port → ℕ → ℕ
 vlan_of p i = get_or p.vlans i 0
@@ -236,7 +237,28 @@ Rebound old new vm p =
       × ((i : ℕ) → i ≢ vm → port new i ≡ port old i)
       × (new.switches ≡ old.switches) × (new.gateways ≡ old.gateways) × (new.uplink ≡ old.uplink)
 
+abbrev pub uplink : Graph → Port
+uplink g = g.uplink
+
+-- Only place `i` of the gateways changes, to `w`, and the policy generation, which is the next, and which the row has.
+abbrev pub Regated : Graph → Graph → ℕ → Gateway → Type 0
+Regated old new i w =
+    (gateway new i ≡ record w { policy = old.uplink.binding + 1 }) × ((k : ℕ) → k ≢ i → gateway new k ≡ gateway old k)
+      × (new.ports ≡ old.ports) × (new.switches ≡ old.switches) × (new.uplink ≡ record old.uplink { binding = old.uplink.binding + 1 })
+
+-- Only the uplink changes, to `p`, with the next policy generation.
+abbrev pub Relinked : Graph → Graph → Port → Type 0
+Relinked old new p = new ≡ record old { uplink = record p { binding = old.uplink.binding + 1 } }
+
+-- Whether the 24 bits of `a`'s network and a network of `mask` with `b` in it have an address in common.
+abbrev pub meets : ℕ → ℕ → ℕ → Bool
+meets a b mask =
+    not (eqb b 0) && eqb (bit_and a (bit_and mask 4294967040)) (bit_and b (bit_and mask 4294967040))
+
 -- ---- The inventory's words.
+abbrev pub word : List ℕ → ℕ → ℕ
+word row i = get_or row i 0
+
 abbrev pub turned : ℕ → ℕ
 turned mac =
     ((((mac % 256 * 256 + mac / 256 % 256) * 256 + mac / 65536 % 256) * 256 + mac / 16777216 % 256) * 256
@@ -248,3 +270,24 @@ port_from row = record {
     vlans = [ get_or row 15 0, get_or row 16 0, get_or row 17 0, get_or row 18 0, get_or row 19 0, get_or row 20 0, get_or row 21 0, get_or row 22 0 ];
     mac = turned (get_or row 23 0); binding = get_or row 25 0
   }
+
+abbrev pub switch_from : List ℕ → Switch
+switch_from row = record { id = word row 0; name_low = word row 1; name_high = word row 2 }
+
+abbrev pub gateway_from : List ℕ → Gateway
+gateway_from row = record { switch = word row 0; vlan = word row 1; address = word row 2; mode = word row 4; policy = word row 5 }
+
+abbrev pub uplink_from : List ℕ → Port
+uplink_from row = record {
+    mode = cond (eqb (word row 0) 0) 0 (cond (leb (word row 0) 2) (word row 0 + 1) 4); switch = word row 1; count = word row 2;
+    vlans = [ word row 3, word row 4, word row 5, word row 6, word row 7, word row 8, word row 9, word row 10 ];
+    mac = turned (word row 11); binding = word row 13
+  }
+
+abbrev pub forward_row : ℕ → ℕ → ℕ → ℕ → List ℕ
+forward_row port id binding inner = [ port, id, binding, inner, 0, 0, 0, 0 ]
+
+-- What `n` decimal digits from `from_` on say.
+unfoldable pub decimal : List ℕ → ℕ → ℕ → ℕ
+decimal text from_ zero = 0
+decimal text from_ (suc n) = decimal text from_ n * 10 + (get_or text (from_ + n) 0 - 48)
