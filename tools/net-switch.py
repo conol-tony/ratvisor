@@ -17,6 +17,7 @@ other end of the card's cable (tools/net-uplink.py), or nothing with --no-nic.
 """
 import argparse
 import importlib.util
+import ipaddress
 import json
 import os
 import random
@@ -45,7 +46,7 @@ MANY = b"\xff" * 6
 
 RT = r"""
 use rv_hw::{Hw, Layout, hw_word_put};
-use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded, forwards_anew};
+use rv_net::{Lease, NO_TALK, NO_TALK_SIX, Six, Talk, TalkSix, Ways, Wires, admit, forget, forward_add, forward_back, forward_remove, forwarded, forwards_anew};
 use rv_net::{held, hold, keep_shut, profile_now, release};
 use rv_net::{leave, net_run_switched, no_lease, no_ways, no_wires, settle, stage_of, station_now, uplink_close, uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_nic::nic_stop;
@@ -192,6 +193,16 @@ pub extern "C" fn t_do(hw: &mut Hw, lease: &mut Lease, ways: &mut Ways, fours: &
         lease.state = 3;
         lease.next = 0xffff_ffff_ffff;
         lease.until = 0xffff_ffff_ffff;
+        return 1;
+    }
+    if what == 43 {
+        // The network outside over IPv6: ratvisor's address, the router, and the last half of the machine's own address.
+        lease.six.address = Six { high: vlans[0], low: vlans[1] };
+        lease.six.router = Six { high: vlans[2], low: vlans[3] };
+        lease.six.until = 0xffff_ffff_ffff;
+        lease.six.router_until = 0xffff_ffff_ffff;
+        lease.six.most = 1480;
+        lease.six.places[(vm % 64) as usize] = a;
         return 1;
     }
     if what == 26 {
@@ -1283,6 +1294,127 @@ def two_ways(lab, rng, rounds):
     lab.is_("from its port", answer(6, 5560, vm=5), [(2205, 5560)])
 
 
+SIX_OUTSIDE, SIX_PEER, SIX_FAR = "2001:db8:0:1::9", "2001:db8:0:1::1", "2001:db8:0:2::1"
+
+
+def six(text):
+    return ipaddress.IPv6Address(text).packed
+
+
+def packet_six(source, to, protocol, ports, body=b"", flags=2):
+    """An IPv6 packet of TCP or UDP, with right checksums."""
+    if protocol == 6:
+        inner, at = struct.pack(">HHIIBBHHH", *ports, 1, 0, 0x50, flags, 1000, 0, 0) + body, 16
+    else:
+        inner, at = struct.pack(">HHHH", *ports, 8 + len(body), 0) + body, 6
+    right = checksum_six(six(source), six(to), protocol, inner)
+    inner = inner[:at] + (right or 0xffff).to_bytes(2, "big") + inner[at + 2:]
+    return struct.pack(">IHBB", 6 << 28, len(inner), protocol, 64) + six(source) + six(to) + inner
+
+
+def checksum_six(source, to, protocol, inner):
+    data = source + to + struct.pack(">II", len(inner), protocol) + inner + b"\0" * (len(inner) % 2)
+    n = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while n >> 16:
+        n = (n & 0xffff) + (n >> 16)
+    return 0xffff - n
+
+
+def ipv6(frames):
+    """What there is of TCP and UDP over IPv6; and each of it has the right checksum."""
+    found = [f for f in frames if f[12:14] == b"\x86\xdd" and f[20] in (6, 17)]
+    for f in found:
+        if checksum_six(f[22:38], f[38:54], f[20], f[54:54 + int.from_bytes(f[18:20], "big")]):
+            raise Wrong(f"a wrong checksum: {f.hex()}")
+    return found
+
+
+def two_ways_six(lab, rng, rounds):
+    """As `two_ways`, over IPv6: a peer has its answer from the port that it spoke to, whether one way leads there or two."""
+    lab.machine(2)
+    lab.machine(5)
+    with_outside(lab)
+    def linked(*machines):
+        for vm in machines:
+            lab.ask(43, vm, vm, 0, [int.from_bytes(six(a)[i:i + 8], "big") for a in (SIX_OUTSIDE, "fe80::1") for i in (0, 8)])
+    def rest():
+        lab.run()
+        for vm in (2, 5):
+            lab.room(vm, len(lab.got(vm)))
+    def comes(protocol, there, port, source=SIX_PEER, vm=2):
+        """How many of one packet a machine gets, whose bytes are looked at."""
+        body = b"" if protocol == 6 else b"hello"
+        lab.turn(frame_of(CARD, WIRE, packet_six(source, SIX_OUTSIDE, protocol, (there, port), body), kind=0x86dd))
+        got = {v: lab.got(v) for v in (2, 5)}
+        for v in got:
+            lab.room(v, len(got[v]))
+        mine = ipv6(got[vm])
+        lab.is_("nobody else has it", ipv6(got[7 - vm]), [])
+        for f in mine:
+            lab.is_("for it, and from outside", (f[:12], f[20], f[22:54], f[54:58]),
+                    (mac(lab, vm) + ROUTER, protocol, six(source) + six(f"fd05:403:201:{vm}::{vm}"), struct.pack(">HH", there, 22)))
+        return len(mine)
+    def answer(protocol, there, inner=22, vm=2):
+        """The ports of what goes outside for a machine's answer."""
+        body = b"" if protocol == 6 else b"answer"
+        lab.send(vm, frame_of(ROUTER, mac(lab, vm), packet_six(f"fd05:403:201:{vm}::{vm}", SIX_PEER, protocol, (inner, there), body, flags=0x12), kind=0x86dd))
+        out = ipv6(lab.run())
+        for f in out:
+            lab.is_("from ratvisor's address to the peer", (f[:12], f[20], f[22:54]), (WIRE + CARD, protocol, six(SIX_OUTSIDE) + six(SIX_PEER)))
+        return [struct.unpack(">HH", f[54:58]) for f in out]
+
+    linked(2, 5)
+    rest()
+    lab.is_("one forward", lab.ask(20, 2, 2200, 22), DONE)
+    for protocol in (6, 17):
+        lab.is_(f"{protocol} at the only way", (comes(protocol, 5550, 2200), answer(protocol, 5550)), (1, [(2200, 5550)]))
+    lab.is_("and another", lab.ask(20, 2, 2201, 22), DONE)
+    for protocol in (6, 17):
+        lab.is_(f"{protocol}: the first of before goes on", answer(protocol, 5550), [(2200, 5550)])
+        for there, port in ((5555, 2200), (5556, 2201), (5557, 2201), (5558, 2200)):
+            lab.is_(f"{protocol} from {there} comes in at {port}", comes(protocol, there, port), 1)
+        for there, port in ((5556, 2201), (5555, 2200), (5558, 2200), (5557, 2201)):
+            lab.is_(f"{protocol} to {there} goes from {port}", answer(protocol, there), [(port, there)])
+        # The same peer's port at the other way in: the machine could not tell the two apart, so the second is not led in.
+        lab.is_(f"{protocol}: one that the machine could not tell from another", comes(protocol, 5555, 2201), 0)
+        lab.is_("the first comes in still", comes(protocol, 5555, 2200), 1)
+        lab.is_("and goes on", answer(protocol, 5555), [(2200, 5555)])
+        lab.is_("not from another link", comes(protocol, 5559, 2200, source=SIX_FAR), 0)
+        # What the machine begins itself is from neither port, so no answer to it is taken for a peer's.
+        lab.is_("what it begins itself", [(p >= 40000, there) for p, there in answer(protocol, 7000)], [(True, 7000)])
+    # Stopped and started again, both lead there, and nothing of before is known.
+    lab.ask(6, 2)
+    lab.is_("stopped", comes(6, 5555, 2200), 0)
+    lab.ask(4, 2)
+    linked(2, 5)
+    rest()
+    for protocol in (6, 17):
+        for there, port in ((5555, 2201), (5556, 2200)):
+            lab.is_(f"{protocol} again from {there} at {port}", (comes(protocol, there, port), answer(protocol, there)), (1, [(port, there)]))
+    # One is taken away, also while a peer waits: that one gets no answer from the other, and the other's goes on.
+    for protocol in (6, 17):
+        lab.is_("one more waits", comes(protocol, 5570, 2201), 1)
+    lab.is_("unforward", lab.ask(21, 0, 2201), DONE)
+    for protocol in (6, 17):
+        lab.is_(f"{protocol}: no answer from another port", (answer(protocol, 5570), answer(protocol, 5555)), ([], []))
+        lab.is_("the other", answer(protocol, 5556), [(2200, 5556)])
+        lab.is_("it leads nowhere", comes(protocol, 5555, 2201), 0)
+    # Read again from the drive, in the other order.
+    lab.is_("away", lab.ask(21, 0, 2200), DONE)
+    binding = lab.ask(26, 2) << 16
+    lab.ask(29)
+    for port in (2201, 2200):
+        lab.is_(f"{port} is back", lab.ask(22, 2, port + binding, 22), DONE)
+    for protocol in (6, 17):
+        for there, port in ((5560, 2200), (5561, 2201)):
+            lab.is_(f"{protocol} after that", (comes(protocol, there, port), answer(protocol, there)), (1, [(port, there)]))
+    # One port of its own, and another machine's same port, are nobody else's.
+    lab.is_("another machine's", lab.ask(20, 5, 2205, 22), DONE)
+    for protocol in (6, 17):
+        lab.is_("that one's, from its port", (comes(protocol, 5560, 2205, vm=5), answer(protocol, 5560, vm=5)), (1, [(2205, 5560)]))
+        lab.is_("and the first's stays", answer(protocol, 5560), [(2200, 5560)])
+
+
 def many_ways(lab, rng, rounds):
     """More peers than there are places for connections, at two ways in: none ever has an answer from the wrong port, and no connection that a
     machine opened itself is lost for them."""
@@ -2119,7 +2251,7 @@ def uplink_beside(lab, rng, rounds):
     lab.is_("nor from it", lab.run(), [])
 
 
-SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, two_ways, many_ways, full, pressed, leases, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, held_place, private, beside, outside, refused, anything]
+SCENARIOS = [edits, typed, told, drive, routed, unrouted, given, natted, natted_direct, cards, cables, uplink_access, uplink_trunk, uplink_anything, uplink_doubts, uplink_beside, forwards, two_ways, two_ways_six, many_ways, full, pressed, leases, unicast, lengths, tags, same_vlan, sources, flood, busy, shut, clone, held_place, private, beside, outside, refused, anything]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
