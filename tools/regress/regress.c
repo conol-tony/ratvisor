@@ -886,7 +886,10 @@ static void keeps(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     WORD(16, 0); WORD(19, vm + 1); STEP("vm start two"); is("one that a change makes", said("an unfinished change is about it"), 1); is("does not run", t_vm(shell, vm, 0), 1);
     is("no processor was called", seen.times, 0); WORD(12, 0); WORD(19, 0);
     STEP("vm start two"); is("and with none of that it starts", said("started vm two"), 1);
-    t_area(disks, 2, 0, 0); STEP("vm stop two"); STEP("net unswitch lan"); is("the switch goes", t_job(shell, 6), 0);
+    t_area(disks, 2, 0, 0); TYPE("vm stop two"); some_talks(fours, sixes, vm);
+    shared_words[512 + 1] = 0; seen.times = 0; TYPE("vm start two"); is("before the last one's connections were ended", seen.times > 0, 1); is("no gate is open", seen.stage, 0);
+    t_settle(hw, shell, disks, fours, sixes); is("and then it is, without them", t_gate(hw, shell, vm, 0) == 2 && whose(fours, sixes, 0, vm) == 0, 1);
+    STEP("vm stop two"); STEP("net unswitch lan"); is("the switch goes", t_job(shell, 6), 0);
     rv_files[1] = 0; cpu_count[0] = count; called = 0; shared_words[512 + 1] = at; lasts = 0;
 }
 

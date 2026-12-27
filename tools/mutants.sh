@@ -4386,8 +4386,8 @@ rv_vm ¦ c1-release-by-raw-clock ¦     cut.wrapping_sub(now)⏎ ¦     cut⏎
 ~rv_shell ¦ start-stuck-open ¦     wires.gates[slot].stage = SHUT;⏎    if status == STUCK { ¦     if status == STUCK {
 # Outside the proofs: which command is refused. A suspended machine's cable is taken out.
 ~rv_shell ¦ net-sealed-changed ¦     if sealed(disks, vm) {⏎        // Also ¦     if false {⏎        // Also
-# The gate opens although the connections of whoever was there before were not ended.
-rv_shell ¦ start-unforgotten ¦     if forgotten {⏎        wires.gates[slot] ¦     if true {⏎        wires.gates[slot]
+# Outside the proofs: gates. One opens although the connections of whoever was there before were not ended.
+~rv_shell ¦ start-unforgotten ¦     if forgotten {⏎        wires.gates[slot] ¦     if true {⏎        wires.gates[slot]
 # `vm start` is let through for a machine that the inventory has as suspended.
 rv_shell ¦ may-start-suspended ¦     if bank[at + 6] != 0 {⏎        put_text(hw, b"not started: it is ¦     if false {⏎        put_text(hw, b"not started: it is
 # The same for one that an unfinished change is about.
