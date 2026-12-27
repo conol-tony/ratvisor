@@ -2,7 +2,7 @@
 """The direct network card (crates/rv_nic) against an Ethernet peer that is a program of its own: one datagram of a socket is a
 frame. No interface, bridge or network of this computer is used, and no root is needed.
 
-usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|script ...] [--driver FILE]
+usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|script ...] [--driver FILE] [--tree DIR]
 
 --direct, with QEMU's 82576 (igb):
   driver   ratvisor's own compiled driver runs in this process, on the registers of QEMU's card (over qtest) and on memory that
@@ -10,6 +10,8 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|scri
   broken   the same code, on a card that is made up here and does what QEMU's never does: it does not stop, or says of a frame
            that it is damaged, that its tag was taken out, or that it goes on in the next buffer.
   live     build/ratvisor-shell.efi with that card: NAT, for two machines, seen from the wire and from the machines.
+  bridge   the same with `net uplink` typed: a trunk and an access port on the wire, four Linux machines at switches, and the cable
+           out and in; what each side gets is compared byte for byte. Then `net unuplink`, and NAT again.
   script   tools/shell.sh with PEER.
 --firmware, with a card that only the firmware drives:
   driver   the driver has no card: it gives no role, and touches no register.
@@ -17,10 +19,10 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|scri
 
 OUT gets PCAPs of both ends, every register access, what the consoles said and result.json. What needs a part of ratvisor that is
 not in this build is BLOCKED, and never passes. --driver compiles FILE for crates/rv_nic/src/lib.rt in `driver` and `broken`, to see
-that a wrong one is found.
+that a wrong one is found. --tree takes another checkout that is built, with its tools.
 
 Exit status: 0 if all is as it should be and nothing is blocked, 3 if what could be tried is, 1 if not."""
-import argparse, ctypes, importlib.util, json, mmap, os, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, base64, ctypes, gzip, hashlib, importlib.util, json, mmap, os, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.dont_write_bytecode = True
 sys.stdout.reconfigure(line_buffering=True)
@@ -159,7 +161,7 @@ def compile_driver(work, source=None):
     home = os.environ.get("RATTLE_HOME", os.path.expanduser("~/.rattle"))
     rattle, core = f"{home}/bin/rattle", f"{home}/toolchain/root/bazel-out/k8-fastbuild/bin/library/core/core"
     build = f"{ROOT}/build"
-    names = re.search(r"^crates=\((.*)\)$", open(f"{HERE}/build.sh").read(), re.M)[1].split()
+    names = re.search(r"^crates=\((.*)\)$", open(f"{ROOT}/tools/build.sh").read(), re.M)[1].split()
     text = open(source or f"{ROOT}/crates/rv_nic/src/lib.rt").read()
     assert text.count("\nfn take_role(") == 1
     os.makedirs(f"{work}/rv_nic")
@@ -756,7 +758,7 @@ class Outside(threading.Thread):
 
 
 def demo():
-    spec = importlib.util.spec_from_file_location("shell_demo", f"{HERE}/shell-demo.py")
+    spec = importlib.util.spec_from_file_location("shell_demo", f"{ROOT}/tools/shell-demo.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -767,6 +769,309 @@ ASK = ("perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in({port},INADDR_ANY))
        "for(1..5){{send(S,$d,0,$t);$r=\"\";vec($r,fileno(S),1)=1;if(select($r,undef,undef,2)){{recv(S,$b,2000,0);last}}}}"
        "print \"BACK\",$b eq reverse($d)?\"-whole-\":\"-wrong-\",length($b),\"-\\n\";"
        "recv(S,$b,2000,0);print \"IN-\",length($b),\"-\",unpack(\"%32C*\",$b),\"-\\n\"'")
+
+
+# ---- Linux in the machines.
+
+# In a machine: `take SECONDS` notes each frame of the type 88b5 that comes, with the tag that it had; `send TO SOURCE TAG BYTES SEED` sends one.
+FRAMES = r"""use strict; use warnings;
+my ($card) = grep { $_ ne "lo" } map { s{.*/}{}r } glob "/sys/class/net/e*";
+open(my $i, "<", "/sys/class/net/$card/ifindex"); my $index = <$i> + 0;
+my $type = $ARGV[0] eq "send" && $ARGV[3] ne "none" ? 0x8100 : 3;
+socket(my $s, 17, 3, unpack("S", pack("n", $type))) or die "socket: $!";
+bind($s, pack("S n i x12", 17, $type, $index)) or die "bind: $!";
+my $what = shift;
+if ($what eq "take") {
+    setsockopt($s, 263, 8, pack("i", 1)) or die "auxdata: $!";
+    open(my $o, ">", "/tmp/got") or die; select($o); $| = 1; select(STDOUT);
+    my $end = time + shift; my $count = 0;
+    while (time < $end) {
+        my $r = ""; vec($r, fileno($s), 1) = 1;
+        next unless select($r, undef, undef, 0.5);
+        my $data = "\0" x 4096; my $more = "\0" x 256; my $who = "\0" x 32;
+        my $iov = pack("P Q", $data, 4096);
+        my $h = pack("P Q P Q P Q Q", $who, 32, $iov, 1, $more, 256, 0);
+        my $n = syscall(47, fileno($s), $h, 0);
+        next if $n < 14;
+        my $frame = substr($data, 0, $n);
+        my ($status, undef, undef, undef, undef, $tci, $tpid) = unpack("L L L S S S S", substr($more, 16, 20));
+        next if unpack("n", substr($frame, 12, 2)) != 0x88b5 || ord(substr($who, 10, 1)) == 4;
+        my $tag = $status & 0x10 ? sprintf("%04x", $tci) : "none";
+        print $o join(" ", $n, $tag, unpack("H12 H12", $frame)), "\n";
+        open(my $f, ">", sprintf("/tmp/frame.%03d", $count++)); print $f substr($frame, 14); close $f;
+    }
+} else {
+    my ($to, $source, $tag, $size, $seed) = @ARGV;
+    my $body = join "", map { chr(($_ * 7 + int($_ / 251) + $seed) % 256) } 0 .. $size - 1;
+    my $frame = pack("H12 H12", $to, $source) . ($tag eq "none" ? "" : pack("n H4", 0x8100, $tag)) . pack("n", 0x88b5) . $body;
+    defined(send($s, $frame, 0)) ? print "sent ", length($frame), "\n" : print "refused: $!\n";
+}
+"""
+# `serve PORT` takes a million bytes over TCP and says if they are the right ones; `send TO PORT` sends them.
+STREAM = r"""use strict; use warnings; use Socket; $| = 1;
+my $data = join "", map { chr(($_ * 13 + int($_ / 256)) % 256) } 0 .. 999999;
+socket(my $s, AF_INET, SOCK_STREAM, 0); setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+if ($ARGV[0] eq "serve") {
+    bind($s, pack_sockaddr_in($ARGV[1], INADDR_ANY)) or die "bind: $!"; listen($s, 5);
+    while (my $peer = accept(my $a, $s)) {
+        my ($all, $part) = ("", ""); $all .= $part while sysread($a, $part, 65536);
+        my ($port, $who) = unpack_sockaddr_in($peer); print inet_ntoa($who), " ", length($all), " ", $all eq $data ? "same" : "other", "\n";
+    }
+} else {
+    $SIG{ALRM} = sub { print "no answer\n"; exit }; alarm(5);
+    connect($s, pack_sockaddr_in($ARGV[2], inet_aton($ARGV[1]))) or do { print "no answer: $!\n"; exit };
+    my $at = 0; $at += syswrite($s, $data, 65536, $at) while $at < length $data;
+    print "sent $at\n";
+}
+"""
+# Every IPv4 address that the machine has but its own loop, its default router, and its name servers.
+WHERE = r"""perl -e 'open F,"/proc/net/fib_trie";while(<F>){$l=$1 if /\|-- (\S+)/;$s{$l}=1 if /host LOCAL/&&$l!~/^127/}open F,"/proc/net/route";while(<F>){@f=split;$g=join ".",reverse unpack "C4",pack "H8",$f[2] if $f[1] eq "00000000"}open F,"/etc/resolv.conf";while(<F>){push @n,$1 if /^nameserver (\S+)/}print join(",",sort keys %s)," ",$g||"none"," ",join(",",@n)||"none","\n"'"""
+WORD = r"""perl -MSocket -e 'socket(S,2,2,0);$d="MARK"x363;$t=sockaddr_in(7,inet_aton("192.0.2.1"));for(1..3){send(S,$d,0,$t);$r="";vec($r,fileno(S),1)=1;if(select($r,undef,undef,1)){recv(S,$b,2000,0);last}}print defined $b&&$b eq reverse($d)?"whole":"nothing","\n"'"""
+
+
+class Guests:
+    """Machines with Linux, by their names. One console is on at a time."""
+
+    def __init__(self, sh, names, note=lambda text: None):
+        self.sh, self.names, self.note, self.said = sh, names, note, 0
+        self.mac = {name: bytes([0x02, 0x72, 0x61, 0x74, 0x76, 0x30 + n]) for n, name in enumerate(names)}
+
+    def line(self, text, timeout=40):
+        self.said += 1
+        mark = f"{os.getpid()}{self.said:05d}"
+        self.sh.io.sendall((f"echo; echo @@1@@{mark}0\n" + text + f"\necho; echo @@$?@@{mark}\n").encode())
+        out, _ = self.sh.until_raw(rf"@@\d+@@{mark}\r\n", timeout=timeout)
+        out = out[out.rindex(f"{mark}0\r\n") + len(mark) + 3:]
+        return re.sub(r"\x1b\[\??[0-9;]*[a-zA-Z]", "", out).replace("\r", "").strip()
+
+    def at(self, name, text, timeout=40):
+        self.sh.console_attach(name)
+        time.sleep(0.1)
+        out = self.line(text, timeout)
+        self.sh.console_detach()
+        self.note(f"{name}$ {text[:200]}\n{out}\n")
+        return out
+
+    def login(self, name):
+        self.sh.console_attach(name)
+        self.sh.io.sendall(b"\r")
+        self.sh.until(r"login: ", timeout=100)
+        self.sh.io.sendall(b"root\r")
+        self.sh.until(r"assword: ", timeout=30)
+        self.sh.io.sendall(b"ubuntu\r")
+        self.sh.until_raw(r"root@[\w-]+:~# ", timeout=60)
+        self.line("stty -echo; bind 'set enable-bracketed-paste off'; PS1=; PS2=; PROMPT_COMMAND=; dmesg -n 1")
+        for file, text in (("frames", FRAMES), ("stream", STREAM)):
+            data = base64.b64encode(gzip.compress(text.encode(), 9)).decode()
+            for i in range(0, len(data), 900):
+                self.line(f"echo {data[i:i + 900]} {'>' if i == 0 else '>>'} /tmp/{file}.b")
+            if self.line(f"base64 -d /tmp/{file}.b | gunzip > /tmp/{file}; md5sum < /tmp/{file}")[:32] != hashlib.md5(text.encode()).hexdigest():
+                raise RuntimeError(f"{name} has not got {file}")
+        # Its MTU is 1480 as DHCP says, and these tests are of the largest frames.
+        self.line("""perl -MSocket -e 'my ($c)=map{s{.*/}{}r}glob "/sys/class/net/e*";socket(S,2,2,0);ioctl(S,0x8922,pack("a16 i x20",$c,1500))'""")
+        self.sh.console_detach()
+
+    def carrier(self, name):
+        return self.at(name, "cat /sys/class/net/e*/carrier 2>&1")
+
+    def where(self, name):
+        """Its address, router and name server, once it has an address."""
+        return self.at(name, f"for i in $(seq 30); do {WHERE} | tee /tmp/w; grep -q '^[0-9]' /tmp/w && break; sleep 1; done").splitlines()[-1].split(" ")
+
+    def listen(self, name, seconds=300):
+        self.at(name, f"(perl /tmp/frames take {seconds} > /tmp/take.log 2>&1 &)")
+
+    def heard(self, name):
+        got = self.at(name, "cat /tmp/take.log; [ -s /tmp/got ] && paste -d' ' /tmp/got <(md5sum /tmp/frame.* | cut -c1-32)")
+        return [l for l in got.splitlines() if l.strip()]
+
+    def sends(self, name, to, tag, size, seed, source=None):
+        return self.at(name, f"perl /tmp/frames send {to.hex()} {(source or self.mac[name]).hex()} {'none' if tag is None else '%04x' % tag} {size} {seed}")
+
+
+def body(n, seed):
+    return bytes((i * 7 + i // 251 + seed) % 256 for i in range(n))
+
+
+def marked(to, source, tag, size, seed):
+    """The frame that `sends` sends, as it is with that tag."""
+    return to + source + (struct.pack(">HH", 0x8100, tag) if tag is not None else b"") + b"\x88\xb5" + body(size, seed)
+
+
+def noted(to, source, tag, size, seed):
+    """What `heard` says of it."""
+    return f"{size + 14} {'none' if tag is None else '%04x' % tag} {to.hex()} {source.hex()} {hashlib.md5(body(size, seed)).hexdigest()}"
+
+
+def bridge(res, tmp):
+    """`net uplink`, typed, with four machines at switches; and an independent peer on the wire."""
+    print("== net uplink, with four machines ==")
+    sd, out = demo(), res.out
+    d = tempfile.mkdtemp(prefix="bridge-", dir=tmp)
+    peer = Peer(d, f"{out}/bridge-peer.pcap")
+    args = [*peer.args(), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/bridge-qemu.pcap", "-qmp", f"unix:{d}/qmp,server=on,wait=off"]
+    said = open(f"{out}/bridge-console.txt", "w")
+    outside = None
+    try:
+        with sd.launch_shell(f"{out}/bridge", disk_mib=0, nic=False, smp=6, mem=6144, extra_qemu_args=args, qemu_timeout=420) as (sh, greeting):
+            def note(text):
+                said.write(text)
+                said.flush()
+
+            def ask(line, **more):
+                got = sh.ask(line, **more)[0]
+                note(f"ratvisor> {line}\n{got}\n")
+                return got
+
+            if "net uplink" not in ask("help net"):
+                res.block("net uplink bridges machines, tagged and untagged", "this build's shell has no such command (G2)")
+                return
+            state = lambda: ask("net status")
+            is_open = lambda: re.search(r"uplink\W.*\bopen\b", state()) is not None
+            soon = lambda what, seconds=20: any(what() or time.sleep(0.5) for _ in range(seconds * 2))
+            names = ["web", "app", "db", "far"]
+            for name in names:
+                ask(f"vm create {name} 512 1 0")
+            ask("net switch edge")
+            ask("net switch other")
+            for line in ("net plug web edge 10", "net plug app edge 20", "net trunk db edge 10,20,30", "net plug far other 10"):
+                ask(line)
+            # What is in the way of it.
+            ask("net gateway other 10 10.40.10.1/24 nat")
+            res.ok("not beside a gateway with NAT", not is_open() and "gateway" in ask("net uplink edge trunk 10,20").lower() and not is_open())
+            ask("net ungateway other 10")
+            ask("vm start far")
+            got = ask("net uplink edge trunk 10,20")
+            res.ok("not while a machine runs", "stop" in got.lower() and not is_open(), repr(got))
+            ask("vm stop far")
+            for line in ("net uplink edge trunk 10,10", "net uplink edge access 4095", "net uplink none access 10"):
+                got = ask(line)
+                res.ok(f"refused: {line}", got.strip() and not is_open(), repr(got))
+            ask("net uplink edge trunk 10,20")
+            res.ok("it is open", soon(is_open), state().strip().splitlines()[-1:])
+            got = ask("net uplink edge trunk 10,20")
+            res.ok("only one", got.strip() != "" and is_open(), repr(got))
+            for name in names:
+                ask(f"vm start {name}", timeout=60)
+            g = Guests(sh, names, note)
+            for name in names:
+                g.login(name)
+                g.listen(name)
+            # The first frame after a driver has set its ring up can be lost: one of another kind goes before those that count.
+            for tag in (10, 20):
+                peer.send(frame(100, ALL, WEB, tag, 0x88B6))
+            time.sleep(1)
+            want = {name: [] for name in names}
+
+            def ours():
+                return [f for f in peer.get(0.6) if b"\x88\xb5" in (f[12:14], f[16:18])]
+
+            def leaves(what, name, to, tag, size, seed, wire, here={}):
+                g.sends(name, to, tag, size, seed)
+                exact = [marked(to, g.mac[name], None if wire == "plain" else wire, size, seed)] if wire else []
+                res.ok(f"{what}: {'is on the wire, whole' if wire else 'is not on the wire'}", ours() == exact)
+                for other, t in here.items():
+                    want[other].append(noted(to, g.mac[name], t, size, seed))
+
+            def comes(what, to, tag, size, seed, here, source=WEB, raw=None):
+                peer.send(raw or marked(to, source, tag, size, seed))
+                res.ok(f"{what}: nothing goes back", ours() == [])
+                for other, t in here.items():
+                    want[other].append(noted(to, source, t, size, seed))
+
+            def compare(when):
+                time.sleep(0.5)
+                for name in names:
+                    got = g.heard(name)
+                    res.ok(f"{when}: {name} has just what is for it, byte for byte", got == want[name], len(got) if got == want[name] else f"{got}, not {want[name]}")
+
+            web, app, db, far = (g.mac[name] for name in names)
+            leaves("1514 bytes of web for one outside", "web", FAR, None, 1500, 1, 10)
+            leaves("of app", "app", FAR, None, 1500, 2, 20)
+            leaves("1518 of db with the tag 20", "db", FAR, 20, 1500, 3, 20)
+            leaves("db's tag 30, which the wire has not", "db", FAR, 30, 700, 4, None)
+            leaves("the other switch's", "far", FAR, None, 700, 5, None)
+            leaves("what is for all", "web", ALL, None, 700, 6, 10, {"db": 10})
+            leaves("what is for app, on another VLAN", "web", app, None, 700, 7, None)
+            leaves("what is for db", "web", db, None, 1500, 8, None, {"db": 10})
+            g.sends("web", FAR, None, 700, 9, source=app)
+            res.ok("another's card address: is not on the wire", ours() == [])
+            comes("1518 bytes for web", web, 10, 1500, 20, {"web": None})
+            comes("for app", app, 20, 1500, 21, {"app": None})
+            comes("for db", db, 10, 1500, 22, {"db": 10})
+            comes("for all of VLAN 20", ALL, 20, 700, 23, {"app": None, "db": 20})
+            comes("for web, on VLAN 20", web, 20, 700, 24, {})
+            comes("VLAN 30", ALL, 30, 700, 25, {})
+            comes("no tag", ALL, None, 700, 26, {})
+            comes("from web's own card", ALL, 10, 700, 27, {}, source=web)
+            comes("for the other switch's card", far, 10, 700, 28, {})
+            comes("two tags", ALL, 10, 700, 29, {}, raw=ALL + WEB + bytes.fromhex("8100000a81000014") + b"\x88\xb5" + body(700, 29))
+            comes("a provider's tag", ALL, 10, 700, 29, {}, raw=ALL + WEB + bytes.fromhex("88a8000a") + b"\x88\xb5" + body(700, 29))
+            comes("1519 bytes", ALL, 10, 1501, 29, {})
+            comes("for bridges", bytes.fromhex("0180c2000000"), 10, 700, 29, {})
+            compare("as a trunk")
+
+            qmp = Qmp(f"{d}/qmp")
+            qmp("set_link", name="uplink", up=False)
+            res.ok("the cable is out: it is not open", soon(lambda: not is_open()))
+            comes("with the cable out", ALL, 10, 700, 30, {})
+            leaves("with the cable out, for db", "web", db, None, 700, 31, None, {"db": 10})
+            qmp("set_link", name="uplink", up=True)
+            res.ok("the cable is in: it opens again by itself, after a new look at the card", soon(is_open, 40))
+            comes("after that, for web", web, 10, 1500, 32, {"web": None})
+            leaves("after that, from web", "web", FAR, None, 1500, 33, 10)
+            compare("after the cable")
+
+            got = ask("net unuplink")
+            res.ok("no unuplink while they run", "stop" in got.lower() and is_open(), repr(got))
+            for name in names:
+                ask(f"vm stop {name}")
+            ask("net unuplink")
+            outside = Outside(peer)
+            outside.start()
+            res.ok("without it the card is NAT's, and gets its address", outside.wait(lambda: "192.0.2.15" in ask("net list"), 40))
+            ask("net private far")
+            ask("vm start far", timeout=60)
+            ask("vm start web", timeout=60)
+            for name in ("far", "web"):
+                g.login(name)
+            res.ok("a private machine is outside", g.at("far", WORD.replace("MARK", "far!")) == "whole")
+            res.ok("one at the switch is not", g.at("web", WORD.replace("MARK", "web!")) == "nothing")
+            seen = {f[6:12] for f in outside.frames}
+            res.ok("all that leaves now has the station's address", seen == {MAC}, sorted(x.hex(":") for x in seen))
+            ask("vm stop far")
+            ask("vm stop web")
+            outside.over.set()
+            outside.join()
+            outside = None
+
+            ask("net uplink edge access 10")
+            res.ok("an access port on the wire: it is open", soon(is_open))
+            ask("vm start web", timeout=60)
+            ask("vm start db", timeout=60)
+            for name in ("web", "db"):
+                g.login(name)
+                g.listen(name)
+            peer.send(frame(100, ALL, WEB, None, 0x88B6))
+            time.sleep(1)
+            peer.get(0.3)
+            names = ["web", "db"]
+            want = {name: [] for name in names}
+            leaves("1514 bytes of web", "web", FAR, None, 1500, 40, "plain")
+            leaves("1518 of db lose their tag", "db", FAR, 10, 1500, 41, "plain")
+            leaves("db's VLAN 20", "db", FAR, 20, 700, 42, None)
+            comes("1514 bytes for web", web, None, 1500, 43, {"web": None})
+            comes("for all", ALL, None, 700, 44, {"web": None, "db": 10})
+            comes("a tag, though it is the right one", ALL, 10, 700, 45, {})
+            compare("as an access port")
+            for name in names:
+                ask(f"vm stop {name}")
+    finally:
+        if outside:
+            outside.over.set()
+            outside.join()
+        peer.close()
+        said.close()
 
 
 def live(res, tmp, model):
@@ -832,15 +1137,16 @@ def live(res, tmp, model):
                 a = count()
                 peer.send(outside.packet(9999, outside.LEASE, 2200, b"after"))
                 res.ok("the cable out and in is seen, and frames come again", down and up and outside.wait(lambda: count() > a, 10))
-            has = "net uplink" in ask("help net")
-            if not has:
-                res.block(f"net uplink {'bridges two machines, tagged and untagged' if direct else 'is refused, and NAT goes on'}", "this build's shell has no such command (G2, N2)")
-            else:
-                ask("net switch edge")
-                got = ask("net uplink edge trunk 10,20")
-                if direct:
-                    res.block("net uplink bridges two machines", f"it is there and said {got!r}, but the end-to-end test is N2's")
+            if not direct:
+                if "net uplink" not in ask("help net"):
+                    res.block("net uplink is refused, and NAT goes on", "this build's shell has no such command (G2)")
                 else:
+                    for name in ("web", "app"):
+                        ask(f"vm stop {name}")
+                    for slot in range(2):
+                        ask(f"net unforward {2200 + slot}")
+                    ask("net switch edge")
+                    got = ask("net uplink edge trunk 10,20")
                     res.ok("net uplink is refused", "bridge requires a supported direct NIC" in got, repr(got))
                     res.ok("and NAT goes on", "192.0.2.15" in ask("net list"))
             for name in ("web", "app"):
@@ -867,7 +1173,7 @@ def script(res, tmp):
     pid, fd = pty.fork()
     if not pid:
         os.environ.update(PEER=d, PEER_MAC=MAC.hex(":"), PEER_PCAP=f"{res.out}/script-qemu.pcap", SMP="2", MEM="4096")
-        os.execv(f"{HERE}/shell.sh", ["shell.sh", f"{d}/run"])
+        os.execv(f"{ROOT}/tools/shell.sh", ["shell.sh", f"{d}/run"])
     text = b""
 
     def until(what, seconds):
@@ -915,10 +1221,14 @@ def main():
     which = a.add_mutually_exclusive_group(required=True)
     which.add_argument("--direct", action="store_true")
     which.add_argument("--firmware", action="store_true")
-    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "script"))
+    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "script"))
     a.add_argument("--driver")
+    a.add_argument("--tree")
     a = a.parse_args()
-    parts = a.part or (["driver", "broken", "live", "script"] if a.direct else ["driver", "live"])
+    if a.tree:
+        global ROOT
+        ROOT = os.path.realpath(a.tree)
+    parts = a.part or (["driver", "broken", "live", "bridge", "script"] if a.direct else ["driver", "live"])
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     res = Results(out)
@@ -946,6 +1256,8 @@ def main():
                 res.ok("and there is nothing to stop", d.stop() == 1)
         if "live" in parts:
             live(res, tmp, "igb" if a.direct else "virtio-net-pci")
+        if "bridge" in parts and a.direct:
+            bridge(res, tmp)
         if "script" in parts:
             script(res, tmp)
     except Exception as e:
