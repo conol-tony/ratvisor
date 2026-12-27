@@ -131,7 +131,11 @@ Only the BSP writes these, except word 5.
 | 13 | `OWNER_BINDING` | binding generation |
 | 14, 15 | | reserved, zero |
 | 16–47 | `OWNER_VLANS` | four for each of up to eight VLANs, a register of 32 bits each: subleaves 8–15 |
-| 48–63 | | reserved for C1, zero |
+| 48 | `OWNER_CLOCK` | what the machine's counter is ahead of the processor's by, the cold one if it never stood still |
+| 49 | `OWNER_GATE` | the generation of the job that the machine stands still for, or 0 |
+| 50 | `OWNER_CUT` | the machine's counter at the cut |
+| 51 | `OWNER_CUT_OF` | the job whose cut that is, or 0 |
+| 52–63 | | reserved for C1, zero |
 
 A new occupant's words are written in full before its generation, and its generation before anything lets it run.
 `rv_vm::owner_begin(hw, vm, words)` does the first two: it takes words 1–47 at once, writes them, and then the generation. It
@@ -155,12 +159,37 @@ One for each virtual processor `k`, 0–63, not for each real one. There is one 
 | 2 | BSP | slot + 1 |
 | 3 | BSP | the real processor + 1 |
 | 4 | that processor | generation answered, last of its two |
-| 5 | that processor | 0 not done, 1 done, 2 refused, 3 never started |
-| 6–15 | | reserved |
+| 5 | that processor | how it stands: 0 not done, else one of `HOW_*` in `rv_vm` (parked, waits, has it again) |
+| 6 | BSP | place of that processor + 1 |
+| 7 | BSP | the number of the call: one more than the last |
+| 8 | that processor | the number of the last call that it answered, last of its answer |
+| 9 | BSP | which part the call is for, below |
+| 10 | that processor | 1 yes, 2 no |
+| 11 | BSP | the machine's counter at the cut, for an export |
+| 12 | BSP | how many virtual processors the machine has, for an import |
+| 13, 15 | | reserved |
+| 14 | BSP | only in mailbox 0: whose call is open, the real processor + 1 + 65536 `k`, or 0 |
 | 16–255 | whoever the order makes the writer | the values, 1920 bytes: registers, the VMCS's fields, what no VMCS holds, the local APIC |
 
-The vector state (up to 4096 bytes for each processor) does **not** fit here. C1 gives it memory of its own that is
-aligned, outside of every guest's and the firmware's. A mailbox is cleared once its values were taken.
+A record (1024 words) goes through words 16–255 in parts, each with a call of its own. The parts of a job come in one order, each once:
+
+| Way | Parts, in order |
+|---|---|
+| out | 32, 33, 34 the profile; 0 words 0–100; 1, 2, 3 the vector state |
+| in | 32, 33, 34 the profile; 17, 18, 19 the vector state; 16 words 0–100, with which the place is parked |
+| given up | 48: the place and what it kept are cleared |
+
+* **There is one call at a time**, for all mailboxes. While one is open nothing else is asked, of nobody, and no job begins: the
+  mailbox and the words of the call belong to the processor that was called, however late it is.
+* **Each processor compares the job's profile with its own**, to the last word, before it gives or takes anything. Processors of different
+  kinds (the P and E cores of a hybrid one) say different things in CPUID, so a machine on both is refused.
+* A part is taken only for the job, slot, virtual processor and place that the first part of the job named. Any other, or one out of its turn, is refused,
+  and then the job has to begin again with part 32. What was staged is wiped.
+* **A job is over when its processors say so.** `stop`, and `start` before it, ask each for part 48 and wait. If one does not answer, `stop` is false,
+  `OWNER_GATE` stays shut, and no job and no machine begins. Try `stop` again later: nothing times out into being free.
+* A mailbox's values are cleared once they were taken, and after a failure too, but for a call that is still open.
+
+`VCPU_CPU` (word 6 of a virtual processor's 8) is the real processor, and 512 more once that processor has the machine. `park` is false before all have.
 
 ## Memory
 
@@ -350,13 +379,14 @@ These are there now, with the contracts in the code (`crates/rv_vm/src/lib.rt`):
 | `owner_at(slot, word)`, `job_at(word)`, `mail_at(k, word) -> u64` | a shared word's index, in its own part |
 
 The wide ones know nothing of tags. That a frame of 1515–1518 bytes has one is for the caller to check, before
-anything else is done with it (N1). Nothing calls them yet.
+anything else is done with it (N1). `rv_net` calls them for machines on a switch.
 
 These are agreed, and their owners write them. A name may get more contracts, but not other arguments, without a change here.
 
 | Owner | Function | For |
 |---|---|---|
 | C1 | `park(hw, vm, generation) -> bool`, `parked(hw, vm, generation) -> bool`, `release(hw, vm, generation)` in `rv_vm` | G1 |
+| C1 | `adopt(hw, layout, vm, base, long, count, generation) -> u64`, `import`, `set_cut(hw, vm, generation, time)`, then `release`: without a cut `release` does nothing. `adopt` is refused while a job has a parked machine, so a fork's destination needs its places before the source is parked | D2, G1 |
 | C1 | `owner_begin(hw, vm) -> u64`, `owner_of(hw, vm) -> u64`: next and present owner generation | G1, N1 |
 | C1 | `identity_ask(hw, vm, status, challenge)`, `identity_said(hw, vm) -> u64` | G1, H1 |
 | C1 | `hw_nic_profile(hw) -> u64` in `rv_hw`: the profile above | P1 |
