@@ -1840,6 +1840,7 @@ fn rows(bank: &Bank, from: u64, to: u64, long: u64, used: u64) -> u64
 pub fn row_of(bank: &Bank, from: u64, to: u64, long: u64, id: u64) -> u64
     requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
     ensures { (result ≡ 16384) ⊎ (result + long ≤ to) }
+    ensures its { result ≢ 16384 → (id ≢ 0) × (specs.get_or bank.now result 0 ≡ id) × specs.Stepped from long result }
 {
     if id == 0 {
         return NOWHERE;
@@ -1861,6 +1862,7 @@ pub fn row_of(bank: &Bank, from: u64, to: u64, long: u64, id: u64) -> u64
 /// Where the binding with that ID begins, or `NOWHERE`.
 pub fn binding_of(bank: &Bank, id: u64) -> u64
     ensures { (result ≡ 16384) ⊎ (result + 8 ≤ 7296) }
+    ensures its { result ≢ 16384 → (id ≢ 0) × (specs.get_or bank.now result 0 ≡ id) × specs.Stepped 6272 8 result }
 {
     row_of(bank, 6272, 7296, 8, id)
 }
@@ -1868,6 +1870,7 @@ pub fn binding_of(bank: &Bank, id: u64) -> u64
 /// Where the image with that ID begins, or `NOWHERE`.
 pub fn image_of(bank: &Bank, id: u64) -> u64
     ensures { (result ≡ 16384) ⊎ (result + 64 ≤ 15488) }
+    ensures its { result ≢ 16384 → (id ≢ 0) × (specs.get_or bank.now result 0 ≡ id) × specs.Stepped 7296 64 result }
 {
     row_of(bank, 7296, 15488, 64, id)
 }
@@ -1909,8 +1912,10 @@ fn pending_good(bank: &Bank) -> bool
     true
 }
 
-/// Whether each machine's volume has a binding, with as many sectors, and is no other machine's; and each one's image is there.
+/// Whether each machine's volume has a binding, with as many sectors, and is no other machine's; and each one's image is there and
+/// seals just that machine.
 fn machines_good(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Imaged bank.now 64 }
 {
     let mut slot: u64 = 0;
     while slot < 64 {
@@ -1922,8 +1927,11 @@ fn machines_good(bank: &Bank) -> bool
             if (bank[at + 6] == 0) != (bank[at + 7] == 0) || (bank[at + 8] == 2) != (bank[at + 9] != 0) {
                 return false;
             }
-            if bank[at + 7] != 0 && image_of(bank, bank[at + 7]) == NOWHERE {
-                return false;
+            if bank[at + 7] != 0 {
+                let its = image_of(bank, bank[at + 7]);
+                if its == NOWHERE || bank[(its + 17) as usize] != bank[at] {
+                    return false;
+                }
             }
             if bank[at + 9] != 0 {
                 let its = binding_of(bank, bank[at + 9]);
@@ -1944,22 +1952,67 @@ fn machines_good(bank: &Bank) -> bool
     true
 }
 
-/// Whether each image is ready, and the machine that it seals, if it seals one, is there and says so too.
+/// The most memory that a saved machine has, in MiB (`docs/STATE.md`).
+pub const IMAGE_MOST: u64 = 15360;
+
+/// The sectors of the state of a machine with `size` MiB: 1 MiB for all that is no memory, and the memory.
+pub fn state_sectors(size: u64) -> u64
+    requires { size ≤ 15360 }
+    ensures { result ≡ 2048 + size * 2048 }
+{
+    2048 + size * 2048
+}
+
+/// Whether the machine whose row begins at `m` is as the image in the row at `at`, which seals it, says: the one that it was made of, as large, and
+/// either suspended on the very disk that it had, or for branches only, without a disk and with a root in the image.
+fn owner_good(bank: &Bank, m: u64, at: u64) -> bool
+    requires { (m + 64 ≤ 16384) × (at + 64 ≤ 16384) }
+    ensures { result ≡ true → specs.Owns bank.now m at }
+{
+    let (row, its) = (m as usize, at as usize);
+    if bank[row + 7] != bank[its] || bank[row] != bank[its + 3] || bank[row + 2] != bank[its + 12] || bank[row + 3] != bank[its + 13] {
+        return false;
+    }
+    if bank[row + 6] == 1 {
+        return bank[row + 8] != 1 && bank[row + 9] == bank[its + 9] && bank[row + 10] == bank[its + 11];
+    }
+    bank[row + 6] == 2 && bank[row + 8] == 0 && bank[its + 8] != 128
+}
+
+/// Whether the image in the row at `at` is ready, of a size that one can have, with a root if and only if it was made of a disk; and the
+/// machine that it seals, if it seals one, is there and says so too.
+fn image_good(bank: &Bank, at: u64) -> bool
+    requires { at + 64 ≤ 16384 }
+    ensures { result ≡ true → specs.Seals bank.now at }
+{
+    let row = at as usize;
+    let size = bank[row + 12];
+    if bank[row + 16] != 1 || bank[row + 14] != 1 || size == 0 || size > IMAGE_MOST || bank[row + 10] != state_sectors(size) {
+        return false;
+    }
+    if bank[row + 13] == 0 || bank[row + 13] > 64 || bank[row + 11] > VOLUME_SECTORS {
+        return false;
+    }
+    let bare = bank[row + 8] == 128;
+    if bare != (bank[row + 11] == 0) || bare != (bank[row + 9] == 0) {
+        return false;
+    }
+    if bank[row + 17] == 0 {
+        return true;
+    }
+    let its = row_of(bank, 64, 4160, 64, bank[row + 17]);
+    its != NOWHERE && owner_good(bank, its, at)
+}
+
+/// Whether each image is one (`image_good`).
 fn images_good(bank: &Bank) -> bool
+    ensures { result ≡ true → specs.Sealing bank.now 128 }
 {
     let mut i: u64 = 0;
     while i < 128 {
-        let at = (7296 + i * 64) as usize;
-        if bank[at] != 0 {
-            if bank[at + 16] != 1 || (bank[at + 8] == 128) != (bank[at + 11] == 0) {
-                return false;
-            }
-            if bank[at + 17] != 0 {
-                let its = row_of(bank, 64, 4160, 64, bank[at + 17]);
-                if its == NOWHERE || bank[(its + 7) as usize] != bank[at] {
-                    return false;
-                }
-            }
+        let at = 7296 + i * 64;
+        if bank[at as usize] != 0 && !image_good(bank, at) {
+            return false;
         }
         i += 1;
     }
@@ -1971,6 +2024,7 @@ fn images_good(bank: &Bank) -> bool
 /// the machines' network rows say is not looked at here.
 pub fn good(bank: &Bank, area: u64, generation: u64) -> bool
     ensures { result ≡ true → specs.Exclusive bank.now × specs.Once bank.now }
+    ensures images { result ≡ true → specs.Imaged bank.now 64 × specs.Sealing bank.now 128 }
 {
     if bank[0] != GRAPH || bank[1] != 1 || bank[2] != area || bank[3] != generation || bank[4] == 0 || bank[11] != 0 {
         return false;
@@ -2182,4 +2236,479 @@ pub fn first_bank(bank: &mut Bank, area: u64)
     bank[1] = 1;
     bank[2] = area;
     bank[4] = 1;
+}
+
+// ---- What a saved machine changes in the inventory (docs/INVENTORY.md, "Images") ----
+
+/// What came of a change of the draft. After anything but `Made` the draft is as it was.
+#[derive(Clone, Copy)]
+pub enum Change {
+    Made,
+    /// Another operation is pending, or not the one that this ends.
+    Pending,
+    /// There is no such machine, or no such image.
+    Absent,
+    /// The machine is suspended or for branches only, or it is not and would have to be.
+    Sealed,
+    /// Its disk is a partition, of which there is no copy.
+    Partition,
+    /// It has more memory than a state can have.
+    Large,
+    /// The name is none, or an image or a volume has it already.
+    Named,
+    /// There is no row, no number of a volume, no ID or not enough chunks left.
+    Room,
+    /// The drive failed, or did not take it.
+    Drive,
+}
+
+/// The 64 words from word `at` on.
+fn row_at(bank: &Bank, at: u64) -> [u64; 64]
+    requires { at + 64 ≤ 16384 }
+    ensures { (i : ℕ) → i < 64 → specs.get_or result i 0 ≡ specs.get_or bank.now (at + i) 0 }
+{
+    let mut row = [0u64; 64];
+    let mut i: u64 = 0;
+    while i < 64 {
+        row[i as usize] = bank[(at + i) as usize];
+        i += 1;
+    }
+    row
+}
+
+/// Puts 64 words into the bank, from word `at` on.
+fn put_row(bank: &mut Bank, at: u64, row: &[u64; 64])
+    requires { at + 64 ≤ 16384 }
+    ensures { specs.Rowed bank.old bank.new at row.now }
+{
+    let mut i: u64 = 0;
+    while i < 64 {
+        bank[(at + i) as usize] = row[i as usize];
+        i += 1;
+    }
+}
+
+/// Where the first row without anything in it begins, of those from `from` to before `to` with `long` words each, or `NOWHERE`.
+fn free_row(bank: &Bank, from: u64, to: u64, long: u64) -> u64
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) }
+    ensures { (result ≡ 16384) ⊎ ((from ≤ result) × (result + long ≤ to) × (specs.get_or bank.now result 0 ≡ 0) × specs.Stepped from long result) }
+{
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return NOWHERE;
+        }
+        if bank[at as usize] == 0 {
+            return at;
+        }
+        at = end;
+    }
+    NOWHERE
+}
+
+/// Whether `(lo, hi)` is a name that no row has, of those from `from` to before `to` with `long` words each: a row's name is in its words `word` and
+/// `word` + 1.
+fn name_free(bank: &Bank, from: u64, to: u64, long: u64, word: u64, lo: u64, hi: u64) -> bool
+    requires { (to ≤ 16384) × (1 ≤ long) × (long ≤ 64) × (word + 2 ≤ long) }
+{
+    if lo == 0 && hi == 0 || !is_valid_name(lo, hi) {
+        return false;
+    }
+    let mut at = from;
+    while at < to {
+        let end = at + long;
+        if end > to {
+            return false;
+        }
+        if bank[at as usize] != 0 && bank[(at + word) as usize] == lo && bank[(at + word + 1) as usize] == hi {
+            return false;
+        }
+        at = end;
+    }
+    true
+}
+
+/// Whether nothing in the bank refers to volume `vol`, and there can be one with that number.
+fn unnamed(bank: &Bank, vol: u64) -> bool
+    ensures { result ≡ true → (vol < 128) × ((k : ℕ) → k < 388 → specs.refers bank.now k ≢ vol + 1) }
+{
+    vol < VOLUMES && who(bank, vol) == PLACES
+}
+
+/// Has the head say that no operation is pending.
+fn quiet(head: &mut [u64; 64])
+    ensures { specs.Quieted head.old head.new }
+{
+    let mut i: u64 = 12;
+    while i < 64 {
+        head[i as usize] = 0;
+        i += 1;
+    }
+}
+
+/// Makes the 8 words of a binding zeros.
+fn unbind(bank: &mut Bank, at: u64)
+    requires { at + 8 ≤ 16384 }
+    ensures { specs.Unbound bank.old bank.new at }
+{
+    let mut i: u64 = 0;
+    while i < 8 {
+        bank[(at + i) as usize] = 0;
+        i += 1;
+    }
+}
+
+/// The head with an operation pending, of the machine with ID `owner` in place `slot` or, if `owner` is 0, of none: all that it said of one before is gone.
+fn asked(bank: &Bank, operation: u64, job: u64, phase: u64, owner: u64, slot: u64) -> [u64; 64]
+    ensures { specs.Asks bank.now result operation }
+{
+    let mut head = row_at(bank, 0);
+    quiet(&mut head);
+    head[12] = operation;
+    head[13] = job;
+    head[14] = phase;
+    head[15] = owner;
+    head[16] = if owner == 0 { 0 } else { slot % 64 + 1 };
+    head
+}
+
+/// Has the head name one more target: volume `vol`, of kind 1 (public), 2 (a state) or 3 (a root).
+fn aim(head: &mut [u64; 64], i: u64, vol: u64, kind: u64, sectors: u64, id: u64, other: u64)
+    requires { (i < 4) × (vol < 128) }
+    ensures { specs.Aimed head.old head.new i vol kind sectors }
+{
+    let at = (24 + i * 8) as usize;
+    head[at] = vol + 1;
+    head[at + 1] = kind;
+    head[at + 2] = sectors;
+    head[at + 3] = id;
+    head[at + 6] = other;
+    head[21] = i + 1;
+}
+
+/// The volumes of the image in the row at `at` become the targets of a CLEAN, and its row goes. The machine that it seals, if it
+/// does, is an ordinary one again, on the disk that it has.
+fn let_image_go(bank: &mut Bank, at: u64, m: u64, job: u64) -> Change
+    requires { (m + 64 ≤ 4160) × (64 ≤ m) × (7296 ≤ at) × (at + 64 ≤ 15488) }
+    ensures dropped { result ≡ types.Made → specs.Dropped bank.old bank.new at m }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    let row = row_at(bank, at);
+    if row[7] >= VOLUMES || row[8] > VOLUMES {
+        return Change::Absent;
+    }
+    let mut head = asked(bank, CLEAN, job, 8, row[17], bank[(m + 1) as usize]);
+    head[10] = head[10].wrapping_sub(1);
+    head[20] = row[0];
+    aim(&mut head, 0, row[7], 2, row[10], row[0], row[8]);
+    if row[8] < VOLUMES {
+        aim(&mut head, 1, row[8], 3, row[11], row[0], row[7]);
+    }
+    let nothing = [0u64; 64];
+    put_row(bank, 0, &head);
+    put_row(bank, at, &nothing);
+    if row[17] != 0 {
+        bank[(m + 6) as usize] = 0;
+        bank[(m + 7) as usize] = 0;
+    }
+    Change::Made
+}
+
+/// Has the draft say that the machine in place `slot` is being saved: its state is to be made in volume `state`, and its root, which is to be a
+/// clone of its disk, in volume `root`, or 128 if it has no disk. `(lo, hi)` is to be the image's name. The image has its ID from here on.
+pub fn begin_save(bank: &mut Bank, slot: u64, state: u64, root: u64, lo: u64, hi: u64, job: u64) -> Change
+    ensures { result ≡ types.Made → specs.Saving bank.old bank.new slot state root }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    if bank[12] != 0 {
+        return Change::Pending;
+    }
+    if slot >= 64 || bank[(64 + slot * 64) as usize] == 0 || bank[(64 + slot * 64 + 1) as usize] != slot {
+        return Change::Absent;
+    }
+    let m = 64 + slot * 64;
+    let its = row_at(bank, m);
+    if its[6] != 0 {
+        return Change::Sealed;
+    }
+    if its[8] == 1 {
+        return Change::Partition;
+    }
+    if its[2] == 0 || its[2] > IMAGE_MOST {
+        return Change::Large;
+    }
+    if !name_free(bank, 7296, 15488, 64, 1, lo, hi) {
+        return Change::Named;
+    }
+    let id = bank[4];
+    if free_row(bank, 7296, 15488, 64) == NOWHERE || id == 0 || id == 0xffff_ffff_ffff_ffff || !unnamed(bank, state) {
+        return Change::Room;
+    }
+    if its[8] == 2 && (root == state || !unnamed(bank, root)) || its[8] != 2 && root != VOLUMES {
+        return Change::Room;
+    }
+    let mut head = asked(bank, BUILD, job, 4, its[0], slot);
+    head[4] = id + 1;
+    head[17] = id;
+    head[18] = 1;
+    head[20] = id;
+    aim(&mut head, 0, state, 2, state_sectors(its[2]), id, root);
+    if root < VOLUMES {
+        aim(&mut head, 1, root, 3, its[10], id, state);
+    }
+    put_row(bank, 0, &head);
+    Change::Made
+}
+
+/// Has the draft say that the machine of the pending BUILD is suspended, and that its image is ready: both in the generation that ends the
+/// operation. `sum` is the CRC of the state's header, which the drive has to have by now. What the image says of the disk is what the machine's
+/// row says, and its volumes are the targets.
+pub fn end_save(bank: &mut Bank, lo: u64, hi: u64, sum: u64) -> Change
+    ensures { result ≡ types.Made → specs.Saved bank.old bank.new sum }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    let mut head = row_at(bank, 0);
+    if head[12] != BUILD || head[20] == 0 || head[25] != 2 || head[16] == 0 || head[16] > 64 || head[24] == 0 || head[24] > VOLUMES {
+        return Change::Pending;
+    }
+    let m = head[16] * 64;
+    let mut its = row_at(bank, m);
+    if its[0] == 0 || its[0] != head[15] {
+        return Change::Absent;
+    }
+    if its[6] != 0 || its[8] == 1 {
+        return Change::Sealed;
+    }
+    // The targets have to be what this very machine needs, still.
+    let with = its[8] == 2;
+    if its[2] > IMAGE_MOST || head[26] != state_sectors(its[2]) || head[21] != (if with { 2 } else { 1 }) || with && (head[33] != 3 || head[34] != its[10] || head[32] == 0 || head[32] > VOLUMES) {
+        return Change::Pending;
+    }
+    if !name_free(bank, 7296, 15488, 64, 1, lo, hi) {
+        return Change::Named;
+    }
+    let at = free_row(bank, 7296, 15488, 64);
+    if at == NOWHERE {
+        return Change::Room;
+    }
+    let mut row = [0u64; 64];
+    row[0] = head[20];
+    row[1] = lo;
+    row[2] = hi;
+    row[3] = its[0];
+    row[4] = its[4];
+    row[5] = its[5];
+    row[6] = its[1];
+    row[7] = head[24] - 1;
+    row[8] = if with { head[32] - 1 } else { VOLUMES };
+    row[9] = its[9];
+    row[10] = head[26];
+    row[11] = if with { its[10] } else { 0 };
+    row[12] = its[2];
+    row[13] = its[3];
+    row[14] = 1;
+    row[15] = sum;
+    row[16] = 1;
+    row[17] = its[0];
+    its[6] = 1;
+    its[7] = head[20];
+    head[10] = head[10].wrapping_add(1);
+    quiet(&mut head);
+    put_row(bank, 0, &head);
+    put_row(bank, m, &its);
+    put_row(bank, at, &row);
+    Change::Made
+}
+
+/// Has the draft say that the suspended machine in place `slot` goes on: it is an ordinary one again, on the disk that it had, and its image is used up.
+/// **Its processors may only be entered after the drive has this**: from then on the saved memory is not to be used any more, since the disk goes on.
+pub fn consume(bank: &mut Bank, slot: u64, job: u64) -> Change
+    ensures { result ≡ types.Made → specs.Consumed bank.old bank.new slot }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    if bank[12] != 0 {
+        return Change::Pending;
+    }
+    if slot >= 64 || bank[(64 + slot * 64) as usize] == 0 {
+        return Change::Absent;
+    }
+    let m = 64 + slot * 64;
+    if bank[(m + 6) as usize] != 1 {
+        return Change::Sealed;
+    }
+    let at = image_of(bank, bank[(m + 7) as usize]);
+    if at == NOWHERE || bank[(at + 17) as usize] != bank[m as usize] {
+        return Change::Absent;
+    }
+    let_image_go(bank, at, m, job)
+}
+
+/// Has the draft say that the image with that ID is not wanted any more. A suspended machine is a stopped one again, on its disk, and what was in its memory is
+/// lost. The only image of a machine that is for branches only stays: `Sealed`.
+pub fn discard(bank: &mut Bank, id: u64, job: u64) -> Change
+    ensures { result ≡ types.Made → specs.Discarded bank.old bank.new id }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    if bank[12] != 0 {
+        return Change::Pending;
+    }
+    let at = image_of(bank, id);
+    if at == NOWHERE {
+        return Change::Absent;
+    }
+    let owner = bank[(at + 17) as usize];
+    if owner == 0 {
+        // Nobody's: no machine's row is changed, whichever is said here.
+        return let_image_go(bank, at, 64, job);
+    }
+    let m = row_of(bank, 64, 4160, 64, owner);
+    if m == NOWHERE {
+        return Change::Absent;
+    }
+    if bank[(m + 6) as usize] != 1 {
+        return Change::Sealed;
+    }
+    let_image_go(bank, at, m, job)
+}
+
+/// Has the draft say that a branch of the image with that ID is being made: volume `vol`, public and named `(lo, hi)`, which is to be a clone of the
+/// image's root. For the image's own machine `slot` is 64, else the place of a new one. Two IDs are taken: the volume's, and one for a new machine
+/// (`docs/INVENTORY.md`, words 17 and 18). An image without a root needs none of this.
+pub fn begin_restore(bank: &mut Bank, id: u64, vol: u64, lo: u64, hi: u64, slot: u64, job: u64) -> Change
+    ensures { result ≡ types.Made → specs.Restoring bank.old bank.new id vol }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    if bank[12] != 0 {
+        return Change::Pending;
+    }
+    let at = image_of(bank, id);
+    if at == NOWHERE || bank[(at + 8) as usize] >= VOLUMES {
+        return Change::Absent;
+    }
+    if slot < 64 && bank[(64 + slot * 64) as usize] != 0 || slot > 64 || slot == 64 && bank[(at + 17) as usize] == 0 {
+        return Change::Sealed;
+    }
+    if !name_free(bank, 6272, 7296, 8, 3, lo, hi) {
+        return Change::Named;
+    }
+    let first = bank[4];
+    if free_row(bank, 6272, 7296, 8) == NOWHERE || first == 0 || first >= 0xffff_ffff_ffff_fffe || !unnamed(bank, vol) {
+        return Change::Room;
+    }
+    let mut head = asked(bank, BUILD, job, 4, 0, 0);
+    head[4] = first + 2;
+    head[17] = first;
+    head[18] = 2;
+    head[19] = (slot + 1) % 65;
+    head[20] = id;
+    aim(&mut head, 0, vol, 1, bank[(at + 11) as usize], first, 0);
+    head[28] = lo;
+    head[29] = hi;
+    put_row(bank, 0, &head);
+    Change::Made
+}
+
+/// Has the draft say that a machine is a branch of the image with that ID, on the volume that the pending BUILD made; the image stays as it is. The image's own
+/// machine keeps its row, with its ID and its port; what it had as its disk is nobody's then, and it isn't sealed any more. Any other gets `row`, for a place that is
+/// free. Both are ordinary ones then, as large as the image says.
+pub fn end_restore(bank: &mut Bank, id: u64, row: &[u64; 64]) -> Change
+    ensures { result ≡ types.Made → specs.Restored bank.old bank.new id }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    let at = image_of(bank, id);
+    if at == NOWHERE {
+        return Change::Absent;
+    }
+    let owner = bank[(at + 17) as usize];
+    let slot = row[1];
+    if slot >= 64 || row[0] == 0 {
+        return Change::Absent;
+    }
+    let m = 64 + slot * 64;
+    let its = bank[m as usize];
+    let own = its != 0 && its == owner && row[0] == owner;
+    if its != 0 && !own {
+        return Change::Sealed;
+    }
+    let mut head = row_at(bank, 0);
+    let with = bank[(at + 8) as usize] < VOLUMES;
+    let mut bound = NOWHERE;
+    if with {
+        if head[12] != BUILD || head[20] != id || head[21] != 1 || head[24] == 0 || head[24] > VOLUMES || head[25] != 1 || head[26] != bank[(at + 11) as usize] || head[27] == 0 {
+            return Change::Pending;
+        }
+        bound = free_row(bank, 6272, 7296, 8);
+        if bound == NOWHERE {
+            return Change::Room;
+        }
+    } else if head[12] != 0 {
+        return Change::Pending;
+    }
+    let mut new = if own { row_at(bank, m) } else { *row };
+    new[2] = bank[(at + 12) as usize];
+    new[3] = bank[(at + 13) as usize];
+    new[6] = 0;
+    new[7] = 0;
+    new[8] = if with { 2 } else { 0 };
+    new[9] = if with { head[27] } else { 0 };
+    new[10] = if with { head[26] } else { 0 };
+    new[11] = 0;
+    new[26] = 0;
+    new[27] = 0;
+    if with {
+        bank[bound as usize] = head[27];
+        bank[(bound + 1) as usize] = head[24] - 1;
+        bank[(bound + 2) as usize] = head[26];
+        bank[(bound + 3) as usize] = head[28];
+        bank[(bound + 4) as usize] = head[29];
+        head[9] = head[9].wrapping_add(1);
+    }
+    if own {
+        bank[(at + 17) as usize] = 0;
+    } else {
+        head[5] = head[5].wrapping_add(1);
+    }
+    quiet(&mut head);
+    put_row(bank, m, &new);
+    put_row(bank, 0, &head);
+    Change::Made
+}
+
+/// Has the draft say that the disk of the suspended machine in place `slot` goes, though it is sealed: what the image has of it stays, and the
+/// machine is there for branches of that only. **It can't be continued any more.**
+pub fn drop_root(bank: &mut Bank, slot: u64, job: u64) -> Change
+    ensures { result ≡ types.Made → specs.Unrooted bank.old bank.new slot }
+    ensures refused { result ≢ types.Made → bank.new ≡ bank.old }
+{
+    if bank[12] != 0 {
+        return Change::Pending;
+    }
+    if slot >= 64 || bank[(64 + slot * 64) as usize] == 0 {
+        return Change::Absent;
+    }
+    let m = 64 + slot * 64;
+    let mut its = row_at(bank, m);
+    if its[6] != 1 {
+        return Change::Sealed;
+    }
+    let at = image_of(bank, its[7]);
+    let bound = binding_of(bank, its[9]);
+    if at == NOWHERE || bound == NOWHERE || its[8] != 2 || bank[(at + 17) as usize] != its[0] || bank[(at + 8) as usize] >= VOLUMES || bank[(bound + 1) as usize] >= VOLUMES {
+        return Change::Absent;
+    }
+    let mut head = asked(bank, CLEAN, job, 8, its[0], slot);
+    head[9] = head[9].wrapping_sub(1);
+    aim(&mut head, 0, bank[(bound + 1) as usize], 1, bank[(bound + 2) as usize], its[9], 0);
+    head[28] = bank[(bound + 3) as usize];
+    head[29] = bank[(bound + 4) as usize];
+    its[6] = 2;
+    its[8] = 0;
+    its[9] = 0;
+    its[10] = 0;
+    its[11] = 0;
+    unbind(bank, bound);
+    put_row(bank, m, &its);
+    put_row(bank, 0, &head);
+    Change::Made
 }

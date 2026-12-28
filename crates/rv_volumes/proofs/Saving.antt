@@ -1,0 +1,266 @@
+-- What a saved machine changes in the inventory: the goals of the functions behind `Change`, and what they give together.
+from RattleGenerated.Prelude use ThisTarget
+mod Saving ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Some, ◌≢◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.rv_volumes.crate.needs use
+    put_row-returns-goal, quiet-returns-goal, unbind-returns-goal,
+    row_of-loop-at-preserved-goal,
+    free_row-loop-at-preserved-goal,
+    machines_good-loop-slot-init-goal,
+    machines_good-loop-other-init-goal,
+    machines_good-loop-slot-preserved-goal,
+    owner_good-returns-then-bank-eq1-goal,
+    owner_good-returns-goal,
+    image_good-returns-then-bank-eq0-goal,
+    image_good-returns-goal,
+    images_good-loop-i-init-goal,
+    images_good-loop-i-preserved-goal,
+    asked-returns-goal,
+    aim-returns-goal,
+    let_image_go-returns-clause-dropped-goal,
+    begin_save-returns-goal,
+    end_save-returns-goal,
+    consume-returns-goal,
+    discard-returns-then-owner-eq0-goal,
+    discard-returns-goal,
+    begin_restore-returns-goal,
+    end_restore-returns-goal,
+    drop_root-returns-goal
+from Rattle.rv_volumes.specs use Whole, ImageRow, MachineRow, VolumeRow, Aimed, Asks, Beside, Consumed, Discarded, Dropped, Exclusive, Imaged, Once, Owns, Quieted, Restored, Restoring, Rowed, Saved, Saving, Sealing, Seals, Stepped, Unbound, Unnamed,
+    Unrooted, at_word, marked, named, refers
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
+from std.Bool use cond, false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+-- What is read after a write to a list.
+at_set : (l : List ℕ) (i x j : ℕ) → i < length l → get_or (set l i x) j 0 ≡ cond (eqb i j) x (get_or l j 0)
+at_set l i x j lt = elim (ℕ_discrete i j) [
+  | yes e ↦ ap (λ k. get_or (set l i x) k 0) (sym e) ∙ get_or-set_same l i x 0 lt ∙ grind only (e)
+  | no ne ↦ get_or-set-ne l i j x 0 ne ∙ grind only (ne) ]
+
+-- What is read of a row that was put into the bank, by its place in the row.
+placed : {old new row : List ℕ} {at : ℕ} → Rowed old new at row → (k : ℕ) → k < 64 → at_word new (at + k) ≡ at_word row k
+unfolding Rowed
+placed {old} {new} {row} {at} is k lt = is.0 (at + k) grind_qf grind_qf ∙ ap (λ n. at_word row n) grind_qf
+
+-- What a row that was put into the bank changes there, for a proof that does not open `Rowed` itself.
+opened : {old new row : List ℕ} {at : ℕ} → Rowed old new at row
+  → ((i : ℕ) → at ≤ i → i < at + 64 → at_word new i ≡ at_word row (i - at)) × ((i : ℕ) → (i < at) ⊎ (at + 64 ≤ i) → at_word new i ≡ at_word old i)
+unfolding Rowed
+opened is = is
+
+-- The next row begins `long` words on.
+step : (from_ long at n : ℕ) → at ≡ from_ + n * long → at + long ≡ from_ + suc n * long
+step from_ long at n is = grind only (is)
+
+pub row_of-loop-at-preserved {𝓁} : row_of-loop-at-preserved-goal {𝓁}
+row_of-loop-at-preserved known = 
+    let its = known.loop-at.invariant.1 in
+    let known-end = known.end.is in
+    (grind only (known-end, known.loop-at.invariant.0), (suc its.0, known-end ∙ step known.args.from known.args.long known.loop-at.at its.0 its.1))
+
+pub free_row-loop-at-preserved {𝓁} : free_row-loop-at-preserved-goal {𝓁}
+free_row-loop-at-preserved known = 
+    let its = known.loop-at.invariant.1 in
+    let known-end = known.end.is in
+    (grind only (known-end, known.loop-at.invariant.0), (suc its.0, known-end ∙ step known.args.from known.args.long known.loop-at.at its.0 its.1))
+
+pub machines_good-loop-slot-init {𝓁} : machines_good-loop-slot-init-goal {𝓁}
+unfolding Imaged
+machines_good-loop-slot-init known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub machines_good-loop-other-init {𝓁} : machines_good-loop-other-init-goal {𝓁}
+unfolding Imaged
+machines_good-loop-other-init known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub machines_good-loop-slot-preserved {𝓁} : machines_good-loop-slot-preserved-goal {𝓁}
+unfolding Imaged
+machines_good-loop-slot-preserved known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub owner_good-returns-then-bank-eq1 {𝓁} : owner_good-returns-then-bank-eq1-goal {𝓁}
+unfolding Owns
+owner_good-returns-then-bank-eq1 known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub owner_good-returns {𝓁} : owner_good-returns-goal {𝓁}
+unfolding Owns
+owner_good-returns known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub image_good-returns-then-bank-eq0 {𝓁} : image_good-returns-then-bank-eq0-goal {𝓁}
+unfolding Seals
+image_good-returns-then-bank-eq0 known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub image_good-returns {𝓁} : image_good-returns-goal {𝓁}
+unfolding Seals
+image_good-returns known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub images_good-loop-i-init {𝓁} : images_good-loop-i-init-goal {𝓁}
+unfolding Sealing
+images_good-loop-i-init known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub images_good-loop-i-preserved {𝓁} : images_good-loop-i-preserved-goal {𝓁}
+unfolding Sealing
+images_good-loop-i-preserved known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub asked-returns {𝓁} : asked-returns-goal {𝓁}
+unfolding Asks Quieted
+asked-returns known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub aim-returns {𝓁} : aim-returns-goal {𝓁}
+unfolding Aimed
+aim-returns known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub let_image_go-returns-clause-dropped {𝓁} : let_image_go-returns-clause-dropped-goal {𝓁}
+unfolding Dropped Rowed Aimed Asks Beside
+let_image_go-returns-clause-dropped known = grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate)
+
+pub begin_save-returns {𝓁} : begin_save-returns-goal {𝓁}
+unfolding Saving Rowed Aimed Asks
+begin_save-returns known = grind (at_set, length-set, get_elem?-eq-get_or)
+
+pub end_save-returns {𝓁} : end_save-returns-goal {𝓁}
+unfolding Saved Quieted Beside replicate
+end_save-returns known = λ made.
+    let m = known.m.result in
+    let at = known.free_row-at.result in
+    let free = known.free_row-at.ensures.value in
+    let row : ImageRow at = elim free [ | inl none ↦ absurd (known.if-at-eq16384.is none) | inr its ↦ (its.3, its.1) ] in
+    let place : MachineRow m = ((known.element-head-4.value - 1, grind_qf), grind_qf) in
+    let head = opened known.put_row.ensures.value in
+    let its = opened known.put_row-2.ensures.value in
+    let image = opened known.put_row-3.ensures.value in
+    let put = placed known.put_row-3.ensures.value in
+    (m, at, place, row, grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate),
+      (let is : at_word known.args.bank.new (at + 7) ≡ known.element-head-5.value - 1 = put 7 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 9) ≡ known.element-its-8.value = put 9 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 8) ≡ known.if-with-2.value = put 8 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 8) ≡ known.if-with-2.value = put 8 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 15) ≡ known.args.sum = put 15 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 16) ≡ 1 = put 16 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      (let is : at_word known.args.bank.new (at + 17) ≡ known.element-its.value = put 17 grind_qf ∙ refl in grind (is, at_set, length-set, get_elem?-eq-get_or, get_or-replicate)),
+      grind (at_set, length-set, get_elem?-eq-get_or, get_or-replicate))
+
+pub consume-returns {𝓁} : consume-returns-goal {𝓁}
+unfolding Consumed
+consume-returns known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    let gone = known.let_image_go.ensures.dropped made in
+    (at, ((its.2.0, its.2.1), grind_qf), grind_qf, grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), subst (λ m. Dropped known.args.bank.old known.args.bank.new at m) known.m.is gone)
+
+pub discard-returns-then-owner-eq0 {𝓁} : discard-returns-then-owner-eq0-goal {𝓁}
+unfolding Discarded
+discard-returns-then-owner-eq0 known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    (at, 64, ((its.2.0, its.2.1), grind_qf), ((0, refl), omega), its.0, grind (at_set, length-set, get_elem?-eq-get_or), its.1, (λ some. absurd (some (grind (at_set, length-set, get_elem?-eq-get_or)))), known.let_image_go.ensures.dropped made)
+
+pub discard-returns {𝓁} : discard-returns-goal {𝓁}
+unfolding Discarded
+discard-returns known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    let m = known.row_of-m.result in
+    let one = known.row_of-m.ensures.its known.if-m-eq16384.is in
+    (at, m, ((its.2.0, its.2.1), grind_qf), ((one.2.0, one.2.1), grind_qf), its.0, grind (at_set, length-set, get_elem?-eq-get_or), its.1, (λ some. grind (at_set, length-set, get_elem?-eq-get_or)), known.let_image_go-2.ensures.dropped made)
+
+pub begin_restore-returns {𝓁} : begin_restore-returns-goal {𝓁}
+unfolding Restoring Rowed Aimed Asks
+begin_restore-returns known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    let old = known.args.bank.old in
+    let new = known.args.bank.new in
+    (at, ((its.2.0, its.2.1), grind_qf), its.0, its.1, grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), known.unnamed.ensures.value grind_qf,
+      grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or))
+
+pub end_restore-returns {𝓁} : end_restore-returns-goal {𝓁}
+unfolding Restored Rowed Quieted
+end_restore-returns known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    let row : ImageRow at = ((its.2.0, its.2.1), grind_qf) in
+    let m = known.m.result in
+    let place : MachineRow m = ((known.element-row.value, grind_qf), grind_qf) in
+    elim known.if-with.branch [
+      | inl way ↦
+          let b = way.free_row-bound.result in
+          let bound : VolumeRow b = elim way.free_row-bound.ensures.value [ | inl none ↦ absurd (way.if-bound-eq16384.is none) | inr free ↦ (free.3, free.1) ] in
+          inl (at, m, b, row, place, bound, (grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or)), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or))
+      | inr way ↦ inr (at, m, row, place, (grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or)), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or)) ]
+
+pub drop_root-returns {𝓁} : drop_root-returns-goal {𝓁}
+unfolding Unrooted Rowed Aimed Asks Unbound
+drop_root-returns known = λ made.
+    let at = known.image_of-at.result in
+    let its = known.image_of-at.ensures.its known.if-at-eq16384.is in
+    let b = known.binding_of-bound.result in
+    let one = known.binding_of-bound.ensures.its known.if-bound-eq16384.is in
+    (at, b, ((its.2.0, its.2.1), grind_qf), ((one.2.0, one.2.1), grind_qf), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or), grind (at_set, length-set, get_elem?-eq-get_or))
+
+pub put_row-returns {𝓁} : put_row-returns-goal {𝓁}
+unfolding Rowed
+put_row-returns known = grind (get_elem?-eq-get_or)
+
+pub quiet-returns {𝓁} : quiet-returns-goal {𝓁}
+unfolding Quieted
+quiet-returns known = grind (get_elem?-eq-get_or)
+
+pub unbind-returns {𝓁} : unbind-returns-goal {𝓁}
+unfolding Unbound
+unbind-returns known = grind (get_elem?-eq-get_or)
+
+-- Two places below a limit are the same if neither is before the other.
+same_place : (i j : ℕ) → (i < j → ⊥) → (j < i → ⊥) → i ≡ j
+same_place i j not_less not_more = omega
+
+-- Two machines with the same ID are one, and so are two images.
+one_machine : (b : List ℕ) → Once b → (s t : ℕ) → s < 64 → t < 64 → at_word b (64 + s * 64) ≢ 0 → at_word b (64 + s * 64) ≡ at_word b (64 + t * 64) → s ≡ t
+unfolding named
+one_machine b once s t lt less some same = same_place s t
+  (λ before. some (grind (once s t before grind_qf)))
+  (λ after. some (grind (once t s after grind_qf)))
+
+one_image : (b : List ℕ) → Once b → (i j : ℕ) → i < 128 → j < 128 → at_word b (7296 + i * 64) ≢ 0 → at_word b (7296 + i * 64) ≡ at_word b (7296 + j * 64) → i ≡ j
+unfolding named
+one_image b once i j lt less some same = same_place i j
+  (λ before. some (grind (once (200 + i) (200 + j) grind_qf grind_qf)))
+  (λ after. some (grind (once (200 + j) (200 + i) grind_qf grind_qf)))
+
+-- **What `good` finds makes each suspended machine whole**: there is no bank that ratvisor goes on with where a machine is suspended, and its image is not
+-- ready, is another machine's, was made of another disk, or is one of two.
+pub suspended_whole : (b : List ℕ) → Once b → Imaged b 64 → Sealing b 128 → (s : ℕ) → s < 64 → at_word b (64 + s * 64) ≢ 0 → at_word b (64 + s * 64 + 6) ≢ 0 → Whole b s
+unfolding Imaged Sealing Seals Whole
+suspended_whole b once imaged sealing s lt there sealed =
+    let its = imaged s lt there sealed in
+    let i = its.0 in
+    let seals = sealing i its.1 its.3 in
+    let owner = seals.4 (λ none. there (sym its.4 ∙ none)) in
+    let same : owner.0 ≡ s = sym (one_machine b once s owner.0 lt owner.1 there (sym its.4 ∙ sym owner.2)) in
+    (i, its.1, its.3, its.4, subst (λ t. Owns b (64 + t * 64) (7296 + i * 64)) same owner.3, seals.0,
+      λ j less is. sym (one_image b once i j its.1 less its.3 (its.2 ∙ sym is)))
+
+-- **An image is entered once**: after a resume neither the machine nor the image can be resumed again, whatever the new bank is asked.
+pub consumed_once : (old new newer : List ℕ) (slot : ℕ) → Consumed old new slot → Consumed new newer slot → ⊥
+unfolding Consumed Dropped
+consumed_once old new newer slot first second = grind_qf
+
+-- **A resume and a discard leave the disk's binding, and every other row, as they were.**
+pub consumed_beside : (old new : List ℕ) (slot i : ℕ) → Consumed old new slot → 6272 ≤ i → i < 7296 → at_word new i ≡ at_word old i
+unfolding Consumed Dropped Beside
+consumed_beside old new slot i is from_ to = is.8.0 i grind_qf grind_qf grind_qf (inl grind_qf)
