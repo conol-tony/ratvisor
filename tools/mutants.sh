@@ -4869,16 +4869,16 @@ rv_net ¦ c3-settle-other ¦     wires.gates[(vm % 64) as usize].stage = OPEN;�
 rv_vm ¦ c3-import-unbuilt ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) {⏎ ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) && job == 0 {⏎
 # Outside the proofs, as what a guest is told is in shared words; vm-clone.py --part private sees each of these. The clone is not told who it is.
 ~rv_shell ¦ c3-clone-untold ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, task.source % 64, owner);⏎    let now = hw_tsc(hw);
-# The clone's card is told to be the other machine's.
+# Outside the proofs: shared words. The clone's card is told to be the other machine's (vm-clone.py --part private).
 ~rv_shell ¦ c3-clone-parents-card ¦     let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST), ¦     hw_word_put(hw, owner_at(to, OWNER_MAC), wires.graph.ports[(task.source % 64) as usize].mac);⏎    let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST),
-# The place has the generation of the machine that it had before, not the one that the gate is for.
+# Outside the proofs: shared words. The place has the generation of the machine that it had before, not the one that the gate is for (vm-clone.py).
 ~rv_shell ¦ c3-clone-old-generation ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, to, vms.owner[to as usize]);⏎    let now = hw_tsc(hw);
 # The clone gets the question that the other machine had already (`fork_open`, `asked`).
 rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     let _ = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked);
-# The clone is to go on though its last processor's record was not handed over.
+# Outside the proofs: shared words. The clone is to go on though its last processor's record was not handed over (vm-clone.py).
 ~rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
-# The first frame after a driver's reset is lost: that a ring begins anew is only found when the frame was to go into it. The proofs let the
-# word be taken at either place; the compiled test has the case.
+# Outside the proofs, which let the word be taken at either place. The first frame after a driver's reset is lost: that a ring begins anew is only
+# found when the frame was to go into it (compiled: `the first frame after a driver's reset`).
 ~rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     give_now(
 MUTANTS
 }
