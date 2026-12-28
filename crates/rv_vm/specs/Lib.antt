@@ -236,6 +236,41 @@ Begins old new i = (get_or new.seen i 0 ≡ 0) × (get_or new.used i 0 ≡ 0)
 unfoldable pub Refreshed : Turns → Turns → ℕ → ℕ → Type 0
 Refreshed old new i came = OnlyTurn old new i × (came ≡ 0 → Stays old new i) × (came ≢ 0 → Begins old new i)
 
+-- How many of ring `i`'s next requests are another machine's: as many as before, or none if its driver has reset it since; and
+-- nothing changed at any other ring.
+unfoldable pub DropsLeft : Turns → Turns → ℕ → ℕ → Type 0
+DropsLeft old new i came = ((j : ℕ) → j ≢ i → get_or new.drop j 0 ≡ get_or old.drop j 0)
+  × (came ≡ 0 → get_or new.drop i 0 ≡ get_or old.drop i 0) × (came ≢ 0 → get_or new.drop i 0 ≡ 0)
+
+-- There is one less, if there was any.
+unfoldable pub OneLess : Turns → Turns → ℕ → Bool → Type 0
+OneLess old new i was = ((j : ℕ) → j ≢ i → get_or new.drop j 0 ≡ get_or old.drop j 0)
+  × (was ≡ true → get_or old.drop i 0 ≡ get_or new.drop i 0 + 1)
+  × (was ≡ false → (get_or old.drop i 0 ≡ 0) × (get_or new.drop i 0 ≡ 0))
+
+-- **As long as there is one that is another machine's, no frame comes of what is taken.** There is one less for each that is taken, and
+-- none for none, so the first that is given on is the first after them; and a ring that its driver has reset has only its own.
+unfoldable pub NoneOf : Turns → Turns → ℕ → ℕ → Type 0
+NoneOf old new i result = ((j : ℕ) → j ≢ i → get_or new.drop j 0 ≡ get_or old.drop j 0)
+  × (get_or old.drop i 0 ≢ 0 → result ≡ 0)
+  × ((get_or new.drop i 0 ≡ 0) × Begins old new i
+      ⊎ (get_or new.drop i 0 ≡ get_or old.drop i 0) × (get_or new.seen i 0 ≡ get_or old.seen i 0)
+      ⊎ ((get_or old.drop i 0 ≡ get_or new.drop i 0 + 1) ⊎ (get_or old.drop i 0 ≡ 0) × (get_or new.drop i 0 ≡ 0))
+          × (get_or new.seen i 0 ≡ (get_or old.seen i 0 % 65536 + 1) % 65536))
+
+-- All that is in ring `i` and was not taken is another machine's: from the one after `seen` to what its memory at `base` said, when that
+-- was asked, that there is (VIRTIO 1.2, 2.7.6). Or it has no such ring.
+unfoldable pub SendsFrom : Machine → Machine → Turns → Turns → ℕ → ℕ → Type 0
+SendsFrom old new told tnew base i = (tnew ≡ record told { drop = tnew.drop })
+  × ((j : ℕ) → j ≢ i → get_or tnew.drop j 0 ≡ get_or told.drop j 0)
+  × ((new ≡ old) × (get_or tnew.drop i 0 ≡ 0)
+      ⊎ (rings : ℕ) × (new.asks ≡ old.asks + 1) × (new.ask old.asks 0 ≡ base + (rings + 2050))
+          × ((get_or tnew.seen i 0 + get_or tnew.drop i 0) % 65536 ≡ new.ask old.asks 1))
+
+-- That is so of a machine that was given its rings just before.
+unfoldable pub SendsItsOwn : Machine → Machine → Turns → ℕ → ℕ → Type 0
+SendsItsOwn old new now base i = (at : Turns) × SendsFrom old new at now base i
+
 -- One request more was taken from the ring, the one that comes after those that were taken before; or none, if `took` is
 -- false. None is taken when the ring was reset since. `which` says what is known of the one that has a number.
 unfoldable pub TookTurn : Turns → Turns → ℕ → ℕ → (ℕ → Type 0) → Bool → Type 0
