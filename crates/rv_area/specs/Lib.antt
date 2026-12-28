@@ -15,7 +15,7 @@ from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Seal
 pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Awaited, Command, Part, Ready, Right, SameAsked, Traffic, Slate, Tried, Well
-pub from Rattle.rv_volumes.specs use Consumed, Discarded, Restored, Restoring, Saved, Saving, Unrooted, at_word, Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
+pub from Rattle.rv_volumes.specs use ImageRow, Consumed, Discarded, Restored, Restoring, Saved, Saving, Unrooted, at_word, Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
     AllUsedBelow, Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
     LowestFree, LowestNamed, MayWrite, Meant, Name, NameFree, NameOk, NameUsed, nothing, Others, Putting, PartWritten, Reads, Recovers,
     Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, make_name, name_of, no_name, put, size_of, there, valid_name
@@ -369,15 +369,24 @@ unfoldable pub SaveOver : Volumes Token Medium → Volumes Token Medium → ℕ 
 SaveOver old new sum = (mid : List ℕ) × Copied old.work.old.graph mid × Saved mid new.work.old.graph sum
   × ((v : ℕ) × (v < 128) × (refers old.work.old.graph 384 ≡ v + 1) × ((i : ℕ) → i < 512 → content (disk_of new).now v i ≡ get_or old.work.old.words i 0))
 
--- An image with that ID is in the inventory, and the words are what its state holds from there on.
-unfoldable pub StateRead : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
-StateRead old new id sector count = (a : ℕ) × (a + 64 ≤ 15488) × (id ≢ 0) × (at_word old.work.old.graph a ≡ id)
+-- The row of an image with that ID, which is not 0, begins there: at one of the 128 places for images, and not between two.
+abbrev pub ImageAt : List ℕ → ℕ → ℕ → Type 0
+ImageAt graph id a = ImageRow a × (id ≢ 0) × (at_word graph a ≡ id)
+
+-- The words are what the state of the image whose row begins at `a` holds from there on: at most 256 sectors, and all of them its own.
+abbrev pub RowRead : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+RowRead old new a sector count = (sector + count ≤ at_word old.work.old.graph (a + 10)) × (count ≤ 256)
   × ((i : ℕ) → i < count * 64 → get_or new.work.old.words i 0 ≡ content (disk_of old).now (at_word old.work.old.graph (a + 7)) (sector * 64 + i))
 
--- And those of its header, with the CRC that the row says.
+-- An image with that ID is in the inventory, and the words are those of its state.
+unfoldable pub StateRead : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+StateRead old new id sector count = (a : ℕ) × ImageAt old.work.old.graph id a × RowRead old new a sector count
+
+-- And those of its header, with the CRC that the same row says.
 unfoldable pub HeaderRead : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
-HeaderRead old new id = StateRead old new id 0 8
-  × ((a : ℕ) × (at_word new.work.old.graph a ≡ id) × (crc_of (word_of (take 512 new.work.old.words)) 512 ≡ at_word new.work.old.graph (a + 15)))
+HeaderRead old new id = (a : ℕ) × ImageAt old.work.old.graph id a
+  × ((i : ℕ) → i < 512 → get_or new.work.old.words i 0 ≡ content (disk_of old).now (at_word old.work.old.graph (a + 7)) i)
+  × (crc_of (word_of (take 512 new.work.old.words)) 512 ≡ at_word old.work.old.graph (a + 15))
 
 -- The draft is that of a save of that machine, into volumes that are not there; so there is nothing that its pair could be mistaken for.
 unfoldable pub SaveAsked : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0

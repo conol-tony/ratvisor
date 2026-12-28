@@ -17,6 +17,8 @@ pub from Rattle.rv_hw.specs use layout_of
 pub from Rattle.rv_nic.specs use Asked
 from Rattle.rv_switch.types use Frame as Original, Graph, Port
 pub from Rattle.rv_switch.specs use four as four_in, two as two_in, assigned as assigned_in, local_net, vlan_of, card as card_in, configures, tag_type, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
+pub from Rattle.rv_switch.specs use turned as card_turned
+pub from Rattle.rv_vm.specs use card_mac
 pub from native.Bits use test_bit
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
@@ -1149,7 +1151,7 @@ SameTables a b = (b.0 ≡ a.0) × (b.1 ≡ a.1)
 -- What is done with a machine's own frame, as `Served` says it, and what goes outside for it: frames are only taken, none goes outside, and nothing
 -- that is known changes; or the last was taken from machine `vm`, which is not shut, whatever goes to a machine goes to that one, one
 -- connection at most changes and becomes its own; and `out` is the packet that it sent, as it leaves, or ratvisor's own question. The frame
--- `f` was read once: that it may go on (`Admitted`), its type and its headers are of that one reading.
+-- `f` was read once: that it may go on (`Admitted`, with the card that these ways have for this very machine), its type and its headers are of that one reading.
 abbrev pub Admitted : Ways → ℕ → ℕ → Original → Type 0
 Admitted ways vm mac f =
   ((leb 14 f.len && leb f.len 1514 && eqb (card_in f 6) mac && not (tag_type (two_in f 12))) ≡ true)
@@ -1161,7 +1163,7 @@ Handled old new ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡
       × ForIt m new vm 133120 × (closed ways.shut vm ≡ false) × KeptFor a b vm
       × HeadOf f h
       × (out.len ≢ 0 → ((two_in f 12 ≡ 2048) × FourGoes m new b.2 ways a.0 b.0 vm h out) ⊎ ((two_in f 12 ≡ 34525) × SixGoes m new b.2.six ways a.1 b.1 vm h out))
-      × ((mac : ℕ) × Admitted ways vm mac f) × (vm < 64))
+      × Admitted ways vm (get_or ways.cards vm 0) f × (vm < 64))
 
 -- One whole step. First what came from outside is decided about (`Decided`), which is all that any machine gets of that and all that changes of
 -- the connections until then; then ratvisor may write what it sends itself, which no machine gets; then it may tell one of its network; and
@@ -1198,11 +1200,16 @@ EndsWith old new ways a b (suc n) out = (m : Machine) × (p : Machine) × (q : M
 abbrev pub IsNat : Rules → Type 0
 IsNat r = ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0)
 
--- What the ways that a run takes say of the gates of the machines in private networks: one that is not shut there has a gate that is open for the binding
+-- The card that the graph gives machine `vm`, its first byte highest.
+abbrev pub own_card : Graph → ℕ → ℕ
+own_card g vm = cond (eqb (wired g vm).mac 0) (card_turned (card_mac vm)) (wired g vm).mac
+
+-- What the ways that a run takes say of the machines in private networks: whose card their frames must have, and of their gates: one that is not shut there has a gate that is open for the binding
 -- that its port has, and one that is not new there has one that is open for all.
 abbrev pub Gated : Ways → Rules → Type 0
 Gated ways r = (vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≡ 0 → test_bit ways.shut vm ≡ false
   → Lets r vm × (test_bit ways.fresh vm ≡ false → (get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 2)
+    × (get_or ways.cards vm 0 ≡ own_card r.0 vm)
 
 -- All of the network's work: first the switches', and then the private networks', which touch no machine that is unplugged or at
 -- a switch, but for one in a segment that leads outside, nor one whose own gate is shut (`Gated`), and change nothing that is noted of the copies

@@ -3148,21 +3148,18 @@ pub fn end_saving(disks: &mut Disks, hw: &Hw, lo: u64, hi: u64) -> Change
     if publish_kept(disks, hw) { Change::Made } else { Change::Drive }
 }
 
-/// Reads `count` sectors of the state of the image with that ID, from its sector `sector` on, to the start of `work.words`. It says whether they are there.
-pub fn get_state(disks: &mut Disks, hw: &Hw, id: u64, sector: u64, count: u64) -> bool
-    requires { specs.Orderly disks.old }
+/// Reads `count` sectors, at most 256, of the state of the image whose row begins at `at`, from its sector `sector` on, to the start of `work.words`.
+/// It says whether they are there.
+fn read_state(disks: &mut Disks, hw: &Hw, at: u64, sector: u64, count: u64) -> bool
+    requires { specs.Orderly disks.old × (at + 64 ≤ 15488) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done {
         result ≡ true → (disks.new.volumes.mounted ≡ true) × ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
-          × specs.StateRead disks.old.volumes disks.new.volumes id sector count
+          × specs.RowRead disks.old.volumes disks.new.volumes at sector count
     }
     ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
 {
     if !disks.volumes.mounted {
-        return false;
-    }
-    let at = image_of(&disks.volumes.work.graph, id);
-    if at >= 16384 {
         return false;
     }
     let vol = disks.volumes.work.graph[(at + 7) as usize];
@@ -3176,6 +3173,20 @@ pub fn get_state(disks: &mut Disks, hw: &Hw, id: u64, sector: u64, count: u64) -
     did && disks.volumes.mounted
 }
 
+/// The same of the image with that ID.
+pub fn get_state(disks: &mut Disks, hw: &Hw, id: u64, sector: u64, count: u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
+          × specs.StateRead disks.old.volumes disks.new.volumes id sector count
+    }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    let at = image_of(&disks.volumes.work.graph, id);
+    at < 15488 && read_state(disks, hw, at, sector, count)
+}
+
 /// Reads the header of the image with that ID, 512 words, to the start of `work.words`. It says whether it is there and is the very one that its row was
 /// published with.
 pub fn get_header(disks: &mut Disks, hw: &Hw, id: u64) -> bool
@@ -3184,11 +3195,8 @@ pub fn get_header(disks: &mut Disks, hw: &Hw, id: u64) -> bool
     ensures done { result ≡ true → (disks.new.volumes.mounted ≡ true) × specs.HeaderRead disks.old.volumes disks.new.volumes id }
     ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
 {
-    if !get_state(disks, hw, id, 0, STATE_HEADER) {
-        return false;
-    }
     let at = image_of(&disks.volumes.work.graph, id);
-    at < 15488 && is_header(&disks.volumes.work.words, disks.volumes.work.graph[(at + 15) as usize])
+    at < 15488 && read_state(disks, hw, at, 0, STATE_HEADER) && is_header(&disks.volumes.work.words, disks.volumes.work.graph[(at + 15) as usize])
 }
 
 /// The lowest number that no volume of the inventory has, and if `two`, the one after it in `other`; each is 128 if there is none.

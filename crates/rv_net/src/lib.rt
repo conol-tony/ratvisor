@@ -1293,7 +1293,7 @@ fn answered(talks: &[Talk; 4096], h: &Head, l4: u64, quoted: bool) -> u64
 /// What there is besides of the machines at switches is made anew for each turn (`with_gates`): the address of each that is in a
 /// segment of which ratvisor is the router, and 0 for all others; the routers' own addresses in these; and a bit for each
 /// machine that is at a switch and has a way outside through NAT (`out`), that is told of no router (`plain`), and of no name
-/// server (`mute`).
+/// server (`mute`); and `cards`, the card that the graph gives each machine, by which a private one's frames are let through.
 #[derive(Drop)]
 pub struct Ways {
     pub ways: [u64; 64],
@@ -1304,6 +1304,7 @@ pub struct Ways {
     pub out: u64,
     pub plain: u64,
     pub mute: u64,
+    pub cards: [u64; 64],
 }
 
 /// A connection that a machine opened to the outside over IPv4: what it is (`what_of`), with the machine that
@@ -1327,7 +1328,7 @@ pub const NO_TALK_SIX: TalkSix = TalkSix { what: 0, there: Six { high: 0, low: 0
 
 pub fn no_ways() -> Ways
 {
-    Ways { ways: [0; 64], shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0 }
+    Ways { ways: [0; 64], shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0, cards: [0; 64] }
 }
 
 /// Whether a machine has no private network now. Nothing of the private network is then taken from it, or given to it.
@@ -3043,7 +3044,7 @@ fn from_inside(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Leas
             if len != 0 {
                 // Read once, for good: what is decided about is what goes on.
                 let f = original(hw, FROM_INSIDE + FRAME, len);
-                if passes(ways, vm, card_of(hw, vm), &f) {
+                if passes(ways, vm, ways.cards[vm as usize], &f) {
                     hw_word_put(hw, TURN, vm + 1);
                     let frame = from_machine(hw, layout, turns, lease, ways, fours, sixes, vm, kind_in(&f), &head_of(&f), len);
                     hw_word_put(hw, OUTWARD, if frame.len != 0 { outward | 1 << vm } else { outward & !(1 << vm) });
@@ -3893,6 +3894,14 @@ fn introduces(graph: &Graph, vm: u64, f: &Original, v: &Verdict) -> bool
     configures(f, p.mode == TRUNK, false, p.mac, assigned(graph, vm, v.switch, v.vlan))
 }
 
+/// The card that the graph gives a machine, its first byte highest: the one of its port, or that of its place if the port says none.
+fn own_card(graph: &Graph, vm: u64) -> u64
+    ensures { result ≡ specs.own_card graph.now (vm % 64) }
+{
+    let mac = graph.ports[(vm % 64) as usize].mac;
+    if mac != 0 { mac } else { rv_switch::turned(card_mac(vm % 64)) }
+}
+
 /// The ways in that are open, with which machines have no private network now, and which only for their own addresses; and what
 /// ratvisor is for those that are at a switch. One in a segment with NAT has a way outside while its gate is open and the card is
 /// NAT's, unless the segment's addresses are those of the network outside.
@@ -3903,13 +3912,15 @@ fn with_gates(hw: &Hw, ways: &Ways, wires: &Wires, lease: &Lease) -> Ways
     ensures private { (vm : ℕ) → vm < 64 → (specs.wired wires.now.graph vm).mode ≡ 0 → specs.get_or result.homes vm 0 ≡ 0 }
     ensures out { specs.NatOnly result (specs.rules wires.now) }
     ensures gated { specs.Gated result (specs.rules wires.now) }
+    ensures cards { (vm : ℕ) → vm < 64 → specs.get_or result.cards vm 0 ≡ specs.own_card wires.now.graph vm }
 {
     let nat = hw_net_mac(hw) != 0 && wires.graph.uplink.mode == PRIVATE && wires.way.stage == WAY_SHUT;
     let outside = address(lease);
-    let mut all = Ways { ways: ways.ways, shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0 };
+    let mut all = Ways { ways: ways.ways, shut: 0, fresh: 0, homes: [0; 64], nets: [0; 16], out: 0, plain: 0, mute: 0, cards: [0; 64] };
     let mut vm: u64 = 0;
     while vm < 64 {
         let stage = stage_of(hw, wires, vm);
+        all.cards[vm as usize] = own_card(&wires.graph, vm);
         if wires.graph.ports[vm as usize].mode != PRIVATE {
             let g = home(&wires.graph, vm);
             if g.switch != 0 {
