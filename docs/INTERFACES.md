@@ -253,6 +253,9 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
   the shell's kind only, and says `MIXED` if there would be enough but for that. Cold copies are not concerned.
 * A part is taken only for the job, slot, virtual processor and place that the first part of the job named. Any other, or one out of its turn, is refused,
   and then the job has to begin again with part 32. What was staged is wiped.
+* **An import is answered with yes only when the machine can be entered.** After the last part the processor builds the VMCS from the record that it staged, by the code
+  that every entry uses (`builds` in `rv_vm`). If the record does not fit, or no VMCS can be built, the answer is no, what was staged is wiped, and the place
+  is not parked. So whoever has all the answers of `import` has a machine that only waits for `release`.
 * **A job is over when its processors say so.** `stop`, and `start` before it, ask each for part 48 and wait. If one does not answer, `stop` is false,
   `OWNER_GATE` stays shut, and no job and no machine begins. Try `stop` again later: nothing times out into being free.
 * A mailbox's values are cleared once they were taken, and after a failure too, but for a call that is still open.
