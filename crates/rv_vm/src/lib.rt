@@ -6133,6 +6133,8 @@ pub fn device_out(hw: &Hw, turns: &Turns, vm: u64, d: &mut [u64; 4224])
 pub fn device_in(hw: &mut Hw, turns: &mut Turns, vm: u64, d: &[u64; 4224]) -> bool
     ensures { hw.new ≡ hw.old }
     ensures good { result ≡ true → specs.DevicesFit d.now }
+    // Its three rings are others than whatever this place had before, and none of their requests is anybody else's until that is said; no other ring is touched.
+    ensures rings { result ≡ true → specs.RingsBegun turns.old turns.new (vm % 64 * 3) }
 {
     if !devices_check(d) {
         return false;
@@ -6356,6 +6358,11 @@ pub fn fork_fill(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turn
         fork.old.at ≡ 0 → result ≡ 1
           → specs.SendsItsOwn hw.old hw.new turns.new (hw.old.share.at (fork.old.to % 64)) (specs.turn_of fork.old.to 25)
     }
+    // That is all that is read of its memory, and from then on no ring is touched: what it sends of its own begins where that said.
+    ensures kept { fork.old.at ≢ 0 → (hw.new ≡ hw.old) × (turns.new ≡ turns.old) }
+    // Each step that says that there is more gave one processor its record, and `at` counts them: it is over when all have theirs.
+    ensures one { result ≡ 1 → fork.new.at ≡ fork.old.at + 1 }
+    ensures all { result ≡ 0 → (1 ≤ fork.old.at) × ((fork.old.count < fork.old.at) ⊎ (64 < fork.old.at)) }
 {
     if fork.at == 0 {
         let Some((devices, _)) = words.split_first_chunk_mut::<4224>() else {
@@ -6393,6 +6400,9 @@ pub fn fork_go(hw: &mut Hw, fork: &mut Fork) -> u64
     ensures { specs.SameFork fork.old fork.new }
     ensures copy { fork.old.at < 2 → specs.Freed fork.old.to hw.old hw.new }
     ensures source { 2 ≤ fork.old.at → specs.Freed fork.old.from hw.old hw.new }
+    // Four things, one after the other: the copy's gate opens, all of its processors say that they went on, and then the same of the machine.
+    ensures one { result ≡ 1 → (fork.old.at < 3) × (fork.new.at ≡ fork.old.at + 1) }
+    ensures all { result ≡ 0 → 3 ≤ fork.old.at }
 {
     let vm = if fork.at < 2 { fork.to } else { fork.from };
     if fork.at % 2 == 0 {

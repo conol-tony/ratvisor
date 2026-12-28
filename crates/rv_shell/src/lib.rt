@@ -5233,6 +5233,7 @@ fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     ensures its {
         result ≡ 0 → (i : ℕ) → (i < 5) ⊎ (10 < i) → get_or disks.new.volumes.work.old.graph i 0 ≡ get_or disks.old.volumes.work.old.draft i 0
     }
+    ensures ends { result ≢ 10 }
 {
     tally(disks);
     let mut ways = no_ways();
@@ -6014,6 +6015,7 @@ fn clear_place(hw: &mut Hw, layout: &Layout, vms: &mut Vms, slot: usize)
 /// Why a change of the draft cannot be, as a step says it.
 fn why_not(change: Change) -> u64
     ensures { result ≡ 0 → specs.Taken change }
+    ensures ends { result ≢ 10 }
 {
     match change {
         Change::Made => WENT,
@@ -6453,6 +6455,7 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
 
 /// Whether the header is the one of the image that the inventory has in this row, in the area with this ID.
 fn head_is(h: &[u64; 512], row: &[u64; 64], area: u64) -> bool
+    ensures { result ≡ true → (get_or h.now 3 0 ≡ area) × (get_or h.now 4 0 ≡ get_or row.now 0 0) × (get_or h.now 12 0 ≡ get_or row.now 12 0) }
 {
     let sectors = if row[8] < VOLUMES { row[11] } else { 0 };
     h[HEAD_AREA] == area && h[HEAD_IMAGE] == row[0] && h[HEAD_STATE] == row[7] && h[HEAD_ROOT] == row[8] && h[HEAD_NAME] == row[1] && h[HEAD_NAME + 1] == row[2]
@@ -6466,10 +6469,13 @@ fn read_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { image = task.new.image } }
-    ensures same { task.new.image.id ≡ task.old.image.id }
+    ensures same { task.new.image ≡ record task.old.image { mib = task.new.image.mib; crcs = task.new.image.crcs; at = task.new.image.at; crc = task.new.image.crc } }
     ensures begins { result ≡ 0 → (task.new.image.at ≡ 8) × (task.new.image.crc ≡ 4294967295) }
     ensures fits { result ≡ 0 → specs.HeadFits (take 512 disks.new.volumes.work.old.words) }
+    // The size and the four checksums that the rest has to have are those of this very image's header.
+    ensures head { result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.HeadOf s task.new.image }
     ensures graph { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    ensures ends { result ≢ 10 }
 {
     let at = image_of(&disks.volumes.work.graph, task.image.id);
     if at >= 15488 {
@@ -6501,9 +6507,13 @@ fn read_on(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { image = task.new.image } }
-    ensures same { (task.new.image.id ≡ task.old.image.id) × (task.new.image.crcs ≡ task.old.image.crcs) × (task.new.image.mib ≡ task.old.image.mib) }
+    ensures same { task.new.image ≡ record task.old.image { at = task.new.image.at; crc = task.new.image.crc } }
     ensures on { result ≡ 10 → specs.ReadOn task.old.image task.new.image disks.old.volumes }
     ensures all { result ≡ 0 → (task.new ≡ task.old) × (specs.state_end task.old.image.mib ≤ task.old.image.at) }
+    // So what was right up to where it was is right up to where it is now.
+    ensures right {
+        result ≡ 10 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.ReadTo s task.old.image → specs.ReadTo s task.new.image
+    }
     ensures graph { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     let at = task.image.at;
@@ -6541,6 +6551,13 @@ fn load_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { image = task.new.image } }
+    ensures same {
+        task.new.image ≡ record task.old.image {
+          mib = task.new.image.mib; crcs = task.new.image.crcs; at = task.new.image.at; crc = task.new.image.crc; time = task.new.image.time; khz = task.new.image.khz
+        }
+    }
+    ensures head { result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.HeadOf s task.new.image }
+    ensures ends { result ≢ 10 }
 {
     let went = read_header(hw, task, disks);
     if went != WENT {
@@ -6562,6 +6579,7 @@ fn load_profile(hw: &Hw, config: &Config, task: &Task, disks: &mut Disks) -> u64
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     // What was compared is what the image has, with the header's checksum.
     ensures checked { result ≡ 0 → (sum : ℕ) × specs.SumRead disks.old.volumes task.now.image.id 8 8 512 sum × (specs.crc_end sum ≡ get_or task.now.image.crcs 0 0) }
+    ensures ends { result ≢ 10 }
 {
     if !get_state(disks, hw, task.image.id, AT_PROFILE, 8) {
         return or_lost(disks, BAD_STATE);
@@ -6607,6 +6625,18 @@ fn load_devices(hw: &Hw, trial: &mut Graph, graph: &Graph, task: &mut Task, disk
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ record task.old.plan { machine = task.new.plan.machine }) }
+    ensures only {
+        task.new ≡ record task.old {
+          plan = task.new.plan;
+          image = record task.old.image {
+            part = task.new.image.part; at = task.new.image.at; crc = task.new.image.crc; guest_lo = task.new.image.guest_lo; guest_hi = task.new.image.guest_hi;
+            port = task.new.image.port
+          }
+        }
+    }
+    // `part` is the checksum of the words that it looked at, and the zeros behind them are read on from there.
+    ensures read { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.new.image.part × (task.new.image.at ≡ 1114) × (task.new.image.crc ≡ task.new.image.part) }
+    ensures ends { result ≢ 10 }
 {
     let id = task.image.id;
     if !get_header(disks, hw, id) {
@@ -6700,6 +6730,9 @@ fn load_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
     ensures there { result ≡ 0 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
+    // And it has as much of it as the image has.
+    ensures size { result ≡ 0 → task.new.fork.size ≡ task.old.image.mib * 1048576 }
+    ensures image { task.new.image ≡ task.old.image }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     ensures ends { result ≢ 10 }
 {
@@ -6743,6 +6776,12 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     // Its memory is its own before any of the image's is read.
     ensures there { task.old.step ≡ 4 → result ≡ 10 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
+    // **What is known of the state stays known, and at the end that is all but the memory and the processors.**
+    ensures loads {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.Loads s 1 task.old.step 0 task.old.fork.size task.old.image
+          → (result ≡ 10 → specs.Loads s 1 task.new.step 0 task.new.fork.size task.new.image)
+            × (result ≡ 0 → specs.Loads s 4 0 0 task.new.fork.size task.new.image)
+    }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6814,6 +6853,13 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
     ensures again { result ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0 }
     // And the devices that it has now are the ones whose checksum `load_devices` saw.
     ensures devices { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.old.image.part }
+    // **And with the last step all of the state had every checksum of the header.**
+    ensures loads {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.Loads s 5 0 done task.old.fork.size task.old.image
+          → (result ≡ 10 → specs.Loads s 5 0 done task.old.fork.size task.new.image)
+            × (result ≡ 12 → specs.Loads s 5 0 (done + 131072) task.old.fork.size task.new.image)
+            × (result ≡ 0 → specs.Loads s 6 0 done task.old.fork.size task.new.image)
+    }
 {
     let vm = task.fork.to;
     let id = task.image.id;

@@ -13,7 +13,7 @@ from Rattle.rv_switch.specs use port, switch_at, gateway, uplink, switch_from, g
 from Rattle.rv_switch.specs use turned as card_turned
 from Rattle.rv_switch.types use Graph
 pub from Rattle.rv_serial.specs use WholeLine
-pub from Rattle.rv_area.specs use BuiltFrom, InSight, SaveOver, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
+pub from Rattle.rv_area.specs use BuiltFrom, ImageAt, InSight, SaveOver, at_word, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Change
@@ -1815,7 +1815,7 @@ WindowLoaded m f old new id done = (mid : Volumes Token Medium) × (disk_of mid 
 -- `count` sectors of the state of the image with that ID were read from `sector` on, and the first `len` words of them have the checksum `sum`, before its last step.
 unfoldable pub SumRead : Volumes Token Medium → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 SumRead old id sector count len sum = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × StateRead old mid id sector count
-  × (crc_words (take len mid.work.old.words) 4294967295 ≡ sum)
+  × (crc_words (take len mid.work.old.words) 4294967295 ≡ sum) × (length mid.work.old.words ≡ 16384)
 
 -- How many sectors the state of a machine with `mib` MiB has.
 abbrev pub state_end : ℕ → ℕ
@@ -1825,17 +1825,84 @@ state_end mib = 2048 + mib % 4294967296 * 2048
 abbrev pub sum_at : ℕ → ℕ
 sum_at sector = cond (eqb sector 16) 0 (cond (eqb sector 1040) 1 (cond (eqb sector 2048) 2 3))
 
--- The next piece of the state was read, no more than 256 sectors and in one chunk, and the checksum went on by it; where one of the header's ends, it was that.
+-- A piece goes from `was` to before `now` within one of the parts that a checksum is of, or what is made of one.
+abbrev pub InPart : ℕ → ℕ → ℕ → Type 0
+InPart was now mib = (was < 16) × (now ≤ 16) ⊎ (16 ≤ was) × (was < 1040) × (now ≤ 1040) ⊎ (1040 ≤ was) × (was < 1114) × (now ≤ 1114)
+  ⊎ (1114 ≤ was) × (was < 2048) × (now ≤ 2048) ⊎ (2048 ≤ was) × (now ≤ state_end mib)
+
+-- The next piece of the state was read, no more than 256 sectors and in one chunk, and the checksum went on by it; where one of the header's ends, it was that,
+-- and another begins; and everywhere else it goes on from what it was.
 unfoldable pub ReadOn : JobImage → JobImage → Volumes Token Medium → Type 0
 ReadOn was now old = (mid : Volumes Token Medium) × (count : ℕ) × (1 ≤ count) × (count ≤ 256) × (disk_of mid ≡ disk_of old) × StateRead old mid was.id was.at count
   × (was.at / 256 ≡ (was.at + count - 1) / 256) × (now.at ≡ was.at + count)
   × ((now.at ≡ 16) ⊎ (now.at ≡ 1040) ⊎ (now.at ≡ 2048) ⊎ (2048 < now.at) × (now.at ≡ state_end was.mib)
       → (crc_end (crc_words (take (count * 64) mid.work.old.words) was.crc) ≡ get_or was.crcs (sum_at now.at) 0) × (now.crc ≡ 4294967295))
   × (1114 ≤ was.at → was.at < 2048 → (i : ℕ) → i < count * 64 → get_or mid.work.old.words i 0 ≡ 0)
+  × ((now.at ≢ 16) × (now.at ≢ 1040) × (now.at ≢ 2048) × (2048 < now.at → now.at ≢ state_end was.mib)
+      → now.crc ≡ crc_words (take (count * 64) mid.work.old.words) was.crc)
+  × (length mid.work.old.words ≡ 16384) × InPart was.at now.at was.mib
 
 -- It came to the end of the state, which it does only through all of it: `ReadOn` goes from each piece to the one after it.
 abbrev pub AllRead : JobImage → Type 0
 AllRead image = (image.at ≢ 0) × (state_end image.mib ≤ image.at)
+
+-- ---- What is known of a state from one turn of a job to the next ----
+--
+-- `s` is what the state has, word by word. That nothing writes to it while the job reads it is said by `Holds` at each turn; and what the job then knows of it
+-- is in the job's own words, `Task`, which nothing but the job's steps changes.
+
+-- `count` words of it, from word `from` on; and their checksum, before its last step.
+unfoldable pub words_from : (ℕ → ℕ) → ℕ → ℕ → List ℕ
+words_from s from zero = []
+words_from s from (suc n) = s from ∷ words_from s (from + 1) n
+
+abbrev pub run_from : (ℕ → ℕ) → ℕ → ℕ → ℕ
+run_from s from count = crc_words (words_from s from count) 4294967295
+
+-- That is what the drive has as the state of the image with that ID.
+unfoldable pub HasState : Volumes Token Medium → ℕ → (ℕ → ℕ) → Type 0
+HasState v id s = (a : ℕ) → ImageAt v.work.old.graph id a → (i : ℕ) → i < at_word v.work.old.graph (a + 10) * 64
+  → content (disk_of v).now (at_word v.work.old.graph (a + 7)) i ≡ s i
+
+-- What it has from sector `a` to before sector `b` has checksum `k` of the header; and up to sector `at` the checksum that is being made is that of it.
+unfoldable pub Right : (ℕ → ℕ) → List ℕ → ℕ → ℕ → ℕ → Type 0
+Right s crcs a b k = crc_end (run_from s (a * 64) ((b - a) * 64)) ≡ get_or crcs k 0
+
+unfoldable pub SoFar : (ℕ → ℕ) → JobImage → ℕ → Type 0
+SoFar s image a = image.crc ≡ run_from s (a * 64) ((image.at - a) * 64)
+
+-- It begins with a header that `head_check` lets through, which is that of the image with this ID, and the four checksums and the size are what that says.
+unfoldable pub HeadOf : (ℕ → ℕ) → JobImage → Type 0
+HeadOf s image = HeadFits (words_from s 0 512) × (s 4 ≡ image.id) × (s 12 ≡ image.mib) × ((i : ℕ) → i < 4 → get_or image.crcs i 0 ≡ s (23 + i))
+
+-- **All of it is what the header says, to the last word**: the profile, the processors, the devices with the zeros behind them, and the memory.
+unfoldable pub Whole : (ℕ → ℕ) → JobImage → Type 0
+Whole s image = HeadOf s image × Right s image.crcs 8 16 0 × Right s image.crcs 16 1040 1 × Right s image.crcs 1040 2048 2
+  × Right s image.crcs 2048 (state_end image.mib) 3
+
+-- It was read as far as `image.at`, and every checksum that ends before was right.
+unfoldable pub ReadTo : (ℕ → ℕ) → JobImage → Type 0
+ReadTo s image = HeadOf s image × (8 ≤ image.at)
+  × (image.at < 16 → SoFar s image 8) × (16 ≤ image.at → Right s image.crcs 8 16 0)
+  × (16 ≤ image.at → image.at < 1040 → SoFar s image 16) × (1040 ≤ image.at → Right s image.crcs 16 1040 1)
+  × (1040 ≤ image.at → image.at < 2048 → SoFar s image 1040) × (2048 ≤ image.at → Right s image.crcs 1040 2048 2)
+  × (2048 ≤ image.at → image.at < state_end image.mib → SoFar s image 2048) × (state_end image.mib ≤ image.at → Right s image.crcs 2048 (state_end image.mib) 3)
+
+-- What a resume or a restore knows of it in phase `phase` at step `step`, with `done` bytes of the memory, which is `size` bytes long, read: from phase 6 on that is all,
+-- and each of the 64 places for a processor had its record, which `image.at` counts.
+unfoldable pub Loads : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → JobImage → Type 0
+Loads s phase step done size image =
+    (phase ≡ 1 → (done ≡ 0) × (1 ≤ step → HeadOf s image) × (2 ≤ step → Right s image.crcs 8 16 0)
+      × (step ≡ 3 → (1114 ≤ image.at) × (image.at < 2048 → SoFar s image 1040) × (2048 ≤ image.at → Right s image.crcs 1040 2048 2))
+      × (3 ≤ step → image.part ≡ run_from s 66560 4736) × (4 ≤ step → Right s image.crcs 1040 2048 2) × (5 ≤ step → size ≡ image.mib * 1048576))
+  × ((phase ≡ 4) ⊎ (phase ≡ 5) → HeadOf s image × Right s image.crcs 8 16 0 × (image.part ≡ run_from s 66560 4736) × Right s image.crcs 1040 2048 2
+      × (size ≡ image.mib * 1048576))
+  × (phase ≡ 4 → (done ≡ 0) × (image.at ≡ 0) × (image.crc ≡ 4294967295))
+  × (phase ≡ 5 → (done ≤ size) × (done < size → image.at ≡ 0) × (image.at ≤ 129) × (image.at ≡ 0 → image.crc ≡ run_from s 131072 (done / 8))
+      × (1 ≤ image.at → Right s image.crcs 2048 (state_end image.mib) 3)
+      × (1 ≤ image.at → image.at ≤ 65 → image.crc ≡ run_from s 1024 ((image.at - 1) * 1024))
+      × (66 ≤ image.at → Right s image.crcs 16 1040 1 × (image.crc ≡ run_from s 1024 ((image.at - 65) * 1024))))
+  × (6 ≤ phase → phase ≤ 10 → Whole s image × (image.at ≡ 129))
 
 -- The inventory has machine `vm` as suspended by the image with that ID.
 abbrev pub SuspendedBy : List ℕ → ℕ → ℕ → Type 0

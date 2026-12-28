@@ -4,9 +4,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Names
 pub mod Loading
 pub mod Leading
+pub mod Sums
 pub from Rattle.rv_shell.crate.proofs.Names use *
 pub from Rattle.rv_shell.crate.proofs.Loading use *
 pub from Rattle.rv_shell.crate.proofs.Leading use *
+pub from Rattle.rv_shell.crate.proofs.Sums use *
 pub mod Report
 pub from Rattle.rv_shell.crate.proofs.Report use *
 pub mod Complete
@@ -84,6 +86,8 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq4-goal,
     obey-returns-then-cmd-eq8-clause-forks-goal,
     cold_step-returns-clause-cloned-goal
+from Rattle.rv_shell.crate.needs use load_first-returns-clause-loads-goal, load_first-returns-then-step-ge5-clause-loads-goal, load_devices-returns-clause-read-goal, load_part-returns-then-done-size-clause-loads-goal, load_part-returns-then-at-eq0-clause-loads-goal, load_part-returns-then-at-le128-clause-loads-goal, load_part-returns-clause-loads-goal, load_first-returns-then-went-eq10-clause-loads-goal, read_header-returns-clause-head-goal, load_header-returns-clause-head-goal, read_on-returns-clause-right-goal
+from Rattle.rv_shell.specs use HasState, HeadOf, ReadTo, Right, SoFar, Whole, Loads, run_from, words_from
 from Rattle.rv_shell.specs use HeadFits, ImageReady, ReadOn, Published, Entered, state_end, sum_at, NotInJob, Quiet, SaveOver, Shells, Stated, Window, WindowLoaded, WindowSaved, SumRead, crc_end, crc_words, stands
 from Rattle.rv_shell.crate.needs use cut_power-returns-clause-over-goal, take_key-returns-then-looks_again-clause-enters-goal, stands-returns-goal, load_part-returns-clause-sends-goal, any_step-returns-clause-has-goal, fork_work-returns-then-went-eq0-clause-has-goal, any_step-returns-clause-enters-goal, obey-returns-then-cmd-eq21-clause-forward_target-goal, read_on-returns-clause-on-goal, read_header-returns-clause-fits-goal
 from Rattle.rv_shell.specs use
@@ -91,12 +95,13 @@ from Rattle.rv_shell.specs use
     NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, ClonedBare, Inherits, PortCloned, Undone, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
     Somewhere, VolumeCloned, VolumeClonedAny, VolumeCreated, VolumeMade, cmd_group_of, cmd_verb_of, disk_of,
     text_sector, text_sector_go, text_word, there
-from Rattle.rv_area.specs use Alone, Attached, BuiltFrom, Holds, Medium, Sound, Token, UnchangedOrFailed, piece, plain
+from Rattle.rv_area.specs use ImageAt, StateRead, Alone, Attached, BuiltFrom, Holds, Medium, Sound, Token, UnchangedOrFailed, piece, plain
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_net.types use Ways
 from Rattle.rv_vm.specs use SendsFrom, SendsItsOwn, turn_of
 from Rattle.rv_state.specs use Sealed
 from Rattle.rv_shell.types use Job, Line, Shell, Task, Vms
+from Rattle.rv_shell.types use Image as JobImage
 from Rattle.rv_shell.specs use the_word_format, the_word_stor
 from Rattle.rv_volumes.specs use Consumed, crc_of, word_of, Disk, Dropped, Image, Name, make_name, size_of
 from Rv.Machine use Machine, ShareOnly, stamp
@@ -1896,7 +1901,24 @@ read_on-returns-clause-on known _ =
         | inr (inr way) ↦
             let long : length words ≡ 16384 = known.ranges-returned-disks.disks-volumes-work-words-length in
             sym (get_or-take (c * 64) words i 0 lt) ∙ ap (λ l. get_or l i 0) (sym read)
-              ∙ way.zeros.ensures.value way.if-not-zeros.is i (subst (λ l. i < length l) (sym read) (omega (length-take (c * 64) words, long, lt, fits))) ]) )
+              ∙ way.zeros.ensures.value way.if-not-zeros.is i (subst (λ l. i < length l) (sym read) (omega (length-take (c * 64) words, long, lt, fits))) ]),
+      (λ off. elim known.after-if-next-end.branch [
+        | inl way ↦
+            let at_end : now.at ≡ end = next ∙ sym known.next.is ∙ way.if-next-end.is in
+            absurd (elim parts [
+              | inl p ↦ off.0 (at_end ∙ p.1)
+              | inr (inl p) ↦ off.1 (at_end ∙ p.2)
+              | inr (inr (inl p)) ↦ way.if-end-ne1114.is p.2
+              | inr (inr (inr (inl p))) ↦ off.2 (at_end ∙ p.2)
+              | inr (inr (inr (inr p))) ↦ off.3 (omega (p, fits, next)) (at_end ∙ p.1) ])
+        | inr way ↦ ap (λ (t : Task). t.image.crc) known.end-task ∙ way.task-image-crc-is ∙ sum ]),
+      known.ranges-returned-disks.disks-volumes-work-words-length,
+      elim parts [
+        | inl p ↦ inl (p.0, omega (p, fits, next))
+        | inr (inl p) ↦ inr (inl (p.0, p.1, omega (p, fits, next)))
+        | inr (inr (inl p)) ↦ inr (inr (inl (p.0, p.1, omega (p, fits, next))))
+        | inr (inr (inr (inl p))) ↦ inr (inr (inr (inl (p.0, p.1, omega (p, fits, next)))))
+        | inr (inr (inr (inr p))) ↦ inr (inr (inr (inr (p.0, omega (p, fits, next))))) ] )
 
 pub load_part-returns-clause-sends {𝓁} : load_part-returns-clause-sends-goal {𝓁}
 unfolding SendsItsOwn
@@ -2010,7 +2032,7 @@ load_part-returns-clause-devices known _ =
     let got = known.get_state-2.ensures.done known.if-not-get_state-2.is in
     let words = known.borrow-get_state-2.new.volumes.work.old.words in
     let read : crc_words (take 4736 words) 4294967295 ≡ known.crc_more.result = grind only (known.index.ensures.value, known.crc_more.ensures.value) in
-    (known.borrow-get_state-2.new.volumes, got.1, got.2, read ∙ known.if-crc_more-part.is)
+    (known.borrow-get_state-2.new.volumes, got.1, got.2, read ∙ known.if-crc_more-part.is, known.ranges-returned-disks.disks-volumes-work-words-length)
 
 pub load_profile-returns-clause-checked {𝓁} : load_profile-returns-clause-checked-goal {𝓁}
 unfolding SumRead
@@ -2020,7 +2042,7 @@ load_profile-returns-clause-checked known _ =
     let its : known.in-Some.field-0.0.old ≡ take 512 words = grind only (known.split_first_chunk_mut-was.ensures.value, known.in-Some.is) in
     let had : crc_end known.crc_more.result ≡ get_or known.args.task.now.image.crcs 0 0 =
         grind only (known.crc_end.ensures.value, known.if-crc_end-crcs.is, known.element-task-image-crcs.is, get_elem?-eq-get_or) in
-    (known.crc_more.result, (known.borrow-get_state.new.volumes, got.1, got.2, ap (λ l. crc_words l 4294967295) (sym its) ∙ sym known.crc_more.ensures.value), had)
+    (known.crc_more.result, (known.borrow-get_state.new.volumes, got.1, got.2, ap (λ l. crc_words l 4294967295) (sym its) ∙ sym known.crc_more.ensures.value, known.ranges-returned-disks.disks-volumes-work-words-length), had)
 
 pub may_restore-look_away-requires {𝓁} : may_restore-look_away-requires-goal {𝓁}
 may_restore-look_away-requires known =
@@ -2575,3 +2597,243 @@ cold_step-returns-clause-cloned known = λ at went lt. elim known.if-phase-eq4.b
         (built.0, built.1, built.2, subst (λ d. Same (disk_of known.args.disks.old.volumes).now d.now known.args.plan.old.from built.0) (sym same) built.3)
     | inr v ↦ absurd (grind only (v.if-not-alone-then-phase-eq4.is, known.alone.is, lt)) ]
   | inr w ↦ absurd (w.if-phase-eq4.is at) ]
+
+-- ---- What a job knows of a state that it reads.
+
+pub read_header-returns-clause-head {𝓁} : read_header-returns-clause-head-goal {𝓁}
+unfolding HeadOf
+read_header-returns-clause-head known _ s has =
+    let old = known.args.disks.old.volumes in
+    let got = known.borrow-get_header.new.volumes in
+    let new = known.args.task.new.image in
+    let h = known.chunk_at_mut-h.result.old in
+    let at = known.image_of-at in
+    let row = known.row_at-row.result in
+    let none : at.result + 0 ≡ at.result = omega in
+    let read = (known.get_header.ensures.done known.if-not-get_header.is).1 in
+    let words : h ≡ words_from s 0 512 = known.chunk_at_mut-h.ensures.before
+        ∙ header_words old got known.args.task.old.image.id s has read known.ranges-returned-disks.disks-volumes-work-words-length in
+    let is = known.head_is.ensures.value known.if-not-head_is.is in
+    let its = at.ensures.its (omega (known.if-at-ge15488.is)) in
+    let first : get_or row 0 0 ≡ known.args.task.old.image.id = known.row_at-row.ensures.value 0 omega ∙ ap (λ k. get_or old.work.old.graph k 0) none ∙ its.1 in
+    let mib : new.mib ≡ get_or row 12 0 = ap (λ (t : Task). t.image.mib) known.end-task ∙ sym (get_or-some row 12 known.element-row.value (omega (known.row_at-row.range-length)) known.element-row.is) in
+    let word : (i : ℕ) → i < 512 → get_or h i 0 ≡ s i = λ i lt. ap (λ l. get_or l i 0) words ∙ words_from_get s 0 512 i lt ∙ ap s omega in
+    ( subst HeadFits words (known.head_check.ensures.value known.if-not-head_check.is),
+      sym (word 4 omega) ∙ is.1 ∙ first ∙ ap (λ (t : Task). t.image.id) (sym known.end-task),
+      sym (word 12 omega) ∙ is.2 ∙ sym mib,
+      (λ i lt. ap (λ (t : Task). get_or t.image.crcs i 0) known.end-task ∙ known.loop-i.invariant.1 i (omega (lt, known.loop-i-test.is)) ∙ word (23 + i) (omega (lt))) )
+
+pub load_header-returns-clause-head {𝓁} : load_header-returns-clause-head-goal {𝓁}
+unfolding HeadOf
+load_header-returns-clause-head known _ s has =
+    let had = known.read_header-went.ensures.head known.if-went-ne0.is s has in
+    ( had.0, had.1 ∙ ap (λ (t : Task). t.image.id) (sym known.end-task), had.2 ∙ ap (λ (t : Task). t.image.mib) (sym known.end-task),
+      (λ i lt. ap (λ (t : Task). get_or t.image.crcs i 0) known.end-task ∙ had.3 i lt) )
+
+read_on_same : (old new : Task) (at crc : ℕ) → new ≡ record old { image = record old.image { at = at; crc = crc } }
+    → new.image ≡ record old.image { at = new.image.at; crc = new.image.crc }
+read_on_same old new at crc is = subst (λ (t : Task). t.image ≡ record old.image { at = t.image.at; crc = t.image.crc }) (sym is) refl
+
+pub read_on-returns-clause-right {𝓁} : read_on-returns-clause-right-goal {𝓁}
+read_on-returns-clause-right known ten s has to =
+    let old = known.args.disks.old.volumes in
+    read_to known.args.task.old.image known.args.task.new.image old s has (read_on-returns-clause-on known ten) (read_on_same known.args.task.old known.args.task.new known.next.result known.after-if-next-end.task-image-crc known.end-task) to
+
+-- In the reserving phase, whatever its step was: `went` is 0, and `t` is the task then.
+first_steps : (s : ℕ → ℕ) (old new t : Task) → Known s (old.step + 1) t.fork.size t.image → new ≡ record t { step = old.step + 1 }
+    → Loads s 1 new.step 0 new.fork.size new.image
+first_steps s old new t k is = subst (λ (x : Task). Loads s 1 x.step 0 x.fork.size x.image) (sym is) (first_known s (old.step + 1) t.fork.size t.image k)
+
+pub load_first-returns-then-went-eq10-clause-loads {𝓁} : load_first-returns-then-went-eq10-clause-loads-goal {𝓁}
+load_first-returns-then-went-eq10-clause-loads known s has loads =
+    let old = known.args.task.old in
+    let new = known.args.task.new in
+    let k = known_first s old.step 0 old.fork.size old.image loads in
+    elim known.if-at-lt2048.branch [
+    | inl way ↦
+        let r = way.read_on-went.ensures in
+        let ten : way.read_on-went.result ≡ 10 = sym way.went-is ∙ known.if-went-eq10.is in
+        let t : new ≡ way.borrow-read_on-then-at-lt2048.new = known.end-task ∙ way.task-is in
+        let three : old.step ≡ 3 = known.if-step-eq3.is in
+        let had = k.2 three in
+        let rest = rest_on old.image way.borrow-read_on-then-at-lt2048.new.image known.args.disks.old.volumes s has (r.on ten) r.same (k.0 (omega (three))) had.0 way.if-at-lt2048.is
+            (had.1 way.if-at-lt2048.is) in
+        let now = way.borrow-read_on-then-at-lt2048.new in
+        let crcs : now.image.crcs ≡ old.image.crcs = ap (λ (i : JobImage). i.crcs) r.same in
+        let step : now.step ≡ 3 = ap (λ (x : Task). x.step) r.job ∙ three in
+        ( (λ _. subst (λ (x : Task). Loads s 1 x.step 0 x.fork.size x.image) (sym t)
+            (first_known s now.step now.fork.size now.image
+              ( (λ _. head_same s old.image now.image (ap (λ (i : JobImage). i.id) r.same) (ap (λ (i : JobImage). i.mib) r.same) crcs (k.0 (omega (three)))),
+                (λ _. right_same s old.image.crcs now.image.crcs 8 16 0 crcs (k.1 (omega (three)))),
+                (λ _. rest), (λ _. ap (λ (i : JobImage). i.part) r.same ∙ k.3 (omega (three))), (λ four. absurd (omega (four, step))), (λ five. absurd (omega (five, step))) ))),
+          (λ zero_. absurd (omega (zero_))) )
+    | inr way ↦ absurd (omega (way.went-is, known.if-went-eq10.is)) ]
+
+pub load_devices-returns-clause-read {𝓁} : load_devices-returns-clause-read-goal {𝓁}
+unfolding SumRead
+load_devices-returns-clause-read known _ =
+    let old = known.args.disks.old.volumes in
+    let after = known.borrow-get_header.new.volumes in
+    let got = known.get_state.ensures.done known.if-not-get_state.is in
+    let mid = known.borrow-get_state.new.volumes in
+    let words = mid.work.old.words in
+    let drive = known.get_header.ensures.drive known.if-not-get_header.is in
+    let graph = known.get_header.ensures.graph.0 in
+    let part : known.args.task.new.image.part ≡ known.crc_more-part.result = ap (λ (t : Task). t.image.part) known.end-task in
+    let read : crc_words (take 4736 words) 4294967295 ≡ known.crc_more-part.result = grind only (known.index.ensures.value, known.crc_more-part.ensures.value) in
+    ( (mid, got.1 ∙ drive,
+        state_read_from old (record after { work = record after.work { old = record after.work.old { words = known.loop-i.disks-volumes-work-words } } }) mid known.args.task.old.image.id 1040 74
+          drive graph got.2,
+        read ∙ sym part, known.ranges-returned-disks-2.disks-volumes-work-words-length),
+      ap (λ (t : Task). t.image.at) known.end-task, ap (λ (t : Task). t.image.crc) known.end-task ∙ sym part )
+
+all_of : (l : List ℕ) (n : ℕ) → length l ≡ n → take n l ≡ l
+all_of l n is = ap (λ k. take k l) (sym is) ∙ take-length l
+
+pub load_part-returns-then-done-size-clause-loads {𝓁} : load_part-returns-then-done-size-clause-loads-goal {𝓁}
+load_part-returns-then-done-size-clause-loads known s has loads =
+    let old = known.args.disks.old.volumes in
+    let image = known.args.task.old.image in
+    let mid = known.borrow-get_state.new.volumes in
+    let got = known.get_state.ensures.done known.if-not-get_state.is in
+    let long = known.ranges-returned-disks.disks-volumes-work-words-length in
+    let done = known.args.done in
+    let words : mid.work.old.words ≡ words_from s ((2048 + done / 512) * 64) 16384 =
+        sym (all_of mid.work.old.words 16384 long) ∙ state_words old mid image.id (2048 + done / 512) 256 16384 s has got.2 long omega omega in
+    ( (λ ten. absurd (omega (ten))),
+      (λ _. window_on s 0 done known.args.task.old.fork.size image known.args.task.new.image loads (subst (λ (t : Task). t.image ≡ record image { at = image.at; crc = t.image.crc }) (sym known.end-task) refl)
+        known.if-done-size.is known.if-done-ne0.is known.if-size-lt131072.is
+        (ap (λ (t : Task). t.image.crc) known.end-task ∙ known.crc_more-crc.ensures.value ∙ ap (λ l. crc_words l image.crc) words)),
+      (λ zero_. absurd (omega (zero_))) )
+
+pub load_part-returns-then-at-eq0-clause-loads {𝓁} : load_part-returns-then-at-eq0-clause-loads-goal {𝓁}
+load_part-returns-then-at-eq0-clause-loads known s has loads =
+    let image = known.args.task.old.image in
+    let end : crc_end image.crc ≡ get_or image.crcs 3 0 =
+        sym known.crc_end.ensures.value ∙ known.if-crc_end-crcs.is
+          ∙ sym (get_or-some image.crcs 3 known.element-task-image-crcs.value (omega (known.ranges.task-image-crcs-length)) known.element-task-image-crcs.is) in
+    ( (λ _. memory_right s 0 known.args.done known.args.task.old.fork.size image known.args.task.new.image loads known.if-done-size.is known.if-at-eq0.is end
+        (subst (λ (t : Task). t.image ≡ record image { at = t.image.at; crc = t.image.crc }) (sym known.end-task) refl)
+        (ap (λ (t : Task). t.image.at) known.end-task) (ap (λ (t : Task). t.image.crc) known.end-task)),
+      (λ is. absurd (omega (is))), (λ is. absurd (omega (is))) )
+
+pub load_part-returns-then-at-le128-clause-loads {𝓁} : load_part-returns-then-at-le128-clause-loads-goal {𝓁}
+load_part-returns-then-at-le128-clause-loads known s has loads =
+    let old = known.args.disks.old.volumes in
+    let image = known.args.task.old.image in
+    let new = known.args.task.new.image in
+    let mid = known.borrow-get_state-then-at-le128.new.volumes in
+    let got = known.get_state-then-at-le128.ensures.done known.if-not-get_state-then-at-le128.is in
+    let long = known.ranges-returned-disks.disks-volumes-work-words-length in
+    let sector = 16 + (image.at - 1) % 64 * 16 in
+    let there : StateRead old mid image.id sector 16 = subst (λ k. StateRead old mid image.id (16 + k * 16) 16) known.k.is got.2 in
+    let read : known.in-Some.field-0.0.old ≡ take 1024 mid.work.old.words = grind only (known.split_first_chunk_mut-record.ensures.value, known.in-Some.is) in
+    let words = read ∙ state_words old mid image.id sector 16 1024 s has there long omega omega in
+    let sum = known.if-at-eq65.task-image-crc in
+    let between : (image.at ≡ 65) × (crc_end image.crc ≡ get_or image.crcs 1 0) × (sum ≡ 4294967295) ⊎ (image.at ≢ 65) × (sum ≡ image.crc) =
+        elim known.if-at-eq65.branch [
+        | inl way ↦ inl ( way.if-at-eq65.is,
+            sym way.crc_end-then-at-eq65.ensures.value ∙ way.if-crc_end-crcs-then-at-eq65.is
+              ∙ sym (get_or-some image.crcs 1 way.element-task-image-crcs.value (omega (known.ranges.task-image-crcs-length)) way.element-task-image-crcs.is),
+            way.task-image-crc-is )
+        | inr way ↦ inr (way.if-at-eq65.is, way.task-image-crc-is) ] in
+    ( (λ _. record_on s 0 known.args.done known.args.task.old.fork.size sum image new loads known.if-done-size.is known.if-at-eq0.is known.if-at-le128.is between
+        (subst (λ (t : Task). t.image ≡ record image { at = t.image.at; crc = t.image.crc }) (sym known.end-task) refl)
+        (ap (λ (t : Task). t.image.at) known.end-task)
+        (ap (λ (t : Task). t.image.crc) known.end-task ∙ known.crc_more-crc-then-at-le128.ensures.value ∙ ap (λ l. crc_words l sum) words)),
+      (λ is. absurd (omega (is))), (λ is. absurd (omega (is))) )
+
+pub load_part-returns-clause-loads {𝓁} : load_part-returns-clause-loads-goal {𝓁}
+load_part-returns-clause-loads known s has loads =
+    ( (λ is. absurd (omega (is))), (λ is. absurd (omega (is))),
+      (λ _. subst (λ (t : Task). Loads s 6 0 known.args.done known.args.task.old.fork.size t.image) (sym known.end-task)
+        (all_right s 0 0 known.args.done known.args.task.old.fork.size known.args.task.old.image loads known.if-at-le128.is)) )
+
+pub load_first-returns-clause-loads {𝓁} : load_first-returns-clause-loads-goal {𝓁}
+load_first-returns-clause-loads known s has loads =
+    let old = known.args.task.old in
+    let new = known.args.task.new in
+    let v = known.args.disks.old.volumes in
+    let k = known_first s old.step 0 old.fork.size old.image loads in
+    let t = known.if-step-eq0.task in
+    let zero_ = known.if-went-ne0.is in
+    let below = known.if-step-ge5.is in
+    let now : Known s (old.step + 1) t.fork.size t.image = elim known.if-step-eq0.branch [
+        | inl way ↦
+            let step : old.step ≡ 0 = way.if-step-eq0.is in
+            subst (λ (x : Task). Known s (old.step + 1) x.fork.size x.image) (sym way.task-is)
+              ( (λ _. way.load_header-went.ensures.head (sym way.went-is ∙ zero_) s has), (λ le. absurd (omega (le, step))), (λ is. absurd (omega (is, step))),
+                (λ le. absurd (omega (le, step))), (λ le. absurd (omega (le, step))), (λ le. absurd (omega (le, step))) )
+        | inr a ↦ elim a.if-step-eq1.branch [
+          | inl way ↦
+              let step : old.step ≡ 1 = way.if-step-eq1.is in
+              let (sum, read, end) = way.load_profile-went.ensures.checked (sym (a.went-is ∙ way.went-is) ∙ zero_) in
+              subst (λ (x : Task). Known s (old.step + 1) x.fork.size x.image) (sym (a.task-is ∙ way.task-is))
+                ( (λ _. k.0 (omega (step))), (λ _. right_is s old.image.crcs 8 16 0 sum (sum_has v old.image.id 8 8 512 sum s has read omega omega) end),
+                  (λ is. absurd (omega (is, step))), (λ le. absurd (omega (le, step))), (λ le. absurd (omega (le, step))), (λ le. absurd (omega (le, step))) )
+          | inr b ↦ elim b.if-step-eq2.branch [
+            | inl way ↦
+                let step : old.step ≡ 2 = way.if-step-eq2.is in
+                let x = way.borrow-load_devices-then-step-eq2-2.new in
+                let e = way.load_devices-went.ensures in
+                let read = e.read (sym (a.went-is ∙ b.went-is ∙ way.went-is) ∙ zero_) in
+                let part = sum_has v old.image.id 1040 74 4736 x.image.part s has read.0 omega omega in
+                let id : x.image.id ≡ old.image.id = ap (λ (t : Task). t.image.id) e.only in
+                let mib : x.image.mib ≡ old.image.mib = ap (λ (t : Task). t.image.mib) e.only in
+                let crcs : x.image.crcs ≡ old.image.crcs = ap (λ (t : Task). t.image.crcs) e.only in
+                let words : 4736 ≡ (x.image.at - 1040) * 64 = omega (read.1) in
+                subst (λ (x : Task). Known s (old.step + 1) x.fork.size x.image) (sym (a.task-is ∙ b.task-is ∙ way.task-is))
+                  ( (λ _. head_same s old.image x.image id mib crcs (k.0 (omega (step)))), (λ _. right_same s old.image.crcs x.image.crcs 8 16 0 crcs (k.1 (omega (step)))),
+                    (λ _. (omega (read.1), (λ _. so_far_is s x.image 1040 (read.2 ∙ part ∙ ap (λ n. run_from s 66560 n) words)), (λ ge. absurd (omega (ge, read.1))))),
+                    (λ _. part), (λ le. absurd (omega (le, step))), (λ le. absurd (omega (le, step))) )
+            | inr c ↦ elim c.if-step-eq3.branch [
+              | inl way ↦
+                  let step : old.step ≡ 3 = way.if-step-eq3.is in
+                  let had = k.2 step in
+                  let end : (t ≡ old) × (2048 ≤ old.image.at) = elim way.if-at-lt2048.branch [
+                    | inl on ↦
+                        let all = on.read_on-went.ensures.all (sym (a.went-is ∙ b.went-is ∙ c.went-is ∙ way.went-is ∙ on.went-is) ∙ zero_) in
+                        absurd (omega (all.1, on.if-at-lt2048.is, state_long old.image.mib))
+                    | inr off ↦ (a.task-is ∙ b.task-is ∙ c.task-is ∙ way.task-is ∙ off.task-is, off.if-at-lt2048.is) ] in
+                  subst (λ (x : Task). Known s (old.step + 1) x.fork.size x.image) (sym end.0)
+                    ( (λ _. k.0 (omega (step))), (λ _. k.1 (omega (step))), (λ is. absurd (omega (is, step))), (λ _. k.3 (omega (step))),
+                      -- **It goes on only with the checksum of all of the devices' part.**
+                      (λ _. had.2 end.1), (λ le. absurd (omega (le, step))) )
+              | inr d ↦ elim d.if-step-eq4.branch [
+                | inl way ↦
+                    let step : old.step ≡ 4 = way.if-step-eq4.is in
+                    let x = way.borrow-load_place-then-step-eq4-4.new in
+                    let e = way.load_place-went.ensures in
+                    let image = e.image in
+                    let size = e.size (sym (a.went-is ∙ b.went-is ∙ c.went-is ∙ d.went-is ∙ way.went-is) ∙ zero_) in
+                    subst (λ (x : Task). Known s (old.step + 1) x.fork.size x.image) (sym (a.task-is ∙ b.task-is ∙ c.task-is ∙ d.task-is ∙ way.task-is))
+                      (subst (λ (i : JobImage). Known s (old.step + 1) x.fork.size i) (sym image)
+                        ( (λ _. k.0 (omega (step))), (λ _. k.1 (omega (step))), (λ is. absurd (omega (is, step))), (λ _. k.3 (omega (step))),
+                          (λ _. k.4 (omega (step))), (λ _. size) ))
+                | inr way ↦ absurd (omega (below, a.if-step-eq0.is, b.if-step-eq1.is, c.if-step-eq2.is, d.if-step-eq3.is, way.if-step-eq4.is)) ] ] ] ] ] in
+    ( (λ _. subst (λ (x : Task). Loads s 1 x.step 0 x.fork.size x.image) (sym known.end-task) (first_known s (old.step + 1) t.fork.size t.image now)),
+      (λ is. absurd (omega (is))) )
+
+pub load_first-returns-then-step-ge5-clause-loads {𝓁} : load_first-returns-then-step-ge5-clause-loads-goal {𝓁}
+load_first-returns-then-step-ge5-clause-loads known s has loads =
+    let old = known.args.task.old in
+    let k = known_first s old.step 0 old.fork.size old.image loads in
+    let past = known.if-step-ge5.is in
+    let t : known.if-step-eq0.task ≡ old = elim known.if-step-eq0.branch [
+        | inl way ↦ absurd (omega (past, way.if-step-eq0.is))
+        | inr a ↦ elim a.if-step-eq1.branch [
+          | inl way ↦ absurd (omega (past, way.if-step-eq1.is))
+          | inr b ↦ elim b.if-step-eq2.branch [
+            | inl way ↦ absurd (omega (past, way.if-step-eq2.is))
+            | inr c ↦ elim c.if-step-eq3.branch [
+              | inl way ↦ absurd (omega (past, way.if-step-eq3.is))
+              | inr d ↦ elim d.if-step-eq4.branch [
+                | inl way ↦ absurd (omega (past, way.if-step-eq4.is))
+                | inr way ↦ a.task-is ∙ b.task-is ∙ c.task-is ∙ d.task-is ∙ way.task-is ] ] ] ] ] in
+    let placed : Loads s 4 0 0 old.fork.size (record old.image { crc = 4294967295; at = 0 }) =
+        placed_known s old.fork.size (record old.image { crc = 4294967295; at = 0 })
+          (head_same s old.image (record old.image { crc = 4294967295; at = 0 }) refl refl refl (k.0 (omega (past)))) (k.1 (omega (past))) (k.3 (omega (past))) (k.4 (omega (past)))
+          (k.5 past) refl refl in
+    ( (λ ten. absurd (omega (ten))),
+      (λ _. subst (λ (x : Task). Loads s 4 0 0 x.fork.size x.image) (sym known.end-task)
+        (subst (λ (x : Task). Loads s 4 0 0 x.fork.size (record x.image { crc = 4294967295; at = 0 })) (sym t) placed)) )
