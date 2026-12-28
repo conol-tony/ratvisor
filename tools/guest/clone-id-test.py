@@ -164,6 +164,7 @@ class Port:
 class Lan:
     def __init__(self, d, out, nets, squat=()):
         """nets: {vid: (prefix, dhcp)}, dhcp None, "" for .100-.120, or more arguments for dnsmasq. squat: addresses that a silent station has."""
+        self.mute = 0      # for how many seconds, from the first on, the routers' answers to "who has" are lost
         self.ports, self.taps, self.squat, self.procs, self.heard = [], {}, {socket.inet_aton(a) for a in squat}, [], {}
         self.cap = open(f"{out}/lan.pcap", "wb"); self.cap.write(PCAP); self.lock = threading.Lock(); self.run = True
         sh("ip link set lo up; sysctl -qw net.ipv4.ip_forward=0 net.ipv4.conf.all.arp_ignore=1 net.ipv6.conf.all.forwarding=1")
@@ -189,6 +190,9 @@ class Lan:
         except OSError: p.count["not taken"] += 1
 
     def forward(self, vid, f, came=None):
+        if self.mute and came is None and ether(f) == 0x806 and f[20:22] == b"\0\2" and f[31] == 1:
+            self.mute_from = getattr(self, "mute_from", time.monotonic())
+            if time.monotonic() - self.mute_from < self.mute: return
         self.note(vid, f)
         for p in self.ports:
             if p is not came and vid in p.vids: self.out(p, vid, f)
@@ -363,7 +367,7 @@ BASE = {
     **{k: (k, "") for k in KINDS},
     "access-duplicate": ("access", "duplicate"), "trunk-duplicate": ("trunk", "duplicate"), "access-all-taken": ("access", "all-taken"), "private-taken": ("private", "private-taken"),
     "no-dhcp": ("access", "no-dhcp"), "nonsense": ("access", "nonsense"), "no-helper": ("access", "no-helper"), "typed-address": ("access", "typed"),
-    "asked-late": ("private", "late"), "copy-of-copy": ("trunk", "again"), "another-turn": ("access", "turn"), "resume": ("access", "resume"), "lease-lost": ("access", "lease-lost"), "cold": ("access", "cold"), "stale-disk": ("access", "stale-disk"),
+    "asked-late": ("private", "late"), "router-late": ("private", "router-late"), "copy-of-copy": ("trunk", "again"), "another-turn": ("access", "turn"), "resume": ("access", "resume"), "lease-lost": ("access", "lease-lost"), "cold": ("access", "cold"), "stale-disk": ("access", "stale-disk"),
 }
 CLOUD_CASES = {f"cloud-{k}": (k, "") for k in KINDS} | {"cloud-taken": ("access", "all-taken"), "cloud-typed-address": ("access", "typed"), "cloud-no-helper": ("access", "no-helper"), "cloud-another-turn": ("access", "turn"), "cloud-cold": ("access", "cold")}
 # control: (kind, difference, what is taken out of the helper, what has to go wrong)
@@ -374,6 +378,7 @@ CONTROLS = {
     "control-no-probe": ("access", "duplicate", [('while (defined(my $f = hear($r, $until))) {\n            next if length $f < 42;', 'while (defined(my $f = hear($r, $until))) {\n            next unless $self;')], "an address that another has was not taken"),
     "control-keeps-id": ("access", "", [("    set_machine_id($w->{id});\n    set_name", "    set_name")], "name and machine ID are new"),
     "control-keeps-address": ("mac-only", "", [("            my ($a) = addresses($link) or last;", "            last;"), ('        fail($FAILED, "$link keeps an address") if addresses($link);\n', ""), ('{ $old{$_} and fail($FAILED, "it still has an address of the first machine\'s") for known($card) }', "{}")], "without addresses of its own or the first one's"),
+    "control-half-done": ("private", "router-late", [(" && way_out() == ($v->{router} || 0)", ""), ("            eval { strip($card) } if $r != $DONE;", "")], "it has its way out in the end"),
     "control-typed": ("access", "typed", [("    return \"it is not yet who ratvisor says\" if $applied ne $w->{self};\n    my $card = card() // return", "    return; my $card = card() // return")], "refuses to be copied"),
 }
 
@@ -413,7 +418,7 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
     squat = {"duplicate": ["10.40.10.101", "10.40.20.101"], "all-taken": [f"10.40.10.{i}" for i in range(101, 121)], "private-taken": ["10.213.1.2"]}.get(how, [])
     if name == "cloud-taken": squat = [f"10.40.10.{i}" for i in range(101, 121)]
     ms, disk, seed, initrd = [], None, None, None
-    lan = Lan(d, out, nets, squat)
+    lan = Lan(d, out, nets, squat); lan.mute = 2 if how == "router-late" else 0
     try:
         if cloud:
             disk, seed = f"{d}/one.qcow2", common[1]; sh(["qemu-img", "create", "-q", "-f", "qcow2", "-b", common[0], "-F", "qcow2", disk])
@@ -437,6 +442,11 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
         t = time.monotonic()
         while mode != UNPLUGGED and how != "no-helper" and len({k[0] for k in lan.heard}) < len(one.vlans) and time.monotonic() - t < 40: time.sleep(0.1)
         while how not in ("no-helper", "late") and "this is machine" not in log(a) and time.monotonic() - t < 40: time.sleep(0.3)
+        if how == "router-late":
+            # The router says nothing for as long as the helper asks. It tries again after 5 s; an address alone is not all that it is to have.
+            time.sleep(12); now = keep(a, "later"); text = log(a); about.append("the helper's log:\n" + text)
+            ok("the router did not answer at first", "does not answer" in text, text.strip().splitlines()[-1]); ok("it has its address", now["four"] == ["10.213.0.2"], now["four"])
+            ok("it has its way out in the end", any("10.213.0.1" in x or "0100D50A" in x for x in now["route"]), now["route"]); return res, notes
         time.sleep(1); before = keep(a, "before"); mine = before["name"][0]; b4 = lan.of(mine)
         if mode != UNPLUGGED and how != "no-helper": ok("the first machine has its addresses, and talks to the station on each VLAN", len(b4) == len(one.vlans), sorted(b4))
         if how == "typed": a.do("ip addr add 10.40.10.77/24 dev $(ls /sys/class/net | grep ^e)" if cloud else """perl -MSocket -e 'socket(S,2,2,0); ioctl(S,0x8916,pack("a16 a24","eth0:1",pack_sockaddr_in(0,inet_aton("10.40.10.77")))) or die'""")
