@@ -12,13 +12,13 @@ use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, O
     pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
 use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
-use rv_hw::{Hw, Layout, bit, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there};
+use rv_hw::{Config, Hw, Layout, bit, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there, hw_vm_long};
 use rv_nvme::AREA_DISK;
 use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
-use rv_net::{OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwards_anew, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
+use rv_net::{FRESH, OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwards_anew, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
     uplink_doubt, uplink_look, uplink_open, uplink_verify};
 use rv_screen::{entry_row, screen_off, screen_on, show, show_again};
 use rv_serial::{echo, put_text, say};
@@ -29,8 +29,12 @@ use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungatew
     port_into, switch_named, switch_row, uplink_row, vlan_in, vlans_in};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
+    FORK_COPIED, FORK_DONE, FORK_ENDED, FORK_STATE, FORK_MORE, FORK_WAITS, Fork, MIXED, Turns, drained, fork_back, fork_copy, fork_fill, fork_go, fork_hold, fork_reserve, fork_wipe, identity_said, no_fork,
     card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, identity_ask, job_at, owner_at, type_byte, why, wipe,
 };
+
+/// Whether a machine that runs can be cloned as it runs, with its memory. This is the one word that has it off or on.
+const LIVE_FORK: bool = false;
 
 /// The most machines there can be.
 pub const MAX_VMS: usize = 64;
@@ -1470,6 +1474,7 @@ const OWNER_STATUS: u64 = 3;
 const OWNER_MAC: u64 = 6;
 const OWNER_PORT: u64 = 7;
 const OWNER_NAME: u64 = 8;
+const OWNER_GUEST: u64 = 10;
 const OWNER_NET: u64 = 12;
 const OWNER_BINDING: u64 = 13;
 const OWNER_VLANS: u64 = 16;
@@ -1490,14 +1495,18 @@ fn put_port(hw: &Hw, graph: &Graph, vm: u64)
     }
 }
 
-/// Writes all words of place `vm`, for its owner number `generation`: first that nobody is told anything, then who it is and how it is
-/// plugged in, and the number last. Not while a machine runs there: some of the words are its clock's.
+/// How many of a place's words are its owner's. Those from here on are of the parking: its clock, the job that it is closed for, the cut and
+/// what is reserved for a job. Only `rv_vm` writes them, so nobody who gets a place here opens one that a job closed.
+const OWNER_WORDS: u64 = 48;
+
+/// Writes the owner's words of place `vm`, for its owner number `generation`: first that nobody is told anything, then who it is and how it is
+/// plugged in, and the number last.
 fn put_place(hw: &Hw, graph: &Graph, vms: &Vms, disks: &Disks, vm: u64, generation: u64)
 {
     let slot = (vm % 64) as usize;
     hw_word_put(hw, owner_at(vm, OWNER_STATUS), 0);
     let mut word: u64 = 1;
-    while word < 64 {
+    while word < OWNER_WORDS {
         hw_word_put(hw, owner_at(vm, word), 0);
         word += 1;
     }
@@ -1516,7 +1525,9 @@ fn put_place(hw: &Hw, graph: &Graph, vms: &Vms, disks: &Disks, vm: u64, generati
 /// owner before it began to run (`let_through`) stays open. It opens a gate again only for a machine that runs and whose place is not
 /// held: for one whose cable was taken out, as soon as the drive is known to have that. One that did not start as it should, and may
 /// run, keeps its words, and its place is held (`keep_shut`) until it is stopped for certain. This comes after each key, before any
-/// frame moves, so no frame is anybody else's. Of the shell only gates, connections and what is noted of the places change.
+/// frame moves, so no frame is anybody else's. A place that a job has (`stands`) is not opened here, and is not let go if it is held, whether
+/// the shell counts its machine as running or not: that is for the job. Of the shell only gates, connections and what is noted of the
+/// places change.
 pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
     ensures { (hw.new ≡ hw.old) × (shell.new.vms ≡ shell.old.vms) × (shell.new.typed ≡ shell.old.typed) × (shell.new.term ≡ shell.old.term) }
     ensures kept {
@@ -1524,11 +1535,17 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
           × (shell.new.attached ≡ shell.old.attached) × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
     }
     ensures placed { (vm : ℕ) → vm < 64 → get_or shell.new.placed vm 0 ≡ get_or shell.new.vms.owner vm 0 }
+    ensures job {
+        (vm : ℕ) → vm < 64 → specs.stands shell.old.job vm ≡ true
+          → (specs.closed shell.new.wires.held vm ≡ specs.closed shell.old.wires.held vm)
+              × ((specs.gate shell.new.wires vm ≡ specs.gate shell.old.wires vm) ⊎ ((specs.gate shell.new.wires vm).stage ≡ 0))
+    }
 {
     let mut vm: u64 = 0;
     while vm < 64 {
         let slot = vm as usize;
         let runs = shell.vms.state[slot] == RUNNING;
+        let its = stands(&shell.job, vm);
         if shell.placed[slot] != shell.vms.owner[slot] {
             if !runs || stage_of(hw, &shell.wires, vm) == SHUT {
                 gate_leave(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm);
@@ -1538,10 +1555,10 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
             }
             shell.placed[slot] = shell.vms.owner[slot];
         }
-        if !runs {
+        if !runs && !its {
             release(&mut shell.wires, vm);
         }
-        if runs && !place_held(&shell.wires, vm) && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
+        if runs && !its && !place_held(&shell.wires, vm) && !unavailable(disks) && stage_of(hw, &shell.wires, vm) == SHUT {
             put_port(hw, &shell.wires.graph, vm);
             gate_admit(hw, &mut shell.wires, &mut shell.lease, fours, sixes, vm, false);
         }
@@ -1550,16 +1567,18 @@ pub fn settle_places(hw: &mut Hw, shell: &mut Shell, disks: &Disks, fours: &mut 
 }
 
 /// Opens the gate of place `vm` for the owner that its words name now, whose machine is about to run its first instruction, at the port that
-/// it has now. Only if the connections of whoever had the place before were `forgotten` (`gate_leave`): else it stays shut until
+/// it has now, as far as `stage` says. Only if the connections of whoever had the place before were `forgotten` (`gate_leave`): else it stays shut until
 /// `settle_places` has done that. A place that is held stays shut, whatever starts there.
-fn let_through(wires: &mut Wires, vm: u64, owner: u64, forgotten: bool)
+fn let_through(wires: &mut Wires, vm: u64, owner: u64, forgotten: bool, stage: u64)
     ensures { wires.new.graph ≡ wires.old.graph }
     ensures held { (wires.new.held ≡ wires.old.held) × (specs.closed wires.old.held vm ≡ true → wires.new ≡ wires.old) }
-    ensures opened { forgotten ≡ true → specs.closed wires.old.held vm ≡ false → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = 2; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0; profile = 0 })).binding } }
+    ensures others { (i : ℕ) → i < 64 → i ≢ vm % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    ensures its { (specs.gate wires.new vm ≡ specs.gate wires.old vm) ⊎ ((specs.gate wires.new vm).stage ≡ stage) }
+    ensures opened { forgotten ≡ true → specs.closed wires.old.held vm ≡ false → vm < 64 → get_or wires.new.gates vm (record { stage = 0; owner = 0; binding = 0 }) ≡ record { stage = stage; owner = owner; binding = (get_or wires.old.graph.ports vm (record { mode = 0; switch = 0; count = 0; vlans = []; mac = 0; binding = 0; profile = 0 })).binding } }
 {
     let slot = (vm % 64) as usize;
     if forgotten && !place_held(wires, vm) {
-        wires.gates[slot] = Gate { stage: OPEN, owner, binding: wires.graph.ports[slot].binding };
+        wires.gates[slot] = Gate { stage, owner, binding: wires.graph.ports[slot].binding };
     }
 }
 
@@ -1639,7 +1658,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
     // Before its first instruction its place says who it is, and then its gate is open for that owner and no other.
     put_place(hw, &wires.graph, vms, disks, number, next_owner(vms.owner[slot]));
     identity_ask(hw, number, 1, 0);
-    let_through(wires, number, next_owner(vms.owner[slot]), forgotten);
+    let_through(wires, number, next_owner(vms.owner[slot]), forgotten, OPEN);
     let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
     if status == STARTED {
         mark(vms, slot, RUNNING);
@@ -5036,7 +5055,9 @@ fn lose_owner(job: &mut Job)
 }
 
 /// What the job at work needs besides `Job`: its plan, the source's place, and why it is given up, if it is. `kind` is the job's, and stays
-/// until its end was told (`over`), which waits while a machine's console is shown.
+/// until its end was told (`over`), which waits while a machine's console is shown. The rest is for a clone of a machine that runs: how far
+/// its phase is (`step`), when that began, what its guest was asked last, whether what it did is being taken back, and where the two
+/// machines are.
 #[derive(Drop)]
 struct Task {
     kind: u64,
@@ -5045,6 +5066,11 @@ struct Task {
     over: bool,
     looked: u64,
     plan: Plan,
+    step: u64,
+    since: u64,
+    asked: u64,
+    back: bool,
+    fork: Fork,
 }
 
 fn no_plan() -> Plan
@@ -5054,7 +5080,7 @@ fn no_plan() -> Plan
 
 fn no_task() -> Task
 {
-    Task { kind: 0, source: 0, why: 0, over: false, looked: 0, plan: no_plan() }
+    Task { kind: 0, source: 0, why: 0, over: false, looked: 0, plan: no_plan(), step: 0, since: 0, asked: 0, back: false, fork: no_fork() }
 }
 
 /// What a step of a phase says: it went well, the drive did not answer, or else why it cannot be. `Task.why` has the last, or `ASKED_TO`.
@@ -5068,6 +5094,23 @@ const NOT_OVER: u64 = 6;
 const NOT_EMPTY: u64 = 7;
 const WAS_AWAY: u64 = 8;
 const NOT_READ: u64 = 9;
+/// And for a clone of a machine that runs: it goes on at once; something did not answer yet; `JOB_STEP` more bytes were copied; there is no
+/// range of memory, or too few places for the processors, or only on others than it has; its guest did not say that it can be copied; it
+/// has ended; one of its processors is in the middle of something; or the copy got no network of its own.
+const GOES_ON: u64 = 10;
+const WAITS: u64 = 11;
+const HAS_COPIED: u64 = 12;
+const NO_MEMORY: u64 = 13;
+const NO_PLACES: u64 = 14;
+const TWO_KINDS: u64 = 15;
+const NO_HELPER: u64 = 16;
+const IT_ENDED: u64 = 17;
+const IN_BETWEEN: u64 = 18;
+const NOT_UP: u64 = 19;
+
+/// `Task.step`: the copy is about to go on, or has; and what was done was taken back, but for the volume.
+const LET_GO: u64 = 1;
+const TAKEN_BACK: u64 = 9;
 
 /// Publishes the draft, if all that it says goes together. Only after `WENT` it holds; after `LOST_DRIVE` nobody knows.
 fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
@@ -5088,10 +5131,10 @@ fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     }
 }
 
-/// One phase of a cold copy. The inventory says first that a volume is being made (1), what was written to the source's is kept (3), the
+/// One phase of a cold copy, or of what a clone of a machine that runs has on the drive: `kind` says which. The inventory says first that a volume is being made (1), what was written to the source's is kept (3), the
 /// volume is made and all of the change is looked at (4), and only then the inventory has the new machine (6). Until that is published
 /// nothing refers to what was made, and `undo_step` takes it away.
-fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, source: u64, phase: u64) -> u64
+fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, source: u64, kind: u64, phase: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
@@ -5112,7 +5155,7 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
         if plan.machine == 0 {
             return NO_ROOM;
         }
-        put_pending(disks, 1, JOB_COLD, plan, plan.id);
+        put_pending(disks, 1, kind, plan, plan.id);
         return publish_good(hw, trial, disks);
     }
     if phase == 3 && !alone {
@@ -5283,7 +5326,7 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
         return if first { MORE } else { over };
     }
     let went = if job.kind == JOB_COLD {
-        cold_step(hw, trial, disks, &mut task.plan, task.source, phase)
+        cold_step(hw, trial, disks, &mut task.plan, task.source, JOB_COLD, phase)
     } else if job.kind == JOB_RECOVER {
         recover_step(hw, disks, phase)
     } else {
@@ -5304,6 +5347,442 @@ fn work(hw: &mut Hw, trial: &mut Graph, vms: &Vms, job: &mut Job, task: &mut Tas
     // phase of a copy takes back what was made.
     task.why = went;
     PHASE_DONE
+}
+
+/// How long, in ms, a machine's guest has to say that it can be copied, its processors have to stand still before the job is said to be
+/// blocked, and the copy's guest has to have a network of its own: that is above the 10 s that a DHCP server is waited for, and below
+/// the 40 s after which the guest gives up by itself.
+const ASK_MS: u64 = 5000;
+const HOLD_MS: u64 = 2000;
+const IDENTITY_MS: u64 = 25000;
+
+/// What the guest of a machine answers (docs/INTERFACES.md, "The guest's identity").
+const SAID_READY: u64 = 1;
+const SAID_DONE: u64 = 2;
+
+/// Whether the clock of the job's phase, which begins with the first look at it, has gone on for `ms`.
+fn late(hw: &Hw, task: &mut Task, ms: u64) -> bool
+    ensures { task.new ≡ record task.old { since = task.new.since } }
+    ensures begins { task.old.since ≡ 0 → result ≡ false }
+{
+    let now = hw_tsc(hw);
+    if task.since == 0 {
+        // Which may be one more than it is, so nothing is taken from that yet.
+        task.since = now | 1;
+        return false;
+    }
+    now.wrapping_sub(task.since) / (hw_tsc_khz(hw) % 0x1_0000_0000 + 1) >= ms
+}
+
+/// Another question than the one before, so that no answer to that one is one to this: 28 bits, and never 0.
+fn next_challenge(before: u64, now: u64) -> u64
+    ensures { (result ≢ 0) × (result < 268435456) × (result ≢ before) }
+{
+    let drawn = now / 16 % 0x0fff_ffff + 1;
+    if drawn != before { drawn } else if drawn == 0x0fff_ffff { 1 } else { drawn + 1 }
+}
+
+/// The new machine gets its place in the table, its memory and a place for each processor, all before the other one is asked for anything. It is
+/// stopped, as far as the table goes, until it goes on.
+fn fork_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job: &mut Job, task: &mut Task, words: &mut [u64; 16384]) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+{
+    let from = (task.source % 64) as usize;
+    let to = (task.plan.slot % 64) as usize;
+    if vms.state[from] != RUNNING || !restore(vms, to, vms.size[from], vms.vcpus[from], task.plan.lo, task.plan.hi) {
+        return NOT_TAKEN;
+    }
+    job.target_owner = vms.owner[to];
+    if !place_vm(hw, vms, to) {
+        return NO_MEMORY;
+    }
+    task.fork = Fork {
+        job: job.generation, from: from as u64, to: to as u64, count: vms.vcpus[to], from_base: vms.base[from] * 0x10_0000,
+        to_base: vms.base[to] * 0x10_0000, size: vms.size[to] * 0x10_0000, at: 0,
+    };
+    let status = fork_reserve(hw, config, layout, &task.fork, words);
+    if status == STARTED { WENT } else if status == MIXED { TWO_KINDS } else { NO_PLACES }
+}
+
+/// Reserves (1): the new machine's place, then what the drive is to say of the volume that is made, and then the machine's guest is asked
+/// whether it can be given another identity. Nothing stands still yet.
+fn fork_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vms: &mut Vms, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+{
+    let source = task.source % 64;
+    if task.step == 0 {
+        let why = fork_place(hw, config, layout, vms, job, task, &mut disks.volumes.work.words);
+        if why != WENT {
+            return why;
+        }
+        task.step = 1;
+        return GOES_ON;
+    }
+    if task.step == 1 {
+        let went = cold_step(hw, trial, disks, &mut task.plan, source, JOB_FORK, 1);
+        if went != WENT {
+            return went;
+        }
+        task.asked = next_challenge(0, hw_tsc(hw));
+        identity_ask(hw, source, 2, task.asked);
+        task.step = 2;
+        task.since = 0;
+        return GOES_ON;
+    }
+    if identity_said(hw, source) == SAID_READY {
+        return WENT;
+    }
+    if late(hw, task, ASK_MS) { NO_HELPER } else { WAITS }
+}
+
+/// All of the copy is there, and none of it has run. Now its place says who it is, and its guest is told that it is another machine; its gate is
+/// open for what gives it addresses of its own, and for nothing else; and it counts as running.
+fn fork_open(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task: &mut Task, disks: &Disks, forgotten: bool)
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × (get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0) }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures its { specs.Marked vms.old vms.new (task.old.plan.slot % 64) 2 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new ≡ record task.old { asked = task.new.asked }) }
+    // The clone has the memory of the one that was asked before, and what that may still answer. Its question is another one.
+    ensures asked { task.new.asked ≢ task.old.asked }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures gate {
+        (specs.gate wires.new (task.old.plan.slot % 64)).stage ≢ 2 ⊎ (specs.gate wires.new (task.old.plan.slot % 64) ≡ specs.gate wires.old (task.old.plan.slot % 64))
+    }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    let to = task.plan.slot % 64;
+    let owner = next_owner(vms.owner[to as usize]);
+    put_place(hw, &wires.graph, vms, disks, to, owner);
+    let now = hw_tsc(hw);
+    hw_word_put(hw, owner_at(to, OWNER_GUEST), now ^ disks.volumes.seal.area);
+    hw_word_put(hw, owner_at(to, OWNER_GUEST + 1), task.plan.machine);
+    task.asked = next_challenge(task.asked, now);
+    identity_ask(hw, to, 3, task.asked);
+    // The other one goes on as who it is.
+    identity_ask(hw, task.source % 64, 1, 0);
+    let_through(wires, to, owner, forgotten, FRESH);
+    mark(vms, to as usize, RUNNING);
+    job.target_owner = vms.owner[to as usize];
+}
+
+/// One step of taking back what the job has of the two machines: the copy is stopped, and then the machine goes on, if it still runs. What it
+/// waits for is a processor.
+fn fork_free(hw: &mut Hw, vms: &mut Vms, job: &mut Job, task: &mut Task) -> u64
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new ≡ record task.old { fork = task.new.fork }) }
+{
+    let from = (task.source % 64) as usize;
+    let to = (task.plan.slot % 64) as usize;
+    if task.fork.from != from as u64 || task.fork.to != to as u64 || from == to {
+        return FORK_STATE;
+    }
+    if task.fork.at != 0 {
+        // One that has ended, or whose power was cut, does not go on.
+        return if vms.state[from] == RUNNING { fork_back(hw, &mut task.fork) } else { FORK_DONE };
+    }
+    let went = fork_back(hw, &mut task.fork);
+    if task.fork.at != 0 && vms.state[to] == RUNNING {
+        mark(vms, to, STOPPED);
+        job.target_owner = vms.owner[to];
+    }
+    went
+}
+
+/// Takes back what the job has of the two machines, and of the volume if the inventory has not got the copy: the copy is stopped, and the
+/// machine goes on, if it did not end. A copy that is published stays, stopped.
+fn fork_undo(hw: &mut Hw, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.Orderly disks.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures shut {
+        ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ (specs.gate wires.new (task.old.plan.slot % 64) ≡ specs.gate wires.old (task.old.plan.slot % 64))
+    }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    let to = (task.plan.slot % 64) as usize;
+    if task.fork.job != 0 && task.step != TAKEN_BACK {
+        if !task.back {
+            task.back = true;
+            task.since = 0;
+            task.fork.at = 0;
+        }
+        // Before its processors are asked to leave it, nothing goes to it or comes from it any more.
+        wires.gates[to].stage = SHUT;
+        let went = fork_free(hw, vms, job, task);
+        if went == FORK_STATE {
+            return NOT_OVER;
+        }
+        if went == FORK_WAITS {
+            return WAITS;
+        }
+        if went == FORK_DONE {
+            task.step = TAKEN_BACK;
+            fork_wipe(&mut disks.volumes.work.words);
+        } else if vms.state[(task.source % 64) as usize] == RUNNING {
+            // Its guest is who it was, whatever it was asked before.
+            identity_ask(hw, task.source % 64, 1, 0);
+        }
+        return GOES_ON;
+    }
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    if disks.volumes.work.graph[12] == 1 {
+        let went = recover_step(hw, disks, PUBLISH);
+        return if went == WENT { GOES_ON } else { went };
+    }
+    if disks.volumes.work.graph[12] == 2 { recover_step(hw, disks, 8) } else { WENT }
+}
+
+/// One step of what is done to the two machines, after what the job has of them was compared with the table: the one is held (2), its memory
+/// is copied (5), or the copy goes on and then the machine (9).
+fn fork_move(hw: &mut Hw, config: &Config, layout: &Layout, vms: &Vms, task: &mut Task, disks: &mut Disks, turns: &mut Turns, done: u64, phase: u64) -> u64
+    requires {
+        specs.Good vms.now × specs.Linked hw.old vms.now × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.now layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Linked hw.new vms.now }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { fork = task.new.fork } }
+{
+    let from = (task.source % 64) as usize;
+    let to = (task.plan.slot % 64) as usize;
+    if task.fork.from != from as u64 || task.fork.to != to as u64 || from == to || vms.state[from] != RUNNING || vms.state[to] == ABSENT
+        || vms.base[from] == 0 || vms.base[to] == 0 || task.fork.from_base != vms.base[from] * 0x10_0000
+        || task.fork.to_base != vms.base[to] * 0x10_0000 || task.fork.size != vms.size[from] * 0x10_0000 || vms.size[to] != vms.size[from]
+    {
+        return FORK_ENDED;
+    }
+    if phase == 2 {
+        return fork_hold(hw, turns, &disks.slots, &task.fork);
+    }
+    if phase == COPY {
+        if vms.state[to] != STOPPED || hw_vm_long(hw, from as u64) != task.fork.size || hw_vm_long(hw, to as u64) != task.fork.size {
+            return FORK_ENDED;
+        }
+        return fork_copy(hw, config, layout, &mut task.fork, done, &mut disks.volumes.work.words);
+    }
+    if task.step != LET_GO {
+        return fork_fill(hw, config, turns, &mut task.fork, &mut disks.volumes.work.words);
+    }
+    if vms.state[to] != RUNNING && task.fork.at < 2 {
+        return FORK_ENDED;
+    }
+    fork_go(hw, &mut task.fork)
+}
+
+/// Opens the gate of the copy for all, if its guest `said` that it is done with being the other machine, for this question and this owner. It is no more
+/// than what the guest says, and what the copy may send is the graph's to say; but before it nothing passes that has not to do with getting an address.
+fn comes_up(hw: &Hw, wires: &mut Wires, to: u64, said: u64) -> bool
+    requires { to < 64 }
+    ensures { wires.new.graph ≡ wires.old.graph }
+    ensures up {
+        result ≡ true → (said ≡ 2) × ((specs.gate wires.old to).stage ≡ 1)
+          × (specs.gate wires.new to ≡ record (specs.gate wires.old to) { stage = 2 })
+    }
+    ensures not { result ≡ false → wires.new ≡ wires.old }
+    ensures others { (i : ℕ) → i < 64 → i ≢ to → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    said == SAID_DONE && rv_net::settle(hw, wires, to)
+}
+
+/// One step of a clone of a machine that runs, for the phase that the job is in. The result is `WENT` when the phase is over, `GOES_ON` if
+/// there is more to do at once, `WAITS` if a processor or a guest did not answer yet, `HAS_COPIED`, `LOST_DRIVE`, or else why it cannot be.
+fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks, turns: &mut Turns, forgotten: bool, phase: u64) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures shut {
+        phase ≢ 10 → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≢ 2) ⊎ (specs.gate wires.new (task.old.plan.slot % 64) ≡ specs.gate wires.old (task.old.plan.slot % 64))
+    }
+    ensures up {
+        phase ≡ 10 → task.old.why ≡ 0 → result ≡ 0
+          → ((specs.gate wires.old (task.old.plan.slot % 64)).stage ≡ 1) × ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 2)
+    }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    if phase == 1 {
+        return fork_first(hw, config, layout, trial, vms, job, task, disks);
+    }
+    if phase == UNDOING || phase > PUBLISH && task.why != 0 {
+        return fork_undo(hw, vms, wires, job, task, disks);
+    }
+    let from = (task.source % 64) as usize;
+    let to = (task.plan.slot % 64) as usize;
+    if phase == 9 && task.step == LET_GO && task.fork.at >= 2 && vms.state[from] != RUNNING {
+        // The copy went on, and the other one was stopped, or ended at once: that is none of the copy's.
+        return WENT;
+    }
+    if phase == 3 || phase == 4 || phase == PUBLISH {
+        return cold_step(hw, trial, disks, &mut task.plan, from as u64, JOB_FORK, phase);
+    }
+    if phase == 10 {
+        let said = identity_said(hw, to as u64);
+        if comes_up(hw, wires, to as u64, said) {
+            return WENT;
+        }
+        return if said > SAID_DONE || late(hw, task, IDENTITY_MS) { NOT_UP } else { WAITS };
+    }
+    let went = fork_move(hw, config, layout, vms, task, disks, turns, job.done, phase);
+    if went == FORK_DONE && phase == 9 && task.step != LET_GO {
+        if vms.state[to] == ABSENT {
+            return IT_ENDED;
+        }
+        fork_open(hw, wires, vms, job, task, disks, forgotten);
+        task.step = LET_GO;
+        task.fork.at = 0;
+        return GOES_ON;
+    }
+    if went == FORK_DONE {
+        task.fork.at = 0;
+        fork_wipe(&mut disks.volumes.work.words);
+        WENT
+    } else if went == FORK_MORE {
+        GOES_ON
+    } else if went == FORK_COPIED {
+        HAS_COPIED
+    } else if went == FORK_WAITS {
+        WAITS
+    } else if went == FORK_ENDED {
+        IT_ENDED
+    } else {
+        IN_BETWEEN
+    }
+}
+
+/// Nothing can be done for the job just now: something is waited for that says so by itself (`job_report` takes no notice of it).
+const LATER_ON: u64 = 6;
+
+/// One of the two machines of a clone that is published is not the one any more that it was. A copy that ended is told as one that did not
+/// come up; and if the other one ended first, there is nothing that the copy can go on from. Once it went on it needs nothing of it.
+fn fork_lost(vms: &Vms, job: &mut Job, task: &mut Task)
+    ensures {
+        (job.new ≡ record job.old { source_owner = job.new.source_owner; target_owner = job.new.target_owner })
+          × (task.new ≡ record task.old { why = task.new.why })
+    }
+    ensures now { specs.OwnersAre vms.now job.new }
+{
+    let copy = owner_now(vms, job.target);
+    let source = owner_now(vms, job.source);
+    if task.why == 0 {
+        if copy != job.target_owner {
+            task.why = NOT_UP;
+        } else if source != job.source_owner && job.phase != 10 && !(task.step == LET_GO && task.fork.at >= 2) {
+            task.why = IT_ENDED;
+        }
+    }
+    job.target_owner = copy;
+    job.source_owner = source;
+}
+
+/// Does one step of a clone of a machine that runs, and says what came of it, as `work` does for the other kinds. Up to the publication
+/// whatever goes wrong takes it back; after that the copy stays, stopped. What does not answer blocks it, for as long as that takes.
+fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns) -> u64
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures only {
+        shell.new ≡ record shell.old {
+          vms = shell.new.vms; wires = shell.new.wires; trial = shell.new.trial; job = shell.new.job; task = shell.new.task
+        }
+    }
+    ensures same { (i : ℕ) → i < 64 → i ≢ shell.old.task.plan.slot % 64 → get_or shell.new.vms.state i 0 ≡ get_or shell.old.vms.state i 0 }
+    ensures its {
+        get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 0 → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 0
+    }
+    ensures kind { shell.new.job.kind ≡ shell.old.job.kind }
+{
+    let phase = shell.job.phase;
+    if shell.task.kind != JOB_FORK {
+        return if phase == UNDOING { UNDONE } else { NOT_ANSWERED };
+    }
+    let blocked = phase == BLOCKED;
+    let at = if blocked { shell.job.stuck } else { phase };
+    if blocked && (!disks.volumes.mounted || at != 2 && at != 9 && at != UNDOING) {
+        if !answers_again(hw, &mut shell.task, disks) {
+            return NOT_ANSWERED;
+        }
+        if at < PUBLISH {
+            shell.task.why = WAS_AWAY;
+            let _ = cancel_job(&mut shell.job);
+        }
+        return ANSWERS_AGAIN;
+    }
+    let place = (shell.task.plan.slot % 64) as usize;
+    let forgotten = shell.placed[place] == shell.vms.owner[place];
+    let went = fork_step(hw, config, layout, &mut shell.trial, &mut shell.vms, &mut shell.wires, &mut shell.job, &mut shell.task, disks, turns, forgotten, at);
+    if went == WAITS {
+        // One that asks a guest has a limit of its own; all others wait for a processor, and nothing is let go because it is late.
+        return if blocked || at != 1 && at != 10 && late(hw, &mut shell.task, HOLD_MS) { NOT_ANSWERED } else { LATER_ON };
+    }
+    if went == LOST_DRIVE {
+        return NOT_ANSWERED;
+    }
+    if went == GOES_ON || went == WENT && blocked {
+        shell.task.since = if blocked { 0 } else { shell.task.since };
+        return if blocked { ANSWERS_AGAIN } else { MORE };
+    }
+    if went == HAS_COPIED {
+        return COPIED;
+    }
+    shell.task.since = 0;
+    if went == WENT {
+        if at < PUBLISH {
+            shell.task.step = 0;
+        }
+        return if at == UNDOING { UNDONE } else { PHASE_DONE };
+    }
+    if at < PUBLISH {
+        shell.task.why = went;
+        shell.task.step = 0;
+        let _ = cancel_job(&mut shell.job);
+        return MORE;
+    }
+    if at == UNDOING || shell.task.why != 0 {
+        shell.task.why = NOT_OVER;
+        return if at == UNDOING { UNDONE } else { PHASE_DONE };
+    }
+    // The inventory did not take it, or the copy did not come up: the phases that are left take back what there is to take back.
+    shell.task.why = went;
+    if at == PUBLISH { PHASE_DONE } else { MORE }
 }
 
 /// Writes the job to the shared words, for the other processors: its generation last, and 0 there while the rest changes.
@@ -5346,6 +5825,17 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
         }
     } else if shell.told == DONE {
         say_made(hw, disks, &shell.task.plan, 0);
+        if kind == JOB_FORK {
+            put_text(hw, b"it runs, from where the other one was, as a machine of its own\r\n");
+        }
+    } else if why >= NO_MEMORY || why == IT_ENDED {
+        put_text(hw, if why == NO_MEMORY { b"not cloned: no free range of its size is left in the memory for machines\r\n" }
+            else if why == NO_PLACES { b"not cloned: the processors but the shell's have 16 places each, and too few are free\r\n" }
+            else if why == TWO_KINDS { b"not cloned: its processors are not all of one kind, the shell's\r\n" }
+            else if why == NO_HELPER { b"not cloned: network identity handoff unavailable\r\n" }
+            else if why == IT_ENDED { b"not cloned: the machine has stopped\r\n" }
+            else if why == IN_BETWEEN { b"not cloned: a processor of it is in the middle of an event. Try again\r\n" }
+            else { b"clone network activation failed, child stopped\r\n" });
     } else {
         put_text(hw, if why == NO_ROOM { b"not cloned: the inventory has no room for it\r\n" }
             else if why == NOT_MADE { b"not cloned: the volume cannot be made\r\n" }
@@ -5357,6 +5847,47 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
     shell.task.kind = 0;
     shell.task.over = false;
     prompt(hw, shell);
+}
+
+/// Stops the machine that a blocked clone has, as its power goes, and says how that went. It never goes on again from where it was cut. A stop needs every
+/// processor's word that the machine is off it, and that no drive writes to its memory: without both, what may still run is
+/// not said to be stopped.
+fn cut_power(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
+    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
+    ensures only { shell.new ≡ record shell.old { vms = shell.new.vms } }
+    ensures pool { specs.SamePool shell.old.vms shell.new.vms }
+    ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
+{
+    let vm = shell.job.source.wrapping_sub(1);
+    if vm >= 64 || shell.vms.state[vm as usize] != RUNNING {
+        return;
+    }
+    if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {
+        mark(&mut shell.vms, vm as usize, STOPPED);
+        put_text(hw, b"stopped\r\n");
+    } else {
+        put_text(hw, b"not stopped: source not quiet\r\n");
+    }
+}
+
+/// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone which is blocked was to copy.
+fn cuts_power(shell: &Shell) -> bool
+    requires { specs.Fine shell.now }
+    ensures { result ≡ true → shell.now.job.kind ≡ 4 }
+{
+    if shell.job.kind != JOB_FORK || shell.job.phase != BLOCKED {
+        return false;
+    }
+    let len = shell.typed.len;
+    let start = word_start(&shell.typed.bytes, len, 0);
+    let end = word_end(&shell.typed.bytes, len, start);
+    let start1 = word_start(&shell.typed.bytes, len, end);
+    let end1 = word_end(&shell.typed.bytes, len, start1);
+    let start2 = word_start(&shell.typed.bytes, len, end1);
+    let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2));
+    lookup_command(lookup_group(&shell.typed.bytes, start, end), &shell.typed.bytes, start1, end1) == CMD_VM_STOP
+        && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
 }
 
 /// The job is over: the machines, their disks and the ways to them are what the inventory says now, as after any other change.
@@ -5387,9 +5918,43 @@ fn wind_up(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, f
     shell.told = if done && good { DONE } else if good || shell.task.kind == JOB_UPGRADE && !done { NOT_SO } else { FAILED };
 }
 
-/// One step of the job, after the keys had their turn and before places are settled (`settle_places`), so that a machine that came of it has
-/// its place's words before any frame moves. True if there is more to do at once.
-pub fn job_step(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> bool
+/// Does the job's next step, after looking whether its machines are still those that it was admitted for. The result is what `job_report`
+/// takes. No machine but the copy that a clone makes comes to run by it, or ceases to.
+fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns) -> u64
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures only {
+        shell.new ≡ record shell.old {
+          vms = shell.new.vms; wires = shell.new.wires; trial = shell.new.trial; job = shell.new.job; task = shell.new.task
+        }
+    }
+    ensures same {
+        (i : ℕ) → i < 64 → (shell.old.job.kind ≡ 4 → i ≢ shell.old.task.plan.slot % 64)
+          → get_or shell.new.vms.state i 0 ≡ get_or shell.old.vms.state i 0
+    }
+    ensures there { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0 → get_or shell.new.vms.state i 0 ≢ 0 }
+{
+    let forks = shell.job.kind == JOB_FORK;
+    if !same_owners(&shell.vms, &shell.job) {
+        if forks && shell.job.phase >= PUBLISH && shell.job.phase != UNDOING {
+            fork_lost(&shell.vms, &mut shell.job, &mut shell.task);
+        } else if shell.job.phase < UNDOING {
+            lose_owner(&mut shell.job);
+        }
+    }
+    if forks {
+        return fork_work(hw, config, layout, shell, disks, turns);
+    }
+    work(hw, &mut shell.trial, &shell.vms, &mut shell.job, &mut shell.task, disks)
+}
+
+/// What follows a step that brought the job on: a clone's machine has its port and its disk as soon as the inventory has it, before it runs;
+/// and when the job is over, all is as the inventory says.
+fn job_after(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], moved: bool, what: u64)
     requires {
         specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
           × specs.LayoutFits (specs.layout_of layout.now)
@@ -5397,11 +5962,50 @@ pub fn job_step(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
     ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
     ensures disks { specs.Orderly disks.new }
     ensures kept {
+        (shell.new.open ≡ shell.old.open) × (shell.new.job ≡ shell.old.job) × (shell.new.attached ≡ shell.old.attached)
+          × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
+    }
+    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
+    ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+{
+    if shell.job.kind == 0 {
+        if shell.task.kind != 0 {
+            wind_up(hw, layout, shell, disks, fours, sixes, what == UNDONE);
+        }
+        return;
+    }
+    if shell.job.kind != JOB_FORK || !moved || what != PHASE_DONE || shell.job.phase != 9 || shell.task.why != 0 {
+        return;
+    }
+    // If they can't be, it stays stopped.
+    if !disks.volumes.mounted {
+        shell.task.why = NOT_READ;
+        return;
+    }
+    if !follow_inventory(hw, layout, shell, disks, fours, sixes) {
+        shell.task.why = NOT_READ;
+    }
+}
+
+/// One step of the job, after the keys had their turn and before places are settled (`settle_places`), so that a machine that came of it has
+/// its place's words before any frame moves. True if there is more to do at once.
+pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> bool
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end × specs.Linked hw.old shell.old.vms
+          × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept {
         (shell.new.open ≡ shell.old.open) × (shell.new.attached ≡ shell.old.attached) × (shell.new.begun ≡ shell.old.begun)
           × (shell.new.screen ≡ shell.old.screen)
     }
     ensures idle { shell.old.job.kind ≡ 0 → (result ≡ false) × (shell.new.job ≡ shell.old.job) × (shell.new.vms ≡ shell.old.vms) × (disks.new ≡ disks.old) }
-    ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures running {
+        (i : ℕ) → i < 64 → (shell.old.job.kind ≡ 4 → i ≢ shell.old.task.plan.slot % 64)
+          → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2
+    }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -5415,17 +6019,12 @@ pub fn job_step(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         }
         return false;
     }
-    if shell.job.phase < UNDOING && !same_owners(&shell.vms, &shell.job) {
-        lose_owner(&mut shell.job);
-    }
-    let what = work(hw, &mut shell.trial, &shell.vms, &mut shell.job, &mut shell.task, disks);
-    let report = Report { generation: shell.job.generation, what, bytes: 0 };
+    let what = job_does(hw, config, layout, shell, disks, turns);
+    let report = Report { generation: shell.job.generation, what, bytes: if what == COPIED { JOB_STEP } else { 0 } };
     let moved = job_report(&mut shell.job, &shell.vms, &report);
     post_job(hw, &shell.job);
     shell.posted = true;
-    if shell.job.kind == 0 && shell.task.kind != 0 {
-        wind_up(hw, layout, shell, disks, fours, sixes, what == UNDONE);
-    }
+    job_after(hw, layout, shell, disks, fours, sixes, moved, what);
     what == MORE || moved && what != NOT_ANSWERED
 }
 
@@ -5553,6 +6152,13 @@ fn in_job(job: &Job, vm: u64) -> bool
     vm < 64 && (vm + 1 == job.source || vm + 1 == job.target)
 }
 
+/// Whether the job has the place of machine `vm`: it is one that a machine stands still for, or comes to from values.
+fn stands(job: &Job, vm: u64) -> bool
+    ensures { vm < 64 → result ≡ specs.stands job.now vm }
+{
+    vm < 64 && job.kind >= JOB_SUSPEND && job.kind <= JOB_FORK && (vm + 1 == job.source || vm + 1 == job.target)
+}
+
 /// Whether the typed command has to wait, and says why: for the one job, or until what the drive keeps is settled. What is no
 /// command is for `obey` to say.
 fn held(hw: &mut Hw, shell: &Shell, disks: &Disks) -> bool
@@ -5587,8 +6193,7 @@ fn held(hw: &mut Hw, shell: &Shell, disks: &Disks) -> bool
         let its = in_job(&shell.job, target);
         if cmd != CMD_VM_CONSOLE || its {
             if cmd == CMD_VM_STOP && its && shell.job.phase == BLOCKED {
-                // A stop needs every processor's word that the machine is off it, and that no drive writes to its memory.
-                // Nothing in this build can give both, so what may still run is not said to be stopped.
+                // The one stop that can be was tried before this (`cuts_power`).
                 put_text(hw, b"not stopped: source not quiet\r\n");
             } else {
                 put_text(hw, b"job busy: vm job says what it does\r\n");
@@ -5849,7 +6454,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
                 put_text(hw, b"there is no virtual machine with that number\r\n");
                 return NOT_SO;
             }
-            if !cold && vms.state[source as usize] == RUNNING {
+            if !LIVE_FORK && !cold && vms.state[source as usize] == RUNNING {
                 put_text(hw, b"not cloned: this build cannot fork a machine that runs. With cold after the name\r\n");
                 put_text(hw, b"the new one gets a copy of its settings and of its disk as it is now, and is stopped\r\n");
                 return NOT_SO;
@@ -6419,19 +7024,21 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
 
 /// Has the one job begin, for the machine in place `source` if that is one, and says how to follow it. What it is to make is in `plan`.
 fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan)
-    requires { specs.Fine shell.old × (shell.old.job.kind ≡ 0) × ((kind ≡ 5) ⊎ ((kind ≡ 7) ⊎ (kind ≡ 8))) }
+    requires { specs.Fine shell.old × (shell.old.job.kind ≡ 0) × ((kind ≡ 4) ⊎ ((kind ≡ 5) ⊎ ((kind ≡ 7) ⊎ (kind ≡ 8)))) }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
     ensures only { specs.OnlyJob (record shell.old { told = shell.new.told }) shell.new }
     ensures begun { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
 {
     let whose = if source < 64 { source + 1 } else { 0 };
     let target = if plan.slot < 64 { plan.slot + 1 } else { 0 };
-    if !admit(&mut shell.job, &shell.vms, kind, whose, target, 0) {
+    // The memory of a machine that runs goes with it.
+    let all = if kind == JOB_FORK && source < 64 { shell.vms.size[source as usize] % 0x1_0000_0000 * 0x10_0000 } else { 0 };
+    if !admit(&mut shell.job, &shell.vms, kind, whose, target, all) {
         put_text(hw, WORN);
         shell.told = FAILED;
         return;
     }
-    shell.task = Task { kind, source, why: 0, over: false, looked: 0, plan };
+    shell.task = Task { kind, source, why: 0, over: false, looked: 0, plan, step: 0, since: 0, asked: 0, back: false, fork: no_fork() };
     let mut line = new_line();
     add_text(&mut line, b"job ");
     add_number(&mut line, shell.job.generation);
@@ -6532,7 +7139,11 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             let end1 = word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, 0))));
             let start2 = word_start(&shell.typed.bytes, len, end1);
             let source = if recovers { 64 } else { resolve_vm(&shell.vms, &shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2)) };
-            begin_job(hw, shell, if recovers { JOB_RECOVER } else { JOB_COLD }, source, plan);
+            // Without `cold`, which is the fourth word, a machine that runs is cloned as it runs.
+            let end2 = word_end(&shell.typed.bytes, len, start2);
+            let start4 = word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, end2)));
+            let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source);
+            begin_job(hw, shell, if recovers { JOB_RECOVER } else if forks { JOB_FORK } else { JOB_COLD }, source, plan);
         }
         return;
     }
@@ -7698,6 +8309,13 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         show(hw, b"ratvisor> ", &shell.typed.bytes[..len], 0, false);
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
+        }
+        if cuts_power(shell) {
+            cut_power(hw, shell, disks);
+            shell.told = HELD;
+            shell.typed.len = 0;
+            prompt(hw, shell);
+            return NEXT_KEY;
         }
         if held(hw, shell, disks) {
             shell.told = HELD;

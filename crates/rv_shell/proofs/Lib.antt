@@ -83,7 +83,8 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq3-goal,
     obey-returns-then-cmd-eq4-goal,
     obey-returns-then-cmd-eq8-clause-forks-goal
-from Rattle.rv_shell.specs use NotInJob
+from Rattle.rv_shell.specs use NotInJob, Shells, stands
+from Rattle.rv_shell.crate.needs use stands-returns-goal, take_key-returns-then-cuts_power-clause-enters-goal
 from Rattle.rv_shell.specs use
     Harmless, Held, OnDrive, No, Pair, Unrecorded, asks_only, group_word, keeps_records, past_blanks, past_word,
     NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, ClonedBare, Inherits, PortCloned, Undone, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
@@ -1574,6 +1575,18 @@ linked_stopped m now v new n was looked quiet marked ran =
           ap (λ (f : ℕ → ℕ). f i) looked.1 ∙ had.1 ∙ ap (λ (b : List ℕ). get_or b i 0 * 1048576) (sym marked.2),
           ap (λ (f : ℕ → ℕ). f i) looked.2 ∙ had.2 ∙ ap (λ (b : List ℕ). get_or b i 0 * 1048576) (sym marked.3) ) )
 
+-- A machine that runs may be stepped, held or let go by a job, and one that is copied by itself: the table stays what the processors were told.
+linked_near : (m now : Machine) (v : Vms) (n : ℕ) → Linked m v → Shells now → now.share.at ≡ m.share.at → now.share.long ≡ m.share.long
+    → ((w cpu place : ℕ) → w ≢ n → now.share.clear w cpu place ≡ m.share.clear w cpu place) → get_or v.state n 0 ≡ 2 → Linked now v
+linked_near m now v n was shells at long clear ran =
+    ( shells,
+      (λ i li ne. elim (ℕ_discrete i n) [
+        | yes e ↦ absurd (ne (ap (λ k. get_or v.state k 0) e ∙ ran))
+        | no e ↦ let before = was.1 i li ne in λ cpu place lc lp. clear i cpu place e ∙ before cpu place lc lp ]),
+      λ i li some.
+        let had = was.2 i li (λ z. some (ap (λ (f : ℕ → ℕ). f i) long ∙ z)) in
+        (had.0, ap (λ (f : ℕ → ℕ). f i) at ∙ had.1, ap (λ (f : ℕ → ℕ). f i) long ∙ had.2) )
+
 linked_looked : (m now : Machine) (v : Vms) (n : ℕ) → Linked m v → Rattle.rv_vm.specs.Looked n m now → get_or v.state n 0 ≡ 2 → Linked now v
 linked_looked m now v n was looked ran =
     ( grind only (was.0, looked.0),
@@ -2127,6 +2140,28 @@ take_key-returns-then-held-clause-enters known _ free _ =
           | yes none ↦ inr (grind only (h.free, w.job, none, known.if-held.is)) ] in
     inr (inl (why, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, w.kept), grind only (known.end-shell, known.if-attached-lt64.is),
       (λ i li. subst (λ (s : Shell). SameOrStopped known.args.shell.old.vms s.vms i) (sym known.end-shell) (w.ended i li)), grind only (known.end-shell, w.job)))
+
+pub take_key-returns-then-cuts_power-clause-enters {𝓁} : take_key-returns-then-cuts_power-clause-enters-goal {𝓁}
+unfolding Held
+take_key-returns-then-cuts_power-clause-enters known _ free _ =
+    let c = known.cut_power.ensures in
+    let w = known.watch.ensures in
+    let kind : known.args.shell.old.job.kind ≡ 4 = grind only (known.cuts_power.ensures.value, known.if-cuts_power.is, w.job) in
+    inr (inl (inl (grind only (kind)), grind only (known.end-shell), known.end-disks, grind only (known.end-shell, c.only, w.kept),
+      grind only (known.end-shell, c.only, known.if-attached-lt64.is),
+      (λ i li. elim (c.stopped i li) [
+        | inl same ↦ elim (w.ended i li) [
+            | inl was ↦ inl (grind only (known.end-shell, same, was))
+            | inr gone ↦ inr (gone.0, grind only (known.end-shell, same, gone.1)) ]
+        | inr now ↦ inr ((λ z. elim (w.ended i li) [
+            | inl was ↦ now.0 (was ∙ z)
+            | inr gone ↦ gone.0 z ]), grind only (known.end-shell, now.1)) ]),
+      grind only (known.end-shell, c.only, w.job)))
+
+-- A place is the job's in the code as in the spec, which other proofs do not see into.
+pub stands-returns {𝓁} : stands-returns-goal {𝓁}
+unfolding stands
+stands-returns known = grind
 
 -- ---- Commands on the drive's inventory ----
 

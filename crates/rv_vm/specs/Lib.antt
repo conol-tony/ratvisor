@@ -17,8 +17,9 @@ pub from native.Bool use eqb, ltb
 from native.Bool use leb
 from std.List use List, [], ◌∷◌
 from Rattle.rv_nvme.types use Slots
+from Rv.Data use Config, Layout
 from Rattle.rv_nvme.specs use Traffic, Slate
-from Rattle.rv_vm.types use Local, Request, Saved, Stage, Turns
+from Rattle.rv_vm.types use Fork, Local, Request, Saved, Stage, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
@@ -94,6 +95,32 @@ Looked v old new = ShareOnly old new
   × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
   × ((cpu place : ℕ) → old.share.clear v cpu place ≡ 1 → new.share.clear v cpu place ≡ 1)
   × ((cpu place : ℕ) → (new.share.given cpu place ≡ old.share.given cpu place) ⊎ (new.share.given cpu place ≡ 0))
+
+-- Nothing but which places are known to be clear of which machine.
+abbrev pub ClearOnly : Machine → Machine → Type 0
+ClearOnly old new = new ≡ with_share old (record old.share { clear = new.share.clear })
+
+-- `Looked v`, and what was taken from the shared words.
+abbrev pub Sided : ℕ → Machine → Machine → Type 0
+Sided v old new = (new ≡ record old { share = new.share; taken = new.taken; takes = new.takes })
+  × (new.share.at ≡ old.share.at) × (new.share.long ≡ old.share.long)
+  × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
+
+-- The same for what a step of a copy does, which may also have written to a machine's memory.
+abbrev pub Stepped : ℕ → Machine → Machine → Type 0
+Stepped v old new = (new ≡ record old { share = new.share; tells = new.tells; told = new.told })
+  × (new.share.at ≡ old.share.at) × (new.share.long ≡ old.share.long)
+  × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
+
+-- And for one that may have gone on since, or was stopped.
+abbrev pub Freed : ℕ → Machine → Machine → Type 0
+Freed v old new = ShareOnly old new
+  × (new.share.at ≡ old.share.at) × (new.share.long ≡ old.share.long)
+  × ((w cpu place : ℕ) → w ≢ v → new.share.clear w cpu place ≡ old.share.clear w cpu place)
+
+-- The same copy, however far it is.
+abbrev pub SameFork : Fork → Fork → Type 0
+SameFork old new = new ≡ record old { at = new.at }
 
 -- All the bytes of the slot's request were done.
 abbrev pub Whole : Slots Slate Traffic → ℕ → Type 0
@@ -233,6 +260,12 @@ Late old new told tnew i age = get_or tnew.anew i 0 ≢ age
 abbrev pub BeganAnew : Machine → Machine → Turns → Turns → ℕ → Bool → Type 0
 BeganAnew old new told tnew i none = get_or tnew.anew i 0 ≢ get_or told.anew i 0
   → (none ≡ true) × (new.tells ≡ old.tells) × (new.told ≡ old.told) × Begins told tnew i
+
+-- A frame for a machine: whether the driver began the ring anew was asked first, and what is so of `BeganAnew` is so from there. So a
+-- ring that began anew before that is no reason to give nothing.
+unfoldable pub GaveAnew : Machine → Machine → Turns → Turns → ℕ → Bool → Type 0
+GaveAnew old new told tnew vm none = (mid : Machine) × (at : Turns) × (mid ≡ record old { taken = mid.taken; takes = mid.takes })
+  × Refreshed told at (turn_of vm 20) (mid.taken (anew_at vm 20)) × BeganAnew mid new at tnew (turn_of vm 20) none
 
 -- The request is the next in the ring; its header is where its first descriptor says; and it is what the machine wrote
 -- there: 0 is to read, 1 to write and 4 to flush, and the sector is eight bytes further. By the reads from `n` on, one
@@ -829,6 +862,10 @@ HandsOnly old new = new ≡ record old { msr = new.msr; loaded = new.loaded; con
 unfoldable pub KeptFor : Local → ℕ → ℕ → ℕ → ℕ → Type 0
 KeptFor l slot vm k job = (job ≢ 0) × (word l slot 24 ≡ job) × (word l slot 25 ≢ 0) × ((word l slot 25 - 1) % 64 ≡ vm) × (word l slot 25 / 256 % 64 ≡ k)
 
+-- The VMCS is one that a machine can be entered with, whose memory is in ratvisor's pool, and has the fields that are kept for place `slot`.
+unfoldable pub BuiltFor : Machine → Config → Layout → Saved → ℕ → Type 0
+BuiltFor m config layout s slot = ((base : ℕ) × (size : ℕ) × VmFits layout (vm_of base size 0) × VmLaunchable m config layout (vm_of base size 0)) × GivesFields s slot m
+
 -- Nothing of a record, of a profile or of a job is left.
 unfoldable pub Blank : Stage → Type 0
 Blank s = ((i : ℕ) → i < 1024 → get_or s.page i 0 ≡ 0) × ((i : ℕ) → i < 512 → get_or s.heard i 0 ≡ 0) × (s.job ≡ 0) × (s.whose ≡ 0) × (s.next ≡ 255)
@@ -943,6 +980,14 @@ seen m base size x = m.still base (stamp m base size) x
 -- The first `n` bytes from `to_` on are those from `from_` on.
 unfoldable pub SameTo : Machine → ℕ → ℕ → ℕ → ℕ → Type 0
 SameTo m from_ to_ size n = (i : ℕ) → 8 * i < n → seen m to_ size (to_ + 8 * i) ≡ seen m from_ size (from_ + 8 * i)
+
+-- What was copied by one step: the bytes from `lo` to before `hi` are those that the other machine had, whose memory is as it was, and the rest of
+-- the memory that they were copied to is as it was too.
+unfoldable pub SameWindow : Machine → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+SameWindow old new from_ to_ size lo hi =
+    ((i : ℕ) → lo ≤ 8 * i → 8 * i < hi → seen new to_ size (to_ + 8 * i) ≡ seen old from_ size (from_ + 8 * i))
+      × ((x : ℕ) → seen new from_ size x ≡ seen old from_ size x)
+      × ((x : ℕ) → (x + 8 ≤ to_ + lo) ⊎ (to_ + hi ≤ x) → seen new to_ size x ≡ seen old to_ size x)
 
 -- One lies after the other.
 abbrev pub ApartBy : ℕ → ℕ → ℕ → Type 0

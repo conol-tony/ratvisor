@@ -333,6 +333,10 @@ write_files:
           }
           return;
       }
+      sub way_out {            # the router that everything else goes by, or 0
+          for (split /\n/, slurp("/proc/net/route")) { my @f = split; return unpack "N", pack "V", hex $f[2] if $f[1] eq "00000000" && $f[2] =~ /[1-9A-F]/ }
+          0;
+      }
       sub announce { my ($link, $ip) = @_; my $r = raw($link, 0x806); arp($r, hardware($link) =~ tr/://dr, $ip, $ip) for 1, 2 }
 
       sub sum { my $n = 0; $n += $_ for unpack "n*", $_[0]; $n = ($n & 65535) + ($n >> 16) while $n >> 16; ~$n & 65535 }
@@ -670,19 +674,23 @@ write_files:
               $r = try(sub { take_on($w, $w->{name} || "vm$w->{slot}") });
           } elsif (!$systemd) {
               record($w->{stable});
-              # Asked only now, it may have all of it already, from guest/net: then nothing is taken away for a moment.
+              # Asked only now, it may have all of it already, from guest/net: then nothing is taken away for a moment. All of it is the way out too:
+              # an address alone is what a try leaves that found no router.
               my $v = $w->{vlans}[0];
               my @has = addresses($card);
-              if (!wrong($w) && $w->{mode} == $PRIVATE && $v->{how} == $GIVEN && hardware($card) eq $w->{mac} && @has == 1 && $has[0][1] == $v->{ip}) {
+              if (!wrong($w) && $w->{mode} == $PRIVATE && $v->{how} == $GIVEN && hardware($card) eq $w->{mac} && @has == 1 && $has[0][1] == $v->{ip} && way_out() == ($v->{router} || 0)) {
                   $mine{$card} = { ip => $v->{ip}, bits => $v->{bits}, router => $v->{router}, dns => $w->{dns}, vid => $v->{vid}, first => 1 };
-              } else { $r = try(sub {
-                  if (my $wrong = wrong($w)) { fail($FAILED, $wrong) }
-                  up("lo", 1);
-                  set_machine_id($w->{id}) unless machine_id();
-                  strip($card);
-                  set_hardware($card, $w->{mac});
-                  network($w, $card);
-              }) }
+              } else {
+                  $r = try(sub {
+                      if (my $wrong = wrong($w)) { fail($FAILED, $wrong) }
+                      up("lo", 1);
+                      set_machine_id($w->{id}) unless machine_id();
+                      strip($card);
+                      set_hardware($card, $w->{mac});
+                      network($w, $card);
+                  });
+                  eval { strip($card) } if $r != $DONE;                         # nothing half done stays: it is tried again
+              }
           } elsif ($w->{mode} == $TRUNK || hardware($card) ne $w->{mac} || grep { $_->{how} == $NOTHING } @{ $w->{vlans} }) {
               $r = try(sub {
                   if (my $wrong = wrong($w)) { fail($FAILED, $wrong) }
