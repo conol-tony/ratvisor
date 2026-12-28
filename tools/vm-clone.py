@@ -575,7 +575,8 @@ def drive(b):
         def returns():
             back(); said = run.over(40); b.ok("the drive is back: the job is over", "no job" in said, said); time.sleep(1)
         def cut_off():
-            said = run.ask("vm stop web"); b.ok("its power can be cut", said.splitlines()[:1] == ["stopped"], said)
+            said = run.ask("vm stop web"); b.ok("its power can be cut, and what that means is said", said.splitlines()[:2] == ["stopped, as if its power went: it does not go on from where it was held",
+                                                                                   "inventory and image outcome unknown until original medium returns"], said)
             returns(); time.sleep(2); listed, kept = run.ask("vm list"), run.ask("stor list")
             b.ok("the machine whose power was cut stays off, and no clone runs", "running" not in listed, listed)
             return listed, kept
