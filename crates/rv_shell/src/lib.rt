@@ -9015,6 +9015,68 @@ fn may_restore(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], star
     DONE
 }
 
+/// Shows what the image's state says that its machine needs, after looking whether that is what was saved: the processor that its guest was shown, the clock
+/// that it was told, and its port with the card's and its own address. A resume and a restore compare all of these with what is here.
+fn show_needs(hw: &mut Hw, graph: &Graph, disks: &mut Disks, id: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let good = get_header(disks, hw, id);
+    let khz = disks.volumes.work.words[HEAD_KHZ];
+    let of_profile = disks.volumes.work.words[HEAD_CRCS];
+    let of_devices = disks.volumes.work.words[HEAD_CRCS + 2];
+    if !good || !get_state(disks, hw, id, AT_PROFILE, 8) {
+        put_text(hw, b"  bad image header, or its drive is away: what it needs is not known\r\n");
+        return NOT_SO;
+    }
+    let words = &disks.volumes.work.words;
+    if crc_end(crc_more(CRC_START, &words[..512])) != of_profile {
+        put_text(hw, b"  its state is damaged: no machine can go on from it\r\n");
+        return NOT_SO;
+    }
+    let mut line = new_line();
+    add_text(&mut line, b"  CPU: ");
+    // Leaf 0 is listed first, with the maker's name in EBX, EDX and ECX; and leaf 1 third.
+    add_name(&mut line, words[73] / 0x1_0000_0000 + words[74] / 0x1_0000_0000 * 0x1_0000_0000, words[74] % 0x1_0000_0000);
+    let kind = words[79] % 0x1_0000_0000;
+    add_text(&mut line, b" family ");
+    add_number(&mut line, kind / 0x100 % 16 + kind / 0x10_0000 % 0x100);
+    add_text(&mut line, b" model ");
+    add_number(&mut line, kind / 16 % 16 + kind / 0x1_0000 % 16 * 16);
+    add_text(&mut line, b" stepping ");
+    add_number(&mut line, kind % 16);
+    add_text(&mut line, b", XCR0: ");
+    add_number(&mut line, words[1]);
+    add_text(&mut line, b", TSC kHz: ");
+    add_number(&mut line, khz);
+    end_line(hw, &mut line);
+    if !get_state(disks, hw, id, AT_DEVICES, USED_SECTORS) {
+        put_text(hw, b"  its drive is away\r\n");
+        return NOT_SO;
+    }
+    let words = &disks.volumes.work.words;
+    if crc_end(crc_zeros(crc_more(CRC_START, &words[..4736]), 59776)) != of_devices {
+        put_text(hw, b"  its state is damaged: no machine can go on from it\r\n");
+        return NOT_SO;
+    }
+    let mut port = Port { mode: words[4224], switch: words[4234], count: words[4225], vlans: [0; 8], mac: words[4235], binding: 0, profile: 0 };
+    let mut i: usize = 0;
+    while i < 8 {
+        port.vlans[i] = words[4226 + i];
+        i += 1;
+    }
+    add_text(&mut line, b"  port: ");
+    add_port(&mut line, graph, &port);
+    add_text(&mut line, b", card ");
+    add_card(&mut line, port.mac);
+    if words[4240] != 0 {
+        add_text(&mut line, b", ");
+        add_address(&mut line, words[4240]);
+    }
+    end_line(hw, &mut line);
+    DONE
+}
+
 /// Whether a command is about images, and needs nothing of `change`.
 fn about_images(cmd: usize) -> bool
     ensures { result ≡ true → (cmd ≢ 18) × (cmd ≢ 47) }
@@ -9023,7 +9085,7 @@ fn about_images(cmd: usize) -> bool
 }
 
 /// Looks at a command about images: shows what it only asks for, or says why it cannot be; and else `plan` and `image` get what the job needs, and `kind` its kind.
-fn look_at_images(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize, plan: &mut Plan, image: &mut Image, kind: &mut u64) -> u64
+fn look_at_images(hw: &mut Hw, vms: &Vms, graph: &Graph, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize, plan: &mut Plan, image: &mut Image, kind: &mut u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures kind { (kind.old ≡ 0) → kind.new ≤ 8 }
@@ -9041,7 +9103,12 @@ fn look_at_images(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], l
     }
     if cmd == CMD_STOR_IMAGE {
         let row = image_at(hw, disks, bytes, start2, end2);
-        return if row == 0 { NOT_SO } else { show_image(hw, &disks.volumes.work.graph, vms, row) };
+        if row == 0 {
+            return NOT_SO;
+        }
+        let id = disks.volumes.work.graph[(row % 15488) as usize];
+        show_image(hw, &disks.volumes.work.graph, vms, row);
+        return show_needs(hw, graph, disks, id);
     }
     if !LIVE_SAVE {
         tell_missing(hw, cmd);
@@ -9187,7 +9254,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     if about_images(cmd) {
         let mut image = no_image();
         let mut kind: u64 = 0;
-        shell.told = look_at_images(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd, &mut plan, &mut image, &mut kind);
+        shell.told = look_at_images(hw, &shell.vms, &shell.wires.graph, disks, &shell.typed.bytes, len, cmd, &mut plan, &mut image, &mut kind);
         if shell.told == DONE && kind != 0 {
             begin_job(hw, shell, kind, if kind == JOB_SUSPEND { plan.slot } else { 64 }, plan, image);
         }
