@@ -843,7 +843,8 @@ cmd_args_of id =
                                                 [])))))))))))))))))))))
 
 -- Argument completion kind for command `id` at 0-indexed argument `k`:
---   0 = ARG_NONE, 1 = ARG_VM, and 2 = ARG_ANYWAY, 3 = ARG_COLD, 4 = ARG_MODE, 5 = ARG_UPLINK: a word of `literal_of`.
+--   0 = ARG_NONE, 1 = ARG_VM, and 2 = ARG_ANYWAY, 3 = ARG_COLD, 4 = ARG_MODE, 5 = ARG_UPLINK: a word of `literal_of`; and 6 = ARG_IMAGE,
+--   which that has no word for: the names of the images are what `ImageMatches` says.
 abbrev pub cmd_arg_kind_of : ℕ → ℕ → ℕ
 cmd_arg_kind_of id k =
     cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 17 || (eqb id 27 || (eqb id 28 || (eqb id 41 || (eqb id 42 || (eqb id 43 || eqb id 44)))))))))))) 1
@@ -852,7 +853,8 @@ cmd_arg_kind_of id k =
           (cond (eqb k 2 && eqb id 8) 3
             (cond (eqb k 3 && eqb id 45) 4
               (cond (eqb k 1 && eqb id 47) 5
-                0)))))
+                (cond (eqb k 0 && (eqb id 29 || (eqb id 34 || eqb id 35))) 6
+                  0))))))
 
 -- Start of 0-indexed word `k` in a space-separated byte list `bytes` of length `len`.
 unfoldable pub nth_word_start : List ℕ → ℕ → ℕ → ℕ → ℕ
@@ -1533,6 +1535,15 @@ abbrev pub MatchingCand : Vms → List ℕ → ℕ → List ℕ → Type 0
 MatchingCand v bytes len cand =
     IsCandidate v bytes len cand × Matches bytes (cur_word_start bytes len) len cand
 
+-- The name of the image in row `i` of the inventory, or nothing if there is none.
+abbrev pub image_text : List ℕ → ℕ → List ℕ
+image_text bank i = cond (eqb (get_or bank (7296 + i * 64) 0) 0) []
+  (name_bytes (make_name (get_or bank (7296 + i * 64 + 1) 0) (get_or bank (7296 + i * 64 + 2) 0)))
+
+-- The image in row `i` may be the one that is meant by what is typed from `start` on.
+abbrev pub ImageMatches : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+ImageMatches bank bytes start len i = (i < 128) × (0 < length (image_text bank i)) × Matches bytes start len (image_text bank i)
+
 -- Candidate table helpers used internally by `cand_at` and `complete`.
 abbrev pub cand_limit_of : ℕ → ℕ
 cand_limit_of mode =
@@ -1540,7 +1551,7 @@ cand_limit_of mode =
       (cond (eqb mode 2) 4
         (cond (eqb mode 3) 47
           (cond (eqb mode 4) 64
-            (cond (ltb 4 mode && ltb mode 9) 4 0))))
+            (cond (ltb 4 mode && ltb mode 10) 4 0))))
 
 abbrev pub cand_at_of : Vms → ℕ → ℕ → ℕ → List ℕ
 cand_at_of v mode group idx =
@@ -1550,11 +1561,22 @@ cand_at_of v mode group idx =
           (cond (ltb idx 47) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
           (cond (eqb mode 4)
             (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
-            (cond (ltb 4 mode && ltb mode 9) (cond (ltb idx 4) (literal_of (mode - 3) idx) []) []))))
+            (cond (ltb 4 mode && ltb mode 10) (cond (ltb idx 4) (literal_of (mode - 3) idx) []) []))))
 
 -- Whether `c : Cand` holds exact byte list `w`.
 abbrev pub CandIs : Cand → List ℕ → Type 0
 CandIs c w = (c.len ≡ length w) × ((i : ℕ) → i < c.len → get_or c.bytes i 0 ≡ get_or w i 0)
+
+-- What the rows below `n` have: none that matches; or the first that does, and how much of its name all of them have.
+abbrev pub ImagesSeen : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Cand → ℕ → Type 0
+ImagesSeen bank bytes start len n matches first lcp =
+    (matches ≡ 0 → (k : ℕ) → k < n → ImageMatches bank bytes start len k → No)
+  × (matches ≢ 0 → (hit : ℕ) × (hit < n) × ImageMatches bank bytes start len hit × CandIs first (image_text bank hit) × (first.len ≤ 15)
+      × (len - start ≤ lcp) × (lcp ≤ first.len) × (matches ≡ 1 → lcp ≡ first.len)
+      × ((k : ℕ) → k < n → ImageMatches bank bytes start len k
+          → (lcp ≤ length (image_text bank k)) × ((j : ℕ) → j < lcp → get_or first.bytes j 0 ≡ get_or (image_text bank k) j 0)
+            × (matches ≡ 1 → k ≡ hit)))
+  × (2 ≤ matches → (a b : ℕ) × (a ≢ b) × ImageMatches bank bytes start len a × ImageMatches bank bytes start len b)
 
 -- End of the completed word in `new` (excluding any single trailing space appended by `complete`).
 abbrev pub completed_end : Line → Line → ℕ
@@ -1617,6 +1639,27 @@ Completed v old new =
       × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
           → Says new.bytes (cur_word_start old.bytes old.len) (completed_end old new) cand
           → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (completed_end old new)))
+
+-- Tab where the name of an image is to be: what is added is what all have in common that could be meant, with a blank if that is one only;
+-- and nothing is added without a drive.
+unfoldable pub ImageCompleted : Volumes Token Medium → Line → Line → Type 0
+ImageCompleted has old new =
+  let start = third_start old.bytes old.len in
+  let bank = has.work.old.graph in
+    ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_arg_kind_of id 0 ≡ 6)
+      × Pair old.bytes old.len (group_word (cmd_group_of id)) (cmd_verb_of id))
+  × (start ≤ old.len) × (old.len ≤ new.len) × (new.len ≤ 96)
+  × ((i : ℕ) → i < old.len → get_or new.bytes i 0 ≡ get_or old.bytes i 0)
+  × ((new ≡ old)
+      ⊎ ((has.mounted ≡ true)
+          × (((i : ℕ) → ImageMatches bank old.bytes start old.len i → Matches new.bytes start new.len (image_text bank i))
+              ⊎ ((get_or new.bytes (new.len - 1) 0 ≡ 32)
+                  × ((i : ℕ) × Says new.bytes start (new.len - 1) (image_text bank i)
+                      × ((j : ℕ) → ImageMatches bank old.bytes start old.len j → j ≡ i))))))
+
+-- What Tab does to the line.
+unfoldable pub Tabbed : Vms → Volumes Token Medium → Line → Line → Type 0
+Tabbed v has old new = Completed v old new ⊎ ImageCompleted has old new
 
 -- A whole CRLF-terminated console line suitable for one `rv_serial::put_text` call.
 -- Help-row formatting specification (ratvisor#12): prefix length, padding to column 34,

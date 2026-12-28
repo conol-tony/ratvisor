@@ -3,6 +3,7 @@ mod Complete ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
+    tab-returns-clause-done-goal, complete_image-returns-clause-common-goal, complete_image-returns-then-len-lt96-clause-whole-goal,
     cmd_arg_kind-returns-clause-vm_matches_help-goal,
     complete-loop-idx-preserved-goal,
     complete-loop-scan-preserved-goal,
@@ -34,7 +35,7 @@ from Rattle.rv_shell.crate.needs use
     name_cand-returns-then-b-eq0-goal
 from Rattle.rv_shell.crate.proofs.Names use find_vm_from_bound, find_vm_named_hit
 from Rattle.rv_shell.specs use
-    AcceptedWord, ArgWordIs, CandIs, Completed, IsCandidate, Matches, MatchingCand, Name, Named, No, Present, Says, VmWordAt,
+    ImageMatches, ImageCompleted, Tabbed, image_text, third_start, AcceptedWord, ArgWordIs, CandIs, Completed, IsCandidate, Matches, MatchingCand, Name, Named, No, Present, Says, VmWordAt,
     cand_at_of, cand_limit_of, cmd_arg_kind_of, cmd_args_of, cmd_group_of, cmd_verb_of, completed_end,
     cur_pos, cur_word_start, find_vm_from, find_vm_named, group_word, literal_of, make_name, name_bytes, no_zero, nth_word_start,
     pack_word, past_blanks, past_word, resolve_vm_spec, same_name, scan_cur_start, scan_pos,
@@ -1026,7 +1027,7 @@ literal_no_space kind idx i lt =
 
 -- Past the end of a mode's words there is nothing.
 none_other : (v : Vms) (mode group idx : ℕ) → ((mode ≡ 1) × (5 ≤ idx)) ⊎ (((mode ≡ 2) × (4 ≤ idx)) ⊎ (((mode ≡ 3) × (47 ≤ idx))
-    ⊎ (((mode ≡ 4) × (64 ≤ idx)) ⊎ (((5 ≤ mode) × (mode ≤ 8) × (4 ≤ idx)) ⊎ ((mode ≡ 0) ⊎ (9 ≤ mode))))))
+    ⊎ (((mode ≡ 4) × (64 ≤ idx)) ⊎ (((5 ≤ mode) × (mode ≤ 9) × (4 ≤ idx)) ⊎ ((mode ≡ 0) ⊎ (10 ≤ mode))))))
     → length (cand_at_of v mode group idx) ≡ 0
 none_other v mode group idx way = elim way [
       | inl a ↦ grind only (a)
@@ -1049,9 +1050,9 @@ none_other v mode group idx way = elim way [
 
 -- What there is to choose from in a mode that is none of the first four.
 literal_mode : (v : Vms) (mode group idx : ℕ) → mode ≢ 1 → mode ≢ 2 → mode ≢ 3 → mode ≢ 4 → 0 < length (cand_at_of v mode group idx)
-    → (5 ≤ mode) × (mode ≤ 8) × (idx < 4) × (cand_at_of v mode group idx ≡ literal_of (mode - 3) idx)
+    → (5 ≤ mode) × (mode ≤ 9) × (idx < 4) × (cand_at_of v mode group idx ≡ literal_of (mode - 3) idx)
 literal_mode v mode group idx n1 n2 n3 n4 some =
-    let cases : (mode ≡ 0) ⊎ ((9 ≤ mode) ⊎ ((5 ≤ mode) × (mode ≤ 8))) = omega (n1, n2, n3, n4) in
+    let cases : (mode ≡ 0) ⊎ ((10 ≤ mode) ⊎ ((5 ≤ mode) × (mode ≤ 9))) = omega (n1, n2, n3, n4) in
     elim cases [
       | inl z ↦ absurd (grind only (z, some))
       | inr (inl big) ↦ absurd (omega (none_other v mode group idx (omega big), some))
@@ -1218,7 +1219,7 @@ cand_at-returns known =
                         let n4 : mode ≢ 4 = λ q. omega (q, z.if-mode-ge5.is) in
                         subst ok (sym z.value-is) (cand_text z.slice_cand-then-idx-lt4.result (literal_of (mode - 3) idx) (cand_at_of v mode group idx)
                           (grind only (z.literal.ensures.value, z.literal.ensures.len)) (grind only (z.slice_cand-then-idx-lt4.ensures.value, z.literal.ensures.value))
-                          (grind only (n1, n2, n3, n4, z.if-mode-ge5.is, z.if-mode-le8.is, z.if-idx-lt4.is)))
+                          (grind only (n1, n2, n3, n4, z.if-mode-ge5.is, z.if-mode-le9.is, z.if-idx-lt4.is)))
                     | inr z ↦ subst ok (sym z.value-is) (elim z.after-if-mode-eq4.branch [
                         | inl u ↦
                             let state_is : get_or v.state idx 0 ≡ u.element-vms-state.value = grind only (u.element-vms-state.is, get_elem?-eq-get_or v.state 0 {n = idx} (subst (λ n. idx < n) (sym known.ranges.vms-state-length) u.if-idx-lt64.is)) in
@@ -1475,14 +1476,14 @@ complete-loop-idx-preserved known =
 
 -- ---- 7. Bridge between `after-loop-scan` / `if-pos-eq0-2` and `IsCandidate` / `AcceptedWord` ----
 
-arg_kind_most : (id k : ℕ) → cmd_arg_kind_of id k ≤ 5
+arg_kind_most : (id k : ℕ) → cmd_arg_kind_of id k ≤ 6
 arg_kind_most id k = grind_qf
 
-literal_at : (v : Vms) (mode group idx : ℕ) → 5 ≤ mode → mode ≤ 8 → idx < 4
+literal_at : (v : Vms) (mode group idx : ℕ) → 5 ≤ mode → mode ≤ 9 → idx < 4
     → cand_at_of v mode group idx ≡ literal_of (mode - 3) idx
 literal_at v mode group idx lo hi lt = grind only (lo, hi, lt)
 
-literal_below : (mode idx : ℕ) → 5 ≤ mode → mode ≤ 8 → idx < 4 → idx < cand_limit_of mode
+literal_below : (mode idx : ℕ) → 5 ≤ mode → mode ≤ 9 → idx < 4 → idx < cand_limit_of mode
 literal_below mode idx lo hi lt = grind only (lo, hi, lt)
 
 -- Connects `IsCandidate` with `(mode, group)` chosen by `complete`.
@@ -2877,3 +2878,87 @@ complete-returns-clause-completed known =
       complete-returns-clause-unique_space known,
       complete-returns-clause-maximal known,
       complete-returns-clause-accepted known)
+
+-- ---- 10. The names of images ----
+
+-- What the line has from `start` on, with what was added, is how the name begins.
+goes_on : (old new first text : List ℕ) (start len cur ext lcp : ℕ) → cur ≡ len - start → start ≤ len → ext ≡ lcp - cur → cur ≤ lcp
+    → Matches old start len text → ((j : ℕ) → j < lcp → get_or first j 0 ≡ get_or text j 0)
+    → ((i : ℕ) → i < len → get_or new i 0 ≡ get_or old i 0) → ((i : ℕ) → i < ext → get_or new (len + i) 0 ≡ get_or first (cur + i) 0)
+    → (i : ℕ) → i < lcp → get_or new (start + i) 0 ≡ get_or text i 0
+goes_on old new first text start len cur ext lcp ec sl ee cl m same kept added i li =
+    let cases : (i < cur) ⊎ (cur ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ kept (start + i) (omega (lt, ec, sl)) ∙ m.1 i (omega (lt, ec))
+      | inr ge ↦
+          let d : i ≡ cur + (i - cur) = omega ge in
+          let at : start + i ≡ len + (i - cur) = omega (ge, ec, sl) in
+          ap (λ k. get_or new k 0) at ∙ added (i - cur) (omega (li, ee, ge)) ∙ ap (λ k. get_or first k 0) (sym d) ∙ same i li ]
+
+pub complete_image-returns-clause-common {𝓁} : complete_image-returns-clause-common-goal {𝓁}
+complete_image-returns-clause-common known _ i m =
+    let some = known.loop-idx.invariant.2.1 known.if-matches-eq0-2.is in
+    let its = some.8 i (omega (m.0, known.loop-idx-test.is)) m in
+    let j = known.loop-j.invariant in
+    let all : known.loop-j.j ≡ known.ext.result = omega (j.0, known.loop-j-test.is) in
+    let bytes : known.args.typed.new.bytes ≡ known.loop-j.typed-bytes = ap (λ (l : Line). l.bytes) known.end-typed in
+    let len : known.args.typed.new.len ≡ known.args.typed.old.len + known.ext.result = ap (λ (l : Line). l.len) known.end-typed in
+    let on = goes_on known.args.typed.old.bytes known.loop-j.typed-bytes known.loop-idx.first.bytes (image_text known.args.bank.now i) known.args.start known.args.typed.old.len
+          known.cur.result known.ext.result known.loop-idx.lcp known.cur.is known.requires.0 known.ext.is (omega (some.5, known.cur.is)) m.2 its.1 j.2
+          (λ k lk. j.3 k (omega (lk, all))) in
+    ( omega (len, its.0, known.ext.is, known.cur.is, some.5, known.requires.0),
+      λ k lk. ap (λ l. get_or l (known.args.start + k) 0) bytes ∙ on k (omega (lk, len, known.ext.is, known.cur.is, some.5, known.requires.0)) )
+
+pub complete_image-returns-then-len-lt96-clause-whole {𝓁} : complete_image-returns-then-len-lt96-clause-whole-goal {𝓁}
+complete_image-returns-then-len-lt96-clause-whole known _ =
+    let some = known.loop-idx.invariant.2.1 known.if-matches-eq0-2.is in
+    let hit = some.0 in
+    let its = some.8 hit some.1 some.2 in
+    let full : known.loop-idx.lcp ≡ length (image_text known.args.bank.now hit) = some.7 known.if-matches-eq1.is ∙ some.3.0 in
+    let j = known.loop-j.invariant in
+    let all : known.loop-j.j ≡ known.ext.result = omega (j.0, known.loop-j-test.is) in
+    let end = known.args.typed.old.len + known.ext.result in
+    let bytes : known.args.typed.new.bytes ≡ set known.loop-j.typed-bytes end 32 = ap (λ (l : Line). l.bytes) known.end-typed in
+    let len : known.args.typed.new.len ≡ end + 1 = ap (λ (l : Line). l.len) known.end-typed in
+    let last : known.args.typed.new.len - 1 ≡ end = omega len in
+    let room : end < length known.loop-j.typed-bytes = omega (known.if-len-lt96.is, known.ranges-loop-j.typed-bytes-length) in
+    let on = goes_on known.args.typed.old.bytes known.loop-j.typed-bytes known.loop-idx.first.bytes (image_text known.args.bank.now hit) known.args.start known.args.typed.old.len
+          known.cur.result known.ext.result known.loop-idx.lcp known.cur.is known.requires.0 known.ext.is (omega (some.5, known.cur.is)) some.2.2 its.1 j.2
+          (λ k lk. j.3 k (omega (lk, all))) in
+    ( ap (λ l. get_or l (known.args.typed.new.len - 1) 0) bytes ∙ ap (λ k. get_or (set known.loop-j.typed-bytes end 32) k 0) last ∙ get_or-set_same known.loop-j.typed-bytes end 32 0 room,
+      (hit, (omega (last, full, known.ext.is, known.cur.is, some.5, known.requires.0),
+        (λ k lk. ap (λ l. get_or l (known.args.start + k) 0) bytes
+          ∙ get_or-set-ne known.loop-j.typed-bytes end (known.args.start + k) 32 0 (omega (lk, full, known.ext.is, known.cur.is, some.5, known.requires.0))
+          ∙ on k (omega (lk, full)))),
+        λ k m. (some.8 k (omega (m.0, known.loop-idx-test.is)) m).2 known.if-matches-eq1.is) )
+
+pub tab-returns-clause-done {𝓁} : tab-returns-clause-done-goal {𝓁}
+unfolding Tabbed ImageCompleted
+tab-returns-clause-done known =
+    let at = known.image_word-at.result in
+    let old = known.args.typed.old in
+    let new = known.args.typed.new in
+    let bank = known.args.disks.now.volumes.work.old.graph in
+    let Line_is = λ (start : ℕ). ((i : ℕ) → ImageMatches bank old.bytes start old.len i → Matches new.bytes start new.len (image_text bank i))
+          ⊎ ((get_or new.bytes (new.len - 1) 0 ≡ 32)
+              × ((i : ℕ) × Says new.bytes start (new.len - 1) (image_text bank i)
+                  × ((j : ℕ) → ImageMatches bank old.bytes start old.len j → j ≡ i))) in
+    elim known.if-at-gt96.branch [
+      | inl w ↦ inl w.complete.ensures.completed
+      | inr w ↦
+          let word = known.image_word-at.ensures.value w.if-at-gt96.is in
+          let start = word.1 in
+          elim w.if-mounted.branch [
+            | inl u ↦
+                let c = u.complete_image.ensures in
+                let last : (new ≡ old) ⊎ ((known.args.disks.now.volumes.mounted ≡ true) × Line_is (third_start old.bytes old.len)) =
+                    elim (ℕ_discrete u.complete_image.result 0) [
+                      | yes none ↦ inl (c.nothing none)
+                      | no some ↦ inr (u.if-mounted.is, subst Line_is start (elim (ℕ_discrete u.complete_image.result 1) [
+                          | yes one ↦ inl (c.common one)
+                          | no more ↦ inr (c.whole (omega (some, more, c.value.2))) ])) ] in
+                inr (word.2, omega (word.0, start), c.kept.0, c.value.1, c.kept.1, last)
+            | inr u ↦
+                let len : new.len ≡ old.len = ap (λ (l : Line). l.len) u.end-typed in
+                inr (word.2, omega (word.0, start), omega len, omega (len, known.requires.1),
+                  (λ i _. ap (λ (l : Line). get_or l.bytes i 0) u.end-typed), inl u.end-typed) ] ]

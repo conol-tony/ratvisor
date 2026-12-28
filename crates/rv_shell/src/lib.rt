@@ -3248,6 +3248,8 @@ pub const ARG_ANYWAY: usize = 2;
 pub const ARG_COLD: usize = 3;
 pub const ARG_MODE: usize = 4;
 pub const ARG_UPLINK: usize = 5;
+/// The name of an image: `image_word` and `complete_image` are for that, and `literal` has no word for it.
+pub const ARG_IMAGE: usize = 6;
 
 /// The words that an argument of a kind from `ARG_ANYWAY` on may be, by their number from 0 on, or empty.
 pub fn literal(kind: usize, idx: usize) -> &'static [u8]
@@ -3288,6 +3290,8 @@ pub fn cmd_arg_kind(id: usize, k: usize) -> usize
         ARG_MODE
     } else if k == 1 && id == CMD_NET_UPLINK {
         ARG_UPLINK
+    } else if k == 0 && (id == CMD_VM_RESTORE || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD) {
+        ARG_IMAGE
     } else {
         ARG_NONE
     }
@@ -7459,44 +7463,63 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
 }
 
 /// The command that is typed, or `CMD_NONE`; and in `rest` where the word after it begins.
-fn typed_command(shell: &Shell, rest: &mut usize) -> usize
-    requires { specs.Fine shell.now }
-    ensures { rest.new ≤ shell.now.typed.len }
+fn typed_command(typed: &Line, rest: &mut usize) -> usize
+    requires { typed.now.len ≤ 96 }
+    ensures { rest.new ≡ specs.third_start typed.now.bytes typed.now.len }
+    ensures within { rest.new ≤ typed.now.len }
+    ensures is {
+        result ≢ 0 → (2 ≤ result) × (result ≤ 48)
+          × specs.Pair typed.now.bytes typed.now.len (specs.group_word (specs.cmd_group_of result)) (specs.cmd_verb_of result)
+    }
 {
-    let len = shell.typed.len;
-    let start = word_start(&shell.typed.bytes, len, 0);
-    let end = word_end(&shell.typed.bytes, len, start);
-    let start1 = word_start(&shell.typed.bytes, len, end);
-    let end1 = word_end(&shell.typed.bytes, len, start1);
-    *rest = word_start(&shell.typed.bytes, len, end1);
-    lookup_command(lookup_group(&shell.typed.bytes, start, end), &shell.typed.bytes, start1, end1)
+    let len = typed.len;
+    let start = word_start(&typed.bytes, len, 0);
+    let end = word_end(&typed.bytes, len, start);
+    let start1 = word_start(&typed.bytes, len, end);
+    let end1 = word_end(&typed.bytes, len, start1);
+    *rest = word_start(&typed.bytes, len, end1);
+    let group = lookup_group(&typed.bytes, start, end);
+    if group == GRP_NONE {
+        return CMD_NONE;
+    }
+    lookup_command(group, &typed.bytes, start1, end1)
 }
 
 /// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone or a save which is blocked has, and nothing more.
 fn cuts_power(shell: &Shell) -> bool
     requires { specs.Fine shell.now }
     ensures { result ≡ true → ((shell.now.job.kind ≡ 4) ⊎ (shell.now.job.kind ≡ 1)) × (shell.now.job.phase ≡ 12) }
+    ensures typed {
+        result ≡ true → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_vm specs.the_word_stop
+          × specs.ArgsOne shell.now.typed.bytes shell.now.typed.len
+    }
+    ensures its { result ≡ true → specs.vm_first shell.now.vms shell.now.typed.bytes shell.now.typed.len + 1 ≡ shell.now.job.source }
 {
     if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {
         return false;
     }
     let len = shell.typed.len;
     let mut start: usize = 0;
-    if typed_command(shell, &mut start) != CMD_VM_STOP {
+    if typed_command(&shell.typed, &mut start) != CMD_VM_STOP || start == len {
         return false;
     }
     let end = word_end(&shell.typed.bytes, len, start);
     let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start, end);
-    word_start(&shell.typed.bytes, len, end) >= len && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
+    word_start(&shell.typed.bytes, len, end) == len && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
 }
 
 /// Whether what is typed is `stor recover`, and nothing more, while a job waits for its drive.
 fn looks_again(shell: &Shell, disks: &Disks) -> bool
     requires { specs.Fine shell.now }
-    ensures { result ≡ true → (shell.now.job.kind ≢ 0) × (shell.now.job.phase ≡ 12) }
+    ensures { result ≡ true → (shell.now.job.kind ≢ 0) × (shell.now.job.phase ≡ 12) × (disks.now.volumes.mounted ≡ false) }
+    ensures typed {
+        result ≡ true → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_stor specs.the_word_recover
+          × (specs.third_start shell.now.typed.bytes shell.now.typed.len ≡ shell.now.typed.len)
+    }
 {
     let mut start: usize = 0;
-    shell.job.kind != 0 && shell.job.phase == BLOCKED && !disks.volumes.mounted && typed_command(shell, &mut start) == CMD_STOR_RECOVER && start >= shell.typed.len
+    shell.job.kind != 0 && shell.job.phase == BLOCKED && !disks.volumes.mounted
+        && typed_command(&shell.typed, &mut start) == CMD_STOR_RECOVER && start == shell.typed.len
 }
 
 /// The job is over: the machines, their disks and the ways to them are what the inventory says now, as after any other change.
@@ -9858,7 +9881,9 @@ const CAND_VERBS: usize = 3;
 const CAND_VMS: usize = 4;
 // From here on the words of `literal`: the mode is 3 more than the argument's kind, as `CAND_VMS` is.
 const CAND_LITERALS: usize = 5;
-const CAND_MOST: usize = 8;
+const CAND_MOST: usize = 9;
+/// How many rows the inventory has for images.
+const IMAGES: usize = 128;
 /// The most words that a kind of argument has in `literal`.
 const LITERALS: usize = 4;
 
@@ -9947,19 +9972,34 @@ fn shared_prefix(a: &Cand, b: &Cand, limit: usize) -> usize
     i
 }
 
+/// The name of the image in row `idx`, or empty if there is none.
+fn image_cand(bank: &Bank, idx: usize) -> Cand
+    requires { idx < 128 }
+    ensures { (result.len ≤ 15) × specs.CandIs result (specs.image_text bank.now idx) }
+{
+    let at = 7296 + idx * 64;
+    if bank[at] == 0 {
+        return empty_cand();
+    }
+    name_cand(bank[at + 1], bank[at + 2])
+}
+
 /// Lists matching candidates separated by two spaces, wrapped so no row passes 78 bytes.
-fn list_candidates(hw: &mut Hw, vms: &Vms, typed: &Line, cur_start: usize, mode: usize, group: usize)
+fn list_candidates(hw: &mut Hw, vms: &Vms, bank: Option<&Bank>, typed: &Line, cur_start: usize, mode: usize, group: usize)
     requires { (cur_start ≤ typed.now.len) × (typed.now.len ≤ 96) }
     ensures { hw.new ≡ hw.old }
 {
     let len = typed.len;
     echo(hw, b"\r\n");
     show(hw, b"ratvisor> ", &typed.bytes[..len], 0, false);
-    let limit = cand_limit(mode);
+    let limit = if bank.is_some() { IMAGES } else { cand_limit(mode) };
     let mut row = new_line();
     let mut idx: usize = 0;
     while idx < limit {
-        let c = cand_at(vms, mode, group, idx);
+        let c = match bank {
+            Some(images) => image_cand(images, idx),
+            None => cand_at(vms, mode, group, idx),
+        };
         if cand_matches(&typed.bytes, cur_start, len, &c) {
             if row.len > 0 && row.len + 2 + c.len > 78 {
                 end_line(hw, &mut row);
@@ -9982,7 +10022,7 @@ fn complete_mode(bytes: &[u8; 96], pos: usize, w0_s: usize, w0_e: usize, w1_s: u
         (1 ≤ pos → (w0_s ≤ w0_e) × (w0_e ≤ 96))
           × (2 ≤ pos → (w1_s ≤ w1_e) × (w1_e ≤ 96))
     }
-    ensures { result ≤ 8 }
+    ensures { result ≤ 9 }
     ensures m0 { pos ≡ 0 → result ≡ 1 }
     ensures m1h { pos ≡ 1 → specs.Says bytes.now w0_s w0_e specs.the_word_help → result ≡ 2 }
     ensures m1g {
@@ -10176,7 +10216,114 @@ fn complete(hw: &mut Hw, vms: &Vms, typed: &mut Line)
             typed.len = len + ext;
         }
     } else {
-        list_candidates(hw, vms, typed, cur_start, mode, group);
+        list_candidates(hw, vms, None, typed, cur_start, mode, group);
+    }
+}
+
+/// Where the name of an image that is typed as a command's argument begins, if that is what goes on at the end of the line; or `LINE + 1`.
+fn image_word(typed: &Line) -> usize
+    requires { typed.now.len ≤ 96 }
+    ensures {
+        result ≤ 96 → (result ≤ typed.now.len) × (result ≡ specs.third_start typed.now.bytes typed.now.len)
+          × ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (specs.cmd_arg_kind_of id 0 ≡ 6)
+              × specs.Pair typed.now.bytes typed.now.len (specs.group_word (specs.cmd_group_of id)) (specs.cmd_verb_of id))
+    }
+{
+    let mut start: usize = 0;
+    let len = typed.len;
+    let cmd = typed_command(typed, &mut start);
+    if cmd == CMD_NONE || cmd_arg_kind(cmd, 0) != ARG_IMAGE || word_end(&typed.bytes, len, start) != len {
+        return LINE + 1;
+    }
+    // Without a blank after it, it is the command's own word that is not over yet.
+    if start == len && typed.bytes[len - 1] != 32 {
+        return LINE + 1;
+    }
+    start
+}
+
+/// Tab in the name of an image, which begins at `start`: what all images' names that go on from it have in common is added, and a blank if there is one only.
+/// If nothing can be added, they are listed. The result is 0 if the line is as it was, 2 if the name is whole and a blank after it, and otherwise 1.
+fn complete_image(hw: &mut Hw, vms: &Vms, bank: &Bank, typed: &mut Line, start: usize) -> u64
+    requires { (start ≤ typed.old.len) × (typed.old.len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × (typed.new.len ≤ 96) × (result ≤ 2) }
+    ensures kept {
+        (typed.old.len ≤ typed.new.len)
+          × ((i : ℕ) → i < typed.old.len → get_or typed.new.bytes i 0 ≡ get_or typed.old.bytes i 0)
+    }
+    ensures nothing { result ≡ 0 → typed.new ≡ typed.old }
+    // Nothing is added but what an image's name has, and none that could be meant is ruled out by it.
+    ensures some { result ≢ 0 → (i : ℕ) × specs.ImageMatches bank.now typed.old.bytes start typed.old.len i }
+    ensures common {
+        result ≡ 1 → (i : ℕ) → specs.ImageMatches bank.now typed.old.bytes start typed.old.len i
+          → specs.Matches typed.new.bytes start typed.new.len (specs.image_text bank.now i)
+    }
+    ensures whole {
+        result ≡ 2 → (get_or typed.new.bytes (typed.new.len - 1) 0 ≡ 32)
+          × ((i : ℕ) × specs.Says typed.new.bytes start (typed.new.len - 1) (specs.image_text bank.now i)
+              × ((j : ℕ) → specs.ImageMatches bank.now typed.old.bytes start typed.old.len j → j ≡ i))
+    }
+    ensures one {
+        (i : ℕ) → specs.ImageMatches bank.now typed.old.bytes start typed.old.len i
+          → ((j : ℕ) → specs.ImageMatches bank.now typed.old.bytes start typed.old.len j → j ≡ i)
+          → start + length (specs.image_text bank.now i) < 96 → result ≡ 2
+    }
+{
+    let len = typed.len;
+    let cur = len - start;
+    let mut matches: usize = 0;
+    let mut first = empty_cand();
+    let mut lcp: usize = 0;
+    let mut idx: usize = 0;
+    while idx < IMAGES {
+        let c = image_cand(bank, idx);
+        if cand_matches(&typed.bytes, start, len, &c) {
+            if matches == 0 {
+                first = c;
+                lcp = first.len;
+            } else {
+                lcp = shared_prefix(&first, &c, lcp);
+            }
+            matches += 1;
+        }
+        idx += 1;
+    }
+    if matches == 0 {
+        return 0;
+    }
+    let ext = lcp - cur;
+    if matches > 1 && ext == 0 {
+        list_candidates(hw, vms, Some(bank), typed, start, CAND_NONE, GRP_NONE);
+        return 0;
+    }
+    if len + ext > LINE {
+        return 0;
+    }
+    let mut j: usize = 0;
+    while j < ext {
+        typed.bytes[len + j] = first.bytes[cur + j];
+        j += 1;
+    }
+    typed.len = len + ext;
+    if matches == 1 && typed.len < LINE {
+        typed.bytes[typed.len] = 32;
+        typed.len += 1;
+        return 2;
+    }
+    1
+}
+
+/// Tab: what is typed goes on as far as what it can mean has in common.
+fn tab(hw: &mut Hw, vms: &Vms, disks: &Disks, typed: &mut Line)
+    requires { specs.Named vms.now × (typed.old.len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × (typed.new.len ≤ 96) }
+    ensures done { specs.Tabbed vms.now disks.now.volumes typed.old typed.new }
+{
+    let at = image_word(typed);
+    if at > LINE {
+        complete(hw, vms, typed);
+    } else if disks.volumes.mounted {
+        complete_image(hw, vms, &disks.volumes.work.graph, typed, at);
     }
 }
 
@@ -10295,7 +10442,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
             × (shell.new.ways ≡ shell.old.ways) × (shell.new.lease ≡ shell.old.lease) × (shell.new.sent ≡ shell.old.sent)
             × (shell.new.info ≡ shell.old.info) × (shell.new.told ≡ shell.old.told)
             × (disks.new ≡ disks.old)
-            × specs.Completed shell.new.vms shell.old.typed shell.new.typed
+            × specs.Tabbed shell.new.vms disks.old.volumes shell.old.typed shell.new.typed
     }
     ensures console_keys {
         shell.old.begun ≡ true → shell.old.attached < 64
@@ -10418,7 +10565,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         // The arrows up and down, or Ctrl-P and Ctrl-N.
         recall(&mut shell.past, &mut shell.typed, code == 16 || (code == 0 && scan == UP));
     } else if code == 9 {
-        complete(hw, &shell.vms, &mut shell.typed);
+        tab(hw, &shell.vms, disks, &mut shell.typed);
     } else if code == 12 {
         // Ctrl-L: the screen anew.
         shell.screen = WANTED;
