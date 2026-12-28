@@ -311,6 +311,40 @@ static void meet(void *hw, u64 *layout, void *turns, void *disks, u64 ring) {
 /* Frames of each length around the bounds: 1514 bytes for those without a tag and 1518 for the switches. The memory behind what
  * may be copied has to stay as it was, on the side that gets it. */
 static u8 byte_of(u64 i) { return (i * 7 + i / 251 + 1) % 256; }
+/* A machine whose memory is a copy of another's. The frames that the other one had put in its ring to be sent, and that nobody had taken yet, are the other
+ * one's: not one of them leaves here, and the first that the new one puts there itself does. A driver's reset of the ring ends that. `before` frames went before. */
+void t_send_from_here(void *hw, u64 *layout, void *turns, u64 vm);
+/* None of the new machine's processors runs yet, so there is no reset that would have to wait: these touches are not counted. */
+static void late_unheld(void *hw, u64 *layout, void *turns) { int was = unheld; t_send_from_here(hw, layout, turns, VM); unheld = was; }
+#define TAKE1() t_net_take(hw, layout, turns, VM, 0)
+static void inherited(void *hw, u64 *layout, void *turns) {
+    static const u64 waits[] = {0, 1, 5, 127};
+    for (int wide = 0; wide < 2; wide++) for (int k = 0; k < 4; k++) for (int over = 0; over < 2; over++) {
+        #define TAKE() (wide ? t_net_take_wide : t_net_take)(hw, layout, turns, VM, 0)
+        const u64 before = over ? 65533 : 3;                      /* the second time the ring's count goes over its end meanwhile */
+        put(wide ? "to a switch, " : "outside, "); number(waits[k]); put(" frames that another machine had still to send"); put(over ? ", and the count begins again\n" : "\n");
+        fresh(SENT); reset(SENT); place(SENT, OLD); is("a ring that just began", TAKE(), 0);
+        part(OLD, 0, DATA, 70, 0, 0); part(OLD, 1, DATA + 0x1000, 71, 0, 0); part(OLD, 2, DATA + 0x2000, 72, 0, 0);
+        u64 sent = 0, others = 0;
+        for (u64 i = 0; i < before; i++) { offer(OLD, 0); sent += TAKE() == 60; }
+        is("what went before", sent, before);
+        for (u64 i = 0; i < waits[k]; i++) offer(OLD, 1);
+        late_unheld(hw, layout, turns);
+        for (int i = 0; i < 140; i++) others += TAKE() != 0;
+        is("frames of the other one that left", others, 0); is("the driver has them back", used(OLD), (before + waits[k]) % 65536);
+        offer(OLD, 2); is("the first of its own leaves", TAKE(), 62); is("as that one", used_head(OLD, (before + waits[k]) % 128), 2);
+        offer(OLD, 0); is("and the next", TAKE(), 60);
+        #undef TAKE
+    }
+    put("the ring is begun anew with some of these left\n");
+    fresh(SENT); reset(SENT); place(SENT, OLD); TAKE1();
+    part(OLD, 1, DATA, 71, 0, 0); for (int i = 0; i < 5; i++) offer(OLD, 1);
+    late_unheld(hw, layout, turns); TAKE1(); TAKE1();
+    reset(SENT); part(NEW, 7, DATA + 0x1000, 72, 0, 0); offer(NEW, 7);
+    u64 r = TAKE1(); if (!r) r = TAKE1();
+    is("the first frame of the new ring leaves", r, 62); is("and nothing of the old one", used(NEW), 1);
+}
+
 static void lengths(void *hw, u64 *layout, void *turns) {
     static const u64 longs[] = {14, 1513, 1514, 1515, 1518, 1519, 1520, 2038};
     u8 *buffer = (u8 *)rv_buffer[0] + 133120;
@@ -419,14 +453,15 @@ static void owners(void *hw) {
     for (u64 s = 8; s < 16; s++) told_is(hw, VM, s, s * 4 - 16, s * 4 - 15, s * 4 - 14, s * 4 - 13);
     put("and what it answers\n");
     #define ANSWER(vm, a, taken) told_is(hw, vm, a, taken, 0, 0, 0)
-    is("nothing yet", t_owner(hw, 2, VM, 0, 0), 0);
+    is("nothing yet", t_owner(hw, 2, VM, 0, 0x1234567), 0);
     ANSWER(VM, 0x11234566, 0); ANSWER(VM, 0x10000000, 0); ANSWER(VM, 0x21234567, 0); ANSWER(VM, 0x01234567, 0); ANSWER(VM, 0x91234567, 0); ANSWER(other, 0x11234567, 0);
-    is("still nothing", t_owner(hw, 2, VM, 0, 0), 0); is("nothing is kept of it", *owner(VM, 5), 0);
-    ANSWER(VM, 0x11234567, 1); is("ready", t_owner(hw, 2, VM, 0, 0), 1); is("not another's", t_owner(hw, 2, other, 0, 0), 0);
-    t_owner(hw, 3, VM, 3, 0x7654321); is("the next question has no answer yet", t_owner(hw, 2, VM, 0, 0), 0);
+    is("still nothing", t_owner(hw, 2, VM, 0, 0x1234567), 0); is("nothing is kept of it", *owner(VM, 5), 0);
+    ANSWER(VM, 0x11234567, 1); is("ready", t_owner(hw, 2, VM, 0, 0x1234567), 1); is("not another's", t_owner(hw, 2, other, 0, 0x1234567), 0);
+    is("nor is it taken for another's", t_owner(hw, 4, other, VM, 0x1234567), 0); is("nor for one to another question", t_owner(hw, 2, VM, 0, 0x1234566), 0);
+    t_owner(hw, 3, VM, 3, 0x7654321); is("the next question has no answer yet", t_owner(hw, 2, VM, 0, 0x7654321), 0);
     ANSWER(VM, 0x11234567, 0); ANSWER(VM, 0x17654321, 0); ANSWER(VM, 0x57654321, 0);
-    *owner(VM, 5) = 0x21234567; is("a late answer to the one before", t_owner(hw, 2, VM, 0, 0), 0);
-    for (u64 k = 2; k <= 4; k++) { ANSWER(VM, k * 0x10000000 + 0x7654321, 1); is("what became of it", t_owner(hw, 2, VM, 0, 0), k); }
+    *owner(VM, 5) = 0x21234567; is("a late answer to the one before", t_owner(hw, 2, VM, 0, 0x7654321), 0);
+    for (u64 k = 2; k <= 4; k++) { ANSWER(VM, k * 0x10000000 + 0x7654321, 1); is("what became of it", t_owner(hw, 2, VM, 0, 0x7654321), k); }
     t_owner(hw, 3, VM, 3, 0); ANSWER(VM, 0x20000000, 0); is("no challenge, no answer", t_owner(hw, 2, VM, 0, 0), 0);
     t_owner(hw, 3, VM, 1, 0x7654321); told_is(hw, VM, 0, 0x64697672, 1, 1, 0x7654321); ANSWER(VM, 0x17654321, 0); ANSWER(VM, 0x27654321, 0);
     t_owner(hw, 3, VM, 0, 0x7654321); told_is(hw, VM, 0, 0x64697672, 1, 0, 0); told_is(hw, VM, 3, 0, 0, 0, 0); ANSWER(VM, 0x17654321, 0);
@@ -835,7 +870,7 @@ static void one_job(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
 static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     put("what may be typed while a job is blocked\n");
     static const char *const waits[] = {"vm create four 256 1 0", "vm delete three", "vm start three", "vm stop three", "vm clone three four", "vm clone three four cold",
-        "vm suspend two", "vm resume two", "vm console two", "stor list", "stor create four 1", "stor format", "stor recover", "net forward 80 two 80", "net unforward 80",
+        "vm suspend two", "vm resume two", "vm console two", "stor list", "stor create four 1", "stor format", "stor recover now", "vm stop two", "net forward 80 two 80", "net unforward 80",
         "net switch lan", "system boot", "system reboot"};
     u64 generation = t_job(shell, 0);
     u64 before[4] = {t_vm(shell, 0, 0), t_vm(shell, 1, 0), t_vm(shell, 0, 3), t_vm(shell, 1, 3)};
@@ -848,7 +883,8 @@ static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *four
         if (!heard("job busy")) { put("    "); put(waits[i]); put("\n"); }
         is("it is told to wait", said("job busy: vm job says what it does"), 1); is("what the shell says of it", t_job(shell, 6), 4);
     }
-    TYPE("vm stop two"); is("the machine that it holds cannot be stopped", said("not stopped: source not quiet"), 1);
+    /* What looks for the drive at once may be typed, and it is the job that goes on then. */
+    TYPE("stor recover"); is("the job's drive is looked for", said("the job's drive is looked for now"), 1); is("what the shell says of it", t_job(shell, 6), 4); job_is(shell, generation, FORK, 12);
     is("the two are as they were", t_vm(shell, 0, 0) == before[0] && t_vm(shell, 1, 0) == before[1] && t_vm(shell, 0, 3) == before[2] && t_vm(shell, 1, 3) == before[3], 1);
     TYPE("vm list"); is("the machines are listed", heard("three") && said("two"), 1);
     TYPE("net list"); is("so is what net list says", said("job busy"), 0); TYPE("system report"); is("and the report", said("machines: "), 1);
@@ -868,6 +904,95 @@ static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     is("it answers again", t_report(shell, generation, AGAIN, 0), 1); job_is(shell, generation, FORK, 11);
     t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, generation, 0, 0); posted_is(generation, 0, 0);
     TYPE("vm create four 256 1 0"); is("then a machine is made again", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and deleted", said("deleted"), 1);
+}
+/* The one stop that can be while a job is blocked: of the machine that a clone or a save has, with nothing typed after it. Without the drive the job is over by it. */
+static void cuts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    static const u64 kinds[] = {FORK, SUSPEND, COLD};
+    static const char *const not_these[] = {"vm stop two now", "vm stop three", "vm stop", "vm start two", "vm stop twos"};
+    for (int k = 0; k < 3; k++) for (int there = 0; there < 2; there++) {
+        put(kinds[k] == FORK ? "a clone" : kinds[k] == SUSPEND ? "a save" : "a cold clone"); put(there ? " is blocked, with its drive there\n" : " is blocked, and its drive is away\n");
+        t_vm_set(shell, 1, 2); u64 owner = t_vm(shell, 1, 3); lasts = 0;
+        is("the job", t_admit(shell, kinds[k], 2, 0, 0), 1); u64 generation = t_job(shell, 0);
+        is("it is blocked", t_report(shell, generation, NO_ANSWER, 0), 1); job_is(shell, generation, kinds[k], 12);
+        for (u64 i = 0; i < sizeof not_these / sizeof *not_these; i++) { TYPE(not_these[i]); is("that is not it", said("job busy"), 1); is("so it runs", t_vm(shell, 1, 0), 2); job_is(shell, generation, kinds[k], 12); }
+        t_area(disks, there ? 0 : 1, 0, 0); TYPE("vm stop two"); t_area(disks, 2, 0, 0);
+        if (kinds[k] == COLD) { is("a cold clone holds no machine that runs", said("job busy"), 1); is("so it runs", t_vm(shell, 1, 0), 2); }
+        else {
+            is("its power is cut", heard("stopped, as if its power went"), 1); is("it is stopped", t_vm(shell, 1, 0), 1); is("what was for it while it ran is not for it now", t_vm(shell, 1, 3) != owner, 1);
+            is("what is not known is said", heard("outcome unknown until original medium returns"), !there); is("and that the job is over", said("the job is over"), !there);
+        }
+        if (there || kinds[k] == COLD) {
+            job_is(shell, generation, kinds[k], 12);
+            if (kinds[k] != COLD) { TYPE("vm stop two"); is("it is stopped once", said("job busy"), 1); }
+            TYPE("vm cancel"); t_report(shell, t_job(shell, 0), AGAIN, 0); is("the job goes back", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1);
+        } else {
+            job_is(shell, generation, 0, 0); TYPE("vm job"); is("vm job says so", said("no job"), 1);
+            is("nothing is there to go on", t_job_step(hw, layout, shell, disks, fours, sixes), 0); is("it stays stopped", t_vm(shell, 1, 0), 1);
+            is("nobody is told of it any more", job_word(1), 0);
+            TYPE("vm create four 256 1 0"); is("the shell takes other commands", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and these", said("deleted"), 1);
+            is("and another job", t_admit(shell, COLD, 1, 0, 0), 1); TYPE("vm cancel"); is("which can end", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1);
+        }
+        t_vm_set(shell, 1, 1);
+    }
+}
+/* What a publication that is refused leaves: the machine that was to be suspended runs on, with its memory, and the one that was to be resumed, or was copied,
+ * never runs. No drive answers here, so the inventory is only in memory, and what the shell asks before it writes is what refuses. */
+u64 t_publish(void *shell, u64 kind, u64 vm, u64 phase, u64 why);
+static void refused(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    enum { RESUME = 2, ROW = 64 + 64 };                          /* `two` is machine 1 */
+    static const u64 phases[] = {6, 7, 9, 10};
+    for (u64 kind = SUSPEND; kind <= FORK; kind++) for (int p = 0; p < 4; p++) {
+        if (kind == 3 || (kind == SUSPEND && p > 1) || (kind == RESUME && p == 3)) continue;
+        put(kind == SUSPEND ? "a suspend" : kind == RESUME ? "a resume" : "a clone"); put(p ? " whose publication was refused, at phase " : " whose publication is refused, at phase "); number(phases[p]); put("\n");
+        const u64 vm = 1, runs = kind == SUSPEND ? 2 : 1;
+        t_area(disks, 0, 0, 0); t_vm_set(shell, vm, runs); u64 base = t_vm(shell, vm, 1), owner = t_vm(shell, vm, 3);
+        /* As the drive has it after all: what is looked at is that nothing was refused before, too. */
+        t_area(disks, 3, ROW, p ? 9 : 4); t_area(disks, 3, ROW + 6, p ? kind == SUSPEND : kind == RESUME); t_area(disks, 3, ROW + 7, p || kind == RESUME ? 5 : 0);
+        is("the job is there", t_publish(shell, kind, vm, phases[p], p ? 5 : 0), p ? 5 : 0);
+        u64 ran = 0, stopped = 0, moved = 0;
+        for (int i = 0; i < 12 && t_job(shell, 1); i++) {
+            t_job_step(hw, layout, shell, disks, fours, sixes);
+            if (i == 0 && !p) is("it is noted that the inventory did not take it", t_publish(shell, 0, 0, 0, 0) != 0, 1);
+            ran += t_vm(shell, vm, 0) == 2; stopped += t_vm(shell, vm, 0) == 1; moved += t_vm(shell, vm, 1) != base;
+        }
+        if (kind == SUSPEND) { is("moments at which it was stopped", stopped, 0); is("or its memory was given up", moved, 0); is("it is the same machine", t_vm(shell, vm, 3), owner); }
+        else is("moments at which it ran", ran, 0);
+        t_area(disks, 1, 0, 0); if (t_job(shell, 1)) { t_job_step(hw, layout, shell, disks, fours, sixes); }
+        t_area(disks, 3, ROW, 0); t_area(disks, 3, ROW + 6, 0); t_area(disks, 3, ROW + 7, 0);
+        if (t_job(shell, 1)) { t_report(shell, t_job(shell, 0), AGAIN, 0); TYPE("vm cancel"); t_report(shell, t_job(shell, 0), ALL_UNDONE, 0); }
+        is("no job is left", t_job(shell, 1), 0); t_area(disks, 2, 0, 0); t_vm_set(shell, vm, 1); lasts = 0;
+    }
+}
+/* Tab in the name of an image: the names are the inventory's. */
+static void image_names(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    static const char *const names[] = {"web", "webcam", "data", "zz9"};
+    static const struct { const char *typed, *then; } cases[] = {
+        {"stor image d", "stor image data "}, {"stor discard da", "stor discard data "}, {"vm restore z", "vm restore zz9 "}, {"stor image w", "stor image web"},
+        {"stor image webc", "stor image webcam "}, {"stor image data", "stor image data "}, {"stor image x", "stor image x"}, {"stor image web", "stor image web"},
+        {"  stor   image  d", "  stor   image  data "}, {"vm restore data w", "vm restore data w"}, {"stor images d", "stor images d"}, {"stor image", "stor image"},
+        {"vm resume w", "vm resume w"}, {"stor image d x", "stor image d x"}};
+    put("Tab in the name of an image\n");
+    for (int there = 1; there >= 0; there--) {
+        for (int n = 0; n < 4; n++) {
+            u64 word = 0; for (int i = 0; names[n][i]; i++) word |= (u64)names[n][i] << 8 * i;
+            t_area(disks, 3, 7296 + (n * 37 + 16) * 64, 50 + n); t_area(disks, 3, 7296 + (n * 37 + 16) * 64 + 1, word);
+        }
+        for (u64 c = 0; c < sizeof cases / sizeof *cases; c++) {
+            t_area(disks, there ? 0 : 1, 0, 0);
+            for (const char *s = cases[c].typed; *s; s++) t_key(hw, layout, shell, disks, fours, sixes, *s);
+            lasts = 0; t_key(hw, layout, shell, disks, fours, sixes, 9);
+            /* The line is shown again after each key, so it is at the end of what was sent. */
+            const char *want = there ? cases[c].then : cases[c].typed; if (c == 11) want = there ? "stor image" : "stor image";
+            char line[200] = "ratvisor> "; u64 n = 10; for (const char *s = want; *s; s++) line[n++] = *s; line[n] = 0;
+            is(cases[c].typed, heard(line), 1);
+            if (there && c == 7) is("both are shown", heard("web  webcam"), 1);
+            if (c != 7) is("no list", heard("web  webcam"), 0);
+            lasts = 0; t_key(hw, layout, shell, disks, fours, sixes, 'Q'); line[n++] = 'Q'; line[n] = 0; is("and what is typed goes on there", heard(line), 1);
+            t_key(hw, layout, shell, disks, fours, sixes, 21); t_area(disks, 2, 0, 0);
+        }
+    }
+    for (int n = 0; n < 4; n++) for (int i = 0; i < 2; i++) t_area(disks, 3, 7296 + (n * 37 + 16) * 64 + i, 0);
+    lasts = 0;
 }
 /* What may be done while what the drive keeps of an earlier change is not settled. */
 static void unsettled(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
@@ -1236,6 +1361,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     meet(hw, layout, turns, disks, SENT);
     meet(hw, layout, turns, disks, NET);
     first_frame(hw, layout, turns);
+    inherited(hw, layout, turns);
     lengths(hw, layout, turns);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
@@ -1249,6 +1375,8 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     step_turns = turns; one_job(hw, layout, shell, disks, fours, sixes);
     kept_places(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);
+    cuts(hw, layout, shell, disks, fours, sixes);
+    image_names(hw, layout, shell, disks, fours, sixes);
     unsettled(hw, layout, shell, disks, fours, sixes);
     placed(hw, layout, shell, disks, fours, sixes);
     histories(hw, layout, shell, disks, fours, sixes);
@@ -1256,6 +1384,8 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     starts(hw, layout, shell, disks, fours, sixes);
     keeps(hw, layout, shell, disks, fours, sixes);
     clones(hw, layout, shell, disks, fours, sixes);
+    /* After it the shell has seen an inventory that is none, so this is near the end. */
+    refused(hw, layout, shell, disks, fours, sixes);
     judges(hw, shell, disks);
     boots(hw, layout, shell, disks, fours, sixes);
 }

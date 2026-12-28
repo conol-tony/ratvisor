@@ -41,3 +41,25 @@ pub fn test_way(shell: &mut Shell, uplink: bool, stage: u64)
     shell.wires.graph.uplink.mode = if uplink { 2 } else { 0 };
     shell.wires.way.stage = stage;
 }
+
+/// ONLY FOR tools/test-regress.sh, too. The shell is at phase `phase` of a job of that kind, for the machine in place `vm` and the image with the ID 5, after `why`
+/// went wrong; kind 0 only says what went wrong since. Such a build begins no job of these kinds by itself, but what it does in one is what any build does.
+pub fn test_publish(shell: &mut Shell, kind: u64, vm: u64, phase: u64, why: u64) -> u64
+{
+    if kind == 0 {
+        return shell.task.why;
+    }
+    let mut plan = no_plan();
+    plan.slot = vm;
+    plan.machine = 9;
+    let mut image = no_image();
+    image.id = 5;
+    image.own = true;
+    let whose = if kind == JOB_SUSPEND { vm + 1 } else { 0 };
+    if !admit(&mut shell.job, &shell.vms, kind, whose, if kind != JOB_SUSPEND { vm + 1 } else { 0 }, 0) {
+        return 0xbad;
+    }
+    shell.job.phase = phase;
+    shell.task = Task { kind, source: if kind == JOB_SUSPEND { vm } else if kind == JOB_FORK { 0 } else { 64 }, why, over: false, looked: 0, plan, step: 0, since: 0, asked: 0, heard: nothing_said(), back: false, fork: no_fork(), image };
+    why
+}
