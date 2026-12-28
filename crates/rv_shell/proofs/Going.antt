@@ -1,0 +1,356 @@
+-- What a resume and a restore know of their state, and what they have on the drive, from one step to the next.
+
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Going ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use
+    is_loaded-returns-then-kind-eq2-goal, is_loaded-returns-goal, why_not-returns-clause-ends-goal, load_end-returns-then-is_loaded-clause-branched-goal,
+    drive_back-returns-then-graph-eq1-clause-ends-goal, drive_back-returns-clause-ends-goal, read_header-returns-clause-words-goal, load_header-returns-clause-root-goal,
+    load_first-returns-then-step-ge5-clause-made-goal, load_end-returns-clause-image-goal, load_end-returns-clause-branched-goal,
+    load_step-returns-then-why-ne0-clause-loads-goal, load_step-returns-then-phase-eq1-clause-loads-goal, load_step-returns-then-from-ge128-clause-loads-goal,
+    load_step-returns-then-phase-eq4-clause-loads-goal, load_step-returns-then-phase-eq6-clause-loads-goal, load_step-returns-then-phase-eq8-clause-loads-goal,
+    load_step-returns-then-phase-eq9-clause-loads-goal, load_step-returns-clause-loads-goal
+from Rattle.rv_area.specs use BranchAsked, Copied, ImageAt, Medium, Token, at_word
+from Rattle.rv_area.types use Disks
+from Rattle.rv_state.specs use crc_words
+from Rattle.rv_shell.crate.proofs.Sums use header_words, words_from_get
+from Rattle.rv_shell.specs use DiskIs, GoesOn, HasState, Known, Loads, OfLoad, Right, SoFar, Unnamed, Whole, next_phase, run_from, words_from
+from Rattle.rv_shell.types use Image as JobImage, Plan, Task
+from Rattle.rv_volumes.types use Change
+from Rattle.rv_volumes.specs use ImageRow, MachineRow, Restored, Restoring, VolumeRow, refers
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-take, length, length-drop, length-take, take, take-append, take-length
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What was published.
+
+pub is_loaded-returns-then-kind-eq2 {𝓁} : is_loaded-returns-then-kind-eq2-goal {𝓁}
+unfolding GoesOn
+is_loaded-returns-then-kind-eq2 known so = elim known.after-if-bank-machine.branch [
+  | inl way ↦
+      let none : way.image_of.result ≡ 16384 = elim way.image_of.ensures.value [ | inl is ↦ is | inr low ↦ absurd (omega (low, way.if-image_of-ge15488.is)) ] in
+      ( grind (get_elem?-eq-get_or), grind (get_elem?-eq-get_or), grind (get_elem?-eq-get_or),
+        (λ _. (grind (get_elem?-eq-get_or), grind (get_elem?-eq-get_or), (λ some a row. way.image_of.ensures.none none some a row))),
+        (λ other. absurd (other known.if-kind-eq2.is)) )
+  | inr way ↦ absurd (grind only (so, way.value-is)) ]
+
+pub is_loaded-returns {𝓁} : is_loaded-returns-goal {𝓁}
+unfolding GoesOn
+is_loaded-returns known so = elim known.after-if-own.branch [
+  | inl way ↦
+      ( grind (get_elem?-eq-get_or), grind (get_elem?-eq-get_or), grind (get_elem?-eq-get_or), (λ two. absurd (known.if-kind-eq2.is two)),
+        (λ _.
+          ( (λ other. elim way.after-if-own-2.branch [ | inl v ↦ absurd (grind only (other, v.if-own.is)) | inr v ↦ grind (get_elem?-eq-get_or) ]),
+            (λ lt. elim way.after-if-from-ge128.branch [ | inl v ↦ absurd (omega (lt, v.if-from-ge128.is)) | inr v ↦ grind (get_elem?-eq-get_or) ]) )) )
+  | inr way ↦ absurd (grind only (so, way.value-is)) ]
+
+pub why_not-returns-clause-ends {𝓁} : why_not-returns-clause-ends-goal {𝓁}
+why_not-returns-clause-ends known = grind
+
+pub drive_back-returns-then-graph-eq1-clause-ends {𝓁} : drive_back-returns-then-graph-eq1-clause-ends-goal {𝓁}
+drive_back-returns-then-graph-eq1-clause-ends known = grind
+
+pub drive_back-returns-clause-ends {𝓁} : drive_back-returns-clause-ends-goal {𝓁}
+drive_back-returns-clause-ends known = grind
+
+pub load_end-returns-then-is_loaded-clause-branched {𝓁} : load_end-returns-then-is_loaded-clause-branched-goal {𝓁}
+unfolding GoesOn
+load_end-returns-then-is_loaded-clause-branched known _ _ _ vol pending = absurd ((known.is_loaded.ensures.value known.if-is_loaded.is).2 pending)
+
+-- Inventories that are the same but for word 3 refer to the same volumes.
+refers_same : (a b : List ℕ) → ((i : ℕ) → i ≢ 3 → get_or b i 0 ≡ get_or a i 0) → (k : ℕ) → refers b k ≡ refers a k
+unfolding refers
+refers_same a b same k = grind only (same)
+
+branch_made : (graph draft mid : List ℕ) (id vol : ℕ) → Copied graph mid → Restoring mid draft id vol
+    → Unnamed graph vol × (get_or draft 12 0 ≡ 1) × (get_or draft 24 0 ≡ vol + 1)
+unfolding Copied Restoring
+branch_made graph draft mid id vol copied is =
+    let (a, _, _, _, _, _, one, unnamed, target, _, _, _, _) = is in
+    ((unnamed.0, (λ k lt. λ named. unnamed.1 k lt (refers_same graph mid copied k ∙ named))), one, target)
+
+-- What the publication of a branch leaves: the image's row, and a volume's row with the ID and the number that the pending operation had.
+branch_over : (graph draft mid : List ℕ) (id : ℕ) → Copied graph mid → Restored mid draft id
+    → ((a : ℕ) → ImageAt graph id a → get_or draft a 0 ≡ id)
+      × (get_or graph 12 0 ≡ 1 → (b : ℕ) × VolumeRow b × (get_or draft b 0 ≡ get_or graph 27 0) × (get_or draft (b + 1) 0 + 1 ≡ get_or graph 24 0) × (get_or draft b 0 ≢ 0))
+unfolding Copied Restored
+branch_over graph draft mid id copied is = elim is [
+  | inl (at, m, b, row, place, bound, branched, with_, pending, free, its, number, two, same, some, others) ↦
+      ( (λ a image. others a (omega (image.0)) (inr (omega (image.0, place))) (inr (omega (image.0, bound))) (omega (image.0, row)) ∙ copied a (omega (image.0)) ∙ image.2),
+        (λ _. (b, bound, same ∙ copied 27 omega, number ∙ copied 24 omega, some)) )
+  | inr (at, m, row, place, branched, without, none, two, others) ↦
+      ( (λ a image. others a (omega (image.0)) (inr (omega (image.0, place))) (omega (image.0, row)) ∙ copied a (omega (image.0)) ∙ image.2),
+        (λ one. absurd (omega (one, copied 12 omega, none))) ) ]
+
+some_is : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
+unfolding get_elem? get_or
+some_is [] i x is = absurd (grind only (is))
+some_is (y ∷ xs) zero x is = grind only (is)
+some_is (y ∷ xs) (suc i) x is = some_is xs i x is
+
+front : (part t : List ℕ) → length part ≡ 512 → take 512 (part ++ t) ≡ part
+front part t is = subst (λ n. take n (part ++ t) ≡ part) is
+    let none : length part - length part ≡ 0 = omega in
+    (take-append (length part) part t ∙ ap (λ k. take (length part) part ++ take k t) none ∙ ap (λ l. l ++ []) (take-length part) ∙ append-nil part)
+
+pub read_header-returns-clause-words {𝓁} : read_header-returns-clause-words-goal {𝓁}
+read_header-returns-clause-words known _ s has i lt =
+    let old = known.args.disks.old.volumes in
+    let got = known.borrow-get_header.new.volumes in
+    let h = known.chunk_at_mut-h.result.old in
+    let read = (known.get_header.ensures.done known.if-not-get_header.is).1 in
+    let words : h ≡ words_from s 0 512 = known.chunk_at_mut-h.ensures.before
+        ∙ header_words old got known.args.task.old.image.id s has read known.ranges-returned-disks.disks-volumes-work-words-length in
+    let long : length known.chunk_at_mut-h.result.new ≡ 512 = ap length known.end-h ∙ ap length known.chunk_at_mut-h.ensures.before ∙
+        (grind (length-take, length-drop, known.ranges-returned-disks.disks-volumes-work-words-length)) in
+    let whole = known.chunk_at_mut-h.ensures.after long in
+    let its : take 512 known.args.disks.new.volumes.work.old.words ≡ h =
+        ap (λ (d : Disks Token Medium). take 512 d.volumes.work.old.words) known.end-disks ∙ ap (λ l. take 512 l) whole
+          ∙ front known.chunk_at_mut-h.result.new (drop 512 got.work.old.words) long ∙ known.end-h in
+    sym (get_or-take 512 known.args.disks.new.volumes.work.old.words i 0 lt) ∙ ap (λ l. get_or l i 0) (its ∙ words) ∙ words_from_get s 0 512 i lt ∙ ap s omega
+
+pub load_header-returns-clause-root {𝓁} : load_header-returns-clause-root-goal {𝓁}
+load_header-returns-clause-root known _ s has =
+    let is = known.read_header-went.ensures.words known.if-went-ne0.is s has 6 omega in
+    sym is ∙ some_is known.borrow-read_header.new.volumes.work.old.words 6 known.element-h.value known.element-h.is
+      ∙ known.if-h-from.is ∙ ap (λ (t : Task). t.plan.from) known.read_header-went.ensures.job
+
+pub load_first-returns-then-step-ge5-clause-made {𝓁} : load_first-returns-then-step-ge5-clause-made-goal {𝓁}
+unfolding BranchAsked
+load_first-returns-then-step-ge5-clause-made known _ three lt =
+    let past = known.if-step-ge5.is in
+    let zero_ = known.if-went-ne0.is in
+    elim known.if-step-eq0.branch [
+    | inl way ↦ absurd (omega (past, way.if-step-eq0.is))
+    | inr a ↦ elim a.if-step-eq1.branch [
+      | inl way ↦ absurd (omega (past, way.if-step-eq1.is))
+      | inr b ↦ elim b.if-step-eq2.branch [
+        | inl way ↦ absurd (omega (past, way.if-step-eq2.is))
+        | inr c ↦ elim c.if-step-eq3.branch [
+          | inl way ↦ absurd (omega (past, way.if-step-eq3.is))
+          | inr d ↦ elim d.if-step-eq4.branch [
+            | inl way ↦ absurd (omega (past, way.if-step-eq4.is))
+            | inr e ↦ elim e.after-if-kind-eq3.branch [
+              | inr way ↦ absurd (elim way.not-then-kind-eq3.branch [ | inl v ↦ v.if-kind-eq3.is three | inr v ↦ omega (lt, v.if-from-lt128.is) ])
+              | inl f ↦ elim f.if-matches.branch [
+                | inr way ↦ absurd (grind only (way.why_not-went.ensures.value (sym (a.went-is ∙ b.went-is ∙ c.went-is ∙ d.went-is ∙ e.went-is ∙ f.went-is ∙ way.went-is) ∙ zero_), f.matches!match-change.branch, way.if-matches.is))
+                | inl way ↦
+                    let change : f.draft_branch-change.result ≡ Change.Made = elim f.matches!match-change.branch [ | inl v ↦ v.matches!in-Made.is | inr v ↦ absurd (grind only (v.value-is, way.if-matches.is)) ] in
+                    let made = f.draft_branch-change.ensures.made change in
+                    let (mid, vol, copied, restoring, _) = made.3 in
+                    let its = way.publish_good-went.ensures.its (sym (a.went-is ∙ b.went-is ∙ c.went-is ∙ d.went-is ∙ e.went-is ∙ f.went-is ∙ way.went-is) ∙ zero_) in
+                    let is = branch_made known.args.disks.old.volumes.work.old.graph f.borrow-draft_branch.new.volumes.work.old.draft mid known.args.task.old.image.id vol copied restoring in
+                    let disks = known.end-disks ∙ a.disks-is ∙ b.disks-is ∙ c.disks-is ∙ d.disks-is ∙ e.disks-is ∙ f.disks-is ∙ way.disks-is in
+                    let now : (i : ℕ) → 10 < i → get_or known.args.disks.new.volumes.work.old.graph i 0 ≡ get_or f.borrow-draft_branch.new.volumes.work.old.draft i 0 =
+                        λ i more. ap (λ (v : Disks Token Medium). get_or v.volumes.work.old.graph i 0) disks ∙ its i (inr more) in
+                    let one = now 12 omega ∙ is.1 in
+                    let at_ : (i x : ℕ) → get_elem? known.if-step-eq0.disks.volumes.work.old.graph i ≡ Some x → get_or known.args.disks.new.volumes.work.old.graph i 0 ≡ x =
+                        λ i x has. ap (λ (v : Disks Token Medium). get_or v.volumes.work.old.graph i 0) known.end-disks
+                          ∙ some_is known.if-step-eq0.disks.volumes.work.old.graph i x has in
+                    ( vol, is.0, one, now 24 omega ∙ is.2,
+                      elim known.if-graph-eq1.branch [
+                      | inl v ↦ ap (λ (t : Task). t.plan.id) known.end-task ∙ v.task-plan-id-is
+                          ∙ sym (at_ 27 v.element-disks-volumes-work-graph-2.value v.element-disks-volumes-work-graph-2.is)
+                      | inr v ↦ absurd (v.if-graph-eq1.is (sym (at_ 12 known.element-disks-volumes-work-graph.value known.element-disks-volumes-work-graph.is) ∙ one)) ] ) ] ] ] ] ] ] ]
+
+-- The draft that a restore publishes is the one that `draft_branched` made, but for word 4.
+pub load_end-returns-clause-image {𝓁} : load_end-returns-clause-image-goal {𝓁}
+load_end-returns-clause-image known done _ a image =
+    let old = known.args.disks.old.volumes.work.old.graph in
+    let draft = known.borrow-draft_branched.new.volumes.work.old.draft in
+    let change : known.draft_branched-change.result ≡ Change.Made = elim known.matches!match-change-2.branch [ | inl v ↦ v.matches!in-Made-change.is | inr v ↦ absurd (grind only (v.value-is, known.if-not-matches.is)) ] in
+    let (mid, copied, restored) = known.draft_branched-change.ensures.made change in
+    let is = branch_over old draft mid known.args.task.old.image.id copied restored in
+    let after : (i : ℕ) → i ≢ 4 → get_or known.after-if-not-made.disks.volumes.work.old.draft i 0 ≡ get_or draft i 0 = λ i ne. elim known.after-if-not-made.branch [
+        | inl v ↦ ap (λ (d : Disks Token Medium). get_or d.volumes.work.old.draft i 0) v.disks-is ∙ v.put_word.ensures.others i ne
+        | inr v ↦ ap (λ (d : Disks Token Medium). get_or d.volumes.work.old.draft i 0) v.disks-is ] in
+    (image.0, image.1, known.publish_loaded-2.ensures.its done a (inr (omega (image.0))) ∙ after a (omega (image.0)) ∙ is.0 a image)
+
+pub load_end-returns-clause-branched {𝓁} : load_end-returns-clause-branched-goal {𝓁}
+unfolding DiskIs GoesOn
+load_end-returns-clause-branched known done other lt vol pending target id =
+    let old = known.args.disks.old.volumes.work.old.graph in
+    let new = known.args.disks.new.volumes.work.old.graph in
+    let draft = known.borrow-draft_branched.new.volumes.work.old.draft in
+    let change : known.draft_branched-change.result ≡ Change.Made = elim known.matches!match-change-2.branch [ | inl v ↦ v.matches!in-Made-change.is | inr v ↦ absurd (grind only (v.value-is, known.if-not-matches.is)) ] in
+    let (mid, copied, restored) = known.draft_branched-change.ensures.made change in
+    let (b, row, its, number, some) = (branch_over old draft mid known.args.task.old.image.id copied restored).1 pending in
+    let after : (i : ℕ) → i ≢ 4 → get_or known.after-if-not-made.disks.volumes.work.old.draft i 0 ≡ get_or draft i 0 = λ i ne. elim known.after-if-not-made.branch [
+        | inl v ↦ ap (λ (d : Disks Token Medium). get_or d.volumes.work.old.draft i 0) v.disks-is ∙ v.put_word.ensures.others i ne
+        | inr v ↦ ap (λ (d : Disks Token Medium). get_or d.volumes.work.old.draft i 0) v.disks-is ] in
+    let now : (i : ℕ) → 10 < i → get_or new i 0 ≡ get_or draft i 0 = λ i more. known.publish_loaded-2.ensures.its done i (inr more) ∙ after i (omega (more)) in
+    let disk = ((known.publish_loaded-2.ensures.has done).4 other).1 lt in
+    let first = now b (omega (row)) in
+    let second = now (b + 1) (omega (row)) in
+    (b, row, first ∙ its ∙ sym id ∙ sym disk, omega (second, number, target), (λ zero_. some (sym first ∙ zero_)))
+
+-- ---- What is known, from one phase to the next.
+
+-- After the reserving phase the step says nothing of it.
+later : (s : ℕ → ℕ) (phase a b done size : ℕ) (image : JobImage) → phase ≢ 1 → Loads s phase a done size image → Loads s phase b done size image
+unfolding Loads
+later s phase a b done size image ne loads = ((λ is. absurd (ne is)), loads.1, loads.2, loads.3, loads.4)
+
+-- The memory is read from its first byte on, with the sum that every checksum begins with.
+begins : (s : ℕ → ℕ) (a b done size : ℕ) (image : JobImage) → Loads s 4 a done size image → Loads s 5 b done size image
+unfolding Loads words_from crc_words
+begins s a b done size image loads =
+    let at = loads.2 refl in
+    let none : 0 ≡ done / 8 = omega (at.0) in
+    ( (λ one. absurd (omega (one))), (λ _. loads.1 (inl refl)), (λ four. absurd (omega (four))),
+      (λ _. (omega (at.0), (λ _. at.1), omega (at.1), (λ _. at.2 ∙ ap (λ n. run_from s 131072 n) none), (λ one. absurd (omega (one, at.1))), (λ one _. absurd (omega (one, at.1))),
+        (λ more. absurd (omega (more, at.1))))),
+      (λ le _. absurd (omega (le))) )
+
+stays_whole : (s : ℕ → ℕ) (p q a b done size : ℕ) (image : JobImage) → 6 ≤ p → p ≤ 10 → 6 ≤ q → Loads s p a done size image → Loads s q b done size image
+unfolding Loads
+stays_whole s p q a b done size image low high from_ loads =
+    ( (λ is. absurd (omega (is, from_))), (λ is. absurd (elim is [ | inl l ↦ omega (l, from_) | inr r ↦ omega (r, from_) ])), (λ is. absurd (omega (is, from_))),
+      (λ is. absurd (omega (is, from_))), (λ _ _. loads.4 low high) )
+
+nothing : (s : ℕ → ℕ) (b done size : ℕ) (image : JobImage) → Loads s 0 b done size image
+unfolding Loads
+nothing s b done size image =
+    ( (λ is. absurd (omega (is))), (λ is. absurd (elim is [ | inl l ↦ omega (l) | inr r ↦ omega (r) ])), (λ is. absurd (omega (is))), (λ is. absurd (omega (is))),
+      (λ is _. absurd (omega (is))) )
+
+next_is : (kind : ℕ) → (kind ≡ 2) ⊎ (kind ≡ 3)
+    → (next_phase kind 1 ≡ 4) × (next_phase kind 4 ≡ 5) × (next_phase kind 5 ≡ 6) × (next_phase kind 6 ≡ 8) × (next_phase kind 8 ≡ 9) × (next_phase kind 9 ≡ 0)
+next_is kind is = elim is [
+  | inl two ↦ subst (λ k. (next_phase k 1 ≡ 4) × (next_phase k 4 ≡ 5) × (next_phase k 5 ≡ 6) × (next_phase k 6 ≡ 8) × (next_phase k 8 ≡ 9) × (next_phase k 9 ≡ 0)) (sym two) (refl, refl, refl, refl, refl, refl)
+  | inr three ↦ subst (λ k. (next_phase k 1 ≡ 4) × (next_phase k 4 ≡ 5) × (next_phase k 5 ≡ 6) × (next_phase k 6 ≡ 8) × (next_phase k 8 ≡ 9) × (next_phase k 9 ≡ 0)) (sym three) (refl, refl, refl, refl, refl, refl) ]
+
+-- What the task of a step that is not the first phase's keeps of it.
+abbrev Keeps : Task → Task → Type 0
+Keeps old new = (new.fork.size ≡ old.fork.size) × (new.plan.from ≡ old.plan.from)
+
+-- Phase `p` is over, or goes on: what is known of the state in `q` after it is known of the task.
+known_on : (s : ℕ → ℕ) (p q done now all : ℕ) (old new : Task) → 4 ≤ p → p ≤ 10 → Keeps old new → Known s p done all old → (q ≢ 1) → Loads s q new.step now old.fork.size new.image → Known s q now all new
+unfolding Known
+known_on s p q done now all old new low high keeps k ne loads =
+    ( subst (λ n. Loads s q new.step now n new.image) (sym keeps.0) loads, (λ _ _. k.1 (inl (omega (low))) high ∙ sym keeps.1), (λ _ _. k.2 (inl low) high ∙ sym keeps.0) )
+
+abbrev Goes : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → Task → Type 0
+Goes s kind p r done all new = ((r ≡ 10) ⊎ (r ≡ 11) ⊎ (r ≡ 1) × (6 ≤ p) → Known s p done all new) × (r ≡ 12 → Known s p (done + 131072) all new)
+  × (r ≡ 0 → Known s (next_phase kind p) done all new)
+
+-- The reserving phase: what it reads is known step by step, and the root and the size with it.
+first_goes : (s : ℕ → ℕ) (kind p r done all : ℕ) (old new : Task) → (kind ≡ 2) ⊎ (kind ≡ 3) → p ≡ 1 → Known s p done all old → (r ≢ 11) × (r ≢ 12)
+    → (Loads s 1 old.step 0 old.fork.size old.image → (r ≡ 10 → Loads s 1 new.step 0 new.fork.size new.image) × (r ≡ 0 → Loads s 4 0 0 new.fork.size new.image))
+    → ((1 ≤ old.step → s 6 ≡ old.plan.from) → (r ≡ 0) ⊎ (r ≡ 10) → s 6 ≡ new.plan.from)
+    → ((5 ≤ old.step → all ≡ old.fork.size) → (r ≡ 0) ⊎ (r ≡ 10) × (5 ≤ new.step) → all ≡ new.fork.size)
+    → Goes s kind p r done all new
+unfolding Known Loads
+first_goes s kind p r done all old new kinds at k ends loads root all_ =
+    let one : Known s 1 done all old = subst (λ (x : ℕ). Known s x done all old) at k in
+    let zero_ : done ≡ 0 = (one.0.0 refl).0 in
+    let go = loads (subst (λ (d : ℕ). Loads s 1 old.step d old.fork.size old.image) zero_ one.0) in
+    let from_ = root (λ some. one.1 (inr some) omega) in
+    let size = all_ (λ five. one.2 (inr (refl, five)) omega) in
+    let next : next_phase kind p ≡ 4 = ap (λ (x : ℕ). next_phase kind x) at ∙ (next_is kind kinds).0 in
+    ( (λ on. let ten : r ≡ 10 = elim on [ | inl is ↦ is | inr (inl is) ↦ absurd (ends.0 is) | inr (inr is) ↦ absurd (omega (is, at)) ] in
+        subst (λ (x : ℕ). Known s x done all new) (sym at)
+          ( subst (λ (d : ℕ). Loads s 1 new.step d new.fork.size new.image) (sym zero_) (go.0 ten), (λ _ _. from_ (inr ten)),
+            (λ some _. elim some [ | inl low ↦ absurd (omega (low)) | inr five ↦ size (inr (ten, five.1)) ]) )),
+      (λ is. absurd (ends.1 is)),
+      (λ is. subst (λ (x : ℕ). Known s x done all new) (sym next)
+          ( subst (λ (d : ℕ). Loads s 4 new.step d new.fork.size new.image) (sym zero_) (later s 4 0 new.step 0 new.fork.size new.image omega (go.1 is)), (λ _ _. from_ (inl is)), (λ _ _. size (inl is)) )) )
+
+-- Every other phase but the one that reads the memory: the job goes on in it with what it knew, and so it does into the one that comes next.
+other_goes : (s : ℕ → ℕ) (kind p q r done all : ℕ) (old new : Task) → next_phase kind p ≡ q → 4 ≤ p → p ≤ 10 → q ≢ 1 → Keeps old new → new.image ≡ old.image → r ≢ 12 → Known s p done all old
+    → ((a b : ℕ) → Loads s p a done old.fork.size old.image → Loads s q b done old.fork.size old.image) → Goes s kind p r done all new
+unfolding Known
+other_goes s kind p q r done all old new next low high ne keeps image not_ k go =
+    ( (λ _. known_on s p p done done all old new low high keeps k (omega (low))
+        (subst (λ (i : JobImage). Loads s p new.step done old.fork.size i) (sym image) (later s p old.step new.step done old.fork.size old.image (omega (low)) k.0))),
+      (λ is. absurd (not_ is)),
+      (λ _. subst (λ (x : ℕ). Known s x done all new) (sym next) (known_on s p q done done all old new low high keeps k ne
+        (subst (λ (i : JobImage). Loads s q new.step done old.fork.size i) (sym image) (go old.step new.step k.0)))) )
+
+-- And that one.
+reads_on : (s : ℕ → ℕ) (kind p r done all : ℕ) (old new : Task) → (kind ≡ 2) ⊎ (kind ≡ 3) → p ≡ 5 → Known s p done all old → r ≢ 11 → Keeps old new
+    → (Loads s 5 0 done old.fork.size old.image → (r ≡ 10 → Loads s 5 0 done old.fork.size new.image) × (r ≡ 12 → Loads s 5 0 (done + 131072) old.fork.size new.image)
+        × (r ≡ 0 → Loads s 6 0 done old.fork.size new.image)) → Goes s kind p r done all new
+unfolding Known
+reads_on s kind p r done all old new kinds at k not_ keeps loads =
+    let five : Known s 5 done all old = subst (λ (x : ℕ). Known s x done all old) at k in
+    let go = loads (later s 5 old.step 0 done old.fork.size old.image omega five.0) in
+    let next : next_phase kind p ≡ 6 = ap (λ (x : ℕ). next_phase kind x) at ∙ (next_is kind kinds).2 in
+    ( (λ on. let ten : r ≡ 10 = elim on [ | inl is ↦ is | inr (inl is) ↦ absurd (not_ is) | inr (inr is) ↦ absurd (omega (is, at)) ] in
+        subst (λ (x : ℕ). Known s x done all new) (sym at)
+          (known_on s 5 5 done done all old new omega omega keeps five omega (later s 5 0 new.step done old.fork.size new.image omega (go.0 ten)))),
+      (λ is. subst (λ (x : ℕ). Known s x (done + 131072) all new) (sym at)
+          (known_on s 5 5 done (done + 131072) all old new omega omega keeps five omega (later s 5 0 new.step (done + 131072) old.fork.size new.image omega (go.1 is)))),
+      (λ is. subst (λ (x : ℕ). Known s x done all new) (sym next)
+          (known_on s 5 6 done done all old new omega omega keeps five omega (later s 6 0 new.step done old.fork.size new.image omega (go.2 is)))) )
+
+pub load_step-returns-then-why-ne0-clause-loads {𝓁} : load_step-returns-then-why-ne0-clause-loads-goal {𝓁}
+load_step-returns-then-why-ne0-clause-loads known s has none of_ _ =
+    absurd (elim known.after-if-phase-eq11-2.branch [ | inl way ↦ omega (of_, way.if-phase-eq11.is) | inr way ↦ way.if-why-ne0.is none ])
+
+pub load_step-returns-then-phase-eq1-clause-loads {𝓁} : load_step-returns-then-phase-eq1-clause-loads-goal {𝓁}
+load_step-returns-then-phase-eq1-clause-loads known s has none of_ k =
+    let e = known.load_first.ensures in
+    first_goes s known.args.task.old.kind known.args.phase known.load_first.result known.args.job.old.done known.args.job.old.all known.args.task.old known.args.task.new
+      of_.0 known.if-phase-eq1.is k e.ends (e.loads s has) (e.root s has) e.all
+
+pub load_step-returns-then-phase-eq4-clause-loads {𝓁} : load_step-returns-then-phase-eq4-clause-loads-goal {𝓁}
+load_step-returns-then-phase-eq4-clause-loads known s has none of_ k =
+    let at = known.if-phase-eq4.is in
+    let done = known.args.job.old.done in
+    let task = known.args.task.old in
+    other_goes s task.kind known.args.phase 5 known.fill_target.result done known.args.job.old.all task known.args.task.new
+      (ap (λ (x : ℕ). next_phase task.kind x) at ∙ (next_is task.kind of_.0).1) (omega (at)) (omega (at)) omega
+      (ap (λ (t : Task). t.fork.size) known.end-task, ap (λ (t : Task). t.plan.from) known.end-task) (ap (λ (t : Task). t.image) known.end-task) known.fill_target.ensures.ends k
+      (λ a b l. begins s a b done task.fork.size task.image (subst (λ (x : ℕ). Loads s x a done task.fork.size task.image) at l))
+
+pub load_step-returns-then-phase-eq6-clause-loads {𝓁} : load_step-returns-then-phase-eq6-clause-loads-goal {𝓁}
+load_step-returns-then-phase-eq6-clause-loads known s has none of_ k =
+    let at = known.if-phase-eq6.is in
+    let done = known.args.job.old.done in
+    let task = known.args.task.old in
+    let e = known.load_end.ensures in
+    other_goes s task.kind known.args.phase 8 known.load_end.result done known.args.job.old.all task known.args.task.new
+      (ap (λ (x : ℕ). next_phase task.kind x) at ∙ (next_is task.kind of_.0).3) (omega (at)) (omega (at)) omega
+      (ap (λ (t : Task). t.fork.size) e.only, ap (λ (p : Plan). p.from) e.job.1) (ap (λ (t : Task). t.image) e.only) e.ends.2 k
+      (λ a b l. stays_whole s known.args.phase 8 a b done task.fork.size task.image (omega (at)) (omega (at)) omega l)
+
+pub load_step-returns-then-phase-eq8-clause-loads {𝓁} : load_step-returns-then-phase-eq8-clause-loads-goal {𝓁}
+load_step-returns-then-phase-eq8-clause-loads known s has none of_ k =
+    let at = known.if-phase-eq8.is in
+    let done = known.args.job.old.done in
+    let task = known.args.task.old in
+    other_goes s task.kind known.args.phase 9 known.drive_back.result done known.args.job.old.all task known.args.task.new
+      (ap (λ (x : ℕ). next_phase task.kind x) at ∙ (next_is task.kind of_.0).4) (omega (at)) (omega (at)) omega
+      (ap (λ (t : Task). t.fork.size) known.end-task, ap (λ (t : Task). t.plan.from) known.end-task) (ap (λ (t : Task). t.image) known.end-task) known.drive_back.ensures.ends k
+      (λ a b l. stays_whole s known.args.phase 9 a b done task.fork.size task.image (omega (at)) (omega (at)) omega l)
+
+pub load_step-returns-then-phase-eq9-clause-loads {𝓁} : load_step-returns-then-phase-eq9-clause-loads-goal {𝓁}
+load_step-returns-then-phase-eq9-clause-loads known s has none of_ k =
+    let at = known.if-phase-eq9.is in
+    let done = known.args.job.old.done in
+    let task = known.args.task.old in
+    let e = known.load_go.ensures in
+    other_goes s task.kind known.args.phase 0 known.load_go.result done known.args.job.old.all task known.args.task.new
+      (ap (λ (x : ℕ). next_phase task.kind x) at ∙ (next_is task.kind of_.0).5) (omega (at)) (omega (at)) omega
+      (e.only.1, ap (λ (p : Plan). p.from) e.job.2) e.only.0 e.ends k (λ a b l. nothing s b done task.fork.size task.image)
+
+pub load_step-returns-clause-loads {𝓁} : load_step-returns-clause-loads-goal {𝓁}
+load_step-returns-clause-loads known s has none of_ k =
+    let e = known.load_part.ensures in
+    reads_on s known.args.task.old.kind known.args.phase known.load_part.result known.args.job.old.done known.args.job.old.all known.args.task.old known.args.task.new
+      of_.0 (omega (of_, known.if-phase-eq1.is, known.if-phase-eq4.is, known.if-phase-eq6.is, known.if-phase-eq8.is, known.if-phase-eq9.is)) k e.ends
+      (ap (λ (t : Task). t.fork.size) e.job, ap (λ (t : Task). t.plan.from) e.job) (e.loads s has)
+
+pub load_step-returns-then-from-ge128-clause-loads {𝓁} : load_step-returns-then-from-ge128-clause-loads-goal {𝓁}
+load_step-returns-then-from-ge128-clause-loads known s has none of_ k =
+    let at = known.if-phase-eq4.is in
+    let done = known.args.job.old.done in
+    let task = known.args.task.old in
+    other_goes s task.kind known.args.phase 5 known.if-mounted.value done known.args.job.old.all task known.args.task.new
+      (ap (λ (x : ℕ). next_phase task.kind x) at ∙ (next_is task.kind of_.0).1) (omega (at)) (omega (at)) omega
+      (ap (λ (t : Task). t.fork.size) known.end-task, ap (λ (t : Task). t.plan.from) known.end-task) (ap (λ (t : Task). t.image) known.end-task)
+      (λ is. elim known.if-mounted.branch [ | inl v ↦ absurd (omega (is, v.value-is)) | inr v ↦ absurd (omega (is, v.value-is)) ]) k
+      (λ a b l. begins s a b done task.fork.size task.image (subst (λ (x : ℕ). Loads s x a done task.fork.size task.image) at l))

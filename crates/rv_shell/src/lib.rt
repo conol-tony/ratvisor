@@ -5233,7 +5233,7 @@ fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     ensures its {
         result ≡ 0 → (i : ℕ) → (i < 5) ⊎ (10 < i) → get_or disks.new.volumes.work.old.graph i 0 ≡ get_or disks.old.volumes.work.old.draft i 0
     }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     tally(disks);
     let mut ways = no_ways();
@@ -5325,6 +5325,7 @@ fn recover_step(hw: &Hw, disks: &mut Disks, phase: u64) -> u64
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     ensures over { result ≡ 0 → phase ≢ 6 → get_or disks.new.volumes.work.old.graph 12 0 ≡ 0 }
+    ensures ends { result ≢ 12 }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6015,7 +6016,7 @@ fn clear_place(hw: &mut Hw, layout: &Layout, vms: &mut Vms, slot: usize)
 /// Why a change of the draft cannot be, as a step says it.
 fn why_not(change: Change) -> u64
     ensures { result ≡ 0 → specs.Taken change }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     match change {
         Change::Made => WENT,
@@ -6070,6 +6071,7 @@ fn fill_target(hw: &Hw, disks: &mut Disks, i: u64, from: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures ends { result ≢ 12 }
     ensures cloned { result ≡ 0 → from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes i from }
 {
     match build(disks, hw, i, from) {
@@ -6333,6 +6335,7 @@ fn save_retire(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, j
 fn drive_back(hw: &Hw, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures ends { result ≢ 12 }
     ensures done { result ≡ 0 → (disks.new.volumes.mounted ≡ true) }
 {
     if !disks.volumes.mounted {
@@ -6472,10 +6475,13 @@ fn read_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     ensures same { task.new.image ≡ record task.old.image { mib = task.new.image.mib; crcs = task.new.image.crcs; at = task.new.image.at; crc = task.new.image.crc } }
     ensures begins { result ≡ 0 → (task.new.image.at ≡ 8) × (task.new.image.crc ≡ 4294967295) }
     ensures fits { result ≡ 0 → specs.HeadFits (take 512 disks.new.volumes.work.old.words) }
+    ensures words {
+        result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → (i : ℕ) → i < 512 → get_or disks.new.volumes.work.old.words i 0 ≡ s i
+    }
     // The size and the four checksums that the rest has to have are those of this very image's header.
     ensures head { result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.HeadOf s task.new.image }
     ensures graph { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     let at = image_of(&disks.volumes.work.graph, task.image.id);
     if at >= 15488 {
@@ -6514,6 +6520,7 @@ fn read_on(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     ensures right {
         result ≡ 10 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.ReadTo s task.old.image → specs.ReadTo s task.new.image
     }
+    ensures ends { (result ≢ 11) × (result ≢ 12) }
     ensures graph { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     let at = task.image.at;
@@ -6557,13 +6564,19 @@ fn load_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
         }
     }
     ensures head { result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → specs.HeadOf s task.new.image }
-    ensures ends { result ≢ 10 }
+    // And what a branch is made of is the root that this very header names, or it has none.
+    ensures plan { task.new ≡ record task.old { image = task.new.image } }
+    ensures root { result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → s 6 ≡ task.old.plan.from }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     let went = read_header(hw, task, disks);
     if went != WENT {
         return went;
     }
     let h = &disks.volumes.work.words;
+    if h[HEAD_ROOT] != task.plan.from {
+        return BAD_HEADER;
+    }
     let now = rate_now(hw);
     if !rate_fits(h[HEAD_RATE], h[HEAD_RATIO], h[HEAD_CRYSTAL], h[HEAD_KHZ], now[0], now[1], now[2], now[3]) {
         return NO_CPU;
@@ -6579,7 +6592,7 @@ fn load_profile(hw: &Hw, config: &Config, task: &Task, disks: &mut Disks) -> u64
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     // What was compared is what the image has, with the header's checksum.
     ensures checked { result ≡ 0 → (sum : ℕ) × specs.SumRead disks.old.volumes task.now.image.id 8 8 512 sum × (specs.crc_end sum ≡ get_or task.now.image.crcs 0 0) }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     if !get_state(disks, hw, task.image.id, AT_PROFILE, 8) {
         return or_lost(disks, BAD_STATE);
@@ -6636,7 +6649,7 @@ fn load_devices(hw: &Hw, trial: &mut Graph, graph: &Graph, task: &mut Task, disk
     }
     // `part` is the checksum of the words that it looked at, and the zeros behind them are read on from there.
     ensures read { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.new.image.part × (task.new.image.at ≡ 1114) × (task.new.image.crc ≡ task.new.image.part) }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     let id = task.image.id;
     if !get_header(disks, hw, id) {
@@ -6731,10 +6744,10 @@ fn load_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
     ensures there { result ≡ 0 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
     // And it has as much of it as the image has.
-    ensures size { result ≡ 0 → task.new.fork.size ≡ task.old.image.mib * 1048576 }
+    ensures size { result ≡ 0 → (task.new.fork.size ≡ task.old.image.mib * 1048576) × (job.old.all ≡ task.new.fork.size) }
     ensures image { task.new.image ≡ task.old.image }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
-    ensures ends { result ≢ 10 }
+    ensures ends { (result ≢ 1) × (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     let to = (task.plan.slot % 64) as usize;
     if task.image.own {
@@ -6745,6 +6758,9 @@ fn load_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
         return NOT_TAKEN;
     }
     job.target_owner = vms.owner[to];
+    if job.all != vms.size[to].wrapping_mul(0x10_0000) {
+        return NOT_TAKEN;
+    }
     if !place_vm(hw, vms, to) {
         return NO_MEMORY;
     }
@@ -6772,7 +6788,8 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
     ensures pool { specs.SamePool vms.old vms.new }
     ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
-    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan.slot ≡ task.old.plan.slot) }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+    ensures plan { task.new.plan ≡ record task.old.plan { id = task.new.plan.id; machine = task.new.plan.machine } }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     // Its memory is its own before any of the image's is read.
     ensures there { task.old.step ≡ 4 → result ≡ 10 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
@@ -6782,6 +6799,19 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
           → (result ≡ 10 → specs.Loads s 1 task.new.step 0 task.new.fork.size task.new.image)
             × (result ≡ 0 → specs.Loads s 4 0 0 task.new.fork.size task.new.image)
     }
+    // So do the root that a branch is made of, and how much is to be copied.
+    ensures root {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → (1 ≤ task.old.step → s 6 ≡ task.old.plan.from) → (result ≡ 0) ⊎ (result ≡ 10) → s 6 ≡ task.new.plan.from
+    }
+    ensures all {
+        (5 ≤ task.old.step → job.old.all ≡ task.old.fork.size) → (result ≡ 0) ⊎ (result ≡ 10) × (5 ≤ task.new.step) → job.old.all ≡ task.new.fork.size
+    }
+    // **The branch is a volume that nothing referred to**, as large as the root of the image, and the ID that its disk gets is the one that it was made with.
+    ensures made {
+        result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → (vol : ℕ) × specs.Unnamed disks.old.volumes.work.old.graph vol × (get_or disks.new.volumes.work.old.graph 12 0 ≡ 1)
+          × (get_or disks.new.volumes.work.old.graph 24 0 ≡ vol + 1) × (task.new.plan.id ≡ get_or disks.new.volumes.work.old.graph 27 0)
+    }
+    ensures ends { (result ≢ 11) × (result ≢ 12) }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6816,7 +6846,7 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
         task.image.crc = CRC_START;
         task.image.at = 0;
         if disks.volumes.work.graph[12] == 1 {
-            task.plan.id = disks.volumes.work.graph[17];
+            task.plan.id = disks.volumes.work.graph[27];
         }
         return WENT;
     }
@@ -6852,6 +6882,7 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
     }
     ensures again { result ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0 }
     // And the devices that it has now are the ones whose checksum `load_devices` saw.
+    ensures ends { result ≢ 11 }
     ensures devices { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.old.image.part }
     // **And with the last step all of the state had every checksum of the header.**
     ensures loads {
@@ -6942,16 +6973,30 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
 
 /// Whether the inventory has what the job is to publish: the image is used up, or its branch is there.
 fn is_loaded(bank: &Bank, task: &Task) -> bool
-    ensures { result ≡ true → get_or bank.now (64 + task.now.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+    ensures { result ≡ true → specs.GoesOn bank.now task.now }
 {
     let at = (64 + task.plan.slot % 64 * 64) as usize;
     if bank[at] == 0 || bank[at + 6] != 0 || bank[12] == 1 {
         return false;
     }
     if task.kind == JOB_RESUME {
-        return image_of(bank, task.image.id) >= 15488;
+        return bank[at] == task.plan.machine && bank[at + 9] == task.plan.id && image_of(bank, task.image.id) >= 15488;
     }
     (task.image.own || bank[at] == task.plan.machine) && (task.plan.from >= VOLUMES || bank[at + 9] == task.plan.id)
+}
+
+/// Publishes the draft, and looks whether that says what the job was for.
+fn publish_loaded(hw: &Hw, trial: &mut Graph, task: &Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures has { result ≡ 0 → specs.GoesOn disks.new.volumes.work.old.graph task.now }
+    ensures its {
+        result ≡ 0 → (i : ℕ) → (i < 5) ⊎ (10 < i) → get_or disks.new.volumes.work.old.graph i 0 ≡ get_or disks.old.volumes.work.old.draft i 0
+    }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
+{
+    let went = publish_good(hw, trial, disks);
+    if went == WENT && !is_loaded(&disks.volumes.work.graph, task) { NOT_TAKEN } else { went }
 }
 
 /// Publishes that the machine goes on (6): for a resume the image is used up from here on, as its disk is about to change; for a restore there is a branch of it, and
@@ -6960,8 +7005,20 @@ fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ record task.old.plan { machine = task.new.plan.machine }) }
-    // **What was suspended is not any more, as the drive has it**: no image can bring this machine back a second time.
-    ensures used { result ≡ 0 → task.old.kind ≡ 2 → get_or disks.new.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+    // **What the drive has is that this machine goes on**: after a resume its image is gone, so nothing brings it back a second time, and its disk is the one that it had;
+    // after a restore its disk is the branch that was made for it.
+    ensures has { result ≡ 0 → specs.GoesOn disks.new.volumes.work.old.graph task.new }
+    // And a restore leaves the image.
+    ensures image {
+        result ≡ 0 → task.old.kind ≢ 2 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a → specs.ImageAt disks.new.volumes.work.old.graph task.old.image.id a
+    }
+    // The disk that it has is the volume that the job made, by its number.
+    ensures branched {
+        result ≡ 0 → task.old.kind ≢ 2 → task.old.plan.from < 128 → (vol : ℕ) → get_or disks.old.volumes.work.old.graph 12 0 ≡ 1 → get_or disks.old.volumes.work.old.graph 24 0 ≡ vol + 1
+          → task.old.plan.id ≡ get_or disks.old.volumes.work.old.graph 27 0 → specs.DiskIs disks.new.volumes.work.old.graph (task.old.plan.slot % 64) vol
+    }
+    ensures only { task.new ≡ record task.old { plan = task.new.plan } }
+    ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6973,7 +7030,7 @@ fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u
     let slot = task.plan.slot % 64;
     if task.kind == JOB_RESUME {
         let change = draft_resume(disks, slot, JOB_RESUME);
-        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } else { why_not(change) };
+        return if matches!(change, Change::Made) { publish_loaded(hw, trial, task, disks) } else { why_not(change) };
     }
     let first = disks.volumes.work.graph[4];
     let made = disks.volumes.work.graph[12] == 1;
@@ -6990,7 +7047,7 @@ fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u
         // Without a disk nothing was published before, so its number is taken here.
         put_word(disks, 4, first.wrapping_add(1));
     }
-    publish_good(hw, trial, disks)
+    publish_loaded(hw, trial, task, disks)
 }
 
 /// All of the machine is there, and the inventory has it. Now its place says who it is: the one that it was, with a gate that is open as before; or another machine,
@@ -7035,13 +7092,16 @@ fn load_go(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task: &
     ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    // It is of the same image, and of the same memory.
+    ensures only { (task.new.image ≡ task.old.image) × (task.new.fork.size ≡ task.old.fork.size) }
+    ensures ends { result ≢ 12 }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
     // **It counts as running from the moment that the drive has it as one that runs, and not before.**
     ensures has {
         get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
-            ⊎ (disks.now.volumes.mounted ≡ true) × (get_or disks.now.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0)
+            ⊎ (disks.now.volumes.mounted ≡ true) × specs.GoesOn disks.now.volumes.work.old.graph task.old
     }
 {
     let to = (task.plan.slot % 64) as usize;
@@ -7094,6 +7154,7 @@ fn load_undo(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, job
     ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures ends { result ≢ 12 }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
@@ -7142,9 +7203,31 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures has {
         get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
-            ⊎ (disks.old.volumes.mounted ≡ true) × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0)
+            ⊎ (disks.old.volumes.mounted ≡ true) × specs.GoesOn disks.old.volumes.work.old.graph task.old
     }
-    ensures used { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ 2 → task.old.why ≡ 0 → get_or disks.new.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+    ensures used { phase ≡ 6 → result ≡ 0 → task.old.why ≡ 0 → specs.GoesOn disks.new.volumes.work.old.graph task.new }
+    // The image that a restore is of stays as it is.
+    ensures image {
+        phase ≡ 6 → result ≡ 0 → task.old.kind ≢ 2 → task.old.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a
+          → specs.ImageAt disks.new.volumes.work.old.graph task.old.image.id a
+    }
+    ensures plan { task.new.plan ≡ record task.old.plan { id = task.new.plan.id; machine = task.new.plan.machine } }
+    // **What is known of the state is known after the step too**, and of the root that its header names: `done` counts what of its memory was read.
+    ensures loads {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → task.old.why ≡ 0 → specs.OfLoad task.old.kind phase → specs.Known s phase job.old.done job.old.all task.old
+          → ((result ≡ 10) ⊎ (result ≡ 11) ⊎ (result ≡ 1) × (6 ≤ phase) → specs.Known s phase job.old.done job.old.all task.new)
+            × (result ≡ 12 → specs.Known s phase (job.old.done + 131072) job.old.all task.new)
+            × (result ≡ 0 → specs.Known s (specs.next_phase task.old.kind phase) job.old.done job.old.all task.new)
+    }
+    // What a restore makes its machine's disk is a volume that nothing referred to; and that is what the machine has in the end.
+    ensures made {
+        phase ≡ 1 → result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → (vol : ℕ) × specs.Unnamed disks.old.volumes.work.old.graph vol
+          × (get_or disks.new.volumes.work.old.graph 12 0 ≡ 1) × (get_or disks.new.volumes.work.old.graph 24 0 ≡ vol + 1) × (task.new.plan.id ≡ get_or disks.new.volumes.work.old.graph 27 0)
+    }
+    ensures branched {
+        phase ≡ 6 → result ≡ 0 → task.old.kind ≡ 3 → task.old.why ≡ 0 → task.old.plan.from < 128 → (vol : ℕ) → get_or disks.old.volumes.work.old.graph 12 0 ≡ 1
+          → get_or disks.old.volumes.work.old.graph 24 0 ≡ vol + 1 → task.old.plan.id ≡ get_or disks.old.volumes.work.old.graph 27 0 → specs.DiskIs disks.new.volumes.work.old.graph (task.old.plan.slot % 64) vol
+    }
     ensures early { (phase ≢ 9) ⊎ (task.old.why ≢ 0) → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
     // What a restore's machine gets is a clone of the image's root.
     ensures branch { phase ≡ 4 → result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes 0 task.old.plan.from }
@@ -9054,6 +9137,9 @@ fn may_resume(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: us
     plan.slot = slot as u64;
     plan.lo = vms.name_lo[slot];
     plan.hi = vms.name_hi[slot];
+    // The machine and the disk that go on are these, and no others.
+    plan.machine = bank[at];
+    plan.id = bank[at + 9];
     image.own = true;
     DONE
 }
