@@ -1561,8 +1561,8 @@ hw_vm_long:
 
 /* hw_slot_save(hw, slot), hw_slot_load(hw, slot). The words from 100 on: XCR0 in the host, CR2, DR0
  * to DR3, DR6, STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX and IA32_SPEC_CTRL. */
-slot_start:                                     /* r8 the block, r9 the slot, r10 its words, and */
-    mov %rsp, %r8                               /* ecx the size of the vector state, at most 4096 */
+slot_start:                                     /* r8 the block, r9 the slot, r10 its words, ecx the size of */
+    mov %rsp, %r8                               /* the vector state, at most 4096, and edx:eax its components */
     and $~(RV_CPU_BLOCK - 1), %r8
     imul $CPU_SLOT_SIZE, %rsi, %rsi
     lea CPU_SLOTS(%r8,%rsi), %r9
@@ -1576,10 +1576,10 @@ slot_start:                                     /* r8 the block, r9 the slot, r1
     xor %ecx, %ecx
     cpuid
     pop %rbx
-    mov $4096, %eax
-    cmp %eax, %ecx
-    cmova %eax, %ecx
-    ret
+    cmp $4096, %ecx
+    jbe 1f
+    mov $4096, %ecx
+1:  ret
     .macro save_msr index, at
     mov $\index, %ecx
     rdmsr
@@ -1627,12 +1627,11 @@ hw_slot_load:
     mov %r9, %rsi
     lea CPU_XSAVE(%r8), %rdi
     rep movsb
-    mov (%r10), %rax                            /* XRSTOR takes only what is on */
+    xor %ecx, %ecx                              /* every component on, as after hw_fresh: XRSTOR gives those that */
+    xsetbv                                      /* this guest has off their first value, so that it finds nothing */
+    shl $32, %rdx                               /* of another's there, should it put them on */
+    or %rdx, %rax
     mov %rax, D_XCR0(%r8)
-    mov %rax, %rdx
-    shr $32, %rdx
-    xor %ecx, %ecx
-    xsetbv
     mov 8(%r10), %rax
     mov %rax, %cr2
     mov 16(%r10), %rax

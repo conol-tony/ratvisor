@@ -9,7 +9,7 @@ from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*
 from native.Bits use bit_and-one, test_bit-bit_xor, test_bit-bit_or, test_bit-div-two-pow, test_bit-two-pow, two-pow-lt-two-pow
 from native.Nat use mod-eq_of_lt, one-mul
 from Rv.Machine use Machine, WordsOnlyIn
-from Rattle.rv_net.specs use Admitted, BackFour, BackSix, Decided, DecidedSix, EndsWith, Enters, EntersSix, Goes, GoesSix, Yields, waits, asks, asks_six, six_of, four, SixAt, Unmarked, UnmarkedSix, first_four, first_long, Forked, Gated, Honours, HonoursSix, InFour, InSix, LeadsBy, Marked, IsFour, IsSix, NearSix, NoOnly, Ported, four_of, byte, key, MarkedAt, MarkedSix, MarkedSixAt, Single, Unled, UnmarkedBelow, UnmarkedSixBelow, Unmarked, UnmarkedSix, Welcome, came_key, gate, peer, OpenTo, port_place, talk, talk_six, Leads, FitsAt, FitsAtSix, Among, first_four, first_long, Closes, Doubted, Keeps, Moved, OnlyOpen, LeavesFour, LeavesSix, AsksSix, ArpBack, NdpBack, Wishes, Wish, Seeks, Local, AsksFour, IsNat, StandsWhole, Asked, Unasked, Handled, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
+from Rattle.rv_net.specs use Introduced, introduces, assigned_in, entry, vlan_at, Admitted, BackFour, BackSix, Decided, DecidedSix, EndsWith, Enters, EntersSix, Goes, GoesSix, Yields, waits, asks, asks_six, six_of, four, SixAt, Unmarked, UnmarkedSix, first_four, first_long, Forked, Gated, Honours, HonoursSix, InFour, InSix, LeadsBy, Marked, IsFour, IsSix, NearSix, NoOnly, Ported, four_of, byte, key, MarkedAt, MarkedSix, MarkedSixAt, Single, Unled, UnmarkedBelow, UnmarkedSixBelow, Unmarked, UnmarkedSix, Welcome, came_key, gate, peer, OpenTo, port_place, talk, talk_six, Leads, FitsAt, FitsAtSix, Among, first_four, first_long, Closes, Doubted, Keeps, Moved, OnlyOpen, LeavesFour, LeavesSix, AsksSix, ArpBack, NdpBack, Wishes, Wish, Seeks, Local, AsksFour, IsNat, StandsWhole, Asked, Unasked, Handled, Ran, SameTables, SixGoes, Turned, Apart, Arrived, Ended, Flows, FourGoes, Gave, HeadOf, KeptFor, Leaves, Lets, NatOnly, OnWire, OnlyTo, OnlyToSix, Opens, Outward, PutsIn, Rules, SameFlows, rules, uplink, uplinked, HomeAt, LedOn, LeadsOut, LedTo, Routed, own, inside,  CopiesOnlyIn, Remembers, Rounds, SentOn, Spared, Spread, Switched, byte_as, closed, entry, gets, had, long_as, test_bit, vlan_at, wired, PutsOnlyIn, Seen, Shown, Stands, OutOnly, Served, Stepped, Told, advert, four_at, kind_in, option_from, prefixed, six_at, took, value_of, Only, OnlyIn, part, total, two, words
 from Rattle.rv_switch.types use Frame as Original, Graph
 from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Times, Way, Ways, Wires
 from std.Logic use inl, inr, ◌⊎◌
@@ -1546,6 +1546,17 @@ switch_step-returns-clause-switched known =
     inl ( subst (λ (x : Machine). OutOnly known.args.hw.old x) (sym known.end-hw) known.loop-i.invariant.4,
       (known.end-fours, known.end-sixes, known.end-lease), known.nothing-2.ensures.value )
 
+-- What a fresh machine sent was looked at for the segment that the verdict found, which is the one that the frame is of.
+introduced_by : (r : Rules) (vm k : ℕ) (f : Original) (switch vlan : ℕ) → k ≡ vm → switch ≡ (entry r.0 vm).switch → vlan ≡ vlan_at (entry r.0 vm) f
+    → introduces r.0 k f (assigned_in r.0 vm switch vlan 16) ≡ true
+    → introduces r.0 vm f (assigned_in r.0 vm (entry r.0 vm).switch (vlan_at (entry r.0 vm) f) 16) ≡ true
+introduced_by r vm k f switch vlan one two three is =
+    let s = (entry r.0 vm).switch in
+    let v = vlan_at (entry r.0 vm) f in
+    subst (λ (x : ℕ). introduces r.0 x f (assigned_in r.0 vm s v 16) ≡ true) one
+      (subst (λ (x : ℕ). introduces r.0 k f (assigned_in r.0 vm x v 16) ≡ true) two
+        (subst (λ (x : ℕ). introduces r.0 k f (assigned_in r.0 vm switch x 16) ≡ true) three is))
+
 -- The router's part, and then the two rounds of copies.
 pub switch_step-returns-then-len-ne0-clause-switched {𝓁} : switch_step-returns-then-len-ne0-clause-switched-goal {𝓁}
 unfolding Switched
@@ -1564,13 +1575,19 @@ switch_step-returns-then-len-ne0-clause-switched known =
     let same : vm % 64 ≡ vm = mod-eq_of_lt below in
     let open_ = known.stage_of-stage.ensures.bound known.if-stage-eq0-then-len-ne0.is in
     let lets : Lets g vm = subst (λ k. Lets g k) same ((λ z. known.if-stage-eq0-then-len-ne0.is (open_.1 ∙ z)), open_.0) in
+    let own : Introduced g vm f = (λ fresh. elim known.not-then-stage-eq1.branch [
+      | inl other ↦ absurd (other.if-stage-eq1.is (open_.1 ∙ subst (λ (k : ℕ). (get_or g.2 k (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 1) (sym same) fresh))
+      | inr asked ↦
+          let of = known.verdict-v.ensures.segment known.if-why-ne0.is in
+          introduced_by g vm (vm % 64) f known.verdict-v.result.switch known.verdict-v.result.vlan same of.0 of.1
+            (sym asked.introduces.ensures.value ∙ asked.if-not-introduces.is) ]) in
     let end : Machine → Type 0 = (λ (x : Machine). Switched old x g known.args.ways.now (known.args.fours.old, known.args.sixes.old, known.args.lease.old)
         (known.args.fours.new, known.args.sixes.new, known.args.lease.new) known.serve-frame.result) in
     subst end (sym known.end-hw)
       (inr ( m, q, q, q, vm, f, below, copies_then old a m was.2 took.value, did.value, copies_same q, copies_same q, copies_same q,
         out_next old a m _ _ _ _ was.4 took.copies,
         came_since old.share a.share m.share vm 133120 (out_before old a was.4) (took.from_it known.if-len-ne0.is),
-        did.routed, spread_none q g vm f false 64, spread_none q g vm f true 64, inl (unasked_same q), lets, did.kept, did.out ))
+        did.routed, spread_none q g vm f false 64, spread_none q g vm f true 64, inl (unasked_same q), lets, own, did.kept, did.out ))
 
 pub switch_step-returns-then-len-ne0-2-clause-switched {𝓁} : switch_step-returns-then-len-ne0-2-clause-switched-goal {𝓁}
 unfolding Switched
@@ -1595,6 +1612,12 @@ switch_step-returns-then-len-ne0-2-clause-switched known =
     let same : vm % 64 ≡ vm = mod-eq_of_lt below in
     let open_ = known.stage_of-stage.ensures.bound known.if-stage-eq0-then-len-ne0.is in
     let lets : Lets g vm = subst (λ k. Lets g k) same ((λ z. known.if-stage-eq0-then-len-ne0.is (open_.1 ∙ z)), open_.0) in
+    let own : Introduced g vm f = (λ fresh. elim known.not-then-stage-eq1.branch [
+      | inl other ↦ absurd (other.if-stage-eq1.is (open_.1 ∙ subst (λ (k : ℕ). (get_or g.2 k (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 1) (sym same) fresh))
+      | inr asked ↦
+          let of = known.verdict-v.ensures.segment known.if-why-ne0.is in
+          introduced_by g vm (vm % 64) f known.verdict-v.result.switch known.verdict-v.result.vlan same of.0 of.1
+            (sym asked.introduces.ensures.value ∙ asked.if-not-introduces.is) ]) in
     let served : CopiesOnlyIn m q × (rules known.if-router.wires ≡ g) × Routed m q g vm f × KeptFor before after vm = elim known.if-router.branch [
       | inl way ↦
           let did = way.serve-frame.ensures in
@@ -1621,7 +1644,7 @@ switch_step-returns-then-len-ne0-2-clause-switched known =
       out_next old a m _ _ _ _ was.4 took.copies,
       came_since old.share a.share m.share vm 133120 (out_before old a was.4) (took.from_it known.if-len-ne0.is), served.2,
       subst (λ (h : Rules). Spread q d h vm f false 64) served.1 one.spread,
-      subst (λ (h : Rules). Spread d e h vm f true 64) r1 two.spread, end.1, lets, served.3,
+      subst (λ (h : Rules). Spread d e h vm f true 64) r1 two.spread, end.1, lets, own, served.3,
       λ some. absurd (some known.nothing-then-len-ne0.ensures.value) )
 
 pub serve-returns-then-out-ne0-clause-out {𝓁} : serve-returns-then-out-ne0-clause-out-goal {𝓁}
@@ -1896,7 +1919,7 @@ noted_switched : (old new : Machine) (r : Rules) (ways : Ways) (a b : Flows) (ou
 unfolding Switched
 noted_switched old new r ways a b out is = elim is [
   | inl (only, same, none) ↦ noted_out old new only
-  | inr (m, q, d, e, vm, f, below, one, two, three, four, five, only, came, routed, plain, tagged, wire, lets, kept, goes) ↦
+  | inr (m, q, d, e, vm, f, below, one, two, three, four, five, only, came, routed, plain, tagged, wire, lets, own, kept, goes) ↦
       noted_next old.share m.share new.share (noted_out old m only)
         (noted_next m.share q.share new.share (noted_routed m q r vm f routed)
           (noted_next q.share d.share new.share (noted_spread q d r vm f false 64 plain)
@@ -1957,7 +1980,7 @@ pub nat_or_bridge : (old new : Machine) (r : Rules) (ways : Ways) (a b : Flows) 
 unfolding Switched
 nat_or_bridge old new r ways a b out nat is other = elim is [
   | inl (only, same, none) ↦ none
-  | inr (m, q, d, e, vm, f, below, one, two, three, four, five, only, came, routed, plain, tagged, wire, lets, kept, goes) ↦ elim (ℕ_discrete out.len 0) [
+  | inr (m, q, d, e, vm, f, below, one, two, three, four, five, only, came, routed, plain, tagged, wire, lets, own, kept, goes) ↦ elim (ℕ_discrete out.len 0) [
       | yes none ↦ none
       | no some ↦
           let (h, head, leaves, bit, four_) = goes some in
@@ -2567,7 +2590,7 @@ stays_switched : (old new : Machine) (r : Rules) (ways : Ways) (a b : Flows) (ou
 unfolding Switched
 stays_switched old new r ways a b out k is = elim is [
   | inl (only, same, none) ↦ stays_as a.0 b.0 k same.0
-  | inr did ↦ stays_only a.0 b.0 (did.4 % 64) k did.19.0 ]
+  | inr did ↦ stays_only a.0 b.0 (did.4 % 64) k did.20.0 ]
 
 stays_rounds : (before : ℕ) (old new : Machine) (r : Rules) (ways : Ways) (a b : Flows) (n k : ℕ) → ¬ Doubted before r.1.stage → Rounds before old new r ways a b n → Stays a.0 b.0 k
 unfolding Rounds

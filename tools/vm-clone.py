@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Clones machines that run, in QEMU/KVM, and looks at both from the inside and at the wire: the release gate of `vm clone VM NEW` (job kind 4).
+
+usage: vm-clone.py OUT [--tree DIR] [--part PART]... [--vcpus N] [--smp N] [--mib N]
+
+DIR is a built tree of ratvisor whose LIVE_FORK is true (default: this one). OUT must not be there yet; it gets report.txt, each run's console, and the
+frames on the wire. Needs tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch files. The exit status is 0 if all is as it should be.
+
+  private   a machine in its private network, with a program that counts and one that writes its disk: both go on from where they were, neither knows of the
+            other, each has its own card, name, addresses and disk, and both reach the outside at once
+  access    the same at a port of one VLAN, with a third machine there: all three talk to each other at once
+  trunk     the same at a port of two VLANs, which are on the wire too
+  bridge    the same with that VLAN on the wire: what is seen there of each
+  cold      machines that are stopped, have no disk, or are cloned `cold`, as before
+  fail      no helper, one that never ends, an address that is taken, and a cancel at many moments
+  odd       what a machine can be in the middle of: a processor that is off, input that nobody read, a card whose driver goes and comes
+
+How it is known that no frame of the clone leaves with the first machine's address: a program there numbers its frames, and goes on in both. Each number may
+be seen once from that address. Twice would be the clone's."""
+import argparse, importlib.util, os, re, shutil, sys, threading, time, traceback
+from contextlib import contextmanager
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.dont_write_bytecode = True
+
+# Counts every 20 ms, with its own memory as the only place where the number is, and notes the machine's clock with it.
+COUNT = r"""perl -e 'use strict; my $n = 0; my @keep = map { $_ * 7 } 0 .. 99999; open(my $f, ">", "/run/count"); select($f); $| = 1;
+while (1) { $n++; my $t = "\0" x 16; syscall(228, 1, $t); my ($s, $u) = unpack("qq", $t); my $i = $n * 97 %% 100000;
+print "$n $s.", sprintf("%%09d", $u), " ", ($keep[$i] == $i * 7 ? "good" : "BAD"), "\n"; select(undef, undef, undef, 0.02) }' &"""
+# Writes a file on its disk, a block at a time with the block's number in it, and says each that the disk has.
+WRITE = r"""perl -e 'use strict; use IO::Handle; open(my $f, "+>", "/root/work") or die; open(my $o, ">", "/run/work"); $o->autoflush(1); my $n = 0;
+while (1) { my $b = pack("Q", $n) x 8192; syswrite($f, $b) == 65536 or print $o "BAD write\n"; $f->sync if $n %% 4 == 3; print $o "$n\n"; $n = 0, sysseek($f, 0, 0) if ++$n == 512;
+select(undef, undef, undef, 0.03) }' > /dev/null 2>&1 &"""
+# Reads its file as the drive has it: each block has one number all through, and the numbers go up by one but where the writer is.
+LOOK = r"""echo 3 > /proc/sys/vm/drop_caches; perl -e 'open(my $f, "<", "/root/work"); my ($bad, $jumps, $last, $k) = (0, 0, -1, 0);
+while (sysread($f, my $b, 65536) == 65536) { my @w = unpack("Q*", $b); $bad++ if grep { $_ != $k } @w; $k++ } print "$k blocks, $bad bad\n"'"""
+# Numbered frames of a kind of their own to everybody, from the address that the card has now: or its last VLAN's link, as a trunk takes no frame without a tag.
+TELL = r"""perl -e 'use strict; my $c = (sort map { s{.*/}{}r } glob "/sys/class/net/e*")[-1]; my $n = 0; while (1) { $n++;
+my $m = do { open(my $f, "<", "/sys/class/net/$c/address"); <$f> }; chomp $m; $m =~ s/://g; open(my $i, "<", "/sys/class/net/$c/ifindex"); my $x = <$i> + 0;
+if (socket(my $s, 17, 3, 0)) { send($s, pack("H12 H12 n", "ffffffffffff", $m || "0" x 12, 0x88b6) . pack("N a4", $n, "TELL") . "\0" x 46, 0, pack("S n i x12", 17, 0x88b6, $x)); close $s }
+select(undef, undef, undef, 0.02) } ' > /dev/null 2>&1 &"""
+# Its card, name and machine ID, and which process counts since when: that is the same one in both. (Its boot ID is made anew by the helper.)
+SELF = r"""cat $(ls -d /sys/class/net/e* | head -1)/address; hostname; cat /etc/machine-id; perl -e 'for (glob "/proc/[0-9]*/stat") { open(F, $_) or next; my @s = split " ", <F>; open(C, "/proc/$s[0]/cmdline"); print "$s[0]/$s[21]\n" if <C> =~ m{/run/count} && $s[0] != $$ }' | head -1"""
+
+
+class Bench:
+    def __init__(self, a):
+        self.out, self.tree, self.a, self.wrong, self.right = a.out, a.tree, a, 0, 0
+        self.text = open(f"{a.out}/report.txt", "w")
+        spec = importlib.util.spec_from_file_location("net_uplink", f"{a.tree}/tools/net-uplink.py")
+        self.net = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.net)
+        self.demo = self.net.demo()
+
+    def say(self, line):
+        print(line, flush=True); print(line, file=self.text, flush=True)
+
+    def ok(self, what, good, note=""):
+        self.right, self.wrong = self.right + bool(good), self.wrong + (not good)
+        self.say(f"  [{'ok' if good else 'WRONG'}] {what}" + (f": {note}" if note != "" and note is not True else ""))
+        return bool(good)
+
+    @contextmanager
+    def runs(self, name, disk=None, disk_mib=4096, smp=None, args=(), seconds=600):
+        """ratvisor's shell with a drive of its own, or the file `disk`, and a wire with a router on it."""
+        there = f"{self.out}/{name}"; os.makedirs(there, exist_ok=True)
+        peer = self.net.Peer(there, f"{there}/wire.pcap")
+        outside = self.net.Outside(peer)
+        outside.start()
+        console = open(f"{there}/console.txt", "a")
+        nodes = ["-blockdev", f"driver=raw,node-name=stick,file.driver=file,file.filename={disk}", "-device", "nvme,serial=rv,drive=stick"] if disk else []
+        try:
+            with self.demo.launch_shell(there, disk_mib=0 if disk else disk_mib, nic=False, smp=smp or self.a.smp, mem=6144,
+                                        extra_qemu_args=[*peer.args(), *nodes, *args], qemu_timeout=seconds) as (sh, hello):
+                yield Run(self, sh, hello, outside, peer, console)
+        finally:
+            outside.over.set(); outside.join(); peer.close(); console.close()
+
+
+class Run:
+    def __init__(self, bench, sh, hello, outside, peer, console):
+        self.b, self.sh, self.hello, self.outside, self.peer, self.console = bench, sh, hello, outside, peer, console
+        self.g = bench.net.Guests(sh, [], self.note); self.jobs = 0
+        self.note(hello)
+
+    def note(self, text):
+        self.console.write(text if text.endswith("\n") else text + "\n"); self.console.flush()
+
+    def ask(self, line, **more):
+        got = self.sh.ask(line, **more)[0]
+        self.note(f"{time.monotonic():.2f} ratvisor> {line}\n{got}")
+        return got.strip()
+
+    def makes(self, name, mib=None, vcpus=None, disk=64, start=True, net=(), given=True):
+        said = self.ask(f"vm create {name} {mib or self.b.a.mib} {vcpus or self.b.a.vcpus} {disk}")
+        self.b.ok(f"{name} is made", "created vm" in said, said if "created vm" not in said else "")
+        self.g.names.append(name)
+        for line in net:
+            said = self.ask(line); self.b.ok(line, not said, said)
+        if start:
+            self.ask(f"vm start {name}", timeout=60); self.g.login(name)
+            if given:
+                self.b.ok(f"{name} has an address", re.match(r"\d", self.g.where(name)[0]) is not None)
+
+    def begins(self, line):
+        """Types a command that begins a job, and does not wait for more than what it says at once."""
+        self.sh._sync_stale_prompt(); self.sh._typed = ""
+        self.sh.send_keys(line, wait_redraw=True, timeout=15.0)
+        got = self.sh.enter(timeout=20)[1]
+        self.note(f"{time.monotonic():.2f} ratvisor> {line}\n{got}")
+        return got
+
+    def ends(self, line, seconds=120):
+        """Types a command that begins a job, and hears how that ends."""
+        self.note(f"{time.monotonic():.2f} ratvisor> {line}")
+        start = time.monotonic(); said = self.ask(line)
+        if "has begun" not in said:
+            return said, 0.0
+        while time.monotonic() - start < seconds:
+            got = self.sh.until_raw(r"ratvisor> $", timeout=seconds) if False else self.sh.ask("", timeout=20)[0]
+            state = self.ask("vm job")
+            if "no job" in state:
+                return said + "\n" + got + "\n" + state, time.monotonic() - start
+            time.sleep(0.2)
+        return said + "\nNOT OVER: " + self.ask("vm job"), time.monotonic() - start
+
+    def works(self, name, tells=False):
+        """Has the programs run in it."""
+        for text in (COUNT, WRITE) + ((TELL,) if tells else ()):
+            self.g.at(name, "(" + " ".join(text.replace("%%", "%").split("\n")) + ")")
+        time.sleep(1)
+
+    def counts(self, name):
+        """What its counting program noted: the last number, whether each came after the one before, and the longest step of its clock, in ms."""
+        said = self.g.at(name, r"""perl -e 'open F, "/run/count"; my ($l, $p, $bad, $most) = (0, 0, 0, 0); while (<F>) { my ($n, $t, $g) = split; $bad++ if $n != $l + 1 || $g ne "good" || $t < $p; $most = $t - $p if $p && $t - $p > $most; ($l, $p) = ($n, $t) } printf "%d %d %d\n", $l, $bad, $most * 1000'""")
+        return [int(x) for x in said.split()[-3:]]
+
+    def who(self, name):
+        said = self.g.at(name, SELF).split()
+        where = self.g.at(name, self.b.net.WHERE).split(" ")
+        return dict(zip(("mac", "host", "machine", "boot"), said), address=where[0], router=where[1])
+
+
+def both(run, parent, child, given=True):
+    """What has to be so of a machine and its clone, whatever they are plugged into. ratvisor gives no address on a VLAN of the wire: the clone has none then."""
+    ok, g = run.b.ok, run.g
+    a, b = run.who(parent), run.who(child)
+    run.b.say(f"  {parent}: {a}\n  {child}: {b}")
+    ok("each has a card of its own", a["mac"] != b["mac"] and a["mac"] and b["mac"])
+    ok("a name", (a["host"], b["host"]) == (parent, child) or a["host"] != b["host"], (a["host"], b["host"]))
+    ok("and a machine ID", a["machine"] != b["machine"])
+    ok("the same process runs in both", a["boot"] == b["boot"] and "/" in a["boot"], a["boot"])
+    ok("each has addresses of its own", b["address"][:1].isdigit() == given and not set(a["address"].split(",")) & set(b["address"].split(",")), (a["address"], b["address"]))
+    one, two = run.counts(parent), run.counts(child)
+    ok("both count on, and lost no number", one[1] == two[1] == 0 and one[0] > 0 and two[0] > 0, (one, two))
+    ok("neither's clock jumped", max(one[2], two[2]) < 2500, f"longest step {one[2]} and {two[2]} ms")
+    time.sleep(1)
+    ok("both go on still", run.counts(parent)[0] > one[0] and run.counts(child)[0] > two[0])
+    # Their memory and their disks are two from here on.
+    for n in (parent, child):
+        g.at(n, f"echo {n} > /run/whose; echo {n} > /root/whose; sync")
+    got = [g.at(n, "echo 3 > /proc/sys/vm/drop_caches; cat /run/whose /root/whose").split() for n in (parent, child)]
+    ok("what one writes in memory and on its disk the other does not see", got == [[parent] * 2, [child] * 2], got)
+    for n in (parent, child):
+        g.at(n, "pkill -f /root/work; sleep 0.3; sync")
+        said = g.at(n, LOOK.replace("%%", "%"))
+        ok(f"{n}'s file is whole on its disk", re.search(r"^[1-9]\d* blocks, 0 bad$", said, re.M) is not None, said)
+        ok(f"{n}'s kernel says nothing of its disk or memory", not (bad := g.at(n, "dmesg | grep -v 'Correctable Errors collector' | grep -iE 'error|corrupt|BUG:|hung|stall|call trace' | head -5")), bad)
+    return a, b
+
+
+def outwards(run, names, whole=True):
+    """All of them ask the program outside, each with its own mark, at once."""
+    for n in names:
+        run.g.at(n, "(" + run.b.net.WORD.replace("MARK", n[:4].ljust(4, "_")) + " > /run/word 2>&1 &)")
+    got = {}
+    end = time.monotonic() + 20
+    while time.monotonic() < end and len(got) < len(names):
+        for n in names:
+            said = run.g.at(n, "cat /run/word").split()
+            if said:
+                got[n] = said[-1]
+    run.b.ok(f"{', '.join(names)} reach the outside at once" if whole else "nobody reaches the outside", got == {n: "whole" if whole else "nothing" for n in names}, got)
+
+
+def private(b):
+    with b.runs("private") as run:
+        run.ask("stor format")
+        run.makes("web")
+        run.works("web")
+        outwards(run, ["web"])
+        said = run.ask("net forward 2222 web 22"); before = run.ask("net list")
+        b.ok("a port outside leads to web", "2222" in before, (said, before))
+        said, took = run.ends("vm clone web web2")
+        b.say(f"  {took:.1f} s: {said}")
+        if not b.ok("web is cloned", "it runs" in said):
+            return
+        run.g.names.append("web2")
+        both(run, "web", "web2")
+        outwards(run, ["web", "web2"])
+        after = run.ask("net list")
+        ways = [[l for l in x.splitlines() if "2222" in l] for x in (before, after)]
+        b.ok("and it leads to web alone still", ways[0] == ways[1] and len(ways[0]) == 1 and "web2" not in ways[1][0], ways)
+        listed = run.ask("vm list")
+        b.ok("both run", listed.count("running") == 2, listed)
+
+
+def told(run, macs):
+    """Of the numbered frames on the wire: how many came from each address, and which numbers came twice from one."""
+    seen, twice = {m: set() for m in macs}, []
+    for f in list(run.outside.frames):
+        at = 16 if f[12:14] == b"\x81\x00" else 12
+        if f[at:at + 2] == b"\x88\xb6" and f[at + 6:at + 10] == b"TELL":
+            n, vlan = int.from_bytes(f[at + 2:at + 6], "big"), f[14:16].hex() if at == 16 else ""
+            had = seen.setdefault(f[6:12], set())
+            twice += [(f[6:12].hex(), n)] if (vlan, n) in had else []
+            had.add((vlan, n))
+    return {m.hex(): len(v) for m, v in seen.items()}, twice
+
+
+def heard_in(run, name, macs):
+    """The same as a machine at the same switch saw it."""
+    said = run.g.at(name, "cat /run/heard")
+    return {m.hex(): [int(n) for a, n in re.findall(r"^(\w{12}) (\d+)$", said, re.M) if a == m.hex()] for m in macs}
+
+
+# Notes the numbered frames that come: from whom, and which.
+HEAR = r"""perl -e 'use strict; socket(my $s, 17, 3, unpack("S", pack("n", 0x88b6))) or die; open(my $o, ">", "/run/heard"); select($o); $| = 1;
+while (recv($s, my $b, 2000, 0)) { print unpack("H12", substr($b, 6, 6)), " ", unpack("N", substr($b, 14, 4)), "\n" if substr($b, 18, 4) eq "TELL" }' > /dev/null 2>&1 &"""
+
+
+# A million bytes to a machine, or from whoever sends them. (net-uplink.py's makes them in a way that needs more memory than these machines have.)
+STREAM = r"""use strict; use Socket; $| = 1; my $data = pack("N*", 0 .. 24999) x 10; socket(my $s, AF_INET, SOCK_STREAM, 0); setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+if ($ARGV[0] eq "serve") { bind($s, pack_sockaddr_in(7000, INADDR_ANY)) or die "bind: $!"; listen($s, 5); print "ready\n";
+while (my $peer = accept(my $a, $s)) { my ($all, $part) = ("", ""); $all .= $part while sysread($a, $part, 65536); my (undef, $who) = unpack_sockaddr_in($peer);
+print inet_ntoa($who), " ", length($all), " ", $all eq $data ? "same" : "other", "\n" } }
+$SIG{ALRM} = sub { print "no answer\n"; exit }; alarm(20); connect($s, pack_sockaddr_in(7000, inet_aton($ARGV[1]))) or do { print "no answer: $!\n"; exit };
+my $at = 0; $at += syswrite($s, $data, 65536, $at) while $at < length $data; print "sent $at\n";
+"""
+
+
+def talks(run, own):
+    """Each sends a million bytes to each of the others, all at once."""
+    for n in own:
+        run.g.at(n, "pkill -f '[r]un/talk serve'; cat > /run/talk << 'END'\n" + STREAM + "END\nrm -f /run/to.*; (perl /run/talk serve > /run/served 2>&1 &)")
+    ready = {}
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not all(ready.get(n) == "ready" for n in own):
+        ready = {n: run.g.at(n, "cat /run/served") for n in own}
+    if not run.b.ok("each listens", all(v == "ready" for v in ready.values()), "" if all(v == "ready" for v in ready.values()) else ready):
+        return
+    pairs = [(a, b) for a in own for b in own if a != b]
+    for a in own:
+        run.g.at(a, "; ".join(f"(perl /run/talk send {own[b]} > /run/to.{b} 2>&1 &)" for b in own if b != a))
+    end, got = time.monotonic() + 30, {}
+    while time.monotonic() < end and not all(got.get(p) for p in pairs):
+        for a, b in pairs:
+            got[a, b] = (run.g.at(a, f"cat /run/to.{b}").splitlines() or [""])[-1]
+    time.sleep(0.5)
+    good = all(v == "sent 1000000" for v in got.values())
+    run.b.ok(f"{', '.join(own)} talk to each other at once", good, "" if good else got)
+    served = {n: sorted(run.g.at(n, "cat /run/served").split("\n")) for n in own}
+    want = {n: sorted(["ready"] + [f"{own[m]} 1000000 same" for m in own if m != n]) for n in own}
+    run.b.ok("and each had it from the sender's own address", served == want, "" if served == want else served)
+
+
+# An address and its mask for the link number WHICH: the card, or the VLANs' links in their order.
+GIVE = r"""perl -MSocket -e 'my @c = sort map { s{.*/}{}r } grep { !m{/lo$} } glob "/sys/class/net/*"; my @v = grep { /[.]/ } @c; my $c = (@v ? @v : @c)[WHICH]; socket(S, 2, 2, 0); ioctl(S, 0x8916, pack("a16 a16 x8", $c, pack_sockaddr_in(0, inet_aton("ADDR")))) && ioctl(S, 0x891c, pack("a16 a16 x8", $c, pack_sockaddr_in(0, inet_aton("255.255.255.0")))) or die "$c: $!"; print "$c has it\n"'"""
+
+
+def typed(run, name, nets, number):
+    """Gives a machine its addresses, as somebody types them there."""
+    for n, net in enumerate(nets):
+        said = run.g.at(name, GIVE.replace("WHICH", str(n)).replace("ADDR", f"{net}{number}"))
+        run.b.ok(f"{name} is given {net}{number}", "has it" in said, said)
+
+
+def switched(b, name, plug, lines, nets=("10.40.10.",), wire=False):
+    """A machine and a third one at a switch; the first is cloned while all send numbered frames."""
+    with b.runs(name) as run:
+        for line in ("stor format", "net switch lab", *lines):
+            run.ask(line)
+        run.makes("web", net=(plug.format("web"),), given=not wire)
+        run.makes("third", mib=256, vcpus=1, disk=0, net=(plug.format("third"),), given=not wire)
+        if wire:
+            for n, name in enumerate(("web", "third")):
+                typed(run, name, nets, 100 + n)
+        run.g.at("third", "(" + " ".join(HEAR.split("\n")) + ")")
+        run.works("web", tells=True)
+        time.sleep(1)
+        said, took = run.ends("vm clone web web2")
+        b.say(f"  {took:.1f} s: {said}")
+        if not b.ok("web is cloned", "it runs" in said):
+            return
+        run.g.names.append("web2")
+        one, two = both(run, "web", "web2", given=not wire)
+        if wire:
+            typed(run, "web2", nets, 102)
+            two = run.who("web2")
+        third = run.who("third")
+        time.sleep(1)
+        macs = [bytes.fromhex(x["mac"].replace(":", "")) for x in (one, two)]
+        got = heard_in(run, "third", macs)
+        twice = {m: len(v) - len(set(v)) for m, v in got.items()}
+        b.ok("the third machine heard both, each from its own address", all(len(v) > 20 for v in got.values()), {m: len(v) for m, v in got.items()})
+        b.ok("and no number twice from one address", not any(twice.values()), twice)
+        if wire:
+            counts, again = told(run, macs)
+            b.ok("both are seen on the wire", all(counts[m.hex()] > 20 for m in macs), counts)
+            b.ok("and no number twice from one address there", not again, again[:5])
+            strange = {f[6:12].hex() for f in run.outside.frames} - {m.hex() for m in macs} - {third["mac"].replace(":", "")}
+            b.ok("nobody else is on the wire but ratvisor", len(strange) <= 1, strange)
+        first = lambda who, net: next((x for x in who["address"].split(",") if x.startswith(net)), "none")
+        for net in nets:
+            talks(run, {"web": first(one, net), "web2": first(two, net), "third": first(third, net)})
+        listed = run.ask("vm list")
+        b.ok("all three run", listed.count("running") == 3, listed)
+
+
+GATES = ("net gateway lab 10 10.40.10.1/24 both",)
+def access(b): switched(b, "access", "net plug {} lab 10", GATES)
+def trunk(b): switched(b, "trunk", "net trunk {} lab 10,20", ("net uplink lab trunk 10,20",), ("192.0.2.", "198.51.100."), wire=True)
+def bridge(b): switched(b, "bridge", "net plug {} lab 10", ("net uplink lab access 10",), ("192.0.2.",), wire=True)
+
+
+HELPER = "/usr/sbin/ratvisor-clone-id"
+# The machine's init starts it again whenever it ends: so another program is put in its place, in memory only.
+GONE = f"printf '#!/bin/sh\\nexit 1\\n' > /run/none; chmod 755 /run/none; mount --bind /run/none {HELPER}; pkill -f {HELPER}; sleep 1.5; pgrep -c -f 'perl {HELPER}'"
+# The same program, but it never ends taking a new identity on.
+NEVER = f"sed 's/^sub take_on {{.*/sub take_on {{ sleep 1000;/' {HELPER} > /run/never; chmod 755 /run/never; grep -c 'sleep 1000' /run/never; mount --bind /run/never {HELPER}; pkill -f {HELPER}; sleep 2; pgrep -c -f 'perl {HELPER}'"
+AGAIN = f"umount {HELPER}; pkill -f {HELPER}; sleep 2; pgrep -c -f 'perl {HELPER}'"
+# Another address for the card beside the one that it has.
+TAKES = r"""perl -MSocket -e 'my ($c) = map { s{.*/}{}r } grep { !m{/lo$} } glob "/sys/class/net/e*"; socket(S, 2, 2, 0); my $n = "$c:1"; ioctl(S, 0x8916, pack("a16 a16 x8", $n, pack_sockaddr_in(0, inet_aton("ADDR")))) or die "$!"; print "has it\n"'"""
+
+
+def away(run, name="web2"):
+    """Whatever is there of the clone, with its volume, which stays when a machine is deleted."""
+    if name in run.ask("vm list"):
+        run.ask(f"vm stop {name}"); run.ask(f"vm delete {name}")
+    if name in run.ask("stor list"):
+        run.ask(f"stor delete {name}")
+    if name in run.g.names: run.g.names.remove(name)
+    left = run.ask("vm list") + run.ask("stor list")
+    if name in left: run.b.ok(f"{name} can be taken away", False, left)
+
+
+def as_before(run, what, name="web", others=()):
+    """After a clone that did not come to be: the machine goes on, and there is nothing else, neither a machine nor a volume nor something unfinished."""
+    a = run.counts(name); time.sleep(0.5); c = run.counts(name)
+    run.b.ok(f"{what}: {name} goes on, and lost nothing", a[1] == c[1] == 0 and c[0] > a[0] and c[2] < 4000, (a, c))
+    listed, kept, status = run.ask("vm list"), run.ask("stor list"), run.ask("vm job")
+    run.b.ok(f"{what}: there is nothing of the clone", "web2" not in listed + kept and "no job" in status and "recover" not in kept, (listed, kept) if "web2" in listed + kept else "")
+
+
+def fail(b):
+    with b.runs("fail") as run:
+        for line in ("stor format", "net switch lab", *GATES):
+            run.ask(line)
+        run.makes("web", net=("net plug web lab 10",))
+        run.makes("third", mib=256, vcpus=1, disk=0, net=("net plug third lab 10",))
+        run.works("web")
+        said = run.g.at("web", GONE); b.ok("the helper is taken away", said == "0", said)
+        said, took = run.ends("vm clone web web2")
+        b.ok("no helper: refused, and said why", "network identity handoff unavailable" in said and took < 12, f"{took:.1f} s: {said}")
+        as_before(run, "no helper")
+        away(run)
+        said = run.g.at("web", AGAIN); b.ok("the helper is back", said == "1", said)
+        # At each phase that can be hit from outside, and at many moments.
+        hit = {}
+        for n in range(a_few(b, 14)):
+            run.begins("vm clone web web2")
+            time.sleep((0.2, 0, 0.35, 1.5, 0.05, 0.1, 0.15, 0.25, 0.3, 0.4, 0.45, 0.5, 0.6, 0.8)[n % 14])
+            at = run.ask("vm job"); word = (re.search(r": ([a-z' ]+)", at) or [0, "no job"])[1]
+            said = run.ask("vm cancel")
+            end = time.monotonic() + 60
+            while "no job" not in run.ask("vm job") and time.monotonic() < end:
+                time.sleep(0.2)
+            listed = run.ask("vm list")
+            if "goes back" in said:
+                hit[word] = hit.get(word, 0) + 1
+                as_before(run, f"cancelled while {word}")
+            elif "web2" in listed:
+                hit["too late"] = hit.get("too late", 0) + 1
+                away(run)
+        # While the machine is asked whether it could take another identity: its helper stands still, so that this lasts.
+        run.g.at("web", f"pkill -STOP -f 'perl {HELPER}'"); run.begins("vm clone web web2"); time.sleep(1)
+        at = run.ask("vm job"); said = run.ask("vm cancel"); b.ok("cancelled while it is asked", "goes back" in said and "copying" not in at, (at, said))
+        end = time.monotonic() + 20
+        while "no job" not in run.ask("vm job") and time.monotonic() < end: time.sleep(0.2)
+        as_before(run, "cancelled while it is asked"); run.g.at("web", f"pkill -CONT -f 'perl {HELPER}'")
+        b.ok("cancelled while its memory is copied, and once too late", hit.get("copying", 0) > 0 and hit.get("too late", 0) > 0, hit)
+        away(run)
+        # An address that somebody has.
+        said = run.g.at("third", TAKES.replace("ADDR", "10.40.10.4")); b.ok("the third machine takes the address that the clone is to have", "has it" in said, said)
+        said, took = run.ends("vm clone web web2")
+        listed = run.ask("vm list")
+        b.ok("an address that is taken: the clone is stopped, and that is said", "clone network activation failed, child stopped" in said, f"{took:.1f} s: {said}")
+        b.ok("the clone is there, stopped, and the machine runs", re.search(r"web2\b.*stopped", listed) is not None and listed.count("running") == 2, listed)
+        a = run.counts("web"); b.ok("web goes on, and lost nothing", a[1] == 0, a)
+        away(run)
+        said = run.g.at("web", NEVER).split(); b.ok("another helper is there, which never ends", said == ["1", "1"], said)
+        said, took = run.ends("vm clone web web2")
+        b.ok("a helper that never ends: the clone is stopped after the limit", "clone network activation failed, child stopped" in said and 15 < took < 45, f"{took:.1f} s: {said}")
+        a = run.counts("web"); time.sleep(0.5); c = run.counts("web")
+        b.ok("web goes on, and lost nothing", a[1] == c[1] == 0 and c[0] > a[0], (a, c))
+        # What was kept is a machine like any other: its disk is as after a loss of power at the cut.
+        run.g.at("web", AGAIN); run.ask("vm start web2", timeout=60); run.g.names.append("web2"); run.g.login("web2")
+        a, c = run.who("web"), run.who("web2")
+        b.ok("started, it is a machine of its own", a["mac"] != c["mac"] and a["address"] != c["address"] and a["machine"] != c["machine"], (a, c))
+        said = run.ask("vm clone web web2"); b.ok("a name that is there is refused at once", "begun" not in said, said)
+
+
+def a_few(b, n): return n if not b.a.short else max(4, n // 3)
+
+
+def cold(b):
+    with b.runs("cold") as run:
+        run.ask("stor format")
+        run.makes("web"); run.makes("bare", mib=256, vcpus=1, disk=0)
+        run.works("web")
+        said, took = run.ends("vm clone bare bare2")
+        b.ok("one without a disk is cloned while it runs", "it runs" in said, f"{took:.1f} s: {said}")
+        if "it runs" in said:
+            run.g.names.append("bare2")
+            a, c = run.who("bare"), run.who("bare2")
+            b.ok("each is who it is", a["mac"] != c["mac"] and a["address"] != c["address"], (a, c))
+            run.ask("vm stop bare2")
+        said, took = run.ends("vm clone web web2 cold")
+        listed = run.ask("vm list")
+        b.ok("cold: a machine that runs is cloned from its disk, and the clone is stopped", "created vm" in said and "it runs" not in said and re.search(r"web2\b.*stopped", listed) is not None, said)
+        a = run.counts("web"); b.ok("web goes on, and lost nothing", a[1] == 0 and a[2] < 2000, a)
+        run.ask("vm stop web")
+        said, took = run.ends("vm clone web web3")
+        listed = run.ask("vm list")
+        b.ok("one that is stopped is cloned as before", "created vm" in said and "it runs" not in said and re.search(r"web3\b.*stopped", listed) is not None, said)
+        for n in ("web", "web3"):
+            run.ask(f"vm start {n}", timeout=60)
+        run.g.names.append("web3"); run.g.login("web"); run.g.login("web3")
+        a, c = run.who("web"), run.who("web3")
+        b.ok("both start, and each is who it is", a["mac"] != c["mac"] and a["address"] != c["address"] and a["machine"] != c["machine"], (a, c))
+
+
+# The card's driver goes and comes again and again, which resets its rings.
+RESETS = r"""(echo $BASHPID > /run/resets; while :; do for d in /sys/bus/virtio/drivers/virtio_net/virtio*; do n=${d##*/}; echo $n > /sys/bus/virtio/drivers/virtio_net/unbind; sleep 0.02; echo $n > /sys/bus/virtio/drivers/virtio_net/bind; done; sleep 0.05; done > /dev/null 2>&1 &)"""
+
+
+def odd(b):
+    """What a machine can be in the middle of at the cut."""
+    with b.runs("odd") as run:
+        run.ask("stor format")
+        run.makes("web", vcpus=max(3, b.a.vcpus))
+        run.works("web")
+        said = run.g.at("web", "echo 0 > /sys/devices/system/cpu/cpu2/online; cat /sys/devices/system/cpu/online")
+        b.ok("one of its processors is off", said.startswith("0-1"), said)
+        # Input that nobody has read yet: typed while the shell there sleeps, and read after the cut by both.
+        run.sh.console_attach("web"); run.sh.io.sendall(b"sleep 12; read -r x; echo $x > /run/typed\nkept across the cut\n"); time.sleep(0.5); run.sh.console_detach()
+        said, took = run.ends("vm clone web web2")
+        b.say(f"  {took:.1f} s: {said}")
+        if not b.ok("web is cloned", "it runs" in said):
+            return
+        run.g.names.append("web2")
+        time.sleep(12)
+        got = [run.g.at(n, "cat /run/typed") for n in ("web", "web2")]
+        b.ok("what was typed and not read is there in both", got == ["kept across the cut"] * 2, got)
+        got = [run.g.at(n, "echo 1 > /sys/devices/system/cpu/cpu2/online; sleep 0.5; cat /sys/devices/system/cpu/online; taskset -c 2 hostname 2>&1") for n in ("web", "web2")]
+        b.ok("the processor that was off comes back in each", all(g.startswith("0-2") for g in got), got)
+        both(run, "web", "web2")
+        away(run)
+        run.g.at("web", RESETS)
+        for n in range(a_few(b, 6)):
+            said, took = run.ends("vm clone web web2")
+            b.say(f"  while its card's driver goes and comes, {n + 1}: {took:.1f} s: {said.splitlines()[-3:]}")
+            c = run.counts("web"); b.ok("web goes on, and lost nothing", c[1] == 0, c)
+            # The clone has a card at that moment, or its helper finds none and says so.
+            if "it runs" in said:
+                run.g.names.append("web2"); c = run.counts("web2"); b.ok("so does the clone", c[1] == 0 and c[0] > 1, c)
+            else:
+                b.ok("the clone is stopped, as it has no card to be somebody with", "clone network activation failed, child stopped" in said, said)
+            away(run)
+        run.g.at("web", "kill $(cat /run/resets); sleep 0.2; for d in /sys/bus/virtio/devices/*; do echo ${d##*/} > /sys/bus/virtio/drivers/virtio_net/bind; done 2> /dev/null; sleep 5")
+        said, took = run.ends("vm clone web web2"); b.ok("and once the driver stays, web is cloned", "it runs" in said, f"{took:.1f} s: {said}")
+        if "it runs" in said:
+            run.g.names.append("web2"); both(run, "web", "web2")
+
+
+PARTS = {"private": private, "access": access, "trunk": trunk, "bridge": bridge, "cold": cold, "fail": fail, "odd": odd}
+
+
+def main():
+    a = argparse.ArgumentParser(); a.add_argument("out"); a.add_argument("--tree", default=os.path.dirname(HERE)); a.add_argument("--part", action="append", choices=list(PARTS))
+    a.add_argument("--vcpus", type=int, default=2); a.add_argument("--smp", type=int, default=4); a.add_argument("--mib", type=int, default=512); a.add_argument("--short", action="store_true", help="fewer rounds")
+    a = a.parse_args()
+    a.out, a.tree = os.path.realpath(a.out), os.path.realpath(a.tree)
+    os.makedirs(a.out)
+    b = Bench(a)
+    for part in a.part or list(PARTS):
+        b.say(f"{part}: {a.vcpus} virtual processors, {a.smp - 1} real ones for machines, {a.mib} MiB, load {os.getloadavg()[0]:.1f}")
+        try:
+            PARTS[part](b)
+        except Exception as e:
+            b.ok(f"{part} ran to its end", False, f"{type(e).__name__}: {str(e)[-1500:]}"); traceback.print_exc(file=b.text)
+    b.say(f"{b.right} right, {b.wrong} wrong")
+    return b.wrong != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

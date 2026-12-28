@@ -180,6 +180,14 @@ void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
 static int answers; static void (*called)(void);
 void __wrap_hw_ipi(void *h, u64 to, u64 c) { if (called) called(); }
 static u64 vmcs[0x8000];
+/* The first processor comes from the firmware when it is called, and only then says of what kind it is. */
+static u64 other_kind;
+static void comes_other(void) { shared_words[1536] = other_kind; shared_words[512] = 1; }
+/* The VMCS that a record is tried with: how often one was begun, and whether the processor takes none. The tables' pages are the processor's own. */
+static int begun, takes_none;
+u64 __wrap_hw_vmclear(void *h, u64 region) { begun++; return takes_none; }
+u64 __wrap_hw_vmptrld(void *h, u64 region) { return 0; }
+void __wrap_hw_store_page(void *h, u64 page, u64 *entries) {}
 u64 __wrap_hw_vmread(void *h, u64 field, u64 *out) { *out = vmcs[field % 0x8000]; return 0; }
 u64 __wrap_hw_vmwrite(void *h, u64 field, u64 value) { vmcs[field % 0x8000] = value; return 0; }
 
@@ -238,9 +246,21 @@ static void net(void *hw, u64 *layout, void *turns, u64 ring) {
         is("ends in the ring that was", used(OLD), !k);
         is("ends in the ring that is", used(NEW), 0);
         if (k) {
-            u64 r = STEP(); if (r == none) r = STEP();
+            u64 r = STEP(); if (r == none && ring == SENT) r = STEP();   /* a frame for the machine is not lost over that */
             is("the next frame", r, did); is("ends in the ring that is, then", used(NEW), 1); is("whose", used_head(NEW, 0), 7);
         }
+    }
+}
+
+/* The first frame for a machine whose driver just began its ring anew, and one for a ring that is not there yet. */
+static void first_frame(void *hw, u64 *layout, void *turns) {
+    for (int wide = 0; wide < 2; wide++) {
+        #define FIRST() (wide ? t_net_give_wide : t_net_give)(hw, layout, turns, VM, 0, 60)
+        put(wide ? "the first frame from a switch after a driver's reset\n" : "the first frame after a driver's reset\n");
+        fresh(NET); reset(NET); *at(NET + 32) = 0; is("while there is no ring", FIRST(), 64);
+        reset(NET); part(NEW, 7, DATA, 70, 2, 0); offer(NEW, 7); is("who gets it", FIRST(), VM);
+        is("ends in the ring that is", used(NEW), 1); is("whose", used_head(NEW, 0), 7); is("ends in the ring that was", used(OLD), 0);
+        part(NEW, 8, DATA, 70, 2, 0); offer(NEW, 8); is("the second", FIRST(), VM); is("its end is the second", used(NEW), 2);
     }
 }
 
@@ -598,6 +618,7 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("the processor said of what kind it is", kind != 0, 1);
     shared_words[512] = 1;                                            /* and that it is here */
     shared_words[1536] = kind + 1; is("places on another kind are none", R2(ONLY_ROOM, 2, 5), 5); is("which stop ends", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
+    shared_words[512] = shared_words[1536] = 0; other_kind = kind + 1; called = comes_other; is("nor on one that comes from the firmware and is of another", R2(ONLY_ROOM, 2, 5), 5); called = 0; is("it came", shared_words[512] == 1 && shared_words[1536] == kind + 1, 1); is("stopped too", R2(STOP, 0, 0), 1);
     shared_words[1536] = kind; for (int i = 0; i < 15; i++) given_words[i] = 77; is("one place is too few", R2(ONLY_ROOM, 2, 5), 2); is("stopped", R2(STOP, 0, 0), 1); for (int i = 0; i < 16; i++) given_words[i] = 0;
     for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k];
     is("room", R2(ONLY_ROOM, 2, 5), 0); is("for this job", held[0], 5); is("for this one", held[1], other + 1); is("it is closed", shared_words[t_place(0, other, 49)], 5);
@@ -608,11 +629,13 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("not before the cut's job", R(ASIDE, 1, 6), 0); is("nor another machine's", R2(ASIDE, 1, 5), 0);
     is("out", R(OUT, 1, 5), 1); for (int i = 0; i < 1024; i++) again[i] = r[i];
     is("and the same again", R(OUT, 1, 5), 1); bad = 0; for (int i = 0; i < 1024; i++) bad += r[i] != again[i]; is("words that differ", bad, 0);
-    slow = NEVER; is("one that is silent", R(OUT, 1, 5), 0); is("is not set aside", R(ASIDE, 1, 5), 0); is("nor is a place told to wait", R2(WAIT, 1, 5), 0); slow = 0; AP(0, 0, 0);
+    slow = NEVER; is("one that is silent", R(OUT, 1, 5), 0); is("is not set aside", R(ASIDE, 1, 5), 0); is("nor is a place told to wait", R2(WAIT, 1, 5), 0); { u64 was = mail[0]; mail[0] = 0; is("not even in a mailbox that is free", R2(WAIT, 0, 5), 0); mail[0] = was; } slow = 0; AP(0, 0, 0);
     is("set aside", R(ASIDE, 1, 5), 1); is("where it is parked", held[21] / 65536 % 65536, SECOND + 1); is("whose", held[3], vm + 1); is("once", R(ASIDE, 1, 5), 0);
     is("its mailbox is the copy's", R2(WAIT, 1, 5), 1);
     for (int i = 0; i < 1024; i++) r[i] = again[i];                   /* as it was given before the silence */
-    is("in", R2(IN, 1, 5), 1); is("parked where it was held", WORD(at1, 24), 5); is("the machine still is", WORD(SECOND, 24), 5);
+    begun = 0; takes_none = 1; is("one that no VMCS can be built of here is refused", R2(IN, 1, 5), 0); is("it was tried", begun, 1); takes_none = 0;
+    is("nothing of it stays", WORD(at1, 24) || WORD(at1, 0) || kept[at1][0], 0); is("the machine is where it was", WORD(SECOND, 24) == 5 && kept[SECOND][0] == 0x2222, 1);
+    begun = 0; is("in", R2(IN, 1, 5), 1); is("built before that was said", begun, 1); is("parked where it was held", WORD(at1, 24), 5); is("the machine still is", WORD(SECOND, 24), 5);
     PK(GO, 5); is("which does not go on before the copy", given_words[SECOND], 0);
     R2(WHEN, t_park(hw, turns, disks, 6, vm, 0), 5); t_park(hw, turns, disks, GO, other, 5); is("nor the copy without all of its processors", given_words[at1], 0);
     /* What happens when it is given up here: the copy first, and then the machine goes on from where it is noted. */
@@ -1199,6 +1222,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     meet(hw, layout, turns, disks, DISK);
     meet(hw, layout, turns, disks, SENT);
     meet(hw, layout, turns, disks, NET);
+    first_frame(hw, layout, turns);
     lengths(hw, layout, turns);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);

@@ -17,6 +17,7 @@ pub from native.Bool use eqb, ltb
 from native.Bool use leb
 from std.List use List, [], ◌∷◌
 from Rattle.rv_nvme.types use Slots
+from Rv.Data use Config, Layout
 from Rattle.rv_nvme.specs use Traffic, Slate
 from Rattle.rv_vm.types use Fork, Local, Request, Saved, Stage, Turns
 from Rattle.rv_hw.types use GuestRegs
@@ -259,6 +260,12 @@ Late old new told tnew i age = get_or tnew.anew i 0 ≢ age
 abbrev pub BeganAnew : Machine → Machine → Turns → Turns → ℕ → Bool → Type 0
 BeganAnew old new told tnew i none = get_or tnew.anew i 0 ≢ get_or told.anew i 0
   → (none ≡ true) × (new.tells ≡ old.tells) × (new.told ≡ old.told) × Begins told tnew i
+
+-- A frame for a machine: whether the driver began the ring anew was asked first, and what is so of `BeganAnew` is so from there. So a
+-- ring that began anew before that is no reason to give nothing.
+unfoldable pub GaveAnew : Machine → Machine → Turns → Turns → ℕ → Bool → Type 0
+GaveAnew old new told tnew vm none = (mid : Machine) × (at : Turns) × (mid ≡ record old { taken = mid.taken; takes = mid.takes })
+  × Refreshed told at (turn_of vm 20) (mid.taken (anew_at vm 20)) × BeganAnew mid new at tnew (turn_of vm 20) none
 
 -- The request is the next in the ring; its header is where its first descriptor says; and it is what the machine wrote
 -- there: 0 is to read, 1 to write and 4 to flush, and the sector is eight bytes further. By the reads from `n` on, one
@@ -854,6 +861,10 @@ HandsOnly old new = new ≡ record old { msr = new.msr; loaded = new.loaded; con
 -- The place is parked for the job, with virtual processor `k` of machine `vm`: 24 is `OWN_PARKED`, and 25 `OWN_KEPT`.
 unfoldable pub KeptFor : Local → ℕ → ℕ → ℕ → ℕ → Type 0
 KeptFor l slot vm k job = (job ≢ 0) × (word l slot 24 ≡ job) × (word l slot 25 ≢ 0) × ((word l slot 25 - 1) % 64 ≡ vm) × (word l slot 25 / 256 % 64 ≡ k)
+
+-- The VMCS is one that a machine can be entered with, whose memory is in ratvisor's pool, and has the fields that are kept for place `slot`.
+unfoldable pub BuiltFor : Machine → Config → Layout → Saved → ℕ → Type 0
+BuiltFor m config layout s slot = ((base : ℕ) × (size : ℕ) × VmFits layout (vm_of base size 0) × VmLaunchable m config layout (vm_of base size 0)) × GivesFields s slot m
 
 -- Nothing of a record, of a profile or of a job is left.
 unfoldable pub Blank : Stage → Type 0

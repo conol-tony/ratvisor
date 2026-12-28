@@ -2307,7 +2307,7 @@ fn blank(hw: &mut Hw, from: u64)
 
 /// Gives the machine the frame of `len` bytes that is `FRAME` bytes past `from` in the buffer, if
 /// it has room for it, and it is not longer than `most`. The result is the machine that got it, or 64.
-fn give_frame(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64, most: u64) -> u64
+fn give_now(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64, most: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) × (most ≤ 1518) }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
     ensures only { specs.OnlyTurn turns.old turns.new (specs.turn_of vm 20) }
@@ -2347,6 +2347,24 @@ fn give_frame(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u6
     vm % 64
 }
 
+/// Gives the machine a frame, as `give_now` does. If the driver began the ring anew since the last look, that is taken in
+/// first, so that the first frame after it is not lost: from then on, `ring_at` is 0 or where the new ring is.
+fn give_frame(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64, most: u64) -> u64
+    requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) × (most ≤ 1518) }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures only { specs.OnlyTurn turns.old turns.new (specs.turn_of vm 20) }
+    ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + len) 1 }
+    ensures bound { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from (10 + most) 1 }
+    ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
+    ensures told { result ≢ 64 → (bytes : ℕ) × (bytes ≤ 10 + len) × specs.Answered hw.old hw.new (hw.old.share.at (vm % 64)) bytes }
+    ensures anew { specs.GaveAnew hw.old hw.new turns.old turns.new vm (specs.eqb result 64) }
+    ensures puts { specs.PutsIn hw.old hw.new from 10 }
+    ensures shown { specs.Showed hw.old.share hw.new.share (from + 10) }
+{
+    settle_ring(hw, turns, vm, NET);
+    give_now(hw, layout, turns, vm, from, len, most)
+}
+
 /// `give_frame` for all that has no tag: up to 1514 bytes.
 pub fn net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old × (from ≤ 133120) }
@@ -2356,7 +2374,7 @@ pub fn net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: 
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1524 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
     ensures told { result ≢ 64 → (bytes : ℕ) × (bytes ≤ 10 + len) × specs.Answered hw.old hw.new (hw.old.share.at (vm % 64)) bytes }
-    ensures anew { specs.BeganAnew hw.old hw.new turns.old turns.new (specs.turn_of vm 20) (specs.eqb result 64) }
+    ensures anew { specs.GaveAnew hw.old hw.new turns.old turns.new vm (specs.eqb result 64) }
     ensures puts { specs.PutsIn hw.old hw.new from 10 }
     ensures shown { specs.Showed hw.old.share hw.new.share (from + 10) }
 {
@@ -2372,7 +2390,7 @@ pub fn net_give_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, f
     ensures most { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) from 1528 1 }
     ensures who { (result ≡ 64) ⊎ (result ≡ vm % 64) }
     ensures told { result ≢ 64 → (bytes : ℕ) × (bytes ≤ 10 + len) × specs.Answered hw.old hw.new (hw.old.share.at (vm % 64)) bytes }
-    ensures anew { specs.BeganAnew hw.old hw.new turns.old turns.new (specs.turn_of vm 20) (specs.eqb result 64) }
+    ensures anew { specs.GaveAnew hw.old hw.new turns.old turns.new vm (specs.eqb result 64) }
     ensures puts { specs.PutsIn hw.old hw.new from 10 }
     ensures shown { specs.Showed hw.old.share hw.new.share (from + 10) }
 {
@@ -4202,10 +4220,11 @@ fn called(hw: &Hw, cpu: u64) -> bool
 /// Does what such a call asks, if it is the part that has to come next for the job that the mailbox has now, and the place is that job's:
 /// parked for it, or free for it. Anything else is refused, and the stage is scrubbed. The answer is the last that this processor writes
 /// to the mailbox, so once it is there nothing of the call is under way any more. No virtual processor is loaded.
-fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut Stage, cpu: u64)
+fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut Stage, cpu: u64)
     requires { cpu < 512 }
+    requires host { (specs.root ≤ hw.old.mode) × (layout.now.pages ≡ hw.old.pages) × specs.LayoutFits (specs.layout_of layout.now) × (specs.together ≤ hw.old.agreed) }
     ensures {
-        (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
           × (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs)
     }
     ensures keeps { specs.StillCarry saved.old saved.new }
@@ -4228,7 +4247,7 @@ fn answer_call(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Confi
     } else if !free {
         false
     } else {
-        take_part(hw, local, saved, config, stage, vm, k, slot, cpu, part)
+        take_part(hw, local, saved, config, layout, stage, vm, k, slot, cpu, part)
     };
     if !good || stage.next == PART_NONE {
         wipe_stage(stage);
@@ -4245,11 +4264,32 @@ fn comes_next(stage: &Stage, vm: u64, k: u64, slot: u64, job: u64, part: u64) ->
     job != 0 && stage.job == job && stage.whose == 1 + vm + 0x100 * (k + 0x100 * slot) && stage.next == part
 }
 
-/// The part `part` of a record or of its profile. The place holds no machine.
-fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, stage: &mut Stage, vm: u64, k: u64, slot: u64, cpu: u64, part: u64) -> bool
-    requires { (vm < 64) × (k < 64) × (slot < 16) × (cpu < 512) × (hw.old.share.order slot ≡ 0) }
+/// Builds the VMCS and the tables of a place that got a record, by the same steps as for its turn (`load`), and with the machine's memory. So a
+/// record that cannot be loaded here is found while the machine that it is of can still go on. Its turn builds all of it again.
+fn builds(hw: &mut Hw, saved: &Saved, config: &Config, layout: &Layout, base: u64, size: u64, slot: u64) -> bool
+    requires { slot < 16 }
+    requires host { (specs.root ≤ hw.old.mode) × (layout.now.pages ≡ hw.old.pages) × specs.LayoutFits (specs.layout_of layout.now) × (specs.together ≤ hw.old.agreed) }
     ensures {
-        (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
+          × (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs)
+    }
+    ensures built { result ≡ true → specs.BuiltFor hw.new (specs.config_of config.now) (specs.layout_of layout.now) saved.now slot }
+{
+    if !vm_fits(layout, base, size) {
+        return false;
+    }
+    if !become_vm(hw, config, layout, base, size, 0) {
+        return false;
+    }
+    restore(hw, saved, slot)
+}
+
+/// The part `part` of a record or of its profile. The place holds no machine.
+fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut Stage, vm: u64, k: u64, slot: u64, cpu: u64, part: u64) -> bool
+    requires { (vm < 64) × (k < 64) × (slot < 16) × (cpu < 512) × (hw.old.share.order slot ≡ 0) }
+    requires host { (specs.root ≤ hw.old.mode) × (layout.now.pages ≡ hw.old.pages) × specs.LayoutFits (specs.layout_of layout.now) × (specs.together ≤ hw.old.agreed) }
+    ensures {
+        (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) × (hw.new.share ≡ hw.old.share)
           × (hw.new.last_regs ≡ hw.old.last_regs) × (hw.new.last_vmcs ≡ hw.old.last_vmcs)
     }
     ensures keeps { specs.StillCarry saved.old saved.new }
@@ -4263,6 +4303,8 @@ fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config,
     // only the shell's processor knows what that word is.)
     ensures empty { result ≡ true → part ≡ 16 → (specs.word local.old slot 0 ≡ 0) × (specs.word local.old slot 24 ≡ 0) }
     ensures arrived { result ≡ true → part ≡ 16 → (job : ℕ) × specs.BoundTo stage.old vm k slot job × specs.KeptFor local.new slot vm k job }
+    // And its VMCS was built from the record, as for a turn, before anybody is told that the record is here.
+    ensures built { result ≡ true → part ≡ 16 → specs.BuiltFor hw.new (specs.config_of config.now) (specs.layout_of layout.now) saved.new slot }
 {
     let out = mail(hw, k, MAIL_ORDER) == ORDER_PARK;
     let job = ordered(hw, vm, k, cpu, slot, if out { ORDER_PARK } else { ORDER_IMPORT });
@@ -4303,6 +4345,10 @@ fn take_part(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config,
         part_in(hw, stage, k, part - PART_IN);
         if part == PART_IN {
             if !hand_in(hw, local, saved, config, stage, vm, k, slot, mail(hw, k, MAIL_COUNT), job) {
+                return false;
+            }
+            if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) {
+                discard(hw, local, saved, slot);
                 return false;
             }
             answer(hw, k, job, HOW_PARKED);
@@ -4371,13 +4417,14 @@ fn take_over(hw: &mut Hw, local: &mut Local, saved: &mut Saved, layout: &Layout,
 
 /// Does all that the shell's processor asks of this one. No virtual processor is loaded.
 fn take_over_and_answer(hw: &mut Hw, local: &mut Local, saved: &mut Saved, config: &Config, layout: &Layout, stage: &mut Stage, cpu: u64)
-    requires { (cpu < 512) × specs.LayoutFits (specs.layout_of layout.now) }
-    ensures { (hw.new.mode ≡ hw.old.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
+    requires { cpu < 512 }
+    requires host { (specs.root ≤ hw.old.mode) × (layout.now.pages ≡ hw.old.pages) × specs.LayoutFits (specs.layout_of layout.now) × (specs.together ≤ hw.old.agreed) }
+    ensures { (specs.root ≤ hw.new.mode) × (hw.new.pages ≡ hw.old.pages) × (hw.new.agreed ≡ hw.old.agreed) }
     ensures all { specs.AllCarry hw.old.last_regs hw.old.last_vmcs saved.old 16 → specs.AllCarry hw.new.last_regs hw.new.last_vmcs saved.new 16 }
 {
     take_over(hw, local, saved, layout, cpu);
     if called(hw, cpu) {
-        answer_call(hw, local, saved, config, stage, cpu);
+        answer_call(hw, local, saved, config, layout, stage, cpu);
     }
 }
 

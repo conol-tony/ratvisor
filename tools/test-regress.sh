@@ -27,6 +27,11 @@ sed -i 's|^    told: u64,$|    pub told: u64,|' $out/src/rv_shell/lib.rt
 [ "$(diff crates/rv_shell/src/lib.rt $out/src/rv_shell/lib.rt | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no told in rv_shell's Shell" >&2; exit 1; }
 sed -i -E 's/^fn (virtio_write|virtio_read|has|exit_vm_cpuid)\(/pub fn \1(/' $out/src/rv_vm/lib.rt
 [ "$(diff crates/rv_vm/src/lib.rt $out/src/rv_vm/lib.rt | grep -c '^>')" = 4 ] || { echo "test-regress.sh: no virtio_write, virtio_read, has or exit_vm_cpuid in rv_vm" >&2; exit 1; }
+# A VMCS is built of a record before that is said to be in. No program can do that, so here it only says whether it is begun: vm-park.py and
+# vm-clone.py have the rest.
+awk '/^fn builds\(/ { its = 1 } its && /become_vm\(/ { sub(/!become_vm\(.*\) \{/, "rv_hw::hw_vmclear(hw, 0) != 0 {"); its = 0 } { print }' $out/src/rv_vm/lib.rt > $out/src/rv_vm/lib.new
+[ "$(diff $out/src/rv_vm/lib.rt $out/src/rv_vm/lib.new | grep -c '^>')" = 1 ] || { echo "test-regress.sh: no builds in rv_vm" >&2; exit 1; }
+mv $out/src/rv_vm/lib.new $out/src/rv_vm/lib.rt
 # What it does with a place that is new is private too, so a function of the test's own is put behind it.
 cat tools/regress/inside.rt >> $out/src/rv_vm/lib.rt
 # So is what an inventory has to be for the shell: the test gives it the cases of graphs.txt, as test-volumes.py gives them to inventory.py.
@@ -61,7 +66,7 @@ gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-
 # The assembly layer as it is built, with the names of the memory that the script looks at.
 objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind rv_files cpu_count taken_words) build/hv.o $out/hv.o
 wraps=()
-for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put hw_word_put hw_index hw_cpus hw_wait hw_fresh hw_slot_save hw_slot_out hw_slot_in; do wraps+=(--wrap=$name); done
+for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_vmclear hw_vmptrld hw_store_page hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put hw_word_put hw_index hw_cpus hw_wait hw_fresh hw_slot_save hw_slot_out hw_slot_in; do wraps+=(--wrap=$name); done
 ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o
 $rattle link --unproved --crate-name regress --table-space 65536 --output $out/regress --image $out/regress.image "${objects[@]}" $library/core/core.rts
 chmod +x $out/regress
