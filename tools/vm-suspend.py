@@ -2,7 +2,7 @@
 """Suspends, resumes and restores machines in QEMU/KVM, over a QEMU that is started anew in between: the release gate of `vm suspend`, `vm resume`,
 `vm restore`, `stor images`, `stor image` and `stor discard` (job kinds 1, 2, 3 and 6).
 
-usage: vm-suspend.py OUT [--tree DIR] [--usb] [--part PART]... [--vcpus N] [--smp N] [--mib N] [--flush] [--sector] [--cuts N]
+usage: vm-suspend.py OUT [--tree DIR] [--usb] [--part PART]... [--vcpus N] [--smp N] [--mib N] [--flush] [--sector] [--cuts N] [--share N --of N]
 
 DIR is a built tree of ratvisor whose LIVE_SAVE is true (default: this one). OUT must not be there yet; it gets report.txt and each run's console. Needs
 tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch files, which are removed. The exit status is 0 if all is as it should be.
@@ -15,6 +15,9 @@ tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch f
   cancel    a cancel in each phase of a save, a resume and a restore: the machine goes on, or the image stays, or it is too late
   cut-suspend, cut-resume, cut-restore
             QEMU killed --cuts times in one of them, in each phase that it has, and started again: what was before, or what is after, whole, and `stor recover` twice
+  writes-suspend, writes-resume, writes-restore, writes-clone
+            QEMU killed at one write or flush of one of them after the other: before the drive did it, after it did and before it said so, and at a flush with all lost that
+            was not flushed before. All that go to the inventory, all flushes, and some of those that take the memory; and the generation is the one that is expected there
   blocked   the drive goes away in the middle: the machine stays held, `vm stop` ends it for good, and what the drive says when it is back
   timing    how long a save and a resume take
 
@@ -75,7 +78,7 @@ class Served:
 
     def runs(self):
         try:
-            line = self.door.accept()[0]
+            line = self.door.accept()[0]; self.other = struct.unpack("3i", line.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
             def get(n):
                 got = b""
                 while len(got) < n:
@@ -100,13 +103,53 @@ class Served:
                     self.failed += 1
                     if how == "silent": time.sleep(max(0, came + 40 - time.monotonic()))
                     line.sendall(struct.pack(">IIQ", 0x67446698, 5, name)); continue
-                if kind == 1: os.pwrite(self.file, data, at)
+                if kind in (1, 3) and not self.does(kind, at, data): return
                 line.sendall(struct.pack(">IIQ", 0x67446698, 0, name) + (os.pread(self.file, long, at) if kind == 0 else b""))
         except (EOFError, OSError):
             pass
 
+    def does(self, kind, at, data):
+        if kind == 1: os.pwrite(self.file, data, at)
+        return True
+
     def ends(self):
         self.door.close(); os.unlink(self.path)
+
+
+class Counted(Served):
+    """One that notes each write (1) and flush (3) from `counts` on, with the generation of a selector that is written. At the one with the number `stop` QEMU is killed:
+    `before` it is done; `after` it was, but before QEMU hears of it; or `lost`, at a flush, with everything undone that was written since the one before."""
+    def __init__(self, path, file, selector):
+        self.selector, self.log, self.undo, self.stop, self.how_, self.on, self.killed, self.over = selector, [], [], -1, "", False, threading.Event(), False
+        super().__init__(path, file)
+
+    def runs(self):
+        while not self.over: super().runs()          # a boot that measured its counter badly is done again
+
+    def counts(self, stop=-1, how=""):
+        self.log, self.undo, self.stop, self.how_ = [], [], stop, how; self.on = True
+
+    def kills(self):
+        # The one at the other end of the socket, which is the QEMU that this run started.
+        os.kill(self.other, 9); self.on = False; self.killed.set()
+        return False
+
+    def does(self, kind, at, data):
+        if not self.on: return super().does(kind, at, data)
+        here = len(self.log) == self.stop
+        if here and self.how_ == "before": return self.kills()
+        if here and self.how_ == "lost":
+            for place, was in reversed(self.undo): os.pwrite(self.file, was, place)
+            return self.kills()
+        if kind == 1: self.undo.append((at, os.pread(self.file, len(data), at)))
+        else: self.undo = []
+        super().does(kind, at, data)
+        into = self.selector - at; new = struct.unpack_from("<Q", data, into + 24)[0] if kind == 1 and 0 <= into < len(data) else None
+        self.log.append((kind, at if kind == 1 else 0, len(data), new))
+        return self.kills() if here else True
+
+    def ends(self):
+        self.over = True; self.door.shutdown(socket.SHUT_RDWR); super().ends()
 
 
 class Bench(clone.Bench):
@@ -158,7 +201,7 @@ class Bench(clone.Bench):
     def on(self, name, disk, seconds=170, args=(), smp=None, khz=None, served=None):
         """ratvisor's shell with that file as its drive, which it writes. At the end QEMU is killed."""
         there = f"{self.out}/{name}"; os.makedirs(there, exist_ok=True)
-        soon = {} if self.a.flush else {"cache": {"no-flush": True}}
+        soon = {} if self.a.flush or served and served.endswith("counted") else {"cache": {"no-flush": True}}
         file = {"driver": "nbd", "server": {"type": "unix", "path": served}} if served else {"driver": "file", "filename": disk}
         nodes = ["-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": {**file, **soon}}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
         if self.a.usb:
@@ -366,11 +409,12 @@ def idle(run, seconds=120):
     return at
 
 
-def saved(b, disk, name="made", **more):
+def saved(b, disk, name="made", quiet=False, **more):
     """A drive with machine web on it, suspended; who it was, and how far it had counted."""
     made, run = web(b, disk, name, **more)
     try:
         mark(run, "web", "first")
+        if quiet: run.g.at("web", "pkill -f '[/]run/wrote'; sync")
         was, before = run.who("web"), run.counts("web")
         must(run, "vm suspend web", "suspended vm web as image web")
     finally:
@@ -589,6 +633,110 @@ def outside(b, disk):
             g.pending and g.pending["kind"])
 
 
+# What each publication of a job leaves, from the generation on that there was before: what is there (`old` or `new`), and what is pending.
+STEPS = {"suspend": [("old", None), ("old", "BUILD"), ("new", None)], "resume": [("old", None), ("new", "CLEAN"), ("new", None)],
+         "restore": [("old", None), ("old", "BUILD"), ("new", None)], "clone": [("old", None), ("old", "BUILD"), ("new", None)]}
+SETTLES = {None: 0, "BUILD": 2, "CLEAN": 1}          # and how many more `stor recover` makes of it
+LINES = {"suspend": ("vm suspend web", "suspended"), "resume": ("vm resume web", "resumed"), "restore": ("vm restore web w2 w2", "restored"), "clone": ("vm clone web w2", "it runs, from where")}
+
+
+def after(b, what, its, name, disk, n, base, was, before, wants=None):
+    """What there is after a cut, from generation `base` on, of which `wants` were made since if the test knows that: what was before, or what is after, whole; `stor recover`
+    twice; and the machine goes on. The result is which of the two it was, and what was pending."""
+    ok = b.ok; machines, images, names, pending = outside(b, disk); generation = b.generation; made = generation - base
+    old = {"suspend": ({"web": "ordinary"}, [], ["web"]), "resume": ({"web": "suspended"}, ["web"], []), "restore": ({"web": "suspended"}, ["web"], []),
+           "clone": ({"web": "ordinary"}, [], ["web"])}[what]
+    new = {"suspend": ({"web": "suspended"}, ["web"], []), "resume": ({"web": "ordinary"}, [], ["web"]), "restore": ({"web": "suspended", "w2": "ordinary"}, ["web"], ["w2"]),
+           "clone": ({"web": "ordinary", "w2": "ordinary"}, [], ["w2", "web"])}[what]
+    def says(got):
+        now = got[0], got[1], [x for x in got[2] if x and (x != "web" or got[0].get("web") != "suspended")]
+        return "old" if now == old else "new" if now == new else "NEITHER"
+    if wants is not None: ok(f"{its}: the drive has the generation that it was given last, {wants} after the first", made == wants, made)
+    want = STEPS[what][made] if 0 <= made < len(STEPS[what]) else None
+    ok(f"{its}: the drive has what publication {made} of a {what} leaves", (says((machines, images, names)), pending) == want, (machines, images, names, pending, want))
+    with b.on(name + "b", disk, 170) as run:
+        said = run.ask("stor recover", timeout=60); word = "recovered" if pending else "nothing to recover"; ok(f"{its}: stor recover: {word}", word in said, said)
+        settled = outside(b, disk); first_time = b.generation
+        ok(f"it is {SETTLES[pending]} generations later", first_time == generation + SETTLES[pending], (generation, first_time))
+        said = run.ask("stor recover", timeout=60); again = outside(b, disk)
+        ok("a second time there is nothing to recover, and nothing is written", "nothing to recover" in said and settled == again and b.generation == first_time, (said, first_time, b.generation))
+        machines, images, names, left = again; which = says(again)
+        ok(f"{which}, and nothing is pending", which == (want or ("NEITHER",))[0] and left is None, again)
+        running = run.ask("vm list"); ok("and nothing runs by itself", "running" not in running, "" if "running" not in running else running)
+        if machines.get("web") == "suspended":
+            if n % 3 or what != "restore":
+                must(run, "vm resume web", "resumed vm web"); run.g.names.append("web")
+                c = run.counts("web"); ok("the image is whole: web goes on from it", c[1] == 0 and c[0] >= before[0] and run.who("web") == was, c); whole(run, "web")
+                if what != "suspend": got = marks(run, "web"); ok("and its memory and disk are of one moment", got == ["first"] * 2, got)
+            else:
+                must(run, "vm restore web w9 w9", "restored image web"); goes_on(run, "w9", was, before, own=False); whole(run, "w9")
+        else:
+            has(run, "vm resume web", "not suspended")
+            run.ask("vm start web", timeout=60); run.g.names.append("web"); run.g.login("web"); whole(run, "web", power=True)
+            got = marks(run, "web"); ok("its disk has what was kept, and it booted anew", got[-1:] == ["first"], got)
+        if "w2" in machines:
+            # The branch was made, and maybe never ran: its disk is that of the moment of the save.
+            has(run, "vm start w2", "started"); run.g.names.append("w2"); run.g.login("w2"); whole(run, "w2", power=True)
+            got = marks(run, "w2"); ok("the branch starts, with the disk that web had when it was saved", got[-1:] == ["first"], got)
+    return which, pending
+
+
+def writes(b, what):
+    """QEMU is killed at one write or flush of the job after the other, each by its number from the job's first one on. The drive is this program's, so it is known what was
+    done of them, and which generation there has to be."""
+    ok, (line, word) = b.ok, LINES[what]; first = b.drive(f"w-{what}")
+    if what == "clone":
+        made, run = web(b, first, "w-made-clone")
+        try: mark(run, "web", "first"); run.g.at("web", "pkill -f '[/]run/wrote'; sync"); was, before = run.who("web"), run.counts("web"); stops(run, "web")
+        finally: made.__exit__(None, None, None)
+    else: was, before = saved(b, first, f"w-made-{what}", quiet=True)
+    selector = (volumes.Area(first).start + 1) * 512; region = selector - 512 + 704 * 512
+    door = tempfile.mkdtemp(prefix="rv-nbd-") + "/counted"; start = time.monotonic(); seen, hows = {}, {}
+
+    def job(name, disk, stop=-1, how=""):
+        """The job on that disk, up to that request; the result is what there was of them, and the generation before."""
+        drive = Counted(door, disk, selector)
+        try:
+            with b.on(name, disk, 500, served=door) as run:
+                if what == "suspend": must(run, "vm resume web", "resumed vm web")
+                if what == "clone": run.ask("vm start web", timeout=60); run.g.names.append("web"); run.g.login("web")
+                run.over(); time.sleep(0.5); outside(b, disk); base = b.generation; drive.counts(stop, how)
+                if stop < 0: must(run, line, word); run.over(); time.sleep(0.5); return drive.log, base
+                run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(line.encode() + b"\r")
+                end = time.monotonic() + 120
+                while not drive.killed.wait(0.01) and time.monotonic() < end:
+                    with contextlib.suppress(Exception): run.sh.drain_nowait()      # QEMU holds the shell up when nobody reads what it says
+                if not drive.killed.is_set(): raise Exception(f"there was no request {stop}: {len(drive.log)}")
+                return drive.log, base
+        finally: drive.ends()
+
+    disk = b.copy(first, f"w-{what}-cut"); log, base = job("w-all", disk); got = outside(b, disk)
+    flips = [n for n, o in enumerate(log) if o[3] is not None]
+    ok(f"a {what} makes {len(STEPS[what]) - 1} generations, one after the other", [log[n][3] for n in flips] == [base + 1 + n for n in range(len(STEPS[what]) - 1)], [log[n][3] - base for n in flips])
+    ok("and each selector is flushed, before anything else is written and after all that it names", all(log[n + 1][0] == 3 == log[n - 1][0] for n in flips), [log[max(0, n - 2):n + 3] for n in flips])
+    log = log[:flips[-1] + 2]           # what comes behind the last selector's flush is a machine's, not the job's
+    # All of the inventory's and their flushes, what comes before and behind them, and of all the others, which take the disk and the memory, ten all over them.
+    near = {m for n, o in enumerate(log) if o[0] == 1 and o[1] < region for m in range(n - 2, n + 3)} | set(range(12)) | set(range(len(log) - 12, len(log)))
+    small = sorted(n for n in near if 0 <= n < len(log)); rest = [n for n in range(len(log)) if n not in near]
+    some = small + sorted({rest[k * (len(rest) - 1) // 9] for k in range(10)}) if rest else small
+    flushes = [n for n in rest if log[n][0] == 3]; lost = small + [flushes[k * (len(flushes) - 1) // 4] for k in range(5)] if len(flushes) > 5 else small + flushes
+    b.say(f"  {what}: {len(log)} requests, {sum(o[0] == 3 for o in log)} of them flushes; selectors are {flips}; {len(small)} requests around those of the inventory are all cut, and {len(some) - len(small)} of the rest")
+    plan = [(n, "before") for n in sorted(some)] + [(n, "lost") for n in sorted(set(lost)) if log[n][0] == 3] + [(n, "after") for n in sorted({*flips, len(log) - 1})]
+    plan += [(n, "after") for n in sorted(some) if (n, "after") not in plan][:max(0, b.a.cuts - len(plan))]
+    for k, (n, how) in enumerate(plan):
+        if k % b.a.of != b.a.share: continue
+        disk = b.copy(first, f"w-{what}-cut"); name = f"w{what[:2]}{k}"; did, base = job(name, disk, n, how)
+        its = f"{what} cut {how} request {n} ({'a flush' if log[n][0] == 3 else 'the selector' if log[n][3] else 'a write'})"
+        kept = n + (how == "after")
+        if how == "lost": kept = max([m + 1 for m in range(n) if log[m][0] == 3], default=0)
+        ok(f"{its}: up to there the requests were what they are without a cut", [o[:3] for o in did] == [o[:3] for o in log[:n + (how == "after")]], (len(did), n))
+        which = after(b, what, its, name, disk, k, base, was, before, wants=sum(o[3] is not None for o in log[:kept]))
+        seen[which] = seen.get(which, 0) + 1; hows[how] = hows.get(how, 0) + 1
+    b.say(f"  {what}: {sum(hows.values())} cuts, {hows}; what there was, and what was pending: {seen}; {time.monotonic() - start:.0f} s")
+    if b.a.of == 1: ok("there were cuts with what was before, and with what is after", {k[0] for k in seen} == {"old", "new"} and sum(hows.values()) >= min(b.a.cuts, len(plan)), seen)
+    os.rmdir(os.path.dirname(door)); b.gone(first, disk)
+
+
 def cuts(b, what):
     """QEMU is killed while it saves, resumes or restores. It stands still first, so the phase that it was in is known. What there was before is one file, a copy of
     which is there for each cut. The run that only says how long it takes counts for nothing."""
@@ -610,6 +758,7 @@ def cuts(b, what):
                 continue
             phase, part = plan[n]
             for tried in range(10):
+                outside(b, disk); base = b.generation
                 run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(line.encode() + b"\r")
                 if phase < 0:
                     time.sleep(random.random() * 0.02); run.qmp("stop"); at = run.job()[2] or -1; break
@@ -622,43 +771,17 @@ def cuts(b, what):
                 else: stops(run, "w2"); has(run, "vm delete w2", "deleted"); has(run, "stor delete w2", "deleted")
         ended[at] = ended.get(at, 0) + 1
         if phase > 0 and at <= 0 and len(plan) < 2 * b.a.cuts + 5: plan.append((5, random.uniform(0.1, 0.9)))      # the job was over: another one, while the memory goes
-        machines, images, names, pending = outside(b, disk); generation = b.generation
-        with b.on(name + "b", disk, 170) as run:
-            its = f"{n + 1}: {what} cut {'in phase ' + str(at) if at >= 0 else 'as it begins'}" + (f" at {part * 0.8:.0%} of the whole" if part else "")
-            said = run.ask("stor recover", timeout=60); word = "recovered" if pending else "nothing to recover"; ok(f"{its}: stor recover: {word}", word in said, said)
-            settled = outside(b, disk); first_time = b.generation
-            said = run.ask("stor recover", timeout=60); again = outside(b, disk)
-            ok("a second time there is nothing to recover, and nothing is written", "nothing to recover" in said and settled == again and b.generation == first_time and first_time >= generation, (said, generation, first_time, b.generation))
-            machines, images, names, left = again
-            old = {"suspend": ({"web": "ordinary"}, [], ["web"]), "resume": ({"web": "suspended"}, ["web"], []), "restore": ({"web": "suspended"}, ["web"], [])}[what]
-            new = {"suspend": ({"web": "suspended"}, ["web"], []), "resume": ({"web": "ordinary"}, [], ["web"]), "restore": ({"web": "suspended", "w2": "ordinary"}, ["web"], ["w2"])}[what]
-            now = machines, images, [x for x in names if x and (x != "web" or machines.get("web") != "suspended")]
-            which = "old" if now == old else "new" if now == new else "NEITHER"
-            seen[which, pending] = seen.get((which, pending), 0) + 1
-            ok(f"{which}, as the phase says, and nothing is pending", which == ("old" if at < 0 or 0 < at < 6 else "new") if at != 6 else which != "NEITHER", (at, pending, now))
-            ok("nothing pending is left", left is None, left)
-            running = run.ask("vm list"); ok("and nothing runs by itself", "running" not in running, "" if "running" not in running else running)
-            if machines.get("web") == "suspended":
-                if n % 3 or what != "restore":
-                    must(run, "vm resume web", "resumed vm web"); run.g.names.append("web")
-                    c = run.counts("web"); ok("the image is whole: web goes on from it", c[1] == 0 and c[0] >= before[0] and run.who("web") == was, c); whole(run, "web")
-                    if what != "suspend": got = marks(run, "web"); ok("and its memory and disk are of one moment", got == ["first"] * 2, got)
-                else:
-                    must(run, "vm restore web w9 w9", "restored image web"); goes_on(run, "w9", was, before, own=False); whole(run, "w9")
-            else:
-                has(run, "vm resume web", "not suspended")
-                run.ask("vm start web", timeout=60); run.g.names.append("web"); run.g.login("web"); whole(run, "web", power=True)
-                got = marks(run, "web"); ok("its disk has what was kept, and it booted anew", got[-1:] == ["first"], got)
-            if "w2" in machines:
-                # The branch was made, and maybe never ran: its disk is that of the moment of the save.
-                has(run, "vm start w2", "started"); run.g.names.append("w2"); run.g.login("w2"); whole(run, "w2", power=True)
-                got = marks(run, "w2"); ok("the branch starts, with the disk that web had when it was saved", got[-1:] == ["first"], got)
+        its = f"{n + 1}: {what} cut {'in phase ' + str(at) if at >= 0 else 'as it begins'}" + (f" at {part * 0.8:.0%} of the whole" if part else "")
+        which = after(b, what, its, name, disk, n, base, was, before)
+        ok("that is what the phase says", which[0] == ("old" if at < 0 or 0 < at < 6 else "new") if at != 6 else which[0] != "NEITHER", (at, *which))
+        if at > 0: seen[which] = seen.get(which, 0) + 1
         if time.monotonic() - start > 3300: b.say("  no more cuts: it takes too long"); break
     b.say(f"  {what}: {long:.1f} s without a cut; {sum(ended.values())} cuts, in phases {dict(sorted(ended.items()))}; what there was, and what was pending: {seen}")
     inside = sum(k for at, k in ended.items() if at > 0)
     ok(f"there were {b.a.cuts} cuts while the job was there, or more", inside >= b.a.cuts, ended)
     if b.a.cuts >= len(early + late): ok(f"there was one in each phase of a {what}", set(early + late) <= set(ended), ended)
-    ok(f"there were cuts before and after the {what} was on the drive", {k[0] for k in seen} == {"old", "new"}, seen)
+    # Only those while the job was there count for this: not the ones as it began, nor those behind its end.
+    ok(f"there were cuts of the job before and after the {what} was on the drive", {k[0] for k in seen} == {"old", "new"}, seen)
     if what != "resume": ok("and while its volumes were being made", ("old", "BUILD") in seen, seen)
     b.gone(first, disk)
 
@@ -729,13 +852,15 @@ def timing(b):
 
 
 PARTS = {"examples": examples, "branch": branch, "limits": limits, "damage": damage, "clocks": clocks, "cancel": cancel, "cut-suspend": lambda b: cuts(b, "suspend"),
-         "cut-resume": lambda b: cuts(b, "resume"), "cut-restore": lambda b: cuts(b, "restore"), "blocked": blocked, "timing": timing}
+         "cut-resume": lambda b: cuts(b, "resume"), "cut-restore": lambda b: cuts(b, "restore"), "blocked": blocked, "timing": timing,
+         **{f"writes-{w}": (lambda b, w=w: writes(b, w)) for w in ("suspend", "resume", "restore", "clone")}}
 
 
 def main():
     a = argparse.ArgumentParser(); a.add_argument("out"); a.add_argument("--tree", default=os.path.dirname(HERE)); a.add_argument("--part", action="append", choices=list(PARTS))
     a.add_argument("--vcpus", type=int, default=2); a.add_argument("--smp", type=int, default=4); a.add_argument("--mib", type=int, default=256)
-    a.add_argument("--usb", action="store_true"); a.add_argument("--flush", action="store_true"); a.add_argument("--sector", action="store_true"); a.add_argument("--cuts", type=int, default=20);
+    a.add_argument("--usb", action="store_true"); a.add_argument("--flush", action="store_true"); a.add_argument("--sector", action="store_true"); a.add_argument("--cuts", type=int, default=20)
+    a.add_argument("--share", type=int, default=0, help="only each cut of writes-* whose number leaves this"); a.add_argument("--of", type=int, default=1, help="when it is divided by that")
     a = a.parse_args()
     a.out, a.tree = os.path.realpath(a.out), os.path.realpath(a.tree)
     os.makedirs(a.out)

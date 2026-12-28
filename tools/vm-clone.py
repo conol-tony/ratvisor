@@ -776,6 +776,13 @@ def drive(b):
     if not b.wrong: os.unlink(file)
 
 
+def drive_has(file):
+    """The generation of the drive's inventory, and what it has pending, as inventory.py reads it."""
+    sys.path.insert(0, HERE)
+    import inventory, volumes
+    it = inventory.Inventory(volumes.Area(file)); return it.generation, it.graph.pending and it.graph.pending["kind"]
+
+
 def killed(b):
     """QEMU ends in the middle of a clone. It stands still first, so that what the phase was is known, and that the drive got nothing after it."""
     file = drive_file(b, "killed"); seen, ended = {}, {}
@@ -784,17 +791,21 @@ def killed(b):
     # Each round boots from what the round before left, looks at it, and ends in a clone: in each phase, and at more moments of the two that last.
     moments = [(p, 0) for p in BEFORE + AFTER] + [(5, 0.1), (5, 0.3), (10, 0.5), (4, 0), (5, 0.2), (10, 1.0), (6, 0), (5, 0.4), (9, 0), (3, 0), (1, 0.3)]
     moments = [moments[n % len(moments)] for n in range(b.a.rounds)] + [(0, 0)]              # and once right behind it
-    at, what = 0, "at rest"
+    at, what = 0, "at rest"; base, _ = drive_has(file)
     for n in range(len(moments) + 1):
         with b.runs(f"killed-{n}", disk=file, usb=b.a.usb) as run:
+            # Two publications make a clone: the one that says what is being made, and the one that has it. `stor recover` needs two for the first, and none for the second.
+            generation, open_ = drive_has(file); new = generation - base
+            if n: b.ok(f"{what}: publication {new} of a clone has what it is to have pending", (new, open_) in ((0, None), (1, "BUILD"), (2, None)), (new, open_))
             # What is pending is only said when it is asked, or when it is in the way.
             said = run.ask("stor recover", timeout=60); pending = "nothing to recover" not in said
             if pending: b.ok(f"{what}: `stor recover` ends what was begun", said.splitlines()[-1] == "recovered", said)
             said = run.ask("stor recover", timeout=60); b.ok(f"{what}: and has nothing to do a second time", "nothing to recover" in said, said)
             listed, kept = run.ask("vm list"), run.ask("stor list")
             made = "web2" in listed
+            if n: b.ok(f"{what}: the clone is there from its second publication on, and what was recovered is {2 * (new == 1)} generations later", made == (new == 2) and pending == (new == 1) and drive_has(file)[0] == generation + 2 * (new == 1), (new, made, generation, drive_has(file)))
             word = "taken back" if pending else "made" if made else "nothing"
-            if n: seen[word] = seen.get(word, 0) + 1
+            if n and inside_: seen[word] = seen.get(word, 0) + 1        # not the one right behind the job
             b.ok(f"{what}: all of the clone is there, or nothing ({word})", made == ("web2" in kept) and "running" not in listed and "recover" not in kept, (listed, kept))
             if n: b.ok(f"{what}: which of them is what the phase says", made if at in (9, 10, 0) else at == 6 or not made, (at, word))
             names = ["web"] + ["web2"] * made
@@ -808,12 +819,13 @@ def killed(b):
             if n < len(moments):
                 run.works("web"); want, more = moments[n]
                 for tried in range(10):
+                    base, _ = drive_has(file)
                     run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone web web2\r")
                     at = run.catches(want, BEFORE + AFTER, more * (0.5 + 0.5 * b.a.mib / 512))
                     # The phases that last less than a millisecond are tried for again.
                     if at == want or want == 0 or more and at or tried == 9: break
                     run.qmp("cont"); run.over(); run.answers(); "web2" in run.ask("vm list") and away(run)
-                ended[at] = ended.get(at, 0) + 1; what = f"{n + 1}, ended in phase {at}"
+                ended[at] = ended.get(at, 0) + 1; inside_ = at > 0; what = f"{n + 1}, ended in phase {at}"
     b.say(f"  {len(moments)} times, in phases {dict(sorted(ended.items()))}: {seen}")
     inside = sum(k for at, k in ended.items() if at > 0); b.ok(f"QEMU ended {b.a.rounds} times while the job was there, or more", inside >= b.a.rounds, ended)
     if b.a.rounds >= len(BEFORE + AFTER): b.ok("QEMU ended in each phase of a clone", set(BEFORE + AFTER) <= set(ended), ended)
