@@ -32,7 +32,7 @@ from Rattle.rv_volumes.crate.needs use
 from Rattle.rv_volumes.specs use Whole, ImageRow, MachineRow, VolumeRow, Aimed, Asks, Beside, Consumed, Discarded, Dropped, Exclusive, Imaged, Once, Owns, Quieted, Restored, Restoring, Rowed, Saved, Saving, Sealing, Seals, Stepped, Unbound, Unnamed,
     Unrooted, at_word, marked, named, refers
 from native.Bool use eqb, ltb
-from native.Decide use ℕ_discrete
+from native.Decide use dec_lt, ℕ_discrete
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
 from std.Bool use cond, false, true
 from std.List use List
@@ -62,11 +62,37 @@ opened is = is
 step : (from_ long at n : ℕ) → at ≡ from_ + n * long → at + long ≡ from_ + suc n * long
 step from_ long at n is = grind only (is)
 
+-- Rows of `long` words that begin less than that apart are one.
+rows_on : (long n d : ℕ) → (n + suc d) * long ≡ n * long + long + d * long
+rows_on long n d = grind
+
+one_row : (from_ long a at : ℕ) → Stepped from_ long a → Stepped from_ long at → at ≤ a → a < at + long → a ≡ at
+one_row from_ long a at (k, is) (n, its) le lt = elim (dec_lt n k) [
+  | yes more ↦
+      let k_is : k ≡ n + suc (k - n - 1) = omega (more) in
+      absurd (omega (lt, is ∙ ap (λ x. from_ + x * long) k_is ∙ ap (λ x. from_ + x) (rows_on long n (k - n - 1)), its))
+  | no not ↦ elim (dec_lt k n) [
+    | yes less ↦
+        let n_is : n ≡ k + suc (n - k - 1) = omega (less) in
+        let far = its ∙ ap (λ x. from_ + x * long) n_is ∙ ap (λ x. from_ + x) (rows_on long k (n - k - 1)) in
+        omega (le, is, far)
+    | no same ↦ let e : k ≡ n = omega (not, same) in is ∙ ap (λ x. from_ + x * long) e ∙ sym its ] ]
+
+item_at : (l : List ℕ) (i x : ℕ) → i < length l → get_elem? l i ≡ Some x → get_or l i 0 ≡ x
+item_at l i x lt is = grind only (is, get_elem?-eq-get_or l 0 lt)
+
 pub row_of-loop-at-preserved {𝓁} : row_of-loop-at-preserved-goal {𝓁}
 row_of-loop-at-preserved known =
     let its = known.loop-at.invariant.1 in
     let known-end = known.end.is in
-    (grind only (known-end, known.loop-at.invariant.0), (suc its.0, known-end ∙ step known.args.from known.args.long known.loop-at.at its.0 its.1))
+    let at = known.loop-at.at in
+    ( grind only (known-end, known.loop-at.invariant.0), (suc its.0, known-end ∙ step known.args.from known.args.long at its.0 its.1),
+      (λ a row lt is. elim (dec_lt a at) [
+        | yes before ↦ known.loop-at.invariant.2 a row before is
+        | no here ↦
+            let same : a ≡ at = one_row known.args.from known.args.long a at row its (omega (here)) (omega (lt, known-end)) in
+            known.if-bank-id.is (sym (item_at known.args.bank.now at known.element-bank.value (omega (known.end.is, known.if-end-to.is, known.requires.0, known.ranges.bank-length)) known.element-bank.is)
+              ∙ ap (λ k. get_or known.args.bank.now k 0) (sym same) ∙ is) ]) )
 
 pub free_row-loop-at-preserved {𝓁} : free_row-loop-at-preserved-goal {𝓁}
 free_row-loop-at-preserved known =
