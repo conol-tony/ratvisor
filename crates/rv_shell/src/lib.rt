@@ -610,27 +610,15 @@ fn add_name(line: &mut Line, lo: u64, hi: u64)
     requires { line.old.len ≤ 96 }
     ensures { line.new.len ≤ 96 }
 {
-    let mut w = lo;
-    let mut i: usize = 0;
-    while i < 8 {
-        let b = (w % 256) as u8;
-        if b == 0 {
-            return;
+    let mut word = lo;
+    let mut rest = hi;
+    while word % 256 != 0 {
+        add_byte(line, (word % 256) as u8);
+        word /= 256;
+        if word == 0 {
+            word = rest;
+            rest = 0;
         }
-        add_byte(line, b);
-        w /= 256;
-        i += 1;
-    }
-    w = hi;
-    i = 0;
-    while i < 7 {
-        let b = (w % 256) as u8;
-        if b == 0 {
-            return;
-        }
-        add_byte(line, b);
-        w /= 256;
-        i += 1;
     }
 }
 
@@ -649,6 +637,34 @@ fn end_line(hw: &mut Hw, line: &mut Line)
     line.len = len;
     put_text(hw, &line.bytes[..len]);
     line.len = 0;
+}
+
+/// Says what a name may be.
+fn tell_bad_name(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+}
+
+/// Says that what was typed is no stopped machine.
+fn tell_not_stopped(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+}
+
+/// Says that the drive did not do what it was asked.
+fn tell_drive_failed(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+}
+
+/// Says that nobody knows whether the drive has the last change.
+fn tell_unknown(hw: &mut Hw)
+    ensures { hw.new ≡ hw.old }
+{
+    put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
 }
 
 /// Where the word that starts at or after `from` starts.
@@ -797,7 +813,7 @@ fn tell_bad_new_name(hw: &mut Hw, status: u64)
     if status == NAME_IS_NUM {
         put_text(hw, b"a name must begin with a lowercase letter, not a number\r\n");
     } else {
-        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+        tell_bad_name(hw);
     }
 }
 
@@ -838,7 +854,7 @@ fn tell_bad_vm(hw: &mut Hw, target: u64)
     ensures { hw.new ≡ hw.old }
 {
     if target == VM_BAD {
-        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+        tell_bad_name(hw);
     } else if target == VM_NO_NAME {
         put_text(hw, b"there is no virtual machine with that name\r\n");
     } else {
@@ -896,10 +912,10 @@ fn tell_bad_vol(hw: &mut Hw, vol: u64) -> u64
     ensures status { (vol ≡ 131 → result ≡ 2) × (vol ≢ 131 → result ≡ 1) }
 {
     if vol == VOL_FAILED {
-        put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+        tell_drive_failed(hw);
         FAILED
     } else if vol == VOL_BAD_NAME {
-        put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+        tell_bad_name(hw);
         NOT_SO
     } else if vol == VOL_NO_NAME {
         put_text(hw, b"there is no volume with that name\r\n");
@@ -1655,7 +1671,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
         return NOT_SO;
     }
     if vms.state[slot] != STOPPED {
-        put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+        tell_not_stopped(hw);
         return NOT_SO;
     }
     if is_worn(vms, slot) {
@@ -2587,7 +2603,7 @@ fn tell_closed(hw: &mut Hw, disks: &Disks)
 {
     let why = disks.volumes.closed;
     if disks.volumes.doubt {
-        put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+        tell_unknown(hw);
     } else if why == LATE {
         put_text(hw, b"the drive's inventory stays closed while there are machines, switches or forwards made without it:\r\n");
         put_text(hw, b"delete those first, or start ratvisor again\r\n");
@@ -2687,7 +2703,7 @@ fn tell_outcome(hw: &mut Hw, outcome: &Outcome, refused: &[u8]) -> u64
             FAILED
         }
         Outcome::Failed => {
-            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+            tell_drive_failed(hw);
             FAILED
         }
     }
@@ -2748,7 +2764,7 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
     match outcome {
         Creation::Created => DONE,
         Creation::BadName => {
-            put_text(hw, b"not a valid name: 1 to 15 lowercase letters, digits or hyphens, starting with a letter\r\n");
+            tell_bad_name(hw);
             NOT_SO
         }
         Creation::NameTaken => {
@@ -2772,7 +2788,7 @@ fn tell_creation(hw: &mut Hw, outcome: &Creation, verb_not: &[u8]) -> u64
             NOT_SO
         }
         Creation::DriveFailed => {
-            put_text(hw, b"the drive failed: the volumes are looked at again before the next command\r\n");
+            tell_drive_failed(hw);
             FAILED
         }
     }
@@ -2914,6 +2930,26 @@ fn list_volumes(hw: &mut Hw, vms: &Vms, disks: &mut Disks) -> u64
     DONE
 }
 
+/// Adds the first `count` bytes of two words, the lowest first: two digits of each with a blank before them, or each as a character.
+fn add_bytes(line: &mut Line, low: u64, high: u64, count: u64, digits: bool)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    let hex = b"0123456789abcdef";
+    let mut i: u64 = 0;
+    while i < count {
+        let byte = (if i < 8 { low >> (8 * i) } else { high >> (8 * (i % 8)) }) % 256;
+        if digits {
+            add_byte(line, 32);
+            add_byte(line, hex[(byte / 16) as usize]);
+            add_byte(line, hex[(byte % 16) as usize]);
+        } else {
+            add_byte(line, if byte >= 32 && byte < 127 { byte as u8 } else { 46 });
+        }
+        i += 1;
+    }
+}
+
 /// Shows a sector of a volume: 16 bytes a line, but for those that are all zero.
 fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) }
@@ -2934,7 +2970,6 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
     if told != DONE {
         return told;
     }
-    let digits = b"0123456789abcdef";
     let mut any = false;
     let mut row: u64 = 0;
     while row < 32 {
@@ -2945,21 +2980,9 @@ fn show_sector(hw: &mut Hw, disks: &mut Disks, vol: u64, sector: u64) -> u64
             let mut line = new_line();
             add_number(&mut line, row * 16);
             add_text(&mut line, b":");
-            let mut i: u64 = 0;
-            while i < 16 {
-                let byte = (if i < 8 { low >> (8 * i) } else { high >> (8 * (i - 8)) }) % 256;
-                add_text(&mut line, b" ");
-                add_byte(&mut line, digits[(byte / 16) as usize]);
-                add_byte(&mut line, digits[(byte % 16) as usize]);
-                i += 1;
-            }
+            add_bytes(&mut line, low, high, 16, true);
             add_text(&mut line, b"  ");
-            i = 0;
-            while i < 16 {
-                let byte = (if i < 8 { low >> (8 * i) } else { high >> (8 * (i - 8)) }) % 256;
-                add_byte(&mut line, if byte >= 32 && byte < 127 { byte as u8 } else { 46 });
-                i += 1;
-            }
+            add_bytes(&mut line, low, high, 16, false);
             end_line(hw, &mut line);
         }
         row += 1;
@@ -3837,7 +3860,7 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
             return NOT_SO;
         }
         if vms.state[vm as usize] != STOPPED {
-            put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+            tell_not_stopped(hw);
             return NOT_SO;
         }
         let vol = resolve_vol(disks, hw, bytes, start1, end1);
@@ -4343,7 +4366,7 @@ fn save(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     match publish_draft(disks, hw) {
         Outcome::Done => DONE,
         Outcome::Failed => {
-            put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+            tell_unknown(hw);
             FAILED
         }
         _ => {
@@ -4487,7 +4510,7 @@ fn make_volume(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Pla
         }
         put_text(hw, b"not done: the inventory has no room for another volume\r\n");
     } else if matches!(made, Outcome::Failed) {
-        put_text(hw, b"outcome unknown, reconnect original media and run stor recover\r\n");
+        tell_unknown(hw);
         return FAILED;
     } else {
         put_text(hw, b"not done: the volume cannot be made\r\n");
@@ -7407,7 +7430,7 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
         }
     } else if kind == JOB_FORK && why != NOT_UP && shell.task.plan.machine != 0
         && disks.volumes.work.graph[(64 + shell.task.plan.slot % 64 * 64) as usize] == shell.task.plan.machine {
-        put_text(hw, b"the copy is there, stopped: it cannot go on from where the other one was\r\n");
+        put_text(hw, b"the copy is there, stopped: it can only be started anew\r\n");
     } else if why >= NO_MEMORY || why == IT_ENDED {
         put_text(hw, if why == NO_MEMORY { b"not cloned: no free range of its size is left in the memory for machines\r\n" }
             else if why == NO_PLACES { b"not cloned: the processors but the shell's have 16 places each, and too few are free\r\n" }
@@ -7480,7 +7503,7 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
     end_job(&mut shell.job);
     shell.task.kind = 0;
     shell.task.over = false;
-    put_text(hw, b"the job is over: with that drive there again, stor recover settles what it left\r\n");
+    put_text(hw, b"the job is over: once that drive is back, type stor recover\r\n");
 }
 
 /// The command that is typed, or `CMD_NONE`; and in `rest` where the word after it begins.
@@ -7750,7 +7773,7 @@ fn show_job(hw: &mut Hw, vms: &Vms, job: &Job)
     if job.phase == BLOCKED {
         put_text(hw, b"  a drive or a processor does not answer, and what the job holds stays held until it does\r\n");
         if job.kind == JOB_FORK || job.kind == JOB_SUSPEND {
-            put_text(hw, b"  vm stop of its machine cuts the power of that one\r\n");
+            put_text(hw, b"  vm stop cuts its machine's power\r\n");
         }
     }
     let phase = if job.phase == BLOCKED { job.stuck } else { job.phase };
@@ -8173,7 +8196,7 @@ fn change(hw: &mut Hw, vms: &Vms, trial: &mut Graph, disks: &mut Disks, info: &m
         return NOT_SO;
     }
     if vms.state[vm as usize] != STOPPED {
-        put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+        tell_not_stopped(hw);
         return NOT_SO;
     }
     let had = disks.of[vm as usize];
@@ -9048,12 +9071,12 @@ fn show_needs(hw: &mut Hw, graph: &Graph, disks: &mut Disks, id: u64) -> u64
     let of_profile = disks.volumes.work.words[HEAD_CRCS];
     let of_devices = disks.volumes.work.words[HEAD_CRCS + 2];
     if !good || !get_state(disks, hw, id, AT_PROFILE, 8) {
-        put_text(hw, b"  bad image header, or its drive is away: what it needs is not known\r\n");
+        put_text(hw, b"  bad image header, or no drive\r\n");
         return NOT_SO;
     }
     let words = &disks.volumes.work.words;
     if crc_end(crc_more(CRC_START, &words[..512])) != of_profile {
-        put_text(hw, b"  its state is damaged: no machine can go on from it\r\n");
+        put_text(hw, b"  bad image state\r\n");
         return NOT_SO;
     }
     let mut line = new_line();
@@ -9073,12 +9096,12 @@ fn show_needs(hw: &mut Hw, graph: &Graph, disks: &mut Disks, id: u64) -> u64
     add_number(&mut line, khz);
     end_line(hw, &mut line);
     if !get_state(disks, hw, id, AT_DEVICES, USED_SECTORS) {
-        put_text(hw, b"  its drive is away\r\n");
+        put_text(hw, b"  bad image header, or no drive\r\n");
         return NOT_SO;
     }
     let words = &disks.volumes.work.words;
     if crc_end(crc_zeros(crc_more(CRC_START, &words[..4736]), 59776)) != of_devices {
-        put_text(hw, b"  its state is damaged: no machine can go on from it\r\n");
+        put_text(hw, b"  bad image state\r\n");
         return NOT_SO;
     }
     let mut port = Port { mode: words[4224], switch: words[4234], count: words[4225], vlans: [0; 8], mac: words[4235], binding: 0, profile: 0 };
@@ -9296,7 +9319,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             shell.told = NOT_SO;
             return;
         }
-        put_text(hw, b"its machine is suspended. If its image is good, the disk goes: vm resume cannot be then, and vm restore makes a branch\r\n");
+        put_text(hw, b"its machine is suspended: if its image is good the disk goes, and only vm restore can be then\r\n");
         plan.vol = vol;
         shell.told = DONE;
         let mut image = no_image();
@@ -9749,7 +9772,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         } else if shell.told == FAILED {
             put_text(hw, WORN);
         } else {
-            put_text(hw, b"there is no stopped virtual machine with that name or number\r\n");
+            tell_not_stopped(hw);
         }
         return NEXT_KEY;
     }
@@ -10620,7 +10643,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
                 cut_power(hw, layout, shell, disks);
             } else {
                 shell.task.looked = 0;
-                put_text(hw, b"the job waits for its drive, which is looked for now: vm job says how it goes on\r\n");
+                put_text(hw, b"the job's drive is looked for now: see vm job\r\n");
             }
             shell.told = HELD;
             shell.typed.len = 0;
