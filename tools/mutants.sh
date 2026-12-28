@@ -5029,20 +5029,20 @@ rv_shell ¦ d3-retired-early ¦     if phase == 7 {⏎        return save_retire
 rv_shell ¦ d3-entered-early ¦     if phase == 9 {⏎        return load_go( ¦     if phase == 5 {⏎        return load_go(
 # **A machine goes on, and its image is not used up**: it could be entered again, on a disk that went on.
 rv_shell ¦ d3-consumed-unsaid ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { WENT }
-# An image is published with a header that no resume lets through.
-rv_shell ¦ d3-header-unfit ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎ ¦ 
+# A state's header is changed behind its check.
+rv_shell ¦ d3-header-after-check ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎ ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎    h[HEAD_MIB] = 0;⏎
 # A volume of an image is reached by its number.
 rv_shell ¦ d3-hidden-by-number ¦     if is_hidden(&disks.volumes.work.graph, vol) {⏎        return if classify_word( ¦     if vol >= VOLUMES {⏎        return if classify_word(
 # The memory's checksum is not looked at.
 rv_shell ¦ d3-memory-unchecked ¦         if crc_end(task.image.crc) != task.image.crcs[3] { ¦         if crc_end(task.image.crc) != crc_end(task.image.crc) {
-# The profile's checksum is not looked at.
-rv_shell ¦ d3-profile-unchecked ¦     if crc_end(crc_more(CRC_START, was)) != task.image.crcs[0] || ¦     if
+# The profile is compared with the checksum of another part.
+rv_shell ¦ d3-profile-other-sum ¦ crc_end(crc_more(CRC_START, was)) != task.image.crcs[0] ¦ crc_end(crc_more(CRC_START, was)) != task.image.crcs[2]
 # The processors' records are given to them before their checksum is looked at.
 rv_shell ¦ d3-records-early ¦             if crc_end(task.image.crc) != task.image.crcs[1] {⏎                return BAD_STATE; ¦             if crc_end(task.image.crc) == 0 {⏎                return BAD_STATE;
 # The records that the processors got were read anew, and nobody looks whether they are those that had the checksum.
 rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦ 
-# The devices that the machine gets were read anew, and may be others than those that had the checksum.
-rv_shell ¦ d3-devices-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if false {
+# The devices that the machine gets were read anew, and of who it is and how it is plugged in nobody looks whether it is what had the checksum.
+rv_shell ¦ d3-devices-who-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4224]) != task.image.part {
 # Outside the proofs: the checksum of the whole devices' part is not looked at (`vm-suspend.py --part damage` flips a bit there).
 ~rv_shell ¦ d3-devices-any-sum ¦     if crc_end(crc) == task.image.crcs[2] { WENT } else { BAD_STATE } ¦     if crc != 0x1_0000_0000 { WENT } else { BAD_STATE }
 # Outside the proofs: a machine goes on though its network is another one (`vm-suspend.py --part limits`; what is compared is `Stays`, which is proved).

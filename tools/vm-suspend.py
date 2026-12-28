@@ -603,7 +603,7 @@ def blocked(b):
 
 
 def timing(b):
-    disk = b.drive(mib=2 * b.a.mib + 2048); made, run = web(b, disk, "timing")
+    disk = b.drive(mib=2 * b.a.mib + 2048); made, run = web(b, disk, "timing", seconds=3000)
     try:
         # A machine that has used its memory: three quarters of it have something in them.
         run.g.at("web", f"perl -e 'my $x = \"\"; $x .= pack(\"Q*\", map {{ $_ * 2654435761 }} $n * 512 .. $n * 512 + 511) while $n++ < {b.a.mib * 170}; print length $x; open(F, \">/run/full\"); print F 1; close F; sleep 100000' > /dev/null 2>&1 &")
