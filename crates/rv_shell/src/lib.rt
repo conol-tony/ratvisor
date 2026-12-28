@@ -5091,7 +5091,7 @@ pub fn job_report(job: &mut Job, vms: &Vms, report: &Report) -> bool
     ensures counts { result ≡ true → job.old.phase < 11 → report.now.what ≡ 0 → job.new ≡ record job.old { done = job.old.done + report.now.bytes } }
     ensures waits { result ≡ true → job.old.phase < 12 → report.now.what ≡ 2 → job.new ≡ record job.old { phase = 12; stuck = job.old.phase } }
     ensures wakes { result ≡ true → job.old.phase ≡ 12 → (report.now.what ≡ 3) × (job.new ≡ record job.old { phase = job.old.stuck; stuck = 0 }) }
-    ensures undone { result ≡ true → job.old.phase ≡ 11 → report.now.what ≢ 2 → job.new.kind ≡ 0 }
+    ensures undone { result ≡ true → job.old.phase ≡ 11 → report.now.what ≢ 2 → (job.new.kind ≡ 0) × (job.new.phase ≡ 0) }
     ensures begun { result ≡ true → (1 ≤ job.old.phase) × (job.old.phase ≤ 12) }
     ensures stays { job.new.kind ≢ 0 → job.new ≡ record job.old { phase = job.new.phase; stuck = job.new.stuck; done = job.new.done } }
     ensures says { result ≡ true → job.old.phase < 11 → report.now.what ≤ 2 }
@@ -5110,6 +5110,11 @@ pub fn job_report(job: &mut Job, vms: &Vms, report: &Report) -> bool
     ensures blocked { job.old.phase ≡ 12 → report.now.what ≢ 3 → job.new ≡ job.old }
     ensures copies { job.old.done ≤ job.old.all → job.new.done ≤ job.new.all }
     ensures bounded { job.new.done ≤ job.old.done + 131072 }
+    ensures over { result ≡ true → job.new.kind ≡ 0 → job.new.phase ≡ 0 }
+    ensures at {
+        job.new.kind ≢ 0 → (specs.at_phase job.new ≡ specs.at_phase job.old)
+          ⊎ (1 ≤ job.old.phase) × (job.old.phase < 11) × (report.now.what ≡ 1) × (job.new.phase ≡ specs.next_phase job.old.kind job.old.phase)
+    }
 {
     if job.kind == 0 || report.generation != job.generation {
         return false;
@@ -6105,6 +6110,7 @@ fn fill_target(hw: &Hw, disks: &mut Disks, i: u64, from: u64) -> u64
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     ensures ends { result ≢ 12 }
     ensures cloned { result ≡ 0 → from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes i from }
+    ensures keeps { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     match build(disks, hw, i, from) {
         Outcome::Done => WENT,
@@ -6846,6 +6852,7 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
           × (get_or disks.new.volumes.work.old.graph 24 0 ≡ vol + 1) × (task.new.plan.id ≡ get_or disks.new.volumes.work.old.graph 27 0)
     }
     ensures ends { (result ≢ 11) × (result ≢ 12) }
+    ensures task { specs.SameTask 1 task.old task.new }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6926,6 +6933,8 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
             × (result ≡ 12 → specs.Loads s 5 0 (done + 131072) task.old.fork.size task.new.image)
             × (result ≡ 0 → specs.Loads s 6 0 done task.old.fork.size task.new.image)
     }
+    ensures task { specs.SameTask 0 task.old task.new }
+    ensures keeps { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     let vm = task.fork.to;
     let id = task.image.id;
@@ -7054,6 +7063,7 @@ fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u
     }
     ensures only { task.new ≡ record task.old { plan = task.new.plan } }
     ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
+    ensures task { specs.SameTask 0 task.old task.new }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -7139,6 +7149,7 @@ fn load_go(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task: &
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
             ⊎ (disks.now.volumes.mounted ≡ true) × specs.GoesOn disks.now.volumes.work.old.graph task.old
     }
+    ensures task { specs.SameTask 0 task.old task.new }
 {
     let to = (task.plan.slot % 64) as usize;
     if task.step == 0 {
@@ -7196,6 +7207,7 @@ fn load_undo(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, job
     ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    ensures task { specs.SameTask 0 task.old task.new }
 {
     let vm = task.plan.slot % 64;
     let slot = vm as usize;
@@ -7272,6 +7284,9 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures early { (phase ≢ 9) ⊎ (task.old.why ≢ 0) → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
     // What a restore's machine gets is a clone of the image's root.
     ensures branch { phase ≡ 4 → result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes 0 task.old.plan.from }
+    // The task stays that of its image and its place, and from the second phase on also that of the volume that was made for it.
+    ensures task { specs.SameTask phase task.old task.new }
+    ensures keeps { (phase ≡ 4) ⊎ (phase ≡ 5) → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     if phase == UNDOING || phase > PUBLISH && task.why != 0 {
         return load_undo(hw, layout, vms, wires, job, task, disks);
@@ -7420,6 +7435,14 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
           → (vms.new ≡ vms.old)
             ⊎ (disks.old.volumes.mounted ≡ true) × (task.old.why ≡ 0) × specs.SuspendedBy disks.old.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id
     }
+    ensures task { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → specs.SameTask phase task.old task.new }
+    ensures keeps { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → (phase ≡ 4) ⊎ (phase ≡ 5) → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    ensures made { phase ≡ 1 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph task.new }
+    ensures branched { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → task.old.why ≡ 0 → specs.OnBranch disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph task.old }
+    ensures image {
+        phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → task.old.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a
+          → specs.ImageAt disks.new.volumes.work.old.graph task.old.image.id a
+    }
 {
     let kind = job.kind;
     if kind == JOB_FORK {
@@ -7477,6 +7500,22 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
             ⊎ (disks.old.volumes.mounted ≡ true) × (shell.old.task.why ≡ 0)
                 × specs.SuspendedBy disks.old.volumes.work.old.graph (shell.old.task.plan.slot % 64) shell.old.task.image.id
     }
+    // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
+    ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    // which nothing referred to before,
+    ensures made { shell.old.job.phase ≡ 1 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
+    ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.old.job.phase ≡ 4) ⊎ (shell.old.job.phase ≡ 5) → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    // and which is what its machine has when it is published, while the image stays.
+    ensures branched { shell.old.job.phase ≡ 6 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.OnBranch disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.old.task }
+    ensures image {
+        shell.old.job.phase ≡ 6 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph shell.old.task.image.id a
+          → specs.ImageAt disks.new.volumes.work.old.graph shell.old.task.image.id a
+    }
+    // A step takes a job on in its phase, or takes it back; and only a report of it does more.
+    ensures phase { specs.StaysIn shell.old.job shell.new.job }
+    ensures again { result ≡ 3 → shell.new.task.why ≡ 0 → (shell.old.job.phase ≡ 12) × ((shell.new.job.stuck ≡ 2) ⊎ (6 ≤ shell.new.job.stuck)) }
+    ensures why { shell.old.job.kind ≢ 1 → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
+    ensures mine { (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
 {
     let phase = shell.job.phase;
     if shell.task.kind != shell.job.kind || !has_steps(shell.job.kind) {
@@ -7796,6 +7835,7 @@ fn wind_up(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, f
     ensures starts { (i : ℕ) → i < 64 → get_or shell.new.vms.state i 0 ≡ 2 → get_or shell.old.vms.state i 0 ≡ 2 }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+    ensures task { (shell.old.task.kind ≢ 8) ⊎ (undone ≡ true) → shell.new.task ≡ record shell.old.task { over = shell.new.task.over } }
 {
     shell.task.over = true;
     let done = !undone && shell.task.why == 0;
@@ -7858,6 +7898,22 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
                 × specs.SuspendedBy disks.old.volumes.work.old.graph (shell.old.task.plan.slot % 64) shell.old.task.image.id
     }
     ensures there { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0 → get_or shell.new.vms.state i 0 ≢ 0 }
+    // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
+    ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    // which nothing referred to before,
+    ensures made { shell.new.job.phase ≡ 1 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
+    ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.new.job.phase ≡ 4) ⊎ (shell.new.job.phase ≡ 5) → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    // and which is what its machine has when it is published, while the image stays.
+    ensures branched { shell.old.job.phase ≡ 6 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.OnBranch disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.old.task }
+    ensures image {
+        shell.old.job.phase ≡ 6 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph shell.old.task.image.id a
+          → specs.ImageAt disks.new.volumes.work.old.graph shell.old.task.image.id a
+    }
+    ensures phase { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.phase < 6 → specs.StaysIn shell.old.job shell.new.job ⊎ (shell.new.job.phase ≡ 0) ⊎ (shell.new.job.phase ≡ 12) × (shell.new.job.stuck ≡ shell.old.job.phase) }
+    ensures again { specs.has_steps shell.old.job.kind ≡ true → result ≡ 3 → shell.new.task.why ≡ 0 → (shell.new.job.stuck ≡ 2) ⊎ (6 ≤ shell.new.job.stuck) }
+    ensures why { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
+    ensures at { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → 1 ≤ specs.at_phase shell.new.job → specs.at_phase shell.new.job ≤ 10 → (specs.at_phase shell.new.job ≡ specs.at_phase shell.old.job) × (shell.new.job.phase < 11 → shell.new.job.phase ≡ shell.old.job.phase) }
+    ensures mine { specs.has_steps shell.old.job.kind ≡ true → (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
 {
     let forks = has_steps(shell.job.kind);
     if !same_owners(&shell.vms, &shell.job) {
@@ -7894,6 +7950,8 @@ fn job_after(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks,
     ensures task { shell.old.job.kind ≢ 0 → (shell.new.task ≡ record shell.old.task { why = shell.new.task.why }) × (shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0) }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+    // Also of one that is over the task stays, so that its end can be told.
+    ensures over { (shell.old.task.kind ≢ 8) ⊎ (what ≡ 4) → (shell.new.task ≡ record shell.old.task { why = shell.new.task.why; over = shell.new.task.over }) × (shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0) }
 {
     if shell.job.kind == 0 {
         if shell.task.kind != 0 {
@@ -7961,6 +8019,21 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
     }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
+    // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
+    ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    // which nothing referred to before,
+    ensures made { shell.old.job.phase ≡ 1 → shell.new.job.phase ≡ 4 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
+    ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.old.job.phase ≡ 4) ⊎ (shell.old.job.phase ≡ 5) → 1 ≤ shell.new.job.phase → shell.new.job.phase ≤ 6 → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    // and which is what its machine has when it is published, while the image stays.
+    ensures branched { shell.old.job.phase ≡ 6 → 7 ≤ shell.new.job.phase → shell.new.job.phase ≤ 10 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.OnBranch disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.old.task }
+    ensures image {
+        shell.old.job.phase ≡ 6 → 7 ≤ shell.new.job.phase → shell.new.job.phase ≤ 10 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph shell.old.task.image.id a
+          → specs.ImageAt disks.new.volumes.work.old.graph shell.old.task.image.id a
+    }
+    // It goes on in a later phase than the first only from there, or from the first one when that is over.
+    ensures on { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.GoesFrom shell.old.job shell.old.task shell.new.job shell.new.task }
+    // All that is said here of one turn (`Turn`), of which any number come one after another until the machine is entered (`entered_whole` in `proofs/Turns.antt`).
+    ensures turn { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.Turn shell.old disks.old.volumes shell.new disks.new.volumes }
 {
     if shell.job.kind == 0 {
         if shell.posted {
@@ -9001,6 +9074,8 @@ fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan,
     ensures only { specs.OnlyJob (record shell.old { told = shell.new.told }) shell.new }
     ensures begun { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
     ensures kind { (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ kind) }
+    // One that brings a machine back begins with nothing of its state read, and with no other machine.
+    ensures fresh { (shell.new.job ≡ shell.old.job) ⊎ ((kind ≡ 2) ⊎ (kind ≡ 3) → 64 ≤ source → specs.Fresh shell.new.job shell.new.task) }
 {
     let whose = if source < 64 { source + 1 } else { 0 };
     let target = if plan.slot < 64 && kind != JOB_SUSPEND { plan.slot + 1 } else { 0 };

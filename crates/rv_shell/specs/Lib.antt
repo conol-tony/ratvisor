@@ -1929,6 +1929,21 @@ GoesOn bank task = let at = 64 + task.plan.slot % 64 * 64 in
     × (task.kind ≡ 2 → (get_or bank at 0 ≡ task.plan.machine) × (get_or bank (at + 9) 0 ≡ task.plan.id) × (task.image.id ≢ 0 → (a : ℕ) → ImageRow a → get_or bank a 0 ≢ task.image.id))
     × (task.kind ≢ 2 → (task.image.own ≡ false → get_or bank at 0 ≡ task.plan.machine) × (task.plan.from < 128 → get_or bank (at + 9) 0 ≡ task.plan.id))
 
+-- The task of a resume or a restore goes on as that of the same image, place and root; and after the first phase the ID of its machine's disk is settled.
+abbrev pub SameTask : ℕ → Task → Task → Type 0
+SameTask phase old new = (new.kind ≡ old.kind) × (new.image.id ≡ old.image.id) × (new.plan.slot ≡ old.plan.slot) × (new.plan.from ≡ old.plan.from)
+  × (phase ≢ 1 → new.plan.id ≡ old.plan.id)
+
+-- What the first phase of a restore made, if the image has a volume: one that nothing referred to, which the draft has as its own (words 12 and 24) with the ID that the
+-- machine's disk is to have (word 27).
+abbrev pub Branched : List ℕ → List ℕ → Task → Type 0
+Branched old new task = task.plan.from < 128 → (vol : ℕ) × Unnamed old vol × (get_or new 12 0 ≡ 1) × (get_or new 24 0 ≡ vol + 1) × (task.plan.id ≡ get_or new 27 0)
+
+-- And that is the disk of its machine once it is published.
+abbrev pub OnBranch : List ℕ → List ℕ → Task → Type 0
+OnBranch old new task = task.plan.from < 128 → (vol : ℕ) → get_or old 12 0 ≡ 1 → get_or old 24 0 ≡ vol + 1 → task.plan.id ≡ get_or old 27 0
+  → DiskIs new (task.plan.slot % 64) vol
+
 -- The inventory has machine `vm` as suspended by the image with that ID.
 abbrev pub SuspendedBy : List ℕ → ℕ → ℕ → Type 0
 SuspendedBy bank vm id = (get_or bank (64 + vm * 64 + 6) 0 ≡ 1) × (get_or bank (64 + vm * 64 + 7) 0 ≡ id) × (id ≢ 0)
@@ -1993,6 +2008,10 @@ OwnersAre v j = (j.kind ≢ 5 → owner_of v j.source ≡ j.source_owner) × (ow
 abbrev pub at_phase : Job → ℕ
 at_phase j = cond (eqb j.phase 12) j.stuck j.phase
 
+-- The job is in the phase that it was in, or is taken back.
+abbrev pub StaysIn : Job → Job → Type 0
+StaysIn old new = (new.phase ≡ old.phase) × (new.stuck ≡ old.stuck) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) × (new.stuck ≡ 11)
+
 -- **What the job of a resume or a restore knows of its state `s` between two of its steps**, as long as nothing was refused and it is not taken back. One that was blocked
 -- before its publication is taken back.
 unfoldable pub Ready : (ℕ → ℕ) → Job → Task → Type 0
@@ -2016,6 +2035,25 @@ Alone job = (job.source ≡ 0) × (job.source_owner ≡ 0) × (job.phase ≢ 2) 
 
 unfoldable pub JobKnows : (ℕ → ℕ) → Vms → Job → Task → Type 0
 JobKnows s v job task = ((job.kind ≡ 2) ⊎ (job.kind ≡ 3) → Alone job) × (owner_of v job.target ≡ job.target_owner → Ready s job task)
+
+-- A resume or a restore that has just begun.
+abbrev pub Fresh : Job → Task → Type 0
+Fresh job task = (job.phase ≡ 1) × (job.stuck ≡ 0) × (job.done ≡ 0) × (job.source ≡ 0) × (job.source_owner ≡ 0) × (task.step ≡ 0)
+
+-- After a turn the job is of the same kind, or over; it was refused nothing if it is not; and it is in the phase that it was in, or in the one after that.
+abbrev pub GoesFrom : Job → Task → Job → Task → Type 0
+GoesFrom old was new now = ((new.kind ≡ old.kind) ⊎ (new.kind ≡ 0) × (new.phase ≡ 0)) × (now.why ≡ 0 → was.why ≡ 0)
+  × (1 ≤ at_phase new → at_phase new ≤ 10 → (at_phase new ≡ at_phase old)
+      ⊎ (1 ≤ old.phase) × (old.phase < 11) × (new.phase ≡ next_phase old.kind old.phase))
+
+-- **One turn of the job of a resume or a restore** (`job_step`), from the shell `a` and the inventory `d` to `b` and `e`: what it knows of its state, whatever that is, it
+-- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to; and its machine comes to run only as what the drive had.
+unfoldable pub Turn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Type 0
+Turn a d b e = ((s : ℕ → ℕ) → HasState d a.task.image.id s → JobKnows s a.vms a.job a.task → JobKnows s b.vms b.job b.task)
+  × SameTask (at_phase a.job) a.task b.task × GoesFrom a.job a.task b.job b.task
+  × (a.job.phase ≡ 1 → b.job.phase ≡ 4 → a.job.kind ≡ 3 → b.task.why ≡ 0 → Branched d.work.old.graph e.work.old.graph b.task)
+  × (get_or b.vms.state (a.task.plan.slot % 64) 0 ≡ 2 → (get_or a.vms.state (a.task.plan.slot % 64) 0 ≡ 2)
+      ⊎ (d.mounted ≡ true) × (a.task.why ≡ 0) × (at_phase a.job ≡ 9) × (owner_of a.vms a.job.target ≡ a.job.target_owner) × Entered a.job.kind d.work.old.graph a.task)
 
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =
