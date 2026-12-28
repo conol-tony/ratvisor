@@ -10,11 +10,11 @@ tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch f
   examples  the three overnight examples of the design: resume; restore under the same name on another disk, and discard; and with the old disk deleted
   branch    several branches of one image, one after the other, that have nothing of each other; which machine `vm resume` takes; machines without a disk
   limits    a switch that was deleted and made again, or a VLAN that is gone; no room, no name, no place; and what is refused of a sealed machine
-  damage    an image whose header, profile, processors, devices or memory have one bit flipped
+  damage    an image whose header, profile, processors, devices or memory have one bit flipped: nothing goes on from it, and its machine's disk is not deleted
   clocks    a computer whose processor or clock is another
-  cancel    a cancel at many moments of a save, a resume and a restore: the machine goes on, or the image stays
+  cancel    a cancel in each phase of a save, a resume and a restore: the machine goes on, or the image stays, or it is too late
   cut-suspend, cut-resume, cut-restore
-            QEMU killed at --cuts moments of one of them, and started again: what was before, or what is after, and `stor recover` twice
+            QEMU killed --cuts times in one of them, in each phase that it has, and started again: what was before, or what is after, whole, and `stor recover` twice
   blocked   the drive goes away in the middle: the machine stays held, `vm stop` ends it for good, and what the drive says when it is back
   timing    how long a save and a resume take
 
@@ -214,6 +214,37 @@ def busy(run, name, disk=True):
     time.sleep(1)
 
 
+def quiet(run, line, what=None):
+    """A command that says nothing if it is done."""
+    said = run.ask(line); return run.b.ok(what or line, not said, said)
+
+
+def tab(run, typed, line, listed=()):
+    """What Tab makes of a line, and the names that it lists. Nothing else may be written to the shell meanwhile."""
+    sh = run.sh; sh._sync_stale_prompt(); sh._typed = ""; sh.send_keys(typed)
+    said = clone_text(sh.send_key(b"\t")); got = sh.read_and_clear_line()
+    run.b.ok(f"Tab after {typed!r}" + (f" lists {' '.join(listed)}" if listed else ""), got == line and all(x in said for x in listed) and (listed or "\n" not in said), (got, said))
+
+
+def clone_text(raw): return re.sub(r"\x1b\[\??[0-9;]*[a-zA-Z]", "", raw).replace("\r", "")
+
+
+def knocks(run, port, seconds=2):
+    """Whether a machine answers somebody outside at that port of ratvisor's: with a connection, or with a word that there is nobody."""
+    net, out = run.b.net, run.outside
+    run.knocked = getattr(run, "knocked", 40000) + 1; mine = run.knocked
+    for n in range(4):
+        tcp = bytearray(struct.pack(">HHIIBBHHH", mine, port, 1000, 0, 0x50, 2, 1024, 0, 0)); to = out.LEASE
+        struct.pack_into(">H", tcp, 16, net.ones(out.IP + to + struct.pack(">BBH", 0, 6, len(tcp)) + bytes(tcp)))
+        head = bytearray(struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(tcp), n, 0x4000, 64, 6, 0) + out.IP + to); struct.pack_into(">H", head, 10, net.ones(bytes(head)))
+        out.peer.send((net.MAC + net.FAR + b"\x08\0" + bytes(head + tcp)).ljust(60, b"\0"))
+        end = time.monotonic() + seconds / 4
+        while time.monotonic() < end:
+            if any(f[12:14] == b"\x08\0" and f[23] == 6 and f[34:38] == struct.pack(">HH", port, mine) for f in list(out.frames)): return True
+            time.sleep(0.02)
+    return False
+
+
 def mark(run, name, text):
     """Notes something in its memory, and on its disk far behind what its program writes."""
     run.g.at(name, f"echo {text} > /run/mark; printf '%-512s' {text} | dd of=/dev/vda bs=512 seek=120000 conv=notrunc,fsync 2> /dev/null")
@@ -264,15 +295,31 @@ def whole(run, name, power=False):
     ok(f"{name}'s kernel says nothing of its disk or memory", not bad, bad)
 
 
+def needs(run, image, was):
+    """`stor image` says what processor, clock and port an image needs. The processor's words are looked up here, on the computer that made it."""
+    said = run.ask(f"stor image {image}"); host = dict(re.findall(r"^(vendor_id|cpu family|model|stepping)\s*: (.*)$", open("/proc/cpuinfo").read(), re.M))
+    cpu = f"  CPU: {host['vendor_id']} family {host['cpu family']} model {host['model']} stepping {host['stepping']}, XCR0: "
+    run.b.ok("stor image says what processor it needs", cpu.strip() in said, said)
+    got = re.search(r"XCR0: (\d+), TSC kHz: (\d+)", said)
+    run.b.ok("and its state components and its clock", got is not None and int(got[1]) & 3 == 3 and abs(int(got[2]) - run.b.khz) * 1e6 / run.b.khz < 500, (got and got[0], run.b.khz))
+    run.b.ok("and its port, card and address", re.search(rf"port: .*, card {was['mac']}, {re.escape(was['address'].split(',')[0])}$", said, re.M) is not None, said)
+
+
 def examples(b):
     disk = b.drive()
     made, run = web(b, disk)
     was, before = run.who("web"), run.counts("web")
     mark(run, "web", "first")
-    has(run, "net forward 2222 web 22", "")
+    has(run, "net forward 2222 web 22", "port 2222 leads to vm web port 22")
+    b.ok("somebody outside reaches web there", knocks(run, 2222))
     must(run, "vm suspend web", "suspended vm web as image web")
+    b.ok("nobody answers there while it is suspended", not knocks(run, 2222))
     has(run, "vm list", "web: suspended"); has(run, "stor images", "image web: ready")
     has(run, "vm start web", "use vm resume"); has(run, "stor write 0 0 x", "sealed by suspended VM")
+    needs(run, "web", was)
+    for typed, line in (("stor image w", "stor image web "), ("stor discard w", "stor discard web "), ("vm restore w", "vm restore web "), ("stor image x", "stor image x"), ("vm restore web w", "vm restore web w")): tab(run, typed, line)
+    # Its console may be looked at, and what is typed there is for nobody.
+    run.sh.console_attach("web"); run.sh.io.sendall(b"echo typed > /run/late\n"); time.sleep(0.5); run.sh.console_detach()
     made.__exit__(None, None, None)
     second, third = b.copy(disk, "second"), b.copy(disk, "third")
     with b.on("resumed", disk) as run:
@@ -282,7 +329,9 @@ def examples(b):
         got = marks(run, "web")
         b.ok("its memory and its disk have what they had", got == ["first"] * 2, got)
         has(run, "stor images", "no images", "the image is used up"); has(run, "vm resume", "no suspended machine")
-        has(run, "net list", "2222", "and the port outside leads to it again")
+        has(run, "net list", "port 2222 leads to vm web port 22", "and the port outside leads to it again")
+        b.ok("somebody outside reaches it there again", knocks(run, 2222))
+        got = run.g.at("web", "cat /run/late 2>&1"); b.ok("what was typed at its console while it was suspended is not there", "No such file" in got, got)
         clone.outwards(run, ["web"])
     b.gone(disk)
     with b.on("kept", second) as run:
@@ -346,11 +395,12 @@ def branch(b):
         clone.outwards(run, list(got))
         for n in got: whole(run, n)
         has(run, "vm suspend w2", "suspended vm w2 as image w2"); has(run, "vm suspend web again", "suspended vm web as image again")
+        tab(run, "stor image ", "stor image ", ("web", "w2", "again")); tab(run, "stor image a", "stor image again ")
         has(run, "vm resume", "name a suspended VM", "of two suspended ones none is taken"); has(run, "vm resume w3", "not suspended")
         must(run, "vm resume w2", "resumed vm w2"); must(run, "vm resume", "resumed vm web")
         for n in ("w2", "web"):
             c = run.counts(n); time.sleep(0.6); d = run.counts(n); ok(f"{n} counts on after a second time", c[1] == d[1] == 0 and d[0] > c[0], (c, d))
-        for n in ("w2", "w3"): has(run, f"vm stop {n}", "")
+        for n in ("w2", "w3"): has(run, f"vm stop {n}", "stopped")
         run.makes("bare", mib=256, vcpus=1, disk=0); busy(run, "bare", False); bare, counted = run.who("bare"), run.counts("bare")
         must(run, "vm suspend bare", "suspended vm bare as image bare"); has(run, "vm restore bare b2 root", "no root on this image")
         must(run, "vm restore bare b2", "restored image bare as vm b2"); goes_on(run, "b2", bare, counted, own=False)
@@ -366,9 +416,17 @@ def limits(b):
     disk = b.drive(); was, before = saved(b, disk, net=("net switch lab", "net gateway lab 10 10.40.10.1/24 both", "net plug web lab 10"))
     with b.on("limits", disk, 400) as run:
         for line, word in (("vm start web", "vm resume"), ("vm delete web", "not deleted"), ("vm clone web x", "not cloned"), ("net plug web lab 11", "not done"),
-                           ("stor attach web none", ""), ("stor write 0 0 x", "sealed"), ("vm suspend web", "not suspended")):
+                           ("stor write 0 0 x", "sealed"), ("vm suspend web", "not suspended"),
+                           ("stor attach web other", "sealed by suspended VM"), ("stor attach 0 other", "sealed by suspended VM"), ("stor detach web", "no stopped virtual machine"),
+                           ("net forward 99 web 22", "it is suspended"), ("net unplug web", "it is suspended"), ("net private web", "it is suspended"),
+                           ("net unswitch lab", "switch in use")):
+            line == "stor attach web other" and has(run, "vm create other 256 1 0", "created vm")
             has(run, line, word, f"of a sealed machine: {line}")
-        has(run, "net unswitch lab", "", "the switch of a sealed machine"); b.ok("is still there", "lab" in run.ask("net switches"))
+        b.ok("its switch is still there", "lab" in run.ask("net switches")); has(run, "stor list", "sealed", "and its disk")
+        # Its own network is another one: it does not go on until that is as it was.
+        quiet(run, "net ungateway lab 10"); has(run, "vm resume web", "saved network unavailable", "resume without its gateway"); quiet(run, "net gateway lab 10 10.40.11.1/24 both")
+        has(run, "vm resume web", "saved network unavailable", "resume with other addresses"); quiet(run, "net ungateway lab 10"); quiet(run, "net gateway lab 10 10.40.10.1/24 both")
+        listed = run.ask("vm list"); b.ok("web is suspended still", "web: suspended" in listed, listed)
         must(run, "vm restore web web web-b", "restored image web"); goes_on(run, "web", was, before)
         has(run, "vm suspend web", "image exists"); has(run, "vm restore web web", "already exists"); has(run, "vm restore nobody w2", "no such image")
         has(run, "vm restore web w2 web", "root name exists")
@@ -392,6 +450,14 @@ def limits(b):
         listed = run.ask("vm list") + run.ask("stor list"); b.ok("nothing is left of that", "w2" not in listed and "web: suspended" in listed, listed)
         for k in range(n): stops(run, f"f{k}"); run.ask(f"vm delete f{k}")
         must(run, "vm resume web", "resumed vm web")
+        # All volumes' numbers but one: a save needs two, for the state and for the disk as it was.
+        n = 0
+        while "created" in (said := run.ask(f"stor create v{n} 1")) and n < 130: n += 1
+        b.ok("every volume has its number", n > 100, (n, said)); has(run, "stor delete v0", "deleted")
+        c = run.counts("web"); said = run.ask("vm suspend web", timeout=60); left = run.ask("vm list") + run.ask("stor images")
+        b.ok("one number left: not suspended, and there is no image", "not suspended" in said and "no images" in left and "suspended" not in left, said)
+        time.sleep(0.4); d = run.counts("web"); b.ok("web goes on", c[1] == d[1] == 0 and d[0] > c[0], (c, d))
+        has(run, "stor delete v1", "deleted"); must(run, "vm suspend web", "suspended vm web")
     b.gone(disk)
     disk = b.drive("places"); saved(b, disk, "made-places")
     with b.on("no-places", disk, 400) as run:
@@ -430,21 +496,27 @@ def flipped(disk, sector, byte=0, header=False):
 
 def damage(b):
     disk = b.drive(); was, before = saved(b, disk)
-    # Memory that is not zeros: the first window that has a chunk of its own.
-    with b.on("damage", disk, 400) as run:
-        for what, sector, byte, word in (("the header", 0, 16, "bad image header"), ("the header's last word", 7, 511, "bad image header"), ("the profile", 8, 0, "bad image state"),
-                                         ("the first processor", 16, 8, "bad image state"), ("the last one's place, which is zeros", 16 + 63 * 16, 0, "bad image state"),
-                                         ("the devices", 1040, 0, "bad image state"), ("who it is", 1040 + 66, 8, "bad image state"),
-                                         ("what is behind the devices", 1200, 9, "bad image state"), ("the memory", 2048 + 8, 100, "bad image RAM"), ("its last byte", 2048 + b.a.mib * 2048 - 1, 511, "bad image RAM")):
-            try:
-                with flipped(disk, sector, byte):
-                    has(run, "vm resume web", word, f"one bit of {what}")
-                    if byte == 100: has(run, "vm restore web w2 w2", word, "and for a branch")
-            except Exception as e:
-                b.say(f"  ({what}: {e})")
+    header, state, ram = "bad image header", "bad image state", "bad image RAM"
+    with b.on("damage", disk, 900) as run:
+        for what, sector, byte, word in (("the header", 0, 16, header), ("the header's last word", 7, 511, header), ("the profile", 8, 0, state),
+                                         ("the first processor", 16, 8, state), ("the last one's place, which is zeros", 16 + 63 * 16, 0, state),
+                                         ("the devices", 1040, 0, state), ("who it is", 1040 + 66, 8, state),
+                                         ("what is behind the devices, which is zeros", 1120, 9, state), ("the memory", 2048 + 8, 100, ram), ("its last byte", 2048 + b.a.mib * 2048 - 1, 511, ram)):
+            done = 0
+            with flipped(disk, sector, byte):
+                done = has(run, "vm resume web", word, f"one bit of {what}")
+                if byte == 100: has(run, "vm restore web w2 w2", word, "and for a branch")
+                # **The image is all that there is of the machine**: its disk does not go while nobody could go on from that.
+                said = run.ask("stor delete web", timeout=170); left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
+                b.ok(f"with {what} so, its disk is not deleted, and all is as it was", word in said and "deleted, and" not in said and "web: suspended" in left and "sealed" in left and "image web: ready" in left, (said, left))
+                if what in ("the header", "the profile"): has(run, "stor image web", "  " + word, "and stor image says so")
+            b.ok(f"{what} was changed, and changed back", done, "")
+        has(run, "stor image web", "  CPU: ", "and as it was before it says what it needs")
         listed = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
         b.ok("the image is there still, and nothing else", "web: suspended" in listed and "w2" not in listed and "image web: ready" in listed, listed)
         must(run, "vm resume web", "resumed vm web"); goes_on(run, "web", was, before)
+        must(run, "vm suspend web", "suspended vm web"); must(run, "stor delete web", "for branches of its image only")
+        left = run.ask("vm list") + run.ask("stor list"); b.ok("a good image: the disk goes", "web: suspended" not in left, left); must(run, "vm restore web web", "restored image web")
     b.gone(disk)
 
 
@@ -470,43 +542,38 @@ def clocks(b):
     b.gone(disk)
 
 
+# The phases of each, up to the publication and from there on (docs/INTERFACES.md).
+PHASES = {"suspend": ((1, 2, 3, 4, 5), (6, 7, 8)), "resume": ((1, 4, 5), (6, 8, 9)), "restore": ((1, 4, 5), (6, 8, 9))}
+
+
 def cancel(b):
-    disk = b.drive(); made, run = web(b, disk, "cancel", seconds=900)
+    disk = b.drive(); made, run = web(b, disk, "cancel", seconds=1700)
     try:
-        ok, hit = b.ok, {}
-        was = run.who("web")
-        def one(line, wait):
-            run.begins(line); time.sleep(wait)
-            at = run.ask("vm job"); word = (re.search(r": ([a-z' ]+)", at) or [0, "no job"])[1]
-            said = run.ask("vm cancel"); idle(run)
-            return word, "goes back" in said
-        # On a slow host all of these may be in time; then more come that wait longer, until one of each kind was too late.
-        def late(*whats): return all((what, "too late") in hit for what in whats)
-        for n in range(b.a.cuts + 5):
-            if n >= b.a.cuts and late("suspend"): break
-            word, back = one("vm suspend web", (0, 0.1, 0.2, 0.4, 0.7, 1.0, 1.5, 2.2, 3.0)[n % 9] if n < b.a.cuts else 5 * 2 ** (n - b.a.cuts))
-            hit["suspend", word if back else "too late"] = hit.get(("suspend", word if back else "too late"), 0) + 1
-            if back:
-                c = run.counts("web"); time.sleep(0.4); d = run.counts("web")
-                left = run.ask("stor images") + run.ask("vm list")
-                ok(f"suspend cancelled while {word}: web goes on, and there is no image", c[1] == d[1] == 0 and d[0] > c[0] and "no images" in left and "suspended" not in left, (c, d) if "no images" in left else left)
-            else:
-                must(run, "vm resume web", "resumed vm web")
-        ok("it is who it was all the time", run.who("web") == was)
-        before = run.counts("web"); must(run, "vm suspend web", "suspended vm web")
-        for n in range(b.a.cuts + 10):
-            line = ("vm resume web", "vm restore web w2 w2")[n % 2]
-            if n >= b.a.cuts and late(line.split()[1]): continue
-            word, back = one(line, (0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2, 1.6)[n // 2 % 9] if n < b.a.cuts else 5 * 2 ** ((n - b.a.cuts) // 2))
-            key = line.split()[1], word if back else "too late"; hit[key] = hit.get(key, 0) + 1
-            left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
-            if back:
-                ok(f"{key[0]} cancelled while {word}: the image is as it was", "web: suspended" in left and "w2" not in left and "image web: ready" in left, "" if "w2" not in left else left)
-            elif n % 2:
-                run.ask("vm stop w2"); run.ask("vm delete w2"); run.ask("stor delete w2")
-            else:
-                run.ask("vm suspend web", timeout=170)
-        ok("each was cancelled in time, and each once too late", all(any(k[0] == what and (k[1] == "too late") == late for k in hit) for what in ("suspend", "resume", "restore") for late in (False, True)), hit)
+        ok, was = b.ok, run.who("web")
+        for what, line in (("suspend", "vm suspend web"), ("resume", "vm resume web"), ("restore", "vm restore web w2 w2")):
+            hit = {}
+            if what == "resume": before = run.counts("web"); must(run, "vm suspend web", "suspended vm web")
+            for phase in PHASES[what][0] + PHASES[what][1]:
+                for n in range(20):
+                    at = run.cancels(line, phase); hit[at] = hit.get(at, 0) + 1
+                    left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
+                    if what == "suspend":
+                        back = "no images" in left
+                        if back:
+                            c = run.counts("web"); time.sleep(0.4); d = run.counts("web")
+                            ok(f"suspend cancelled in phase {at}: web goes on, and there is no image", at <= 6 and c[1] == d[1] == 0 and d[0] > c[0] and "suspended" not in left, (at, c, d))
+                        else:
+                            ok(f"suspend in phase {at}: too late, and it is suspended", at not in PHASES[what][0] and "web: suspended" in left and "image web: ready" in left, left); must(run, "vm resume web", "resumed vm web")
+                    else:
+                        back = "web: suspended" in left and "w2" not in left and "image web: ready" in left
+                        ok(f"{what} {'cancelled ' if back else ''}in phase {at}: " + ("the image is as it was" if back else "too late, and it is done"),
+                           at <= 6 if back else at not in PHASES[what][0] and (re.search(r"w2: running", left) and "image web: ready" in left if what == "restore" else "web: running" in left and "no images" in left), "" if back else left)
+                        if not back and what == "restore": stops(run, "w2"); has(run, "vm delete w2", "deleted"); has(run, "stor delete w2", "deleted")
+                        elif not back: must(run, "vm suspend web", "suspended vm web")
+                    if at == phase: break
+                ok(f"there was a cancel of a {what} in phase {phase}", at == phase, hit)
+            if what == "suspend": ok("it is who it was all the time", run.who("web") == was)
+            b.say(f"  {what}, cancels by phase: {hit}")
         must(run, "vm resume web", "resumed vm web"); goes_on(run, "web", was, before); whole(run, "web")
     finally:
         made.__exit__(None, None, None)
@@ -519,48 +586,76 @@ def outside(b, disk):
     import inventory
     it = inventory.Inventory(volumes.Area(disk))
     g = it.graph
+    b.generation = it.generation
     return ({m["name"]: m["mode"] for m in g.machines.values()}, sorted(i["name"] for i in g.images.values()), sorted(r["name"] for r in it.public().values()),
             g.pending and g.pending["kind"])
 
 
 def cuts(b, what):
-    """QEMU is killed while it saves, resumes or restores. What there was before that is one file, a copy of which is there for each cut."""
+    """QEMU is killed while it saves, resumes or restores. It stands still first, so the phase that it was in is known. What there was before is one file, a copy of
+    which is there for each cut. The run that only says how long it takes counts for nothing."""
     ok, line = b.ok, {"suspend": "vm suspend web", "resume": "vm resume web", "restore": "vm restore web w2 w2"}[what]
     first = b.drive(f"first-{what}"); was, before = saved(b, first, f"made-{what}")
-    start, long, seen = time.monotonic(), 0, {}
-    for n in range(-1, b.a.cuts):
+    early, late = PHASES[what]; start, long, seen, ended = time.monotonic(), 0, {}, {}
+    # In each phase once, and the rest while the memory goes over the drive, at moments all over that, and in the phases that are short.
+    plan = [(p, 0) for p in early + late]; more = [(5, k / 10) for k in (1, 3, 5, 7, 9)] + [(6, 0), (late[1], 0), (4, 0), (0, 0), (late[2], 0)]
+    plan = (plan + more * b.a.cuts)[:b.a.cuts]
+    for n in range(-1, len(plan)):
         disk = b.copy(first, f"cut-{what}")
         name = f"cut-{what}-{n}"
-        with b.on(name, disk, 100) as run:
+        with b.on(name, disk, 170) as run:
             if what == "suspend": must(run, "vm resume web", "resumed vm web")
             if n < 0:
-                # How long all of it takes, so that the cuts are all over that.
                 begun = time.monotonic(); must(run, line, {"suspend": "suspended", "resume": "resumed", "restore": "restored"}[what]); long = time.monotonic() - begun
-            else:
-                run.begins(line); wait = long * (n + random.random()) / b.a.cuts; time.sleep(wait)
-        machines, images, names, pending = outside(b, disk)
-        with b.on(name + "-after", disk, 100) as run:
-            twice = [run.ask("stor recover", timeout=60) for _ in range(2)]
-            machines, images, names, left = outside(b, disk)
+                continue
+            phase, part = plan[n]
+            for _ in range(10):
+                run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(line.encode() + b"\r")
+                at = run.freezes(phase, more=part * long * 0.8)
+                if at == phase or part or phase == 0: break
+                # It was shorter than a look: back to what was before, and again.
+                run.qmp("cont"); run.over(); run.answers()
+                if what == "suspend": must(run, "vm resume web", "resumed vm web")
+                elif what == "resume": must(run, "vm suspend web", "suspended vm web")
+                else: stops(run, "w2"); has(run, "vm delete w2", "deleted"); has(run, "stor delete w2", "deleted")
+        ended[at] = ended.get(at, 0) + 1
+        machines, images, names, pending = outside(b, disk); generation = b.generation
+        with b.on(name + "-after", disk, 170) as run:
+            its = f"{n + 1}: {what} cut in phase {at}" + (f" at {part * 0.8:.0%} of the whole" if part else "")
+            said = run.ask("stor recover", timeout=60); word = "recovered" if pending else "nothing to recover"; ok(f"{its}: stor recover: {word}", word in said, said)
+            settled = outside(b, disk); first_time = b.generation
+            said = run.ask("stor recover", timeout=60); again = outside(b, disk)
+            ok("a second time there is nothing to recover, and nothing is written", "nothing to recover" in said and settled == again and b.generation == first_time and first_time >= generation, (said, generation, first_time, b.generation))
+            machines, images, names, left = again
             old = {"suspend": ({"web": "ordinary"}, [], ["web"]), "resume": ({"web": "suspended"}, ["web"], []), "restore": ({"web": "suspended"}, ["web"], [])}[what]
             new = {"suspend": ({"web": "suspended"}, ["web"], []), "resume": ({"web": "ordinary"}, [], ["web"]), "restore": ({"web": "suspended", "w2": "ordinary"}, ["web"], ["w2"])}[what]
             now = machines, images, [x for x in names if x and (x != "web" or machines.get("web") != "suspended")]
             which = "old" if now == old else "new" if now == new else "NEITHER"
             seen[which, pending] = seen.get((which, pending), 0) + 1
-            ok(f"{what} cut after {'all of it' if n < 0 else f'{wait:.2f} s'}: {which}, and nothing pending after stor recover", which != "NEITHER" and left is None and (n >= 0 or which == "new"), (pending, twice, now) if which == "NEITHER" or left else pending or "")
+            ok(f"{which}, as the phase says, and nothing is pending", which == ("old" if at in early else "new") if at != 6 else which != "NEITHER", (at, pending, now))
+            ok("nothing pending is left", left is None, left)
             running = run.ask("vm list"); ok("and nothing runs by itself", "running" not in running, "" if "running" not in running else running)
             if machines.get("web") == "suspended":
-                if n % 3 == 0 or what != "restore":
+                if n % 3 or what != "restore":
                     must(run, "vm resume web", "resumed vm web"); run.g.names.append("web")
-                    c = run.counts("web"); ok("the image is whole: web goes on from it", c[1] == 0 and c[0] >= before[0] and run.who("web") == was, c)
+                    c = run.counts("web"); ok("the image is whole: web goes on from it", c[1] == 0 and c[0] >= before[0] and run.who("web") == was, c); whole(run, "web")
+                    if what != "suspend": got = marks(run, "web"); ok("and its memory and disk are of one moment", got == ["first"] * 2, got)
                 else:
-                    must(run, "vm restore web w9 w9", "restored image web")
-            elif n % 4 == 0:
+                    must(run, "vm restore web w9 w9", "restored image web"); goes_on(run, "w9", was, before, own=False); whole(run, "w9")
+            else:
                 has(run, "vm resume web", "not suspended")
                 run.ask("vm start web", timeout=60); run.g.names.append("web"); run.g.login("web"); whole(run, "web", power=True)
-        if time.monotonic() - start > 3000: b.say("  no more cuts: it takes too long"); break
-    b.say(f"  {what}: {long:.1f} s without a cut; {seen}")
+                got = marks(run, "web"); ok("its disk has what was kept, and it booted anew", got[-1:] == ["first"], got)
+            if "w2" in machines:
+                # The branch was made, and maybe never ran: its disk is that of the moment of the save.
+                has(run, "vm start w2", "started"); run.g.names.append("w2"); run.g.login("w2"); whole(run, "w2", power=True)
+                got = marks(run, "w2"); ok("the branch starts, with the disk that web had when it was saved", got[-1:] == ["first"], got)
+        if time.monotonic() - start > 3300: b.say("  no more cuts: it takes too long"); break
+    b.say(f"  {what}: {long:.1f} s without a cut; {sum(ended.values())} cuts, in phases {dict(sorted(ended.items()))}; what there was, and what was pending: {seen}")
+    ok(f"there were {b.a.cuts} cuts", sum(ended.values()) == b.a.cuts, ended)
+    if b.a.cuts >= len(early + late): ok(f"there was one in each phase of a {what}", set(early + late) <= set(ended), ended)
     ok(f"there were cuts before and after the {what} was on the drive", {k[0] for k in seen} == {"old", "new"}, seen)
+    if what != "resume": ok("and while its volumes were being made", ("old", "BUILD") in seen, seen)
     b.gone(first, disk)
 
 
@@ -582,14 +677,24 @@ def blocked(b):
             while "blocked" not in (at := patient(run, "vm job")) and "no job" not in at and time.monotonic() < end: time.sleep(0.3)
             if not ok("the drive is away: the job is blocked, and the machine stands still", "blocked" in at, f"after {time.monotonic() - start:.0f} s" if "blocked" in at else at): continue
             said = patient(run, "vm list"); ok("vm list says so", "blocked" in said, said); said = patient(run, "vm create other 256 1 0"); ok("nothing else is begun", "job busy" in said, said)
+            said = patient(run, "vm stop web now"); ok("nor is it stopped by more than its name", "job busy" in said, said)
+            said = patient(run, "stor recover"); ok("stor recover has the drive looked for", "the job's drive is looked for now" in said, said)
             if how == "stopped":
-                said = patient(run, "vm stop web"); ok("vm stop ends it for good", "as if its power went" in said and "outcome unknown until original medium returns" in said, said)
+                said = patient(run, "vm stop web"); ok("vm stop ends it for good", "as if its power went" in said and "outcome unknown until original medium returns" in said and "the job is over" in said, said)
+                at = patient(run, "vm job"); ok("there is no job any more, without the drive", "no job" in at, at)
+                said = patient(run, "vm list"); ok("the machine is stopped", "running" not in said and "blocked" not in said, said)
+                said = patient(run, "system report"); ok("the shell takes other commands", "machines:" in said, said[-200:])
+                said = patient(run, "vm create other 256 1 0"); ok("but nothing is kept anywhere until that drive is there", "created" not in said and "job busy" not in said, said)
             if b.a.usb: time.sleep(1); run.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="stick", id="stick")
             else: b.say(f"  ({drive.failed} requests had no other answer)"); drive.how = "well"
             end = time.monotonic() + 900
             while "no job" not in (at := patient(run, "vm job")) and time.monotonic() < end: time.sleep(0.3)
             ok("the drive is back: the job comes to its end", "no job" in at, at)
-            said = run.ask("stor recover", timeout=60); left = run.ask("vm list") + run.ask("stor images")
+            if how == "stopped": time.sleep(3)
+            said = run.ask("stor recover", timeout=60); ok("stor recover settles what is left", "recovered" in said or "nothing to recover" in said, said)
+            said = run.ask("stor recover", timeout=60); ok("and has nothing to do a second time", "nothing to recover" in said, said)
+            if how == "stopped": time.sleep(4)
+            left = run.ask("vm list") + run.ask("stor images")
             if how == "stopped":
                 ok("web does not run, and never goes on from there", "running" not in left and ("no images" in left or "suspended" in left), left)
             elif "no images" in left:

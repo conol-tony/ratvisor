@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Clones machines that run, in QEMU/KVM, and looks at both from the inside and at the wire: the release gate of `vm clone VM NEW` (job kind 4).
 
-usage: vm-clone.py OUT [--tree DIR] [--part PART]... [--vcpus N] [--smp N] [--mib N] [--old-initrd FILE]
+usage: vm-clone.py OUT [--tree DIR] [--part PART]... [--vcpus N] [--smp N] [--mib N] [--usb] [--rounds N] [--old-initrd FILE]
 
 DIR is a built tree of ratvisor whose LIVE_FORK is true (default: this one). OUT must not be there yet; it gets report.txt, each run's console, and the
 frames on the wire. Needs tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch files. The exit status is 0 if all is as it should be.
@@ -13,15 +13,18 @@ frames on the wire. Needs tools/build.sh and tools/fetch-guest.sh there, and no 
   bridge    the same with that VLAN on the wire: what is seen there of each
   cold      machines that are stopped, have no disk, or are cloned `cold`, as before
   fail      no helper, one that never ends, an address that is taken, and a cancel at many moments
+  phases    a cancel in each phase that a clone has: before the publication it is taken back, and after it that is too late
+  flood     a machine that sends all the time, with frames in its ring that nobody has taken yet: the clone sends none of them, and its own all the same
+  numbers   the last machine number is taken: a clone without a disk is refused before the machine stands still
   odd       what a machine can be in the middle of: a processor that is off, input that nobody read, a card whose driver goes and comes
   unplugged a machine whose port is unplugged, and its clone gets a port after that
   drive     the drive is pulled out while the memory is copied, and put back; and once the machine's power is cut before it is put back
-  killed    QEMU ends at many moments of a clone. After the restart there is all of the clone or nothing, if need be by `stor recover`
+  killed    QEMU ends in each phase of a clone, --rounds times in all. After the restart there is all of the clone or nothing, if need be by `stor recover`
   old       (only with --old-initrd) a machine whose initrd has no helper
 
 How it is known that no frame of the clone leaves with the first machine's address: a program there numbers its frames, and goes on in both. Each number may
 be seen once from that address. Twice would be the clone's."""
-import argparse, importlib.util, os, re, shutil, subprocess, sys, tempfile, threading, time, traceback
+import argparse, importlib.util, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, traceback
 from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -147,6 +150,46 @@ class Run:
                 return said + "\n" + got + "\n" + state, time.monotonic() - start
             time.sleep(0.2)
         return said + "\nNOT OVER: " + self.ask("vm job"), time.monotonic() - start
+
+    def job(self):
+        """The job as the other processors are told of it (`post_job`): its number, kind and phase, all 0 while that changes. `pmemsave` reads QEMU's memory and
+        touches no processor: evidence/F0/status.md has that it does ratvisor no harm, other than HMP `xp`, which is not to be used."""
+        if not hasattr(self, "words"):
+            said = subprocess.run(["nm", f"{self.b.tree}/build/hv.image"], capture_output=True, text=True, check=True).stdout
+            self.words = int(re.search(r"^(\w+) \w shared_words$", said, re.M)[1], 16) + 8 * 104776       # `job_at` in rv_vm
+            self.seen = tempfile.mktemp(prefix="rv-job-")
+        self.qmp("pmemsave", val=self.words, size=24, filename=self.seen)
+        with open(self.seen, "rb") as f: got = struct.unpack("<3Q", f.read())
+        os.unlink(self.seen)
+        return got
+
+    def freezes(self, phase, seconds=60, more=0.0):
+        """Has QEMU stand still as a job is in that phase, `more` seconds after it came to it. The result is the phase that it is in then: 0 if there is no job any more."""
+        end = time.monotonic() + seconds
+        begun = None
+        while time.monotonic() < end:
+            self.sh.drain_nowait()                  # QEMU holds the shell up when nobody reads what it says
+            number, kind, at = self.job()
+            if number and kind: begun = number
+            if number and (at == phase and kind or begun and not kind):
+                if more: time.sleep(more)
+                self.qmp("stop"); number, kind, at = self.job()
+                if number: return at if kind else 0
+                self.qmp("cont")                    # it was being written
+        raise Exception(f"no job came to phase {phase}")
+
+    def answers(self, seconds=20):
+        """After keys that were not typed one by one: waits until the shell says nothing any more, and has its line empty."""
+        time.sleep(0.3); self.sh.drain_nowait(); self.sh._typed = None; self.sh.read_and_clear_line(timeout=seconds)
+
+    def cancels(self, line, phase, more=0.0):
+        """Has a job begin, and `vm cancel` typed so that only its last key is missing; and that comes as the job is in `phase`. The result is the phase that it was in."""
+        self.sh._sync_stale_prompt(); self.sh._typed = ""
+        self.sh.io.sendall(line.encode() + b"\rvm cancel")
+        at = self.freezes(phase, more=more)
+        self.sh.io.sendall(b"\r"); self.qmp("cont"); self.over(); self.answers()
+        self.note(f"{time.monotonic():.2f} (cancelled in phase {at}: {line})")
+        return at
 
     def works(self, name, tells=False):
         """Has the programs run in it."""
@@ -440,6 +483,90 @@ def fail(b):
         said = run.ask("vm clone web web2"); b.ok("a name that is there is refused at once", "begun" not in said, said)
 
 
+BEFORE, AFTER = (1, 2, 3, 4, 5), (6, 9, 10)
+
+
+def phases(b):
+    """A cancel in each phase. The two at which a processor or nobody is waited for last less than a millisecond, so each is tried for until it was hit."""
+    with b.runs("phases", seconds=1800) as run:
+        run.ask("stor format"); run.makes("web"); run.works("web")
+        hit = {}
+        for phase in BEFORE + AFTER:
+            for n in range(20):
+                at = run.cancels("vm clone web web2", phase); hit[at] = hit.get(at, 0) + 1
+                listed = run.ask("vm list")
+                if at in BEFORE: as_before(run, f"cancelled in phase {at}")
+                else:
+                    # At the publication the word can still be in time: then the inventory did not have it.
+                    up = re.search(r"web2: running", listed) is not None
+                    if at == 6 and not up: as_before(run, "cancelled in phase 6, before the drive had it")
+                    else: b.ok(f"a cancel in phase {at} is too late, and the clone runs", up, listed); away(run)
+                if at == phase: break
+            b.ok(f"there was a cancel in phase {phase}", at == phase, hit)
+        c = run.counts("web"); time.sleep(0.5); d = run.counts("web"); b.ok("web goes on after all that, and lost nothing", c[1] == d[1] == 0 and d[0] > c[0], (c, d))
+        b.say(f"  cancels by phase: {hit}")
+
+
+# Numbered frames as fast as they go, from three processes: so there are always some in the ring that nobody has taken.
+FLOOD = TELL.replace("select(undef, undef, undef, 0.02)", "$n % 64 or select(undef, undef, undef, 0.001)")
+
+
+def flood(b):
+    with b.runs("flood", seconds=900) as run:
+        for line in ("stor format", "net switch lab", *GATES): run.ask(line)
+        run.makes("web", net=("net plug web lab 10",)); run.makes("third", mib=256, vcpus=1, disk=0, net=("net plug third lab 10",))
+        run.g.at("third", "(" + " ".join(HEAR.split("\n")) + ")"); run.works("web")
+        run.g.at("web", "(" + " ".join(FLOOD.split("\n")) + ")"); time.sleep(1)
+        for n in range(3):
+            # How many frames are there at the cut is what the ring of its card says: `drop` of the clone is that.
+            said, took = run.ends("vm clone web web2")
+            if not b.ok(f"web is cloned while it sends, {n + 1}", "it runs" in said, f"{took:.1f} s: {said}"): return
+            run.g.names.append("web2") if "web2" not in run.g.names else None
+            one, two = run.who("web"), run.who("web2"); time.sleep(1.5)
+            run.g.at("web", "pkill -f '[T]ELL'"); run.g.at("web2", "pkill -f '[T]ELL'")
+            macs = [bytes.fromhex(x["mac"].replace(":", "")) for x in (one, two)]; got = heard_in(run, "third", macs)
+            twice = {m: len(v) - len(set(v)) for m, v in got.items()}
+            b.ok("both were heard, each from its own address", all(len(v) > 20 for v in got.values()), {m: len(v) for m, v in got.items()})
+            b.ok("and no number twice from one address", not any(twice.values()), twice)
+            first, own = got[macs[0].hex()], got[macs[1].hex()]
+            # What the machine had put in before the cut has a number at or below the last that it sent by then; the clone goes on behind that.
+            b.ok("the clone's first number is one that it counted itself", own and min(own) > min(first), (min(first), min(own)) if own else own)
+            outwards(run, ["web", "web2"]); away(run)
+            run.g.at("third", "pkill -f '[r]un/heard'; (" + " ".join(HEAR.split("\n")) + ")"); run.g.at("web", "(" + " ".join(FLOOD.split("\n")) + ")"); time.sleep(1)
+
+
+def last_number(b, file):
+    """Has the inventory in that file say that the next machine's number is the last one."""
+    sys.path.insert(0, HERE)
+    import inventory
+    volumes = inventory.volumes
+    area = volumes.Area(file, write=True); its, chunks = inventory.read_header(area.read(0, 1))
+    generation, start, _ = inventory.read_selector(area.read(1, 1), its, chunks); bank = bytearray(area.read(start, inventory.BANK)); bank[32:40] = struct.pack("<Q", 2 ** 64 - 1)
+    area.write(start, bytes(bank)); w = inventory.words(area.read(1, 1))
+    area.write(1, inventory.sealed({n: w[n] for n in range(63)} | {6: inventory.crc(bytes(bank))})); area.file.close()
+    inventory.Inventory(volumes.Area(file))
+
+
+def numbers(b):
+    file = drive_file(b, "numbers")
+    with b.runs("numbers-made", disk=file) as run:
+        run.ask("stor format"); run.makes("bare", mib=256, vcpus=1, disk=0)
+    last_number(b, file)
+    with b.runs("numbers", disk=file) as run:
+        run.ask("vm start bare", timeout=60); run.g.names.append("bare"); run.g.login("bare"); run.g.at("bare", "(" + " ".join(COUNT.replace("%%", "%").split("\n")) + ")"); time.sleep(1)
+        run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone bare bare2\r")
+        seen, end = set(), time.monotonic() + 30
+        while time.monotonic() < end:
+            run.sh.drain_nowait(); number, kind, at = run.job()
+            if number and kind: seen.add(at)
+            elif number and seen: break
+        run.answers(); said, _ = run.ends("vm clone bare bare2"); listed = run.ask("vm list")
+        b.ok("without a number for it there is no clone, and that is said", "not cloned" in said and "bare2" not in listed and listed.count("running") == 1, (said, listed))
+        b.ok("and the machine was never held for it", not {p for p in seen if p not in (1, 11)}, seen or "there was no job")
+        c = run.counts("bare"); b.ok("it goes on, and lost nothing", c[1] == 0 and c[2] < 200, c)
+    if not b.wrong: os.unlink(file)
+
+
 def a_few(b, n): return n if not b.a.short else max(4, n // 3)
 
 
@@ -471,7 +598,7 @@ def cold(b):
 
 
 # The card's driver goes and comes again and again, which resets its rings.
-RESETS = r"""(while :; do for d in /sys/bus/virtio/drivers/virtio_net/virtio*; do n=${d##*/}; echo $n > /sys/bus/virtio/drivers/virtio_net/unbind; sleep 0.02; echo $n > /sys/bus/virtio/drivers/virtio_net/bind; done; sleep 0.05; done > /dev/null 2>&1 & echo $! > /run/resets)"""
+RESETS = r"""(while :; do for d in /sys/bus/virtio/drivers/virtio_net/virtio*; do n=${d##*/}; echo $n > /sys/bus/virtio/drivers/virtio_net/unbind; sleep 0.02; echo $n > /sys/bus/virtio/drivers/virtio_net/bind; done; sleep 0.$((RANDOM % 5))5; [ $((RANDOM % 4)) != 0 ] || sleep 6; done > /dev/null 2>&1 & echo $! > /run/resets)"""
 
 
 def odd(b):
@@ -497,16 +624,19 @@ def odd(b):
         both(run, "web", "web2")
         away(run)
         run.g.at("web", RESETS)
-        for n in range(a_few(b, 6)):
+        came = 0
+        for n in range(24):
+            if n >= a_few(b, 6) and came: break
             said, took = run.ends("vm clone web web2")
             b.say(f"  while its card's driver goes and comes, {n + 1}: {took:.1f} s: {said.splitlines()[-3:]}")
             c = run.counts("web"); b.ok("web goes on, and lost nothing", c[1] == 0, c)
             # The clone has a card at that moment, or its helper finds none and says so.
             if "it runs" in said:
-                run.g.names.append("web2"); c = run.counts("web2"); b.ok("so does the clone", c[1] == 0 and c[0] > 1, c)
+                came += 1; run.g.names.append("web2"); c = run.counts("web2"); b.ok("so does the clone", c[1] == 0 and c[0] > 1, c)
             else:
                 b.ok("the clone is stopped, as it has no card to be somebody with", "clone network activation failed, child stopped" in said, said)
             away(run)
+        b.ok("there was a clone that came up while the driver did that", came > 0, came)
         said = run.g.at("web", "kill $(cat /run/resets) && sleep 0.5; kill -0 $(cat /run/resets) 2> /dev/null || echo over"); b.ok("the driver is left alone", said == "over", said)
         run.g.at("web", "for d in /sys/bus/virtio/devices/*; do echo ${d##*/} > /sys/bus/virtio/drivers/virtio_net/bind; done 2> /dev/null; sleep 5")
         said, took = run.ends("vm clone web web2"); b.ok("and once the driver stays, web is cloned", "it runs" in said, f"{took:.1f} s: {said}")
@@ -575,9 +705,17 @@ def drive(b):
         def returns():
             back(); said = run.over(40); b.ok("the drive is back: the job is over", "no job" in said, said); time.sleep(1)
         def cut_off():
-            said = run.ask("vm stop web"); b.ok("its power can be cut, and what that means is said", said.splitlines()[:2] == ["stopped, as if its power went: it does not go on from where it was held",
-                                                                                   "inventory and image outcome unknown until original medium returns"], said)
-            returns(); time.sleep(2); listed, kept = run.ask("vm list"), run.ask("stor list")
+            said = run.ask("vm stop web"); b.ok("its power can be cut, and what that means is said", said.splitlines() == ["stopped, as if its power went: it does not go on from where it was held",
+                "inventory and image outcome unknown until original medium returns", "the job is over: once that drive is back, type stor recover"], said)
+            at = run.ask("vm job"); b.ok("the job is over at once, without the drive", "no job" in at, at)
+            listed = run.ask("vm list"); b.ok("the machine is stopped, and no clone runs", "running" not in listed and "web2" not in listed, listed)
+            said = run.ask("system report"); b.ok("the shell takes other commands", "machines:" in said, said[-200:])
+            said = run.ask("vm create other 256 1 0"); b.ok("but nothing is kept anywhere until that drive is there", "created" not in said and "job busy" not in said, said)
+            back(); time.sleep(4); said = run.ask("stor recover", timeout=60); b.ok("the drive is back: `stor recover` settles it", "recovered" in said or "nothing to recover" in said, said)
+            said = run.ask("stor recover", timeout=60); b.ok("and has nothing to do a second time", "nothing to recover" in said, said)
+            for _ in range(5):
+                time.sleep(1); listed, kept = run.ask("vm list"), run.ask("stor list")
+                if "running" in listed: break
             b.ok("the machine whose power was cut stays off, and no clone runs", "running" not in listed, listed)
             return listed, kept
         def starts(*names):
@@ -586,6 +724,9 @@ def drive(b):
                 said = run.g.at(n, LOOK); b.ok(f"{n} starts, and its disk is as after a loss of power", KEPT.match(said) is not None, said)
         if blocks("the drive is pulled out before the disk is copied: the job is blocked", True):
             listed = run.ask("vm list"); b.ok("and the clone does not run", listed.count("running") == 1, listed)
+            for line, word in (("vm stop web now", "job busy"), ("vm create other 256 1 0", "job busy"), ("stor recover", "the job's drive is looked for now")):
+                said = run.ask(line); b.ok(f"while it is blocked: {line}", word in said, said)
+            at = run.ask("vm job"); b.ok("and it is blocked still, and says what can be done", "blocked" in at and "vm stop cuts its machine's power" in at, at)
             returns(); as_before(run, "the drive was away before the publication")
         if blocks("the drive is pulled out while the memory is copied: the job is blocked", False):
             listed = run.ask("vm list"); b.ok("and the clone does not run", listed.count("running") == 1, listed)
@@ -607,23 +748,26 @@ def drive(b):
 
 
 def killed(b):
-    file = drive_file(b, "killed"); seen = {}
-    with b.runs("killed", disk=file) as run:
+    """QEMU ends in the middle of a clone. It stands still first, so that what the phase was is known, and that the drive got nothing after it."""
+    file = drive_file(b, "killed"); seen, ended = {}, {}
+    with b.runs("killed", disk=file, usb=b.a.usb) as run:
         run.ask("stor format"); run.makes("web"); run.works("web"); time.sleep(2)
-    # Each round boots from what the round before left, looks at it, and ends in a clone.
-    # When it ends: the phase that `vm job` names, and how long after that was first seen. While the machine is asked its helper stands still, so that it lasts.
-    moments = [("reserving", 0), ("reserving", 1), ("copying", 0), ("copying", 0.2), ("copying", 0.4), ("identity", 0), ("identity", 0.5), ("identity", 1.5), ("no job", 0)]
-    moments, phases = moments[::2] if b.a.short else moments, {}
+    # Each round boots from what the round before left, looks at it, and ends in a clone: in each phase, and at more moments of the two that last.
+    moments = [(p, 0) for p in BEFORE + AFTER] + [(5, 0.1), (5, 0.3), (10, 0.5), (0, 0), (4, 0), (5, 0.2), (10, 1.0), (6, 0), (5, 0.4), (9, 0), (3, 0), (1, 0.3)]
+    moments = [moments[n % len(moments)] for n in range(b.a.rounds)]
+    at, what = 0, "at rest"
     for n in range(len(moments) + 1):
-        with b.runs(f"killed-{n}", disk=file) as run:
-            what = f"ended {moments[n - 1][1]} s into \"{moments[n - 1][0]}\"" if n else "at rest"
+        with b.runs(f"killed-{n}", disk=file, usb=b.a.usb) as run:
             # What is pending is only said when it is asked, or when it is in the way.
-            said = run.ask("stor recover"); pending = "nothing to recover" not in said
+            said = run.ask("stor recover", timeout=60); pending = "nothing to recover" not in said
             if pending: b.ok(f"{what}: `stor recover` ends what was begun", said.splitlines()[-1] == "recovered", said)
+            said = run.ask("stor recover", timeout=60); b.ok(f"{what}: and has nothing to do a second time", "nothing to recover" in said, said)
             listed, kept = run.ask("vm list"), run.ask("stor list")
             made = "web2" in listed
-            word = "taken back" if pending else "made" if made else "nothing"; seen[word] = seen.get(word, 0) + 1
+            word = "taken back" if pending else "made" if made else "nothing"
+            if n: seen[word] = seen.get(word, 0) + 1
             b.ok(f"{what}: all of the clone is there, or nothing ({word})", made == ("web2" in kept) and "running" not in listed and "recover" not in kept, (listed, kept))
+            if n: b.ok(f"{what}: which of them is what the phase says", made if at in (9, 10, 0) else at == 6 or not made, (at, word))
             names = ["web"] + ["web2"] * made
             for m in names:
                 run.ask(f"vm start {m}", timeout=60); run.g.login(m)
@@ -633,14 +777,17 @@ def killed(b):
                 b.ok(f"{what}: each is who it is", a["mac"] != c["mac"] and a["address"] != c["address"], (a, c))
                 run.g.names.append("web2"); away(run)
             if n < len(moments):
-                word, more = moments[n]; run.works("web")
-                if word == "reserving": run.g.at("web", f"pkill -STOP -f 'perl {HELPER}'")
-                said = run.begins("vm clone web web2"); b.ok("a clone is begun", "has begun" in said, "" if "has begun" in said else said)
-                end = time.monotonic() + 60
-                while word not in (at := run.ask("vm job")) and "no job" not in at and time.monotonic() < end: pass
-                time.sleep(more); run.qmp("stop")
-                b.ok(f"it was \"{word}\" just before the end", word in at, at); phases[word] = phases.get(word, 0) + (word in at)
-    b.ok("there was one that was taken back, and one that was made", seen.get("taken back", 0) > 0 and seen.get("made", 0) > 0, f"{seen}, ended in {phases}")
+                run.works("web"); want, more = moments[n]
+                for _ in range(10):
+                    run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone web web2\r")
+                    at = run.freezes(want, more=more * (0.5 + 0.5 * b.a.mib / 512))
+                    # The phases that last less than a millisecond are tried for again.
+                    if at == want or want == 0 or more: break
+                    run.qmp("cont"); run.over(); run.answers(); "web2" in run.ask("vm list") and away(run)
+                ended[at] = ended.get(at, 0) + 1; what = f"{n + 1}, ended in phase {at}"
+    b.say(f"  {len(moments)} times, in phases {dict(sorted(ended.items()))}: {seen}")
+    if b.a.rounds >= len(BEFORE + AFTER): b.ok("QEMU ended in each phase of a clone", set(BEFORE + AFTER) <= set(ended), ended)
+    b.ok("there was one that was taken back, and one that was made", seen.get("taken back", 0) > 0 and seen.get("made", 0) > 0, seen)
     if not b.wrong: os.unlink(file)
 
 
@@ -664,12 +811,12 @@ def old(b):
         b.demo.REPO = was
 
 
-PARTS = {"private": private, "access": access, "trunk": trunk, "bridge": bridge, "cold": cold, "fail": fail, "odd": odd, "unplugged": unplugged, "drive": drive, "killed": killed, "old": old}
+PARTS = {"private": private, "access": access, "trunk": trunk, "bridge": bridge, "cold": cold, "fail": fail, "phases": phases, "flood": flood, "numbers": numbers, "odd": odd, "unplugged": unplugged, "drive": drive, "killed": killed, "old": old}
 
 
 def main():
     a = argparse.ArgumentParser(); a.add_argument("out"); a.add_argument("--tree", default=os.path.dirname(HERE)); a.add_argument("--part", action="append", choices=list(PARTS))
-    a.add_argument("--vcpus", type=int, default=2); a.add_argument("--smp", type=int, default=4); a.add_argument("--mib", type=int, default=512); a.add_argument("--old-initrd"); a.add_argument("--short", action="store_true", help="fewer rounds")
+    a.add_argument("--vcpus", type=int, default=2); a.add_argument("--smp", type=int, default=4); a.add_argument("--mib", type=int, default=512); a.add_argument("--old-initrd"); a.add_argument("--usb", action="store_true", help="the drive of `killed` is a USB stick"); a.add_argument("--rounds", type=int, default=20); a.add_argument("--short", action="store_true", help="fewer rounds")
     a = a.parse_args()
     if "old" in (a.part or ()) and not a.old_initrd: sys.exit("vm-clone.py: --part old needs --old-initrd FILE")
     a.out, a.tree = os.path.realpath(a.out), os.path.realpath(a.tree)
