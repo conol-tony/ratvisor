@@ -217,6 +217,10 @@ and what an inventory would keep is told as `volatile, inventory not saved`.
   be removed is gone. A crash at any point leaves the old inventory or the new one, as a whole, and every volume.
 - **Volumes** are made (`make_target`, `branch_target`) only as targets of a pending BUILD, and removed (`clean_target`) only as targets of a pending
   CLEAN, with the record that the inventory says. A target that is there with another record is not removed: the area is closed.
+- **A saved machine** has a volume for its state and, if it has a disk, one more: the image's root, a clone of the machine's volume. Nobody reaches either by its number or
+  its name. The state is written while its BUILD is pending (`put_state`, up to 128 KiB at a time), and gets its header last, when the drive keeps the rest (`end_saving`).
+  While the machine is suspended it has no disk at all, whatever it asks for: not its volume, which must stay as it was when the memory was saved, nor the partition for its number.
+  `get_header` gives a header only if it is the very one that the inventory was published with. All this is done and proved in `rv_area`. **The shell does not use it yet.**
 - **After the drive failed a request**, the area is closed until `select` read it again. It takes only the same generation of the same area, or,
   after a publication that failed, that one. Else the answer is that it is another disk, or an older state of this one.
 - **`recover`** gives up what is pending, when that is asked for. It can be cut off anywhere and asked for again.
@@ -227,6 +231,9 @@ and what an inventory would keep is told as `volatile, inventory not saved`.
 - It relies on what 0.1 relies on: a sector of 512 bytes is written as a whole or not at all, and what was flushed stays.
 
 A publication is 1 write of 128 KiB, 1 of 512 bytes, and 3 flushes, after reading the 128 records. The shell's processor waits for all of it.
+
+`tools/volumes-images.py OUT` and `tools/volumes-state.py OUT` run the compiled code of `rv_volumes` and `rv_area` as ordinary programs over an area in a file: they save,
+resume, restore and discard machines, cut the power after each write and flush, have each request of a save's end fail in turn, and have `tools/inventory.py` judge what is left.
 
 `tools/volumes.py format FILE --v2` makes an area with an empty inventory, for tests. `tools/inventory.py check FILE` and `list FILE` read one, and
 `repair FILE BACKUP NEW` writes a new file from a damaged one and a backup of the same area and generation. It refuses if the damaged file no longer says which area and generation it
@@ -240,7 +247,8 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 |---|---|
 | The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
 | A `Store` over a real drive | done for NVMe and USB (`rv_area`, over `rv_nvme` or `rv_usb`): proved, but for what the drive holds, which small foreign functions state on trust |
-| The inventory of 0.2 | done and proved in `rv_volumes` and `rv_area`, with tools to check and repair it from outside. **Not used by the shell yet** |
+| The inventory of 0.2 | done and proved in `rv_volumes` and `rv_area`, with tools to check and repair it from outside. The shell uses it |
+| Saved machines on it | the volumes, the windows and the publications are done and proved in `rv_volumes` and `rv_area`. **Not used by the shell yet** |
 | The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
 | Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |

@@ -2226,10 +2226,11 @@ pub fn unused_from(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64)
         if !volumes.usable {
             return VOLUMES;
         }
-        if sectors == NO_VOLUME {
+        if sectors != NO_VOLUME {
+            vol += 1;
+        } else {
             return vol;
         }
-        vol += 1;
     }
     VOLUMES
 }
@@ -3042,26 +3043,62 @@ pub fn put_state(disks: &mut Disks, hw: &Hw, sector: u64, count: u64) -> bool
     store_hidden(disks, hw, vol, sector, count)
 }
 
-/// Ends the state that is being made: the drive keeps all of it, then gets its header, the first 512 words of `work.words`, and keeps that too. **So a header
-/// is there only if the rest is.** `sum` is the header's CRC then, for the image's row.
+/// The CRC of a state's header, the first 512 words of `work.words`.
+fn header_sum(words: &[u64; 16384]) -> u64
+    ensures { result ≡ specs.crc_of (specs.word_of (specs.take 512 words.now)) 512 }
+{
+    crc(&words[..512])
+}
+
+/// Whether what was read is the header whose CRC that is.
+fn is_header(words: &[u64; 16384], sum: u64) -> bool
+    ensures { result ≡ true → specs.crc_of (specs.word_of (specs.take 512 words.now)) 512 ≡ sum }
+{
+    header_sum(words) == sum
+}
+
+/// Writes the header, the first 512 words of `work.words`, to the state in volume `vol`. That is asked for only when the drive keeps all that it wrote before:
+/// **so whatever a crash leaves, a header is there only if the rest is.**
+fn put_header(disks: &mut Disks, hw: &Hw, vol: u64) -> bool
+    requires {
+        specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (vol < 128)
+          × ((specs.disk_of disks.old.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ [])
+    }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × (8 ≤ specs.size_of (specs.disk_of disks.old.volumes).now vol)
+          × specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol 0 (specs.take 512 disks.old.volumes.work.old.words)
+    }
+    ensures crash {
+        specs.Covers (specs.Serving (specs.disk_of disks.old.volumes) vol 0 (specs.take 512 disks.old.volumes.work.old.words))
+          (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures words { disks.new.volumes.work.old.words ≡ disks.old.volumes.work.old.words }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    store_hidden(disks, hw, vol, 0, STATE_HEADER)
+}
+
+/// Ends the state that is being made: the drive keeps all of it, then gets its header (`put_header`), and keeps that too. `sum` is the header's CRC then, for
+/// the image's row.
 fn end_state(disks: &mut Disks, hw: &Hw, sum: &mut u64) -> bool
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done {
         result ≡ true → (disks.new.volumes.mounted ≡ true) × specs.Stated disks.old.volumes disks.new.volumes 0 8
-          × ((specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.new.volumes).now ∷ [])
           × (sum.new ≡ specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
     }
+    ensures kept { result ≡ true → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.new.volumes).now ∷ [] }
     ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
 {
     let vol = state_target(&disks.volumes);
     if vol >= VOLUMES {
         return false;
     }
-    if !matches!(sync_next(disks, hw), Outcome::Done) || !store_hidden(disks, hw, vol, 0, STATE_HEADER) || !matches!(sync_next(disks, hw), Outcome::Done) {
+    if !matches!(sync_next(disks, hw), Outcome::Done) || !put_header(disks, hw, vol) || !matches!(sync_next(disks, hw), Outcome::Done) {
         return false;
     }
-    *sum = crc(&disks.volumes.work.words[..512]);
+    *sum = header_sum(&disks.volumes.work.words);
     true
 }
 
@@ -3146,7 +3183,7 @@ pub fn get_header(disks: &mut Disks, hw: &Hw, id: u64) -> bool
         return false;
     }
     let at = image_of(&disks.volumes.work.graph, id);
-    at < 15488 && crc(&disks.volumes.work.words[..512]) == disks.volumes.work.graph[(at + 15) as usize]
+    at < 15488 && is_header(&disks.volumes.work.words, disks.volumes.work.graph[(at + 15) as usize])
 }
 
 /// The lowest number that no volume of the inventory has, and if `two`, the one after it in `other`; each is 128 if there is none.
@@ -3159,6 +3196,7 @@ fn free_numbers(disks: &mut Disks, hw: &Hw, two: bool, other: &mut u64) -> u64
     }
     ensures free { result < 128 → specs.there (specs.disk_of disks.old.volumes).now result ≡ false }
     ensures second { other.new < 128 → specs.there (specs.disk_of disks.old.volumes).now other.new ≡ false }
+    ensures apart { other.new < 128 → result < other.new }
 {
     lend(&mut disks.volumes);
     let vol = unused_from(&mut disks.volumes, hw, &mut disks.slots, 0);

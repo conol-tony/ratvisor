@@ -279,7 +279,7 @@ not what its row says is not deleted, and the area is closed.
 | discard | not of a machine's for branches only | no image, CLEAN of its volumes; a suspended machine is an ordinary one, and what its memory had is lost | the volumes are removed |
 
 **The state is written in windows** of up to 256 sectors, and only while the BUILD that makes it is pending: from sector 8 on, in any order (`put_state` of `rv_area`), and
-at the end the header, sectors 0–7, between two flushes. So a header that is there is one of a whole state, and the generation that says that the image is ready
+at the end the header, sectors 0–7, between two flushes: `rv_area` can write it only when the drive keeps all that it wrote before (`put_header`). So a header that is there is one of a whole state, and the generation that says that the image is ready
 is written only after the drive has kept the header (`end_saving`). A save needs 4 chunks and 4 for each MiB of the machine's memory; the clone of the
 disk needs none before one of the two is written. If they are not there, nothing is begun.
 
