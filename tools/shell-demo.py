@@ -2477,8 +2477,9 @@ def scenario_negative(shell, report, expect_disk=True):
             absent=("unknown command",),
         )
     # What only looks is there in every build.
-    ask(shell, report, "stor images", "no images at first", exact="no images")
-    ask(shell, report, "stor image image", "no image of that name", exact="no such image")
+    none = "there is no inventory that could have images: stor list says what there is"
+    ask(shell, report, "stor images", "no images at first", exact="no images" if has_stor else none)
+    ask(shell, report, "stor image image", "no image of that name", exact="no such image" if has_stor else none)
     if sentinel_vm and sentinel_fwd:
         # What the switches' commands refuse, and that each change is what the lists say afterwards. The machine's forwarded port goes first and comes back.
         ask(shell, report, "net switches", "no switches at first", exact="there are no switches")

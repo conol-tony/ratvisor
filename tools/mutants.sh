@@ -4861,6 +4861,12 @@ rv_net ¦ c3-settle-other ¦     wires.gates[(vm % 64) as usize].stage = OPEN;�
 ~rv_vm ¦ c3-adopt-over-call ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || mail(hw, k, MAIL_JOB) != 0⏎
 # Outside the proofs: shared words. The mailbox that the copy gets is still the machine's (compiled: `nobody waits for a record while its mailbox is the machine's`).
 ~rv_vm ¦ c3-adopt-taken-mailbox ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || outstanding(hw)⏎
+# Outside the proofs: shared words. A later job of the same boot gets no mailbox (compiled: `a mailbox that a machine went on with is nobody's`).
+~rv_vm ¦ c3-adopt-later-refused ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if false && code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎
+# Outside the proofs: shared words. A mailbox that somebody waits in is taken away (compiled: `one in which somebody still waits is not taken`).
+~rv_vm ¦ c3-adopt-waiting-mailbox ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if code != 0 && !outstanding(hw) && mail(hw, k, MAIL_JOB) != generation {⏎
+# Outside the proofs: shared words. A mailbox is taken twice in one job (compiled: `but none of the mailboxes that it had`).
+~rv_vm ¦ c3-adopt-own-again ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) {⏎
 # Outside the proofs: shared words. Places on processors of another kind are kept (compiled: `places on another kind are none`).
 ~rv_vm ¦ c3-kinds-mixed ¦         if hw_word_get(hw, CPU_KIND + best) == kind {⏎ ¦         if hw_word_get(hw, CPU_KIND + best) != 0 {⏎
 # Outside the proofs: shared words. A machine that is noted as parked is not scrubbed as it is stopped (compiled: `the place is scrubbed`).
