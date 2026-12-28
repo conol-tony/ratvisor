@@ -1988,6 +1988,31 @@ owner_of v place = cond (eqb place 0) 0 (cond (ltb 64 place) 0 (get_or v.owner (
 abbrev pub OwnersAre : Vms → Job → Type 0
 OwnersAre v j = (j.kind ≢ 5 → owner_of v j.source ≡ j.source_owner) × (owner_of v j.target ≡ j.target_owner)
 
+-- The phase that a job goes on in, also while it is blocked.
+abbrev pub at_phase : Job → ℕ
+at_phase j = cond (eqb j.phase 12) j.stuck j.phase
+
+-- **What the job of a resume or a restore knows of its state `s` between two of its steps**, as long as nothing was refused and it is not taken back. One that was blocked
+-- before its publication is taken back.
+unfoldable pub Ready : (ℕ → ℕ) → Job → Task → Type 0
+Ready s job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why ≡ 0
+  → (1 ≤ job.phase → job.phase < 11 → OfLoad job.kind job.phase × Known s job.phase job.done job.all task)
+    × (job.phase ≡ 12 → 6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task)
+
+-- What it knows when a step is over, and before that is counted: `what` is what the step says of it.
+unfoldable pub Reported : (ℕ → ℕ) → ℕ → Job → Task → Type 0
+Reported s what job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why ≡ 0
+  → (1 ≤ job.phase → job.phase < 11 → OfLoad job.kind job.phase
+        × (what ≡ 0 → (job.phase ≡ 5) × Known s job.phase (job.done + 131072) job.all task)
+        × (what ≡ 1 → Known s (next_phase job.kind job.phase) job.done job.all task × (job.phase ≡ 5 → job.done ≡ job.all))
+        × (what ≢ 0 → what ≢ 1 → (what ≢ 2) ⊎ (6 ≤ job.phase) → Known s job.phase job.done job.all task))
+    × (job.phase ≡ 12 → 6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task)
+
+-- And so it is known from one turn to the next: nobody else changes the job or its task, and if the machine in its place is not the one any more that it was admitted for,
+-- then it is taken back. It has no other machine.
+unfoldable pub JobKnows : (ℕ → ℕ) → Vms → Job → Task → Type 0
+JobKnows s v job task = ((job.kind ≡ 2) ⊎ (job.kind ≡ 3) → (job.source ≡ 0) × (job.source_owner ≡ 0)) × (owner_of v job.target ≡ job.target_owner → Ready s job task)
+
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =
     (new.generation ≡ old.generation + 1) × (new.kind ≡ kind) × (new.phase ≡ first_phase kind)
@@ -2007,7 +2032,8 @@ Early j = (j.kind ≢ 0) × (j.cancel ≡ 0)
 abbrev pub Cancelled : Job → Job → Type 0
 Cancelled old new = (new.generation ≡ old.generation + 1) × (new.cancel ≡ 1) × (new.kind ≡ old.kind)
   × ((old.phase ≢ 12 → new.phase ≡ 11) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
-  × (new.source ≡ old.source) × (new.target ≡ old.target)
+  × (new.source ≡ old.source) × (new.target ≡ old.target) × (new.source_owner ≡ old.source_owner) × (new.target_owner ≡ old.target_owner)
+  × (new.done ≡ old.done) × (new.all ≡ old.all)
 
 -- The kinds whose steps are done to machines, or to images: 1 to 4, and 6.
 abbrev pub has_steps : ℕ → Bool
