@@ -4628,6 +4628,21 @@ fn put_copy(hw: &Hw, disks: &mut Disks, plan: &mut Plan, source: u64) -> bool
     true
 }
 
+/// Whether the inventory has the machine with that ID in place `to`, on the port that the one in place `from` has, and no way in that leads to it.
+fn is_copy(bank: &Bank, to: u64, from: u64, id: u64) -> bool
+    requires { (to < 64) × (from < 64) }
+    ensures { result ≡ true → specs.CopyOf bank.now to from id }
+{
+    let mut i: usize = 0;
+    while i < 64 {
+        if i < 11 && bank[(76 + to * 64) as usize + i] != bank[(76 + from * 64) as usize + i] || bank[5697 + i * 8] == id {
+            return false;
+        }
+        i += 1;
+    }
+    bank[(64 + to * 64) as usize] == id
+}
+
 /// Whether volume `vol` is the disk of a suspended machine: nobody writes to it, has it as a disk, or removes it like another.
 fn is_sealed(disks: &Disks, vol: u64) -> bool
     ensures {
@@ -5216,7 +5231,8 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     ensures lost { phase ≡ 6 → result ≡ 1 → disks.new.volumes.mounted ≡ false }
     ensures slot { plan.new.slot ≡ plan.old.slot }
-    ensures has { phase ≡ 6 → result ≡ 0 → get_or disks.new.volumes.work.old.graph (64 + plan.new.slot % 64 * 64) 0 ≡ plan.new.machine }
+    // **What is published has the copy with the ID that is its own, on the network as the other one is, and with nothing that leads to it.**
+    ensures has { phase ≡ 6 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (plan.new.slot % 64) (source % 64) plan.new.machine }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -5262,14 +5278,16 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
     }
     if phase == PUBLISH {
         // The drive may have it, though it did not say so before it went away.
-        if plan.machine != 0 && disks.volumes.work.graph[(64 + plan.slot % 64 * 64) as usize] == plan.machine {
-            return WENT;
+        if plan.machine == 0 || disks.volumes.work.graph[(64 + plan.slot % 64 * 64) as usize] != plan.machine {
+            if !put_copy(hw, disks, plan, source) {
+                return NO_ROOM;
+            }
+            let went = publish_good(hw, trial, disks);
+            if went != WENT {
+                return went;
+            }
         }
-        if !put_copy(hw, disks, plan, source) {
-            return NO_ROOM;
-        }
-        let went = publish_good(hw, trial, disks);
-        return if went == WENT && disks.volumes.work.graph[(64 + plan.slot % 64 * 64) as usize] != plan.machine { NOT_TAKEN } else { went };
+        return if is_copy(&disks.volumes.work.graph, plan.slot % 64, source % 64, plan.machine) { WENT } else { NOT_TAKEN };
     }
     if disks.volumes.mounted { WENT } else { LOST_DRIVE }
 }
@@ -5738,7 +5756,7 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
             ⊎ (disks.old.volumes.mounted ≡ true) × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64) 0 ≡ task.old.plan.machine)
     }
-    ensures made { phase ≡ 6 → task.old.why ≡ 0 → result ≡ 0 → get_or disks.new.volumes.work.old.graph (64 + task.new.plan.slot % 64 * 64) 0 ≡ task.new.plan.machine }
+    ensures made { phase ≡ 6 → task.old.why ≡ 0 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (task.new.plan.slot % 64) (task.new.source % 64) task.new.plan.machine }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
 {
     if phase == 1 {
@@ -7387,6 +7405,9 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
         if kind == JOB_FORK {
             put_text(hw, b"it runs, from where the other one was, as a machine of its own\r\n");
         }
+    } else if kind == JOB_FORK && why != NOT_UP && shell.task.plan.machine != 0
+        && disks.volumes.work.graph[(64 + shell.task.plan.slot % 64 * 64) as usize] == shell.task.plan.machine {
+        put_text(hw, b"the copy is there, stopped: it cannot go on from where the other one was\r\n");
     } else if why >= NO_MEMORY || why == IT_ENDED {
         put_text(hw, if why == NO_MEMORY { b"not cloned: no free range of its size is left in the memory for machines\r\n" }
             else if why == NO_PLACES { b"not cloned: the processors but the shell's have 16 places each, and too few are free\r\n" }

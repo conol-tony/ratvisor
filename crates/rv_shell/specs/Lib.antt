@@ -1841,11 +1841,17 @@ AllRead image = (image.at ≢ 0) × (state_end image.mib ≤ image.at)
 abbrev pub SuspendedBy : List ℕ → ℕ → ℕ → Type 0
 SuspendedBy bank vm id = (get_or bank (64 + vm * 64 + 6) 0 ≡ 1) × (get_or bank (64 + vm * 64 + 7) 0 ≡ id) × (id ≢ 0)
 
+-- The machine with that ID is in place `to`, on the port of the one in place `from` (its mode, switch and VLANs), and no way in leads to it.
+abbrev pub CopyOf : List ℕ → ℕ → ℕ → ℕ → Type 0
+CopyOf bank to from_ id = (get_or bank (64 + to * 64) 0 ≡ id)
+  × ((i : ℕ) → i < 11 → get_or bank (76 + to * 64 + i) 0 ≡ get_or bank (76 + from_ * 64 + i) 0)
+  × ((i : ℕ) → i < 64 → get_or bank (5697 + i * 8) 0 ≢ id)
+
 -- What the inventory has once the job of that kind is published: the machine is suspended by the image that was made, or runs on, or the copy is there.
 unfoldable pub Published : ℕ → List ℕ → Task → Type 0
 Published kind bank task = (kind ≡ 1 → SuspendedBy bank (task.plan.slot % 64) task.image.id)
   × (kind ≡ 2 → get_or bank (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 0)
-  × (kind ≡ 4 → get_or bank (64 + task.plan.slot % 64 * 64) 0 ≡ task.plan.machine)
+  × (kind ≡ 4 → CopyOf bank (task.plan.slot % 64) (task.source % 64) task.plan.machine)
 
 -- And what it must have for a machine to come to run by the job.
 unfoldable pub Entered : ℕ → List ℕ → Task → Type 0
