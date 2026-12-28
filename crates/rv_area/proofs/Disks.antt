@@ -27,7 +27,7 @@ from Rattle.rv_area.crate.needs use select-returns-then-why-eq3-clause-holds-goa
     upgrade-returns-goal,
     fetch_all-returns-then-not-matches-clause-carried-goal, fetch_all-returns-then-done-count-clause-carried-goal,
     store_all-returns-then-not-matches-clause-carried-goal, store_all-returns-then-done-count-clause-carried-goal,
-    bound-returns-then-id-eq0-goal, bound-loop-k-init-goal, bound-returns-then-bank-id-goal, bound-loop-k-preserved-goal, bound-returns-goal,
+    tied-returns-then-id-eq0-goal, tied-loop-k-init-goal, tied-returns-then-bank-id-goal, tied-loop-k-preserved-goal, tied-returns-goal, bound-returns-then-bank-ne0-goal, bound-returns-goal,
 
     lend-returns-goal, give_back-returns-goal, woken-returns-goal, serve_next-returns-then-bound-mark-clause-next_crash-goal,
     serve_next-returns-then-bound-mark-clause-next_crash_written-goal, serve_next-give_back-requires-goal,
@@ -707,13 +707,13 @@ serve_volume-returns-then-sector-gt33554432-clause-crash_written known usable _ 
     subst (λ (d : Disk). Covers (Serving (disk_of v) vol a.sector words) (disk_of v) d) same
       (stays_serving v vol a.sector words known.requires.0.0 usable (volume_fits (disk_of v) a.disks.old.of a.vm known.requires.1 known.requires.0.2))
 
-orderly_after : (old new : Disks Token Medium) → Orderly old → Sound new.volumes → new.of ≡ old.of
+pub orderly_after : (old new : Disks Token Medium) → Orderly old → Sound new.volumes → new.of ≡ old.of
     → ((u : ℕ) → Holds (disk_of old.volumes) u → Holds (disk_of new.volumes) u) → Orderly new × (new.of ≡ old.of)
 orderly_after old new was sound of_ holds =
     ((sound, subst (λ l. Alone l) (sym of_) was.1,
       subst (λ l. Attached (disk_of new.volumes) l) (sym of_) (attached_after (disk_of old.volumes) (disk_of new.volumes) old.of holds was.2)), of_)
 
-item : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → x ≡ get_or xs i 0
+pub item : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → x ≡ get_or xs i 0
 item xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
 
 -- The volumes can be used, now or after they were looked at again, and are what they were.
@@ -956,8 +956,8 @@ at_word g i x lt is = sym (item g i x lt is)
 -- The row's words, and what they make of the binding.
 bound_of : (g : List ℕ) (vm at row kind id : ℕ) → length g ≡ 16384 → vm < 64 → at ≡ 64 + vm * 64
     → get_elem? g at ≡ Some row → get_elem? g (at + 8) ≡ Some kind → get_elem? g (at + 9) ≡ Some id
-    → Rattle.rv_area.specs.bound g vm ≡ cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 (bound_from g id 128 0)) 0)
-unfolding Rattle.rv_area.specs.bound
+    → Rattle.rv_area.specs.tied g vm ≡ cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 (bound_from g id 128 0)) 0)
+unfolding Rattle.rv_area.specs.tied
 bound_of g vm at row kind id len lt is r k i =
     let r1 : get_or g (64 + vm * 64) 0 ≡ row = ap (λ n. get_or g n 0) (sym is) ∙ at_word g at row omega r in
     let k1 : get_or g (64 + vm * 64 + 8) 0 ≡ kind = ap (λ n. get_or g (n + 8) 0) (sym is) ∙ at_word g (at + 8) kind omega k in
@@ -966,8 +966,8 @@ bound_of g vm at row kind id len lt is r k i =
       ∙ ap (λ x. cond (eqb row 0) 0 (cond (eqb x 2) (cond (eqb (get_or g (64 + vm * 64 + 9) 0) 0) 0 (bound_from g (get_or g (64 + vm * 64 + 9) 0) 128 0)) 0)) k1
       ∙ ap (λ x. cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb x 0) 0 (bound_from g x 128 0)) 0)) i1
 
-no_row : (g : List ℕ) (vm at : ℕ) → length g ≡ 16384 → vm < 64 → at ≡ 64 + vm * 64 → get_elem? g at ≡ Some 0 → Rattle.rv_area.specs.bound g vm ≡ 0
-unfolding Rattle.rv_area.specs.bound
+no_row : (g : List ℕ) (vm at : ℕ) → length g ≡ 16384 → vm < 64 → at ≡ 64 + vm * 64 → get_elem? g at ≡ Some 0 → Rattle.rv_area.specs.tied g vm ≡ 0
+unfolding Rattle.rv_area.specs.tied
 no_row g vm at len lt is r =
     let r1 : get_or g (64 + vm * 64) 0 ≡ 0 = ap (λ n. get_or g n 0) (sym is) ∙ at_word g at 0 omega r in
     ap (λ x. cond (eqb x 0) 0 (cond (eqb (get_or g (64 + vm * 64 + 8) 0) 2) (cond (eqb (get_or g (64 + vm * 64 + 9) 0) 0) 0 (bound_from g (get_or g (64 + vm * 64 + 9) 0) 128 0)) 0)) r1
@@ -978,8 +978,8 @@ cond_none row kind id x why = grind only (why)
 cond_some : (row kind id x : ℕ) → row ≢ 0 → kind ≡ 2 → id ≢ 0 → cond (eqb row 0) 0 (cond (eqb kind 2) (cond (eqb id 0) 0 x) 0) ≡ x
 cond_some row kind id x r k i = grind only (r, k, i)
 
-pub bound-returns-then-id-eq0 {𝓁} : bound-returns-then-id-eq0-goal {𝓁}
-bound-returns-then-id-eq0 known =
+pub tied-returns-then-id-eq0 {𝓁} : tied-returns-then-id-eq0-goal {𝓁}
+tied-returns-then-id-eq0 known =
     let g = known.args.bank.now in
     elim known.after-if-bank-eq0-2.branch [
       | inl one ↦ elim one.after-if-bank-eq0-3.branch [
@@ -992,8 +992,8 @@ bound-returns-then-id-eq0 known =
               known.ranges.bank-length known.requires known.at.is known.element-bank-2.is two.element-bank-3.is known.element-bank.is
             ∙ cond_none known.element-bank-2.value two.element-bank-3.value known.element-bank.value (bound_from g known.element-bank.value 128 0) (inr two.if-id-eq0.is)) ]
 
-pub bound-loop-k-init {𝓁} : bound-loop-k-init-goal {𝓁}
-bound-loop-k-init known =
+pub tied-loop-k-init {𝓁} : tied-loop-k-init-goal {𝓁}
+tied-loop-k-init known =
     let g = known.args.bank.now in
     (omega, known.if-id-eq0.is,
       bound_of g known.args.vm known.at.result known.element-bank-2.value known.element-bank-3.value known.element-bank.value
@@ -1001,22 +1001,31 @@ bound-loop-k-init known =
         ∙ cond_some known.element-bank-2.value known.element-bank-3.value known.element-bank.value (bound_from g known.element-bank.value 128 0)
             known.if-bank-eq0.is known.if-bank-ne2.is known.if-id-eq0.is)
 
-pub bound-returns-then-bank-id {𝓁} : bound-returns-then-bank-id-goal {𝓁}
-bound-returns-then-bank-id known =
+pub tied-returns-then-bank-id {𝓁} : tied-returns-then-bank-id-goal {𝓁}
+tied-returns-then-bank-id known =
     let step = bound_step known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is in
     grind only (known.loop-k.invariant, step, known.if-bank-id.is, known.element-bank-4.is, known.refers.ensures.value,
       at_word known.args.bank.now (6272 + known.loop-k.k * 8) known.element-bank-4.value (omega (known.ranges.bank-length, known.loop-k-test.is)) known.element-bank-4.is)
 
-pub bound-loop-k-preserved {𝓁} : bound-loop-k-preserved-goal {𝓁}
-bound-loop-k-preserved known =
+pub tied-loop-k-preserved {𝓁} : tied-loop-k-preserved-goal {𝓁}
+tied-loop-k-preserved known =
     let step = bound_step known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is in
     let word = at_word known.args.bank.now (6272 + known.loop-k.k * 8) known.element-bank-4.value (omega (known.ranges.bank-length, known.loop-k-test.is)) known.element-bank-4.is in
     ( omega (known.k.is, known.loop-k-test.is), known.loop-k.invariant.1,
-      subst (λ n. Rattle.rv_area.specs.bound known.args.bank.now known.args.vm ≡ bound_from known.args.bank.now known.element-bank.value (128 - n) n) (sym known.k.is)
+      subst (λ n. Rattle.rv_area.specs.tied known.args.bank.now known.args.vm ≡ bound_from known.args.bank.now known.element-bank.value (128 - n) n) (sym known.k.is)
         (grind only (known.loop-k.invariant, step, word, known.if-bank-id.is)) )
 
+pub tied-returns {𝓁} : tied-returns-goal {𝓁}
+tied-returns known = sym (known.loop-k.invariant.2 ∙ bound_end known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is)
+
+-- A machine whose row says that it is suspended may use none.
+pub bound-returns-then-bank-ne0 {𝓁} : bound-returns-then-bank-ne0-goal {𝓁}
+unfolding Rattle.rv_area.specs.bound
+bound-returns-then-bank-ne0 known = grind (get_elem?-eq-get_or)
+
 pub bound-returns {𝓁} : bound-returns-goal {𝓁}
-bound-returns known = sym (known.loop-k.invariant.2 ∙ bound_end known.args.bank.now known.element-bank.value known.loop-k.k known.loop-k-test.is)
+unfolding Rattle.rv_area.specs.bound
+bound-returns known = grind (get_elem?-eq-get_or)
 
 -- ---- The disks that the inventory says ----
 

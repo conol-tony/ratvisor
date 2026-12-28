@@ -87,8 +87,9 @@ except as the table says.
 `vm clone VM NEW cold` (also without `cold` if the machine is stopped), `stor recover` and `stor upgrade` are jobs of kinds 5, 7 and 8. The command looks at
 all that can be known at once, says why not, or `job N has begun: vm job shows it`; what became of it is said above the prompt when it is over, and
 not in the middle of a machine's console. **No command says that something was made before the drive has it.** Kind 4, `vm clone VM NEW` of a machine that
-runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is false: the answer is the one of before. The kinds that suspend, resume and
-restore are admitted by nobody yet; one that were would wait in phase 12 at its first step.
+runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is false: the answer is the one of before. The kinds 1, 2, 3 and 6
+(`vm suspend`, `vm resume`, `vm restore`, `stor discard`) are there too, behind `LIVE_SAVE`, which is false in the same way: then the commands say
+`this build cannot do that yet, and nothing was changed`.
 
 | Kind | Phase | Done |
 |---|---|---|
@@ -102,6 +103,18 @@ restore are admitted by nobody yet; one that were would wait in phase 12 at its 
 | 4 | 6 | as for kind 5, but the machine's definition says that it is there and stopped; then it gets its port and its disk |
 | 4 | 9 | the devices, then processor by processor its record (`fork_fill`); the copy gets a new owner's words, is asked with status 3, and its gate is `FRESH`; the copy goes on, and then the machine (`fork_go`) |
 | 4 | 10 | the copy's guest said for this challenge and this owner that it is done: its gate opens |
+| 1 | 1 | all of its processors are of the shell's kind; BUILD names two volumes, for the state and for the root. The machine still runs |
+| 1 | 2, 3 | as for kind 4: parked, its requests ended, cut; then what was written is flushed |
+| 1 | 4 | the state's volume, all zeros, and a clone of the disk as it is at the cut |
+| 1 | 5 | the profile, the processors' records and the devices, each with its checksum; then the memory, 128 KiB a step. A window of zeros is not written, as the volume has zeros there |
+| 1 | 6 | the header, and in the same generation that the image is ready and that the machine is suspended by it |
+| 1 | 7, 8 | the machine is stopped, its memory is cleared, and its place in memory is free |
+| 2, 3 | 1 | the header, the clock's rate, the profile, the devices and the network are compared with what is here; then the machine has its memory and a place for each processor; for kind 3 with a disk, BUILD of a branch |
+| 2, 3 | 4, 5 | the branch is made; the memory is read, and its checksum compared; the records twice: once for their checksum, once to give each to its processor; the devices; the cut that the clock goes on from |
+| 2 | 6 | in one generation the machine is an ordinary one again, **its image is gone**, and the image's volumes are to be removed |
+| 3 | 6 | the machine is there, on the branch; the image stays as it is |
+| 2, 3 | 8, 9 | nothing is pending; the place's words, the gate and the processors, in this order. For another machine than the one that was saved there is the question of kind 4's phase 10, in phase 9 |
+| 6 | 6, 8 | the image is gone from the inventory, or a suspended machine's own disk is; then the volumes are |
 | 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
 | 8 | 4, 6 | the volumes are flushed; sectors 1 and 0 are written |
 
@@ -121,6 +134,15 @@ restore are admitted by nobody yet; one that were would wait in phase 12 at its 
 * **A clone that is given up**: before phase 6 the copy is stopped first and then the machine goes on, and what was made is taken back. From phase 6 on
   the copy stays, stopped, with its definition and its disk, and the machine goes on. If a processor does not answer, the job is blocked and both stay as they are. The one command that can
   change that is `vm stop` of the machine that was to be copied: that is a cut of its power, and it never goes on from where it was.
+* **A save that is given up** before phase 6 lets the machine go on from the cut, and what was made is taken back. From phase 6 on it is suspended, whatever comes, and what is left of it in
+  memory only goes away. **A resume or a restore that is given up** before phase 6 stops what there is of the machine; the image is as it was. After phase 6 a machine that did not
+  go on is there, stopped, with its disk as it was at the cut; old memory is never put on a disk that went on.
+* **A drive that is gone while a machine is saved**: the machine stands still and the job is blocked. The drive comes back, or `stor recover` is typed then: the job ends as the inventory says.
+  Or `vm stop` of that one machine, which is a cut of its power. It is done only when no processor is in it, no request of it is open, and nothing of it is offered to anybody, else
+  the answer is `source not quiet`; and the machine never goes on from the cut after it. Whether there is an image is what the drive says when it is back.
+* **A drive that is there and is silent** holds the shell for 30 s with each request, as before. After each look at it a blocked job leaves it alone for as long as the look took, so that commands are taken.
+* **The rate of the clock** is compared to 1000 ppm. Where the processor does not say it (CPUID leaf 0x15), the boot stub measures it for 50 ms. In QEMU on a busy host that measure was seen 2000 to
+  70000 ppm off, and then a resume says `unsupported CPU or ABI`; it is right to, as it cannot know. Start ratvisor again.
 * **Limits in time** end only a question to a guest: 5 s for `ready`, 25 s for `done`. The first refuses the clone, the second stops the copy.
 
 ## Shared words
@@ -174,7 +196,8 @@ Only the BSP writes these, except word 5.
 | 10, 11 | `OWNER_GUEST` | the guest's fresh identifier of 128 bits |
 | 12 | `OWNER_NET` | MTU in bits 0–31, IPv4 address of the name server in 32–63 |
 | 13 | `OWNER_BINDING` | binding generation |
-| 14, 15 | | reserved, zero |
+| 14 | `OWNER_RATE` | the rate in kHz that the machine's counter was told to have, if it came from an image, or 0 for this boot's own. The shell keeps it for the next save |
+| 15 | | reserved, zero |
 | 16–47 | `OWNER_VLANS` | four for each of up to eight VLANs, a register of 32 bits each: subleaves 8–15 |
 | 48 | `OWNER_CLOCK` | what the machine's counter is ahead of the processor's by, the cold one if it never stood still |
 | 49 | `OWNER_GATE` | the generation of the job that the machine stands still for, or 0 |

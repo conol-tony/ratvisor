@@ -4,7 +4,7 @@ What `crates/rv_state` writes and reads. The intervals and the header's place ar
 file freezes every field in them. `tools/test-state.py` compares the tables here with the compiled code, byte by byte.
 
 All of it is words of 64 bits, the lowest byte first. "Word" counts from the start of its part. What is not named is 0, and a
-reader refuses the state if it is not. No version but 1 is read. A change of any line here is a new version.
+reader refuses the state if it is not. No version but 1 is read. **The form is frozen**: a change of any line here is a new version.
 
 | Bytes | Part | Words |
 |---|---|---|
@@ -24,23 +24,27 @@ reader refuses the state if it is not. No version but 1 is read. A change of any
 | 3 | the area's ID |
 | 4 | the image's ID |
 | 5 | the hidden volume of the state, 0–127 |
-| 6 | the hidden volume of the root, 0–127 |
+| 6 | the hidden volume of the root, 0–127 and not that of the state; or 128 for a machine without a disk |
 | 7, 8 | the image's name |
 | 9, 10 | the name of the machine that it was made of |
 | 11 | and its slot, 0–63 |
 | 12 | memory in MiB, 1–15360 |
 | 13 | how many processors, 1–64 |
-| 14 | the root's sectors |
+| 14 | the root's sectors, 1–33554432; or 0 if and only if word 6 is 128 |
 | 15 | the machine's time-stamp counter at the cut, one for all of its processors |
 | 16 | who said the rate: 1 CPUID's leaf 0x15, 2 the stub's measure |
-| 17 | the ratio: EAX of that leaf, and EBX from bit 32 on; 0 for source 2 |
-| 18 | the crystal: its ECX; 0 for source 2 |
-| 19 | the rate that the machine was told when it was made, in kHz, 32 bits. It keeps this one through every image |
+| 17 | the ratio: EAX of that leaf, and EBX from bit 32 on, neither 0; for source 2 it is 0 |
+| 18 | the crystal: its ECX, 1000 or more; for source 2 it is 0 |
+| 19 | the rate that the machine was told when it was made, in kHz, 32 bits and not 0; for source 1 it is ECX · EBX / EAX / 1000, each division rounded down. The machine keeps this one through every image |
 | 20, 21, 22 | bytes of the records (524288), of the devices (516096), and of the memory |
 | 23, 24, 25, 26 | CRC of the profile, the records, the devices, the memory |
 | 27 | CRC of the header, for which this word counts as 0 |
 
-A CRC is CRC32C (Castagnoli) in the low 32 bits. It finds accidents. It does not stop anybody who writes the drive.
+A CRC is CRC32C (Castagnoli) in the low 32 bits, over all bytes of its part, those that are 0 and those behind the last thing that says something too.
+It finds accidents. It does not stop anybody who writes the drive.
+
+**A machine without a disk** has one form only: word 6 is 128 and word 14 is 0, as in the image's row of the inventory. The words of the disk among
+the devices are then as `rv_vm::start` leaves them, since nobody can change them; they say nothing.
 
 ## The profile
 
@@ -60,7 +64,7 @@ machine's first processor.
 | 6 | the secondary controls of the VMCS |
 | 7 | how many leaves are listed, 0–146 |
 | 8–71 | the parts of the vector state, 0–63: bytes, and where it starts from bit 32 on; 0 for one that is not there, and for 0 and 1 |
-| 72–509 | the leaves of CPUID, three words each: leaf and subleaf, EAX and EBX, ECX and EDX, the first lowest. 0 for what is not the same on every processor or at every time: the APIC ID in leaf 1, EDX of leaves 0xb and 0x1f, and EBX of leaf 0xd |
+| 72–509 | the leaves of CPUID, three words each: leaf and subleaf, EAX and EBX, ECX and EDX, the first lowest, and 0 behind the last. 0 for what is not the same on every processor or at every time: the APIC ID in leaf 1, EDX of leaves 0xb and 0x1f, and EBX of leaf 0xd |
 
 ## A processor's record
 
@@ -142,6 +146,8 @@ As the instruction XSAVE writes it in its standard form, then put into one form:
 | 6, 7 | the ring of the frames that go |
 | 64–127 | the machine's 64 words in `rv_vm`, but for ratvisor's own, which are 0 |
 | 128–4223 | the bytes that were typed, eight to a word |
+| 4224–4735 | who the machine is and how it is plugged in, below |
+| 4736–64511 | 0 |
 
 Of the 64 words these are kept, with these bits:
 
@@ -154,6 +160,39 @@ Of the 64 words these are kept, with these bits:
 | 40–48 | the card, as the disk | |
 | 52, 53, 56 and 57, 58, 61 | its two rings | |
 | 62 | whether the disk has the cloud image | 1 |
+
+### Who it is
+
+512 words. "Word" counts from word 4224 of the devices here, which is byte 566272 of the state.
+
+| Word | What | What it may be |
+|---|---|---|
+| 0 | its port: 0 private, 1 unplugged, 2 access, 3 trunk | |
+| 1 | how many VLANs | none if private or unplugged, 1 of an access port, 1–8 of a trunk |
+| 2–9 | their numbers | 1–4094, none twice; 0 behind the last |
+| 10 | the switch's stable ID | 0 if and only if there are no VLANs |
+| 11 | the card's address as the guest reads it, its first byte lowest | 48 bits, given locally, one card's |
+| 12 | the link that the guest saw at the cut: 1 up, 2 down | |
+| 13 | the binding generation of the port | any |
+| 14 | the network's policy generation: word 13 of the uplink's row | any |
+| 15 | how it has its address: 0 not from ratvisor, 1 as given in its private network, 2 by DHCP in a segment that has a gateway | 1 if and only if private; 2 of an access port only |
+| 16 | its IPv4 address, or 0 | with 1: 10.213.N.2; with 2: the router's and 1 + N. N is the slot in the header |
+| 17 | the router's, or 0 | with 1: 10.213.N.1; with 2: one that ends in 1, not in 10.213 |
+| 18 | what the gateway does, 0–3 as in the inventory | 0 but with 2 |
+| 19 | the machine's stable ID | not 0 |
+| 20, 21 | its name | words 9 and 10 of the header |
+| 22, 23 | the identifier that its guest was told, 128 bits | any |
+| 24–511 | | 0 |
+
+The switch is there **by its ID**: another one that was made with the same name is another one. The card's address is the one that is in force, also if the
+inventory has 0 for "the slot's own". Of the network itself, its connections, neighbours, leases and forwards nothing is kept.
+
+**Where a machine goes on** its network has to be there still (`who_stays`), or it is refused with `saved network unavailable`: words 0–10 are the same, and so
+are word 15 and, but for a private port, word 17. So the switch, the VLANs and the gateway's address are, and a segment has no gateway that had none. If it goes
+on as the same machine, words 11, 16, 17 and 19 are the same too. Words 13 and 14 say only whether something was edited since, and word 18 what a
+gateway leads to, which is the owner's to change: neither is a reason to refuse. By word 12 the guest is told if its link is another one now.
+
+### What else
 
 The state is taken with no request under way, so there is none in it. That a driver had reset a ring and ratvisor had not noticed
 is settled before the cut. What was already shown of the console is not kept.
@@ -180,3 +219,23 @@ The machine's offset moves its counter and does not change how fast it goes. So 
 
 The machine keeps the rate that it was told, so an image of an image does not drift: each is compared with the first. A bound
 on two measures of one counter says nothing of the counter's own error, which the machine has as before.
+
+## Golden values
+
+What `tools/test-state.py` makes from its own description of this file, and `rv_state` takes. The devices are all 516096 bytes, `who` words 4224 to 4735 of them.
+
+| What | Bytes | CRC of all | SHA-256 starts with |
+|---|---|---|---|
+| `devices` | 33792 | `009b62c4` | `b7a814a40f6b3e25` |
+| `devices-whole` | 516096 | `71d0190b` | `c286f31d529f75ef` |
+| `head` | 4096 | `4502dc08` | `5365036b56359c2c` |
+| `head-diskless` | 4096 | `87c1aebb` | `11033764c2733dee` |
+| `long` | 8192 | `912297f6` | `1616e7b7c39b39e0` |
+| `profile` | 4096 | `f058b9c8` | `6139bea3cd593bc5` |
+| `real` | 8192 | `de043132` | `50e8d9640f3e0cae` |
+| `waits` | 8192 | `b34b2b88` | `88d1245a134913ce` |
+| `who-access` | 4096 | `7474f9f0` | `c21a0105a2526c53` |
+| `who-plain` | 4096 | `3701e57a` | `3e1e18dcc0b21df2` |
+| `who-private` | 4096 | `23b9f96a` | `2d7fcb02ffe405a1` |
+| `who-trunk` | 4096 | `c6c86022` | `4e381c839c6183dc` |
+| `who-unplugged` | 4096 | `cd871d55` | `a84ca7e623b9fb01` |

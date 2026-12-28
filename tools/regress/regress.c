@@ -618,7 +618,7 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("the processor said of what kind it is", kind != 0, 1);
     shared_words[512] = 1;                                            /* and that it is here */
     shared_words[1536] = kind + 1; is("places on another kind are none", R2(ONLY_ROOM, 2, 5), 5); is("which stop ends", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
-    shared_words[512] = shared_words[1536] = 0; other_kind = kind + 1; called = comes_other; is("nor on one that comes from the firmware and is of another", R2(ONLY_ROOM, 2, 5), 5); called = 0; is("it came", shared_words[512] == 1 && shared_words[1536] == kind + 1, 1); is("stopped too", R2(STOP, 0, 0), 1);
+    shared_words[512] = shared_words[1536] = 0; other_kind = kind + 1; called = comes_other; is("nor on one that comes from the firmware and is of another", R2(ONLY_ROOM, 1, 5), 5); called = 0; is("it came", shared_words[512] == 1 && shared_words[1536] == kind + 1, 1); is("stopped too", R2(STOP, 0, 0), 1);
     shared_words[1536] = kind; for (int i = 0; i < 15; i++) given_words[i] = 77; is("one place is too few", R2(ONLY_ROOM, 2, 5), 2); is("stopped", R2(STOP, 0, 0), 1); for (int i = 0; i < 16; i++) given_words[i] = 0;
     for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k];
     is("room", R2(ONLY_ROOM, 2, 5), 0); is("for this job", held[0], 5); is("for this one", held[1], other + 1); is("it is closed", shared_words[t_place(0, other, 49)], 5);
@@ -644,6 +644,15 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     PK(GO, 5); is("both go on where they were", given_words[FIRST] == order[0] && given_words[SECOND] == order[1], 1); AP(0, 0, 0); is("which they say", PK(GOES, 5), 1);
     is("with what they had", kept[SECOND][0], 0x2222); is("nothing is noted", held[2] || held[3] || held[21], 0);
     is("the first has the clock that the other has", WORD(FIRST, 12) == WORD(SECOND, 12) && WORD(FIRST, 12) == shared_words[t_place(0, vm, 48)], 1);
+    /* A later job in the same boot, as a second restore is: the mailboxes still say with what the machine went on. */
+    is("the mailboxes are as it left them", mail[0] == 5 && mail1[0] == 5 && mail[5] == 4 && mail1[5] == 4, 1);
+    is("room for the same job once more", R2(ONLY_ROOM, 2, 5), 0); is("but none of the mailboxes that it had", R2(WAIT, 0, 5) || R2(WAIT, 1, 5), 0); is("stopped", R2(STOP, 0, 0), 1);
+    is("room for a later job", R2(ONLY_ROOM, 2, 6), 0); mail1[5] = 1; is("one in which somebody still waits is not taken", R2(WAIT, 1, 6) || mail1[0] != 5 || mail1[5] != 1, 0);
+    mail1[5] = 4; mail1[4] = 0; is("nor one that did not say that it went on", R2(WAIT, 1, 6) || mail1[0] != 5 || mail1[5] != 4, 0); mail1[4] = 5;
+    mail1[20] = 77; mail1[9] = 3; is("a mailbox that a machine went on with is nobody's", R2(WAIT, 0, 6) && R2(WAIT, 1, 6), 1);
+    is("it is the later job's", mail1[0] == 6 && mail1[1] == 2 && mail1[2] == other + 1 && mail1[4] == 0, 1); is("and has nothing of the one before", mail1[20] || mail1[9], 0);
+    is("nobody takes it from that one", R2(WAIT, 1, 6), 0); is("nor another job", t_record(hw, layout, WAIT, p, r, other, 1, 7), 0);
+    is("the later one stops", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
     for (int k = 0; k < 2; k++) taken_words[FIRST + k] = given_words[FIRST + k] = 0;
     is("it stops", R(STOP, 0, 0), 1); for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
 
@@ -933,12 +942,16 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     t_port(shell, 3, 2); TYPE("vm clone two five cold"); is("a port that cannot be the other's", said("cannot have the other's port"), 1); is("is no success", t_job(shell, 6), 2);
     is("and no machine is made", t_vm(shell, 3, 0), 0); t_port(shell, 3, 3); t_port(shell, 1, 4);
     t_vm_set(shell, 1, 1);
-    static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor images", "stor image image",
-        "stor discard image"};
+    static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor discard image"};
     for (u64 i = 0; i < sizeof missing / sizeof *missing; i++) {
         TYPE(missing[i]);
         if (!heard("cannot do that yet")) { put("    "); put(missing[i]); put("\n"); }
         is("it says so", said("this build cannot do that yet, and nothing was changed"), 1); is("and that is no success", t_job(shell, 6), 1);
+    }
+    static const char *const looks[] = {"stor images", "stor image image"};
+    for (u64 i = 0; i < sizeof looks / sizeof *looks; i++) {
+        TYPE(looks[i]); is("without an inventory there are no images, in any build", said("there is no inventory that could have images: stor list says what there is"), 1);
+        is("and that is no success either", t_job(shell, 6), 1);
     }
     put("switches that are kept nowhere\n");
     TYPE("net switches"); is("there are none", said("there are no switches"), 1);

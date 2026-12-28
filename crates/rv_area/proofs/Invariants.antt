@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use true, ◌≡◌, ◌≢◌, ◌⊎◌
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.rv_area.crate.given use put_zeros-given, as_bound-given, target_taken-given, let_go-given, give_all-given, put_down-given, all_over-given, ask-given, bound-given, copy_bank-given, fetch_all-given, is_blank-given, new_disks-given, recover-given, renew-given, upgrade-given, store_all-given, unused-given, wait-given, whose-given
+from Rattle.rv_area.crate.given use is_hidden-given, sealed_by-given, unused_from-given, put_zeros-given, as_bound-given, target_taken-given, let_go-given, give_all-given, put_down-given, all_over-given, ask-given, tied-given, copy_bank-given, fetch_all-given, is_blank-given, new_disks-given, recover-given, renew-given, upgrade-given, store_all-given, unused-given, wait-given, whose-given
 from Rattle.rv_area.specs use Drafted, Lent, Spares, Steady, refers, After, bound_from, AllUsedBelow, Asked, Awaited, Coherent, Carried, Covers, Holds, Moved, Only, Orderly, Reads, SameAsked, Serving, Sound, Spent, UnchangedOrFailed, Untouched, Written, content, disk_of, get_or, right, take
 
 abbrev pub all_over {𝓁} : all_over-given {𝓁, _}
@@ -42,9 +42,9 @@ is_blank = record {
 abbrev pub copy_bank {𝓁} : copy_bank-given {𝓁, _}
 copy_bank = record { loop-i = λ now. (now.i ≤ 16384) × ((j : ℕ) → j < now.i → get_or now.to.old j 0 ≡ get_or now.args.from.now j 0); }
 
-abbrev pub bound {𝓁} : bound-given {𝓁, _}
-bound = record { loop-k = λ now. (now.k ≤ 128) × (now.id ≢ 0)
-    × (Rattle.rv_area.specs.bound now.bank.now now.vm ≡ bound_from now.bank.now now.id (128 - now.k) now.k); }
+abbrev pub tied {𝓁} : tied-given {𝓁, _}
+tied = record { loop-k = λ now. (now.k ≤ 128) × (now.id ≢ 0)
+    × (Rattle.rv_area.specs.tied now.bank.now now.vm ≡ bound_from now.bank.now now.id (128 - now.k) now.k); }
 
 abbrev pub as_bound {𝓁} : as_bound-given {𝓁, _}
 as_bound = record { loop-vm = λ now. (i : ℕ) → i < now.vm → get_or now.disks.now.of i 0 ≡ Rattle.rv_area.specs.bound now.disks.now.volumes.work.old.graph i; }
@@ -128,3 +128,18 @@ unused = record { loop-vol = λ now. Sound now.volumes.old × (now.vol ≤ 128)
 
 abbrev pub put_zeros {𝓁} : put_zeros-given {𝓁, _}
 put_zeros = record { loop-i = λ now. Drafted now.args.disks.old now.disks.old; }
+
+abbrev pub unused_from {𝓁} : unused_from-given {𝓁, _}
+unused_from = record { loop-vol = λ now. (now.args.from ≤ now.vol) × Sound now.volumes.old × Untouched now.args.volumes.old now.volumes.old
+    × ((u : ℕ) → Holds (disk_of now.args.volumes.old) u → Holds (disk_of now.volumes.old) u) × Steady now.args.volumes.old now.volumes.old; }
+
+abbrev pub sealed_by {𝓁} : sealed_by-given {𝓁, _}
+sealed_by = record { loop-slot = λ now. (now.slot ≤ 64)
+    × (now.vol < 128 → (s : ℕ) → s < now.slot → get_or now.bank.now (64 + s * 64 + 6) 0 ≢ 0 → Rattle.rv_area.specs.tied now.bank.now s ≢ now.vol + 1); }
+
+abbrev pub is_hidden {𝓁} : is_hidden-given {𝓁, _}
+is_hidden = record {
+  loop-k = λ now. (128 ≤ now.k) × (now.k ≤ 384) × (now.vol < 128 → (k : ℕ) → 128 ≤ k → k < now.k → refers now.bank.now k ≢ now.vol + 1);
+  loop-i = λ now. (now.i ≤ 4) × (now.vol < 128 → (k : ℕ) → 128 ≤ k → k < 384 → refers now.bank.now k ≢ now.vol + 1)
+    × (now.vol < 128 → (i : ℕ) → i < now.i → get_or now.bank.now (24 + i * 8) 0 ≢ now.vol + 1);
+}

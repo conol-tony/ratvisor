@@ -133,11 +133,12 @@ def public(sectors, text):
     return pack(512, row(0, b"rvvolume", sectors, *name2(text)))
 
 
-# An image, ID 9, with the state in volume 6 and the root in volume 7.
-IMAGE = {**row(7296, 9, *name2("base"), 1, *name2("web"), 2, 6, 7, 2, 4096, 1024, 1024, 2, 1), 7296 + 16: 1}
+# An image, ID 9, with the state in volume 6, 1 MiB more than the 1024 MiB of memory, and the root in volume 7.
+STATE = 1025 * 2048
+IMAGE = {**row(7296, 9, *name2("base"), 1, *name2("web"), 2, 6, 7, 2, STATE, 1024, 1024, 2, 1), 7296 + 16: 1}
 G4 = bank(head(4, 10, [1, 1, 0, 0, 1, 1]), WEB, LAN, BOUND, IMAGE)
 WEB_DISK = {5: public(1024, "web-disk")}
-PAIR = {6: hidden(1, 4096, 9, 6, 7), 7: hidden(2, 1024, 9, 7, 6)}
+PAIR = {6: hidden(1, STATE, 9, 6, 7), 7: hidden(2, 1024, 9, 7, 6)}
 
 
 def lay(disk, gen, graph, records, header=HEADER, select=None):
@@ -282,6 +283,28 @@ def inventories(tmp):
     says("no operation is pending and something is said of one", w24=9)
     says("volume 5 is referred to twice", w7303=5)
     says("image 9 seals a machine that does not say so", w7313=1)
+    says("image 9 has a size that none can have", w7306=4096)
+    says("image 9 has a size that none can have", w7308=15361, w7306=15362 * 2048)
+    says("image 9 has a size that none can have", w7309=65)
+    says("image 9 has a size that none can have", w7310=2)
+    says("image 9 is malformed", w7305=0)
+    says("image 9 is malformed", w7307=0)
+    says("image 9 is malformed", w7312=2)
+    # Whose image it is: machine 1 suspended by it (its words are 192 on, the image's 7296 on), and what must not be then.
+    sealed_ = dict(w198=1, w199=9, w7313=1)
+    lay(disk, 4, bank(head(4, 10, [1, 1, 0, 0, 1, 1]), WEB, LAN, BOUND, IMAGE, {198: 1, 199: 9, 7313: 1}), WEB_DISK | PAIR)
+    assert "disk volume 5, suspended" in run_inventory("list", disk)
+    says("machine 1 has an image that is not its own", w198=1, w199=9)
+    says("machine 1 has an image that is not its own", **sealed_ | dict(w7299=2))
+    says("machine 1 is not as large as its image", **sealed_ | dict(w194=2048))
+    says("machine 1 is not as large as its image", **sealed_ | dict(w195=3))
+    says("machine 1 is suspended and has another disk than it had", **sealed_ | dict(w7305=4))
+    says("machine 1 is suspended and has another disk than it had", **sealed_ | dict(w200=0, w201=0, w202=0))
+    says("machine 1 is for branches only, and has a disk or an image without a root", **sealed_ | dict(w198=2))
+    bare = dict(w200=0, w201=0, w202=0)
+    lay(disk, 4, bank(head(4, 10, [1, 1, 0, 0, 1, 1]), {**WEB, 200: 0, 201: 0, 202: 0}, LAN, BOUND, IMAGE, {198: 2, 199: 9, 7313: 1}), WEB_DISK | PAIR)
+    assert "disk none, branch only" in run_inventory("list", disk)
+    says("machine 1 is for branches only, and has a disk or an image without a root", **sealed_ | bare | dict(w198=2, w7304=128, w7305=0, w7307=0))
     says("volume 6 is referred to twice", w12=1, w20=9, w21=1, w24=7, w25=2, w26=4096, w27=9, w30=7)
     says("binding 2 refers to volume 8, which is not there", records=PAIR, w6273=8)
 

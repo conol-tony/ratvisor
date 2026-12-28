@@ -12,9 +12,15 @@ use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, O
     pass_by, pending, put_down, shut, size_of, take_up, unused, whose};
 use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
-use rv_hw::{Config, Hw, Layout, bit, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there, hw_vm_long};
+use core::slice::chunk_at_mut;
+use rv_hw::{Config, Hw, Layout, bit, hw_cpuid, hw_vm_window, hw_word_get, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there, hw_vm_long};
+use rv_area::{draft_branch, draft_branched, draft_discard, draft_resume, draft_save, draft_unrooted, end_saving, get_header, get_state, put_state, sealed_by, state_chunks};
 use rv_nvme::AREA_DISK;
-use rv_volumes::{Bank, Creation, Outcome, VOLUMES, is_valid_name};
+use rv_state::{CRC_START, HEAD_AREA, HEAD_CPUS, HEAD_CRCS, HEAD_CRYSTAL, HEAD_IMAGE, HEAD_KHZ, HEAD_MIB, HEAD_NAME, HEAD_RATE, HEAD_RATIO, HEAD_ROOT, HEAD_SECTORS, HEAD_SLOT,
+    HEAD_SOURCE, HEAD_STATE, HEAD_TIME, NO_ROOT, RATE_CPUID, RATE_STUB, STATE_MIB, WHO_ADDRESS, WHO_BINDING, WHO_COUNT, WHO_GATEWAY, WHO_GUEST, WHO_HOW, WHO_ID, WHO_LINK, WHO_MAC,
+    WHO_MODE, WHO_NAME, WHO_POLICY, WHO_ROUTER, WHO_SWITCH, WHO_VLANS, crc_end, crc_more, devices_check, head_check, head_seal, profile_check, profile_same, rate_fits, state_check,
+    who_check, who_stays, zeros};
+use rv_volumes::{Bank, Change, Creation, Outcome, VOLUMES, image_of, is_valid_name};
 use rv_nic::{nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
@@ -25,16 +31,20 @@ use rv_serial::{echo, put_text, say};
 use rv_switch::{ACCESS, BAD_ADDRESS, BAD_VLANS, Gateway, Graph, NO_NAT, PORT_TAKEN, PRIVATE, Port, REFUSED, Switch, TRUNK, UNAVAILABLE, UNKNOWN_SWITCH, UNPLUGGED, gateway_from, graph_check,
     port_from, switch_from, turned, uplink_from};
 use rv_switch::SEALED;
-use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink, edit_uplink, gateway_row, graph_put, may_forward, network_in, plan,
+use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungateway, edit_unplug, edit_unswitch, edit_unuplink, edit_uplink, gateway_row, graph_put, home, may_forward, network_in, plan,
     port_into, switch_named, switch_row, uplink_row, vlan_in, vlans_in};
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
     FORK_COPIED, FORK_DONE, FORK_ENDED, FORK_STATE, FORK_MORE, FORK_WAITS, Fork, MIXED, Turns, drained, fork_back, fork_copy, fork_fill, fork_go, fork_hold, fork_reserve, fork_wipe, identity_said, no_fork,
+    adopt, alike, cut_time, device_in, device_out, export, import, parked, profile, reserve, set_cut,
     card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, identity_ask, job_at, owner_at, type_byte, why, wipe,
 };
 
 /// Whether a machine that runs can be cloned as it runs, with its memory. This is the one word that has it off or on.
 const LIVE_FORK: bool = false;
+
+/// Whether a machine can be saved with its memory, and go on from that. This is the one word that has it off or on.
+const LIVE_SAVE: bool = false;
 
 /// The most machines there can be.
 pub const MAX_VMS: usize = 64;
@@ -1284,8 +1294,29 @@ fn add_card(line: &mut Line, mac: u64)
     }
 }
 
+/// Says below a machine's line that the job has it, how far that is, and whether it waits for something that does not answer.
+fn say_held(hw: &mut Hw, job: &Job, vm: u64)
+    requires { vm < 64 }
+    ensures { hw.new ≡ hw.old }
+{
+    if job.kind == 0 || job.source != vm + 1 && job.target != vm + 1 {
+        return;
+    }
+    let mut line = new_line();
+    add_text(&mut line, b"  ");
+    add_text(&mut line, kind_name(job.kind));
+    add_text(&mut line, b": ");
+    add_text(&mut line, phase_name(job.phase));
+    if job.all >= 100 {
+        add_text(&mut line, b", ");
+        add_number(&mut line, job.done / (job.all / 100));
+        add_text(&mut line, b"% copied");
+    }
+    end_line(hw, &mut line);
+}
+
 /// Lists the machines, and which volume and port each has, if not the usual.
-fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph)
+fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph, job: &Job)
     ensures { hw.new ≡ hw.old }
 {
     let mut line = new_line();
@@ -1316,6 +1347,7 @@ fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph)
                 add_number(&mut line, vms.base[i]);
             }
             end_line(hw, &mut line);
+            say_held(hw, job, i as u64);
             let port = graph.ports[i];
             if disks.of[i] != 0 || port.mode != PRIVATE {
                 add_text(&mut line, b" ");
@@ -2074,7 +2106,7 @@ fn render_report(
     add_number(&mut line, stats.stopped);
     add_text(&mut line, b" stopped");
     end_line(hw, &mut line);
-    list(hw, vms, disks, &wires.graph);
+    list(hw, vms, disks, &wires.graph, job);
 
     let sectors = hw_disk_sectors(hw, AREA_DISK);
     if !has_area || sectors == 0 {
@@ -3474,10 +3506,14 @@ fn is_literal(bytes: &[u8; 96], start: usize, end: usize, kind: usize) -> bool
     false
 }
 
-/// Says that a command of the table is one that this build cannot do yet. Nothing is changed.
+/// Says that a command of the table is one that this build cannot do yet, or that there is nothing on a drive to do it with. Nothing is changed.
 fn tell_missing(hw: &mut Hw, id: usize)
     ensures { hw.new ≡ hw.old }
 {
+    if id == CMD_STOR_IMAGES || id == CMD_STOR_IMAGE || LIVE_SAVE && about_images(id) {
+        put_text(hw, b"there is no inventory that could have images: stor list says what there is\r\n");
+        return;
+    }
     let mut line = new_line();
     add_text(&mut line, group_name(cmd_group(id)));
     add_text(&mut line, b" ");
@@ -4361,6 +4397,7 @@ fn kept_vol(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usi
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
+    ensures seen { result < 128 → specs.InSight disks.new.volumes.work.old.graph result }
 {
     look_in(disks);
     let vol = resolve_vol(disks, hw, bytes, start, end);
@@ -4585,6 +4622,16 @@ fn put_copy(hw: &Hw, disks: &mut Disks, plan: &mut Plan, source: u64) -> bool
     true
 }
 
+/// Whether volume `vol` is the disk of a suspended machine: nobody writes to it, has it as a disk, or removes it like another.
+fn is_sealed(disks: &Disks, vol: u64) -> bool
+    ensures {
+        result ≡ false → vol < 128 → disks.now.volumes.mounted ≡ true
+          → (s : ℕ) → s < 64 → get_or disks.now.volumes.work.old.graph (64 + s * 64 + 6) 0 ≢ 0 → specs.tied disks.now.volumes.work.old.graph s ≢ vol + 1
+    }
+{
+    disks.volumes.mounted && sealed_by(&disks.volumes.work.graph, vol) < 64
+}
+
 /// Takes the ways that lead to the machine with the stable ID `id` out of the draft.
 fn drop_ways(disks: &mut Disks, id: u64)
     requires { specs.Orderly disks.old }
@@ -4634,6 +4681,10 @@ fn attach_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, slot: u64, vol
     let mut hi: u64 = 0;
     let mut sectors: u64 = 0;
     if vol < VOLUMES {
+        if is_sealed(disks, vol) {
+            put_text(hw, b"not attached: sealed by suspended VM\r\n");
+            return NOT_SO;
+        }
         if whose(&disks.of, vol) < 64 {
             put_text(hw, b"not attached: there is no such volume, or a machine has it\r\n");
             return NOT_SO;
@@ -4660,6 +4711,10 @@ fn erase_kept(hw: &mut Hw, trial: &mut Graph, disks: &mut Disks, vol: u64) -> u6
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
 {
+    if is_sealed(disks, vol) {
+        put_text(hw, b"not deleted: sealed by suspended VM\r\n");
+        return NOT_SO;
+    }
     if whose(&disks.of, vol) < 64 {
         put_text(hw, b"not deleted: there is no such volume, or it is a machine's disk\r\n");
         return NOT_SO;
@@ -5057,7 +5112,7 @@ fn lose_owner(job: &mut Job)
 /// What the job at work needs besides `Job`: its plan, the source's place, and why it is given up, if it is. `kind` is the job's, and stays
 /// until its end was told (`over`), which waits while a machine's console is shown. The rest is for a clone of a machine that runs: how far
 /// its phase is (`step`), when that began, what its guest was asked last, whether what it did is being taken back, and where the two
-/// machines are.
+/// machines are; and `image` for what a machine is saved to, or comes from.
 #[derive(Drop)]
 struct Task {
     kind: u64,
@@ -5071,6 +5126,7 @@ struct Task {
     asked: u64,
     back: bool,
     fork: Fork,
+    image: Image,
 }
 
 fn no_plan() -> Plan
@@ -5080,7 +5136,7 @@ fn no_plan() -> Plan
 
 fn no_task() -> Task
 {
-    Task { kind: 0, source: 0, why: 0, over: false, looked: 0, plan: no_plan(), step: 0, since: 0, asked: 0, back: false, fork: no_fork() }
+    Task { kind: 0, source: 0, why: 0, over: false, looked: 0, plan: no_plan(), step: 0, since: 0, asked: 0, back: false, fork: no_fork(), image: no_image() }
 }
 
 /// What a step of a phase says: it went well, the drive did not answer, or else why it cannot be. `Task.why` has the last, or `ASKED_TO`.
@@ -5107,6 +5163,15 @@ const NO_HELPER: u64 = 16;
 const IT_ENDED: u64 = 17;
 const IN_BETWEEN: u64 = 18;
 const NOT_UP: u64 = 19;
+/// And for an image: there is none; the name is taken; the processors, the clock or the form are others than it needs; its header, its state or its memory is not what
+/// was written; or its network is not there.
+const NO_IMAGE: u64 = 20;
+const NAME_THERE: u64 = 21;
+const NO_CPU: u64 = 22;
+const BAD_HEADER: u64 = 23;
+const BAD_STATE: u64 = 24;
+const BAD_RAM: u64 = 25;
+const NO_NET: u64 = 26;
 
 /// `Task.step`: the copy is about to go on, or has; and what was done was taken back, but for the volume.
 const LET_GO: u64 = 1;
@@ -5118,6 +5183,10 @@ fn publish_good(hw: &Hw, trial: &mut Graph, disks: &mut Disks) -> u64
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     ensures lost { result ≡ 1 → disks.new.volumes.mounted ≡ false }
+    // The inventory is the draft then, but for how many rows of each kind it says that there are.
+    ensures its {
+        result ≡ 0 → (i : ℕ) → (i < 5) ⊎ (10 < i) → get_or disks.new.volumes.work.old.graph i 0 ≡ get_or disks.old.volumes.work.old.draft i 0
+    }
 {
     tally(disks);
     let mut ways = no_ways();
@@ -5253,13 +5322,15 @@ fn open_again(hw: &Hw, disks: &mut Disks) -> bool
     matches!(outcome, Outcome::Done)
 }
 
-/// Whether the drive that did not answer is there again, and is the one from before. It is asked once a second.
+/// Whether the drive that did not answer is there again, and is the one from before. It is asked once a second; but one that is there and is silent takes minutes to
+/// say nothing, and the shell stands still for as long. So after each such time it is left alone for the same time, in which commands are taken.
 fn answers_again(hw: &mut Hw, task: &mut Task, disks: &mut Disks) -> bool
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
 {
     let now = hw_tsc(hw);
-    if task.looked != 0 && now.wrapping_sub(task.looked) / 1000 < hw_tsc_khz(hw) {
+    let since = now.wrapping_sub(task.looked);
+    if task.looked != 0 && (since >> 63 != 0 || since / 1000 < hw_tsc_khz(hw)) {
         return false;
     }
     task.looked = now | 1;
@@ -5270,7 +5341,10 @@ fn answers_again(hw: &mut Hw, task: &mut Task, disks: &mut Disks) -> bool
         return false;
     }
     // An area that was to be changed may be one of 0.1 still.
-    find_inventory(disks, hw) || task.kind == JOB_UPGRADE && open_again(hw, disks)
+    let there = find_inventory(disks, hw) || task.kind == JOB_UPGRADE && open_again(hw, disks);
+    let after = hw_tsc(hw);
+    task.looked = after.wrapping_add(after.wrapping_sub(now)) | 1;
+    there
 }
 
 /// There is more to do for this phase, and the job stays as it is (`job_report` takes no notice of it).
@@ -5474,6 +5548,8 @@ fn fork_open(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task:
     let now = hw_tsc(hw);
     hw_word_put(hw, owner_at(to, OWNER_GUEST), now ^ disks.volumes.seal.area);
     hw_word_put(hw, owner_at(to, OWNER_GUEST + 1), task.plan.machine);
+    // Its counter goes on at the rate that the other one was told.
+    hw_word_put(hw, owner_at(to, OWNER_RATE), hw_word_get(hw, owner_at(task.source % 64, OWNER_RATE)));
     task.asked = next_challenge(task.asked, now);
     identity_ask(hw, to, 3, task.asked);
     // The other one goes on as who it is.
@@ -5685,6 +5761,1189 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     }
 }
 
+// ---- Suspend, resume and restore (docs/STATE.md; docs/INVENTORY.md, "Images") ----
+//
+// They use the same reservation, barrier and phases as a clone of a machine that runs, and `Fork` says which machine: `from` is the one that is
+// saved, `to` the one that comes from values. The other of the two is any other place, and nothing is done to it.
+
+/// The image that a job makes, reads or removes: its ID and its name, and the name of the volume that a restore makes. `own` says that the machine that comes of
+/// it is the very one that was saved. `crcs` are those that the header has, `crc` is the one that is being made, and `part` is that of the devices without the
+/// zeros after them. `at` says how far the state is, but for the memory, which `Job.done` counts. The rest is what the header and the devices' part say, for later.
+#[derive(Drop)]
+struct Image {
+    id: u64,
+    lo: u64,
+    hi: u64,
+    root_lo: u64,
+    root_hi: u64,
+    own: bool,
+    mib: u64,
+    cpus: u64,
+    crcs: [u64; 4],
+    crc: u64,
+    part: u64,
+    at: u64,
+    time: u64,
+    khz: u64,
+    guest_lo: u64,
+    guest_hi: u64,
+    port: [u64; 11],
+}
+
+fn no_image() -> Image
+{
+    Image {
+        id: 0, lo: 0, hi: 0, root_lo: 0, root_hi: 0, own: false, mib: 0, cpus: 0, crcs: [0; 4], crc: 0, part: 0, at: 0, time: 0, khz: 0, guest_lo: 0, guest_hi: 0,
+        port: [0; 11],
+    }
+}
+
+/// Where the parts of a state begin, in sectors, and how many sectors a processor's record, the devices' words that are used, all of the devices' part and
+/// a window of the memory have.
+const AT_PROFILE: u64 = 8;
+const AT_RECORDS: u64 = 16;
+const AT_DEVICES: u64 = 1040;
+const AT_MEMORY: u64 = 2048;
+const RECORD_SECTORS: u64 = 16;
+const USED_SECTORS: u64 = 74;
+const WINDOW: u64 = 256;
+
+/// `Task.step` of one that was let go: its guest was asked to be another machine, and has not said yet that it is.
+const ASKED_ONE: u64 = 2;
+
+/// The rate of the time-stamp counter that the machine in this place was told, in kHz, if that is not this boot's own.
+const OWNER_RATE: u64 = 14;
+
+/// Who says the rate of this boot, the ratio and the crystal, and what a machine that starts is told: as `rv_vm` works it out.
+fn rate_now(hw: &Hw) -> [u64; 4]
+{
+    let mut id = [0u32; 4];
+    hw_cpuid(hw, 0, 0, &mut id);
+    if id[0] >= 0x15 {
+        hw_cpuid(hw, 0x15, 0, &mut id);
+        if id[2] >= 1000 && id[0] != 0 && id[1] != 0 {
+            let khz = id[2] as u64 * id[1] as u64 / id[0] as u64 / 1000;
+            return [RATE_CPUID, id[1] as u64 * 0x1_0000_0000 + id[0] as u64, id[2] as u64, khz];
+        }
+    }
+    [RATE_STUB, 0, 0, hw_tsc_khz(hw)]
+}
+
+/// Who the machine in place `vm` is and how it is plugged in, by the graph and the inventory: the words of docs/STATE.md, "Who the machine is".
+fn who_here(hw: &Hw, graph: &Graph, bank: &Bank, vm: u64, w: &mut [u64; 512])
+{
+    let slot = (vm % 64) as usize;
+    let mut i: usize = 0;
+    while i < 512 {
+        w[i] = 0;
+        i += 1;
+    }
+    let p = graph.ports[slot];
+    w[WHO_MODE] = p.mode;
+    w[WHO_COUNT] = p.count;
+    i = 0;
+    while i < 8 {
+        w[WHO_VLANS + i] = p.vlans[i];
+        i += 1;
+    }
+    w[WHO_SWITCH] = p.switch;
+    let its = plan(graph, vm);
+    w[WHO_MAC] = its.mac;
+    w[WHO_LINK] = its.link;
+    w[WHO_BINDING] = p.binding;
+    w[WHO_POLICY] = bank[6221];
+    let how = its.vlans[0] / 0x1_0000;
+    if how != 0 {
+        w[WHO_HOW] = how;
+        w[WHO_ADDRESS] = its.vlans[1];
+        w[WHO_ROUTER] = its.vlans[3];
+        let gateway = home(graph, vm);
+        w[WHO_GATEWAY] = if gateway.switch != 0 { gateway.mode } else { 0 };
+    }
+    w[WHO_ID] = bank[64 + slot * 64];
+    w[WHO_NAME] = bank[64 + slot * 64 + 4];
+    w[WHO_NAME + 1] = bank[64 + slot * 64 + 5];
+    w[WHO_GUEST] = hw_word_get(hw, owner_at(vm, OWNER_GUEST));
+    w[WHO_GUEST + 1] = hw_word_get(hw, owner_at(vm, OWNER_GUEST + 1));
+}
+
+/// Why the state could not be read or written: the drive is away, or else `why`.
+fn or_lost(disks: &Disks, why: u64) -> u64
+    ensures { (result ≡ why) ⊎ (result ≡ 1) }
+{
+    if disks.volumes.mounted { why } else { LOST_DRIVE }
+}
+
+/// The checksum with `count` zeros more.
+fn crc_zeros(crc: u64, count: u64) -> u64
+{
+    let nothing = [0u64; 64];
+    let mut c = crc;
+    let mut left = count;
+    while left >= 64 {
+        c = crc_more(c, &nothing);
+        left -= 64;
+    }
+    c
+}
+
+/// Moves 128 KiB of a machine's memory, from byte `at` on, to the drive's work area (`out`) or from there. Nobody else has that memory: the machine is cut,
+/// or was never entered.
+fn move_window(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, at: u64, words: &mut [u64; 16384], to_vm: bool)
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm
+          × (hw.old.share.at vm ≡ base) × (hw.old.share.long vm ≡ size) × (at % 8 ≡ 0) × (at + 131072 ≤ size)
+    }
+    ensures { hw.new ≡ record hw.old { tells = hw.new.tells; told = hw.new.told } }
+    ensures out { to_vm ≡ false → (hw.new ≡ hw.old) × specs.Window hw.old base size at words.new 16384 }
+    ensures into { to_vm ≡ true → specs.Window hw.new base size at words.old 16384 }
+{
+    let mut n: u64 = 0;
+    while n < 4 {
+        let part: &mut [u64; 4096] = chunk_at_mut(words, (n * 4096) as usize);
+        hw_vm_window(hw, layout, vm, base, size, at + n * 0x8000, &mut *part, 4096, to_vm);
+        // With this it comes back here, and is as long as it was.
+        let _ = part[0];
+        n += 1;
+    }
+}
+
+/// Clears a stopped machine's memory and takes its place there away: no processor was told of it any more. It gets another when it is needed.
+fn clear_place(hw: &mut Hw, layout: &Layout, vms: &mut Vms, slot: usize)
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × (slot < 64)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures same { (vms.new.state ≡ vms.old.state) × (vms.new.owner ≡ vms.old.owner) × specs.SamePool vms.old vms.new }
+    ensures cleared { get_or vms.old.state slot 0 ≡ 1 → (hw.new.share.long slot ≡ 0) × (get_or vms.new.base slot 0 ≡ 0) }
+{
+    if vms.state[slot] == STOPPED {
+        wipe(hw, layout, slot as u64);
+        vms.base[slot] = 0;
+    }
+}
+
+/// Why a change of the draft cannot be, as a step says it.
+fn why_not(change: Change) -> u64
+    ensures { result ≡ 0 → specs.Taken change }
+{
+    match change {
+        Change::Made => WENT,
+        Change::Pending => NOT_TAKEN,
+        Change::Absent => NO_IMAGE,
+        Change::Sealed => NOT_TAKEN,
+        Change::Partition => NOT_MADE,
+        Change::Large => NOT_MADE,
+        Change::Named => NAME_THERE,
+        Change::Room => NO_ROOM,
+        Change::Drive => LOST_DRIVE,
+    }
+}
+
+/// Reserves for a save (1): the numbers and the chunks of the image. The machine still runs. That its processors are all of the shell's kind is looked at
+/// first, as no other can say what they have.
+fn save_first(hw: &Hw, config: &Config, trial: &mut Graph, vms: &Vms, job: &Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Good vms.now × specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+{
+    let vm = task.plan.slot % 64;
+    let slot = vm as usize;
+    if vms.state[slot] != RUNNING || vms.base[slot] == 0 {
+        return IT_ENDED;
+    }
+    let Some((heard, _)) = disks.volumes.work.words.split_first_chunk_mut::<512>() else {
+        return NOT_MADE;
+    };
+    profile(hw, config, heard);
+    if !alike(hw, heard, vm) {
+        return TWO_KINDS;
+    }
+    let change = draft_save(disks, hw, vm, task.image.lo, task.image.hi, JOB_SUSPEND);
+    if !matches!(change, Change::Made) {
+        return why_not(change);
+    }
+    let went = publish_good(hw, trial, disks);
+    if went != WENT {
+        return went;
+    }
+    task.image.id = disks.volumes.work.graph[20];
+    task.fork = Fork {
+        job: job.generation, from: vm, to: (vm + 1) % 64, count: vms.vcpus[slot], from_base: vms.base[slot] * 0x10_0000, to_base: 0, size: vms.size[slot] * 0x10_0000,
+        at: 0,
+    };
+    WENT
+}
+
+/// Makes the volumes of the image (4): the state's, with zeros, and then the root's, a clone of the machine's disk as it was at the cut.
+fn save_volumes(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { step = task.new.step } }
+{
+    let second = task.step != 0;
+    let mark = disks.of[(task.plan.slot % 64) as usize];
+    if second && (mark == 0 || mark > VOLUMES) {
+        return NOT_MADE;
+    }
+    match build(disks, hw, if second { 1 } else { 0 }, if second { mark - 1 } else { VOLUMES }) {
+        Outcome::Done => {}
+        Outcome::Failed => return LOST_DRIVE,
+        _ => return NOT_MADE,
+    }
+    if second || disks.volumes.work.graph[21] != 2 {
+        return WENT;
+    }
+    task.step = 1;
+    GOES_ON
+}
+
+/// Writes one part of the state (5): the profile, each processor's record, the devices with who the machine is, and then the memory, of which `done` bytes are
+/// written. The last step has the drive keep it all, so that a drive that goes away while the image is published cannot have lost some of it.
+fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task: &mut Task, disks: &mut Disks, turns: &Turns, done: u64) -> u64
+    requires {
+        specs.Shells hw.old × specs.Orderly disks.old × (task.old.fork.from < 64)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of task.old.fork.from_base task.old.fork.size 0)
+          × (hw.old.share.at task.old.fork.from ≡ task.old.fork.from_base) × (hw.old.share.long task.old.fork.from ≡ task.old.fork.size)
+    }
+    ensures { specs.Looked task.old.fork.from hw.old hw.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { image = task.new.image } }
+    // What is counted as saved is what the machine had there when no processor could be in it, and the drive has that, or they are zeros.
+    ensures copied { result ≡ 12 → specs.Quiet hw.new.share task.old.fork.from × specs.WindowSaved hw.new task.old.fork disks.old.volumes disks.new.volumes done }
+{
+    let vm = task.fork.from;
+    let at = task.image.at;
+    if at == 0 {
+        fork_wipe(&mut disks.volumes.work.words);
+        let Some((heard, _)) = disks.volumes.work.words.split_first_chunk_mut::<512>() else {
+            return NOT_MADE;
+        };
+        profile(hw, config, heard);
+        task.image.crcs[0] = crc_end(crc_more(CRC_START, heard));
+        task.image.crc = CRC_START;
+        if !put_state(disks, hw, AT_PROFILE, 8) {
+            return or_lost(disks, NOT_MADE);
+        }
+        task.image.at = 1;
+        return GOES_ON;
+    }
+    if at <= 64 {
+        // One past the last is all zeros, which the volume has already.
+        let k = at - 1;
+        let there = k < task.fork.count;
+        if there {
+            let Some((record, rest)) = disks.volumes.work.words.split_first_chunk_mut::<1024>() else {
+                return NOT_MADE;
+            };
+            let Some((heard, _)) = rest.split_first_chunk_mut::<512>() else {
+                return NOT_MADE;
+            };
+            profile(hw, config, heard);
+            if !export(hw, heard, vm, k, task.fork.job, record) {
+                return IN_BETWEEN;
+            }
+            task.image.crc = crc_more(task.image.crc, record);
+            if !put_state(disks, hw, AT_RECORDS + k * RECORD_SECTORS, RECORD_SECTORS) {
+                return or_lost(disks, NOT_MADE);
+            }
+        } else {
+            task.image.crc = crc_zeros(task.image.crc, 1024);
+        }
+        if k == 63 {
+            task.image.crcs[1] = crc_end(task.image.crc);
+            task.image.crc = CRC_START;
+        }
+        task.image.at = at + 1;
+        return GOES_ON;
+    }
+    if at == 65 {
+        let Some((devices, rest)) = disks.volumes.work.words.split_first_chunk_mut::<4224>() else {
+            return NOT_MADE;
+        };
+        let Some((who, _)) = rest.split_first_chunk_mut::<512>() else {
+            return NOT_MADE;
+        };
+        device_out(hw, turns, vm, devices);
+        who_here(hw, graph, &disks.volumes.work.graph, vm, who);
+        let used = crc_more(crc_more(CRC_START, devices), who);
+        task.image.crcs[2] = crc_end(crc_zeros(used, 59776));
+        if !put_state(disks, hw, AT_DEVICES, USED_SECTORS) {
+            return or_lost(disks, NOT_MADE);
+        }
+        task.image.at = 66;
+        return GOES_ON;
+    }
+    if done < task.fork.size {
+        if done % JOB_STEP != 0 || task.fork.size - done < JOB_STEP || !parked(hw, vm, task.fork.job) {
+            return WAITS;
+        }
+        move_window(hw, layout, vm, task.fork.from_base, task.fork.size, done, &mut disks.volumes.work.words, false);
+        task.image.crc = crc_more(task.image.crc, &disks.volumes.work.words);
+        // The volume was made with zeros, and nothing else is written there: a window of zeros takes no room, and is read as what it is.
+        if !zeros(&disks.volumes.work.words) && !put_state(disks, hw, AT_MEMORY + done / 512, WINDOW) {
+            return or_lost(disks, NOT_MADE);
+        }
+        return HAS_COPIED;
+    }
+    task.image.crcs[3] = crc_end(task.image.crc);
+    match sync_all(disks, hw) {
+        Outcome::Done => WENT,
+        _ => LOST_DRIVE,
+    }
+}
+
+/// Whether the inventory has the machine in place `slot` as suspended by the image with that ID.
+fn is_suspended(bank: &Bank, slot: u64, id: u64) -> bool
+    ensures { result ≡ true → (get_or bank.now (64 + slot % 64 * 64 + 6) 0 ≡ 1) × (get_or bank.now (64 + slot % 64 * 64 + 7) 0 ≡ id) }
+{
+    let at = (64 + slot % 64 * 64) as usize;
+    id != 0 && bank[at + 6] == 1 && bank[at + 7] == id
+}
+
+/// Publishes the image, with its header, and with it that the machine is suspended (6): one generation of the inventory says both.
+fn save_end(hw: &Hw, vms: &Vms, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Good vms.now × specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { why = task.new.why } }
+    // The drive has the machine as suspended by this image, from before or from this very generation; and that has the image with a header that is right.
+    ensures ready {
+        result ≡ 0 → ((get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 1)
+            × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 7) 0 ≡ task.old.image.id))
+          ⊎ specs.ImageReady disks.old.volumes disks.new.volumes
+    }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    let vm = task.plan.slot % 64;
+    // The drive may have it, though it did not say so before it went away. Then it is so, whatever became of the machine since.
+    if is_suspended(&disks.volumes.work.graph, vm, task.image.id) {
+        task.why = 0;
+        return WENT;
+    }
+    if vms.state[vm as usize] != RUNNING {
+        return IT_ENDED;
+    }
+    let bank = &disks.volumes.work.graph;
+    let row = row_at(bank, (64 + vm * 64) as usize);
+    if bank[12] != 1 || bank[20] != task.image.id || bank[24] == 0 {
+        return NOT_TAKEN;
+    }
+    let state = bank[24] - 1;
+    let with = bank[21] == 2 && bank[32] != 0;
+    let root = if with { bank[32] - 1 } else { NO_ROOT };
+    let area = disks.volumes.seal.area;
+    let rate = rate_now(hw);
+    let told = hw_word_get(hw, owner_at(vm, OWNER_RATE));
+    let time = cut_time(hw, vm);
+    let h: &mut [u64; 512] = chunk_at_mut(&mut disks.volumes.work.words, 0);
+    h[HEAD_AREA] = area;
+    h[HEAD_IMAGE] = task.image.id;
+    h[HEAD_STATE] = state;
+    h[HEAD_ROOT] = root;
+    h[HEAD_NAME] = task.image.lo;
+    h[HEAD_NAME + 1] = task.image.hi;
+    h[HEAD_SOURCE] = row[4];
+    h[HEAD_SOURCE + 1] = row[5];
+    h[HEAD_SLOT] = vm;
+    h[HEAD_MIB] = row[2];
+    h[HEAD_CPUS] = row[3];
+    h[HEAD_SECTORS] = if with { row[10] } else { 0 };
+    h[HEAD_TIME] = time;
+    h[HEAD_RATE] = rate[0];
+    h[HEAD_RATIO] = rate[1];
+    h[HEAD_CRYSTAL] = rate[2];
+    h[HEAD_KHZ] = if told != 0 { told } else { rate[3] };
+    let mut i: usize = 0;
+    while i < 4 {
+        h[HEAD_CRCS + i] = task.image.crcs[i];
+        i += 1;
+    }
+    head_seal(h);
+    // One that nobody could go on from is not published.
+    if !head_check(h) {
+        return NOT_MADE;
+    }
+    match end_saving(disks, hw, task.image.lo, task.image.hi) {
+        Change::Made => WENT,
+        Change::Drive => or_lost(disks, NOT_MADE),
+        other => why_not(other),
+    }
+}
+
+/// The machine is saved, so it is over here (7): it is stopped, as if its power went, its memory is cleared, and its place in memory is free. It is not
+/// done before the drive has the image, and from then on this is all that can be done with it.
+fn save_retire(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new × (disks.new ≡ record disks.old { volumes = disks.new.volumes }) }
+    ensures disks { specs.Orderly disks.old → specs.Orderly disks.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { source_owner = job.new.source_owner }) × (task.new ≡ task.old) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    // It is over when the machine is stopped and has no memory.
+    ensures done { result ≡ 0 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 1 → hw.new.share.long (task.old.plan.slot % 64) ≡ 0 }
+{
+    let vm = task.plan.slot % 64;
+    let slot = vm as usize;
+    if vms.state[slot] == RUNNING {
+        wires.gates[slot].stage = SHUT;
+        if !rv_vm::stop(hw, vm) {
+            return WAITS;
+        }
+        mark(vms, slot, STOPPED);
+        job.source_owner = vms.owner[slot];
+        return GOES_ON;
+    }
+    clear_place(hw, layout, vms, slot);
+    fork_wipe(&mut disks.volumes.work.words);
+    WENT
+}
+
+/// Takes back what is pending on the drive: what was being made is removed.
+fn drive_back(hw: &Hw, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → (disks.new.volumes.mounted ≡ true) }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    if disks.volumes.work.graph[12] == 1 {
+        let went = recover_step(hw, disks, PUBLISH);
+        return if went == WENT { GOES_ON } else { went };
+    }
+    if disks.volumes.work.graph[12] == 2 { recover_step(hw, disks, 8) } else { WENT }
+}
+
+/// Takes back a save: the machine goes on from where it was held, unless it ended or its power was cut meanwhile, and then what was made on the drive goes.
+fn save_undo(hw: &mut Hw, vms: &Vms, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Good vms.now × specs.Linked hw.old vms.now × specs.Orderly disks.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Linked hw.new vms.now }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    // **One whose power was cut never goes on from where it was held.**
+    ensures stays { get_or vms.now.state (task.old.plan.slot % 64) 0 ≢ 2 → hw.new ≡ hw.old }
+{
+    if task.fork.job != 0 && task.step != TAKEN_BACK {
+        if !task.back {
+            task.back = true;
+            task.since = 0;
+            // There is no second machine that would have to be stopped before.
+            task.fork.at = 1;
+        }
+        let vm = task.plan.slot % 64;
+        if task.fork.from != vm || task.fork.to != (vm + 1) % 64 {
+            return NOT_OVER;
+        }
+        if vms.state[vm as usize] == RUNNING {
+            let went = fork_back(hw, &mut task.fork);
+            if went == FORK_WAITS {
+                return WAITS;
+            }
+            if went != FORK_DONE {
+                return GOES_ON;
+            }
+        }
+        task.step = TAKEN_BACK;
+        fork_wipe(&mut disks.volumes.work.words);
+        return GOES_ON;
+    }
+    drive_back(hw, disks)
+}
+
+/// One step of a save, for the phase that the job is in.
+fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks, turns: &mut Turns, phase: u64) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { source_owner = job.new.source_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    // Before the drive has the image the machine is not stopped, whatever becomes of the job.
+    ensures early { phase ≢ 7 → vms.new ≡ vms.old }
+{
+    if phase == UNDOING || phase > PUBLISH && task.why != 0 {
+        return save_undo(hw, vms, task, disks);
+    }
+    if phase == PUBLISH {
+        return save_end(hw, vms, task, disks);
+    }
+    if phase == 7 {
+        return save_retire(hw, layout, vms, wires, job, task, disks);
+    }
+    if phase > PUBLISH {
+        return if disks.volumes.mounted { WENT } else { LOST_DRIVE };
+    }
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    if phase == 1 {
+        return save_first(hw, config, trial, vms, job, task, disks);
+    }
+    let slot = (task.plan.slot % 64) as usize;
+    if task.fork.from != slot as u64 || vms.state[slot] != RUNNING || vms.base[slot] == 0 || task.fork.from_base != vms.base[slot] * 0x10_0000
+        || task.fork.size != vms.size[slot] * 0x10_0000
+    {
+        return IT_ENDED;
+    }
+    if phase == 2 {
+        let went = fork_hold(hw, turns, &disks.slots, &task.fork);
+        return if went == FORK_DONE { WENT } else if went == FORK_MORE { GOES_ON } else if went == FORK_WAITS { WAITS } else { IT_ENDED };
+    }
+    if phase == 3 {
+        return match sync_all(disks, hw) {
+            Outcome::Done => WENT,
+            _ => LOST_DRIVE,
+        };
+    }
+    if phase == 4 {
+        return save_volumes(hw, task, disks);
+    }
+    if hw_vm_long(hw, slot as u64) != task.fork.size {
+        return IT_ENDED;
+    }
+    save_part(hw, config, layout, &wires.graph, task, disks, turns, job.done)
+}
+
+/// Whether the header is the one of the image that the inventory has in this row, in the area with this ID.
+fn head_is(h: &[u64; 512], row: &[u64; 64], area: u64) -> bool
+{
+    let sectors = if row[8] < VOLUMES { row[11] } else { 0 };
+    h[HEAD_AREA] == area && h[HEAD_IMAGE] == row[0] && h[HEAD_STATE] == row[7] && h[HEAD_ROOT] == row[8] && h[HEAD_NAME] == row[1] && h[HEAD_NAME + 1] == row[2]
+        && h[HEAD_SOURCE] == row[4] && h[HEAD_SOURCE + 1] == row[5] && h[HEAD_SLOT] == row[6] && h[HEAD_MIB] == row[12] && h[HEAD_CPUS] == row[13]
+        && h[HEAD_SECTORS] == sectors
+}
+
+/// Reads the header, and looks whether this computer is one that the machine can go on on, as far as its clock goes.
+fn load_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { image = task.new.image } }
+{
+    let at = image_of(&disks.volumes.work.graph, task.image.id);
+    if at >= 15488 {
+        return NO_IMAGE;
+    }
+    let row = row_at(&disks.volumes.work.graph, at as usize);
+    if !get_header(disks, hw, task.image.id) {
+        return or_lost(disks, BAD_HEADER);
+    }
+    let area = disks.volumes.seal.area;
+    let Some((h, _)) = disks.volumes.work.words.split_first_chunk_mut::<512>() else {
+        return BAD_HEADER;
+    };
+    if !head_check(h) || !head_is(h, &row, area) {
+        return BAD_HEADER;
+    }
+    let now = rate_now(hw);
+    if !rate_fits(h[HEAD_RATE], h[HEAD_RATIO], h[HEAD_CRYSTAL], h[HEAD_KHZ], now[0], now[1], now[2], now[3]) {
+        return NO_CPU;
+    }
+    let mut i: usize = 0;
+    while i < 4 {
+        task.image.crcs[i] = h[HEAD_CRCS + i];
+        i += 1;
+    }
+    task.image.time = h[HEAD_TIME];
+    task.image.khz = h[HEAD_KHZ];
+    WENT
+}
+
+/// Reads the profile, and compares it with what the processors here have to offer, to the last word.
+fn load_profile(hw: &Hw, config: &Config, task: &Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    // What was compared is what the image has, with the header's checksum.
+    ensures checked { result ≡ 0 → (sum : ℕ) × specs.SumRead disks.old.volumes task.now.image.id 8 8 512 sum × (specs.crc_end sum ≡ get_or task.now.image.crcs 0 0) }
+{
+    if !get_state(disks, hw, task.image.id, AT_PROFILE, 8) {
+        return or_lost(disks, BAD_STATE);
+    }
+    let Some((was, rest)) = disks.volumes.work.words.split_first_chunk_mut::<512>() else {
+        return BAD_STATE;
+    };
+    let Some((here, _)) = rest.split_first_chunk_mut::<512>() else {
+        return BAD_STATE;
+    };
+    if crc_end(crc_more(CRC_START, was)) != task.image.crcs[0] || !profile_check(was) {
+        return BAD_STATE;
+    }
+    profile(hw, config, here);
+    if profile_same(was, here) { WENT } else { NO_CPU }
+}
+
+/// The inventory's row of the machine that a restore makes, when that is not the one that was saved: its settings, and the port that it had, but not what is the
+/// card's own.
+fn branch_row(plan: &Plan, image: &Image) -> [u64; 64]
+{
+    let mut row = [0u64; 64];
+    let slot = plan.slot % 64;
+    row[0] = plan.machine;
+    row[1] = slot;
+    row[2] = image.mib;
+    row[3] = image.cpus;
+    row[4] = plan.lo;
+    row[5] = plan.hi;
+    let mut i: usize = 0;
+    while i < 11 {
+        row[12 + i] = image.port[i];
+        i += 1;
+    }
+    row[24] = slot;
+    row[25] = 1;
+    row
+}
+
+/// Reads the devices' part, all of it, and looks whether the machine finds the network that it had: on the port that its own place has now, or on one like it,
+/// which the inventory would have to take.
+fn load_devices(hw: &Hw, trial: &mut Graph, graph: &Graph, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ record task.old.plan { machine = task.new.plan.machine }) }
+{
+    let id = task.image.id;
+    if !get_header(disks, hw, id) {
+        return or_lost(disks, BAD_HEADER);
+    }
+    // The header is kept behind what is read next.
+    let mut i: usize = 0;
+    while i < 512 {
+        disks.volumes.work.words[8192 + i] = disks.volumes.work.words[i];
+        i += 1;
+    }
+    if !get_state(disks, hw, id, AT_DEVICES, USED_SECTORS) {
+        return or_lost(disks, BAD_STATE);
+    }
+    let words = &mut disks.volumes.work.words;
+    task.image.part = crc_more(CRC_START, &words[..4736]);
+    let Some((devices, rest)) = words.split_first_chunk_mut::<4224>() else {
+        return BAD_STATE;
+    };
+    let Some((was, rest)) = rest.split_first_chunk_mut::<512>() else {
+        return BAD_STATE;
+    };
+    let Some((_, rest)) = rest.split_first_chunk_mut::<3456>() else {
+        return BAD_STATE;
+    };
+    let Some((h, rest)) = rest.split_first_chunk_mut::<512>() else {
+        return BAD_STATE;
+    };
+    let Some((here, _)) = rest.split_first_chunk_mut::<512>() else {
+        return BAD_STATE;
+    };
+    if !devices_check(devices) || !who_check(was, h) {
+        return BAD_STATE;
+    }
+    task.image.guest_lo = was[WHO_GUEST];
+    task.image.guest_hi = was[WHO_GUEST + 1];
+    task.image.port[0] = was[WHO_MODE];
+    task.image.port[1] = was[WHO_SWITCH];
+    task.image.port[2] = was[WHO_COUNT];
+    i = 0;
+    while i < 8 {
+        task.image.port[3 + i] = was[WHO_VLANS + i];
+        i += 1;
+    }
+    let slot = task.plan.slot % 64;
+    if task.image.own {
+        who_here(hw, graph, &disks.volumes.work.graph, slot, here);
+        if !who_stays(was, here, true) {
+            return NO_NET;
+        }
+    } else {
+        // Whether the inventory would take such a machine is found out before anything is made for it.
+        let bank = &mut disks.volumes.work.draft;
+        i = 0;
+        while i < 16384 {
+            bank[i] = disks.volumes.work.graph[i];
+            i += 1;
+        }
+        task.plan.machine = bank[4];
+        let row = branch_row(&task.plan, &task.image);
+        i = 0;
+        while i < 64 {
+            bank[(64 + slot * 64) as usize + i] = row[i];
+            i += 1;
+        }
+        let mut ways = no_ways();
+        if !all_good(bank, trial, &mut ways) {
+            return NO_NET;
+        }
+        who_here(hw, trial, &disks.volumes.work.draft, slot, here);
+        if !who_stays(was, here, false) {
+            return NO_NET;
+        }
+    }
+    // The rest are zeros, and count too.
+    let mut crc = task.image.part;
+    let mut sector = AT_DEVICES + USED_SECTORS;
+    while sector < AT_MEMORY {
+        let count = if AT_MEMORY - sector > WINDOW { WINDOW } else { AT_MEMORY - sector };
+        if !get_state(disks, hw, id, sector, count) {
+            return or_lost(disks, BAD_STATE);
+        }
+        let read = &disks.volumes.work.words[..(count * 64) as usize];
+        if !zeros(read) {
+            return BAD_STATE;
+        }
+        crc = crc_more(crc, read);
+        sector += count;
+    }
+    if crc_end(crc) == task.image.crcs[2] { WENT } else { BAD_STATE }
+}
+
+/// Gives the machine that comes from the image its place in the table, if it is a new one, its memory and a place for each processor, all before its memory is read.
+/// It is stopped, as far as the table goes, until it goes on.
+fn load_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job: &mut Job, task: &mut Task, words: &mut [u64; 16384]) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures there { result ≡ 0 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
+    ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
+    ensures ends { result ≢ 10 }
+{
+    let to = (task.plan.slot % 64) as usize;
+    if task.image.own {
+        if vms.state[to] != STOPPED || vms.size[to] != task.image.mib || vms.vcpus[to] != task.image.cpus {
+            return NOT_TAKEN;
+        }
+    } else if !restore(vms, to, task.image.mib, task.image.cpus, task.plan.lo, task.plan.hi) {
+        return NOT_TAKEN;
+    }
+    job.target_owner = vms.owner[to];
+    if !place_vm(hw, vms, to) {
+        return NO_MEMORY;
+    }
+    task.fork = Fork {
+        job: job.generation, from: (to as u64 + 1) % 64, to: to as u64, count: vms.vcpus[to], from_base: 0, to_base: vms.base[to] * 0x10_0000,
+        size: vms.size[to] * 0x10_0000, at: 0,
+    };
+    let Some((heard, _)) = words.split_first_chunk_mut::<512>() else {
+        return NO_PLACES;
+    };
+    profile(hw, config, heard);
+    let status = reserve(hw, layout, heard, to as u64, task.fork.to_base, task.fork.size, task.fork.count, task.fork.job);
+    if status == STARTED { WENT } else if status == MIXED { TWO_KINDS } else { NO_PLACES }
+}
+
+/// Reserves for a resume or a restore (1), and looks before that whether this computer and its network are ones that the machine can go on on. Only then the
+/// drive is asked for a volume, if the image has a disk and is to be kept.
+fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, graph: &Graph, vms: &mut Vms, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan.slot ≡ task.old.plan.slot) }
+    ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
+    // Its memory is its own before any of the image's is read.
+    ensures there { task.old.step ≡ 3 → result ≡ 10 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    let step = task.step;
+    let went = if step == 0 {
+        load_header(hw, task, disks)
+    } else if step == 1 {
+        load_profile(hw, config, task, disks)
+    } else if step == 2 {
+        load_devices(hw, trial, graph, task, disks)
+    } else if step == 3 {
+        load_place(hw, config, layout, vms, job, task, &mut disks.volumes.work.words)
+    } else if task.kind == JOB_RESTORE && task.plan.from < VOLUMES {
+        let slot = if task.image.own { 64 } else { task.plan.slot % 64 };
+        let change = draft_branch(disks, hw, task.image.id, task.image.root_lo, task.image.root_hi, slot, JOB_RESTORE);
+        if matches!(change, Change::Made) { publish_good(hw, trial, disks) } else { why_not(change) }
+    } else {
+        WENT
+    };
+    if went != WENT {
+        return went;
+    }
+    if step >= 4 {
+        task.image.crc = CRC_START;
+        task.image.at = 0;
+        if disks.volumes.work.graph[12] == 1 {
+            task.plan.id = disks.volumes.work.graph[17];
+        }
+        return WENT;
+    }
+    task.step = step + 1;
+    GOES_ON
+}
+
+/// Reads one part of the state (5): the memory, of which `done` bytes are there; then the processors' records, all of them once for their checksum, and once more
+/// to give each to its processor; the devices; and the cut that its clock goes on from. Nothing of the machine runs before the job says so.
+fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, disks: &mut Disks, turns: &mut Turns, done: u64) -> u64
+    requires {
+        specs.Shells hw.old × specs.Orderly disks.old × (task.old.fork.to < 64) × specs.Quiet hw.old.share task.old.fork.to
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of task.old.fork.to_base task.old.fork.size 0)
+          × (hw.old.share.at task.old.fork.to ≡ task.old.fork.to_base) × (hw.old.share.long task.old.fork.to ≡ task.old.fork.size)
+    }
+    ensures { hw.new ≡ record hw.old { tells = hw.new.tells; told = hw.new.told } }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { task.new ≡ record task.old { image = task.new.image } }
+    // What is counted as read is what the image has there, and the machine has it.
+    ensures copied { result ≡ 12 → specs.WindowLoaded hw.new task.old.fork disks.old.volumes disks.new.volumes task.old.image.id done }
+    // The memory that was read has the checksum of the header, or nothing comes after it.
+    ensures memory {
+        result ≡ 10 → task.old.fork.size ≤ done → task.old.image.at ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 3 0
+    }
+    // So had the processors' records, before any of them is given to its processor, and once more when all of them were.
+    ensures records {
+        result ≡ 10 → task.old.fork.size ≤ done → task.old.image.at ≡ 65 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0
+    }
+    ensures again { result ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0 }
+    // And the devices that it has now are the ones whose checksum `load_devices` saw.
+    ensures devices { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.old.image.part }
+{
+    let vm = task.fork.to;
+    let id = task.image.id;
+    let at = task.image.at;
+    if done < task.fork.size {
+        if done % JOB_STEP != 0 || task.fork.size - done < JOB_STEP {
+            return BAD_RAM;
+        }
+        if !get_state(disks, hw, id, AT_MEMORY + done / 512, WINDOW) {
+            return or_lost(disks, BAD_RAM);
+        }
+        task.image.crc = crc_more(task.image.crc, &disks.volumes.work.words);
+        move_window(hw, layout, vm, task.fork.to_base, task.fork.size, done, &mut disks.volumes.work.words, true);
+        return HAS_COPIED;
+    }
+    if at == 0 {
+        if crc_end(task.image.crc) != task.image.crcs[3] {
+            return BAD_RAM;
+        }
+        task.image.crc = CRC_START;
+        task.image.at = 1;
+        return GOES_ON;
+    }
+    if at <= 128 {
+        // Before the first is given to its processor, all of them had the header's checksum; and so they must have when they were read for that.
+        if at == 65 {
+            if crc_end(task.image.crc) != task.image.crcs[1] {
+                return BAD_STATE;
+            }
+            task.image.crc = CRC_START;
+        }
+        let k = (at - 1) % 64;
+        if !get_state(disks, hw, id, AT_RECORDS + k * RECORD_SECTORS, RECORD_SECTORS) {
+            return or_lost(disks, BAD_STATE);
+        }
+        let Some((record, rest)) = disks.volumes.work.words.split_first_chunk_mut::<1024>() else {
+            return BAD_STATE;
+        };
+        task.image.crc = crc_more(task.image.crc, record);
+        if at > 64 {
+            let Some((heard, _)) = rest.split_first_chunk_mut::<512>() else {
+                return BAD_STATE;
+            };
+            profile(hw, config, heard);
+            if k >= task.fork.count {
+                if !state_check(record, heard, k, task.fork.count) {
+                    return BAD_STATE;
+                }
+            } else if !adopt(hw, vm, k, task.fork.job) || !import(hw, heard, vm, k, task.fork.job, record) {
+                return BAD_STATE;
+            }
+        }
+        task.image.at = at + 1;
+        return GOES_ON;
+    }
+    if crc_end(task.image.crc) != task.image.crcs[1] {
+        return BAD_STATE;
+    }
+    if !get_state(disks, hw, id, AT_DEVICES, USED_SECTORS) {
+        return or_lost(disks, BAD_STATE);
+    }
+    // All of this part was read before, and had the header's checksum.
+    if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part {
+        return BAD_STATE;
+    }
+    let Some((devices, _)) = disks.volumes.work.words.split_first_chunk_mut::<4224>() else {
+        return BAD_STATE;
+    };
+    if !device_in(hw, turns, vm, devices) {
+        return BAD_STATE;
+    }
+    set_cut(hw, vm, task.fork.job, task.image.time);
+    fork_wipe(&mut disks.volumes.work.words);
+    WENT
+}
+
+/// Whether the inventory has what the job is to publish: the image is used up, or its branch is there.
+fn is_loaded(bank: &Bank, task: &Task) -> bool
+    ensures { result ≡ true → get_or bank.now (64 + task.now.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+{
+    let at = (64 + task.plan.slot % 64 * 64) as usize;
+    if bank[at] == 0 || bank[at + 6] != 0 || bank[12] == 1 {
+        return false;
+    }
+    if task.kind == JOB_RESUME {
+        return image_of(bank, task.image.id) >= 15488;
+    }
+    (task.image.own || bank[at] == task.plan.machine) && (task.plan.from >= VOLUMES || bank[at + 9] == task.plan.id)
+}
+
+/// Publishes that the machine goes on (6): for a resume the image is used up from here on, as its disk is about to change; for a restore there is a branch of it, and
+/// the image stays. **No processor enters the machine before the drive has this.**
+fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ record task.old.plan { machine = task.new.plan.machine }) }
+    // **What was suspended is not any more, as the drive has it**: no image can bring this machine back a second time.
+    ensures used { result ≡ 0 → task.old.kind ≡ 2 → get_or disks.new.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    // The drive may have it, though it did not say so before it went away.
+    if is_loaded(&disks.volumes.work.graph, task) {
+        return WENT;
+    }
+    let slot = task.plan.slot % 64;
+    if task.kind == JOB_RESUME {
+        let change = draft_resume(disks, slot, JOB_RESUME);
+        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } else { why_not(change) };
+    }
+    let first = disks.volumes.work.graph[4];
+    let made = disks.volumes.work.graph[12] == 1;
+    task.plan.machine = if made { disks.volumes.work.graph[17].wrapping_add(1) } else { first };
+    let mut row = branch_row(&task.plan, &task.image);
+    if task.image.own {
+        row[0] = disks.volumes.work.graph[(64 + slot * 64) as usize];
+    }
+    let change = draft_branched(disks, task.image.id, &row);
+    if !matches!(change, Change::Made) {
+        return why_not(change);
+    }
+    if !made && !task.image.own {
+        // Without a disk nothing was published before, so its number is taken here.
+        put_word(disks, 4, first.wrapping_add(1));
+    }
+    publish_good(hw, trial, disks)
+}
+
+/// All of the machine is there, and the inventory has it. Now its place says who it is: the one that it was, with a gate that is open as before; or another machine,
+/// whose guest is told so, and whose gate is open for what gives it addresses of its own, and for nothing else. From here on it counts as running.
+fn load_open(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task: &mut Task, disks: &Disks, forgotten: bool)
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × (get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0) }
+    ensures { (hw.new ≡ hw.old) × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures its { specs.Marked vms.old vms.new (task.old.plan.slot % 64) 2 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new ≡ record task.old { asked = task.new.asked }) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    // One that is another machine than the one that was saved may send nothing yet but what gets it an address.
+    ensures gate { task.old.image.own ≡ false → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≢ 2) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    let to = task.plan.slot % 64;
+    let owner = next_owner(vms.owner[to as usize]);
+    put_place(hw, &wires.graph, vms, disks, to, owner);
+    hw_word_put(hw, owner_at(to, OWNER_RATE), task.image.khz);
+    if task.image.own {
+        hw_word_put(hw, owner_at(to, OWNER_GUEST), task.image.guest_lo);
+        hw_word_put(hw, owner_at(to, OWNER_GUEST + 1), task.image.guest_hi);
+        identity_ask(hw, to, 1, 0);
+        let_through(wires, to, owner, forgotten, OPEN);
+    } else {
+        let now = hw_tsc(hw);
+        hw_word_put(hw, owner_at(to, OWNER_GUEST), now ^ disks.volumes.seal.area);
+        hw_word_put(hw, owner_at(to, OWNER_GUEST + 1), task.plan.machine ^ now / 16);
+        task.asked = next_challenge(task.asked, now);
+        identity_ask(hw, to, 3, task.asked);
+        let_through(wires, task.plan.slot % 64, owner, forgotten, FRESH);
+    }
+    mark(vms, to as usize, RUNNING);
+    job.target_owner = vms.owner[to as usize];
+}
+
+/// Has the machine go on (9), after its port and its disk are the ones that the inventory has: its processors are entered here, and nowhere before.
+fn load_go(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task: &mut Task, disks: &Disks, forgotten: bool) -> u64
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    let to = (task.plan.slot % 64) as usize;
+    if task.step == 0 {
+        if vms.state[to] != STOPPED || vms.base[to] == 0 || task.fork.job == 0 || task.fork.to != to as u64 {
+            return NOT_TAKEN;
+        }
+        load_open(hw, wires, vms, job, task, disks, forgotten);
+        task.step = LET_GO;
+        task.fork.at = 0;
+        return GOES_ON;
+    }
+    if vms.state[to] != RUNNING || task.fork.to != to as u64 || task.fork.from >= 64 {
+        return NOT_UP;
+    }
+    if task.step == LET_GO {
+        if task.fork.at < 2 {
+            return if fork_go(hw, &mut task.fork) == FORK_WAITS { WAITS } else { GOES_ON };
+        }
+        if task.image.own {
+            return WENT;
+        }
+        task.step = ASKED_ONE;
+        task.since = 0;
+        return GOES_ON;
+    }
+    let said = identity_said(hw, to as u64);
+    if comes_up(hw, wires, to as u64, said) {
+        return WENT;
+    }
+    if said > SAID_DONE || late(hw, task, IDENTITY_MS) { NOT_UP } else { WAITS }
+}
+
+/// Takes back a resume or a restore: what there is of the machine is stopped, its memory is cleared, and its places are free; and then what was made on the drive goes.
+/// If it is published, the machine stays, stopped.
+fn load_undo(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+    ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+{
+    let vm = task.plan.slot % 64;
+    let slot = vm as usize;
+    if task.fork.job != 0 && task.step != TAKEN_BACK {
+        if !task.back {
+            task.back = true;
+            task.since = 0;
+        }
+        wires.gates[slot].stage = SHUT;
+        if !rv_vm::stop(hw, vm) {
+            return WAITS;
+        }
+        if vms.state[slot] == RUNNING {
+            mark(vms, slot, STOPPED);
+            job.target_owner = vms.owner[slot];
+        }
+        clear_place(hw, layout, vms, slot);
+        task.step = TAKEN_BACK;
+        fork_wipe(&mut disks.volumes.work.words);
+        return GOES_ON;
+    }
+    drive_back(hw, disks)
+}
+
+/// One step of a resume or a restore, for the phase that the job is in.
+fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks, turns: &mut Turns, forgotten: bool, phase: u64) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+    ensures graph { wires.new.graph ≡ wires.old.graph }
+    ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    // Nothing of the machine runs, and no gate is opened, before the phase that comes after its publication.
+    ensures enters { phase ≢ 9 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
+    ensures used { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ 2 → task.old.why ≡ 0 → get_or disks.new.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
+    ensures early { phase ≢ 9 → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+{
+    if phase == UNDOING || phase > PUBLISH && task.why != 0 {
+        return load_undo(hw, layout, vms, wires, job, task, disks);
+    }
+    if phase == 1 {
+        return load_first(hw, config, layout, trial, &wires.graph, vms, job, task, disks);
+    }
+    if phase == 4 {
+        if task.kind != JOB_RESTORE || task.plan.from >= VOLUMES {
+            return if disks.volumes.mounted { WENT } else { LOST_DRIVE };
+        }
+        return match build(disks, hw, 0, task.plan.from) {
+            Outcome::Done => WENT,
+            Outcome::Failed => LOST_DRIVE,
+            _ => NOT_MADE,
+        };
+    }
+    if phase == PUBLISH {
+        return load_end(hw, trial, task, disks);
+    }
+    if phase == 8 {
+        return drive_back(hw, disks);
+    }
+    let slot = (task.plan.slot % 64) as usize;
+    if phase == 9 {
+        return load_go(hw, wires, vms, job, task, disks, forgotten);
+    }
+    if task.fork.to != slot as u64 || vms.state[slot] != STOPPED || vms.base[slot] == 0 || task.fork.to_base != vms.base[slot] * 0x10_0000
+        || task.fork.size != vms.size[slot] * 0x10_0000 || hw_vm_long(hw, slot as u64) != task.fork.size
+    {
+        return IT_ENDED;
+    }
+    load_part(hw, config, layout, task, disks, turns, job.done)
+}
+
+/// One step of a discard: the inventory says first that the image goes, or the disk of a suspended machine (6), and then its volumes go (8).
+fn drop_step(hw: &Hw, trial: &mut Graph, task: &Task, disks: &mut Disks, phase: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+{
+    if !disks.volumes.mounted {
+        return LOST_DRIVE;
+    }
+    if phase != PUBLISH {
+        return drive_back(hw, disks);
+    }
+    let bank = &disks.volumes.work.graph;
+    let whole = task.plan.vol >= VOLUMES;
+    // The drive may have it, though it did not say so before it went away.
+    if whole && image_of(bank, task.image.id) >= 15488 || !whole && bank[(64 + task.source % 64 * 64) as usize + 6] == 2 {
+        return WENT;
+    }
+    let change = if whole { draft_discard(disks, task.image.id, JOB_DISCARD) } else { draft_unrooted(disks, task.source % 64, JOB_DISCARD) };
+    if matches!(change, Change::Made) { publish_good(hw, trial, disks) } else { why_not(change) }
+}
+
 /// Nothing can be done for the job just now: something is waited for that says so by itself (`job_report` takes no notice of it).
 const LATER_ON: u64 = 6;
 
@@ -5710,7 +6969,39 @@ fn fork_lost(vms: &Vms, job: &mut Job, task: &mut Task)
     job.source_owner = source;
 }
 
-/// Does one step of a clone of a machine that runs, and says what came of it, as `work` does for the other kinds. Up to the publication
+/// The kinds of job whose steps `fork_work` does: a clone of a machine that runs, and all that is about images.
+fn has_steps(kind: u64) -> bool
+    ensures { result ≡ specs.has_steps kind }
+{
+    kind >= JOB_SUSPEND && kind <= JOB_FORK || kind == JOB_DISCARD
+}
+
+/// One step of a job of such a kind, for the phase that it is in. All of them say what came of it as `fork_step` does.
+fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task: &mut Task, disks: &mut Disks, turns: &mut Turns, forgotten: bool, phase: u64) -> u64
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end × specs.Orderly disks.old
+    }
+    ensures { specs.JobMoves hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
+    ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
+    ensures job { (job.new ≡ record job.old { source_owner = job.new.source_owner; target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+{
+    let kind = job.kind;
+    if kind == JOB_FORK {
+        fork_step(hw, config, layout, trial, vms, wires, job, task, disks, turns, forgotten, phase)
+    } else if kind == JOB_SUSPEND {
+        save_step(hw, config, layout, trial, vms, wires, job, task, disks, turns, phase)
+    } else if kind == JOB_DISCARD {
+        drop_step(hw, trial, task, disks, phase)
+    } else {
+        load_step(hw, config, layout, trial, vms, wires, job, task, disks, turns, forgotten, phase)
+    }
+}
+
+/// Does one step of a clone of a machine that runs, or of a job about an image, and says what came of it, as `work` does for the other kinds. Up to the publication
 /// whatever goes wrong takes it back; after that the copy stays, stopped. What does not answer blocks it, for as long as that takes.
 fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns) -> u64
     requires {
@@ -5731,12 +7022,12 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     ensures kind { shell.new.job.kind ≡ shell.old.job.kind }
 {
     let phase = shell.job.phase;
-    if shell.task.kind != JOB_FORK {
+    if shell.task.kind != shell.job.kind || !has_steps(shell.job.kind) {
         return if phase == UNDOING { UNDONE } else { NOT_ANSWERED };
     }
     let blocked = phase == BLOCKED;
     let at = if blocked { shell.job.stuck } else { phase };
-    if blocked && (!disks.volumes.mounted || at != 2 && at != 9 && at != UNDOING) {
+    if blocked && (!disks.volumes.mounted || at != 2 && at != 7 && at != 9 && at != UNDOING) {
         if !answers_again(hw, &mut shell.task, disks) {
             return NOT_ANSWERED;
         }
@@ -5748,10 +7039,10 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     }
     let place = (shell.task.plan.slot % 64) as usize;
     let forgotten = shell.placed[place] == shell.vms.owner[place];
-    let went = fork_step(hw, config, layout, &mut shell.trial, &mut shell.vms, &mut shell.wires, &mut shell.job, &mut shell.task, disks, turns, forgotten, at);
+    let went = any_step(hw, config, layout, &mut shell.trial, &mut shell.vms, &mut shell.wires, &mut shell.job, &mut shell.task, disks, turns, forgotten, at);
     if went == WAITS {
         // One that asks a guest has a limit of its own; all others wait for a processor, and nothing is let go because it is late.
-        return if blocked || at != 1 && at != 10 && late(hw, &mut shell.task, HOLD_MS) { NOT_ANSWERED } else { LATER_ON };
+        return if blocked || at != 1 && at != 10 && shell.task.step != ASKED_ONE && late(hw, &mut shell.task, HOLD_MS) { NOT_ANSWERED } else { LATER_ON };
     }
     if went == LOST_DRIVE {
         return NOT_ANSWERED;
@@ -5801,6 +7092,68 @@ fn post_job(hw: &Hw, job: &Job)
     hw_word_put(hw, job_at(0), job.generation);
 }
 
+/// Says what became of a job about an image.
+fn tell_image(hw: &mut Hw, shell: &Shell, disks: &Disks)
+    ensures { hw.new ≡ hw.old }
+{
+    let why = shell.task.why;
+    let kind = shell.task.kind;
+    let plan = &shell.task.plan;
+    let image = &shell.task.image;
+    let mut line = new_line();
+    if shell.told == DONE {
+        if kind == JOB_SUSPEND {
+            add_text(&mut line, b"suspended vm ");
+            add_name(&mut line, plan.lo, plan.hi);
+            add_text(&mut line, b" as image ");
+            add_name(&mut line, image.lo, image.hi);
+            add_text(&mut line, b": vm resume continues it");
+        } else if kind == JOB_RESUME {
+            add_text(&mut line, b"resumed vm ");
+            add_name(&mut line, plan.lo, plan.hi);
+            add_text(&mut line, b": it goes on from where it was suspended");
+        } else if kind == JOB_RESTORE {
+            add_text(&mut line, b"restored image ");
+            add_name(&mut line, image.lo, image.hi);
+            add_text(&mut line, b" as vm ");
+            add_name(&mut line, plan.lo, plan.hi);
+            if plan.from < VOLUMES {
+                add_text(&mut line, b" with volume ");
+                add_name(&mut line, image.root_lo, image.root_hi);
+            }
+        } else if plan.vol < VOLUMES {
+            add_text(&mut line, b"deleted, and its machine is there for branches of its image only");
+        } else {
+            add_text(&mut line, b"discarded image ");
+            add_name(&mut line, image.lo, image.hi);
+        }
+        end_line(hw, &mut line);
+        return;
+    }
+    add_text(&mut line, if kind == JOB_SUSPEND { b"not suspended: " } else if kind == JOB_RESUME { b"not resumed: " } else if kind == JOB_RESTORE { b"not restored: " } else { b"not done: " });
+    add_text(&mut line, if why == NO_ROOM { b"not enough room for it on the drive" }
+        else if why == NOT_MADE { b"it cannot be written" }
+        else if why == NO_FIT || why == NOT_TAKEN { b"the drive's inventory does not take this now" }
+        else if why == WAS_AWAY { b"the drive was away, and what was made is taken back" }
+        else if why == NO_MEMORY { b"no contiguous memory" }
+        else if why == NO_PLACES { b"no CPU place" }
+        else if why == TWO_KINDS { b"its processors are not all of one kind" }
+        else if why == IT_ENDED { b"the machine has stopped" }
+        else if why == IN_BETWEEN { b"a processor is in the middle of an event. Try again" }
+        else if why == NOT_UP { b"network activation failed, and the machine is stopped" }
+        else if why == NO_IMAGE { b"no such image" }
+        else if why == NAME_THERE { b"the name is taken" }
+        else if why == NO_CPU { b"unsupported CPU or ABI" }
+        else if why == BAD_HEADER { b"bad image header" }
+        else if why == BAD_STATE { b"bad image state" }
+        else if why == BAD_RAM { b"bad image RAM" }
+        else if why == NO_NET { b"saved network unavailable" }
+        else if why == NOT_READ { b"the drive did not say what its disk is" }
+        else if disks.volumes.mounted { b"it was cancelled, and what was made is taken back" }
+        else { b"it is not known what the drive has" });
+    end_line(hw, &mut line);
+}
+
 /// Says what became of the job, once, above the line that is being typed.
 fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
     requires { specs.Fine shell.old × specs.Orderly disks.now }
@@ -5814,6 +7167,8 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
         tell_closed(hw, disks);
     } else if why == NOT_OVER {
         put_text(hw, b"the change is not finished: reconnect original media and run stor recover\r\n");
+    } else if has_steps(kind) && kind != JOB_FORK {
+        tell_image(hw, shell, disks);
     } else if kind == JOB_RECOVER {
         put_text(hw, b"recovered\r\n");
     } else if kind == JOB_UPGRADE {
@@ -5865,7 +7220,8 @@ fn cut_power(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
     }
     if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {
         mark(&mut shell.vms, vm as usize, STOPPED);
-        put_text(hw, b"stopped\r\n");
+        put_text(hw, b"stopped, as if its power went: it does not go on from where it was held\r\n");
+        put_text(hw, b"inventory and image outcome unknown until original medium returns\r\n");
     } else {
         put_text(hw, b"not stopped: source not quiet\r\n");
     }
@@ -5874,9 +7230,9 @@ fn cut_power(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
 /// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone which is blocked was to copy.
 fn cuts_power(shell: &Shell) -> bool
     requires { specs.Fine shell.now }
-    ensures { result ≡ true → shell.now.job.kind ≡ 4 }
+    ensures { result ≡ true → (shell.now.job.kind ≡ 4) ⊎ (shell.now.job.kind ≡ 1) }
 {
-    if shell.job.kind != JOB_FORK || shell.job.phase != BLOCKED {
+    if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {
         return false;
     }
     let len = shell.typed.len;
@@ -5933,12 +7289,12 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
         }
     }
     ensures same {
-        (i : ℕ) → i < 64 → (shell.old.job.kind ≡ 4 → i ≢ shell.old.task.plan.slot % 64)
+        (i : ℕ) → i < 64 → (specs.has_steps shell.old.job.kind ≡ true → i ≢ shell.old.task.plan.slot % 64)
           → get_or shell.new.vms.state i 0 ≡ get_or shell.old.vms.state i 0
     }
     ensures there { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0 → get_or shell.new.vms.state i 0 ≢ 0 }
 {
-    let forks = shell.job.kind == JOB_FORK;
+    let forks = has_steps(shell.job.kind);
     if !same_owners(&shell.vms, &shell.job) {
         if forks && shell.job.phase >= PUBLISH && shell.job.phase != UNDOING {
             fork_lost(&shell.vms, &mut shell.job, &mut shell.task);
@@ -5975,7 +7331,8 @@ fn job_after(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks,
         }
         return;
     }
-    if shell.job.kind != JOB_FORK || !moved || what != PHASE_DONE || shell.job.phase != 9 || shell.task.why != 0 {
+    let kind = shell.job.kind;
+    if kind != JOB_FORK && kind != JOB_RESUME && kind != JOB_RESTORE || !moved || what != PHASE_DONE || shell.job.phase != 9 || shell.task.why != 0 {
         return;
     }
     // If they can't be, it stays stopped.
@@ -6003,7 +7360,7 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
     }
     ensures idle { shell.old.job.kind ≡ 0 → (result ≡ false) × (shell.new.job ≡ shell.old.job) × (shell.new.vms ≡ shell.old.vms) × (disks.new ≡ disks.old) }
     ensures running {
-        (i : ℕ) → i < 64 → (shell.old.job.kind ≡ 4 → i ≢ shell.old.task.plan.slot % 64)
+        (i : ℕ) → i < 64 → (specs.has_steps shell.old.job.kind ≡ true → i ≢ shell.old.task.plan.slot % 64)
           → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2
     }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
@@ -6249,6 +7606,36 @@ fn say_volume_made(hw: &mut Hw, what: &[u8], plan: &Plan)
     end_line(hw, &mut line);
 }
 
+/// Writes a text to a sector of a volume that no machine can write to meanwhile, and no suspended one is to find as it left it.
+fn write_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, vol: u64, sector: u64, bytes: &[u8; 96], text: usize, len: usize) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (text ≤ len) × (len ≤ 96) × (vol < 128) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    // **The disk of a suspended machine is what it was**: written or not, whatever is written is not there.
+    ensures sealed {
+        result ≡ 0 → (s v : ℕ) → s < 64 → v < 128 → get_or disks.old.volumes.work.old.graph (64 + s * 64 + 6) 0 ≢ 0
+          → specs.tied disks.old.volumes.work.old.graph s ≡ v + 1
+          → (w : ℕ) → w < 2147483648 → specs.content (specs.disk_of disks.new.volumes).now v w ≡ specs.content (specs.disk_of disks.old.volumes).now v w
+    }
+{
+    let vm = whose(&disks.of, vol);
+    // A suspended machine has its disk no more as far as `of` goes, and what is on it is to be what the image was made with.
+    if is_sealed(disks, vol) {
+        put_text(hw, b"not written: sealed by suspended VM\r\n");
+        return NOT_SO;
+    }
+    if vm < 64 && (vms.state[vm as usize] == RUNNING || disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0) {
+        put_text(hw, b"not written: it is the disk of a machine that runs, or is suspended\r\n");
+        return NOT_SO;
+    }
+    look_in(disks);
+    let told = write_sector(hw, disks, vol, sector, bytes, text, len);
+    look_away(disks);
+    if told == DONE {
+        put_text(hw, b"written\r\n");
+    }
+    told
+}
+
 /// Shows volumes of the inventory, by a command that only reads, or writes to a sector of one that no machine can write to meanwhile.
 fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &[u8; 96], len: usize, cmd: usize, start: usize, end: usize, sector: u64, text: usize) -> u64
     requires {
@@ -6278,17 +7665,7 @@ fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &
     }
     let vm = whose(&disks.of, vol);
     if cmd == CMD_STOR_WRITE {
-        if vm < 64 && (vms.state[vm as usize] == RUNNING || disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0) {
-            put_text(hw, b"not written: it is the disk of a machine that runs, or is suspended\r\n");
-            return NOT_SO;
-        }
-        look_in(disks);
-        let told = write_sector(hw, disks, vol, sector, bytes, text, len);
-        look_away(disks);
-        if told == DONE {
-            put_text(hw, b"written\r\n");
-        }
-        return told;
+        return write_kept(hw, vms, disks, vol, sector, bytes, text, len);
     }
     if cmd == CMD_STOR_READ {
         look_in(disks);
@@ -6323,7 +7700,7 @@ fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &
 /// Whether a command needs the drive's inventory, or its volumes, or changes what it keeps.
 fn needs_drive(cmd: usize) -> bool
 {
-    cmd >= CMD_VM_CREATE && cmd <= CMD_VM_START || cmd == CMD_VM_CLONE || cmd >= CMD_STOR_LIST && cmd <= CMD_STOR_FORMAT
+    cmd >= CMD_VM_CREATE && cmd <= CMD_VM_START || cmd == CMD_VM_CLONE || cmd >= CMD_STOR_LIST && cmd <= CMD_STOR_FORMAT || about_images(cmd)
         || cmd == CMD_NET_FORWARD || cmd == CMD_NET_UNFORWARD || cmd == CMD_STOR_UPGRADE || cmd == CMD_STOR_RECOVER || cmd >= CMD_NET_SWITCH
 }
 
@@ -7023,27 +8400,429 @@ pub fn tend_uplink(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut 
 }
 
 /// Has the one job begin, for the machine in place `source` if that is one, and says how to follow it. What it is to make is in `plan`.
-fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan)
-    requires { specs.Fine shell.old × (shell.old.job.kind ≡ 0) × ((kind ≡ 4) ⊎ ((kind ≡ 5) ⊎ ((kind ≡ 7) ⊎ (kind ≡ 8)))) }
+fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan, image: Image)
+    requires { specs.Fine shell.old × (shell.old.job.kind ≡ 0) × (1 ≤ kind) × (kind ≤ 8) }
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
     ensures only { specs.OnlyJob (record shell.old { told = shell.new.told }) shell.new }
     ensures begun { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
 {
     let whose = if source < 64 { source + 1 } else { 0 };
-    let target = if plan.slot < 64 { plan.slot + 1 } else { 0 };
+    let target = if plan.slot < 64 && kind != JOB_SUSPEND { plan.slot + 1 } else { 0 };
     // The memory of a machine that runs goes with it.
-    let all = if kind == JOB_FORK && source < 64 { shell.vms.size[source as usize] % 0x1_0000_0000 * 0x10_0000 } else { 0 };
+    let all = if kind == JOB_FORK && source < 64 { shell.vms.size[source as usize] % 0x1_0000_0000 * 0x10_0000 }
+        else if kind <= JOB_RESTORE { image.mib % 0x1_0000_0000 * 0x10_0000 } else { 0 };
     if !admit(&mut shell.job, &shell.vms, kind, whose, target, all) {
         put_text(hw, WORN);
         shell.told = FAILED;
         return;
     }
-    shell.task = Task { kind, source, why: 0, over: false, looked: 0, plan, step: 0, since: 0, asked: 0, back: false, fork: no_fork() };
+    shell.task = Task { kind, source, why: 0, over: false, looked: 0, plan, step: 0, since: 0, asked: 0, back: false, fork: no_fork(), image };
     let mut line = new_line();
     add_text(&mut line, b"job ");
     add_number(&mut line, shell.job.generation);
     add_text(&mut line, b" has begun: vm job shows it");
     end_line(hw, &mut line);
+}
+
+/// The row of the inventory's image with that name, or 0 if there is none.
+fn image_named(bank: &Bank, lo: u64, hi: u64) -> u64
+{
+    let mut at: u64 = 7296;
+    while at < 15488 {
+        let row = at as usize;
+        if bank[row] != 0 && bank[row + 1] == lo && bank[row + 2] == hi {
+            return at;
+        }
+        at += 64;
+    }
+    0
+}
+
+/// The image that a word names, or 0, and says so then.
+fn image_at(hw: &mut Hw, disks: &Disks, bytes: &[u8; 96], start: usize, end: usize) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { hw.new ≡ hw.old }
+{
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 0;
+    let at = if parse_new_name(bytes, start, end, &mut lo, &mut hi) == NAME_OK { image_named(&disks.volumes.work.graph, lo, hi) } else { 0 };
+    if at == 0 {
+        put_text(hw, b"no such image\r\n");
+    }
+    at
+}
+
+/// Lists the images: name, size and processors, whose it is, and its root.
+fn list_images(hw: &mut Hw, bank: &Bank) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    let mut line = new_line();
+    let mut any = false;
+    let mut at: usize = 7296;
+    while at < 15488 {
+        if bank[at] != 0 {
+            any = true;
+            add_text(&mut line, b"image ");
+            add_name(&mut line, bank[at + 1], bank[at + 2]);
+            add_text(&mut line, b": ready, MiB: ");
+            add_number(&mut line, bank[at + 12]);
+            add_text(&mut line, b", vcpus: ");
+            add_number(&mut line, bank[at + 13]);
+            if bank[at + 8] < VOLUMES {
+                add_text(&mut line, b", root MiB: ");
+                add_number(&mut line, bank[at + 11] / 2048);
+            } else {
+                add_text(&mut line, b", no root");
+            }
+            end_line(hw, &mut line);
+        }
+        at += 64;
+    }
+    if !any {
+        put_text(hw, b"no images\r\n");
+    }
+    DONE
+}
+
+/// Shows one image: whose it is, whether that machine can go on from it, and what a branch of it needs.
+fn show_image(hw: &mut Hw, bank: &Bank, vms: &Vms, at: u64) -> u64
+    ensures { hw.new ≡ hw.old }
+{
+    let row = row_at(bank, (at % 15488) as usize);
+    let mut line = new_line();
+    add_text(&mut line, b"image ");
+    add_name(&mut line, row[1], row[2]);
+    add_text(&mut line, b" of vm ");
+    add_number(&mut line, row[6]);
+    add_text(&mut line, b" ");
+    add_name(&mut line, row[4], row[5]);
+    add_text(&mut line, b", ready, state form ");
+    add_number(&mut line, row[14]);
+    end_line(hw, &mut line);
+    add_text(&mut line, b"  MiB: ");
+    add_number(&mut line, row[12]);
+    add_text(&mut line, b", vcpus: ");
+    add_number(&mut line, row[13]);
+    add_text(&mut line, b", chunks of its state: ");
+    add_number(&mut line, row[10] / 512);
+    end_line(hw, &mut line);
+    if row[8] < VOLUMES {
+        add_text(&mut line, b"  root MiB: ");
+        add_number(&mut line, row[11] / 2048);
+        add_text(&mut line, b", each branch gets a volume of its own");
+        end_line(hw, &mut line);
+    } else {
+        put_text(hw, b"  no root: the machine has no disk\r\n");
+    }
+    let slot = (row[6] % 64) as usize;
+    let state = if row[17] != 0 && bank[64 + slot * 64] == row[17] { bank[64 + slot * 64 + 6] } else { 0 };
+    if state == 1 {
+        put_text(hw, b"  its machine is suspended and sealed: vm resume continues it, once\r\n");
+    } else if state == 2 {
+        put_text(hw, b"  its machine lost its disk, and is there for a branch of this only\r\n");
+    } else {
+        put_text(hw, b"  no machine is suspended by it: vm restore makes a new one\r\n");
+    }
+    if vms.state[slot] == RUNNING && state != 0 {
+        put_text(hw, b"  that machine still runs here\r\n");
+    }
+    DONE
+}
+
+/// How many machines are suspended, and in `last` the place of the last of them.
+fn suspended_ones(bank: &Bank, last: &mut u64) -> u64
+    ensures { result ≤ 64 }
+{
+    let mut many: u64 = 0;
+    let mut slot: u64 = 0;
+    while slot < 64 {
+        let at = (64 + slot * 64) as usize;
+        if bank[at] != 0 && bank[at + 6] == 1 {
+            many += 1;
+            *last = slot;
+        }
+        slot += 1;
+    }
+    many
+}
+
+/// Whether the machine in place `vm` can be saved, and says why if not. `image` gets the name.
+fn may_suspend(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: usize, end: usize, vm: u64, plan: &mut Plan, image: &mut Image) -> u64
+    requires { (start ≤ end) × (end ≤ 96) × specs.Orderly disks.now }
+    ensures { hw.new ≡ hw.old }
+{
+    if vm >= 64 {
+        tell_bad_vm(hw, vm);
+        return NOT_SO;
+    }
+    let slot = vm as usize;
+    let row = row_at(&disks.volumes.work.graph, 64 + slot * 64);
+    if vms.state[slot] != RUNNING || row[0] == 0 {
+        put_text(hw, if row[6] != 0 { b"not suspended: it is already\r\n" } else { b"not suspended: VM not running\r\n" });
+        return NOT_SO;
+    }
+    if row[8] == 1 {
+        put_text(hw, b"not suspended: partition disk unsupported\r\n");
+        return NOT_SO;
+    }
+    if row[2] > STATE_MIB {
+        put_text(hw, b"not suspended: image exceeds 15 GiB\r\n");
+        return NOT_SO;
+    }
+    if start == end {
+        image.lo = vms.name_lo[slot];
+        image.hi = vms.name_hi[slot];
+    } else {
+        let mut lo: u64 = 0;
+        let mut hi: u64 = 0;
+        let ns = parse_new_name(bytes, start, end, &mut lo, &mut hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            return NOT_SO;
+        }
+        image.lo = lo;
+        image.hi = hi;
+    }
+    if image_named(&disks.volumes.work.graph, image.lo, image.hi) != 0 {
+        put_text(hw, b"not suspended: image exists\r\n");
+        return NOT_SO;
+    }
+    if disks.volumes.work.graph[10] >= 128 {
+        put_text(hw, b"not suspended: inventory full\r\n");
+        return FAILED;
+    }
+    let need = state_chunks(row[2]);
+    let free = free_chunks(&disks.volumes);
+    if free < need {
+        let mut line = new_line();
+        add_text(&mut line, b"not suspended: need ");
+        add_number(&mut line, need);
+        add_text(&mut line, b" chunks, ");
+        add_number(&mut line, free);
+        add_text(&mut line, b" free");
+        end_line(hw, &mut line);
+        return FAILED;
+    }
+    plan.slot = vm;
+    plan.lo = vms.name_lo[slot];
+    plan.hi = vms.name_hi[slot];
+    image.mib = row[2];
+    image.cpus = row[3];
+    put_text(hw, b"its connections to the outside will end, and nothing is led on to it until it goes on\r\n");
+    DONE
+}
+
+/// Has `image` and `plan` say what the image in the row at `at` has.
+fn take_image(bank: &Bank, at: u64, plan: &mut Plan, image: &mut Image)
+{
+    let row = row_at(bank, (at % 15488) as usize);
+    image.id = row[0];
+    image.lo = row[1];
+    image.hi = row[2];
+    image.mib = row[12];
+    image.cpus = row[13];
+    plan.from = if row[8] < VOLUMES { row[8] } else { VOLUMES };
+    plan.sectors = row[11];
+}
+
+/// Whether a suspended machine can go on, and says why if not: the one that is named, or the only one there is.
+fn may_resume(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: usize, end: usize, plan: &mut Plan, image: &mut Image) -> u64
+    requires { (start ≤ end) × (end ≤ 96) }
+    ensures { hw.new ≡ hw.old }
+{
+    let bank = &disks.volumes.work.graph;
+    let mut vm: u64 = 64;
+    if start == end {
+        let many = suspended_ones(bank, &mut vm);
+        if many != 1 {
+            put_text(hw, if many == 0 { b"no suspended machine\r\n" } else { b"name a suspended VM\r\n" });
+            return NOT_SO;
+        }
+    } else {
+        vm = resolve_vm(vms, bytes, start, end);
+        if vm >= 64 {
+            tell_bad_vm(hw, vm);
+            return NOT_SO;
+        }
+    }
+    let slot = (vm % 64) as usize;
+    let at = 64 + slot * 64;
+    if bank[at + 6] == 2 {
+        put_text(hw, b"not resumed: its disk is gone. vm restore makes it run on a branch\r\n");
+        return NOT_SO;
+    }
+    if bank[at] == 0 || bank[at + 6] != 1 || vms.state[slot] != STOPPED {
+        put_text(hw, b"not resumed: VM not suspended\r\n");
+        return NOT_SO;
+    }
+    let row = image_of(bank, bank[at + 7]);
+    if row >= 15488 {
+        put_text(hw, b"no such image\r\n");
+        return NOT_SO;
+    }
+    if vms.owner[slot] >= LAST_OWNER - 3 {
+        put_text(hw, WORN);
+        return FAILED;
+    }
+    take_image(bank, row, plan, image);
+    plan.slot = slot as u64;
+    plan.lo = vms.name_lo[slot];
+    plan.hi = vms.name_hi[slot];
+    image.own = true;
+    DONE
+}
+
+/// Whether a branch of the image in the row at `row` can be made, as the machine that the word from `start` on names, on a volume that the word from `start4` on
+/// names, or that is named like the machine; and says why if not. The machine that the image is of comes back in its own place; any other name is a new one.
+fn may_restore(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usize, start4: usize, end4: usize, row: u64, plan: &mut Plan, image: &mut Image) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) × (start4 ≤ end4) × (end4 ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let ns = parse_new_name(bytes, start, end, &mut plan.lo, &mut plan.hi);
+    if ns != NAME_OK {
+        tell_bad_new_name(hw, ns);
+        return NOT_SO;
+    }
+    take_image(&disks.volumes.work.graph, row, plan, image);
+    let owner = disks.volumes.work.graph[(row % 15488) as usize + 17];
+    let there = find_vm(vms, plan.lo, plan.hi);
+    if there < MAX_VMS {
+        if owner == 0 || disks.volumes.work.graph[64 + there * 64] != owner || vms.state[there] != STOPPED {
+            put_text(hw, b"not restored: a virtual machine with that name already exists\r\n");
+            return NOT_SO;
+        }
+        image.own = true;
+        plan.slot = there as u64;
+    } else {
+        plan.slot = next_number(vms);
+        if plan.slot >= 64 {
+            put_text(hw, b"not restored: no VM slot\r\n");
+            return FAILED;
+        }
+    }
+    let place = (plan.slot % 64) as usize;
+    if vms.owner[place] >= LAST_OWNER - 3 {
+        put_text(hw, WORN);
+        return FAILED;
+    }
+    if plan.from >= VOLUMES {
+        if start4 != end4 {
+            put_text(hw, b"not restored: no root on this image\r\n");
+            return NOT_SO;
+        }
+        return DONE;
+    }
+    image.root_lo = plan.lo;
+    image.root_hi = plan.hi;
+    if start4 != end4 {
+        let ns = parse_new_name(bytes, start4, end4, &mut image.root_lo, &mut image.root_hi);
+        if ns != NAME_OK {
+            tell_bad_new_name(hw, ns);
+            return NOT_SO;
+        }
+    }
+    look_in(disks);
+    let existing = find_named(&mut disks.volumes, hw, &mut disks.slots, image.root_lo, image.root_hi);
+    let vol = unused(&mut disks.volumes, hw, &mut disks.slots);
+    look_away(disks);
+    if !disks.volumes.mounted {
+        put_text(hw, b"not done: the drive did not say which volumes there are\r\n");
+        return FAILED;
+    }
+    if existing < VOLUMES {
+        put_text(hw, b"not restored: root name exists, supply ROOT\r\n");
+        return NOT_SO;
+    }
+    if vol >= VOLUMES {
+        put_text(hw, b"not restored: no free volume number\r\n");
+        return FAILED;
+    }
+    DONE
+}
+
+/// Whether a command is about images, and needs nothing of `change`.
+fn about_images(cmd: usize) -> bool
+    ensures { result ≡ true → (cmd ≢ 18) × (cmd ≢ 47) }
+{
+    cmd == CMD_VM_SUSPEND || cmd == CMD_VM_RESUME || cmd == CMD_VM_RESTORE || cmd == CMD_STOR_IMAGES || cmd == CMD_STOR_IMAGE || cmd == CMD_STOR_DISCARD
+}
+
+/// Looks at a command about images: shows what it only asks for, or says why it cannot be; and else `plan` and `image` get what the job needs, and `kind` its kind.
+fn look_at_images(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize, plan: &mut Plan, image: &mut Image, kind: &mut u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures kind { (kind.old ≡ 0) → kind.new ≤ 8 }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let start2 = word_start(bytes, len, end1);
+    let end2 = word_end(bytes, len, start2);
+    let start3 = word_start(bytes, len, end2);
+    let end3 = word_end(bytes, len, start3);
+    let start4 = word_start(bytes, len, end3);
+    let end4 = word_end(bytes, len, start4);
+    if cmd == CMD_STOR_IMAGES {
+        return list_images(hw, &disks.volumes.work.graph);
+    }
+    if cmd == CMD_STOR_IMAGE {
+        let row = image_at(hw, disks, bytes, start2, end2);
+        return if row == 0 { NOT_SO } else { show_image(hw, &disks.volumes.work.graph, vms, row) };
+    }
+    if !LIVE_SAVE {
+        tell_missing(hw, cmd);
+        return NOT_SO;
+    }
+    if cmd == CMD_VM_SUSPEND {
+        *kind = JOB_SUSPEND;
+        let vm = resolve_vm(vms, bytes, start2, end2);
+        return may_suspend(hw, vms, disks, bytes, start3, end3, vm, plan, image);
+    }
+    if cmd == CMD_VM_RESUME {
+        *kind = JOB_RESUME;
+        return may_resume(hw, vms, disks, bytes, start2, end2, plan, image);
+    }
+    let row = image_at(hw, disks, bytes, start2, end2);
+    if row == 0 {
+        return NOT_SO;
+    }
+    if cmd == CMD_VM_RESTORE {
+        *kind = JOB_RESTORE;
+        return may_restore(hw, vms, disks, bytes, start3, end3, start4, end4, row, plan, image);
+    }
+    *kind = JOB_DISCARD;
+    take_image(&disks.volumes.work.graph, row, plan, image);
+    let owner = disks.volumes.work.graph[(row % 15488) as usize + 17];
+    let slot = disks.volumes.work.graph[(row % 15488) as usize + 6] % 64;
+    let at = (64 + slot * 64) as usize;
+    if owner != 0 && disks.volumes.work.graph[at] == owner {
+        if disks.volumes.work.graph[at + 6] == 2 {
+            put_text(hw, b"not discarded: its machine is only for branches of it, and has nothing else. vm restore first\r\n");
+            return NOT_SO;
+        }
+        put_text(hw, b"its machine is stopped then, as if its power had gone: what was in its memory is lost\r\n");
+    }
+    DONE
+}
+
+/// The suspended machine whose own disk is the volume that the command deletes, and in `vol` that volume; or 64 if it is another command, or not such a volume.
+fn deletes_sealed(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize, vol: &mut u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures same { cmd ≢ 12 → disks.new ≡ disks.old }
+    ensures there { result < 64 → disks.new.volumes.mounted ≡ true }
+{
+    if !LIVE_SAVE || cmd != CMD_STOR_DELETE {
+        return 64;
+    }
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let start2 = word_start(bytes, len, end1);
+    let its = kept_vol(hw, disks, bytes, start2, word_end(bytes, len, start2));
+    if its >= VOLUMES {
+        return 64;
+    }
+    *vol = its;
+    sealed_by(&disks.volumes.work.graph, its)
 }
 
 /// Does the typed command `cmd`, which is one that needs the drive's inventory. What it changes the drive keeps first, and only then
@@ -7098,7 +8877,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             return;
         }
         if !fresh {
-            begin_job(hw, shell, JOB_UPGRADE, 64, no_plan());
+            begin_job(hw, shell, JOB_UPGRADE, 64, no_plan(), no_image());
             return;
         }
         if !bring_in(hw, layout, shell, disks, fours, sixes) {
@@ -7130,6 +8909,35 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         return;
     }
     let mut plan = no_plan();
+    if about_images(cmd) {
+        let mut image = no_image();
+        let mut kind: u64 = 0;
+        shell.told = look_at_images(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd, &mut plan, &mut image, &mut kind);
+        if shell.told == DONE && kind != 0 {
+            begin_job(hw, shell, kind, if kind == JOB_SUSPEND { plan.slot } else { 64 }, plan, image);
+        }
+        return;
+    }
+    let mut vol = VOLUMES;
+    let whose = deletes_sealed(hw, disks, &shell.typed.bytes, len, cmd, &mut vol);
+    if whose < 64 {
+        if disks.volumes.work.graph[(64 + whose * 64) as usize + 6] != 1 {
+            put_text(hw, b"not deleted: sealed by suspended VM\r\n");
+            shell.told = NOT_SO;
+            return;
+        }
+        put_text(hw, b"its machine is suspended, and cannot be resumed any more; vm restore makes a branch of its image\r\n");
+        plan.vol = vol;
+        shell.told = DONE;
+        begin_job(hw, shell, JOB_DISCARD, whose, plan, no_image());
+        return;
+    }
+    if !disks.volumes.mounted {
+        // The drive was lost while the volume was looked for.
+        tell_closed(hw, disks);
+        shell.told = FAILED;
+        return;
+    }
     let mut root: u64 = 0;
     let recovers = cmd == CMD_STOR_RECOVER && disks.volumes.work.graph[12] != 0;
     let told = change(hw, &shell.vms, &mut shell.trial, disks, &mut shell.info, &shell.typed.bytes, len, cmd, &mut plan, &mut root);
@@ -7143,7 +8951,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
             let end2 = word_end(&shell.typed.bytes, len, start2);
             let start4 = word_start(&shell.typed.bytes, len, word_end(&shell.typed.bytes, len, word_start(&shell.typed.bytes, len, end2)));
             let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source);
-            begin_job(hw, shell, if recovers { JOB_RECOVER } else if forks { JOB_FORK } else { JOB_COLD }, source, plan);
+            begin_job(hw, shell, if recovers { JOB_RECOVER } else if forks { JOB_FORK } else { JOB_COLD }, source, plan, no_image());
         }
         return;
     }
@@ -7494,7 +9302,7 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
         return NEXT_KEY;
     }
     if cmd == CMD_VM_LIST {
-        list(hw, &shell.vms, disks, &shell.wires.graph);
+        list(hw, &shell.vms, disks, &shell.wires.graph, &shell.job);
         return NEXT_KEY;
     }
     if cmd == CMD_VM_CREATE {

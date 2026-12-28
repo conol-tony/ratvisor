@@ -13,9 +13,9 @@ pub mod Complete
 pub from Rattle.rv_shell.crate.proofs.Complete use *
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-set, length-take_of_le, set, take
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop, length-set, length-take_of_le, set, take, take-append, take-length
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use place_for-look_away-requires-goal, about-look_away-requires-goal, take_key-returns-then-its-ne0-clause-enters-goal
 from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq3-clause-full-goal, watch-loop-i-preserved-goal, start_vm-returns-clause-orders-goal, take_key-returns-then-code-eq10-clause-goes-goal, take_key-returns-then-code-eq10-clause-enters-goal,
@@ -77,13 +77,13 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-group-eq0-clause-creates-goal, obey-returns-then-group-eq0-clause-forks-goal, obey-returns-then-group-eq0-clause-report_extra-goal,
     volume_command-returns-then-cmd-eq10-clause-formats-goal,
     volume_command-returns-then-cmd-eq16-clause-deletes-goal,
-    obey-returns-then-argc-cmd_max_args-clause-shows-goal,
+    move_window-loop-n-preserved-goal, save_part-returns-then-done-size-clause-copied-goal, save_end-returns-clause-ready-goal, load_end-returns-then-kind-eq2-clause-used-goal, load_part-returns-then-done-size-clause-copied-goal, load_part-returns-clause-devices-goal, load_profile-returns-clause-checked-goal, may_restore-look_away-requires-goal, obey-returns-then-group-eq0-clause-shows-goal, obey-returns-then-argc-cmd_max_args-clause-shows-goal,
     obey-returns-then-cmd-gt26-clause-deletes-goal,
     obey-returns-then-cmd-gt26-clause-shows-goal,
     obey-returns-then-cmd-eq3-goal,
     obey-returns-then-cmd-eq4-goal,
     obey-returns-then-cmd-eq8-clause-forks-goal
-from Rattle.rv_shell.specs use NotInJob, Shells, stands
+from Rattle.rv_shell.specs use HeadFits, ImageReady, NotInJob, Quiet, SaveOver, Shells, Stated, Window, WindowLoaded, WindowSaved, SumRead, crc_end, crc_words, stands
 from Rattle.rv_shell.crate.needs use stands-returns-goal, take_key-returns-then-cuts_power-clause-enters-goal
 from Rattle.rv_shell.specs use
     Harmless, Held, OnDrive, No, Pair, Unrecorded, asks_only, group_word, keeps_records, past_blanks, past_word,
@@ -94,11 +94,12 @@ from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, Unch
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_shell.types use Line, Shell, Vms
 from Rattle.rv_shell.specs use the_word_format, the_word_stor
-from Rattle.rv_volumes.specs use Disk, Image, Name, make_name, size_of
-from Rv.Machine use Machine, ShareOnly
+from Rattle.rv_volumes.specs use Consumed, crc_of, word_of, Disk, Dropped, Image, Name, make_name, size_of
+from Rv.Machine use Machine, ShareOnly, stamp
 from native.Bool use eqb
-from native.Decide use ℕ_discrete
-from std.List use List
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, append-nil
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -1702,6 +1703,160 @@ drive_command-returns-clause-format known _ pair =
         ( (grind only (pair.1.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there, known.word_end-end1.ensures.there)),
           λ i li. grind only (pair.1.1 i li, known.word_start-start.ensures.there, known.word_end-end.ensures.there, known.word_start-start1.ensures.there) )
 
+pub obey-returns-then-group-eq0-clause-shows {𝓁} : obey-returns-then-group-eq0-clause-shows-goal {𝓁}
+obey-returns-then-group-eq0-clause-shows known pair _ =
+    let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
+        ( (grind only (pair.0.0, known.word_start-start.ensures.there, known.word_end-end.ensures.there)),
+          λ i li. grind only (pair.0.1 i li, known.word_start-start.ensures.there) ) in
+    absurd (omega (is_vm, known.if-group-eq0.is))
+
+-- What a list has after a part of it was given out and came back as `part`.
+part_back : (w part new : List ℕ) (at n : ℕ) → at + n ≤ length w → length part ≡ n → new ≡ (take at w ++ part) ++ drop (at + n) w
+  → ((i : ℕ) → i < at → get_or new i 0 ≡ get_or w i 0) × ((i : ℕ) → i < n → get_or new (at + i) 0 ≡ get_or part i 0)
+      × ((i : ℕ) → at + n ≤ i → get_or new i 0 ≡ get_or w i 0)
+part_back w part new at n fits long is =
+    let front : length (take at w) ≡ at = length-take_of_le at w (omega (fits)) in
+    let both : length (take at w ++ part) ≡ at + n = length-append (take at w) part ∙ omega (front, long) in
+    ( (λ i lt. ap (λ l. get_or l i 0) is ∙ get_or-append (take at w ++ part) (drop (at + n) w) 0 i (omega (both, lt))
+          ∙ get_or-append (take at w) part 0 i (omega (front, lt)) ∙ get_or-take at w i 0 lt),
+      (λ i lt. ap (λ l. get_or l (at + i) 0) is ∙ get_or-append (take at w ++ part) (drop (at + n) w) 0 (at + i) (omega (both, lt))
+          ∙ get_or-append_right (take at w) part 0 (at + i) (omega (front)) ∙ ap (λ k. get_or part k 0) (omega (front))),
+      (λ i le. ap (λ l. get_or l i 0) is ∙ get_or-append_right (take at w ++ part) (drop (at + n) w) 0 i (omega (both, le))
+          ∙ get_or-drop (at + n) w (i - length (take at w ++ part)) 0 ∙ ap (λ k. get_or w k 0) (omega (both, le))) )
+
+either : (b : Bool) → (b ≡ false) ⊎ (b ≡ true)
+either false = inl refl
+either true = inr refl
+
+-- One part more of a window that is `w` in the work area.
+more_window : (m : Machine) (base size at n : ℕ) (w part new : List ℕ)
+  → ((i : ℕ) → i < 4096 * n → get_or new i 0 ≡ get_or w i 0) → ((i : ℕ) → i < 4096 → get_or new (n * 4096 + i) 0 ≡ get_or part i 0)
+  → Window m base size at w (4096 * n) → Window m base size (at + n * 32768) part 4096 → Window m base size at new (4096 * (n + 1))
+more_window m base size at n w part new low its before one i lt = elim (dec_lt i (4096 * n)) [
+  | yes l ↦ low i l ∙ before i l
+  | no h ↦
+      let j = i - n * 4096 in
+      let few : j < 4096 = omega (lt, h) in
+      ap (λ k. get_or new k 0) (omega (h)) ∙ its j few ∙ one j few
+        ∙ ap (λ x. m.still base (stamp m base size) x) (omega (h)) ]
+
+pub move_window-loop-n-preserved {𝓁} : move_window-loop-n-preserved-goal {𝓁}
+move_window-loop-n-preserved known =
+    let inv = known.loop-n.invariant in
+    let n = known.loop-n.n in
+    let w = known.loop-n.words in
+    let part = known.borrow-hw_vm_window.new in
+    let new = known.borrow-chunk_at_mut.new in
+    let o = known.args.hw.old in
+    let m = known.loop-n.hw in
+    let m2 = known.borrow-hw_vm_window-2.new in
+    let base = known.args.base in
+    let size = known.args.size in
+    let at = known.args.at in
+    let fits : n * 4096 + 4096 ≤ length w = omega (known.ranges-loop-n.words-length, known.loop-n-test.is) in
+    let long : length part ≡ 4096 = known.ranges-returned-part.part-length in
+    let back = part_back w part new (n * 4096) 4096 fits long
+        (known.chunk_at_mut-part.ensures.after (ap length known.end-part ∙ long) ∙ ap (λ l. (take (n * 4096) w ++ l) ++ drop (n * 4096 + 4096) w) known.end-part) in
+    let h = known.hw_vm_window.ensures in
+    ( omega (known.loop-n-test.is, known.n.is),
+      elim (either known.args.to_vm) [
+        | inl out_of ↦ grind only ((h.out out_of).0, inv.1)
+        | inr in_to ↦ grind only ((h.into in_to).0, inv.1) ],
+      (λ out_of.
+        let out = h.out out_of in
+        let had = inv.2 out_of in
+        ( out.0 ∙ had.0,
+          subst (λ k. Window o base size at new (4096 * k)) (sym known.n.is)
+            (more_window o base size at n w part new (λ i l. back.0 i (omega l)) back.1 had.1
+              (subst (λ (x : Machine). Window x base size (at + n * 32768) part 4096) had.0 out.1)) )),
+      (λ in_to.
+        let into = h.into in_to in
+        let had = inv.3 in_to in
+        let first = known.args.words.old in
+        let given = known.chunk_at_mut-part.result.old in
+        let same : (i : ℕ) → i < 4096 → get_or given i 0 ≡ get_or first (n * 4096 + i) 0 = λ i l.
+            ap (λ l. get_or l i 0) known.chunk_at_mut-part.ensures.before ∙ get_or-take 4096 (drop (n * 4096) w) i 0 l
+              ∙ get_or-drop (n * 4096) w i 0 ∙ had.1 (n * 4096 + i) (omega) in
+        ( subst (λ k. Window m2 base size at first (4096 * k)) (sym known.n.is)
+            (more_window m2 base size at n first given first (λ i l. refl) (λ i l. sym (same i l))
+              (λ i l. had.0 i l ∙ sym (into.3 (base + at + 8 * i) (inl (omega l)))) into.2),
+          λ i le. back.2 i (omega (le, known.n.is)) ∙ had.1 i (omega (le, known.n.is)) )) )
+
+pub save_part-returns-then-done-size-clause-copied {𝓁} : save_part-returns-then-done-size-clause-copied-goal {𝓁}
+unfolding WindowSaved
+save_part-returns-then-done-size-clause-copied known _ =
+    let out = known.move_window.ensures.out refl in
+    let hw : known.args.hw.new ≡ known.borrow-parked.new = known.end-hw ∙ out.0 in
+    let v = known.args.disks.old.volumes in
+    let mid = record v { work = record v.work { old = record v.work.old { words = known.borrow-move_window.new } } } in
+    let f = known.args.task.old.fork in
+    ( subst (λ (m : Machine). Quiet m.share f.from) (sym hw) (known.parked.ensures.quiet known.if-not-parked.is),
+      (mid, refl,
+      subst (λ (m : Machine). Window m f.from_base f.size known.args.done known.borrow-move_window.new 16384) (sym hw) out.1,
+      elim known.not-then-not-zeros.branch [
+        | inl way ↦ inl (λ i lt. known.zeros.ensures.value way.if-not-zeros.is i (omega (lt, known.ranges-returned-disks-volumes-work-words.disks-volumes-work-words-length)))
+        | inr way ↦ inr (subst (λ (d : Disks Token Medium). Stated mid d.volumes (2048 + known.args.done / 512) 256) (sym (known.end-disks ∙ way.disks-is))
+            (way.put_state-then-not-zeros.ensures.done way.if-not-put_state-then-not-zeros.is).2) ] ) )
+
+-- What a list begins with.
+front : (part t : List ℕ) → length part ≡ 512 → take 512 (part ++ t) ≡ part
+front part t is = subst (λ n. take n (part ++ t) ≡ part) is
+    let none : length part - length part ≡ 0 = omega in
+    (take-append (length part) part t ∙ ap (λ k. take (length part) part ++ take k t) none ∙ ap (λ l. l ++ []) (take-length part) ∙ append-nil part)
+
+pub save_end-returns-clause-ready {𝓁} : save_end-returns-clause-ready-goal {𝓁}
+unfolding ImageReady
+save_end-returns-clause-ready known zero_ =
+    let v = known.args.disks.old.volumes in
+    let mid = record v { work = record v.work { old = record v.work.old { words = known.borrow-chunk_at_mut.new } } } in
+    let h = known.borrow-head_seal.new in
+    let long : length h ≡ 512 = known.ranges-returned-h.h-length in
+    let whole = known.chunk_at_mut-h.ensures.after (ap length known.end-h ∙ long) in
+    let its : take 512 known.borrow-chunk_at_mut.new ≡ h =
+        ap (λ l. take 512 l) whole ∙ front known.chunk_at_mut-h.result.new (drop 512 v.work.old.words) (ap length known.end-h ∙ long) ∙ known.end-h in
+    let made = known.end_saving.ensures.made (elim known.match-end_saving.branch [
+        | inl way ↦ way.in-Made.is
+        | inr (inl way) ↦ absurd (elim way.or_lost.ensures.value [ | inl three ↦ omega (zero_, way.value-is, three) | inr one ↦ omega (zero_, way.value-is, one) ])
+        | inr (inr way) ↦ way.why_not.ensures.value (sym way.value-is ∙ zero_) ]) in
+    inr ((mid, refl, refl, subst HeadFits (sym its) (known.head_check.ensures.value known.if-not-head_check.is),
+      subst (λ (d : Disks Token Medium). SaveOver mid d.volumes (crc_of (word_of (take 512 mid.work.old.words)) 512)) (sym known.end-disks) made.1))
+
+pub load_end-returns-then-kind-eq2-clause-used {𝓁} : load_end-returns-then-kind-eq2-clause-used-goal {𝓁}
+unfolding Consumed Dropped
+load_end-returns-then-kind-eq2-clause-used known = grind
+
+pub load_part-returns-then-done-size-clause-copied {𝓁} : load_part-returns-then-done-size-clause-copied-goal {𝓁}
+unfolding WindowLoaded
+load_part-returns-then-done-size-clause-copied known _ =
+    let got = known.get_state.ensures.done known.if-not-get_state.is in
+    (known.borrow-get_state.new.volumes, got.1, got.2, known.move_window.ensures.into refl)
+
+pub load_part-returns-clause-devices {𝓁} : load_part-returns-clause-devices-goal {𝓁}
+unfolding SumRead
+load_part-returns-clause-devices known _ =
+    let got = known.get_state-2.ensures.done known.if-not-get_state-2.is in
+    let words = known.borrow-get_state-2.new.volumes.work.old.words in
+    let read : crc_words (take 4736 words) 4294967295 ≡ known.crc_more.result = grind only (known.index.ensures.value, known.crc_more.ensures.value) in
+    (known.borrow-get_state-2.new.volumes, got.1, got.2, read ∙ known.if-crc_more-part.is)
+
+pub load_profile-returns-clause-checked {𝓁} : load_profile-returns-clause-checked-goal {𝓁}
+unfolding SumRead
+load_profile-returns-clause-checked known _ =
+    let got = known.get_state.ensures.done known.if-not-get_state.is in
+    let words = known.borrow-get_state.new.volumes.work.old.words in
+    let its : known.in-Some.field-0.0.old ≡ take 512 words = grind only (known.split_first_chunk_mut-was.ensures.value, known.in-Some.is) in
+    let had : crc_end known.crc_more.result ≡ get_or known.args.task.now.image.crcs 0 0 =
+        grind only (known.crc_end.ensures.value, known.if-crc_end-crcs.is, known.element-task-image-crcs.is, get_elem?-eq-get_or) in
+    (known.crc_more.result, (known.borrow-get_state.new.volumes, got.1, got.2, ap (λ l. crc_words l 4294967295) (sym its) ∙ sym known.crc_more.ensures.value), had)
+
+pub may_restore-look_away-requires {𝓁} : may_restore-look_away-requires-goal {𝓁}
+may_restore-look_away-requires known =
+    let l = known.look_in.ensures in
+    let f = known.find_named-existing.ensures in
+    let u = known.unused-vol.ensures in
+    ( orderly_after known.borrow-look_in.new record { slots = known.borrow-unused-2.new; volumes = known.borrow-unused.new; of = known.borrow-look_in.new.of; bare = known.borrow-look_in.new.bare; told = known.borrow-look_in.new.told } l.value.0 u.value refl (λ v h. u.holds v (f.holds v h)),
+      u.lent (f.lent l.lent.1) )
+
 pub obey-returns-then-argc-cmd_max_args-clause-shows {𝓁} : obey-returns-then-argc-cmd_max_args-clause-shows-goal {𝓁}
 obey-returns-then-argc-cmd_max_args-clause-shows known pair one =
     let is_vm : known.lookup_group-group.result ≡ 2 = known.lookup_group-group.ensures.found 2 (omega) (omega)
@@ -2146,8 +2301,8 @@ unfolding Held
 take_key-returns-then-cuts_power-clause-enters known _ free _ =
     let c = known.cut_power.ensures in
     let w = known.watch.ensures in
-    let kind : known.args.shell.old.job.kind ≡ 4 = grind only (known.cuts_power.ensures.value, known.if-cuts_power.is, w.job) in
-    inr (inl (inl (grind only (kind)), grind only (known.end-shell), known.end-disks, grind only (known.end-shell, c.only, w.kept),
+    let kind : known.args.shell.old.job.kind ≢ 0 = grind only (known.cuts_power.ensures.value, known.if-cuts_power.is, w.job) in
+    inr (inl (inl kind, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, c.only, w.kept),
       grind only (known.end-shell, c.only, known.if-attached-lt64.is),
       (λ i li. elim (c.stopped i li) [
         | inl same ↦ elim (w.ended i li) [

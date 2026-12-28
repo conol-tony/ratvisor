@@ -1943,7 +1943,7 @@ rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, l
 # `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ stop_vm(hw, &mut shell.vms, target);
 # `vm list` stops machine 0.
-rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph, &shell.job); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let what = what_of( ¦ let vm = 0;⏎                let what = what_of(
 # Over IPv6.
@@ -3997,7 +3997,7 @@ rv_net ¦ wires-none-unplugged ¦         graph.ports[vm as usize].mac = turned(
 ~rv_net ¦ gate-any-owner ¦ if g.owner == hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) && g.binding ¦ if g.owner <= g.owner && g.binding
 # A fresh machine's frames are not looked at for its old address: `Introduced` in the step's theorem (`Switched`) says that they are.
 # net-switch.py's "clone" and vm-clone.py see it too.
-rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 || stage == SHUT && !introduces(&wires.graph, vm, &f, &v) {
+rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) && v.why != 0 {
 
 # ---- Who a machine's guest is (C1's leaf, H1's rows) ----
 # An answer to any challenge counts.
@@ -4801,7 +4801,7 @@ rv_vm ¦ c3-window-few ¦     while n < 4 {⏎        copy_window(hw, layout, fo
 # The copy is made the other way round: over the machine's own memory.
 rv_vm ¦ c3-window-back ¦         copy_window(hw, layout, fork.from, fork.from_base, fork.to, fork.to_base, ¦         copy_window(hw, layout, fork.to, fork.to_base, fork.from, fork.from_base,
 # It is copied while the machine may still run.
-rv_vm ¦ c3-copy-unparked ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.from, fork.job) { ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.from, fork.job) && fork.job == 0 {
+rv_vm ¦ c3-copy-unparked ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.from, fork.job) { ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.to, fork.job) {
 # It says that all is copied when there is still a step to go.
 rv_vm ¦ c3-copy-ends-early ¦     if done >= fork.size {⏎        return FORK_DONE; ¦     if done + FORK_BYTES >= fork.size {⏎        return FORK_DONE;
 # What is taken back goes on before the copy is known to be stopped.
@@ -4843,7 +4843,7 @@ rv_shell ¦ c3-copy-base-unasked ¦         || task.fork.to_base != vms.base[to]
 # A machine that a clone was to copy, and that did not leave its processors, is told as stopped.
 rv_shell ¦ c3-power-stuck ¦     if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms ¦     if drained(&disks.slots, vm) || rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms
 # `vm stop` is let through for any job.
-rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
+rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
 # The next question has the number of the last one, so an old answer is one to it.
 rv_shell ¦ c3-question-again ¦     if drawn != before { drawn } else if ¦     if drawn == before { drawn } else if
 # A question to a guest is over as it is asked: the time that it began is taken from an earlier one.
@@ -4861,6 +4861,12 @@ rv_net ¦ c3-settle-other ¦     wires.gates[(vm % 64) as usize].stage = OPEN;�
 ~rv_vm ¦ c3-adopt-over-call ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || mail(hw, k, MAIL_JOB) != 0⏎
 # Outside the proofs: shared words. The mailbox that the copy gets is still the machine's (compiled: `nobody waits for a record while its mailbox is the machine's`).
 ~rv_vm ¦ c3-adopt-taken-mailbox ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || outstanding(hw)⏎
+# Outside the proofs: shared words. A later job of the same boot gets no mailbox (compiled: `a mailbox that a machine went on with is nobody's`).
+~rv_vm ¦ c3-adopt-later-refused ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if false && code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎
+# Outside the proofs: shared words. A mailbox that somebody waits in is taken away (compiled: `one in which somebody still waits is not taken`).
+~rv_vm ¦ c3-adopt-waiting-mailbox ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if code != 0 && !outstanding(hw) && mail(hw, k, MAIL_JOB) != generation {⏎
+# Outside the proofs: shared words. A mailbox is taken twice in one job (compiled: `but none of the mailboxes that it had`).
+~rv_vm ¦ c3-adopt-own-again ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {⏎ ¦     if code != 0 && !outstanding(hw) && mail_free(hw, k) {⏎
 # Outside the proofs: shared words. Places on processors of another kind are kept (compiled: `places on another kind are none`).
 ~rv_vm ¦ c3-kinds-mixed ¦         if hw_word_get(hw, CPU_KIND + best) == kind {⏎ ¦         if hw_word_get(hw, CPU_KIND + best) != 0 {⏎
 # Outside the proofs: shared words. A machine that is noted as parked is not scrubbed as it is stopped (compiled: `the place is scrubbed`).
@@ -4880,6 +4886,201 @@ rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked,
 # Outside the proofs, which let the word be taken at either place. The first frame after a driver's reset is lost: that a ring begins anew is only
 # found when the frame was to go into it (compiled: `the first frame after a driver's reset`).
 ~rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     give_now(
+
+# ---- rv_state, D3: the header's root and rate, the profile's end, and who the machine is (docs/STATE.md)
+
+# A machine without a disk could be written with a root's sectors too.
+rv_state ¦ d3-no-root-with-sectors ¦     if root == NO_ROOT { sectors == 0 } else { ¦     if root == NO_ROOT { true } else {
+# A root in the very volume of the state.
+rv_state ¦ d3-root-is-state ¦ root < NO_ROOT && root != state && ¦ root < NO_ROOT &&
+# A root of no sectors, which is a second way to say that there is none.
+rv_state ¦ d3-root-of-nothing ¦  && sectors != 0 && sectors <= ROOT_SECTORS ¦  && sectors <= ROOT_SECTORS
+# The stub's rate with a ratio that nobody measured.
+rv_state ¦ d3-stub-ratio-kept ¦         return ratio == 0 && crystal == 0; ¦         return crystal == 0;
+# The processor's rate is not compared with its ratio and crystal.
+rv_state ¦ d3-cpuid-rate-any ¦     khz == crystal * times / by / 1000 ¦     khz <= crystal * times / by / 1000
+# A leaf behind the last one that is listed.
+rv_state ¦ d3-profile-tail ¦         if p[n] != 0 {⏎            return false;⏎        }⏎        n += 1; ¦         if p[n] != 0 && n < 510 {⏎            return false;⏎        }⏎        n += 1;
+# A trunk with one VLAN twice.
+rv_state ¦ d3-tag-twice ¦             if tag != 0 && w[2 + j] == tag { ¦             if tag == 0 && w[2 + j] == tag {
+# VLAN 4095.
+rv_state ¦ d3-tag-4095 ¦ (tag == 0 || tag > 4094) ¦ (tag == 0 || tag > 4095)
+# A private machine with the addresses of another place.
+rv_state ¦ d3-plan-other-place ¦ router == 0x0ad5_0001 + slot * 256 && ¦ router % 256 == 1 &&
+# A segment's address that is another machine's.
+rv_state ¦ d3-plan-other-address ¦ own == router + 1 + slot && ¦ own / 256 == router / 256 &&
+# A trunk in a segment that has a gateway.
+rv_state ¦ d3-plan-trunk ¦     how == 2 && w[WHO_MODE] == 2 && ¦     how == 2 && w[WHO_MODE] >= 2 &&
+# The name is not compared with the header's: the devices of another image are taken.
+rv_state ¦ d3-who-other-name ¦  || w[WHO_NAME] != h[HEAD_SOURCE] ||  ¦  || w[WHO_NAME] == h[HEAD_NAME] || 
+# An address of a group of cards.
+rv_state ¦ d3-who-group ¦ w[WHO_MAC] % 4 != 2 ¦ w[WHO_MAC] % 4 < 2
+# Something behind the last word that says anything.
+rv_state ¦ d3-who-tail ¦         if w[i] != 0 {⏎            return false;⏎        }⏎        i += 1;⏎    }⏎    true ¦         if w[i] != 0 && i < 511 {⏎            return false;⏎        }⏎        i += 1;⏎    }⏎    true
+# Where the machine goes on the switch is not compared: one that was made again with the same name is taken.
+rv_state ¦ d3-stays-other-switch ¦     while i < 11 {⏎        if was[i] != here[i] { ¦     while i < 11 {⏎        if i < 10 && was[i] != here[i] {
+# A gateway that is there now and was not, or the other way round.
+rv_state ¦ d3-stays-other-way ¦     if was[WHO_HOW] != here[WHO_HOW] || was ¦     if was
+# Another gateway's address.
+rv_state ¦ d3-stays-other-router ¦ was[WHO_MODE] != 0 && was[WHO_ROUTER] != here[WHO_ROUTER] ¦ was[WHO_MODE] > 2 && was[WHO_ROUTER] != here[WHO_ROUTER]
+# The same machine with another card than its guest has read.
+rv_state ¦ d3-stays-other-card ¦     !same || was[WHO_MAC] == here[WHO_MAC] && ¦     !same ||
+# Another machine as the same one.
+rv_state ¦ d3-stays-other-id ¦  && was[WHO_ID] == here[WHO_ID]⏎ ¦ ⏎
+# The checksum leaves out one byte of eight.
+rv_state ¦ d3-crc-seven ¦     let mut left: u64 = 8;⏎    while left > 0 {⏎        c = c / 256 ^ table ¦     let mut left: u64 = 7;⏎    while left > 0 {⏎        c = c / 256 ^ table
+# The checksum's table has other bytes' entries.
+rv_state ¦ d3-crc-other-table ¦ = crc_byte(i); ¦ = crc_byte(i ^ 128);
+# A byte is looked up and not taken out.
+rv_state ¦ d3-crc-no-shift ¦ c = c / 256 ^ table ¦ c = c ^ table
+
+# ---- rv_volumes, D3: images, and what a saved machine changes in the inventory (docs/INVENTORY.md)
+
+# An image whose state is not ready counts.
+rv_volumes ¦ d3-image-not-ready ¦ bank[row + 16] != 1 || bank[row + 14] != 1 ¦ bank[row + 14] != 1
+# The state's size is not what the memory needs.
+rv_volumes ¦ d3-image-any-size ¦  || bank[row + 10] != state_sectors(size) { ¦  {
+# An image of a disk without a root counts.
+rv_volumes ¦ d3-image-no-root ¦ if bare != (bank[row + 11] == 0) || bare != (bank[row + 9] == 0) { ¦ if bare != (bank[row + 11] == 0) {
+# What the machine that an image seals says is not looked at.
+rv_volumes ¦ d3-image-any-owner ¦ its != NOWHERE && owner_good(bank, its, at) ¦ its != NOWHERE
+# Images are not looked at at all.
+rv_volumes ¦ d3-images-unread ¦  && images_good(bank) && once ¦  && once
+# A suspended machine may be on another disk than its image was made of.
+rv_volumes ¦ d3-owner-other-disk ¦  && bank[row + 9] == bank[its + 9] && bank[row + 10] ¦  && bank[row + 10]
+# A machine for branches only may have an image without a root.
+rv_volumes ¦ d3-owner-branch-no-root ¦ bank[row + 8] == 0 && bank[its + 8] != 128 ¦ bank[row + 8] == 0
+# A machine that is suspended already is saved once more.
+rv_volumes ¦ d3-save-suspended ¦     if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 { ¦     if its[8] == 1 {
+# A machine on a partition is saved, whose disk nobody copies.
+rv_volumes ¦ d3-save-partition ¦     if its[8] == 1 {⏎        return Change::Partition;⏎    }⏎ ¦ 
+# The state may go to a volume that something refers to.
+rv_volumes ¦ d3-save-state-used ¦  || id == 0xffff_ffff_ffff_ffff || !unnamed(bank, state) { ¦  || id == 0xffff_ffff_ffff_ffff || state >= VOLUMES {
+# The root may be the state's volume.
+rv_volumes ¦ d3-save-root-is-state ¦ (root == state || !unnamed(bank, root)) ¦ !unnamed(bank, root)
+# The save ends with the machine's row not saying that it is suspended: READY without a seal.
+rv_volumes ¦ d3-saved-not-sealed ¦     its[6] = 1;⏎    its[7] = head[20];⏎ ¦     its[7] = head[20];⏎
+# The image does not say which machine it seals.
+rv_volumes ¦ d3-saved-no-owner ¦     row[17] = its[0];⏎    its[6] = 1; ¦     its[6] = 1;
+# **Wrong root**: the image's root is the state's volume's neighbour, the machine's own disk not cloned.
+rv_volumes ¦ d3-saved-wrong-root ¦ row[8] = if with { head[32] - 1 } else { VOLUMES }; ¦ row[8] = if with { head[24] - 1 } else { VOLUMES };
+# The operation stays pending when the image is ready: two publications, with a cut between.
+rv_volumes ¦ d3-saved-pending ¦     quiet(&mut head);⏎    put_row(bank, 0, &head);⏎    put_row(bank, m, &its); ¦     put_row(bank, 0, &head);⏎    put_row(bank, m, &its);
+# The header's CRC is not the one that was written.
+rv_volumes ¦ d3-saved-no-crc ¦     row[15] = sum;⏎ ¦ 
+# Another machine than the pending BUILD's is sealed.
+rv_volumes ¦ d3-saved-other-machine ¦     if its[0] == 0 || its[0] != head[15] { ¦     if its[0] == 0 {
+# **A consumed image entered again**: a machine that is not suspended goes on from an image.
+rv_volumes ¦ d3-consume-twice ¦     if bank[(m + 6) as usize] != 1 {⏎        return Change::Sealed;⏎    }⏎    let at = image_of(bank, bank[(m + 7) as usize]); ¦     let at = image_of(bank, bank[(m + 7) as usize]);
+# A machine goes on from an image that seals another.
+rv_volumes ¦ d3-consume-other ¦  || bank[(at + 17) as usize] != bank[m as usize] { ¦  {
+# The image's row stays after its volumes are given up.
+rv_volumes ¦ d3-consume-row-stays ¦     put_row(bank, at, &nothing);⏎ ¦ 
+# The machine stays sealed though its image is gone.
+rv_volumes ¦ d3-consume-stays-sealed ¦         bank[(m + 6) as usize] = 0;⏎        bank[(m + 7) as usize] = 0;⏎ ¦         bank[(m + 7) as usize] = 0;⏎
+# The image's root is not removed with it.
+rv_volumes ¦ d3-consume-root-stays ¦         aim(&mut head, 1, row[8], 3, row[11], row[0], row[7]);⏎    }⏎    let nothing ¦     }⏎    let nothing
+# **Discard of the only image of a machine for branches.**
+rv_volumes ¦ d3-discard-branch-only ¦     if bank[(m + 6) as usize] != 1 {⏎        return Change::Sealed;⏎    }⏎    let_image_go(bank, at, m, job)⏎}⏎⏎/// Has the draft say that a branch ¦     let_image_go(bank, at, m, job)⏎}⏎⏎/// Has the draft say that a branch
+# A branch may be made in a volume that something refers to.
+rv_volumes ¦ d3-restore-used ¦  || first >= 0xffff_ffff_ffff_fffe || !unnamed(bank, vol) { ¦  || first >= 0xffff_ffff_ffff_fffe || !unnamed(bank, vol) && vol >= VOLUMES {
+# A restore goes over a machine that the image does not seal.
+rv_volumes ¦ d3-restore-over-other ¦     if its != 0 && !own {⏎        return Change::Sealed;⏎    }⏎ ¦ 
+# The machine that was restored is suspended still.
+rv_volumes ¦ d3-restored-sealed ¦     new[6] = 0;⏎    new[7] = 0;⏎ ¦     new[7] = 0;⏎
+# The image seals the machine still that a restore put on another disk.
+rv_volumes ¦ d3-restored-image-seals ¦         bank[(at + 17) as usize] = 0;⏎    } else { ¦     } else {
+# The branch's row names the volume after it.
+rv_volumes ¦ d3-restored-wrong-volume ¦ bank[(bound + 1) as usize] = head[24] - 1; ¦ bank[(bound + 1) as usize] = head[24] % 128;
+# The sealed disk of an ordinary machine goes this way.
+rv_volumes ¦ d3-drop-not-suspended ¦     if its[6] != 1 {⏎        return Change::Sealed;⏎    }⏎    let at = image_of(bank, its[7]); ¦     let at = image_of(bank, its[7]);
+# A machine without its disk could still go on from its image: what was read may be on a root that is gone.
+rv_volumes ¦ d3-drop-still-suspended ¦     its[6] = 2;⏎ ¦ 
+# The disk of a machine goes though its image has no copy.
+rv_volumes ¦ d3-drop-no-copy ¦  || bank[(at + 8) as usize] >= VOLUMES || bank[(bound + 1) as usize] >= VOLUMES { ¦  || bank[(bound + 1) as usize] >= VOLUMES {
+# The disk is to be removed, and its row stays.
+rv_volumes ¦ d3-drop-row-stays ¦     unbind(bank, bound);⏎    put_row ¦     put_row
+# The image's own machine comes back with another row than it had: another port or other addresses.
+rv_volumes ¦ d3-restored-other-row ¦     let mut new = if own { row_at(bank, m) } else { *row }; ¦     let mut new = if own { *row } else { *row };
+
+# ---- rv_area, D3: the state of a saved machine, and its sealed disk (docs/INVENTORY.md, "Images")
+
+# **A sealed disk reached by its machine**: the row's mode is not looked at.
+rv_area ¦ d3-bound-sealed ¦     if bank[(64 + vm * 64 + 6) as usize] != 0 {⏎        return 0;⏎    }⏎    tied(bank, vm) ¦     tied(bank, vm)
+# The state is written over a target that is no state: a branch, which has a name.
+rv_area ¦ d3-put-any-target ¦     if volumes.work.graph[25] != 2 {⏎        return VOLUMES;⏎    }⏎ ¦ 
+# The state is written after its operation is over, or while it is removed.
+rv_area ¦ d3-put-while-cleaned ¦     target(volumes, 0, BUILD)⏎ ¦     target(volumes, 0, CLEAN)⏎
+# The header's sectors are written with the rest: a state that is cut off has a header.
+rv_area ¦ d3-put-header ¦  || sector < STATE_HEADER || sector >= all ¦  || sector >= all
+# **A short window**: the last sector of it is not written, and all is said to be well.
+rv_area ¦ d3-put-short ¦     let did = store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);⏎    give_back(&mut disks.volumes);⏎    did⏎}⏎⏎/// Writes the first `count` sectors of `work.words` to the state ¦     let did = store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, if count > 1 { count - 1 } else { count });⏎    give_back(&mut disks.volumes);⏎    did⏎}⏎⏎/// Writes the first `count` sectors of `work.words` to the state
+# The header is written before the drive keeps the rest.
+rv_area ¦ d3-header-before-rest ¦     if !matches!(sync_next(disks, hw), Outcome::Done) || !put_header(disks, hw, vol) || ¦     if !put_header(disks, hw, vol) ||
+# **READY is published before the header's flush.**
+rv_area ¦ d3-ready-before-flush ¦  || !put_header(disks, hw, vol) || !matches!(sync_next(disks, hw), Outcome::Done) { ¦  || !put_header(disks, hw, vol) {
+# The row gets the CRC of the header's first half.
+rv_area ¦ d3-header-half-crc ¦     crc(&words[..512])⏎ ¦     crc(&words[..256])⏎
+# Three of a window's four parts are moved, and all four are counted.
+rv_shell ¦ d3-window-short ¦     while n < 4 { ¦     while n < 3 {
+# Every window of the memory goes to the place of the first, and is counted as saved.
+rv_shell ¦ d3-window-same-place ¦ !put_state(disks, hw, AT_MEMORY + done / 512, WINDOW) ¦ !put_state(disks, hw, AT_MEMORY, WINDOW)
+# The memory is read while the machine may still write it.
+rv_shell ¦ d3-window-running ¦  || !parked(hw, vm, task.fork.job) {⏎            return WAITS; ¦  {⏎            return WAITS;
+# What is read as the memory is another place of the state.
+rv_shell ¦ d3-window-elsewhere ¦         if !get_state(disks, hw, id, AT_MEMORY + done / 512, WINDOW) { ¦         if !get_state(disks, hw, id, AT_MEMORY + done / 1024, WINDOW) {
+# The machine is stopped, and its memory cleared, before the drive has the image.
+rv_shell ¦ d3-retired-early ¦     if phase == 7 {⏎        return save_retire( ¦     if phase == 5 {⏎        return save_retire(
+# A machine from an image goes on before the inventory says so.
+rv_shell ¦ d3-entered-early ¦     if phase == 9 {⏎        return load_go( ¦     if phase == 5 {⏎        return load_go(
+# **A machine goes on, and its image is not used up**: it could be entered again, on a disk that went on.
+rv_shell ¦ d3-consumed-unsaid ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { WENT }
+# A state's header is changed behind its check.
+rv_shell ¦ d3-header-after-check ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎ ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎    h[HEAD_MIB] = 0;⏎
+# A volume of an image is reached by its number.
+rv_shell ¦ d3-hidden-by-number ¦     if is_hidden(&disks.volumes.work.graph, vol) {⏎        return if classify_word( ¦     if vol >= VOLUMES {⏎        return if classify_word(
+# The memory's checksum is not looked at.
+rv_shell ¦ d3-memory-unchecked ¦         if crc_end(task.image.crc) != task.image.crcs[3] { ¦         if crc_end(task.image.crc) != crc_end(task.image.crc) {
+# The profile is compared with the checksum of another part.
+rv_shell ¦ d3-profile-other-sum ¦ crc_end(crc_more(CRC_START, was)) != task.image.crcs[0] ¦ crc_end(crc_more(CRC_START, was)) != task.image.crcs[2]
+# The processors' records are given to them before their checksum is looked at.
+rv_shell ¦ d3-records-early ¦             if crc_end(task.image.crc) != task.image.crcs[1] {⏎                return BAD_STATE; ¦             if crc_end(task.image.crc) == 0 {⏎                return BAD_STATE;
+# The records that the processors got were read anew, and nobody looks whether they are those that had the checksum.
+rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦ 
+# The devices that the machine gets were read anew, and of who it is and how it is plugged in nobody looks whether it is what had the checksum.
+rv_shell ¦ d3-devices-who-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4224]) != task.image.part {
+# Outside the proofs: the checksum of the whole devices' part is not looked at (`vm-suspend.py --part damage` flips a bit there).
+~rv_shell ¦ d3-devices-any-sum ¦     if crc_end(crc) == task.image.crcs[2] { WENT } else { BAD_STATE } ¦     if crc != 0x1_0000_0000 { WENT } else { BAD_STATE }
+# Outside the proofs: a machine goes on though its network is another one (`vm-suspend.py --part limits`; what is compared is `Stays`, which is proved).
+~rv_shell ¦ d3-net-unasked ¦         if !who_stays(was, here, true) { ¦         if false && !who_stays(was, here, true) {
+# **A suspended machine's disk is written.**
+rv_shell ¦ d3-write-sealed ¦     let vm = whose(&disks.of, vol);⏎    // A suspended machine has its disk no more as far as `of` goes, and what is on it is to be what the image was made with.⏎    if is_sealed(disks, vol) { ¦     let vm = whose(&disks.of, vol);⏎    if vol >= VOLUMES {
+# A machine whose power was cut goes on from where it was held.
+rv_shell ¦ d3-thaw-cut ¦         if vms.state[vm as usize] == RUNNING {⏎            let went = fork_back ¦         if vms.state[vm as usize] != ABSENT {⏎            let went = fork_back
+# The image is read before there is memory for it.
+rv_shell ¦ d3-place-late ¦     } else if step == 3 {⏎        load_place( ¦     } else if step == 5 {⏎        load_place(
+# The end of a save says that it was done though the drive did not take the publication.
+rv_area ¦ d3-ready-unsaid ¦     if publish_kept(disks, hw) { Change::Made } else { Change::Drive } ¦     if publish_kept(disks, hw) { Change::Made } else { Change::Made }
+# What is read is the image's root, not its state.
+rv_area ¦ d3-get-root ¦     let vol = disks.volumes.work.graph[(at + 7) as usize];⏎    let all = disks.volumes.work.graph[(at + 10) as usize]; ¦     let vol = disks.volumes.work.graph[(at + 8) as usize];⏎    let all = disks.volumes.work.graph[(at + 10) as usize];
+# What was read is said to be there though the drive failed.
+rv_area ¦ d3-get-unsaid ¦     did && disks.volumes.mounted⏎ ¦     did || disks.volumes.mounted⏎
+# **The header's CRC is not checked.**
+rv_area ¦ d3-header-unchecked ¦     header_sum(words) == sum⏎ ¦     header_sum(words) != 0⏎
+# The second number may be the first.
+rv_area ¦ d3-numbers-same ¦     *other = VOLUMES;⏎    if two ¦     *other = vol;⏎    if two
+# A number that a volume has is taken for one that is free.
+rv_area ¦ d3-number-taken ¦         if sectors != NO_VOLUME {⏎            vol += 1; ¦         if sectors == NO_VOLUME {⏎            vol += 1;
+# Another machine's sealed disk is said to be nobody's.
+rv_area ¦ d3-sealed-by-last ¦     while slot < 64 {⏎        if vol < VOLUMES && bank ¦     while slot < 63 {⏎        if vol < VOLUMES && bank
+# An ordinary machine's disk is said to be sealed.
+rv_area ¦ d3-sealed-by-any ¦         if vol < VOLUMES && bank[(64 + slot * 64 + 6) as usize] != 0 && tied ¦         if vol < VOLUMES && tied
+# The state's chunks are counted without the 1 MiB before the memory.
+rv_area ¦ d3-chunks-short ¦     4 + mib * 4⏎ ¦     mib * 4⏎
+# Outside the proofs: a save begins without room for its state (what is asked for first is not claimed).
+~rv_area ¦ d3-save-no-room ¦     if free_chunks(&disks.volumes) < state_chunks(mib) {⏎        return Change::Room;⏎    }⏎ ¦ 
+# Outside the proofs: a machine that is sealed finds the partition for its number (what is bare is not claimed).
+~rv_area ¦ d3-sealed-partition ¦  || disks.volumes.work.graph[at + 6] != 0); ¦ );
 MUTANTS
 }
 

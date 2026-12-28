@@ -21,6 +21,8 @@ BANK = 256
 TARGETS = {1: "public", 2: "state", 3: "root"}
 # The card of slot 0, and of ratvisor as the router, first byte lowest: 02:72:61:74:76:30 and 02:72:61:74:76:01.
 CARD, ROUTER = 0x307674617202, 0x017674617202
+# The first half of a slot's partition's GUID, 76746172-7369-726f, as the partition table has its bytes; the other half has the slot in the last.
+PARTITION = struct.unpack("<Q", bytes.fromhex("767461727369726f"))[0]
 OPERATIONS = {0: None, 1: "BUILD", 2: "CLEAN"}
 
 
@@ -169,6 +171,16 @@ class Graph:
         for n, image in self.images.items():
             its = self.machines.get(image["seals"])
             need(not image["seals"] or its and its["image"] == n, f"image {n} seals a machine that does not say so")
+        for n, m in self.machines.items():
+            if m["mode"] == "ordinary":
+                continue
+            image = self.images[m["image"]]
+            need(image["seals"] == n and image["source"] == n, f"machine {n} has an image that is not its own")
+            need((image["memory"], image["processors"]) == (m["memory"], m["processors"]), f"machine {n} is not as large as its image")
+            if m["mode"] == "suspended":
+                need(m["disk"] != "partition" and (m["volume"], m["sectors"]) == (image["disk"], image["root_sectors"]), f"machine {n} is suspended and has another disk than it had")
+            else:
+                need(m["disk"] == "none" and image["root"] != 128, f"machine {n} is for branches only, and has a disk or an image without a root")
         lans = set()
         for r in gateways.values():
             need(r[0] in self.switches and r[1] <= 4094 and r[2] < 1 << 32 and r[3] == 24 and r[4] <= 3, "a gateway is malformed")
@@ -249,7 +261,8 @@ class Graph:
 
     def image(self, r):
         what = f"image {r[0]}"
-        need(r[7] < VOLUMES and r[8] <= 128 and r[16] == 1 and (r[8] == 128) == (r[11] == 0), f"{what} is malformed")
+        need(r[7] < VOLUMES and r[8] <= 128 and r[16] == 1 and (r[8] == 128) == (r[11] == 0) == (r[9] == 0), f"{what} is malformed")
+        need(r[14] == 1 and 1 <= r[12] <= 15360 and 1 <= r[13] <= 64 and r[10] == (r[12] + 1) * 2048 and r[11] <= 1 << 25, f"{what} has a size that none can have")
         return {"name": name_of(r[1:3], what), "source": r[3], "source_name": name_of(r[4:6], what, True), "state": r[7], "root": r[8],
                 "disk": r[9], "state_sectors": r[10], "root_sectors": r[11], "memory": r[12], "processors": r[13], "seals": r[17]}
 
@@ -271,7 +284,7 @@ class Graph:
         need(r[13] in self.switches if r[12] >= 2 else not r[13] or r[13] in self.switches, f"{what} has no such switch")
         need(r[23] < 1 << 48, f"{what} has no such address")
         return {"slot": slot, "memory": r[2], "processors": r[3], "name": name_of(r[4:6], what), "mode": ("ordinary", "suspended", "branch only")[r[6]],
-                "image": r[7], "disk": ("none", "partition", "volume")[r[8]], "volume": r[9]}
+                "image": r[7], "disk": ("none", "partition", "volume")[r[8]], "volume": r[9], "sectors": r[10]}
 
     def owners(self):
         """Which volume each row refers to: its record. No two refer to the same one, and none to a target."""

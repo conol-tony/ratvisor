@@ -519,6 +519,150 @@ named b k = get_or b (cond (ltb k 64) (64 + k * 64) (cond (ltb k 72) (4160 + (k 
 abbrev pub Once : List ℕ → Type 0
 Once b = (i j : ℕ) → i < j → j < 328 → named b i ≡ named b j → named b i ≡ 0
 
+-- A row begins at `at`, of those from `from` on with `long` words each.
+abbrev pub Stepped : ℕ → ℕ → ℕ → Type 0
+Stepped from_ long at = (n : ℕ) × (at ≡ from_ + n * long)
+
+-- Word `i` of a bank.
+abbrev pub at_word : List ℕ → ℕ → ℕ
+at_word b i = get_or b i 0
+
+-- The machine in the row at `m` is the one that the image in the row at `a` was made of, as large as that says, and either suspended (1) on the very
+-- disk that it had then, or for branches only (2), without a disk and with a root in the image.
+unfoldable pub Owns : List ℕ → ℕ → ℕ → Type 0
+Owns b m a = (at_word b (m + 7) ≡ at_word b a) × (at_word b m ≡ at_word b (a + 3)) × (at_word b (m + 2) ≡ at_word b (a + 12)) × (at_word b (m + 3) ≡ at_word b (a + 13))
+  × (((at_word b (m + 6) ≡ 1) × (at_word b (m + 8) ≢ 1) × (at_word b (m + 9) ≡ at_word b (a + 9)) × (at_word b (m + 10) ≡ at_word b (a + 11)))
+      ⊎ ((at_word b (m + 6) ≡ 2) × (at_word b (m + 8) ≡ 0) × (at_word b (a + 8) ≢ 128)))
+
+-- The image in the row at `a` is ready, its state has room for all of the memory, it has a root if and only if it was made of a disk, and the
+-- machine that it seals, if it seals one, is there and is as it says.
+unfoldable pub Seals : List ℕ → ℕ → Type 0
+Seals b a = (at_word b (a + 16) ≡ 1) × (at_word b (a + 10) ≡ 2048 + at_word b (a + 12) * 2048)
+  × (at_word b (a + 8) ≡ 128 → at_word b (a + 9) ≡ 0) × (at_word b (a + 9) ≡ 0 → at_word b (a + 8) ≡ 128)
+  × (at_word b (a + 17) ≢ 0 → (s : ℕ) × (s < 64) × (at_word b (64 + s * 64) ≡ at_word b (a + 17)) × Owns b (64 + s * 64) a)
+
+-- So is each of the first `n` images.
+unfoldable pub Sealing : List ℕ → ℕ → Type 0
+Sealing b n = (i : ℕ) → i < n → at_word b (7296 + i * 64) ≢ 0 → Seals b (7296 + i * 64)
+
+-- Each of the first `n` machines that is no ordinary one has an image, which seals it and no other.
+unfoldable pub Imaged : List ℕ → ℕ → Type 0
+Imaged b n = (s : ℕ) → s < n → at_word b (64 + s * 64) ≢ 0 → at_word b (64 + s * 64 + 6) ≢ 0
+  → (i : ℕ) × (i < 128) × (at_word b (7296 + i * 64) ≡ at_word b (64 + s * 64 + 7)) × (at_word b (7296 + i * 64) ≢ 0) × (at_word b (7296 + i * 64 + 17) ≡ at_word b (64 + s * 64))
+
+-- **A suspended machine is whole**: the machine in place `s` has an image, which is ready, has the ID that the machine's row gives, was made of this very
+-- machine with this very disk, and seals it; and no other image has that ID.
+unfoldable pub Whole : List ℕ → ℕ → Type 0
+Whole b s = (i : ℕ) × (i < 128) × (at_word b (7296 + i * 64) ≢ 0) × (at_word b (7296 + i * 64 + 17) ≡ at_word b (64 + s * 64))
+  × Owns b (64 + s * 64) (7296 + i * 64) × (at_word b (7296 + i * 64 + 16) ≡ 1)
+  × ((j : ℕ) → j < 128 → at_word b (7296 + j * 64) ≡ at_word b (64 + s * 64 + 7) → j ≡ i)
+
+-- The bank with other 64 words from `at` on, and nothing else changed.
+unfoldable pub Rowed : List ℕ → List ℕ → ℕ → List ℕ → Type 0
+Rowed old new at row = ((i : ℕ) → at ≤ i → i < at + 64 → at_word new i ≡ at_word row (i - at)) × ((i : ℕ) → (i < at) ⊎ (at + 64 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The first 12 words are as they were, and all behind them are zeros.
+unfoldable pub Quieted : List ℕ → List ℕ → Type 0
+Quieted old new = ((i : ℕ) → i < 12 → at_word new i ≡ at_word old i) × ((i : ℕ) → 12 ≤ i → i < 64 → at_word new i ≡ 0)
+
+unfoldable pub Unbound : List ℕ → List ℕ → ℕ → Type 0
+Unbound old new at = ((i : ℕ) → at ≤ i → i < at + 8 → at_word new i ≡ 0) × ((i : ℕ) → (i < at) ⊎ (at + 8 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The head `head` has that operation pending in place of what the bank's has, without a target yet; the rest of it is as it was.
+unfoldable pub Asks : List ℕ → List ℕ → ℕ → Type 0
+Asks b head operation = ((i : ℕ) → i < 12 → at_word head i ≡ at_word b i) × (at_word head 12 ≡ operation) × ((i : ℕ) → 17 ≤ i → i < 64 → at_word head i ≡ 0)
+
+-- Target `i` of the head is volume `vol` now, of that kind, and nothing else is changed but that and how many there are.
+unfoldable pub Aimed : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Aimed old new i vol kind sectors = (at_word new (24 + i * 8) ≡ vol + 1) × (at_word new (24 + i * 8 + 1) ≡ kind) × (at_word new (24 + i * 8 + 2) ≡ sectors)
+  × ((j : ℕ) → (j < 24 + i * 8) ⊎ (32 + i * 8 ≤ j) → j ≢ 21 → at_word new j ≡ at_word old j)
+
+-- Nothing refers to volume `vol`.
+abbrev pub Unnamed : List ℕ → ℕ → Type 0
+Unnamed b vol = (vol < 128) × ((k : ℕ) → k < 388 → refers b k ≢ vol + 1)
+
+-- Behind the head nothing is changed but whether the machine in the row at `m` is an ordinary one, and the image's row at `a`.
+unfoldable pub Beside : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Beside old new m a = (i : ℕ) → 64 ≤ i → i ≢ m + 6 → i ≢ m + 7 → (i < a) ⊎ (a + 64 ≤ i) → at_word new i ≡ at_word old i
+
+-- **A save begins**: of an ordinary machine whose disk is no partition; its volumes are ones that nothing referred to; and no row is changed.
+unfoldable pub Saving : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Saving old new slot state root = (slot < 64) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 1) × (at_word old (64 + slot * 64 + 6) ≡ 0) × (at_word old (64 + slot * 64 + 8) ≢ 1)
+  × ((i : ℕ) → 64 ≤ i → at_word new i ≡ at_word old i)
+  × Unnamed old state × (at_word new 24 ≡ state + 1) × (at_word new 25 ≡ 2)
+  × (at_word old (64 + slot * 64 + 8) ≡ 2 → Unnamed old root × (root ≢ state) × (at_word new 32 ≡ root + 1) × (at_word new 33 ≡ 3) × (at_word new 34 ≡ at_word old (64 + slot * 64 + 10)))
+  × (at_word old (64 + slot * 64 + 8) ≢ 2 → at_word new 32 ≡ 0)
+
+-- A row of a machine, of an image, or of a volume that something refers to, begins there.
+abbrev pub MachineRow : ℕ → Type 0
+MachineRow m = Stepped 64 64 m × (m + 64 ≤ 4160)
+
+abbrev pub ImageRow : ℕ → Type 0
+ImageRow a = Stepped 7296 64 a × (a + 64 ≤ 15488)
+
+abbrev pub VolumeRow : ℕ → Type 0
+VolumeRow b = Stepped 6272 8 b × (b + 8 ≤ 7296)
+
+-- **It ends**: in one generation the image is ready, with the targets as its volumes and the machine's own disk as what it was made of, the machine, which
+-- is the one that the pending operation was begun for, is suspended and sealed by just this image, and no operation is pending.
+unfoldable pub Saved : List ℕ → List ℕ → ℕ → Type 0
+Saved old new total = (m a : ℕ) × MachineRow m × ImageRow a × (at_word old 12 ≡ 1) × (at_word new 12 ≡ 0) × (at_word old a ≡ 0) × Beside old new m a
+  × (at_word old (m + 6) ≡ 0) × (at_word new (m + 6) ≡ 1) × (at_word new (m + 7) ≡ at_word old 20)
+  × (at_word new a ≡ at_word old 20) × (at_word new (a + 7) + 1 ≡ at_word old 24) × (at_word new (a + 9) ≡ at_word old (m + 9))
+  × (at_word old (m + 8) ≡ 2 → at_word new (a + 8) + 1 ≡ at_word old 32) × (at_word old (m + 8) ≢ 2 → at_word new (a + 8) ≡ 128)
+  × (at_word new (a + 15) ≡ total) × (at_word new (a + 16) ≡ 1) × (at_word new (a + 17) ≡ at_word old m)
+  × (at_word old m ≡ at_word old 15)
+
+-- The image in the row at `a` is gone, and just its volumes are to be removed; the machine that it sealed, in the row at `m`, is an ordinary one, and no
+-- other machine, no disk and nothing of the network is changed.
+unfoldable pub Dropped : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Dropped old new a m = Beside old new m a × (at_word new 12 ≡ 2) × ((i : ℕ) → a ≤ i → i < a + 64 → at_word new i ≡ 0)
+  × (at_word new 24 ≡ at_word old (a + 7) + 1) × (at_word old (a + 8) < 128 → at_word new 32 ≡ at_word old (a + 8) + 1) × (at_word old (a + 8) ≡ 128 → at_word new 32 ≡ 0)
+  × ((i : ℕ) → 40 ≤ i → i < 64 → at_word new i ≡ 0)
+  × (at_word old (a + 17) ≢ 0 → (at_word new (m + 6) ≡ 0) × (at_word new (m + 7) ≡ 0))
+  × (at_word old (a + 17) ≡ 0 → (at_word new (m + 6) ≡ at_word old (m + 6)) × (at_word new (m + 7) ≡ at_word old (m + 7)))
+
+-- **A resume**: only of a suspended machine, by the image that seals it, and with the image gone in the same generation. Its disk is as it was.
+unfoldable pub Consumed : List ℕ → List ℕ → ℕ → Type 0
+Consumed old new slot = (a : ℕ) × ImageRow a × (slot < 64) × (at_word old 12 ≡ 0) × (at_word old (64 + slot * 64 + 6) ≡ 1) × (at_word old (64 + slot * 64) ≢ 0)
+  × (at_word old a ≡ at_word old (64 + slot * 64 + 7)) × (at_word old (a + 17) ≡ at_word old (64 + slot * 64)) × Dropped old new a (64 + slot * 64)
+
+-- **A discard**: of nobody's image, or of a suspended machine's, and never of the only one that a machine for branches has.
+unfoldable pub Discarded : List ℕ → List ℕ → ℕ → Type 0
+Discarded old new id = (a m : ℕ) × ImageRow a × MachineRow m × (id ≢ 0) × (at_word old 12 ≡ 0) × (at_word old a ≡ id)
+  × (at_word old (a + 17) ≢ 0 → (at_word old m ≡ at_word old (a + 17)) × (at_word old (m + 6) ≡ 1)) × Dropped old new a m
+
+-- **A restore begins**: the branch is a volume that nothing referred to, as large as the image's root; and no row is changed.
+unfoldable pub Restoring : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Restoring old new id vol = (a : ℕ) × ImageRow a × (id ≢ 0) × (at_word old a ≡ id) × (at_word old (a + 8) < 128) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 1)
+  × Unnamed old vol × (at_word new 24 ≡ vol + 1) × (at_word new 25 ≡ 1) × (at_word new 26 ≡ at_word old (a + 11)) × (at_word new 32 ≡ 0)
+  × ((i : ℕ) → 64 ≤ i → at_word new i ≡ at_word old i)
+
+-- **It ends**: one machine, which was the one that the image seals or is new, is an ordinary one on the branch, or without a disk if the image has no root.
+-- The image's own machine keeps its ID, its place and all that its row says of the network, and the image seals it no more; a new one leaves the image as it was.
+abbrev pub Branched : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Branched old new id a m = (id ≢ 0) × (at_word old a ≡ id) × (at_word new 12 ≡ 0) × (at_word old m ≡ 0 ⊎ at_word old m ≡ at_word old (a + 17))
+  × (at_word new (m + 6) ≡ 0) × (at_word new (m + 7) ≡ 0)
+  × (at_word old m ≢ 0 → at_word new (a + 17) ≡ 0) × (at_word old m ≡ 0 → at_word new (a + 17) ≡ at_word old (a + 17))
+  × (at_word old m ≢ 0 → (i : ℕ) → m ≤ i → i < m + 26 → (i < m + 2) ⊎ (m + 12 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The image is as it was, but that it seals this machine no more; and no other machine and no other volume's row is changed.
+unfoldable pub Restored : List ℕ → List ℕ → ℕ → Type 0
+Restored old new id =
+    ((a m b : ℕ) × ImageRow a × MachineRow m × VolumeRow b × Branched old new id a m × (at_word old (a + 8) < 128) × (at_word old 12 ≡ 1) × (at_word old b ≡ 0)
+      × (at_word new b ≡ at_word new (m + 9)) × (at_word new (b + 1) + 1 ≡ at_word old 24) × (at_word new (m + 8) ≡ 2)
+      × ((i : ℕ) → 64 ≤ i → (i < m) ⊎ (m + 64 ≤ i) → (i < b) ⊎ (b + 8 ≤ i) → i ≢ a + 17 → at_word new i ≡ at_word old i))
+  ⊎ ((a m : ℕ) × ImageRow a × MachineRow m × Branched old new id a m × (128 ≤ at_word old (a + 8)) × (at_word old 12 ≡ 0) × (at_word new (m + 8) ≡ 0)
+      × ((i : ℕ) → 64 ≤ i → (i < m) ⊎ (m + 64 ≤ i) → i ≢ a + 17 → at_word new i ≡ at_word old i))
+
+-- **The disk of a suspended machine goes**: just that volume is to be removed, the image stays as it is, and the machine is there for branches of it only.
+unfoldable pub Unrooted : List ℕ → List ℕ → ℕ → Type 0
+Unrooted old new slot = (a b : ℕ) × ImageRow a × VolumeRow b × (slot < 64) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 2)
+  × (at_word old (64 + slot * 64 + 6) ≡ 1) × (at_word new (64 + slot * 64 + 6) ≡ 2) × (at_word new (64 + slot * 64 + 8) ≡ 0) × (at_word new (64 + slot * 64 + 9) ≡ 0)
+  × (at_word new (64 + slot * 64 + 7) ≡ at_word old (64 + slot * 64 + 7)) × (at_word old a ≡ at_word old (64 + slot * 64 + 7)) × (at_word old (a + 8) < 128)
+  × (at_word old b ≡ at_word old (64 + slot * 64 + 9)) × (at_word new 24 ≡ at_word old (b + 1) + 1) × (at_word new 32 ≡ 0) × (at_word new b ≡ 0)
+  × ((i : ℕ) → 64 ≤ i → (i < 64 + slot * 64) ⊎ (128 + slot * 64 ≤ i) → (i < b) ⊎ (b + 8 ≤ i) → at_word new i ≡ at_word old i)
+
 -- Each volume that a row refers to is there.
 abbrev pub Backed : Image → List ℕ → Type 0
 Backed m b = (k v : ℕ) → k < 384 → v < 128 → refers b k ≡ v + 1 → there m v ≡ true
