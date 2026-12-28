@@ -4873,8 +4873,8 @@ rv_vm ¦ c3-import-unbuilt ¦             if !builds(hw, saved, config, layout, 
 ~rv_shell ¦ c3-clone-parents-card ¦     let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST), ¦     hw_word_put(hw, owner_at(to, OWNER_MAC), wires.graph.ports[(task.source % 64) as usize].mac);⏎    let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST),
 # The place has the generation of the machine that it had before, not the one that the gate is for.
 ~rv_shell ¦ c3-clone-old-generation ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, to, vms.owner[to as usize]);⏎    let now = hw_tsc(hw);
-# The clone gets the question that the other machine had already.
-~rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     let _ = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked);
+# The clone gets the question that the other machine had already (`fork_open`, `asked`).
+rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     let _ = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked);
 # The clone is to go on though its last processor's record was not handed over.
 ~rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
 # The first frame after a driver's reset is lost: that a ring begins anew is only found when the frame was to go into it. The proofs let the
